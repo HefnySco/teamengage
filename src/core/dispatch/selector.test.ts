@@ -38,15 +38,42 @@ const makeState = (overrides: Partial<RunState> = {}): RunState => ({
 });
 
 describe("parseDispatchFilter and matchesDispatchFilter", () => {
-  it("matches every actionable item and mode when empty or '*'", () => {
+  it("a blank filter admits nothing in any mode — clearing it must stop new picks", () => {
     const sample = makeItem("SE-0105", "ready");
     const itemsById = makeMap([sample]);
-    for (const expr of ["", "   ", "*"]) {
+    for (const expr of ["", "   "]) {
       const parsed = parseDispatchFilter(expr);
       for (const mode of ALL_MODES) {
-        expect(matchesDispatchFilter(parsed, sample, mode, itemsById)).toBe(true);
+        expect(matchesDispatchFilter(parsed, sample, mode, itemsById)).toBe(false);
       }
     }
+  });
+
+  it("a deliberate '*' still matches every actionable item and mode", () => {
+    const sample = makeItem("SE-0105", "ready");
+    const itemsById = makeMap([sample]);
+    const parsed = parseDispatchFilter("*");
+    for (const mode of ALL_MODES) {
+      expect(matchesDispatchFilter(parsed, sample, mode, itemsById)).toBe(true);
+    }
+  });
+
+  it("no filter object at all matches everything — the bare `te run` default", () => {
+    const sample = makeItem("SE-0105", "ready");
+    const itemsById = makeMap([sample]);
+    for (const mode of ALL_MODES) {
+      expect(matchesDispatchFilter(undefined, sample, mode, itemsById)).toBe(true);
+    }
+  });
+
+  it("a pushed item beats even a blank filter for a work pick — the push is the criteria", () => {
+    const pushed = makeItem("SE-0105", "ready", {
+      dispatch_push: { at: new Date().toISOString() },
+    });
+    const itemsById = makeMap([pushed]);
+    const blank = parseDispatchFilter("");
+    expect(matchesDispatchFilter(blank, pushed, "work", itemsById)).toBe(true);
+    expect(matchesDispatchFilter(blank, pushed, "fix", itemsById)).toBe(false);
   });
 
   it("matches *, ?, and digit placeholder x after '-'", () => {

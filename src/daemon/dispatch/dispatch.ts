@@ -385,6 +385,16 @@ export class Dispatcher {
   }
 
   update(patch: DispatchUpdate): void {
+    // validate everything before mutating: the resulting filter decides
+    // whether enabling is even allowed — a blank filter admits nothing,
+    // so turning dispatch on with one is always a mistake
+    const nextFilter =
+      patch.filter !== undefined ? parseDispatchFilter(patch.filter) : this.filter;
+    if (patch.enabled === true && !nextFilter.raw) {
+      throw new ValidationError(
+        "dispatch needs a filter to start — a blank one admits nothing; set a selector first (e.g. \"SE-01xx:inreview, Plan PL-1032:ready\")",
+      );
+    }
     if (patch.max_issues !== undefined) {
       if (!Number.isInteger(patch.max_issues) || patch.max_issues < 1) {
         throw new ValidationError("max_issues must be an integer >= 1");
@@ -392,7 +402,7 @@ export class Dispatcher {
       this.maxIssues = patch.max_issues;
     }
     if (patch.filter !== undefined) {
-      this.filter = parseDispatchFilter(patch.filter);
+      this.filter = nextFilter;
       this.triedVersions.clear();
     }
     if (patch.enabled !== undefined) {
@@ -848,6 +858,9 @@ export class Dispatcher {
     else if (!this.enabled) whyIdle = "disabled";
     else if (!agentsReady) whyIdle = "no_agents";
     else if (onlineIds.size >= this.maxIssues) whyIdle = "cap";
+    // a blank filter admits nothing by design — say so instead of the
+    // generic "filter", so the board never reads it as a selector mismatch
+    else if (!this.filter.raw) whyIdle = "no_filter";
     else if (!matched.length) {
       const unfiltered = listDispatchCandidates(
         runCfg,

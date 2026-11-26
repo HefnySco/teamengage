@@ -115,7 +115,7 @@ afterAll(() => rmSync(home, { recursive: true, force: true }));
 describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
   it("a running entry carries has_log and the last non-empty log line, capped at 160 chars (TE-0229)", async () => {
     const wsr = await makeWs(
-      `dispatch:\n  enabled: true\n  max_issues: 2\n  agents:\n    - { role: coder, command: "echo $(printf 'L%.0s' {1..200})TAIL; sleep 30" }\n`,
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 2\n  agents:\n    - { role: coder, command: "echo $(printf 'L%.0s' {1..200})TAIL; sleep 30" }\n`,
     );
     const d = dispatcher(wsr);
     d.tick();
@@ -135,7 +135,7 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
 
   it("dispatch on + one ready item starts the coder command once for that item", async () => {
     const wsr = await makeWs(
-      `dispatch:\n  enabled: true\n  max_issues: 2\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 2\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
     );
     const d = dispatcher(wsr);
     d.tick();
@@ -149,7 +149,7 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
 
   it("online_issues counts active dispatches plus live local in_progress claims and ignores idle, remote, and in_review claims", async () => {
     const wsr = await makeWs(
-      `dispatch:\n  enabled: false\n  max_issues: 3\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
+      `dispatch:\n  enabled: false\n  max_issues: 3\n  filter: "*"\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
       [
         { id: "WS-0001", status: "ready" },
         { id: "WS-0002", status: "ready" },
@@ -190,7 +190,7 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
 
   it("starts no new item when manual local in_progress claims fill max_issues, while idle hello sessions do not block", async () => {
     const wsr = await makeWs(
-      `dispatch:\n  enabled: true\n  max_issues: 1\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
       [
         { id: "WS-0001", status: "ready" },
         { id: "WS-0002", status: "ready" },
@@ -311,7 +311,7 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
       `name: test\nrun:\n  coder: 'true #'\n  reviewer: 'true #'\n  concurrency: 2\n`,
     );
     const wsr = await makeWs(
-      `dispatch:\n  enabled: true\n  max_sessions: 2\n  agents:\n    - { role: coder, command: "env -u ACP_BACKEND -u AI_AGENT te run" }\n`,
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_sessions: 2\n  agents:\n    - { role: coder, command: "env -u ACP_BACKEND -u AI_AGENT te run" }\n`,
     );
     const d = dispatcher(wsr);
     expect(d.status().agents_ready).toBe(true);
@@ -331,7 +331,7 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
       `name: test\nrun:\n  coder: 'true #'\n  exclude_domains: [android]\n`,
     );
     const wsr = await makeWs(
-      `dispatch:\n  enabled: true\n  max_issues: 2\n`,
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 2\n`,
       [
         { id: "WS-0001", status: "ready", domains: ["android"] },
         { id: "WS-0002", status: "ready" },
@@ -352,7 +352,7 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
     // three ready items: the per-item breaker (TE-0208) blocks WS-0001 after
     // two failures, the next two items feed the third consecutive role fail
     const wsr = await makeWs(
-      `dispatch:\n  enabled: true\n  max_issues: 2\n  agents:\n    - { role: coder, command: "exit 1" }\n`,
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 2\n  agents:\n    - { role: coder, command: "exit 1" }\n`,
       [
         { id: "WS-0001", status: "ready" },
         { id: "WS-0002", status: "ready" },
@@ -531,7 +531,7 @@ describe("hard cap on live in-progress claims (TE-0206)", () => {
 
   it("a stale last_seen claim with a live holder is not live capacity; a fresh one is", async () => {
     const wsr = await makeWs(
-      `dispatch:\n  enabled: true\n  max_issues: 1\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
       [
         { id: "WS-0001", status: "ready" },
         { id: "WS-0002", status: "ready" },
@@ -578,7 +578,7 @@ describe("hard cap on live in-progress claims (TE-0206)", () => {
 
   it("status reports live_issues, cap_over and why_idle", async () => {
     const wsr = await makeWs(
-      `dispatch:\n  enabled: false\n  max_issues: 1\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
+      `dispatch:\n  enabled: false\n  max_issues: 1\n  filter: "*"\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
       [{ id: "WS-0001", status: "ready" }],
     );
     const ops = new WorkspaceOps(wsr, sessions, undefined, home);
@@ -598,7 +598,7 @@ describe("hard cap on live in-progress claims (TE-0206)", () => {
 
   it("why_idle names no_match for an empty board and filter for filtered-out work", async () => {
     const wsr = await makeWs(
-      `dispatch:\n  enabled: true\n  max_issues: 2\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 2\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
       [{ id: "WS-0001", status: "ready" }],
     );
     const d = dispatcher(wsr);
@@ -607,7 +607,7 @@ describe("hard cap on live in-progress claims (TE-0206)", () => {
     expect(d.status().why_idle).toBe("filter");
 
     const empty = await makeWs(
-      `dispatch:\n  enabled: true\n  max_issues: 2\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 2\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
       [{ id: "WS-0001", status: "done" }],
     );
     const d2 = dispatcher(empty);
@@ -618,7 +618,7 @@ describe("hard cap on live in-progress claims (TE-0206)", () => {
 describe("dispatcher-held claims are never swept (TE-0207)", () => {
   it("a claim held by a running dispatcher child stays past auto_release_after", async () => {
     const wsr = await makeWs(
-      `dispatch:\n  enabled: true\n  max_issues: 2\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 2\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
     );
     const ops = new WorkspaceOps(wsr, sessions, undefined, home);
     const d = dispatcher(wsr);
@@ -648,7 +648,7 @@ describe("dispatcher-held claims are never swept (TE-0207)", () => {
 describe("admission checks before a dispatch (TE-0208)", () => {
   it("leaves a live same-named session's claim untouched", async () => {
     const wsr = await makeWs(
-      `dispatch:\n  enabled: true\n  max_issues: 2\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 2\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
       [{ id: "WS-0001", status: "in_progress" }],
     );
     const ops = new WorkspaceOps(wsr, sessions, undefined, home);
@@ -695,7 +695,7 @@ describe("admission checks before a dispatch (TE-0208)", () => {
     );
 
     const wsr = await makeWs(
-      `dispatch:\n  enabled: true\n  max_issues: 2\n  takeover_grace_after: "15m"\n`,
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 2\n  takeover_grace_after: "15m"\n`,
       [
         { id: "WS-0001", status: "ready" },
         { id: "WS-0002", status: "ready" },
@@ -721,6 +721,7 @@ describe("admission checks before a dispatch (TE-0208)", () => {
     wsr.ws.config.dispatch = {
       enabled: true,
       max_issues: 2,
+      filter: "*",
       agents: [{ role: "coder", command: `${scriptPath} ${handle.url} #` }],
     };
 
@@ -776,6 +777,7 @@ describe("admission checks before a dispatch (TE-0208)", () => {
       wsr.ws.config.dispatch = {
         enabled: true,
         max_issues: 2,
+        filter: "*",
         agents: [{ role: "reviewer", command: "sleep 30 #" }],
       };
       d.tick();
@@ -797,7 +799,7 @@ describe("admission checks before a dispatch (TE-0208)", () => {
     // died — before the fix the claim stranded: resume could never admit it
     // (not minted) and takeover skipped 'ours' claims
     const wsr = await makeWs(
-      `dispatch:\n  enabled: true\n  max_issues: 2\n  takeover_grace_after: "15m"\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 2\n  takeover_grace_after: "15m"\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
       [{ id: "WS-0001", status: "in_progress" }],
     );
     const ops = new WorkspaceOps(wsr, sessions, undefined, home);
@@ -828,7 +830,7 @@ describe("admission checks before a dispatch (TE-0208)", () => {
 
   it("takeover waits for takeover_grace_after after the claim dies", async () => {
     const wsr = await makeWs(
-      `dispatch:\n  enabled: true\n  max_issues: 2\n  takeover_grace_after: "15m"\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 2\n  takeover_grace_after: "15m"\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
       [{ id: "WS-0001", status: "in_progress" }],
     );
     const ops = new WorkspaceOps(wsr, sessions, undefined, home);
@@ -863,7 +865,7 @@ describe("admission checks before a dispatch (TE-0208)", () => {
 
   it("two failed runs on one item set dispatch_blocked with the reason in its Log; admit refuses until unblock", async () => {
     const wsr = await makeWs(
-      `dispatch:\n  enabled: true\n  max_issues: 1\n  agents:\n    - { role: coder, command: "exit 1" }\n`,
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n  agents:\n    - { role: coder, command: "exit 1" }\n`,
       [{ id: "WS-0001", status: "ready" }],
     );
     const ops = new WorkspaceOps(wsr, sessions, undefined, home);
@@ -940,7 +942,7 @@ describe("a giving-up run counts as failed even when the version moved (TE-0245)
     const gate = newGate();
     gate.close();
     const wsr = await makeWs(
-      `dispatch:\n  enabled: true\n  max_issues: 1\n  agents:\n    - { role: coder, command: "${gate.cmd}" }\n`,
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n  agents:\n    - { role: coder, command: "${gate.cmd}" }\n`,
       [{ id: "WS-0001", status: "ready" }],
     );
     const ops = new WorkspaceOps(wsr, sessions, undefined, home);
@@ -998,7 +1000,7 @@ describe("a giving-up run counts as failed even when the version moved (TE-0245)
     const gate = newGate();
     gate.close();
     const wsr = await makeWs(
-      `dispatch:\n  enabled: true\n  max_issues: 1\n  agents:\n    - { role: coder, command: "${gate.cmd}" }\n`,
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n  agents:\n    - { role: coder, command: "${gate.cmd}" }\n`,
       [
         { id: "WS-0001", status: "ready" },
         { id: "WS-0002", status: "ready" },
@@ -1071,7 +1073,7 @@ describe("a giving-up run counts as failed even when the version moved (TE-0245)
 describe("forced correction levers (TE-0209)", () => {
   it("pause stops new starts and names the reason in why_idle; resume restarts them", async () => {
     const wsr = await makeWs(
-      `dispatch:\n  enabled: true\n  max_issues: 1\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
     );
     const d = dispatcher(wsr);
     d.pause("maintenance");
@@ -1089,7 +1091,7 @@ describe("forced correction levers (TE-0209)", () => {
 
   it("pause --kill stops the running child", async () => {
     const wsr = await makeWs(
-      `dispatch:\n  enabled: true\n  max_issues: 1\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
     );
     const d = dispatcher(wsr);
     d.tick();
@@ -1102,7 +1104,7 @@ describe("forced correction levers (TE-0209)", () => {
 
   it("a blocked item is never started until the unblock lever clears it", async () => {
     const wsr = await makeWs(
-      `dispatch:\n  enabled: true\n  max_issues: 1\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
     );
     const ops = new WorkspaceOps(wsr, sessions, undefined, home);
     const d = dispatcher(wsr);
@@ -1123,7 +1125,7 @@ describe("forced correction levers (TE-0209)", () => {
 
   it("reset lets dispatch retry an item it had marked tried", async () => {
     const wsr = await makeWs(
-      `dispatch:\n  enabled: true\n  max_issues: 1\n  agents:\n    - { role: coder, command: "exit 0" }\n`,
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n  agents:\n    - { role: coder, command: "exit 0" }\n`,
     );
     const ops = new WorkspaceOps(wsr, sessions, undefined, home);
     const d = dispatcher(wsr);
@@ -1238,7 +1240,7 @@ describe("per-item push lever (TE-0236)", () => {
 
   it("push does not admit a blocked item — the admission gates still refuse it", async () => {
     const wsr = await makeWs(
-      `dispatch:\n  enabled: true\n  max_issues: 1\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
     );
     const d = dispatcher(wsr);
     await d.blockItem("WS-0001", "env broken");
@@ -1256,7 +1258,7 @@ describe("per-item push lever (TE-0236)", () => {
 describe("per-item stop lever (TE-0230)", () => {
   it("stop kills one running child and marks the item tried so a tick does not restart it", async () => {
     const wsr = await makeWs(
-      `dispatch:\n  enabled: true\n  max_issues: 1\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
       [
         { id: "WS-0001", status: "ready" },
         { id: "WS-0002", status: "ready" },
@@ -1285,7 +1287,7 @@ describe("per-item stop lever (TE-0230)", () => {
 
   it("stop --release frees the item's claim and leaves it ready, then tried keeps it down", async () => {
     const wsr = await makeWs(
-      `dispatch:\n  enabled: true\n  max_issues: 1\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
     );
     const ops = new WorkspaceOps(wsr, sessions, undefined, home);
     const d = dispatcher(wsr);
@@ -1404,7 +1406,7 @@ describe("a dispatch-minted session carries the spawned child's pid (TE-0218)", 
 
     const srvHome = mkdtempSync(join(tmpdir(), "te-dispatch-pid-"));
     const wsr = await makeWs(
-      `dispatch:\n  enabled: true\n  max_issues: 1\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
     );
     const d = dispatcher(wsr);
     const ctx = {
@@ -1764,7 +1766,7 @@ describe("discover trusts only real agent processes, stop kills the marked tree 
     // the fake agent leaves a marked sleep behind when its root dies; the
     // helper's argv ("sleep 60") names no configured command ("bash")
     const wsr = await makeWs(
-      `dispatch:\n  enabled: true\n  max_issues: 1\n  agents:\n    - { role: coder, command: "bash -c 'sleep 60 & wait'" }\n`,
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n  agents:\n    - { role: coder, command: "bash -c 'sleep 60 & wait'" }\n`,
     );
     const d = dispatcher(wsr);
     try {
@@ -1847,7 +1849,7 @@ describe("dispatch state persists across a restart (TE-0223)", () => {
 
   it("tried markers and per-item failure counts survive; resetItem clears them on disk", async () => {
     const wsr = await makeWs(
-      `dispatch:\n  enabled: true\n  max_issues: 1\n  agents:\n    - { role: coder, command: "exit 0" }\n`,
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n  agents:\n    - { role: coder, command: "exit 0" }\n`,
     );
     const d = dispatcher(wsr);
     d.tick();
@@ -1882,7 +1884,7 @@ describe("dispatch state persists across a restart (TE-0223)", () => {
 
   it("minted session ids and the fix counter survive a restart", async () => {
     const wsr = await makeWs(
-      `dispatch:\n  enabled: true\n  max_issues: 2\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 2\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
       [
         { id: "WS-0001", status: "in_progress" },
         {
@@ -1958,7 +1960,7 @@ describe("dispatch state persists across a restart (TE-0223)", () => {
 
   it("a missing or corrupt state file falls back to workspace.yaml defaults", async () => {
     const wsr = await makeWs(
-      `dispatch:\n  enabled: true\n  max_issues: 2\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 2\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
     );
     // no file at all — the defaults apply
     const missing = dispatcher(wsr);
@@ -1980,7 +1982,7 @@ describe("dispatch state persists across a restart (TE-0223)", () => {
 describe("coder and reviewer commands picked per item (TE-0225)", () => {
   it("a light item spawns the light coder and a heavy item the heavy coder", async () => {
     const wsr = await makeWs(
-      `dispatch:\n  enabled: true\n  max_issues: 2\n  agents:\n    - { role: coder, tier: light, command: "sleep 30 #light" }\n    - { role: coder, tier: heavy, command: "sleep 30 #heavy" }\n`,
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 2\n  agents:\n    - { role: coder, tier: light, command: "sleep 30 #light" }\n    - { role: coder, tier: heavy, command: "sleep 30 #heavy" }\n`,
       [
         { id: "WS-0001", status: "ready", tier: "light" },
         { id: "WS-0002", status: "ready", tier: "heavy" },
@@ -2014,7 +2016,7 @@ describe("coder and reviewer commands picked per item (TE-0225)", () => {
 
   it("an untiered coder entry covers only the tiers no declared entry matches exactly", async () => {
     const wsr = await makeWs(
-      `dispatch:\n  enabled: true\n  max_issues: 3\n  agents:\n    - { role: coder, command: "sleep 30 #default" }\n    - { role: coder, tier: heavy, command: "sleep 30 #heavy" }\n`,
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 3\n  agents:\n    - { role: coder, command: "sleep 30 #default" }\n    - { role: coder, tier: heavy, command: "sleep 30 #heavy" }\n`,
       [
         { id: "WS-0001", status: "ready", tier: "light" },
         { id: "WS-0002", status: "ready" },
@@ -2048,7 +2050,7 @@ describe("coder and reviewer commands picked per item (TE-0225)", () => {
 
   it("review_models: a standard item spawns the quick reviewer and a heavy item the deep one", async () => {
     const wsr = await makeWs(
-      `review_models:\n  deep: deep-model\n  quick: quick-model\n  deep_from_tier: heavy\ndispatch:\n  enabled: true\n  max_issues: 3\n  agents:\n    - { role: reviewer, command: "true --model quick-model" }\n    - { role: reviewer, command: "true --model deep-model" }\n`,
+      `review_models:\n  deep: deep-model\n  quick: quick-model\n  deep_from_tier: heavy\ndispatch:\n  enabled: true\n  max_issues: 3\n  filter: "*"\n  agents:\n    - { role: reviewer, command: "true --model quick-model" }\n    - { role: reviewer, command: "true --model deep-model" }\n`,
       [
         { id: "WS-0001", status: "in_review", tier: "standard" },
         { id: "WS-0002", status: "in_review", tier: "heavy" },
@@ -2081,5 +2083,52 @@ describe("coder and reviewer commands picked per item (TE-0225)", () => {
       "true --model deep-model",
     );
     expect(starts.every((s) => s.data.role === "reviewer")).toBe(true);
+  });
+});
+
+describe("blank filter — no admission without criteria", () => {
+  it("update refuses enabled:true while the resulting filter is blank", async () => {
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: false\n  max_issues: 2\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
+    );
+    const d = dispatcher(wsr);
+    expect(() => d.update({ enabled: true })).toThrow(/blank/);
+    expect(d.isEnabled()).toBe(false);
+    // enabling is fine once a selector exists — even in the same patch
+    d.update({ enabled: true, filter: "WS-*" });
+    expect(d.isEnabled()).toBe(true);
+  });
+
+  it("clearing the filter while on keeps the dispatcher running but starts nothing", async () => {
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "WS-*"\n  max_issues: 2\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
+    );
+    const d = dispatcher(wsr);
+    d.tick();
+    await untilEvent("dispatch_start", 1);
+    expect(events.filter((e) => e.kind === "dispatch_start")).toHaveLength(1);
+
+    // the human clears the filter — the running child is untouched, and no
+    // new pick happens even though a second ready item exists
+    d.update({ filter: "" });
+    expect(d.isEnabled()).toBe(true);
+    expect(d.status().running).toHaveLength(1);
+    d.tick();
+    expect(events.filter((e) => e.kind === "dispatch_start")).toHaveLength(1);
+    expect(d.status().why_idle).toBe("no_filter");
+  });
+
+  it("a pushed item is still admitted with a blank filter — the push is the criteria", async () => {
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "WS-NOMATCH"\n  max_issues: 2\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
+    );
+    const d = dispatcher(wsr);
+    d.update({ filter: "" });
+    d.tick();
+    expect(events.filter((e) => e.kind === "dispatch_start")).toHaveLength(0);
+    await d.pushItem("WS-0001");
+    d.tick();
+    await untilEvent("dispatch_start", 1);
+    expect(events.filter((e) => e.kind === "dispatch_start")).toHaveLength(1);
   });
 });

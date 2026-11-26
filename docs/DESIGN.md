@@ -122,7 +122,7 @@ extra_touches_max: 2 # most files outside Touches a submit may declare — they 
 dispatch: # unset = off: the daemon starts per-item agent runs when matched work exists (§5)
   enabled: false            # the human turns it on: te dispatch on (agents get FORBIDDEN)
   max_issues: 2             # active local issues (dispatches + live local in_progress claims)
-  filter: "SE-01xx:inreview, Plan PL-1032:ready" # optional selector; unset/empty matches all
+  filter: "SE-01xx:inreview, Plan PL-1032:ready" # optional selector; empty matches nothing — dispatch will not turn on without criteria
   agents:                   # optional override; falls back to ~/.teamengage/machine.yaml run:
     - { role: coder, command: "devin -p --model swe-2-high --" }
     - { role: reviewer, tier: standard, command: "claude -p \"$TE_PROMPT\"" }
@@ -549,7 +549,11 @@ done     = terminal, but ──to_draft──▶ draft reopens it (done-by-mista
   `online_issues` counts the union of active dispatched items and live local
   `in_progress` manual claims; idle `hello` sessions do not consume slots.
   An optional case-insensitive `filter` restricts candidates by space- or
-  comma-separated clauses: item ID wildcards (`SE-01xx:inreview`, `SE-01*`,
+  comma-separated clauses. An empty filter matches nothing — `te dispatch
+  on` refuses a blank filter (`no_filter` in `status.why_idle`), and
+  clearing the filter while `on` stops new picks without touching running
+  children. The deliberate match-all selector is `*`; a bare manual
+  `te run` keeps its unrestricted pick. Clauses: item ID wildcards (`SE-01xx:inreview`, `SE-01*`,
   where `*` matches any text, `?` one character, and `x` after `-` one digit),
   plan subtrees (`Plan PL-1032:ready`, `plan:PL-1032`, `in:PL-1032`), and
   domains (`#webclient:ready`), with optional `:ready`, `:inreview`, or

@@ -465,9 +465,17 @@ export function matchesDispatchFilter(
   itemsById: ReadonlyMap<string, RunItem>,
 ): boolean {
   // TE-0236: a pushed item beats the filter for a work pick — a deliberate
-  // per-item action wins over a positive non-match and over -exclusions
+  // per-item action wins over a positive non-match and over -exclusions,
+  // and over a blank filter too: the push itself is the criteria
   if (mode === "work" && item.dispatch_push) return true;
-  if (!filter || filter.clauses.length === 0) return true;
+  // no filter object at all is the legacy match-all (bare `te run`); a
+  // present-but-blank filter admits NOTHING — clearing the dispatcher's
+  // filter must stop new picks, never open the whole pool. A deliberate
+  // "*" still parses to no clauses but keeps its raw text, so it matches
+  // everything as before
+  if (!filter) return true;
+  if (!filter.raw) return false;
+  if (filter.clauses.length === 0) return true;
   // positive clauses OR as before; a negated clause that hits disqualifies.
   // An exclusion-only filter has no positive side — it matches by default.
   let positiveHit = !filter.clauses.some((clause) => !clause.negate);

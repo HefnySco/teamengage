@@ -140,9 +140,12 @@ export async function runCmd(args: string[], home?: string): Promise<number> {
   const watch = flag(args, "--watch");
   const maxTasks = opt(args, "--max") ? Number(opt(args, "--max")) : Infinity;
   const filterExpr = opt(args, "--filter") ?? "";
-  let filter: DispatchFilter;
+  let filter: DispatchFilter | undefined;
   try {
-    filter = parseDispatchFilter(filterExpr);
+    // a blank --filter means no restriction here: `te run` is the human's
+    // deliberate terminal loop, so undefined (match-all) — unlike the
+    // daemon dispatcher, where a blank filter must admit nothing
+    filter = filterExpr.trim() ? parseDispatchFilter(filterExpr) : undefined;
   } catch (e) {
     process.stderr.write(`te run: ${(e as Error).message}\n`);
     return 2;

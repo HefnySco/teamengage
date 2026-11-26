@@ -681,12 +681,16 @@ const feedEventId = (e) => `${e.machine}|${e.ts}|${e.seq ?? 0}`;
 // the one dispatch on/off control — same on the dispatch bar and the
 // office front-desk seat: a button (red-outlined "off" when running) and a
 // pulsing red dot while dispatch is on
-const DispatchToggle = ({ enabled, ready, onToggle, whyIdle }) => html`
+const DispatchToggle = ({ enabled, ready, onToggle, whyIdle, filterBlank }) => html`
   <span class="dispatch-toggle">
     <button
       class=${"btn btn-sm " + (enabled ? "btn-outline-danger" : "btn-primary")}
       disabled=${!enabled && !ready}
-      title=${!enabled && !ready ? "no coder or reviewer configured in machine.yaml or workspace.yaml" : `press to switch dispatch ${enabled ? "off" : "on"}`}
+      title=${!enabled && !ready
+        ? "no coder or reviewer configured in machine.yaml or workspace.yaml"
+        : !enabled && filterBlank
+          ? "set a filter first — dispatch does not start without criteria"
+          : `press to switch dispatch ${enabled ? "off" : "on"}`}
       onClick=${() => onToggle(!enabled)}
     >${enabled ? "off" : "on"}</button>
     ${enabled && html`<span class="dispatch-live" title=${whyIdle ? `idle — ${whyIdle}` : "dispatch is running"}></span>`}
@@ -1137,6 +1141,7 @@ const FrontDesk = ({ dispatch, queue, onDispatch, onQueue }) => {
         enabled=${dispatch.enabled}
         ready=${readyToStart}
         whyIdle=${dispatch.why_idle}
+        filterBlank=${!(dispatch.filter ?? "").trim()}
         onToggle=${(v) => onDispatch({ enabled: v })}
       />
     </div>
@@ -1733,7 +1738,12 @@ const Team = () => {
       return;
     }
     const patch = buildDraftPatch();
-    if (patch) sendDispatch({ ...patch, enabled: true });
+    if (!patch) return;
+    if (!patch.filter.trim()) {
+      toast("dispatch does not start without a filter — type a selector or * first");
+      return;
+    }
+    sendDispatch({ ...patch, enabled: true });
   };
 
   const clearFilter = () => {
@@ -1922,7 +1932,7 @@ const Team = () => {
     ${dispatch
       ? html`
         <div class="of-console">
-          <${DispatchToggle} enabled=${dispatch.enabled} ready=${agentsReady} whyIdle=${dispatch.why_idle} onToggle=${toggleEnabled} />
+          <${DispatchToggle} enabled=${dispatch.enabled} ready=${agentsReady} whyIdle=${dispatch.why_idle} filterBlank=${!draftFilter} onToggle=${toggleEnabled} />
           ${dispatch.paused != null
             ? html`<button class="btn btn-sm btn-outline-warning dispatch-resume" title="lift the pause" onClick=${resumeDispatch}>resume</button><span class="of-paused">paused${dispatch.paused ? `: ${dispatch.paused}` : ""}</span>`
             : html`<button class="btn btn-sm btn-outline-secondary dispatch-pause" title="stop new starts now" onClick=${pauseDispatch}>pause</button>`}
@@ -1966,7 +1976,7 @@ const Team = () => {
             ${sug && html`<${SearchSug} sug=${sug} sel=${sel} onPick=${applySug} />`}
           </div>
           ${(draftFilter || serverFilter) &&
-          html`<button class="btn btn-sm btn-outline-secondary" type="button" title="clear filter — match all tasks" onClick=${clearFilter}>Clear</button>`}
+          html`<button class="btn btn-sm btn-outline-secondary" type="button" title="clear filter — nothing new starts; running tasks finish" onClick=${clearFilter}>Clear</button>`}
           <button
             class=${"btn btn-sm " + (draftDirty ? "btn-primary" : "btn-outline-secondary")}
             type="button"

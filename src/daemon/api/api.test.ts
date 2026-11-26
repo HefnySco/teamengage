@@ -2222,6 +2222,8 @@ describe("shared lessons per domain (GL-0322)", () => {
       enabled: true,
       agents: [{ role: "coder", command: "sleep 30" }],
     } as typeof prev;
+    // the Dispatcher snapshots its filter at construction — match-all needs an explicit "*"
+    ctx.dispatchers.get("ws")!.update({ filter: "*" });
     try {
       const status = (await (await api("/api/dispatch")).json()) as {
         matched: Array<{ id: string; mode: string; admission?: { ok: boolean; reasons: string[] } }>;
