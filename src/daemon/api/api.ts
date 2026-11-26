@@ -177,6 +177,18 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
     }
   });
 
+  // TE-0250: the follow-up form's opening values — a default title naming
+  // the item, and suggested domains (its own plus text-inferred ones)
+  app.get("/api/items/:id/followup-hints", async (req, reply) => {
+    try {
+      const { id } = IdParam.parse(req.params);
+      const ops = opsFor(ctx, wsOf(req.query));
+      return await ops.followupHints(id.toUpperCase());
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+
   // GL-0358: `te verify` posts one result per check — the daemon records,
   // it never runs the command. body.session may name a live session so the
   // event carries the agent, not "human".

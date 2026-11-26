@@ -4459,14 +4459,43 @@ const HumanCard = ({ it, onAccept, onSendBack, onFollowUp, onHold }) => {
 
 // TE-0176: the review card's follow-up — a draft task that names this item
 // in found_by (reference only — no ordering, no gate).
+// TE-0250: the form opens with a default title naming the item and editable
+// domain suggestions (the item's own plus text-inferred ones); an empty
+// domain list is refused here and again at /api/propose.
 const FollowUp = ({ id, onClose }) => {
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
+  const [domains, setDomains] = useState([]);
+  const [domainText, setDomainText] = useState("");
+  const [err, setErr] = useState(null);
   const [busy, setBusy] = useState(false);
   const titleRef = useRef(null);
   useEffect(() => titleRef.current?.focus(), []);
+  useEffect(() => {
+    api(`/api/items/${id}/followup-hints`)
+      .then((h) => {
+        setTitle((t) => t || h.title);
+        setDomains(h.domains ?? []);
+      })
+      .catch((e) => toast(e.message));
+  }, [id]);
+  const addDomain = (raw) => {
+    const d = raw
+      .trim()
+      .replace(/^#/, "")
+      .toLowerCase()
+      .replace(/[^a-z0-9_]+/g, "-")
+      .replace(/^-+|-+$/g, "");
+    if (d && !domains.includes(d)) setDomains([...domains, d]);
+    setDomainText("");
+    setErr(null);
+  };
   const save = async () => {
     if (!title.trim() || busy) return;
+    if (!domains.length) {
+      setErr("a task needs at least one domain");
+      return;
+    }
     setBusy(true);
     try {
       const r = await post("/api/propose", {
@@ -4475,6 +4504,7 @@ const FollowUp = ({ id, onClose }) => {
           title: title.trim(),
           summary: body.trim() || undefined,
           found_by: [id],
+          domains,
         }],
       });
       toast(`follow-up ${r.ids[0]} drafted`, "success");
@@ -4500,6 +4530,18 @@ const FollowUp = ({ id, onClose }) => {
               ref=${titleRef}
               onInput=${(e) => setTitle(e.target.value)}
               onKeyDown=${(e) => e.key === "Enter" && save()} />
+            <div class="d-flex flex-wrap align-items-center gap-1 mb-1">
+              ${domains.map((d) => html`<${DomainChip} key=${d} d=${d} onRemove=${() => setDomains(domains.filter((x) => x !== d))} />`)}
+              <input class="form-control form-control-sm w-auto" style=${{ minWidth: "8rem" }}
+                placeholder="add domain" value=${domainText}
+                onInput=${(e) => setDomainText(e.target.value)}
+                onKeyDown=${(e) => {
+                  if (e.key === "Enter" || e.key === ",") { e.preventDefault(); addDomain(domainText); }
+                  else if (e.key === "Backspace" && !domainText && domains.length) setDomains(domains.slice(0, -1));
+                }}
+                onBlur=${() => domainText.trim() && addDomain(domainText)} />
+            </div>
+            ${err && html`<div class="text-danger small mb-2">${err}</div>`}
             <textarea class="form-control form-control-sm" rows="5"
               placeholder="what to do (becomes the task's ## Summary)"
               value=${body} onInput=${(e) => setBody(e.target.value)}></textarea>

@@ -2988,6 +2988,52 @@ describe("review card actions are real (TE-0176)", () => {
     expect(followUp.meta.found_by).toContain(id);
   });
 
+  it("followup-hints: default title names the source; suggested domains merge its own with inferred (TE-0250)", async () => {
+    const { WorkspaceOps } = await import("./ops.js");
+    const wsr = ctx.workspaces.get("ws")!;
+    const ops = new WorkspaceOps(wsr, ctx.sessions);
+    const human = { kind: "human" as const, session: "human", machine: "test" };
+    // a keyword in the vocabulary so the title infers a domain the source lacks
+    await ops.defineDomain("wobble-watch", { keywords: ["wobble"] });
+    const { ids } = await wsr.store.createItems(
+      [{ type: "task", title: "Telemetry wobble", domains: ["telemetry"], summary: "The wobble comes back" }],
+      human,
+    );
+    const src = ids[0];
+    const res = await api(`/api/items/${src}/followup-hints`);
+    expect(res.status).toBe(200);
+    const hints = (await res.json()) as { title: string; domains: string[] };
+    expect(hints.title).toContain(src);
+    expect(hints.title).toContain("Telemetry wobble");
+    expect(hints.domains).toContain("telemetry"); // the source item's own
+    expect(hints.domains).toContain("wobble-watch"); // text-inferred
+
+    // the values the user edited land on the draft exactly as sent
+    const edited = await api("/api/propose", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        items: [{ title: "Renamed follow-up", found_by: [src], domains: ["custom-tag"] }],
+      }),
+    });
+    expect(edited.status).toBe(200);
+    const { ids: newIds } = (await edited.json()) as { ids: string[] };
+    expect(wsr.store.idx.get(newIds[0])!.meta.domains).toEqual(["custom-tag"]);
+
+    // every domain cleared and nothing inferable — the server stays the
+    // final guard: refused, no draft
+    const before = wsr.store.idx.items.size;
+    const refused = await api("/api/propose", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        items: [{ title: "Zzz qqq untaggable", found_by: [src], domains: [] }],
+      }),
+    });
+    expect(refused.status).toBe(400);
+    expect(wsr.store.idx.items.size).toBe(before);
+  });
+
   it("review-card-picks lists legacy card decisions; domain_decisions excludes them", async () => {
     const { WorkspaceOps } = await import("./ops.js");
     const wsr = ctx.workspaces.get("ws")!;

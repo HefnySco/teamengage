@@ -395,7 +395,10 @@ done     = terminal, but ──to_draft──▶ draft reopens it (done-by-mista
   holder keeps the claim and fixes, a dead or outgrown holder's claim
   goes to `ready` with the branch kept, a holder on another machine is
   untouched, never capped and never `needs_human`), **Create follow-up
-  task** (propose with `found_by` set) and **Hold**. Picks are no longer
+  task** (propose with `found_by` set; the form opens with a default
+  title naming the item and editable domain suggestions — the item's
+  own plus text-inferred ones from `GET /api/items/:id/followup-hints`;
+  an empty domain list is refused, TE-0250) and **Hold**. Picks are no longer
   recorded as D-records — decisions come only from `answer` (an agent
   `ask`) and from promoted decision lines on discussions. Existing
   review-card picks list at `GET /api/decisions/review-card-picks`

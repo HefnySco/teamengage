@@ -638,6 +638,23 @@ export class WorkspaceOps {
     return { items: pick.length, added: pick.reduce((n, s) => n + s.add.length, 0) };
   }
 
+  /**
+   * TE-0250: the follow-up form's opening values — a default title naming
+   * the source item, and the first domain suggestions: the source item's
+   * own domains, then what the inference vocabulary finds in the default
+   * title and the source's summary. Editable in the form; propose still
+   * validates at the end.
+   */
+  async followupHints(id: string): Promise<{ title: string; domains: string[] }> {
+    const it = this.item(id);
+    const title = `follow-up on ${it.meta.id}: ${it.meta.title}`;
+    const lead =
+      it.sections.find((s) => s.heading.toLowerCase() === "summary")?.body ?? "";
+    const defs = await this.store.currentDomains();
+    const inferred = rankDomains({ strong: title, lead, body: "" }, defs);
+    return { title, domains: normalizeDomains([...it.meta.domains, ...inferred]) };
+  }
+
   item(id: string): IndexedItem {
     const it = this.index.get(id);
     if (!it) throw new NotFoundError(`item ${id} not found`);
