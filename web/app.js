@@ -471,7 +471,9 @@ const itemKind = (i) => {
   if (t === "discussion") return "discuss";
   if (t === "idea") return "idea";
   if (t === "feature") return "feature";
-  if ((meta.domains ?? []).includes("bug")) return "bug";
+  // a bug-type item or a task tagged #bug — the same rule the graph
+  // renderer uses (src/core/mermaid/mermaid.ts itemKind)
+  if (t === "bug" || (meta.domains ?? []).includes("bug")) return "bug";
   return "task";
 };
 const BugIcon = () => glyph([
@@ -3781,6 +3783,7 @@ const Graph = ({ onOpen, id }) => {
   const [svg, setSvg] = useState("");
   const [zoom, setZoom] = useState(1);
   const [src, setSrc] = useState("");
+  const [kinds, setKinds] = useState({}); // id → kind, for the node tooltips
   const [count, setCount] = useState(null);
   const [drafts, setDrafts] = useState([]);
   // scope zoom: { id, depth } — the graph becomes the node's neighbourhood,
@@ -3840,6 +3843,7 @@ const Graph = ({ onOpen, id }) => {
       if (!live) return;
       setSrc(r.mermaid);
       setCount(r.count ?? null);
+      setKinds(r.kinds ?? {});
       const { default: mermaid } = await import("mermaid");
       mermaid.initialize({ startOnLoad: false, theme: document.documentElement.dataset.theme === "dark" ? "dark" : "default" });
       const { svg } = await mermaid.render("g" + Date.now(), r.mermaid);
@@ -3872,6 +3876,25 @@ const Graph = ({ onOpen, id }) => {
   const filtering = f.q.trim() || f.status || f.domain;
   // drag anywhere pans the scrollable view; a press that moves <5px still counts as a click (opens the item)
   const viewRef = useRef(null);
+  // a hover on a node shows its full kind text (TE-0276): the api's kinds map
+  // + KIND_TITLE — the same words an item row's ItemKindIcon tooltip uses.
+  // Mermaid has no per-node tooltip, so each node <g> gets an svg <title>
+  const svgBox = useRef(null);
+  useEffect(() => {
+    const box = svgBox.current;
+    if (!box) return;
+    for (const g of box.querySelectorAll("g.node[id]")) {
+      for (const t of [...g.children]) if (t.tagName === "title") t.remove();
+      // mermaid node ids look like g<ts>-flowchart-GL_0013-0 — same id
+      // pattern nodeAt uses to pick the item under the pointer
+      const m = g.id.match(/[A-Z]{2,}[-_]\d+/);
+      const k = m && kinds[m[0].replace(/_/g, "-")];
+      if (!k) continue;
+      const t = document.createElementNS("http://www.w3.org/2000/svg", "title");
+      t.textContent = KIND_TITLE[k] ?? k;
+      g.prepend(t);
+    }
+  }, [svg, kinds]);
   const pan = useRef(null);
   const panSuppressUntil = useRef(0);
   const panStart = (e) => {
@@ -4023,7 +4046,7 @@ const Graph = ({ onOpen, id }) => {
           const nid = nodeAt(e);
           if (nid) focusOn(nid);
         }}>
-        <div class="graph-zoom" dangerouslySetInnerHTML=${{ __html: svg }} />
+        <div ref=${svgBox} class="graph-zoom" dangerouslySetInnerHTML=${{ __html: svg }} />
       </div>
     </div>
     <details class="mt-2"><summary class="text-secondary">mermaid source</summary><pre class="card card-body small">${src}</pre></details>

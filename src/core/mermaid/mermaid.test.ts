@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Index } from "../index/index.js";
-import { renderMermaid, type MermaidOpts } from "./mermaid.js";
+import { renderMermaid, type MermaidOpts, type ItemKind } from "./mermaid.js";
 
 let dir: string;
 let plans: string;
@@ -38,6 +38,12 @@ beforeAll(async () => {
   });
   // a problem found by GL-0002 — no parent, so it sits outside TE-0001's subtree
   item("GL-0006", { type: "bug", found_by: "[GL-0002]" });
+  // one node per remaining kind (TE-0276) — idea, discussion, feature,
+  // plus a plain task tagged #bug (the second way an item is a bug)
+  item("GL-0007", { type: "idea" });
+  item("GL-0008", { type: "discussion" });
+  item("GL-0009", { type: "feature" });
+  item("GL-0010", { domains: "[bug]" });
   idx = await Index.load(plans);
 });
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -59,10 +65,34 @@ describe("renderMermaid", () => {
 
   it("badges plans: stacked-docs shape, n/m parts finished", () => {
     const out = renderMermaid(idx);
-    expect(out).toContain('TE_0001@{ shape: docs, label: "TE-0001 TE-0001 · 1/2" }');
+    expect(out).toContain('TE_0001@{ shape: docs, label: "📋 TE-0001 TE-0001 · 1/2" }');
     expect(out).toContain("class TE_0001 draft");
-    expect(out).toContain('GL_0001["GL-0001 GL-0001"]');
+    expect(out).toContain('GL_0001["📄 GL-0001 GL-0001"]');
     expect(out).not.toContain("GL_0001@{");
+  });
+
+  it("marks every node's kind and fills the kinds out-param (TE-0276)", () => {
+    const kinds: Record<string, ItemKind> = {};
+    const out = renderMermaid(idx, { kinds });
+    // the label opens with the kind's compact marker — same vocabulary as
+    // the web ItemKindIcon (app.js itemKind/KIND_ICON)
+    expect(out).toContain('TE_0001@{ shape: docs, label: "📋 TE-0001'); // plan
+    expect(out).toContain('GL_0001["📄 GL-0001'); // task
+    expect(out).toContain('GL_0007["💡 GL-0007'); // idea
+    expect(out).toContain('GL_0008["💬 GL-0008'); // discussion
+    expect(out).toContain('GL_0009["✨ GL-0009'); // feature
+    expect(out).toContain('GL_0006["🐛 GL-0006'); // type bug
+    expect(out).toContain('GL_0010["🐛 GL-0010'); // task tagged #bug
+    // /api/graph returns this map so the web tooltip can name the kind
+    expect(kinds).toMatchObject({
+      "TE-0001": "plan",
+      "GL-0001": "task",
+      "GL-0007": "idea",
+      "GL-0008": "discuss",
+      "GL-0009": "feature",
+      "GL-0006": "bug",
+      "GL-0010": "bug",
+    });
   });
 
   it("escapes quotes and brackets in labels", () => {
@@ -80,7 +110,7 @@ describe("renderMermaid", () => {
 
   it("caps nodes and adds '+N more'", () => {
     const out = renderMermaid(idx, { maxNodes: 2 });
-    expect(out).toContain('+5 more');
+    expect(out).toContain('+9 more');
   });
 
   it("scoped cap keeps BFS order — the root survives, the periphery folds", () => {
@@ -99,9 +129,9 @@ describe("renderMermaid", () => {
     const out = renderMermaid(idx, {
       autoAcceptAt: (i) => (i.meta.id === "GL-0004" ? "2099-01-01T00:00:00Z" : undefined),
     });
-    expect(out).toContain('GL_0004["GL-0004 GL-0004 · AI ✓ ⚑ ⏱"]');
-    expect(out).toContain('GL_0005["GL-0005 GL-0005 · AI ✗"]');
-    expect(out).not.toContain('GL_0001["GL-0001 GL-0001 ·');
+    expect(out).toContain('GL_0004["📄 GL-0004 GL-0004 · AI ✓ ⚑ ⏱"]');
+    expect(out).toContain('GL_0005["📄 GL-0005 GL-0005 · AI ✗"]');
+    expect(out).not.toContain('GL_0001["📄 GL-0001 GL-0001 ·');
   });
 
   it("filters by status", () => {

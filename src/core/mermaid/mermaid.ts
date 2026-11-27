@@ -16,7 +16,38 @@ export interface MermaidOpts {
   maxNodes?: number;
   /** daemon layer: when an item will auto-accept (ISO) — marks the node ⏱ */
   autoAcceptAt?: (it: IndexedItem) => string | undefined;
+  /** out-param: filled with id → kind for every shown node — /api/graph
+   * returns it as `kinds` so the web graph can title each node (TE-0276) */
+  kinds?: Record<string, ItemKind>;
 }
+
+// the kind an item shows as — the web ItemKindIcon vocabulary
+// (web/app.js itemKind/KIND_ICON/KIND_TITLE): plan (epic), idea,
+// discussion, feature, bug (type bug or a task tagged #bug), task.
+// Same rules — keep both sides in sync.
+export type ItemKind = "task" | "plan" | "idea" | "discuss" | "feature" | "bug";
+
+export function itemKind(it: IndexedItem): ItemKind {
+  const t = it.meta.type;
+  if (t === "epic") return "plan";
+  if (t === "discussion") return "discuss";
+  if (t === "idea") return "idea";
+  if (t === "feature") return "feature";
+  if (t === "bug" || it.meta.domains.includes("bug")) return "bug";
+  return "task";
+}
+
+// the compact marker each node's label opens with — matches the
+// ItemKindIcon glyph: 📄 DocIcon, 📋 PlanIcon, 💡 BulbIcon,
+// 💬 ChatIcon, ✨ StarsIcon, 🐛 BugIcon
+export const KIND_MARK: Record<ItemKind, string> = {
+  task: "📄",
+  plan: "📋",
+  idea: "💡",
+  discuss: "💬",
+  feature: "✨",
+  bug: "🐛",
+};
 
 const CLASS_FOR: Record<string, string> = {
   draft: "draft",
@@ -135,17 +166,19 @@ export function renderMermaid(index: Index, opts: MermaidOpts = {}): string {
   for (const id of shown) {
     const it = index.items.get(id)!;
     const cls = CLASS_FOR[it.meta.status] ?? "draft";
+    const kind = itemKind(it);
+    if (opts.kinds) opts.kinds[id] = kind;
     if (it.meta.type === "epic") {
       // plans wear a badge: a stacked-documents shape (folder / book-cover
       // silhouette) + the board's plan-chip fraction — instantly distinct
       // from plain task boxes. @{ } can't take :::class, so the status
       // colour is assigned with a `class` statement instead
       const p = index.planProgress(id);
-      const label = `${id} ${it.meta.title} · ${p?.done ?? 0}/${p?.total ?? 0}${reviewMark(it, opts)}`;
+      const label = `${KIND_MARK[kind]} ${id} ${it.meta.title} · ${p?.done ?? 0}/${p?.total ?? 0}${reviewMark(it, opts)}`;
       lines.push(`  ${nodeId(id)}@{ shape: docs, label: "${escLabel(label)}" }`);
       epicClasses.push(`  class ${nodeId(id)} ${cls}`);
     } else {
-      lines.push(`  ${nodeId(id)}["${escLabel(`${id} ${it.meta.title}${reviewMark(it, opts)}`)}"]:::${cls}`);
+      lines.push(`  ${nodeId(id)}["${escLabel(`${KIND_MARK[kind]} ${id} ${it.meta.title}${reviewMark(it, opts)}`)}"]:::${cls}`);
     }
   }
   if (hidden > 0) lines.push(`  more["+${hidden} more"]:::draft`);

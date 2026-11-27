@@ -11,6 +11,7 @@ import { readTeTag, toSourcePath, globToRegExp } from "../../core/files/source.j
 import { compareIds } from "../../core/address/refs.js";
 import { featureQuality } from "../../core/index/feature.js";
 import { ItemType } from "../../core/model/item.js";
+import type { ItemKind } from "../../core/mermaid/mermaid.js";
 import type { Ambiguity } from "../../import/import.js";
 
 /**
@@ -330,6 +331,9 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
           : q.max
             ? Math.min(Math.max(Number(q.max) || 80, 10), 20000)
             : 80;
+      // kinds: id → kind of every shown node (TE-0276) — the web graph turns
+      // it into a per-node tooltip naming the type (the ItemKindIcon text)
+      const kinds: Record<string, ItemKind> = {};
       // under=<id>: the plan's own subtree — a root-search would also pull in
       // the epic's ancestors and dependents, which is not the plan's graph
       if (q.under) {
@@ -342,7 +346,8 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         }
         return {
           count: ops.query(filter).filter((i) => scope.has(i.meta.id)).length,
-          mermaid: ops.graph({ roots: [...scope], depth: 0, filter, maxNodes }),
+          kinds,
+          mermaid: ops.graph({ roots: [...scope], depth: 0, filter, maxNodes, kinds }),
         };
       }
       // linked=1: the matches plus everything one step away (deps, dependents,
@@ -351,19 +356,22 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         const hits = ops.query(filter).map((i) => i.meta.id);
         return {
           count: hits.length,
+          kinds,
           mermaid: hits.length
-            ? ops.graph({ roots: hits, depth: 1, maxNodes })
+            ? ops.graph({ roots: hits, depth: 1, maxNodes, kinds })
             : 'flowchart LR\n  none["no matches"]',
         };
       }
       const count = ops.query(filter).length;
       return {
         count,
+        kinds,
         mermaid: ops.graph({
           roots: q.root ? [q.root] : undefined,
           depth: q.depth ? Number(q.depth) : undefined,
           filter,
           maxNodes,
+          kinds,
         }),
       };
     } catch (e) {

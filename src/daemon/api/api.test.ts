@@ -846,6 +846,33 @@ describe("graph search", () => {
     // a bad id is a clean 404, not an empty chart
     expect((await api(`/api/graph?under=NOPE-1`)).status).toBe(404);
   });
+
+  it("kinds names every shown node's kind — the ItemKindIcon vocabulary (TE-0276)", async () => {
+    const store = ctx.workspaces.get("ws")!.store;
+    const human = { kind: "human" as const, session: "human", machine: "test" };
+    const { ids } = await store.createItems(
+      [
+        { type: "epic", title: "kind plan" },
+        { type: "task", title: "kind task", parent: "#0" },
+        { type: "idea", title: "kind idea" },
+        { type: "discussion", title: "kind chat" },
+        { type: "feature", title: "kind feat" },
+        { type: "bug", title: "kind bug" },
+        { type: "task", title: "kind tagged", domains: ["bug"] },
+      ],
+      human,
+    );
+    const r = (await (await api(`/api/graph?under=${ids[0]}`)).json()) as { kinds: Record<string, string> };
+    expect(r.kinds[ids[0]]).toBe("plan");
+    expect(r.kinds[ids[1]]).toBe("task");
+    // under= scopes to the plan subtree — the loose nodes need the wide graph
+    const all = (await (await api("/api/graph?max=all")).json()) as { kinds: Record<string, string> };
+    expect(all.kinds[ids[2]]).toBe("idea");
+    expect(all.kinds[ids[3]]).toBe("discuss");
+    expect(all.kinds[ids[4]]).toBe("feature");
+    expect(all.kinds[ids[5]]).toBe("bug"); // type bug
+    expect(all.kinds[ids[6]]).toBe("bug"); // a task tagged #bug
+  });
 });
 
 describe("TE-0259 stranded question", () => {
