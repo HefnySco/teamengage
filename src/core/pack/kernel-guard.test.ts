@@ -1,0 +1,179 @@
+import { describe, it, expect } from "vitest";
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import YAML from "yaml";
+
+/**
+ * TE-0272 — the kernel guard (ported from strategy-engage SE-0036/SE-0038):
+ * no non-test source file under the kernel folders may name a node type, a
+ * stored status or a relation of the teamengage pack outside comments. The
+ * names are read from packs/teamengage/pack.yaml so a new pack is checked
+ * too — only generic code may live in the kernel; everything domain rides
+ * the pack seam.
+ *
+ * The kernel folders are the modules the pack cut owns: state (the
+ * transition machine), model (the node shape), validate (the file rules),
+ * index (the derived graph) and pack (the loader). The rest of src/core —
+ * claims, events, files, … — is still pack-flavoured by design; it joins
+ * the scan as the cut widens. web/app.js still labels itself from the
+ * pack's vocabulary — it is listed in docs/KERNEL.md, not scanned here.
+ */
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+
+const SCAN_DIRS = ["core/state", "core/model", "core/validate", "core/index", "core/pack"];
+
+/**
+ * Known residual surfaces — each entry is documented in docs/KERNEL.md
+ * ("still pack-flavoured"). Keep this list empty when possible; a literal
+ * landing elsewhere fails the suite. Phase names are kernel vocabulary —
+ * `phaseStatus(PACK, "done")` is the sanctioned way to name the status on
+ * a phase — but the spellings coincide with status ids, so each use is
+ * listed here rather than excepted globally.
+ */
+const ALLOW: Record<string, Set<string>> = {
+  // the Action union and its dispatch name pack actions ("hold",
+  // "review"); "done" is a finding_states value, not an item status
+  "src/core/state/machine.ts": new Set(["done", "hold", "review"]),
+  // the finding_states field value — a finding is "done"|"skipped"
+  "src/core/model/item.ts": new Set(["done"]),
+  // the search-result kind for a saved chat names the pack's source type
+  "src/core/index/search.ts": new Set(["discussion"]),
+  // found_here roll-up still compares stored statuses — hard-coded,
+  // should read pack.terminal (see docs/KERNEL.md)
+  "src/core/index/history.ts": new Set(["done", "dropped"]),
+  // phaseStatus()/FLIGHT_PHASES name kernel phases; PlanState and
+  // IdeaState are derived-state unions reusing the spellings; "done" in
+  // the DFS visit marker is not a status
+  "src/core/index/index.ts": new Set(["draft", "ready", "in_progress", "in_review", "done", "dropped"]),
+  // phaseStatus() args are phases; FeaturePartState is a derived-state
+  // union reusing the spellings ("ready", "draft", "waiting")
+  "src/core/index/feature.ts": new Set(["draft", "ready", "in_progress", "in_review", "waiting"]),
+  // KERNEL_PHASES — the kernel's own fixed lifecycle; the pack's status
+  // ids happen to share the spellings
+  "src/core/pack/schema.ts": new Set(["draft", "ready", "in_progress", "in_review", "done"]),
+};
+
+/** `.ts` files, tests excluded. */
+function sources(): string[] {
+  const out: string[] = [];
+  const walk = (dir: string) => {
+    for (const name of readdirSync(dir)) {
+      const p = join(dir, name);
+      if (statSync(p).isDirectory()) walk(p);
+      else if (p.endsWith(".ts") && !p.endsWith(".test.ts")) out.push(p);
+    }
+  };
+  for (const d of SCAN_DIRS) walk(join(ROOT, d));
+  return out;
+}
+
+/** Every literal the guard scans for, read from the pack itself. */
+function packLiterals(): string[] {
+  const yaml = YAML.parse(
+    readFileSync(join(ROOT, "packs", "teamengage", "pack.yaml"), "utf8"),
+  );
+  return [
+    ...(yaml.types ?? []).map((t: { id: string }) => t.id),
+    ...(yaml.statuses ?? []).map((s: { id: string }) => s.id),
+    ...(yaml.relations ?? []).map((r: { id: string }) => r.id),
+  ] as string[];
+}
+
+/** Line and block comments hold prose, not literals — blank them out. */
+function stripComments(src: string): string {
+  return src
+    .replace(/\/\*[\s\S]*?\*\//g, (m) => " ".repeat(m.length))
+    .replace(/\/\/[^\n]*/g, "");
+}
+
+/**
+ * Pack-path imports are guarded too (the SE-0038 rule): no non-test source
+ * under the scan dirs may import a path under a `packs/` dir. Pack code
+ * reaches the kernel through loadPack() — the loader resolves pack.yaml at
+ * runtime, so no file is allowed to name a packs path in an import.
+ */
+const IMPORT_ALLOW = new Set<string>();
+
+/** Import specifiers that name a path under a `packs/` dir — static, re-export, side-effect or dynamic. */
+function packImports(src: string): string[] {
+  const out: { at: number; spec: string }[] = [];
+  const push = (m: RegExpMatchArray) => out.push({ at: m.index ?? 0, spec: m[1]! });
+  for (const m of src.matchAll(/(?:import|export)\b[^;\n]*?\bfrom\s*["']([^"']+)["']/g)) push(m);
+  for (const m of src.matchAll(/^import\s+["']([^"']+)["']/gm)) push(m);
+  for (const m of src.matchAll(/import\s*\(\s*["']([^"']+)["']/g)) push(m);
+  return out.sort((a, b) => a.at - b.at).map((o) => o.spec).filter((s) => /(?:^|\/)packs\//.test(s));
+}
+
+describe("kernel guard (TE-0272): no pack literal outside comments", () => {
+  const literals = packLiterals();
+  const files = sources();
+
+  it("detects a planted literal — and skips it inside a comment", () => {
+    const dirty = stripComments(
+      `const t = "epic"; // a "done" in prose is fine\n/* "waiting" too */`,
+    );
+    expect(/["']epic["']/.test(dirty)).toBe(true);
+    expect(/["']done["']/.test(dirty)).toBe(false);
+    expect(/["']waiting["']/.test(dirty)).toBe(false);
+  });
+
+  it("reads the pack vocabulary itself", () => {
+    expect(literals).toContain("task");
+    expect(literals).toContain("done");
+    expect(literals).toContain("depends_on");
+    expect(literals.length).toBeGreaterThan(10);
+  });
+
+  it("finds no pack type/status/relation literal in kernel sources", () => {
+    const hits: string[] = [];
+    for (const file of files) {
+      const rel = file.slice(file.indexOf("src")).replace(/\\/g, "/");
+      const text = stripComments(readFileSync(file, "utf8"));
+      const allowed = ALLOW[rel] ?? new Set<string>();
+      for (const lit of literals) {
+        if (allowed.has(lit)) continue;
+        // quoted occurrences only — "done", 'epic' — bare words in
+        // identifiers (done_xxx, undefined) never count
+        const re = new RegExp(`["']${lit}["']`);
+        if (re.test(text)) hits.push(`${rel} names "${lit}"`);
+      }
+    }
+    expect(hits).toEqual([]);
+  });
+});
+
+describe("kernel guard (TE-0272): no packs/ path imports in the kernel", () => {
+  const files = sources();
+
+  it("detects planted packs imports — every import form, comments skipped", () => {
+    const dirty = stripComments(
+      `import { x } from "../../packs/teamengage/x.js";
+import type { Y } from "../../packs/teamengage/y.js";
+export { z } from "../../packs/teamengage/y.js";
+const m = await import("../../packs/teamengage/y.js");
+import "../../packs/teamengage/side.js";
+// import commented from "../../packs/teamengage/commented.js"`,
+    );
+    expect(packImports(dirty)).toEqual([
+      "../../packs/teamengage/x.js",
+      "../../packs/teamengage/y.js",
+      "../../packs/teamengage/y.js",
+      "../../packs/teamengage/y.js",
+      "../../packs/teamengage/side.js",
+    ]);
+  });
+
+  it("finds no packs/ import under the kernel folders", () => {
+    const hits: string[] = [];
+    for (const file of files) {
+      const rel = file.slice(file.indexOf("src")).replace(/\\/g, "/");
+      if (IMPORT_ALLOW.has(rel)) continue;
+      for (const spec of packImports(stripComments(readFileSync(file, "utf8")))) {
+        hits.push(`${rel} imports '${spec}'`);
+      }
+    }
+    expect(hits).toEqual([]);
+  });
+});
