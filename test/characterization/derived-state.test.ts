@@ -18,6 +18,7 @@ import {
   type IndexedItem,
 } from "../../src/core/index/index.js";
 import { featureQuality } from "../../src/core/index/feature.js";
+import { compareIds } from "../../src/core/address/refs.js";
 import { ItemMeta, type Status } from "../../src/core/model/item.js";
 
 let dir: string;
@@ -101,6 +102,8 @@ beforeAll(() => {
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 function derivedOf(it: IndexedItem) {
+  // reverse-edge lists follow readdir order — sort them so the snapshot
+  // records the SET, not the filesystem's order
   return {
     status: it.meta.status,
     blocked: it.blocked,
@@ -108,17 +111,17 @@ function derivedOf(it: IndexedItem) {
     paused_by: it.paused_by,
     ready: it.ready,
     turn: it.turn,
-    blocks: it.blocks,
-    children: it.children,
+    blocks: [...it.blocks].sort(compareIds),
+    children: [...it.children].sort(compareIds),
     plan_state: it.plan_state,
     plan_progress: it.plan_progress,
     plan_problems: it.plan_problems,
     idea_state: it.idea_state,
     idea_progress: it.idea_progress,
-    idea_refs: it.idea_refs,
-    found_here: it.found_here,
-    feature_plans: it.feature_plans,
-    feature_parts: it.feature_parts,
+    idea_refs: it.idea_refs, // already sorted by compareIds in derive()
+    found_here: [...it.found_here].sort((a, b) => compareIds(a.id, b.id)),
+    feature_plans: it.feature_plans ? [...it.feature_plans].sort(compareIds) : undefined,
+    feature_parts: it.feature_parts ? [...it.feature_parts].sort(compareIds) : undefined,
     feature_progress: it.feature_progress,
   };
 }
