@@ -9,6 +9,7 @@ import { registerOpsApiRoutes } from "./opsapi.js";
 import { TeError, NotFoundError, ForbiddenError, ValidationError } from "../../core/model/errors.js";
 import { readTeTag, toSourcePath, globToRegExp } from "../../core/files/source.js";
 import { compareIds } from "../../core/address/refs.js";
+import { featureQuality } from "../../core/index/feature.js";
 import { ItemType } from "../../core/model/item.js";
 import type { Ambiguity } from "../../import/import.js";
 
@@ -83,10 +84,15 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         q: q.q || undefined,
       });
       const overlap = await ops.overlapMap();
-      // derived feature statuses — one scan for the whole list
-      const featStatus = items.some((i) => i.meta.type === "feature")
-        ? await ops.featureStatusMap()
-        : new Map<string, string>();
+      // derived feature statuses plus the TE-0254 quality roll-up — index-only
+      // scans for the whole list, no check or runtime command runs
+      const hasFeatures = items.some((i) => i.meta.type === "feature");
+      const featStatus = hasFeatures ? await ops.featureStatusMap() : new Map<string, string>();
+      const featQuality = new Map(
+        items
+          .filter((i) => i.meta.type === "feature")
+          .map((i) => [i.meta.id, featureQuality(i, ops.index.items)]),
+      );
       // GL-0345: the human's short lines ride the list so a row can show
       // `what` without fetching every brief
       const fhLineOf = (it: (typeof items)[number], key: "what" | "how") =>
@@ -122,6 +128,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
               feature_status: featStatus.get(i.meta.id),
               feature_progress: i.feature_progress,
               feature_plans: i.feature_plans,
+              feature_quality: featQuality.get(i.meta.id),
             }
           : {}),
         found_here: i.found_here,

@@ -204,6 +204,13 @@ const PLAN_CHIP = {
   done: "ps-done",
   dropped: "ps-dropped",
 };
+// feature quality chips (TE-0254 roll-up, served as feature_quality): the
+// three quality axes and the unfinished-part reason reuse the plan-chip
+// colours — a feature gets no CSS of its own
+const FEATURE_COMPLETION_CHIP = { unplanned: "ps-draft", planned: "ps-ready", incomplete: "ps-in-progress", complete: "ps-done" };
+const FEATURE_CORRECTNESS_CHIP = { clean: "ps-done", buggy: "ps-problem" };
+const FEATURE_ACTIVITY_CHIP = { idle: "ps-draft", active: "ps-active", blocked: "ps-problem" };
+const FEATURE_PART_CHIP = { active: "ps-active", ready: "ps-ready", draft: "ps-draft", blocked: "ps-problem", waiting: "ps-decomposing", held: "ps-dropped" };
 // ghost micro-chip: graph glyph + n/m fraction — the colour carries the state, the title the words;
 // clicking opens the plan's dependency graph
 // ---- idea state — the API serves idea_state/idea_progress on idea rows (the canonical index
@@ -2956,7 +2963,7 @@ const Board = ({ onOpen }) => {
                     <div class="d-flex align-items-center gap-1 flex-wrap">
                       <${ItemKindIcon} i=${i} /><span class="id">${i.id}${i.unblocks_on === "done" ? html` <span title="key task: dependents wait for its acceptance">🔑</span>` : ""}</span>
                       <${TierChip} t=${i.tier} />
-                      ${i.type === "feature" && html`<span class="plan-chip ps-active" title=${`feature ${i.feature_status ?? "planned"} — ${i.feature_progress?.done ?? 0}/${i.feature_progress?.total ?? 0} parts done across ${(i.feature_plans ?? []).length} plan(s)`}>feat ${i.feature_status ?? ""} ${i.feature_progress?.done ?? 0}/${i.feature_progress?.total ?? 0}</span>`}
+                      ${i.type === "feature" && html`<span class="plan-chip ps-active" title=${`feature ${i.feature_status ?? "planned"} — ${i.feature_quality?.headline ?? ""} · completion ${i.feature_quality?.completion ?? "?"}, correctness ${i.feature_quality?.correctness ?? "?"}, activity ${i.feature_quality?.activity ?? "?"} · ${i.feature_progress?.done ?? 0}/${i.feature_progress?.total ?? 0} parts done across ${(i.feature_plans ?? []).length} plan(s)`}>feat ${i.feature_quality?.headline ?? i.feature_status ?? ""} ${i.feature_progress?.done ?? 0}/${i.feature_progress?.total ?? 0}</span>`}
                       <span class="ms-auto d-flex align-items-center gap-1">
                         ${s === "done" && !i.claim && html`<button class="icon-btn" title="archive"
                           onClick=${(e) => {
@@ -4647,11 +4654,21 @@ const ItemView = ({ id }) => {
     </div>`}
     ${it.meta.type === "feature" && b.feature && html`
       <div class="card mb-2 p-2">
-        <div class="d-flex align-items-center gap-2 mb-1">
+        <div class="d-flex align-items-center gap-2 mb-1 flex-wrap">
           <b>feature</b>
           <span class="plan-chip ps-active">${b.feature.status}</span>
-          <span class="text-secondary small">${b.feature.progress.done}/${b.feature.progress.total} parts done</span>
+          ${b.feature.quality?.headline && html`<span class="fw-semibold small" title="headline — the feature's quality in one line">${b.feature.quality.headline}</span>`}
+          <span class="ms-auto d-flex align-items-center gap-2">
+            <${PlanBar} p=${b.feature.progress} />
+            <span class="text-secondary small">${b.feature.progress.done}/${b.feature.progress.total} parts done</span>
+          </span>
         </div>
+        ${b.feature.quality && html`
+          <div class="d-flex align-items-center gap-2 mb-1 flex-wrap small">
+            <span class="plan-chip ${FEATURE_COMPLETION_CHIP[b.feature.quality.completion] ?? "ps-draft"}" title="completion — how far the feature's parts got (unplanned, planned, incomplete, complete)">completion ${b.feature.quality.completion}</span>
+            <span class="plan-chip ${FEATURE_CORRECTNESS_CHIP[b.feature.quality.correctness] ?? "ps-draft"}" title="correctness — an open problem item makes the feature buggy">${b.feature.quality.correctness}</span>
+            <span class="plan-chip ${FEATURE_ACTIVITY_CHIP[b.feature.quality.activity] ?? "ps-draft"}" title="activity — whether a part can move right now (idle, active, blocked)">${b.feature.quality.activity}</span>
+          </div>`}
         ${b.feature.plans.length === 0 && html`<div class="text-secondary small">no plan names this feature yet — set <code>feature: ${id}</code> on an epic</div>`}
         ${b.feature.plans.map((p) => html`
           <div key=${p.id} class="d-flex align-items-center gap-2 small py-1">
@@ -4663,9 +4680,19 @@ const ItemView = ({ id }) => {
               <span class="text-secondary">${p.done}/${p.total}</span>
             </span>
           </div>`)}
-        ${b.feature.problems.length > 0 && html`
+        ${(b.feature.quality?.unfinished_parts ?? []).length > 0 && html`
+          <div class="mt-1 small"><b>unfinished parts</b>
+            ${b.feature.quality.unfinished_parts.map((p) => html`
+              <div key=${p.id} class="d-flex align-items-center gap-2 py-1 plan-li" style=${{ cursor: "pointer" }} onClick=${() => nav(`item/${p.id}`)}>
+                <span class="id text-nowrap">${p.id}</span>
+                <${Badge} s=${p.status} />
+                <span class="text-truncate" title=${p.title}>${p.title}</span>
+                <span class="plan-chip ms-auto flex-shrink-0 ${FEATURE_PART_CHIP[p.state] ?? "ps-draft"}" title="why this part is not done">${p.state}</span>
+              </div>`)}
+          </div>`}
+        ${((b.feature.quality?.open_problems ?? b.feature.problems).length > 0) && html`
           <div class="mt-1 small"><b>open problems</b>
-            ${b.feature.problems.map((p) => html`<${ProblemRow} key=${p.id} i=${p} onOpen=${(pid) => nav(`item/${pid}`)} />`)}
+            ${(b.feature.quality?.open_problems ?? b.feature.problems).map((p) => html`<${ProblemRow} key=${p.id} i=${p} onOpen=${(pid) => nav(`item/${pid}`)} />`)}
           </div>`}
         ${b.feature.ideas.length > 0 && html`
           <div class="mt-1 small text-secondary">from ideas:
