@@ -2513,6 +2513,93 @@ describe("feature item and feature page (GL-0331)", () => {
     ).rejects.toThrow(/may not have a parent/);
   });
 
+  it("propose refuses work-order fields on a feature — the error names the rule", async () => {
+    const { WorkspaceOps } = await import("./ops.js");
+    const wsr = ctx.workspaces.get("ws")!;
+    const ops = new WorkspaceOps(wsr, ctx.sessions);
+    const human = { kind: "human" as const, session: "human", machine: "test" };
+    // a feature is a delivery record (DESIGN §15): Summary + Simple, never
+    // a work order — depends_on/touches/acceptance/checks are refused
+    const drafts = [
+      { type: "feature", title: "f", depends_on: ["WS-0001"], domains: ["teamengage"] },
+      { type: "feature", title: "f", touches: ["self: src/**"], domains: ["teamengage"] },
+      { type: "feature", title: "f", acceptance: ["it works"], domains: ["teamengage"] },
+      {
+        type: "feature",
+        title: "f",
+        checks: [{ name: "c", repo: "self", run: "true" }],
+        domains: ["teamengage"],
+      },
+    ];
+    for (const draft of drafts) {
+      await expect(wsr.store.createItems([draft], human)).rejects.toThrow(
+        /delivery record, not a work order/,
+      );
+      await expect(ops.propose([draft], "human")).rejects.toThrow(/delivery record, not a work order/);
+    }
+    // relates and found_by stay legal — they are references, not a work order
+    const { ids } = await wsr.store.createItems(
+      [{ type: "feature", title: "ok feature", relates: ["WS-0001"], domains: ["teamengage"] }],
+      human,
+    );
+    expect(ids).toHaveLength(1);
+  });
+
+  it("an old-shape feature file (work-order sections) still loads", async () => {
+    const wsr = ctx.workspaces.get("ws")!;
+    const p = join(plans, "items", "WS", "WS-0098.md");
+    writeFileSync(
+      p,
+      `---\nid: WS-0098\ntype: feature\ntitle: Old feature\nstatus: draft\nversion: 1\ndepends_on: [WS-0001]\n---\n\n## Summary\nwritten before the delivery-record rule\n\n## Acceptance\n- [ ] legacy item\n\n## Checks\n- name: legacy\n  repo: self\n  run: "true"\n`,
+    );
+    try {
+      await wsr.store.init();
+      const it = wsr.store.idx.get("WS-0098")!;
+      expect(it.meta.type).toBe("feature");
+      expect(it.meta.depends_on).toEqual(["WS-0001"]);
+      expect(it.sections.find((s) => s.heading === "Acceptance")?.body).toContain("legacy item");
+      expect(it.checks.map((c) => c.name)).toContain("legacy");
+    } finally {
+      rmSync(p);
+      await wsr.store.init();
+    }
+  });
+
+  it("autonomy: solo never auto-approves a feature", async () => {
+    const { WorkspaceOps } = await import("./ops.js");
+    const wsr = ctx.workspaces.get("ws")!;
+    const store = wsr.store;
+    const ops = new WorkspaceOps(wsr, ctx.sessions);
+    const human = { kind: "human" as const, session: "human", machine: "test" };
+    const { ids } = await store.createItems([{ type: "task", title: "known work" }], human);
+    const [base] = ids;
+    await ops.approve(base);
+    const agent = ctx.sessions.hello("solo-feat-agent");
+    wsr.ws.config.autonomy = "solo";
+    try {
+      // even shaped like a follow-up (bug domain + found_by of known work)
+      // a feature lands draft — the human approves delivery records
+      const p = await ops.propose(
+        [{ type: "feature", title: "feat", domains: ["bug"], found_by: [base] }],
+        agent,
+      );
+      expect(p.ready).toEqual([]);
+      expect(store.idx.get(p.ids[0])!.meta.status).toBe("draft");
+      // a light-authored feature: an ok vet still leaves it for the human
+      const lite = ctx.sessions.hello("lite-feat", { tier: "light" });
+      const lp = await ops.propose(
+        [{ type: "feature", title: "lite feat", domains: ["teamengage"] }],
+        lite,
+      );
+      const heavy = ctx.sessions.hello("heavy-feat", { tier: "heavy" });
+      const v = await ops.vet(lp.ids[0], heavy, "ok");
+      expect(v.approved).toBe(false);
+      expect(store.idx.get(lp.ids[0])!.meta.status).toBe("draft");
+    } finally {
+      wsr.ws.config.autonomy = "strict";
+    }
+  });
+
   it("an existing epic names a feature — set, clear, and the type rules hold", async () => {
     const { WorkspaceOps } = await import("./ops.js");
     const wsr = ctx.workspaces.get("ws")!;

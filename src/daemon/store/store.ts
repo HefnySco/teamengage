@@ -423,6 +423,22 @@ export class PlansStore {
         if (d.type === "feature" && d.parent) {
           throw new ValidationError(`item ${at} '${d.title}': a feature may not have a parent`);
         }
+        // a feature is a delivery record (DESIGN §15): Summary + Simple say
+        // what the customer gets — the work-order fields belong to the plans
+        // that deliver it, so propose refuses them (older files keep loading)
+        if (d.type === "feature") {
+          const workOrder = [
+            d.depends_on?.length ? "depends_on" : "",
+            d.touches?.length ? "touches" : "",
+            d.acceptance?.length ? "acceptance" : "",
+            d.checks?.length ? "checks" : "",
+          ].filter(Boolean);
+          if (workOrder.length) {
+            throw new ValidationError(
+              `item ${at} '${d.title}': a feature is a delivery record, not a work order — it may not carry ${workOrder.join(", ")}`,
+            );
+          }
+        }
         const project = d.project;
         const prefix = project
           ? this.ws.config.projects[project]?.prefix

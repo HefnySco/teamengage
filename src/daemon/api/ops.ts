@@ -2243,7 +2243,8 @@ export class WorkspaceOps {
       verdict,
       note,
     });
-    if (verdict === "ok" && this.wsr.ws.config.autonomy === "solo") {
+    // a feature is a delivery record — the human approves it (DESIGN §15)
+    if (verdict === "ok" && this.wsr.ws.config.autonomy === "solo" && it.meta.type !== "feature") {
       await this.store.perform(id, r.meta.version, this.daemonActor(), { type: "approve_plan" });
       await this.store.annotate(id, {
         heading: "Log",
@@ -2637,7 +2638,8 @@ export class WorkspaceOps {
       this.actorFor(actor),
     );
     // autonomy: solo — an agent's follow-up/fix of known work needs no
-    // approve: it lands ready. Epics and free-standing items stay drafts.
+    // approve: it lands ready. Epics, free-standing items and features
+    // (delivery records — the human approves them, DESIGN §15) stay drafts.
     let ready: string[] = [];
     if (this.wsr.ws.config.autonomy === "solo" && actor !== "human") {
       const knownRef = (ref: string) => {
@@ -2654,7 +2656,8 @@ export class WorkspaceOps {
           !it ||
           it.meta.type === "epic" ||
           it.meta.type === "idea" ||
-          it.meta.type === "discussion"
+          it.meta.type === "discussion" ||
+          it.meta.type === "feature"
         )
           continue;
         if (it.meta.authored_tier === "light") continue; // a stronger session vets it first

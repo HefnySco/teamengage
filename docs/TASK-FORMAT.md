@@ -12,6 +12,7 @@ this page and that code must agree.
 |---|---|---|
 | Task (also bug, spike, review, wish) | `TASK-<NN>-<slug>.md` | the project folder (`projects.<p>.path`, default the project name) |
 | Epic | `PHASE-<NN>-<slug>.md` (existing `*-MEGAPLAN.md` files stay valid) | same |
+| Feature | `FE-<NN>-<slug>.md` | same |
 | Idea | `IDEA-<NN>-<slug>.md` | same |
 | Discussion | `DISC-<NN>-<slug>.md` | same |
 | Discussion transcript | `<same name>.transcript.md` | next to its discussion |
@@ -81,6 +82,17 @@ words used consistently. See the WRITING rules in `te agents-md`.
 An **idea** file is lighter: `# Title`, an optional `**Relates:**` line,
 `## Summary`, `## Notes` — no `**Depends on:**`, `**Parent:**`,
 `**Touches:**` or `## Acceptance`. It is a source document, not work.
+
+A **feature** file is a delivery record, not a work order (DESIGN §15):
+it describes the result the customer gets. `# Title`, an optional
+`**Relates:**` line (the `IDEA-` documents it came from), `## Summary`,
+`## Simple`, `## Artifacts`, `## Notes` — no `**Depends on:**`,
+`**Parent:**`, `**Touches:**`, `## Acceptance` or `## Checks`. `propose`
+refuses a feature draft that carries `depends_on`, `touches`,
+`acceptance` or `checks` — the error names the rule. A feature file
+written in the older shape still loads; the extra lines and sections are
+inert text. Under `autonomy: solo` a feature is never auto-approved —
+the human decides what the delivery record says.
 
 A **discussion** file saves a chat between the human and an agent (a
 planning or review chat). It is a source document like an idea: it is never

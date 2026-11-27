@@ -84,6 +84,47 @@ describe("task template", () => {
     expect(task).toContain("**Depends on:** nothing\n**Relates:** GL-0003, GL-0004\n**Touches:** TBD\n");
   });
 
+  it("features are delivery records — Summary + Simple, no work-order fields", () => {
+    // propose refuses these fields on a feature (store.createItems); the
+    // renderer drops them too so a feature file never shows a work order
+    const body = renderTaskBody({
+      id: "FE-0001",
+      type: "feature",
+      title: "Mesh failover",
+      summary: "the customer gets failover between comm servers",
+      simple: "if one server stops, another takes over",
+      relates: ["IDEA-0001"],
+      depends_on: ["GL-0001"],
+      parent: "GL-0009",
+      touches: ["repo: src/**"],
+      acceptance: ["failover works"],
+      checks: [{ name: "x", repo: "r", run: "true" }],
+    });
+    expect(body).toBe(
+      [
+        "# Mesh failover",
+        "",
+        "**Relates:** IDEA-0001",
+        "",
+        "## Summary",
+        "the customer gets failover between comm servers",
+        "",
+        "## Simple",
+        "if one server stops, another takes over",
+        "",
+        "## Artifacts",
+        "",
+        "## Notes",
+        "",
+      ].join("\n"),
+    );
+    const bare = renderTaskBody({ id: "FE-0002", type: "feature", title: "Bare" });
+    expect(bare).not.toContain("**Depends on:**");
+    expect(bare).not.toContain("**Touches:**");
+    expect(bare).not.toContain("## Acceptance");
+    expect(bare).not.toContain("## Checks");
+  });
+
   it("discussions carry the distilled layer's ten sections, no work fields", () => {
     const body = renderTaskBody({
       id: "GL-0006",
@@ -220,6 +261,7 @@ describe("file naming", () => {
     expect(filePrefix("epic")).toBe("PHASE");
     expect(filePrefix("idea")).toBe("IDEA");
     expect(filePrefix("discussion")).toBe("DISC");
+    expect(filePrefix("feature")).toBe("FE");
     expect(filePrefix("bug")).toBe("TASK");
     expect(taskFileName("TASK", 7, "Fix it")).toBe("TASK-07-fix-it.md");
     expect(taskFileName("TASK", 123, "Fix it")).toBe("TASK-123-fix-it.md");

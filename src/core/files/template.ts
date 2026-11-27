@@ -53,17 +53,20 @@ export const DISCUSSION_SECTIONS = [
 export function renderTaskBody(d: TaskDraft): string {
   const idea = d.type === "idea";
   const discussion = d.type === "discussion";
-  // ideas and discussions are source documents — no deps/touches/acceptance
-  const source = idea || discussion;
+  // a feature is a delivery record (DESIGN §15): Summary + Simple, never a work order
+  const feature = d.type === "feature";
+  // ideas and discussions are source documents, a feature is a delivery
+  // record — none of them carries deps/touches/acceptance/checks
+  const record = idea || discussion || feature;
   const block: string[] = [];
-  if (!source) {
+  if (!record) {
     const deps = d.depends_on?.length ? d.depends_on.join(", ") : "nothing";
     block.push(`**Depends on:** ${deps}`);
     if (d.parent) block.push(`**Parent:** ${d.parent}`);
   }
   if (d.relates?.length) block.push(`**Relates:** ${d.relates.join(", ")}`);
   if (d.found_by?.length) block.push(`**Found by:** ${d.found_by.join(", ")}`);
-  if (!source) block.push(`**Touches:** ${d.touches?.length ? d.touches.join("; ") : "TBD"}`);
+  if (!record) block.push(`**Touches:** ${d.touches?.length ? d.touches.join("; ") : "TBD"}`);
   const acceptance = d.acceptance?.length
     ? d.acceptance.map((a) => `- [ ] ${a.replace(/^-\s*(\[[ x]\]\s*)?/i, "")}`)
     : ["- [ ] TBD — the human or the planner fills this in before approval"];
@@ -79,9 +82,9 @@ export function renderTaskBody(d: TaskDraft): string {
     ...(discussion
       ? DISCUSSION_SECTIONS.flatMap((h) => [`## ${h}`, (d.sections?.[h] ?? "").trim(), ""])
       : []),
-    // an idea is a source document — no acceptance checklist
-    ...(source ? [] : ["## Acceptance", ...acceptance, ""]),
-    ...(source || !checks ? [] : ["## Checks", checks]),
+    // records are not work orders — no acceptance checklist, no checks
+    ...(record ? [] : ["## Acceptance", ...acceptance, ""]),
+    ...(record || !checks ? [] : ["## Checks", checks]),
     "## Artifacts",
     "",
     "## Notes",

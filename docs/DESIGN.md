@@ -1230,6 +1230,15 @@ Rules:
 - **A feature may not have a `parent`** — features are a flat delivery
   grouping, not a hierarchy. (If a need for grouping appears later,
   a `feature_group` can come then.)
+- **The file is a delivery record, not a work order** — `## Summary` and
+  `## Simple` only: no `**Depends on:**`, `**Touches:**`,
+  `## Acceptance` or `## Checks`, and `propose` refuses a feature draft
+  that carries `depends_on`, `touches`, `acceptance` or `checks` (the
+  work-order fields belong to the plans that deliver it). Feature files
+  written in the older shape keep loading — the extra sections are inert.
+- **Never auto-approved.** Under `autonomy: solo` a feature stays a
+  draft until the human approves it — the customer-facing record is the
+  human's call.
 
 ### 15.2 How a plan names a feature
 
