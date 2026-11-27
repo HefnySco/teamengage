@@ -57,6 +57,7 @@
   },
   "files": [
     "dist",
+    "src/packs",
     "web/dist",
     "web/index.html",
     "web/favicon.svg",

@@ -1,0 +1,172 @@
+# The teamengage pack (TE-0268 / B1): the rules the kernel carries
+# hard-coded today — node types, stored statuses on the SE-0073 five-phase
+# lifecycle, the transition table with its actor gates, the flags and the
+# item fields — exactly as src/core/state/machine.ts and
+# src/core/model/item.ts have them now. The daemon loads and validates
+# this pack at start; nothing reads the rules from it yet.
+# src/core/pack/pack.test.ts fails on any drift from the code.
+name: teamengage
+version: "0.1.0"
+
+# SE-0073: the fixed lifecycle. Every type uses a subset of these phases;
+# a phase may hold more than one named status (hold/waiting sit on
+# ready/in_progress as flags). closed keeps the reason in closed_as —
+# dropped is a stored status; archived is a view flag on the node;
+# deleted does not exist here.
+phases: [draft, ready, in_progress, in_review, done, closed]
+
+# Stored statuses (item.ts Status). `blocked` and `turn` are derived,
+# never stored. hold = pauses (parked — next/claim skip it, a held plan
+# pauses its subtree); waiting = awaiting (an open question, the human's
+# turn). Flags on the phase, not phases themselves.
+statuses:
+  - {id: draft,       phase: draft}
+  - {id: ready,       phase: ready}
+  - {id: hold,        phase: ready,       flag: pauses}
+  - {id: in_progress, phase: in_progress}
+  - {id: waiting,     phase: in_progress, flag: awaiting}
+  - {id: in_review,   phase: in_review}
+  - {id: done,        phase: done,   terminal: true}
+  - {id: dropped,     phase: closed, terminal: true, closed_as: dropped}
+
+# Whose move it is — derived from the status (turnOf in item.ts). The
+# terminal statuses read "agent" only because the rule has no third value;
+# nothing acts on a finished item.
+turn:
+  human: [draft, hold, in_review, waiting]
+  agent: [ready, in_progress, done, dropped]
+
+actors: [agent, human, daemon]
+
+# Node types (item.ts ItemType). claimable: an actor may take it — claim
+# refuses epics (plans), ideas/discussions (sources) and features
+# (deliveries). source: a captured document — never worked, derives done
+# when every live referrer finished.
+types:
+  - {id: epic,       claimable: false, note: a plan — its state derives from its parts}
+  - {id: task,       claimable: true}
+  - {id: bug,        claimable: true}
+  - {id: wish,       claimable: true}
+  - {id: spike,      claimable: true}
+  - {id: review,     claimable: true}
+  - {id: idea,       claimable: false, source: true}
+  - {id: feature,    claimable: false, note: a delivery — claimed through its plans' tasks}
+  - {id: discussion, claimable: false, source: true}
+
+# The transition table (machine.ts apply()). Each entry: the action, the
+# from-statuses (`any` | `non_terminal` | `terminal` | list | {not}),
+# the target (absent = no status move; a list = every reachable target),
+# the actor gate (`by`), named preconditions (`when`) and the node types
+# it applies to (`types`, absent = all).
+transitions:
+  - {action: propose,           from: [draft],                by: any}
+  - {action: approve_plan,      from: [draft],   to: ready,   by: human_or_daemon}
+  # a live claim is never taken over — takeover needs the issues verdict
+  # on this machine, or a holder that can't act here
+  - {action: claim,             from: [ready],   to: in_progress, by: agent_or_human, when: [deps_done, unclaimed], types: [task, bug, wish, spike, review]}
+  - {action: claim,             from: [in_review], to: in_progress, by: agent, when: [deps_done, takeover_flagged, attempts_left], types: [task, bug, wish, spike, review]}
+  - {action: claim,             from: [in_progress], to: in_progress, by: agent, when: [deps_done, takeover_dead_holder, attempts_left], types: [task, bug, wish, spike, review]}
+  - {action: release,           from: [in_progress, waiting], to: ready, by: holder_or_daemon}
+  - {action: log,               from: [in_progress],          by: holder}
+  - {action: ask,               from: [in_progress], to: waiting, by: holder}
+  - {action: ask,               from: [in_progress], to: in_progress, by: holder, when: [peer_question]}
+  - {action: answer_peer,       from: any,                    by: any, when: [open_peer_question]}
+  - {action: peer_timeout,      from: any,       to: waiting, by: human_or_daemon, when: [open_peer_question]}
+  - {action: answer,            from: [waiting], to: in_progress, by: human}
+  # the question belongs to the item, not the holder — a non-waiting item
+  # with an open question is answered without a status move
+  - {action: answer,            from: {not: [waiting, done, dropped]}, by: human, when: [open_question]}
+  - {action: record_decision,   from: non_terminal,           by: human}
+  - {action: change_answer,     from: non_terminal,           by: human}
+  - {action: process_decision,  from: any,                    by: human}
+  - {action: submit,            from: [in_progress], to: in_review, by: holder}
+  # an ok verdict leaves the item in review; issues sends it back —
+  # in_progress to a live holder, ready when the holder can't act or
+  # outgrew the tier, hold when the attempts ran out
+  - {action: review,            from: [in_review], to: [in_review], by: peer_reviewer, when: [verdict_ok]}
+  - {action: review,            from: [in_review], to: [in_progress, ready, hold, in_review], by: reviewer_or_human, when: [verdict_issues]}
+  - {action: withdraw,          from: [in_review], to: in_progress, by: holder}
+  - {action: handoff,           from: [in_progress], to: [ready, hold], by: holder_agent}
+  - {action: vet,               from: [draft],                by: agent, when: [tiered_draft]}
+  - {action: set_tier,          from: non_terminal,           by: human}
+  - {action: accept,            from: [in_review], to: done,  by: human_or_daemon}
+  - {action: reject,            from: [in_review], to: [in_progress, ready], by: human}
+  - {action: reject,            from: [ready],   to: draft,   by: human}
+  - {action: merge_conflict,    from: [in_review], to: in_progress, by: human_or_daemon}
+  - {action: flag_drop,         from: non_terminal,           by: agent}
+  - {action: unflag_drop,       from: any,                    by: human, when: [drop_flagged]}
+  - {action: drop,              from: non_terminal, to: dropped, by: human}
+  - {action: complete,          from: {not: [done]}, to: done, by: human}
+  - {action: hold,              from: [draft, ready, in_review], to: hold, by: human}
+  - {action: unhold,            from: [hold],    to: ready,   by: human}
+  - {action: to_draft,          from: [ready, hold, done], to: draft, by: human}
+  - {action: archive,           from: any,                    by: human_or_daemon, when: [unclaimed, not_archived]}
+  - {action: unarchive,         from: any,                    by: human, when: [archived]}
+  - {action: star,              from: any,                    by: human, when: [not_same_star_color]}
+  - {action: unstar,            from: any,                    by: human, when: [starred]}
+  - {action: dispatch_block,    from: non_terminal,           by: agent_holder_or_human_daemon}
+  - {action: dispatch_unblock,  from: any,                    by: human_or_daemon, when: [dispatch_blocked]}
+  - {action: dispatch_push,     from: non_terminal,           by: human_or_daemon}
+  - {action: dispatch_unpush,   from: any,                    by: human_or_daemon, when: [dispatch_pushed]}
+  - {action: dispatch_reset,    from: non_terminal,           by: human_or_daemon}
+  - {action: plan_auto_done,    from: non_terminal, to: done, by: daemon, types: [epic]}
+  - {action: source_auto_done,  from: non_terminal, to: done, by: daemon, types: [idea, discussion]}
+  - {action: source_ready,      from: [draft],   to: ready,   by: any, types: [idea, discussion]}
+  - {action: undrop,            from: [dropped], to: draft,   by: human}
+  - {action: drop_orphan_claim, from: terminal,               by: daemon, when: [claimed]}
+
+# The item frontmatter (item.ts ItemMeta). Unknown keys are preserved
+# (fields_passthrough) — never rejected, never lost on rewrite.
+fields:
+  id:               {kind: string}
+  type:             {kind: enum, values_ref: types}
+  title:            {kind: string}
+  status:           {kind: enum, values_ref: statuses, default: draft}
+  project:          {kind: string, optional: true}
+  domains:          {kind: array, items: string, default: []}
+  targets:          {kind: array, items: ref, default: []}
+  depends_on:       {kind: array, items: ref, default: []}
+  parent:           {kind: ref, optional: true}
+  feature:          {kind: ref, optional: true}
+  relates:          {kind: array, items: ref, default: []}
+  found_by:         {kind: array, items: ref, optional: true}
+  priority:         {kind: int, min: 1, max: 5, default: 2}
+  version:          {kind: int, min: 1, default: 1}
+  created:          {kind: date, optional: true}
+  updated:          {kind: date, optional: true}
+  legacy_id:        {kind: string, optional: true}
+  imported_from:    {kind: string, optional: true}
+  source:           {kind: string, optional: true}
+  simple_source:    {kind: string, optional: true}
+  question:         {kind: object, optional: true}
+  peer_answer:      {kind: object, optional: true}
+  ai_review:        {kind: object, optional: true}
+  findings:         {kind: array, items: object, optional: true}
+  unblocks_on:      {kind: enum, values: [review, done], optional: true}
+  archived:         {kind: boolean, optional: true}
+  archived_at:      {kind: string, optional: true}
+  finished_at:      {kind: string, optional: true}
+  tier:             {kind: enum, values: [light, standard, heavy], optional: true}
+  attempts:         {kind: int, min: 0, optional: true}
+  dispatch_blocked: {kind: object, optional: true}
+  dispatch_push:    {kind: object, optional: true}
+  submitted_model:  {kind: string, optional: true}
+  authored_tier:    {kind: enum, values: [light, standard, heavy], optional: true}
+  vetted_by:        {kind: string, optional: true}
+  drop_request:     {kind: object, optional: true}
+  star_color:       {kind: enum, values: [yellow, red, green, blue], optional: true}
+  auto_accept_off:  {kind: boolean, optional: true}
+  unverified_reason: {kind: string, optional: true}
+  starred_at:       {kind: string, optional: true}
+fields_passthrough: true
+
+# SE-0073 record streams — the append-only facts a node carries. The
+# event log is one stream per machine merged by its timestamp; the rest
+# live on the item file and beside it.
+records:
+  - {id: event,    note: "transition facts — ts, machine, actor, action, from, to"}
+  - {id: log,      note: "note lines on the item body"}
+  - {id: review,   note: "peer verdicts and findings in ## Review"}
+  - {id: handoff,  note: "a holder's stuck report in ## Handoff"}
+  - {id: verify,   note: "te verify results — verify/<ID>.yaml"}
+  - {id: decision, note: "the human's answers — decisions/*.md"}

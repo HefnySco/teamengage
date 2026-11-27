@@ -1,0 +1,169 @@
+import { z } from "zod";
+
+/**
+ * The pack schema (TE-0268 / B1): the shape of src/packs/teamengage/pack.yaml
+ * on the SE-0073 model — node types, the five-phase lifecycle, stored
+ * statuses, the transition table with actor gates, flags and typed fields.
+ * Written new for the kernel; no file here is copied from strategy-engage.
+ */
+
+/**
+ * The fixed lifecycle (SE-0073): every pack maps its statuses onto a subset
+ * of these phases. `closed` is the one phase for dropped/archived/deleted —
+ * the status keeps the reason in `closed_as`.
+ */
+export const KERNEL_PHASES = [
+  "draft",
+  "ready",
+  "in_progress",
+  "in_review",
+  "done",
+  "closed",
+] as const;
+export type KernelPhase = (typeof KERNEL_PHASES)[number];
+
+/** Flag annotations a status may carry — flags on a phase, never phases. */
+export const STATUS_FLAGS = ["pauses", "awaiting"] as const;
+
+/**
+ * Actor gates the transition table may name — who may fire the action.
+ * `holder*` gates need the item's claim (an agent must be the holder; a
+ * human needs only that a claim exists); `peer_reviewer` is an agent that
+ * is not the holder; `reviewer_or_human` adds the human's send-back.
+ */
+export const GATES = [
+  "any",
+  "human",
+  "agent",
+  "daemon",
+  "human_or_daemon",
+  "agent_or_human",
+  "holder",
+  "holder_or_daemon",
+  "holder_agent",
+  "agent_holder_or_human_daemon",
+  "peer_reviewer",
+  "reviewer_or_human",
+] as const;
+export type Gate = (typeof GATES)[number];
+
+/**
+ * Named preconditions a transition may require beyond the status and the
+ * actor — context the state machine reads (a claim, an open question, a
+ * flag, the verdict on the action). The pack test maps each name to the
+ * fixture that satisfies it.
+ */
+export const CONDITIONS = [
+  "deps_done",
+  "unclaimed",
+  "claimed",
+  "takeover_flagged",
+  "takeover_dead_holder",
+  "attempts_left",
+  "peer_question",
+  "open_question",
+  "open_peer_question",
+  "tiered_draft",
+  "verdict_ok",
+  "verdict_issues",
+  "drop_flagged",
+  "not_archived",
+  "archived",
+  "starred",
+  "not_same_star_color",
+  "dispatch_blocked",
+  "dispatch_pushed",
+] as const;
+export type Condition = (typeof CONDITIONS)[number];
+
+const StatusName = z.string().min(1);
+
+const StatusSpec = z.object({
+  id: StatusName,
+  /** the SE-0073 phase this stored status belongs to */
+  phase: z.string().min(1),
+  flag: z.enum(STATUS_FLAGS).optional(),
+  terminal: z.boolean().optional(),
+  /** closed-phase statuses keep the reason: dropped | archived | deleted */
+  closed_as: z.string().optional(),
+});
+
+/** `any` | `non_terminal` | `terminal` | [list] | {not: [list]} */
+const FromSpec = z.union([
+  z.literal("any"),
+  z.literal("non_terminal"),
+  z.literal("terminal"),
+  z.array(StatusName).min(1),
+  z.object({ not: z.array(StatusName).min(1) }),
+]);
+
+const TransitionSpec = z.object({
+  action: z.string().min(1),
+  from: FromSpec,
+  /** absent = the status is untouched; a list = every reachable target */
+  to: z.union([StatusName, z.array(StatusName).min(1)]).optional(),
+  by: z.enum(GATES),
+  when: z.array(z.enum(CONDITIONS)).optional(),
+  /** when set, only these node types take this path */
+  types: z.array(z.string().min(1)).optional(),
+  note: z.string().optional(),
+});
+
+const TypeSpec = z.object({
+  id: z.string().min(1),
+  /** an actor may take it — claim leads to in_progress */
+  claimable: z.boolean().optional(),
+  /** a captured document — never claimed, derives done from its referrers */
+  source: z.boolean().optional(),
+  note: z.string().optional(),
+});
+
+const FieldSpec = z.object({
+  kind: z.enum([
+    "string",
+    "int",
+    "number",
+    "boolean",
+    "enum",
+    "array",
+    "object",
+    "ref",
+    "date",
+  ]),
+  optional: z.boolean().optional(),
+  values: z.array(z.string()).optional(),
+  /** enum whose members are the pack's own types or statuses */
+  values_ref: z.enum(["types", "statuses"]).optional(),
+  items: z.enum(["string", "ref", "object"]).optional(),
+  min: z.number().optional(),
+  max: z.number().optional(),
+  default: z.unknown().optional(),
+  note: z.string().optional(),
+});
+
+const RecordSpec = z.object({
+  id: z.string().min(1),
+  note: z.string().optional(),
+});
+
+export const PackSpec = z.object({
+  name: z.string().min(1),
+  version: z.string().min(1),
+  phases: z.array(z.string().min(1)).min(1),
+  statuses: z.array(StatusSpec).min(1),
+  /** whose move it is — derived from the status (turnOf) */
+  turn: z.object({
+    human: z.array(StatusName),
+    agent: z.array(StatusName),
+  }),
+  actors: z.array(z.enum(["agent", "human", "daemon"])).min(1),
+  types: z.array(TypeSpec).min(1),
+  transitions: z.array(TransitionSpec).min(1),
+  fields: z.record(FieldSpec),
+  /** unknown frontmatter keys are preserved — never rejected, never lost */
+  fields_passthrough: z.boolean().optional(),
+  records: z.array(RecordSpec).optional(),
+});
+export type PackSpec = z.infer<typeof PackSpec>;
+export type PackTransition = PackSpec["transitions"][number];
+export type PackFrom = PackTransition["from"];

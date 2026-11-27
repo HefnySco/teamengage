@@ -28,6 +28,7 @@ import { parseDuration } from "../core/model/workspace.js";
 import { reconcile, pushPlansAuto } from "./sync/sync.js";
 import { WorkspaceOps } from "./api/ops.js";
 import { fireNotify, notifyKind } from "./effects/notify.js";
+import { loadPack, type Pack } from "../core/pack/index.js";
 
 
 /** Default agent-facing port — a stable URL for `GET /agent`. */
@@ -172,6 +173,21 @@ async function main(): Promise<number | undefined> {
     process.stdout.write(`teamengaged already running at http://127.0.0.1:${already.port}\n`);
     return 0;
   }
+
+  // TE-0268 (B1): load and validate the kernel's pack at start — the rules
+  // described on the SE-0073 model. No module reads them from it yet, but
+  // a missing or invalid pack is fatal.
+  let pack: Pack;
+  try {
+    pack = loadPack();
+  } catch (e) {
+    process.stderr.write(`teamengaged: ${(e as Error).message}\n`);
+    return 1;
+  }
+  process.stdout.write(
+    `teamengaged: pack ${pack.name} v${pack.version} loaded ` +
+      `(${pack.statusIds.length} statuses, ${pack.transitions.length} transitions)\n`,
+  );
 
   const ctx: DaemonCtx = {
     home: home ?? homedir(),
