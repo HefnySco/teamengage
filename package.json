@@ -24,6 +24,7 @@
     "build:web": "esbuild web/app.js --bundle --format=esm --splitting --outdir=web/dist --minify",
     "deploy": "npm ci && npm run build && npm link",
     "fake-workspace": "node --experimental-strip-types scripts/fake-workspace.ts",
+    "test:e2e": "TEAMENGAGE_HOME=\"$(mktemp -d)/home\" node --experimental-strip-types test/e2e/run.ts",
     "daemon": "node dist/daemon/main.js",
     "autorun": "bash scripts/service.sh install",
     "restart": "bash scripts/service.sh restart",

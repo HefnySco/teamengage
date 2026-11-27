@@ -1,0 +1,1108 @@
+## files
+=== .teamengage/.gitignore
+*.tmp
+worktrees/
+=== .teamengage/claims/FA-0003.yaml
+item: FA-0003
+holder: fake-coder@fakebox#xxxx
+actor: agent
+machine: fakebox
+targets:
+  - "@fake_repo:src/**"
+claimed_at: <TS>
+last_seen: <TS>
+tier: heavy
+paths: {}
+=== .teamengage/claims/FA-0005.yaml
+item: FA-0005
+holder: fake-coder@fakebox#xxxx
+actor: agent
+machine: fakebox
+targets:
+  - "@fake_repo:docs/**"
+claimed_at: <TS>
+last_seen: <TS>
+tier: standard
+paths: {}
+=== .teamengage/claims/FA-0006.yaml
+item: FA-0006
+holder: fake-coder@fakebox#xxxx
+actor: agent
+machine: fakebox
+targets: []
+claimed_at: <TS>
+last_seen: <TS>
+tier: standard
+paths: {}
+=== .teamengage/claims/FB-0003.yaml
+item: FB-0003
+holder: fake-fixer@fakebox#xxxx
+actor: agent
+machine: fakebox
+targets:
+  - "@fake_repo:lib/**"
+claimed_at: <TS>
+last_seen: <TS>
+tier: light
+paths: {}
+=== .teamengage/decisions/D-0001.md
+---
+id: D-0001
+title: one pass is enough
+version: <V>
+created: <DATE>
+question: Does the flux relay need a second pass, or is one enough?
+item: FA-0006
+decided_by: human
+options: [one pass, two passes]
+---
+
+## Question
+Does the quanta buffer need a second pass, or is one enough?
+
+Options:
+1. one pass
+2. two passes
+
+## Answer
+one pass is enough
+=== .teamengage/decisions/D-0002.md
+---
+id: D-0002
+title: once
+version: <V>
+created: <DATE>
+question: Run the fake relay check once or twice?
+item: FA-0010
+decided_by: human
+options: [once, twice]
+---
+
+## Question
+Run the fake relay check once or twice?
+
+Options:
+1. once
+2. twice
+
+## Answer
+once
+=== .teamengage/items/FA/FA-0001.md
+---
+id: FA-0001
+type: epic
+title: Stabilize the flux relay across the split horizon
+status: ready
+project: alpha
+domains: [flux]
+feature: FB-0001
+priority: 2
+version: <V>
+created: <TS>
+updated: <TS>
+legacy_id: PHASE-01-stabilize-the-flux-relay-across-the-split
+source: alpha/PHASE-01-stabilize-the-flux-relay-across-the-split.md
+---
+## Log
+- <TS> daemon approved plan
+=== .teamengage/items/FA/FA-0002.md
+---
+id: FA-0002
+type: task
+title: Mirror the halo index after a retry
+status: done
+project: alpha
+domains: [flux]
+parent: FA-0001
+priority: 2
+version: <V>
+created: <TS>
+updated: <TS>
+legacy_id: TASK-01-mirror-the-halo-index-after-a-retry
+source: alpha/done/TASK-01-mirror-the-halo-index-after-a-retry.md
+simple_source: alpha/done/TASK-01-mirror-the-halo-index-after-a-retry.simple.md
+finished_at: <TS>
+---
+## Log
+- <TS> daemon approved plan
+- <TS> human accepted
+=== .teamengage/items/FA/FA-0003.md
+---
+id: FA-0003
+type: task
+title: Balance the ember queue at the fold boundary
+status: in_review
+project: alpha
+domains: [flux, halo]
+targets: ["@fake_repo:src/**"]
+depends_on: [FA-0002]
+parent: FA-0001
+priority: 2
+version: <V>
+created: <TS>
+updated: <TS>
+legacy_id: TASK-02-balance-the-ember-queue-at-the-fold-boundary
+source: alpha/TASK-02-balance-the-ember-queue-at-the-fold-boundary.md
+tier: heavy
+submitted_model: fake-heavy-v1
+ai_review:
+  verdict: ok
+  reviewed_by: fake-reviewer@fakebox#xxxx
+  reviewed_at: <TS>
+  reviewer_tier: standard
+  reviewer_model: fake-quick-v1
+  summary: The fake submission covers every acceptance item the reviewer could
+    check. The human keeps the final call.
+  needs_human: true
+  ask_human:
+    problem: the fake drift window change is verified but the box it deploys to is
+      invented
+    recommendation: accept when the fake target looks right to you
+    options:
+      - accept
+      - send back
+findings:
+  [
+    {
+        text: the quanta buffer edge case is noted but not covered — a follow-up may be
+          wanted,
+        where: alpha/TASK-02-balance-the-ember-queue-at-the-fold-boundary.md,
+        severity: should
+      }
+  ]
+---
+## Log
+- <TS> daemon approved plan
+- <TS> fake-coder@fakebox#xxxx claimed
+- <TS> fake-coder@fakebox#xxxx submitted for review
+- <TS> fake-reviewer@fakebox#xxxx ai-reviewed ok (needs the human's call)
+## Evidence
+- provides: fake task output for the flux relay
+- tests: fake check suite — 3/3 passed
+## For the human
+- summary: the fake quanta buffer is verified on cold start
+## Review
+- <TS> fake-reviewer@fakebox#xxxx ok — needs your call — the fake work is verified, the deploy target is invented
+=== .teamengage/items/FA/FA-0004.md
+---
+id: FA-0004
+type: task
+title: Compact the plasma wheel at the fold boundary
+status: ready
+project: alpha
+domains: [halo]
+targets: ["@fake_repo:src/**"]
+depends_on: [FA-0003]
+parent: FA-0001
+relates: [FA-0007]
+priority: 2
+version: <V>
+created: <TS>
+updated: <TS>
+legacy_id: TASK-03-compact-the-plasma-wheel-at-the-fold-boundary
+source: alpha/TASK-03-compact-the-plasma-wheel-at-the-fold-boundary.md
+---
+## Log
+- <TS> daemon approved plan
+=== .teamengage/items/FA/FA-0005.md
+---
+id: FA-0005
+type: spike
+title: Align the halo index after a retry
+status: in_progress
+project: alpha
+domains: [lattice]
+targets: ["@fake_repo:docs/**"]
+priority: 2
+version: <V>
+created: <TS>
+updated: <TS>
+legacy_id: SPIKE-01-align-the-halo-index-after-a-retry
+source: alpha/SPIKE-01-align-the-halo-index-after-a-retry.md
+tier: standard
+---
+## Log
+- <TS> daemon approved plan
+- <TS> fake-coder@fakebox#xxxx claimed
+=== .teamengage/items/FA/FA-0006.md
+---
+id: FA-0006
+type: task
+title: Throttle the nerve probe on the second pass
+status: waiting
+project: alpha
+domains: [quanta]
+depends_on: [FA-0002]
+priority: 2
+version: <V>
+created: <TS>
+updated: <TS>
+legacy_id: TASK-04-throttle-the-nerve-probe-on-the-second-pass
+source: alpha/TASK-04-throttle-the-nerve-probe-on-the-second-pass.md
+question:
+  text: Does the quanta buffer need a second pass, or is one enough?
+  context: The fake cinder gate can run once or twice — invented question for tests.
+  options:
+    - one pass
+    - two passes
+  asked_by: fake-coder@fakebox#xxxx
+  asked_at: <TS>
+---
+## Log
+- <TS> daemon approved plan
+- <TS> fake-coder@fakebox#xxxx claimed
+- <TS> fake-coder@fakebox#xxxx asked the human
+## Question
+Does the quanta buffer need a second pass, or is one enough?
+=== .teamengage/items/FA/FA-0007.md
+---
+id: FA-0007
+type: idea
+title: Balance the flux relay at the fold boundary
+status: draft
+project: alpha
+domains: [halo]
+priority: 2
+version: <V>
+created: <TS>
+updated: <TS>
+legacy_id: IDEA-01-balance-the-flux-relay-at-the-fold-boundary
+source: alpha/IDEA-01-balance-the-flux-relay-at-the-fold-boundary.md
+---
+## Log
+- <TS> daemon approved plan
+=== .teamengage/items/FA/FA-0008.md
+---
+id: FA-0008
+type: task
+title: Align the vault ledger during sync
+status: hold
+project: alpha
+domains: [drift]
+priority: 2
+version: <V>
+created: <TS>
+updated: <TS>
+legacy_id: TASK-05-align-the-vault-ledger-during-sync
+source: alpha/TASK-05-align-the-vault-ledger-during-sync.md
+star_color: yellow
+starred_at: <TS>
+---
+## Log
+- <TS> daemon approved plan
+- <TS> human put the item on hold
+=== .teamengage/items/FA/FA-0009.md
+---
+id: FA-0009
+type: task
+title: Retry the nerve probe during sync
+status: done
+project: alpha
+domains: [ember]
+priority: 2
+version: <V>
+created: <TS>
+updated: <TS>
+legacy_id: TASK-06-retry-the-nerve-probe-during-sync
+source: alpha/done/TASK-06-retry-the-nerve-probe-during-sync.md
+archived: true
+archived_at: <TS>
+finished_at: <TS>
+---
+## Log
+- <TS> daemon approved plan
+- <TS> human accepted
+=== .teamengage/items/FA/FA-0010.md
+---
+id: FA-0010
+type: task
+title: Probe the flux relay boundary
+status: done
+project: alpha
+domains: [flux]
+priority: 2
+version: <V>
+created: <TS>
+updated: <TS>
+source: alpha/TASK-07-probe-the-flux-relay-boundary.md
+ai_review:
+  verdict: ok
+  reviewed_by: e2e-reviewer@e2e#xxxx
+  reviewed_at: <TS>
+  reviewer_model: e2e-reviewer-model
+  summary: The drain assertion is in now — the loop's acceptance items pass.
+tier: standard
+attempts: 1
+submitted_model: e2e-coder-model
+authored_tier: standard
+finished_at: <TS>
+---
+## Log
+- <TS> human approved plan
+- <TS> e2e-coder@e2e#xxxx claimed
+- <TS> e2e-coder@e2e#xxxx harness probing the fake relay
+- <TS> e2e-coder@e2e#xxxx asked: Run the fake relay check once or twice?
+- <TS> human answered → D-0002
+- <TS> e2e-coder@e2e#xxxx submitted for review
+- <TS> e2e-reviewer@e2e#xxxx sent the submission back with issues (attempt 1)
+- <TS> e2e-reviewer@e2e#xxxx ai-reviewed issues
+- <TS> e2e-coder@e2e#xxxx added the drain assertion
+- <TS> e2e-coder@e2e#xxxx submitted for review
+- <TS> e2e-reviewer@e2e#xxxx ai-reviewed ok
+- <TS> human accepted
+## Evidence
+- tests: e2e step asserts
+- tests: e2e step asserts
+## For the human
+- summary: the fake relay probe ran — the harness item went through the work loop
+- summary: the fake relay probe ran — now with the drain assertion the review asked for
+## Review
+- <TS> e2e-reviewer@e2e#xxxx issues — The fake submission misses the drain assertion the acceptance asks for — it goes back for the fix.
+  findings:
+  1. [must] Add the missing drain assertion to the fake check. (the e2e scenario)
+  2. [option] fix and resubmit
+  3. [option] accept anyway
+- <TS> e2e-coder@e2e#xxxx answered findings:
+  1. done — assertion added
+- <TS> e2e-reviewer@e2e#xxxx ok — The drain assertion is in now — the loop's acceptance items pass.
+=== .teamengage/items/FA/FA-0011.md
+---
+id: FA-0011
+type: task
+title: Check the quanta buffer drain
+status: ready
+project: alpha
+domains: [quanta]
+priority: 2
+version: <V>
+created: <TS>
+updated: <TS>
+source: alpha/TASK-08-check-the-quanta-buffer-drain.md
+tier: standard
+submitted_model: e2e-coder-model
+authored_tier: standard
+---
+## Log
+- <TS> human approved plan
+- <TS> e2e-coder@e2e#xxxx claimed
+- <TS> e2e-coder@e2e#xxxx submitted for review
+- <TS> human rejected submission and released the claim: the drain fix is wrong fake_ws
+## For the human
+- summary: the quanta drain check ran — the reject path is exercised next
+=== .teamengage/items/FB/FB-0001.md
+---
+id: FB-0001
+type: feature
+title: Seal the lattice cache at the fold boundary
+status: draft
+project: beta
+domains: [flux, quanta]
+relates: [FA-0007]
+priority: 2
+version: <V>
+created: <TS>
+updated: <TS>
+legacy_id: FE-01-seal-the-lattice-cache-at-the-fold-boundary
+source: beta/FE-01-seal-the-lattice-cache-at-the-fold-boundary.md
+---
+## Log
+- <TS> daemon approved plan
+=== .teamengage/items/FB/FB-0002.md
+---
+id: FB-0002
+type: epic
+title: Retry the plasma wheel after a retry
+status: draft
+project: beta
+domains: [quanta]
+feature: FB-0001
+priority: 2
+version: <V>
+created: <TS>
+updated: <TS>
+legacy_id: PHASE-01-retry-the-plasma-wheel-after-a-retry
+source: beta/PHASE-01-retry-the-plasma-wheel-after-a-retry.md
+---
+## Log
+- <TS> daemon approved plan
+=== .teamengage/items/FB/FB-0003.md
+---
+id: FB-0003
+type: bug
+title: Align the ember queue on the second pass
+status: in_progress
+project: beta
+domains: [drift, bug]
+targets: ["@fake_repo:lib/**"]
+relates: [FB-0004]
+found_by: [FA-0002]
+priority: 2
+version: <V>
+created: <TS>
+updated: <TS>
+legacy_id: BUG-01-align-the-ember-queue-on-the-second-pass
+source: beta/BUG-01-align-the-ember-queue-on-the-second-pass.md
+tier: light
+attempts: 1
+authored_tier: light
+question:
+  text: Which fake plasma wheel should the fix touch first?
+  asked_by: fake-fixer@fakebox#xxxx
+  asked_at: <TS>
+  to: peer
+  peer_tier: light
+---
+## Log
+- <TS> daemon approved plan
+- <TS> fake-fixer@fakebox#xxxx claimed
+=== .teamengage/items/FB/FB-0004.md
+---
+id: FB-0004
+type: discussion
+title: Index the plasma wheel across the split horizon
+status: ready
+project: beta
+domains: [lattice]
+priority: 2
+version: <V>
+created: <TS>
+updated: <TS>
+legacy_id: DISC-01-index-the-plasma-wheel-across-the-split-horizon
+source: beta/DISC-01-index-the-plasma-wheel-across-the-split-horizon.md
+---
+## Log
+- <TS> daemon approved plan
+=== .teamengage/items/FB/FB-0005.md
+---
+id: FB-0005
+type: wish
+title: Throttle the lattice cache on the second pass
+status: draft
+project: beta
+domains: [ember]
+relates: [FB-0004]
+priority: 2
+version: <V>
+created: <TS>
+updated: <TS>
+legacy_id: WISH-01-throttle-the-lattice-cache-on-the-second-pass
+source: beta/WISH-01-throttle-the-lattice-cache-on-the-second-pass.md
+---
+## Log
+- <TS> daemon approved plan
+=== .teamengage/items/FB/FB-0006.md
+---
+id: FB-0006
+type: review
+title: Throttle the cinder gate under load
+status: dropped
+project: beta
+domains: [halo]
+priority: 2
+version: <V>
+created: <TS>
+updated: <TS>
+legacy_id: REVIEW-01-throttle-the-cinder-gate-under-load
+source: beta/dropped/REVIEW-01-throttle-the-cinder-gate-under-load.md
+finished_at: <TS>
+---
+## Log
+- <TS> daemon approved plan
+- <TS> human dropped the item
+=== .teamengage/items/FB/FB-0007.md
+---
+id: FB-0007
+type: spike
+title: Compact the halo index on cold start
+status: done
+project: beta
+domains: [flux]
+priority: 2
+version: <V>
+created: <TS>
+updated: <TS>
+legacy_id: SPIKE-01-compact-the-halo-index-on-cold-start
+source: beta/done/SPIKE-01-compact-the-halo-index-on-cold-start.md
+finished_at: <TS>
+---
+## Log
+- <TS> daemon approved plan
+- <TS> human accepted
+=== .teamengage/items/FB/FB-0008.md
+---
+id: FB-0008
+type: task
+title: Index the flux relay after a retry
+status: hold
+project: beta
+domains: [quanta]
+priority: 2
+version: <V>
+created: <TS>
+updated: <TS>
+legacy_id: TASK-01-index-the-flux-relay-after-a-retry
+source: beta/TASK-01-index-the-flux-relay-after-a-retry.md
+tier: light
+---
+## Log
+- <TS> daemon approved plan
+- <TS> human put on hold (from ready): the e2e run holds it
+=== .teamengage/lessons/flux.md
+# lessons — #flux
+
+- <DATE> fake-coder@fakebox#xxxx — the fake drift window loses its state on restart — write it to the drift window first
+=== .teamengage/ops/jobs/fakebox/fakebox-0001.yaml
+id: fakebox-0001
+machine: fakebox
+playbook: fake-update
+playbook_sha256: <HEX>
+target: fake-box
+kind: run
+status: succeeded
+params:
+  release: ""
+started:
+  ts: <TS>
+  by: human
+cursor: 2
+version: fake-svc 1.0.0
+steps:
+  - id: version-check
+    status: passed
+    exit_code: 0
+    output_tail: |
+      fake-svc 1.0.0
+    started: <TS>
+    ended: <TS>
+  - id: update
+    status: passed
+    exit_code: 0
+    output_tail: |
+      updating fake-svc
+    started: <TS>
+    ended: <TS>
+  - id: confirm
+    status: passed
+    evidence: Confirmed on the fake box — invented evidence.
+    started: <TS>
+    ended: <TS>
+=== .teamengage/verify/FA-0003.yaml
+item: FA-0003
+results:
+  - check: fake build
+    exit_code: 0
+    passed: true
+    commit: <HEX>
+    at: <TS>
+    actor: fake-coder@fakebox#xxxx
+=== .teamengage/workspace.yaml
+name: fake_ws
+prefix: FW
+plans: .teamengage
+sync: manual
+mode: overlay
+autonomy: solo
+commit: false
+review_unblocks: true
+stale_after: 24h
+ignore:
+  - README.md
+domains:
+  flux:
+    description: Fake domain flux — generated test content.
+    color: hsl(0 55% 45%)
+  quanta:
+    description: Fake domain quanta — generated test content.
+    color: hsl(60 55% 45%)
+  halo:
+    description: Fake domain halo — generated test content.
+    color: hsl(120 55% 45%)
+  lattice:
+    description: Fake domain lattice — generated test content.
+    color: hsl(180 55% 45%)
+  drift:
+    description: Fake domain drift — generated test content.
+    color: hsl(240 55% 45%)
+  ember:
+    description: Fake domain ember — generated test content.
+    color: hsl(300 55% 45%)
+targets:
+  fake-box:
+    title: the fake target box
+    service: fake-svc
+    env: test
+    probe: echo "fake-svc 1.0.0"
+resources:
+  fake_repo:
+    kind: folder
+    path: fake_repo
+projects:
+  alpha:
+    prefix: FA
+  beta:
+    prefix: FB
+links: {}
+repos: []
+
+# e2e: keep the daemon's timed sweeps from firing mid-run
+auto_accept_after: "9999h"
+auto_release_after: "0"
+peer_answer_after: "9999h"
+=== README.md
+# Fake workspace
+
+Generated by `npm run fake-workspace`. Every file here is invented test content — no real tasks, no real repos.
+=== alpha/IDEA-01-balance-the-flux-relay-at-the-fold-boundary.md
+---
+te: FA-0007
+---
+# Balance the flux relay at the fold boundary
+
+## Summary
+Balance the flux relay at the fold boundary — fake idea content for tests. The lattice cache keeps the drift window on cold start; nothing here maps to a real system.
+
+## Artifacts
+
+## Notes
+=== alpha/PHASE-01-stabilize-the-flux-relay-across-the-split.md
+---
+te: FA-0001
+---
+# Stabilize the flux relay across the split horizon
+
+**Depends on:** nothing
+**Touches:** TBD
+
+## Summary
+Stabilize the flux relay across the split horizon — fake epic content for tests. The nerve probe keeps the ember queue under load; nothing here maps to a real system.
+
+## Acceptance
+- [ ] the halo index stays stable across the split horizon
+- [ ] the fake check suite passes
+
+## Artifacts
+
+## Notes
+=== alpha/SPIKE-01-align-the-halo-index-after-a-retry.md
+---
+te: FA-0005
+---
+# Align the halo index after a retry
+
+**Depends on:** nothing
+**Touches:** fake_repo: docs/**
+
+## Summary
+Align the halo index after a retry — fake spike content for tests. The vault ledger keeps the flux relay across the split horizon; nothing here maps to a real system.
+
+## Acceptance
+- [ ] the ember queue stays stable at the fold boundary
+- [ ] the fake check suite passes
+
+## Artifacts
+
+## Notes
+=== alpha/TASK-02-balance-the-ember-queue-at-the-fold-boundary.md
+---
+te: FA-0003
+---
+# Balance the ember queue at the fold boundary
+
+**Depends on:** FA-0002
+**Parent:** FA-0001
+**Touches:** fake_repo: src/**
+
+## Summary
+Balance the ember queue at the fold boundary — fake task content for tests. The lattice cache keeps the halo index after a retry; nothing here maps to a real system.
+
+## Acceptance
+- [ ] the cinder gate stays stable at the fold boundary
+- [ ] the fake check suite passes
+
+## Checks
+- name: fake build
+  repo: fake_repo
+  run: echo build ok
+  timeout: 60
+
+## Artifacts
+
+## Notes
+=== alpha/TASK-03-compact-the-plasma-wheel-at-the-fold-boundary.md
+---
+te: FA-0004
+---
+# Compact the plasma wheel at the fold boundary
+
+**Depends on:** FA-0003
+**Parent:** FA-0001
+**Relates:** FA-0007
+**Touches:** fake_repo: src/**
+
+## Summary
+Compact the plasma wheel at the fold boundary — fake task content for tests. The cinder gate keeps the quanta buffer at the fold boundary; nothing here maps to a real system.
+
+## Acceptance
+- [ ] the plasma wheel stays stable after a retry
+- [ ] the fake check suite passes
+
+## Artifacts
+
+## Notes
+=== alpha/TASK-04-throttle-the-nerve-probe-on-the-second-pass.md
+---
+te: FA-0006
+---
+# Throttle the nerve probe on the second pass
+
+**Depends on:** FA-0002
+**Touches:** TBD
+
+## Summary
+Throttle the nerve probe on the second pass — fake task content for tests. The plasma wheel keeps the nerve probe across the split horizon; nothing here maps to a real system.
+
+## Acceptance
+- [ ] the lattice cache stays stable at the fold boundary
+- [ ] the fake check suite passes
+
+## Artifacts
+
+## Notes
+=== alpha/TASK-05-align-the-vault-ledger-during-sync.md
+---
+te: FA-0008
+---
+# Align the vault ledger during sync
+
+**Depends on:** nothing
+**Touches:** TBD
+
+## Summary
+Align the vault ledger during sync — fake task content for tests. The drift window keeps the drift window across the split horizon; nothing here maps to a real system.
+
+## Acceptance
+- [ ] the cinder gate stays stable when the clock slips
+- [ ] the fake check suite passes
+
+## Artifacts
+
+## Notes
+=== alpha/TASK-07-probe-the-flux-relay-boundary.md
+---
+te: FA-0010
+---
+# Probe the flux relay boundary
+
+**Depends on:** nothing
+**Touches:** fake_repo: src/**
+
+## Summary
+Drive the e2e loop on the fake workspace — invented test content, no real system.
+
+## Acceptance
+- [ ] the loop step leaves the item in review
+
+## Artifacts
+
+## Notes
+=== alpha/TASK-08-check-the-quanta-buffer-drain.md
+---
+te: FA-0011
+---
+# Check the quanta buffer drain
+
+**Depends on:** nothing
+**Touches:** fake_repo: src/**
+
+## Summary
+The reject path item — invented test content, no real system.
+
+## Acceptance
+- [ ] a human reject sends it back to ready
+
+## Artifacts
+
+## Notes
+=== alpha/done/TASK-01-mirror-the-halo-index-after-a-retry.md
+---
+te: FA-0002
+---
+# Mirror the halo index after a retry
+
+**Depends on:** nothing
+**Parent:** FA-0001
+**Touches:** TBD
+
+## Summary
+Mirror the halo index after a retry — fake task content for tests. The vault ledger keeps the halo index at the fold boundary; nothing here maps to a real system.
+
+## Acceptance
+- [ ] the nerve probe stays stable when the clock slips
+- [ ] the fake check suite passes
+
+## Artifacts
+
+## Notes
+=== alpha/done/TASK-01-mirror-the-halo-index-after-a-retry.simple.md
+---
+te: FA-0002
+---
+# Mirror the halo index after a retry (simple)
+
+The fake task keeps the nerve probe in one place.
+=== alpha/done/TASK-06-retry-the-nerve-probe-during-sync.md
+---
+te: FA-0009
+---
+# Retry the nerve probe during sync
+
+**Depends on:** nothing
+**Touches:** TBD
+
+## Summary
+Retry the nerve probe during sync — fake task content for tests. The lattice cache keeps the quanta buffer at the fold boundary; nothing here maps to a real system.
+
+## Acceptance
+- [ ] the vault ledger stays stable on the second pass
+- [ ] the fake check suite passes
+
+## Artifacts
+
+## Notes
+=== beta/BUG-01-align-the-ember-queue-on-the-second-pass.md
+---
+te: FB-0003
+---
+# Align the ember queue on the second pass
+
+**Depends on:** nothing
+**Relates:** FB-0004
+**Found by:** FA-0002
+**Touches:** fake_repo: lib/**
+
+## Summary
+Align the ember queue on the second pass — fake bug content for tests. The cinder gate keeps the plasma wheel when the clock slips; nothing here maps to a real system.
+
+## Acceptance
+- [ ] the plasma wheel stays stable under load
+- [ ] the fake check suite passes
+
+## Artifacts
+
+## Notes
+=== beta/DISC-01-index-the-plasma-wheel-across-the-split-horizon.md
+---
+te: FB-0004
+---
+# Index the plasma wheel across the split horizon
+
+## Summary
+Index the plasma wheel across the split horizon — fake discussion content for tests. The ember queue keeps the cinder gate on cold start; nothing here maps to a real system.
+
+## Participants
+- the human
+- fake agent (agent session)
+
+## Context
+Fake context notes — invented for tests.
+
+## Key points
+Fake key points notes — invented for tests.
+
+## Decisions reached
+Fake decisions reached notes — invented for tests.
+
+## Open questions
+Fake open questions notes — invented for tests.
+
+## Guidelines
+Fake guidelines notes — invented for tests.
+
+## Actions
+Fake actions notes — invented for tests.
+
+## Artifacts
+
+## Notes
+=== beta/DISC-01-index-the-plasma-wheel-across-the-split-horizon.transcript.md
+## User
+
+Can the halo index survive a retry?
+
+## Assistant
+
+Yes — the fake ember queue is restart-safe. This transcript is invented test content.
+
+## User
+
+Write it down as a discussion.
+
+## Assistant
+
+Saved — the vault ledger detail lives in the distilled summary.
+=== beta/FE-01-seal-the-lattice-cache-at-the-fold-boundary.md
+---
+te: FB-0001
+---
+# Seal the lattice cache at the fold boundary
+
+**Relates:** FA-0007
+
+## Summary
+Seal the lattice cache at the fold boundary — fake feature content for tests. The nerve probe keeps the lattice cache on cold start; nothing here maps to a real system.
+
+## Simple
+The fake feature keeps the plasma wheel in one place.
+
+## Artifacts
+
+## Notes
+=== beta/PHASE-01-retry-the-plasma-wheel-after-a-retry.md
+---
+te: FB-0002
+---
+# Retry the plasma wheel after a retry
+
+**Depends on:** nothing
+**Touches:** TBD
+
+## Summary
+Retry the plasma wheel after a retry — fake epic content for tests. The cinder gate keeps the nerve probe across the split horizon; nothing here maps to a real system.
+
+## Acceptance
+- [ ] the nerve probe stays stable on the second pass
+- [ ] the fake check suite passes
+
+## Artifacts
+
+## Notes
+=== beta/TASK-01-index-the-flux-relay-after-a-retry.md
+---
+te: FB-0008
+---
+# Index the flux relay after a retry
+
+**Depends on:** nothing
+**Touches:** TBD
+
+## Summary
+Index the flux relay after a retry — fake task content for tests. The ember queue keeps the vault ledger across the split horizon; nothing here maps to a real system.
+
+## Acceptance
+- [ ] the halo index stays stable under load
+- [ ] the fake check suite passes
+
+## Artifacts
+
+## Notes
+=== beta/WISH-01-throttle-the-lattice-cache-on-the-second-pass.md
+---
+te: FB-0005
+---
+# Throttle the lattice cache on the second pass
+
+**Depends on:** nothing
+**Relates:** FB-0004
+**Touches:** TBD
+
+## Summary
+Throttle the lattice cache on the second pass — fake wish content for tests. The ember queue keeps the vault ledger across the split horizon; nothing here maps to a real system.
+
+## Acceptance
+- [ ] the cinder gate stays stable at the fold boundary
+- [ ] the fake check suite passes
+
+## Artifacts
+
+## Notes
+=== beta/done/SPIKE-01-compact-the-halo-index-on-cold-start.md
+---
+te: FB-0007
+---
+# Compact the halo index on cold start
+
+**Depends on:** nothing
+**Touches:** TBD
+
+## Summary
+Compact the halo index on cold start — fake spike content for tests. The flux relay keeps the plasma wheel when the clock slips; nothing here maps to a real system.
+
+## Acceptance
+- [ ] the ember queue stays stable at the fold boundary
+- [ ] the fake check suite passes
+
+## Artifacts
+
+## Notes
+=== beta/dropped/REVIEW-01-throttle-the-cinder-gate-under-load.md
+---
+te: FB-0006
+---
+# Throttle the cinder gate under load
+
+**Depends on:** nothing
+**Touches:** TBD
+
+## Summary
+Throttle the cinder gate under load — fake review content for tests. The nerve probe keeps the vault ledger after a retry; nothing here maps to a real system.
+
+## Acceptance
+- [ ] the ember queue stays stable under load
+- [ ] the fake check suite passes
+
+## Artifacts
+
+## Notes
+=== fake_repo/README.txt
+Fake repo — generated test content, not a real project.
+=== fake_repo/docs/fake-notes.txt
+Fake docs for the fake module.
+=== fake_repo/lib/fake-lib.txt
+Fake lib notes for the fake module.
+=== fake_repo/src/fake_module.ts
+// Fake module — generated test content.
+export const FAKE_VERSION = "1.0.0";
+=== ops/fake-update.playbook.yaml
+name: fake-update
+title: Fake module update
+description: Update the fake module on the fake box — generated test content.
+target: fake-box
+start: agent
+min_tier: light
+params:
+  - name: release
+    required: false
+    default: ""
+steps:
+  - id: version-check
+    kind: check
+    run: echo "fake-svc 1.0.0"
+    expect_exit: 0
+    timeout: 30s
+  - id: update
+    kind: cmd
+    run: echo "updating fake-svc"
+    timeout: 5m
+  - id: confirm
+    kind: gate
+    instruction: Confirm the fake module shows the new version.
+version_from: version-check
+## events
+{"ts":"<TS>","machine":"e2e","actor":"human","item":"FA-0010","action":"approve_plan","from":"draft","to":"ready","seq":1}
+{"ts":"<TS>","machine":"e2e","actor":"human","item":"FA-0011","action":"approve_plan","from":"draft","to":"ready","seq":2}
+{"ts":"<TS>","machine":"e2e","actor":"e2e-coder@e2e#xxxx","session":"e2e-coder@e2e#xxxx","item":"FA-0010","action":"claim","from":"ready","to":"in_progress","seq":3}
+{"ts":"<TS>","machine":"e2e","actor":"e2e-coder@e2e#xxxx","session":"e2e-coder@e2e#xxxx","item":"FA-0010","action":"log","from":"in_progress","to":"in_progress","note":"harness probing the fake relay","seq":4}
+{"ts":"<TS>","machine":"e2e","actor":"e2e-coder@e2e#xxxx","session":"e2e-coder@e2e#xxxx","item":"FA-0010","action":"ask","from":"in_progress","to":"waiting","seq":5}
+{"ts":"<TS>","machine":"e2e","actor":"human","item":"FA-0010","action":"answer","from":"waiting","to":"in_progress","seq":6}
+{"ts":"<TS>","machine":"e2e","actor":"e2e-coder@e2e#xxxx","session":"e2e-coder@e2e#xxxx","item":"FA-0010","action":"submit","from":"in_progress","to":"in_review","data":{"model":"e2e-coder-model"},"seq":7}
+{"ts":"<TS>","machine":"e2e","actor":"e2e-reviewer@e2e#xxxx","session":"e2e-reviewer@e2e#xxxx","item":"FA-0010","action":"review","from":"in_review","to":"in_progress","note":"issues","data":{"model":"e2e-reviewer-model"},"seq":8}
+{"ts":"<TS>","machine":"e2e","actor":"e2e-coder@e2e#xxxx","session":"e2e-coder@e2e#xxxx","item":"FA-0010","action":"log","from":"in_progress","to":"in_progress","note":"added the drain assertion","seq":9}
+{"ts":"<TS>","machine":"e2e","actor":"e2e-coder@e2e#xxxx","session":"e2e-coder@e2e#xxxx","item":"FA-0010","action":"submit","from":"in_progress","to":"in_review","data":{"model":"e2e-coder-model"},"seq":10}
+{"ts":"<TS>","machine":"e2e","actor":"e2e-reviewer@e2e#xxxx","session":"e2e-reviewer@e2e#xxxx","item":"FA-0010","action":"review","from":"in_review","to":"in_review","note":"ok","data":{"model":"e2e-reviewer-model"},"seq":11}
+{"ts":"<TS>","machine":"e2e","actor":"human","item":"FA-0010","action":"accept","from":"in_review","to":"done","seq":12}
+{"ts":"<TS>","machine":"e2e","actor":"e2e-coder@e2e#xxxx","session":"e2e-coder@e2e#xxxx","item":"FA-0011","action":"claim","from":"ready","to":"in_progress","seq":13}
+{"ts":"<TS>","machine":"e2e","actor":"e2e-coder@e2e#xxxx","session":"e2e-coder@e2e#xxxx","item":"FA-0011","action":"submit","from":"in_progress","to":"in_review","data":{"model":"e2e-coder-model"},"seq":14}
+{"ts":"<TS>","machine":"e2e","actor":"human","item":"FA-0011","action":"reject","from":"in_review","to":"ready","note":"the drain fix is wrong fake_ws","seq":15}
+{"ts":"<TS>","machine":"e2e","actor":"human","item":"FB-0008","action":"hold","from":"ready","to":"hold","note":"the e2e run holds it","seq":16}
+## remote
+refs/heads/main <HEX>

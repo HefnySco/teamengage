@@ -1,0 +1,114 @@
+$ fake-workspace --out ws --seed 7 --size small
+fake workspace written to <SCRATCH>/ws — seed 7, size small, 17 items, 52 files
+
+$ git init + remote add origin remote.git + push -u origin main
+daemon up on http://127.0.0.1:<PORT> (pid <PID>)
+$ POST /agent/hello {agent:e2e-coder}
+token <TOK>
+session e2e-coder@e2e#xxxx on e2e tier standard model e2e-coder-model
+workspace fake_ws items:17 ready:4
+held on fakebox: FA-0003 by fake-coder@fakebox#xxxx since <TS>
+held on fakebox: FA-0005 by fake-coder@fakebox#xxxx since <TS>
+held on fakebox: FA-0006 by fake-coder@fakebox#xxxx since <TS>
+held on fakebox: FB-0003 by fake-fixer@fakebox#xxxx since <TS>
+rules: claim before code · new tasks only via propose · never edit te: lines or .teamengage/, never move files to done/ · task-file edits additive + log · never push · scope is the human's — wider work → propose a dependent task (or edit, once the human moved it to draft) · stale or wrong task → flag_drop, the human decides · ask, don't guess · review only others' submissions, never your own · all text for the human in STE (ASD-STE100)
+tiers: declare yours at hello (light|standard|heavy) · you can't claim an item above your tier · stuck (same error twice, no progress)? STOP and handoff with problem/tried/state/next — a fresh session continues from your note · every issues verdict or handoff is an attempt; after escalate_after attempts the item's tier goes up, at max_attempts it waits for the human
+role: declare yours at hello (planner|coder|reviewer|ops) — next then picks for it: reviewer → in_review items you did not submit, planner → ready sources nothing references yet + light-authored drafts to vet, coder/ops → ready items; no role → next as usual
+autonomy: solo — a follow-up you propose with depends_on an existing task lands ready (no approve wait); a bug whose found_by names an existing item lands ready too (reference only — no ordering); an ok peer review is auto-accepted after a delay unless the human acts (a reviewer's needs_human flag keeps it the human's call); key tasks, drop/delete and pushing stay the human's
+
+$ POST /agent/hello {agent:e2e-reviewer}
+token <TOK>
+session e2e-reviewer@e2e#xxxx on e2e role reviewer model e2e-reviewer-model
+workspace fake_ws items:17 ready:4
+held on fakebox: FA-0003 by fake-coder@fakebox#xxxx since <TS>
+held on fakebox: FA-0005 by fake-coder@fakebox#xxxx since <TS>
+held on fakebox: FA-0006 by fake-coder@fakebox#xxxx since <TS>
+held on fakebox: FB-0003 by fake-fixer@fakebox#xxxx since <TS>
+rules: claim before code · new tasks only via propose · never edit te: lines or .teamengage/, never move files to done/ · task-file edits additive + log · never push · scope is the human's — wider work → propose a dependent task (or edit, once the human moved it to draft) · stale or wrong task → flag_drop, the human decides · ask, don't guess · review only others' submissions, never your own · all text for the human in STE (ASD-STE100)
+tiers: declare yours at hello (light|standard|heavy) · you can't claim an item above your tier · stuck (same error twice, no progress)? STOP and handoff with problem/tried/state/next — a fresh session continues from your note · every issues verdict or handoff is an attempt; after escalate_after attempts the item's tier goes up, at max_attempts it waits for the human
+role: declare yours at hello (planner|coder|reviewer|ops) — next then picks for it: reviewer → in_review items you did not submit, planner → ready sources nothing references yet + light-authored drafts to vet, coder/ops → ready items; no role → next as usual
+autonomy: solo — a follow-up you propose with depends_on an existing task lands ready (no approve wait); a bug whose found_by names an existing item lands ready too (reference only — no ordering); an ok peer review is auto-accepted after a delay unless the human acts (a reviewer's needs_human flag keeps it the human's call); key tasks, drop/delete and pushing stay the human's
+
+$ POST /agent/propose
+proposed FA-0010 → alpha/TASK-07-probe-the-flux-relay-boundary.md
+proposed FA-0011 → alpha/TASK-08-check-the-quanta-buffer-drain.md
+
+$ te approve FA-0010 FA-0011 --ws fake_ws
+FA-0010 → ready
+FA-0011 → ready
+
+$ POST /agent/claim/FA-0010
+claimed FA-0010 v3 holder=e2e-coder@e2e#xxxx
+warn: FA-0004 touches fake_repo: src/**; FA-0011 touches fake_repo: src/**
+
+$ POST /agent/log/FA-0010
+logged FA-0010
+
+$ POST /agent/ask/FA-0010
+waiting FA-0010: human's turn
+
+$ te answer FA-0010 once --ws fake_ws
+FA-0010 → in_progress
+
+$ POST /agent/submit/FA-0010
+in_review FA-0010
+warn: no commits listed — name the commit(s) the work made
+
+$ POST /agent/review/FA-0010 verdict=issues
+reviewed FA-0010: issues — sent back to the holder, claim kept
+
+$ POST /agent/submit/FA-0010 (resubmit)
+in_review FA-0010
+warn: no commits listed — name the commit(s) the work made
+this task needed 1 attempt(s) — leave a lesson for the next agent: lesson {domain, text} or repo_context {repo, section, text}
+
+$ POST /agent/review/FA-0010 verdict=ok
+reviewed FA-0010: ok
+
+$ te accept FA-0010 --ws fake_ws
+FA-0010 → done
+
+$ POST /agent/claim/FA-0011
+claimed FA-0011 v3 holder=e2e-coder@e2e#xxxx
+warn: FA-0004 touches fake_repo: src/**
+
+$ POST /agent/submit/FA-0011
+in_review FA-0011
+warn: no commits listed — name the commit(s) the work made
+
+$ te reject FA-0011 "the drain fix is wrong" --release --ws fake_ws
+FA-0011 → ready
+
+$ te hold FB-0008 "the e2e run holds it" --ws fake_ws
+FB-0008 → hold
+
+$ te drop FB-0005 "superseded by the fake plan" --ws fake_ws
+FB-0005 → dropped
+
+$ te archive FA-0010 --ws fake_ws
+FA-0010 → done
+
+$ te sync --ws fake_ws -m "e2e sync"
+plans: committed 8, pushed (origin)
+
+remote main now at <HEX>
+$ POST /agent/ops_start {playbook:fake-update}
+started e2e-0001 running fake-update on fake-box — step 0/3
+
+$ te ops exec e2e-0001 --ws fake_ws
+fake-svc 1.0.0
+updating fake-svc
+job e2e-0001 waits on gate step 'confirm'
+Confirm the fake module shows the new version.
+approve it with: te ops approve e2e-0001
+
+$ te ops approve e2e-0001 --ws fake_ws
+e2e-0001: approved — succeeded
+
+$ te ops status e2e-0001 --ws fake_ws
+e2e-0001  fake-update on fake-box  succeeded  cursor 3  version fake-svc 1.0.0
+  ✓ version-check: passed (exit 0)
+  ✓ update: passed (exit 0)
+  ✓ confirm: passed
+
+daemon stopped
