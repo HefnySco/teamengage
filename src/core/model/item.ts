@@ -318,6 +318,13 @@ const ITEM_META_OBJECT = z
      * an ok review on it records needs_human, so it is never auto-accepted */
     unverified_reason: z.string().optional(),
     starred_at: z.string().optional(),
+    /** the resource nodes this work needs — the pack's allocating relation
+     * field (TE-0273 / B6); a live claim on the item allocates capacity on
+     * each node named here */
+    uses: z.array(ItemRef).optional(),
+    /** the resource node's admission limit — max concurrent allocations;
+     * absent = 1 (exclusive) */
+    capacity: z.number().int().min(1).optional(),
   });
 
 /**

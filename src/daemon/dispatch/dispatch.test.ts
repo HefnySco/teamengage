@@ -41,6 +41,8 @@ interface SeedItem {
   domains?: string[];
   tier?: string;
   submittedModel?: string;
+  uses?: string[];
+  capacity?: number;
   aiReview?: { verdict: "ok" | "issues"; summary: string; note?: string };
 }
 
@@ -72,12 +74,14 @@ async function makeWs(
     const domainsYaml = item.domains?.length ? `domains: [${item.domains.join(", ")}]\n` : "";
     const tierYaml = item.tier ? `tier: ${item.tier}\n` : "";
     const modelYaml = item.submittedModel ? `submitted_model: ${item.submittedModel}\n` : "";
+    const usesYaml = item.uses?.length ? `uses: [${item.uses.join(", ")}]\n` : "";
+    const capacityYaml = item.capacity ? `capacity: ${item.capacity}\n` : "";
     const reviewYaml = item.aiReview
       ? `ai_review:\n  verdict: ${item.aiReview.verdict}\n  summary: "${item.aiReview.summary}"\n${item.aiReview.note ? `  note: "${item.aiReview.note}"\n` : ""}  reviewed_by: rev@test#1111\n  reviewed_at: "2026-11-23T00:00:00.000Z"\n`
       : "";
     writeFileSync(
       join(plans, "items", prefix, `${item.id}.md`),
-      `---\nid: ${item.id}\ntype: ${item.type ?? "task"}\ntitle: ${item.id}\nstatus: ${item.status ?? "ready"}\n${parentYaml}${domainsYaml}${tierYaml}${modelYaml}${reviewYaml}version: 1\n---\n\n## Summary\nx\n`,
+      `---\nid: ${item.id}\ntype: ${item.type ?? "task"}\ntitle: ${item.id}\nstatus: ${item.status ?? "ready"}\n${parentYaml}${domainsYaml}${tierYaml}${modelYaml}${usesYaml}${capacityYaml}${reviewYaml}version: 1\n---\n\n## Summary\nx\n`,
     );
   }
   execFileSync("git", ["init", "-b", "main"], { cwd: plans });
@@ -2161,5 +2165,46 @@ describe("blank filter — no admission without criteria", () => {
     d.tick();
     await untilEvent("dispatch_start", 1);
     expect(events.filter((e) => e.kind === "dispatch_start")).toHaveLength(1);
+  });
+});
+
+describe("resource admission (TE-0273 / B6)", () => {
+  it("a claim on work using a full resource is refused — the refusal names the resource, the rule and the holder", async () => {
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 2\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
+      [
+        { id: "RS-0001", type: "resource", status: "ready" },
+        { id: "WS-0001", status: "ready", uses: ["RS-0001"] },
+        { id: "WS-0002", status: "ready", uses: ["RS-0001"] },
+        { id: "WS-0003", status: "ready" },
+      ],
+    );
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+
+    const holder = sessions.hello("first-claimer");
+    await ops.claim("WS-0001", holder); // the only slot on RS-0001
+
+    // the manual claim runs the same admission — refusal names all three
+    const second = sessions.hello("second-claimer");
+    await expect(ops.claim("WS-0002", second)).rejects.toThrow(/RS-0001/);
+    await expect(ops.claim("WS-0002", second)).rejects.toThrow(/capacity 1/);
+    await expect(ops.claim("WS-0002", second)).rejects.toThrow(/WS-0001/);
+
+    const d = dispatcher(wsr);
+    d.tick();
+    const st = d.status();
+    // the refused pick's row carries the same reason; the resource node is
+    // never a work pick itself
+    const refused = st.matched.find((c) => c.id === "WS-0002");
+    expect(refused?.admission?.ok).toBe(false);
+    expect(refused?.admission?.reasons.join(" ")).toMatch(/RS-0001/);
+    expect(refused?.admission?.reasons.join(" ")).toMatch(/capacity 1/);
+    expect(st.matched.map((c) => c.id)).not.toContain("RS-0001");
+    expect(st.running.map((r) => r.id)).toEqual(["WS-0003"]);
+
+    // releasing the allocation admits the next claim and the next pick
+    await ops.release("WS-0001", holder, "done with rpi5");
+    await ops.claim("WS-0002", second);
+    expect(ops.index.get("RS-0001")!.allocations).toEqual(["WS-0002"]);
   });
 });

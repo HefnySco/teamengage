@@ -104,6 +104,10 @@ export interface AdmissionContext {
   reviewerModels?: (string | undefined)[];
   /** machine.yaml run.exclude_domains — domains this machine never runs, every mode (TE-0248) */
   excludeDomains?: string[];
+  /** TE-0273 / B6: shared-resource admission — the same rule the claim gate
+   *  runs, injected by the daemon (the kernel selector stays pack-free). A
+   *  refusal names the resource, its holder and the capacity rule. */
+  resourceCheck?: (id: string) => { ok: boolean; reason?: string };
 }
 
 export interface Admission {
@@ -238,6 +242,14 @@ export function admit(item: RunItem, mode: Mode, ctx: AdmissionContext): Admissi
       }
       break;
     }
+  }
+  // TE-0273 / B6: shared-resource admission — a full resource refuses the
+  // pick with the same reason the claim gate reports. Modes re-claiming
+  // the item itself (fix, resume, takeover, review of its own claim) are
+  // never refused: the caller excludes the item's own slot.
+  if (ctx.resourceCheck) {
+    const res = ctx.resourceCheck(item.id);
+    if (!res.ok) failed.push(res.reason ?? "resource at capacity");
   }
   return { ok: failed.length === 0, reasons: failed.length ? failed : passed };
 }

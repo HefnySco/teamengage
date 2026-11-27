@@ -744,4 +744,32 @@ describe("validatePack", () => {
     );
     expect(() => validatePack(r, "test.yaml")).toThrow(/no turn list/);
   });
+
+  it("rejects an allocating relation carrying another edge property (TE-0273)", () => {
+    const r = raw();
+    const uses = (r.relations as Array<Record<string, unknown>>).find((x) => x.id === "uses")!;
+    uses.blocks = { satisfied_by: ["done"] };
+    expect(() => validatePack(r, "test.yaml")).toThrow(/allocates/);
+  });
+
+  it("rejects an allocating relation naming a non-reusable type (TE-0273)", () => {
+    const r = raw();
+    const uses = (r.relations as Array<Record<string, unknown>>).find((x) => x.id === "uses")!;
+    uses.to = ["task"];
+    expect(() => validatePack(r, "test.yaml")).toThrow(/non-reusable/);
+  });
+
+  it("rejects an allocating relation reading an undeclared capacity field (TE-0273)", () => {
+    const r = raw();
+    const uses = (r.relations as Array<Record<string, unknown>>).find((x) => x.id === "uses")!;
+    uses.allocates = { capacity: "nowhere" };
+    expect(() => validatePack(r, "test.yaml")).toThrow(/undeclared field 'nowhere'/);
+  });
+
+  it("rejects an allocating relation whose capacity field is not numeric (TE-0273)", () => {
+    const r = raw();
+    const uses = (r.relations as Array<Record<string, unknown>>).find((x) => x.id === "uses")!;
+    uses.allocates = { capacity: "title" };
+    expect(() => validatePack(r, "test.yaml")).toThrow(/not int or number/);
+  });
 });

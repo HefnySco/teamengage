@@ -39,12 +39,23 @@ The guarded folders — code that must stay generic:
 - **`turn`** — which actor side each status belongs to (`turnOf`).
 - **`actors`** — `agent | human | daemon`.
 - **`types`** — node types with `claimable`, `container`, `source`,
-  `problem` flags and the refusal `note` an unclaimable type's claim throws.
+  `problem`, `reusable` flags and the refusal `note` an unclaimable type's
+  claim throws. `reusable` marks a shared resource node (TE-0273 / B6):
+  never claimed itself, never ready work.
 - **`relations`** — the declared edges (`field`, `to`, `child`, `acyclic`,
   `rolls_up`, `pauses`, `blocks` with `satisfied_by` + `early`, `effect:
-  none` + `derives`). The kernel picks them by property — `soleRelation`,
-  `relationFields`, `metaRefs`/`metaRef` in `model/refs.ts` are the only
-  place a relation resolves to its stored field.
+  none` + `derives`, `allocates` with `capacity`). The kernel picks them
+  by property — `soleRelation`, `relationFields`, `metaRefs`/`metaRef` in
+  `model/refs.ts` are the only place a relation resolves to its stored
+  field. An `allocates` edge turns live claims into capacity allocations:
+  a claim on a node naming a `reusable` target through the edge consumes
+  one slot; the target's named `capacity` field holds the max (absent =
+  exclusive), and `Index.resourceAdmission` is the single refusal the
+  claim gate and the dispatcher both report. The slot lives only in the
+  derived `allocations` list — release, withdraw, accept, reject and
+  handoff already delete the claim, which frees it. Capacity, serial
+  numbers, reachability and machine capability stay node frontmatter
+  (config data), never kernel logic.
 - **`transitions`** — the action table: `from`/`to` status specs, actor
   gate (`by`, drawn from `GATES`), named preconditions (`when`, drawn from
   `CONDITIONS`), optional `types` restriction.

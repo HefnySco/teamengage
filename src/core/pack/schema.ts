@@ -134,6 +134,9 @@ const TypeSpec = z.object({
   container: z.boolean().optional(),
   /** a problem item — the found_here roll-up counts it (a domain naming it counts too) */
   problem: z.boolean().optional(),
+  /** a shared resource node (TE-0273 / B6) — never claimed itself; a live
+   *  claim naming it through an allocating relation consumes capacity on it */
+  reusable: z.boolean().optional(),
   note: z.string().optional(),
 });
 
@@ -177,6 +180,11 @@ const RelationSpec = z.object({
   effect: z.literal("none").optional(),
   /** the derived facet this edge feeds — an IndexedItem field */
   derives: z.enum(DERIVED_FACETS).optional(),
+  /** an allocating edge (TE-0273 / B6): a live claim on a node naming the
+   *  target through this relation consumes capacity on it. `capacity`
+   *  names the target node's field holding the max concurrent allocations
+   *  — config data on the node; a node without it admits one (exclusive). */
+  allocates: z.object({ capacity: z.string().min(1) }).optional(),
 });
 
 const FieldSpec = z.object({

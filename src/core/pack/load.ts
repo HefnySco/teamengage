@@ -130,6 +130,25 @@ export function validatePack(raw: unknown, path: string): Pack {
     if (r.derives && r.effect !== "none") {
       fail(path, `relation '${r.id}' feeds derived facet '${r.derives}' but is not effect: none`);
     }
+    if (r.allocates) {
+      if (r.child || r.acyclic || r.rolls_up || r.pauses || r.blocks || r.effect || r.derives) {
+        fail(path, `relation '${r.id}' allocates — it takes no other edge property`);
+      }
+      if (!(r.to ?? []).length) {
+        fail(path, `relation '${r.id}' allocates but names no target type (to:)`);
+      }
+      for (const ty of r.to ?? []) {
+        if (!pack.types.find((t) => t.id === ty)?.reusable) {
+          fail(path, `relation '${r.id}' allocates non-reusable type '${ty}'`);
+        }
+      }
+      const cf = pack.fields[r.allocates.capacity];
+      if (!cf) {
+        fail(path, `relation '${r.id}' reads capacity from undeclared field '${r.allocates.capacity}'`);
+      } else if (cf.kind !== "int" && cf.kind !== "number") {
+        fail(path, `relation '${r.id}' capacity field '${r.allocates.capacity}' is not int or number`);
+      }
+    }
   }
 
   for (const t of pack.transitions) {
@@ -174,6 +193,28 @@ export function validatePack(raw: unknown, path: string): Pack {
   }
 
   return { ...pack, statusIds, terminal };
+}
+
+/** Type ids marked reusable — shared resource nodes (TE-0273 / B6). */
+export function reusableTypes(pack: Pack): Set<string> {
+  return new Set(pack.types.filter((t) => t.reusable).map((t) => t.id));
+}
+
+/** The relations declared allocating — `{field, capacity}` per relation (TE-0273 / B6). */
+export function allocatingRelations(pack: Pack): Array<{ field: string; capacity: string }> {
+  return (pack.relations ?? [])
+    .filter((r) => r.allocates)
+    .map((r) => ({ field: r.field, capacity: r.allocates!.capacity }));
+}
+
+/** Capacity a reusable node admits — its configured field, default 1 (exclusive). */
+export function capacityOf(pack: Pack, meta: object): number {
+  const rec = meta as Record<string, unknown>;
+  for (const rel of allocatingRelations(pack)) {
+    const v = rec[rel.capacity];
+    if (typeof v === "number" && Number.isInteger(v) && v > 0) return v;
+  }
+  return 1;
 }
 
 /**

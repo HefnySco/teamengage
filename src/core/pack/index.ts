@@ -17,11 +17,14 @@ export {
 } from "./schema.js";
 export {
   PackError,
+  allocatingRelations,
+  capacityOf,
   expandFrom,
   expandTo,
   loadPack,
   packCandidates,
   resolvePackPath,
+  reusableTypes,
   validatePack,
   statusSpec,
   phaseOf,

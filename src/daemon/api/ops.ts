@@ -1766,7 +1766,7 @@ export class WorkspaceOps {
     claim.targets = it.meta.targets;
     claim.paths = await plannedPaths(this.wsr.ws, id, it.meta.targets);
     const roots = resourceRoots(this.wsr.ws);
-    const overlapCheck = this.overlapGuard(it.meta.targets, roots, id);
+    const overlapCheck = this.overlapGuard(it.meta, roots, id);
     const r = await this.store.perform(
       id,
       it.meta.version,
@@ -1847,9 +1847,9 @@ export class WorkspaceOps {
     }
   }
 
-  /** Overlap check that runs inside the store's serialized write queue. */
+  /** Overlap and resource-admission checks that run inside the store's serialized write queue. */
   private overlapGuard(
-    targets: string[],
+    meta: ItemMeta,
     roots = resourceRoots(this.wsr.ws),
     except_item?: string,
   ) {
@@ -1857,7 +1857,7 @@ export class WorkspaceOps {
       for (const c of this.index.claims.values()) {
         if (c.conflicted) continue;
         if (c.item === except_item) continue; // an item's own claim can't conflict with it (takeover)
-        const o = targetsOverlap(targets, c.targets, roots);
+        const o = targetsOverlap(meta.targets, c.targets, roots);
         if (o.overlap) {
           throw new ClaimRefusedError(
             `target ${o.via?.[0]} overlaps claim on ${c.item} held by ${c.holder} on ${c.machine} — release on ${c.machine} or by the human here`,
@@ -1866,6 +1866,11 @@ export class WorkspaceOps {
             o.via?.[0],
           );
         }
+      }
+      // TE-0273 / B6: a live claim on the named resource leaves no free slot
+      const admission = this.index.resourceAdmission(meta, except_item);
+      if (!admission.ok) {
+        throw new ClaimRefusedError(admission.reason ?? "resource at capacity");
       }
     };
   }
@@ -4469,7 +4474,7 @@ export class WorkspaceOps {
       { type: "claim", claim },
       // a human claim locks paths against agents — it must not trample a
       // live agent claim either
-      { guard: this.overlapGuard(it.meta.targets, undefined, id) },
+      { guard: this.overlapGuard(it.meta, undefined, id) },
     );
     try {
       const { resumed } = await setupWork(this.wsr.ws, id, claim, this.home);

@@ -5,7 +5,7 @@ import { parseItemFile, parseMarkdown } from "../files/markdown.js";
 import { parseClaimFile } from "../claims/claims.js";
 import { DecisionMeta, PACK, type Artifact, type Check, type ItemMeta, type Section, type Status, type Turn, turnOf } from "../model/index.js";
 import { metaRef, metaRefs, relationFields, soleRelation } from "../model/refs.js";
-import { flagOf, phaseOf, phaseStatus, typeSpec } from "../pack/index.js";
+import { flagOf, phaseOf, phaseStatus, typeSpec, capacityOf } from "../pack/index.js";
 import { parseItemRef, compareIds } from "../address/refs.js";
 import type { Claim } from "../model/claim.js";
 
@@ -26,6 +26,10 @@ const CHILD_FIELDS = relationFields(PACK, (r) => r.child !== undefined);
 const SOURCE_EDGE = soleRelation(PACK, "source-state", (r) => r.derives === "idea_state");
 const ORIGIN_EDGE = soleRelation(PACK, "problem-origin", (r) => r.derives === "found_here");
 const DELIVERY_EDGE = soleRelation(PACK, "delivery", (r) => r.derives === "feature_plans");
+// the ItemMeta fields named by the pack's allocating relations (TE-0273 /
+// B6) — a live claim on a node naming a resource through one of these
+// fields consumes one capacity slot on the resource
+const ALLOC_FIELDS = relationFields(PACK, (r) => r.allocates !== undefined);
 // the unflagged status id on each kernel phase — how a state is named
 // without a status literal
 const DRAFT_S = phaseStatus(PACK, "draft");
@@ -38,6 +42,7 @@ const FLIGHT_PHASES = new Set(["in_progress", "in_review"]);
 const isContainer = (type: string) => typeSpec(PACK, type)?.container === true;
 const isSource = (type: string) => typeSpec(PACK, type)?.source === true;
 const isProblemType = (type: string) => typeSpec(PACK, type)?.problem === true;
+const isReusable = (type: string) => typeSpec(PACK, type)?.reusable === true;
 
 /** An item plus everything derived from the graph around it (DESIGN §5). */
 /**
@@ -134,6 +139,9 @@ export interface IndexedItem {
   blocks: string[];
   /** derived: items naming this node on a child edge */
   children: string[];
+  /** reusable nodes only: ids of the claimed items allocating capacity on
+   * this node through an allocating edge (TE-0273 / B6) */
+  allocations: string[];
   /** status ready ∧ not blocked ∧ not claimed */
   ready: boolean;
   turn: Turn;
@@ -236,6 +244,7 @@ export class Index {
               paused: false,
               blocks: [],
               children: [],
+              allocations: [],
               found_here: [],
               ready: false,
               turn: "agent",
@@ -305,6 +314,7 @@ export class Index {
       paused: false,
       blocks: [],
       children: [],
+      allocations: [],
       found_here: [],
       ready: false,
       turn: "agent",
@@ -336,6 +346,24 @@ export class Index {
   private derive(): void {
     // attach claims
     for (const it of this.items.values()) it.claim = this.claims.get(it.meta.id);
+    // allocations (TE-0273 / B6): a live claim on a node naming a reusable
+    // resource through an allocating edge consumes one capacity slot on it
+    for (const it of this.items.values()) it.allocations = [];
+    for (const it of this.items.values()) {
+      if (!it.claim || it.claim.conflicted) continue;
+      for (const f of ALLOC_FIELDS) {
+        for (const ref of metaRefs(it.meta, f)) {
+          try {
+            const p = parseItemRef(ref);
+            if (p.workspace) continue; // resources are local nodes
+            const node = this.items.get(p.id);
+            if (node && isReusable(node.meta.type)) node.allocations.push(it.meta.id);
+          } catch {
+            /* bad ref → validator finding */
+          }
+        }
+      }
+    }
     // reverse of the blocking edge + the child-edge fields
     for (const it of this.items.values()) {
       it.blocks = [];
@@ -415,7 +443,12 @@ export class Index {
       }
       it.turn = turnOf(it.meta.status);
       it.ready =
-        it.meta.status === READY_S && !it.meta.archived && !it.blocked && !it.claim && !it.paused;
+        it.meta.status === READY_S &&
+        !it.meta.archived &&
+        !it.blocked &&
+        !it.claim &&
+        !it.paused &&
+        !isReusable(it.meta.type); // a resource node is capacity, never work
     }
     // plan lifecycle for containers (children are already built above)
     for (const it of this.items.values()) {
@@ -680,6 +713,42 @@ export class Index {
       if (!finished) return false;
     }
     return true;
+  }
+
+  /**
+   * The shared resource-admission rule (TE-0273 / B6): a claim on work that
+   * names reusable resource nodes through an allocating edge is admitted
+   * only when every named node has a free capacity slot. `except_item` is
+   * the claimant's own id — its existing allocation is not counted against
+   * it (takeover / re-claim). The refusal names the resource, the rule and
+   * the items holding its slots — manual claim and dispatch both report it.
+   */
+  resourceAdmission(meta: ItemMeta, except_item?: string): { ok: boolean; reason?: string } {
+    for (const f of ALLOC_FIELDS) {
+      for (const ref of metaRefs(meta, f)) {
+        let id: string;
+        try {
+          const p = parseItemRef(ref);
+          if (p.workspace) continue; // a foreign resource admits on its own machine
+          id = p.id;
+        } catch {
+          continue; // bad ref → validator finding, not a refusal
+        }
+        const node = this.items.get(id);
+        if (!node || !isReusable(node.meta.type)) continue;
+        const capacity = capacityOf(PACK, node.meta);
+        const held = node.allocations.filter((a) => a !== except_item);
+        if (held.length >= capacity) {
+          const heldBy = held.map((a) => `${a} (${this.claims.get(a)?.holder ?? "unknown holder"})`);
+          const title = node.meta.title && node.meta.title !== id ? ` "${node.meta.title}"` : "";
+          return {
+            ok: false,
+            reason: `resource ${id}${title} at capacity ${capacity} — held by ${heldBy.join(", ")}`,
+          };
+        }
+      }
+    }
+    return { ok: true };
   }
 
   /** Ready items, best first: priority asc, then oldest created. */

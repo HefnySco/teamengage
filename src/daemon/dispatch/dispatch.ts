@@ -793,7 +793,11 @@ export class Dispatcher {
   }
 
   /** TE-0208: the live state admit() needs — rebuilt per tick, never cached. */
-  private admissionCtx(resolved: ResolvedCommands, now: number): AdmissionContext {
+  private admissionCtx(
+    resolved: ResolvedCommands,
+    now: number,
+    ops: WorkspaceOps,
+  ): AdmissionContext {
     return {
       machine: this.wsr.store.machine,
       now,
@@ -807,6 +811,12 @@ export class Dispatcher {
       reviewModels: this.wsr.ws.config.review_models,
       reviewerModels: resolved.reviewers.map((entry) => commandModel(entry.command)),
       excludeDomains: resolved.excludeDomains,
+      // TE-0273 / B6: the same admission the claim gate runs — the item's
+      // own allocation never counts against it (except_item)
+      resourceCheck: (id) => {
+        const it = ops.index.get(id);
+        return it ? ops.index.resourceAdmission(it.meta, id) : { ok: true };
+      },
     };
   }
 
@@ -821,7 +831,7 @@ export class Dispatcher {
       concurrency: this.maxIssues,
       fix_rounds: resolved.fixRounds,
     });
-    const admission = this.admissionCtx(resolved, Date.now());
+    const admission = this.admissionCtx(resolved, Date.now(), ops);
     const blockedIds = new Set(items.filter((i) => i.dispatch_blocked).map((i) => i.id));
     // TE-0236: pushed-but-unclaimed items — the queue flags awaiting a claim
     const pushedIds = new Set(
@@ -1005,7 +1015,7 @@ export class Dispatcher {
       pendingClaim: this.pendingClaim,
       started: 0,
     };
-    const admission = this.admissionCtx(resolved, Date.now());
+    const admission = this.admissionCtx(resolved, Date.now(), ops);
 
     while (this.enabled && onlineIds.size < this.maxIssues) {
       const pick = pickNext(
