@@ -12,6 +12,22 @@ import type { WorkspaceRuntime } from "../server/context.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/**
+ * spawn() returns before exec lands — /proc/<pid>/cmdline can still read
+ * empty when a fake scan reaches it. Wait for it so the cmdline check
+ * against configured agent names does not race the child.
+ */
+const waitProcArgv = async (pid: number): Promise<void> => {
+  for (let i = 0; i < 100; i++) {
+    try {
+      if (readFileSync(`/proc/${pid}/cmdline`).length > 0) return;
+    } catch {
+      /* not up yet */
+    }
+    await sleep(10);
+  }
+};
+
 let home: string;
 let sessions: SessionRegistry;
 const events: Array<{ kind: string; data: Record<string, unknown> }> = [];
@@ -1447,11 +1463,14 @@ describe("a dispatch-minted session carries the spawned child's pid (TE-0218)", 
 });
 
 describe("te discover: reattach orphaned agent processes (TE-0219)", () => {
-  const markedChild = (env: Record<string, string>) =>
-    spawn("bash", ["-c", "sleep 30"], { env: { ...process.env, ...env } });
+  const markedChild = async (env: Record<string, string>) => {
+    const c = spawn("bash", ["-c", "sleep 30"], { env: { ...process.env, ...env } });
+    await waitProcArgv(c.pid!);
+    return c;
+  };
 
   it("scanProcesses finds a spawned child's TE_* markers in /proc", async () => {
-    const child = markedChild({
+    const child = await markedChild({
       TE_ITEM: "WS-0001",
       TE_MODE: "work",
       TE_ROLE: "coder",
@@ -1483,7 +1502,7 @@ describe("te discover: reattach orphaned agent processes (TE-0219)", () => {
     await ops.claim("WS-0001", gone.session);
     sessions.disconnect(gone.session.id);
 
-    const child = markedChild({
+    const child = await markedChild({
       TE_ITEM: "WS-0001",
       TE_MODE: "work",
       TE_ROLE: "coder",
@@ -1564,10 +1583,10 @@ describe("te discover: reattach orphaned agent processes (TE-0219)", () => {
     await ops.claim("WS-0001", live); // a live claim — the proc must not take it
 
     const plain = spawn("bash", ["-c", "sleep 30"]);
-    const rootA = markedChild({ TE_ITEM: "WS-0001", TE_SESSION: "tok-a" });
-    const rootB = markedChild({ TE_ITEM: "WS-0002", TE_SESSION: "tok-b" });
-    const twin = markedChild({ TE_ITEM: "WS-0002", TE_SESSION: "tok-b2" });
-    const other = markedChild({ TE_ITEM: "WS-0099" });
+    const rootA = await markedChild({ TE_ITEM: "WS-0001", TE_SESSION: "tok-a" });
+    const rootB = await markedChild({ TE_ITEM: "WS-0002", TE_SESSION: "tok-b" });
+    const twin = await markedChild({ TE_ITEM: "WS-0002", TE_SESSION: "tok-b2" });
+    const other = await markedChild({ TE_ITEM: "WS-0099" });
     const deadPid = 4_194_303; // past the usual pid_max — never alive
     const d = dispatcher(wsr);
     try {
@@ -1615,7 +1634,11 @@ describe("te discover: reattach orphaned agent processes (TE-0219)", () => {
     await ops.claim("WS-0001", gone.session);
     sessions.disconnect(gone.session.id);
 
-    const rev = markedChild({ TE_ITEM: "WS-0001", TE_MODE: "review", TE_ROLE: "reviewer" });
+    const rev = await markedChild({
+      TE_ITEM: "WS-0001",
+      TE_MODE: "review",
+      TE_ROLE: "reviewer",
+    });
     const d = dispatcher(wsr);
     try {
       const report = await d.discoverOrphans({
@@ -1638,8 +1661,11 @@ describe("te discover: reattach orphaned agent processes (TE-0219)", () => {
 });
 
 describe("discover trusts only real agent processes, stop kills the marked tree (TE-0238)", () => {
-  const markedHelper = (env: Record<string, string>, cmd = "sleep 30") =>
-    spawn("bash", ["-c", cmd], { env: { ...process.env, ...env } });
+  const markedHelper = async (env: Record<string, string>, cmd = "sleep 30") => {
+    const c = spawn("bash", ["-c", cmd], { env: { ...process.env, ...env } });
+    await waitProcArgv(c.pid!);
+    return c;
+  };
   const alive = (pid: number) => {
     try {
       process.kill(pid, 0);
@@ -1663,7 +1689,7 @@ describe("discover trusts only real agent processes, stop kills the marked tree 
       [{ id: "WS-0001", status: "ready" }],
     );
     // the GL-0218 case: a reparented dev server that inherited the marker
-    const helper = markedHelper({
+    const helper = await markedHelper({
       TE_ITEM: "WS-0001",
       TE_MODE: "work",
       TE_ROLE: "coder",
@@ -1706,7 +1732,7 @@ describe("discover trusts only real agent processes, stop kills the marked tree 
     await ops.claim("WS-0001", gone.session);
     sessions.disconnect(gone.session.id);
 
-    const agent = markedHelper({
+    const agent = await markedHelper({
       TE_ITEM: "WS-0001",
       TE_MODE: "work",
       TE_ROLE: "coder",
@@ -1741,7 +1767,11 @@ describe("discover trusts only real agent processes, stop kills the marked tree 
     const wsr = await makeWs(
       `dispatch:\n  enabled: false\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
     );
-    const child = markedHelper({ TE_ITEM: "WS-0001", TE_MODE: "work", TE_ROLE: "coder" });
+    const child = await markedHelper({
+      TE_ITEM: "WS-0001",
+      TE_MODE: "work",
+      TE_ROLE: "coder",
+    });
     const d = dispatcher(wsr);
     try {
       const report = await d.discoverOrphans({
@@ -1917,6 +1947,7 @@ describe("dispatch state persists across a restart (TE-0223)", () => {
     });
     const d = dispatcher(wsr);
     const orphan = spawn("bash", ["-c", "sleep 30"]);
+    await waitProcArgv(orphan.pid!);
     try {
       const report = await d.discoverOrphans({
         scan: () => [
