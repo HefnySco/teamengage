@@ -371,6 +371,42 @@ async function main(): Promise<number> {
       rec(`$ te ops status ${jobId} --ws fake_ws\n${st.out}`);
       expect(st.out.includes("succeeded"), `job not succeeded: ${st.out}`);
     });
+
+    // ---- the meta CLI verbs over the live daemon: wait, agents-md, help ----
+    await step("20-meta-cli", () => {
+      // seeded drafts/questions sit in the inbox — --any returns at once with them
+      const w = te(home, ["wait", "--any", "--timeout", "30s", "--ws", "fake_ws"]);
+      rec(`$ te wait --any --timeout 30s --ws fake_ws\n${w.out}`);
+      expect(w.code === 0, `te wait exited ${w.code}: ${w.out}`);
+      expect(
+        /draft waits for approve|asks:|submitted for review/.test(w.out),
+        `te wait printed no inbox entry: ${w.out}`,
+      );
+
+      const a = te(home, ["agents-md"]);
+      rec(`$ te agents-md\n${a.out}`);
+      expect(a.code === 0, `te agents-md exited ${a.code}: ${a.out}`);
+      expect(
+        a.out.includes("# TeamEngage agent protocol"),
+        `agents-md misses the protocol header: ${a.out.slice(0, 200)}`,
+      );
+      // the snippet names the port of the daemon that actually answered
+      expect(
+        a.out.includes(`curl http://127.0.0.1:${daemon!.port}/agent`),
+        `agents-md names the wrong port: ${a.out.slice(0, 400)}`,
+      );
+      expect(
+        a.out.includes("hello {agent:") && a.out.includes("supersede"),
+        "agents-md misses protocol steps",
+      );
+
+      const h = te(home, ["help", "all"]);
+      rec(`$ te help all\n${h.out.slice(0, 300)}`);
+      expect(h.code === 0, `te help all exited ${h.code}: ${h.out}`);
+      for (const c of ["te — every command", "init", "wait", "ops list", "agents-md", "machines", "ui"]) {
+        expect(h.out.includes(c), `te help all misses '${c}'`);
+      }
+    });
   } finally {
     // ---- stop the daemon, always ----
     if (daemon) {

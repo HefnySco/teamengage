@@ -207,6 +207,9 @@ const USAGE_ALL = `te — every command
   restart    restart the daemon (systemd unit if installed, else kill + respawn)
              rebuilds web/dist first when web sources are newer than the bundle; --build forces a rebuild
              systemd service (Linux): npm run autorun (install) | npm run restart | scripts/service.sh stop|status
+  machines list|show|graph|probe|note|trans|rename   the machine registry + env reach edges
+  env [show|use|test|live]  which deployment env the CLI and the MCP shim target
+  ui         print + open the board URL
 
 options:
   --ws <name>  pick a workspace when several are registered

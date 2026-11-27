@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { z } from "zod";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, existsSync } from "node:fs";
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -245,6 +245,32 @@ describe("MCP tools (MC-0001/2/3)", () => {
     const r = await client.callTool({ name: "release", arguments: { id: "WS-0002" } });
     expect(text(r as never)).toContain("released WS-0002");
     expect(ctx.workspaces.get("ws")!.store.idx.get("WS-0002")!.meta.status).toBe("ready");
+  });
+
+  it("supersede appends a correction under ## Evidence and logs it — no claim needed (TE-0266)", async () => {
+    const r = await client.callTool({
+      name: "supersede",
+      arguments: {
+        id: "WS-0004",
+        line: "commits: deadbeef",
+        correct: "commits: cafe1234",
+        reason: "wrong sha on the first submission",
+      },
+    });
+    expect(text(r as never)).toBe("superseded evidence on WS-0004");
+    const file = join(plans, ctx.workspaces.get("ws")!.store.idx.get("WS-0004")!.path);
+    const body = readFileSync(file, "utf8");
+    // append-only: the correction names the old line, the fix, the reason and who wrote it
+    expect(body).toMatch(
+      /## Evidence\n- supersedes "commits: deadbeef" → commits: cafe1234 — wrong sha on the first submission \(claude@test#[0-9a-f]{4}, /,
+    );
+    expect(body).toMatch(/## Log[\s\S]*superseded an Evidence line/);
+    // a missing {line, correct} pair is refused
+    const bad = await client.callTool({
+      name: "supersede",
+      arguments: { id: "WS-0004", line: "", correct: "" },
+    });
+    expect(text(bad as never)).toMatch(/ERROR|USAGE|needs/);
   });
 });
 

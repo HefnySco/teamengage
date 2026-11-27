@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import YAML from "yaml";
 import { startDaemon, type DaemonHandle } from "../server/server.js";
@@ -514,5 +515,68 @@ describe("ops UI API (GL-0276)", () => {
     expect((await note("/api/ops/machines/box/notes", "   ")).status).toBe(400);
     expect((await note("/api/ops/machines/ghost/notes", "x")).status).toBe(404);
     expect((await note("/api/ops/playbooks/ghost/notes", "x")).status).toBe(404);
+  });
+});
+
+/**
+ * TE-0266: the web views — headless rendering is not available (preact + DOM),
+ * so the automated contract is the wiring: every hash route resolves to a
+ * defined component, and every `/api/…` path the web code calls is a route
+ * the daemon registers. The visual check per view stays MANUAL in
+ * docs/FEATURES.md. Source scans only — no daemon needed.
+ */
+describe("web view wiring (TE-0266)", () => {
+  const here = dirname(fileURLToPath(import.meta.url)); // src/daemon/api
+  const repoRoot = join(here, "..", "..", "..");
+  const appSrc = readFileSync(join(repoRoot, "web", "app.js"), "utf8");
+  const webSrc = ["app.js", "discussions.js", "dialogs.js", "markdown.js", "ops-floor.js"]
+    .map((f) => readFileSync(join(repoRoot, "web", f), "utf8"))
+    .join("\n");
+
+  it("every hash route maps to a defined component; an item id falls back to ItemView", () => {
+    const routesBlock = /const routes = \{([^}]+)\}/.exec(appSrc);
+    expect(routesBlock, "routes table not found in web/app.js").not.toBeNull();
+    const entries = [...routesBlock![1].matchAll(/(\w+):\s*(\w+)/g)].map((m) => [m[1], m[2]]);
+    expect(entries.map(([r]) => r).sort()).toEqual(
+      ["inbox", "board", "team", "plans", "ideas", "discussions", "graph", "diagrams", "activity", "metrics", "sync", "ops", "domains", "artifacts", "archive"].sort(),
+    );
+    for (const [r, comp] of entries) {
+      expect(webSrc, `#/${r} → ${comp} is not defined`).toMatch(new RegExp(`\\b${comp}\\s*=`));
+    }
+    // #/item/<id> resolves through the unknown-route fallback
+    expect(appSrc).toContain("routes[name] ?? (itemId ? ItemView : Inbox)");
+    expect(webSrc).toMatch(/const ItemView\s*=/);
+  });
+
+  it("every /api path the web code calls matches a registered daemon route", () => {
+    // registered routes: literal app.get/post paths, route("M", path) and
+    // act(name) → POST /api/items/:id/<name>, plus any other "/api" literal
+    // (opsapi builds machine/playbook notes paths from a `base` constant)
+    const daemonSrc = ["api.ts", "opsapi.ts", "ui.ts", "events.ts"]
+      .map((f) => readFileSync(join(here, f), "utf8"))
+      .join("\n");
+    const registered = new Set<string>();
+    for (const m of daemonSrc.matchAll(/app\.(?:get|post|put|delete|patch)\(\s*"([^"]+)"/g)) registered.add(m[1]);
+    for (const m of daemonSrc.matchAll(/\bact\(\s*"([^"]+)"/g)) registered.add(`/api/items/:id/${m[1]}`);
+    for (const m of daemonSrc.matchAll(/\broute\(\s*"(?:GET|POST|PUT|DELETE|PATCH)",\s*"([^"]+)"/g)) registered.add(m[1]);
+    for (const m of daemonSrc.matchAll(/"(\/api\/[^"?]*)"/g)) registered.add(m[1]);
+
+    // normalize a web call path: drop the query, each template hole is a param
+    const norm = (p: string) =>
+      p
+        .split("?")[0]
+        .replace(/\$\{[^}]*\}/g, ":x")
+        .split("${")[0];
+    const match = (call: string, route: string) => {
+      const a = call.split("/").filter(Boolean);
+      const b = route.split("/").filter(Boolean);
+      return a.length === b.length && a.every((seg, i) => seg === b[i] || seg === ":x" || b[i].startsWith(":"));
+    };
+    const calls = new Set<string>();
+    // only string/template literals — comments can mention /api paths too
+    for (const m of webSrc.matchAll(/(["'`])(\/api\/[^"'`]*)\1/g)) calls.add(m[2]);
+    expect(calls.size).toBeGreaterThan(30);
+    const unrouted = [...calls].map(norm).filter((p) => ![...registered].some((r) => match(p, r)));
+    expect(unrouted).toEqual([]);
   });
 });

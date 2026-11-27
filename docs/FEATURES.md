@@ -18,9 +18,9 @@ routes in `src/agent` + `src/daemon/api`, tools in `src/mcp/tools` +
 
 | feature | test |
 |---|---|
-| `te init` — create a workspace | **GAP** |
+| `te init` — create a workspace | cli/commands/init.test.ts › "--overlay tracks the task folder in place: skeleton + config, no plans git repo" · "plain mode builds the plans dir as its own git repo with an initial commit" · "re-running init keeps an existing workspace.yaml" |
 | `te run` — start agents on ready tasks | cli/commands/run.test.ts › "respects concurrency, running items, tried items, --max and a pending claim" |
-| `te wait` — block until something needs the human | **GAP** |
+| `te wait` — block until something needs the human | test/e2e/run.ts › step 20-meta-cli (`te wait --any` exits 0 and prints the seeded inbox lines) |
 | `te sync` — plans + code pull/push | daemon/sync/plans-git.test.ts › "sync now pulls, commits and pushes in one run" · daemon/sync/code.test.ts › "work machine pushes open work and accepted merges, prunes finished branches" |
 | `te ops list\|targets\|jobs\|start\|exec\|status\|approve\|abort\|resume\|probe` — playbook jobs | cli/commands/ops.test.ts › "a 3-step echo playbook ends succeeded — 3 results in order" · daemon/api/ui.test.ts › "job list filters and job detail serve the ops page" |
 | `te ideas` — idea table | daemon/api/api.test.ts › "ideas return idea_state, idea_progress and idea_refs in list and item; other types do not" |
@@ -63,7 +63,7 @@ routes in `src/agent` + `src/daemon/api`, tools in `src/mcp/tools` +
 | `te artifacts import` — attach loose .artifacts files | daemon/api/api.test.ts › "dry-run plans; --apply attaches and moves; reruns are no-ops" |
 | `te discuss save` — save a chat as a discussion | daemon/api/overlay.test.ts › "te discuss save reads a JSONL file and captures it as Markdown turns" |
 | `te mcp` — stdio MCP shim | mcp/shim/shim.test.ts › "the built stdio shim (as Devin / IDEs launch it" · mcp/shim/shim-liveness.test.ts › "IDE crash (SIGKILL, no goodbye" |
-| `te agents-md` — print the agent protocol snippet | **GAP** |
+| `te agents-md` — print the agent protocol snippet | test/e2e/run.ts › step 20-meta-cli (prints the protocol header, the live daemon's port and the hello/supersede steps) |
 | `te template` — print the task-file template | core/files/template.test.ts › "te template example uses the same renderer" |
 | `te domains` (list, suggest, untagged) / `te domain add\|rename\|rm` / `te tag` | daemon/api/overlay.test.ts › "describe, rename, merge (keywords unioned), delete — every item follows" · "suggestions come from keywords; apply only adds" · "tagging auto-adds to the vocabulary; filters work for board, next and query" |
 | `te hooks` — Claude Code guard hooks | cli/commands/guard.test.ts › "adds both hooks, keeps everything else, is idempotent" |
@@ -78,7 +78,7 @@ routes in `src/agent` + `src/daemon/api`, tools in `src/mcp/tools` +
 | `te machines rename` | core/ops/rename.test.ts › "moves the file, rewrites every reference and migrates runner state" |
 | `te env` (show) / `te env use` | cli/commands/machines.test.ts › "with no manual choice a wifi name picks the env that lists it" · "use pins the env in the runner's .machine.local; env prints it as manual" |
 | `te ui` — print + open the board URL | daemon/api/ui.test.ts › "/ui serves index.html with token auth" |
-| `te help` / `te help all` | **GAP** |
+| `te help` / `te help all` | cli/main.test.ts › "no args or --help prints the short usage, which names the loop commands" · "te help all prints USAGE_ALL — every dispatched command has a usage row" · "an unknown command prints the short usage and exits 2" · test/e2e/run.ts › step 20-meta-cli |
 
 ## agent — `/agent` HTTP verbs (src/agent)
 
@@ -111,7 +111,7 @@ routes in `src/agent` + `src/daemon/api`, tools in `src/mcp/tools` +
 | `GET /api/graph` | daemon/api/api.test.ts › "under=<epic> scopes the graph to the plan subtree — no ancestors or outside dependents" |
 | `GET /api/findings` | daemon/api/api.test.ts › "findings + inbox endpoints work" |
 | `GET /api/sessions` | daemon/api/api.test.ts › "/api/sessions lists live sessions with their role" · "sessions list each live session's held items (GL-0329)" |
-| `GET /api/claims` | **GAP** |
+| `GET /api/claims` | daemon/api/api.test.ts › "GET /api/claims serves the live claim records (TE-0266)" |
 | `GET /api/inbox` | daemon/api/api.test.ts › "findings + inbox endpoints work" |
 | `GET /api/metrics` · `GET /api/metrics/drill` | core/metrics/metrics.test.ts › "model scorecard + reviewer table (GL-0365" · "keeps the item ids behind each count for drill-down" |
 | `GET /api/digest` | core/metrics/digest.test.ts › "starts at the last human event, falls back when there is none" |
@@ -255,7 +255,7 @@ Write tools:
 | `log` | agent/http.test.ts › "full loop: hello → next → brief → claim → log → ask; errors map to HTTP codes" |
 | `note` | daemon/api/overlay.test.ts › "a multi-line note lands in the task file's ## Notes; History gets a short line" |
 | `simple` | daemon/api/overlay.test.ts › "an agent writes the plain-English version: created, tagged, linked; replaced on a second call" |
-| `supersede` — correct a wrong ## Evidence line | **GAP** (the tool is listed in mcp/mcp.test.ts › "lists all tools" and the /agent guide, but no test exercises the correction) |
+| `supersede` — correct a wrong ## Evidence line | mcp/mcp.test.ts › "supersede appends a correction under ## Evidence and logs it — no claim needed (TE-0266)" |
 | `attach` · `detach` | daemon/api/api.test.ts › "attach copies the file, writes the line and logs; detach removes only the line" · daemon/api/overlay.test.ts › describe "attach in overlay mode" |
 | `ask` | agent/http.test.ts › "full loop: hello → next → brief → claim → log → ask; errors map to HTTP codes" · daemon/api/api.test.ts › "ask with context stores it apart from the question" |
 | `answer_peer` | agent/http.test.ts › "a peer answers before the human: question stays with the holder, answer lands in brief" · "with no answer after peer_answer_after the item goes to waiting (fake clock)" |
@@ -299,27 +299,34 @@ MCP server features:
 
 ## web — UI views (web/*.js, hash routes)
 
+Static parity coverage for every view below — daemon/api/ui.test.ts, describe
+"web view wiring (TE-0266)": "every hash route maps to a defined component; an
+item id falls back to ItemView" and "every /api path the web code calls matches
+a registered daemon route". The views render client-side (app.js touches
+`document`/`location` at module top, so no headless render); each row adds a
+MANUAL check for the human to run once with `te ui`.
+
 | view | test |
 |---|---|
-| `#/inbox` | **GAP** |
-| `#/board` | **GAP** |
-| `#/item/<id>` — item page | **GAP** |
+| `#/inbox` | parity tests above · MANUAL: `te ui` → #/inbox — drafts, questions, reviews, conflicts and drop flags each render as a row |
+| `#/board` | parity tests above · MANUAL: `te ui` → #/board — items render in their status lanes and a card opens #/item/<id> |
+| `#/item/<id>` — item page | parity tests above (#/item/<id> resolves through the `routes[name] ?? (itemId ? ItemView : Inbox)` fallback) · MANUAL: `te ui` → open an item — title, body, Evidence and History render |
 | `#/team` — floor plan, dispatch desk, desks | test/ops-floor.test.ts › "seats a card for each item in a session's holding" · daemon/api/ui.test.ts › "the team page carries the dispatch levers and the pause reason on the dot (TE-0209)" · "the team page uses the in-app dialogs — no native browser prompts (TE-0226)" |
-| `#/plans` | **GAP** |
-| `#/ideas` | **GAP** |
-| `#/discussions` | **GAP** |
-| `#/graph` | **GAP** (the mermaid render it shows is covered: core/mermaid/mermaid.test.ts › "renders nodes, dep edges solid, parent edges dotted, classDefs") |
-| `#/diagrams` | **GAP** (same mermaid coverage note) |
-| `#/activity` | **GAP** |
-| `#/metrics` | **GAP** |
-| `#/sync` | **GAP** |
+| `#/plans` | parity tests above · MANUAL: `te ui` → #/plans — each plan renders with its progress and children |
+| `#/ideas` | parity tests above · MANUAL: `te ui` → #/ideas — the idea table renders with state and progress |
+| `#/discussions` | parity tests above · MANUAL: `te ui` → #/discussions — the list renders and one discussion opens its transcript |
+| `#/graph` | parity tests above (the mermaid render it shows is covered: core/mermaid/mermaid.test.ts › "renders nodes, dep edges solid, parent edges dotted, classDefs") · MANUAL: `te ui` → #/graph — the dep graph renders |
+| `#/diagrams` | parity tests above (same mermaid coverage note) · MANUAL: `te ui` → #/diagrams — a diagram from an item body renders |
+| `#/activity` | parity tests above · MANUAL: `te ui` → #/activity — the event feed renders |
+| `#/metrics` | parity tests above · MANUAL: `te ui` → #/metrics — the scorecards render and a count drills into its item ids |
+| `#/sync` | parity tests above · MANUAL: `te ui` → #/sync — ahead/behind for plans and each repo renders |
 | `#/ops` — matrix | daemon/api/ui.test.ts › "GET machines/<id> and envs/<id> return deployed — last job + stored probe, no probe runs" |
 | `#/ops/jobs` · `#/ops/<job-id>` — job list + detail | daemon/api/ui.test.ts › "job list filters and job detail serve the ops page" |
 | `#/ops/playbooks` · `#/ops/playbook/<name>` | daemon/api/ui.test.ts › "POST /api/ops/playbooks/:id/notes writes ops/<name>.notes.md and leaves the playbook sha256 as it was" |
 | `#/ops/machines` · `#/ops/machines/<env>` | daemon/api/ui.test.ts › "/api/ops/machines and /api/ops/envs serve the fixture data" · "POST /api/ops/envs/:id/probe is human-only; the wrong wifi answers not_expected without ssh" |
-| `#/domains` | **GAP** |
-| `#/artifacts` | **GAP** |
-| `#/archive` | **GAP** |
+| `#/domains` | parity tests above · MANUAL: `te ui` → #/domains — the domain list renders with item counts |
+| `#/artifacts` | parity tests above · MANUAL: `te ui` → #/artifacts — the artifact list renders and a file link serves it |
+| `#/archive` | parity tests above · MANUAL: `te ui` → #/archive — done/dropped items render and unarchive works |
 
 ## sync — plans and code sync (src/daemon/sync)
 
@@ -378,12 +385,12 @@ MCP server features:
 
 | area | gaps |
 |---|---|
-| cli | 4 — `te init`, `te wait`, `te agents-md`, `te help` |
+| cli | 0 |
 | agent | 0 |
-| api | 1 — `GET /api/claims` |
-| mcp | 1 — `supersede` (listed, never exercised) |
-| web | 14 — inbox, board, item, plans, ideas, discussions, graph, diagrams, activity, metrics, sync, domains, artifacts, archive |
+| api | 0 |
+| mcp | 0 |
+| web | 0 (14 views keep a MANUAL check — no headless render, see the web section) |
 | sync | 0 |
 | ops | 0 |
 | effects | 0 |
-| **total** | **20** |
+| **total** | **0** |

@@ -48,6 +48,7 @@ beforeAll(async () => {
     join(plans, "items", "WS", "WS-0010.md"),
     item("WS-0010", "ready", "question:\n  text: widen?\n  options: [yes, no]\n  asked_by: x\n  asked_at: 2026-10-10T00:00:00Z\n"),
   );
+  writeFileSync(join(plans, "items", "WS", "WS-0011.md"), item("WS-0011"));
   execFileSync("git", ["add", "-A"], { cwd: plans });
   execFileSync("git", ["commit", "-m", "init"], { cwd: plans });
 
@@ -118,6 +119,45 @@ describe("REST API (DM-0005)", () => {
     };
     expect(b.item.meta.id).toBe("WS-0001");
     expect(b.targets[0].kind).toBe("git");
+  });
+
+  it("GET /api/claims serves the live claim records (TE-0266)", async () => {
+    // an agent claim: approve the draft, hello, claim through the agent API
+    await api("/api/items/WS-0011/approve", { method: "POST" });
+    const h = await fetch(`${daemon.url}/agent/hello`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ agent: "claims-probe" }),
+    });
+    const token = /^token (\S+)/m.exec(await h.text())?.[1];
+    expect(token).toBeDefined();
+    const c = await fetch(`${daemon.url}/agent/claim/WS-0011`, {
+      method: "POST",
+      headers: { "x-te-session": token! },
+    });
+    expect(c.status).toBe(200);
+    const claims = (await (await api("/api/claims")).json()) as Array<{
+      item: string;
+      holder: string;
+      actor: string;
+      machine: string;
+    }>;
+    const mine = claims.find((cl) => cl.item === "WS-0011");
+    expect(mine, "agent claim missing from /api/claims").toMatchObject({
+      actor: "agent",
+      machine: "test",
+    });
+    expect(mine!.holder).toMatch(/^claims-probe@test#[0-9a-f]{4}$/);
+    // release → the record leaves the route
+    const rel = await fetch(`${daemon.url}/agent/release/WS-0011`, {
+      method: "POST",
+      headers: { "x-te-session": token! },
+    });
+    expect(rel.status).toBe(200);
+    const after = (await (await api("/api/claims")).json()) as Array<{ item: string }>;
+    expect(after.find((cl) => cl.item === "WS-0011")).toBeUndefined();
+    // put the draft back — nothing after this test may see it as ready
+    await api("/api/items/WS-0011/draft", { method: "POST" });
   });
 
   it("human actions: approve → reject → drop lifecycle", async () => {

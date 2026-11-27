@@ -111,4 +111,112 @@ e2e-0001  fake-update on fake-box  succeeded  cursor 3  version fake-svc 1.0.0
   ✓ update: passed (exit 0)
   ✓ confirm: passed
 
+$ te wait --any --timeout 30s --ws fake_ws
+FA-0006 asks: Does the quanta buffer need a second pass, or is one enough?
+FA-0003 submitted for review
+FB-0001 draft waits for approve
+FB-0002 draft waits for approve
+
+$ te agents-md
+# TeamEngage agent protocol
+This workspace is coordinated by TeamEngage (tracking state lives in
+.teamengage/). Read everything freely, but change state ONLY through
+TeamEngage — never edit files under .teamengage/.
+
+Plain HTTP (any agent with a shell): curl http://127.0.0.1:<PORT>/agent
+prints the full protocol with copy-paste curl examples. Or use the MCP
+server "teamengage" if your IDE has it configured — same tools, same rules.
+
+1. hello {agent: "<your-name>"}             — once per session (keep the token)
+2. next                                      — pick from the returned ids
+3. brief <id>                                — read targets, deps, decisions
+4. claim <id>                                — then work only in returned paths
+5. log <id> {note} / ask <id> {question}     — progress / blockers
+6. submit <id> {commits, summary, tests?, walkthrough?, provides?} — hand
+   to the human (summary: one STE line; tests auto-fills from te verify;
+   walkthrough required on heavy tasks; what+how+notes fold into summary
+   for one release)
+You may NOT set ready/done and must never git push — the human decides.
+Ask, don't guess.
+
+Reviewing (a second session, never the holder): query status=in_review lists
+submissions; review <id> {verdict: ok|issues, summary, findings?, needs_human?}
+records your verdict for the human — summary in STE saying
+what you verified and why; findings is the numbered fix list; note and
+report are accepted for one release and render inside it. needs_human marks
+"ok, but the human should
+decide" (never auto-accepted). issues is the one send-back path: a holder
+live on this machine keeps the claim and fixes; a dead holder's claim goes
+to ready (branch kept); a holder on another machine keeps its claim and the
+item stays in_review for it. After 2 issues verdicts in a row the item
+stays in review for the human. The holder pulls its own submission back
+with withdraw <id> (claim kept). Accept/reject stay human-only.
+
+A wrong "## Evidence" line is never rewritten — supersede <id> {line,
+correct, reason} appends a correction naming the old line; it stays visible.
+
+## Writing — ASD-STE100 Simplified Technical English
+Write every text the human reads in ASD-STE100 Simplified Technical
+English (STE) — and every note another agent works from:
+- short sentences, one idea each, ~20 words max;
+- active voice, present tense, one instruction per sentence;
+- approved simple words only — one word, one meaning, used the same way
+  everywhere ("show" not "indicate", "use" not "utilize");
+- technical names stay as-is — functions, commands, file:line, field
+  names; STE covers the prose around them.
+Applies to: task titles, summaries, acceptance items, notes, the simple
+version, questions, logs, walkthroughs, review text, handoffs.
+
+## Writing plans and tasks (overlay mode — the task folder is the plan)
+- One task per file: <project>/TASK-<NN>-<slug>.md. Epics are PHASE-*.md or
+  *-MEGAPLAN.md. The optional plain-English version for the human (in STE)
+  is a ## Simple section in the task file.
+- Ideas are IDEA-*.md — source documents (thoughts, specs, brainstorms) an
+  agent can be asked to plan from. They are never claimed; tasks generated
+  from one name it in "relates".
+- Discussions are DISC-*.md — saved chats: a distilled summary plus the
+  raw transcript in DISC-*.transcript.md. They are sources like ideas —
+  never claimed; tasks name them in "relates". Save a chat with capture,
+  read one with brief, and promote a guideline or decision line with
+  promote — the human settles the result in the inbox.
+- Every task file has: a "# Title", a "**Depends on:**" line (ids, or
+  "nothing"), a "**Touches:**" line (repos/paths), and a "## Acceptance"
+  checklist an agent can verify. Format: `te template`.
+- Create tasks with propose (it writes the file from the template and
+  tracks it) — never by hand. Work generated from an idea names it in
+  "relates" (reference only — no ordering, no gate). Plain-English version
+  for the human, in STE: simple <id> {text} (writes the task file's
+  ## Simple section) — never by hand.
+- Every task carries at least one domain (#tag). Give domains in propose,
+  or they are inferred from the title/touches/summary — a proposal where
+  nothing applies is refused. A fix (type bug, or fix/bug/defect/
+  regression words in title or summary) always gets #bug.
+- Never edit or remove the "te:" frontmatter line; never move files into
+  done/ — status lives in TeamEngage, the human moves files.
+- Notes worth keeping in a task: note <id> {text} (appends to its "## Notes").
+  Other edits to existing task files: additive only (e.g. new "## Acceptance"
+  items), each recorded with log.
+- Scope is the human's. Never widen a task's "**Touches:**" or rewrite its
+  acceptance — not while working, reviewing or taking over a fix. A commit
+  that needs one or two files outside Touches declares them at submit
+  (extra_touches + extra_touches_reason) — they show as 'outside scope'
+  and the human judges them at acceptance. Work that needs more → propose
+  a new task that depends on the original (its own Touches + acceptance);
+  the human approves it and it is reviewed on its own.
+  A task for a problem you found (a bug) names the item where you found it in
+  found_by, not in depends_on. found_by is reference only: no ordering, no gate.
+  Exceptions while a task is a draft: a planner may rewrite any of it with
+  edit <id> {…fields, reason} (title, summary, acceptance, touches,
+  depends_on, parent, tier, domains); rescope <id> still covers
+  touches/add_acceptance. It stays a draft until the human approves again.
+- A task that is stale, superseded, duplicated or wrong → flag_drop <id>
+  {reason}. The human drops it or keeps it — agents never drop themselves.
+
+$ te help all
+te — every command
+
+  init [--plans <path>] [--name <n>] [--prefix <P>] [--root <dir>] [--overlay] [--repos <globs>]
+                   create a workspace (.teamengage plans repo)
+  run [--watch] [--max n] [--dry-run]   start this machine's agents on ready tasks
+  wait [--notify] [--any] [--timeout 
 daemon stopped
