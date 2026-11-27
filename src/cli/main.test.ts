@@ -67,7 +67,7 @@ describe("te help", () => {
   });
 
   it("an unknown command prints the short usage and exits 2", () => {
-    const def = /default:([\s\S]*?)\n  \}\n\}/.exec(src);
+    const def = /default:([\s\S]*?)\n {2}\}\n\}/.exec(src);
     expect(def, "default case not found").not.toBeNull();
     expect(def![1]).toContain("unknown command");
     expect(def![1]).toContain("process.stdout.write(USAGE)");

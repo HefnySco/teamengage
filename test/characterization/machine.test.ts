@@ -10,7 +10,6 @@ import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { ItemMeta, type Status } from "../../src/core/model/item.js";
 import {
   ACTION_BUILDERS,
   ACTOR_KINDS,

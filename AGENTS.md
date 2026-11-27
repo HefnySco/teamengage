@@ -437,6 +437,18 @@ unless an `auto_accept_rules` entry holds it back. Strict mode (the default)
 keeps every accept with the human. Tell the human before you change this,
 because it removes a review gate.
 
+## Parity gate (kernel changes)
+
+Every change to the TeamEngage kernel must keep one gate green:
+`npm run parity` runs typecheck, lint, the unit tests, the
+characterization tests, the build and the e2e harness, in that order,
+and prints a PASS/FAIL line for each part. A task that changes the
+kernel must show a green `npm run parity` in its evidence before it
+goes to review — this is the rule that no feature gets lost.
+`scripts/pre-push` runs the same gate as a git pre-push hook; install
+it once per clone with
+`cp scripts/pre-push "$(git rev-parse --git-path hooks)/pre-push"`.
+
 ## Updating the tool later
 
 ```bash
