@@ -3,12 +3,17 @@ export {
   STATUS_FLAGS,
   GATES,
   CONDITIONS,
+  DERIVED_FACETS,
+  CHILD_KINDS,
   PackSpec,
   type KernelPhase,
   type Gate,
   type Condition,
+  type DerivedFacet,
+  type ChildKind,
   type PackTransition,
   type PackFrom,
+  type PackRelation,
 } from "./schema.js";
 export {
   PackError,
@@ -18,5 +23,10 @@ export {
   packCandidates,
   resolvePackPath,
   validatePack,
+  statusSpec,
+  phaseOf,
+  flagOf,
+  typeSpec,
+  phaseStatus,
   type Pack,
 } from "./load.js";

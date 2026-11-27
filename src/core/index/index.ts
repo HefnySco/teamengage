@@ -3,24 +3,61 @@ import { existsSync } from "node:fs";
 import { join, relative, isAbsolute } from "node:path";
 import { parseItemFile, parseMarkdown } from "../files/markdown.js";
 import { parseClaimFile } from "../claims/claims.js";
-import { DecisionMeta, type Artifact, type Check, type ItemMeta, type Section, type Status, type Turn, turnOf } from "../model/index.js";
+import { DecisionMeta, PACK, type Artifact, type Check, type ItemMeta, type Section, type Status, type Turn, turnOf } from "../model/index.js";
+import { metaRef, metaRefs, relationFields, soleRelation } from "../model/refs.js";
+import { flagOf, phaseOf, phaseStatus, typeSpec } from "../pack/index.js";
 import { parseItemRef, compareIds } from "../address/refs.js";
 import type { Claim } from "../model/claim.js";
 
+/**
+ * The pack's declared edges and lifecycle states, resolved once at module
+ * load (TE-0271 / B4): the kernel picks relations by property and states
+ * by phase — never by a declared name. DEP_EDGE is the blocking relation,
+ * PAUSE_EDGE the one a held node pauses its subtree through, CHILD_FIELDS
+ * the stored fields of every child edge (several child relations may
+ * share one field), and the three `derives` facets the reference edges
+ * feed — the source-document state, the problem-origin set and the
+ * delivery roll-up.
+ */
+const DEP_EDGE = soleRelation(PACK, "blocking", (r) => r.blocks !== undefined);
+const DEP_EARLY_FIELD = DEP_EDGE.blocks?.early?.field;
+const PAUSE_EDGE = soleRelation(PACK, "pausing", (r) => r.pauses === true);
+const CHILD_FIELDS = relationFields(PACK, (r) => r.child !== undefined);
+const SOURCE_EDGE = soleRelation(PACK, "source-state", (r) => r.derives === "idea_state");
+const ORIGIN_EDGE = soleRelation(PACK, "problem-origin", (r) => r.derives === "found_here");
+const DELIVERY_EDGE = soleRelation(PACK, "delivery", (r) => r.derives === "feature_plans");
+// the unflagged status id on each kernel phase — how a state is named
+// without a status literal
+const DRAFT_S = phaseStatus(PACK, "draft");
+const READY_S = phaseStatus(PACK, "ready");
+const ACTIVE_S = phaseStatus(PACK, "in_progress");
+const DONE_S = phaseStatus(PACK, "done");
+const CLOSED_S = phaseStatus(PACK, "closed");
+/** statuses on these phases count as work in flight */
+const FLIGHT_PHASES = new Set(["in_progress", "in_review"]);
+const isContainer = (type: string) => typeSpec(PACK, type)?.container === true;
+const isSource = (type: string) => typeSpec(PACK, type)?.source === true;
+const isProblemType = (type: string) => typeSpec(PACK, type)?.problem === true;
+
 /** An item plus everything derived from the graph around it (DESIGN §5). */
 /**
- * Does a dependency in `status` let its dependents start? done/dropped
- * always; in_review too unless the workspace turns review_unblocks off.
+ * Does a dependency in `status` let its dependents start? The pack's
+ * blocking edge: a satisfied_by status always; the early-release phase
+ * too — when the dependency's own early field names the early value, else
+ * on the workspace's review_unblocks default.
  */
 export function depSatisfied(
   status: Status,
   reviewUnblocks: boolean,
-  /** the dependency's own unblocks_on, when known (local items) */
-  unblocksOn?: "review" | "done",
+  /** the dependency's own early-release value, when known (local items) */
+  unblocksOn?: string,
 ): boolean {
-  if (status === "done" || status === "dropped") return true;
-  if (status !== "in_review") return false;
-  return unblocksOn ? unblocksOn === "review" : reviewUnblocks;
+  const rule = DEP_EDGE.blocks;
+  if (!rule) return false;
+  if (rule.satisfied_by.includes(status)) return true;
+  const early = rule.early;
+  if (!early || phaseOf(PACK, status) !== early.phase) return false;
+  return unblocksOn ? unblocksOn === early.value : reviewUnblocks;
 }
 
 /** Board-style search shared by every page: all words must match. */
@@ -41,40 +78,41 @@ export function matchesSearch(meta: ItemMeta, q: string | undefined): boolean {
   return words.every((w) => hay.includes(w));
 }
 
-/** Plan lifecycle of an epic — derived, never stored (see Index.planState). */
+/** Plan lifecycle of a container — derived, never stored (see Index.planState). The names are stored status ids. */
 export type PlanState = "draft" | "ready" | "in_progress" | "done" | "dropped";
 
 /**
- * Derived state of a source document (idea or discussion) — never stored.
- * Both use draft/ready/done/dropped: the document's own status wins, done
- * when every live referrer is done, ready otherwise. Source documents
- * never track planning or progress — the related count covers that.
+ * Derived state of a source document — never stored. The names are
+ * stored status ids: the document's own status wins, the finished state
+ * lands when every live referrer is finished, ready otherwise. Source
+ * documents never track planning or progress — the referrer count covers
+ * that.
  */
 export type IdeaState = "draft" | "ready" | "done" | "dropped";
 
 /**
- * Pure rule: `dropped` first, then `done` — the stored verdict, or every
- * live referrer done (≥1 referrer); then `draft`, then `ready`. Done
- * beats draft: a draft source whose tasks all finished shows done —
- * sources never track in_progress.
+ * Pure rule: the closed state first, then the finished one — the stored
+ * verdict, or every live referrer finished (≥1 referrer); then the draft
+ * state, then ready. Finished beats draft: a draft source whose parts all
+ * finished shows finished — sources never track in_progress.
  */
 export function ideaStateOf(status: Status, referrerStatuses: Status[]): IdeaState {
-  if (status === "dropped") return "dropped";
-  if (status === "done") return "done";
-  const live = referrerStatuses.filter((s) => s !== "dropped");
-  if (live.length > 0 && live.every((s) => s === "done")) return "done";
-  if (status === "draft") return "draft";
-  return "ready";
+  if (status === CLOSED_S) return CLOSED_S as IdeaState;
+  if (status === DONE_S) return DONE_S as IdeaState;
+  const live = referrerStatuses.filter((s) => s !== CLOSED_S);
+  if (live.length > 0 && live.every((s) => s === DONE_S)) return DONE_S as IdeaState;
+  if (status === DRAFT_S) return DRAFT_S as IdeaState;
+  return READY_S as IdeaState;
 }
 
-/** Discussions share the idea rule — a source document, never worked. */
+/** Every source type shares the one rule — a source document, never worked. */
 export function discussionStateOf(status: Status, referrerStatuses: Status[]): IdeaState {
   return ideaStateOf(status, referrerStatuses);
 }
 
-/** A problem item: type bug, or any item carrying the bug domain. */
+/** A problem item: a problem-flagged type, or any item carrying a domain named after one. */
 export function isProblemItem(meta: ItemMeta): boolean {
-  return meta.type === "bug" || (meta.domains ?? []).includes("bug");
+  return isProblemType(meta.type) || (meta.domains ?? []).some((d) => isProblemType(d));
 }
 
 export interface IndexedItem {
@@ -86,38 +124,38 @@ export interface IndexedItem {
   checks: Check[];
   path: string;
   claim?: Claim;
-  /** derived: any depends_on item (this workspace) not done */
+  /** derived: a blocking-edge target (this workspace) not satisfied */
   blocked: boolean;
-  /** derived: an ancestor plan is on hold — parts keep their status but are never claimable */
+  /** derived: an ancestor on the pausing edge is held — parts keep their status but are never claimable */
   paused: boolean;
   /** the nearest held ancestor's id, when paused */
   paused_by?: string;
-  /** derived: reverse of depends_on */
+  /** derived: reverse of the blocking edge */
   blocks: string[];
-  /** derived: items whose parent is this id */
+  /** derived: items naming this node on a child edge */
   children: string[];
   /** status ready ∧ not blocked ∧ not claimed */
   ready: boolean;
   turn: Turn;
-  /** epics only: derived plan lifecycle (undefined on non-epics) */
+  /** containers only: derived plan lifecycle (undefined on non-containers) */
   plan_state?: PlanState;
-  /** epics only: finished/total over all non-epic descendants */
+  /** containers only: finished/total over all non-container descendants */
   plan_progress?: { done: number; total: number };
-  /** ideas and discussions only: derived state from the items that name it in relates */
+  /** source types only: derived state from the items naming it through the referrer edge */
   idea_state?: IdeaState;
-  /** ideas and discussions only: done/total over the items that name it in relates (dropped not counted) */
+  /** source types only: done/total over those items (closed ones not counted) */
   idea_progress?: { done: number; total: number };
-  /** ideas and discussions only: ids of the items that name it in relates */
+  /** source types only: ids of those items */
   idea_refs?: string[];
-  /** derived: problem items (bug type or bug domain) whose found_by names this item */
+  /** derived: problem items whose origin edge names this item */
   found_here: { id: string; status: Status }[];
-  /** epics only: problem items found in this plan or its parts, open vs done */
+  /** containers only: problem items found under this node or its parts, open vs finished */
   plan_problems?: { open: number; done: number };
-  /** features only: ids of the plans (epics) that name this feature */
+  /** delivery types only: ids of the containers naming this node through the delivery edge */
   feature_plans?: string[];
-  /** features only: non-epic part ids across those plans (deduped) */
+  /** delivery types only: non-container part ids across those containers (deduped) */
   feature_parts?: string[];
-  /** features only: done/total summed over the plans' parts (plan_progress semantics) */
+  /** delivery types only: done/total summed over the containers' parts (plan_progress semantics) */
   feature_progress?: { done: number; total: number };
   /** set when the file can't be parsed — index keeps it, validator reports it */
   invalid?: string;
@@ -151,7 +189,7 @@ export class Index {
   claims = new Map<string, Claim>();
   /** ids that appeared in more than one file */
   duplicates: string[] = [];
-  /** depends_on cycles found while deriving */
+  /** blocking-edge cycles found while deriving */
   cycles: string[][] = [];
   /** files that failed to parse: path → message */
   invalidFiles = new Map<string, string>();
@@ -298,13 +336,13 @@ export class Index {
   private derive(): void {
     // attach claims
     for (const it of this.items.values()) it.claim = this.claims.get(it.meta.id);
-    // blocks (reverse deps) + children
+    // reverse of the blocking edge + the child-edge fields
     for (const it of this.items.values()) {
       it.blocks = [];
       it.children = [];
     }
     for (const it of this.items.values()) {
-      for (const dep of it.meta.depends_on) {
+      for (const dep of metaRefs(it.meta, DEP_EDGE.field)) {
         let depId: string;
         try {
           depId = parseItemRef(dep).id;
@@ -313,19 +351,21 @@ export class Index {
         }
         this.items.get(depId)?.blocks.push(it.meta.id);
       }
-      if (it.meta.parent) {
+      for (const f of CHILD_FIELDS) {
+        const ref = metaRef(it.meta, f);
+        if (!ref) continue;
         try {
-          this.items.get(parseItemRef(it.meta.parent).id)?.children.push(it.meta.id);
+          this.items.get(parseItemRef(ref).id)?.children.push(it.meta.id);
         } catch {
-          /* bad parent ref → validator finding */
+          /* bad ref → validator finding */
         }
       }
     }
-    // cycles (DFS over local dep edges)
+    // cycles (DFS over the blocking edge's local refs)
     this.cycles = findCycles(
       [...this.items.values()].map((i) => [
         i.meta.id,
-        i.meta.depends_on
+        metaRefs(i.meta, DEP_EDGE.field)
           .map((d) => {
             try {
               return parseItemRef(d).id;
@@ -338,54 +378,55 @@ export class Index {
     );
     // blocked / ready / turn
     for (const it of this.items.values()) {
-      it.blocked = it.meta.depends_on.some((d) => {
+      it.blocked = metaRefs(it.meta, DEP_EDGE.field).some((d) => {
         let status: Status | undefined;
-        let unblocksOn: "review" | "done" | undefined;
+        let unblocksOn: string | undefined;
         try {
           const parsed = parseItemRef(d);
           const local = parsed.workspace ? undefined : this.items.get(parsed.id);
           status = local?.meta.status ?? this.depStatus(d);
-          unblocksOn = local?.meta.unblocks_on;
+          if (local && DEP_EARLY_FIELD) unblocksOn = metaRef(local.meta, DEP_EARLY_FIELD);
         } catch {
           return false; // unparseable ref → validator finding, not a block
         }
         return status !== undefined && !depSatisfied(status, this.reviewUnblocks, unblocksOn);
       });
-      // held-plan cascade: an ancestor epic on hold pauses the whole subtree —
-      // parts keep their status but are never ready for an agent to claim
+      // held-node cascade: an ancestor carrying the pauses flag pauses the
+      // whole subtree — parts keep their status but are never ready for an
+      // agent to claim
       it.paused = false;
       it.paused_by = undefined;
-      for (let p = it.meta.parent, seen = new Set([it.meta.id]); p; ) {
+      for (let p = metaRef(it.meta, PAUSE_EDGE.field), seen = new Set([it.meta.id]); p; ) {
         try {
           const ref = parseItemRef(p);
           if (ref.workspace || seen.has(ref.id)) break; // foreign / cycle — stop
           seen.add(ref.id);
           const anc = this.items.get(ref.id);
           if (!anc) break;
-          if (anc.meta.status === "hold") {
+          if (flagOf(PACK, anc.meta.status) === "pauses") {
             it.paused = true;
             it.paused_by = anc.meta.id;
             break;
           }
-          p = anc.meta.parent;
+          p = metaRef(anc.meta, PAUSE_EDGE.field);
         } catch {
           break; // unparseable ref → validator finding, not a pause
         }
       }
       it.turn = turnOf(it.meta.status);
       it.ready =
-        it.meta.status === "ready" && !it.meta.archived && !it.blocked && !it.claim && !it.paused;
+        it.meta.status === READY_S && !it.meta.archived && !it.blocked && !it.claim && !it.paused;
     }
-    // plan lifecycle for epics (children are already built above)
+    // plan lifecycle for containers (children are already built above)
     for (const it of this.items.values()) {
       it.plan_state = this.planState(it.meta.id);
       it.plan_progress = this.planProgress(it.meta.id);
     }
-    // found_here: reverse of found_by, problem items only
+    // found_here: reverse of the problem-origin edge, problem items only
     for (const it of this.items.values()) it.found_here = [];
     for (const it of this.items.values()) {
       if (!isProblemItem(it.meta)) continue;
-      for (const ref of it.meta.found_by ?? []) {
+      for (const ref of metaRefs(it.meta, ORIGIN_EDGE.field)) {
         try {
           this.items.get(parseItemRef(ref).id)?.found_here.push({ id: it.meta.id, status: it.meta.status });
         } catch {
@@ -394,38 +435,42 @@ export class Index {
       }
     }
     for (const it of this.items.values()) it.plan_problems = this.planProblems(it.meta.id);
-    // feature roll-up (GL-0331): plans naming the feature, their parts, progress
+    // delivery roll-up (GL-0331): the containers naming this node through
+    // the delivery edge, their parts, progress — the receiving type is the
+    // relation's `to`
     for (const it of this.items.values()) {
-      if (it.meta.type !== "feature") {
+      if (!(DELIVERY_EDGE.to ?? []).includes(it.meta.type)) {
         it.feature_plans = undefined;
         it.feature_parts = undefined;
         it.feature_progress = undefined;
         continue;
       }
       const plans = [...this.items.values()].filter((p) => {
-        if (!p.meta.feature || p.meta.archived || p.meta.status === "dropped") return false;
+        if (p.meta.archived || p.meta.status === CLOSED_S) return false;
+        const f = metaRef(p.meta, DELIVERY_EDGE.field);
+        if (!f) return false;
         try {
-          return parseItemRef(p.meta.feature).id === it.meta.id;
+          return parseItemRef(f).id === it.meta.id;
         } catch {
           return false;
         }
       });
       it.feature_plans = plans.map((p) => p.meta.id);
       const parts = new Set<string>();
-      for (const p of plans) for (const d of this.nonEpicDescendants(p.meta.id)) parts.add(d);
+      for (const p of plans) for (const d of this.nonContainerDescendants(p.meta.id)) parts.add(d);
       it.feature_parts = [...parts];
       it.feature_progress = {
         done: plans.reduce((n, p) => n + (p.plan_progress?.done ?? 0), 0),
         total: plans.reduce((n, p) => n + (p.plan_progress?.total ?? 0), 0),
       };
     }
-    // idea/discussion state: reverse of relates, source documents only —
-    // archived referrers count as hidden, the same way they drop out of
-    // every list
+    // source-document state: reverse of the referrer edge, source types
+    // only — archived referrers count as hidden, the same way they drop
+    // out of every list
     const named = new Map<string, { id: string; status: Status }[]>();
     for (const it of this.items.values()) {
       if (it.meta.archived) continue;
-      for (const ref of it.meta.relates ?? []) {
+      for (const ref of metaRefs(it.meta, SOURCE_EDGE.field)) {
         try {
           const p = parseItemRef(ref);
           if (p.workspace || p.id === it.meta.id) continue;
@@ -438,30 +483,27 @@ export class Index {
       }
     }
     for (const it of this.items.values()) {
-      if (it.meta.type !== "idea" && it.meta.type !== "discussion") {
+      if (!isSource(it.meta.type)) {
         it.idea_state = undefined;
         it.idea_progress = undefined;
         it.idea_refs = undefined;
         continue;
       }
       const refs = named.get(it.meta.id) ?? [];
-      // an epic referrer counts through its leaf tasks (like
-      // feature_progress): relates on the epic alone is enough — an
-      // epic with no leaf parts yet contributes nothing
+      // a container referrer counts through its leaf parts (like the
+      // delivery roll-up): naming the container alone is enough — a
+      // container with no leaf parts yet contributes nothing
       const statuses = refs.flatMap((r) => {
         const ref = this.items.get(r.id);
-        if (ref?.meta.type !== "epic") return [r.status];
-        if (r.status === "dropped") return []; // a dead plan's leaves count nothing
-        return this.nonEpicDescendants(r.id)
+        if (!ref || !isContainer(ref.meta.type)) return [r.status];
+        if (r.status === CLOSED_S) return []; // a dead container's leaves count nothing
+        return this.nonContainerDescendants(r.id)
           .map((cid) => this.items.get(cid)?.meta.status)
           .filter((s): s is Status => s !== undefined);
       });
-      it.idea_state =
-        it.meta.type === "idea"
-          ? ideaStateOf(it.meta.status, statuses)
-          : discussionStateOf(it.meta.status, statuses);
-      const live = statuses.filter((s) => s !== "dropped");
-      it.idea_progress = { done: live.filter((s) => s === "done").length, total: live.length };
+      it.idea_state = ideaStateOf(it.meta.status, statuses);
+      const live = statuses.filter((s) => s !== CLOSED_S);
+      it.idea_progress = { done: live.filter((s) => s === DONE_S).length, total: live.length };
       it.idea_refs = refs.map((r) => r.id).sort(compareIds);
     }
   }
@@ -477,85 +519,87 @@ export class Index {
   }
 
   /**
-   * An epic's derived plan lifecycle — the children alone decide it, no
-   * stored flag: `dropped` when the human drops it; `draft` while it has
-   * no children or every child is still a draft; `in_progress` while any
-   * part is in flight (the plan belongs to no machine: its parts may run
-   * on different ones); `done` when its stored status is done — a hand or
-   * auto-done verdict — or when every part is finished and no problem
-   * under it is open; `ready` otherwise. In-flight parts beat a stored
-   * done: reopening a part drags the plan back to in_progress. Parent
-   * cycles count as not done. Archived descendants still count.
-   * Undefined for non-epics.
+   * A container's derived plan lifecycle — the children alone decide it,
+   * no stored flag: the closed state when the human drops it; the draft
+   * state while it has no children or every child is still a draft; the
+   * active state while any part is in flight (the plan belongs to no
+   * machine: its parts may run on different ones); the finished state
+   * when its stored status is finished — a hand or auto-done verdict — or
+   * when every part is finished and no problem under it is open; ready
+   * otherwise. In-flight parts beat a stored finished state: reopening a
+   * part drags the plan back to active. Child-edge cycles count as not
+   * done. Archived descendants still count. Undefined for non-containers.
    */
   planState(id: string): PlanState | undefined {
     const it = this.items.get(id);
-    if (!it || it.meta.type !== "epic") return undefined;
-    // dropped is the human's kill verdict — it wins over whatever the parts say
-    if (it.meta.status === "dropped") return "dropped";
-    if (it.children.length === 0) return "draft";
-    if (it.children.every((cid) => this.items.get(cid)?.meta.status === "draft")) return "draft";
-    // live work in flight beats a stored done — a reopened part drags the
-    // plan back off done
-    if (this.planInFlight(id)) return "in_progress";
+    if (!it || !isContainer(it.meta.type)) return undefined;
+    // the closed verdict is the human's kill — it wins over whatever the parts say
+    if (it.meta.status === CLOSED_S) return CLOSED_S as PlanState;
+    if (it.children.length === 0) return DRAFT_S as PlanState;
+    if (it.children.every((cid) => this.items.get(cid)?.meta.status === DRAFT_S))
+      return DRAFT_S as PlanState;
+    // live work in flight beats a stored finished — a reopened part drags
+    // the plan back off done
+    if (this.planInFlight(id)) return ACTIVE_S as PlanState;
     if (
-      it.meta.status === "done" ||
+      it.meta.status === DONE_S ||
       (this.planFinished(id, new Set([id])) && (this.planProblems(id)?.open ?? 0) === 0)
     )
-      return "done";
-    return "ready";
+      return DONE_S as PlanState;
+    return READY_S as PlanState;
   }
 
-  /** Any non-epic descendant in flight — claimed, waiting or under review. */
+  /** Any non-container descendant on a flight phase — claimed, awaiting or under review. */
   private planInFlight(id: string): boolean {
-    for (const cid of this.nonEpicDescendants(id)) {
+    for (const cid of this.nonContainerDescendants(id)) {
       const st = this.items.get(cid)?.meta.status;
-      if (st === "in_progress" || st === "waiting" || st === "in_review") return true;
+      if (st !== undefined && FLIGHT_PHASES.has(phaseOf(PACK, st) ?? "")) return true;
     }
     return false;
   }
 
-  /** `{done, total}` over all non-epic descendants; done counts done+dropped. */
+  /** `{done, total}` over all non-container descendants; done counts every terminal status. */
   planProgress(id: string): { done: number; total: number } | undefined {
     const it = this.items.get(id);
-    if (!it || it.meta.type !== "epic") return undefined;
+    if (!it || !isContainer(it.meta.type)) return undefined;
     let done = 0;
     let total = 0;
-    for (const cid of this.nonEpicDescendants(id)) {
+    for (const cid of this.nonContainerDescendants(id)) {
       const c = this.items.get(cid);
       if (!c) continue;
       total += 1;
-      if (c.meta.status === "done" || c.meta.status === "dropped") done += 1;
+      if (PACK.terminal.has(c.meta.status)) done += 1;
     }
     return { done, total };
   }
 
-  /** All non-epic descendants of an item — the parts a plan (or feature) counts. */
-  private nonEpicDescendants(id: string): string[] {
+  /** All non-container descendants of an item — the parts a container (or delivery) counts. */
+  private nonContainerDescendants(id: string): string[] {
     const it = this.items.get(id);
     if (!it) return [];
     const out: string[] = [];
     const visited = new Set([id]);
     const stack = [...it.children];
     for (let cid = stack.pop(); cid !== undefined; cid = stack.pop()) {
-      if (visited.has(cid)) continue; // parent cycle — don't loop
+      if (visited.has(cid)) continue; // child-edge cycle — don't loop
       visited.add(cid);
       const c = this.items.get(cid);
       if (!c) continue;
-      if (c.meta.type === "epic") stack.push(...c.children);
+      if (isContainer(c.meta.type)) stack.push(...c.children);
       else out.push(cid);
     }
     return out;
   }
 
   /**
-   * Epics only: the plan's problem set — problem items found in the plan or
-   * any of its parts (found_here), plus problem items that are themselves
-   * parts. id → status, each once. Undefined for non-epics.
+   * Containers only: the plan's problem set — problem items found under
+   * the container or any of its parts (found_here), plus problem items
+   * that are themselves parts. id → status, each once. Undefined for
+   * non-containers.
    */
   private planProblemSet(id: string): Map<string, Status> | undefined {
     const it = this.items.get(id);
-    if (!it || it.meta.type !== "epic") return undefined;
+    if (!it || !isContainer(it.meta.type)) return undefined;
     const seen = new Map<string, Status>();
     for (const nid of [id, ...this.descendants(id)]) {
       const n = this.items.get(nid);
@@ -567,9 +611,10 @@ export class Index {
   }
 
   /**
-   * Epics only: problem items found in the plan or any of its parts
-   * (found_here), plus problem items that are themselves parts. Each counted
-   * once. `open` is any status except done/dropped; dropped counts in neither.
+   * Containers only: problem items found under the container or any of
+   * its parts (found_here), plus problem items that are themselves parts.
+   * Each counted once. `open` is anything except finished/closed; closed
+   * counts in neither.
    */
   planProblems(id: string): { open: number; done: number } | undefined {
     const seen = this.planProblemSet(id);
@@ -577,26 +622,27 @@ export class Index {
     let open = 0;
     let done = 0;
     for (const st of seen.values()) {
-      if (st === "done") done += 1;
-      else if (st !== "dropped") open += 1;
+      if (st === DONE_S) done += 1;
+      else if (st !== CLOSED_S) open += 1;
     }
     return { open, done };
   }
 
   /**
-   * Epics only: the problems planProblems counts, as {id, title, status} rows
-   * for the UI's expandable list — open first, dropped left out.
+   * Containers only: the problems planProblems counts, as {id, title,
+   * status} rows for the UI's expandable list — open first, closed left
+   * out.
    */
   planProblemItems(id: string): { id: string; title: string; status: Status }[] {
     const seen = this.planProblemSet(id);
     if (!seen) return [];
     return [...seen.entries()]
-      .filter(([, st]) => st !== "dropped")
+      .filter(([, st]) => st !== CLOSED_S)
       .map(([pid, st]) => ({ id: pid, title: this.items.get(pid)?.meta.title ?? pid, status: st }))
-      .sort((a, b) => Number(a.status === "done") - Number(b.status === "done") || compareIds(a.id, b.id));
+      .sort((a, b) => Number(a.status === DONE_S) - Number(b.status === DONE_S) || compareIds(a.id, b.id));
   }
 
-  /** All descendant ids — children recursively; a parent cycle just stops, never loops. */
+  /** All descendant ids — children recursively; a child-edge cycle just stops, never loops. */
   descendants(id: string): string[] {
     const seen = new Set([id]);
     const out: string[] = [];
@@ -611,26 +657,26 @@ export class Index {
   }
 
   /**
-   * Every descendant finished — non-epics done, epics recursively finished
-   * or themselves marked done (a hand or auto-done verdict counts); a
-   * dropped part or sub-plan always counts (its subtree is skipped).
-   * A revisited id means a parent cycle → not done.
+   * Every descendant finished — non-containers finished, containers
+   * recursively finished or themselves marked finished (a hand or
+   * auto-done verdict counts); a closed part or sub-plan always counts
+   * (its subtree is skipped). A revisited id means a child-edge cycle →
+   * not done.
    */
   private planFinished(id: string, visited: Set<string>): boolean {
     const children = this.items.get(id)?.children ?? [];
-    // a childless, non-dropped epic is not finished - the empty loop
-    // would let a parent auto-complete over an empty sub-plan
+    // a childless, non-closed container is not finished - the empty loop
+    // would let a container auto-complete over an empty sub-plan
     if (children.length === 0) return false;
     for (const cid of children) {
       if (visited.has(cid)) return false;
       visited.add(cid);
       const c = this.items.get(cid);
       if (!c) continue;
-      if (c.meta.status === "dropped") continue;
-      const finished =
-        c.meta.type === "epic"
-          ? c.meta.status === "done" || this.planFinished(cid, visited)
-          : c.meta.status === "done";
+      if (c.meta.status === CLOSED_S) continue;
+      const finished = isContainer(c.meta.type)
+        ? c.meta.status === DONE_S || this.planFinished(cid, visited)
+        : c.meta.status === DONE_S;
       if (!finished) return false;
     }
     return true;

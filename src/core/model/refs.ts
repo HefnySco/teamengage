@@ -1,4 +1,6 @@
 import { z } from "zod";
+import type { Pack, PackRelation } from "../pack/index.js";
+import type { ItemMeta } from "./item.js";
 
 /** Item/decision ID: `GL-0013`, `TE-0001`, `D-0007`. */
 export const ID_RE = /^[A-Z][A-Z0-9]*-[0-9]+$/;
@@ -27,3 +29,40 @@ export const DateStr = z
 
 export type ItemRefT = z.infer<typeof ItemRef>;
 export type TargetRefT = z.infer<typeof TargetRef>;
+
+/**
+ * Declared relations (TE-0271 / B4): the pack names each relation and the
+ * meta field storing its refs; kernel code picks a relation by property
+ * (blocks, pauses, child, derives), never by id — these helpers are the
+ * only place a relation resolves to its field.
+ */
+
+/** The single relation matching a kernel role — a pack declaring none or several is a load-time error. */
+export function soleRelation(
+  pack: Pack,
+  role: string,
+  pred: (r: PackRelation) => boolean,
+): PackRelation {
+  const hits = (pack.relations ?? []).filter(pred);
+  if (hits.length !== 1) {
+    throw new Error(`pack declares ${hits.length} ${role} relations — exactly one expected`);
+  }
+  return hits[0];
+}
+
+/** The fields of the matching relations, deduped, in pack order (several relations may share one field). */
+export function relationFields(pack: Pack, pred: (r: PackRelation) => boolean): string[] {
+  return [...new Set((pack.relations ?? []).filter(pred).map((r) => r.field))];
+}
+
+/** The ref ids a meta field carries — scalar ref → one, list → all, absent → none. */
+export function metaRefs(meta: ItemMeta, field: string): string[] {
+  const v = (meta as unknown as Record<string, unknown>)[field];
+  if (v === undefined || v === null) return [];
+  return (Array.isArray(v) ? v : [v]) as string[];
+}
+
+/** The ref a scalar relation field carries — absent → undefined. */
+export function metaRef(meta: ItemMeta, field: string): string | undefined {
+  return metaRefs(meta, field)[0];
+}

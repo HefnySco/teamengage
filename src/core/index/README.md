@@ -2,13 +2,14 @@
 
 - `index.ts` — `Index`: loads every item, claim and decision file in the
   plans dir into memory and derives the graph around them (DESIGN §5):
-  dependencies (`depends_on`/`parent`/`relates`), derived statuses
-  (`ready`, `blocked`, `turn`), `planState`/`planProgress` (an epic's
+  the pack's declared relations (the blocking, child, pausing and
+  reference edges — picked by property, never by id), derived statuses
+  (`ready`, `blocked`, `turn`), `planState`/`planProgress` (a container's
   derived plan lifecycle: draft → ready → in_progress → done
   (plus `dropped` for a dropped plan) from its `children` tree alone —
   a stored `done` is honored unless a part is in flight),
   `depSatisfied`
-  (does a dependency's status —
-  including the `unblocks_on: review` rule — let dependents start?), query
+  (does a blocking edge's target status —
+  including the pack's early-release rule — let dependents start?), query
   filters and `matchesSearch`. Backs `ls`, `brief`, `graph`, the validator and
   the web UI.

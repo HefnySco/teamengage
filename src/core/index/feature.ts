@@ -1,5 +1,6 @@
 import { compareIds } from "../address/refs.js";
-import type { Status } from "../model/item.js";
+import { PACK, type Status } from "../model/item.js";
+import { flagOf, phaseStatus } from "../pack/index.js";
 import { isProblemItem, type IndexedItem } from "./index.js";
 
 /** How far the feature's implementation work got (TE-0254). */
@@ -16,10 +17,11 @@ export type FeaturePartState = "active" | "ready" | "draft" | "blocked" | "waiti
 
 /**
  * A feature's quality, derived from the task graph alone (TE-0254,
- * DESIGN §15.4): the implementation parts are the non-epic descendants
- * of the epics that name the feature; the problem set is the problem
- * items under those epics plus problem items naming an epic or a part
- * in `found_by`. No command, test, probe or runtime state is read.
+ * DESIGN §15.4): the implementation parts are the non-container
+ * descendants of the containers that name it; the problem set is the
+ * problem items under those containers plus problem items naming a
+ * container or a part through the problem-origin edge. No command, test,
+ * probe or runtime state is read.
  */
 export interface FeatureQuality {
   completion: FeatureCompletion;
@@ -32,45 +34,51 @@ export interface FeatureQuality {
   open_problems: { id: string; title: string; status: Status }[];
 }
 
-/** done and dropped count finished; every other stored status counts unfinished. */
-const finished = (s: Status) => s === "done" || s === "dropped";
+// the pack's state vocabulary, resolved once (TE-0271 / B4): every
+// terminal status counts finished, every other stored status counts
+// unfinished — state names are never literal
+const DRAFT_S = phaseStatus(PACK, "draft");
+const ACTIVE_S = phaseStatus(PACK, "in_progress");
+const REVIEW_S = phaseStatus(PACK, "in_review");
+const finished = (s: Status) => PACK.terminal.has(s);
 
 /**
- * Why an unfinished part cannot (or can) move: in_progress and in_review
- * count active; a dep-blocked item counts blocked; a held item — its own
- * status or a held ancestor — counts held; a plain ready part is runnable.
+ * Why an unfinished part cannot (or can) move: the flight phases count
+ * active; an item with an unsatisfied blocking edge counts blocked; a
+ * held item — its own status or a held ancestor — counts held; a plain
+ * ready part is runnable.
  */
 function partState(it: IndexedItem): FeaturePartState {
   const s = it.meta.status;
-  if (s === "in_progress" || s === "in_review") return "active";
-  if (s === "draft") return "draft";
-  if (s === "waiting") return "waiting";
-  if (s === "hold" || it.paused) return "held";
+  if (s === ACTIVE_S || s === REVIEW_S) return "active";
+  if (s === DRAFT_S) return "draft";
+  if (flagOf(PACK, s) === "awaiting") return "waiting";
+  if (flagOf(PACK, s) === "pauses" || it.paused) return "held";
   if (it.blocked) return "blocked";
   return "ready";
 }
 
 /**
- * Pure roll-up: everything comes from the indexed items — the feature's
+ * Pure roll-up: everything comes from the indexed items — the node's
  * `feature_plans`/`feature_parts` and each item's `found_here`, stored
  * status, `blocked` and `paused` flags. No I/O, no runtime state.
  */
 export function featureQuality(
-  feature: IndexedItem,
+  node: IndexedItem,
   items: ReadonlyMap<string, IndexedItem>,
 ): FeatureQuality {
-  const parts = (feature.feature_parts ?? [])
+  const parts = (node.feature_parts ?? [])
     .map((id) => items.get(id))
     .filter((p): p is IndexedItem => p !== undefined);
 
-  // problem set: problem items under the linked epics (parts that are
-  // problem items) plus problem items naming an epic or a part in
-  // found_by — each counted once
+  // problem set: problem items under the linked containers (parts that
+  // are problem items) plus problem items naming a container or a part
+  // through the problem-origin edge — each counted once
   const problems = new Map<string, { id: string; status: Status }>();
   for (const p of parts) {
     if (isProblemItem(p.meta)) problems.set(p.meta.id, { id: p.meta.id, status: p.meta.status });
   }
-  for (const anchor of [...(feature.feature_plans ?? []), ...parts.map((p) => p.meta.id)]) {
+  for (const anchor of [...(node.feature_plans ?? []), ...parts.map((p) => p.meta.id)]) {
     for (const f of items.get(anchor)?.found_here ?? []) {
       problems.set(f.id, { id: f.id, status: items.get(f.id)?.meta.status ?? f.status });
     }
@@ -107,7 +115,7 @@ export function featureQuality(
   const headline = [
     completion,
     correctness === "buggy" ? "buggy" : "",
-    activity === "active" ? "in_progress" : activity === "blocked" ? "blocked" : "",
+    activity === "active" ? ACTIVE_S : activity === "blocked" ? "blocked" : "",
   ]
     .filter(Boolean)
     .join(" · ");

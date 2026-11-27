@@ -14,6 +14,40 @@ export interface Pack extends PackSpec {
   terminal: Set<string>;
 }
 
+/** The status spec for an id — undefined for an undeclared id. */
+export function statusSpec(pack: Pack, id: string) {
+  return pack.statuses.find((s) => s.id === id);
+}
+
+/** The kernel phase a status id sits on. */
+export function phaseOf(pack: Pack, id: string) {
+  return statusSpec(pack, id)?.phase;
+}
+
+/** The flag a status id carries (pauses|awaiting) — flags on a phase, never phases. */
+export function flagOf(pack: Pack, id: string) {
+  return statusSpec(pack, id)?.flag;
+}
+
+/** The type spec for an id — undefined for an undeclared id. */
+export function typeSpec(pack: Pack, id: string) {
+  return pack.types.find((t) => t.id === id);
+}
+
+/**
+ * The single unflagged status id on a phase — the way kernel code names a
+ * lifecycle state without a status literal ("the state on the done
+ * phase"). A phase holding zero or several unflagged statuses is a pack
+ * error — the state name would be ambiguous.
+ */
+export function phaseStatus(pack: Pack, phase: string): string {
+  const hits = pack.statuses.filter((s) => s.phase === phase && !s.flag);
+  if (hits.length !== 1) {
+    throw new PackError(`phase '${phase}' holds ${hits.length} unflagged statuses — exactly one expected`);
+  }
+  return hits[0].id;
+}
+
 /** Expand a `from` spec to the concrete status set it names. */
 export function expandFrom(from: PackFrom, statusIds: string[], terminal: Set<string>): Set<string> {
   if (from === "any") return new Set(statusIds);
@@ -66,6 +100,37 @@ export function validatePack(raw: unknown, path: string): Pack {
   const typeIds = pack.types.map((t) => t.id);
   const typeSet = new Set(typeIds);
   if (typeSet.size !== typeIds.length) fail(path, "duplicate type ids");
+
+  const relIds = new Set<string>();
+  for (const r of pack.relations ?? []) {
+    if (relIds.has(r.id)) fail(path, `duplicate relation id '${r.id}'`);
+    relIds.add(r.id);
+    const f = pack.fields[r.field];
+    if (!f) fail(path, `relation '${r.id}' stores its ref in undeclared field '${r.field}'`);
+    else if (!(f.kind === "ref" || (f.kind === "array" && f.items === "ref"))) {
+      fail(path, `relation '${r.id}' field '${r.field}' is not ref-carrying (kind: ref or items: ref)`);
+    }
+    for (const ty of r.to ?? []) {
+      if (!typeSet.has(ty)) fail(path, `relation '${r.id}' targets undeclared type '${ty}'`);
+    }
+    for (const s of r.blocks?.satisfied_by ?? []) {
+      if (!statusSet.has(s)) fail(path, `relation '${r.id}' is satisfied by undeclared status '${s}'`);
+    }
+    const early = r.blocks?.early;
+    if (early) {
+      if (!declaredPhases.has(early.phase)) {
+        fail(path, `relation '${r.id}' releases early on unknown phase '${early.phase}'`);
+      }
+      const ef = pack.fields[early.field];
+      if (!ef) fail(path, `relation '${r.id}' releases early on undeclared field '${early.field}'`);
+      else if (ef.values && !ef.values.includes(early.value)) {
+        fail(path, `relation '${r.id}' releases early on '${early.value}' — not a '${early.field}' value`);
+      }
+    }
+    if (r.derives && r.effect !== "none") {
+      fail(path, `relation '${r.id}' feeds derived facet '${r.derives}' but is not effect: none`);
+    }
+  }
 
   for (const t of pack.transitions) {
     for (const s of expandFrom(t.from, statusIds, terminal)) {

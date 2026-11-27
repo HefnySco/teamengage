@@ -76,6 +76,21 @@ export const CONDITIONS = [
 ] as const;
 export type Condition = (typeof CONDITIONS)[number];
 
+/**
+ * Derived facets an `effect: none` relation may feed (TE-0271 / B4) —
+ * the IndexedItem field the edge's reverse roll-up produces. Kernel
+ * vocabulary, like gates and conditions: the pack names which derived
+ * facet each reference edge feeds.
+ */
+export const DERIVED_FACETS = ["idea_state", "found_here", "feature_plans"] as const;
+export type DerivedFacet = (typeof DERIVED_FACETS)[number];
+
+/** What a child edge links: `same_type` is a node's sub-node of its own
+ *  type (sub-tasks, sub-plans); `container` is a container's parts
+ *  (plan → task). */
+export const CHILD_KINDS = ["same_type", "container"] as const;
+export type ChildKind = (typeof CHILD_KINDS)[number];
+
 const StatusName = z.string().min(1);
 
 const StatusSpec = z.object({
@@ -115,7 +130,53 @@ const TypeSpec = z.object({
   claimable: z.boolean().optional(),
   /** a captured document — never claimed, derives done from its referrers */
   source: z.boolean().optional(),
+  /** a roll-up parent — its state and progress derive from the parts under it */
+  container: z.boolean().optional(),
+  /** a problem item — the found_here roll-up counts it (a domain naming it counts too) */
+  problem: z.boolean().optional(),
   note: z.string().optional(),
+});
+
+/**
+ * A declared relation (TE-0271 / B4, SE-0073 Relation primitive): `field`
+ * names the ItemMeta field storing the ref (scalar or list). The kernel
+ * picks relations by these properties — never by id. A child edge rolls
+ * up and pauses; a blocking edge gates readiness; an `effect: none` edge
+ * is a reference that may feed one derived facet (`derives`).
+ */
+const RelationSpec = z.object({
+  id: z.string().min(1),
+  /** the ItemMeta field carrying the ref(s) — scalar or list */
+  field: z.string().min(1),
+  /** the ref must name a node of these types */
+  to: z.array(z.string().min(1)).optional(),
+  child: z.enum(CHILD_KINDS).optional(),
+  /** a cycle on this edge is refused at write time and reported at read */
+  acyclic: z.boolean().optional(),
+  /** derived state climbs this edge */
+  rolls_up: z.boolean().optional(),
+  /** a held node pauses everything under it on this edge */
+  pauses: z.boolean().optional(),
+  /** the edge gates readiness until the target satisfies */
+  blocks: z
+    .object({
+      /** statuses that release the edge's dependents */
+      satisfied_by: z.array(z.string().min(1)).min(1),
+      /** or early — while the target sits on `phase`, when its `field`
+       *  names `value`; the workspace's review_unblocks is the default */
+      early: z
+        .object({
+          phase: z.string().min(1),
+          field: z.string().min(1),
+          value: z.string().min(1),
+        })
+        .optional(),
+    })
+    .optional(),
+  /** reference only — no ordering, no gate */
+  effect: z.literal("none").optional(),
+  /** the derived facet this edge feeds — an IndexedItem field */
+  derives: z.enum(DERIVED_FACETS).optional(),
 });
 
 const FieldSpec = z.object({
@@ -158,6 +219,8 @@ export const PackSpec = z.object({
   }),
   actors: z.array(z.enum(["agent", "human", "daemon"])).min(1),
   types: z.array(TypeSpec).min(1),
+  /** the declared relations between nodes (SE-0073 Relation primitive) */
+  relations: z.array(RelationSpec).optional(),
   transitions: z.array(TransitionSpec).min(1),
   fields: z.record(FieldSpec),
   /** unknown frontmatter keys are preserved — never rejected, never lost */
@@ -167,3 +230,4 @@ export const PackSpec = z.object({
 export type PackSpec = z.infer<typeof PackSpec>;
 export type PackTransition = PackSpec["transitions"][number];
 export type PackFrom = PackTransition["from"];
+export type PackRelation = NonNullable<PackSpec["relations"]>[number];

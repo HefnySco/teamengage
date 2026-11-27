@@ -624,6 +624,41 @@ describe("the teamengage pack matches the hard-coded tables", () => {
     }
   });
 
+  it("declared relations carry each kernel role exactly once", () => {
+    const rels = pack.relations ?? [];
+    // the kernel resolves one relation per role — none or two is a load-time error
+    const roles: Record<string, (r: (typeof rels)[number]) => boolean> = {
+      blocking: (r) => r.blocks !== undefined,
+      pausing: (r) => r.pauses === true,
+      "source-state": (r) => r.derives === "idea_state",
+      "problem-origin": (r) => r.derives === "found_here",
+      delivery: (r) => r.derives === "feature_plans",
+    };
+    for (const [role, pred] of Object.entries(roles)) {
+      expect(rels.filter(pred).length, `exactly one ${role} relation`).toBe(1);
+    }
+    // at least one child edge exists; every relation stores refs in a declared field
+    expect(rels.filter((r) => r.child !== undefined).length).toBeGreaterThan(0);
+    for (const r of rels) expect(pack.fields[r.field], `field for ${r.id}`).toBeDefined();
+  });
+
+  it("the blocking relation names the stored early-release field and values", () => {
+    const rels = pack.relations ?? [];
+    const blocking = rels.find((r) => r.blocks);
+    expect(blocking).toBeDefined();
+    const early = blocking!.blocks!.early;
+    expect(early).toBeDefined();
+    // the field it reads is the ItemMeta early-release field
+    expect(Object.keys(pack.fields)).toContain(early!.field);
+  });
+
+  it("the delivery relation's `to` names a declared type", () => {
+    const rels = pack.relations ?? [];
+    const delivery = rels.find((r) => r.derives === "feature_plans")!;
+    const typeIds = pack.types.map((t) => t.id);
+    for (const ty of delivery.to ?? []) expect(typeIds).toContain(ty);
+  });
+
   describe("the transition table behaves exactly as the machine does", () => {
     for (const [action, spec] of Object.entries(SPECS)) {
       const entries = pack.transitions.filter((t) => t.action === action);
