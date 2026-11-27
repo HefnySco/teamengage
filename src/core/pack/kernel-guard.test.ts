@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync, readdirSync, statSync } from "node:fs";
-import { join, dirname } from "node:path";
+import { join, dirname, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 
@@ -129,7 +129,7 @@ describe("kernel guard (TE-0272): no pack literal outside comments", () => {
   it("finds no pack type/status/relation literal in kernel sources", () => {
     const hits: string[] = [];
     for (const file of files) {
-      const rel = file.slice(file.indexOf("src")).replace(/\\/g, "/");
+      const rel = ("src/" + relative(ROOT, file)).replace(/\\/g, "/");
       const text = stripComments(readFileSync(file, "utf8"));
       const allowed = ALLOW[rel] ?? new Set<string>();
       for (const lit of literals) {
@@ -168,7 +168,7 @@ import "../../packs/teamengage/side.js";
   it("finds no packs/ import under the kernel folders", () => {
     const hits: string[] = [];
     for (const file of files) {
-      const rel = file.slice(file.indexOf("src")).replace(/\\/g, "/");
+      const rel = ("src/" + relative(ROOT, file)).replace(/\\/g, "/");
       if (IMPORT_ALLOW.has(rel)) continue;
       for (const spec of packImports(stripComments(readFileSync(file, "utf8")))) {
         hits.push(`${rel} imports '${spec}'`);
