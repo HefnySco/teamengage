@@ -26,6 +26,7 @@ import {
   setTitleLine,
   setDependsLine,
   setParentLine,
+  setFeatureLine,
   setRelatesLine,
   setFoundByLine,
   replaceSection,
@@ -1203,6 +1204,51 @@ export class PlansStore {
     });
   }
 
+  /**
+   * Set or clear an epic's feature (the plan→feature edge). Type validation
+   * — only an epic names a feature, and only a feature may be named — lives
+   * in ops, the same checks createItems runs at propose time (GL-0331).
+   * Overlay mode rewrites the task file's `**Feature:**` line.
+   */
+  setFeature(id: string, feature: string | undefined, actor: Actor): Promise<{ feature?: string }> {
+    return this.enqueue(async () => {
+      await this.assertReady();
+      await this.plansRepoHealthy();
+      const it = this.index.get(id);
+      if (!it) throw new NotFoundError(`item ${id} not found`);
+      if (it.meta.feature === feature) return { feature };
+      const now = new Date().toISOString();
+      const who = actor.kind === "human" ? "human" : actor.session;
+      const what = feature
+        ? `feature: ${feature}${it.meta.feature ? ` (was ${it.meta.feature})` : ""}`
+        : `feature cleared (was ${it.meta.feature})`;
+      await this.rewriteItem(
+        id,
+        (m) => {
+          const next = { ...m } as ItemMeta;
+          if (feature) next.feature = feature;
+          else delete next.feature;
+          return next;
+        },
+        [`- ${now} ${who} ${what}`],
+      );
+      if (this.ws.config.mode === "overlay" && it.meta.source) {
+        const found = await resolveSource(this.ws.root, id, it.meta.source);
+        if (found) {
+          const out = setFeatureLine(found.text, feature);
+          if (out !== found.text) {
+            const abs = join(this.ws.root, found.path);
+            await writeFileAtomic(abs, out);
+            this.onFileWrite?.(abs, out);
+            await this.stageTaskFiles([found.path]);
+          }
+        }
+      }
+      await this.commitPaths([it.path], `te: ${id} ${what}`);
+      return { feature };
+    });
+  }
+
   /** Set an item's domains (normalized; unknown names are added to the vocabulary). */
   setDomains(id: string, domains: string[], actor: Actor): Promise<{ domains: string[]; added: string[] }> {
     return this.enqueue(async () => {
@@ -1790,6 +1836,8 @@ export class PlansStore {
       touches?: string[];
       depends_on?: string[];
       parent?: string | null;
+      /** epics only: the feature this plan delivers (null clears) */
+      feature?: string | null;
       relates?: string[];
       found_by?: string[];
       targets?: string[];
@@ -1827,6 +1875,11 @@ export class PlansStore {
         if (change.parent) meta.parent = change.parent;
         else delete meta.parent;
         what.push(`parent → ${change.parent ?? "cleared"}`);
+      }
+      if (change.feature !== undefined) {
+        if (change.feature) meta.feature = change.feature;
+        else delete meta.feature;
+        what.push(`feature → ${change.feature ?? "cleared"}`);
       }
       if (change.relates) {
         meta.relates = change.relates;
@@ -1893,6 +1946,7 @@ export class PlansStore {
         if (change.title) out = setTitleLine(out, change.title);
         if (change.depends_on) out = setDependsLine(out, change.depends_on);
         if (change.parent !== undefined) out = setParentLine(out, change.parent ?? undefined);
+        if (change.feature !== undefined) out = setFeatureLine(out, change.feature ?? undefined);
         if (change.relates) out = setRelatesLine(out, change.relates);
         if (change.found_by) out = setFoundByLine(out, change.found_by);
         if (change.touches) {

@@ -1370,6 +1370,37 @@ describe("agent edit / flag_drop / human deps in overlay mode", () => {
     expect((await post(`/api/items/${id}/reparent`, { parent: epic })).status).toBe(200);
     expect(file()).toContain(`**Parent:** ${epic}`);
   });
+
+  it("te feature sets the plan→feature edge; the task file's **Feature:** line stays in sync", async () => {
+    const { ids, files } = await store().createItems(
+      [
+        { type: "feature", title: "Named feature", project: "global" },
+        { type: "epic", title: "Feature plan", project: "global" },
+      ],
+      human,
+    );
+    const [feat, epic] = ids;
+    const epicFile = () => readFileSync(join(root, files[1]), "utf8");
+
+    // the human's edge: meta + the **Feature:** line, and the feature lists the plan
+    expect((await post(`/api/items/${epic}/feature`, { feature: feat })).status).toBe(200);
+    expect(store().idx.get(epic)!.meta.feature).toBe(feat);
+    expect(epicFile()).toContain(`**Feature:** ${feat}`);
+    expect(store().idx.get(feat)!.feature_plans).toEqual([epic]);
+
+    expect((await post(`/api/items/${epic}/feature`, { feature: null })).status).toBe(200);
+    expect(store().idx.get(epic)!.meta.feature).toBeUndefined();
+    expect(epicFile()).not.toContain("**Feature:**");
+
+    // a draft epic names and clears it through planner edit too
+    const token = await hello("plnr-feat", "standard");
+    expect((await agent(`/agent/edit/${epic}`, { reason: "name it", feature: feat }, token)).status).toBe(200);
+    expect(store().idx.get(epic)!.meta.feature).toBe(feat);
+    expect(epicFile()).toContain(`**Feature:** ${feat}`);
+    expect((await agent(`/agent/edit/${epic}`, { reason: "clear it", feature: "" }, token)).status).toBe(200);
+    expect(store().idx.get(epic)!.meta.feature).toBeUndefined();
+    expect(epicFile()).not.toContain("**Feature:**");
+  });
 });
 
 describe("nothing TeamEngage writes is left untracked (commit: false)", () => {

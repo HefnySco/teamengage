@@ -59,6 +59,7 @@ import {
   rollbackCmd,
   renumberCmd,
   reparentCmd,
+  featureCmd,
   attachCmd,
   detachCmd,
 } from "./commands/actions.js";
@@ -171,6 +172,7 @@ const USAGE_ALL = `te — every command
   done <ID> [note]    mark done from any status (no review, no merge)
   renumber <OLD> <NEW>
   reparent <ID> <PARENT|--off>   set or clear an item's parent epic (plan membership)
+  feature <EPIC> <FEATURE|--off>   an existing epic names the feature it delivers
   rollback <ID> [--yes]  restore claim snapshots onto live targets
   import <folder|file> [--type t]  import Markdown task files (--type idea for a source doc)
   attach <ID> <file> --caption "…" [--domain x]… [--sensitive]
@@ -365,6 +367,8 @@ async function main(argv: string[]): Promise<number> {
       return renumberCmd(rest, home);
     case "reparent":
       return reparentCmd(rest, home);
+    case "feature":
+      return featureCmd(rest, home);
     case "attach":
       return attachCmd(rest, home);
     case "detach":

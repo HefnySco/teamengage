@@ -4136,6 +4136,8 @@ export class WorkspaceOps {
       touches?: string[];
       depends_on?: string[];
       parent?: string | null;
+      /** epics only: the feature this plan delivers (null clears) */
+      feature?: string | null;
       relates?: string[];
       found_by?: string[];
       targets?: string[];
@@ -4157,6 +4159,15 @@ export class WorkspaceOps {
     }
     if (change.depends_on) this.assertDeps(id, change.depends_on);
     if (change.parent) this.assertParent(id, change.parent);
+    if (change.feature) {
+      const it = this.item(id);
+      if (it.meta.type !== "epic") {
+        throw new ValidationError(
+          `edit: only a plan (epic) names a feature — ${id} is a ${it.meta.type}`,
+        );
+      }
+      this.assertFeature(change.feature);
+    }
     if (change.relates) this.assertRefs(id, change.relates);
     if (change.found_by) this.assertFoundBy(id, change.found_by);
     for (const t of change.targets ?? []) parseTargetRef(t); // throws on a bad ref
@@ -4300,6 +4311,26 @@ export class WorkspaceOps {
     }
   }
 
+  /**
+   * A feature ref: must parse, exist (local index or a linked workspace) and
+   * name a feature item — nothing else may sit on that end of the edge.
+   */
+  private assertFeature(feature: string) {
+    const parsed = parseItemRef(feature); // throws ValidationError on bad refs
+    const wsName = this.wsr.ws.config.name;
+    const here = parsed.workspace === undefined || parsed.workspace === wsName;
+    if (here) this.item(parsed.id);
+    else if (this.links?.statusOf(feature) === undefined) {
+      throw new NotFoundError(`feature ${feature} not found`);
+    }
+    const type = here
+      ? this.index.get(parsed.id)?.meta.type
+      : this.links?.index(parsed.workspace!)?.get(parsed.id)?.meta.type;
+    if (type !== "feature") {
+      throw new ValidationError(`feature '${feature}' does not name a feature item`);
+    }
+  }
+
   /** Human: remove a note block, identified by its `**ts · who**` header. */
   async removeNote(id: string, note: { ts: string; who: string; body?: string }) {
     this.item(id);
@@ -4321,6 +4352,25 @@ export class WorkspaceOps {
     this.item(id);
     if (parent !== undefined) this.assertParent(id, parent);
     return this.store.setParent(id, parent, this.actorFor("human"));
+  }
+
+  /**
+   * Human: set or clear an epic's feature edge (`undefined` clears) — the
+   * human-controlled way for a plan that already exists to name the feature
+   * it delivers. The same rules propose enforces (GL-0331): only an epic
+   * names a feature, and the named item must be a feature.
+   */
+  async setFeature(id: string, feature: string | undefined) {
+    const it = this.item(id);
+    if (feature !== undefined) {
+      if (it.meta.type !== "epic") {
+        throw new ValidationError(
+          `feature: only a plan (epic) names a feature — ${id} is a ${it.meta.type}`,
+        );
+      }
+      this.assertFeature(feature);
+    }
+    return this.store.setFeature(id, feature, this.actorFor("human"));
   }
 
   async undrop(id: string) {

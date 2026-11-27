@@ -1251,6 +1251,10 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
     const p = b.parent;
     return ops.setParent(id, p === undefined || p === null || p === "" ? undefined : String(p));
   });
+  act("feature", (ops, id, b) => {
+    const f = b.feature;
+    return ops.setFeature(id, f === undefined || f === null || f === "" ? undefined : String(f));
+  });
   act("domains", (ops, id, b) =>
     ops.setDomains(id, Array.isArray(b.domains) ? b.domains.map(String) : [], "human"),
   );

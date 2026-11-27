@@ -2512,6 +2512,61 @@ describe("feature item and feature page (GL-0331)", () => {
       wsr.store.createItems([{ type: "feature", title: "x", parent: task, domains: ["teamengage"] }], human),
     ).rejects.toThrow(/may not have a parent/);
   });
+
+  it("an existing epic names a feature — set, clear, and the type rules hold", async () => {
+    const { WorkspaceOps } = await import("./ops.js");
+    const wsr = ctx.workspaces.get("ws")!;
+    const store = wsr.store;
+    const ops = new WorkspaceOps(wsr, ctx.sessions);
+    const human = { kind: "human" as const, session: "human", machine: "test" };
+    const { ids } = await store.createItems(
+      [
+        { type: "feature", title: "Named later", domains: ["teamengage"] },
+        { type: "epic", title: "existing plan", domains: ["teamengage"] },
+        { type: "task", title: "not a plan", domains: ["teamengage"] },
+        { type: "epic", title: "draft plan", domains: ["teamengage"] },
+      ],
+      human,
+    );
+    const [feat, epic, task, draftEpic] = ids;
+    const post = (id: string, body: unknown) =>
+      api(`/api/items/${id}/feature?ws=ws`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+
+    // set: the epic names the feature and the feature page lists the epic
+    expect((await post(epic, { feature: feat })).status).toBe(200);
+    expect(store.idx.get(epic)!.meta.feature).toBe(feat);
+    expect(store.idx.get(feat)!.feature_plans).toEqual([epic]);
+
+    // a non-epic cannot name a feature — the error names the rule
+    const bad1 = await post(task, { feature: feat });
+    expect(bad1.status).toBe(400);
+    expect(await bad1.text()).toContain("only a plan (epic) names a feature");
+
+    // an epic cannot name a non-feature item — the error names the rule
+    const bad2 = await post(epic, { feature: task });
+    expect(bad2.status).toBe(400);
+    expect(await bad2.text()).toContain("does not name a feature item");
+
+    // clear: the edge and the roll-up go away
+    expect((await post(epic, { feature: null })).status).toBe(200);
+    expect(store.idx.get(epic)!.meta.feature).toBeUndefined();
+    expect(store.idx.get(feat)!.feature_plans ?? []).toEqual([]);
+
+    // planner edit: set and clear feature on a draft epic
+    const planner = ctx.sessions.hello("plnr-feat", { tier: "standard" });
+    await ops.editDraft(draftEpic, planner, { reason: "name it", feature: feat });
+    expect(store.idx.get(draftEpic)!.meta.feature).toBe(feat);
+    await ops.editDraft(draftEpic, planner, { reason: "unnamed", feature: null });
+    expect(store.idx.get(draftEpic)!.meta.feature).toBeUndefined();
+    // a draft task still cannot name a feature through edit
+    await expect(
+      ops.editDraft(task, planner, { reason: "r", feature: feat }),
+    ).rejects.toThrow(/only a plan \(epic\) names a feature/);
+  });
 });
 
 describe("## Checks (GL-0348)", () => {

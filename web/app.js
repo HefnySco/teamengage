@@ -4689,6 +4689,20 @@ const ItemView = ({ id }) => {
         : html`<span class="sep">·</span><span class="text-secondary">when:</span>${polLine}
           ${st === "done" && html`<span class="text-secondary" title="done satisfies dependents under every setting — this is stored policy for a rerun">applies if reopened</span>`}`}
     </div>
+    ${it.meta.type === "epic" && html`
+    <div class="chain st-${st}">
+      <span class="text-secondary">feature</span>
+      ${it.meta.feature
+        ? it.meta.feature.includes(":")
+          ? html`<span class="id">${it.meta.feature}</span>`
+          : html`<a class="item id" title="the feature this plan delivers" onClick=${() => nav(`item/${it.meta.feature}`)}>${it.meta.feature}</a>`
+        : html`<span class="text-secondary">none</span>`}
+      ${!closed && html`<a class="ms-1" title="the feature this plan delivers — a feature item id; empty clears" onClick=${async () => {
+        const v = await promptDialog(`feature — ${id}`, { label: "feature item id (empty clears)", value: it.meta.feature ?? "" });
+        if (v === null) return;
+        act("feature", { feature: v.trim() || null });
+      }}><${PencilIcon} /></a>`}
+    </div>`}
     ${((b.found_by ?? []).length > 0 || (b.found_here ?? []).length > 0) && html`
     <div class="chain st-${st}">
       ${(b.found_by ?? []).length > 0 && html`<span class="text-secondary">Found by</span>${b.found_by.map(depLink)}`}

@@ -378,6 +378,32 @@ export async function renumberCmd(args: string[], home?: string): Promise<number
 }
 
 /**
+ * `te feature <EPIC> <FEATURE>` — an existing epic names the feature it
+ * delivers (the plan→feature edge); `te feature <EPIC> --off` clears it.
+ */
+export async function featureCmd(args: string[], home?: string): Promise<number> {
+  const off = args.includes("--off");
+  const [id, feature] = positional(args.filter((a) => a !== "--off"));
+  if (!id || (!feature && !off)) {
+    process.stderr.write("usage: te feature <EPIC> <FEATURE|--off>\n");
+    return 2;
+  }
+  // uppercase the id part only — a `ws:` workspace prefix stays as written
+  const ref = (r: string) => {
+    const i = r.indexOf(":");
+    return i === -1 ? r.toUpperCase() : `${r.slice(0, i)}:${r.slice(i + 1).toUpperCase()}`;
+  };
+  const r = (await daemonApi(
+    "POST",
+    `/api/items/${encodeURIComponent(id.toUpperCase())}/feature${wsQ(args)}`,
+    { feature: off ? null : ref(feature!) },
+    home,
+  )) as { feature?: string };
+  process.stdout.write(`${id.toUpperCase()} → feature ${r.feature ?? "cleared"}\n`);
+  return 0;
+}
+
+/**
  * `te reparent <ID> <PARENT>` — make <ID> a part of the plan <PARENT>
  * (usually an epic); `te reparent <ID> --off` clears the parent.
  */

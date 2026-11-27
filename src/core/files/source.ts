@@ -183,6 +183,38 @@ export function setParentLine(text: string, parent: string | undefined): string 
 }
 
 /**
+ * Set or clear the task file's `**Feature:**` line (outside code fences) —
+ * the plan→feature edge an epic carries. `undefined` removes it; otherwise
+ * it is replaced, or inserted after `**Parent:**` / `**Depends on:**`
+ * (else after the `# ` title, else at the top).
+ */
+export function setFeatureLine(text: string, feature: string | undefined): string {
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const lines = text.split(/\r?\n/);
+  const line = `**Feature:** ${feature ?? ""}`;
+  let inFence = false;
+  let at = -1;
+  let after = -1;
+  let title = -1;
+  lines.forEach((l, i) => {
+    if (/^\s*(```|~~~)/.test(l)) inFence = !inFence;
+    if (inFence) return;
+    if (at === -1 && /^\*\*Feature:\*\*/i.test(l)) at = i;
+    if (/^\*\*(Depends on|Parent):\*\*/i.test(l)) after = i;
+    if (title === -1 && /^#\s/.test(l)) title = i;
+  });
+  if (at !== -1) {
+    if (feature === undefined) lines.splice(at, 1);
+    else lines[at] = line;
+  } else if (feature !== undefined) {
+    if (after !== -1) lines.splice(after + 1, 0, line);
+    else if (title !== -1) lines.splice(title + 1, 0, "", line);
+    else lines.unshift(line, "");
+  }
+  return lines.join(eol);
+}
+
+/**
  * Set or clear the task file's `**Relates:**` line (outside code fences).
  * `[]` removes it; otherwise it is replaced, or inserted after
  * `**Parent:**` / `**Depends on:**` (else after the `# ` title, else at the top).
@@ -199,7 +231,7 @@ export function setRelatesLine(text: string, relates: string[]): string {
     if (/^\s*(```|~~~)/.test(l)) inFence = !inFence;
     if (inFence) return;
     if (at === -1 && /^\*\*Relates:\*\*/i.test(l)) at = i;
-    if (/^\*\*(Depends on|Parent):\*\*/i.test(l)) after = i;
+    if (/^\*\*(Depends on|Parent|Feature):\*\*/i.test(l)) after = i;
     if (title === -1 && /^#\s/.test(l)) title = i;
   });
   if (at !== -1) {
@@ -229,7 +261,7 @@ export function setFoundByLine(text: string, foundBy: string[]): string {
     if (/^\s*(```|~~~)/.test(l)) inFence = !inFence;
     if (inFence) return;
     if (at === -1 && /^\*\*Found by:\*\*/i.test(l)) at = i;
-    if (/^\*\*(Depends on|Parent|Relates):\*\*/i.test(l)) after = i;
+    if (/^\*\*(Depends on|Parent|Feature|Relates):\*\*/i.test(l)) after = i;
     if (title === -1 && /^#\s/.test(l)) title = i;
   });
   if (at !== -1) {
@@ -296,7 +328,7 @@ export function setTouches(text: string, touches: string[]): string {
     if (/^\s*(```|~~~)/.test(l)) inFence = !inFence;
     if (inFence) return;
     if (at === -1 && /^\*\*Touches:\*\*/i.test(l)) at = i;
-    if (/^\*\*(Depends on|Parent|Relates|Found by):\*\*/i.test(l)) after = i;
+    if (/^\*\*(Depends on|Parent|Feature|Relates|Found by):\*\*/i.test(l)) after = i;
     if (title === -1 && /^#\s/.test(l)) title = i;
   });
   if (at !== -1) lines[at] = line;

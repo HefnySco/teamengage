@@ -610,7 +610,7 @@ export function registerWriteTools(
     {
       description:
         "Rewrite a DRAFT — any of: title, summary, acceptance (replaces the whole checklist), touches " +
-        "(the **Touches:** line), depends_on, parent (\"\" clears), relates, found_by (ids of items where the problem was found; [] clears), targets, tier (any clears), domains, " +
+        "(the **Touches:** line), depends_on, parent (\"\" clears), feature (draft epics only — the feature this plan delivers; \"\" clears), relates, found_by (ids of items where the problem was found; [] clears), targets, tier (any clears), domains, " +
         "checks (replaces the ## Checks section; [] or null clears), " +
         "sections ({\"## Heading\": new body}; ## Artifacts/Notes/Review/Evidence/Walkthrough/Handoff/Log/History are managed — refused). " +
         "Only drafts: for anything else ask the human to move it back to draft first (that is the go-ahead). " +
@@ -624,6 +624,8 @@ export function registerWriteTools(
         touches: z.array(z.string()).optional(),
         depends_on: z.array(z.string()).optional(),
         parent: z.string().optional(),
+        /** draft epics only: the feature this plan delivers ("" clears) */
+        feature: z.string().optional(),
         relates: z.array(z.string()).optional(),
         found_by: z.array(z.string()).optional(),
         targets: z.array(z.string()).optional(),
@@ -633,7 +635,7 @@ export function registerWriteTools(
         checks: z.array(checkInput).nullable().optional(),
       },
     },
-    async ({ id, reason, title, summary, acceptance, touches, depends_on, parent, relates, found_by, targets, tier, domains, sections, checks }) => {
+    async ({ id, reason, title, summary, acceptance, touches, depends_on, parent, feature, relates, found_by, targets, tier, domains, sections, checks }) => {
       try {
         const s = session();
         if (isToolResult(s)) return s;
@@ -647,6 +649,7 @@ export function registerWriteTools(
           touches,
           depends_on,
           parent: parent === "" ? null : parent,
+          feature: feature === "" ? null : feature,
           relates,
           found_by,
           targets,
