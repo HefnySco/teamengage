@@ -14,6 +14,7 @@ import {
 import { KERNEL_PHASES, GATES, type Condition, type Gate } from "./schema.js";
 import {
   transition,
+  terminalStatuses,
   MAX_AI_BOUNCES,
   type Action,
   type Actor,
@@ -546,12 +547,9 @@ describe("the teamengage pack matches the hard-coded tables", () => {
     expect([...pack.statusIds].sort()).toEqual([...Status.options].sort());
   });
 
-  it("terminal statuses are the machine's TERMINAL list", () => {
-    const src = readFileSync(new URL("../state/machine.ts", import.meta.url), "utf8");
-    const m = /const TERMINAL: Status\[\] = \[([^\]]+)\]/.exec(src);
-    expect(m).toBeTruthy();
-    const terminal = [...m![1].matchAll(/"(\w+)"/g)].map((x) => x[1]);
-    expect([...pack.terminal].sort()).toEqual(terminal.sort());
+  it("terminal statuses are the machine's terminal set", () => {
+    // the machine reads its terminals from the pack — the accessor is the source
+    expect([...pack.terminal].sort()).toEqual([...terminalStatuses()].sort());
   });
 
   it("every status sits on a declared phase and flags stay flags", () => {

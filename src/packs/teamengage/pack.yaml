@@ -40,18 +40,19 @@ actors: [agent, human, daemon]
 
 # Node types (item.ts ItemType). claimable: an actor may take it — claim
 # refuses epics (plans), ideas/discussions (sources) and features
-# (deliveries). source: a captured document — never worked, derives done
+# (deliveries); an unclaimable type's note is the refusal line the claim
+# throws. source: a captured document — never worked, derives done
 # when every live referrer finished.
 types:
-  - {id: epic,       claimable: false, note: a plan — its state derives from its parts}
+  - {id: epic,       claimable: false, note: "epics are plans — claim their tasks"}
   - {id: task,       claimable: true}
   - {id: bug,        claimable: true}
   - {id: wish,       claimable: true}
   - {id: spike,      claimable: true}
   - {id: review,     claimable: true}
-  - {id: idea,       claimable: false, source: true}
-  - {id: feature,    claimable: false, note: a delivery — claimed through its plans' tasks}
-  - {id: discussion, claimable: false, source: true}
+  - {id: idea,       claimable: false, source: true, note: "ideas are sources — plan from them"}
+  - {id: feature,    claimable: false, note: "features are deliveries — claim their plans' tasks"}
+  - {id: discussion, claimable: false, source: true, note: "discussions are never claimed — a saved chat is a source; plan from it"}
 
 # The transition table (machine.ts apply()). Each entry: the action, the
 # from-statuses (`any` | `non_terminal` | `terminal` | list | {not}),
