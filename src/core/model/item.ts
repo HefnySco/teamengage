@@ -1,25 +1,69 @@
 import { z } from "zod";
 import { ItemId, ItemRef, TargetRef, Name, DateStr } from "./refs.js";
+import { loadPack } from "../pack/index.js";
 
-export const ItemType = z.enum(["epic", "task", "bug", "wish", "spike", "review", "idea", "feature", "discussion"]);
+/**
+ * The kernel's vocabulary lives in the pack (TE-0270 / B3): type ids,
+ * status ids, field enum values and the actor list are read once at module
+ * load. The file format on disk is unchanged — the same members in the
+ * same order, so parse results and error text are identical. Exported so
+ * kernel code that already imports the model shares this one load — a
+ * fresh `loadPack()` re-reads and re-validates the YAML every call.
+ */
+export const PACK = loadPack();
+
+/**
+ * The enum values a pack field declares — a literal `values` list or a
+ * `values_ref` to the pack's own types/statuses. An undeclared field or
+ * one with no values is a load-time failure, not a parse surprise.
+ */
+function packEnumValues(field: string): [string, ...string[]] {
+  const spec = PACK.fields[field];
+  const v =
+    spec?.values_ref === "types"
+      ? PACK.types.map((t) => t.id)
+      : spec?.values_ref === "statuses"
+        ? PACK.statusIds
+        : spec?.values;
+  if (!v?.length) throw new Error(`pack field '${field}' declares no enum values`);
+  return v as [string, ...string[]];
+}
+
+/** The pack-declared default for a field — undefined when it declares none. */
+function packFieldDefault(field: string): unknown {
+  return PACK.fields[field]?.default;
+}
+
+export const ItemType = z.enum(packEnumValues("type"));
 export type ItemType = z.infer<typeof ItemType>;
 
-/** Stored statuses. `blocked` and `turn` are derived, never stored (DESIGN §5). */
-export const Status = z.enum([
-  "draft",
-  "ready",
-  /** parked by the human: approved-ish, but not for agents yet (next/claim skip it) */
-  "hold",
-  "in_progress",
-  "in_review",
-  "waiting",
-  "done",
-  "dropped",
-]);
+/** Stored statuses — the pack's `statuses:` ids. `blocked` and `turn` are derived, never stored (DESIGN §5). */
+export const Status = z.enum(packEnumValues("status"));
 export type Status = z.infer<typeof Status>;
 
 /** Whose move it is — derived from status. */
 export type Turn = "human" | "agent";
+
+/**
+ * Model tier — how capable an agent must be to work an item (light ≈ Haiku,
+ * standard ≈ Sonnet, heavy ≈ Opus). Sessions declare theirs at hello; an
+ * item's tier is the minimum that may claim it (unset = anyone). The
+ * values are the pack's `tier` field enum.
+ */
+export const Tier = z.enum(packEnumValues("tier"));
+export type Tier = z.infer<typeof Tier>;
+export const TIERS: Tier[] = [...Tier.options];
+export function tierRank(t: Tier | undefined): number {
+  return t ? TIERS.indexOf(t) : -1;
+}
+/** One tier up (heavy stays heavy). */
+export function nextTier(t: Tier): Tier {
+  return TIERS[Math.min(TIERS.indexOf(t) + 1, TIERS.length - 1)];
+}
+
+/** The board ★ colours — the pack's `star_color` field enum. */
+export const StarColor = z.enum(packEnumValues("star_color"));
+export type StarColor = z.infer<typeof StarColor>;
 
 /**
  * Latest AI peer review of a submission (an agent session, never the holder)
@@ -43,7 +87,7 @@ export const AiReview = z.object({
   reviewed_by: z.string(),
   reviewed_at: z.string(),
   /** reviewer session's declared model tier */
-  reviewer_tier: z.enum(["light", "standard", "heavy"]).optional(),
+  reviewer_tier: Tier.optional(),
   /** reviewer session's declared model id (GL-0360) */
   reviewer_model: z.string().optional(),
   /** technical detail for whoever fixes it (file:line, what broke) */
@@ -136,18 +180,6 @@ export const VerifyFile = z.object({
 });
 export type VerifyFile = z.infer<typeof VerifyFile>;
 
-/**
- * Model tier — how capable an agent must be to work an item (light ≈ Haiku,
- * standard ≈ Sonnet, heavy ≈ Opus). Sessions declare theirs at hello; an
- * item's tier is the minimum that may claim it (unset = anyone).
- */
-export const Tier = z.enum(["light", "standard", "heavy"]);
-export type Tier = z.infer<typeof Tier>;
-export const TIERS: Tier[] = ["light", "standard", "heavy"];
-export function tierRank(t: Tier | undefined): number {
-  return t ? TIERS.indexOf(t) : -1;
-}
-
 /** An open question attached to an item. `to: "peer"`: peers answer first (GL-0324)
  * and the item stays in_progress; unset: a human question on a `waiting` item. */
 export const Question = z.object({
@@ -171,25 +203,22 @@ export const PeerAnswer = z.object({
   at: z.string(),
 });
 export type PeerAnswer = z.infer<typeof PeerAnswer>;
-/** One tier up (heavy stays heavy). */
-export function nextTier(t: Tier): Tier {
-  return TIERS[Math.min(TIERS.indexOf(t) + 1, TIERS.length - 1)];
-}
-
-/** The board ★ colours (bootstrap warning/danger/success/primary). */
-export const StarColor = z.enum(["yellow", "red", "green", "blue"]);
-export type StarColor = z.infer<typeof StarColor>;
 
 /**
  * Item frontmatter (DESIGN §4 'Item file'). Unknown fields are preserved via
- * passthrough — never rejected, never lost on rewrite.
+ * passthrough — never rejected, never lost on rewrite. The field set and
+ * each field's required/optional/default rule is the pack's `fields:` map;
+ * the check below fails at load when this shape and the pack drift apart.
  */
-export const ItemMeta = z
+const ITEM_META_OBJECT = z
   .object({
     id: ItemId,
     type: ItemType,
     title: z.string().min(1),
-    status: Status.default("draft"),
+    status:
+      packFieldDefault("status") === undefined
+        ? Status
+        : Status.default(packFieldDefault("status") as Status),
     project: Name.optional(),
     /** hashtag-like labels; many per item (see core/domains) */
     domains: z.array(z.string()).default([]),
@@ -222,16 +251,18 @@ export const ItemMeta = z
     ai_review: AiReview.optional(),
     /**
      * The latest review's structured findings checklist (GL-0321).
-     * a `review` replaces it (a review without findings clears it);
+     * an AI review replaces it (a review without findings clears it);
      * `submit` fills each entry's `state`/`reason` from finding_states.
      */
     findings: z.array(ReviewFinding).optional(),
     /**
-     * When this item's dependents may start: "done" = a key task, they wait
-     * for acceptance; "review" = once it is submitted. Unset → workspace
-     * review_unblocks.
+     * When this item's dependents may start: on acceptance (a key task)
+     * or once it is submitted. Unset → workspace review_unblocks. The
+     * values are the pack's `unblocks_on` field enum; the output stays
+     * `any` so signatures elsewhere that still name the two values keep
+     * compiling.
      */
-    unblocks_on: z.enum(["review", "done"]).optional(),
+    unblocks_on: z.enum(packEnumValues("unblocks_on")).optional() as z.ZodOptional<z.ZodTypeAny>,
     /** hidden from board/inbox/graph/next; status kept underneath (archive page) */
     archived: z.boolean().optional(),
     archived_at: z.string().optional(),
@@ -252,7 +283,7 @@ export const ItemMeta = z
         reason: z.string(),
         at: DateStr,
         by: z.string().optional(),
-        actor: z.enum(["agent", "human", "daemon"]).optional(),
+        actor: z.enum(PACK.actors as [string, ...string[]]).optional(),
       })
       .optional(),
     /**
@@ -287,12 +318,66 @@ export const ItemMeta = z
      * an ok review on it records needs_human, so it is never auto-accepted */
     unverified_reason: z.string().optional(),
     starred_at: z.string().optional(),
-  })
-  .passthrough()
+  });
+
+/**
+ * The pack is the source of truth for the field set and for each field's
+ * presence rule: `optional: true` maps to ZodOptional, a `default:` maps to
+ * ZodDefault, anything else is required. `kind: enum` fields must carry the
+ * pack's values. A drift between this shape and `fields:` throws at load.
+ */
+function checkItemFieldsAgainstPack(): void {
+  const shape = ITEM_META_OBJECT.shape as Record<string, z.ZodTypeAny>;
+  for (const [name, spec] of Object.entries(PACK.fields)) {
+    const s = shape[name];
+    if (!s) throw new Error(`pack declares field '${name}' but ItemMeta has no such entry`);
+    const got = s instanceof z.ZodOptional ? "optional" : s instanceof z.ZodDefault ? "default" : "required";
+    const want =
+      spec.optional === true ? "optional" : spec.default !== undefined ? "default" : "required";
+    if (got !== want) {
+      throw new Error(`ItemMeta '${name}' is ${got} but the pack declares it ${want}`);
+    }
+    if (got === "default") {
+      const dv = (s as z.ZodDefault<z.ZodTypeAny>)._def.defaultValue();
+      if (JSON.stringify(dv) !== JSON.stringify(spec.default)) {
+        throw new Error(
+          `ItemMeta '${name}' default ${JSON.stringify(dv)} but the pack declares ${JSON.stringify(spec.default)}`,
+        );
+      }
+    }
+    if (spec.kind === "enum" && spec.values) {
+      const inner = (
+        s instanceof z.ZodOptional || s instanceof z.ZodDefault ? s._def.innerType : s
+      ) as z.ZodTypeAny;
+      const declared = [...spec.values].sort().join(",");
+      const actual = inner instanceof z.ZodEnum ? [...inner.options].sort().join(",") : "";
+      if (declared !== actual) {
+        throw new Error(`ItemMeta '${name}' values ${actual || "<none>"} but the pack declares ${declared}`);
+      }
+    }
+  }
+  for (const name of Object.keys(shape)) {
+    if (!(name in PACK.fields)) {
+      throw new Error(`ItemMeta field '${name}' is not declared in the pack`);
+    }
+  }
+}
+checkItemFieldsAgainstPack();
+
+/** Unknown-field rule: the pack's `fields_passthrough` — fields it does not
+ *  declare are preserved (never rejected, never lost on rewrite) unless it
+ *  says otherwise. Typed as the passthrough variant so the inferred meta
+ *  shape is stable either way. */
+const PASSTHROUGH_META = ITEM_META_OBJECT.passthrough();
+const ITEM_META_WITH_UNKNOWN = (
+  PACK.fields_passthrough === false ? ITEM_META_OBJECT.strict() : PASSTHROUGH_META
+) as typeof PASSTHROUGH_META;
+
+export const ItemMeta =
   // compat: pre-TE-0172 epic files may still carry `plan_closed` — the flag
   // is gone, the plan derives from its parts; strip it so it never
   // round-trips back into a rewritten file
-  .transform((m) => {
+  ITEM_META_WITH_UNKNOWN.transform((m) => {
     delete (m as Record<string, unknown>).plan_closed;
     return m;
   });
@@ -323,9 +408,7 @@ export interface Artifact {
   sensitive: boolean;
 }
 
-/** turn derivation per DESIGN §5. */
+/** turn derivation per DESIGN §5 — the pack's `turn:` table. */
 export function turnOf(status: Status): Turn {
-  return status === "draft" || status === "hold" || status === "in_review" || status === "waiting"
-    ? "human"
-    : "agent";
+  return PACK.turn.human.includes(status) ? "human" : "agent";
 }

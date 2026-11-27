@@ -1,4 +1,5 @@
 import { isStale } from "../model/claim.js";
+import { PACK, TIERS } from "../model/item.js";
 import { parseItemRef, parseTargetRef } from "../address/refs.js";
 import { targetsOverlap, type Roots } from "../claims/claims.js";
 import { depSatisfied, type Index } from "../index/index.js";
@@ -6,8 +7,29 @@ import { readdirSync, readFileSync, existsSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CONTEXT_MAX_LINES } from "../files/repo-context.js";
+import { KERNEL_PHASES } from "../pack/index.js";
 
 /** Plan-graph health check (DESIGN CR-0009). Feeds the human inbox + `te validate`. */
+
+/**
+ * The pack is the vocabulary (TE-0270 / B3): "started" means every
+ * non-terminal status on a phase past the two pre-work phases (draft,
+ * ready) in the kernel lifecycle — in_progress and in_review phases today,
+ * with hold/waiting riding them as flags. "Finished" is the terminal set.
+ * PACK is the model's single load — a fresh `loadPack()` here would pay a
+ * second YAML parse on every process start.
+ */
+const PRE_WORK_PHASES: readonly string[] = KERNEL_PHASES.slice(0, 2);
+const CLOSED_PHASE = KERNEL_PHASES[KERNEL_PHASES.length - 1];
+const STARTED_STATUSES = new Set(
+  PACK.statuses
+    .filter((s) => !PACK.terminal.has(s.id) && !PRE_WORK_PHASES.includes(s.phase))
+    .map((s) => s.id),
+);
+/** "finished well" — terminal statuses outside the closed phase (done today; dropped keeps the closed phase). */
+const DONE_STATUSES = new Set(
+  PACK.statuses.filter((s) => s.terminal === true && s.phase !== CLOSED_PHASE).map((s) => s.id),
+);
 
 export type Severity = "error" | "warning" | "info";
 
@@ -34,7 +56,7 @@ export type FindingKind =
   | "context_file"
   | "review_models"
   | "web_bundle"
-  // overlay mode (task-file tracking)
+  // overlay mode (item-file tracking)
   | "untracked_task_file"
   | "missing_source"
   | "duplicate_tag"
@@ -138,7 +160,7 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
     }
     // started (or submitted) while a dependency is no longer in review/done —
     // e.g. the dependency was rejected after this one began on top of it
-    if (["in_progress", "waiting", "in_review"].includes(it.meta.status)) {
+    if (STARTED_STATUSES.has(it.meta.status)) {
       const back = it.meta.depends_on.filter((d) => {
         try {
           const p = parseItemRef(d);
@@ -158,12 +180,12 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
         });
       }
     }
-    if (it.meta.status === "done") {
+    if (DONE_STATUSES.has(it.meta.status)) {
       const open = it.meta.depends_on.filter((d) => {
         try {
           const p = parseItemRef(d);
           const dep = p.workspace ? undefined : index.items.get(p.id);
-          return dep && dep.meta.status !== "done" && dep.meta.status !== "dropped";
+          return dep && !PACK.terminal.has(dep.meta.status);
         } catch {
           return false;
         }
@@ -184,7 +206,7 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
     const it = index.items.get(claim.item);
     if (!it) {
       f({ severity: "error", kind: "claim_on_missing", item: claim.item, message: `claim on missing item ${claim.item} (${claim.holder})` });
-    } else if (it.meta.status === "done" || it.meta.status === "dropped") {
+    } else if (PACK.terminal.has(it.meta.status)) {
       f({ severity: "warning", kind: "claim_on_done", item: claim.item, message: `claim on ${it.meta.status} item ${claim.item}` });
     }
     if (claim.conflicted) {
@@ -252,14 +274,14 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
     f({
       severity: "warning",
       kind: "review_models",
-      message: `review_models: deep is not set — items at or above deep_from_tier (${rm.deep_from_tier ?? "heavy"}) cannot be reviewed`,
+      message: `review_models: deep is not set — items at or above deep_from_tier (${rm.deep_from_tier ?? TIERS.at(-1)}) cannot be reviewed`,
     });
   }
   if (rm && !rm.quick) {
     f({
       severity: "warning",
       kind: "review_models",
-      message: `review_models: quick is not set — items below deep_from_tier (${rm.deep_from_tier ?? "heavy"}) accept only the deep model`,
+      message: `review_models: quick is not set — items below deep_from_tier (${rm.deep_from_tier ?? TIERS.at(-1)}) accept only the deep model`,
     });
   }
 

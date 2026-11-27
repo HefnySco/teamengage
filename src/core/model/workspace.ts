@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { Prefix } from "./refs.js";
-import { Tier } from "./item.js";
+import { Tier, TIERS } from "./item.js";
 
 /**
  * Resource kinds (DESIGN §4, §6.3). A `git` resource is either a local checkout
@@ -127,7 +127,7 @@ export const DispatchAgent = z.object({
   /** which pool of work starts this command: planner | coder | reviewer | ops */
   role: z.enum(["planner", "coder", "reviewer", "ops"]),
   /** the command's model tier — caps what its `next` probe sees */
-  tier: z.enum(["light", "standard", "heavy"]).optional(),
+  tier: Tier.optional(),
   /** e.g. `claude -p "$TE_PROMPT" --model sonnet` — runs in the workspace root */
   command: z.string().min(1),
 });
@@ -195,7 +195,7 @@ export const WorkspaceConfig = z
       .object({
         deep: z.string().optional(),
         quick: z.string().optional(),
-        deep_from_tier: Tier.default("heavy"),
+        deep_from_tier: Tier.default(TIERS.at(-1)!),
       })
       .optional(),
     /**

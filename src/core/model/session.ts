@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { Tier } from "./item.js";
 
 /** A registered agent instance: `claude-code@laptop#a1f3` (DESIGN §3). */
 export const Session = z
@@ -11,7 +12,7 @@ export const Session = z
     /** PID of the local client process (the `te mcp` shim) — liveness probe. */
     pid: z.number().int().positive().optional(),
     /** declared model tier (light|standard|heavy); unset = not tier-limited */
-    tier: z.enum(["light", "standard", "heavy"]).optional(),
+    tier: Tier.optional(),
     /** what this session is here to do; unset = general worker (GL-0323) */
     role: z.enum(["planner", "coder", "reviewer", "ops"]).optional(),
     /** declared model id, lowercased (e.g. claude-sonnet-5-5) — GL-0360 */

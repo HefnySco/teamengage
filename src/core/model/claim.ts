@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { ItemId, TargetRef } from "./refs.js";
+import { Tier } from "./item.js";
 
 export const ActorKind = z.enum(["agent", "human"]);
 export type ActorKind = z.infer<typeof ActorKind>;
@@ -24,7 +25,7 @@ export const Claim = z
     unsynced: z.boolean().optional(),
     note: z.string().optional(),
     /** holder session's model tier, when declared */
-    tier: z.enum(["light", "standard", "heavy"]).optional(),
+    tier: Tier.optional(),
     /** resource name → working path handed to the claimant (worktree, ssh path). */
     paths: z.record(z.string()).optional(),
   })
