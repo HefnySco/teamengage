@@ -1219,9 +1219,11 @@ Rules:
 
 - **A feature is never claimed.** `claim` refuses `type: feature` the
   same way it refuses `idea` — there is no turn and no work to hold.
-- **No stored status.** The daemon derives it: `planned` (no done
-  parts), `in_progress` (some parts done), `done` (every part finished
-  — done or dropped — and no open problem, TE-0174). The stored
+- **No stored status.** The daemon derives it from the task graph
+  (TE-0254, §15.4): completion (`unplanned`/`planned`/`incomplete`/
+  `complete`), correctness (`clean`/`buggy`) and activity
+  (`idle`/`active`/`blocked`). The API's `feature_status` maps that
+  roll-up back to `planned`/`in_progress`/`done` (TE-0174). The stored
   `status` field is absent; the index computes it.
 - **Progress is derived:** the plans that name it, their parts, and
   done/total per plan — same roll-up the Metrics page already does.
@@ -1260,10 +1262,10 @@ single source of truth; the file is a derived export for customers.
 
 ### 15.4 What is stored and what is derived
 
-| Stored                                                        | Derived                                                                                |
-| ------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| feature item (id, title, summary, simple, `relates` to ideas) | feature status (`planned`/`in_progress`/`done`), progress (done/total parts per plan)  |
-| `feature:` field on a plan                                    | a feature's open found problems (`found_by` under its plans), `CAPABILITIES.md`        |
+| Stored                                                        | Derived                                                                                                                                                      |
+| ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| feature item (id, title, summary, simple, `relates` to ideas) | feature quality (TE-0254): completion (`unplanned`/`planned`/`incomplete`/`complete`), correctness (`clean`/`buggy`), activity (`idle`/`active`/`blocked`), headline, progress (done/total parts), unfinished parts, open problems |
+| `feature:` field on a plan                                    | the feature's plan, part and problem sets (`found_by` under its plans), `CAPABILITIES.md`                                                                     |
 
 ### 15.5 Questions — decided (D-0046)
 

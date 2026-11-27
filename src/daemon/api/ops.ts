@@ -19,6 +19,7 @@ import {
 import { parseItemRef, parseTargetRef, allocateId, normPath, compareIds } from "../../core/address/refs.js";
 import { targetsOverlap } from "../../core/claims/claims.js";
 import { depSatisfied, type IndexedItem } from "../../core/index/index.js";
+import { featureQuality } from "../../core/index/feature.js";
 
 /** `brief <id> more=transcript` page size, in lines (TE-0158). */
 export const TRANSCRIPT_PAGE_LINES = 200;
@@ -909,27 +910,22 @@ export class WorkspaceOps {
   /**
    * A feature's derived lifecycle (GL-0331, DESIGN §15.1): `planned` while no
    * part is done, `in_progress` once work lands, `done` when every part is
-   * finished and no problem stays open (TE-0174).
+   * finished and no problem stays open (TE-0174). It maps the featureQuality
+   * roll-up (TE-0254): `done` is complete and clean, `in_progress` is
+   * incomplete work or an open problem, `planned` is everything else — no
+   * second status model.
    */
   async featureStatus(it: IndexedItem): Promise<"planned" | "in_progress" | "done"> {
-    const { done, total } = it.feature_progress ?? { done: 0, total: 0 };
-    if (total > 0 && done === total) {
-      const openProblems = (it.feature_plans ?? []).reduce(
-        (n, pid) => n + (this.index.planProblems(pid)?.open ?? 0),
-        0,
-      );
-      if (openProblems === 0) return "done";
-    }
-    const accepted = (it.feature_parts ?? []).filter(
-      (p) => this.index.items.get(p)?.meta.status === "done",
-    );
-    return accepted.length ? "in_progress" : "planned";
+    const q = featureQuality(it, this.index.items);
+    if (q.completion === "complete" && q.correctness === "clean") return "done";
+    if (q.completion === "incomplete" || q.completion === "complete") return "in_progress";
+    return "planned";
   }
 
   /**
-   * The feature page's payload: derived status, progress, the plans that name
-   * it with their own progress, open found problems under those plans, and the
-   * ideas it came from.
+   * The feature page's payload: derived status, the featureQuality roll-up
+   * (TE-0254), progress, the plans that name it with their own progress,
+   * open found problems under those plans, and the ideas it came from.
    */
   async featureView(it: IndexedItem) {
     const plans = (it.feature_plans ?? []).map((pid) => {
@@ -961,6 +957,7 @@ export class WorkspaceOps {
       .map((d) => ({ id: d.meta.id, title: d.meta.title, idea_state: d.idea_state }));
     return {
       status: await this.featureStatus(it),
+      quality: featureQuality(it, this.index.items),
       progress: it.feature_progress ?? { done: 0, total: 0 },
       plans,
       problems: [...problems.values()],

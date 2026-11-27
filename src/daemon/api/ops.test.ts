@@ -9,6 +9,7 @@ import { resolveWorkspace } from "../../core/config/config.js";
 import { SessionRegistry } from "../sessions/sessions.js";
 import { parseClaimFile } from "../../core/claims/claims.js";
 import { WorkspaceOps } from "./ops.js";
+import { featureQuality } from "../../core/index/feature.js";
 import type { WorkspaceRuntime } from "../server/context.js";
 
 /**
@@ -88,6 +89,46 @@ beforeAll(async () => {
   item("EP-0003", "ready", "epic", "feature: FE-0003\n");
   item("TS-0005", "done", "task", "parent: EP-0003\n");
   item("TS-0006", "in_progress", "task", "parent: EP-0003\n");
+
+  // feature quality fixtures (TE-0254): FE-0010 has no linked epic;
+  // FE-0011 only ready parts; FE-0012 finished parts plus a ready one;
+  // FE-0013 a part in flight; FE-0014 only unrunnable parts — draft,
+  // waiting, held, dep-blocked, paused; FE-0016 an unfinished bug part;
+  // FE-0017 a problem naming a part in found_by; FE-0018 all finished
+  item("FE-0010", "ready", "feature");
+  item("FE-0011", "ready", "feature");
+  item("EP-0011", "ready", "epic", "feature: FE-0011\n");
+  item("TS-0011", "ready", "task", "parent: EP-0011\n");
+  item("TS-0012", "ready", "task", "parent: EP-0011\n");
+  item("FE-0012", "ready", "feature");
+  item("EP-0012", "ready", "epic", "feature: FE-0012\n");
+  item("TS-0013", "done", "task", "parent: EP-0012\n");
+  item("TS-0014", "dropped", "task", "parent: EP-0012\n");
+  item("TS-0015", "ready", "task", "parent: EP-0012\n");
+  item("FE-0013", "ready", "feature");
+  item("EP-0013", "ready", "epic", "feature: FE-0013\n");
+  item("TS-0016", "done", "task", "parent: EP-0013\n");
+  item("TS-0017", "in_progress", "task", "parent: EP-0013\n");
+  item("FE-0014", "ready", "feature");
+  item("EP-0014", "ready", "epic", "feature: FE-0014\n");
+  item("TS-0018", "draft", "task", "parent: EP-0014\n");
+  item("TS-0019", "waiting", "task", "parent: EP-0014\n");
+  item("TS-0020", "hold", "task", "parent: EP-0014\n");
+  item("TS-0021", "ready", "task", 'parent: EP-0014\ndepends_on: ["TS-0018"]\n');
+  item("EP-0015", "hold", "epic", "feature: FE-0014\n");
+  item("TS-0022", "ready", "task", "parent: EP-0015\n");
+  item("FE-0016", "ready", "feature");
+  item("EP-0016", "ready", "epic", "feature: FE-0016\n");
+  item("TS-0023", "done", "task", "parent: EP-0016\n");
+  item("BG-0016", "ready", "bug", "parent: EP-0016\n");
+  item("FE-0017", "ready", "feature");
+  item("EP-0017", "ready", "epic", "feature: FE-0017\n");
+  item("TS-0024", "done", "task", "parent: EP-0017\n");
+  item("BG-0017", "ready", "bug", 'found_by: ["TS-0024"]\n');
+  item("FE-0018", "ready", "feature");
+  item("EP-0018", "ready", "epic", "feature: FE-0018\n");
+  item("TS-0025", "done", "task", "parent: EP-0018\n");
+  item("TS-0026", "dropped", "task", "parent: EP-0018\n");
 
   // brief fixtures (TE-0179): parent-epic context, a relates source's
   // digest, the item's own submission record, and the inherit line cap
@@ -235,6 +276,93 @@ describe("featureStatus (TE-0174)", () => {
 
   it("a feature with open parts stays in_progress, and none at all stays planned", async () => {
     expect(await ops.featureStatus(ops.index.get("FE-0003")!)).toBe("in_progress");
+  });
+});
+
+describe("featureQuality (TE-0254)", () => {
+  const q = (id: string) => featureQuality(ops.index.get(id)!, ops.index.items);
+
+  it("a feature with no linked epic is unplanned and idle", () => {
+    const r = q("FE-0010");
+    expect(r.completion).toBe("unplanned");
+    expect(r.activity).toBe("idle");
+    expect(r.progress).toEqual({ done: 0, total: 0 });
+    expect(r.headline).toBe("unplanned");
+  });
+
+  it("a linked epic with only ready parts gives completion planned", () => {
+    const r = q("FE-0011");
+    expect(r.completion).toBe("planned");
+    expect(r.activity).toBe("idle");
+  });
+
+  it("finished parts plus a ready unfinished part give incomplete and idle", () => {
+    const r = q("FE-0012");
+    expect(r.completion).toBe("incomplete");
+    expect(r.activity).toBe("idle");
+    expect(r.progress).toEqual({ done: 2, total: 3 });
+    expect(r.unfinished_parts.map((p) => p.id)).toEqual(["TS-0015"]);
+  });
+
+  it("a part in flight makes the feature active and the headline says in_progress", () => {
+    const r = q("FE-0013");
+    expect(r.activity).toBe("active");
+    expect(r.headline).toContain("in_progress");
+    expect(r.unfinished_parts.find((p) => p.id === "TS-0017")?.state).toBe("active");
+  });
+
+  it("unfinished parts that are all draft, blocked, waiting, held or paused give activity blocked", () => {
+    const r = q("FE-0014");
+    expect(r.activity).toBe("blocked");
+    expect(r.unfinished_parts.map((p) => p.state).sort()).toEqual([
+      "blocked",
+      "draft",
+      "held",
+      "held",
+      "waiting",
+    ]);
+  });
+
+  it("an open problem gives correctness buggy even when the parts are done", () => {
+    const r = q("FE-0002"); // TS-0003 done, TS-0004 dropped, BG-0001 open
+    expect(r.completion).toBe("complete");
+    expect(r.correctness).toBe("buggy");
+    expect(r.open_problems.map((p) => p.id)).toEqual(["BG-0001"]);
+  });
+
+  it("an unfinished bug under the feature gives a headline with buggy and incomplete", () => {
+    const r = q("FE-0016");
+    expect(r.correctness).toBe("buggy");
+    expect(r.completion).toBe("incomplete");
+    expect(r.headline).toContain("buggy");
+    expect(r.headline).toContain("incomplete");
+  });
+
+  it("a problem item linked only through found_by still affects correctness", () => {
+    const r = q("FE-0017"); // BG-0017 names the part TS-0024, not the epic
+    expect(r.open_problems.map((p) => p.id)).toEqual(["BG-0017"]);
+    expect(r.correctness).toBe("buggy");
+    expect(r.completion).toBe("complete");
+  });
+
+  it("all parts finished and no open problem is complete, clean, headline complete", () => {
+    const r = q("FE-0018");
+    expect(r.completion).toBe("complete");
+    expect(r.correctness).toBe("clean");
+    expect(r.headline).toBe("complete");
+  });
+
+  it("featureStatus maps the roll-up — done is complete and clean, nothing else", async () => {
+    expect(await ops.featureStatus(ops.index.get("FE-0001")!)).toBe("done");
+    expect(await ops.featureStatus(ops.index.get("FE-0002")!)).toBe("in_progress"); // complete but buggy
+    expect(await ops.featureStatus(ops.index.get("FE-0010")!)).toBe("planned"); // unplanned
+    expect(await ops.featureStatus(ops.index.get("FE-0012")!)).toBe("in_progress");
+  });
+
+  it("featureView exposes the roll-up", async () => {
+    const view = await ops.featureView(ops.index.get("FE-0018")!);
+    expect(view.quality.headline).toBe("complete");
+    expect(view.quality.completion).toBe("complete");
   });
 });
 
