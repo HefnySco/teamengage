@@ -1,0 +1,389 @@
+# Feature inventory
+
+One row for each user-visible feature, with the test that covers it or the
+word **GAP**. This list is the parity contract for TeamEngage-OS: a feature
+that is not in it can get lost.
+
+How to read a row: `file › "test name"` names the vitest file (path relative
+to `src/` unless it starts with `test/`) and the `it()` name. Where a CLI
+command or route is a thin shell over tested code, the row cites the test of
+the underlying operation.
+
+Sources scanned (2026-11-27, v2.7.3): `te help all` + `src/cli/commands`,
+routes in `src/agent` + `src/daemon/api`, tools in `src/mcp/tools` +
+`src/agent/ops-tools`, views in `web/*.js`, `src/daemon/sync`,
+`src/core/ops`, `src/daemon/effects`.
+
+## cli — `te` commands
+
+| feature | test |
+|---|---|
+| `te init` — create a workspace | **GAP** |
+| `te run` — start agents on ready tasks | cli/commands/run.test.ts › "respects concurrency, running items, tried items, --max and a pending claim" |
+| `te wait` — block until something needs the human | **GAP** |
+| `te sync` — plans + code pull/push | daemon/sync/plans-git.test.ts › "sync now pulls, commits and pushes in one run" · daemon/sync/code.test.ts › "work machine pushes open work and accepted merges, prunes finished branches" |
+| `te ops list\|targets\|jobs\|start\|exec\|status\|approve\|abort\|resume\|probe` — playbook jobs | cli/commands/ops.test.ts › "a 3-step echo playbook ends succeeded — 3 results in order" · daemon/api/ui.test.ts › "job list filters and job detail serve the ops page" |
+| `te ideas` — idea table | daemon/api/api.test.ts › "ideas return idea_state, idea_progress and idea_refs in list and item; other types do not" |
+| `te ls` — item table with filters | daemon/api/api.test.ts › "lists items with derived flags" |
+| `te show` — one item | daemon/api/api.test.ts › "brief resolves dep outcomes and target resources" |
+| `te graph` — dep tree / mermaid | daemon/api/api.test.ts › "q matches like the board; linked adds one step of neighbours" · core/mermaid/mermaid.test.ts › "output parses as a real mermaid flowchart" |
+| `te history` — done items that touched a path | daemon/api/history.test.ts › "returns done items that touched the path, with the what line; open items excluded" |
+| `te search` — deep search | daemon/api/search.test.ts › "two words return the done items that hold both, with a snippet; open items excluded" |
+| `te validate` — workspace findings | core/validate/validate.test.ts › "reports every finding kind" |
+| `te verify` — run an item's ## Checks | cli/commands/verify.test.ts › "a passing check prints pass and the repo commit id" |
+| `te status` — what needs the human now | daemon/api/api.test.ts › "findings + inbox endpoints work" |
+| `te metrics` — scorecards | core/metrics/metrics.test.ts › "model scorecard + reviewer table (GL-0365" |
+| `te digest` — since-your-last-action summary | core/metrics/digest.test.ts › "groups accepted items by their top-level plan" |
+| `te vision` — feature quality + graph gaps | cli/commands/vision.test.ts › "prints one line per feature with headline, progress, open problems and unfinished parts" |
+| `te dispatch on\|off\|status` — daemon agent launcher | daemon/dispatch/dispatch.test.ts › "te dispatch on/set/status/off supports --max and --filter and prints issues, filter, matched, and running" |
+| `te discover` — reattach orphaned agents | daemon/api/api.test.ts › "reattaches an orphan over a real /proc scan — session live, claim adopted, old token answers again" |
+| `te approve` / `te claim` / `te release` | daemon/api/api.test.ts › "human actions: approve → reject → drop lifecycle" · daemon/effects/effects.test.ts › "human claim is refused when it overlaps a live agent claim" · core/state/machine.test.ts › "releases a claim but keeps branches, never merges, clears the question" |
+| `te accept` — take the work, merge its branch | daemon/effects/effects.test.ts › "agent commits in the worktree; accept merges --no-ff, cleans up, records delivery" |
+| `te answer` — answer an agent's question | daemon/api/api.test.ts › "a ready item with an open question shows in the inbox, is answerable and stays ready" |
+| `te reject` (incl. `--release`) | daemon/api/api.test.ts › "reject --release frees the claim → ready; the next claim resumes" |
+| `te drop` / `te undrop` / `te unflag` | daemon/api/api.test.ts › "flag → inbox → unflag keeps it; flag → drop drops it and clears the flag" · test/characterization/machine.test.ts › matrix row "dropped →undrop→ draft" |
+| `te deps` — replace depends_on | daemon/api/api.test.ts › "set, clear, and validation — missing / self / cycle refused" |
+| `te origin-backfill` — depends_on → found_by moves | cli/commands/backfill.test.ts › "--apply moves ids to found_by and keeps the ids named by --keep" |
+| `te found-by` — set where a problem was found | daemon/api/overlay.test.ts › "found_by: written to meta + file line, validated, reference only, absent when unused" |
+| `te relate` — replace relates | daemon/api/overlay.test.ts › "relates: batch refs, file line, brief both directions, relate endpoint" |
+| `te hold` / `te unhold` | daemon/api/api.test.ts › "held items leave next and can't be claimed; resume and to-draft work" |
+| `te tier` — model tier an item needs | daemon/api/api.test.ts › "gates reviews by declared model and item tier; next hides what a model may not review" |
+| `te key` — dependents wait for acceptance | daemon/api/api.test.ts › "a key task holds its dependents until accepted, even with review_unblocks on; and the reverse" |
+| `te archive` / `te unarchive` | daemon/api/api.test.ts › "archived items leave items/next/inbox/graph, show on archived=true, and come back" |
+| `te star` / `te unstar` — colour bookmarks | daemon/api/api.test.ts › "starred items keep their place; colour flips; ?starred=true lists only them; unstar clears" |
+| `te delete` — remove from tracking | daemon/api/overlay.test.ts › "removes tracking, untags the task file, ignores its path; refusals name the reason" |
+| `te draft` — send back to draft | daemon/api/api.test.ts › "a done item goes back to draft and reopens the lifecycle" |
+| `te done` — mark done, no review | daemon/api/api.test.ts › "draft → done, and a claimed item → done with its claim released" |
+| `te renumber` | core/address/refs.test.ts › "renumber rewrites refs and renames files" |
+| `te reparent` — set/clear parent epic | daemon/api/overlay.test.ts › "edit rewrites the draft's task file + meta; flag/drop and deps flow end to end" |
+| `te feature` — an epic names its feature | daemon/api/api.test.ts › "an existing epic names a feature — set, clear, and the type rules hold" |
+| `te rollback` — restore claim snapshots | daemon/effects/effects.test.ts › "snapshot and rollback cover only the claimed subtrees" · "rollback on a done item is refused without --force" |
+| `te import` — import Markdown task files | import/import.test.ts › "apply creates items idempotently (imported_from dedup" |
+| `te attach` / `te detach` — item artifacts | daemon/api/api.test.ts › "attach copies the file, writes the line and logs; detach removes only the line" |
+| `te artifacts import` — attach loose .artifacts files | daemon/api/api.test.ts › "dry-run plans; --apply attaches and moves; reruns are no-ops" |
+| `te discuss save` — save a chat as a discussion | daemon/api/overlay.test.ts › "te discuss save reads a JSONL file and captures it as Markdown turns" |
+| `te mcp` — stdio MCP shim | mcp/shim/shim.test.ts › "the built stdio shim (as Devin / IDEs launch it" · mcp/shim/shim-liveness.test.ts › "IDE crash (SIGKILL, no goodbye" |
+| `te agents-md` — print the agent protocol snippet | **GAP** |
+| `te template` — print the task-file template | core/files/template.test.ts › "te template example uses the same renderer" |
+| `te domains` (list, suggest, untagged) / `te domain add\|rename\|rm` / `te tag` | daemon/api/overlay.test.ts › "describe, rename, merge (keywords unioned), delete — every item follows" · "suggestions come from keywords; apply only adds" · "tagging auto-adds to the vocabulary; filters work for board, next and query" |
+| `te hooks` — Claude Code guard hooks | cli/commands/guard.test.ts › "adds both hooks, keeps everything else, is idempotent" |
+| `te devin-scope` — Write() grants for spawned Devin | cli/commands/devin-scope.test.ts › "covers the workspace root and every repo dir, with realpath for symlinks" |
+| `te skills` — link skills into agent dirs | cli/commands/skills.test.ts › "classifies linked, stale copy, synced copy, missing, broken" |
+| `te guard` — hook handler | cli/commands/guard.test.ts › "denies with the reason; allows silently; TE_GUARD=off disables" · core/guard/guard.test.ts › "anything under .teamengage/ is refused, in every workspace" |
+| `te daemon` — run the daemon | daemon/server/server.test.ts › "binds 127.0.0.1, writes daemon.json 0600, serves /health" |
+| `te restart` — restart + web bundle rebuild | cli/commands/restart.test.ts › "rebuilds when web/app.js is newer than dist/app.js" |
+| `te machines list\|show\|graph` | cli/commands/machines.test.ts › "lists id, tier, host and roles" · "show prints the rules before the notes body" · "graph prints dev/test/prod rows and one line per edge; --env adds reach lines" |
+| `te machines probe` | cli/commands/machines.test.ts › "probe runs the env's reach edges through the daemon — wrong wifi answers not_expected" |
+| `te machines note` / `te machines trans` | core/ops/notes.test.ts › "appends a pending note to the machine body, keeps the words, and the machine still loads" · core/ops/trans.test.ts › "appendTrans creates the file with a title and entries parse back" |
+| `te machines rename` | core/ops/rename.test.ts › "moves the file, rewrites every reference and migrates runner state" |
+| `te env` (show) / `te env use` | cli/commands/machines.test.ts › "with no manual choice a wifi name picks the env that lists it" · "use pins the env in the runner's .machine.local; env prints it as manual" |
+| `te ui` — print + open the board URL | daemon/api/ui.test.ts › "/ui serves index.html with token auth" |
+| `te help` / `te help all` | **GAP** |
+
+## agent — `/agent` HTTP verbs (src/agent)
+
+| feature | test |
+|---|---|
+| `GET /agent` — the protocol guide | agent/http.test.ts › "GET /agent describes the protocol without any token" |
+| `POST /agent/hello` — mint a session token | agent/http.test.ts › "full loop: hello → next → brief → claim → log → ask; errors map to HTTP codes" |
+| `GET\|POST /agent/:tool` · `GET\|POST /agent/:tool/:id` — every MCP tool over HTTP (arg coercion, error→status mapping) | agent/http.test.ts › "works with plain curl (form content-type body, path id" |
+| `/agent/bye` — end the session | agent/http.test.ts › "bye ends the session; hello again resumes the claim" |
+| `/agent/pid` — attach a process id | agent/http.test.ts › "pid attaches a process id to the caller's session; a bad pid is USAGE" |
+| loopback-only + no-Origin guard (browser refusal) | agent/http.test.ts › "refuses browsers: any Origin header, or a non-loopback Host (DNS rebinding" |
+| token rebind for a rediscovered orphan | daemon/api/api.test.ts › "reattaches an orphan over a real /proc scan — session live, claim adopted, old token answers again" |
+| session liveness — idle limit vs attached pid | daemon/sessions/sessions.test.ts › "a session with a live pid attached stays live past the idle limit without touch" |
+
+## api — daemon HTTP routes (src/daemon/api)
+
+### reads
+
+| route | test |
+|---|---|
+| `GET /api/items` | daemon/api/api.test.ts › "lists items with derived flags" |
+| `GET /api/items/:id` | daemon/api/api.test.ts › "brief resolves dep outcomes and target resources" |
+| `GET /api/items/:id/problems` | daemon/api/api.test.ts › "GET /api/items/:id/problems returns the chip's set — open first; non-epics get none" |
+| `GET /api/items/:id/followup-hints` | daemon/api/api.test.ts › "followup-hints: default title names the source; suggested domains merge its own with inferred (TE-0250)" |
+| `GET /api/items/:id/artifacts` · `GET /api/artifacts` · `GET /api/artifacts/file` | daemon/api/api.test.ts › "serves files under .artifacts, refuses escapes, lists per item and workspace" |
+| `POST /api/artifacts/import` | daemon/api/api.test.ts › "dry-run plans; --apply attaches and moves; reruns are no-ops" |
+| `GET /api/search` | daemon/api/search.test.ts › "two words return the done items that hold both, with a snippet; open items excluded" |
+| `GET /api/history` | daemon/api/history.test.ts › "returns done items that touched the path, with the what line; open items excluded" |
+| `GET /api/next` | daemon/api/api.test.ts › "role picks next's pool: reviewer sees others' submissions, no role sees ready items" |
+| `GET /api/graph` | daemon/api/api.test.ts › "under=<epic> scopes the graph to the plan subtree — no ancestors or outside dependents" |
+| `GET /api/findings` | daemon/api/api.test.ts › "findings + inbox endpoints work" |
+| `GET /api/sessions` | daemon/api/api.test.ts › "/api/sessions lists live sessions with their role" · "sessions list each live session's held items (GL-0329)" |
+| `GET /api/claims` | **GAP** |
+| `GET /api/inbox` | daemon/api/api.test.ts › "findings + inbox endpoints work" |
+| `GET /api/metrics` · `GET /api/metrics/drill` | core/metrics/metrics.test.ts › "model scorecard + reviewer table (GL-0365" · "keeps the item ids behind each count for drill-down" |
+| `GET /api/digest` | core/metrics/digest.test.ts › "starts at the last human event, falls back when there is none" |
+| `GET /api/vision` | cli/commands/vision.test.ts › "--json writes machine-readable feature rows and gap rows" |
+| `GET /api/workspace` | daemon/api/overlay.test.ts › "the web UI can capture one: POST /api/propose as the human" |
+
+### item actions (POST /api/items/:id/*)
+
+| route | test |
+|---|---|
+| `approve` · `reject` · `drop` | daemon/api/api.test.ts › "human actions: approve → reject → drop lifecycle" |
+| `accept` | daemon/api/api.test.ts › "the Accept button moves an in_review item to done and writes no D-record (DE-0249)" |
+| `answer` · `change_answer` | daemon/api/api.test.ts › "a ready item with an open question shows in the inbox, is answerable and stays ready" · "revises the latest answer of an in-progress item in place" |
+| `send_back` | daemon/api/api.test.ts › "the decide route is gone; send_back moves the item, writes no D-record" · "send_back on a dead holder releases the claim to ready" |
+| `withdraw` | core/state/machine.test.ts › "another session is refused, as is a withdraw outside in_review" |
+| `unflag` | daemon/api/api.test.ts › "flag → inbox → unflag keeps it; flag → drop drops it and clears the flag" |
+| `deps` | daemon/api/api.test.ts › "set, clear, and validation — missing / self / cycle refused" |
+| `relate` · `found-by` | daemon/api/overlay.test.ts › "relates: batch refs, file line, brief both directions, relate endpoint" · "found_by: written to meta + file line, validated, reference only, absent when unused" |
+| `undrop` | test/characterization/machine.test.ts › matrix row "dropped →undrop→ draft" |
+| `complete` | daemon/api/api.test.ts › "draft → done, and a claimed item → done with its claim released" |
+| `hold` · `unhold` | daemon/api/api.test.ts › "held items leave next and can't be claimed; resume and to-draft work" · "hold parks a claimed review: claim released, item held" |
+| `draft` | daemon/api/api.test.ts › "a done item goes back to draft and reopens the lifecycle" |
+| `archive` · `unarchive` | daemon/api/api.test.ts › "archived items leave items/next/inbox/graph, show on archived=true, and come back" |
+| `star` · `unstar` | daemon/api/api.test.ts › "starred items keep their place; colour flips; ?starred=true lists only them; unstar clears" |
+| `stop-auto-accept` | daemon/api/api.test.ts › "follow-ups land ready, ok reviews auto-accept after the delay; strict is unchanged" |
+| `rescope` | daemon/api/overlay.test.ts › "a draft's Touches is replaced and acceptance appended; anything but draft is refused" |
+| `tier` | daemon/api/api.test.ts › "gates reviews by declared model and item tier; next hides what a model may not review" |
+| `delete` | daemon/api/overlay.test.ts › "removes tracking, untags the task file, ignores its path; refusals name the reason" |
+| `simple` | daemon/api/overlay.test.ts › "an agent writes the plain-English version: created, tagged, linked; replaced on a second call" |
+| `note` · `delnote` | daemon/api/api.test.ts › "go into the item's ## Notes section" · "delnote removes the block identified by its ts · who header" |
+| `unblocks` | daemon/api/api.test.ts › "B can start once A is submitted; rejecting A flags B; off → B waits for done" |
+| `reparent` | daemon/api/overlay.test.ts › "edit rewrites the draft's task file + meta; flag/drop and deps flow end to end" |
+| `feature` | daemon/api/api.test.ts › "an existing epic names a feature — set, clear, and the type rules hold" |
+| `domains` | daemon/api/overlay.test.ts › "tagging auto-adds to the vocabulary; filters work for board, next and query" |
+| `attach` · `detach` | daemon/api/api.test.ts › "attach copies the file, writes the line and logs; detach removes only the line" |
+| `claim` · `release` | daemon/effects/effects.test.ts › "human claim is refused when it overlaps a live agent claim" · core/state/machine.test.ts › "releases a claim but keeps branches, never merges, clears the question" |
+| `rollback` | daemon/effects/effects.test.ts › "rollback on a done item is refused without --force" |
+| `verify` (`POST /api/items/:id/verify`) | cli/commands/verify.test.ts › "the item API returns each result with passed, commit and time" |
+
+### propose, import, discussions, batch, decisions
+
+| route | test |
+|---|---|
+| `POST /api/propose` | daemon/api/overlay.test.ts › "the web UI can capture one: POST /api/propose as the human" · "renders TASK-NN / PHASE-NN files from the template, tagged and tracked" |
+| `POST /api/items/:id/promotions/:n` | daemon/api/overlay.test.ts › "promote moves a guideline to an approved lesson and a decision line to a D-record (TE-0160" |
+| `POST /api/discussions` · `GET /api/discussions/:id/transcript` | daemon/api/overlay.test.ts › "capture writes the DISC file and the .transcript.md sidecar, linked in ## Artifacts" · "query type=discussion lists only discussions; search finds key points, transcripts only with in:transcript; brief pages the chat" |
+| `POST /api/import` | daemon/api/api.test.ts › "subfolder import, then its parent: same files are not imported twice" |
+| `POST /api/batch` | daemon/api/api.test.ts › "accept all takes the ok-reviewed, approve takes a plan's drafts, archive takes finished — agents get FORBIDDEN" |
+| `GET /api/decisions/review-card-picks` | daemon/api/api.test.ts › "review-card-picks lists legacy card decisions; domain_decisions excludes them" |
+| `POST /api/decisions/:id/process` | daemon/api/api.test.ts › "a pick lists under decisions; an agent cannot process; a human's process removes it" |
+
+### domains and lessons
+
+| route | test |
+|---|---|
+| `GET /api/domains` · `POST /api/domains` · `POST /api/domains/:name/rename` · `POST /api/domains/:name/delete` | daemon/api/overlay.test.ts › "describe, rename, merge (keywords unioned), delete — every item follows" |
+| `GET /api/domains/suggest` · `POST /api/domains/suggest/apply` | daemon/api/overlay.test.ts › "suggestions come from keywords; apply only adds" |
+| `GET /api/lessons` · `POST /api/lessons/delete` | daemon/api/api.test.ts › "GET /api/lessons lists lines per domain; delete removes one — agents get FORBIDDEN" |
+| `POST /api/lessons/pending/:n` | daemon/api/ops.test.ts › "an agent lesson does not change the file until the human accepts it" · "a 26th lesson stays pending and needs the human's drop line" |
+| `POST /api/renumber` | core/address/refs.test.ts › "renumber rewrites refs and renames files" |
+
+### plans-git and sync
+
+| route | test |
+|---|---|
+| `GET /api/plans-git` | daemon/sync/plans-git.test.ts › "lists every remote; push and pull go only where chosen" |
+| `POST /api/plans-git/pull` | daemon/sync/plans-git.test.ts › "pulls over dirty colliding task files via stash" |
+| `POST /api/plans-git/commit` | daemon/sync/plans-git.test.ts › "commits the task folder without pushing" |
+| `POST /api/plans-git/push` | daemon/sync/plans-git.test.ts › "refuses to push while behind, rebases a diverged history, and reports a real conflict" |
+| `POST /api/plans-git/sync-now` | daemon/sync/plans-git.test.ts › "sync now pulls, commits and pushes in one run" |
+| `POST /api/sync-all` | daemon/sync/code.test.ts › "work machine pushes open work and accepted merges, prunes finished branches" |
+| `GET /api/sync` | daemon/sync/sync.test.ts › "reports ahead/behind vs upstream" |
+| `GET /api/handoff` | daemon/sync/handoff.test.ts › "reports a claim pushed from the laptop that the desktop has not pulled" |
+
+### dispatch
+
+| route | test |
+|---|---|
+| `GET /api/dispatch` · `POST /api/dispatch` | daemon/api/api.test.ts › "dispatch: status is open, on/off/max_issues/filter are human-only and validated (GL-0328, TE-0203)" · "dispatch forced levers: pause/block/unblock/reset work for the human, 403 for agents (TE-0209)" |
+| `GET /api/dispatch/log` | daemon/api/api.test.ts › "dispatch log tail: human-only, tails the newest run log, 404 on none (TE-0229)" |
+| `POST /api/dispatch/discover` | daemon/api/api.test.ts › "reattaches an orphan over a real /proc scan — session live, claim adopted, old token answers again" |
+
+### ops routes (opsapi.ts)
+
+| route | test |
+|---|---|
+| `GET /api/ops/playbooks` · `GET /api/ops/targets` · `GET /api/ops/jobs` · `GET /api/ops/job/:id` | daemon/api/ui.test.ts › "job list filters and job detail serve the ops page" |
+| `GET /api/ops/probes` | daemon/api/ui.test.ts › "/api/ops/* answer the cookie auth the UI uses" |
+| `POST /api/ops/probe/:target` | daemon/api/ui.test.ts › "POST /api/ops/probe runs the target probe and stores the result machine-local" |
+| `GET /api/ops/reach` | daemon/api/ui.test.ts › "a target with no reach edge answers not_reachable — no run, no stored result" |
+| `GET /api/ops/targets/:id/probes` | daemon/api/ui.test.ts › "GET /api/ops/targets/:id/probes serves the history and the last ok→fail time" |
+| `POST /api/ops/probe/:target/result` | daemon/api/ui.test.ts › "POST /api/ops/probe/:target/result stores a watch result — the daemon runs nothing" |
+| `GET /api/ops/machines` · `GET /api/ops/machines/:id` | daemon/api/ui.test.ts › "/api/ops/machines and /api/ops/envs serve the fixture data" · "GET machines/<id> and envs/<id> return deployed — last job + stored probe, no probe runs" |
+| `POST /api/ops/machines/:id/rename` | core/ops/rename.test.ts › "moves the file, rewrites every reference and migrates runner state" |
+| `GET /api/ops/envs` · `GET /api/ops/envs/:id` | daemon/api/ui.test.ts › "/api/ops/machines and /api/ops/envs serve the fixture data" · "GET machines/<id> and envs/<id> return deployed — last job + stored probe, no probe runs" |
+| `GET\|POST /api/ops/machines/:id/notes` | daemon/api/ui.test.ts › "POST /api/ops/machines/:id/notes appends a pending note and opens one ready task on that file" |
+| `GET\|POST /api/ops/playbooks/:id/notes` | daemon/api/ui.test.ts › "POST /api/ops/playbooks/:id/notes writes ops/<name>.notes.md and leaves the playbook sha256 as it was" |
+| `POST /api/ops/envs/:id/probe` | daemon/api/ui.test.ts › "POST /api/ops/envs/:id/probe is human-only; the wrong wifi answers not_expected without ssh" |
+| `POST /api/ops/start` | agent/ops-tools.test.ts › "start → strict order → succeed; ops_step out of order is ERROR OPS_ORDER" |
+| `POST /api/ops/step/:id` | daemon/api/ui.test.ts › "a step result records the real actor — agent session or human" |
+| `POST /api/ops/skip/:id` | core/ops/job.test.ts › "skips an optional step only with a reason" |
+| `POST /api/ops/approve/:id` | agent/ops-tools.test.ts › "an agent session gets a refusal on ops_approve" · cli/commands/ops.test.ts › "a gate step makes exec exit 2 and print the instruction" |
+| `POST /api/ops/abort/:id` | core/ops/job.test.ts › "abort ends a live job and it takes no more results" |
+| `POST /api/ops/rollback/:id` | cli/commands/ops.test.ts › "rollback runs the passed steps in reverse; steps without rollback show skipped" |
+| `POST /api/ops/resume/:id` | core/ops/job.test.ts › "a failed job resumes at the same cursor — the failed step retries" |
+
+### ui, events and auth
+
+| route | test |
+|---|---|
+| `GET /` · `GET /ui` (index) | daemon/api/ui.test.ts › "/ui serves index.html with token auth" |
+| `GET /favicon.svg` · `GET /favicon.ico` · `GET /logo.svg` · `GET /assets/:file` | daemon/api/ui.test.ts › "cookie token authenticates API + assets" |
+| token auth on /api + /ui (cookie, bearer, traversal block) | daemon/api/ui.test.ts › "rejects without token; blocks traversal" · daemon/api/api.test.ts › "rejects unauthenticated requests" |
+| `GET /events` — SSE event stream | daemon/api/api.test.ts › "streams committed events with resumable ids" · "multiple clients each receive the same events" |
+| `GET /health` | daemon/server/server.test.ts › "binds 127.0.0.1, writes daemon.json 0600, serves /health" |
+| `/mcp` — streamable-HTTP MCP endpoint | mcp/mcp.test.ts › "lists all tools" · "write tools require hello first (new binding" |
+
+## mcp — MCP tools (src/mcp/tools) and ops tools (src/agent/ops-tools)
+
+Read tools:
+
+| tool | test |
+|---|---|
+| `hello` | mcp/mcp.test.ts › "hello returns session + resume hint" |
+| `next` | mcp/mcp.test.ts › "next lists ready items with free targets only" |
+| `brief` | mcp/mcp.test.ts › "brief shows summary, target resolution, dep status" · daemon/api/brief-context.test.ts › "history rows for the item's Touches, newest first + total" |
+| `query` | mcp/mcp.test.ts › "query + graph + propose work" |
+| `search` | daemon/api/search.test.ts › "two words return the done items that hold both, with a snippet; open items excluded" |
+| `history` | daemon/api/history.test.ts › "returns done items that touched the path, with the what line; open items excluded" |
+| `graph` | mcp/mcp.test.ts › "query + graph + propose work" |
+| `overview` | agent/http.test.ts › "overview?role= gives the role's pool, counts and top ids — compact, filtered like next" |
+| `rules` | agent/http.test.ts › "overview?role= gives the role's pool, counts and top ids — compact, filtered like next" (the /agent/rules call sits inside this test) |
+
+Write tools:
+
+| tool | test |
+|---|---|
+| `claim` | daemon/effects/effects.test.ts › "claim creates a worktree on te/<id>-<holder> and records the path" · daemon/api/claim-race.test.ts › "two concurrent claims on overlapping targets: exactly one wins" |
+| `release` | mcp/mcp.test.ts › "release returns the item to ready" |
+| `withdraw` | core/state/machine.test.ts › "another session is refused, as is a withdraw outside in_review" |
+| `log` | agent/http.test.ts › "full loop: hello → next → brief → claim → log → ask; errors map to HTTP codes" |
+| `note` | daemon/api/overlay.test.ts › "a multi-line note lands in the task file's ## Notes; History gets a short line" |
+| `simple` | daemon/api/overlay.test.ts › "an agent writes the plain-English version: created, tagged, linked; replaced on a second call" |
+| `supersede` — correct a wrong ## Evidence line | **GAP** (the tool is listed in mcp/mcp.test.ts › "lists all tools" and the /agent guide, but no test exercises the correction) |
+| `attach` · `detach` | daemon/api/api.test.ts › "attach copies the file, writes the line and logs; detach removes only the line" · daemon/api/overlay.test.ts › describe "attach in overlay mode" |
+| `ask` | agent/http.test.ts › "full loop: hello → next → brief → claim → log → ask; errors map to HTTP codes" · daemon/api/api.test.ts › "ask with context stores it apart from the question" |
+| `answer_peer` | agent/http.test.ts › "a peer answers before the human: question stays with the holder, answer lands in brief" · "with no answer after peer_answer_after the item goes to waiting (fake clock)" |
+| `submit` | mcp/mcp.test.ts › "submit → human accept via REST completes lifecycle" · daemon/api/verify-gate.test.ts › "a check with no result refuses the submit and names the check" |
+| `review` | agent/http.test.ts › "AI peer review: a second session reviews a submission, issues sends broken work back, capped at 2 in a row" · daemon/api/api.test.ts › "a repeated identical verdict writes no second event; a differing verdict records as a correction" |
+| `bounce` | daemon/api/api.test.ts › "a bounce without ask_human refuses like a review issues; with it the verdict records" |
+| `handoff` | agent/http.test.ts › "tiers: hidden/refused below tier; a stuck holder hands off and a fresh session reads the note" |
+| `rescope` | daemon/api/overlay.test.ts › "a draft's Touches is replaced and acceptance appended; anything but draft is refused" |
+| `flag_drop` | daemon/api/api.test.ts › "flag → inbox → unflag keeps it; flag → drop drops it and clears the flag" |
+| `dispatch_block` | agent/dispatch-block.test.ts › "holder blocks its own claim — meta records actor=agent, session and reason; non-holder and unclaimed are refused" |
+| `edit` | daemon/api/api.test.ts › "fields + sections land on the item; drafts only, planner tier only" |
+| `vet` | core/state/machine.test.ts › "vet needs a session above the draft's author tier" |
+| `propose` | daemon/api/overlay.test.ts › "renders TASK-NN / PHASE-NN files from the template, tagged and tracked" · "resolves #N to earlier items of the same call, in the file and the item" |
+| `lesson` | agent/http.test.ts › "an agent lesson waits in the inbox; the human accepts it; brief shows it" · daemon/api/ops.test.ts › "a duplicate lesson merges into the existing line" |
+| `repo_context` | daemon/api/repo-context.test.ts › "creates the card, then replaces one section and adds another" |
+| `capture` | daemon/api/overlay.test.ts › "the agent capture tool runs the same pipeline over /agent/capture" · "capture refuses a secret and names the line; redact masks it" |
+| `promote` | daemon/api/overlay.test.ts › "promote moves a guideline to an approved lesson and a decision line to a D-record (TE-0160" |
+
+Ops tools (registered on /agent only — not on the MCP server):
+
+| tool | test |
+|---|---|
+| `ops_playbooks` · `ops_targets` · `ops_jobs` · `ops_job` | agent/ops-tools.test.ts › "the served protocol text lists the ops calls" · cli/commands/ops.test.ts › "list shows the playbooks" |
+| `ops_start` | agent/ops-tools.test.ts › "an agent session gets a refusal on ops_start of a start:human playbook" · "a light-tier session is refused on a min_tier:standard playbook" |
+| `ops_step` | agent/ops-tools.test.ts › "start → strict order → succeed; ops_step out of order is ERROR OPS_ORDER" |
+| `ops_skip` | core/ops/job.test.ts › "skips an optional step only with a reason" |
+| `ops_approve` | agent/ops-tools.test.ts › "an agent session gets a refusal on ops_approve" |
+| `ops_abort` | core/ops/job.test.ts › "abort ends a live job and it takes no more results" |
+| `ops_resume` | cli/commands/ops.test.ts › "resume resets the failed cursor step so exec can finish the job" |
+| `verify_result` | cli/commands/verify.test.ts › "a result for a check name the item does not have is refused with INVALID" · "the stored output tail keeps only the last 50 lines" |
+
+MCP server features:
+
+| feature | test |
+|---|---|
+| tools/list + tools/call over `/mcp` | mcp/mcp.test.ts › "lists all tools" · "write tools require hello first (new binding" |
+| resources — SKILL.md files per skill | mcp/mcp.test.ts › "resources/list serves SKILL.md plus supporting files per skills/<name" · "resources/read returns the SKILL.md text and supporting files" |
+| skills extension — `skills/list` · `skills/get` | mcp/mcp.test.ts › "skills/list returns frontmatter and a sha256 manifest per skill" · "skills/get returns one skill's entry by uri" |
+| initialize — instructions + capabilities | mcp/mcp.test.ts › "server instructions carry the protocol and authoring rules" · "initialize advertises the resources capability and the skills extension" |
+| stdio shim (`te mcp`) — daemon auto-start, liveness | mcp/shim/shim.test.ts › "runningDaemon reports the live instance so two shims start only one daemon" · mcp/shim/shim-liveness.test.ts › "a second live window of the same agent cannot take the first window's claim" |
+
+## web — UI views (web/*.js, hash routes)
+
+| view | test |
+|---|---|
+| `#/inbox` | **GAP** |
+| `#/board` | **GAP** |
+| `#/item/<id>` — item page | **GAP** |
+| `#/team` — floor plan, dispatch desk, desks | test/ops-floor.test.ts › "seats a card for each item in a session's holding" · daemon/api/ui.test.ts › "the team page carries the dispatch levers and the pause reason on the dot (TE-0209)" · "the team page uses the in-app dialogs — no native browser prompts (TE-0226)" |
+| `#/plans` | **GAP** |
+| `#/ideas` | **GAP** |
+| `#/discussions` | **GAP** |
+| `#/graph` | **GAP** (the mermaid render it shows is covered: core/mermaid/mermaid.test.ts › "renders nodes, dep edges solid, parent edges dotted, classDefs") |
+| `#/diagrams` | **GAP** (same mermaid coverage note) |
+| `#/activity` | **GAP** |
+| `#/metrics` | **GAP** |
+| `#/sync` | **GAP** |
+| `#/ops` — matrix | daemon/api/ui.test.ts › "GET machines/<id> and envs/<id> return deployed — last job + stored probe, no probe runs" |
+| `#/ops/jobs` · `#/ops/<job-id>` — job list + detail | daemon/api/ui.test.ts › "job list filters and job detail serve the ops page" |
+| `#/ops/playbooks` · `#/ops/playbook/<name>` | daemon/api/ui.test.ts › "POST /api/ops/playbooks/:id/notes writes ops/<name>.notes.md and leaves the playbook sha256 as it was" |
+| `#/ops/machines` · `#/ops/machines/<env>` | daemon/api/ui.test.ts › "/api/ops/machines and /api/ops/envs serve the fixture data" · "POST /api/ops/envs/:id/probe is human-only; the wrong wifi answers not_expected without ssh" |
+| `#/domains` | **GAP** |
+| `#/artifacts` | **GAP** |
+| `#/archive` | **GAP** |
+
+## sync — plans and code sync (src/daemon/sync)
+
+| feature | test |
+|---|---|
+| pull before a mutation (`pullBeforeMutation`) | daemon/sync/sync.test.ts › "refuses a claim that exists on the remote: 'pull first'" |
+| auto-push after a mutation (`pushPlansAuto`) | daemon/sync/auto.test.ts › "publishes the claim commit after a successful claim" |
+| remote claim check + conflict marking (`checkRemoteClaims`) | daemon/sync/sync.test.ts › "overlapping claims keep the earlier one; loser is marked conflicted" · "a conflicted claim tells the agent to stop on its next call" |
+| remote id renumber on a diverged push (`remotePlanIds`) | daemon/sync/auto.test.ts › "renumbers the items whose ids the remote won, then pushes" · "a stale local counter cannot re-use an id the other machine took" |
+| remote ops target-lock check (`checkRemoteTargetLock`) | daemon/sync/auto.test.ts › "a lock pushed on the other machine is pulled before the start" · core/ops/lock.test.ts › "a lock from another machine in the fetched plans refuses the start" |
+| plans-git status / pull / commit / push | daemon/sync/plans-git.test.ts › "Commit & Push commits only the task folder; the other machine pulls it" · "refuses push and pull to a remote whose local path is missing (USB not mounted" |
+| plans mirrors (`syncPlansMirrors`) | daemon/sync/plans-git.test.ts › "sync now pushes to the mirror and fast-forwards from it" |
+| `syncNow` — pull + commit + push in one call | daemon/sync/plans-git.test.ts › "sync now pulls, commits and pushes in one run" |
+| code sync (`syncCode`) — base + te/* branches, prune, remotes | daemon/sync/code.test.ts › "work machine pushes open work and accepted merges, prunes finished branches" · "never pushes a remote outside the allow-list (a public upstream stays untouched" · "holds a parent's push while a submodule commit exists only here" |
+| code mirrors — bare-mirror receive + fast-forward | daemon/sync/code.test.ts › "a bare mirror receives the base branch and an open te/* branch" · "a mirror that is ahead fast-forwards the local base branch" · "a diverged mirror branch is reported and the local branch does not change" |
+| `commitWip` — WIP commit for `sync --leave` | daemon/sync/code.test.ts › "commitWip saves a dirty worktree onto its branch" |
+| `handoffStatus` — the --leave report | daemon/sync/handoff.test.ts › "reports a claim pushed from the laptop that the desktop has not pulled" · "offline: last-known state, flagged" |
+| `syncStatus` — ahead/behind report | daemon/sync/sync.test.ts › "reports ahead/behind vs upstream" |
+| mirror helpers (`repoMirrors`, `localRemotePath`, `mirrorNotMounted`) | daemon/sync/code.test.ts › "a mirror URL that points to a missing path is skipped as not mounted" |
+
+## ops — playbooks, jobs, machines (src/core/ops)
+
+| feature | test |
+|---|---|
+| playbook parse + validate (step kinds, secret_env, version_from, params) | core/ops/playbook.test.ts › "parses a valid playbook with all four step kinds and defaults" · "reports a gate step with run (agent too" |
+| job state machine — cursor, OPS_ORDER, PLAYBOOK_CHANGED, abort/resume | core/ops/job.test.ts › "runs a two-step job to succeeded and records the version_from line" · "refuses a result for a step after the cursor with OPS_ORDER" · "refuses a result while the playbook file changed with OPS_PLAYBOOK_CHANGED" · "a failed job resumes at the same cursor — the failed step retries" |
+| step kinds — cmd/check run, agent waits, gate is human-only | core/ops/job.test.ts › "parks the job as waiting while the cursor sits on an agent or gate step" · cli/commands/ops.test.ts › "a gate step makes exec exit 2 and print the instruction" |
+| `te ops exec` — bash steps, exit codes, secret masking | cli/commands/ops.test.ts › "a step that exits 1 fails the job and exec exits 1" · "a secret_env value never reaches the posted output_tail" |
+| job rollback | cli/commands/ops.test.ts › "rollback runs the passed steps in reverse; steps without rollback show skipped" |
+| one live job per target — the target lock | core/ops/lock.test.ts › "a second start on the same target is refused while a job runs" · "a resume from another machine is refused" |
+| machine registry — machines/*.yaml, .machine.local, secret rejection | core/ops/machine.test.ts › "loads a machine with apps, rules and edges; the body is free notes" · "a machines/<id>.machine.local override replaces the shared file's paths" · "reports an ssh field that holds a password" |
+| envs + reach edges + wifi env pick | core/ops/env.test.ts › "one machine in two envs loads with no findings" · cli/commands/machines.test.ts › "with no manual choice a wifi name picks the env that lists it" |
+| probes — version capture, timeout, DNS safety, history + stats | core/ops/probe.test.ts › "a probe over the timeout is killed and marked timeout" · "a host value with shell text cannot create a file — argv, no shell" · "probeStats gives the ok share, the last ok→fail time and the last version change" |
+| machine/playbook notes — pending note → apply task | core/ops/notes.test.ts › "a playbook note creates the ops/<name>.notes.md sidecar, and the task scan skips it" · "the machine task touches only the machine file; the playbook task touches the playbook and its sidecar" |
+| trans log — machine transaction history | core/ops/trans.test.ts › "a job on a target appends a line to the target machine's trans file" |
+| machine rename — file move + reference rewrite | core/ops/rename.test.ts › "moves the file, rewrites every reference and migrates runner state" · "refuses unknown, duplicate and same-id renames" |
+| deployed ledger — deployed / drift / unknown per target | core/ops/deployed.test.ts › "deployed: a succeeded job and an agreeing probe" · "drift: the probe version is not the job version" · "env work: a target on a machine with no reach edge from the runner is not_reachable" |
+| deploy guard — only the runner named by the deploy edge may start | core/ops/deploy-guard.test.ts › "an edge to cloud/de_web_shadow allows the de_web_shadow target" · cli/commands/ops.test.ts › "deploy guard: a runner named by the deploy edge starts the job; the same guard runs on exec" |
+| watch sweep — probe_every targets on a timer | core/ops/watch.test.ts › "posts a result per due probe on every probe_every; targets without it are never probed" · daemon/api/ui.test.ts › "POST /api/ops/probe/:target/result stores a watch result — the daemon runs nothing" |
+| runner helpers (hostKey, jobRepoDirs) | core/ops/runner.test.ts › "keeps every label of an IPv4 literal — 15.235.101.105 is not '15'" · core/ops/deploy-guard.test.ts › "jobRepoDirs keeps local git work trees and skips remote server paths" |
+
+## effects — claim work effects (src/daemon/effects)
+
+| feature | test |
+|---|---|
+| claim → git worktree on `te/<id>-<holder>` | daemon/effects/effects.test.ts › "claim creates a worktree on te/<id>-<holder> and records the path" |
+| accept → merge --no-ff, cleanup, delivery record | daemon/effects/effects.test.ts › "agent commits in the worktree; accept merges --no-ff, cleans up, records delivery" · "merge leaves the main checkout on its original branch" |
+| merge conflict → bounce back to in_progress | daemon/effects/effects.test.ts › "conflicting merges bounce the item back to in_progress (agent rebases" · "multi-resource merge is all-or-nothing: a conflict anywhere merges nothing" |
+| release → worktree removed, branch kept, WIP safety | daemon/effects/effects.test.ts › "release removes the worktree but keeps the branch" · "release preserves the worktree when the WIP safety commit fails" |
+| snapshots + rollback over the claimed subtrees | daemon/effects/effects.test.ts › "snapshot and rollback cover only the claimed subtrees" · "single-file targets snapshot and restore the file" · "missing target paths are claimed, recorded, and deleted by rollback" |
+| folder/url resources — snapshot locally / clone at claim | daemon/effects/effects.test.ts › "folder resources snapshot locally; url resources clone at claim (RS-0005/7" |
+| ssh resources — remote snapshot + rollback over the wire | daemon/effects/ssh.test.ts › "claim snapshots the claimed remote subtree over ssh" · "live-vs-snapshot diff and rollback round-trip over the wire" · daemon/effects/effects.test.ts › "an unreachable ssh host fails the claim — never recorded as 'missing'" |
+| notify rules — command/url POSTs on events | daemon/effects/notify.test.ts › "a command rule runs once with the JSON on stdin" · "a url rule gets one POST with the JSON body" · "ask → question; flag_drop → needs_human; review with needs_human → needs_human" |
+
+## GAP summary
+
+| area | gaps |
+|---|---|
+| cli | 4 — `te init`, `te wait`, `te agents-md`, `te help` |
+| agent | 0 |
+| api | 1 — `GET /api/claims` |
+| mcp | 1 — `supersede` (listed, never exercised) |
+| web | 14 — inbox, board, item, plans, ideas, discussions, graph, diagrams, activity, metrics, sync, domains, artifacts, archive |
+| sync | 0 |
+| ops | 0 |
+| effects | 0 |
+| **total** | **20** |
