@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { existsSync, writeFileSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
 import { hostname, homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import {
   teHome,
   loadMachineConfig,
@@ -32,6 +32,17 @@ import { fireNotify, notifyKind } from "./effects/notify.js";
 
 /** Default agent-facing port — a stable URL for `GET /agent`. */
 const DEFAULT_PORT = 4747;
+
+/**
+ * Which deployment this daemon serves. `TE_ENV` wins; a home named
+ * `*.teamengage-test` (the `scripts/service.sh install --env test` layout)
+ * counts as test too, so a daemon spawned outside the unit still marks
+ * itself. The web UI shows a TEST banner on "test" (via /health).
+ */
+function daemonEnv(home?: string): string {
+  if (process.env.TE_ENV) return process.env.TE_ENV;
+  return basename(home ?? homedir()).endsWith("-test") ? "test" : "live";
+}
 
 /** pid liveness probe — signal 0 checks without delivering. */
 function pidAlive(pid: number): boolean {
@@ -108,6 +119,10 @@ function autoPushSoon(ctx: DaemonCtx, workspace: string): void {
 async function main(): Promise<number | undefined> {
   const home = process.env.TEAMENGAGE_HOME;
   const teDir = teHome(home);
+  // the port this daemon tries to bind — dispatchers seed prompts with it
+  // until the bound port arrives via setBaseUrl
+  const preferredPort = Number(process.env.TE_PORT) || DEFAULT_PORT;
+  const env = daemonEnv(home);
   mkdirSync(teDir, { recursive: true });
 
   // machine.yaml: created on first run from the hostname
@@ -231,14 +246,19 @@ async function main(): Promise<number | undefined> {
       seenIdle = true;
       ctx.dispatchers!.set(
         name,
-        new Dispatcher(wsr, ctx.sessions, ctx.home, (kind, data) =>
-          ctx.bus.notify(kind, {
-            workspace: name,
-            message:
-              kind === "dispatch_off"
-                ? String(data.reason)
-                : `${kind}: ${data.id ? `${data.id} ` : ""}${data.role ?? ""} ${data.command ?? data.error ?? ""}`.trim(),
-          }),
+        new Dispatcher(
+          wsr,
+          ctx.sessions,
+          ctx.home,
+          (kind, data) =>
+            ctx.bus.notify(kind, {
+              workspace: name,
+              message:
+                kind === "dispatch_off"
+                  ? String(data.reason)
+                  : `${kind}: ${data.id ? `${data.id} ` : ""}${data.role ?? ""} ${data.command ?? data.error ?? ""}`.trim(),
+            }),
+          preferredPort,
         ),
       );
     } catch (e) {
@@ -266,9 +286,10 @@ async function main(): Promise<number | undefined> {
   const handle = await startDaemon({
     home,
     // stable agent URL http://127.0.0.1:4747/agent (TE_PORT overrides)
-    port: Number(process.env.TE_PORT) || DEFAULT_PORT,
+    port: preferredPort,
     health: () => ({
       machine,
+      env,
       workspaces: [...ctx.workspaces.keys()],
       ...(ctx.loadErrors?.size
         ? { load_errors: Object.fromEntries(ctx.loadErrors) }
@@ -381,7 +402,7 @@ async function main(): Promise<number | undefined> {
   process.stdout.write(
     `teamengaged ${machine} listening at ${handle.url} (${ctx.workspaces.size} workspace(s))\n` +
       `agents: ${handle.url}/agent\n` +
-      (handle.portFallback ? `note: port ${Number(process.env.TE_PORT) || DEFAULT_PORT} was busy — using a random port\n` : ""),
+      (handle.portFallback ? `note: port ${preferredPort} was busy — using a random port\n` : ""),
   );
   return undefined; // keep process alive via server
 }

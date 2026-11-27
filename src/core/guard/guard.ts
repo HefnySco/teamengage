@@ -1,5 +1,7 @@
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { readFileSync } from "node:fs";
 import { readTeTag, globToRegExp, SIMPLE_SUFFIX } from "../files/source.js";
+import { teHome } from "../config/config.js";
 
 /**
  * Agent guard (Claude Code PreToolUse / SessionStart hooks, `te guard`).
@@ -200,6 +202,23 @@ export function guardToolUse(input: ToolUse, wss: GuardWorkspace[], read: ReadFi
 }
 
 /**
+ * The port this environment's daemon answers on, when known: the bound port
+ * recorded in `<home>/.teamengage/daemon.json`, else TE_PORT (what a fresh
+ * daemon will bind). Read by hand so this module stays free of the daemon's
+ * server imports — the hook runs on every tool call.
+ */
+function recordedDaemonPort(home?: string): number | undefined {
+  try {
+    const info = JSON.parse(readFileSync(join(teHome(home), "daemon.json"), "utf8")) as {
+      port?: unknown;
+    };
+    return typeof info.port === "number" && info.port > 0 ? info.port : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * SessionStart context: when the session's directory is inside a
  * workspace, or contains one (drone_engage/ holds Tasks/), the rules are
  * injected so the agent starts with them.
@@ -209,10 +228,14 @@ export function sessionContext(cwd: string, wss: GuardWorkspace[], rules: string
   const hits = wss.filter((w) => within(abs, w.root) || within(w.root, abs));
   if (!hits.length) return null;
   const where = hits.map((w) => `${w.name} (${w.root}${w.overlay ? ", task folder" : ""})`).join(", ");
+  const port = recordedDaemonPort(process.env.TEAMENGAGE_HOME) ?? (Number(process.env.TE_PORT) || 0);
+  const agentApi = port
+    ? `http://127.0.0.1:${port}/agent`
+    : "the /agent API of this machine's teamengaged (the port lives in <home>/.teamengage/daemon.json)";
   return [
     `TeamEngage coordinates work here: ${where}.`,
     `Before picking up, creating or editing any task, read the workspace's AGENTS.md and follow it.`,
-    `Use the TeamEngage tools: http://127.0.0.1:4747/agent (curl) or the "teamengage" MCP server —`,
+    `Use the TeamEngage tools: ${agentApi} (curl) or the "teamengage" MCP server —`,
     `hello → next → brief → claim → log/ask → submit. Never mark work done, never git push.`,
     `A guard hook enforces the file rules below and will refuse violating edits.`,
     "",

@@ -6633,4 +6633,18 @@ document.getElementById("theme-toggle").onclick = () => {
 };
 document.documentElement.dataset.theme = localStorage.teTheme ?? "light";
 document.documentElement.dataset.bsTheme = localStorage.teTheme ?? "light";
+// the daemon reports env:"test" on /health when it serves the test
+// deployment — pin a banner so fake tasks are never mistaken for real ones
+fetch("/health")
+  .then((r) => (r.ok ? r.json() : null))
+  .then((h) => {
+    if (h?.env !== "test" || document.getElementById("te-env-banner")) return;
+    const d = document.createElement("div");
+    d.id = "te-env-banner";
+    const s = document.createElement("span");
+    s.textContent = "TEST ENVIRONMENT — fake tasks, nothing here is real";
+    d.appendChild(s);
+    document.getElementById("app")?.prepend(d);
+  })
+  .catch(() => {});
 render(html`<${App} />`, document.getElementById("app"));

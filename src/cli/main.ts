@@ -1,7 +1,9 @@
 #!/usr/bin/env node
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { teHome } from "../core/config/config.js";
 import { initCmd } from "./commands/init.js";
 import { guardCmd, hooksCmd } from "./commands/guard.js";
 import { skillsCmd } from "./commands/skills.js";
@@ -212,12 +214,12 @@ options:
   --version    print version
 `;
 
-const AGENTS_SNIPPET = `# TeamEngage agent protocol
+const agentsSnippet = (port: number) => `# TeamEngage agent protocol
 This workspace is coordinated by TeamEngage (tracking state lives in
 .teamengage/). Read everything freely, but change state ONLY through
 TeamEngage — never edit files under .teamengage/.
 
-Plain HTTP (any agent with a shell): curl http://127.0.0.1:4747/agent
+Plain HTTP (any agent with a shell): curl http://127.0.0.1:${port}/agent
 prints the full protocol with copy-paste curl examples. Or use the MCP
 server "teamengage" if your IDE has it configured — same tools, same rules.
 
@@ -253,6 +255,27 @@ correct, reason} appends a correction naming the old line; it stays visible.
 ${WRITING_RULES}
 
 ## ${AUTHORING_RULES}`;
+
+/**
+ * `te env test` / `te env live` — print the shell exports that point the CLI
+ * and the MCP shim at the test deployment (TEAMENGAGE_HOME + TE_PORT) or back
+ * at the real one. Usage: `eval "$(te env test)"`. The test deployment itself
+ * is installed by `scripts/service.sh install --env test`.
+ */
+const TEST_ENV = { home: ".teamengage-test", port: 4848 };
+function envSwitchCmd(which: "test" | "live"): number {
+  if (which === "live") {
+    process.stdout.write("unset TEAMENGAGE_HOME\nunset TE_PORT\n");
+    return 0;
+  }
+  const installed = existsSync(join(teHome(join(homedir(), TEST_ENV.home)), "daemon.json"));
+  process.stdout.write(
+    `export TEAMENGAGE_HOME="$HOME/${TEST_ENV.home}"\nexport TE_PORT="${TEST_ENV.port}"\n` +
+      `# te and the MCP shim now talk to the test daemon — back to the real one: eval "$(te env live)"\n` +
+      (installed ? "" : `# not installed yet — run scripts/service.sh install --env test\n`),
+  );
+  return 0;
+}
 
 // `te … | head` closes stdout early — that's not an error, just stop quietly
 process.stdout.on("error", (e: NodeJS.ErrnoException) => {
@@ -317,6 +340,9 @@ async function main(argv: string[]): Promise<number> {
     case "machines":
       return machinesCmd(rest, home);
     case "env":
+      // `te env test` / `te env live` select which daemon the CLI and the MCP
+      // shim talk to; the deployment envs (machines registry) keep `use`.
+      if (rest[0] === "test" || rest[0] === "live") return envSwitchCmd(rest[0]);
       return envCmd(rest, home);
     case "approve":
       return approveCmd(rest, home);
@@ -421,9 +447,14 @@ async function main(argv: string[]): Promise<number> {
     case "template":
       process.stdout.write(TEMPLATE_EXAMPLE);
       return 0;
-    case "agents-md":
-      process.stdout.write(AGENTS_SNIPPET);
+    case "agents-md": {
+      // the snippet names the daemon's real port — the bound port when a
+      // daemon answers, else the port the auto-started daemon binds
+      const { ensureDaemon } = await import("./client.js");
+      const { port } = await ensureDaemon(home);
+      process.stdout.write(agentsSnippet(port));
       return 0;
+    }
     case "ui": {
       const { ensureDaemon } = await import("./client.js");
       const { port, token } = await ensureDaemon(home);

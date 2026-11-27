@@ -2055,3 +2055,20 @@ details.of-diag > summary:hover { color: var(--bs-body-color); }
   color: var(--bs-secondary-color);
 }
 .filter-chip-x:hover { color: var(--bs-danger); }
+
+/* the test deployment's banner — a hazard strip above every view */
+#te-env-banner {
+  margin: -1rem -1.5rem .75rem; /* cancel #app's px-4 py-3 so it spans the view */
+  padding: .3rem .75rem;
+  background: repeating-linear-gradient(45deg, var(--bs-warning) 0 14px, #553c00 14px 28px);
+  color: #f7c948;
+  text-align: center;
+  font-weight: 700;
+  font-size: .75rem;
+  letter-spacing: .15em;
+}
+#te-env-banner > span {
+  background: #1c1600;
+  border-radius: 3px;
+  padding: .1rem .7rem;
+}

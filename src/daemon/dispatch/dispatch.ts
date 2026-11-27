@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import { basename, isAbsolute, join, relative } from "node:path";
 import { pidAlive, type SessionRegistry } from "../sessions/sessions.js";
+import { readDaemonInfo } from "../server/server.js";
 import { writeFileAtomicSync } from "../store/atomic.js";
 import type { Session } from "../../core/model/session.js";
 import { agentTokens } from "../../agent/http.js";
@@ -274,6 +275,8 @@ export class Dispatcher {
     private sessions: SessionRegistry,
     private home: string,
     private onEvent?: (kind: string, data: Record<string, unknown>) => void,
+    /** the port this daemon means to bind — seeds agent URLs until setBaseUrl */
+    private preferredPort?: number,
   ) {
     const cfg = wsr.ws.config.dispatch;
     const resolved = this.resolveCommands();
@@ -1290,7 +1293,10 @@ export class Dispatcher {
     activeEntry.log = log;
     // an unhandled stream error (e.g. home removed mid-run) must not crash the daemon
     out.on("error", () => {});
-    const base = this.baseUrl ?? "http://127.0.0.1:4747";
+    // baseUrl is the bound port set right after listen; before that use the
+    // port this daemon means to bind (or its last recorded one), never a guess
+    const port = this.preferredPort ?? readDaemonInfo(this.home)?.port ?? (Number(process.env.TE_PORT) || 0);
+    const base = this.baseUrl ?? `http://127.0.0.1:${port}`;
     const name = agentName(cmdSpec.command);
     const prompt = promptFor(pick.mode, pick.id, name, base, token);
     const script = buildSpawnScript(cmdSpec.command, cmdSpec.source);
