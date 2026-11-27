@@ -73,7 +73,8 @@ Three entry points ship from `package.json` `bin`:
   browser sessions survive daemon restarts.
 - Installs a global `onRequest` hook: everything except `/health` and
   `/agent/*` requires the token — as `Authorization: Bearer`, `?token=`,
-  or the `te_token` cookie the UI plants after a `?token=` login.
+  or the port-specific `te_token_<port>` cookie the UI plants after a
+  `?token=` login (legacy `te_token` is still accepted and migrated).
 - Binds **loopback only** on port 4747 (`TE_PORT` overrides; a busy port
   falls back to a random one).
 - Writes `{pid, port, token}` to `daemon.json` (0600) and removes it on

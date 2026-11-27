@@ -60,7 +60,9 @@ eval "$(te env live)"          # back to the real daemon
 ```
 
 Web UI: `te ui` under the test env prints the login URL for port 4848; the
-page carries a TEST banner.
+page carries a TEST banner. The browser cookie name carries the port
+(`te_token_4747` or `te_token_4848`), so the real and test sessions stay
+open side by side.
 
 ## Reset
 

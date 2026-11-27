@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { statSync } from "node:fs";
 import { spawn, execFileSync } from "node:child_process";
+import type { FastifyInstance } from "fastify";
 import { startDaemon, runningDaemon, readDaemonInfo, daemonJsonPath } from "./server.js";
 
 let home: string;
@@ -37,6 +38,46 @@ describe("daemon server", () => {
       headers: { authorization: `Bearer ${h.token}` },
     });
     expect(res.status).toBe(200);
+    await h.close();
+  });
+
+  it("uses port-specific UI cookies so two daemons share one browser cookie jar", async () => {
+    const homeA = mkdtempSync(join(tmpdir(), "te-cookie-a-"));
+    const homeB = mkdtempSync(join(tmpdir(), "te-cookie-b-"));
+    const route = (app: FastifyInstance) => app.get("/x", async () => "ok");
+    const a = await startDaemon({ home: homeA, register: route });
+    const b = await startDaemon({ home: homeB, register: route });
+    try {
+      const loginA = await fetch(`${a.url}/x?token=${a.token}`);
+      const loginB = await fetch(`${b.url}/x?token=${b.token}`);
+      expect(loginA.status).toBe(200);
+      expect(loginB.status).toBe(200);
+      expect(loginA.headers.get("set-cookie")).toContain(`te_token_${a.port}=${a.token}`);
+      expect(loginB.headers.get("set-cookie")).toContain(`te_token_${b.port}=${b.token}`);
+
+      // the browser sends both cookies to both ports (cookie scope has no
+      // port); each daemon must still find its own token
+      const jar = `te_token_${a.port}=${a.token}; te_token_${b.port}=${b.token}`;
+      expect((await fetch(`${a.url}/x`, { headers: { cookie: jar } })).status).toBe(200);
+      expect((await fetch(`${b.url}/x`, { headers: { cookie: jar } })).status).toBe(200);
+    } finally {
+      await a.close();
+      await b.close();
+      rmSync(homeA, { recursive: true, force: true });
+      rmSync(homeB, { recursive: true, force: true });
+    }
+  });
+
+  it("migrates a legacy te_token cookie to the port-specific cookie", async () => {
+    const h = await startDaemon({
+      home,
+      register: (app) => app.get("/x", async () => "ok"),
+    });
+    const res = await fetch(`${h.url}/x`, {
+      headers: { cookie: `te_token=${h.token}` },
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("set-cookie")).toContain(`te_token_${h.port}=${h.token}`);
     await h.close();
   });
 

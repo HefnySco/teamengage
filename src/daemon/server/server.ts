@@ -79,6 +79,20 @@ export interface StartOpts {
   health?: () => Record<string, unknown>;
 }
 
+function parseCookies(header: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const part of header.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq < 1) continue;
+    out.set(part.slice(0, eq).trim(), part.slice(eq + 1).trim());
+  }
+  return out;
+}
+
+function tokenCookieName(port: number | undefined): string {
+  return port ? `te_token_${port}` : "te_token";
+}
+
 export async function startDaemon(opts: StartOpts = {}): Promise<DaemonHandle> {
   const home = teHome(opts.home);
   mkdirSync(home, { recursive: true });
@@ -114,17 +128,26 @@ export async function startDaemon(opts: StartOpts = {}): Promise<DaemonHandle> {
     const auth = req.headers.authorization;
     // browsers can't set headers on navigation/SSE — accept the same token
     // via ?token= or a te_token cookie (set by the UI once, then dropped from
-    // the URL). Still loopback-only.
+    // the URL). Cookie scope ignores the port, so two daemons on 127.0.0.1
+    // (live 4747, test 4848) share one cookie jar: the cookie name carries
+    // the port, while legacy te_token and other te_token_<port> values stay
+    // valid bearer tokens for migration. Still loopback-only.
     const q = (req.query ?? {}) as { token?: string };
-    const cookie = /(?:^|;\s*)te_token=([^;]+)/.exec(req.headers.cookie ?? "")?.[1];
-    if (auth !== `Bearer ${token}` && q.token !== token && cookie !== token) {
+    const cookies = parseCookies(req.headers.cookie ?? "");
+    const cookieName = tokenCookieName(req.raw.socket.localPort);
+    const cookieOk = [...cookies.entries()].some(
+      ([name, value]) => value === token && (name === "te_token" || name.startsWith("te_token_")),
+    );
+    if (auth !== `Bearer ${token}` && q.token !== token && !cookieOk) {
       await reply.code(401).send({ error: "unauthorized" });
       return;
     }
-    // a successful ?token= login plants the cookie so subresource requests
-    // (app.js, SSE, API) authenticate without the query param
-    if (q.token === token && cookie !== token) {
-      void reply.header("set-cookie", `te_token=${token}; path=/; samesite=strict; httponly`);
+    // a successful ?token= login — or an old-shape cookie — plants the
+    // port-specific cookie so subresource requests (app.js, SSE, API)
+    // authenticate without the query param and without colliding with the
+    // other daemon's cookie
+    if ((q.token === token || cookieOk) && cookies.get(cookieName) !== token) {
+      void reply.header("set-cookie", `${cookieName}=${token}; path=/; samesite=strict; httponly`);
     }
   });
 

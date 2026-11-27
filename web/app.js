@@ -11,15 +11,18 @@ import htm from "htm";
 export const html = htm.bind(h);
 
 // ---- auth: `?token=` / `#t=<token>` from `te ui` → cookie, then strip ------
+// cookie scope ignores the port, so the live and test daemons need distinct
+// cookie names even though both are on 127.0.0.1
+const uiPort = location.port || (location.protocol === "https:" ? "443" : "80");
 const qTok = new URLSearchParams(location.search).get("token") ??
   /[#&]t=([^&]+)/.exec(location.hash)?.[1];
 if (qTok) {
-  document.cookie = `te_token=${qTok}; path=/; samesite=strict`;
+  document.cookie = `te_token_${uiPort}=${qTok}; path=/; samesite=strict`;
   history.replaceState(null, "", location.pathname + location.hash.replace(/[#&]t=[^&]+/, "").replace(/^#&/, "#"));
 }
 
-// a stale te_token cookie (e.g. an older daemon's token) 401s every call —
-// say so instead of pages sitting on "loading…" forever
+// a stale te_token_<port> cookie (e.g. an older daemon's token) 401s every
+// call — say so instead of pages sitting on "loading…" forever
 const authBanner = () => {
   if (document.getElementById("te-auth-banner")) return;
   const d = document.createElement("div");

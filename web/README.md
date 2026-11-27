@@ -5,9 +5,9 @@ The browser UI the daemon serves at `/` (UI-0001). A dependency-light SPA:
 **mermaid** for the graph view, bundled by **esbuild**
 (`npm run build:web` → `dist/`).
 
-- `app.js` — the whole app: auth (`?token=`/`#t=` → `te_token` cookie),
-  board/inbox/graph views, SSE live updates via `/events`, calls the JSON
-  API.
+- `app.js` — the whole app: auth (`?token=`/`#t=` → port-specific
+  `te_token_<port>` cookie), board/inbox/graph views, SSE live updates via
+  `/events`, calls the JSON API.
 - `markdown.js` — renders task-file Markdown in the UI (sections, checklists,
   refs, notes).
 - `teamengage.css` — the app styles on top of Bootstrap: every meaningful

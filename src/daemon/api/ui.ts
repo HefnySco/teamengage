@@ -7,7 +7,7 @@ import type { FastifyInstance, FastifyReply } from "fastify";
  * Web UI static serving (UI-0001): the daemon serves `web/` at `/` — the
  * preact bundle and lazy chunks from `web/dist` (built by `npm run build:web`).
  * `__TE_VERSION__` in index.html is replaced with the package version.
- * Auth rides the global hook (te_token cookie / ?token=).
+ * Auth rides the global hook (te_token_<port> cookie / ?token=).
  */
 
 const webRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "web");
