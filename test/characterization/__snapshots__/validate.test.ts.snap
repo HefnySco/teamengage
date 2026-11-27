@@ -1,0 +1,83 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`FindingKind members validate() never emits > records the gap — those kinds come from daemon probes and ops checks 1`] = `
+[
+  "dead_claim",
+  "playbook",
+  "machine",
+  "env",
+  "check",
+  "ops_probe",
+  "untracked_task_file",
+  "missing_source",
+  "duplicate_tag",
+  "unknown_tag",
+]
+`;
+
+exports[`every FindingKind validate() emits > records the full findings list for the fixture bank 1`] = `
+[
+  "error bad_target GL-0005 GL-0005 target '@docs:../victim/**' is invalid or escapes the resource root | items/GL/GL-0005.md",
+  "error claim_on_missing GHOST-1 claim on missing item GHOST-1 (a@m#1)",
+  "error conflict_markers - file contains git conflict markers | <DIR>/.teamengage/items/XX/XX-0003.md",
+  "error cycle CY-0001 dependency cycle: CY-0001 → CY-0002 → CY-0001",
+  "error duplicate_id GL-0001 duplicate item id GL-0001",
+  "error invalid_frontmatter - frontmatter does not validate: Flow sequence in block collection must be sufficiently indented and end with a ] at line 2, column 1:
+
+bad: [x
+
+^
+ | <DIR>/.teamengage/items/XX/XX-0002.md",
+  "error overlapping_claims GHOST-1 targets of GHOST-1 and GL-0001 overlap at @r:src/**",
+  "error overlapping_claims GHOST-1 targets of GHOST-1 and GL-0008 overlap at @r:src/**",
+  "error overlapping_claims GHOST-1 targets of GHOST-1 and GL-0009 overlap at @r:src/**",
+  "error overlapping_claims GL-0001 targets of GL-0001 and GL-0008 overlap at @r:src/**",
+  "error overlapping_claims GL-0001 targets of GL-0001 and GL-0009 overlap at @r:src/**",
+  "error overlapping_claims GL-0002 claim conflicted after sync (c@m#3 on m)",
+  "error overlapping_claims GL-0008 targets of GL-0008 and GL-0009 overlap at @r:src/**",
+  "info unsynced_claim GL-0010 claim GL-0010 not yet pushed to other machines",
+  "warning claim_on_done GL-0001 claim on done item GL-0001",
+  "warning context_file - big.context.md has 92 lines — a repo context card stays under 80 | <DIR>/repos/big.context.md",
+  "warning dangling_ref GL-0002 GL-0002 references missing item GL-9999 | items/GL/GL-0002.md",
+  "warning done_with_open_deps GL-0003 GL-0003 is done but depends on unfinished: GL-0002 | items/GL/GL-0003.md",
+  "warning review_models - review_models: deep is not set — items at or above deep_from_tier (heavy) cannot be reviewed",
+  "warning review_models - review_models: quick is not set — items below deep_from_tier (heavy) accept only the deep model",
+  "warning stale_claim GHOST-1 claim by a@m#1 on m is stale",
+  "warning stale_claim GL-0001 claim by b@m#2 on m is stale",
+  "warning started_on_open_dep GL-0004 GL-0004 is in_progress but its dependency GL-0002 is not done or in review (rejected?) — check the work built on it | items/GL/GL-0004.md",
+  "warning web_bundle - web/dist bundle is stale — run npm run build:web (or te restart) to update | <DIR>/web/dist/app.js",
+]
+`;
+
+exports[`every FindingKind validate() emits > the set of emitted kinds matches the known list 1`] = `
+[
+  "bad_target",
+  "claim_on_done",
+  "claim_on_missing",
+  "conflict_markers",
+  "context_file",
+  "cycle",
+  "dangling_ref",
+  "done_with_open_deps",
+  "duplicate_id",
+  "invalid_frontmatter",
+  "overlapping_claims",
+  "review_models",
+  "stale_claim",
+  "started_on_open_dep",
+  "unsynced_claim",
+  "web_bundle",
+]
+`;
+
+exports[`option switches > webDir null disables the bundle check; review_models unset warns on both 1`] = `
+[
+  "warning review_models - review_models: deep is not set — items at or above deep_from_tier (heavy) cannot be reviewed",
+]
+`;
+
+exports[`option switches > webDir null disables the bundle check; review_models unset warns on both 2`] = `
+[
+  "warning review_models - review_models: quick is not set — items below deep_from_tier (heavy) accept only the deep model",
+]
+`;

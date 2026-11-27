@@ -1,0 +1,510 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`parse → render is a byte-identical round-trip per item type > bug.md 1`] = `
+{
+  "artifacts": [],
+  "checks": [],
+  "meta": {
+    "created": "2026-10-02",
+    "depends_on": [],
+    "domains": [
+      "core",
+      "bug",
+    ],
+    "found_by": [
+      "CH-0101",
+    ],
+    "id": "CH-0103",
+    "priority": 1,
+    "project": "teamengage",
+    "relates": [],
+    "status": "ready",
+    "targets": [],
+    "title": "Dedup cache not reset on restart",
+    "type": "bug",
+    "version": 1,
+  },
+  "preamble": "
+# Dedup cache not reset on restart
+
+**Depends on:** nothing
+**Touches:** teamengage: src/core/**
+
+",
+  "sections": [
+    {
+      "body": "The cache survives a restart.
+",
+      "heading": "Summary",
+    },
+  ],
+}
+`;
+
+exports[`parse → render is a byte-identical round-trip per item type > discussion.md 1`] = `
+{
+  "artifacts": [],
+  "checks": [],
+  "meta": {
+    "created": "2026-10-04",
+    "depends_on": [],
+    "domains": [
+      "core",
+    ],
+    "id": "CH-0301",
+    "priority": 2,
+    "project": "teamengage",
+    "relates": [],
+    "status": "ready",
+    "targets": [],
+    "title": "Chat about the kernel split",
+    "type": "discussion",
+    "version": 1,
+  },
+  "preamble": "
+# Chat about the kernel split
+
+",
+  "sections": [
+    {
+      "body": "A saved discussion is a source.
+",
+      "heading": "Transcript",
+    },
+  ],
+}
+`;
+
+exports[`parse → render is a byte-identical round-trip per item type > epic.md 1`] = `
+{
+  "artifacts": [],
+  "checks": [],
+  "meta": {
+    "created": "2026-10-01",
+    "depends_on": [],
+    "domains": [
+      "core",
+    ],
+    "feature": "CH-0200",
+    "id": "CH-0100",
+    "priority": 1,
+    "project": "teamengage",
+    "relates": [],
+    "status": "ready",
+    "targets": [
+      "@teamengage:src/core/**",
+    ],
+    "title": "Kernel and pack split",
+    "type": "epic",
+    "updated": "2026-10-08",
+    "version": 3,
+  },
+  "preamble": "
+# Kernel and pack split
+
+**Depends on:** nothing
+**Touches:** teamengage: src/core/**
+
+",
+  "sections": [
+    {
+      "body": "Split the daemon into a kernel and a pack.
+
+",
+      "heading": "Summary",
+    },
+    {
+      "body": "- [ ] kernel builds alone
+",
+      "heading": "Acceptance",
+    },
+  ],
+}
+`;
+
+exports[`parse → render is a byte-identical round-trip per item type > feature.md 1`] = `
+{
+  "artifacts": [],
+  "checks": [],
+  "meta": {
+    "created": "2026-10-01",
+    "depends_on": [],
+    "domains": [
+      "core",
+    ],
+    "id": "CH-0200",
+    "priority": 1,
+    "project": "teamengage",
+    "relates": [],
+    "status": "ready",
+    "targets": [],
+    "title": "TeamEngage-OS",
+    "type": "feature",
+    "version": 2,
+  },
+  "preamble": "
+# TeamEngage-OS
+
+",
+  "sections": [
+    {
+      "body": "The delivery the plans implement.
+",
+      "heading": "Summary",
+    },
+  ],
+}
+`;
+
+exports[`parse → render is a byte-identical round-trip per item type > idea.md 1`] = `
+{
+  "artifacts": [],
+  "checks": [],
+  "meta": {
+    "created": "2026-10-03",
+    "depends_on": [],
+    "domains": [
+      "core",
+    ],
+    "id": "CH-0300",
+    "priority": 2,
+    "project": "teamengage",
+    "relates": [],
+    "status": "ready",
+    "targets": [],
+    "title": "Thoughts on the kernel split",
+    "type": "idea",
+    "version": 1,
+  },
+  "preamble": "
+# Thoughts on the kernel split
+
+",
+  "sections": [
+    {
+      "body": "An idea is a source document.
+",
+      "heading": "Notes",
+    },
+  ],
+}
+`;
+
+exports[`parse → render is a byte-identical round-trip per item type > review.md 1`] = `
+{
+  "artifacts": [],
+  "checks": [],
+  "meta": {
+    "created": "2026-10-02",
+    "depends_on": [],
+    "domains": [
+      "core",
+    ],
+    "id": "CH-0106",
+    "priority": 3,
+    "project": "teamengage",
+    "relates": [],
+    "status": "ready",
+    "targets": [],
+    "title": "Review the overlay import",
+    "type": "review",
+    "version": 1,
+  },
+  "preamble": "
+# Review the overlay import
+
+**Depends on:** nothing
+**Touches:** teamengage: src/core/**
+
+",
+  "sections": [
+    {
+      "body": "The review body.
+",
+      "heading": "Summary",
+    },
+  ],
+}
+`;
+
+exports[`parse → render is a byte-identical round-trip per item type > spike.md 1`] = `
+{
+  "artifacts": [],
+  "checks": [],
+  "meta": {
+    "created": "2026-10-02",
+    "depends_on": [],
+    "domains": [
+      "core",
+    ],
+    "id": "CH-0105",
+    "priority": 3,
+    "project": "teamengage",
+    "relates": [],
+    "status": "ready",
+    "targets": [],
+    "title": "Spike on graph layout",
+    "type": "spike",
+    "version": 1,
+  },
+  "preamble": "
+# Spike on graph layout
+
+**Depends on:** nothing
+**Touches:** teamengage: src/core/**
+
+",
+  "sections": [
+    {
+      "body": "The spike body.
+",
+      "heading": "Summary",
+    },
+  ],
+}
+`;
+
+exports[`parse → render is a byte-identical round-trip per item type > task.md 1`] = `
+{
+  "artifacts": [
+    {
+      "caption": "the matrix [#test]",
+      "domains": [
+        "core",
+        "test",
+      ],
+      "path": "teamengage/ch-0101-table.png",
+      "sensitive": true,
+    },
+  ],
+  "checks": [
+    {
+      "name": "unit tests",
+      "repo": "teamengage",
+      "run": "npm test",
+      "timeout": 600,
+    },
+  ],
+  "meta": {
+    "ai_review": {
+      "note": "tests fail",
+      "reviewed_at": "2026-10-08T10:00:00Z",
+      "reviewed_by": "agent-two@desktop#b2b2",
+      "verdict": "issues",
+    },
+    "attempts": 1,
+    "authored_tier": "light",
+    "created": "2026-10-01",
+    "custom_field": "keep me",
+    "depends_on": [
+      "CH-0102",
+      "mcp:SL-0007",
+    ],
+    "domains": [
+      "core",
+      "test",
+    ],
+    "findings": [
+      {
+        "severity": "must",
+        "text": "acceptance 2 fails",
+        "where": "x.ts:1",
+      },
+    ],
+    "found_by": [
+      "CH-0103",
+    ],
+    "id": "CH-0101",
+    "imported_from": "tasks/TASK-13.md",
+    "legacy_id": "TASK-13",
+    "parent": "CH-0100",
+    "peer_answer": {
+      "at": "2026-10-08T09:30:00Z",
+      "by": "agent-two@desktop#b2b2",
+      "text": "yes",
+    },
+    "priority": 2,
+    "project": "teamengage",
+    "question": {
+      "asked_at": "2026-10-08T09:00:00Z",
+      "asked_by": "agent-one@desktop#a1a1",
+      "options": [
+        "yes",
+        "no",
+      ],
+      "text": "widen Touches?",
+    },
+    "relates": [
+      "CH-0300",
+    ],
+    "simple_source": "teamengage/TASK-13.simple.md",
+    "source": "teamengage/TASK-13.md",
+    "star_color": "yellow",
+    "starred_at": "2026-10-08T10:00:00Z",
+    "status": "in_progress",
+    "submitted_model": "swe-2-high",
+    "targets": [
+      "@teamengage:test/characterization/**",
+    ],
+    "tier": "standard",
+    "title": "Freeze the state machine",
+    "type": "task",
+    "unblocks_on": "review",
+    "updated": "2026-10-08",
+    "version": 4,
+    "vetted_by": "agent-two@desktop#b2b2",
+  },
+  "preamble": "
+# Freeze the state machine
+
+**Depends on:** CH-0102
+**Parent:** CH-0100
+**Touches:** teamengage: test/characterization/**
+
+",
+  "sections": [
+    {
+      "body": "Write the tables.
+
+",
+      "heading": "Summary",
+    },
+    {
+      "body": "- name: unit tests
+  repo: teamengage
+  run: npm test
+  timeout: 600
+
+",
+      "heading": "Checks",
+    },
+    {
+      "body": "- teamengage/ch-0101-table.png — the matrix [#test] !sensitive
+
+",
+      "heading": "Artifacts",
+    },
+    {
+      "body": "- a note
+",
+      "heading": "Notes",
+    },
+  ],
+}
+`;
+
+exports[`parse → render is a byte-identical round-trip per item type > wish.md 1`] = `
+{
+  "artifacts": [],
+  "checks": [],
+  "meta": {
+    "created": "2026-10-02",
+    "depends_on": [],
+    "domains": [
+      "core",
+    ],
+    "id": "CH-0104",
+    "priority": 3,
+    "project": "teamengage",
+    "relates": [],
+    "status": "ready",
+    "targets": [],
+    "title": "Wish for a faster index",
+    "type": "wish",
+    "version": 1,
+  },
+  "preamble": "
+# Wish for a faster index
+
+**Depends on:** nothing
+**Touches:** teamengage: src/core/**
+
+",
+  "sections": [
+    {
+      "body": "The wish body.
+",
+      "heading": "Summary",
+    },
+  ],
+}
+`;
+
+exports[`what the file parser refuses > ## Checks entry missing its name 1`] = `"ParseError [PARSE] ## Checks entry 1: name Required"`;
+
+exports[`what the file parser refuses > ## Checks that is not a yaml list 1`] = `"ParseError [PARSE] ## Checks must be a YAML list of checks"`;
+
+exports[`what the file parser refuses > a bad item type 1`] = `
+"ParseError [PARSE] frontmatter does not validate: [
+  {
+    "received": "chore",
+    "code": "invalid_enum_value",
+    "options": [
+      "epic",
+      "task",
+      "bug",
+      "wish",
+      "spike",
+      "review",
+      "idea",
+      "feature",
+      "discussion"
+    ],
+    "path": [
+      "type"
+    ],
+    "message": "Invalid enum value. Expected 'epic' | 'task' | 'bug' | 'wish' | 'spike' | 'review' | 'idea' | 'feature' | 'discussion', received 'chore'"
+  }
+]"
+`;
+
+exports[`what the file parser refuses > conflict markers in the file 1`] = `"ConflictMarkersError [CONFLICT_MARKERS] file contains git conflict markers"`;
+
+exports[`what the file parser refuses > frontmatter that is not valid yaml 1`] = `
+"ParseError [PARSE] frontmatter does not validate: Flow sequence in block collection must be sufficiently indented and end with a ] at line 2, column 1:
+
+bad: [x
+
+^
+"
+`;
+
+exports[`what the file parser refuses > meta that fails the schema 1`] = `
+"ParseError [PARSE] frontmatter does not validate: [
+  {
+    "validation": "regex",
+    "code": "invalid_string",
+    "message": "expected an id like GL-0013",
+    "path": [
+      "id"
+    ]
+  }
+]"
+`;
+
+exports[`what the file parser refuses > no frontmatter 1`] = `"ParseError [PARSE] missing frontmatter (expected leading '---')"`;
+
+exports[`what the file parser refuses > unterminated frontmatter 1`] = `"ParseError [PARSE] unterminated frontmatter"`;
+
+exports[`what the meta parse does to each field > a minimal item gets schema defaults 1`] = `
+{
+  "depends_on": [],
+  "domains": [],
+  "priority": 2,
+  "relates": [],
+  "status": "draft",
+  "targets": [],
+  "version": 1,
+}
+`;
+
+exports[`what the meta parse does to each field > a stored plan_closed flag is stripped on parse 1`] = `false`;
+
+exports[`what the meta parse does to each field > unknown frontmatter fields are preserved 1`] = `
+[
+  {
+    "a": 1,
+  },
+  "keep me",
+]
+`;
