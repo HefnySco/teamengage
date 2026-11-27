@@ -83,6 +83,44 @@ describe("file watcher (DM-0002)", () => {
     rmSync(p, { force: true });
   });
 
+  it("a duplicate fs event for one daemon write stays suppressed", async () => {
+    // DE-0331: chokidar sometimes reports one atomic write as two add/change
+    // events — a consumed mark must not turn the duplicate into a human edit
+    const p = join(plans, "items", "WS", "WS-0006.md");
+    events = [];
+    const text = item("WS-0006");
+    watcher.markOwnWrite(p, text);
+    writeFileSync(p, text);
+    await waitFor(() => store.idx.items.has("WS-0006"));
+    await new Promise((r) => setTimeout(r, 600));
+    // a second change event for the same content
+    writeFileSync(p, text);
+    await new Promise((r) => setTimeout(r, 600));
+    expect(events.some((e) => e.item === "WS-0006" && e.kind === "human_edit")).toBe(false);
+    expect(store.idx.items.get("WS-0006")!.meta.version).toBe(1);
+    rmSync(p, { force: true });
+  });
+
+  it("an unlink+add pair for one daemon write stays suppressed", async () => {
+    const p = join(plans, "items", "WS", "WS-0007.md");
+    events = [];
+    const text = item("WS-0007");
+    watcher.markOwnWrite(p, text);
+    writeFileSync(p, text);
+    await waitFor(() => store.idx.items.has("WS-0007"));
+    await new Promise((r) => setTimeout(r, 600));
+    // rename-over surfaces as unlink+add on some setups — the add must still
+    // match the mark the unlink left in place
+    rmSync(p, { force: true });
+    await waitFor(() => !store.idx.items.has("WS-0007"));
+    writeFileSync(p, text);
+    await waitFor(() => store.idx.items.has("WS-0007"));
+    await new Promise((r) => setTimeout(r, 600));
+    expect(events.some((e) => e.item === "WS-0007" && e.kind === "human_edit")).toBe(false);
+    expect(store.idx.items.get("WS-0007")!.meta.version).toBe(1);
+    rmSync(p, { force: true });
+  });
+
   it("conflict-marker files are flagged invalid and never rewritten", async () => {
     const p = join(plans, "items", "WS", "WS-0003.md");
     const bad = `---\nid: WS-0003\ntype: task\nstatus: ready\nversion: 1\n---\n\n## Summary\n<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> other\n`;

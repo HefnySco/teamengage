@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { basename, relative, sep } from "node:path";
 import { createHash } from "node:crypto";
 import { git, showFile } from "../../resources/git/git.js";
-import { parseItemFile, serializeMarkdown } from "../../core/files/markdown.js";
+import { appendLog, parseItemFile, serializeMarkdown } from "../../core/files/markdown.js";
 import { ConflictMarkersError, TeError } from "../../core/model/errors.js";
 import { validate, type Finding } from "../../core/validate/validate.js";
 import { writeFileAtomic } from "../store/atomic.js";
@@ -75,11 +75,14 @@ export class PlansWatcher {
     this.watcher.on("add", onChange);
     this.watcher.on("change", onChange);
     this.watcher.on("unlink", (path) => {
-      // only a delete mark suppresses unlink — a pending write mark belongs
-      // to a change event, and a stale one is useless once the file's gone
+      // only a delete mark suppresses unlink — and a content-hash mark is
+      // kept, not consumed: an atomic rename can surface as unlink+add for
+      // one write, and the add still needs the mark for suppression
       const mark = this.ownWrites.get(path);
-      this.ownWrites.delete(path);
-      if (mark === DELETED) return; // the store deleted it
+      if (mark === DELETED) {
+        this.ownWrites.delete(path);
+        return; // the store deleted it
+      }
       if (this.isItemFile(path)) {
         this.store.enqueue(async () => {
           this.store.idx.removeFile(path);
@@ -129,10 +132,31 @@ export class PlansWatcher {
     // suppress the daemon's own writes (content-identical). A DELETED mark is
     // stale here — the file exists, so process it; a pending unlink (if any)
     // is ordered after this change anyway.
+    // a matching mark is kept, not consumed: one write can produce more than
+    // one add/change event, and a consumed mark turns the duplicate into a
+    // false human edit. Only real new content clears it.
     const mark = this.ownWrites.get(path);
-    if (mark !== undefined) this.ownWrites.delete(path);
     const hash = createHash("sha256").update(text).digest("hex");
-    if (mark !== undefined && mark !== DELETED && mark === hash) return;
+    if (mark !== undefined && mark !== DELETED && mark === hash) {
+      // still the daemon's own content — the idempotent re-index covers an
+      // unlink that ran removeFile/setClaim(null) on the same write
+      if (this.isItemFile(path)) {
+        await this.store.enqueue(async () => {
+          await this.store.idx.upsertFile(path);
+        });
+      } else if (this.isClaimFile(path)) {
+        await this.store.enqueue(async () => {
+          try {
+            const { parseClaimFile } = await import("../../core/claims/claims.js");
+            this.store.idx.setClaim(parseClaimFile(text, path));
+          } catch {
+            /* unparseable — the unmarked path reports it */
+          }
+        });
+      }
+      return;
+    }
+    if (mark !== undefined) this.ownWrites.delete(path);
     if (this.isClaimFile(path)) {
       await this.store.enqueue(async () => {
         try {
@@ -166,9 +190,11 @@ export class PlansWatcher {
       }
       try {
         const doc = parseItemFile(text, path);
-        // human edit accepted: bump version, write back as actor human
+        // human edit accepted: bump version, write back as actor human —
+        // every bump carries a ## Log line so no version rises silently
         doc.meta.version += 1;
         doc.meta.updated = new Date().toISOString();
+        appendLog(doc, `- ${doc.meta.updated} human edited the file`);
         const out = serializeMarkdown(doc);
         await writeFileAtomic(path, out);
         this.markOwnWrite(path, out);
