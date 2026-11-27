@@ -12,6 +12,7 @@ import type { Session } from "../../core/model/session.js";
 import { errText, CLIENT_PID_HEADER, type ToolResult } from "../format.js";
 import { AUTHORING_RULES } from "../../core/files/template.js";
 import { repoSkillsDir } from "../../cli/commands/skills.js";
+import { SERVER_INFO } from "../server-info.js";
 
 /** Sent at initialize — MCP clients put it in the agent's system prompt. */
 export const MCP_INSTRUCTIONS = `TeamEngage coordinates the human's plans and the agents working on them.
@@ -224,7 +225,7 @@ export function createMcpServer(deps: McpDeps): {
   server: McpServer;
   binding: AgentBinding;
 } {
-  const server = new McpServer({ name: "teamengage", version: "0.1.0" }, { instructions: MCP_INSTRUCTIONS });
+  const server = new McpServer(SERVER_INFO, { instructions: MCP_INSTRUCTIONS });
   const binding: AgentBinding = {};
   deps.tools(server, binding, deps.ctx);
   registerSkills(server);

@@ -11,6 +11,7 @@ import { z } from "zod";
 import type { JSONRPCRequest, Notification } from "@modelcontextprotocol/sdk/types.js";
 import { runningDaemon } from "../../daemon/server/server.js";
 import { CLIENT_PID_HEADER } from "../format.js";
+import { SERVER_INFO } from "../server-info.js";
 
 /**
  * `teamengage mcp` — stdio MCP shim for IDEs that only spawn local commands
@@ -156,7 +157,7 @@ export async function runShim(home?: string): Promise<void> {
   // the shim answers initialize itself — pass the daemon's instructions on so
   // stdio clients (Devin, Claude Code via `te mcp`) put the rules in the prompt
   const server = new Server(
-    { name: "teamengage", version: "0.1.0" },
+    SERVER_INFO,
     { capabilities: { tools: {}, ...(shim.clientCaps() ?? {}) }, instructions: shim.instructions() },
   );
   server.fallbackRequestHandler = async (req) => (await shim.forward(req)) as never;

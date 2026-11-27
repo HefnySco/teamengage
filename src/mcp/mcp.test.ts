@@ -3,6 +3,7 @@ import { z } from "zod";
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -290,6 +291,27 @@ describe("archived dependencies stay visible to agents", () => {
       const cur = store.idx.get("WS-0001")!;
       await store.perform("WS-0001", cur.meta.version, human, { type: "unarchive" });
     }
+  });
+});
+
+describe("serverInfo icon (SEP-2640)", () => {
+  it("initialize advertises the square favicon as a data-URI icon", () => {
+    const info = client.getServerVersion()!;
+    expect(info.name).toBe("teamengage");
+    const icons = info.icons ?? [];
+    expect(icons).toHaveLength(1);
+    expect(icons[0].src).toMatch(/^data:image\/svg\+xml;base64,/);
+    const svg = Buffer.from(
+      icons[0].src.slice("data:image/svg+xml;base64,".length),
+      "base64",
+    ).toString("utf8");
+    // the square mark — not the wide web/logo.svg lockup
+    const favicon = readFileSync(
+      fileURLToPath(new URL("../../web/favicon.svg", import.meta.url)),
+      "utf8",
+    );
+    expect(svg).toBe(favicon);
+    expect(svg).toContain('viewBox="0 0 64 64"');
   });
 });
 

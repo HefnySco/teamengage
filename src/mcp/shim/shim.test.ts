@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { PlansStore } from "../../daemon/store/store.js";
 import { resolveWorkspace } from "../../core/config/config.js";
@@ -108,6 +109,19 @@ describe("shim proxy (MC-0004)", () => {
     try {
       expect(client.getServerVersion()?.name).toBe("teamengage");
       expect(client.getInstructions()).toMatch(/hello \(once\) → next → brief[\s\S]*propose/);
+      // the stdio initialize result carries the same icon as the HTTP endpoint
+      const icons = client.getServerVersion()?.icons ?? [];
+      expect(icons).toHaveLength(1);
+      expect(icons[0].src).toMatch(/^data:image\/svg\+xml;base64,/);
+      const svg = Buffer.from(
+        icons[0].src.slice("data:image/svg+xml;base64,".length),
+        "base64",
+      ).toString("utf8");
+      const favicon = readFileSync(
+        fileURLToPath(new URL("../../../web/favicon.svg", import.meta.url)),
+        "utf8",
+      );
+      expect(svg).toBe(favicon);
     } finally {
       await client.close();
     }
