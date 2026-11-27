@@ -44,6 +44,10 @@ beforeAll(async () => {
     join(plans, "items", "WS", "WS-0009.md"),
     item("WS-0009", "waiting", "question:\n  text: which?\n  options: [a, b]\n  asked_by: x\n  asked_at: 2026-10-10T00:00:00Z\n"),
   );
+  writeFileSync(
+    join(plans, "items", "WS", "WS-0010.md"),
+    item("WS-0010", "ready", "question:\n  text: widen?\n  options: [yes, no]\n  asked_by: x\n  asked_at: 2026-10-10T00:00:00Z\n"),
+  );
   execFileSync("git", ["add", "-A"], { cwd: plans });
   execFileSync("git", ["commit", "-m", "init"], { cwd: plans });
 
@@ -86,7 +90,7 @@ describe("REST API (DM-0005)", () => {
     const res = await api("/api/items?status=ready");
     expect(res.status).toBe(200);
     const items = (await res.json()) as Array<{ id: string; ready: boolean }>;
-    expect(items.map((i) => i.id).sort()).toEqual(["WS-0001", "WS-0002"]);
+    expect(items.map((i) => i.id).sort()).toEqual(["WS-0001", "WS-0002", "WS-0010"]);
   });
 
   it("items carry the Touches-overlap warning field (GL-0326)", async () => {
@@ -801,6 +805,29 @@ describe("graph search", () => {
     expect(r.mermaid).not.toContain(node(ids[3]));
     // a bad id is a clean 404, not an empty chart
     expect((await api(`/api/graph?under=NOPE-1`)).status).toBe(404);
+  });
+});
+
+describe("TE-0259 stranded question", () => {
+  it("a ready item with an open question shows in the inbox, is answerable and stays ready", async () => {
+    const inboxBefore = (await (await api("/api/inbox")).json()) as { questions: Array<{ id: string }> };
+    expect(inboxBefore.questions.map((q) => q.id)).toContain("WS-0010");
+
+    const res = await api(`/api/items/WS-0010/answer`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: "yes, widen" }),
+    });
+    expect(res.status).toBe(200);
+
+    const brief = (await (await api("/api/items/WS-0010")).json()) as {
+      item: { meta: { status: string; question?: unknown } };
+    };
+    expect(brief.item.meta.status).toBe("ready");
+    expect(brief.item.meta.question).toBeUndefined();
+
+    const inboxAfter = (await (await api("/api/inbox")).json()) as { questions: Array<{ id: string }> };
+    expect(inboxAfter.questions.map((q) => q.id)).not.toContain("WS-0010");
   });
 });
 

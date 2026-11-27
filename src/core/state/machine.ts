@@ -612,9 +612,15 @@ function apply(
 
     case "answer": {
       requireHuman(actor, action.type);
-      if (from !== "waiting") fail(from, action.type);
+      // TE-0259: the question belongs to the item, not to the holder — a
+      // released claim (waiting → ready) must not strand it. Any non-terminal
+      // status carrying an open question may be answered; from waiting the
+      // holder continues in_progress as before, every other status is
+      // untouched (a ready item stays ready for dispatch).
+      if (from !== "waiting" && !meta.question) fail(from, action.type);
+      if (from !== "waiting" && TERMINAL.includes(from)) fail(from, action.type);
       delete out.meta.question;
-      set("in_progress");
+      if (from === "waiting") set("in_progress");
       out.log.push(`- ${stamp} ${who} answered → ${action.decisionId}`);
       out.effects.push({
         type: "create_decision",

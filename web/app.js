@@ -655,7 +655,7 @@ const QuestionRow = ({ q, item, onOpen, onAnswer }) => {
       <${DomainTags} ds=${item?.domains} />
       ${ageCell(item)}
       <span class="acts">
-        <button class="btn btn-sm py-0 ${open ? "btn-outline-secondary" : "btn-primary"}" disabled=${item && item.status !== "waiting"} title=${item && item.status !== "waiting" ? "questions can only be answered while the item is waiting" : ""} onClick=${() => setOpen(!open)}>${open ? "close" : "answer"}</button>
+        <button class="btn btn-sm py-0 ${open ? "btn-outline-secondary" : "btn-primary"}" disabled=${item && ["done", "dropped"].includes(item.status)} title=${item && ["done", "dropped"].includes(item.status) ? "a closed item's question is part of the record" : ""} onClick=${() => setOpen(!open)}>${open ? "close" : "answer"}</button>
       </span>
       ${open && html`
         <div class="triage-detail">
@@ -4883,7 +4883,7 @@ ${b.deps.length > 0 && html`
 ${it.meta.question && html`<div class="alert alert-info py-2 px-2 small mb-2">
       <b>question</b>${it.meta.question.asked_by ? html` <span class="text-secondary">from <b class=${whoCls(it.meta.question.asked_by)}>${it.meta.question.asked_by}</b></span>` : ""}
       <div class="md-view mt-1" dangerouslySetInnerHTML=${{ __html: markdownToHtml(it.meta.question.text) }} />
-      ${it.meta.status === "waiting" && html`<div class="mt-2"><${AnswerBox} id=${id} opts=${it.meta.question.options} onAnswer=${(text) => act("answer", { text })} /></div>`}
+      ${!["done", "dropped"].includes(it.meta.status) && html`<div class="mt-2"><${AnswerBox} id=${id} opts=${it.meta.question.options} onAnswer=${(text) => act("answer", { text })} /></div>`}
     </div>`}
     ${viewMode === "full" ? postQ : ""}
 ${b.decisions.map((d) => html`<${DecisionCard} d=${d} canChange=${!closed && d.meta.id === ownLast}

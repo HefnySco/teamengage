@@ -432,8 +432,16 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
               i.meta.status === "draft" && i.meta.type !== "idea" && i.meta.type !== "discussion",
           )
           .map((i) => i.meta.id),
+        // TE-0259: any open non-peer question is the human's — a released
+        // claim (waiting → ready) must not hide it from the inbox
         questions: items
-          .filter((i) => i.meta.status === "waiting" && i.meta.question)
+          .filter(
+            (i) =>
+              i.meta.question &&
+              i.meta.question.to !== "peer" &&
+              i.meta.status !== "done" &&
+              i.meta.status !== "dropped",
+          )
           .map((i) => ({ id: i.meta.id, question: i.meta.question })),
         peer_questions: items
           .filter((i) => i.meta.question?.to === "peer")

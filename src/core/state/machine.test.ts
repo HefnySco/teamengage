@@ -296,6 +296,43 @@ describe("effects", () => {
       question: { text: "?", asked_by: agent.session, asked_at: NOW },
     });
   });
+  it("TE-0259: a ready item with an open question can be answered and stays ready", () => {
+    const meta = item("ready");
+    meta.question = { text: "?", asked_by: agent.session, asked_at: NOW };
+    const r = transition(meta, { type: "answer", decisionId: "D-0008", decisionTitle: "widen" }, human, ctx());
+    expect(r.meta.status).toBe("ready");
+    expect(r.meta.question).toBeUndefined();
+    expect(r.effects).toContainEqual({
+      type: "create_decision",
+      decisionId: "D-0008",
+      title: "widen",
+      question: { text: "?", asked_by: agent.session, asked_at: NOW },
+    });
+  });
+  it("TE-0259: an in_progress item's question can be answered without moving the status", () => {
+    const meta = item("in_progress");
+    meta.question = { text: "?", asked_by: agent.session, asked_at: NOW };
+    const r = transition(
+      meta,
+      { type: "answer", decisionId: "D-0009", decisionTitle: "yes" },
+      human,
+      ctx({ claim: claimOf() }),
+    );
+    expect(r.meta.status).toBe("in_progress");
+    expect(r.meta.question).toBeUndefined();
+  });
+  it("TE-0259: answer on a non-waiting item without a question is refused", () => {
+    expect(() =>
+      transition(item("ready"), { type: "answer", decisionId: "D-1", decisionTitle: "t" }, human, ctx()),
+    ).toThrow(InvalidTransitionError);
+  });
+  it("TE-0259: a terminal item cannot be answered even with a question open", () => {
+    const meta = item("done");
+    meta.question = { text: "?", asked_by: agent.session, asked_at: NOW };
+    expect(() =>
+      transition(meta, { type: "answer", decisionId: "D-1", decisionTitle: "t" }, human, ctx()),
+    ).toThrow(InvalidTransitionError);
+  });
   it("change_answer updates the decision in place until the item is closed", () => {
     const a = { type: "change_answer", decisionId: "D-0007", decisionTitle: "use Y", previous: "use X" } as const;
     const r = transition(item("in_progress"), a, human, ctx({ claim: claimOf() }));
