@@ -28,6 +28,7 @@ import { restartCmd } from "./commands/restart.js";
 import { opsCmd } from "./commands/ops.js";
 import { verifyCmd } from "./commands/verify.js";
 import { metricsCmd } from "./commands/metrics.js";
+import { visionCmd } from "./commands/vision.js";
 import { dispatchCmd } from "./commands/dispatch.js";
 import { discoverCmd } from "./commands/discover.js";
 import { digestCmd } from "./commands/digest.js";
@@ -117,6 +118,7 @@ two machines (home ↔ work)
 
 look around
   te ls [--status s]     te show <ID>     te ui (the board)
+  te vision              every feature's quality + the graph's missing links
 
 set up
   te init --overlay --root <task folder> [--repos '../*']
@@ -150,6 +152,7 @@ const USAGE_ALL = `te — every command
   status [--json]
   metrics [--plan <ID>] [--json]  scorecards derived from the event log
   digest [--since 24h]            finished / stuck / waits-for-you since your last action
+  vision [--json]                 every feature's quality + the graph's missing links (read-only)
   dispatch on|off|status          the daemon's agent launcher (GL-0328)
   discover [--ws w]               reattach orphaned agent processes after a restart (TE-0219)
   approve | accept | claim | release <ID> [note]
@@ -299,6 +302,8 @@ async function main(argv: string[]): Promise<number> {
       return metricsCmd(rest, home);
     case "digest":
       return digestCmd(rest, home);
+    case "vision":
+      return visionCmd(rest, home);
     case "dispatch":
       return dispatchCmd(rest, home);
     case "discover":

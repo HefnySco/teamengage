@@ -718,6 +718,16 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
     }
   });
 
+  /** Feature coverage report (TE-0256): every feature's quality + the graph's missing links. Read-only. */
+  app.get("/api/vision", async (req, reply) => {
+    try {
+      const ops = opsFor(ctx, wsOf(req.query));
+      return await ops.vision();
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+
   app.get("/api/plans-git", async (req, reply) => {
     try {
       const ops = opsFor(ctx, wsOf(req.query));

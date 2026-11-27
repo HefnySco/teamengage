@@ -18,7 +18,7 @@ import {
 } from "../../core/domains/domains.js";
 import { parseItemRef, parseTargetRef, allocateId, normPath, compareIds } from "../../core/address/refs.js";
 import { targetsOverlap } from "../../core/claims/claims.js";
-import { depSatisfied, type IndexedItem } from "../../core/index/index.js";
+import { depSatisfied, isProblemItem, type IndexedItem } from "../../core/index/index.js";
 import { featureQuality } from "../../core/index/feature.js";
 
 /** `brief <id> more=transcript` page size, in lines (TE-0158). */
@@ -971,6 +971,77 @@ export class WorkspaceOps {
     const out = new Map<string, string>();
     for (const f of feats) out.set(f.meta.id, await this.featureStatus(f));
     return out;
+  }
+
+  /**
+   * `te vision` (TE-0256): the feature coverage report — every feature's
+   * featureQuality roll-up (TE-0254) plus the graph's missing links:
+   * a feature no plan names, an active plan naming no feature, a problem
+   * item with neither parent nor found_by, an active work item with no
+   * parent, and a done item whose depends_on is not finished. Read-only —
+   * the index alone answers: nothing is written and no check, probe or
+   * runtime command runs. Archived items stay hidden like in every list.
+   */
+  async vision() {
+    const finished = (s: Status) => s === "done" || s === "dropped";
+    // approved work not parked and not finished — an agent can pick it up
+    const active = (it: IndexedItem) =>
+      it.meta.status === "ready" ||
+      it.meta.status === "in_progress" ||
+      it.meta.status === "in_review" ||
+      it.meta.status === "waiting";
+    // types an agent can hold a claim on — epics are plans, the rest are records
+    const workTypes = new Set(["task", "bug", "wish", "spike", "review"]);
+
+    const items = [...this.index.items.values()]
+      .filter((it) => !it.meta.archived)
+      .sort((a, b) => compareIds(a.meta.id, b.meta.id));
+    const gaps: { kind: string; id: string; title: string; status: Status; detail?: string }[] = [];
+    const gap = (kind: string, it: IndexedItem, detail?: string) =>
+      gaps.push({
+        kind,
+        id: it.meta.id,
+        title: it.meta.title,
+        status: it.meta.status,
+        ...(detail ? { detail } : {}),
+      });
+
+    const features = [];
+    for (const f of items) {
+      if (f.meta.type !== "feature" || f.meta.status === "dropped") continue;
+      const quality = featureQuality(f, this.index.items);
+      features.push({
+        id: f.meta.id,
+        title: f.meta.title,
+        status: await this.featureStatus(f),
+        quality,
+      });
+      if (!(f.feature_plans ?? []).length) gap("feature_no_plan", f);
+    }
+    for (const it of items) {
+      const m = it.meta;
+      if (m.type === "epic" && !m.feature && active(it)) gap("plan_no_feature", it);
+      if (isProblemItem(m) && !finished(m.status) && !m.parent && !(m.found_by ?? []).length)
+        gap("problem_unlinked", it);
+      if (workTypes.has(m.type) && active(it) && !m.parent) gap("work_no_parent", it);
+      if (m.status === "done") {
+        const open = m.depends_on.filter((ref) => {
+          let status: Status | undefined;
+          try {
+            const p = parseItemRef(ref);
+            status =
+              (p.workspace ? undefined : this.index.get(p.id)?.meta.status) ??
+              this.links?.statusOf(ref);
+          } catch {
+            return false; // unparseable ref → a validator finding, not a gap
+          }
+          return status !== undefined && !finished(status);
+        });
+        if (open.length) gap("done_open_deps", it, `unfinished deps: ${open.join(", ")}`);
+      }
+    }
+    gaps.sort((a, b) => a.kind.localeCompare(b.kind) || compareIds(a.id, b.id));
+    return { features, gaps };
   }
 
   /**

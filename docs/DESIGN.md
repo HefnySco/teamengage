@@ -1305,3 +1305,26 @@ single source of truth; the file is a derived export for customers.
 - **Decided: A.** The feature's `## Simple` field already
   exists for exactly this audience; generation is a read, not a new
   model.
+
+### 15.6 The vision coverage report (TE-0256)
+
+`te vision` prints the feature roll-up as one coverage report — one line
+per feature (the §15.4 headline, progress `done/total`, open problem
+count, unfinished part count) and then the graph's missing links, one row
+per gap:
+
+| Gap kind            | Meaning                                                                 |
+| ------------------- | ----------------------------------------------------------------------- |
+| `feature_no_plan`   | a feature no plan (epic) names                                           |
+| `plan_no_feature`   | an active epic (ready, in_progress, in_review, waiting) with no `feature:` |
+| `problem_unlinked`  | an unfinished problem item with neither `parent` nor `found_by`          |
+| `work_no_parent`    | an active work item (task, bug, wish, spike, review) with no `parent`    |
+| `done_open_deps`    | a done item whose `depends_on` resolves to a not-done, not-dropped dep   |
+
+`te vision --json` writes the same as `{features, gaps}` — feature rows
+carry the full `featureQuality` object, gap rows carry `kind`, `id`,
+`title`, `status` and an optional `detail` (e.g. the unfinished dep refs).
+Archived and dropped items stay hidden like in every other list. The
+report is read-only: the index alone answers — nothing is written and no
+check, probe or runtime command runs. `GET /api/vision` serves the same
+payload to the CLI and the web UI.
