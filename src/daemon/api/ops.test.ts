@@ -109,6 +109,7 @@ beforeAll(async () => {
   item("EP-0013", "ready", "epic", "feature: FE-0013\n");
   item("TS-0016", "done", "task", "parent: EP-0013\n");
   item("TS-0017", "in_progress", "task", "parent: EP-0013\n");
+  item("TS-0027", "in_review", "task", "parent: EP-0013\n");
   item("FE-0014", "ready", "feature");
   item("EP-0014", "ready", "epic", "feature: FE-0014\n");
   item("TS-0018", "draft", "task", "parent: EP-0014\n");
@@ -308,7 +309,9 @@ describe("featureQuality (TE-0254)", () => {
     const r = q("FE-0013");
     expect(r.activity).toBe("active");
     expect(r.headline).toContain("in_progress");
+    // in_progress and in_review both count active
     expect(r.unfinished_parts.find((p) => p.id === "TS-0017")?.state).toBe("active");
+    expect(r.unfinished_parts.find((p) => p.id === "TS-0027")?.state).toBe("active");
   });
 
   it("unfinished parts that are all draft, blocked, waiting, held or paused give activity blocked", () => {
