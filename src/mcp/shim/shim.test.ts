@@ -111,17 +111,21 @@ describe("shim proxy (MC-0004)", () => {
       expect(client.getInstructions()).toMatch(/hello \(once\) → next → brief[\s\S]*propose/);
       // the stdio initialize result carries the same icon as the HTTP endpoint
       const icons = client.getServerVersion()?.icons ?? [];
-      expect(icons).toHaveLength(1);
-      expect(icons[0].src).toMatch(/^data:image\/svg\+xml;base64,/);
-      const svg = Buffer.from(
-        icons[0].src.slice("data:image/svg+xml;base64,".length),
-        "base64",
-      ).toString("utf8");
-      const favicon = readFileSync(
-        fileURLToPath(new URL("../../../web/favicon.svg", import.meta.url)),
-        "utf8",
-      );
-      expect(svg).toBe(favicon);
+      expect(icons).toHaveLength(2);
+      // PNG first (clients that skip SVG still get the mark), then the SVG
+      const decode = (i: number, mime: string): Buffer => {
+        expect(icons[i].mimeType).toBe(mime);
+        const prefix = `data:${mime};base64,`;
+        expect(icons[i].src.startsWith(prefix)).toBe(true);
+        return Buffer.from(icons[i].src.slice(prefix.length), "base64");
+      };
+      const webFile = (name: string): Buffer =>
+        readFileSync(fileURLToPath(new URL(`../../../web/${name}`, import.meta.url)));
+      expect(decode(0, "image/png").equals(webFile("favicon.png"))).toBe(true);
+      expect(icons[0].sizes).toEqual(["256x256"]);
+      const svg = decode(1, "image/svg+xml").toString("utf8");
+      // the square mark — not the wide web/logo.svg lockup
+      expect(svg).toBe(webFile("favicon.svg").toString("utf8"));
     } finally {
       await client.close();
     }

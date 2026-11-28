@@ -61,6 +61,7 @@
     "web/dist",
     "web/index.html",
     "web/favicon.svg",
+    "web/favicon.png",
     "web/logo.svg",
     "README.md",
     "LICENSE"
