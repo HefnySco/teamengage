@@ -1,0 +1,93 @@
+# OPS-PACK-FIT — does ops fit the pack form? (TE-0280 / C1)
+
+Proof step from SE-0073: ops (playbook, job, step, machine) written as a
+pack in `src/packs/ops/pack.yaml`, with no special kernel code. One row
+per ops rule: the rule, where it lives today (`src/core/ops/`), and the
+pack construct that holds it — or the `# GAP:` id the pack carries with
+the SE-0073 construct the kernel would need.
+
+## Node types
+
+| Ops rule | Source | Pack construct or gap |
+|---|---|---|
+| playbook — ordered step list, document, no lifecycle | `playbook.ts` `Playbook` | type `playbook` (`claimable: false` — a document; `source` does not fit: it never derives done) |
+| job — one run of a playbook | `job.ts` `Job` | type `job` (`claimable: false` — started, never claimed) |
+| step — spec plus run state | `playbook.ts` `PlaybookStep`, `job.ts` `JobStepRecord` | type `step` (`claimable: false`), under `has_steps` (`child: container`) |
+| machine — where ops work lands | `machine.ts` `Machine` | type `machine` (`claimable: false`, document node) |
+| target — a named deployment slot | `workspace.yaml` `targets:` | type `target` (`reusable: true` — the `locks` relation allocates against it) |
+| env — expected network, positions, reach | `env.ts` `Env` | type `env` (`claimable: false`, document node) |
+
+## Job states (JobState)
+
+| Ops rule | Source | Pack construct or gap |
+|---|---|---|
+| `running` — steps run at the cursor | `job.ts` `JobState` | status `running` on phase `in_progress` |
+| `waiting` — parked on an agent or gate step | `job.ts`, `settle()` | status `waiting` on `in_progress`, flag `awaiting` |
+| `failed` — live, holds the target lock until resume/abort | `job.ts`, `releaseLock` | status `failed` on `in_progress`, flag `pauses` |
+| `stopped` — `on_fail: stop` ended it, "checked, nothing to do" | `job.ts`, `PlaybookStep.on_fail` | status `stopped` on `done`, `terminal` |
+| `succeeded` — cursor ran past the last step | `job.ts`, `settle()` | status `succeeded` on `done`, `terminal` |
+| `aborted` — killed while live | `job.ts` `abort()` | status `aborted` on `closed`, `closed_as: dropped`, `terminal` |
+
+## Job step states (JobStepState)
+
+| Ops rule | Source | Pack construct or gap |
+|---|---|---|
+| `pending` — queued for its turn | `job.ts` `JobStepState` | status `pending` on phase `ready` |
+| `running` — mid-flight | `job.ts` `JobStepState` | status `running` on `in_progress` (shared with the job) |
+| `passed` — result ok | `job.ts` `stepResult()` | status `passed` on `done`, `terminal` |
+| `failed` — result not ok; resume resets it to pending | `job.ts` `stepResult()`, `resume()` | status `failed` on `in_progress`, flag `pauses` (shared with the job) |
+| `skipped` — an optional step bypassed with a reason | `job.ts` `skipStep()` | status `skipped` on `closed`, `closed_as: dropped`, `terminal` |
+
+## Step kinds (StepKind)
+
+| Ops rule | Source | Pack construct or gap |
+|---|---|---|
+| `cmd` — a shell step that may change things | `playbook.ts` `StepKind` | field `kind` enum value; executor gate `by: agent_or_human` on `run`/`finish` |
+| `check` — a read-only shell step | `playbook.ts` `StepKind` | field `kind` enum value; the cmd/check split is data, both take the same transitions |
+| `agent` — parks the job for an agent's evidence | `playbook.ts` `StepKind`, `job.ts` `settle()` | field `kind` enum + `waiting` status; the kind-conditional actor rule is **gap-conditions** |
+| `gate` — parks the job for the human | `playbook.ts` `StepKind`, `opsapi.ts` `stepRefusal` | `approve` transition `by: human`; "gate steps refuse agent sessions" is a gate on a node field — **gap-conditions** |
+
+## The target lock and rollback
+
+| Ops rule | Source | Pack construct or gap |
+|---|---|---|
+| target lock — one live job per target, across machines; `failed` keeps it, terminal releases it; `unsynced` marks a lock taken with the remote unreachable | `lock.ts` `TargetLock`, `job.ts` `start()`/`releaseLock()`, `sync.ts` remote half | relation `locks` (`allocates`, capacity 1 = exclusive) covers only the exclusive slot — **gap-lease**: the kernel needs SE-0073 `lease` (exclusive, expires, paths): a lease keyed on live job state with `ts`/`session`/`unsynced`, not a claim allocation |
+| rollback — a `kind: rollback` job that runs the source's passed steps' rollback commands in reverse, frozen in `step_specs`; `rollback_of`/`rollback_job` link the two | `job.ts` `startRollback()` | `rollback` transition (status untouched, creates the rollback job), relation `rollback_of` (`effect: none`), fields `rollback_of`/`rollback_job`/`step_specs` — the reversed order is **gap-ordered**, the frozen spec snapshot is **gap-instance-of** |
+
+## Machine edge kinds (MachineEdge.kind)
+
+| Ops rule | Source | Pack construct or gap |
+|---|---|---|
+| `deploy` — this machine may deploy to `machine/app`, optionally from `repo:` | `machine.ts` `EDGE_KINDS`, `runner.ts` deploy guard | **gap-typed-refs**: edges are `{kind, to, repo, note}` objects in a list — the kernel needs a relation whose refs live in object lists, picked by a discriminator field |
+| `sync` — this machine syncs code to the target | `machine.ts` `EDGE_KINDS` | **gap-typed-refs** — same object-ref edge |
+| `shadow_of` — this machine mirrors another | `machine.ts` `EDGE_KINDS` | **gap-typed-refs** — same object-ref edge |
+| `talks_to` — a network dependency | `machine.ts` `EDGE_KINDS` | **gap-typed-refs** — same object-ref edge |
+
+## The remaining ops rules
+
+| Ops rule | Source | Pack construct or gap |
+|---|---|---|
+| steps run in declared order; the cursor admits results only at the front; rollback reverses | `job.ts` `cursor`, `guard()`, `startRollback()` | **gap-ordered**: the kernel needs the SE-0073 `ordered` relation property |
+| a job pins its playbook's sha256 (`OPS_PLAYBOOK_CHANGED` on drift); a rollback job freezes `step_specs` | `job.ts` `playbook_sha256`, `step_specs`, `guard()` | relation `instance_of` (`effect: none`) names the edge — **gap-instance-of**: the kernel needs SE-0073 `instance_of` with a fixed version |
+| probes print observed state: read-only, timestamped, machine-local, never synced; `probe_every` is the max age; the running-now view derives deployed/drift/unknown/not_reachable | `probe.ts` `ProbeResult`, `dueProbes`, `deployed.ts` | fields `probe`/`probe_every` declared — **gap-observed**: the kernel needs SE-0073 observed state (a probe result with a time and a max age), not stored fields |
+| step `timeout`, probe `PROBE_TIMEOUT_MS`, `probe_every` scheduling, lock `ts` — time gates the work | `playbook.ts` `timeout`, `probe.ts`, `lock.ts` `ts` | **gap-clock**: the kernel needs the SE-0073 clock — time as a gate input |
+| gate steps are human-only; skip needs `optional`; agent start needs `start`/`min_tier`; mutations need the job's own writer machine | `opsapi.ts` `stepRefusal`/`startPolicy`, `job.ts` `checkOwn`, `skipStep` | `approve by: human` covers the one unconditional case — **gap-conditions**: the kernel needs named conditions a pack can declare on node fields (SE-0073 Markov gate inputs) |
+| `job.status` and `step.status` share the name with different enums; `kind`, `params`, `repos`, `started` differ per type | `job.ts` `Job`/`JobStepRecord`, `playbook.ts`, `machine.ts` | fields declared once as the union — **gap-per-type-fields**: SE-0073 gives each node type its own typed field set |
+| job files write per machine (`ops/jobs/<machine>/`), merged by timestamp | `job.ts` `JobStore` | records `event`/`step_output`/`job_trans`; per-machine single-writer folders are the storage contract, outside the pack schema — noted, not a gap |
+| ssh fields hold references, never secrets; `.machine.local` overrides merge per runner | `machine.ts` `SSH_KEYS`, `deepMerge` | field `ssh` declared `object` with a comment — a validate-time content rule, not a schema construct — noted, not a gap |
+| records: ops events, step output, machine trans ledger, probe stores, notes | `job.ts` `emit`, `trans.ts`, `probe.ts`, `opsapi.ts` `opsAddNote` | `records:` block (`event`, `step_output`, `job_trans`, `probe`, `reach_probe`, `note`) |
+
+## Verdict
+
+Verdict: the ops model does not fit the pack form with no special code —
+8 gaps in 4 kinds:
+
+- **relation properties (3):** `gap-ordered` (ordered), `gap-instance-of`
+  (instance_of with a fixed version), `gap-lease` (lease: exclusive,
+  expires, paths)
+- **node state kinds (1):** `gap-observed` (observed state with a time
+  and a max age)
+- **gate inputs (2):** `gap-clock` (the clock), `gap-conditions`
+  (pack-declared conditions on node fields)
+- **field model (2):** `gap-typed-refs` (kind-tagged refs inside object
+  lists), `gap-per-type-fields` (typed field sets per node type)

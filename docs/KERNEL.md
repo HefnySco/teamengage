@@ -69,6 +69,17 @@ the actor gates, the named `when` conditions, the derived facets
 (`same_type`, `container`). A pack may only name members of these lists —
 `validatePack` refuses anything else.
 
+## A second pack: ops (TE-0280)
+
+`src/packs/ops/pack.yaml` describes ops — playbooks, jobs, steps and
+machines — in the same pack form, as the SE-0073 proof step: nothing
+loads it at runtime, and `src/core/pack/ops-pack.test.ts` holds it to the
+loader. Where the schema has no construct the pack keeps a `# GAP:` comment
+instead of a hack; `docs/OPS-PACK-FIT.md` lists every gap and what the
+kernel would need. The ops model is not part of the kernel — the pack is
+a description of it, so `src/core/ops/` stays pack-flavoured code outside
+the guarded folders for now.
+
 ## Still hard-coded (known residual surfaces)
 
 Each allowed literal sits in `kernel-guard.test.ts`'s `ALLOW` map with a
