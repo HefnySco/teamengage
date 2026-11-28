@@ -24,6 +24,7 @@
     "build:web": "esbuild web/app.js --bundle --format=esm --splitting --outdir=web/dist --minify",
     "deploy": "npm ci && npm run build && npm link",
     "fake-workspace": "node --experimental-strip-types scripts/fake-workspace.ts",
+    "mcp:meter": "tsc && node scripts/mcp-meter.mjs",
     "test:e2e": "TEAMENGAGE_HOME=\"$(mktemp -d)/home\" node --experimental-strip-types test/e2e/run.ts",
     "parity": "bash scripts/parity.sh",
     "daemon": "node dist/daemon/main.js",
