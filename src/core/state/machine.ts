@@ -17,7 +17,8 @@ import {
   ClaimRefusedError,
 } from "../model/errors.js";
 import { expandFrom, expandTo, loadPack, PackError } from "../pack/index.js";
-import type { Condition, Gate, PackTransition } from "../pack/index.js";
+import type { Condition, Gate, PackRelation, PackTransition } from "../pack/index.js";
+import { relationRefs } from "../model/refs.js";
 
 /**
  * Pure state machine (DESIGN §5). No I/O: side effects the daemon must perform
@@ -595,6 +596,43 @@ function gate(
   msg?: string,
 ): Claim | undefined {
   return GATE_FNS[g](action, actor, ctx, meta, msg);
+}
+
+/**
+ * TE-0297 (C10): the access gate a declared relation may carry — a field
+ * write that adds a ref through it must pass `access.write`; a write that
+ * drops a ref must pass `access.remove` (default: the write gate). The
+ * gates evaluate against the same actor context as transition gates —
+ * `holder*` gates read the node's claim off `ctx`. A kernel-driven edge
+ * removal — a lease release on a terminal status, a claim end freeing an
+ * allocation — passes `actor: null`: no actor, no gate. `before`/`after`
+ * are the node meta around the field write; the diff is relation-scoped —
+ * a `match` relation sees only its own edge objects.
+ */
+export function checkRelationAccess(
+  relation: PackRelation,
+  before: ItemMeta,
+  after: ItemMeta,
+  actor: Actor | null,
+  ctx: TransitionCtx,
+): void {
+  if (!relation.access || actor === null) return;
+  const beforeRefs = relationRefs(before, relation);
+  const afterRefs = relationRefs(after, relation);
+  const addedRefs = afterRefs.filter((r) => !beforeRefs.includes(r));
+  const droppedRefs = beforeRefs.filter((r) => !afterRefs.includes(r));
+  if (addedRefs.length) {
+    gate(relation.access.write, `add a '${relation.id}' edge`, actor, ctx, before);
+  }
+  if (droppedRefs.length) {
+    gate(
+      relation.access.remove ?? relation.access.write,
+      `drop a '${relation.id}' edge`,
+      actor,
+      ctx,
+      before,
+    );
+  }
 }
 
 function ev(
