@@ -198,6 +198,12 @@ when a check has no passed result at the repo HEAD.
 Field notes:
 - `relates`: loose references — the idea(s) this item was generated from,
   or other source docs. Reference only, never ordering (§3b).
+- `domains`: every task needs at least one — give them, or they are
+  inferred from title/touches/summary; a proposal where nothing applies is
+  refused. A fix (type `bug`, or fix/bug/defect/regression words in title
+  or summary) always gets `#bug`.
+- `found_by`: ids of the items where you found the problem this task fixes
+  — reference only, never ordering.
 - `project` is the folder (`global`, `mission_planner`, `webclient`, …).
 - `title`: imperative, specific. Keep the project's numbering style if it
   has one (`TASK-14 — …`); the file name gets its own number anyway.

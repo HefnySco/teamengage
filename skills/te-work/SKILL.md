@@ -53,7 +53,8 @@ Read every line `hello` prints before going on:
 | `to vet (light-authored drafts): …` | Drafts a light-tier model wrote. If the human asked you to, check them with `vet` (see te-plan §8). |
 
 **Tier (optional).** Only if the human uses model tiers: add
-`"tier":"light|standard|heavy"` to hello, and be honest about it. Either
+`"tier":"light|standard|heavy"` to hello (light = Haiku-class, standard =
+Sonnet-class, heavy = Opus-class), and be honest about it. Either
 way, a `brief` line `tier: … · N failed attempt(s)` means others already
 tried. Read `handoff notes:` and `## Review` **before** anything else, and
 don't repeat what they ruled out.
@@ -188,6 +189,9 @@ item's domains into it (a copied set goes stale when the item's domains
 change, and the line just inherits anyway). `sensitive: true` marks
 `!sensitive` (the file still goes into the plans repo — check the
 warning). `detach` removes a line, keeps the file.
+Refused: a `..` path or a file outside the task folder, a name clash with
+different content, a file over `artifacts.max_mb` (default 5 MB), a type
+outside png jpg webp gif svg pdf html md txt json csv.
 
 ### Mail from the human
 
@@ -399,6 +403,14 @@ worktree kept:
 ```bash
 curl -s -X POST $B/withdraw/GL-0019 -H "$H"
 ```
+
+Auto-dispatch keeps re-picking an item you hold and it must stop?
+`dispatch_block` ejects it —
+`POST $B/dispatch_block/<id> -d '{"reason":"…"}'` — and only
+`te dispatch unblock` by the human lifts it (an agent cannot unblock).
+Claim and status stay untouched. Ordinary give-backs stay
+release / handoff / flag_drop — this one is only for
+"keep the task but never auto-dispatch it".
 
 ## Never
 

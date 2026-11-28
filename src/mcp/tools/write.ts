@@ -53,8 +53,8 @@ export function registerWriteTools(
     {
       description:
         "Take an item: writes the claim file, locks targets, sets up worktrees/snapshots. " +
-        "On an in_review item with an AI 'issues' verdict this takes the claim over — same machine only. " +
-        "Same for an in_progress item whose holder session ended — claim, worktree and branch become yours.",
+        "Also takes over an in_review item with an 'issues' verdict, or an in_progress item " +
+        "with a dead holder — same machine only.",
       inputSchema: { id: z.string() },
     },
     async ({ id }) => {
@@ -99,7 +99,7 @@ export function registerWriteTools(
     {
       description:
         "Holder only: pull your own submission back to keep working — in_review → in_progress, " +
-        "claim and worktree kept. Use it to fix something you spotted before the human looks.",
+        "claim and worktree kept.",
       inputSchema: { id: z.string() },
     },
     async ({ id }) => {
@@ -140,8 +140,8 @@ export function registerWriteTools(
     "note",
     {
       description:
-        "Add a note (multi-line markdown, in STE) to an item: appended to the task file's ## Notes with a timestamp. " +
-        "Use it for findings worth keeping in the task; progress goes in log. No claim needed.",
+        "Append a note (markdown, in STE) to an item's ## Notes with a timestamp — findings " +
+        "worth keeping; progress goes in log. No claim needed.",
       inputSchema: { id: z.string(), text: z.string() },
     },
     async ({ id, text }) => {
@@ -162,9 +162,8 @@ export function registerWriteTools(
     "simple",
     {
       description:
-        "Write the item's plain-English version for the human in STE (ASD-STE100 Simplified Technical English — " +
-        "a short, non-technical explanation of what and why). " +
-        "Writes a ## Simple section into the task file (an existing .simple.md companion is updated instead). No claim needed.",
+        "Write the item's plain-English version for the human in STE into ## Simple (or the " +
+        ".simple.md companion). No claim needed.",
       inputSchema: { id: z.string(), text: z.string() },
     },
     async ({ id, text }) => {
@@ -185,9 +184,8 @@ export function registerWriteTools(
     "supersede",
     {
       description:
-        "Correct a wrong ## Evidence line — append-only: adds a 'supersedes' entry that names the old " +
-        "line (line), the correct value (correct) and why (reason). The old line stays visible; " +
-        "evidence is never rewritten. No claim needed.",
+        "Correct a wrong ## Evidence line — append-only: adds a 'supersedes' entry naming the " +
+        "old line, the correct value and why. No claim needed.",
       inputSchema: {
         id: z.string(),
         line: z.string(),
@@ -213,14 +211,10 @@ export function registerWriteTools(
     "attach",
     {
       description:
-        "Attach a file to an item's ## Artifacts: copies it to <root>/.artifacts/<project>/<id-lowercase>-<basename> " +
-        "(no copy when the file already sits under .artifacts/), adds '- <path> — <caption> [#domain …] [!sensitive]' " +
-        "and a log entry. Any session may attach to any item — no claim needed (like ask); planners attach mockups to drafts. " +
-        "Omit domains to inherit the item's tags — domains is for artifact-specific tags only; a copy of the item's " +
-        "domains is written with no own tags anyway (it would freeze a stale snapshot). " +
-        "Refused: a '..' path or a file outside the task folder, a name clash with different content, a file over " +
-        "workspace.yaml artifacts.max_mb (default 5), a type outside png jpg webp gif svg pdf html md txt json csv. " +
-        "sensitive: true tags the line !sensitive — the file still goes into the plans git repo, and the reply warns.",
+        "Attach a file to an item's ## Artifacts — copies it under .artifacts/, adds a captioned " +
+        "line. Any session, no claim needed. Omit domains to inherit the item's tags. sensitive: " +
+        "true tags !sensitive — the file still enters the plans git repo. Refused: '..' paths, " +
+        "files outside the task folder, oversize, unsupported types.",
       inputSchema: {
         id: z.string(),
         path: z.string(),
@@ -271,11 +265,9 @@ export function registerWriteTools(
     "ask",
     {
       description:
-        "Record a question → item waits for the human. " +
-        "to: \"peer\" asks another agent first — the item stays in_progress, " +
-        "an eligible session answers with answer_peer, and only a question " +
-        "left unanswered past peer_answer_after reaches the human. " +
-        "question is at most 40 words — context carries the detail, no limit, stored apart.",
+        "Record a question → the item waits for the human. to=\"peer\" asks another agent first — " +
+        "the item stays in_progress; a peer answers with answer_peer, else peer_answer_after " +
+        "passes it to the human. question ≤40 words; context carries the detail.",
       inputSchema: {
         id: z.string(),
         question: z.string(),
@@ -305,9 +297,8 @@ export function registerWriteTools(
     "answer_peer",
     {
       description:
-        "Answer another session's peer question (ask to: peer). " +
-        "You must not be the asker, and your tier must be the asker's or higher. " +
-        "The answer lands in the item's ## Notes and the holder sees it in brief.",
+        "Answer another session's peer question — not your own; your tier must be the asker's " +
+        "or higher. Lands in the item's ## Notes and the holder's brief.",
       inputSchema: {
         id: z.string(),
         answer: z.string(),
@@ -331,12 +322,9 @@ export function registerWriteTools(
     "tell",
     {
       description:
-        "TE-0285 (T1): queue a message for an item's holder — a RELAY only: " +
-        "an agent may not tell another agent; pass the human's request in " +
-        "relay (required — without it the call is refused) and the record " +
-        "reads 'relayed by <you> for the human'. The human's own channel is " +
-        "`te tell` / the item page's Tell box. An item with no holder keeps " +
-        "the message queued for its next claimer.",
+        "Queue a message for an item's holder — relay only: pass the human's words in relay " +
+        "(required, refused without it); an agent never tells on its own behalf. No holder → " +
+        "queued for the next claimer.",
       inputSchema: {
         id: z.string(),
         text: z.string(),
@@ -364,9 +352,8 @@ export function registerWriteTools(
     "mail",
     {
       description:
-        "TE-0285 (T1): pick up messages queued for the items you hold — each " +
-        "is marked delivered with `via` (reply: you polled; hook/resume: the " +
-        "framework handed it to you). Answer every one with ack.",
+        "Pick up messages queued for the items you hold — each is marked delivered with via. " +
+        "Answer every one with ack.",
       inputSchema: {
         via: z.enum(["hook", "reply", "resume"]).optional(),
       },
@@ -397,9 +384,8 @@ export function registerWriteTools(
     "ack",
     {
       description:
-        "TE-0285 (T1): answer a message that was delivered to you — only the " +
-        "session it was delivered to may ack. id is the message id (M-NN), " +
-        "reply your answer for the human.",
+        "Answer a message delivered to you — only the session it was delivered to may ack. " +
+        "id = the M-NN message id; reply = your answer for the human.",
       inputSchema: {
         id: z.string(),
         reply: z.string(),
@@ -423,24 +409,11 @@ export function registerWriteTools(
     "submit",
     {
       description:
-        "Hand work to the human with evidence. " +
-        "summary is required — one short line for the human under ## For the human (plain words, no code names; " +
-        "what+how+notes are accepted for one release and fold into it). " +
-        "tests auto-fills from te verify results when omitted; walkthrough (the agent layer's longer STE " +
-        "explanation, shown as ## Walkthrough) is required on heavy-tier tasks only. " +
-        "cost is optional — report {model, tokens_in, tokens_out, usd} when your runner gives them; " +
-        "it lands as a cost: line in ## Evidence and feeds te metrics. " +
-        "When the last review left findings, answer them in finding_states — " +
-        "{finding: <1-based number>, state: done|skipped, reason?} for each; " +
-        "a `must` finding left unanswered refuses the submit. " +
-        "provides is optional — short lines naming what the task now provides " +
-        "(an API, a file, a message id, a command); dependents see them in their brief. " +
-        "extra_touches declares up to 2 repo:path files the commit carries outside the task's " +
-        "Touches, with extra_touches_reason — they land as 'outside scope' lines the reviewer " +
-        "judges; a path locked by another live claim is refused. " +
-        "If the item has ## Checks, submit needs a passed te verify result per check at the repo HEAD — " +
-        "unverified_reason submits without it; the reason lands in ## Evidence and the ok review " +
-        "becomes needs_human (never auto-accepted).",
+        "Hand work to the human with evidence → in_review. summary required — one short line, " +
+        "plain words, no code names. finding_states answers each review finding — an unanswered " +
+        "`must` refuses. extra_touches (+reason) = ≤2 repo:path files outside Touches; " +
+        "unverified_reason skips a required te verify → needs_human. Optional: tests (auto-fills), " +
+        "walkthrough (required heavy), provides, cost.",
       inputSchema: {
         id: z.string(),
         commits: z.array(z.string()).optional(),
@@ -493,23 +466,11 @@ export function registerWriteTools(
     "review",
     {
       description:
-        "Peer-review a submission as a different session than the holder (find them: query status=in_review). " +
-        "Read the task file, the Walkthrough and Evidence sections and the actual diff/tests first, then record " +
-        "verdict ok|issues with summary (required — STE prose for the human: what you verified and why the " +
-        "verdict) and findings: the optional numbered list for whoever fixes it ({text, where, severity " +
-        "must|should} — a `must` blocks the next submit until the holder marks it done or skipped). " +
-        "note and report are accepted for one release and render inside the findings list — put fix detail " +
-        "in findings instead. " +
-        "A review with needs_human or verdict issues needs ask_human — the human's short card: " +
-        "{problem ≤40 words, recommendation ≤30 words, options? two or three labels ≤4 words each, " +
-        "accepted for one release and folded into the findings list}. " +
-        "Set needs_human for an 'ok, but…' verdict — looks right, yet a judgement call only the human should make " +
-        "(risky area, a step you could not verify, unclear acceptance); it is never auto-accepted. " +
-        "An issues verdict is the one send-back path: a holder live on this machine keeps the claim and fixes; " +
-        "a dead or outgrown holder's claim goes to ready (branch kept) so the fix isn't stranded; a holder on " +
-        "another machine keeps its claim — the item stays in_review for that machine to pick up. " +
-        "After 2 issues verdicts in a row the item stays in review for the human. " +
-        "Never review your own submission.",
+        "Peer-review another session's submission — never your own (query status=in_review). " +
+        "verdict ok|issues; summary required (STE for the human). findings = fix points {text, " +
+        "where?, must|should}; a `must` blocks resubmit. issues or needs_human needs ask_human " +
+        "{problem ≤40w, recommendation ≤30w, options ≤4w}. issues sends work back; two in a row " +
+        "stays with the human.",
       inputSchema: {
         id: z.string(),
         verdict: z.enum(["ok", "issues"]),
@@ -550,10 +511,8 @@ export function registerWriteTools(
     "bounce",
     {
       description:
-        "Deprecated alias, one release only — a bounce is `review` with verdict `issues` now: " +
-        "use review(id, \"issues\", note, summary, findings, ask_human). Same rules: the holder fixes, " +
-        "a dead or outgrown holder's claim goes to ready, a holder on another machine is left untouched, " +
-        "and after 2 issues verdicts in a row the item stays in review for the human.",
+        "Deprecated alias, one release only — a bounce is review with verdict \"issues\": " +
+        "use review(id, \"issues\", summary, findings, ask_human). Same send-back rules.",
       inputSchema: {
         id: z.string(),
         reason: z.string(),
@@ -587,10 +546,10 @@ export function registerWriteTools(
     "handoff",
     {
       description:
-        "Holder only, when stuck (same error twice, no progress, circling): STOP and hand the item to a fresh session. " +
-        "problem = what fails (exact error); tried = what you attempted and why each failed; state = branch/files/what passes now; " +
-        "next = your best guess for the next step. Written to ## Handoff, claim released (branches kept) → ready. " +
-        "Counts as a failed attempt: after escalate_after attempts the tier goes up; at max_attempts it waits for the human.",
+        "Holder only, when stuck (same error twice, no progress): STOP and hand the item to a " +
+        "fresh session. problem = exact error; tried = attempts and why they failed; state = " +
+        "branch/files/what passes; next = the next step. Lands in ## Handoff; claim released " +
+        "(branch kept) → ready — counts as a failed attempt.",
       inputSchema: {
         id: z.string(),
         problem: z.string(),
@@ -620,10 +579,9 @@ export function registerWriteTools(
     "rescope",
     {
       description:
-        "Change a DRAFT's scope — only after the human moved it back to draft (that is the go-ahead). " +
-        "touches replaces the task file's **Touches:** line (list every repo: path, old and new); " +
-        "add_acceptance appends checklist items. reason says why. Planners only (tier standard/heavy). " +
-        "It stays a draft: tell the human to approve the new scope. Never on ready/in-progress work.",
+        "Change a DRAFT's scope — only after the human moved it back to draft. touches replaces " +
+        "the **Touches:** line (list old and new); add_acceptance appends checklist items; reason " +
+        "required. Planner tiers only; it stays a draft — the human approves.",
       inputSchema: {
         id: z.string(),
         reason: z.string(),
@@ -649,9 +607,9 @@ export function registerWriteTools(
     "flag_drop",
     {
       description:
-        "Ask the human to drop this task — flag it with a reason; the human decides (drop or keep). " +
-        "Use for stale, superseded, duplicated or wrong work — any status but done/dropped, claimed or not. " +
-        "Advisory only: nothing changes until the human acts. Not for being stuck on your own claim — handoff instead.",
+        "Ask the human to drop a stale, superseded, duplicated or wrong task — the human decides; " +
+        "advisory only. Any status but done/dropped, claimed or not. Stuck on your own claim → " +
+        "handoff instead.",
       inputSchema: { id: z.string(), reason: z.string() },
     },
     async ({ id, reason }) => {
@@ -672,13 +630,9 @@ export function registerWriteTools(
     "dispatch_block",
     {
       description:
-        "Self-eject an item you hold from auto-dispatch: sets dispatch_blocked with your reason, " +
-        "so the dispatcher never picks it again until the human runs 'te dispatch unblock' " +
-        "(the only way back — an agent cannot unblock). Holder only, reason required; " +
-        "the block lands in the human's inbox. Status and claim are untouched. " +
-        "For ordinary cases prefer release (hand the item back → ready), handoff (stuck on this " +
-        "attempt) or flag_drop (the task itself is wrong) — dispatch_block is only for " +
-        "'keep the task but never auto-dispatch it'.",
+        "Self-eject an item you hold from auto-dispatch — the dispatcher never picks it again " +
+        "until 'te dispatch unblock' by the human (the only way back). Holder only, reason " +
+        "required. Ordinary give-backs → release, handoff or flag_drop.",
       inputSchema: { id: z.string(), reason: z.string().min(1) },
     },
     async ({ id, reason }) => {
@@ -701,12 +655,10 @@ export function registerWriteTools(
     "edit",
     {
       description:
-        "Rewrite a DRAFT — any of: title, summary, acceptance (replaces the whole checklist), touches " +
-        "(the **Touches:** line), depends_on, parent (\"\" clears), feature (draft epics only — the feature this plan delivers; \"\" clears), relates, found_by (ids of items where the problem was found; [] clears), targets, tier (any clears), domains, " +
-        "checks (replaces the ## Checks section; [] or null clears), " +
-        "sections ({\"## Heading\": new body}; ## Artifacts/Notes/Review/Evidence/Walkthrough/Handoff/Log/History are managed — refused). " +
-        "Only drafts: for anything else ask the human to move it back to draft first (that is the go-ahead). " +
-        "reason says why. Planner tiers only (standard/heavy). It stays a draft — the human approves the new version.",
+        "Rewrite a DRAFT — planner tiers only, reason required; it stays a draft. Fields: title, " +
+        "summary, acceptance (replaces), touches, depends_on, parent/feature (\"\" clears), " +
+        "relates, found_by, targets, tier (\"any\" clears), domains, sections ({\"## Heading\": " +
+        "body} — managed refused), checks ([] or null clears). Not a draft → ask the human first.",
       inputSchema: {
         id: z.string(),
         reason: z.string(),
@@ -761,9 +713,9 @@ export function registerWriteTools(
     "vet",
     {
       description:
-        "Check a draft proposed by a light-tier session (hello lists them) — you must be a higher tier. " +
-        "Read it: is the scope clear, acceptance checkable, Touches right, tier sensible? verdict ok|issues with a note. " +
-        "Under autonomy: solo an ok approves it (→ ready); otherwise it marks it vetted for the human.",
+        "Check a draft a light-tier session proposed (hello lists them) — a higher tier required. " +
+        "verdict ok|issues + note — scope clear, acceptance checkable, Touches right, tier " +
+        "sensible? Under autonomy: solo an ok approves → ready; else it marks the draft vetted.",
       inputSchema: { id: z.string(), verdict: z.enum(["ok", "issues"]), note: z.string().optional() },
     },
     async ({ id, verdict, note }) => {
@@ -784,19 +736,10 @@ export function registerWriteTools(
     "propose",
     {
       description:
-        "Create draft items for the human to approve (agents cannot set other statuses). " +
-        "In a task-folder workspace each item becomes <project>/TASK-NN-<slug>.md (epics: PHASE-NN-…, " +
-        "ideas: IDEA-NN-… — source documents an agent can be asked to plan from; never claimed) " +
-        "from the standard template — give acceptance criteria an agent can check and the repos/paths it touches. " +
-        "checks adds a ## Checks section: machine commands ({name, repo, run, timeout?, expect_exit?}) te verify runs in their repo — " +
-        "repo must be named in touches. " +
-        "Every task needs at least one domain — give them in domains, or they are inferred from title/touches/summary; " +
-        "a fix (type `bug`, or fix/bug/defect/regression words in title or summary) always gets the `bug` domain. " +
-        "depends_on/parent/relates may use #N for the N-th (0-based) earlier item of the same call; " +
-        "relates links an item to its sources (e.g. the idea(s) it was generated from) — reference only. " +
-        "found_by lists the item ids where the problem this item fixes was found — reference only, never ordering. " +
-        "tier = the least capable model that can do it (light: mechanical/one-file; standard: normal feature/fix; heavy: cross-cutting/design-heavy). " +
-        "Drafts proposed by a light-tier session wait for a stronger session's vet.",
+        "Create draft items for the human to approve. One item per file: TASK-NN-<slug>.md (epics " +
+        "PHASE-*, ideas IDEA-*). Each task needs ≥1 domain — give domains or they are inferred; " +
+        "fixes get #bug. depends_on/parent/relates may use #N (0-based earlier item of this call); " +
+        "relates/found_by are reference only. tier = the least capable model. checks adds ## Checks.",
       inputSchema: {
         items: z.array(
           z.object({
@@ -845,14 +788,9 @@ export function registerWriteTools(
     "lesson",
     {
       description:
-        "Share a hard-won lesson for a domain — {domain, text}: repo traps, build commands, " +
-        "test rules the next agent needs. It goes to the inbox as a candidate — the human " +
-        "accepts or rejects it; an accepted one becomes a `- date session — text` line in " +
-        "lessons/<domain>.md that brief shows to whoever works that domain next. A repeat of " +
-        "a line already there just updates its date. The domain must already exist — an " +
-        "unknown one is refused. " +
-        "Pass source when the lesson came out of a specific item — the inbox row links to it. " +
-        "Lost time on a trap? Leave the lesson, don't make the next agent lose it too.",
+        "Share a hard-won lesson for a domain — {domain, text, source?}: a candidate goes to the " +
+        "inbox; an accepted one lands in lessons/<domain>.md, shown by brief to that domain's " +
+        "next agent. A repeat refreshes its date. Unknown domain refused.",
       inputSchema: { domain: z.string(), text: z.string(), source: z.string().optional() },
     },
     async ({ domain, text, source }) => {
@@ -877,11 +815,9 @@ export function registerWriteTools(
     "repo_context",
     {
       description:
-        "Fix one section of a repo's context card — {repo, section, text}: the card lives at " +
-        "repos/<repo>.context.md (≤80 lines: what the repo is, structure, build, test, rules) " +
-        "and brief shows it to whoever works that repo next. A command or path in the card " +
-        "turned out wrong? Correct the section — don't let the next agent hit it. One section " +
-        "per call; the daemon writes it and logs the change.",
+        "Fix one section of a repo's context card — {repo, section, text}: the card " +
+        "(repos/<repo>.context.md, ≤80 lines) is what brief shows whoever works that repo. " +
+        "One section per call.",
       inputSchema: { repo: z.string(), section: z.string(), text: z.string() },
     },
     async ({ repo, section, text }) => {
@@ -902,18 +838,11 @@ export function registerWriteTools(
     "capture",
     {
       description:
-        "Save a chat as a discussion: {title, project?, summary?, sections?, participants?, relates?, " +
-        "transcript_text | transcript_path, domains?, redact?, sensitive?}. Writes " +
-        "<project>/DISC-NN-<slug>.md with the distilled sections (Summary plus Participants, Context, " +
-        "Key points, Decisions reached, Open questions, Guidelines, Actions — pass their bodies in " +
-        "sections, or participants as a string list) and the raw transcript as " +
-        "DISC-NN-<slug>.transcript.md, linked in ## Artifacts. A Claude Code JSONL transcript converts " +
-        "to Markdown turns first. Tool calls and results land as one-line summaries — keep_raw: true " +
-        "also writes the untouched export gzipped under ~/.teamengage/transcripts/ on this machine. " +
-        "The transcript is secret-scanned: hits refuse the call and name the " +
-        "lines, unless redact: true ([REDACTED] each) or sensitive: true (kept, tagged !sensitive). " +
-        "The transcript goes into the plans git repo — the reply warns. Discussions are sources: " +
-        "never claimed; tasks name them in relates to plan from them.",
+        "Save a chat as a discussion — DISC-NN-<slug>.md (distilled sections) + .transcript.md " +
+        "under ## Artifacts. sections = bodies keyed by heading; transcript_text|transcript_path " +
+        "carries the raw chat (Claude Code JSONL → Markdown). Secret-scanned — hits refuse unless " +
+        "redact/sensitive: true; it enters the plans git repo. keep_raw keeps the export locally. " +
+        "Never claimed.",
       inputSchema: {
         title: z.string(),
         project: z.string().optional(),
@@ -954,11 +883,9 @@ export function registerWriteTools(
     "promote",
     {
       description:
-        "Promote a line out of a discussion (TE-0160): {id: DISC-id, section: guidelines|decisions, " +
-        "line, to: lesson|decision, domain?}. The line becomes a pending candidate — nothing enters " +
-        "lessons/<domain>.md or decisions/ until the human settles it in the inbox or the web UI. " +
-        "An approved lesson names the discussion; an approved decision becomes a D-record on it. " +
-        "The discussion's ## Actions links the result either way.",
+        "Promote a discussion line — {id, section guidelines|decisions, line, to " +
+        "lesson|decision, domain?}: a pending candidate the human settles in the inbox; " +
+        "its ## Actions links the result.",
       inputSchema: {
         id: z.string(),
         section: z.enum(["guidelines", "decisions"]),

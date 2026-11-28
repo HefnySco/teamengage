@@ -58,6 +58,11 @@ human decides. A second session may peer-review a submission
 (`query status=in_review` → `review` — `ok` is advisory, `issues` sends
 broken work back to its holder, max 2 in a row); accept/reject stay human-only.
 
+The MCP tool descriptions and server instructions stay deliberately short —
+every-session rules only. The how-to lives in the `te-*` skills below and in
+`GET /agent` (the same protocol text `te agents-md` prints), not in the tool
+metadata.
+
 Agent output has two layers. `submit` takes `what` and `how` (the human's
 short lines, 40 and 60 words, no code names) plus an optional `walkthrough`
 (the agent layer, no limit). `review` takes `summary` and —

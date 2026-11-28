@@ -63,13 +63,10 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
     "hello",
     {
       description:
-        "Register a session; returns session id, machine, workspace summary, claims to resume. " +
-        "Only the dead claim of your label item is adopted; your other dead claims are listed as resumable — claim one to take it over. " +
-        "tier: your model class — light (Haiku-class), standard (Sonnet-class), heavy (Opus-class). " +
-        "role: what you're here to do — planner, coder, reviewer or ops; next picks its pool for it. " +
-        "model: your model id (e.g. claude-sonnet-5-5) — recorded on your submits and reviews. " +
-        "label: free text for this run — put the task id here, keep `agent` your stable name. " +
-        "dispatch: set only by the dispatcher — marks the session dispatch-minted (the dispatch cap applies).",
+        "Register a session: returns session id, machine, workspace counts and the claims your " +
+        "label resumes. agent = stable name; label = the task id for this run; model = your model " +
+        "id; tier = light|standard|heavy; role = planner|coder|reviewer|ops; workspace when " +
+        "several; dispatch = dispatcher-set; adopt = take dead claims over.",
       inputSchema: {
         agent: z.string(),
         workspace: z.string().optional(),
@@ -156,13 +153,10 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
     "brief",
     {
       description:
-        "What an agent needs to work an item: summary, acceptance, dep outcomes, decisions, resolved targets, " +
-        "the parent plan's context, relates sources' digests, and — on a submitted item — its own " +
-        "evidence and latest review. " +
-        "The default brief stays under 120 lines — a block that does not fit shows its count and " +
-        "the call for more: `brief <id> more=<block>` (blocks: lessons, decisions, " +
-        "domain_decisions, bugs, history, repo_context). A discussion's brief also names its transcript; " +
-        "`brief <id> more=transcript page=N` pages the raw chat ~200 lines at a time.",
+        "What an agent needs on an item: summary, acceptance, dep outcomes, decisions, resolved " +
+        "targets; on a submitted item, its evidence and latest review. The default fits ~120 " +
+        "lines — a bigger block shows its count: more=<block> fetches it (lessons, decisions, " +
+        "domain_decisions, bugs, history, repo_context); more=transcript page=N pages the raw chat.",
       inputSchema: { id: z.string(), more: z.string().optional(), page: z.number().int().min(1).optional() },
     },
     async ({ id, more, page }) => {
@@ -372,9 +366,7 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
     "actions",
     {
       description:
-        "The calls you may make on an item right now — the kernel's answer: each listed " +
-        "call is admitted by the state machine as you (your session, your tier). Entries " +
-        "not listed are refused — call the action and the error says why.",
+        "The calls the state machine admits for you on this item now — a call not listed is refused; the error says why.",
       inputSchema: { id: z.string() },
     },
     async ({ id }) => {
@@ -399,8 +391,9 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
     "query",
     {
       description:
-        "Search items by status/type/state/project/domain/resource/text/claimed/starred; state = idea state (draft|ready|done|dropped) for type idea, " +
-        "discussion state (draft|ready|done|dropped) for type discussion; q = board search (all words in id/title/file/#domains). Archived items never match.",
+        "Search items by status/type/state/project/domain/resource/text/claimed/starred; state = " +
+        "the type's own state; q = board search — all words in id/title/file/#domains. " +
+        "Archived items never match.",
       inputSchema: {
         status: z.string().optional(),
         domain: z.string().optional(),
@@ -442,10 +435,9 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
     "search",
     {
       description:
-        "Deep search over finished items (summary, what, how, walkthrough, notes), decisions, " +
-        "lessons and the distilled sections of discussions. Every word must hit; one snippet per " +
-        "result, ranked by match count. domain: restrict to a #domain; limit: rows (default 10); " +
-        "in: 'transcript' searches only the raw transcripts of saved chats.",
+        "Deep search finished items (summary, walkthrough, notes), decisions, lessons and " +
+        "discussions' distilled sections. Every word must hit; one snippet per result, ranked " +
+        "by matches. domain restricts to a #domain; in='transcript' searches the raw chats.",
       inputSchema: {
         text: z.string(),
         domain: z.string().optional(),
@@ -472,9 +464,9 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
     "history",
     {
       description:
-        "Finished items that changed a path — matched by Touches globs and by the files of Evidence " +
-        "commits (when the repo is on this machine). Rows: id, date, title, what line, open problems. " +
-        "path may be `repo:path`; limit defaults to 5, newest first.",
+        "Finished items that changed a path — Touches globs and Evidence commit files (repo " +
+        "must be local). Rows: id, date, title, outcome, open problems. path may be repo:path; " +
+        "limit defaults to 5, newest first.",
       inputSchema: {
         path: z.string(),
         repo: z.string().optional(),
@@ -533,9 +525,8 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
     "overview",
     {
       description:
-        "Your role's queue at a glance — the counts that matter for the role, the top 5 ids " +
-        "next would hand you, and the one call to make next. role overrides your session role " +
-        "for this report; tier and own-submission filters still apply.",
+        "Your role's queue at a glance — the counts that matter, the top 5 ids next would hand " +
+        "you, and the call to make next. role overrides your session role for this report.",
       inputSchema: { role: z.enum(["planner", "coder", "reviewer", "ops"]).optional() },
     },
     ({ role }) => {

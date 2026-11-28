@@ -12,18 +12,28 @@ import type { Session } from "../../core/model/session.js";
 import { WorkspaceOps } from "../../daemon/api/ops.js";
 import type { Message } from "../../daemon/store/mail.js";
 import { errText, CLIENT_PID_HEADER, type ToolResult } from "../format.js";
-import { AUTHORING_RULES } from "../../core/files/template.js";
 import { repoSkillsDir } from "../../cli/commands/skills.js";
 import { SERVER_INFO } from "../server-info.js";
 
-/** Sent at initialize — MCP clients put it in the agent's system prompt. */
+/**
+ * Sent at initialize — MCP clients put it in the agent's system prompt.
+ * TE-0314: only the rules that apply in every session live here; the how-to
+ * is in the te-* skills and the GET /agent protocol text (AUTHORING_RULES
+ * stays in its AUTHORING section).
+ */
 export const MCP_INSTRUCTIONS = `TeamEngage coordinates the human's plans and the agents working on them.
 Workflow: hello (once) → next → brief <id> → claim <id> → log / ask → submit. Claim before
 touching code and work only in the paths brief/claim return. Ask instead of guessing. Never
-mark work done, never git push — the human approves and accepts. Never edit files under
-.teamengage/; change state only through these tools.
-
-${AUTHORING_RULES}`;
+mark work done, never git push — the human approves and accepts. Change state only through
+these tools. Never edit or remove the "te:" frontmatter line, never edit files under
+.teamengage/, never move files into done/. Scope is the human's — never widen a task's Touches or
+acceptance; wider work goes through propose as a new task. Write every text the human reads
+in STE (ASD-STE100): short sentences, one idea each, active voice, plain words; technical
+names stay as-is.
+The how-to lives in the te-* skills — fetch the one for your job (te-work to implement a
+task, te-review for a submission, te-plan to break a goal down, te-discuss for saved chats,
+te-ops for playbooks, te-tag for domains). GET /agent prints the same protocol with the
+authoring rules.`;
 
 /**
  * MCP over Streamable HTTP (DESIGN §6.1, §7). Mounted at `/mcp` on the daemon
@@ -39,6 +49,123 @@ export interface AgentBinding {
   wsr?: WorkspaceRuntime;
   /** Local client pid from the `x-te-client-pid` header (set by the shim). */
   clientPid?: number;
+  /** The tool profile this connection serves — undefined means full. */
+  profile?: McpRole;
+}
+
+/* --- Tool profiles (TE-0315, epic TE-0312) -------------------------------- */
+
+/**
+ * The one table that defines who sees which tools. A profile is chosen at
+ * connect time (`?profile=<name>` on `/mcp`, or `te mcp --profile` /
+ * `TE_MCP_PROFILE` through the shim) — clients cache tools/list and
+ * notifications/tools/list_changed is not reliable across them, so the set
+ * never changes inside a session. Absent or `full` serves every registered
+ * tool: a tool in no profile stays in `full`.
+ */
+export const TOOL_PROFILES = {
+  coder: [
+    "hello",
+    "next",
+    "brief",
+    "claim",
+    "log",
+    "ask",
+    "note",
+    "submit",
+    "handoff",
+    "release",
+    "withdraw",
+    "mail",
+    "ack",
+    "propose",
+    "flag_drop",
+  ],
+  reviewer: [
+    "hello",
+    "next",
+    "brief",
+    "query",
+    "search",
+    "history",
+    "overview",
+    "rules",
+    "actions",
+    "review",
+    "ask",
+    "mail",
+    "ack",
+  ],
+  planner: [
+    "hello",
+    "next",
+    "brief",
+    "query",
+    "search",
+    "history",
+    "graph",
+    "overview",
+    "rules",
+    "actions",
+    "propose",
+    "edit",
+    "rescope",
+    "vet",
+    "capture",
+    "promote",
+    "note",
+    "simple",
+    "ask",
+    "answer_peer",
+    "mail",
+    "ack",
+    "attach",
+    "detach",
+    "supersede",
+    "flag_drop",
+    "lesson",
+    "repo_context",
+  ],
+  ops: [
+    "hello",
+    "next",
+    "brief",
+    "overview",
+    "rules",
+    "claim",
+    "log",
+    "note",
+    "ask",
+    "answer_peer",
+    "submit",
+    "handoff",
+    "release",
+    "withdraw",
+    "mail",
+    "ack",
+    "flag_drop",
+    "dispatch_block",
+  ],
+} as const;
+
+export type McpRole = keyof typeof TOOL_PROFILES;
+export type McpProfile = McpRole | "full";
+export const MCP_PROFILE_NAMES: readonly McpProfile[] = [
+  ...(Object.keys(TOOL_PROFILES) as McpRole[]),
+  "full",
+];
+
+export function isMcpProfile(name: string): name is McpProfile {
+  return name === "full" || name in TOOL_PROFILES;
+}
+
+/** Profiles whose tools/list serves `name` — `full` always has it. */
+export function profilesHaving(name: string): string[] {
+  const out = (Object.keys(TOOL_PROFILES) as McpRole[]).filter((p) =>
+    (TOOL_PROFILES[p] as readonly string[]).includes(name),
+  );
+  out.push("full");
+  return out;
 }
 
 function clientPidOf(req: FastifyRequest): number | undefined {

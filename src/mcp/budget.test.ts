@@ -26,16 +26,20 @@ import { registerWriteTools } from "./tools/write.js";
  *   serverInfo: 14,795 chars — mostly the icon data URIs; not a target.
  *   hello reply: 2,018 chars (~500 tok); brief TE-0301: 17,396 chars (~4,350 tok).
  *
- * The budgets below are this fixture's values + 5%, measured on 2026-11-29
- * (fixture: scripts/fake-workspace.ts, seed 1, small — same one
- * `npm run mcp:meter` prints). Later tasks of the epic lower them.
+ * TE-0314 lowered the budgets to the post-shortening fixture values + 5%,
+ * measured on 2026-11-29 (fixture: scripts/fake-workspace.ts, seed 1, small —
+ * same one `npm run mcp:meter` prints), and capped each description at 400
+ * chars. Later tasks of the epic lower them further.
  */
 const BUDGET = {
-  tools_list: 33367, // fixture tools/list payload, chars — measured 31,778
-  tool_descriptions: 16334, // descriptions total, chars — measured 15,556
-  instructions: 3554, // MCP_INSTRUCTIONS, chars — measured 3,385
+  tools_list: 25056, // fixture tools/list payload, chars — measured 23,863
+  tool_descriptions: 8020, // descriptions total, chars — measured 7,639
+  instructions: 1065, // MCP_INSTRUCTIONS, chars — measured 1,015
   brief: 1992, // fixture brief of FA-0003 (in_review task), chars — measured 1,897
 } as const;
+
+/** Per-description cap (TE-0314) — procedure lives in the skills, not here. */
+const MAX_DESCRIPTION = 400;
 
 interface Measured {
   name: keyof typeof BUDGET;
@@ -114,6 +118,11 @@ describe("MCP context budget (TE-0313)", () => {
         { name: "tool_descriptions", chars: descChars },
       ]),
     ).toEqual([]);
+    // TE-0314: no single description over the cap
+    const oversized = tools
+      .filter((t) => (t.description ?? "").length > MAX_DESCRIPTION)
+      .map((t) => `${t.name} (${(t.description ?? "").length})`);
+    expect(oversized).toEqual([]);
   });
 
   it("server instructions stay under budget", () => {
