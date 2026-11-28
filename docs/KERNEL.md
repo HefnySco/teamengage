@@ -80,6 +80,17 @@ kernel would need. The ops model is not part of the kernel — the pack is
 a description of it, so `src/core/ops/` stays pack-flavoured code outside
 the guarded folders for now.
 
+## The storage contract (TE-0282 / C3)
+
+`docs/STORAGE-CONTRACT.md` is the kernel-owned spec for how each machine
+stores and merges plan state (the C2 decision D-0146: kernel owns the
+mechanics, a pack declares content). It gives each rule an id
+(`SC-NN`) — single-writer machine paths, merge-by-`at`, file-per-key and
+CAS, the earlier-claim-wins conflict rule, the synced/local split, the
+stale-copy rule, and the pack `records:` declaration — and
+`test/storage-contract/` holds one conformance test per id (a rule the
+store breaks today is an `it.todo` with a gap-list row in the spec).
+
 ## The relation layer — instance fields, cardinality and access control (TE-0283 / C4)
 
 The C1 gap list (`docs/OPS-PACK-FIT.md`) names what the SE-0073 relation

@@ -1,0 +1,152 @@
+# STORAGE-CONTRACT — how each machine stores and merges plan state (TE-0282 / C3)
+
+**Owner** (decision D-0146, recorded by the human on the TE-0281 spike):
+**split** — the kernel owns the mechanics (layout, merge, conflict and
+sync rules, all fixed in this document); a pack declares only which
+record streams and fields a node carries, never how they merge. Every
+rule below is kernel code today; a pack cannot implement one.
+
+Each rule carries an id (`SC-NN`). `test/storage-contract/` holds one
+conformance test per id. A rule the store breaks today is an `it.todo`
+that names the id and the gap, and the gap list at the end matches those
+todos one to one. The same files give the same merged state on every
+machine — a rule that depended on read order would not converge.
+
+`at` means the record's own timestamp field: `ts` on an event, a lease or
+a job record, `claimed_at` on a claim, `sent_at`/`delivered_at`/
+`acked_at`/`flagged_at` on a message line.
+
+## Layout
+
+Synced side — everything under the plans repo (the task folder and its
+`.teamengage/`). One git commit per mutation (`store.commitPaths`), the
+human's remotes carry it (`te sync`, or pull-before/push-after in
+`sync: auto`).
+
+| Record                  | Path                                                           | Writer                                                | Merge rule                                                                                                  | Rule                |
+| ----------------------- | -------------------------------------------------------------- | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ------------------- |
+| item record             | `.teamengage/items/<PREFIX>/<ID>.md` (+ its overlay task file) | `PlansStore` — one write queue per machine            | CAS on `meta.version`; merge=union as a safety net; a real conflict is the human's                          | SC-04, SC-05, SC-11 |
+| event                   | `.teamengage/events/<machine>/<YYYY-MM>.jsonl`                 | `EventLog.append`, fsync                              | merge=union; merged read sorts by ts, machine, seq                                                          | SC-01, SC-02        |
+| message                 | `.teamengage/messages/<machine>.jsonl`                         | `MailStore`, fsync                                    | merge=union; fold by id — further state rank, then newer timestamp                                          | SC-01, SC-03        |
+| claim                   | `.teamengage/claims/<ID>.yaml`                                 | transition effects `write_claim`/`delete_claim`       | file-per-key; earlier `claimed_at` wins, loser marked `conflicted`                                          | SC-04, SC-06        |
+| decision                | `.teamengage/decisions/<ID>.md`                                | transition effects                                    | file-per-key; remote-aware id allocation                                                                    | SC-04               |
+| ops job                 | `.teamengage/ops/jobs/<machine>/<id>.yaml`                     | `JobStore` — `checkOwn` makes a foreign job read-only | per-machine folder, no merge; the job id carries the machine name                                           | SC-01               |
+| ops target lock (lease) | `.teamengage/ops/locks/<target>.yaml`                          | job start; terminal states release                    | file-per-key; a live exclusive lease refuses a second write; fetch-before-lock refuses a synced remote lock | SC-04, SC-09        |
+| verify result           | `.teamengage/verify/<ID>.yaml`                                 | `recordVerify`                                        | file-per-key; latest result per `(check, actor)` wins                                                       | SC-04               |
+| lesson                  | `.teamengage/lessons/<domain>.md`                              | `lesson` call                                         | appended lines, `lessons_max` cap                                                                           | SC-02               |
+| machine ledger          | `machines/<id>.machine.trans.md`                               | `appendTrans`                                         | merge=union                                                                                                 | SC-02               |
+| artifact                | `.artifacts/<project>/<id>-<name>`                             | `attach`                                              | file-per-artifact, no merge                                                                                 | SC-04               |
+| workspace config        | `.teamengage/workspace.yaml`                                   | human + `init`/`import`                               | normal git merge                                                                                            | —                   |
+| task file (overlay)     | `<project>/TASK-*.md`                                          | human edits + `propose`                               | plain markdown; a git conflict is the human's                                                               | —                   |
+
+Machine-local side — never in the plans repo, so a pull never carries it:
+
+| Record                          | Path                                                                                       |
+| ------------------------------- | ------------------------------------------------------------------------------------------ |
+| machine name + run config       | `~/.teamengage/machine.yaml`                                                               |
+| workspace registry              | `~/.teamengage/workspaces.yaml`                                                            |
+| daemon pid/port/token/log       | `~/.teamengage/daemon.json`, `token`, `daemon.log`                                         |
+| sessions                        | daemon memory only (a `Map`)                                                               |
+| dispatch state + agent run logs | `~/.teamengage/dispatch/`, `runs/`                                                         |
+| full job step logs              | `~/.teamengage/ops-logs/<job>/<step>.log` — the synced job record keeps tail + sha256 only |
+| verify full logs                | `~/.teamengage/verify-logs/`                                                               |
+| probe results + history         | `~/.teamengage/ops-probes/` — a local observation, never synced                            |
+| raw transcripts                 | `~/.teamengage/transcripts/<ws>/<id>.jsonl.gz`                                             |
+| worktrees, clones, snapshots    | `.teamengage/worktrees/` (gitignored), `~/.teamengage/clones`, `snapshots`                 |
+
+## The rules
+
+- **SC-01 — one writer per machine path.** Every stream a machine appends
+  to lives under a path no other machine writes: `events/<machine>/`,
+  `messages/<machine>.jsonl`, `ops/jobs/<machine>/`. A record file another
+  machine owns is read-only here — `JobStore.checkOwn` refuses its
+  mutation. Single-writer paths are why the streams below merge cleanly.
+- **SC-02 — append-only records merge by `at`.** The merged read of the
+  per-machine event streams orders by `ts`, ties by `machine` then `seq`
+  — identical on every machine, whatever order the lines were written or
+  pulled in. Append-only files carry merge=union so a rebase never
+  conflicts on two tails (SC-11).
+- **SC-03 — a record updated by appended lines folds by id.** A state
+  change is a new line naming the same id (the message stream); the fold
+  keeps the further state (`queued` < `delivered` < `acked`), then the
+  newer of that state's own timestamp. Line or file order never decides.
+- **SC-04 — mutable keyed state is file-per-key.** One file per key —
+  `claims/<ID>.yaml`, `decisions/<ID>.md`, `verify/<ID>.yaml`,
+  `ops/locks/<target>.yaml`, one artifact per name — so a git merge never
+  merges two records into one file.
+- **SC-05 — keyed writes are compare-and-swap.** A write to a versioned
+  record names the version it read (`meta.version`); a stale expected
+  version is refused, never silently merged. The store's single
+  per-machine write queue serializes the check and the write.
+- **SC-06 — a claim conflict goes to the earlier claim.** Two claims whose
+  targets overlap resolve deterministically: earlier `claimed_at` wins,
+  ties by machine id then holder. Post-pull `reconcile()` marks the loser's
+  claim file `conflicted: true` — never deletes it; the loser's worktree
+  stays. `fetch`/`pull`-before-claim (SC-14) shrinks the window but the
+  resolution rule is what makes the race safe.
+- **SC-07 — the synced/local split is by path.** Synced records live
+  inside the plans dir; machine-local records live under `~/.teamengage`
+  or in daemon memory (the layout tables above). A pull can never carry
+  sessions, tokens, full logs or probe results into another machine's
+  tree.
+- **SC-08 — a synced copy is evidence, not authority.** A synced claim or
+  lock file on this machine may be stale — the owning machine may already
+  have released it. Local code never deletes or rewrites a record another
+  machine owns: `reconcile()` marks the loser `conflicted`, and a review
+  verdict on a foreign-machine claim leaves the claim untouched
+  (TE-0175). Deletion and release happen on the owning machine — or by
+  the human.
+- **SC-09 — a live exclusive lease refuses a second taker.** A lease is a
+  stored record (`{target, holder, machine, session, ts, unsynced?}`) at
+  its own path, live while the record exists, the holder node sits on a
+  `held_by` status and `expires` has not passed. A second lease write on
+  a live target is refused (`OPS_TARGET_BUSY`-style); a synced earlier
+  lease is authoritative through fetch-before-lock (SC-14).
+- **SC-10 — a double lease across a sync gap goes to the earlier `ts`.**
+  **GAP — not implemented.** `reconcile()` covers claims only: two
+  machines that take the same target lock while offline land on the same
+  file path, and the collision surfaces as a raw git conflict for the
+  human, not an earlier-wins marker.
+- **SC-11 — synced append-only and store-regenerated files merge by
+  union.** The plans repo's `.gitattributes` carries merge=union for
+  `.teamengage/**/*.jsonl`, `.teamengage/items/**/*.md` and
+  `machines/*.trans.md`. **GAP — not provisioned:** `te init` writes
+  `.gitignore` but never `.gitattributes`, and nothing checks the
+  coverage — a plans repo without it hits raw conflicts on every
+  diverged pull.
+- **SC-12 — a pack declares its record streams, never the mechanics.**
+  `records:` in `pack.yaml` lists `{id, note}` entries — the append-only
+  fact streams a node carries. Merge rules stay kernel-side (D-0146); the
+  declaration answers "what does a node store", never "how does it merge".
+- **SC-13 — a pack may mark a record or field `local`.** A declared-local
+  record lives on the machine-local side of SC-07 and stays out of the
+  plans repo. **GAP — not implemented:** `RecordSpec` is `{id, note}`
+  only; machine-local records (probes, ops-logs tails) are local by code
+  path and note text, not by declaration — a pack cannot say so.
+- **SC-14 — fetch/pull before a shared-state mutation; `unsynced` marks
+  the residue.** A mutation that takes shared state (claim, propose,
+  target lock) fetches the plans repo first in `sync: manual`, pulls it
+  in `sync: auto`. A reachable remote makes the conflict checks above run
+  on fresh data; an unreachable one never blocks the write — the record
+  is marked `unsynced` so the human sees what a pull will surface.
+
+## Compatibility with the current `.teamengage` layout
+
+The layout tables are the contract: the paths above are the ones the code
+writes today (C2's stored-things inventory, re-verified against the
+sources on 2026-11-28). A conformant store keeps these paths or versions
+the layout — a reader on any machine resolves the same record at the same
+path. Overlay workspaces keep task files beside `.teamengage/` at the
+repo root; the standard layout keeps plans-only content under
+`.teamengage/`.
+
+## Gap list
+
+One row per `it.todo` in `test/storage-contract/` — the rule the store
+breaks today, and why:
+
+| Rule  | Gap                                                                                                                                             |
+| ----- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| SC-10 | no reconcile for lease records — a double lock taken offline is a raw git conflict on `ops/locks/<target>.yaml`, not an earlier-wins resolution |
+| SC-11 | `te init` provisions `.gitignore` but not `.gitattributes`; nothing checks merge=union coverage                                                 |
+| SC-13 | `RecordSpec` has no `local` mark — a pack cannot declare a record or field machine-local                                                        |

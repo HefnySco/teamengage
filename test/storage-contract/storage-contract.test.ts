@@ -1,0 +1,401 @@
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import {
+  mkdtempSync,
+  rmSync,
+  mkdirSync,
+  writeFileSync,
+  readFileSync,
+  existsSync,
+  readdirSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { execFileSync } from "node:child_process";
+import YAML from "yaml";
+import { EventLog, readAllEvents, eventFilePath } from "../../src/core/events/log.js";
+import { MailStore } from "../../src/daemon/store/mail.js";
+import { resolveDoubleClaim, claimToYaml, parseClaimFile } from "../../src/core/claims/claims.js";
+import {
+  lockFilePath,
+  writeLockFile,
+  readLockFile,
+  removeLockFile,
+  TargetLock,
+} from "../../src/core/ops/lock.js";
+import { JobStore, Job } from "../../src/core/ops/job.js";
+import { PlansStore } from "../../src/daemon/store/store.js";
+import { resolveWorkspace, teHome } from "../../src/core/config/config.js";
+import { reconcile, checkRemoteClaims } from "../../src/daemon/sync/sync.js";
+import { transition, type Actor, type TransitionCtx } from "../../src/core/state/machine.js";
+import { ItemMeta } from "../../src/core/model/item.js";
+import type { Claim } from "../../src/core/model/claim.js";
+import { loadPack, packCandidates } from "../../src/core/pack/load.js";
+import { leaseAdmission, leaseStateOf, type LeaseRecord } from "../../src/core/index/index.js";
+import { probePath } from "../../src/core/ops/probe.js";
+import { ConflictError } from "../../src/core/model/errors.js";
+import type { WorkspaceRuntime } from "../../src/daemon/server/context.js";
+
+/**
+ * TE-0282 (C3): conformance tests for docs/STORAGE-CONTRACT.md — one test
+ * per SC-NN rule id. A rule the store breaks today is an it.todo naming
+ * the id; the spec's gap list matches those todos one to one.
+ */
+
+const NOW = "2026-10-08T12:00:00Z";
+const desk: Actor = { kind: "agent", session: "devin@desk#aa01", machine: "desk" };
+const lap: Actor = { kind: "agent", session: "devin@lap#bb02", machine: "lap" };
+const human: Actor = { kind: "human", session: "human", machine: "desk" };
+
+let home: string;
+let root: string;
+let plans: string;
+let store: PlansStore;
+let wsr: WorkspaceRuntime;
+
+function claimFor(
+  item: string,
+  machine: string,
+  holder: string,
+  claimed_at: string,
+  targets = ["@self:src/**"],
+): Claim {
+  return {
+    item,
+    holder,
+    actor: "agent",
+    machine,
+    targets,
+    claimed_at,
+    last_seen: claimed_at,
+  };
+}
+
+function writeItem(id: string, status: string) {
+  writeFileSync(
+    join(plans, "items", "GL", `${id}.md`),
+    `---\nid: ${id}\ntype: task\ntitle: ${id}\nstatus: ${status}\nversion: 1\n---\n\n## Summary\nx\n`,
+  );
+}
+
+beforeAll(async () => {
+  home = mkdtempSync(join(tmpdir(), "te-sc-"));
+  root = join(home, "ws");
+  plans = join(root, ".teamengage");
+  mkdirSync(join(plans, "items", "GL"), { recursive: true });
+  writeFileSync(
+    join(plans, "workspace.yaml"),
+    "name: ws\nprefix: WS\nresources:\n  self: { kind: git, path: . }\n",
+  );
+  execFileSync("git", ["init", "-b", "main"], { cwd: plans });
+  execFileSync("git", ["config", "user.email", "t@t"], { cwd: plans });
+  execFileSync("git", ["config", "user.name", "t"], { cwd: plans });
+  writeItem("GL-0001", "ready");
+  writeItem("GL-0002", "ready");
+  writeItem("GL-0003", "ready");
+  execFileSync("git", ["add", "-A"], { cwd: plans });
+  execFileSync("git", ["commit", "-m", "init"], { cwd: plans });
+  const ws = resolveWorkspace(root, { home });
+  store = new PlansStore(ws, "desk");
+  await store.init();
+  wsr = { ws, store };
+});
+
+afterAll(() => rmSync(home, { recursive: true, force: true }));
+
+describe("SC-01 — one writer per machine path", () => {
+  it("the event log, the mail stream and job records live under the machine's own key", async () => {
+    const eventsDir = join(home, "ev");
+    const log = new EventLog(eventsDir, "desk");
+    await log.append({ ts: NOW, actor: desk.session, item: "GL-0001", action: "note" });
+    // every event this machine wrote landed under events/desk — nowhere else
+    expect(readdirSync(eventsDir)).toEqual(["desk"]);
+    expect(eventFilePath(eventsDir, "desk", NOW)).toBe(join(eventsDir, "desk", "2026-10.jsonl"));
+
+    // the mail store names only this machine's stream file
+    expect(new MailStore(plans, "desk").relFile()).toBe(join("messages", "desk.jsonl"));
+
+    // a job record from another machine is read-only here
+    const foreign: Job = Job.parse({
+      id: "lap-0001",
+      machine: "lap",
+      playbook: "p",
+      playbook_sha256: "x",
+      started: { ts: NOW, by: "a" },
+      steps: [],
+    });
+    const jobs = new JobStore(root, plans, "desk");
+    await expect(jobs.abort(foreign, desk.session)).rejects.toThrow(
+      "only that machine may change it",
+    );
+  });
+});
+
+describe("SC-02 — append-only event records merge by ts (ties: machine, seq)", () => {
+  it("two machines' events on one item merge in ts order — the same merged read on both", async () => {
+    const eventsDir = join(home, "ev2");
+    const a = new EventLog(eventsDir, "desk");
+    const b = new EventLog(eventsDir, "lap");
+    // written interleaved and out of order — merge order must not follow write order
+    await a.append({
+      ts: "2026-11-28T10:00:03.000Z",
+      actor: desk.session,
+      item: "SC-0001",
+      action: "claim",
+    });
+    await b.append({
+      ts: "2026-11-28T10:00:01.000Z",
+      actor: lap.session,
+      item: "SC-0001",
+      action: "claim",
+    });
+    await b.append({
+      ts: "2026-11-28T10:00:03.000Z",
+      actor: lap.session,
+      item: "SC-0001",
+      action: "log",
+    });
+    await a.append({
+      ts: "2026-11-28T10:00:02.000Z",
+      actor: desk.session,
+      item: "SC-0001",
+      action: "submit",
+    });
+
+    const merged = (await readAllEvents(eventsDir)).events.filter((e) => e.item === "SC-0001");
+    expect(merged.map((e) => `${e.machine}@${e.ts}#${e.seq}`)).toEqual([
+      "lap@2026-11-28T10:00:01.000Z#1",
+      "desk@2026-11-28T10:00:02.000Z#2",
+      "desk@2026-11-28T10:00:03.000Z#1", // ts tie → machine id
+      "lap@2026-11-28T10:00:03.000Z#2",
+    ]);
+    // the merge is a pure function of the directory: a second reader — the
+    // other machine's view — sees the identical order
+    const again = (await readAllEvents(eventsDir)).events.filter((e) => e.item === "SC-0001");
+    expect(again).toEqual(merged);
+  });
+});
+
+describe("SC-03 — a record updated by appended lines folds by id", () => {
+  it("a message line on another machine wins by state rank, not by file order", async () => {
+    const msgHome = join(home, "mail");
+    const send = new MailStore(msgHome, "desk");
+    const deliver = new MailStore(msgHome, "lap");
+    const m = await send.send({ item: "GL-0001", text: "hi", priority: "normal", from: "human" });
+    // the delivered state is appended by a different machine into ITS stream
+    await deliver.update(m.id, { state: "delivered", delivered_at: "2026-10-08T13:00:00Z" });
+    const seen = await new MailStore(msgHome, "viewer").list("GL-0001");
+    expect(seen).toHaveLength(1);
+    expect(seen[0].state).toBe("delivered");
+    expect(seen[0].delivered_at).toBe("2026-10-08T13:00:00Z");
+    // both per-machine streams exist — the fold, not a file rewrite, carried the state
+    expect(readdirSync(join(msgHome, "messages")).sort()).toEqual(["desk.jsonl", "lap.jsonl"]);
+  });
+});
+
+describe("SC-04 — mutable keyed state is file-per-key", () => {
+  it("claims, decisions, verify results and locks each live one record per file", async () => {
+    // a real claim write lands at claims/<ID>.yaml
+    const v = store.idx.get("GL-0002")!.meta.version;
+    await store.perform(
+      "GL-0002",
+      v,
+      desk,
+      // a path away from the SC-06 pair so their reconcile test is undisturbed
+      { type: "claim", claim: claimFor("GL-0002", "desk", desk.session, NOW, ["@self:docs/**"]) },
+      { depsDone: true },
+    );
+    const claimPath = join(plans, "claims", "GL-0002.yaml");
+    expect(existsSync(claimPath)).toBe(true);
+    expect(parseClaimFile(readFileSync(claimPath, "utf8")).item).toBe("GL-0002");
+
+    // a decision write lands at decisions/<ID>.md
+    const v3 = store.idx.get("GL-0003")!.meta.version;
+    await store.perform("GL-0003", v3, human, {
+      type: "record_decision",
+      decisionId: "D-0001",
+      decisionTitle: "pick X",
+    });
+    expect(existsSync(join(plans, "decisions", "D-0001.md"))).toBe(true);
+
+    // a verify write lands at verify/<ID>.yaml — latest result per (check, actor)
+    await store.recordVerify(
+      "GL-0001",
+      { check: "parity", exit_code: 0, passed: true, commit: "abc", at: NOW, actor: human.session },
+      "- verify parity ok",
+      human,
+    );
+    const verifyPath = join(plans, "verify", "GL-0001.yaml");
+    expect(existsSync(verifyPath)).toBe(true);
+    const vf = YAML.parse(readFileSync(verifyPath, "utf8")) as { results: { check: string }[] };
+    expect(vf.results.map((r) => r.check)).toEqual(["parity"]);
+
+    // a lease record lands at ops/locks/<target>.yaml — one file per key
+    const locksDir = join(plans, "ops", "locks");
+    const lock: TargetLock = { target: "rpi5", job: "desk-0001", machine: "desk", ts: NOW };
+    writeLockFile(locksDir, lock);
+    expect(readLockFile(locksDir, "rpi5")).toEqual(lock);
+    expect(lockFilePath(locksDir, "rpi5")).toBe(join(locksDir, "rpi5.yaml"));
+    expect(lockFilePath(locksDir, "other")).not.toBe(lockFilePath(locksDir, "rpi5"));
+    expect(removeLockFile(locksDir, "rpi5")).toBe(lockFilePath(locksDir, "rpi5"));
+  });
+});
+
+describe("SC-05 — keyed writes are compare-and-swap on the record version", () => {
+  it("a write against a stale version is refused, never merged", async () => {
+    const current = store.idx.get("GL-0001")!.meta.version;
+    await expect(
+      store.perform("GL-0001", current + 9, human, { type: "hold", reason: "stale write" }),
+    ).rejects.toThrow(ConflictError);
+    expect(store.idx.get("GL-0001")!.meta.status).toBe("ready"); // untouched
+  });
+});
+
+describe("SC-06 — a claim conflict goes to the earlier claim", () => {
+  it("the earlier claimed_at wins deterministically, whatever the input order", () => {
+    const earlier = claimFor("GL-0009", "desk", desk.session, "2026-10-08T10:00:00Z");
+    const later = claimFor("GL-0009", "lap", lap.session, "2026-10-08T11:00:00Z");
+    for (const order of [
+      [earlier, later],
+      [later, earlier],
+    ]) {
+      const { winner, losers } = resolveDoubleClaim(order);
+      expect(winner).toBe(earlier);
+      expect(losers).toEqual([later]);
+    }
+    // tie on claimed_at: machine id decides, then holder
+    const tie = claimFor("GL-0009", "aaa", lap.session, earlier.claimed_at);
+    expect(resolveDoubleClaim([earlier, tie]).winner).toBe(tie);
+  });
+
+  it("post-pull reconcile marks the loser's claim file conflicted — never deletes it", async () => {
+    // two claims with overlapping targets, as they land after a merge
+    writeFileSync(
+      join(plans, "claims", "GL-0101.yaml"),
+      claimToYaml(claimFor("GL-0101", "desk", desk.session, "2026-10-08T10:00:00Z")),
+    );
+    writeFileSync(
+      join(plans, "claims", "GL-0102.yaml"),
+      claimToYaml(claimFor("GL-0102", "lap", lap.session, "2026-10-09T10:00:00Z")),
+    );
+    await store.reindex();
+    const marked = await reconcile(wsr);
+    expect(marked).toEqual(["GL-0102"]);
+    // the loser file is still there — marked, not removed (SC-08's half here)
+    const loser = parseClaimFile(readFileSync(join(plans, "claims", "GL-0102.yaml"), "utf8"));
+    expect(loser.conflicted).toBe(true);
+    const winner = parseClaimFile(readFileSync(join(plans, "claims", "GL-0101.yaml"), "utf8"));
+    expect(winner.conflicted).toBeUndefined();
+    // a second reconcile marks nothing again — the resolution is stable
+    expect(await reconcile(wsr)).toEqual([]);
+  });
+});
+
+describe("SC-07 — the synced/local split is by path", () => {
+  it("synced records live in the plans dir; machine-local records live under ~/.teamengage", () => {
+    // the stores above wrote synced records inside the plans dir
+    for (const rel of ["claims/GL-0002.yaml", "verify/GL-0001.yaml", "decisions/D-0001.md"]) {
+      expect(existsSync(join(plans, rel))).toBe(true);
+    }
+    const local = teHome(home);
+    // machine-local record paths resolve under ~/.teamengage, never the plans dir
+    for (const p of [
+      probePath("rpi5", home),
+      join(local, "ops-logs", "desk-0001", "build.log"),
+      join(local, "verify-logs", "GL-0001.log"),
+      join(local, "transcripts", "ws", "M-01.jsonl.gz"),
+    ]) {
+      expect(p.startsWith(local)).toBe(true);
+      expect(p.startsWith(plans)).toBe(false);
+    }
+  });
+});
+
+describe("SC-08 — a synced copy is evidence, not authority", () => {
+  it("a verdict on a foreign-machine claim never deletes or rewrites the claim (TE-0175)", () => {
+    const meta = ItemMeta.parse({ id: "GL-0013", type: "task", title: "t", status: "in_review" });
+    const foreign: Claim = {
+      item: "GL-0013",
+      holder: lap.session,
+      actor: "agent",
+      machine: "lap",
+      targets: [],
+      claimed_at: NOW,
+      last_seen: NOW,
+    };
+    const ctx: TransitionCtx = { now: NOW, claim: foreign, holderAway: true };
+    // a peer reviewer's model must differ from the submitter's
+    const reviewer: Actor = { kind: "agent", session: "gemini-cli@desk#77b0", machine: "desk" };
+    const r = transition(
+      meta,
+      { type: "review", verdict: "issues", note: "acceptance fails" },
+      reviewer,
+      ctx,
+    );
+    // the item stays for its machine's holder; the synced claim is untouched
+    expect(r.meta.status).toBe("in_review");
+    expect(r.effects).toEqual([]);
+  });
+});
+
+describe("SC-09 — a live exclusive lease refuses a second taker", () => {
+  const spec = {
+    exclusive: true,
+    held_by: ["running", "waiting", "failed"],
+    paths: "ops/locks/{target}.yaml",
+  };
+  const holder = (status: string) => ({ meta: { status } as unknown as ItemMeta });
+  const record: LeaseRecord = { target: "cloud", holder: "lap-0007", machine: "lap", ts: NOW };
+
+  it("the first live lease is authoritative — a second write on the target is refused", () => {
+    expect(leaseStateOf(spec, record, holder("running"))).toBe("live");
+    const refused = leaseAdmission(spec, "cloud", record, holder("running"));
+    expect(refused.ok).toBe(false);
+    // a released lease frees the target — the record is dead, a new take is fine
+    expect(leaseAdmission(spec, "cloud", record, holder("succeeded")).ok).toBe(true);
+    // a lock record carries the shared-state fields the conflict rule reads
+    expect(TargetLock.parse({ ...record, job: "lap-0007", unsynced: true }).unsynced).toBe(true);
+  });
+});
+
+// GAP (spec gap list row 1): reconcile() covers claims only — two locks on
+// one target taken on different machines between syncs collide on the same
+// file path and surface as a raw git conflict, not an earlier-ts resolution.
+it.todo("SC-10 — a double lease across a sync gap resolves to the earlier ts");
+
+// GAP (spec gap list row 2): te init provisions .gitignore but never the
+// plans repo's .gitattributes, so nothing guarantees merge=union on the
+// synced .jsonl streams, item files and machine ledgers.
+it.todo("SC-11 — synced append-only and regenerated files carry merge=union");
+
+describe("SC-12 — a pack declares its record streams, never the mechanics", () => {
+  it("each pack's records: entries are {id, note} declarations with unique ids", () => {
+    for (const name of ["teamengage", "ops"]) {
+      const pack = loadPack(
+        packCandidates(name).find((p) => p.endsWith(`packs/${name}/pack.yaml`))!,
+        name,
+      );
+      const ids = (pack.records ?? []).map((r) => r.id);
+      expect(ids.length).toBeGreaterThan(0);
+      expect(new Set(ids).size).toBe(ids.length);
+      // a declaration names the stream — it can carry no merge rule or path
+      for (const r of pack.records ?? []) {
+        expect(Object.keys(r).sort()).toEqual(["id", "note"].sort());
+      }
+    }
+  });
+});
+
+// GAP (spec gap list row 3): RecordSpec is {id, note} — a pack cannot mark
+// a record or field local; probe and ops-log locality exists only in code
+// paths and note text.
+it.todo("SC-13 — a pack can mark a record or field local");
+
+describe("SC-14 — fetch/pull before a shared-state mutation; unsynced marks the residue", () => {
+  it("an unreachable remote never blocks the write — the claim is marked unsynced", async () => {
+    // plans repo has no remote configured: the fetch-before-claim hook cannot
+    // fetch, so the claim proceeds flagged unsynced
+    const claim = claimFor("GL-0200", "desk", desk.session, NOW);
+    await checkRemoteClaims(wsr, claim);
+    expect(claim.unsynced).toBe(true);
+  });
+});
