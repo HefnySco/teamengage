@@ -39,6 +39,7 @@ FA-0011 → ready
 
 $ POST /agent/claim/FA-0010
 claimed FA-0010 v3 holder=e2e-coder@e2e#xxxx
+brief FA-0010
 warn: FA-0004 touches fake_repo: src/**; FA-0011 touches fake_repo: src/**
 
 $ POST /agent/log/FA-0010
@@ -79,6 +80,7 @@ FA-0010 → done
 
 $ POST /agent/claim/FA-0011
 claimed FA-0011 v3 holder=e2e-coder@e2e#xxxx
+brief FA-0011
 warn: FA-0004 touches fake_repo: src/**
 
 $ POST /agent/submit/FA-0011

@@ -63,11 +63,22 @@ export function registerWriteTools(
         if (isToolResult(s)) return s;
         const o = ops();
         if (isToolResult(o)) return o;
-        const { claim, version, overlap } = await o.claim(id, s);
-        const warn = overlap.length
-          ? `\nwarn: ${overlap.map((o) => `${o.id} touches ${o.paths.join(", ")}`).join("; ")}`
-          : "";
-        return okText(`claimed ${id} v${version} holder=${claim.holder}${warn}`);
+        const { claim, version, resumed, overlap, warn: syncWarn } = await o.claim(id, s);
+        const lines = [`claimed ${id} v${version} holder=${claim.holder}`];
+        // TE-0317: the paths the agent must work in (resource → worktree,
+        // ssh or folder path) and the pointer to the item's brief
+        const paths = Object.entries(claim.paths ?? {});
+        if (paths.length) {
+          lines.push(`paths: ${paths.map(([r, p]) => `${r}=${p}`).join(", ")}`);
+        }
+        for (const r of resumed) lines.push(`resumed ${r.resource} on branch ${r.branch}`);
+        lines.push(`brief ${id}`);
+        const warns = [
+          ...overlap.map((o) => `${o.id} touches ${o.paths.join(", ")}`),
+          ...(syncWarn ? [syncWarn] : []),
+        ];
+        if (warns.length) lines.push(`warn: ${warns.join("; ")}`);
+        return okText(lines.join("\n"));
       } catch (e) {
         return errFrom(e);
       }

@@ -14,8 +14,11 @@
  *       daemon mode: measures a running daemon. The bearer token comes
  *       from --token, $TE_TOKEN or --token-file (default ~/.teamengage/token).
  *       brief measures --brief <id>, else the first id query returns.
+ *       Write tools mutate state — on a live daemon they are measured only
+ *       with --writes; fixture mode always measures them.
  *
- * Options: --seed <n> --size small|large (fixture), --agent <name> (hello).
+ * Options: --seed <n> --size small|large (fixture), --agent <name> (hello),
+ * --writes (measure write-tool replies on a live daemon), --profile <name>.
  *
  * Fixture mode needs the compiled tree: run `npx tsc` (or npm run build)
  * first — `npm run mcp:meter` does it for you.
@@ -48,6 +51,7 @@ function parseArgs(argv) {
     brief: opt("--brief"),
     agent: opt("--agent") ?? "meter",
     profile: opt("--profile"), // TE-0315: measure one tool profile (?profile=)
+    writes: argv.includes("--writes"), // TE-0317: write replies mutate — opt-in on a live daemon
     seed: Number(opt("--seed") ?? "1"),
     size: opt("--size") ?? "small",
   };
@@ -82,6 +86,7 @@ async function measure(client, opts) {
   let briefId = opts.brief;
   if (!briefId) briefId = /^([A-Z]+-\d+)/m.exec(replies.query)?.[1];
   if (briefId) replies[`brief ${briefId}`] = await call(client, "brief", { id: briefId });
+  if (opts.writes) await measureWrites(client, replies);
 
   return {
     tools,
@@ -92,6 +97,60 @@ async function measure(client, opts) {
     serverInfo,
     replies,
   };
+}
+
+/**
+ * Write-tool replies (TE-0317): one probe per tool on the fake-workspace
+ * fixture. FA-0003 (in_review, a claim on another machine) takes the
+ * review pair; FB-0008 (ready, no targets) carries the claim lifecycle —
+ * FA-0004's targets overlap FA-0003's claim and no fixture item pairs
+ * free targets with ready status, so the paths line shows only in
+ * budget.test.ts, which adds one. Every call is recorded even when it
+ * answers ERROR, so a broken probe shows up in the report instead of
+ * stopping the meter.
+ */
+async function measureWrites(client, replies) {
+  const seen = new Map();
+  const w = async (name, args) => {
+    const k = `write ${name}`;
+    const c = (seen.get(k) ?? 0) + 1;
+    seen.set(k, c);
+    replies[c === 1 ? k : `${k} #${c}`] = await call(client, name, args);
+  };
+  await w("review", { id: "FA-0003", verdict: "ok", summary: "meter review ok" });
+  await w("bounce", {
+    id: "FA-0003",
+    reason: "meter probe",
+    summary: "meter review issues",
+    ask_human: { problem: "meter problem", recommendation: "meter fix", options: ["a", "b"] },
+  });
+  await w("claim", { id: "FB-0008" });
+  await w("log", { id: "FB-0008", note: "meter probe" });
+  await w("note", { id: "FB-0008", text: "meter probe note" });
+  await w("release", { id: "FB-0008" });
+  await w("claim", { id: "FB-0008" });
+  await w("submit", {
+    id: "FB-0008",
+    commits: ["abc123"],
+    summary: "meter fixture submit",
+    tests: "n/a",
+  });
+  await w("withdraw", { id: "FB-0008" });
+  await w("handoff", {
+    id: "FB-0008",
+    problem: "meter probe",
+    tried: "nothing yet",
+    state: "branch kept",
+    next: "continue",
+  });
+  // re-claim after the handoff — exercises the resume path
+  await w("claim", { id: "FB-0008" });
+  await w("ask", { id: "FB-0008", question: "meter probe — pick one?", options: ["a", "b"] });
+  replies["write propose"] = await call(client, "propose", {
+    items: [{ title: "meter probe item", domains: ["flux"] }],
+  });
+  const pid = /^proposed (\S+)/m.exec(replies["write propose"])?.[1];
+  if (pid) await w("edit", { id: pid, reason: "meter probe", title: "meter probe item v2" });
 }
 
 // ---------- fixture daemon ----------
@@ -221,6 +280,8 @@ async function main() {
     ({ url, token, label, cleanup } = await startFixture(opts));
     // the fixture's richest item — the same brief budget.test.ts budgets
     opts.brief ??= "FA-0003";
+    // the fixture is disposable — write probes always run there
+    opts.writes = true;
   }
   const client = new Client({ name: "te-mcp-meter", version: "0.0.1" });
   try {

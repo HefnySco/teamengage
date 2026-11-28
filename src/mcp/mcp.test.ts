@@ -197,7 +197,11 @@ describe("MCP tools (MC-0001/2/3)", () => {
 
   it("claim → log → ask lifecycle with compact output", async () => {
     const c = await client.callTool({ name: "claim", arguments: { id: "WS-0001" } });
-    expect(text(c as never)).toMatch(/^claimed WS-0001 v2/);
+    const claimText = text(c as never);
+    expect(claimText).toMatch(/^claimed WS-0001 v2/);
+    // TE-0317: the reply also carries the work paths and the brief pointer
+    expect(claimText).toContain("paths: self=");
+    expect(claimText).toContain("brief WS-0001");
     expect(existsSync(join(plans, "claims", "WS-0001.yaml"))).toBe(true);
 
     // overlapping target — second agent's claim is refused

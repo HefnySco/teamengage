@@ -38,6 +38,21 @@ const BUDGET = {
   tool_descriptions: 8020, // descriptions total, chars — measured 7,639
   instructions: 1065, // MCP_INSTRUCTIONS, chars — measured 1,015
   brief: 1992, // fixture brief of FA-0003 (in_review task), chars — measured 1,897
+  // TE-0317: write-tool replies, chars each — the meter's probe sequence
+  // (scripts/mcp-meter.mjs measureWrites) on this fixture, measured
+  // 2026-11-29 + ~15% headroom for tmpdir path lengths
+  write_claim: 180,
+  write_log: 66,
+  write_note: 78,
+  write_submit: 70,
+  write_withdraw: 72,
+  write_handoff: 71,
+  write_ask: 66,
+  write_release: 28,
+  write_review: 24,
+  write_bounce: 88,
+  write_propose: 55,
+  write_edit: 92,
 } as const;
 
 /** Per-description cap (TE-0314) — procedure lives in the skills, not here. */
@@ -82,6 +97,16 @@ beforeAll(async () => {
   generated.set(
     join(".teamengage", "items", "FA", "FA-0090.md"),
     `---\nid: FA-0090\ntype: task\ntitle: fold fixture — a task with a long body\nstatus: waiting\nproject: alpha\ndomains: [flux]\ndepends_on: [FA-0002]\npriority: 2\nversion: 1\ncreated: 2026-01-05T08:00:00.000Z\nupdated: 2026-01-05T08:00:00.000Z\nlegacy_id: TASK-90-long-body\nsource: alpha/TASK-90-long-body.md\nquestion:\n  text: Does the fold keep the question visible?\n  asked_by: fake-coder@fakebox#0a1b\n  asked_at: 2026-01-05T08:00:00.000Z\n  options: [yes, no]\n---\n## Log\n- 2026-01-05T08:00:00.000Z daemon approved plan\n- 2026-01-05T08:10:00.000Z fake-coder@fakebox#0a1b claimed\n- 2026-01-05T08:20:00.000Z fake-coder@fakebox#0a1b asked the human\n`,
+  );
+  // TE-0317: a ready item whose targets no fixture claim holds — the
+  // write-reply probe claims it to see the worktree paths line
+  generated.set(
+    "alpha/TASK-91-claim-paths-probe.md",
+    `---\nte: FA-0091\n---\n# claim paths probe\n\n**Depends on:** nothing\n**Touches:** fake_repo: probe/**\n\n## Summary\nA ready fixture item with free targets — the write-reply budget claims it.\n\n## Acceptance\n- [ ] claim returns paths\n`,
+  );
+  generated.set(
+    join(".teamengage", "items", "FA", "FA-0091.md"),
+    `---\nid: FA-0091\ntype: task\ntitle: claim paths probe\nstatus: ready\nproject: alpha\ndomains: [flux]\ntargets: ["@fake_repo:probe/**"]\npriority: 2\nversion: 1\ncreated: 2026-01-05T08:00:00.000Z\nupdated: 2026-01-05T08:00:00.000Z\nlegacy_id: TASK-91-claim-paths-probe\nsource: alpha/TASK-91-claim-paths-probe.md\n---\n## Log\n- 2026-01-05T08:00:00.000Z daemon approved plan\n`,
   );
   for (const [rel, content] of generated) {
     const abs = join(root, rel);
@@ -245,5 +270,82 @@ describe("brief body budget (TE-0316)", () => {
     const httpText = (await res.text()).trimEnd();
     const mcp = await client.callTool({ name: "brief", arguments: { id: "FA-0090" } });
     expect(httpText).toBe(text(mcp as never));
+  });
+});
+
+describe("write-tool replies (TE-0317)", () => {
+  // The same probe sequence scripts/mcp-meter.mjs measureWrites runs —
+  // keep the two identical. It mutates the fixture, so it stays last:
+  // the review/bounce on FA-0003 would change what the brief tests above
+  // measure.
+  it("each write reply stays under its budget and echoes no payload", async () => {
+    const sizes = new Map<keyof typeof BUDGET, number>();
+    const replies: string[] = [];
+    const probe = async (name: string, args: Record<string, unknown>) => {
+      const t = text((await client.callTool({ name, arguments: args })) as never);
+      const key = `write_${name}` as keyof typeof BUDGET;
+      sizes.set(key, Math.max(sizes.get(key) ?? 0, t.length));
+      replies.push(t);
+      return t;
+    };
+    // FA-0003 (in_review, another machine's claim): the review pair
+    await probe("review", { id: "FA-0003", verdict: "ok", summary: "budget review ok" });
+    await probe("bounce", {
+      id: "FA-0003",
+      reason: "budget probe",
+      summary: "budget review issues",
+      ask_human: { problem: "budget problem", recommendation: "budget fix", options: ["a", "b"] },
+    });
+    // FA-0091 (ready, free targets): claim returns the worktree paths
+    const firstClaim = await probe("claim", { id: "FA-0091" });
+    await probe("log", { id: "FA-0091", note: "budget probe" });
+    await probe("note", { id: "FA-0091", text: "budget probe note" });
+    await probe("release", { id: "FA-0091" });
+    // FB-0008 (ready, no targets) carries the rest of the lifecycle —
+    // FA-0004's targets overlap FA-0003's claim, so it stays refused
+    await probe("claim", { id: "FB-0008" });
+    await probe("submit", {
+      id: "FB-0008",
+      commits: ["abc123"],
+      summary: "budget fixture submit",
+      tests: "n/a",
+    });
+    await probe("withdraw", { id: "FB-0008" });
+    await probe("handoff", {
+      id: "FB-0008",
+      problem: "budget probe",
+      tried: "nothing yet",
+      state: "branch kept",
+      next: "continue",
+    });
+    await probe("claim", { id: "FB-0008" }); // re-claim — the resume path
+    await probe("ask", { id: "FB-0008", question: "budget probe — pick one?", options: ["a", "b"] });
+    // propose feeds edit its fresh draft
+    const p = await probe("propose", {
+      items: [{ title: "budget probe item", domains: ["flux"] }],
+    });
+    const pid = /^proposed (\S+)/m.exec(p)?.[1];
+    expect(pid).toBeTruthy();
+    await probe("edit", { id: pid, reason: "budget probe", title: "budget probe item v2" });
+
+    const measured = [...sizes.entries()].map(([name, chars]) => ({ name, chars }));
+    expect(
+      budgetViolations(measured),
+      `write replies: ${JSON.stringify(Object.fromEntries(sizes))}`,
+    ).toEqual([]);
+
+    // claim returns the worktree paths and the brief pointer (TE-0317)
+    expect(firstClaim).toContain("paths:");
+    expect(firstClaim).toContain("brief FA-0091");
+    // every probe succeeded — an ERROR reply would measure the wrong thing
+    for (const t of replies) expect(t.startsWith("ERROR")).toBe(false);
+    // no reply repeats the item body or the payload the agent sent
+    for (const t of replies) {
+      expect(t).not.toContain("## Acceptance");
+      expect(t).not.toContain("budget probe note");
+      expect(t).not.toContain("budget probe — pick one?");
+      expect(t).not.toContain("budget fixture submit");
+      expect(t).not.toContain("budget problem");
+    }
   });
 });
