@@ -90,6 +90,11 @@ export type DerivedFacet = (typeof DERIVED_FACETS)[number];
  * Record ids the kernel stores on the synced side of the storage contract
  * (TE-0305 / K1, SC-13): a pack may not mark one `local` — the store could
  * not keep that promise. Kernel vocabulary, like gates and conditions.
+ * Covers the streams both shipped packs declare synced: the item-body
+ * streams and per-key files of the teamengage pack (verify/<ID>.yaml for
+ * "verify") and the ops pack's synced records — "step_output" (the tail +
+ * sha256 inside ops/jobs/<machine>/<id>.yaml), "job_trans"
+ * (machines/<id>.machine.trans.md) and "note" (machines/, ops/*.notes.md).
  */
 export const KERNEL_SYNCED_RECORDS = [
   "event",
@@ -98,6 +103,10 @@ export const KERNEL_SYNCED_RECORDS = [
   "handoff",
   "decision",
   "message",
+  "verify",
+  "step_output",
+  "job_trans",
+  "note",
 ] as const;
 
 /** What a child edge links: `same_type` is a node's sub-node of its own

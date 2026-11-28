@@ -19,7 +19,7 @@ import {
   type Pack,
   type PackTransition,
 } from "./load.js";
-import { KERNEL_PHASES, GATES, type Condition, type Gate } from "./schema.js";
+import { KERNEL_PHASES, KERNEL_SYNCED_RECORDS, GATES, type Condition, type Gate } from "./schema.js";
 import {
   transition,
   terminalStatuses,
@@ -947,11 +947,20 @@ describe("validatePack", () => {
     expect(isLocalField(p, "undeclared")).toBe(false);
   });
 
-  it("rejects a local mark on a synced record id — the error names the record (SC-13 / TE-0305)", () => {
-    const r = raw();
-    (r.records as Array<Record<string, unknown>>).find((x) => x.id === "event")!.local = true;
-    expect(() => validatePack(r, "test.yaml")).toThrow(PackError);
-    expect(() => validatePack(r, "test.yaml")).toThrow(/record 'event' is stored on the synced side/);
+  it("rejects a local mark on every synced record id — the error names the record (SC-13 / TE-0305)", () => {
+    for (const id of KERNEL_SYNCED_RECORDS) {
+      const r = raw();
+      const records = r.records as Array<Record<string, unknown>>;
+      // synced ids the fixture pack does not declare still refuse — the
+      // kernel list is pack-agnostic
+      const rec = records.find((x) => x.id === id) ?? { id };
+      if (!records.includes(rec)) records.push(rec);
+      rec.local = true;
+      expect(() => validatePack(r, "test.yaml")).toThrow(PackError);
+      expect(() => validatePack(r, "test.yaml")).toThrow(
+        new RegExp(`record '${id}' is stored on the synced side`),
+      );
+    }
   });
 });
 

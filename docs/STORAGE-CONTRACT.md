@@ -122,7 +122,9 @@ Machine-local side — never in the plans repo, so a pull never carries it:
   a `records:` entry declares the stream machine-local — it lives on the
   machine-local side of SC-07 and stays out of the plans repo. The loader
   refuses the mark on a record the kernel stores synced (event, log,
-  review, handoff, decision, message). A field may carry the same mark —
+  review, handoff, decision, message, verify — and the ops pack's
+  step_output, job_trans, note, all written under the plans dir). A
+  field may carry the same mark —
   **declaration only today:** the store does not split field storage on
   it yet; local field storage lands with the observed-state work (K2/K3).
 - **SC-14 — fetch/pull before a shared-state mutation; `unsynced` marks
