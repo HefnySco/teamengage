@@ -1,6 +1,14 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { z } from "zod";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, existsSync, readFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  rmSync,
+  mkdirSync,
+  writeFileSync,
+  existsSync,
+  readFileSync,
+  readdirSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -43,9 +51,18 @@ beforeAll(async () => {
   execFileSync("git", ["init", "-b", "main"], { cwd: plans });
   execFileSync("git", ["config", "user.email", "t@t"], { cwd: plans });
   execFileSync("git", ["config", "user.name", "t"], { cwd: plans });
-  writeFileSync(join(plans, "items", "WS", "WS-0001.md"), item("WS-0001", "ready", 'targets: ["@self:src/a.ts"]\n'));
-  writeFileSync(join(plans, "items", "WS", "WS-0002.md"), item("WS-0002", "ready", 'targets: ["@self:src/b.ts"]\n'));
-  writeFileSync(join(plans, "items", "WS", "WS-0003.md"), item("WS-0003", "ready", 'targets: ["@self:src/a.ts"]\ndepends_on: [WS-0001]\n'));
+  writeFileSync(
+    join(plans, "items", "WS", "WS-0001.md"),
+    item("WS-0001", "ready", 'targets: ["@self:src/a.ts"]\n'),
+  );
+  writeFileSync(
+    join(plans, "items", "WS", "WS-0002.md"),
+    item("WS-0002", "ready", 'targets: ["@self:src/b.ts"]\n'),
+  );
+  writeFileSync(
+    join(plans, "items", "WS", "WS-0003.md"),
+    item("WS-0003", "ready", 'targets: ["@self:src/a.ts"]\ndepends_on: [WS-0001]\n'),
+  );
   execFileSync("git", ["add", "-A"], { cwd: plans });
   execFileSync("git", ["commit", "-m", "init"], { cwd: plans });
 
@@ -147,7 +164,7 @@ describe("MCP tools (MC-0001/2/3)", () => {
   it("server instructions carry the protocol and authoring rules", () => {
     const ins = client.getInstructions() ?? "";
     expect(ins).toMatch(/hello \(once\) → next → brief/);
-    expect(ins).toContain("Never edit or remove the \"te:\" frontmatter line");
+    expect(ins).toContain('Never edit or remove the "te:" frontmatter line');
   });
 
   it("write tools require hello first (new binding)", async () => {
@@ -217,7 +234,14 @@ describe("MCP tools (MC-0001/2/3)", () => {
     expect(ans.status).toBe(200);
     const s = await client.callTool({
       name: "submit",
-      arguments: { id: "WS-0001", commits: ["abc123"], tests: "npm test ✓", walkthrough: "added the retry loop", what: "task done", how: "ran the steps" },
+      arguments: {
+        id: "WS-0001",
+        commits: ["abc123"],
+        tests: "npm test ✓",
+        walkthrough: "added the retry loop",
+        what: "task done",
+        how: "ran the steps",
+      },
     });
     expect(text(s as never)).toBe("in_review WS-0001");
     const acc = await fetch(`${daemon.url}/api/items/WS-0001/accept`, {
@@ -286,10 +310,14 @@ describe("archived dependencies stay visible to agents", () => {
     const dep = store.idx.get("WS-0001")!;
     await store.perform("WS-0001", dep.meta.version, human, { type: "archive" });
     try {
-      const t = text((await client.callTool({ name: "brief", arguments: { id: "WS-0003" } })) as never);
+      const t = text(
+        (await client.callTool({ name: "brief", arguments: { id: "WS-0003" } })) as never,
+      );
       expect(t).toMatch(/dep WS-0001 (\w+) \[archived\]/);
       expect(t).not.toMatch(/dep WS-0001 .*archived \(status/); // outcome is the real last step
-      const own = text((await client.callTool({ name: "brief", arguments: { id: "WS-0001" } })) as never);
+      const own = text(
+        (await client.callTool({ name: "brief", arguments: { id: "WS-0001" } })) as never,
+      );
       expect(own).toMatch(/^WS-0001 \w+ \[archived\] /);
     } finally {
       const cur = store.idx.get("WS-0001")!;
@@ -332,7 +360,14 @@ describe("skills over MCP (SEP-2640)", () => {
   it("resources/list serves SKILL.md plus supporting files per skills/<name>", async () => {
     const { resources } = await client.listResources();
     const uris = resources.map((r) => r.uri);
-    for (const skill of ["te-analysis", "te-discuss", "te-ops", "te-plan", "te-review", "te-tag", "te-work"]) {
+    // every skills/<name>/SKILL.md on disk must be served — machine-local
+    // skills (gitignored, e.g. te-analysis) count on the machines that have them
+    const skillsRoot = fileURLToPath(new URL("../../skills", import.meta.url));
+    const shipped = readdirSync(skillsRoot, { withFileTypes: true })
+      .filter((d) => d.isDirectory() && existsSync(join(skillsRoot, d.name, "SKILL.md")))
+      .map((d) => d.name);
+    expect(shipped.length).toBeGreaterThan(0);
+    for (const skill of shipped) {
       expect(uris).toContain(`skill://${skill}/SKILL.md`);
     }
     // supporting files are listed too
@@ -384,11 +419,16 @@ describe("skills over MCP (SEP-2640)", () => {
   it("skills/get returns one skill's entry by uri", async () => {
     const res = await client.request(
       { method: "skills/get", params: { uri: "skill://te-plan/SKILL.md" } } as never,
-      z.object({ resultType: z.string(), skill: z.object({ uri: z.string() }).passthrough() }).passthrough(),
+      z
+        .object({ resultType: z.string(), skill: z.object({ uri: z.string() }).passthrough() })
+        .passthrough(),
     );
     expect(res.skill.uri).toBe("skill://te-plan/SKILL.md");
     await expect(
-      client.request({ method: "skills/get", params: { uri: "skill://nope/SKILL.md" } } as never, z.object({}).passthrough()),
+      client.request(
+        { method: "skills/get", params: { uri: "skill://nope/SKILL.md" } } as never,
+        z.object({}).passthrough(),
+      ),
     ).rejects.toThrow();
   });
 });
@@ -399,12 +439,18 @@ describe("domains for agents", () => {
     const human = { kind: "human" as const, session: "human", machine: "test" };
     await store.setDomains("WS-0003", ["mavlink", "missions"], human);
     try {
-      const q = text((await client.callTool({ name: "query", arguments: { domain: "mavlink" } })) as never);
+      const q = text(
+        (await client.callTool({ name: "query", arguments: { domain: "mavlink" } })) as never,
+      );
       expect(q).toMatch(/^WS-0003 .*#mavlink #missions/m);
       expect(q.split("\n")).toHaveLength(1);
-      const none = text((await client.callTool({ name: "next", arguments: { domain: "nothing-here" } })) as never);
+      const none = text(
+        (await client.callTool({ name: "next", arguments: { domain: "nothing-here" } })) as never,
+      );
       expect(none).toBe("nothing ready");
-      const b = text((await client.callTool({ name: "brief", arguments: { id: "WS-0003" } })) as never);
+      const b = text(
+        (await client.callTool({ name: "brief", arguments: { id: "WS-0003" } })) as never,
+      );
       expect(b).toContain("domains: #mavlink #missions");
     } finally {
       await store.setDomains("WS-0003", [], human);
