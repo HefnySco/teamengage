@@ -11,6 +11,10 @@ import {
   errFrom,
   itemLine,
   briefBudget,
+  foldBodySections,
+  foldRecordBlock,
+  sectionSlug,
+  splitBodySections,
   type BriefBlock,
   type ToolResult,
 } from "../format.js";
@@ -154,9 +158,9 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
     {
       description:
         "What an agent needs on an item: summary, acceptance, dep outcomes, decisions, resolved " +
-        "targets; on a submitted item, its evidence and latest review. The default fits ~120 " +
-        "lines — a bigger block shows its count: more=<block> fetches it (lessons, decisions, " +
-        "domain_decisions, bugs, history, repo_context); more=transcript page=N pages the raw chat.",
+        "targets; on a submitted item, its evidence and latest review. Fits ~120 lines — folded " +
+        "body sections and big blocks show a count: more=<name> fetches a block (lessons, " +
+        "decisions, bugs, history, repo_context) or transcript; more=<slug> page=N pages a section.",
       inputSchema: { id: z.string(), more: z.string().optional(), page: z.number().int().min(1).optional() },
     },
     async ({ id, more, page }) => {
@@ -173,6 +177,32 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
         }
         const b = await ops.brief(id);
         const it = b.item;
+        // TE-0316: `more=<slug> page=N` pages one folded section — the task
+        // file's `## ` sections first (notes, summary, …), then the managed
+        // record's (log, evidence, review, handoff, walkthrough, …)
+        if (more) {
+          const pages: Record<string, string[]> = {};
+          if (b.source && !("missing" in b.source)) {
+            for (const s of splitBodySections(b.source.text).sections) {
+              if (!(s.slug in pages)) pages[s.slug] = s.lines;
+            }
+          }
+          for (const s of it.sections) {
+            const slug = sectionSlug(s.heading);
+            if (!(slug in pages)) pages[slug] = s.body.trim().split("\n");
+          }
+          const hit = pages[sectionSlug(more)];
+          if (hit) {
+            const total = hit.length;
+            const count = Math.max(1, Math.ceil(total / TRANSCRIPT_PAGE_LINES));
+            const p = Math.min(Math.max(1, page ?? 1), count);
+            const from = total ? (p - 1) * TRANSCRIPT_PAGE_LINES + 1 : 0;
+            const to = Math.min(p * TRANSCRIPT_PAGE_LINES, total);
+            return okText(
+              `section ${sectionSlug(more)} — page ${p}/${count} (lines ${from}–${to} of ${total})\n\n${hit.slice(from - 1, to).join("\n")}`,
+            );
+          }
+        }
         const sec = (n: string) =>
           it.sections.find((s) => s.heading.toLowerCase() === n.toLowerCase())?.body.trim() ?? "";
         const lines: string[] = [
@@ -210,17 +240,35 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
         // TE-0179: the item's own submission record — a reviewer reads it
         // here, not from the .teamengage item file on disk
         if (b.submission) {
-          if (b.submission.evidence) lines.push(`evidence:\n${b.submission.evidence}`);
-          if (b.submission.for_human) lines.push(`for the human:\n${b.submission.for_human}`);
+          if (b.submission.evidence)
+            lines.push(
+              `evidence:\n${foldRecordBlock(b.submission.evidence, "evidence", it.meta.id).join("\n")}`,
+            );
+          if (b.submission.for_human)
+            lines.push(
+              `for the human:\n${foldRecordBlock(b.submission.for_human, "for-the-human", it.meta.id).join("\n")}`,
+            );
           if (b.submission.walkthrough)
-            lines.push(`walkthrough:\n${b.submission.walkthrough}`);
+            lines.push(
+              `walkthrough:\n${foldRecordBlock(b.submission.walkthrough, "walkthrough", it.meta.id).join("\n")}`,
+            );
           if (b.submission.latest_review)
-            lines.push(`latest review:\n${b.submission.latest_review}`);
+            lines.push(
+              `latest review:\n${foldRecordBlock(b.submission.latest_review, "review", it.meta.id).join("\n")}`,
+            );
         }
         if (it.meta.type === "epic" && it.plan_state) {
           lines.push(
             `plan: ${it.plan_state} ${it.plan_progress?.done ?? 0}/${it.plan_progress?.total ?? 0} — epics are plans; work their children, not this item`,
           );
+        }
+        // TE-0316: an epic's children by id, status and title — not their text
+        if (it.meta.type === "epic" && it.children.length) {
+          lines.push("children:");
+          for (const cid of [...it.children].sort()) {
+            const c = ops.index.items.get(cid);
+            lines.push(`  ${cid} ${c?.meta.status ?? "?"} "${c?.meta.title ?? cid}"`);
+          }
         }
         if (it.meta.type === "idea") {
           lines.push(
@@ -245,7 +293,10 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
         }
         if (it.meta.authored_tier) lines.push(`authored by a ${it.meta.authored_tier}-tier session${it.meta.vetted_by ? ` · vetted by ${it.meta.vetted_by}` : " · not vetted yet"}`);
         const handoff = sec("Handoff");
-        if (handoff) lines.push(`handoff notes:\n${handoff}`);
+        if (handoff)
+          lines.push(
+            `handoff notes:\n${foldRecordBlock(handoff, "handoff", it.meta.id).join("\n")}`,
+          );
         if (it.meta.domains.length) lines.push(`domains: ${it.meta.domains.map((d) => `#${d}`).join(" ")}`);
         if (b.plan_goal) lines.push(`plan goal: ${b.plan_goal}`);
         // TE-0179: the full parent-plan context, not only the goal line
@@ -259,7 +310,12 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
         const lessons = await ops.lessonsFor(it.meta.domains);
         if (!b.source) lines.push(`summary: ${sec("Summary")}`);
         else if ("missing" in b.source) lines.push(`source: ${b.source.path} (MISSING — ask the human)`);
-        else lines.push(`source: ${b.source.path}${b.source.moved ? " (moved)" : ""}`, b.source.text.trim());
+        else
+          lines.push(
+            `source: ${b.source.path}${b.source.moved ? " (moved)" : ""}`,
+            // TE-0316: the body fits the budget — long sections fold with a more= call
+            ...foldBodySections(b.source.text.trim(), it.meta.id),
+          );
         const acc = sec("Acceptance");
         if (acc) lines.push(`acceptance:\n${acc}`);
         if (b.checks.length) {
@@ -276,30 +332,46 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
           );
           for (const p of d.provides ?? []) lines.push(`  provides: ${p}`);
         }
-        for (const r of b.relates) {
-          lines.push(`relates ${r.ref} ${r.status}`);
-          // TE-0179: a source's digest (summary, key points, decisions
-          // reached) indents under its line
-          if (r.digest)
-            lines.push(
-              r.digest
-                .split("\n")
-                .map((l) => `  ${l}`)
-                .join("\n"),
-            );
-        }
-        for (const r of b.found_by) {
-          lines.push(`found by ${r.ref} ${r.status}`);
-        }
-        for (const r of b.referenced_by) {
-          lines.push(`referenced by ${r.ref} ${r.status}`);
-        }
-        for (const t of b.targets) {
-          lines.push(`target ${t.ref} → ${t.kind}${t.host ? ` ${t.host}` : ""}${t.path ? ` ${t.path}` : ""}`);
-        }
         // GL-0356: context blocks live under a 120-line budget — a block
         // that does not fit shows its entry count and `brief <id> more=`.
+        // TE-0316: the reference rows are blocks too — a big item shows its
+        // dep/answer lines in full and folds the lookup lists behind more=
         const blocks: BriefBlock[] = [];
+        blocks.push({
+          name: "warnings",
+          count: b.overlap.length,
+          lines: b.overlap.map(
+            (o) => `warn: ${o.id} touches ${o.paths.join(", ")}`,
+          ),
+        });
+        blocks.push({
+          name: "relates",
+          count: b.relates.length,
+          lines: b.relates.flatMap((r) => [
+            `relates ${r.ref} ${r.status}`,
+            // TE-0179: a source's digest (summary, key points, decisions
+            // reached) indents under its line
+            ...(r.digest ? r.digest.split("\n").map((l) => `  ${l}`) : []),
+          ]),
+        });
+        blocks.push({
+          name: "found_by",
+          count: b.found_by.length,
+          lines: b.found_by.map((r) => `found by ${r.ref} ${r.status}`),
+        });
+        blocks.push({
+          name: "referenced_by",
+          count: b.referenced_by.length,
+          lines: b.referenced_by.map((r) => `referenced by ${r.ref} ${r.status}`),
+        });
+        blocks.push({
+          name: "targets",
+          count: b.targets.length,
+          lines: b.targets.map(
+            (t) =>
+              `target ${t.ref} → ${t.kind}${t.host ? ` ${t.host}` : ""}${t.path ? ` ${t.path}` : ""}`,
+          ),
+        });
         blocks.push({
           name: "lessons",
           count: lessons.length,
@@ -352,9 +424,6 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
           ]),
         });
         const out = briefBudget(lines, blocks, more, it.meta.id);
-        for (const o of b.overlap) {
-          out.push(`warn: ${o.id} touches ${o.paths.join(", ")}`);
-        }
         return okText(out.join("\n"));
       } catch (e) {
         return errFrom(e);

@@ -12,8 +12,10 @@ import type { DaemonCtx } from "../daemon/server/context.js";
 import { SessionRegistry } from "../daemon/sessions/sessions.js";
 import { EventBus } from "../daemon/api/events.js";
 import { registerMcpRoutes } from "./server/mcp.js";
+import { registerAgentRoutes } from "../agent/http.js";
 import { registerReadTools } from "./tools/read.js";
 import { registerWriteTools } from "./tools/write.js";
+import { BRIEF_BUDGET } from "./format.js";
 
 /**
  * Budget test (TE-0313, epic TE-0312): fails when the MCP context cost grows.
@@ -66,7 +68,22 @@ const text = (r: { content: Array<{ type: string; text?: string }> }) =>
 beforeAll(async () => {
   home = mkdtempSync(join(tmpdir(), "te-mcp-budget-"));
   const root = join(home, "ws");
-  for (const [rel, content] of generate({ seed: 1, size: "small" })) {
+  const generated = generate({ seed: 1, size: "small" });
+  // TE-0316: an item with a body over the budgets — a 65-line ## Summary,
+  // a 250-line ## Notes (two 200-line pages), a 15-item ## Acceptance that
+  // never folds, and an open question on the record
+  const summaryLines = Array.from({ length: 65 }, (_, i) => `summary line ${i + 1}`);
+  const noteLines = Array.from({ length: 250 }, (_, i) => `note line ${i + 1}`);
+  const accLines = Array.from({ length: 15 }, (_, i) => `- [ ] acceptance check ${i + 1}`);
+  generated.set(
+    "alpha/TASK-90-long-body.md",
+    `---\nte: FA-0090\n---\n# fold fixture — a task with a long body\n\n**Depends on:** FA-0002\n**Touches:** fake_repo: src/**\n\n## Summary\n${summaryLines.join("\n")}\n\n## Simple\nThe fake task keeps the long body in one place.\n\n## Acceptance\n${accLines.join("\n")}\n\n## Artifacts\n\n## Notes\n${noteLines.join("\n")}\n`,
+  );
+  generated.set(
+    join(".teamengage", "items", "FA", "FA-0090.md"),
+    `---\nid: FA-0090\ntype: task\ntitle: fold fixture — a task with a long body\nstatus: waiting\nproject: alpha\ndomains: [flux]\ndepends_on: [FA-0002]\npriority: 2\nversion: 1\ncreated: 2026-01-05T08:00:00.000Z\nupdated: 2026-01-05T08:00:00.000Z\nlegacy_id: TASK-90-long-body\nsource: alpha/TASK-90-long-body.md\nquestion:\n  text: Does the fold keep the question visible?\n  asked_by: fake-coder@fakebox#0a1b\n  asked_at: 2026-01-05T08:00:00.000Z\n  options: [yes, no]\n---\n## Log\n- 2026-01-05T08:00:00.000Z daemon approved plan\n- 2026-01-05T08:10:00.000Z fake-coder@fakebox#0a1b claimed\n- 2026-01-05T08:20:00.000Z fake-coder@fakebox#0a1b asked the human\n`,
+  );
+  for (const [rel, content] of generated) {
     const abs = join(root, rel);
     mkdirSync(join(abs, ".."), { recursive: true });
     writeFileSync(abs, content);
@@ -91,6 +108,7 @@ beforeAll(async () => {
           registerWriteTools(server, binding, c);
         },
       });
+      registerAgentRoutes(app, ctx);
     },
   });
   client = new Client({ name: "budget-test", version: "0.0.1" });
@@ -163,5 +181,69 @@ describe("MCP context budget (TE-0313)", () => {
     ]);
     expect(violations).toHaveLength(1);
     expect(violations[0]).toContain("tool_descriptions");
+  });
+});
+
+describe("brief body budget (TE-0316)", () => {
+  it("a long body folds under the budget and names the call for each folded section", async () => {
+    const r = await client.callTool({ name: "brief", arguments: { id: "FA-0090" } });
+    const t = text(r as never);
+    expect(t.split("\n").length).toBeLessThanOrEqual(BRIEF_BUDGET);
+    // ## Summary keeps its head and names the call for the rest
+    expect(t).toContain("summary line 60");
+    expect(t).not.toContain("summary line 61");
+    expect(t).toContain("more=summary");
+    // ## Notes folds to its tail and names the call
+    expect(t).toContain("more=notes");
+    expect(t).toContain("note line 250");
+    expect(t).not.toContain("note line 245\n");
+    // never folded: ## Acceptance in full, touches, depends, the open question
+    expect(t).toContain("acceptance check 15");
+    expect(t).toContain("**Touches:**");
+    expect(t).toContain("dep FA-0002");
+    expect(t).toContain("open question for the human");
+  });
+
+  it("brief <id> more=notes page=N returns the folded section in pages", async () => {
+    const p1 = await client.callTool({
+      name: "brief",
+      arguments: { id: "FA-0090", more: "notes", page: 1 },
+    });
+    const t1 = text(p1 as never);
+    expect(t1).toContain("section notes — page 1/2");
+    expect(t1).toContain("note line 1\n");
+    expect(t1).toContain("note line 200");
+    expect(t1).not.toContain("note line 201");
+    const p2 = await client.callTool({
+      name: "brief",
+      arguments: { id: "FA-0090", more: "notes", page: 2 },
+    });
+    const t2 = text(p2 as never);
+    expect(t2).toContain("page 2/2 (lines 201–250 of 250)");
+    expect(t2).toContain("note line 250");
+  });
+
+  it("an epic brief lists its children by id, status and title", async () => {
+    const r = await client.callTool({ name: "brief", arguments: { id: "FA-0001" } });
+    const t = text(r as never);
+    expect(t).toContain("children:");
+    expect(t).toMatch(/FA-0002 done "/);
+    expect(t).toMatch(/FA-0003 in_review "/);
+    expect(t).toMatch(/FA-0004 ready "/);
+  });
+
+  it("/agent/brief and the MCP brief give the same text", async () => {
+    const hello = await fetch(`${daemon.url}/agent/hello`, {
+      method: "POST",
+      body: JSON.stringify({ agent: "budget-http" }),
+    });
+    const token = /^token (\S+)/m.exec(await hello.text())?.[1];
+    expect(token).toBeTruthy();
+    const res = await fetch(`${daemon.url}/agent/brief/FA-0090`, {
+      headers: { "x-te-session": token! },
+    });
+    const httpText = (await res.text()).trimEnd();
+    const mcp = await client.callTool({ name: "brief", arguments: { id: "FA-0090" } });
+    expect(httpText).toBe(text(mcp as never));
   });
 });

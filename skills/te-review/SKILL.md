@@ -94,6 +94,11 @@ carries the submission record itself:
   (read it, then check it against the diff — it is a claim, not proof);
 - `latest review:` — the newest verdict entry with its findings.
 
+A block past a few lines folds to its last lines and a count —
+`brief <id> more=<section> page=N` pages the full section (`more=review`
+for the earlier verdicts, `more=evidence` for the whole evidence list).
+Page one when the verdict depends on what folded away.
+
 The task file itself holds `## Log` (full history) and the earlier `## Review`
 entries if you need them — read files freely, just never edit `.teamengage/`
 state.

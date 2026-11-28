@@ -70,6 +70,8 @@ export const BRIEF_BUDGET = 120;
 /**
  * Append the brief's context blocks under the line budget: a block that
  * does not fit becomes one line — its count and `brief <id> more=<name>`.
+ * When the marker lines themselves stop fitting, the folded blocks merge
+ * into one line so the brief stays under the budget.
  * `more` names one block to print in full.
  */
 export function briefBudget(
@@ -79,13 +81,137 @@ export function briefBudget(
   id: string,
 ): string[] {
   const out = [...lines];
+  const elided: BriefBlock[] = [];
   for (const b of blocks) {
     if (!b.lines.length) continue;
     if (more === b.name || out.length + b.lines.length < BRIEF_BUDGET) {
       out.push(...b.lines);
     } else {
-      out.push(`  (${b.count} ${b.name} — brief ${id} more=${b.name})`);
+      elided.push(b);
+    }
+  }
+  // TE-0316: one marker per folded block while the markers fit; past that
+  // the rest fold together into one line that names them
+  for (let i = 0; i < elided.length; i++) {
+    const rest = elided.length - i;
+    if (rest > 1 && out.length + rest >= BRIEF_BUDGET) {
+      out.push(
+        `  (folded: ${elided
+          .slice(i)
+          .map((b) => `${b.count} ${b.name}`)
+          .join(", ")} — brief ${id} more=<name>)`,
+      );
+      return out;
+    }
+    const b = elided[i];
+    out.push(`  (${b.count} ${b.name} — brief ${id} more=${b.name})`);
+  }
+  return out;
+}
+
+/** ## Summary shows in full up to this many lines (TE-0316). */
+export const BRIEF_SUMMARY_LINES = 60;
+/** Another body section shows in full up to this many lines (TE-0316). */
+export const BRIEF_SECTION_LINES = 12;
+/** Lines a folded body section keeps — its tail (TE-0316). */
+export const BRIEF_SECTION_TAIL = 5;
+
+/** A `## ` section of a task-file body; `slug` is its `more=<slug>` name. */
+export interface BodySection {
+  heading: string;
+  slug: string;
+  /** body lines under the heading — the `## ` line itself is excluded */
+  lines: string[];
+}
+
+/** The `more=<slug>` form of a section name — lowercase, blanks/underscores to `-`. */
+export const sectionSlug = (name: string): string =>
+  name.trim().toLowerCase().replace(/[\s_]+/g, "-");
+
+/**
+ * Split a task-file body into the part before the first `## ` heading and
+ * its `## ` sections. A `## ` line inside a fenced block is content, not a
+ * heading.
+ */
+export function splitBodySections(text: string): {
+  head: string[];
+  sections: BodySection[];
+} {
+  const head: string[] = [];
+  const sections: BodySection[] = [];
+  let cur: BodySection | undefined;
+  let fence: string | null = null;
+  for (const l of text.split("\n")) {
+    const f = /^(```|~~~)/.exec(l.trim());
+    if (f) {
+      if (fence === null) fence = f[1];
+      else if (l.trim().startsWith(fence)) fence = null;
+    } else if (!fence) {
+      const m = /^##\s+(.+)$/.exec(l);
+      if (m) {
+        cur = { heading: m[1].trim(), slug: sectionSlug(m[1]), lines: [] };
+        sections.push(cur);
+        continue;
+      }
+    }
+    (cur ? cur.lines : head).push(l);
+  }
+  // a section's trailing blank lines are layout, not content — the fold
+  // count and the pages skip them
+  for (const s of sections) {
+    while (s.lines.length && !s.lines[s.lines.length - 1].trim()) s.lines.pop();
+  }
+  return { head, sections };
+}
+
+/** Body sections that never fold — the work order stays readable (TE-0316). */
+const BODY_KEEP_FULL = new Set(["acceptance", "simple"]);
+
+/**
+ * Fold a task-file body under the brief's body budget (TE-0316): the part
+ * before the first `## ` (title, depends, touches) and ## Acceptance /
+ * ## Simple always show in full; ## Summary shows up to
+ * BRIEF_SUMMARY_LINES then a `more=summary` line; every other section
+ * longer than BRIEF_SECTION_LINES folds to its last BRIEF_SECTION_TAIL
+ * lines, its line count and `brief <id> more=<slug> page=N`.
+ */
+export function foldBodySections(text: string, id: string): string[] {
+  const { head, sections } = splitBodySections(text);
+  const out = [...head];
+  for (const s of sections) {
+    out.push(`## ${s.heading}`);
+    const full =
+      BODY_KEEP_FULL.has(s.slug) ||
+      (s.slug === "summary"
+        ? s.lines.length <= BRIEF_SUMMARY_LINES
+        : s.lines.length <= BRIEF_SECTION_LINES);
+    if (full) {
+      out.push(...s.lines);
+    } else if (s.slug === "summary") {
+      out.push(
+        ...s.lines.slice(0, BRIEF_SUMMARY_LINES),
+        `  … (${s.lines.length - BRIEF_SUMMARY_LINES} more lines — brief ${id} more=summary page=N)`,
+      );
+    } else {
+      out.push(
+        `  (${s.lines.length} lines — brief ${id} more=${s.slug} page=N)`,
+        ...s.lines.slice(-BRIEF_SECTION_TAIL),
+      );
     }
   }
   return out;
+}
+
+/**
+ * The same fold for a managed-section body the brief emits inline
+ * (evidence, handoff, review, walkthrough): over BRIEF_SECTION_LINES it
+ * keeps the last BRIEF_SECTION_TAIL lines plus the `more=<slug>` call.
+ */
+export function foldRecordBlock(text: string, slug: string, id: string): string[] {
+  const lines = text.split("\n");
+  if (lines.length <= BRIEF_SECTION_LINES) return lines;
+  return [
+    `  (${lines.length} lines — brief ${id} more=${slug} page=N)`,
+    ...lines.slice(-BRIEF_SECTION_TAIL),
+  ];
 }

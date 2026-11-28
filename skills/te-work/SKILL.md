@@ -81,6 +81,13 @@ curl -s $B/brief/GL-0019 -H "$H"
 You get the task file itself (summary, `**Touches:**`, `## Acceptance`),
 dependency status, decisions already made, and resolved targets.
 
+- Long body sections fold: `## Summary` past its budget, and `## Notes`,
+  `## Log`, `## Review`, `## Evidence`, `## Handoff` past a few lines show
+  their last lines and a count, with the call for the rest —
+  `brief <id> more=<section> page=N`. Page a folded section when its full
+  text matters — `more=notes` for the notes history, `more=handoff` after
+  a failed attempt. `## Acceptance`, `## Simple`, the open question and
+  the `**Depends on:**` / `**Touches:**` lines never fold.
 - A dependency not `done` → don't start; tell the human which one blocks.
   Exception: a dependency `in_review` ("not accepted yet") does not block,
   unless brief marks it `[key task — wait for its acceptance]` —
