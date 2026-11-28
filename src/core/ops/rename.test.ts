@@ -120,6 +120,28 @@ describe("renameMachine", () => {
     expect(rep.renamed.length).toBeGreaterThanOrEqual(3);
   });
 
+  it("leaves a lock record another machine owns byte-identical", () => {
+    const { root, plansDir, home } = fixture();
+    const locksT1 = join(plansDir, "ops", "locks", "t1");
+    mkdirSync(locksT1, { recursive: true });
+    const extraJob = `target: t1\njob: dt-extra-0007\nmachine: dt-extra\nts: t\n`;
+    writeFileSync(join(locksT1, "dt-extra-0007.yaml"), extraJob);
+    writeFileSync(join(locksT1, "dt-0002.yaml"), `target: t1\njob: dt-0002\nmachine: dt\nts: t\n`);
+    const extraFlat = `target: t2\njob: dt-extra-0003\nmachine: dt-extra\nts: t\n`;
+    writeFileSync(join(plansDir, "ops", "locks", "t2.yaml"), extraFlat);
+
+    renameMachine(root, plansDir, home, "dt", "desktop");
+
+    // the dt-extra records keep every field — job: dt-extra-* is not dt's to rewrite
+    expect(read(join(locksT1, "dt-extra-0007.yaml"))).toBe(extraJob);
+    expect(read(join(plansDir, "ops", "locks", "t2.yaml"))).toBe(extraFlat);
+    // dt's own per-job record still moves and rewrites
+    expect(existsSync(join(locksT1, "dt-0002.yaml"))).toBe(false);
+    const own = read(join(locksT1, "desktop-0002.yaml"));
+    expect(own).toContain("machine: desktop");
+    expect(own).toContain("job: desktop-0002");
+  });
+
   it("refuses unknown, duplicate and same-id renames", () => {
     const { root, plansDir, home } = fixture();
     expect(() => renameMachine(root, plansDir, home, "ghost", "x")).toThrow("no machine 'ghost'");

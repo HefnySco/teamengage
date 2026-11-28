@@ -219,9 +219,9 @@ export function renameMachine(
 
     // 6 — locks: the machine: and job: fields inside name the runner; the
     // file name carries it too — per-job <old>-NNNN.yaml (SC-10) and the
-    // older per-machine <old>.yaml. A name moves only when the record
-    // inside belongs to the old machine — a `dt-extra` job id must not
-    // move when `dt` is renamed.
+    // older per-machine <old>.yaml. A record moves — fields and file name
+    // alike — only when its own `machine:` field is the old machine: a
+    // `dt-extra` job id must not move when `dt` is renamed.
     const locksDir = join(plansDir, "ops", "locks");
     if (existsSync(locksDir)) {
       const lockRules = [
@@ -229,16 +229,17 @@ export function renameMachine(
         { re: new RegExp(`^([ \\t]*job:[ \\t]*)${E}-`, "gm"), rep: `$1${n}-` },
       ];
       for (const name of readdirSync(locksDir).filter((x) => x.endsWith(".yaml"))) {
-        sweepFile(join(locksDir, name), lockRules, false, report.edited);
+        const file = join(locksDir, name);
+        if (parseLockText(readFileSync(file, "utf8"))?.machine !== o) continue;
+        sweepFile(file, lockRules, false, report.edited);
       }
       for (const ent of readdirSync(locksDir, { withFileTypes: true })) {
         if (!ent.isDirectory()) continue;
         const dir = join(locksDir, ent.name);
         for (const f of readdirSync(dir).filter((x) => x.endsWith(".yaml"))) {
           const file = join(dir, f);
-          const owned = parseLockText(readFileSync(file, "utf8"))?.machine === o;
+          if (parseLockText(readFileSync(file, "utf8"))?.machine !== o) continue;
           sweepFile(file, lockRules, false, report.edited);
-          if (!owned) continue;
           const newName =
             f === `${o}.yaml` ? `${n}.yaml` : f.startsWith(`${o}-`) ? `${n}-${f.slice(o.length + 1)}` : undefined;
           if (newName) {
