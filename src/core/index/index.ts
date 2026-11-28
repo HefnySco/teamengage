@@ -4,8 +4,8 @@ import { join, relative, isAbsolute } from "node:path";
 import { parseItemFile, parseMarkdown } from "../files/markdown.js";
 import { parseClaimFile } from "../claims/claims.js";
 import { DecisionMeta, PACK, parseDuration, type Artifact, type Check, type ItemMeta, type Section, type Status, type Turn, turnOf } from "../model/index.js";
-import { metaRef, metaRefs, relationFields, soleRelation } from "../model/refs.js";
-import { flagOf, phaseOf, phaseStatus, typeSpec, capacityOf, type PackRelation } from "../pack/index.js";
+import { metaRef, metaRefs, relationFields, relationRefs, soleRelation } from "../model/refs.js";
+import { flagOf, phaseOf, phaseStatus, typeSpec, capacityOf, type Pack, type PackRelation } from "../pack/index.js";
 import { parseItemRef, compareIds } from "../address/refs.js";
 import type { Claim } from "../model/claim.js";
 
@@ -198,6 +198,84 @@ export function leaseAdmission(
       ok: false,
       reason: `target ${target} holds a live lease — holder ${existing!.holder}`,
     };
+  }
+  return { ok: true };
+}
+
+/**
+ * Cardinality (TE-0296 / C9): `cardinality {min, max}` bounds the ref
+ * count the source field carries; `to_cardinality {min, max}` bounds how
+ * many nodes may hold an edge to one target at once. Source max and
+ * target max are write-time refusals; source min is enforced from the
+ * phase entry to ready — a node cannot leave draft without its required
+ * edges — and on every field write after. A violation arriving through
+ * sync is a plan-graph validation finding (validate.ts), never a silent
+ * rewrite.
+ */
+export type CardinalitySpec = NonNullable<PackRelation["cardinality"]>;
+
+/**
+ * The source-end write rule: `count` is the ref count the write leaves on
+ * the relation's field. A count past `max` is refused at every write,
+ * draft included; `min` refuses only once the node is out of draft — the
+ * ready entry runs it, and every field write after (`enforceMin`).
+ */
+export function cardinalityAdmission(
+  spec: CardinalitySpec,
+  count: number,
+  enforceMin: boolean,
+): { ok: boolean; reason?: string } {
+  if (spec.max !== undefined && count > spec.max) {
+    return {
+      ok: false,
+      reason: `the field holds ${count} refs — cardinality max is ${spec.max}`,
+    };
+  }
+  if (enforceMin && spec.min !== undefined && count < spec.min) {
+    return {
+      ok: false,
+      reason: `the field holds ${count} refs — cardinality min is ${spec.min}`,
+    };
+  }
+  return { ok: true };
+}
+
+/**
+ * The target-end write rule: `held` counts the edges already landing on
+ * the target (this write not counted — the writer's own existing edge is
+ * excluded at the call site); a write adding `adding` that would pass
+ * `max` is refused. `max: 1` is static exclusivity — distinct from
+ * `lease.exclusive`, which counts live leases, and from `allocates`,
+ * which counts claim slots.
+ */
+export function toCardinalityAdmission(
+  spec: CardinalitySpec,
+  held: number,
+  adding = 1,
+): { ok: boolean; reason?: string } {
+  if (spec.max !== undefined && held + adding > spec.max) {
+    return {
+      ok: false,
+      reason: `${held} edge(s) already land on the target — to_cardinality max is ${spec.max}`,
+    };
+  }
+  return { ok: true };
+}
+
+/**
+ * The phase entry to ready: every declared source `min` must hold — a
+ * node cannot leave draft with a required relation field empty. The same
+ * check a field write runs once the node is out of draft, applied over
+ * every cardinality-bounded relation.
+ */
+export function readyAdmission(pack: Pack, meta: ItemMeta): { ok: boolean; reason?: string } {
+  for (const rel of pack.relations ?? []) {
+    const spec = rel.cardinality;
+    if (spec?.min === undefined) continue;
+    const check = cardinalityAdmission(spec, relationRefs(meta, rel).length, true);
+    if (!check.ok) {
+      return { ok: false, reason: `relation '${rel.id}' field '${rel.field}': ${check.reason}` };
+    }
   }
   return { ok: true };
 }
@@ -831,6 +909,29 @@ export class Index {
       }
     }
     return { ok: true };
+  }
+
+  /**
+   * The edges landing on `target` through `rel` — the to_cardinality
+   * count a target-end write checks (TE-0296 / C9). `except` skips the
+   * writer's own node — rewriting an edge it already holds adds nothing.
+   * Cross-workspace refs land on their own workspace's graph; an
+   * unparseable ref is the validator's dangling-ref finding, not an edge.
+   */
+  edgesOn(rel: PackRelation, target: string, except?: string): number {
+    let n = 0;
+    for (const it of this.items.values()) {
+      if (it.meta.id === except) continue;
+      for (const ref of relationRefs(it.meta, rel)) {
+        try {
+          const p = parseItemRef(ref);
+          if (!p.workspace && p.id === target) n += 1;
+        } catch {
+          /* bad ref → validator finding, not an edge */
+        }
+      }
+    }
+    return n;
   }
 
   /** Ready items, best first: priority asc, then oldest created. */

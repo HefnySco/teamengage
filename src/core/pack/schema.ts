@@ -299,6 +299,19 @@ const RelationSpec = z.object({
    *  refuses match on a field that is not `array items: object` and on an
    *  instance field the relation does not declare. */
   match: z.record(z.unknown()).optional(),
+  /** the actor gate on edge writes (TE-0297 / C10): a field write that
+   *  adds a ref through the relation must pass `write`; a write that
+   *  drops one must pass `remove` (default: the write gate). Gates come
+   *  from the same GATES vocabulary transitions use and evaluate against
+   *  the same actor context — `holder*` gates read the node's claim.
+   *  Kernel-driven edge removal — a lease release on a terminal status,
+   *  a claim end freeing an allocation — needs no actor. */
+  access: z
+    .object({
+      write: z.enum(GATES),
+      remove: z.enum(GATES).optional(),
+    })
+    .optional(),
   /** a stored, state-bound, expiring hold on the target (TE-0295 / C8):
    *  the lease is its own file-per-key record at `paths` — `{target}`
    *  expands to the ref id — carrying {target, holder, machine, session,

@@ -1,5 +1,6 @@
 import { isStale } from "../model/claim.js";
 import { PACK, TIERS } from "../model/item.js";
+import { relationRefs } from "../model/refs.js";
 import { parseItemRef, parseTargetRef } from "../address/refs.js";
 import { targetsOverlap, type Roots } from "../claims/claims.js";
 import { depSatisfied, type Index } from "../index/index.js";
@@ -7,7 +8,7 @@ import { readdirSync, readFileSync, existsSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CONTEXT_MAX_LINES } from "../files/repo-context.js";
-import { KERNEL_PHASES } from "../pack/index.js";
+import { KERNEL_PHASES, phaseOf, type Pack } from "../pack/index.js";
 
 /** Plan-graph health check (DESIGN CR-0009). Feeds the human inbox + `te validate`. */
 
@@ -53,6 +54,7 @@ export type FindingKind =
   | "env"
   | "check"
   | "ops_probe"
+  | "cardinality"
   | "context_file"
   | "review_models"
   | "web_bundle"
@@ -107,6 +109,77 @@ export function webBundleStale(webDir: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Cardinality violations in the loaded graph (TE-0296 / C9): a write the
+ * kernel refuses locally can still arrive through a plans merge — the
+ * graph reports it, never rewrites it. Source end: a relation field
+ * holding more than `cardinality.max` is an error; holding less than
+ * `min` warns once the node is out of the draft phase (a draft may still
+ * carry an empty required field). Target end: more than
+ * `to_cardinality.max` edges landing on one node is an error naming the
+ * target and its holders.
+ */
+export function cardinalityFindings(pack: Pack, index: Index): Finding[] {
+  const out: Finding[] = [];
+  const draftPhase = KERNEL_PHASES[0];
+  for (const it of index.items.values()) {
+    for (const rel of pack.relations ?? []) {
+      const spec = rel.cardinality;
+      if (!spec) continue;
+      const n = relationRefs(it.meta, rel).length;
+      if (spec.max !== undefined && n > spec.max) {
+        out.push({
+          severity: "error",
+          kind: "cardinality",
+          item: it.meta.id,
+          path: it.path,
+          message: `${it.meta.id} field '${rel.field}' holds ${n} refs — '${rel.id}' cardinality max is ${spec.max}`,
+        });
+      } else if (spec.min !== undefined && n < spec.min && phaseOf(pack, it.meta.status) !== draftPhase) {
+        out.push({
+          severity: "warning",
+          kind: "cardinality",
+          item: it.meta.id,
+          path: it.path,
+          message: `${it.meta.id} field '${rel.field}' holds ${n} refs — '${rel.id}' cardinality min is ${spec.min}`,
+        });
+      }
+    }
+  }
+  for (const rel of pack.relations ?? []) {
+    const tmax = rel.to_cardinality?.max;
+    if (tmax === undefined) continue;
+    // the edges landing on each node — only local refs land here; a
+    // cross-workspace ref is that workspace's finding
+    const inbound = new Map<string, string[]>();
+    for (const it of index.items.values()) {
+      for (const ref of relationRefs(it.meta, rel)) {
+        let p;
+        try {
+          p = parseItemRef(ref);
+        } catch {
+          continue; // bad ref → dangling_ref finding, not an edge
+        }
+        if (p.workspace) continue;
+        const l = inbound.get(p.id) ?? [];
+        l.push(it.meta.id);
+        inbound.set(p.id, l);
+      }
+    }
+    for (const [target, holders] of inbound) {
+      if (holders.length > tmax) {
+        out.push({
+          severity: "error",
+          kind: "cardinality",
+          item: target,
+          message: `'${rel.id}' allows ${tmax} edge(s) on one target — ${holders.length} land on ${target} (${holders.join(", ")})`,
+        });
+      }
+    }
+  }
+  return out;
 }
 
 export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
@@ -231,6 +304,10 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
       }
     }
   }
+
+  // TE-0296 / C9: a cardinality violation arriving through sync — a
+  // finding, never a silent rewrite
+  for (const v of cardinalityFindings(PACK, index)) f(v);
 
   const claims = [...index.claims.values()].filter((c) => !c.conflicted);
   for (let i = 0; i < claims.length; i++) {

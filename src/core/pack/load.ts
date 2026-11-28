@@ -292,6 +292,13 @@ export function capacityOf(pack: Pack, meta: object): number {
   return 1;
 }
 
+/** The relations declared access-gated — relation plus its access spec (TE-0297 / C10). */
+export function accessRelations(pack: Pack): Array<{ relation: PackRelation; access: NonNullable<PackRelation["access"]> }> {
+  return (pack.relations ?? [])
+    .filter((r) => r.access !== undefined)
+    .map((r) => ({ relation: r, access: r.access! }));
+}
+
 /**
  * Where the pack lives. `TE_PACK_PATH` wins (tests, fixtures); then the
  * source layout (vitest runs from src/) and the built layout (the daemon

@@ -3,9 +3,19 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, it, expect } from "vitest";
 import YAML from "yaml";
-import { leaseRelations, loadPack, packCandidates, validatePack, type Pack } from "./load.js";
+import {
+  accessRelations,
+  leaseRelations,
+  loadPack,
+  packCandidates,
+  validatePack,
+  type Pack,
+} from "./load.js";
 import { metaRef, metaRefs, orderedFields, relationRefs } from "../model/refs.js";
 import type { ItemMeta } from "../model/item.js";
+import type { Claim } from "../model/claim.js";
+import { ForbiddenError } from "../model/errors.js";
+import { checkRelationAccess, type Actor, type TransitionCtx } from "../state/machine.js";
 import {
   Index,
   leaseAdmission,
@@ -364,6 +374,73 @@ describe("the ops pack (TE-0280)", () => {
       field: "nowhere",
     };
     expect(() => validatePack(badField, PACK_PATH)).toThrow(/expires on undeclared field 'nowhere'/);
+  });
+
+  it("locks declares access: {write: agent_or_human} (TE-0297)", () => {
+    const rel = pack.relations?.find((r) => r.id === "locks");
+    expect(rel?.access).toEqual({ write: "agent_or_human" });
+    expect(accessRelations(pack).map((a) => a.relation.id)).toEqual(["locks"]);
+  });
+
+  it("an add needs access.write; a drop needs access.remove — default the write gate (TE-0297)", () => {
+    const rel = pack.relations!.find((r) => r.id === "locks")!;
+    const ctx: TransitionCtx = { now: new Date().toISOString() };
+    const actor = (kind: Actor["kind"], session = kind): Actor => ({ kind, session, machine: "dt" });
+    const job = (target?: string) =>
+      ({ id: "JB-0001", type: "job", status: "running", ...(target ? { target } : {}) }) as unknown as ItemMeta;
+    // an add: the daemon is outside agent_or_human — refused; agent and human pass
+    expect(() => checkRelationAccess(rel, job(), job("cloud"), actor("daemon"), ctx)).toThrow(ForbiddenError);
+    expect(() => checkRelationAccess(rel, job(), job("cloud"), actor("agent", "a@dt#1"), ctx)).not.toThrow();
+    expect(() => checkRelationAccess(rel, job(), job("cloud"), actor("human"), ctx)).not.toThrow();
+    // a drop: remove defaults to the write gate — the daemon is refused again
+    expect(() => checkRelationAccess(rel, job("cloud"), job(), actor("daemon"), ctx)).toThrow(ForbiddenError);
+    expect(() => checkRelationAccess(rel, job("cloud"), job(), actor("agent", "a@dt#1"), ctx)).not.toThrow();
+    // a declared remove gate splits the directions — drops are daemon-only
+    const split = {
+      ...rel,
+      access: { write: "agent_or_human" as const, remove: "daemon" as const },
+    };
+    expect(() => checkRelationAccess(split, job("cloud"), job(), actor("agent", "a@dt#1"), ctx)).toThrow(ForbiddenError);
+    expect(() => checkRelationAccess(split, job("cloud"), job(), actor("daemon"), ctx)).not.toThrow();
+    // kernel-driven removal — a lease release, a claim end — passes no actor
+    expect(() => checkRelationAccess(split, job("cloud"), job(), null, ctx)).not.toThrow();
+  });
+
+  it("holder gates on a relation read the node's claim like transition gates (TE-0297)", () => {
+    const held = {
+      ...pack.relations!.find((r) => r.id === "locks")!,
+      access: { write: "holder" as const },
+    };
+    const claim = {
+      item: "JB-0001",
+      holder: "agent@dt#aa",
+      actor: "agent",
+      machine: "dt",
+      targets: [],
+      claimed_at: "2026-01-01",
+      last_seen: "2026-01-01",
+    } as Claim;
+    const ctx: TransitionCtx = { now: new Date().toISOString(), claim };
+    const job = (target?: string) =>
+      ({ id: "JB-0001", type: "job", status: "running", ...(target ? { target } : {}) }) as unknown as ItemMeta;
+    const holder = { kind: "agent", session: "agent@dt#aa", machine: "dt" } as Actor;
+    const intruder = { kind: "agent", session: "agent@dt#bb", machine: "dt" } as Actor;
+    // the holder writes; another agent is refused with the holder's name
+    expect(() => checkRelationAccess(held, job(), job("cloud"), holder, ctx)).not.toThrow();
+    expect(() => checkRelationAccess(held, job(), job("cloud"), intruder, ctx)).toThrow(/held by agent@dt#aa/);
+    // no claim on the node — the gate refuses like a transition's holder gate
+    expect(() => checkRelationAccess(held, job(), job("cloud"), holder, { now: ctx.now })).toThrow(/not claimed/);
+    // the human passes a holder gate while a claim exists — same as transitions
+    expect(
+      () => checkRelationAccess(held, job(), job("cloud"), { kind: "human", session: "human", machine: "dt" }, ctx),
+    ).not.toThrow();
+  });
+
+  it("validatePack refuses an access gate outside GATES (TE-0297)", () => {
+    const raw = YAML.parse(readFileSync(PACK_PATH, "utf8")) as Record<string, unknown>;
+    const rels = raw.relations as Array<Record<string, unknown>>;
+    rels.find((r) => r.id === "locks")!.access = { write: "nobody" };
+    expect(() => validatePack(raw, PACK_PATH)).toThrow(/access\.write/);
   });
 
   it("carries no '# GAP: gap-lease' comment (TE-0295)", () => {

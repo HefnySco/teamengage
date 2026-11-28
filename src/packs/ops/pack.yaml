@@ -99,6 +99,9 @@ relations:
       exclusive: true
       held_by: [running, waiting, failed]
       paths: ops/locks/{target}.yaml
+    # who writes the edge — a drop passes the same gate (remove defaults
+    # to write); a kernel release on a terminal job needs no actor
+    access: {write: agent_or_human}
   # a target names the machine its app lands on
   - id: target_machine
     field: machine
