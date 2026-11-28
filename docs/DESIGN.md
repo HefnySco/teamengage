@@ -1412,6 +1412,12 @@ a running child takes the stop-and-resume path:
   names each `M-NN` and the `ack` curl so the resumed session answers
   first, then continues its work. Each message lands `delivered` with
   `delivered_via: resume` (`dispatch_resume` event).
+- The delivery child runs as mode `mail` — a one-shot run, not an
+  attempt: its exit never books a failed run on the item (unlike a
+  dead-claim `resume` run, whose exit still counts). A resume spawn that
+  fails leaves the messages queued. The id reaches /proc rediscovery
+  through the child's `TE_MODE`, so an adopted mail orphan reaps the same
+  way.
 - Without a resume command or a conversation id the child is left alone
   and the message gets `delivery_problem: 'cannot deliver now — <reason>'`
   (`mail_blocked` event); it stays queued — a later reply delivery or a

@@ -169,7 +169,7 @@ export interface DiscoverReport {
   skipped: DiscoverSkipped[];
 }
 
-const SCAN_MODES = new Set(["work", "fix", "resume", "review", "takeover"]);
+const SCAN_MODES = new Set(["work", "fix", "resume", "review", "takeover", "mail"]);
 
 /**
  * TE-0219: read /proc for agent processes — a spawned child carries TE_ITEM,
@@ -742,6 +742,9 @@ export class Dispatcher {
           ).index.get(entry.id);
           if (
             entry.mode !== "review" &&
+            // TE-0289: a re-discovered mail child keeps TE_MODE=mail — its
+            // exit is one-shot delivery, never a failed run
+            entry.mode !== "mail" &&
             current &&
             (current.meta.attempts ?? 0) <= baseline &&
             (current.meta.status === "ready" || current.meta.status === "in_progress")
@@ -1022,7 +1025,6 @@ export class Dispatcher {
     // message to a child that is still running is the human's hand
     for (const entry of this.children.values()) {
       if (!entry.conversation && (entry.conversationTries ?? 0) < CONVERSATION_PROBE_MAX) {
-        entry.conversationTries = (entry.conversationTries ?? 0) + 1;
         void this.captureConversation(entry);
       }
     }
@@ -1118,6 +1120,9 @@ export class Dispatcher {
     if (entry.conversation) return entry.conversation;
     if (this.conversationProbing.has(entry.id)) return undefined;
     this.conversationProbing.add(entry.id);
+    // a try counts only when a probe actually starts — a tick that finds a
+    // probe still in flight spends nothing from the budget
+    entry.conversationTries = (entry.conversationTries ?? 0) + 1;
     try {
       const found = await this.probeConversation(entry);
       if (found && this.children.get(entry.id) === entry && !entry.conversation) {
@@ -1320,7 +1325,10 @@ export class Dispatcher {
     }
     // a stopAll/per-item stop during the wait removed the entry — no resume
     if (this.children.get(item) !== active) return;
-    active.mode = "resume";
+    // the delivery run is mode 'mail' — not 'resume': a dead-claim resume is
+    // a real work run whose exit books failures, a mail child is one-shot
+    // delivery and its exit never counts as a run on the item
+    active.mode = "mail";
     active.started_at = new Date().toISOString();
     const command = resumeCommand.replace(/\{conversation\}/g, conversation);
     const prompt = this.resumePrompt(list, active);
@@ -1329,7 +1337,7 @@ export class Dispatcher {
         .attempts ?? 0;
     this.emit("dispatch_resume", { id: item, pid: oldPid, messages: list.map((m) => m.id) });
     this.spawnChildProcess(
-      { id: item, mode: "resume", reasons: list.map((m) => `mail ${m.id} ${m.priority}`) },
+      { id: item, mode: "mail", reasons: list.map((m) => `mail ${m.id} ${m.priority}`) },
       active.role,
       { command, source: "run" },
       startAttempts,
@@ -1337,6 +1345,9 @@ export class Dispatcher {
       active.token,
       { prompt },
     );
+    // a failed spawn removed the entry and booked the role failure — the
+    // resume never ran, so the messages stay queued for the next try
+    if (this.children.get(item) !== active || active.child === undefined) return;
     const deliveredAt = new Date().toISOString();
     try {
       await this.wsr.store.enqueue(async () => {
@@ -1724,6 +1735,9 @@ export class Dispatcher {
             const endedInHandoff = (current?.meta.attempts ?? 0) > startAttempts;
             if (
               pick.mode !== "review" &&
+              // TE-0289: a mail child is one-shot delivery — its clean exit
+              // is the message answered, not a run that ended unsubmitted
+              pick.mode !== "mail" &&
               current &&
               !endedInHandoff &&
               (current.meta.status === "ready" || current.meta.status === "in_progress")

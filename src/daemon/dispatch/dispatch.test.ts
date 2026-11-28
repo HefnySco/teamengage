@@ -2298,6 +2298,8 @@ describe("urgent mail stops and resumes a dispatched child (TE-0289)", () => {
   const startMailFixture = async (opts: {
     resume?: boolean;
     wsExtra?: string;
+    /** the resume fake answers and exits 0 — the one-shot devin -r shape */
+    resumeExits?: boolean;
   }) => {
     const { startDaemon } = await import("../server/server.js");
     const { registerAgentRoutes } = await import("../../agent/http.js");
@@ -2340,7 +2342,7 @@ describe("urgent mail stops and resumes a dispatched child (TE-0289)", () => {
         'for mid in $(printf \'%s\' "$TE_PROMPT" | grep -o \'M-[0-9]*\' | sort -u); do',
         '  curl -sf -X POST "$BASE/agent/ack/$mid" -H "X-TE-Session: $TE_SESSION" -d \'{"reply":"resumed and acked"}\' || true',
         "done",
-        "exec sleep 60",
+        opts.resumeExits ? "exit 0" : "exec sleep 60",
       ].join("\n"),
       { mode: 0o755 },
     );
@@ -2430,10 +2432,10 @@ describe("urgent mail stops and resumes a dispatched child (TE-0289)", () => {
         priority: "urgent",
       });
       await fx.d.mailSweep();
-      await fx.waitFile(fx.resumeFile, "mode=resume");
+      await fx.waitFile(fx.resumeFile, "mode=mail");
 
       const resumed = fx.d.status().running[0];
-      expect(resumed.mode).toBe("resume");
+      expect(resumed.mode).toBe("mail");
       expect(resumed.pid).not.toBe(before.pid);
       expect(pidAlive(before.pid)).toBe(false);
       const out = readFileSync(fx.resumeFile, "utf8");
@@ -2458,7 +2460,7 @@ describe("urgent mail stops and resumes a dispatched child (TE-0289)", () => {
 
       await fx.ops.tell("WS-0001", "human", "hold the deploy", { priority: "urgent" });
       await fx.d.mailSweep();
-      await fx.waitFile(fx.resumeFile, "mode=resume");
+      await fx.waitFile(fx.resumeFile, "mode=mail");
 
       const after = fx.ops.index.get("WS-0001")!;
       expect(after.claim?.holder).toBe(claimBefore.holder);
@@ -2478,7 +2480,7 @@ describe("urgent mail stops and resumes a dispatched child (TE-0289)", () => {
       });
       await sleep(50); // let the message age past the 1ms config
       await fx.d.mailSweep();
-      await fx.waitFile(fx.resumeFile, "mode=resume");
+      await fx.waitFile(fx.resumeFile, "mode=mail");
 
       const stored = await fx.wsr.store.mailStore.get(msg.id);
       expect(stored?.delivered_via).toBe("resume");
@@ -2507,6 +2509,90 @@ describe("urgent mail stops and resumes a dispatched child (TE-0289)", () => {
       expect(events.filter((e) => e.kind === "dispatch_resume")).toHaveLength(0);
     } finally {
       await fx.cleanup();
+    }
+  });
+
+  it("a mail delivery child's clean exit counts no failed run — two messages never block the item", async () => {
+    const fx = await startMailFixture({ resume: true, resumeExits: true });
+    try {
+      const waitNoChildren = async () => {
+        const deadline = Date.now() + 8000;
+        while (fx.d.status().running.length > 0 && Date.now() < deadline) await sleep(50);
+      };
+      const waitClaimDead = async () => {
+        const deadline = Date.now() + 8000;
+        for (;;) {
+          const claim = fx.ops.index.get("WS-0001")?.claim;
+          if (claim && fx.ops.claimDead(claim)) return;
+          if (Date.now() > deadline) return;
+          await sleep(50);
+        }
+      };
+      const waitChild = async () => {
+        const deadline = Date.now() + 8000;
+        while (fx.d.status().running.length === 0 && Date.now() < deadline) await sleep(50);
+      };
+
+      // first urgent message: the work child stops, the one-shot mail child
+      // answers and exits 0 — that exit must not book a failed run
+      await fx.ops.tell("WS-0001", "human", "first message", { priority: "urgent" });
+      await fx.d.mailSweep();
+      await fx.waitFile(fx.resumeFile, "mode=mail");
+      await waitNoChildren();
+
+      // the mail child's exit closed its session — the claim is dead, so a
+      // tick re-picks the item in resume mode and spawns a fresh child
+      await waitClaimDead();
+      fx.d.tick();
+      await waitChild();
+      rmSync(fx.resumeFile, { force: true });
+
+      // second urgent message: a second mail child answers and exits 0 —
+      // before the fix this booked failure #2 and dispatch_blocked the item
+      await fx.ops.tell("WS-0001", "human", "second message", { priority: "urgent" });
+      await fx.d.mailSweep();
+      await fx.waitFile(fx.resumeFile, "mode=mail");
+      await waitNoChildren();
+      await waitClaimDead();
+
+      // not blocked: the next tick resumes the item's real work again
+      fx.d.tick();
+      await waitChild();
+      expect(fx.d.status().running).toHaveLength(1);
+      expect(fx.ops.index.get("WS-0001")!.meta.dispatch_blocked).toBeUndefined();
+    } finally {
+      await fx.cleanup();
+    }
+  });
+
+  it("a conversation probe already in flight spends no try", async () => {
+    // a fake devin that hangs — the 'devin list' probe it answers stays in
+    // flight while a second captureConversation call early-returns
+    const shimDir = mkdtempSync(join(tmpdir(), "te-devin-shim-"));
+    writeFileSync(join(shimDir, "devin"), "#!/usr/bin/env bash\nsleep 3\n", { mode: 0o755 });
+    const oldPath = process.env.PATH;
+    process.env.PATH = `${shimDir}:${oldPath}`;
+    try {
+      const wsr = await makeWs(`dispatch:\n  enabled: false\n`, []);
+      const d = dispatcher(wsr);
+      const entry: Parameters<Dispatcher["captureConversation"]>[0] = {
+        id: "WS-0001",
+        mode: "work",
+        role: "coder",
+        pid: 0,
+        started_at: new Date().toISOString(),
+        command: "devin -p --model swe-2-high --",
+      };
+      const first = d.captureConversation(entry);
+      await sleep(100);
+      const second = await d.captureConversation(entry);
+      expect(second).toBeUndefined();
+      // one started probe = one try; the in-flight early return spends nothing
+      expect(entry.conversationTries ?? 0).toBe(1);
+      await first;
+    } finally {
+      process.env.PATH = oldPath;
+      rmSync(shimDir, { recursive: true, force: true });
     }
   });
 });

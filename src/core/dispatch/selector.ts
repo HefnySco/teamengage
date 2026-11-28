@@ -4,7 +4,7 @@ import { tierRank, type Tier } from "../model/item.js";
 import { normalizeAgentName, sessionIdMatches } from "../model/session.js";
 import type { RunConfig } from "../model/workspace.js";
 
-export type Mode = "work" | "fix" | "resume" | "review" | "takeover";
+export type Mode = "work" | "fix" | "resume" | "review" | "takeover" | "mail";
 
 export interface RunItem {
   id: string;
