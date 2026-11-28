@@ -66,11 +66,26 @@ export function orderedFields(pack: Pack): string[] {
  * relation field that order is relation data (never sorted, never
  * deduped); which way a consumer walks it — forward or reverse — is the
  * consumer's choice.
+ *
+ * A ref may be stored bare or as an edge object `{to: <ref>, …}` — the
+ * instance-fields form (TE-0292 / C5), where `to` is the fixed ref key.
+ * Resolving `to` here means every consumer — blocks, rolls_up, pauses,
+ * acyclic, child — reads edge objects unchanged. Anything that is
+ * neither a string nor a `{to}` object passes through raw for the
+ * consumers' ref-parse guards to flag.
  */
 export function metaRefs(meta: ItemMeta, field: string): string[] {
   const v = (meta as unknown as Record<string, unknown>)[field];
   if (v === undefined || v === null) return [];
-  return (Array.isArray(v) ? v : [v]) as string[];
+  return (Array.isArray(v) ? v : [v]).map(edgeRef);
+}
+
+/** One stored ref entry → its ref id: a bare ref passes, an edge object resolves `to`. */
+function edgeRef(v: unknown): string {
+  if (v !== null && typeof v === "object" && typeof (v as { to?: unknown }).to === "string") {
+    return (v as { to: string }).to;
+  }
+  return v as string;
 }
 
 /** The ref a scalar relation field carries — absent → undefined. */

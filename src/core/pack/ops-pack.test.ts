@@ -4,8 +4,9 @@ import { fileURLToPath } from "node:url";
 import { describe, it, expect } from "vitest";
 import YAML from "yaml";
 import { loadPack, packCandidates, validatePack, type Pack } from "./load.js";
-import { metaRefs, orderedFields } from "../model/refs.js";
+import { metaRef, metaRefs, orderedFields } from "../model/refs.js";
 import type { ItemMeta } from "../model/item.js";
+import { Index, type IndexedItem } from "../index/index.js";
 import { JobState, JobStepState } from "../ops/job.js";
 import { StepKind } from "../ops/playbook.js";
 import { EDGE_KINDS } from "../ops/machine.js";
@@ -89,6 +90,118 @@ describe("the ops pack (TE-0280)", () => {
     const rels = raw.relations as Array<Record<string, unknown>>;
     rels.find((r) => r.id === "target_machine")!.ordered = true; // field: machine — a scalar ref
     expect(() => validatePack(raw, PACK_PATH)).toThrow(/ordered.*not a ref list/);
+  });
+
+  it("instance_of binds the playbook edge to a pinned sha256 (TE-0292)", () => {
+    const rel = pack.relations?.find((r) => r.instance_of);
+    expect(rel?.id).toBe("instance_of");
+    expect(rel?.instance_of).toBe(true);
+    expect(rel?.instance_fields?.sha256).toEqual({ kind: "string", pin: "sha256" });
+  });
+
+  it("metaRefs resolves {to, …} edge objects — scalar and list (TE-0292)", () => {
+    const meta = {
+      playbook: { to: "PB-0007", sha256: "a1b2" },
+      steps: [{ to: "ST-0001", note: "x" }, "ST-0002"],
+    } as unknown as ItemMeta;
+    expect(metaRef(meta, "playbook")).toBe("PB-0007");
+    expect(metaRefs(meta, "playbook")).toEqual(["PB-0007"]);
+    expect(metaRefs(meta, "steps")).toEqual(["ST-0001", "ST-0002"]);
+    expect(metaRefs(meta, "missing")).toEqual([]);
+  });
+
+  it("a relation consumer reads edge objects unchanged — the blocking edge (TE-0292)", () => {
+    // inject items directly: the teamengage pack's blocking edge is depends_on
+    const node = (meta: Record<string, unknown>): IndexedItem => ({
+      meta: meta as ItemMeta,
+      sections: [],
+      artifacts: [],
+      checks: [],
+      path: `items/GL/${meta.id}.md`,
+      blocked: false,
+      paused: false,
+      blocks: [],
+      children: [],
+      allocations: [],
+      found_here: [],
+      ready: false,
+      turn: "agent",
+    });
+    const idx = new Index("<no-plans>");
+    idx.items.set("GL-0001", node({ id: "GL-0001", type: "task", title: "a", status: "done" }));
+    idx.items.set(
+      "GL-0002",
+      node({ id: "GL-0002", type: "task", title: "b", status: "ready", depends_on: [{ to: "GL-0001", sha256: "a1b2" }] }),
+    );
+    idx.items.set(
+      "GL-0003",
+      node({ id: "GL-0003", type: "task", title: "c", status: "ready", depends_on: [{ to: "GL-0002" }] }),
+    );
+    idx.setClaim(null); // run derive
+    expect(idx.get("GL-0002")!.blocked).toBe(false); // the edge's `to` resolved → done dep satisfies
+    expect(idx.get("GL-0002")!.ready).toBe(true);
+    expect(idx.get("GL-0003")!.blocked).toBe(true); // GL-0002 is ready — not satisfied
+    expect(idx.get("GL-0001")!.blocks).toEqual(["GL-0002"]);
+  });
+
+  it("a relation consumer reads edge objects unchanged — the child edge (TE-0292)", () => {
+    const node = (meta: Record<string, unknown>): IndexedItem => ({
+      meta: meta as ItemMeta,
+      sections: [],
+      artifacts: [],
+      checks: [],
+      path: `items/TE/${meta.id}.md`,
+      blocked: false,
+      paused: false,
+      blocks: [],
+      children: [],
+      allocations: [],
+      found_here: [],
+      ready: false,
+      turn: "agent",
+    });
+    const idx = new Index("<no-plans>");
+    idx.items.set("TE-0001", node({ id: "TE-0001", type: "epic", title: "plan", status: "in_progress" }));
+    idx.items.set(
+      "GL-0004",
+      node({ id: "GL-0004", type: "task", title: "d", status: "ready", parent: { to: "TE-0001" } }),
+    );
+    idx.setClaim(null);
+    expect(idx.get("TE-0001")!.children).toEqual(["GL-0004"]); // the `to` resolves — the roll-up sees the part
+    expect(idx.get("TE-0001")!.plan_state).toBe("ready");
+  });
+
+  it("validatePack refuses a pin naming an undeclared pack field (TE-0292)", () => {
+    const raw = YAML.parse(readFileSync(PACK_PATH, "utf8")) as Record<string, unknown>;
+    const rels = raw.relations as Array<Record<string, unknown>>;
+    rels.find((r) => r.id === "instance_of")!.instance_fields = {
+      sha256: { kind: "string", pin: "nowhere" },
+    };
+    expect(() => validatePack(raw, PACK_PATH)).toThrow(/pins undeclared field 'nowhere'/);
+  });
+
+  it("validatePack refuses instance_fields on a non-ref field (TE-0292)", () => {
+    const raw = YAML.parse(readFileSync(PACK_PATH, "utf8")) as Record<string, unknown>;
+    const rels = raw.relations as Array<Record<string, unknown>>;
+    const rel = rels.find((r) => r.id === "target_machine")!;
+    rel.field = "title"; // a string field — not ref-carrying
+    rel.instance_fields = { note: { kind: "string" } };
+    expect(() => validatePack(raw, PACK_PATH)).toThrow(/instance_fields on non-ref field 'title'/);
+  });
+
+  it("validatePack refuses instance_of without exactly one pin instance field (TE-0292)", () => {
+    const raw = () =>
+      YAML.parse(readFileSync(PACK_PATH, "utf8")) as Record<string, unknown>;
+    const rels = (r: Record<string, unknown>) => r.relations as Array<Record<string, unknown>>;
+    const noPin = raw();
+    rels(noPin).find((r) => r.id === "instance_of")!.instance_fields = { note: { kind: "string" } };
+    expect(() => validatePack(noPin, PACK_PATH)).toThrow(/exactly one pin instance field/);
+    const twoPins = raw();
+    rels(twoPins).find((r) => r.id === "instance_of")!.instance_fields = {
+      sha256: { kind: "string", pin: "sha256" },
+      version: { kind: "string", pin: "version" },
+    };
+    expect(() => validatePack(twoPins, PACK_PATH)).toThrow(/exactly one pin instance field/);
   });
 
   it("keeps the step kinds and the machine edge kinds as field values", () => {

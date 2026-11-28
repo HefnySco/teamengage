@@ -285,29 +285,12 @@ const RelationSpec = z.object({
    *  names the target node's field holding the max concurrent allocations
    *  — config data on the node; a node without it admits one (exclusive). */
   allocates: z.object({ capacity: z.string().min(1) }).optional(),
-});
-
-const FieldSpec = z.object({
-  kind: z.enum([
-    "string",
-    "int",
-    "number",
-    "boolean",
-    "enum",
-    "array",
-    "object",
-    "ref",
-    "date",
-  ]),
-  optional: z.boolean().optional(),
-  values: z.array(z.string()).optional(),
-  /** enum whose members are the pack's own types or statuses */
-  values_ref: z.enum(["types", "statuses"]).optional(),
-  items: z.enum(["string", "ref", "object"]).optional(),
-  min: z.number().optional(),
-  max: z.number().optional(),
-  default: z.unknown().optional(),
-  note: z.string().optional(),
+  /** typed data on the edge (TE-0292 / C5): the field stores edge objects
+   *  `{to: <ref>, …}` instead of bare refs — `to` is the fixed ref key */
+  instance_fields: z.record(InstanceFieldSpec).optional(),
+  /** the edge binds the source to a fixed version of the target (TE-0292 /
+   *  C5) — needs exactly one `pin` instance field, captured at edge write */
+  instance_of: z.boolean().optional(),
 });
 
 const RecordSpec = z.object({

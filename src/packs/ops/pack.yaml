@@ -75,14 +75,17 @@ relations:
     to: [step]
     child: container
     ordered: true
-  # a job is an instance of its playbook
-  # GAP: gap-instance-of — the job pins the playbook's sha256
-  # (playbook_sha256; a rollback job also freezes step_specs): SE-0073
-  # `instance_of` with a fixed version, not a plain effect-none ref.
+  # a job is an instance of its playbook — instance_of binds the edge to
+  # a fixed version of the target: the sha256 pin copies the playbook's
+  # sha256 field onto the edge object at write time and never rewrites it;
+  # drift is the pin vs the playbook's current sha256 (OPS_PLAYBOOK_CHANGED)
   - id: instance_of
     field: playbook
     to: [playbook]
     effect: none
+    instance_of: true
+    instance_fields:
+      sha256: {kind: string, pin: sha256}
   # a live job holds its target — one live job per target
   # GAP: gap-lease — `allocates` covers only the exclusive capacity;
   # the lock is a LEASE keyed on live job state (running|waiting|failed),
@@ -240,6 +243,10 @@ fields:
   cwd:              {kind: string, optional: true}
   start:            {kind: enum, values: [human, agent], optional: true}
   min_tier:         {kind: enum, values: [light, standard, heavy], optional: true}
+  # the playbook document's content hash — the instance_of pin copies it
+  # onto the job's playbook edge at write time (the job-side copy the
+  # runtime stores today is playbook_sha256)
+  sha256:           {kind: string, optional: true}
 
 # Append-only record streams the ops nodes carry.
 records:
