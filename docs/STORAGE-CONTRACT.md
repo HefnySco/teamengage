@@ -138,15 +138,29 @@ Machine-local side — never in the plans repo, so a pull never carries it:
   refuses the mark on a record the kernel stores synced (event, log,
   review, handoff, decision, message, verify — and the ops pack's
   step_output, job_trans, note, all written under the plans dir). A
-  field may carry the same mark —
-  **declaration only today:** the store does not split field storage on
-  it yet; local field storage lands with the observed-state work (K2/K3).
+  field may carry the same mark — **declaration only today:** the store
+  does not split field storage on it yet. Observed values carry the
+  mark too — SC-15 makes them the first local-storage writers.
 - **SC-14 — fetch/pull before a shared-state mutation; `unsynced` marks
   the residue.** A mutation that takes shared state (claim, propose,
   target lock) fetches the plans repo first in `sync: manual`, pulls it
   in `sync: auto`. A reachable remote makes the conflict checks above run
   on fresh data; an unreachable one never blocks the write — the record
   is marked `unsynced` so the human sees what a pull will surface.
+- **SC-15 — an observed value carries its time; freshness is derived,
+  never stored.** A pack declares each observed value under `observed:`
+  with a `max_age`. The record holds `{value, observed_at, source}` and
+  nothing more — no `fresh` flag, no `expires_at`. Freshness is computed
+  from the Clock at read time: `fresh` while `now − observed_at ≤
+  max_age`, `stale` past it, `unknown` when there is no observation or
+  its timestamp does not parse. A stored timestamp is never rewritten to
+  keep a value looking fresh. An entry marked `local` (holder liveness)
+  persists under `~/.teamengage/observed/<workspace>/<name>/` — the
+  machine-local side of SC-07 — and never enters the plans repo; an
+  unmarked entry persists under `<plans>/.teamengage/observed/<name>/`.
+  The submit gate refuses a check result older than its declared
+  `verify` max_age, and a holder counts as away when its liveness
+  observation reports not-live or has itself gone stale.
 
 ## Compatibility with the current `.teamengage` layout
 

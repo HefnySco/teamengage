@@ -17,6 +17,7 @@ export {
   type PackTransition,
   type PackFrom,
   type PackRelation,
+  type ObservedSpec,
 } from "./schema.js";
 export {
   PackError,
@@ -24,8 +25,10 @@ export {
   capacityOf,
   conditionHolds,
   isLocalField,
+  isLocalObserved,
   isLocalRecord,
   leaseRelations,
+  observedSpec,
   expandFrom,
   expandTo,
   loadPack,

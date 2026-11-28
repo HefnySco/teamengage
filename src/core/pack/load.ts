@@ -12,7 +12,6 @@ import {
   type PackRelation,
   type PackTransition,
 } from "./schema.js";
-import { parseDuration } from "../model/workspace.js";
 
 /** The pack is missing, malformed or inconsistent — the daemon refuses to start. */
 export class PackError extends Error {}
@@ -72,12 +71,6 @@ export function observedSpec(pack: Pack, name: string) {
 /** Whether a declared observed value is machine-local (SC-13). */
 export function isLocalObserved(pack: Pack, name: string): boolean {
   return observedSpec(pack, name)?.local === true;
-}
-
-/** The declared max_age of an observed value in ms — undefined when undeclared. */
-export function observedMaxAgeMs(pack: Pack, name: string): number | undefined {
-  const s = observedSpec(pack, name);
-  return s ? parseDuration(s.max_age) : undefined;
 }
 
 /**
@@ -475,14 +468,9 @@ export function validatePack(raw: unknown, path: string): Pack {
     }
   }
 
-  // TE-0311 / K3: observed values — max_age must parse as a duration, and
-  // a synced record id takes no local mark for the same reason as records
+  // TE-0311 / K3: a synced record id takes no local mark on an observed
+  // value for the same reason as records — the store could not keep it
   for (const [oname, o] of Object.entries(pack.observed ?? {})) {
-    try {
-      parseDuration(o.max_age);
-    } catch {
-      fail(path, `observed '${oname}' has bad max_age '${o.max_age}' (expected e.g. 24h, 30m, 7d)`);
-    }
     if (o.local && (KERNEL_SYNCED_RECORDS as readonly string[]).includes(oname)) {
       fail(path, `observed '${oname}' is stored on the synced side — it cannot be marked local`);
     }

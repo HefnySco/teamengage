@@ -31,7 +31,8 @@ import { reconcile, checkRemoteClaims } from "../../src/daemon/sync/sync.js";
 import { transition, type Actor, type TransitionCtx } from "../../src/core/state/machine.js";
 import { ItemMeta } from "../../src/core/model/item.js";
 import type { Claim } from "../../src/core/model/claim.js";
-import { loadPack, packCandidates, isLocalRecord } from "../../src/core/pack/load.js";
+import { loadPack, packCandidates, isLocalRecord, isLocalObserved } from "../../src/core/pack/load.js";
+import { ObservedStore } from "../../src/core/observed/observed.js";
 import { KERNEL_SYNCED_RECORDS } from "../../src/core/pack/schema.js";
 import { leaseAdmission, leaseStateOf, type LeaseRecord } from "../../src/core/index/index.js";
 import { probePath } from "../../src/core/ops/probe.js";
@@ -610,5 +611,49 @@ describe("SC-14 — fetch/pull before a shared-state mutation; unsynced marks th
     const claim = claimFor("GL-0200", "desk", desk.session, NOW);
     await checkRemoteClaims(wsr, claim);
     expect(claim.unsynced).toBe(true);
+  });
+});
+
+describe("SC-15 — an observed value carries its time; freshness is derived, never stored", () => {
+  it("a local observed value persists under ~/.teamengage/observed, and its record holds no stored freshness", () => {
+    const local = teHome(home);
+    for (const name of ["teamengage", "ops"]) {
+      const pack = loadPack(
+        packCandidates(name).find((p) => p.endsWith(`packs/${name}/pack.yaml`))!,
+        name,
+      );
+      // a kernel-synced record id may not carry the local mark (loader refuses)
+      for (const id of KERNEL_SYNCED_RECORDS) {
+        expect(isLocalObserved(pack, id), `${name}:${id} must stay synced`).toBe(false);
+      }
+      // every declared entry resolves to its SC-07 side
+      const obs = new ObservedStore({ pack, workspace: "ws", plansDir: plans, home });
+      for (const id of Object.keys(pack.observed ?? {})) {
+        const dir = obs.dirFor(id);
+        if (isLocalObserved(pack, id)) {
+          expect(dir.startsWith(local), `${name}:${id} local dir is outside ~/.teamengage`).toBe(true);
+          expect(dir.startsWith(plans), `${name}:${id} local dir is inside the plans dir`).toBe(false);
+        } else {
+          expect(dir).toBe(join(plans, "observed", id));
+        }
+      }
+    }
+    // a real write lands outside the plans dir and the record holds
+    // {value, observed_at, source} — freshness stays derived
+    const pack = loadPack(
+      packCandidates("teamengage").find((p) => p.endsWith("packs/teamengage/pack.yaml"))!,
+      "teamengage",
+    );
+    const obs = new ObservedStore({ pack, workspace: "ws", plansDir: plans, home });
+    obs.put("holder_liveness", "devin@desk", true, "heartbeat");
+    const raw = JSON.parse(
+      readFileSync(join(local, "observed", "ws", "holder_liveness", "devin@desk.json"), "utf8"),
+    );
+    expect(raw.value).toBe(true);
+    expect(Date.parse(raw.observed_at)).not.toBeNaN();
+    expect(raw.source).toBe("heartbeat");
+    expect("fresh" in raw || "freshness" in raw || "expires_at" in raw).toBe(false);
+    expect(existsSync(join(plans, "observed", "holder_liveness"))).toBe(false);
+    rmSync(join(local, "observed"), { recursive: true, force: true });
   });
 });

@@ -453,7 +453,8 @@ const RecordSpec = z.object({
  */
 const ObservedSpec = z
   .object({
-    max_age: z.string().min(1),
+    /** a parseDuration string — the same shape workspace durations carry */
+    max_age: z.string().regex(/^\d+(?:\.\d+)?(ms|s|m|h|d)$/, "bad duration (expected e.g. 24h, 30m, 7d)"),
     /** machine-local observation (SC-13); refused on a KERNEL_SYNCED_RECORDS id */
     local: z.boolean().optional(),
     note: z.string().optional(),

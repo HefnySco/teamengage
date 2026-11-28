@@ -4926,11 +4926,12 @@ const ItemView = ({ id }) => {
       ${it.meta.ai_review.report && html`<details class="mt-1"><summary class="text-secondary">report — the reviewer's full notes</summary>
         <div class="md-view mt-1" dangerouslySetInnerHTML=${{ __html: markdownToHtml(it.meta.ai_review.report) }} /></details>`}
     </div>`}
-    ${(b.verify ?? []).length > 0 && html`<div class="alert ${b.verified?.ok ? "alert-success" : "alert-secondary"} py-2 px-2 small mb-2">
-      <b>${b.verified?.ok ? "✓ verified" : "checks"}</b>
-      <span class="text-secondary">— te verify results; every check passed at the recorded commit${b.verified?.ok ? "" : " (not all checks passed)"}</span>
+    ${(b.verify ?? []).length > 0 && html`<div class="alert ${b.verified?.ok && !b.verify_stale ? "alert-success" : b.verify_stale ? "alert-warning" : "alert-secondary"} py-2 px-2 small mb-2">
+      <b>${b.verified?.ok && !b.verify_stale ? "✓ verified" : "checks"}</b>
+      <span class="text-secondary">— te verify results; every check passed at the recorded commit${b.verified?.ok ? "" : " (not all checks passed)"}${b.verify_stale ? " · a result is stale — run te verify again" : ""}</span>
       ${(b.verify ?? []).map((r, i) => html`<div key=${i} class="mt-1 d-flex gap-2 align-items-baseline flex-wrap">
         <span class="badge text-bg-${r.passed ? "success" : "danger"}">${r.passed ? "✓" : "✗"} ${r.check}</span>
+        ${r.freshness === "stale" && html`<span class="badge text-bg-warning" title="the result is older than the check's max_age, or the repo moved past the recorded commit">stale</span>`}
         <span class="text-secondary">exit ${r.exit_code} @${(r.commit ?? "").slice(0, 8) || "?"} · by <b class=${whoCls(r.actor)}>${r.actor}</b> · ${ago(r.at)} ago</span>
       </div>`)}
     </div>`}

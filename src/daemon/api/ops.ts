@@ -34,6 +34,13 @@ import {
 } from "../../core/index/history.js";
 import { searchDocs, type SearchDoc, type SearchHit } from "../../core/index/search.js";
 import type { Clock } from "../../core/clock/clock.js";
+import {
+  freshness,
+  observedAgeMs,
+  observedMaxAgeMs,
+  type Freshness,
+} from "../../core/observed/observed.js";
+import { loadPack, observedSpec } from "../../core/pack/index.js";
 import { JobStore } from "../../core/ops/job.js";
 import { renderMermaid, type MermaidOpts } from "../../core/mermaid/mermaid.js";
 import { MAX_AI_BOUNCES, availableActions, type Actor } from "../../core/state/machine.js";
@@ -193,6 +200,13 @@ interface ChecksAndTouches {
   touches: Touch[];
 }
 const checkFileCache = new Map<string, ChecksAndTouches>();
+
+/**
+ * The loaded pack — the observed-value declarations (the verify result,
+ * holder liveness) and their max_age (TE-0311 / K3). Same convention as
+ * src/core/state/machine.ts: read once at module load.
+ */
+const PACK = loadPack();
 
 export class WorkspaceOps {
   /** the process clock — sweeps, gates and record stamps read it (TE-0310); defaults to the store's */
@@ -866,6 +880,9 @@ export class WorkspaceOps {
     }
     histAll.sort((a, b) => b.date.localeCompare(a.date) || compareIds(b.id, a.id));
     open_bugs.sort((a, b) => compareIds(b.id, a.id));
+    // TE-0311 / K3: the stored results decorated with derived freshness —
+    // the item page marks a stale result stale and shows its age
+    const verify = await this.verifyView(it);
 
     const wsName = this.wsr.ws.config.name;
     const referenced_by = [...this.index.items.values()]
@@ -904,7 +921,8 @@ export class WorkspaceOps {
       history_total: histAll.length,
       source,
       checks: (await this.checksOf(it)).checks,
-      verify: await this.verifyOf(it),
+      verify,
+      verify_stale: verify.some((r) => r.freshness !== "fresh") || undefined,
       verified: this.verifiedBadge(it),
       ops_jobs: this.opsJobsForItem(it),
       reviewUnblocks: this.wsr.ws.config.review_unblocks,
@@ -1403,6 +1421,50 @@ export class WorkspaceOps {
     const ok =
       checks.length > 0 && checks.every((c) => results.some((r) => r.check === c.name && r.passed));
     return { ok, results: [...latest.values()] };
+  }
+
+  /**
+   * The verify results as observed values (TE-0311 / K3): each stored
+   * result decorated with its derived freshness — `fresh` only while it
+   * names the repo's current HEAD and sits inside the pack's declared
+   * max_age — and its age for the item page. An unresolvable repo or a
+   * bad timestamp can never read `fresh`.
+   */
+  async verifyView(
+    it: IndexedItem,
+  ): Promise<Array<VerifyResult & { freshness: Freshness; age_ms?: number }>> {
+    const checks = this.checksSyncOf(it);
+    const maxAge = observedMaxAgeMs(PACK, "verify");
+    const firstRes = it.meta.targets[0]
+      ? parseTargetRef(it.meta.targets[0]).resource
+      : undefined;
+    // one HEAD read per check — the same resolution the submit gate uses
+    const heads = new Map<string, string | undefined>();
+    for (const check of checks) {
+      const resource = check.repo ?? firstRes;
+      const dir = resource
+        ? (it.claim?.paths?.[resource] ??
+          this.wsr.ws.resources.get(resource)?.path ??
+          this.repoDir(resource))
+        : undefined;
+      heads.set(
+        check.name,
+        dir && (await isRepo(dir)) ? await revParse(dir, "HEAD").catch(() => undefined) : undefined,
+      );
+    }
+    const now = this.clock.now();
+    return this.verifyOf(it).map((r) => {
+      const head = heads.get(r.check);
+      const fresh =
+        (maxAge === undefined ||
+          freshness({ observed_at: r.at }, maxAge, this.clock, now) === "fresh") &&
+        (head === undefined || r.commit === head);
+      return {
+        ...r,
+        freshness: fresh ? "fresh" : "stale",
+        age_ms: observedAgeMs({ observed_at: r.at }, this.clock, now),
+      };
+    });
   }
 
   /**
@@ -1936,6 +1998,20 @@ export class WorkspaceOps {
   }
 
   /**
+   * The holder's liveness observation (TE-0311 / K3): live only while the
+   * session's heartbeat reports live AND the observation is fresh under
+   * the effective max_age — the registry's idle bound, declared as
+   * holder_liveness in the pack. Computed from the Clock, never stored.
+   */
+  private holderLive(holder: string): boolean {
+    const obs = this.sessions.liveness(holder);
+    return (
+      obs?.value === true &&
+      freshness(obs, this.sessions.idleAfterMs, this.clock) === "fresh"
+    );
+  }
+
+  /**
    * The item's claim holder can't act from this daemon: the claim lives on
    * another machine, or its local session is no longer live. Human claims
    * never count — the human acts through any machine's UI.
@@ -1943,7 +2019,7 @@ export class WorkspaceOps {
   private holderAway(it: IndexedItem): boolean {
     const c = it.claim;
     if (!c || c.actor === "human") return false;
-    return c.machine !== this.wsr.store.machine || !this.sessions.isLive(c.holder);
+    return c.machine !== this.wsr.store.machine || !this.holderLive(c.holder);
   }
 
   /**
@@ -1954,7 +2030,7 @@ export class WorkspaceOps {
    */
   claimDead(c: Claim): boolean {
     return (
-      c.actor === "agent" && c.machine === this.wsr.store.machine && !this.sessions.isLive(c.holder)
+      c.actor === "agent" && c.machine === this.wsr.store.machine && !this.holderLive(c.holder)
     );
   }
 
@@ -2214,6 +2290,24 @@ export class WorkspaceOps {
           if (head && r.commit !== head) {
             throw new InvalidTransitionError(
               `submit: check '${check.name}' result is stale — it passed at ${r.commit.slice(0, 10) || "?"}, the repo is at ${head.slice(0, 10)} — run te verify again`,
+            );
+          }
+        }
+        // TE-0311 / K3: the result is an observed value — past the pack's
+        // declared max_age it is stale even at the same commit. The reason
+        // names the fault: age here, the commit above.
+        const maxAge = observedMaxAgeMs(PACK, "verify");
+        if (maxAge !== undefined) {
+          const t = Date.parse(r.at);
+          if (Number.isNaN(t)) {
+            throw new InvalidTransitionError(
+              `submit: check '${check.name}' result has no usable observation time — run te verify again`,
+            );
+          }
+          if (this.clock.now() - t > maxAge) {
+            const ageMin = Math.round((this.clock.now() - t) / 60_000);
+            throw new InvalidTransitionError(
+              `submit: check '${check.name}' result is stale — recorded ${ageMin}m ago (max_age ${observedSpec(PACK, "verify")!.max_age}) — run te verify again`,
             );
           }
         }

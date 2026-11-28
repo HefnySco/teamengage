@@ -2,6 +2,14 @@ import { randomBytes } from "node:crypto";
 import { normalizeAgentName, sessionIdMatches, type Session } from "../../core/model/session.js";
 import type { Claim } from "../../core/model/claim.js";
 import { SYSTEM_CLOCK, type Clock } from "../../core/clock/clock.js";
+import { loadPack } from "../../core/pack/index.js";
+import { observe, observedMaxAgeMs, type ObservedValue } from "../../core/observed/observed.js";
+
+/**
+ * The rules come from the loaded pack — same convention as
+ * src/core/state/machine.ts: read once at module load.
+ */
+const PACK = loadPack();
 
 /**
  * Session registry (DESIGN §3 Session, §6.2). `hello(agent)` mints
@@ -21,8 +29,10 @@ export class SessionRegistry {
   /**
    * Idle limit (TE-0165): a session with no pid whose last_seen is older than
    * this many ms is not live. A session with a pid keeps the pid rule only.
+   * The default is the pack's declared holder_liveness max_age (TE-0311);
+   * the workspace's session_idle_after still overrides it.
    */
-  idleAfterMs = 2 * 60 * 60_000;
+  idleAfterMs = observedMaxAgeMs(PACK, "holder_liveness") ?? 2 * 60 * 60_000;
   /** live-UI hook (GL-0329): fires on session start ("start") and end ("end"). */
   onChange?: (kind: "start" | "end", session: Session) => void;
 
@@ -74,6 +84,37 @@ export class SessionRegistry {
   }
 
   /**
+   * The session's liveness as an observed value (TE-0311 / K3): `value`
+   * is the liveness verdict, `observed_at` the heartbeat that carries it —
+   * the session's last_seen for a heartbeat session, the probe moment for
+   * a pid session (the probe runs at read time, so its observation is
+   * always fresh). Undefined when the session is not registered — nothing
+   * was ever observed. Freshness against the declared max_age
+   * (holder_liveness → idleAfterMs) is the caller's derivation, made
+   * through `freshness()` on the Clock.
+   */
+  liveness(id: string, now = this.clock.now()): ObservedValue<boolean> | undefined {
+    const s = this.sessions.get(id);
+    if (!s) return undefined;
+    if (s.pid !== undefined) {
+      const alive = pidAlive(s.pid);
+      if (!alive) {
+        this.sessions.delete(id);
+        this.mintedByDispatch.delete(id);
+      }
+      return observe(alive, this.clock.iso(), id);
+    }
+    if (now - Date.parse(s.last_seen) > this.idleAfterMs) {
+      // TE-0165: a curl session that never said bye is gone after the idle limit
+      this.sessions.delete(id);
+      this.mintedByDispatch.delete(id);
+      this.onChange?.("end", s);
+      return observe(false, s.last_seen, id);
+    }
+    return observe(true, s.last_seen, id);
+  }
+
+  /**
    * A session is live while it's registered AND its client process (when
    * known) still exists. `disconnect` marks a clean end of its MCP transport;
    * a crashed or killed IDE never says goodbye, so the pid probe catches it.
@@ -81,21 +122,7 @@ export class SessionRegistry {
    * the map are dead and rebindable on `hello`.
    */
   isLive(id: string, now = this.clock.now()): boolean {
-    const s = this.sessions.get(id);
-    if (!s) return false;
-    if (s.pid !== undefined && !pidAlive(s.pid)) {
-      this.sessions.delete(id);
-      this.mintedByDispatch.delete(id);
-      return false;
-    }
-    if (s.pid === undefined && now - Date.parse(s.last_seen) > this.idleAfterMs) {
-      // TE-0165: a curl session that never said bye is gone after the idle limit
-      this.sessions.delete(id);
-      this.mintedByDispatch.delete(id);
-      this.onChange?.("end", s);
-      return false;
-    }
-    return true;
+    return this.liveness(id, now)?.value === true;
   }
 
   /** Mark a session dead — its transport closed (or it was replaced). */

@@ -10,6 +10,7 @@ import { resolveWorkspace } from "../../core/config/config.js";
 import { startDaemon, type DaemonHandle } from "../server/server.js";
 import type { DaemonCtx } from "../server/context.js";
 import { SessionRegistry } from "../sessions/sessions.js";
+import { FakeClock } from "../../core/clock/clock.js";
 import { EventBus } from "./events.js";
 import { registerApiRoutes } from "./api.js";
 import { WorkspaceOps } from "./ops.js";
@@ -95,7 +96,7 @@ beforeAll(async () => {
     join(plans, "..", "ops", "plain.playbook.yaml"),
     `name: plain\nsteps:\n  - { id: a, kind: cmd, run: "true" }\n`,
   );
-  for (const id of ["WS-0005", "WS-0006", "WS-0007", "WS-0008", "WS-0009", "WS-0011"]) {
+  for (const id of ["WS-0005", "WS-0006", "WS-0007", "WS-0008", "WS-0009", "WS-0011", "WS-0015"]) {
     writeFileSync(join(plans, "items", "WS", `${id}.md`), mk(id, "true"));
   }
   // TE-0169: a check whose repo only a `repos:` glob provides (no resource)
@@ -160,6 +161,26 @@ describe("submit checks gate (GL-0349)", () => {
     newCommit(wt("WS-0006"));
     await expect(ops.submit("WS-0006", s, { what: "x", how: "y" })).rejects.toThrow(/chk-WS-0006.*stale/);
     expect(ops.item("WS-0006").meta.status).toBe("in_progress");
+  });
+
+  // TE-0311 / K3: the result is an observed value — past the pack's
+  // declared max_age (verify: 24h) it is stale even at the same commit,
+  // and the refusal names the age, not the commit
+  it("a result older than the declared max_age refuses the submit even at the same commit", async () => {
+    const clock = new FakeClock("2026-01-01T00:00:00Z");
+    const ops2 = new WorkspaceOps(ctx.workspaces.get("ws")!, ctx.sessions, undefined, home, clock);
+    const s = holder("gate-old");
+    await ops2.claim("WS-0015", s);
+    await ops2.verifyResult(
+      "WS-0015",
+      { check: "chk-WS-0015", exit_code: 0, passed: true, commit: head(wt("WS-0015")) },
+      s,
+    );
+    clock.advance(25 * 60 * 60_000);
+    await expect(ops2.submit("WS-0015", s, { what: "x", how: "y" })).rejects.toThrow(
+      /chk-WS-0015.*stale — recorded \d+m ago \(max_age 24h\)/,
+    );
+    expect(ops2.item("WS-0015").meta.status).toBe("in_progress");
   });
 
   // TE-0169: the staleness check resolves a check repo that only a

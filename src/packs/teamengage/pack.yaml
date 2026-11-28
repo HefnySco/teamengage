@@ -361,3 +361,19 @@ records:
   # the synced verify record keeps the result summary, its full log is local.
   - {id: verify_log, local: true, note: "full check output — ~/.teamengage/verify-logs/<ID>.log; the synced verify record keeps the summary"}
   - {id: transcript, local: true, note: "raw saved-chat exports — ~/.teamengage/transcripts/<ws>/<id>.jsonl.gz, machine-local"}
+
+# Observed values (TE-0311 / K3, SE-0073) — things the daemon saw at a
+# time: a check result, a heartbeat. Each entry names the value and its
+# max_age — how long the observation stays fresh; freshness itself
+# (fresh|stale|unknown) derives from the Clock at read time, never
+# stored. `local` marks it machine-local (SC-13): it lives under
+# ~/.teamengage/observed/<ws>/, never the plans repo — a synced record id
+# takes no local mark.
+observed:
+  # the stored te verify result (GL-0358) — fresh only while it names the
+  # repo HEAD and sits inside max_age; submit refuses a stale or unknown one
+  verify: {max_age: "24h", note: "te verify check results — verify/<ID>.yaml (synced record)"}
+  # the claim holder's heartbeat — the session last_seen. Local: a remote
+  # machine's copy says nothing about liveness here. session_idle_after
+  # tunes the effective bound; this is the declared default.
+  holder_liveness: {max_age: "2h", local: true, note: "claim holder heartbeat — session last_seen (daemon memory)"}
