@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import YAML from "yaml";
 import { writeFileAtomic } from "../store/atomic.js";
@@ -18,8 +17,8 @@ import { resourceRoots } from "../../core/config/config.js";
 import { ClaimRefusedError } from "../../core/model/errors.js";
 import type { Claim } from "../../core/model/claim.js";
 import type { WorkspaceRuntime } from "../server/context.js";
-import { listLockFiles, lockOrderKey, parseLockText, type LockFileEntry, type TargetLock } from "../../core/ops/lock.js";
-import { Job, OpsError, type JobState } from "../../core/ops/job.js";
+import { isLiveLockRecord, listLockFiles, lockOrderKey, parseLockText, type LockFileEntry, type TargetLock } from "../../core/ops/lock.js";
+import { OpsError } from "../../core/ops/job.js";
 import { hasRef, mirrorNotMounted, missingLocalRemotePath, repoMirrors } from "./mirror.js";
 
 /**
@@ -426,20 +425,6 @@ export async function syncStatus(wsr: WorkspaceRuntime): Promise<SyncStatus> {
   return { repo: { remote: hasRemote, ahead, behind, upstream }, unsyncedClaims, notPushed, pushed };
 }
 
-/** job statuses a lock stays live on — SC-09's held_by list for ops locks */
-const LIVE_LOCK_JOB: ReadonlySet<JobState> = new Set(["running", "waiting", "failed"]);
-
-/** the stored status of a lock's holder job, read from the synced job record */
-function lockJobStatus(plansDir: string, lock: TargetLock): JobState | undefined {
-  try {
-    const p = join(plansDir, "ops", "jobs", lock.machine, `${lock.job}.yaml`);
-    const parsed = Job.safeParse(YAML.parse(readFileSync(p, "utf8")));
-    return parsed.success ? parsed.data.status : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 /**
  * Post-pull reconciliation (SY-0002, SC-10): two machines can claim
  * overlapping targets — or take the same target lock — between syncs.
@@ -485,13 +470,14 @@ async function reconcileIn(
       }
     }
     // SC-10: two machines can take the same target lock between syncs —
-    // the per-machine paths merge cleanly, then the same earlier-wins
+    // the per-job paths merge cleanly, then the same earlier-wins
     // ordering decides: earlier ts wins, ties by machine then job. The
     // loser's record is marked conflicted — on its owning machine only
     // (SC-08); the other machine resolves the same winner when it pulls.
     const plansDir = wsr.ws.plansDir;
+    const locksDir = join(plansDir, "ops", "locks");
     const byTarget = new Map<string, LockFileEntry[]>();
-    for (const e of listLockFiles(join(plansDir, "ops", "locks"))) {
+    for (const e of listLockFiles(locksDir)) {
       const group = byTarget.get(e.lock.target) ?? [];
       group.push(e);
       byTarget.set(e.lock.target, group);
@@ -499,9 +485,7 @@ async function reconcileIn(
     for (const [target, entries] of byTarget) {
       // live leases only (SC-09): unmarked record + holder job on a live
       // status — a dead record cannot take the target
-      const live = entries.filter(
-        (e) => !e.lock.conflicted && LIVE_LOCK_JOB.has(lockJobStatus(plansDir, e.lock) as JobState),
-      );
+      const live = entries.filter((e) => isLiveLockRecord(locksDir, e.lock));
       if (live.length < 2) continue;
       const { winner, losers } = resolveEarlierWins(live.map((e) => e.lock), lockOrderKey);
       for (const e of live) {

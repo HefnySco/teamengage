@@ -293,11 +293,17 @@ describe("sync:auto — divergence and repair", () => {
 describe("sync:auto — ops locks", () => {
   it("a lock pushed on the other machine is pulled before the start", async () => {
     const { plansA, plansB, a } = await mkPair("lock");
-    // B writes a target lock and pushes
+    // B writes a target lock and pushes — with its holder's live job record,
+    // which is what makes the lease live (SC-09)
     mkdirSync(join(plansB, "ops", "locks"), { recursive: true });
     writeFileSync(
       join(plansB, "ops", "locks", "rpi5.yaml"),
       "target: rpi5\njob: j-1\nmachine: machine-b\nts: 2026-01-01T00:00:00Z\n",
+    );
+    mkdirSync(join(plansB, "ops", "jobs", "machine-b"), { recursive: true });
+    writeFileSync(
+      join(plansB, "ops", "jobs", "machine-b", "j-1.yaml"),
+      "id: j-1\nmachine: machine-b\nplaybook: deploy\nplaybook_sha256: x\nstatus: running\nstarted: {ts: 2026-01-01T00:00:00Z, by: t}\nsteps: []\n",
     );
     pushAll(plansB, "lock rpi5");
 

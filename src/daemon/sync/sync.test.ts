@@ -322,12 +322,12 @@ describe("two-machine integration (SY-0003)", () => {
     }
     const jobsC = new JobStore(join(home, "e"), plansC, "machine-c");
     const jobsD = new JobStore(join(home, "f"), plansD, "machine-d");
-    // C and D each take the same target lock while offline — per-machine
+    // C and D each take the same target lock while offline — per-job
     // paths, so no two takes ever share one file
     const jc = await jobsC.start(pb, { by: "tester" });
     const jd = await jobsD.start(pb, { by: "tester" });
-    expect(existsSync(join(plansC, "ops", "locks", "rpi5", "machine-c.yaml"))).toBe(true);
-    expect(existsSync(join(plansD, "ops", "locks", "rpi5", "machine-d.yaml"))).toBe(true);
+    expect(existsSync(join(plansC, "ops", "locks", "rpi5", `${jc.id}.yaml`))).toBe(true);
+    expect(existsSync(join(plansD, "ops", "locks", "rpi5", `${jd.id}.yaml`))).toBe(true);
     for (const dir of [plansC, plansD]) {
       execFileSync("git", ["add", "-A"], { cwd: dir });
       execFileSync("git", ["commit", "-m", "lock rpi5"], { cwd: dir });
@@ -341,9 +341,9 @@ describe("two-machine integration (SY-0003)", () => {
     expect(tryGit(["merge", "origin/main"], plansD).ok).toBe(true);
     // reconcile on D: D's own take is the later one — marked conflicted, not deleted
     await reconcile(wsrD);
-    const dLock = parseLockText(readFileSync(join(plansD, "ops", "locks", "rpi5", "machine-d.yaml"), "utf8"))!;
+    const dLock = parseLockText(readFileSync(join(plansD, "ops", "locks", "rpi5", `${jd.id}.yaml`), "utf8"))!;
     expect(dLock.conflicted).toBe(true);
-    const cLock = parseLockText(readFileSync(join(plansD, "ops", "locks", "rpi5", "machine-c.yaml"), "utf8"))!;
+    const cLock = parseLockText(readFileSync(join(plansD, "ops", "locks", "rpi5", `${jc.id}.yaml`), "utf8"))!;
     expect(cLock.conflicted).toBeUndefined();
     // C's earlier take is the effective lock on D
     expect(readLockFile(join(plansD, "ops", "locks"), "rpi5")?.job).toBe(jc.id);
@@ -358,8 +358,8 @@ describe("two-machine integration (SY-0003)", () => {
     tryGit(["fetch"], plansC);
     expect(tryGit(["merge", "origin/main"], plansC).ok).toBe(true);
     await reconcile(wsrC); // stable — the winner marks nothing
-    expect(parseLockText(readFileSync(join(plansC, "ops", "locks", "rpi5", "machine-c.yaml"), "utf8"))?.conflicted).toBeUndefined();
-    expect(parseLockText(readFileSync(join(plansC, "ops", "locks", "rpi5", "machine-d.yaml"), "utf8"))?.conflicted).toBe(true);
+    expect(parseLockText(readFileSync(join(plansC, "ops", "locks", "rpi5", `${jc.id}.yaml`), "utf8"))?.conflicted).toBeUndefined();
+    expect(parseLockText(readFileSync(join(plansC, "ops", "locks", "rpi5", `${jd.id}.yaml`), "utf8"))?.conflicted).toBe(true);
     expect(readLockFile(join(plansC, "ops", "locks"), "rpi5")?.job).toBe(jc.id);
   });
 

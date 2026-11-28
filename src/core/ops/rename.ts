@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { kebab, loadMachines } from "./machine.js";
+import { parseLockText } from "./lock.js";
 import { teHome } from "../config/config.js";
 import { ValidationError } from "../model/errors.js";
 
@@ -15,8 +16,9 @@ import { ValidationError } from "../model/errors.js";
  *   5. <plansDir>/ops/{jobs,events}/<old> — runner-keyed dirs renamed,
  *      job ids `old-NNNN` and `machine:` fields rewritten inside;
  *   6. <plansDir>/ops/locks — `machine:` and `job:` fields in every record
- *      (per-machine <target>/<machine>.yaml and legacy <target>.yaml), and
- *      the <old>.yaml file names renamed.
+ *      (per-job <target>/<machine>-NNNN.yaml, plus the older
+ *      <target>/<machine>.yaml and <target>.yaml layouts), and the file
+ *      names carrying the old machine renamed.
  * Prose (rules text, file bodies, note blocks) is left alone — mentions
  * in notes are history, not references.
  */
@@ -216,7 +218,10 @@ export function renameMachine(
     }
 
     // 6 — locks: the machine: and job: fields inside name the runner; the
-    // per-machine <target>/<old>.yaml file name carries it too (SC-10)
+    // file name carries it too — per-job <old>-NNNN.yaml (SC-10) and the
+    // older per-machine <old>.yaml. A name moves only when the record
+    // inside belongs to the old machine — a `dt-extra` job id must not
+    // move when `dt` is renamed.
     const locksDir = join(plansDir, "ops", "locks");
     if (existsSync(locksDir)) {
       const lockRules = [
@@ -231,10 +236,14 @@ export function renameMachine(
         const dir = join(locksDir, ent.name);
         for (const f of readdirSync(dir).filter((x) => x.endsWith(".yaml"))) {
           const file = join(dir, f);
+          const owned = parseLockText(readFileSync(file, "utf8"))?.machine === o;
           sweepFile(file, lockRules, false, report.edited);
-          if (f === `${o}.yaml`) {
-            renameSync(file, join(dir, `${n}.yaml`));
-            report.renamed.push({ from: `ops/locks/${ent.name}/${f}`, to: `ops/locks/${ent.name}/${n}.yaml` });
+          if (!owned) continue;
+          const newName =
+            f === `${o}.yaml` ? `${n}.yaml` : f.startsWith(`${o}-`) ? `${n}-${f.slice(o.length + 1)}` : undefined;
+          if (newName) {
+            renameSync(file, join(dir, newName));
+            report.renamed.push({ from: `ops/locks/${ent.name}/${f}`, to: `ops/locks/${ent.name}/${newName}` });
           }
         }
       }

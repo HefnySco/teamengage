@@ -31,7 +31,7 @@ human's remotes carry it (`te sync`, or pull-before/push-after in
 | claim                   | `.teamengage/claims/<ID>.yaml`                                 | transition effects `write_claim`/`delete_claim`       | file-per-key; earlier `claimed_at` wins, loser marked `conflicted`                                          | SC-04, SC-06        |
 | decision                | `.teamengage/decisions/<ID>.md`                                | transition effects                                    | file-per-key; remote-aware id allocation                                                                    | SC-04               |
 | ops job                 | `.teamengage/ops/jobs/<machine>/<id>.yaml`                     | `JobStore` — `checkOwn` makes a foreign job read-only | per-machine folder, no merge; the job id carries the machine name                                           | SC-01               |
-| ops target lock (lease) | `.teamengage/ops/locks/<target>/<machine>.yaml`                | job start; terminal states release                    | file-per-(target, machine); a live exclusive lease refuses a second write; fetch-before-lock refuses a synced remote lock; a post-pull double take resolves to the earlier `ts` | SC-01, SC-04, SC-09, SC-10 |
+| ops target lock (lease) | `.teamengage/ops/locks/<target>/<job>.yaml`                    | job start; terminal states release                    | file-per-(target, job); a live exclusive lease refuses a second write; fetch-before-lock refuses a synced remote lock; a post-pull double take resolves to the earlier `ts` | SC-01, SC-04, SC-09, SC-10 |
 | verify result           | `.teamengage/verify/<ID>.yaml`                                 | `recordVerify`                                        | file-per-key; latest result per `(check, actor)` wins                                                       | SC-04               |
 | lesson                  | `.teamengage/lessons/<domain>.md`                              | `lesson` call                                         | appended lines, `lessons_max` cap                                                                           | SC-02               |
 | machine ledger          | `machines/<id>.machine.trans.md`                               | `appendTrans`                                         | merge=union                                                                                                 | SC-02               |
@@ -59,9 +59,10 @@ Machine-local side — never in the plans repo, so a pull never carries it:
 - **SC-01 — one writer per machine path.** Every stream a machine appends
   to lives under a path no other machine writes: `events/<machine>/`,
   `messages/<machine>.jsonl`, `ops/jobs/<machine>/`,
-  `ops/locks/<target>/<machine>.yaml`. A record file another
-  machine owns is read-only here — `JobStore.checkOwn` refuses its
-  mutation. Single-writer paths are why the streams below merge cleanly.
+  `ops/locks/<target>/<job>.yaml` — the job id carries the machine name.
+  A record file another machine owns is read-only here —
+  `JobStore.checkOwn` refuses its mutation. Single-writer paths are why
+  the streams below merge cleanly.
 - **SC-02 — append-only records merge by `at`.** The merged read of the
   per-machine event streams orders by `ts`, ties by `machine` then `seq`
   — identical on every machine, whatever order the lines were written or
@@ -73,7 +74,7 @@ Machine-local side — never in the plans repo, so a pull never carries it:
   newer of that state's own timestamp. Line or file order never decides.
 - **SC-04 — mutable keyed state is file-per-key.** One file per key —
   `claims/<ID>.yaml`, `decisions/<ID>.md`, `verify/<ID>.yaml`,
-  `ops/locks/<target>/<machine>.yaml`, one artifact per name — so a git
+  `ops/locks/<target>/<job>.yaml`, one artifact per name — so a git
   merge never merges two records into one file.
 - **SC-05 — keyed writes are compare-and-swap.** A write to a versioned
   record names the version it read (`meta.version`); a stale expected
@@ -103,19 +104,23 @@ Machine-local side — never in the plans repo, so a pull never carries it:
   that holds it is in a live status (`running`, `waiting`, `failed`), and
   `conflicted` is not set. A second lease write on a live target is
   refused (`OPS_TARGET_BUSY`-style); a synced earlier lease is
-  authoritative through fetch-before-lock (SC-14). A record written
-  before the per-machine layout — `ops/locks/<target>.yaml` — still
-  loads; a `conflicted` record is dead state and a live take never
-  blocks on it.
+  authoritative through fetch-before-lock (SC-14). Records written in
+  the older layouts — `ops/locks/<target>.yaml` and
+  `ops/locks/<target>/<machine>.yaml` — still load; a `conflicted`
+  record is dead state and a live take never blocks on it.
 - **SC-10 — a double lease across a sync gap goes to the earlier `ts`.**
   Two machines that take the same target lock while offline write
-  different paths (`ops/locks/<target>/<machine>.yaml`), so the pull
-  merges clean. `reconcile()` then resolves the pair like claims: the
-  earlier `ts` wins, ties break on `machine` then `job`; every own-machine
-  loser is marked `conflicted: true` in place — never deleted, never a
-  foreign machine's file (SC-08). The loser's job stops at a human gate:
-  its next step and its resume are refused while the mark stands; a
-  terminal transition releases the dead record.
+  different paths (`ops/locks/<target>/<job>.yaml` — one record per job
+  take), so the pull merges clean. `reconcile()` then resolves the pair
+  like claims: the earlier `ts` wins, ties break on `machine` then `job`;
+  every own-machine loser is marked `conflicted: true` in place — never
+  deleted, never a foreign machine's file (SC-08). The loser's job stops
+  at a human gate: its next step and its resume are refused while a live
+  rival record holds the target. The mark is durable — a later take on
+  the losing machine writes its own file and cannot overwrite it — and
+  it clears when no live rival remains: the human aborts the loser, or
+  releases the winning lock and the loser holds the target again on its
+  next step. A terminal transition releases the dead record.
 - **SC-11 — synced append-only and store-regenerated files merge by
   union.** The plans repo's `.gitattributes` carries merge=union for
   `.teamengage/**/*.jsonl`, `.teamengage/items/**/*.md` and

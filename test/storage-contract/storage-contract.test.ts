@@ -16,7 +16,7 @@ import { EventLog, readAllEvents, eventFilePath } from "../../src/core/events/lo
 import { MailStore } from "../../src/daemon/store/mail.js";
 import { resolveDoubleClaim, claimToYaml, parseClaimFile } from "../../src/core/claims/claims.js";
 import {
-  machineLockPath,
+  jobLockPath,
   writeLockFile,
   readLockFile,
   readLockFiles,
@@ -234,14 +234,29 @@ describe("SC-04 — mutable keyed state is file-per-key", () => {
     const vf = YAML.parse(readFileSync(verifyPath, "utf8")) as { results: { check: string }[] };
     expect(vf.results.map((r) => r.check)).toEqual(["parity"]);
 
-    // a lease record lands at ops/locks/<target>/<machine>.yaml — one file
-    // per (target, machine), so two machines never share a path (SC-10)
+    // a lease record lands at ops/locks/<target>/<job>.yaml — one file
+    // per (target, job), so two takes never share a path (SC-10)
     const locksDir = join(plans, "ops", "locks");
     const lock: TargetLock = { target: "rpi5", job: "desk-0001", machine: "desk", ts: NOW };
     const lockPath = writeLockFile(locksDir, lock);
-    expect(lockPath).toBe(machineLockPath(locksDir, "rpi5", "desk"));
+    expect(lockPath).toBe(jobLockPath(locksDir, "rpi5", "desk-0001"));
+    // the holder's live job record is what makes the lease live (SC-09)
+    const jobsDir = join(plans, "ops", "jobs", "desk");
+    mkdirSync(jobsDir, { recursive: true });
+    writeFileSync(
+      join(jobsDir, "desk-0001.yaml"),
+      YAML.stringify({
+        id: "desk-0001",
+        machine: "desk",
+        playbook: "deploy",
+        playbook_sha256: "x",
+        status: "running",
+        started: { ts: NOW, by: "t" },
+        steps: [],
+      }),
+    );
     expect(readLockFile(locksDir, "rpi5")).toEqual(lock);
-    expect(machineLockPath(locksDir, "other", "desk")).not.toBe(lockPath);
+    expect(jobLockPath(locksDir, "other", "desk-0001")).not.toBe(lockPath);
     expect(removeLockFile(locksDir, "rpi5")).toBe(lockPath);
   });
 });
@@ -389,7 +404,7 @@ describe("SC-10 — a double lease across a sync gap goes to the earlier ts", ()
     const locksDir = join(plans, "ops", "locks");
     mkdirSync(join(root, "ops"), { recursive: true });
     writeFileSync(join(root, "ops", "deploy.playbook.yaml"), YAML.stringify(pb("cloud")));
-    // desk takes the lock for real — it lands at <target>/desk.yaml
+    // desk takes the lock for real — it lands at <target>/<job>.yaml
     const jobs = new JobStore(root, plans, "desk");
     const mine = await jobs.start(pb("cloud"), { by: "tester" });
     // a pull then lands lap's earlier take — same target, its own path
@@ -401,7 +416,7 @@ describe("SC-10 — a double lease across a sync gap goes to the earlier ts", ()
     // lap's earlier ts wins; desk's own record is marked — never deleted
     const mineEntry = readLockFiles(locksDir, "cloud").find((e) => e.lock.job === mine.id)!;
     expect(mineEntry.lock.conflicted).toBe(true);
-    expect(mineEntry.path).toBe(machineLockPath(locksDir, "cloud", "desk"));
+    expect(mineEntry.path).toBe(jobLockPath(locksDir, "cloud", mine.id));
     // lap's record is untouched — a lock another machine owns is never rewritten (SC-08)
     const lapEntry = readLockFiles(locksDir, "cloud").find((e) => e.lock.job === "lap-0001")!;
     expect(lapEntry.lock.conflicted).toBeUndefined();
@@ -418,6 +433,53 @@ describe("SC-10 — a double lease across a sync gap goes to the earlier ts", ()
     await jobs.abort(mine, "human");
     expect(readLockFiles(locksDir, "cloud").map((e) => e.lock.job)).toEqual(["lap-0001"]);
     expect(readLockFile(locksDir, "cloud")?.job).toBe("lap-0001");
+  });
+
+  it("a later take on the losing machine cannot erase the mark; with no live rival left it clears", async () => {
+    const locksDir = join(plans, "ops", "locks");
+    mkdirSync(join(root, "ops"), { recursive: true });
+    writeFileSync(join(root, "ops", "deploy.playbook.yaml"), YAML.stringify(pb("cloud2")));
+    // desk's job loses to lap's earlier take after a pull
+    const jobs = new JobStore(root, plans, "desk");
+    const loser = await jobs.start(pb("cloud2"), { by: "tester" });
+    jobFile("lap", "lap-0001");
+    writeLockFile(locksDir, { target: "cloud2", job: "lap-0001", machine: "lap", ts: "2000-01-01T00:00:00Z" });
+    await reconcile(wsr);
+    await expect(jobs.stepResult(loser, pb("cloud2"), "s1", { exit_code: 0 }, "tester")).rejects.toThrow(
+      /lost the lock/,
+    );
+
+    // the human releases the winning lock on lap — lap's record is gone after a sync
+    removeLockFile(locksDir, "cloud2", "lap-0001");
+    // a NEW job on the losing machine takes the target — its record is a
+    // different file, so the loser's mark is never overwritten
+    const fresh = await jobs.start(pb("cloud2"), { by: "tester" });
+    expect(fresh.id).not.toBe(loser.id);
+    const loserEntry = readLockFiles(locksDir, "cloud2").find((e) => e.lock.job === loser.id)!;
+    expect(loserEntry.lock.conflicted).toBe(true);
+    // the old loser stays gated — now by the fresh job's live record
+    await expect(jobs.stepResult(loser, pb("cloud2"), "s1", { exit_code: 0 }, "tester")).rejects.toThrow(
+      /lost the lock/,
+    );
+
+    // the fresh job finishes and releases — no live rival remains
+    await jobs.stepResult(fresh, pb("cloud2"), "s1", { exit_code: 0 }, "tester");
+    // the loser's next step clears the mark and proceeds — it holds the target again
+    const done = await jobs.stepResult(loser, pb("cloud2"), "s1", { exit_code: 0 }, "tester");
+    expect(done.status).toBe("succeeded");
+    expect(readLockFiles(locksDir, "cloud2")).toHaveLength(0);
+  });
+
+  it("a stale record with an earlier ts is not the effective lock — the holder's job decides", async () => {
+    const locksDir = join(plans, "ops", "locks");
+    // a dead job's record beside a live later take
+    jobFile("desk", "desk-0040", "succeeded");
+    writeLockFile(locksDir, { target: "gone", job: "desk-0040", machine: "desk", ts: "2000-01-01T00:00:00Z" });
+    jobFile("lap", "lap-0002");
+    const live: TargetLock = { target: "gone", job: "lap-0002", machine: "lap", ts: NOW };
+    writeLockFile(locksDir, live);
+    // the earlier record is stale — the live take is the effective lock
+    expect(readLockFile(locksDir, "gone")?.job).toBe("lap-0002");
   });
 
   it("a lock written in the old single-file layout still loads and still refuses a second taker", async () => {

@@ -5,7 +5,7 @@ import YAML from "yaml";
 import { z } from "zod";
 import { TeError, ValidationError } from "../model/errors.js";
 import { EventLog } from "../events/log.js";
-import { readLockFiles, removeLockFile, writeLockFile } from "./lock.js";
+import { LIVE_LOCK_JOB, readLockFiles, removeLockFile, writeLockFile } from "./lock.js";
 import { kebab } from "./machine.js";
 import { PlaybookStep, type Playbook } from "./playbook.js";
 import { appendTrans, transFile } from "./trans.js";
@@ -247,6 +247,22 @@ export class JobStore {
     }
   }
 
+  /**
+   * Remove dead lock records this machine owns on a target — a per-job
+   * path means a new take no longer reuses an old record's file, so dead
+   * records (holder job finished or missing) are swept here. A record
+   * another machine owns, or one whose holder job is still live — a
+   * gated loser counts — is never touched (SC-08).
+   */
+  private sweepDeadLocks(target: string): void {
+    for (const e of readLockFiles(this.locksDir(), target)) {
+      if (e.lock.machine !== this.machine) continue;
+      if (LIVE_LOCK_JOB.has(this.jobStatus(e.lock.machine, e.lock.job) ?? "")) continue;
+      unlinkSync(e.path);
+      this.onFileWrite?.(e.path, null);
+    }
+  }
+
   /** terminal states release the target lock; failed keeps it (resume or abort later) */
   private releaseLock(job: Job): void {
     if (!job.target) return;
@@ -294,18 +310,34 @@ export class JobStore {
   /**
    * SC-10: a lock this job lost to an earlier take (marked `conflicted`
    * by the post-pull reconcile) gates every next step — the human decides:
-   * abort this job or release the winning lock.
+   * abort this job, or release the winning lock and run the step again.
+   * When no live rival record remains, the mark clears itself: the record
+   * is this machine's own (SC-08), so the job holds the target again.
    */
   private checkLockLost(job: Job): void {
     if (!job.target) return;
     const entries = readLockFiles(this.locksDir(), job.target);
-    const mine = entries.find((e) => e.lock.job === job.id)?.lock;
-    if (!mine?.conflicted) return;
-    const winner = entries.find((e) => !e.lock.conflicted && e.lock.job !== job.id)?.lock;
-    throw new OpsError(
-      "OPS_STATE",
-      `job ${job.id} lost the lock on ${job.target}${winner ? ` to ${winner.job} on ${winner.machine}` : ""} — the human decides: abort it or release the winning lock`,
-    );
+    const mine = entries.find((e) => e.lock.job === job.id);
+    if (!mine?.lock.conflicted) return;
+    const rival = entries.find(
+      (e) =>
+        e.lock.job !== job.id &&
+        !e.lock.conflicted &&
+        LIVE_LOCK_JOB.has(this.jobStatus(e.lock.machine, e.lock.job) ?? ""),
+    )?.lock;
+    if (rival) {
+      throw new OpsError(
+        "OPS_STATE",
+        `job ${job.id} lost the lock on ${job.target} to ${rival.job} on ${rival.machine} — the human decides: abort it, or release the winning lock and run the step again`,
+      );
+    }
+    const { conflicted: _conflicted, ...unmarked } = mine.lock;
+    const p = writeLockFile(this.locksDir(), unmarked);
+    if (mine.path !== p) {
+      unlinkSync(mine.path);
+      this.onFileWrite?.(mine.path, null);
+    }
+    this.onFileWrite?.(p, YAML.stringify(unmarked));
   }
 
   /** guards shared by every step mutation: live job, unchanged playbook, cursor step */
@@ -413,7 +445,7 @@ export class JobStore {
       for (const { lock: existing } of readLockFiles(this.locksDir(), job.target)) {
         if (existing.conflicted) continue;
         const st = this.jobStatus(existing.machine, existing.job);
-        if (st === "running" || st === "waiting" || st === "failed") {
+        if (LIVE_LOCK_JOB.has(st ?? "")) {
           throw new OpsError(
             "OPS_TARGET_BUSY",
             `target busy: job ${existing.job} on ${existing.machine}`,
@@ -421,6 +453,7 @@ export class JobStore {
           );
         }
       }
+      this.sweepDeadLocks(job.target);
     }
     this.save(job);
     if (job.target) {
@@ -645,7 +678,7 @@ export class JobStore {
       for (const { lock: existing } of readLockFiles(this.locksDir(), job.target)) {
         if (existing.conflicted || existing.job === sourceJob.id) continue;
         const st = this.jobStatus(existing.machine, existing.job);
-        if (st === "running" || st === "waiting" || st === "failed") {
+        if (LIVE_LOCK_JOB.has(st ?? "")) {
           throw new OpsError(
             "OPS_TARGET_BUSY",
             `target busy: job ${existing.job} on ${existing.machine}`,
@@ -653,6 +686,7 @@ export class JobStore {
           );
         }
       }
+      this.sweepDeadLocks(job.target);
     }
     this.save(job);
     if (job.target) {
@@ -666,6 +700,14 @@ export class JobStore {
       };
       const p = writeLockFile(this.locksDir(), lock);
       this.onFileWrite?.(p, YAML.stringify(lock));
+      // the source's record moves to the rollback job — a per-job path
+      // does not overwrite it, so remove it here. A conflicted record
+      // stays: it still gates the source job (SC-10).
+      for (const e of readLockFiles(this.locksDir(), job.target)) {
+        if (e.lock.job !== sourceJob.id || e.lock.conflicted) continue;
+        unlinkSync(e.path);
+        this.onFileWrite?.(e.path, null);
+      }
     }
     // the source names its rollback
     sourceJob.rollback_job = job.id;
