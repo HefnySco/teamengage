@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { SessionRegistry } from "./sessions.js";
+import { FakeClock } from "../../core/clock/clock.js";
 import type { Claim } from "../../core/model/claim.js";
 
 const claim = (holder: string): Claim => ({
@@ -72,46 +73,58 @@ describe("SessionRegistry", () => {
 });
 
 describe("idle limit (TE-0165)", () => {
-  const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
-
   it("a session with no pid and an old last_seen is not live and leaves list()", () => {
-    const r = new SessionRegistry("desktop");
+    const clock = new FakeClock("2026-11-29T00:00:00Z");
+    const r = new SessionRegistry("desktop", undefined, clock);
     r.idleAfterMs = 60_000;
     const s = r.hello("curl-agent");
-    s.last_seen = ago(61_000);
+    clock.advance(61_000);
     expect(r.isLive(s.id)).toBe(false);
     expect(r.list().map((x) => x.id)).not.toContain(s.id);
     expect(r.get(s.id)).toBeUndefined();
   });
 
-  it("a session with no pid that called inside the limit stays live", () => {
-    const r = new SessionRegistry("desktop");
+  it("a session exactly at the idle limit stays live — one ms later it is pruned", () => {
+    const clock = new FakeClock("2026-11-29T00:00:00Z");
+    const r = new SessionRegistry("desktop", undefined, clock);
     r.idleAfterMs = 60_000;
     const s = r.hello("curl-agent");
-    s.last_seen = ago(61_000);
-    r.touch(s.id);
+    clock.advance(60_000); // exactly at the limit — still live
+    expect(r.isLive(s.id)).toBe(true);
+    clock.advance(1); // strictly past — pruned
+    expect(r.isLive(s.id)).toBe(false);
+    expect(r.get(s.id)).toBeUndefined();
+  });
+
+  it("a session with no pid that called inside the limit stays live", () => {
+    const clock = new FakeClock("2026-11-29T00:00:00Z");
+    const r = new SessionRegistry("desktop", undefined, clock);
+    r.idleAfterMs = 60_000;
+    const s = r.hello("curl-agent");
+    clock.advance(61_000);
+    r.touch(s.id); // refreshes last_seen at the clock's now
     expect(r.isLive(s.id)).toBe(true);
     expect(r.list().map((x) => x.id)).toContain(s.id);
   });
 
   it("a session with a live pid keeps the pid rule only", () => {
-    const r = new SessionRegistry("desktop");
+    const clock = new FakeClock("2026-11-29T00:00:00Z");
+    const r = new SessionRegistry("desktop", undefined, clock);
     r.idleAfterMs = 60_000;
     const s = r.hello("mcp-agent", { pid: process.pid });
-    s.last_seen = ago(10 * 60_000);
+    clock.advance(10 * 60_000);
     expect(r.isLive(s.id)).toBe(true);
   });
 });
 
 describe("attachPid — a minted session follows its child process (TE-0218)", () => {
-  const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
-
   it("a session with a live pid attached stays live past the idle limit without touch", () => {
-    const r = new SessionRegistry("desktop");
+    const clock = new FakeClock("2026-11-29T00:00:00Z");
+    const r = new SessionRegistry("desktop", undefined, clock);
     r.idleAfterMs = 60_000;
     const s = r.hello("dispatch-agent"); // minted without a pid, as openRemoteSession leaves it
     r.attachPid(s.id, process.pid);
-    s.last_seen = ago(10 * 60_000);
+    clock.advance(10 * 60_000);
     expect(r.isLive(s.id)).toBe(true);
     expect(r.list().map((x) => x.id)).toContain(s.id);
   });
@@ -144,21 +157,24 @@ describe("dispatch-minted sessions and live claim capacity (TE-0206)", () => {
   });
 
   it("unmarks a session pruned by the idle limit", () => {
-    const r = new SessionRegistry("test");
+    const clock = new FakeClock("2026-11-29T00:00:00Z");
+    const r = new SessionRegistry("test", undefined, clock);
     r.idleAfterMs = 1_000;
     const s = r.hello("worker");
     r.markDispatchMinted(s.id);
-    expect(r.isLive(s.id, Date.parse(s.last_seen) + 2_000)).toBe(false);
+    clock.advance(2_000);
+    expect(r.isLive(s.id)).toBe(false);
     expect(r.isDispatchMinted(s.id)).toBe(false);
   });
 
   it("claimIsLiveCapacity: live holder plus fresh last_seen counts; stale, remote and dead do not", () => {
-    const r = new SessionRegistry("test");
+    const clock = new FakeClock("2026-11-29T00:00:00Z");
+    const r = new SessionRegistry("test", undefined, clock);
     const live = r.hello("worker");
     const windowMs = 30 * 60_000;
-    const fresh = { ...claim(live.id), last_seen: new Date().toISOString() };
+    const fresh = { ...claim(live.id), last_seen: clock.iso() };
     expect(r.claimIsLiveCapacity(fresh, "test", windowMs)).toBe(true);
-    const stale = { ...fresh, last_seen: new Date(Date.now() - 60 * 60_000).toISOString() };
+    const stale = { ...fresh, last_seen: new Date(clock.now() - 60 * 60_000).toISOString() };
     expect(r.claimIsLiveCapacity(stale, "test", windowMs)).toBe(false);
     expect(r.claimIsLiveCapacity({ ...fresh, machine: "other-box" }, "test", windowMs)).toBe(false);
     expect(r.claimIsLiveCapacity({ ...fresh, holder: "gone@test#0000" }, "test", windowMs)).toBe(false);

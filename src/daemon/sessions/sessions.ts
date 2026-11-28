@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { normalizeAgentName, sessionIdMatches, type Session } from "../../core/model/session.js";
 import type { Claim } from "../../core/model/claim.js";
+import { SYSTEM_CLOCK, type Clock } from "../../core/clock/clock.js";
 
 /**
  * Session registry (DESIGN §3 Session, §6.2). `hello(agent)` mints
@@ -28,6 +29,8 @@ export class SessionRegistry {
   constructor(
     private machine: string,
     private claimTouchIntervalMs = 5 * 60_000,
+    /** the process clock — liveness and last_seen read it, never the wall clock (TE-0310) */
+    private clock: Clock = SYSTEM_CLOCK,
   ) {}
 
   /**
@@ -39,7 +42,7 @@ export class SessionRegistry {
     agent: string,
     opts: { pid?: number; tier?: Session["tier"]; role?: Session["role"]; model?: string; label?: string } = {},
   ): Session {
-    const now = new Date().toISOString();
+    const now = this.clock.iso();
     const name = normalizeAgentName(agent);
     const session: Session = {
       id: `${name}@${this.machine}#${randomBytes(2).toString("hex")}`,
@@ -77,7 +80,7 @@ export class SessionRegistry {
    * A daemon restart empties the registry, so claims held by anything not in
    * the map are dead and rebindable on `hello`.
    */
-  isLive(id: string, now = Date.now()): boolean {
+  isLive(id: string, now = this.clock.now()): boolean {
     const s = this.sessions.get(id);
     if (!s) return false;
     if (s.pid !== undefined && !pidAlive(s.pid)) {
@@ -128,7 +131,7 @@ export class SessionRegistry {
    * fresher than windowMs. Adoption never refreshes last_seen, so an
    * adopted-but-idle claim goes stale and stops counting.
    */
-  claimIsLiveCapacity(c: Claim, machine: string, windowMs: number, now = Date.now()): boolean {
+  claimIsLiveCapacity(c: Claim, machine: string, windowMs: number, now = this.clock.now()): boolean {
     if (c.machine !== machine) return false;
     if (!this.isLive(c.holder)) return false;
     return now - Date.parse(c.last_seen) <= windowMs;
@@ -136,7 +139,7 @@ export class SessionRegistry {
 
   touch(id: string): void {
     const s = this.sessions.get(id);
-    if (s) s.last_seen = new Date().toISOString();
+    if (s) s.last_seen = this.clock.iso();
   }
 
   /**
@@ -152,7 +155,7 @@ export class SessionRegistry {
    * Should a claim's last_seen be persisted now? Throttled: at most one write
    * per claim per claimTouchIntervalMs.
    */
-  shouldTouchClaim(item: string, now = Date.now()): boolean {
+  shouldTouchClaim(item: string, now = this.clock.now()): boolean {
     const last = this.lastClaimWrite.get(item) ?? 0;
     if (now - last >= this.claimTouchIntervalMs) {
       this.lastClaimWrite.set(item, now);

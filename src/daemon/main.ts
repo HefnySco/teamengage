@@ -10,6 +10,7 @@ import {
   resolveWorkspace,
 } from "../core/config/config.js";
 import { PlansStore } from "./store/store.js";
+import { SYSTEM_CLOCK } from "../core/clock/clock.js";
 import { PlansWatcher } from "./watch/watch.js";
 import { OverlayTracker } from "./overlay/tracker.js";
 import { startDaemon, runningDaemon } from "./server/server.js";
@@ -194,7 +195,7 @@ async function main(): Promise<number | undefined> {
     machine,
     workspaces: new Map(),
     loadErrors: new Map(),
-    sessions: new SessionRegistry(machine),
+    sessions: new SessionRegistry(machine, undefined, SYSTEM_CLOCK),
     bus: new EventBus(),
     dispatchers: new Map(),
   };
@@ -210,7 +211,7 @@ async function main(): Promise<number | undefined> {
   for (const [name, entry] of Object.entries(registry.workspaces)) {
     try {
       const ws = resolveWorkspace(entry.root, { home });
-      const store = new PlansStore(ws, machine);
+      const store = new PlansStore(ws, machine, SYSTEM_CLOCK);
       await store.init();
       store.onEvent = (ev, meta) => {
         ctx.bus.publish(ev);
@@ -381,7 +382,7 @@ async function main(): Promise<number | undefined> {
         .catch((err: Error) => ctx.bus.notify("auto_archive", { workspace: name, message: `auto-archive failed: ${err.message}` }));
       // TE-0207: sweep claims nobody handles — dispatcher-held items are
       // passed so a running child's claim is never released under it
-      ops.autoRelease(Date.now(), ctx.dispatchers?.get(name)?.heldItemIds())
+      ops.autoRelease(SYSTEM_CLOCK.now(), ctx.dispatchers?.get(name)?.heldItemIds())
         .then((swept) => {
           for (const s of swept) {
             ctx.bus.notify("claim_swept", {
@@ -405,7 +406,7 @@ async function main(): Promise<number | undefined> {
         })
         .catch((err: Error) => ctx.bus.notify("peer_timeout", { workspace: name, message: `peer-timeout sweep failed: ${err.message}` }));
       // GL-0327: a `digest` rule posts the day's digest once per UTC day
-      const day = new Date().toISOString().slice(0, 10);
+      const day = SYSTEM_CLOCK.iso().slice(0, 10);
       if (wsr.ws.config.notify.some((r) => r.on === "digest") && digestSent.get(name) !== day) {
         digestSent.set(name, day);
         ops.digest()

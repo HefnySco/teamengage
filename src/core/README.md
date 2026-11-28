@@ -8,6 +8,7 @@ data (`effects`) for the daemon to execute.
 | Folder | Role |
 |---|---|
 | `model/` | zod schemas and types: item, claim, decision, event, session, workspace, refs, errors. |
+| `clock/` | One source of time: `Clock`, `SystemClock`, `FakeClock` (TE-0310). |
 | `files/` | Markdown + frontmatter parsing/serialization, overlay `te:` tag handling, the task-file template. |
 | `address/` | Reference syntax (`MP-0042`, `ws:ID`, `@resource[:glob]`, `D-0007`), ID allocation, renumber. |
 | `index/` | In-memory index of the plans dir: dependency graph, derived statuses (`ready`/`blocked`), query/search. |

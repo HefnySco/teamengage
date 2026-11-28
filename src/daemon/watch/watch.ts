@@ -193,7 +193,7 @@ export class PlansWatcher {
         // human edit accepted: bump version, write back as actor human —
         // every bump carries a ## Log line so no version rises silently
         doc.meta.version += 1;
-        doc.meta.updated = new Date().toISOString();
+        doc.meta.updated = this.store.clock.iso();
         appendLog(doc, `- ${doc.meta.updated} human edited the file`);
         const out = serializeMarkdown(doc);
         await writeFileAtomic(path, out);
@@ -230,6 +230,7 @@ export class PlansWatcher {
   /** Current findings for the inbox (validator + invalid files). */
   findings(): Finding[] {
     return validate(this.store.idx, {
+      now: this.store.clock.now(),
       staleAfterMs: this.opts.staleAfterMs,
       roots: resourceRoots(this.store.ws),
     });

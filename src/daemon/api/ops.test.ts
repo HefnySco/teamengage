@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readdirSync, readFileSync, existsSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { tmpdir } from "node:os";
@@ -10,6 +10,7 @@ import { SessionRegistry } from "../sessions/sessions.js";
 import { parseClaimFile } from "../../core/claims/claims.js";
 import { WorkspaceOps } from "./ops.js";
 import { featureQuality } from "../../core/index/feature.js";
+import { FakeClock } from "../../core/clock/clock.js";
 import type { WorkspaceRuntime } from "../server/context.js";
 
 /**
@@ -24,6 +25,7 @@ let plans: string;
 let wsr: WorkspaceRuntime;
 let ops: WorkspaceOps;
 let sessions: SessionRegistry;
+let clock: FakeClock;
 
 function item(id: string, status: string, type = "task", extra = "", body = "## Summary\nx\n") {
   const prefix = id.split("-")[0];
@@ -204,11 +206,13 @@ beforeAll(async () => {
   execFileSync("git", ["commit", "-m", "init"], { cwd: plans });
 
   const ws = resolveWorkspace(root, { home });
-  const store = new PlansStore(ws, "test");
+  // TE-0310: store, sessions and ops share one clock — the sweep tests pin it
+  clock = new FakeClock();
+  const store = new PlansStore(ws, "test", clock);
   await store.init();
   wsr = { ws, store };
-  sessions = new SessionRegistry("test");
-  ops = new WorkspaceOps(wsr, sessions, undefined, home);
+  sessions = new SessionRegistry("test", undefined, clock);
+  ops = new WorkspaceOps(wsr, sessions, undefined, home, clock);
 });
 
 afterAll(() => rmSync(home, { recursive: true, force: true }));
@@ -753,12 +757,11 @@ describe("auto-sweep claims nobody handles (TE-0207)", () => {
   }
 
   beforeEach(() => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-11-24T00:00:00Z"));
+    clock.set("2026-11-24T00:00:00Z");
     wsr.ws.config.auto_release_after = "2h";
   });
   afterEach(() => {
-    vi.useRealTimers();
+    clock.resume();
   });
 
   it("a dead-holder claim sweeps past the window — claim_swept event, Log line, item back to ready", async () => {
@@ -767,10 +770,10 @@ describe("auto-sweep claims nobody handles (TE-0207)", () => {
     sessions.disconnect(dead.id);
 
     // inside the window the claim stays
-    vi.setSystemTime(new Date("2026-11-24T01:59:00Z"));
+    clock.set("2026-11-24T01:59:00Z");
     expect(ops.autoReleaseDue()).not.toContain(id);
 
-    vi.setSystemTime(new Date("2026-11-24T02:01:00Z"));
+    clock.set("2026-11-24T02:01:00Z");
     const swept = await ops.autoRelease();
     const hit = swept.find((s) => s.id === id);
     expect(hit).toBeTruthy();
@@ -798,7 +801,7 @@ describe("auto-sweep claims nobody handles (TE-0207)", () => {
     const live = sessions.hello("sweep-live");
     const id = await freshClaimed("phantom work", live);
 
-    vi.setSystemTime(new Date("2026-11-24T03:00:00Z"));
+    clock.set("2026-11-24T03:00:00Z");
     sessions.touch(live.id); // holder still live — only the claim went stale
     expect(sessions.isLive(live.id)).toBe(true);
 
@@ -813,7 +816,7 @@ describe("auto-sweep claims nobody handles (TE-0207)", () => {
     const holder = sessions.hello("sweep-fresh");
     const id = await freshClaimed("fresh work", holder);
 
-    vi.setSystemTime(new Date("2026-11-24T01:59:00Z"));
+    clock.set("2026-11-24T01:59:00Z");
     sessions.touch(holder.id);
     expect(ops.autoReleaseDue()).not.toContain(id);
     // a dead holder inside the window keeps the claim too — hello adoption
@@ -822,13 +825,24 @@ describe("auto-sweep claims nobody handles (TE-0207)", () => {
     expect(ops.autoReleaseDue()).not.toContain(id);
   });
 
+  it("the sweep fires only strictly past the window — a claim exactly at it is kept", async () => {
+    const holder = sessions.hello("sweep-edge");
+    const id = await freshClaimed("edge work", holder);
+    sessions.disconnect(holder.id); // dead holder — only the age decides
+
+    clock.advance(2 * 60 * 60_000); // last_seen + auto_release_after, exactly
+    expect(ops.autoReleaseDue()).not.toContain(id);
+    clock.advance(1);
+    expect(ops.autoReleaseDue()).toContain(id);
+  });
+
   it("auto_release_after defaults to 2h and '0' disables the sweep", async () => {
     expect(wsr.ws.config.auto_release_after).toBe("2h");
     const dead = sessions.hello("sweep-cfg");
     const id = await freshClaimed("cfg work", dead);
     sessions.disconnect(dead.id);
 
-    vi.setSystemTime(new Date("2026-11-24T03:00:00Z"));
+    clock.set("2026-11-24T03:00:00Z");
     expect(ops.autoReleaseDue()).toContain(id);
     wsr.ws.config.auto_release_after = "0";
     expect(ops.autoReleaseDue()).not.toContain(id);

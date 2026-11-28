@@ -16,6 +16,7 @@ import {
 } from "node:fs";
 import { basename, isAbsolute, join, relative } from "node:path";
 import { pidAlive, type SessionRegistry } from "../sessions/sessions.js";
+import type { Clock } from "../../core/clock/clock.js";
 import { readDaemonInfo } from "../server/server.js";
 import { writeFileAtomicSync } from "../store/atomic.js";
 import type { Session } from "../../core/model/session.js";
@@ -293,6 +294,9 @@ export class Dispatcher {
   private maxIssues: number;
   private filter: DispatchFilter;
   private baseUrl?: string;
+  /** the store's clock — sweeps, admission and record stamps read it (TE-0310);
+   *  real-time wait deadlines keep Date.now() — a pinned test clock must not stall them */
+  private readonly clock: Clock;
 
   constructor(
     private wsr: WorkspaceRuntime,
@@ -302,6 +306,7 @@ export class Dispatcher {
     /** the port this daemon means to bind — seeds agent URLs until setBaseUrl */
     private preferredPort?: number,
   ) {
+    this.clock = wsr.store.clock;
     const cfg = wsr.ws.config.dispatch;
     const resolved = this.resolveCommands();
     this.enabled = cfg?.enabled ?? false;
@@ -454,7 +459,7 @@ export class Dispatcher {
   private persistLever(action: string, note: string, item?: string): void {
     void this.wsr.store
       .logEvent({
-        ts: new Date().toISOString(),
+        ts: this.clock.iso(),
         actor: "human",
         action,
         ...(item ? { item } : {}),
@@ -770,7 +775,7 @@ export class Dispatcher {
   } {
     this.reapAdoptedChildren();
     const machine = this.wsr.store.machine;
-    const now = Date.now();
+    const now = this.clock.now();
     const windowMs = this.liveWindowMs();
     const onlineIds = new Set<string>(this.children.keys());
     if (this.pendingClaim) onlineIds.add(this.pendingClaim);
@@ -867,7 +872,7 @@ export class Dispatcher {
       concurrency: this.maxIssues,
       fix_rounds: resolved.fixRounds,
     });
-    const admission = this.admissionCtx(resolved, Date.now(), ops);
+    const admission = this.admissionCtx(resolved, this.clock.now(), ops);
     const blockedIds = new Set(items.filter((i) => i.dispatch_blocked).map((i) => i.id));
     // TE-0236: pushed-but-unclaimed items — the queue flags awaiting a claim.
     // TE-0277: an in_review item keeps its submitter's claim — the flag there
@@ -1015,7 +1020,7 @@ export class Dispatcher {
   }
 
   private emit(kind: string, data: Record<string, unknown>): void {
-    this.eventLog.push({ kind, at: new Date().toISOString(), data });
+    this.eventLog.push({ kind, at: this.clock.iso(), data });
     if (this.eventLog.length > 20) this.eventLog.splice(0, this.eventLog.length - 20);
     this.onEvent?.(kind, data);
   }
@@ -1064,7 +1069,7 @@ export class Dispatcher {
       pendingClaim: this.pendingClaim,
       started: 0,
     };
-    const admission = this.admissionCtx(resolved, Date.now(), ops);
+    const admission = this.admissionCtx(resolved, this.clock.now(), ops);
 
     while (this.enabled && onlineIds.size < this.maxIssues) {
       const pick = pickNext(
@@ -1221,7 +1226,7 @@ export class Dispatcher {
     } catch {
       resumeAfterMs = 10 * 60_000;
     }
-    const now = Date.now();
+    const now = this.clock.now();
     const due = new Map<string, Message[]>();
     for (const m of messages) {
       if (m.state !== "queued" || !this.children.has(m.item)) continue;
@@ -1276,10 +1281,10 @@ export class Dispatcher {
       await this.wsr.store.enqueue(async () => {
         await this.wsr.store.mailStore.update(m.id, {
           delivery_problem: note,
-          flagged_at: new Date().toISOString(),
+          flagged_at: this.clock.iso(),
         } as Partial<Message>);
         await this.wsr.store.logEvent({
-          ts: new Date().toISOString(),
+          ts: this.clock.iso(),
           actor: "daemon",
           item: m.item,
           action: "mail_blocked",
@@ -1329,7 +1334,7 @@ export class Dispatcher {
     // a real work run whose exit books failures, a mail child is one-shot
     // delivery and its exit never counts as a run on the item
     active.mode = "mail";
-    active.started_at = new Date().toISOString();
+    active.started_at = this.clock.iso();
     const command = resumeCommand.replace(/\{conversation\}/g, conversation);
     const prompt = this.resumePrompt(list, active);
     const startAttempts =
@@ -1348,7 +1353,7 @@ export class Dispatcher {
     // a failed spawn removed the entry and booked the role failure — the
     // resume never ran, so the messages stay queued for the next try
     if (this.children.get(item) !== active || active.child === undefined) return;
-    const deliveredAt = new Date().toISOString();
+    const deliveredAt = this.clock.iso();
     try {
       await this.wsr.store.enqueue(async () => {
         for (const m of list) {
@@ -1545,7 +1550,7 @@ export class Dispatcher {
         mode: p.mode ?? "work",
         role: p.role ?? "coder",
         pid: p.pid,
-        started_at: p.started_at || new Date().toISOString(),
+        started_at: p.started_at || this.clock.iso(),
         token: p.token,
         sessionId: session.id,
         baselineAttempts: it.meta.attempts ?? 0,
@@ -1587,7 +1592,7 @@ export class Dispatcher {
     startAttempts: number,
   ): void {
     const role: "coder" | "reviewer" = pick.mode === "review" ? "reviewer" : "coder";
-    const startedAt = new Date().toISOString();
+    const startedAt = this.clock.iso();
     const activeEntry: ActiveChild = {
       id: pick.id,
       mode: pick.mode,
@@ -1640,7 +1645,7 @@ export class Dispatcher {
   ): void {
     const logDir = join(this.home, "runs", this.wsr.ws.name);
     mkdirSync(logDir, { recursive: true });
-    const log = join(logDir, `dispatch-${pick.id}-${pick.mode}-${Date.now()}.log`);
+    const log = join(logDir, `dispatch-${pick.id}-${pick.mode}-${this.clock.now()}.log`);
     const out = createWriteStream(log);
     activeEntry.log = log;
     activeEntry.logStream = out;

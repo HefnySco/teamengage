@@ -33,6 +33,7 @@ import {
   type HistoryRow,
 } from "../../core/index/history.js";
 import { searchDocs, type SearchDoc, type SearchHit } from "../../core/index/search.js";
+import type { Clock } from "../../core/clock/clock.js";
 import { JobStore } from "../../core/ops/job.js";
 import { renderMermaid, type MermaidOpts } from "../../core/mermaid/mermaid.js";
 import { MAX_AI_BOUNCES, availableActions, type Actor } from "../../core/state/machine.js";
@@ -194,13 +195,19 @@ interface ChecksAndTouches {
 const checkFileCache = new Map<string, ChecksAndTouches>();
 
 export class WorkspaceOps {
+  /** the process clock — sweeps, gates and record stamps read it (TE-0310); defaults to the store's */
+  private clock: Clock;
+
   constructor(
     readonly wsr: WorkspaceRuntime,
     private sessions: SessionRegistry,
     private links?: Links,
     /** home dir for machine-local clones/snapshots (~/.teamengage). */
     private home?: string,
-  ) {}
+    clock?: Clock,
+  ) {
+    this.clock = clock ?? wsr.store.clock;
+  }
 
   get store() {
     return this.wsr.store;
@@ -447,13 +454,13 @@ export class WorkspaceOps {
       );
     }
     const plansDir = this.wsr.ws.plansDir;
-    const now = new Date().toISOString();
+    const now = this.clock.iso();
     const body = text.trim().replace(/\s*\n\s*/g, " ");
     // TE-0198: every lesson call logs an event — the metrics count how many
     // hard-task submits the session followed with a lesson
     const logLesson = () =>
       this.store.logEvent({
-        ts: new Date().toISOString(),
+        ts: this.clock.iso(),
         actor: session.id,
         session: session.id,
         action: "lesson",
@@ -515,7 +522,7 @@ export class WorkspaceOps {
         const removed = await removeLesson(plansDir, p.domain, drop);
         if (removed === null) throw new NotFoundError(`no lesson ${drop} for #${p.domain}`);
       }
-      await appendLesson(plansDir, p.domain, p.by, p.text, new Date().toISOString());
+      await appendLesson(plansDir, p.domain, p.by, p.text, this.clock.iso());
     }
     const settled = await settlePendingLesson(plansDir, n, verdict);
     return { pending: n, verdict, domain: p.domain, line: settled?.text };
@@ -532,7 +539,7 @@ export class WorkspaceOps {
     }
     await writeRepoContext(this.wsr.ws.root, repo.trim(), section, text);
     await this.store.logEvent({
-      ts: new Date().toISOString(),
+      ts: this.clock.iso(),
       actor: session.id,
       session: session.id,
       action: "repo_context",
@@ -923,7 +930,7 @@ export class WorkspaceOps {
   actions(id: string, actor: Session | "human") {
     const it = this.item(id);
     return availableActions(it.meta, this.actorFor(actor), {
-      now: new Date().toISOString(),
+      now: this.clock.iso(),
       claim: it.claim ?? null,
       depsDone: this.depsDone(it),
       holderAway: this.holderAway(it),
@@ -1478,7 +1485,7 @@ export class WorkspaceOps {
       exit_code: args.exit_code,
       passed: args.passed,
       commit: args.commit ?? "",
-      at: new Date().toISOString(),
+      at: this.clock.iso(),
       ...(args.output_sha256 ? { output_sha256: args.output_sha256 } : {}),
       ...(tail ? { output_tail: tail } : {}),
       actor: actor === "human" ? "human" : actor.id,
@@ -1615,6 +1622,7 @@ export class WorkspaceOps {
       .catch(() => null);
     return [
       ...validate(this.index, {
+        now: this.clock.now(),
         staleAfterMs: parseDuration(this.wsr.ws.config.stale_after),
         roots: resourceRoots(this.wsr.ws),
         contextDir: join(this.wsr.ws.root, "repos"),
@@ -1778,7 +1786,7 @@ export class WorkspaceOps {
       );
     }
     this.assertClaimable(it, session);
-    const now = new Date().toISOString();
+    const now = this.clock.iso();
     const claim: Claim = {
       item: id,
       holder: session.id,
@@ -1854,7 +1862,7 @@ export class WorkspaceOps {
    * capacity — holder session live AND last_seen fresher than
    * live_claim_window. Adoption alone never refreshes last_seen.
    */
-  liveInProgressClaims(now = Date.now()): Claim[] {
+  liveInProgressClaims(now = this.clock.now()): Claim[] {
     const machine = this.wsr.store.machine;
     const windowMs = parseDuration(this.wsr.ws.config.live_claim_window);
     return [...this.index.claims.values()].filter(
@@ -1987,7 +1995,7 @@ export class WorkspaceOps {
       options,
       ...(context !== undefined ? { context } : {}),
       asked_by: session.id,
-      asked_at: new Date().toISOString(),
+      asked_at: this.clock.iso(),
     };
     const r = await this.store.perform(id, it.meta.version, this.actorFor(session), {
       type: "ask",
@@ -2081,7 +2089,7 @@ export class WorkspaceOps {
    * Daemon sweep (GL-0324): a `to: "peer"` question unanswered for longer
    * than peer_answer_after becomes a normal human question → waiting.
    */
-  async peerAnswerSweep(now = new Date()): Promise<string[]> {
+  async peerAnswerSweep(now = new Date(this.clock.now())): Promise<string[]> {
     const after = parseDuration(this.wsr.ws.config.peer_answer_after);
     const moved: string[] = [];
     for (const it of this.index.items.values()) {
@@ -2709,6 +2717,7 @@ export class WorkspaceOps {
       since,
       staleAfterMs: parseDuration(this.wsr.ws.config.stale_after),
       maxAttempts: this.wsr.ws.config.max_attempts,
+      now: this.clock.now(),
     });
     return { ...d, warnings: r.warnings };
   }
@@ -2906,7 +2915,7 @@ export class WorkspaceOps {
    * flagged needs_human ("ok, but…") wait for the human; a resubmit or a
    * new review changes ai_review and so resets it.
    */
-  autoAcceptDue(now = Date.now()): string[] {
+  autoAcceptDue(now = this.clock.now()): string[] {
     return [...this.index.items.values()]
       .filter((it) => {
         const at = this.autoAcceptAt(it);
@@ -3026,13 +3035,13 @@ export class WorkspaceOps {
     this.item(id);
     await this.store.annotate(id, {
       heading: "Log",
-      lines: [`- ${new Date().toISOString()} human stopped auto-accept`],
+      lines: [`- ${this.clock.iso()} human stopped auto-accept`],
       metaPatch: { auto_accept_off: true },
     });
     return { meta: this.item(id).meta };
   }
 
-  async autoAccept(now = Date.now()) {
+  async autoAccept(now = this.clock.now()) {
     const done: string[] = [];
     for (const id of this.autoAcceptDue(now)) {
       // TE-0194: an open dependency holds the accept — the next sweep retries
@@ -3056,7 +3065,7 @@ export class WorkspaceOps {
    * archived or still claimed one is skipped. Items older than this feature
    * have no finished_at — meta.updated is the (safe, later) fallback.
    */
-  autoArchiveDue(now = Date.now()): string[] {
+  autoArchiveDue(now = this.clock.now()): string[] {
     const cfg = this.wsr.ws.config;
     if (!cfg.auto_archive_after) return [];
     const ms = parseDuration(cfg.auto_archive_after);
@@ -3071,7 +3080,7 @@ export class WorkspaceOps {
       .map((it) => it.meta.id);
   }
 
-  async autoArchive(now = Date.now()) {
+  async autoArchive(now = this.clock.now()) {
     const done: string[] = [];
     for (const id of this.autoArchiveDue(now)) {
       try {
@@ -3194,7 +3203,7 @@ export class WorkspaceOps {
    * machines and items already in review are kept. `auto_release_after`
    * defaults to 2h; "0" (or 0ms) disables the sweep.
    */
-  autoReleaseDue(now = Date.now(), heldIds?: ReadonlySet<string>): string[] {
+  autoReleaseDue(now = this.clock.now(), heldIds?: ReadonlySet<string>): string[] {
     const cfg = this.wsr.ws.config;
     if (!cfg.auto_release_after || cfg.auto_release_after === "0") return [];
     const ms = parseDuration(cfg.auto_release_after);
@@ -3210,7 +3219,7 @@ export class WorkspaceOps {
       .map((c) => c.item);
   }
 
-  async autoRelease(now = Date.now(), heldIds?: ReadonlySet<string>) {
+  async autoRelease(now = this.clock.now(), heldIds?: ReadonlySet<string>) {
     const done: Array<{ id: string; holder: string; why: string; ageMin: number }> = [];
     for (const id of this.autoReleaseDue(now, heldIds)) {
       try {
@@ -3618,7 +3627,7 @@ export class WorkspaceOps {
               repo: g.repo,
               branch: g.branch,
               merge_commit: g.mergeCommit,
-              at: new Date().toISOString(),
+              at: this.clock.iso(),
             },
           ],
         },
@@ -3759,7 +3768,7 @@ export class WorkspaceOps {
     const correct = s.correct.trim();
     if (!line || !correct) throw new ValidationError("supersede needs {line, correct[, reason]}");
     const who = actor === "human" ? "human" : actor.id;
-    const now = new Date().toISOString();
+    const now = this.clock.iso();
     return this.store.annotate(id, {
       heading: "Evidence",
       lines: [
@@ -3996,7 +4005,7 @@ export class WorkspaceOps {
       throw new ValidationError("promote to lesson needs a domain — pass domain or tag the discussion");
     }
     const who = actor === "human" ? "human" : actor.id;
-    const now = new Date().toISOString();
+    const now = this.clock.iso();
     const promos = (it.meta.promotions as Array<Record<string, unknown>> | undefined) ?? [];
     const n = promos.length + 1;
     const promo = {
@@ -4041,7 +4050,7 @@ export class WorkspaceOps {
     if (promo.state !== "pending") {
       throw new InvalidError(`${id}: promotion #${n} is ${String(promo.state)} — already settled`);
     }
-    const now = new Date().toISOString();
+    const now = this.clock.iso();
     const line = String(promo.line);
     let result: string;
     let decisionId: string | undefined;
@@ -4569,7 +4578,7 @@ export class WorkspaceOps {
 
   async humanClaim(id: string) {
     const it = this.item(id);
-    const now = new Date().toISOString();
+    const now = this.clock.iso();
     const claim: Claim = {
       item: id,
       holder: "human",

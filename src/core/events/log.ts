@@ -2,6 +2,7 @@ import { open, mkdir, readdir, readFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { Event } from "../model/event.js";
+import { SYSTEM_CLOCK, type Clock } from "../clock/clock.js";
 
 /**
  * Append-only JSONL event log (DESIGN §3, §6.5). One stream per machine:
@@ -49,11 +50,12 @@ export class EventLog {
   constructor(
     private eventsDir: string,
     private machine: string,
+    private clock: Clock = SYSTEM_CLOCK,
   ) {}
 
   /** Append one event; assigns seq and ts (ISO), fsyncs before returning. */
   async append(ev: Omit<Event, "seq" | "machine"> & { ts?: string }): Promise<Event> {
-    const ts = ev.ts ?? new Date().toISOString();
+    const ts = ev.ts ?? this.clock.iso();
     const path = eventFilePath(this.eventsDir, this.machine, ts);
     await mkdir(join(this.eventsDir, this.machine), { recursive: true });
     let seq = this.nextSeq.get(path);

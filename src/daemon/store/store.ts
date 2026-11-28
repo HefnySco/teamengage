@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Index } from "../../core/index/index.js";
 import { EventLog, eventFileName } from "../../core/events/log.js";
+import { SYSTEM_CLOCK, type Clock } from "../../core/clock/clock.js";
 import { MailStore, type MailVia, type Message } from "./mail.js";
 import {
   parseItemFile,
@@ -121,12 +122,14 @@ export class PlansStore {
   constructor(
     readonly ws: LoadedWorkspace,
     readonly machine: string,
+    /** one clock per process — every record timestamp and TransitionCtx.now comes from it (TE-0310) */
+    readonly clock: Clock = SYSTEM_CLOCK,
   ) {}
 
   async init(): Promise<void> {
     this.index = await Index.load(this.ws.plansDir);
     this.index.setReviewUnblocks(this.ws.config.review_unblocks);
-    this.events = new EventLog(join(this.ws.plansDir, "events"), this.machine);
+    this.events = new EventLog(join(this.ws.plansDir, "events"), this.machine, this.clock);
     this.mail = new MailStore(this.ws.plansDir, this.machine);
     this.ready = true;
     // TE-0299: a direct init (daemon start, tests) awaits the sweep so the
@@ -193,7 +196,7 @@ export class PlansStore {
   ): Promise<Message> {
     return this.enqueue(async () => {
       await this.assertReady();
-      const msg = await this.mail.send(m);
+      const msg = await this.mail.send({ ...m, sent_at: this.clock.iso() });
       const ev = await this.events.append({
         ts: msg.sent_at,
         actor: actor.session,
@@ -226,7 +229,7 @@ export class PlansStore {
           .filter((c) => c.holder === session.id && !c.conflicted)
           .map((c) => c.item),
       );
-      const now = new Date().toISOString();
+      const now = this.clock.iso();
       const out: Message[] = [];
       for (const m of await this.mail.list()) {
         const staleDelivery = m.state === "delivered" && m.delivered_to !== session.id;
@@ -277,7 +280,7 @@ export class PlansStore {
         throw new ForbiddenError(`message ${mid} was delivered to ${cur.delivered_to} — only that session answers it`);
       }
       if (cur.state === "acked") return cur; // idempotent re-ack
-      const now = new Date().toISOString();
+      const now = this.clock.iso();
       const msg = (await this.mail.update(mid, {
         state: "acked",
         ack_text: reply,
@@ -402,7 +405,7 @@ export class PlansStore {
       const absPath = join(this.ws.plansDir, it.path);
       const doc = parseItemFile(await readFile(absPath, "utf8"), absPath);
       const claim = this.index.claims.get(id) ?? null;
-      const now = new Date().toISOString();
+      const now = this.clock.iso();
       const tr = transition(doc.meta, action, actor, {
         now,
         claim,
@@ -574,7 +577,7 @@ export class PlansStore {
       const writes: Array<{ rel: string; content: string }> = [];
       const taskWrites: Array<{ abs: string; content: string }> = [];
       const taken = new Map<string, number[]>(); // folder+prefix → numbers used in this batch
-      const now = new Date().toISOString();
+      const now = this.clock.iso();
       // `#N` in depends_on / parent = the N-th item of this batch (0-based),
       // so one propose call can carry a whole plan; only earlier items
       const local = (ref: string, at: number): string => {
@@ -782,7 +785,7 @@ export class PlansStore {
           .map((i) => (overlay ? i.meta.source : i.meta.imported_from))
           .filter((x): x is string => Boolean(x)),
       );
-      const now = new Date().toISOString();
+      const now = this.clock.iso();
       const created: string[] = [];
       const skipped: string[] = [];
       const writes: Array<{ rel: string; content: string }> = [];
@@ -1083,7 +1086,7 @@ export class PlansStore {
         ...doc.meta,
         ...(opts.metaPatch ?? {}),
         version: doc.meta.version + 1,
-        updated: new Date().toISOString(),
+        updated: this.clock.iso(),
       } as ItemMeta;
       await this.writeItemDoc(absPath, doc.raw.text, meta, opts.log ?? [], [
         { heading: opts.heading, text: opts.lines.join("\n") + "\n" },
@@ -1128,14 +1131,14 @@ export class PlansStore {
       const meta = {
         ...doc.meta,
         version: doc.meta.version + 1,
-        updated: new Date().toISOString(),
+        updated: this.clock.iso(),
       } as ItemMeta;
       await this.writeItemDoc(absPath, doc.raw.text, meta, [], [
         { heading: "Evidence", text: evidenceLine + "\n" },
       ]);
 
       const ev = await this.events.append({
-        ts: new Date().toISOString(),
+        ts: this.clock.iso(),
         actor: actor.session,
         session: actor.kind === "agent" ? actor.session : undefined,
         item: id,
@@ -1167,7 +1170,7 @@ export class PlansStore {
       await this.assertReady();
       const done: string[] = [];
       const touched: string[] = [];
-      const now = new Date().toISOString();
+      const now = this.clock.iso();
       for (const m of moves) {
         const it = this.index.get(m.id);
         if (!it) continue;
@@ -1255,7 +1258,7 @@ export class PlansStore {
       this.index.removeFile(absItem);
 
       const full = await this.events.append({
-        ts: new Date().toISOString(),
+        ts: this.clock.iso(),
         actor: actor.session,
         item: id,
         action: "delete",
@@ -1332,7 +1335,7 @@ export class PlansStore {
     const doc = parseItemFile(await readFile(abs, "utf8"), abs);
     const next = patch({ ...doc.meta });
     if (!next) return false;
-    const meta = { ...next, version: doc.meta.version + 1, updated: new Date().toISOString() } as ItemMeta;
+    const meta = { ...next, version: doc.meta.version + 1, updated: this.clock.iso() } as ItemMeta;
     await this.writeItemDoc(abs, doc.raw.text, meta, lines);
     await this.index.upsertFile(abs);
     return true;
@@ -1346,7 +1349,7 @@ export class PlansStore {
       const it = this.index.get(id);
       if (!it) throw new NotFoundError(`item ${id} not found`);
       if (it.meta.unblocks_on === on) return { unblocks_on: on };
-      const now = new Date().toISOString();
+      const now = this.clock.iso();
       const who = actor.kind === "human" ? "human" : actor.session;
       const what =
         on === "done" ? "key task: dependents wait for acceptance"
@@ -1377,7 +1380,7 @@ export class PlansStore {
       const it = this.index.get(id);
       if (!it) throw new NotFoundError(`item ${id} not found`);
       if (it.meta.parent === parent) return { parent };
-      const now = new Date().toISOString();
+      const now = this.clock.iso();
       const who = actor.kind === "human" ? "human" : actor.session;
       const what = parent
         ? `parent: ${parent}${it.meta.parent ? ` (was ${it.meta.parent})` : ""}`
@@ -1422,7 +1425,7 @@ export class PlansStore {
       const it = this.index.get(id);
       if (!it) throw new NotFoundError(`item ${id} not found`);
       if (it.meta.feature === feature) return { feature };
-      const now = new Date().toISOString();
+      const now = this.clock.iso();
       const who = actor.kind === "human" ? "human" : actor.session;
       const what = feature
         ? `feature: ${feature}${it.meta.feature ? ` (was ${it.meta.feature})` : ""}`
@@ -1467,7 +1470,7 @@ export class PlansStore {
       const minus = before.filter((d) => !next.includes(d));
       if (!plus.length && !minus.length) return { domains: next, added: [] };
       const added = await this.ensureDomains(next);
-      const now = new Date().toISOString();
+      const now = this.clock.iso();
       const who = actor.kind === "human" ? "human" : actor.session;
       const change = [...plus.map((d) => `+${d}`), ...minus.map((d) => `−${d}`)].join(" ");
       await this.rewriteItem(id, (m) => ({ ...m, domains: next }), [`- ${now} ${who} domains: ${change}`]);
@@ -1511,7 +1514,7 @@ export class PlansStore {
       const users = [...this.index.items.values()].filter((i) => i.meta.domains.includes(a));
       if (!(a in known) && !users.length) throw new NotFoundError(`domain '${a}' not found`);
       const merged = b in known;
-      const now = new Date().toISOString();
+      const now = this.clock.iso();
       const who = actor.kind === "human" ? "human" : actor.session;
       const touched: string[] = [];
       for (const it of users) {
@@ -1543,7 +1546,7 @@ export class PlansStore {
       await this.assertReady();
       await this.plansRepoHealthy();
       const n = normalizeDomain(name);
-      const now = new Date().toISOString();
+      const now = this.clock.iso();
       const who = actor.kind === "human" ? "human" : actor.session;
       const users = [...this.index.items.values()].filter((i) => i.meta.domains.includes(n));
       for (const it of users) {
@@ -1574,7 +1577,7 @@ export class PlansStore {
       if (!text.trim()) throw new ValidationError("simple text is empty");
       const absItem = join(this.ws.plansDir, it.path);
       const doc = parseItemFile(await readFile(absItem, "utf8"), absItem);
-      const now = new Date().toISOString();
+      const now = this.clock.iso();
       const meta = { ...doc.meta, version: doc.meta.version + 1, updated: now } as ItemMeta;
       let path = it.path;
       const sectionWrites: Array<{ heading: string; text: string }> = [];
@@ -1623,7 +1626,7 @@ export class PlansStore {
       if (!it) throw new NotFoundError(`item ${id} not found`);
       const note = text.replace(/\r\n/g, "\n").trim();
       if (!note) throw new ValidationError("note is empty");
-      const now = new Date().toISOString();
+      const now = this.clock.iso();
       const who = actor.kind === "human" ? "human" : actor.session;
       const block = `**${now.slice(0, 16).replace("T", " ")} · ${who}**\n\n${note}\n`;
       const absItem = join(this.ws.plansDir, it.path);
@@ -1722,7 +1725,7 @@ export class PlansStore {
         }
       }
 
-      const now = new Date().toISOString();
+      const now = this.clock.iso();
       const who = actor.kind === "human" ? "human" : actor.session;
       const absItem = join(this.ws.plansDir, it.path);
       const doc = parseItemFile(await readFile(absItem, "utf8"), absItem);
@@ -1775,7 +1778,7 @@ export class PlansStore {
       const want = (path ?? "").trim();
       if (!want) throw new ValidationError("detach needs {path}");
       const isLine = (l: string) => /^-\s+(\S+)\s+[—–]/.exec(l.trim())?.[1] === want;
-      const now = new Date().toISOString();
+      const now = this.clock.iso();
       const who = actor.kind === "human" ? "human" : actor.session;
       const absItem = join(this.ws.plansDir, it.path);
       const doc = parseItemFile(await readFile(absItem, "utf8"), absItem);
@@ -1824,7 +1827,7 @@ export class PlansStore {
       if (it.meta.type !== "discussion") {
         throw new ValidationError(`captureTranscript: ${id} is a ${it.meta.type}, not a discussion`);
       }
-      const now = new Date().toISOString();
+      const now = this.clock.iso();
       const who = actor.kind === "human" ? "human" : actor.session;
       const absItem = join(this.ws.plansDir, it.path);
       const doc = parseItemFile(await readFile(absItem, "utf8"), absItem);
@@ -1884,7 +1887,7 @@ export class PlansStore {
       await this.plansRepoHealthy();
       const it = this.index.get(id);
       if (!it) throw new NotFoundError(`item ${id} not found`);
-      const now = new Date().toISOString();
+      const now = this.clock.iso();
       const who = actor.kind === "human" ? "human" : actor.session;
       const absItem = join(this.ws.plansDir, it.path);
       const doc = parseItemFile(await readFile(absItem, "utf8"), absItem);
@@ -1934,7 +1937,7 @@ export class PlansStore {
       await this.plansRepoHealthy();
       const it = this.index.get(id);
       if (!it) throw new NotFoundError(`item ${id} not found`);
-      const now = new Date().toISOString();
+      const now = this.clock.iso();
       const who = actor.kind === "human" ? "human" : actor.session;
       const absItem = join(this.ws.plansDir, it.path);
       const doc = parseItemFile(await readFile(absItem, "utf8"), absItem);
@@ -1989,7 +1992,7 @@ export class PlansStore {
       await this.plansRepoHealthy();
       const it = this.index.get(id);
       if (!it) throw new NotFoundError(`item ${id} not found`);
-      const now = new Date().toISOString();
+      const now = this.clock.iso();
       const who = actor.kind === "human" ? "human" : actor.session;
       const absItem = join(this.ws.plansDir, it.path);
       const doc = parseItemFile(await readFile(absItem, "utf8"), absItem);
@@ -2064,7 +2067,7 @@ export class PlansStore {
       if (doc.meta.status !== "draft") {
         throw new InvalidTransitionError(`edit: ${id} is ${doc.meta.status} — only drafts can be edited`, doc.meta.status, "edit");
       }
-      const now = new Date().toISOString();
+      const now = this.clock.iso();
       const who = actor.kind === "human" ? "human" : actor.session;
       const meta = { ...doc.meta, version: doc.meta.version + 1, updated: now } as ItemMeta;
       const what: string[] = [];
@@ -2193,7 +2196,7 @@ export class PlansStore {
         it.meta.depends_on.length === dependsOn.length &&
         it.meta.depends_on.every((r, i) => r === dependsOn[i]);
       if (same) return { depends_on: dependsOn };
-      const now = new Date().toISOString();
+      const now = this.clock.iso();
       const who = actor.kind === "human" ? "human" : actor.session;
       const what = dependsOn.length ? dependsOn.join(", ") : "nothing";
       await this.rewriteItem(id, (m) => ({ ...m, depends_on: dependsOn }), [
@@ -2231,7 +2234,7 @@ export class PlansStore {
         it.meta.relates.length === relates.length &&
         it.meta.relates.every((r, i) => r === relates[i]);
       if (same) return { relates };
-      const now = new Date().toISOString();
+      const now = this.clock.iso();
       const who = actor.kind === "human" ? "human" : actor.session;
       const what = relates.length ? relates.join(", ") : "nothing";
       await this.rewriteItem(id, (m) => ({ ...m, relates }), [
@@ -2267,7 +2270,7 @@ export class PlansStore {
       if (!it) throw new NotFoundError(`item ${id} not found`);
       const cur = it.meta.found_by ?? [];
       if (cur.length === foundBy.length && cur.every((r, i) => r === foundBy[i])) return { found_by: foundBy };
-      const now = new Date().toISOString();
+      const now = this.clock.iso();
       const who = actor.kind === "human" ? "human" : actor.session;
       const what = foundBy.length ? foundBy.join(", ") : "nothing";
       await this.rewriteItem(
@@ -2307,7 +2310,7 @@ export class PlansStore {
       await this.plansRepoHealthy();
       const it = this.index.get(id);
       if (!it) throw new NotFoundError(`item ${id} not found`);
-      const now = new Date().toISOString();
+      const now = this.clock.iso();
       const who = actor.kind === "human" ? "human" : actor.session;
       const absItem = join(this.ws.plansDir, it.path);
       const doc = parseItemFile(await readFile(absItem, "utf8"), absItem);
