@@ -161,6 +161,18 @@ export function validatePack(raw: unknown, path: string): Pack {
     for (const ty of t.types ?? []) {
       if (!typeSet.has(ty)) fail(path, `transition '${t.action}' names undeclared type '${ty}'`);
     }
+    for (const u of Array.isArray(t.ui) ? t.ui : t.ui ? [t.ui] : []) {
+      const ut = u.types === undefined ? [] : Array.isArray(u.types) ? u.types : u.types.not;
+      for (const ty of ut) {
+        if (!typeSet.has(ty)) fail(path, `transition '${t.action}' ui hint names undeclared type '${ty}'`);
+      }
+      const us =
+        u.statuses === undefined ? [] : Array.isArray(u.statuses) ? u.statuses : u.statuses.not;
+      for (const s of us) {
+        if (!statusSet.has(s))
+          fail(path, `transition '${t.action}' ui hint names undeclared status '${s}'`);
+      }
+    }
   }
 
   const turnSets = [pack.turn.human, pack.turn.agent];

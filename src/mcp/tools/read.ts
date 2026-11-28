@@ -369,6 +369,33 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
   );
 
   server.registerTool(
+    "actions",
+    {
+      description:
+        "The calls you may make on an item right now — the kernel's answer: each listed " +
+        "call is admitted by the state machine as you (your session, your tier). Entries " +
+        "not listed are refused — call the action and the error says why.",
+      inputSchema: { id: z.string() },
+    },
+    async ({ id }) => {
+      try {
+        const ops = opsFor(binding, ctx);
+        if ("content" in ops) return ops;
+        const session = needSession(binding);
+        if (isToolResult(session)) return session;
+        const list = ops.actions(id, session);
+        const ok = list.filter((a) => a.ok);
+        if (!ok.length) return okText("no actions for you on this item now");
+        return okText(
+          ok.map((a) => `${a.action}${a.params ? ` ${JSON.stringify(a.params)}` : ""}`).join("\n"),
+        );
+      } catch (e) {
+        return errFrom(e);
+      }
+    },
+  );
+
+  server.registerTool(
     "query",
     {
       description:

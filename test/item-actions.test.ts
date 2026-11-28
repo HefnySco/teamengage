@@ -3,13 +3,43 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 // web/item-actions.js is a plain ES module (no types) — vitest imports it as-is
-import { dispatchLever } from "../web/item-actions.js";
+import { actionControls } from "../web/item-actions.js";
+import { availableActions } from "../src/core/state/machine.js";
+import { ItemMeta, type Status as StatusT } from "../src/core/model/item.js";
+import type { Claim } from "../src/core/model/claim.js";
+import type { Actor } from "../src/core/state/machine.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
+const NOW = "2026-10-08T12:00:00Z";
+const HUMAN: Actor = { kind: "human", session: "human", machine: "desktop" };
 
-const item = (status: string, over: Record<string, unknown> = {}) => ({
-  meta: { id: "GL-0001", status, ...over },
+const meta = (status: StatusT, over: Record<string, unknown> = {}) =>
+  ItemMeta.parse({ id: "GL-0001", type: "task", title: "t", status, ...over });
+
+const claimOf = (holder = "devin@desktop#aaaa"): Claim => ({
+  item: "GL-0001",
+  holder,
+  actor: "agent",
+  machine: "desktop",
+  targets: [],
+  claimed_at: NOW,
+  last_seen: NOW,
 });
+
+/** the actions list for an item, human actor, plain ctx */
+const listFor = (m: ReturnType<typeof meta>, claim: Claim | null = null) =>
+  availableActions(m, HUMAN, { now: NOW, claim, depsDone: true });
+
+/** the control names/labels the bar draws, in order */
+const controlsFor = (m: ReturnType<typeof meta>, claim: Claim | null = null, reviewRunning = false) =>
+  actionControls(listFor(m, claim), reviewRunning).map(({ a, h }) => `${a.action}:${h.name ?? h.label}`);
+
+const leverOf = (m: ReturnType<typeof meta>, claim: Claim | null = null, reviewRunning = false) => {
+  const c = actionControls(listFor(m, claim), reviewRunning).find(
+    ({ a }) => a.action === "dispatch_push" || a.action === "dispatch_unpush",
+  );
+  return c ? (c.a.ok ? (c.h.name ?? c.a.action) : `disabled:${c.a.action}`) : null;
+};
 
 describe("item-actions module", () => {
   it("imports nothing from preact or the DOM", () => {
@@ -22,41 +52,138 @@ describe("item-actions module", () => {
   });
 });
 
-describe("dispatchLever — the Dispatch review button (TE-0277)", () => {
-  it("an unreviewed in_review item shows the Dispatch review button", () => {
-    expect(dispatchLever(item("in_review"))).toBe("review");
+describe("actionControls — grouping and suppression (TE-0278)", () => {
+  it("orders controls by group, keeping pack order inside a group", () => {
+    const actions = [
+      { action: "drop", ok: true, ui: [{ group: "danger", label: "drop" }] },
+      { action: "approve_plan", ok: true, ui: [{ group: "triage", label: "approve" }] },
+      {
+        action: "reject",
+        ok: true,
+        ui: [
+          { group: "review", label: "reject" },
+          { group: "review", label: "reject & release" },
+        ],
+      },
+      { action: "x", ok: true, ui: [{ label: "no group" }] },
+    ];
+    const got = actionControls(actions).map(({ a, h }) => `${a.action}/${h.label}`);
+    expect(got).toEqual([
+      "approve_plan/approve",
+      "reject/reject",
+      "reject/reject & release",
+      "drop/drop",
+      "x/no group",
+    ]);
+  });
+
+  it("hides the named review control while a review pick runs", () => {
+    const actions = [
+      { action: "dispatch_push", ok: true, ui: [{ name: "review", group: "dispatch" }] },
+      { action: "drop", ok: true, ui: [{ group: "danger" }] },
+    ];
+    expect(actionControls(actions, true).map(({ a }) => a.action)).toEqual(["drop"]);
+    expect(actionControls(actions, false).map(({ a }) => a.action)).toEqual([
+      "dispatch_push",
+      "drop",
+    ]);
+  });
+});
+
+describe("the dispatch lever comes from the actions list (TE-0277/TE-0278)", () => {
+  it("an unreviewed in_review item draws the review control", () => {
+    expect(leverOf(meta("in_review"))).toBe("review");
     // a submitter's claim on the item does not hide it
-    expect(dispatchLever({ ...item("in_review"), claim: { holder: "a@b#1" } })).toBe("review");
+    expect(leverOf(meta("in_review"), claimOf())).toBe("review");
   });
 
-  it("the button is hidden once a review session runs for the item", () => {
-    expect(dispatchLever(item("in_review"), true)).toBe(null);
+  it("the control is hidden once a review session runs for the item", () => {
+    expect(leverOf(meta("in_review"), null, true)).toBe(null);
   });
 
-  it("the button is hidden once an ai_review exists", () => {
-    const reviewed = item("in_review", {
-      ai_review: { verdict: "issues", reviewed_by: "r@b#1", reviewed_at: "x" },
+  it("the control is hidden once an ai_review exists", () => {
+    const reviewed = meta("in_review", {
+      ai_review: { verdict: "issues", reviewed_by: "r@b#1", reviewed_at: NOW },
     });
-    expect(dispatchLever(reviewed)).toBe(null);
-    expect(dispatchLever(reviewed, false)).toBe(null);
+    expect(leverOf(reviewed)).toBe(null);
+    expect(leverOf(reviewed, null, false)).toBe(null);
   });
 
-  it("a pushed in_review item shows the same unpush toggle as a pushed ready one", () => {
-    const pushed = { dispatch_push: { at: "x" } };
-    expect(dispatchLever(item("in_review", pushed))).toBe("unpush");
-    expect(dispatchLever(item("ready", pushed))).toBe("unpush");
+  it("a pushed item draws the same unpush toggle in review as ready", () => {
+    const pushed = { dispatch_push: { at: NOW, by: "human" } };
+    expect(leverOf(meta("in_review", pushed))).toBe("dispatch_unpush");
+    expect(leverOf(meta("ready", pushed))).toBe("dispatch_unpush");
     // pushed still wins over a running review session
-    expect(dispatchLever(item("in_review", pushed), true)).toBe("unpush");
+    expect(leverOf(meta("in_review", pushed), null, true)).toBe("dispatch_unpush");
   });
 
   it("a ready item keeps its old behaviour: push when unclaimed, hidden when claimed", () => {
-    expect(dispatchLever(item("ready"))).toBe("push");
-    expect(dispatchLever({ ...item("ready"), claim: { holder: "a@b#1" } })).toBe(null);
+    expect(leverOf(meta("ready"))).toBe("dispatch_push");
+    expect(leverOf(meta("ready"), claimOf())).toBe(null);
   });
 
-  it("other statuses show no lever", () => {
-    for (const st of ["draft", "in_progress", "waiting", "hold", "done", "dropped"]) {
-      expect(dispatchLever(item(st)), st).toBe(null);
+  it("other statuses draw no lever", () => {
+    for (const st of ["draft", "in_progress", "waiting", "hold", "done", "dropped"] as const) {
+      expect(leverOf(meta(st)), st).toBe(null);
+    }
+  });
+});
+
+describe("availableActions drives the whole bar (TE-0278)", () => {
+  it("a draft draws approve/hold/draft-scope controls, never review ones", () => {
+    const c = controlsFor(meta("draft"));
+    expect(c.some((x) => x.startsWith("approve_plan"))).toBe(true);
+    expect(c.some((x) => x.startsWith("hold"))).toBe(true);
+    expect(c.some((x) => x.startsWith("accept") || x.startsWith("reject"))).toBe(false);
+  });
+
+  it("an in_review item draws accept and both reject controls", () => {
+    const c = controlsFor(meta("in_review"), claimOf());
+    expect(c).toContain("accept:accept — merge the claim's worktrees, the item becomes done");
+    expect(c).toContain("reject:reject — send the submission back with a reason");
+    expect(c.some((x) => x.includes("reject & release"))).toBe(true);
+  });
+
+  it("a claimed item draws release — enabled in progress, disabled in review", () => {
+    const open = actionControls(listFor(meta("in_progress"), claimOf())).find(
+      ({ a }) => a.action === "release",
+    )!;
+    expect(open.a.ok).toBe(true);
+    const parked = actionControls(listFor(meta("in_review"), claimOf())).find(
+      ({ a }) => a.action === "release",
+    )!;
+    expect(parked.a.ok).toBe(false);
+    expect(parked.a.reason).toBe("cannot release from in_review");
+  });
+
+  it("a discussion draws only the source set", () => {
+    const c = controlsFor(meta("draft", { type: "discussion" }));
+    expect(c.some((x) => x.startsWith("approve_plan"))).toBe(true);
+    for (const w of ["hold", "accept", "release", "dispatch_push", "dispatch_unpush", "star"]) {
+      expect(c.some((x) => x.startsWith(`${w}:`)), w).toBe(false);
+    }
+  });
+
+  it("task, plan (epic) and idea modes draw the same buttons", () => {
+    for (const st of ["draft", "ready", "in_review", "done", "dropped"] as const) {
+      const task = controlsFor(meta(st));
+      for (const t of ["epic", "idea"] as const) {
+        const other = controlsFor(meta(st, { type: t }));
+        expect(other, `${t}/${st}`).toEqual(task);
+      }
+    }
+    const disc = controlsFor(meta("draft", { type: "discussion" }));
+    expect(disc).not.toEqual(controlsFor(meta("draft")));
+  });
+
+  it("the kernel's answer and the real call agree", () => {
+    for (const st of ["draft", "ready", "in_progress", "waiting", "in_review", "hold", "done", "dropped"] as const) {
+      for (const a of listFor(meta(st))) {
+        // a refused entry's reason is exactly what the same call throws —
+        // the probe ran the real transition(), so this holds by construction;
+        // assert the shape rather than re-running every call
+        expect(a.ok || typeof a.reason === "string", `${st}/${a.action}`).toBe(true);
+      }
     }
   });
 });

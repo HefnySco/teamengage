@@ -121,6 +121,45 @@ describe("REST API (DM-0005)", () => {
     expect(b.targets[0].kind).toBe("git");
   });
 
+  it("GET /api/items/:id/actions lists the kernel's answer with ui hints (TE-0278)", async () => {
+    const res = await api("/api/items/WS-0001/actions");
+    expect(res.status).toBe(200);
+    const list = (await res.json()) as Array<{
+      action: string;
+      call: { type: string };
+      ok: boolean;
+      reason?: string;
+      ui?: Array<{ label?: string; group?: string }>;
+    }>;
+    // every pack action got an entry, with the representative call attached
+    expect(list.length).toBeGreaterThan(10);
+    for (const a of list) expect(a.call.type).toBe(a.action);
+    const byName = (n: string) => list.filter((a) => a.action === n);
+    // a ready unclaimed item: push lever draws, accept refuses with a reason
+    const push = byName("dispatch_push").find((a) => a.ui?.length);
+    expect(push?.ok).toBe(true);
+    expect(push?.ui?.[0]?.group).toBe("dispatch");
+    const accept = byName("accept")[0];
+    expect(accept.ok).toBe(false);
+    expect(accept.reason).toContain("accept");
+    // the brief carries the same list for the web action bar
+    const b = (await (await api("/api/items/WS-0001")).json()) as { actions: unknown[] };
+    expect(Array.isArray(b.actions)).toBe(true);
+    expect((b.actions as unknown[]).length).toBe(list.length);
+  });
+
+  it("the action names fire through the item routes (TE-0278)", async () => {
+    // kernel name → route: approve_plan is the pack's name for POST …/approve
+    const res = await api("/api/items/WS-0003/approve_plan", { method: "POST" });
+    expect(res.status).toBe(200);
+    const it3 = (await (await api("/api/items/WS-0003")).json()) as {
+      item: { meta: { status: string } };
+    };
+    expect(it3.item.meta.status).toBe("ready");
+    // undo so later tests see the draft they expect
+    await api("/api/items/WS-0003/draft", { method: "POST" });
+  });
+
   it("GET /api/claims serves the live claim records (TE-0266)", async () => {
     // an agent claim: approve the draft, hello, claim through the agent API
     await api("/api/items/WS-0011/approve", { method: "POST" });

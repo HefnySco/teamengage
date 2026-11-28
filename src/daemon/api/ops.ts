@@ -35,7 +35,7 @@ import {
 import { searchDocs, type SearchDoc, type SearchHit } from "../../core/index/search.js";
 import { JobStore } from "../../core/ops/job.js";
 import { renderMermaid, type MermaidOpts } from "../../core/mermaid/mermaid.js";
-import { MAX_AI_BOUNCES, type Actor } from "../../core/state/machine.js";
+import { MAX_AI_BOUNCES, availableActions, type Actor } from "../../core/state/machine.js";
 import type { Claim } from "../../core/model/claim.js";
 import type { ItemMetrics } from "../../core/metrics/metrics.js";
 import {
@@ -904,7 +904,33 @@ export class WorkspaceOps {
       autoAcceptRule: this.autoAcceptRuleLabel(it),
       overlap: await this.touchOverlaps(id),
       ...(it.meta.type === "feature" ? { feature: await this.featureView(it) } : {}),
+      // TE-0278: the human's action buttons on this item — the web bar draws
+      // them; the answer comes from the kernel, not from page code
+      actions: this.actions(id, "human"),
     };
+  }
+
+  /**
+   * TE-0278 (B7): the actions `actor` may fire on the item now — the kernel's
+   * availableActions over the same context store.perform would use, so an
+   * `ok` entry's call is admitted and a refused entry's call throws `reason`.
+   * The web action bar draws the entries whose pack row carries ui hints.
+   */
+  actions(id: string, actor: Session | "human") {
+    const it = this.item(id);
+    return availableActions(it.meta, this.actorFor(actor), {
+      now: new Date().toISOString(),
+      claim: it.claim ?? null,
+      depsDone: this.depsDone(it),
+      holderAway: this.holderAway(it),
+      planHold: it.paused_by,
+      priorBounces: undefined, // caps only pick the path, never the refusal
+      escalation: {
+        after: this.wsr.ws.config.escalate_after,
+        max: this.wsr.ws.config.max_attempts,
+      },
+      reviewModels: this.wsr.ws.config.review_models,
+    });
   }
 
   /**

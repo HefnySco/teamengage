@@ -118,13 +118,22 @@ relations:
 # it applies to (`types`, absent = all).
 transitions:
   - {action: propose,           from: [draft],                by: any}
-  - {action: approve_plan,      from: [draft],   to: ready,   by: human_or_daemon}
+  # ui: the web action bar draws a hinted row — label, icon, bar group,
+  # variant, the node types it shows on, and the confirm/prompt the click
+  # opens. `body` posts extra fields (reject & release). The kernel
+  # ignores ui; the loader validates its type names.
+  - {action: approve_plan,      from: [draft],   to: ready,   by: human_or_daemon, ui:
+      [{types: {not: [discussion]}, label: "approve — promote the draft to ready", icon: check, group: triage, variant: primary},
+       {types: [discussion], label: "approve — triage this discussion", icon: check, group: triage, variant: primary}]}
   # a live claim is never taken over — takeover needs the issues verdict
   # on this machine, or a holder that can't act here
   - {action: claim,             from: [ready],   to: in_progress, by: agent_or_human, when: [deps_done, unclaimed], types: [task, bug, wish, spike, review]}
   - {action: claim,             from: [in_review], to: in_progress, by: agent, when: [deps_done, takeover_flagged, attempts_left], types: [task, bug, wish, spike, review]}
   - {action: claim,             from: [in_progress], to: in_progress, by: agent, when: [deps_done, takeover_dead_holder, attempts_left], types: [task, bug, wish, spike, review]}
-  - {action: release,           from: [in_progress, waiting], to: ready, by: holder_or_daemon}
+  - {action: release,           from: [in_progress, waiting], to: ready, by: holder_or_daemon, ui:
+      {types: {not: [discussion]}, claimed: true, refused: true, label: "release the claim — work is kept, the item goes back to ready", icon: unlock, group: claim, variant: outline-primary,
+       confirm: {title: "release the claim on {id}?", message: "held by {holder} — the item goes back to ready; work in its worktree is kept but the claim record is gone.", ok: "release", danger: true},
+       body: {note: "released by human"}}}
   - {action: log,               from: [in_progress],          by: holder}
   - {action: ask,               from: [in_progress], to: waiting, by: holder}
   - {action: ask,               from: [in_progress], to: in_progress, by: holder, when: [peer_question]}
@@ -147,33 +156,56 @@ transitions:
   - {action: handoff,           from: [in_progress], to: [ready, hold], by: holder_agent}
   - {action: vet,               from: [draft],                by: agent, when: [tiered_draft]}
   - {action: set_tier,          from: non_terminal,           by: human}
-  - {action: accept,            from: [in_review], to: done,  by: human_or_daemon}
-  - {action: reject,            from: [in_review], to: [in_progress, ready], by: human}
+  - {action: accept,            from: [in_review], to: done,  by: human_or_daemon, ui:
+      {types: {not: [discussion]}, label: "accept — merge the claim's worktrees, the item becomes done", icon: checkcircle, group: review, variant: success,
+       confirm: {title: "accept {id}?", message: "the claim's worktrees merge into the task repo(s) and the item becomes done — the merges cannot be undone from here.", ok: "accept"}}}
+  # two hinted controls on one row: reject keeps the claim, reject & release frees it
+  - {action: reject,            from: [in_review], to: [in_progress, ready], by: human, ui:
+      [{types: {not: [discussion]}, label: "reject — send the submission back with a reason", icon: xcircle, group: review, variant: outline-danger, prompt: "reject reason"},
+       {types: {not: [discussion]}, label: "reject & release — send it back AND free the claim → ready for another agent (the branch is kept)", icon: unlock, group: review, variant: outline-danger, prompt: "reject reason", body: {release: true}}]}
   - {action: reject,            from: [ready],   to: draft,   by: human}
   - {action: merge_conflict,    from: [in_review], to: in_progress, by: human_or_daemon}
   - {action: flag_drop,         from: non_terminal,           by: agent}
   - {action: unflag_drop,       from: any,                    by: human, when: [drop_flagged]}
-  - {action: drop,              from: non_terminal, to: dropped, by: human}
-  - {action: complete,          from: {not: [done]}, to: done, by: human}
-  - {action: hold,              from: [draft, ready, in_review], to: hold, by: human}
-  - {action: unhold,            from: [hold],    to: ready,   by: human}
-  - {action: to_draft,          from: [ready, hold, done], to: draft, by: human}
-  - {action: archive,           from: any,                    by: human_or_daemon, when: [unclaimed, not_archived]}
-  - {action: unarchive,         from: any,                    by: human, when: [archived]}
+  - {action: drop,              from: non_terminal, to: dropped, by: human, ui:
+      {label: "drop — abandon it with a reason", icon: x, group: danger, variant: outline-danger, prompt: "drop reason"}}
+  - {action: complete,          from: {not: [done]}, to: done, by: human, ui:
+      [{types: {not: [discussion]}, label: "mark done — complete it now, optional note", icon: checksquare, group: life, variant: outline-success, prompt: {title: "mark done", label: "note (optional)", field: "note"}},
+       {types: [discussion], label: "mark done — the discussion is settled, optional note", icon: checksquare, group: life, variant: outline-success, prompt: {title: "mark done", label: "note (optional)", field: "note"}}]}
+  # a ui hint's `statuses`/`claimed` scope is display only — the call's rules
+  # stay in from/by/when (holding a review parks it, no button draws it)
+  - {action: hold,              from: [draft, ready, in_review], to: hold, by: human, ui:
+      {types: {not: [discussion]}, statuses: [draft, ready], label: "hold — park it with an optional reason", icon: pause, group: triage, variant: outline-secondary, prompt: "hold reason (optional)"}}
+  - {action: unhold,            from: [hold],    to: ready,   by: human, ui:
+      {types: {not: [discussion]}, label: "resume — take it off hold", icon: play, group: triage, variant: primary}}
+  # the done status draws the "reopen" lever — a separate label and icon
+  - {action: to_draft,          from: [ready, hold, done], to: draft, by: human, ui:
+      [{types: {not: [discussion]}, statuses: [ready, hold], label: "to draft — pull it back for edits", icon: pencil, group: triage, variant: outline-secondary, prompt: "why back to draft? (optional)"},
+       {types: {not: [discussion]}, statuses: [done], label: "reopen — back to draft", icon: undo, group: triage, variant: outline-secondary, prompt: "reopen — why back to draft? (optional)"}]}
+  - {action: archive,           from: any,                    by: human_or_daemon, when: [unclaimed, not_archived], ui:
+      {archived: false, refused: true, label: "archive — file away out of the lists", icon: archive, group: file, variant: outline-secondary, prompt: "archive note (optional)"}}
+  - {action: unarchive,         from: any,                    by: human, when: [archived], ui:
+      {archived: true, label: "unarchive — back to the lists", icon: undo, group: file, variant: primary}}
   - {action: star,              from: any,                    by: human, when: [not_same_star_color]}
   - {action: unstar,            from: any,                    by: human, when: [starred]}
   - {action: dispatch_block,    from: non_terminal,           by: agent_holder_or_human_daemon}
   - {action: dispatch_unblock,  from: any,                    by: human_or_daemon, when: [dispatch_blocked]}
   # TE-0277: an in_review item takes a push only while unreviewed — the
-  # narrower row sits first so it governs; the flag feeds a review pick
-  - {action: dispatch_push,     from: [in_review],            by: human_or_daemon, when: [unreviewed]}
-  - {action: dispatch_push,     from: non_terminal,           by: human_or_daemon}
-  - {action: dispatch_unpush,   from: any,                    by: human_or_daemon, when: [dispatch_pushed]}
+  # narrower row sits first so it governs; the flag feeds a review pick.
+  # TE-0278: ui statuses/claimed scope the levers — a claimed ready item or
+  # a pushed draft admits the call but draws no button.
+  - {action: dispatch_push,     from: [in_review],            by: human_or_daemon, when: [unreviewed], ui:
+      {types: {not: [discussion]}, name: review, label: "dispatch review — queue it for a one-shot review pick; the spawned review session clears the flag", icon: robot, group: dispatch, variant: outline-secondary}}
+  - {action: dispatch_push,     from: non_terminal,           by: human_or_daemon, ui:
+      {types: {not: [discussion]}, statuses: [ready], claimed: false, label: "push to dispatch — queue it for the dispatcher; a work pick admits it past the filter, a claim clears the flag", icon: robot, group: dispatch, variant: outline-secondary}}
+  - {action: dispatch_unpush,   from: any,                    by: human_or_daemon, when: [dispatch_pushed], ui:
+      {types: {not: [discussion]}, label: "queued for dispatch — press to unpush", icon: robot, group: dispatch, variant: success}}
   - {action: dispatch_reset,    from: non_terminal,           by: human_or_daemon}
   - {action: plan_auto_done,    from: non_terminal, to: done, by: daemon, types: [epic]}
   - {action: source_auto_done,  from: non_terminal, to: done, by: daemon, types: [idea, discussion]}
   - {action: source_ready,      from: [draft],   to: ready,   by: any, types: [idea, discussion]}
-  - {action: undrop,            from: [dropped], to: draft,   by: human}
+  - {action: undrop,            from: [dropped], to: draft,   by: human, ui:
+      {label: "undrop — bring it back", icon: undo, group: restore, variant: outline-primary}}
   - {action: drop_orphan_claim, from: terminal,               by: daemon, when: [claimed]}
 
 # The item frontmatter (item.ts ItemMeta). Unknown keys are preserved

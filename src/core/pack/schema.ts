@@ -113,6 +113,62 @@ const FromSpec = z.union([
   z.object({ not: z.array(StatusName).min(1) }),
 ]);
 
+/**
+ * TE-0278 (B7): presentation hints a transition row may carry for the web
+ * action bar — the kernel ignores them entirely (availableActions copies
+ * them through on the governing row's answer). `types` scopes a hint to
+ * node types; a row whose `ui` is a list draws one control per entry that
+ * covers the item's type (a send-back row can carry a plain reject and a
+ * reject-and-release side by side). Unknown keys fail the pack loader.
+ */
+const TransitionUi = z
+  .object({
+    /** the button's tooltip — the action in words */
+    label: z.string().optional(),
+    /** names the icon the web UI draws (its icon registry owns the glyph) */
+    icon: z.string().optional(),
+    /** the bar cluster the button joins — the UI orders clusters, not rows */
+    group: z.string().optional(),
+    /** the bootstrap button variant (primary, outline-danger, …) */
+    variant: z.string().optional(),
+    /** only these node types draw the control — a list, or {not: [list]} */
+    types: z.union([z.array(z.string().min(1)), z.object({ not: z.array(z.string().min(1)) })]).optional(),
+    /** only in these statuses — a list, or {not: [list]} (display scope, not a rule) */
+    statuses: z
+      .union([z.array(z.string().min(1)), z.object({ not: z.array(z.string().min(1)) })])
+      .optional(),
+    /** draw only on claimed (true) or unclaimed (false) items */
+    claimed: z.boolean().optional(),
+    /** draw only on archived (true) or unarchived (false) items */
+    archived: z.boolean().optional(),
+    /** draw the control disabled (with the refusal reason) when the call is refused */
+    refused: z.boolean().optional(),
+    /** the click asks for confirmation first — string = the dialog message */
+    confirm: z
+      .union([
+        z.string(),
+        z.object({
+          title: z.string().optional(),
+          message: z.string(),
+          ok: z.string().optional(),
+          danger: z.boolean().optional(),
+        }),
+      ])
+      .optional(),
+    /** the click prompts for a value first — `field` names the body key it fills */
+    prompt: z
+      .union([
+        z.string(),
+        z.object({ title: z.string(), label: z.string().optional(), field: z.string().optional() }),
+      ])
+      .optional(),
+    /** extra body fields the click posts verbatim (reject's {release: true}) */
+    body: z.record(z.unknown()).optional(),
+    /** a named control — the UI may special-case it (the dispatch review lever) */
+    name: z.string().optional(),
+  })
+  .strict();
+
 const TransitionSpec = z.object({
   action: z.string().min(1),
   from: FromSpec,
@@ -123,6 +179,8 @@ const TransitionSpec = z.object({
   /** when set, only these node types take this path */
   types: z.array(z.string().min(1)).optional(),
   note: z.string().optional(),
+  /** UI hints for the action bar (TE-0278) — ignored by the kernel */
+  ui: z.union([TransitionUi, z.array(TransitionUi)]).optional(),
 });
 
 const TypeSpec = z.object({
@@ -240,3 +298,4 @@ export type PackSpec = z.infer<typeof PackSpec>;
 export type PackTransition = PackSpec["transitions"][number];
 export type PackFrom = PackTransition["from"];
 export type PackRelation = NonNullable<PackSpec["relations"]>[number];
+export type PackTransitionUi = NonNullable<PackTransition["ui"]>;

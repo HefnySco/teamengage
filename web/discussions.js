@@ -174,7 +174,7 @@ const DiscussionView = ({ id }) => {
         ${it.meta.archived && html`<span class="badge text-bg-secondary">archived</span>`}
         <h2 class="h5 mb-0">${it.meta.title}</h2>
         ${(it.meta.domains ?? []).map((d) => html`<span key=${d} class="badge text-bg-light">#${d}</span>`)}
-        <${ItemActions} mode="discuss" it=${it} act=${act}
+        <${ItemActions} mode="discuss" it=${it} act=${act} actions=${b.actions}
           filePath=${b.source && !("missing" in b.source) ? b.source.path : undefined}
           onDeleted="discussions" />
       </div>

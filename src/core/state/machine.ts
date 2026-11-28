@@ -1587,3 +1587,196 @@ function apply(
     }
   }
 }
+
+/* ---------------------------------------------------------------------------
+ * TE-0278 (B7): what an actor may do on an item — the kernel's answer to the
+ * web action bar and to agents. availableActions walks the pack transitions
+ * for the item's type and runs each row's representative call through the
+ * SAME transition() a real call runs: an `ok` entry's call succeeds, a
+ * refused entry's call throws `reason`. The answer and the call can never
+ * drift apart.
+ * ------------------------------------------------------------------------ */
+
+/** One UI hint on a pack transition row — the web action bar reads it, the kernel ignores it. */
+export type UiHint = {
+  label?: string;
+  icon?: string;
+  group?: string;
+  variant?: string;
+  types?: string[] | { not: string[] };
+  statuses?: string[] | { not: string[] };
+  claimed?: boolean;
+  archived?: boolean;
+  refused?: boolean;
+  confirm?: string | { title?: string; message: string; ok?: string; danger?: boolean };
+  prompt?: string | { title: string; label?: string; field?: string };
+  body?: Record<string, unknown>;
+  name?: string;
+};
+
+export interface ActionAvailability {
+  /** the pack action the caller fires (POST /api/items/:id/<name>, or the agent tool) */
+  action: string;
+  /** the representative call the kernel probed — a caller may fire it verbatim */
+  call: Action;
+  /** payload fields the representative call carried — a variant merges them into its body */
+  params?: Record<string, unknown>;
+  /** the call would be admitted */
+  ok: boolean;
+  /** the refusal the same call raises — the typed error's message */
+  reason?: string;
+  /** the governing pack row's UI hints, filtered to this item's type */
+  ui?: UiHint[];
+}
+
+/**
+ * One representative call per action — the payload a caller needs for the
+ * probe to stand for a real call. Payload-dependent `when`s are added per
+ * row in probeFor.
+ */
+const PROBE_PAYLOAD: Record<string, (meta: ItemMeta, actor: Actor, ctx: TransitionCtx) => Action> = {
+  propose: () => ({ type: "propose" }),
+  approve_plan: () => ({ type: "approve_plan" }),
+  claim: (meta, actor, ctx) => ({
+    type: "claim",
+    claim: {
+      item: meta.id,
+      holder: actor.session,
+      actor: actor.kind === "human" ? "human" : "agent",
+      machine: actor.machine,
+      targets: meta.targets ?? [],
+      claimed_at: ctx.now,
+      last_seen: ctx.now,
+      ...(actor.tier ? { tier: actor.tier } : {}),
+    },
+  }),
+  release: () => ({ type: "release" }),
+  log: (_m, actor) => ({ type: "log", note: `note from ${actor.session}` }),
+  ask: (_m, actor, ctx) => ({
+    type: "ask",
+    question: { text: "?", asked_by: actor.session, asked_at: ctx.now },
+  }),
+  answer_peer: () => ({ type: "answer_peer", answer: "yes" }),
+  peer_timeout: () => ({ type: "peer_timeout" }),
+  answer: () => ({ type: "answer", decisionId: "D-0", decisionTitle: "?" }),
+  record_decision: () => ({ type: "record_decision", decisionId: "D-0", decisionTitle: "?" }),
+  change_answer: () => ({ type: "change_answer", decisionId: "D-0", decisionTitle: "?", previous: "?" }),
+  process_decision: () => ({ type: "process_decision", decisionId: "D-0" }),
+  submit: () => ({ type: "submit" }),
+  review: () => ({ type: "review", verdict: "ok" }),
+  withdraw: () => ({ type: "withdraw" }),
+  handoff: () => ({ type: "handoff", problem: "?", tried: "?" }),
+  vet: () => ({ type: "vet", verdict: "ok" }),
+  set_tier: () => ({ type: "set_tier" }),
+  accept: () => ({ type: "accept" }),
+  reject: () => ({ type: "reject" }),
+  flag_drop: () => ({ type: "flag_drop" }),
+  unflag_drop: () => ({ type: "unflag_drop" }),
+  drop: () => ({ type: "drop" }),
+  undrop: () => ({ type: "undrop" }),
+  complete: () => ({ type: "complete" }),
+  hold: () => ({ type: "hold" }),
+  unhold: () => ({ type: "unhold" }),
+  to_draft: () => ({ type: "to_draft" }),
+  archive: () => ({ type: "archive" }),
+  unarchive: () => ({ type: "unarchive" }),
+  star: () => ({ type: "star" }),
+  unstar: () => ({ type: "unstar" }),
+  dispatch_block: () => ({ type: "dispatch_block", reason: "manual block" }),
+  dispatch_unblock: () => ({ type: "dispatch_unblock" }),
+  dispatch_push: () => ({ type: "dispatch_push" }),
+  dispatch_unpush: () => ({ type: "dispatch_unpush" }),
+  dispatch_reset: () => ({ type: "dispatch_reset" }),
+  plan_auto_done: () => ({ type: "plan_auto_done" }),
+  source_auto_done: () => ({ type: "source_auto_done" }),
+  source_ready: () => ({ type: "source_ready" }),
+  merge_conflict: () => ({ type: "merge_conflict", conflicts: [] }),
+  drop_orphan_claim: () => ({ type: "drop_orphan_claim" }),
+};
+
+/**
+ * The row's representative call: the canonical payload plus the fields the
+ * row's path `when`s pick on (verdict_ok / verdict_issues select the review
+ * verdict, peer_question the ask's target) — the probe lands on the row it
+ * was built from.
+ */
+const probeFor = (
+  e: PackTransition,
+  meta: ItemMeta,
+  actor: Actor,
+  ctx: TransitionCtx,
+): { action: Action; params?: Record<string, unknown> } => {
+  const params: Record<string, unknown> = {};
+  if (needs(e, "verdict_ok")) params.verdict = "ok";
+  if (needs(e, "verdict_issues")) params.verdict = "issues";
+  if (needs(e, "peer_question")) params.to = "peer";
+  const action = { ...PROBE_PAYLOAD[e.action](meta, actor, ctx), ...params } as Action;
+  return { action, params: Object.keys(params).length ? params : undefined };
+};
+
+/** a hint's display scopes — lists admit, `{not}` excludes; absent = every item */
+const uiCovers = (u: UiHint, meta: ItemMeta, ctx: TransitionCtx): boolean => {
+  if (
+    u.types !== undefined &&
+    (Array.isArray(u.types) ? !u.types.includes(meta.type) : u.types.not.includes(meta.type))
+  ) {
+    return false;
+  }
+  if (
+    u.statuses !== undefined &&
+    (Array.isArray(u.statuses)
+      ? !u.statuses.includes(meta.status)
+      : u.statuses.not.includes(meta.status))
+  ) {
+    return false;
+  }
+  if (u.claimed !== undefined && u.claimed !== Boolean(ctx.claim)) return false;
+  if (u.archived !== undefined && u.archived !== Boolean(meta.archived)) return false;
+  return true;
+};
+
+/**
+ * The actions `actor` may fire on `meta` now, in pack-table order: every
+ * distinct representative call the pack rows imply, probed through
+ * transition(). The probe never writes — transition() copies the meta —
+ * so this is a pure read of what calls would do.
+ */
+export function availableActions(
+  meta: ItemMeta,
+  actor: Actor,
+  ctx: TransitionCtx,
+): ActionAvailability[] {
+  const out: ActionAvailability[] = [];
+  const seen = new Set<string>();
+  for (const row of forType(PACK.transitions, meta.type)) {
+    if (!PROBE_PAYLOAD[row.action]) continue;
+    const probe = probeFor(row, meta, actor, ctx);
+    const key = `${row.action} ${JSON.stringify(probe.params ?? null)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const entry: ActionAvailability = {
+      action: row.action,
+      call: probe.action,
+      params: probe.params,
+      ok: true,
+    };
+    try {
+      transition(meta, probe.action, actor, ctx);
+    } catch (e) {
+      entry.ok = false;
+      entry.reason = e instanceof Error ? e.message : String(e);
+    }
+    // the row the same call governs through (ruleFor: from-status + path
+    // `when`s, first in pack order — the way dispatch_push picks the narrow
+    // in_review row); a refused entry reports its originating row's hints —
+    // but only the ones marked `refused`, drawn disabled by the UI
+    const governing = entry.ok ? ruleFor(probe.action, meta, actor, ctx) : undefined;
+    const ui = (governing ?? row).ui;
+    const hints = (Array.isArray(ui) ? ui : ui ? [ui] : []).filter(
+      (u) => uiCovers(u, meta, ctx) && (entry.ok || u.refused === true),
+    );
+    if (hints.length) entry.ui = hints;
+    out.push(entry);
+  }
+  return out;
+}

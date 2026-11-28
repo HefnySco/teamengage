@@ -3,7 +3,7 @@ import "./teamengage.css";
 import { markdownToHtml, inlineMarkdown, notesSection } from "./markdown.js";
 import { Discussions } from "./discussions.js";
 import { derive, dispatchMood, feed, isReviewerSession, sessionKind, seatMood, seatReviewing, verdictMarks } from "./ops-floor.js";
-import { dispatchLever } from "./item-actions.js";
+import { actionControls } from "./item-actions.js";
 import { confirmDialog, promptDialog, toast, DialogHost } from "./dialogs.js";
 import { h, render } from "preact";
 import { useState, useEffect, useLayoutEffect, useRef, useMemo, useId } from "preact/hooks";
@@ -4273,36 +4273,44 @@ const ActBtn = ({ variant = "outline-secondary", title, disabled, onClick, child
   <button class="btn btn-sm btn-${variant} act-btn" disabled=${disabled} title=${title} onClick=${onClick}>${children}</button>`;
 
 // ---- shared item action bar ---------------------------------------------------
-// one control for every item kind so the action buttons always look and sit the
-// same. `mode` picks the workflow set:
-//   task | idea — the work lifecycle: approve/hold/draft, review verdicts, claim
-//                 release, star, graph, done/drop, archive/delete
-//   plan        — the same plus close/reopen plan
-//   discuss     — a source document: approve, undrop, done, drop, archive/delete
-//                 (never claimed — no hold, review, star or graph buttons)
+// TE-0278: the buttons come from the kernel's actions list (brief.actions) —
+// each pack row's ui hint draws one control: label (the tooltip), icon, group
+// (the bar cluster, ordered by ACTION_GROUPS), variant, the confirm/prompt the
+// click opens and extra body fields. A refused entry draws only when its hint
+// says `refused`, disabled with the kernel's reason — the bar holds no status
+// tests. Star and delete stay named slots: the star picker is a control, not a
+// call; delete is not a pack action. `mode` picks the discuss/work wording for
+// file names and the star/graph slots (sources never show them).
 // filePath is the item's task/DISC file (worded into the delete confirm);
 // onDeleted is where to nav after delete (default: the board).
-export const ItemActions = ({ mode, it, act, filePath, onDeleted, reload, reviewRunning = false }) => {
+const UI_ICONS = {
+  check: CheckIcon, play: PlayIcon, pause: PauseIcon, pencil: PencilIcon,
+  undo: UndoIcon, robot: RobotIcon, checkcircle: CheckCircleIcon,
+  xcircle: XCircleIcon, unlock: UnlockIcon, checksquare: CheckSquareIcon,
+  x: XIcon, archive: ArchiveIcon,
+};
+export const ItemActions = ({ mode, it, act, actions, filePath, onDeleted, reviewRunning = false }) => {
   const id = it.meta.id;
-  const st = it.meta.status;
-  const closed = st === "done" || st === "dropped";
   const claimed = Boolean(it.claim);
   const work = mode !== "discuss";
-  // TE-0277: "push" on ready, "review" on unreviewed in_review, "unpush" on
-  // a queued item — null hides the lever entirely
-  const lever = work ? dispatchLever(it, reviewRunning) : null;
   const fileLabel = mode === "discuss" ? "DISC file" : "task file";
-  // TE-0236: push to dispatch — the per-item queue lever, POST /api/dispatch
-  const pushToggle = async () => {
-    await post("/api/dispatch", it.meta.dispatch_push ? { unpush: { id } } : { push: { id } }).catch(
-      (e) => toast(e.message),
-    );
-    reload?.();
-  };
-  // a cancelled prompt (null) aborts the action — only OK fires it
-  const askThen = async (action, label, extra) => {
-    const reason = await promptDialog(label);
-    if (reason !== null) act(action, { reason, ...extra });
+  const tpl = (s) =>
+    s?.replaceAll("{id}", id).replaceAll("{holder}", it.claim ? `${it.claim.holder}@${it.claim.machine}` : "");
+  // the click: confirm first, then prompt for the body field, then fire —
+  // a cancelled prompt (null) aborts, only OK posts
+  const fire = async (a, h) => {
+    if (h.confirm) {
+      const c = typeof h.confirm === "string" ? { message: h.confirm } : h.confirm;
+      if (!(await confirmDialog(tpl(c.title) ?? `${a.action} ${id}?`, tpl(c.message), { ok: c.ok, danger: c.danger }))) return;
+    }
+    const body = { ...(a.params ?? {}), ...(h.body ?? {}) };
+    if (h.prompt) {
+      const p = typeof h.prompt === "string" ? { title: h.prompt } : h.prompt;
+      const v = await promptDialog(tpl(p.title), p.label ? { label: p.label } : undefined);
+      if (v === null) return;
+      body[p.field ?? "reason"] = v;
+    }
+    act(a.action, Object.keys(body).length ? body : undefined);
   };
   // "graph" like the plans-page action: a plan opens its subtree (#/graph/<id>);
   // a task opens the full graph searched on its id with + linked on — itself
@@ -4331,32 +4339,18 @@ export const ItemActions = ({ mode, it, act, filePath, onDeleted, reload, review
     }
   };
   return html`<div class="d-flex gap-2 ms-auto flex-nowrap flex-shrink-0">
-    ${st === "draft" && html`<${ActBtn} variant="primary" title=${mode === "discuss" ? "approve — triage this discussion" : "approve — promote the draft to ready"} onClick=${() => act("approve")}><${CheckIcon} /></${ActBtn}>`}
-    ${work && st === "hold" && html`<${ActBtn} variant="primary" title="resume — take it off hold" onClick=${() => act("unhold")}><${PlayIcon} /></${ActBtn}>`}
-    ${work && (st === "draft" || st === "ready") && html`<${ActBtn} title="hold — park it with an optional reason" onClick=${() => askThen("hold", "hold reason (optional)")}><${PauseIcon} /></${ActBtn}>`}
-    ${work && (st === "ready" || st === "hold" || st === "done") && html`<${ActBtn} title=${st === "done" ? "reopen — back to draft" : "to draft — pull it back for edits"} onClick=${() => askThen("draft", st === "done" ? "reopen — why back to draft? (optional)" : "why back to draft? (optional)")}>${st === "done" ? html`<${UndoIcon} />` : html`<${PencilIcon} />`}</${ActBtn}>`}
-    ${lever && html`<${ActBtn} variant=${it.meta.dispatch_push ? "success" : "outline-secondary"}
-      title=${it.meta.dispatch_push
-        ? `queued for dispatch${it.meta.dispatch_push.at ? ` — pushed ${ago(it.meta.dispatch_push.at)} ago` : ""} · press to unpush`
-        : lever === "review"
-          ? "dispatch review — queue it for a one-shot review pick; the spawned review session clears the flag"
-          : "push to dispatch — queue it for the dispatcher; a work pick admits it past the filter, a claim clears the flag"}
-      onClick=${pushToggle}><${RobotIcon} /></${ActBtn}>`}
-    ${work && st === "in_review" && html`<${ActBtn} variant="success" title="accept — merge the claim's worktrees, the item becomes done" onClick=${async () => { if (await confirmDialog(`accept ${id}?`, "the claim's worktrees merge into the task repo(s) and the item becomes done — the merges cannot be undone from here.", { ok: "accept" })) act("accept"); }}><${CheckCircleIcon} /></${ActBtn}><${ActBtn} variant="outline-danger" title="reject — send the submission back with a reason" onClick=${() => askThen("reject", "reject reason")}><${XCircleIcon} /></${ActBtn}><${ActBtn} variant="outline-danger" title="reject & release — send it back AND free the claim → ready for another agent (the branch is kept)" onClick=${() => askThen("reject", "reject reason", { release: true })}><${UnlockIcon} /></${ActBtn}>`}
-    ${work && it.claim && html`<${ActBtn} variant="outline-primary" disabled=${!canRelease(st)} title=${releaseTitle(st)} onClick=${async () => { if (await confirmDialog(`release the claim on ${id}?`, `held by ${it.claim.holder}@${it.claim.machine} — the item goes back to ready; work in its worktree is kept but the claim record is gone.`, { ok: "release", danger: true })) act("release", { note: "released by human" }); }}><${UnlockIcon} /></${ActBtn}>`}
-    ${st === "dropped" && html`<${ActBtn} variant="outline-primary" title="undrop — bring it back" onClick=${() => act("undrop")}><${UndoIcon} /></${ActBtn}>`}
-    ${st !== "done" && html`<${ActBtn} variant="outline-success" title=${mode === "discuss" ? "mark done — the discussion is settled, optional note" : "mark done — complete it now, optional note"} onClick=${async () => { const note = await promptDialog("mark done", { label: "note (optional)" }); if (note !== null) act("complete", { note }); }}><${CheckSquareIcon} /></${ActBtn}>`}
-    ${!closed && html`<${ActBtn} variant="outline-danger" title="drop — abandon it with a reason" onClick=${() => askThen("drop", "drop reason")}><${XIcon} /></${ActBtn}>`}
-    ${it.meta.archived && html`<${ActBtn} variant="primary" title="unarchive — back to the lists" onClick=${() => act("unarchive")}><${UndoIcon} /></${ActBtn}>`}
+    ${actionControls(actions, reviewRunning).map(({ a, h }, i) => {
+      const Icon = UI_ICONS[h.icon] ?? FlagIcon;
+      return html`<${ActBtn} key=${i} variant=${h.variant ?? "outline-secondary"} disabled=${!a.ok}
+        title=${a.ok ? (h.label ?? a.action) : `${h.label ?? a.action} — ${a.reason}`}
+        onClick=${() => fire(a, h)}><${Icon} /></${ActBtn}>`;
+    })}
     ${work && html`<${ActBtn} title=${it.meta.star_color ? `starred ${it.meta.star_color} — click to flip, ends on unstar` : "star — bookmark this task"}
       onClick=${() => { const next = nextStarColor(it.meta.star_color); act(next ? "star" : "unstar", next ? { color: next } : undefined); }}>
       <span class=${STAR_TEXT[it.meta.star_color] ?? ""}><${StarIcon} filled=${Boolean(it.meta.star_color)} /></span>
     </${ActBtn}>`}
     ${work && html`<${ActBtn} title=${mode === "plan" ? "open this plan's dependency graph" : "open the graph around this item — itself plus everything linked to it"}
       onClick=${openGraph}><${GraphIcon} /></${ActBtn}>`}
-    ${!it.meta.archived && html`<${ActBtn} disabled=${claimed}
-      title=${claimed ? "archive — the claim holds it; release the claim first" : "archive — file away out of the lists"}
-      onClick=${() => askThen("archive", "archive note (optional)")}><${ArchiveIcon} /></${ActBtn}>`}
     <${ActBtn} variant="outline-danger" disabled=${claimed}
       title=${claimed ? "delete — the claim holds it; release the claim first" : `delete — remove tracking, keep the ${fileLabel}`}
       onClick=${remove}><${TrashIcon} /></${ActBtn}>
@@ -4906,7 +4900,7 @@ ${b.deps.length > 0 && html`
         <span class="text-secondary"> | </span>
         <a class=${viewMode === "full" ? "on" : ""} onClick=${() => setItemView("full")}>full</a>
       </span>
-      <${ItemActions} mode=${it.meta.type === "epic" ? "plan" : it.meta.type === "idea" ? "idea" : "task"} it=${it} act=${act} filePath=${b.source?.path} reload=${reload} reviewRunning=${Boolean(dispatch?.running?.some((r) => r.id === id && r.mode === "review"))} />
+      <${ItemActions} mode=${it.meta.type === "epic" ? "plan" : it.meta.type === "idea" ? "idea" : "task"} it=${it} act=${act} actions=${b.actions} filePath=${b.source?.path} reviewRunning=${Boolean(dispatch?.running?.some((r) => r.id === id && r.mode === "review"))} />
     </div>
     <${HumanCard} it=${it}
       onAccept=${async () => { if (await confirmDialog(`accept ${id}?`, "the claim's worktrees merge into the task repo(s) and the item becomes done — the merges cannot be undone from here.", { ok: "accept" })) act("accept"); }}

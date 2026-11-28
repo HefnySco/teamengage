@@ -174,6 +174,18 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
     }
   });
 
+  // TE-0278: the actions the human may fire on the item now — the kernel's
+  // availableActions list: ok, the refusal reason, and the pack's ui hints
+  app.get("/api/items/:id/actions", async (req, reply) => {
+    try {
+      const { id } = IdParam.parse(req.params);
+      const ops = opsFor(ctx, wsOf(req.query));
+      return ops.actions(id.toUpperCase(), "human");
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+
   // the problems chip's expandable list — every surface fetches the same set
   app.get("/api/items/:id/problems", async (req, reply) => {
     try {
@@ -653,6 +665,28 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       return sendErr(reply, e);
     }
   });
+  // TE-0278: the actions list names the dispatch levers by kernel action —
+  // the item bar posts them verbatim; human-only like the dispatch body above
+  for (const [path, lever] of [
+    ["dispatch_push", "push"],
+    ["dispatch_unpush", "unpush"],
+  ] as const) {
+    app.post(`/api/items/:id/${path}`, async (req, reply) => {
+      try {
+        if (req.headers["x-te-session"]) {
+          throw new ForbiddenError("dispatch levers are human-only");
+        }
+        const { id } = IdParam.parse(req.params);
+        const d = dispatcherFor(wsOf(req.query));
+        if (lever === "push") await d.pushItem(id.toUpperCase());
+        else await d.unpushItem(id.toUpperCase());
+        if (d.isEnabled()) d.tick();
+        return d.status();
+      } catch (e) {
+        return sendErr(reply, e);
+      }
+    });
+  }
   // TE-0229: the tail of an item's newest dispatch run log — the desk's
   // log drawer reads it. Human-only like the other dispatch levers.
   app.get("/api/dispatch/log", async (req, reply) => {
@@ -1389,6 +1423,11 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
   act("claim", (ops, id) => ops.humanClaim(id));
   act("release", (ops, id, b) => ops.release(id, "human", b.note ? String(b.note) : undefined));
   act("rollback", (ops, id, b) => ops.rollback(id, b.force === true));
+  // TE-0278: the actions list names pack actions — these aliases take the
+  // kernel name verbatim where the long-standing route says it differently
+  act("approve_plan", (ops, id) => ops.approve(id));
+  act("to_draft", (ops, id, b) => ops.toDraft(id, b.reason ? String(b.reason) : undefined));
+  act("unflag_drop", (ops, id) => ops.unflagDrop(id));
 
   app.post("/api/renumber", async (req, reply) => {
     try {

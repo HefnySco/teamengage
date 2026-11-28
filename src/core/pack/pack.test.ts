@@ -764,6 +764,27 @@ describe("validatePack", () => {
     expect(() => validatePack(r, "test.yaml")).toThrow(/closed_as/);
   });
 
+  it("rejects a ui hint key the schema does not know (TE-0278)", () => {
+    const r = raw();
+    const t = (r.transitions as Array<{ action: string; ui?: unknown }>).find(
+      (x) => x.action === "approve_plan",
+    )!;
+    t.ui = { label: "approve", sparkle: "yes" };
+    expect(() => validatePack(r, "test.yaml")).toThrow(PackError);
+    expect(() => validatePack(r, "test.yaml")).toThrow(/unrecognized key|sparkle/);
+  });
+
+  it("rejects a ui hint naming an undeclared type or status (TE-0278)", () => {
+    const r = raw();
+    const t = (r.transitions as Array<{ action: string; ui?: unknown }>).find(
+      (x) => x.action === "approve_plan",
+    )!;
+    t.ui = { label: "approve", types: ["goblin"] };
+    expect(() => validatePack(r, "test.yaml")).toThrow(/ui hint names undeclared type 'goblin'/);
+    t.ui = { label: "approve", statuses: ["limbo"] };
+    expect(() => validatePack(r, "test.yaml")).toThrow(/ui hint names undeclared status 'limbo'/);
+  });
+
   it("rejects a turn table that drops a status", () => {
     const r = raw();
     (r.turn as { agent: string[] }).agent = (r.turn as { agent: string[] }).agent.filter(
