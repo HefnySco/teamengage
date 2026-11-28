@@ -73,6 +73,7 @@ export const CONDITIONS = [
   "not_same_star_color",
   "dispatch_blocked",
   "dispatch_pushed",
+  "unreviewed",
 ] as const;
 export type Condition = (typeof CONDITIONS)[number];
 

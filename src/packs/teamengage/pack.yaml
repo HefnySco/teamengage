@@ -164,6 +164,9 @@ transitions:
   - {action: unstar,            from: any,                    by: human, when: [starred]}
   - {action: dispatch_block,    from: non_terminal,           by: agent_holder_or_human_daemon}
   - {action: dispatch_unblock,  from: any,                    by: human_or_daemon, when: [dispatch_blocked]}
+  # TE-0277: an in_review item takes a push only while unreviewed — the
+  # narrower row sits first so it governs; the flag feeds a review pick
+  - {action: dispatch_push,     from: [in_review],            by: human_or_daemon, when: [unreviewed]}
   - {action: dispatch_push,     from: non_terminal,           by: human_or_daemon}
   - {action: dispatch_unpush,   from: any,                    by: human_or_daemon, when: [dispatch_pushed]}
   - {action: dispatch_reset,    from: non_terminal,           by: human_or_daemon}

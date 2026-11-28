@@ -1357,3 +1357,45 @@ describe("review must come from a different model (DE-0161)", () => {
     expect(r.meta.ai_review?.verdict).toBe("ok");
   });
 });
+
+describe("dispatch_push on an item in review (TE-0277)", () => {
+  const reviewed = (): ItemMeta => ({
+    ...item("in_review"),
+    ai_review: { verdict: "ok", reviewed_by: agent2.session, reviewed_at: NOW },
+  });
+
+  it("an unreviewed in_review item takes the push and the flag lands", () => {
+    const r = transition(item("in_review"), { type: "dispatch_push" }, human, ctx({ claim: claimOf() }));
+    expect(r.meta.dispatch_push?.by).toBe("human");
+    expect(r.events[0]).toMatchObject({ action: "dispatch_push", from: "in_review" });
+  });
+
+  it("an in_review item with an ai_review is refused with a clear reason", () => {
+    for (const actor of [human, daemon]) {
+      expect(() => transition(reviewed(), { type: "dispatch_push" }, actor, ctx())).toThrow(
+        /already reviewed/,
+      );
+    }
+    expect(() => transition(reviewed(), { type: "dispatch_push" }, human, ctx())).toThrow(
+      InvalidTransitionError,
+    );
+  });
+
+  it("the same verdict-flagged submission is refused too — the flag is for unreviewed items", () => {
+    const issues: ItemMeta = {
+      ...item("in_review"),
+      ai_review: { verdict: "issues", reviewed_by: agent2.session, reviewed_at: NOW },
+    };
+    expect(() => transition(issues, { type: "dispatch_push" }, human, ctx())).toThrow(
+      /already reviewed/,
+    );
+  });
+
+  it("a ready item still pushes as before, and an agent stays refused", () => {
+    const r = transition(item("ready"), { type: "dispatch_push" }, human, ctx());
+    expect(r.meta.dispatch_push).toBeDefined();
+    expect(() => transition(item("ready"), { type: "dispatch_push" }, agent, ctx())).toThrow(
+      ForbiddenError,
+    );
+  });
+});

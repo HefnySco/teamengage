@@ -605,6 +605,71 @@ describe("dispatch_push — the per-item queue lever (TE-0236)", () => {
   });
 });
 
+describe("dispatch_push on an item in review — the one-shot review pick (TE-0277)", () => {
+  const pushedReview = (id: string, overrides: Partial<RunItem> = {}): RunItem =>
+    makeItem(id, "in_review", {
+      dispatch_push: { at: "2026-11-25T00:00:00Z" },
+      claim: { holder: "devin@box#aaaa", machine: "box" },
+      ...overrides,
+    });
+  const ctx: AdmissionContext = {
+    machine: "box",
+    now: Date.now(),
+    maxAttempts: 5,
+    fixRounds: 3,
+    fixes: new Map(),
+    coderNames: ["devin"],
+    mintedSessions: new Set(),
+    isLive: () => true,
+    takeoverGraceMs: 15 * 60_000,
+  };
+
+  it("a pushed in_review item the filter excludes is admitted for a review pick", () => {
+    const item = pushedReview("WS-0001");
+    const filter = parseDispatchFilter("SE-01xx:inreview, -WS-0001");
+    const itemsById = makeMap([item]);
+    expect(matchesDispatchFilter(filter, item, "review", itemsById)).toBe(true);
+    // the bypass stays scoped to review — the other modes still honor the filter
+    expect(matchesDispatchFilter(filter, item, "work", itemsById)).toBe(true); // pushed
+    expect(matchesDispatchFilter(filter, item, "fix", itemsById)).toBe(false);
+    const pick = pickNext(makeConfig(), makeState(), [item], [], "box", Infinity, "devin", filter, {
+      ...ctx,
+      reviewerModels: [undefined],
+    });
+    expect(pick).toEqual({ id: "WS-0001", mode: "review", reasons: expect.any(Array) });
+  });
+
+  it("without the push an excluded in_review item gets no review pick", () => {
+    const item = makeItem("WS-0001", "in_review", {
+      claim: { holder: "devin@box#aaaa", machine: "box" },
+    });
+    const filter = parseDispatchFilter("SE-01xx:inreview");
+    expect(
+      pickNext(makeConfig(), makeState(), [item], [], "box", Infinity, "devin", filter, ctx),
+    ).toBeUndefined();
+  });
+
+  it("a pushed in_review item is still refused when the only reviewer model equals submitted_model", () => {
+    const item = pushedReview("WS-0001", { submitted_model: "model-x" });
+    const a = admit(item, "review", { ...ctx, reviewerModels: ["model-x"] });
+    expect(a.ok).toBe(false);
+    expect(a.reasons.join(" ")).toContain("submitted_model");
+    // a second, different reviewer model qualifies it again
+    expect(
+      admit(item, "review", { ...ctx, reviewerModels: ["model-x", "model-y"] }).ok,
+    ).toBe(true);
+  });
+
+  it("a pushed in_review item is still refused when dispatch_blocked", () => {
+    const item = pushedReview("WS-0001", {
+      dispatch_blocked: { reason: "two failed runs", at: "x" },
+    });
+    const a = admit(item, "review", { ...ctx, reviewerModels: [undefined] });
+    expect(a.ok).toBe(false);
+    expect(a.reasons.join(" ")).toContain("dispatch_blocked");
+  });
+});
+
 describe("human-wait gate — drop_request and open questions (TE-0246)", () => {
   const makeAdmission = (overrides: Partial<AdmissionContext> = {}): AdmissionContext => ({
     machine: "box",

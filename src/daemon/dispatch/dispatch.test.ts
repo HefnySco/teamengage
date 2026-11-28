@@ -1275,6 +1275,85 @@ describe("per-item push lever (TE-0236)", () => {
   });
 });
 
+describe("push to a one-shot review pick (TE-0277)", () => {
+  // an in_review item keeps its submitter's claim on this machine — the
+  // review pick needs it to count the item as ours
+  const inReview = () => {
+    const ws = makeWs(
+      `dispatch:\n  enabled: true\n  max_issues: 2\n  filter: "SE-01xx:inreview"\n  agents:\n    - { role: reviewer, command: "sleep 30" }\n`,
+      [{ id: "WS-0001", status: "in_review" }],
+    );
+    return ws;
+  };
+  const submitterClaim = (ops: WorkspaceOps) =>
+    ops.index.setClaim({
+      item: "WS-0001",
+      holder: "author@test#aa0",
+      machine: "test",
+      claimed_at: new Date().toISOString(),
+      last_seen: new Date().toISOString(),
+      targets: [],
+    });
+
+  it("a pushed unreviewed in_review item starts a review past the filter, and the spawn clears the flag", async () => {
+    const wsr = await inReview();
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    submitterClaim(ops);
+    const d = dispatcher(wsr);
+    d.tick();
+    await sleep(150);
+    expect(events.filter((e) => e.kind === "dispatch_start")).toHaveLength(0);
+    await d.pushItem("WS-0001");
+    expect(ops.index.get("WS-0001")!.meta.dispatch_push).toBeDefined();
+    expect(d.status().pushed).toEqual(["WS-0001"]);
+    d.tick();
+    await untilEvent("dispatch_start", 1);
+    expect(events.filter((e) => e.kind === "dispatch_start")[0].data).toMatchObject({
+      id: "WS-0001",
+      mode: "review",
+      role: "reviewer",
+    });
+    // the spawned review session consumes the one-shot flag itself —
+    // a reviewer never claims
+    for (let i = 0; i < 50 && ops.index.get("WS-0001")!.meta.dispatch_push; i++) {
+      await sleep(40);
+    }
+    expect(ops.index.get("WS-0001")!.meta.dispatch_push).toBeUndefined();
+    d.stopAll();
+  });
+
+  it("push on an already-reviewed in_review item is refused", async () => {
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  max_issues: 2\n  filter: "*"\n  agents:\n    - { role: reviewer, command: "sleep 30" }\n`,
+      [
+        {
+          id: "WS-0001",
+          status: "in_review",
+          aiReview: { verdict: "ok", summary: "all good" },
+        },
+      ],
+    );
+    const d = dispatcher(wsr);
+    await expect(d.pushItem("WS-0001")).rejects.toThrow(/already reviewed/);
+    d.stopAll();
+  });
+
+  it("a failed review spawn keeps the flag", async () => {
+    const wsr = await inReview();
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    submitterClaim(ops);
+    const d = dispatcher(wsr);
+    // a dead base URL fails the session hello — the spawn never happens
+    d.setBaseUrl("http://127.0.0.1:1");
+    await d.pushItem("WS-0001");
+    d.tick();
+    await untilEvent("dispatch_fail", 1);
+    expect(events.some((e) => e.kind === "dispatch_fail" && e.data.id === "WS-0001")).toBe(true);
+    expect(ops.index.get("WS-0001")!.meta.dispatch_push).toBeDefined();
+    d.stopAll();
+  });
+});
+
 describe("per-item stop lever (TE-0230)", () => {
   it("stop kills one running child and marks the item tried so a tick does not restart it", async () => {
     const wsr = await makeWs(

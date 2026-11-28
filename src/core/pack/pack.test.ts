@@ -16,6 +16,7 @@ import {
   transition,
   terminalStatuses,
   MAX_AI_BOUNCES,
+  PATH_WHEN,
   type Action,
   type Actor,
   type ActorKind,
@@ -424,7 +425,19 @@ const SPECS: Record<string, Spec> = {
       V({ name: "not blocked", conditions: [] }),
     ],
   },
-  dispatch_push: { args: () => ({ type: "dispatch_push" }), variants: BASE },
+  dispatch_push: {
+    args: () => ({ type: "dispatch_push" }),
+    variants: [
+      V({ name: "unreviewed", conditions: ["unreviewed"] }),
+      V({
+        name: "already reviewed",
+        conditions: [],
+        meta: (m) => {
+          m.ai_review = { verdict: "ok", reviewed_by: OTHER, reviewed_at: NOW };
+        },
+      }),
+    ],
+  },
   dispatch_unpush: {
     args: () => ({ type: "dispatch_unpush" }),
     variants: [
@@ -510,7 +523,14 @@ interface Prediction {
   allowedTo: Set<string>;
 }
 
-/** What the pack predicts for one (status, actor, variant) cell. */
+/**
+ * What the pack predicts for one (status, actor, variant) cell. The machine
+ * picks ONE governing entry — from-status, types and path `when`s select the
+ * row, and an entry whose path `when`s hold beats the unconditional fallback
+ * (ask's peer row; TE-0277: a narrower row like in_review + unreviewed sits
+ * first so it governs in_review instead of OR-ing through to the wider
+ * non_terminal row). The selected entry's other `when`s are refusal checks.
+ */
 function predict(
   entries: PackTransition[],
   status: StatusT,
@@ -520,17 +540,24 @@ function predict(
   type: ItemTypeT,
 ): Prediction {
   const allowedTo = new Set<string>();
-  let allowed = false;
-  for (const e of entries) {
-    if (!expandFrom(e.from, pack.statusIds, pack.terminal).has(status)) continue;
-    if (!gateOk(e.by as Gate, actor, c)) continue;
-    if (e.types && !e.types.includes(type)) continue;
-    if ((e.when ?? []).some((w) => !(v.conditions ?? []).includes(w))) continue;
-    allowed = true;
-    const to = expandTo(e);
-    for (const s of to ?? [status]) allowedTo.add(s);
+  const pathCount = (e: PackTransition) =>
+    (e.when ?? []).filter((w) => PATH_WHEN.includes(w)).length;
+  const applicable = entries.filter(
+    (e) =>
+      expandFrom(e.from, pack.statusIds, pack.terminal).has(status) &&
+      (!e.types || e.types.includes(type)) &&
+      (e.when ?? []).every((w) => !PATH_WHEN.includes(w) || (v.conditions ?? []).includes(w)),
+  );
+  const e = applicable
+    .slice()
+    .sort((a, b) => pathCount(b) - pathCount(a))[0];
+  if (!e) return { allowed: false, allowedTo };
+  if (!gateOk(e.by as Gate, actor, c)) return { allowed: false, allowedTo };
+  if (!(e.when ?? []).every((w) => PATH_WHEN.includes(w) || (v.conditions ?? []).includes(w))) {
+    return { allowed: false, allowedTo };
   }
-  return { allowed, allowedTo };
+  for (const s of expandTo(e) ?? [status]) allowedTo.add(s);
+  return { allowed: true, allowedTo };
 }
 
 describe("the teamengage pack matches the hard-coded tables", () => {

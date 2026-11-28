@@ -478,8 +478,14 @@ export function matchesDispatchFilter(
 ): boolean {
   // TE-0236: a pushed item beats the filter for a work pick — a deliberate
   // per-item action wins over a positive non-match and over -exclusions,
-  // and over a blank filter too: the push itself is the criteria
-  if (mode === "work" && item.dispatch_push) return true;
+  // and over a blank filter too: the push itself is the criteria.
+  // TE-0277: same for a review pick on an item waiting for review — the
+  // machine only ever sets the flag there while it is unreviewed.
+  if (
+    item.dispatch_push &&
+    (mode === "work" || (mode === "review" && item.status === "in_review"))
+  )
+    return true;
   // no filter object at all is the legacy match-all (bare `te run`); a
   // present-but-blank filter admits NOTHING — clearing the dispatcher's
   // filter must stop new picks, never open the whole pool. A deliberate

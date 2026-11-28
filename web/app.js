@@ -3,6 +3,7 @@ import "./teamengage.css";
 import { markdownToHtml, inlineMarkdown, notesSection } from "./markdown.js";
 import { Discussions } from "./discussions.js";
 import { derive, dispatchMood, feed, isReviewerSession, sessionKind, seatMood, seatReviewing, verdictMarks } from "./ops-floor.js";
+import { dispatchLever } from "./item-actions.js";
 import { confirmDialog, promptDialog, toast, DialogHost } from "./dialogs.js";
 import { h, render } from "preact";
 import { useState, useEffect, useLayoutEffect, useRef, useMemo, useId } from "preact/hooks";
@@ -2985,7 +2986,7 @@ const Board = ({ onOpen }) => {
                       <div class="bcard-meta d-flex align-items-center gap-1 flex-wrap">
                         <${DomainTags} ds=${i.domains} onClick=${setDomain} active=${domain} />
                         ${i.blocked && html`<span>blocked</span>`}
-                        ${i.dispatch_push && html`<span title="queued for dispatch — a work pick admits it past the filter until a claim clears it">queued</span>`}
+                        ${i.dispatch_push && html`<span title=${`queued for dispatch — ${i.status === "in_review" ? "a one-shot review pick admits it past the filter; the spawned review clears the flag" : "a work pick admits it past the filter until a claim clears it"}`}>queued</span>`}
                         ${i.paused && html`<span title=${`paused — plan ${i.paused_by} is on hold`}>paused</span>`}
                         ${(i.overlap ?? []).length > 0 && html`<span class="badge text-bg-warning"
                           title=${`Touches overlap — warning only:\n${i.overlap.map((o) => `${o.id}: ${o.paths.join(", ")}`).join("\n")}`}
@@ -4281,12 +4282,15 @@ const ActBtn = ({ variant = "outline-secondary", title, disabled, onClick, child
 //                 (never claimed — no hold, review, star or graph buttons)
 // filePath is the item's task/DISC file (worded into the delete confirm);
 // onDeleted is where to nav after delete (default: the board).
-export const ItemActions = ({ mode, it, act, filePath, onDeleted, reload }) => {
+export const ItemActions = ({ mode, it, act, filePath, onDeleted, reload, reviewRunning = false }) => {
   const id = it.meta.id;
   const st = it.meta.status;
   const closed = st === "done" || st === "dropped";
   const claimed = Boolean(it.claim);
   const work = mode !== "discuss";
+  // TE-0277: "push" on ready, "review" on unreviewed in_review, "unpush" on
+  // a queued item — null hides the lever entirely
+  const lever = work ? dispatchLever(it, reviewRunning) : null;
   const fileLabel = mode === "discuss" ? "DISC file" : "task file";
   // TE-0236: push to dispatch — the per-item queue lever, POST /api/dispatch
   const pushToggle = async () => {
@@ -4331,10 +4335,12 @@ export const ItemActions = ({ mode, it, act, filePath, onDeleted, reload }) => {
     ${work && st === "hold" && html`<${ActBtn} variant="primary" title="resume — take it off hold" onClick=${() => act("unhold")}><${PlayIcon} /></${ActBtn}>`}
     ${work && (st === "draft" || st === "ready") && html`<${ActBtn} title="hold — park it with an optional reason" onClick=${() => askThen("hold", "hold reason (optional)")}><${PauseIcon} /></${ActBtn}>`}
     ${work && (st === "ready" || st === "hold" || st === "done") && html`<${ActBtn} title=${st === "done" ? "reopen — back to draft" : "to draft — pull it back for edits"} onClick=${() => askThen("draft", st === "done" ? "reopen — why back to draft? (optional)" : "why back to draft? (optional)")}>${st === "done" ? html`<${UndoIcon} />` : html`<${PencilIcon} />`}</${ActBtn}>`}
-    ${work && st === "ready" && !claimed && html`<${ActBtn} variant=${it.meta.dispatch_push ? "success" : "outline-secondary"}
+    ${lever && html`<${ActBtn} variant=${it.meta.dispatch_push ? "success" : "outline-secondary"}
       title=${it.meta.dispatch_push
         ? `queued for dispatch${it.meta.dispatch_push.at ? ` — pushed ${ago(it.meta.dispatch_push.at)} ago` : ""} · press to unpush`
-        : "push to dispatch — queue it for the dispatcher; a work pick admits it past the filter, a claim clears the flag"}
+        : lever === "review"
+          ? "dispatch review — queue it for a one-shot review pick; the spawned review session clears the flag"
+          : "push to dispatch — queue it for the dispatcher; a work pick admits it past the filter, a claim clears the flag"}
       onClick=${pushToggle}><${RobotIcon} /></${ActBtn}>`}
     ${work && st === "in_review" && html`<${ActBtn} variant="success" title="accept — merge the claim's worktrees, the item becomes done" onClick=${async () => { if (await confirmDialog(`accept ${id}?`, "the claim's worktrees merge into the task repo(s) and the item becomes done — the merges cannot be undone from here.", { ok: "accept" })) act("accept"); }}><${CheckCircleIcon} /></${ActBtn}><${ActBtn} variant="outline-danger" title="reject — send the submission back with a reason" onClick=${() => askThen("reject", "reject reason")}><${XCircleIcon} /></${ActBtn}><${ActBtn} variant="outline-danger" title="reject & release — send it back AND free the claim → ready for another agent (the branch is kept)" onClick=${() => askThen("reject", "reject reason", { release: true })}><${UnlockIcon} /></${ActBtn}>`}
     ${work && it.claim && html`<${ActBtn} variant="outline-primary" disabled=${!canRelease(st)} title=${releaseTitle(st)} onClick=${async () => { if (await confirmDialog(`release the claim on ${id}?`, `held by ${it.claim.holder}@${it.claim.machine} — the item goes back to ready; work in its worktree is kept but the claim record is gone.`, { ok: "release", danger: true })) act("release", { note: "released by human" }); }}><${UnlockIcon} /></${ActBtn}>`}
@@ -4600,6 +4606,9 @@ const FollowUp = ({ id, onClose }) => {
 const ItemView = ({ id }) => {
   const { data: b, err, reload } = useApi(`/api/items/${id}`, [id]);
   const { data: arts } = useApi(`/api/items/${id}/artifacts`, [id]);
+  // TE-0277: the dispatcher reports running review picks — one live for
+  // this item hides the Dispatch review button
+  const { data: dispatch } = useApi("/api/dispatch");
   const [viewing, setViewing] = useState(null); // artifact index being viewed
   const [picked, setTab] = useState(null);
   const [followUp, setFollowUp] = useState(false);
@@ -4890,14 +4899,14 @@ ${b.deps.length > 0 && html`
       ${it.meta.type === "epic" && html`<${PlanBadge} i=${it} /><${PlanProblems} id=${it.meta.id} p=${it.plan_problems} onOpen=${(pid) => nav(`item/${pid}`)} />`}
       ${it.meta.type === "idea" && html`<span class="badge badge-idea" title="idea — a source document; agents plan from it, it is never claimed">idea</span>`}
       ${it.meta.archived && html`<span class="badge text-bg-secondary">archived</span>`}
-      ${it.meta.dispatch_push && html`<span class="badge text-bg-info" title=${`queued for dispatch${it.meta.dispatch_push.by ? ` by ${it.meta.dispatch_push.by}` : ""}${it.meta.dispatch_push.at ? ` · pushed ${ago(it.meta.dispatch_push.at)} ago` : ""} — a work pick admits it past the filter until a claim clears it`}>queued</span>`}
+      ${it.meta.dispatch_push && html`<span class="badge text-bg-info" title=${`queued for dispatch${it.meta.dispatch_push.by ? ` by ${it.meta.dispatch_push.by}` : ""}${it.meta.dispatch_push.at ? ` · pushed ${ago(it.meta.dispatch_push.at)} ago` : ""} — ${st === "in_review" ? "a one-shot review pick admits it past the filter; the spawned review clears the flag" : "a work pick admits it past the filter until a claim clears it"}`}>queued</span>`}
       <span class="text-truncate text-secondary" title=${it.meta.title}>${it.meta.title}</span>
       <span class="view-sw small text-nowrap ms-auto" title="simple — the human layer first, agent detail folded · full — everything expanded">
         <a class=${viewMode === "simple" ? "on" : ""} onClick=${() => setItemView("simple")}>simple</a>
         <span class="text-secondary"> | </span>
         <a class=${viewMode === "full" ? "on" : ""} onClick=${() => setItemView("full")}>full</a>
       </span>
-      <${ItemActions} mode=${it.meta.type === "epic" ? "plan" : it.meta.type === "idea" ? "idea" : "task"} it=${it} act=${act} filePath=${b.source?.path} reload=${reload} />
+      <${ItemActions} mode=${it.meta.type === "epic" ? "plan" : it.meta.type === "idea" ? "idea" : "task"} it=${it} act=${act} filePath=${b.source?.path} reload=${reload} reviewRunning=${Boolean(dispatch?.running?.some((r) => r.id === id && r.mode === "review"))} />
     </div>
     <${HumanCard} it=${it}
       onAccept=${async () => { if (await confirmDialog(`accept ${id}?`, "the claim's worktrees merge into the task repo(s) and the item becomes done — the merges cannot be undone from here.", { ok: "accept" })) act("accept"); }}

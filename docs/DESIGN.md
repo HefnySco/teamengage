@@ -598,7 +598,13 @@ done     = terminal, but ──to_draft──▶ draft reopens it (done-by-mista
   `dispatch_push` — the positive mirror: a one-shot queue flag a work pick
   admits past the filter (positive non-match and `-` exclusions both lose)
   while the other admission gates still apply; the flag clears on claim and
-  `unpush` lifts it. `status().pushed` lists the pushed-but-unclaimed ids.
+  `unpush` lifts it. Pushing an item already in `in_review` works the same
+  way, but only while it is unreviewed (no `ai_review`): a one-shot review
+  pick spawns instead of a work pick, the usual reviewer-model and
+  `dispatch_blocked` gates still apply, and the flag clears when the review
+  session spawns — a failed spawn keeps it. `status().pushed` lists the
+  pushed-but-unclaimed ids plus pushed items whose only claim is a live
+  `in_review` submission.
   `te dispatch reset <id>`
   clears the in-memory tried/fix/failure counters so a repaired item retries
   clean. The team page puts pause/resume beside the toggle and

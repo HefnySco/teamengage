@@ -279,7 +279,7 @@ const needs = (e: PackTransition, c: Condition) => (e.when ?? []).includes(c);
  * the row does not govern the move, not that the move is refused. The other
  * conditions are refusal checks each case turns into its own error.
  */
-const PATH_WHEN: readonly Condition[] = [
+export const PATH_WHEN: readonly Condition[] = [
   "takeover_flagged",
   "takeover_dead_holder",
   "peer_question",
@@ -326,6 +326,7 @@ const HOLDS: Record<
     action.type === "star" && meta.star_color !== (action.color ?? "yellow"),
   dispatch_blocked: (meta) => !!meta.dispatch_blocked,
   dispatch_pushed: (meta) => !!meta.dispatch_push,
+  unreviewed: (meta) => !meta.ai_review,
 };
 
 /** Evaluate a named `when` precondition against the action's context. */
@@ -1470,9 +1471,15 @@ function apply(
       // TE-0236: the human's per-item queue lever — the positive mirror of
       // dispatch_blocked. A work pick admits the item past the filter;
       // the flag is one-shot and clears on claim.
-      const e = pathRule(action, meta, actor, ctx)!;
+      // TE-0277: a narrower row also guards items in the review status —
+      // it carries `unreviewed` as a refusal `when`, so the entry is picked
+      // by the from-status too (ruleFor), not by path conditions alone.
+      const e = ruleFor(action, meta, actor, ctx) ?? pathRule(action, meta, actor, ctx)!;
       gate(e.by, action.type, actor, ctx, meta, `${action.type} is a daemon/human action`);
       if (!fromAllowed(e, from)) fail(from, action.type);
+      if (needs(e, "unreviewed") && !holds("unreviewed", meta, action, actor, ctx)) {
+        throw new InvalidTransitionError("cannot dispatch_push: already reviewed", from, action.type);
+      }
       out.meta.dispatch_push = { at: stamp, by: actor.session };
       out.events.push(ev(actor, stamp, meta.id, "dispatch_push", from, from));
       out.log.push(`- ${stamp} ${who} pushed to dispatch`);

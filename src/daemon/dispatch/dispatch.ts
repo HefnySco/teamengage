@@ -833,9 +833,13 @@ export class Dispatcher {
     });
     const admission = this.admissionCtx(resolved, Date.now(), ops);
     const blockedIds = new Set(items.filter((i) => i.dispatch_blocked).map((i) => i.id));
-    // TE-0236: pushed-but-unclaimed items — the queue flags awaiting a claim
+    // TE-0236: pushed-but-unclaimed items — the queue flags awaiting a claim.
+    // TE-0277: an in_review item keeps its submitter's claim — the flag there
+    // queues a one-shot review pick instead.
     const pushedIds = new Set(
-      items.filter((i) => i.dispatch_push && !i.claim).map((i) => i.id),
+      items
+        .filter((i) => i.dispatch_push && (!i.claim || i.status === "in_review"))
+        .map((i) => i.id),
     );
     const matched: Array<MatchedCandidate & { blocked?: boolean; pushed?: boolean }> =
       resolved.coders.length || resolved.reviewers.length
@@ -1356,6 +1360,10 @@ export class Dispatcher {
       // TE-0208: the admission checks this pick qualified on
       reasons: pick.reasons ?? [],
     });
+    // TE-0277: a review push is one-shot like a work push — a reviewer never
+    // claims, so the daemon consumes the flag as the session spawns. The
+    // failed paths above already returned with the flag kept.
+    if (pick.mode === "review") this.clearReviewPush(pick.id);
 
     const finalizeExit = (errOrCode: Error | number | null) => {
       if (!this.children.has(pick.id)) return;
@@ -1408,6 +1416,21 @@ export class Dispatcher {
 
     child.on("error", (err) => finalizeExit(err));
     child.on("exit", (code) => finalizeExit(code));
+  }
+
+  /**
+   * TE-0277: consume a review pick's dispatch_push flag through the machine
+   * (dispatch_unpush, daemon actor) — best-effort like recordItemFailure's
+   * block write: a stale version just leaves the flag, which only admits
+   * the same review pick again anyway.
+   */
+  private clearReviewPush(itemId: string): void {
+    const ops = new WorkspaceOps(this.wsr, this.sessions, this.wsr.links, this.home);
+    const it = ops.index.get(itemId);
+    if (!it?.meta.dispatch_push) return;
+    void ops.store
+      .perform(it.meta.id, it.meta.version, this.daemonActor(), { type: "dispatch_unpush" })
+      .catch(() => {});
   }
 
   private recordFailure(role: string, itemId: string, why: string): void {
