@@ -43,6 +43,25 @@ make next — so an agent need not parse the full guide to find its work.
 If `te` is not on PATH, use the absolute path to the binary or
 `node <repo>/dist/cli/main.js mcp`.
 
+## Tool profiles
+
+An MCP connection serves one tool profile: `coder`, `reviewer`, `planner`,
+`ops` or `full`. With no profile the server sends `full` — every tool —
+so existing setups change nothing. The profile is chosen when the client
+connects and never changes inside the session (clients cache `tools/list`;
+`notifications/tools/list_changed` is not reliable across them).
+
+| Client | How to pick a profile |
+| --- | --- |
+| Claude Code (`.mcp.json`) | `"mcpServers": { "teamengage": { "command": "te", "args": ["mcp", "--profile", "coder"] } }` |
+| Devin (`.devin/config.json`) | same server entry, or `"env": { "TE_MCP_PROFILE": "coder" }` |
+| Direct streamable HTTP | `http://127.0.0.1:4747/mcp?profile=coder` |
+
+A call to a tool outside the profile returns `ERROR NOT_IN_PROFILE` and
+names the profiles that have it — connect again with that profile (or no
+profile for `full`) to use it. `hello` keeps its `role` argument: the
+role picks the pool `next` draws from; the profile picks the tool set.
+
 ## Instructions snippet
 
 Run `te agents-md` and paste the output into whichever file your agent reads:

@@ -136,6 +136,27 @@ describe("MCP context budget (TE-0313)", () => {
     expect(budgetViolations([{ name: "brief", chars }])).toEqual([]);
   });
 
+  it("the coder profile's tools/list is at least 60% smaller than full (TE-0315)", async () => {
+    const coder = new Client({ name: "budget-coder", version: "0.0.1" });
+    await coder.connect(
+      new StreamableHTTPClientTransport(new URL(`${daemon.url}/mcp?profile=coder`), {
+        requestInit: { headers: { authorization: `Bearer ${daemon.token}` } },
+      }),
+    );
+    try {
+      const { tools: full } = await client.listTools();
+      const { tools: slim } = await coder.listTools();
+      const fullChars = JSON.stringify(full).length;
+      const slimChars = JSON.stringify(slim).length;
+      expect(
+        slimChars,
+        `coder ${slimChars} chars vs full ${fullChars} chars`,
+      ).toBeLessThanOrEqual(fullChars * 0.4);
+    } finally {
+      await coder.close();
+    }
+  });
+
   it("a measurement over its budget fails — a description pushed past the limit trips the check", () => {
     const violations = budgetViolations([
       { name: "tool_descriptions", chars: BUDGET.tool_descriptions + 1 },

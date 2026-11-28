@@ -161,7 +161,7 @@ export function isMcpProfile(name: string): name is McpProfile {
 
 /** Profiles whose tools/list serves `name` — `full` always has it. */
 export function profilesHaving(name: string): string[] {
-  const out = (Object.keys(TOOL_PROFILES) as McpRole[]).filter((p) =>
+  const out: string[] = (Object.keys(TOOL_PROFILES) as McpRole[]).filter((p) =>
     (TOOL_PROFILES[p] as readonly string[]).includes(name),
   );
   out.push("full");
@@ -180,7 +180,15 @@ export interface McpDeps {
   tools: (server: McpServer, binding: AgentBinding, ctx: DaemonCtx) => void;
 }
 
-const sessions = new Map<string, { transport: StreamableHTTPServerTransport; server: McpServer }>();
+const sessions = new Map<
+  string,
+  {
+    transport: StreamableHTTPServerTransport;
+    server: McpServer;
+    hiddenTools: Set<string>;
+    profile?: McpRole;
+  }
+>();
 
 /* --- Skills over MCP (SEP-2640) ----------------------------------------- */
 
@@ -350,12 +358,19 @@ function registerSkills(server: McpServer): void {
   });
 }
 
-export function createMcpServer(deps: McpDeps): {
+export function createMcpServer(
+  deps: McpDeps,
+  profile?: McpRole,
+): {
   server: McpServer;
   binding: AgentBinding;
+  /** Registered tools this profile hides — kept for the tools/call error. */
+  hiddenTools: Set<string>;
 } {
   const server = new McpServer(SERVER_INFO, { instructions: MCP_INSTRUCTIONS });
-  const binding: AgentBinding = {};
+  const binding: AgentBinding = { profile };
+  const hiddenTools = new Set<string>();
+  const visible = profile ? new Set<string>(TOOL_PROFILES[profile]) : undefined;
   // TE-0286 (T2): every tool result of a session with waiting mail opens with
   // the message block — wrap registerTool so the read/write tools get it with
   // no per-tool code. hello is the exception: its reply starts the session.
@@ -364,15 +379,24 @@ export function createMcpServer(deps: McpDeps): {
     meta: unknown,
     handler: (args: never, extra: never) => Promise<ToolResult> | ToolResult,
   ) => unknown;
-  server.registerTool = ((name: string, meta: unknown, handler: (args: never, extra: never) => Promise<ToolResult> | ToolResult) =>
-    registerTool(name, meta, async (args: never, extra: never) => {
+  server.registerTool = ((name: string, meta: unknown, handler: (args: never, extra: never) => Promise<ToolResult> | ToolResult) => {
+    const tool = registerTool(name, meta, async (args: never, extra: never) => {
       const r = await handler(args, extra);
       if (name === "hello") return r;
       return toolResultWithMailBlock(r, await pendingMailBlock(binding, deps.ctx));
-    })) as unknown as McpServer["registerTool"];
+    }) as { enabled: boolean };
+    // TE-0315: out-of-profile tools stay registered but hidden — the flag is
+    // set directly: RegisteredTool.update() fires list_changed, noise for a
+    // set fixed at connect. hiddenTools feeds the named tools/call error.
+    if (visible && !visible.has(name)) {
+      tool.enabled = false;
+      hiddenTools.add(name);
+    }
+    return tool;
+  }) as unknown as McpServer["registerTool"];
   deps.tools(server, binding, deps.ctx);
   registerSkills(server);
-  return { server, binding };
+  return { server, binding, hiddenTools };
 }
 
 function pickWorkspace(binding: AgentBinding, ctx: DaemonCtx, name?: string): WorkspaceRuntime | ToolResult {
@@ -450,18 +474,53 @@ function toolResultWithMailBlock(r: ToolResult, block: string): ToolResult {
   return { ...r, content };
 }
 
+/** One JSON-RPC message or a batch — the profile gate reads only the first. */
+type RpcBody = { method?: string; params?: { name?: unknown }; id?: unknown } | unknown[] | undefined;
+
 export function registerMcpRoutes(app: FastifyInstance, deps: McpDeps): void {
   app.route({
     method: ["GET", "POST", "DELETE"],
     url: "/mcp",
     handler: async (req: FastifyRequest, reply: FastifyReply) => {
-      reply.hijack();
       const sessionId = req.headers["mcp-session-id"] as string | undefined;
       let entry = sessionId ? sessions.get(sessionId) : undefined;
+      const rpc = req.body as RpcBody;
+
+      if (entry?.hiddenTools.size && rpc && !Array.isArray(rpc) && rpc.method === "tools/call") {
+        // TE-0315: a tool this profile hides answers with the profiles that
+        // have it — never the SDK's bare "Tool X disabled". (A batched call
+        // goes through; the SDK error still surfaces, just unnamed.)
+        const name = rpc.params?.name;
+        if (typeof name === "string" && entry.hiddenTools.has(name)) {
+          reply.hijack();
+          const headers: Record<string, string> = { "content-type": "application/json" };
+          if (entry.transport.sessionId) headers["mcp-session-id"] = entry.transport.sessionId;
+          reply.raw.writeHead(200, headers);
+          reply.raw.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: rpc.id ?? null,
+              result: errText(
+                "NOT_IN_PROFILE",
+                `tool '${name}' is not in profile '${entry.profile}' — profiles that have it: ${profilesHaving(name).join(", ")}`,
+              ),
+            }),
+          );
+          return;
+        }
+      }
 
       if (!entry) {
         // new connection: only an initialize request may open a session
-        const { server, binding } = createMcpServer(deps);
+        const raw = (req.query as { profile?: unknown }).profile;
+        const wanted = typeof raw === "string" ? raw.toLowerCase() : undefined;
+        if (wanted !== undefined && !isMcpProfile(wanted)) {
+          return reply.code(400).type("application/json").send({
+            error: `ERROR USAGE: unknown profile '${raw}' — have: ${MCP_PROFILE_NAMES.join(", ")}`,
+          });
+        }
+        const profile = wanted && wanted !== "full" ? (wanted as McpRole) : undefined;
+        const { server, binding, hiddenTools } = createMcpServer(deps, profile);
         binding.clientPid = clientPidOf(req);
         const transport = new StreamableHTTPServerTransport({
           sessionIdGenerator: () => randomUUID(),
@@ -475,12 +534,14 @@ export function registerMcpRoutes(app: FastifyInstance, deps: McpDeps): void {
           if (binding.session) deps.ctx.sessions.disconnect(binding.session.id);
         };
         await server.connect(transport);
-        entry = { transport, server };
+        entry = { transport, server, hiddenTools, profile };
         // session id is assigned when the transport processes the initialize
+        reply.hijack();
         await transport.handleRequest(req.raw, reply.raw, req.body);
         if (transport.sessionId) sessions.set(transport.sessionId, entry);
         return;
       }
+      reply.hijack();
       await entry.transport.handleRequest(req.raw, reply.raw, req.body);
     },
   });

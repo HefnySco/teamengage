@@ -93,7 +93,7 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
         const ws = ops.wsr.ws;
         const counts = { ready: ops.index.readyItems().length, items: ops.index.items.size };
         const lines = [
-          `session ${session.id} on ${session.machine}${session.tier ? ` tier ${session.tier}` : ""}${session.role ? ` role ${session.role}` : ""}${session.model ? ` model ${session.model}` : ""}${session.label ? ` label ${session.label}` : ""}`,
+          `session ${session.id} on ${session.machine}${session.tier ? ` tier ${session.tier}` : ""}${session.role ? ` role ${session.role}` : ""}${session.model ? ` model ${session.model}` : ""}${session.label ? ` label ${session.label}` : ""}${binding.profile ? ` profile ${binding.profile}` : ""}`,
           `workspace ${ws.name} items:${counts.items} ready:${counts.ready}`,
         ];
         if (resume.length) {

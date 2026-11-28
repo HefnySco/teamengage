@@ -21,7 +21,7 @@ import { startDaemon, type DaemonHandle } from "../daemon/server/server.js";
 import type { DaemonCtx } from "../daemon/server/context.js";
 import { SessionRegistry } from "../daemon/sessions/sessions.js";
 import { EventBus } from "../daemon/api/events.js";
-import { registerMcpRoutes } from "./server/mcp.js";
+import { registerMcpRoutes, TOOL_PROFILES } from "./server/mcp.js";
 import { registerReadTools } from "./tools/read.js";
 import { registerWriteTools } from "./tools/write.js";
 import { registerApiRoutes } from "../daemon/api/api.js";
@@ -430,6 +430,67 @@ describe("skills over MCP (SEP-2640)", () => {
         z.object({}).passthrough(),
       ),
     ).rejects.toThrow();
+  });
+});
+
+describe("MCP tool profiles (TE-0315)", () => {
+  const profileClient = async (name: string, profile: string): Promise<Client> => {
+    const c = new Client({ name, version: "0.0.1" });
+    await c.connect(
+      new StreamableHTTPClientTransport(new URL(`${daemon.url}/mcp?profile=${profile}`), {
+        requestInit: { headers: { authorization: `Bearer ${daemon.token}` } },
+      }),
+    );
+    return c;
+  };
+
+  it("each profile serves exactly its table, every table name is a real tool, and no profile means full", async () => {
+    // the shared client connected with no ?profile= — it must see every tool
+    const { tools: all } = await client.listTools();
+    const allNames = new Set(all.map((t) => t.name));
+    for (const [profile, list] of Object.entries(TOOL_PROFILES)) {
+      for (const n of list) {
+        expect(allNames.has(n), `profile '${profile}' names unknown tool '${n}'`).toBe(true);
+      }
+      const c = await profileClient(`prof-${profile}`, profile);
+      try {
+        const { tools } = await c.listTools();
+        expect(tools.map((t) => t.name).sort()).toEqual([...list].sort());
+      } finally {
+        await c.close();
+      }
+    }
+  });
+
+  it("hello names the profile, and a hidden tool's call names a profile that has it", async () => {
+    const c = await profileClient("coder-1", "coder");
+    try {
+      const hello = await c.callTool({ name: "hello", arguments: { agent: "coder-1" } });
+      expect(text(hello as never)).toContain("profile coder");
+      // 'review' is registered but hidden from coder — the call answers
+      // with a named error, not the SDK's bare 'Tool review disabled'
+      const r = await c.callTool({
+        name: "review",
+        arguments: { id: "WS-0002", verdict: "ok", summary: "looks right" },
+      });
+      const t = text(r as never);
+      expect(t).toContain("NOT_IN_PROFILE");
+      expect(t).toContain("reviewer");
+      expect(t).toContain("full");
+      // a name that is no tool at all still gets the plain not-found error
+      const bad = await c.callTool({ name: "no_such_tool", arguments: {} });
+      expect(text(bad as never)).toMatch(/not found/i);
+    } finally {
+      await c.close();
+    }
+  });
+
+  it("an unknown profile is refused at connect", async () => {
+    const c = new Client({ name: "bad", version: "0.0.1" });
+    const tr = new StreamableHTTPClientTransport(new URL(`${daemon.url}/mcp?profile=bogus`), {
+      requestInit: { headers: { authorization: `Bearer ${daemon.token}` } },
+    });
+    await expect(c.connect(tr)).rejects.toThrow();
   });
 });
 

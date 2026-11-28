@@ -12,6 +12,7 @@ import type { JSONRPCRequest, Notification } from "@modelcontextprotocol/sdk/typ
 import { runningDaemon } from "../../daemon/server/server.js";
 import { CLIENT_PID_HEADER } from "../format.js";
 import { SERVER_INFO } from "../server-info.js";
+import { MCP_PROFILE_NAMES, isMcpProfile } from "../server/mcp.js";
 
 /**
  * `teamengage mcp` — stdio MCP shim for IDEs that only spawn local commands
@@ -149,9 +150,36 @@ class Shim {
   }
 }
 
-export async function runShim(home?: string): Promise<void> {
+/**
+ * The tool profile this stdio session serves (TE-0315): `--profile <name>`
+ * on `te mcp`, or `TE_MCP_PROFILE` in the environment — the value is passed
+ * to the daemon as `?profile=` on the upstream /mcp URL.
+ */
+function profileOf(args: string[]): string | undefined {
+  let raw = process.env.TE_MCP_PROFILE;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--profile") {
+      raw = args[i + 1];
+      if (raw === undefined) {
+        throw new Error(`--profile needs a name — have: ${MCP_PROFILE_NAMES.join(", ")}`);
+      }
+    } else if (a.startsWith("--profile=")) raw = a.slice("--profile=".length);
+  }
+  if (raw === undefined) return undefined;
+  const p = raw.toLowerCase();
+  if (!isMcpProfile(p)) {
+    throw new Error(`unknown profile '${raw}' — have: ${MCP_PROFILE_NAMES.join(", ")}`);
+  }
+  return p === "full" ? undefined : p;
+}
+
+export async function runShim(home?: string, args: string[] = process.argv.slice(2)): Promise<void> {
   const { port, token } = await ensureDaemon(home);
-  const shim = new Shim(new URL(`http://127.0.0.1:${port}/mcp`), token, home);
+  const url = new URL(`http://127.0.0.1:${port}/mcp`);
+  const profile = profileOf(args);
+  if (profile) url.searchParams.set("profile", profile);
+  const shim = new Shim(url, token, home);
   await shim.connect();
 
   // the shim answers initialize itself — pass the daemon's instructions on so

@@ -47,6 +47,7 @@ function parseArgs(argv) {
     tokenFile: opt("--token-file") ?? join(homedir(), ".teamengage", "token"),
     brief: opt("--brief"),
     agent: opt("--agent") ?? "meter",
+    profile: opt("--profile"), // TE-0315: measure one tool profile (?profile=)
     seed: Number(opt("--seed") ?? "1"),
     size: opt("--size") ?? "small",
   };
@@ -223,13 +224,14 @@ async function main() {
   }
   const client = new Client({ name: "te-mcp-meter", version: "0.0.1" });
   try {
+    const mcpUrl = `${url}/mcp${opts.profile ? `?profile=${encodeURIComponent(opts.profile)}` : ""}`;
     await client.connect(
-      new StreamableHTTPClientTransport(new URL(`${url}/mcp`), {
+      new StreamableHTTPClientTransport(new URL(mcpUrl), {
         requestInit: { headers: { authorization: `Bearer ${token}` } },
       }),
     );
     const m = await measure(client, opts);
-    console.log(report(m, label));
+    console.log(report(m, label + (opts.profile ? ` · profile ${opts.profile}` : "")));
   } finally {
     await client.close().catch(() => {});
     await cleanup();
