@@ -53,7 +53,9 @@ import {
 } from "../../core/files/template.js";
 import { claimToYaml } from "../../core/claims/claims.js";
 import { transition, type Action, type Actor, type Effect } from "../../core/state/machine.js";
-import { DecisionMeta, type Check, type Event, type ItemMeta, type Question, VerifyFile, type VerifyResult } from "../../core/model/index.js";
+import { initialStatusOf, typeSpec } from "../../core/pack/load.js";
+import { PACK } from "../../core/model/item.js";
+import { DecisionMeta, type Check, type Event, type ItemMeta, type Question, type Status, VerifyFile, type VerifyResult } from "../../core/model/index.js";
 import type { Claim } from "../../core/model/claim.js";
 import { ConflictError, ForbiddenError, InvalidTransitionError, NotFoundError, ValidationError } from "../../core/model/errors.js";
 import type { Session } from "../../core/model/session.js";
@@ -94,6 +96,8 @@ export interface PerformResult {
 
 export class PlansStore {
   private tail: Promise<unknown> = Promise.resolve();
+  /** true while a queued job runs — init inside the queue must not await performs */
+  private inQueue = false;
   private index!: Index;
   private events!: EventLog;
   private mail!: MailStore;
@@ -125,6 +129,47 @@ export class PlansStore {
     this.events = new EventLog(join(this.ws.plansDir, "events"), this.machine);
     this.mail = new MailStore(this.ws.plansDir, this.machine);
     this.ready = true;
+    // TE-0299: a direct init (daemon start, tests) awaits the sweep so the
+    // index it hands back is settled; init inside the write queue cannot
+    // await its own performs, so it fires and forgets there
+    const migrated = this.promoteSourceDrafts().catch((err: Error) =>
+      process.stderr.write(`teamengaged: lifecycle migration failed: ${err.message}\n`),
+    );
+    if (!this.inQueue) await migrated;
+  }
+
+  /**
+   * TE-0299 — the one-time lifecycle migration: a stored node whose type
+   * declares a lifecycle that its stored status is not in, still sitting
+   * at the status field's default (the pre-upgrade start for every node),
+   * moves to the type's initial through the pack's source_ready row — one
+   * event and one log line each, so a restart finds none and moves
+   * nothing. Other out-of-set statuses are flagged at index load instead.
+   */
+  private async promoteSourceDrafts(): Promise<void> {
+    const start = PACK.fields.status?.default;
+    const daemon: Actor = { kind: "daemon", session: "daemon", machine: this.machine };
+    for (const it of [...this.index.items.values()]) {
+      const lifecycle = typeSpec(PACK, it.meta.type)?.statuses;
+      if (!lifecycle || lifecycle.includes(it.meta.status)) continue;
+      if (it.meta.status !== start) continue;
+      // re-read each attempt — another queued write may have moved the item
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const cur = this.index.get(it.meta.id);
+        if (!cur || cur.meta.status !== start) break;
+        try {
+          await this.perform(it.meta.id, cur.meta.version, daemon, { type: "source_ready" });
+          break;
+        } catch (e) {
+          if (!(e instanceof ConflictError) || attempt === 2) {
+            process.stderr.write(
+              `teamengaged: lifecycle migration skipped ${it.meta.id}: ${(e as Error).message}\n`,
+            );
+            break;
+          }
+        }
+      }
+    }
   }
 
   /** The per-machine message store beside the event log (TE-0285/T1). */
@@ -260,6 +305,11 @@ export class PlansStore {
     return (async () => {
       this.index = await Index.load(this.ws.plansDir);
       this.index.setReviewUnblocks(this.ws.config.review_unblocks);
+      // TE-0299: drafts arriving through a pull get the same one-time move
+      const migrated = this.promoteSourceDrafts().catch((err: Error) =>
+        process.stderr.write(`teamengaged: lifecycle migration failed: ${err.message}\n`),
+      );
+      if (!this.inQueue) await migrated;
     })();
   }
 
@@ -269,7 +319,15 @@ export class PlansStore {
 
   /** Serialize all writes through one queue. */
   enqueue<T>(job: () => Promise<T>): Promise<T> {
-    const run = this.tail.then(job, job);
+    const wrapped = async () => {
+      this.inQueue = true;
+      try {
+        return await job();
+      } finally {
+        this.inQueue = false;
+      }
+    };
+    const run = this.tail.then(wrapped, wrapped);
     this.tail = run.catch(() => {});
     return run;
   }
@@ -467,8 +525,10 @@ export class PlansStore {
   }
 
   /**
-   * Create new draft items (propose). Agents and humans may create items but
-   * only as `draft` (DESIGN §5). Ids are allocated per prefix as max+1.
+   * Create new items (propose). Agents and humans may create items but only
+   * at the type's declared initial status — the status field's default
+   * (`draft`) for a type without one (DESIGN §5, TE-0299). Ids are
+   * allocated per prefix as max+1.
    *
    * Overlay mode: each item also gets a real task file rendered from the
    * template (core/files/template.ts) at `<project folder>/TASK-NN-<slug>.md`
@@ -606,7 +666,9 @@ export class PlansStore {
           id,
           type: d.type,
           title: d.title,
-          status: "draft",
+          // TE-0299: the type's declared initial — a source lands ready,
+          // every other type keeps the status field's default (draft)
+          status: initialStatusOf(PACK, d.type) as Status,
           project,
           targets: d.targets ?? [],
           depends_on: d.depends_on ?? [],

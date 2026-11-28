@@ -220,29 +220,37 @@ describe("planner pool (next with role=planner)", () => {
     expect(ids).toContain("ID-0101"); // ready, no referrers
     expect(ids).toContain("ID-0103"); // its only referrer is dropped
     expect(ids).toContain("ID-0202"); // ready, no referrers
-    expect(ids).not.toContain("ID-0100"); // draft — needs the human's approve first
-    expect(ids).not.toContain("DC-0100"); // draft discussion
+    expect(ids).toContain("ID-0100"); // TE-0299: stored draft migrated to ready at init
+    expect(ids).toContain("DC-0100"); // same for the stored draft discussion
     expect(ids).not.toContain("ID-0102"); // live work references it
-    expect(ids).not.toContain("ID-0200"); // draft, even with done referrers
+    expect(ids).not.toContain("ID-0200"); // finished referrers still reference it
     expect(ids).not.toContain("ID-0201"); // a referrer is still open
     expect(ids).toContain("WS-0010"); // unvetted light draft
     expect(ids).not.toContain("WS-0011"); // already vetted
   });
 
-  it("approve on a draft source queues it for the planner", async () => {
-    const planner = sessions.hello("planner2", { role: "planner" });
-    await ops.approve("ID-0100");
-    expect(ops.index.get("ID-0100")!.meta.status).toBe("ready");
-    const ids = ops.next(50, undefined, planner).map((i) => i.meta.id);
-    expect(ids).toContain("ID-0100");
+  it("a stored draft source lands ready at init — no approve step (TE-0299)", async () => {
+    // ID-0100 and DC-0100 were written at status draft; the one-time
+    // migration performed source_ready on each (version 1 → 2)
+    for (const id of ["ID-0100", "DC-0100"]) {
+      const m = ops.index.get(id)!.meta;
+      expect(m.status).toBe("ready");
+      expect(m.version).toBe(2);
+    }
+    // sources never take approve_plan — there is no draft to approve
+    await expect(ops.approve("ID-0100")).rejects.toThrow(/cannot approve_plan/);
+    // and a second init finds nothing to move
+    const again = new PlansStore(wsr.ws, "test");
+    await again.init();
+    expect(again.idx.get("ID-0100")!.meta.version).toBe(2);
   });
 });
 
 describe("autoCompleteSources", () => {
   it("marks a source done once every live referrer is done", async () => {
     const due = ops.autoCompleteSourcesDue();
-    expect(due).toContain("ID-0200"); // draft, two done referrers
-    expect(due).toContain("DC-0200"); // draft discussion, done referrer
+    expect(due).toContain("ID-0200"); // stored draft migrated to ready; two done referrers
+    expect(due).toContain("DC-0200"); // migrated draft discussion, done referrer
     expect(due).toContain("ID-0203"); // epic referrer whose leaves are finished
     expect(due).not.toContain("ID-0201"); // a referrer is still open
     expect(due).not.toContain("ID-0202"); // no referrers — left for the planner

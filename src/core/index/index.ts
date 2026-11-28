@@ -44,6 +44,17 @@ const isSource = (type: string) => typeSpec(PACK, type)?.source === true;
 const isProblemType = (type: string) => typeSpec(PACK, type)?.problem === true;
 const isReusable = (type: string) => typeSpec(PACK, type)?.reusable === true;
 
+/**
+ * TE-0299: a stored status the type's declared lifecycle does not hold is
+ * flagged at index time — the file still indexes (the validator reports
+ * it, a stale draft start gets migrated); it is never silently rewritten.
+ */
+const lifecycleFlag = (meta: ItemMeta): string | undefined => {
+  const declared = typeSpec(PACK, meta.type)?.statuses;
+  if (!declared || declared.includes(meta.status)) return undefined;
+  return `${meta.id} holds status '${meta.status}' — outside type '${meta.type}' declared statuses (${declared.join(", ")})`;
+};
+
 /** An item plus everything derived from the graph around it (DESIGN §5). */
 /**
  * Does a dependency in `status` let its dependents start? The pack's
@@ -408,6 +419,7 @@ export class Index {
             ) {
               idx.duplicates.push(doc.meta.id);
             }
+            const flag = lifecycleFlag(doc.meta);
             idx.items.set(doc.meta.id, {
               meta: doc.meta,
               pack: idx.pack,
@@ -423,7 +435,9 @@ export class Index {
               found_here: [],
               ready: false,
               turn: "agent",
+              invalid: flag,
             });
+            if (flag) idx.invalidFiles.set(file, flag);
           } catch (e) {
             idx.invalidFiles.set(file, (e as Error).message);
           }
@@ -479,6 +493,7 @@ export class Index {
     if (existing && existing.path !== rel) {
       if (!this.duplicates.includes(id)) this.duplicates.push(id);
     }
+    const flag = lifecycleFlag(doc.meta);
     this.items.set(id, {
       meta: doc.meta,
       pack: this.pack,
@@ -494,7 +509,9 @@ export class Index {
       found_here: [],
       ready: false,
       turn: "agent",
+      invalid: flag,
     });
+    if (flag) this.invalidFiles.set(abs, flag);
     if (!deferDerive) this.derive();
   }
 

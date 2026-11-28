@@ -2028,19 +2028,18 @@ describe("idea fields in the item API (DE-0133)", () => {
       idea_refs?: string[];
     }>;
     expect(list.find((i) => i.id === ideaSolo)).toMatchObject({
-      idea_state: "draft",
+      idea_state: "ready",
       idea_progress: { done: 0, total: 0 },
       idea_refs: [],
     });
-    // still a draft — its own status wins over the referrer
+    // ready with an open referrer — the derived state tracks the referrer
     expect(list.find((i) => i.id === ideaRefed)).toMatchObject({
-      idea_state: "draft",
+      idea_state: "ready",
       idea_progress: { done: 0, total: 1 },
       idea_refs: [task],
     });
 
-    // approve → ready; the referrer finishing flips it to done
-    expect((await post(`/api/items/${ideaRefed}/approve`)).status).toBe(200);
+    // the referrer finishing flips the derived state to done
     let row = (await (await api(`/api/items/${ideaRefed}`)).json()) as {
       item: { idea_state?: string; idea_progress?: { done: number; total: number }; idea_refs?: string[] };
     };

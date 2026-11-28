@@ -45,7 +45,10 @@ actors: [agent, human, daemon]
 # when every live referrer finished. container: a roll-up parent — its
 # state and progress derive from the parts under it (epics). problem:
 # items of this type, and items carrying a domain named after it, are
-# problem items for the found_here roll-up (bug).
+# problem items for the found_here roll-up (bug). statuses+initial
+# (TE-0299) bound the lifecycle a type may hold: the stored statuses it
+# may sit at and the one a new node lands on — a type without them holds
+# the full lifecycle and starts at the status field's default.
 types:
   - {id: epic,       claimable: false, container: true, note: "epics are plans — claim their tasks"}
   - {id: task,       claimable: true}
@@ -53,9 +56,9 @@ types:
   - {id: wish,       claimable: true}
   - {id: spike,      claimable: true}
   - {id: review,     claimable: true}
-  - {id: idea,       claimable: false, source: true, note: "ideas are sources — plan from them"}
+  - {id: idea,       claimable: false, source: true, statuses: [ready, done, dropped], initial: ready, note: "ideas are sources — plan from them"}
   - {id: feature,    claimable: false, note: "features are deliveries — claim their plans' tasks"}
-  - {id: discussion, claimable: false, source: true, note: "discussions are never claimed — a saved chat is a source; plan from it"}
+  - {id: discussion, claimable: false, source: true, statuses: [ready, done, dropped], initial: ready, note: "discussions are never claimed — a saved chat is a source; plan from it"}
   - {id: resource,   claimable: false, reusable: true, note: "a shared resource node — never claimed itself; a claim on work that names it through uses consumes capacity on it"}
 
 # SE-0073 relations (TE-0271 / B4) — the declared links between nodes.
@@ -122,9 +125,8 @@ transitions:
   # variant, the node types it shows on, and the confirm/prompt the click
   # opens. `body` posts extra fields (reject & release). The kernel
   # ignores ui; the loader validates its type names.
-  - {action: approve_plan,      from: [draft],   to: ready,   by: human_or_daemon, ui:
-      [{types: {not: [discussion]}, label: "approve — promote the draft to ready", icon: check, group: triage, variant: primary},
-       {types: [discussion], label: "approve — triage this discussion", icon: check, group: triage, variant: primary}]}
+  - {action: approve_plan,      from: [draft],   to: ready,   by: human_or_daemon, types: [epic, task, bug, wish, spike, review, feature, resource], ui:
+      {label: "approve — promote the draft to ready", icon: check, group: triage, variant: primary}}
   # a live claim is never taken over — takeover needs the issues verdict
   # on this machine, or a holder that can't act here
   - {action: claim,             from: [ready],   to: in_progress, by: agent_or_human, when: [deps_done, unclaimed], types: [task, bug, wish, spike, review]}
@@ -138,7 +140,7 @@ transitions:
   - {action: ask,               from: [in_progress], to: waiting, by: holder}
   - {action: ask,               from: [in_progress], to: in_progress, by: holder, when: [peer_question]}
   - {action: answer_peer,       from: any,                    by: any, when: [open_peer_question]}
-  - {action: peer_timeout,      from: any,       to: waiting, by: human_or_daemon, when: [open_peer_question]}
+  - {action: peer_timeout,      from: any,       to: waiting, by: human_or_daemon, when: [open_peer_question], types: [epic, task, bug, wish, spike, review, feature, resource]}
   - {action: answer,            from: [waiting], to: in_progress, by: human}
   # the question belongs to the item, not the holder — a non-waiting item
   # with an open question is answered without a status move
@@ -154,7 +156,7 @@ transitions:
   - {action: review,            from: [in_review], to: [in_progress, ready, hold, in_review], by: reviewer_or_human, when: [verdict_issues]}
   - {action: withdraw,          from: [in_review], to: in_progress, by: holder}
   - {action: handoff,           from: [in_progress], to: [ready, hold], by: holder_agent}
-  - {action: vet,               from: [draft],                by: agent, when: [tiered_draft]}
+  - {action: vet,               from: [draft],                by: agent, when: [tiered_draft], types: [epic, task, bug, wish, spike, review, feature, resource]}
   - {action: set_tier,          from: non_terminal,           by: human}
   - {action: accept,            from: [in_review], to: done,  by: human_or_daemon, ui:
       {types: {not: [discussion]}, label: "accept — merge the claim's worktrees, the item becomes done", icon: checkcircle, group: review, variant: success,
@@ -163,7 +165,7 @@ transitions:
   - {action: reject,            from: [in_review], to: [in_progress, ready], by: human, ui:
       [{types: {not: [discussion]}, label: "reject — send the submission back with a reason", icon: xcircle, group: review, variant: outline-danger, prompt: "reject reason"},
        {types: {not: [discussion]}, label: "reject & release — send it back AND free the claim → ready for another agent (the branch is kept)", icon: unlock, group: review, variant: outline-danger, prompt: "reject reason", body: {release: true}}]}
-  - {action: reject,            from: [ready],   to: draft,   by: human}
+  - {action: reject,            from: [ready],   to: draft,   by: human, types: [epic, task, bug, wish, spike, review, feature, resource]}
   - {action: merge_conflict,    from: [in_review], to: in_progress, by: human_or_daemon}
   - {action: flag_drop,         from: non_terminal,           by: agent}
   - {action: unflag_drop,       from: any,                    by: human, when: [drop_flagged]}
@@ -174,12 +176,12 @@ transitions:
        {types: [discussion], label: "mark done — the discussion is settled, optional note", icon: checksquare, group: life, variant: outline-success, prompt: {title: "mark done", label: "note (optional)", field: "note"}}]}
   # a ui hint's `statuses`/`claimed` scope is display only — the call's rules
   # stay in from/by/when (holding a review parks it, no button draws it)
-  - {action: hold,              from: [draft, ready, in_review], to: hold, by: human, ui:
+  - {action: hold,              from: [draft, ready, in_review], to: hold, by: human, types: [epic, task, bug, wish, spike, review, feature, resource], ui:
       {types: {not: [discussion]}, statuses: [draft, ready], label: "hold — park it with an optional reason", icon: pause, group: triage, variant: outline-secondary, prompt: "hold reason (optional)"}}
   - {action: unhold,            from: [hold],    to: ready,   by: human, ui:
       {types: {not: [discussion]}, label: "resume — take it off hold", icon: play, group: triage, variant: primary}}
   # the done status draws the "reopen" lever — a separate label and icon
-  - {action: to_draft,          from: [ready, hold, done], to: draft, by: human, ui:
+  - {action: to_draft,          from: [ready, hold, done], to: draft, by: human, types: [epic, task, bug, wish, spike, review, feature, resource], ui:
       [{types: {not: [discussion]}, statuses: [ready, hold], label: "to draft — pull it back for edits", icon: pencil, group: triage, variant: outline-secondary, prompt: "why back to draft? (optional)"},
        {types: {not: [discussion]}, statuses: [done], label: "reopen — back to draft", icon: undo, group: triage, variant: outline-secondary, prompt: "reopen — why back to draft? (optional)"}]}
   - {action: archive,           from: any,                    by: human_or_daemon, when: [unclaimed, not_archived], ui:
@@ -203,8 +205,15 @@ transitions:
   - {action: dispatch_reset,    from: non_terminal,           by: human_or_daemon}
   - {action: plan_auto_done,    from: non_terminal, to: done, by: daemon, types: [epic]}
   - {action: source_auto_done,  from: non_terminal, to: done, by: daemon, types: [idea, discussion]}
-  - {action: source_ready,      from: [draft],   to: ready,   by: any, types: [idea, discussion]}
-  - {action: undrop,            from: [dropped], to: draft,   by: human, ui:
+  # capture records the save on a source that landed ready at creation;
+  # the startup migration moves stored drafts through the same row
+  - {action: source_ready,      from: [draft, ready], to: ready,   by: any, types: [idea, discussion]}
+  # a source's lifecycle has no draft — undrop and the reopen path land on
+  # its initial (ready); the row sits first so it governs for sources
+  - {action: undrop,            from: [dropped, done], to: ready,   by: human, types: [idea, discussion], ui:
+      [{statuses: [dropped], label: "undrop — bring it back", icon: undo, group: restore, variant: outline-primary},
+       {statuses: [done], label: "reopen — bring it back", icon: undo, group: restore, variant: outline-secondary}]}
+  - {action: undrop,            from: [dropped], to: draft,   by: human, types: [epic, task, bug, wish, spike, review, feature, resource], ui:
       {label: "undrop — bring it back", icon: undo, group: restore, variant: outline-primary}}
   - {action: drop_orphan_claim, from: terminal,               by: daemon, when: [claimed]}
 

@@ -344,7 +344,7 @@ export function generate(opts: {
       question: "human",
       claim: { holder: "fake-coder@fakebox#7e2d", tier: "standard" },
     },
-    { kind: "idea", status: "draft", project: "alpha", domains: ["halo"] },
+    { kind: "idea", status: "ready", project: "alpha", domains: ["halo"] },
     { kind: "task", status: "hold", project: "alpha", domains: ["drift"], star: "yellow" },
     {
       kind: "task",
@@ -432,7 +432,7 @@ export function generate(opts: {
         star: "red",
       },
       { kind: "idea", status: "ready", project: "alpha", domains: ["flux"] },
-      { kind: "discussion", status: "draft", project: "alpha", domains: ["quanta"] },
+      { kind: "discussion", status: "ready", project: "alpha", domains: ["quanta"] },
       {
         kind: "task",
         status: "waiting",

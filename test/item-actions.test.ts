@@ -158,22 +158,29 @@ describe("availableActions drives the whole bar (TE-0278)", () => {
 
   it("a discussion draws only the source set", () => {
     const c = controlsFor(meta("draft", { type: "discussion" }));
-    expect(c.some((x) => x.startsWith("approve_plan"))).toBe(true);
-    for (const w of ["hold", "accept", "release", "dispatch_push", "dispatch_unpush", "star"]) {
+    // TE-0299: sources have no draft phase — a stored draft draws the
+    // source set, never the draft-bound controls
+    for (const w of ["complete", "drop", "archive"]) {
+      expect(c.some((x) => x.startsWith(`${w}:`)), w).toBe(true);
+    }
+    for (const w of ["approve_plan", "hold", "accept", "release", "dispatch_push", "dispatch_unpush", "star"]) {
       expect(c.some((x) => x.startsWith(`${w}:`)), w).toBe(false);
     }
   });
 
-  it("task, plan (epic) and idea modes draw the same buttons", () => {
+  it("task and plan (epic) modes draw the same buttons; sources differ (TE-0299)", () => {
     for (const st of ["draft", "ready", "in_review", "done", "dropped"] as const) {
       const task = controlsFor(meta(st));
-      for (const t of ["epic", "idea"] as const) {
-        const other = controlsFor(meta(st, { type: t }));
-        expect(other, `${t}/${st}`).toEqual(task);
+      const epic = controlsFor(meta(st, { type: "epic" }));
+      expect(epic, `epic/${st}`).toEqual(task);
+    }
+    // idea and discussion hold only ready/done/dropped — their buttons
+    // differ from a task's at draft and at ready
+    for (const t of ["idea", "discussion"] as const) {
+      for (const st of ["draft", "ready"] as const) {
+        expect(controlsFor(meta(st, { type: t })), `${t}/${st}`).not.toEqual(controlsFor(meta(st)));
       }
     }
-    const disc = controlsFor(meta("draft", { type: "discussion" }));
-    expect(disc).not.toEqual(controlsFor(meta("draft")));
   });
 
   it("the kernel's answer and the real call agree", () => {

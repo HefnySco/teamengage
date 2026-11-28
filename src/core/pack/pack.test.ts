@@ -6,9 +6,11 @@ import {
   cardinalityRelations,
   expandFrom,
   expandTo,
+  initialStatusOf,
   loadPack,
   parseToType,
   resolvePackPath,
+  typeSpec,
   validatePack,
   validateRegistry,
   PackError,
@@ -120,7 +122,10 @@ function humanQuestion(m: ItemMeta): void {
 
 const SPECS: Record<string, Spec> = {
   propose: { args: () => ({ type: "propose" }), variants: BASE },
-  approve_plan: { args: () => ({ type: "approve_plan" }), variants: BASE },
+  approve_plan: {
+    args: () => ({ type: "approve_plan" }),
+    variants: [...BASE, V({ name: "idea", type: "idea" }), V({ name: "discussion", type: "discussion" })],
+  },
   claim: {
     args: (a) => ({ type: "claim", claim: claimOf(a.session) }),
     variants: [
@@ -203,6 +208,8 @@ const SPECS: Record<string, Spec> = {
     variants: [
       V({ name: "peer question open", conditions: ["open_peer_question"], meta: peerQuestion }),
       V({ name: "no question", conditions: [] }),
+      V({ name: "idea", type: "idea" }),
+      V({ name: "discussion", type: "discussion" }),
     ],
   },
   answer: {
@@ -320,6 +327,8 @@ const SPECS: Record<string, Spec> = {
         actor: (a) => ({ ...a, tier: "standard" }),
       }),
       V({ name: "untiered draft", conditions: [] }),
+      V({ name: "idea", type: "idea" }),
+      V({ name: "discussion", type: "discussion" }),
     ],
   },
   set_tier: { args: () => ({ type: "set_tier", tier: "heavy" }), variants: BASE },
@@ -329,6 +338,8 @@ const SPECS: Record<string, Spec> = {
     variants: [
       V({ name: "keep the claim" }),
       V({ name: "release the claim", args: () => ({ type: "reject", reason: "no", release: true }) }),
+      V({ name: "idea", type: "idea" }),
+      V({ name: "discussion", type: "discussion" }),
     ],
   },
   merge_conflict: { args: () => ({ type: "merge_conflict", conflicts: ["x"] }), variants: BASE },
@@ -348,9 +359,15 @@ const SPECS: Record<string, Spec> = {
   },
   drop: { args: () => ({ type: "drop" }), variants: BASE },
   complete: { args: () => ({ type: "complete" }), variants: BASE },
-  hold: { args: () => ({ type: "hold" }), variants: BASE },
+  hold: {
+    args: () => ({ type: "hold" }),
+    variants: [...BASE, V({ name: "idea", type: "idea" }), V({ name: "discussion", type: "discussion" })],
+  },
   unhold: { args: () => ({ type: "unhold" }), variants: BASE },
-  to_draft: { args: () => ({ type: "to_draft" }), variants: BASE },
+  to_draft: {
+    args: () => ({ type: "to_draft" }),
+    variants: [...BASE, V({ name: "idea", type: "idea" }), V({ name: "discussion", type: "discussion" })],
+  },
   archive: {
     args: () => ({ type: "archive" }),
     variants: [
@@ -478,7 +495,14 @@ const SPECS: Record<string, Spec> = {
       V({ name: "task", type: "task" }),
     ],
   },
-  undrop: { args: () => ({ type: "undrop" }), variants: BASE },
+  undrop: {
+    args: () => ({ type: "undrop" }),
+    variants: [
+      ...BASE,
+      V({ name: "idea", type: "idea" }),
+      V({ name: "discussion", type: "discussion" }),
+    ],
+  },
   drop_orphan_claim: {
     args: () => ({ type: "drop_orphan_claim" }),
     variants: [claimOther, unclaimed],
@@ -548,10 +572,14 @@ function predict(
   const allowedTo = new Set<string>();
   const pathCount = (e: PackTransition) =>
     (e.when ?? []).filter((w) => PATH_WHEN.includes(w)).length;
+  // TE-0299: the machine's forType also drops rows whose targets land a
+  // lifecycle-bound type outside its declared statuses
+  const lifecycle = typeSpec(pack, type)?.statuses;
   const applicable = entries.filter(
     (e) =>
       expandFrom(e.from, pack.statusIds, pack.terminal).has(status) &&
       (!e.types || e.types.includes(type)) &&
+      (!lifecycle || [...(expandTo(e) ?? [])].every((s) => lifecycle.includes(s))) &&
       (e.when ?? []).every((w) => !PATH_WHEN.includes(w) || (v.conditions ?? []).includes(w)),
   );
   const e = applicable
@@ -614,6 +642,48 @@ describe("the teamengage pack matches the hard-coded tables", () => {
         ok = false;
       }
       expect(ok, `claim on ${t.id}`).toBe(t.claimable === true);
+    }
+  });
+
+  it("idea and discussion declare the source lifecycle (TE-0299)", () => {
+    for (const id of ["idea", "discussion"]) {
+      const t = typeSpec(pack, id);
+      expect(t?.statuses, `${id} statuses`).toEqual(["ready", "done", "dropped"]);
+      expect(t?.initial, `${id} initial`).toBe("ready");
+    }
+    // a type without a declaration holds the full lifecycle and keeps the field default
+    for (const t of pack.types) {
+      if (t.id === "idea" || t.id === "discussion") continue;
+      expect(t.statuses, `${t.id} declares no lifecycle`).toBeUndefined();
+      expect(t.initial).toBeUndefined();
+    }
+  });
+
+  it("initialStatusOf is the type's start (TE-0299)", () => {
+    expect(initialStatusOf(pack, "idea")).toBe("ready");
+    expect(initialStatusOf(pack, "discussion")).toBe("ready");
+    expect(initialStatusOf(pack, "task")).toBe(pack.fields.status.default);
+  });
+
+  it("the source lifecycle bounds what its rows may do (TE-0299)", () => {
+    // no row a source can fire lands it outside [ready, done, dropped]:
+    // draft-bound actions are types-excluded, undrop and the reopen path
+    // land on ready
+    const set = new Set(["ready", "done", "dropped"]);
+    for (const e of pack.transitions) {
+      if (e.types !== undefined && !e.types.includes("idea")) continue;
+      const reach = expandFrom(e.from, pack.statusIds, pack.terminal);
+      if (!["ready", "done", "dropped"].some((s) => reach.has(s as StatusT))) continue;
+      for (const s of expandTo(e) ?? []) {
+        expect(set.has(s), `${e.action} lands an idea on ${s}`).toBe(true);
+      }
+    }
+    // and the draft-bound actions carry no row for sources at all
+    for (const action of ["approve_plan", "to_draft", "vet", "hold"]) {
+      const rows = pack.transitions.filter(
+        (e) => e.action === action && (!e.types || e.types.includes("idea")),
+      );
+      expect(rows, `${action} rows for idea`).toHaveLength(0);
     }
   });
 
@@ -825,6 +895,37 @@ describe("validatePack", () => {
     const uses = (r.relations as Array<Record<string, unknown>>).find((x) => x.id === "uses")!;
     uses.allocates = { capacity: "title" };
     expect(() => validatePack(r, "test.yaml")).toThrow(/not int or number/);
+  });
+
+  it("rejects a transition landing a lifecycle-bound type outside its statuses (TE-0299)", () => {
+    const r = raw();
+    // drop the types allowlist so to_draft applies to the source types again
+    const t = (r.transitions as Array<{ action: string; types?: string[] }>).find(
+      (x) => x.action === "to_draft",
+    )!;
+    delete t.types;
+    expect(() => validatePack(r, "test.yaml")).toThrow(
+      /lands type '(idea|discussion)' on 'draft' — outside its declared statuses/,
+    );
+  });
+
+  it("rejects a lifecycle status the pack does not declare (TE-0299)", () => {
+    const r = raw();
+    const idea = (r.types as Array<Record<string, unknown>>).find((t) => t.id === "idea")!;
+    idea.statuses = ["ready", "limbo"];
+    expect(() => validatePack(r, "test.yaml")).toThrow(/declares undeclared status 'limbo'/);
+  });
+
+  it("rejects statuses and initial declared apart (TE-0299)", () => {
+    const r = raw();
+    const idea = (r.types as Array<Record<string, unknown>>).find((t) => t.id === "idea")!;
+    delete idea.initial;
+    expect(() => validatePack(r, "test.yaml")).toThrow(/declares statuses but no initial/);
+    idea.initial = "draft";
+    expect(() => validatePack(r, "test.yaml")).toThrow(/initial 'draft' is outside its declared statuses/);
+    const task = (r.types as Array<Record<string, unknown>>).find((t) => t.id === "task")!;
+    task.initial = "ready";
+    expect(() => validatePack(r, "test.yaml")).toThrow(/initial without statuses/);
   });
 });
 

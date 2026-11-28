@@ -35,6 +35,19 @@ export function typeSpec(pack: Pack, id: string) {
 }
 
 /**
+ * The status a new node of this type lands on (TE-0299): the type's
+ * declared `initial` when it carries one, else the `status` field's pack
+ * default — the same start every undeclared type keeps.
+ */
+export function initialStatusOf(pack: Pack, typeId: string): string {
+  const t = typeSpec(pack, typeId);
+  if (t?.initial !== undefined) return t.initial;
+  const d = pack.fields.status?.default;
+  if (typeof d === "string") return d;
+  return pack.statusIds[0];
+}
+
+/**
  * The single unflagged status id on a phase — the way kernel code names a
  * lifecycle state without a status literal ("the state on the done
  * phase"). A phase holding zero or several unflagged statuses is a pack
@@ -261,6 +274,37 @@ export function validatePack(raw: unknown, path: string): Pack {
       for (const s of us) {
         if (!statusSet.has(s))
           fail(path, `transition '${t.action}' ui hint names undeclared status '${s}'`);
+      }
+    }
+  }
+
+  // TE-0299: a type's declared `statuses` bound the lifecycle it may hold —
+  // every declared status names a pack status, `initial` is one of them,
+  // and no transition row the type can fire lands it outside the set
+  for (const ty of pack.types) {
+    if (ty.statuses === undefined) {
+      if (ty.initial !== undefined) {
+        fail(path, `type '${ty.id}' declares initial without statuses — declare the set first`);
+      }
+      continue;
+    }
+    const set = new Set(ty.statuses);
+    for (const s of ty.statuses) {
+      if (!statusSet.has(s)) fail(path, `type '${ty.id}' declares undeclared status '${s}'`);
+    }
+    if (ty.initial === undefined) {
+      fail(path, `type '${ty.id}' declares statuses but no initial — where does it start?`);
+    } else if (!set.has(ty.initial)) {
+      fail(path, `type '${ty.id}' initial '${ty.initial}' is outside its declared statuses`);
+    }
+    for (const tr of pack.transitions) {
+      if (tr.types !== undefined && !tr.types.includes(ty.id)) continue;
+      const reach = expandFrom(tr.from, statusIds, terminal);
+      if (!ty.statuses.some((s) => reach.has(s))) continue; // the type never fires this row
+      for (const s of expandTo(tr) ?? []) {
+        if (!set.has(s)) {
+          fail(path, `transition '${tr.action}' lands type '${ty.id}' on '${s}' — outside its declared statuses`);
+        }
       }
     }
   }

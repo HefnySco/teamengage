@@ -51,6 +51,7 @@ import {
 } from "../../core/model/item.js";
 import {
   ClaimRefusedError,
+  ConflictError,
   ForbiddenError,
   InvalidError,
   InvalidTransitionError,
@@ -3160,14 +3161,21 @@ export class WorkspaceOps {
   async autoCompleteSources() {
     const done: string[] = [];
     for (const id of this.autoCompleteSourcesDue()) {
-      try {
-        const it = this.item(id);
-        await this.store.perform(id, it.meta.version, this.daemonActor(), {
-          type: "source_auto_done",
-        });
-        done.push(id);
-      } catch {
-        // one failing source must not stall the sweep
+      // TE-0299: the version is read outside the write queue — a queued
+      // write (the lifecycle sweep, another perform) may move it; retry once
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const it = this.item(id);
+          if (it.meta.status === "done" || it.meta.status === "dropped") break;
+          await this.store.perform(id, it.meta.version, this.daemonActor(), {
+            type: "source_auto_done",
+          });
+          done.push(id);
+          break;
+        } catch (e) {
+          // one failing source must not stall the sweep
+          if (!(e instanceof ConflictError)) break;
+        }
       }
     }
     return done;

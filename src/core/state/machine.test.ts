@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { turnOf } from "../model/item.js";
-import { transition, type Actor, type TransitionCtx, MAX_AI_BOUNCES } from "./machine.js";
+import { transition, availableActions, type Actor, type TransitionCtx, MAX_AI_BOUNCES } from "./machine.js";
 import { ItemMeta, type Status } from "../model/item.js";
 import type { Claim } from "../model/claim.js";
 import {
@@ -122,10 +122,33 @@ describe("ideas are sources, never work", () => {
     ).toThrow(/ideas are sources/);
   });
 
-  it("the normal lifecycle minus execution still applies", () => {
-    expect(transition(idea("draft"), { type: "approve_plan" }, human, ctx()).meta.status).toBe("ready");
-    expect(transition(idea("draft"), { type: "complete" }, human, ctx()).meta.status).toBe("done");
+  it("the source lifecycle (TE-0299): ready is the start and the floor", () => {
+    // a stored draft moves to ready through source_ready — the startup
+    // migration's path; a ready source's save records the same move
+    expect(transition(idea("draft"), { type: "source_ready" }, daemon, ctx()).meta.status).toBe("ready");
+    expect(transition(idea("ready"), { type: "source_ready" }, human, ctx()).meta.status).toBe("ready");
+    expect(transition(idea("ready"), { type: "complete" }, human, ctx()).meta.status).toBe("done");
     expect(transition(idea("ready"), { type: "drop" }, human, ctx()).meta.status).toBe("dropped");
+    // undrop and the reopen path land on the type's initial — ready, not draft
+    expect(transition(idea("dropped"), { type: "undrop" }, human, ctx()).meta.status).toBe("ready");
+    expect(transition(idea("done"), { type: "undrop" }, human, ctx()).meta.status).toBe("ready");
+  });
+
+  it("the draft-bound actions never apply (TE-0299)", () => {
+    for (const action of [
+      { type: "approve_plan" },
+      { type: "to_draft" },
+      { type: "vet", verdict: "ok" },
+      { type: "hold" },
+      { type: "reject" },
+    ] as const) {
+      for (const status of ["draft", "ready", "done", "dropped"] as Status[]) {
+        expect(
+          () => transition(idea(status), action, human, ctx()),
+          `${action.type} on a ${status} idea`,
+        ).toThrow(/cannot|not/);
+      }
+    }
   });
 });
 
@@ -140,10 +163,43 @@ describe("discussions are sources, never work", () => {
     ).toThrow(/discussions are never claimed/);
   });
 
-  it("the normal lifecycle minus execution still applies", () => {
-    expect(transition(disc("draft"), { type: "approve_plan" }, human, ctx()).meta.status).toBe("ready");
-    expect(transition(disc("draft"), { type: "complete" }, human, ctx()).meta.status).toBe("done");
+  it("the source lifecycle (TE-0299): ready is the start and the floor", () => {
+    expect(transition(disc("draft"), { type: "source_ready" }, daemon, ctx()).meta.status).toBe("ready");
     expect(transition(disc("ready"), { type: "drop" }, human, ctx()).meta.status).toBe("dropped");
+    expect(transition(disc("dropped"), { type: "undrop" }, human, ctx()).meta.status).toBe("ready");
+    expect(transition(disc("done"), { type: "undrop" }, human, ctx()).meta.status).toBe("ready");
+  });
+});
+
+describe("a source's actions list (TE-0299)", () => {
+  const src = (type: "idea" | "discussion", status: Status) =>
+    ItemMeta.parse({ id: "GL-0046", type, title: "s", status });
+  const banned = new Set(["approve_plan", "to_draft", "vet", "hold"]);
+
+  it("never lists approve_plan, to_draft, vet or hold — at any status", () => {
+    for (const type of ["idea", "discussion"] as const) {
+      for (const status of ["ready", "done", "dropped"] as Status[]) {
+        for (const kind of [agent, human, daemon]) {
+          for (const a of availableActions(src(type, status), kind, ctx())) {
+            expect(banned.has(a.action), `${a.action} listed on a ${status} ${type}`).toBe(false);
+          }
+        }
+      }
+    }
+  });
+
+  it("undrop is the restore path for dropped and done sources, drawn as reopen on done", () => {
+    for (const type of ["idea", "discussion"] as const) {
+      const onDone = availableActions(src(type, "done"), human, ctx()).find(
+        (a) => a.action === "undrop",
+      );
+      expect(onDone?.ok).toBe(true);
+      expect(onDone?.ui?.[0]?.label).toContain("reopen");
+      const onDropped = availableActions(src(type, "dropped"), human, ctx()).find(
+        (a) => a.action === "undrop",
+      );
+      expect(onDropped?.ok).toBe(true);
+    }
   });
 });
 

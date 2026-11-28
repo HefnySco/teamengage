@@ -269,8 +269,19 @@ export const terminalStatuses = (): Set<string> => PACK.terminal;
 
 /** every pack transition for an action, then the subset a node type may use */
 const entriesFor = (action: string) => PACK.transitions.filter((t) => t.action === action);
-const forType = (entries: PackTransition[], type: string) =>
-  entries.filter((t) => !t.types || t.types.includes(type));
+/**
+ * The rows a node type may take: the `types` allowlist plus the lifecycle
+ * bound (TE-0299) — a type that declares the statuses it may hold never
+ * takes a row whose targets land it outside the set.
+ */
+const forType = (entries: PackTransition[], type: string) => {
+  const lifecycle = typeSpec(type)?.statuses;
+  return entries.filter(
+    (t) =>
+      (!t.types || t.types.includes(type)) &&
+      (!lifecycle || [...(expandTo(t) ?? [])].every((s) => lifecycle.includes(s))),
+  );
+};
 const fromAllowed = (e: PackTransition, from: Status) =>
   expandFrom(e.from, PACK.statusIds, PACK.terminal).has(from);
 const needs = (e: PackTransition, c: Condition) => (e.when ?? []).includes(c);
@@ -348,9 +359,45 @@ const pathOk = (
   ctx: TransitionCtx,
 ) => (e.when ?? []).every((c) => !PATH_WHEN.includes(c) || holds(c, meta, action, actor, ctx));
 
+/**
+ * TE-0299: no row admits this type. A `types` allowlist refuses with "is a
+ * X, not a Y"; a lifecycle-bound type refuses with the statuses it may
+ * never hold — the target the rows name is outside its declared set.
+ */
+const refuseNoRow = (action: Action, meta: ItemMeta, rows: PackTransition[], from: Status): never => {
+  const lifecycle = typeSpec(meta.type)?.statuses;
+  const bound =
+    lifecycle &&
+    rows.some(
+      (r) =>
+        (!r.types || r.types.includes(meta.type)) &&
+        [...(expandTo(r) ?? [])].some((s) => !lifecycle.includes(s)),
+    );
+  throw new InvalidTransitionError(
+    bound
+      ? `cannot ${action.type}: a ${meta.type} never holds ${[
+          ...new Set(
+            rows.flatMap((r) => [...(expandTo(r) ?? [])].filter((s) => !lifecycle.includes(s))),
+          ),
+        ].join(" or ")}`
+      : `cannot ${action.type}: ${meta.id} is a ${meta.type}, not ${typeNoun(
+          rows.find((r) => r.types?.length) ?? rows[0],
+        )}`,
+    from,
+    action.type,
+  );
+};
+
 /** the pack entry for this move: action + node type + path conditions */
-const pathRule = (action: Action, meta: ItemMeta, actor: Actor, ctx: TransitionCtx) =>
-  forType(entriesFor(action.type), meta.type).find((e) => pathOk(e, meta, action, actor, ctx));
+const pathRule = (action: Action, meta: ItemMeta, actor: Actor, ctx: TransitionCtx) => {
+  const rows = entriesFor(action.type);
+  const typed = forType(rows, meta.type);
+  const e = typed.find((x) => pathOk(x, meta, action, actor, ctx));
+  // TE-0299: no row admits this type (allowlist or lifecycle bound) —
+  // refuse like a type-restricted row does, never crash on the `!`
+  if (!e && !typed.length) refuseNoRow(action, meta, rows, meta.status);
+  return e;
+};
 
 /** pathRule plus the from-status — the entry that admits the move */
 const ruleFor = (action: Action, meta: ItemMeta, actor: Actor, ctx: TransitionCtx) =>
@@ -830,8 +877,10 @@ function apply(
     }
 
     case "ask": {
-      const entries = forType(entriesFor(action.type), meta.type);
-      gate(entries[0].by, action.type, actor, ctx, meta);
+      const rows = entriesFor(action.type);
+      const entries = forType(rows, meta.type);
+      if (!entries.length) refuseNoRow(action, meta, rows, from);
+      gate(rows[0].by, action.type, actor, ctx, meta);
       // the pack rows split a human question (→ waiting) from a peer one
       // (→ stays in_progress) on the peer_question condition
       const e = entries.find(
@@ -901,8 +950,9 @@ function apply(
     }
 
     case "answer": {
-      const g = pathRule(action, meta, actor, ctx)!;
-      gate(g.by, action.type, actor, ctx, meta);
+      const rows = entriesFor(action.type);
+      if (!forType(rows, meta.type).length) refuseNoRow(action, meta, rows, from);
+      gate(rows[0].by, action.type, actor, ctx, meta);
       // TE-0259: the question belongs to the item, not to the holder — a
       // released claim (waiting → ready) must not strand it. Any non-terminal
       // status carrying an open question may be answered; from waiting the
@@ -1286,8 +1336,10 @@ function apply(
     }
 
     case "reject": {
-      const [sendBack, unapprove] = forType(entriesFor(action.type), meta.type);
-      gate(sendBack.by, action.type, actor, ctx, meta);
+      const rows = entriesFor(action.type);
+      const [sendBack, unapprove] = forType(rows, meta.type);
+      if (!sendBack && !unapprove) refuseNoRow(action, meta, rows, from);
+      gate(rows[0].by, action.type, actor, ctx, meta);
       const e = [sendBack, unapprove].find((x) => x && fromAllowed(x, from));
       if (!e) fail(from, action.type);
       if (e === sendBack) {
@@ -1549,14 +1601,9 @@ function apply(
     case "plan_auto_done": {
       const rows = entriesFor(action.type);
       gate(rows[0].by, action.type, actor, ctx, meta);
-      const e = forType(rows, meta.type).find((r) => pathOk(r, meta, action, actor, ctx));
-      if (!e) {
-        throw new InvalidTransitionError(
-          `cannot ${action.type}: ${meta.id} is a ${meta.type}, not ${typeNoun(rows[0])}`,
-          from,
-          action.type,
-        );
-      }
+      const e =
+        forType(rows, meta.type).find((r) => pathOk(r, meta, action, actor, ctx)) ??
+        refuseNoRow(action, meta, rows, from);
       if (!fromAllowed(e, from)) fail(from, action.type);
       set(soleTarget(e));
       out.log.push(`- ${stamp} auto-completed: every part and problem finished`);
@@ -1566,14 +1613,9 @@ function apply(
     case "source_auto_done": {
       const rows = entriesFor(action.type);
       gate(rows[0].by, action.type, actor, ctx, meta);
-      const e = forType(rows, meta.type).find((r) => pathOk(r, meta, action, actor, ctx));
-      if (!e) {
-        throw new InvalidTransitionError(
-          `cannot ${action.type}: ${meta.id} is a ${meta.type}, not ${typeNoun(rows[0])}`,
-          from,
-          action.type,
-        );
-      }
+      const e =
+        forType(rows, meta.type).find((r) => pathOk(r, meta, action, actor, ctx)) ??
+        refuseNoRow(action, meta, rows, from);
       if (!fromAllowed(e, from)) fail(from, action.type);
       set(soleTarget(e));
       out.log.push(`- ${stamp} auto-completed: every referrer finished`);
@@ -1585,14 +1627,9 @@ function apply(
       // saving the record is the gate, so any actor kind may do it
       const rows = entriesFor(action.type);
       gate(rows[0].by, action.type, actor, ctx, meta);
-      const e = forType(rows, meta.type).find((r) => pathOk(r, meta, action, actor, ctx));
-      if (!e) {
-        throw new InvalidTransitionError(
-          `cannot ${action.type}: ${meta.id} is a ${meta.type}, not ${typeNoun(rows[0])}`,
-          from,
-          action.type,
-        );
-      }
+      const e =
+        forType(rows, meta.type).find((r) => pathOk(r, meta, action, actor, ctx)) ??
+        refuseNoRow(action, meta, rows, from);
       if (!fromAllowed(e, from)) fail(from, action.type);
       set(soleTarget(e));
       out.log.push(`- ${stamp} ${who} saved the ${meta.type}`);
@@ -1602,11 +1639,12 @@ function apply(
     case "undrop": {
       const e = pathRule(action, meta, actor, ctx)!;
       gate(e.by, action.type, actor, ctx, meta);
-      // back to draft: drop already deleted the claim and tore the work
-      // down, so the item needs a fresh approve_plan before it can be claimed
+      // back to the type's start: drop already deleted the claim and tore
+      // the work down, so a work type needs a fresh approve_plan before it
+      // can be claimed; a source's declared lifecycle lands it on ready
       if (!fromAllowed(e, from)) fail(from, action.type);
       set(soleTarget(e));
-      out.log.push(`- ${stamp} ${who} restored from dropped`);
+      out.log.push(`- ${stamp} ${who} restored from ${from}`);
       return out;
     }
 

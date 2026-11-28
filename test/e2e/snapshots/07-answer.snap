@@ -269,7 +269,7 @@ Does the quanta buffer need a second pass, or is one enough?
 id: FA-0007
 type: idea
 title: Balance the flux relay at the fold boundary
-status: draft
+status: ready
 project: alpha
 domains: [halo]
 priority: 2

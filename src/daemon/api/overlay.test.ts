@@ -366,16 +366,14 @@ describe("ideas and relates", () => {
     );
     const [id] = ids;
     expect(store().idx.get(id)!.meta.type).toBe("idea");
-    expect(store().idx.get(id)!.meta.status).toBe("draft");
+    expect(store().idx.get(id)!.meta.status).toBe("ready");
     expect(files[0]).toMatch(/^global\/IDEA-\d+.*\.md$/);
     const text = readFileSync(join(root, files[0]), "utf8");
     expect(text).not.toContain("**Depends on:**");
     expect(text).not.toContain("**Touches:**");
     expect(text).not.toContain("## Acceptance");
 
-    // approved ideas are still never claimable — they are sources
-    const r = await post(`/api/items/${id}/approve`, {});
-    expect(r.error).toBeUndefined();
+    // ready from the start (TE-0299) — still never claimable: it is a source
     const claim = await post(`/api/items/${id}/claim`, {});
     expect(claim.error).toBe("CLAIM_REFUSED");
     expect(String(claim.message)).toMatch(/ideas are sources/);
@@ -485,7 +483,7 @@ describe("ideas and relates", () => {
     })) as { ids: string[]; files: string[] };
     const [id] = r.ids;
     expect(store().idx.get(id)!.meta.type).toBe("idea");
-    expect(store().idx.get(id)!.meta.status).toBe("draft");
+    expect(store().idx.get(id)!.meta.status).toBe("ready");
     expect(r.files[0]).toMatch(/^global\/IDEA-\d+.*\.md$/);
     expect(readFileSync(join(root, r.files[0]), "utf8")).toContain("captured from the board");
 
@@ -495,7 +493,6 @@ describe("ideas and relates", () => {
 
   it("next never offers an idea", async () => {
     const { ids } = await store().createItems([{ type: "idea", title: "Ready thought", project: "global" }], human);
-    await post(`/api/items/${ids[0]}/approve`, {});
     const next = (await (await api("/api/next?limit=50")).json()) as Array<{ meta: { id: string } }>;
     expect(next.map((i) => i.meta.id)).not.toContain(ids[0]);
   });
@@ -519,7 +516,7 @@ describe("discussions", () => {
     );
     const [id] = ids;
     expect(store().idx.get(id)!.meta.type).toBe("discussion");
-    expect(store().idx.get(id)!.meta.status).toBe("draft");
+    expect(store().idx.get(id)!.meta.status).toBe("ready");
     expect(files[0]).toMatch(/^global\/DISC-\d+-.*\.md$/);
     const text = readFileSync(join(root, files[0]), "utf8");
     for (const h of [
@@ -540,10 +537,7 @@ describe("discussions", () => {
     expect(text).not.toContain("**Depends on:**");
     expect(text).not.toContain("## Acceptance");
 
-    // ready once approved, still never claimable
-    expect(store().idx.get(id)!.idea_state).toBe("draft");
-    const r = await post(`/api/items/${id}/approve`, {});
-    expect(r.error).toBeUndefined();
+    // ready from the start (TE-0299), still never claimable
     expect(store().idx.get(id)!.idea_state).toBe("ready");
     const claim = await post(`/api/items/${id}/claim`, {});
     expect(claim.error).toBe("CLAIM_REFUSED");

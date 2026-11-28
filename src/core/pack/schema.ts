@@ -196,6 +196,12 @@ const TypeSpec = z.object({
   /** a shared resource node (TE-0273 / B6) — never claimed itself; a live
    *  claim naming it through an allocating relation consumes capacity on it */
   reusable: z.boolean().optional(),
+  /** TE-0299: the lifecycle the type may hold — the stored statuses it may
+   *  sit at, declared with `initial`, the status a new node lands on. A
+   *  type without them holds the pack's full lifecycle and starts at the
+   *  status field's default. */
+  statuses: z.array(z.string().min(1)).min(1).optional(),
+  initial: z.string().min(1).optional(),
   note: z.string().optional(),
 });
 
