@@ -52,7 +52,7 @@ the SE-0073 construct the kernel would need.
 | Ops rule | Source | Pack construct or gap |
 |---|---|---|
 | target lock — one live job per target, across machines; `failed` keeps it, terminal releases it; `unsynced` marks a lock taken with the remote unreachable | `lock.ts` `TargetLock`, `job.ts` `start()`/`releaseLock()`, `sync.ts` remote half | relation `locks` (`allocates`, capacity 1 = exclusive) covers only the exclusive slot — **gap-lease**: the kernel needs SE-0073 `lease` (exclusive, expires, paths): a lease keyed on live job state with `ts`/`session`/`unsynced`, not a claim allocation |
-| rollback — a `kind: rollback` job that runs the source's passed steps' rollback commands in reverse, frozen in `step_specs`; `rollback_of`/`rollback_job` link the two | `job.ts` `startRollback()` | `rollback` transition (status untouched, creates the rollback job), relation `rollback_of` (`effect: none`), fields `rollback_of`/`rollback_job`/`step_specs` — the reversed order is **gap-ordered**, the frozen spec snapshot is **gap-instance-of** |
+| rollback — a `kind: rollback` job that runs the source's passed steps' rollback commands in reverse, frozen in `step_specs`; `rollback_of`/`rollback_job` link the two | `job.ts` `startRollback()` | `rollback` transition (status untouched, creates the rollback job), relation `rollback_of` (`effect: none`), fields `rollback_of`/`rollback_job`/`step_specs` — the reversed order walks `has_steps`'s `ordered` list in reverse — the consumer's direction — the frozen spec snapshot is **gap-instance-of** |
 
 ## Machine edge kinds (MachineEdge.kind)
 
@@ -67,7 +67,7 @@ the SE-0073 construct the kernel would need.
 
 | Ops rule | Source | Pack construct or gap |
 |---|---|---|
-| steps run in declared order; the cursor admits results only at the front; rollback reverses | `job.ts` `cursor`, `guard()`, `startRollback()` | **gap-ordered**: the kernel needs the SE-0073 `ordered` relation property |
+| steps run in declared order; the cursor admits results only at the front; rollback reverses | `job.ts` `cursor`, `guard()`, `startRollback()` | relation `has_steps` `ordered: true` — the `steps` list order is relation data, kept verbatim (never sorted, never deduped); forward is the execution order, reverse is the rollback |
 | a job pins its playbook's sha256 (`OPS_PLAYBOOK_CHANGED` on drift); a rollback job freezes `step_specs` | `job.ts` `playbook_sha256`, `step_specs`, `guard()` | relation `instance_of` (`effect: none`) names the edge — **gap-instance-of**: the kernel needs SE-0073 `instance_of` with a fixed version |
 | probes print observed state: read-only, timestamped, machine-local, never synced; `probe_every` is the max age; the running-now view derives deployed/drift/unknown/not_reachable | `probe.ts` `ProbeResult`, `dueProbes`, `deployed.ts` | fields `probe`/`probe_every` declared — **gap-observed**: the kernel needs SE-0073 observed state (a probe result with a time and a max age), not stored fields |
 | step `timeout`, probe `PROBE_TIMEOUT_MS`, `probe_every` scheduling, lock `ts` — time gates the work | `playbook.ts` `timeout`, `probe.ts`, `lock.ts` `ts` | **gap-clock**: the kernel needs the SE-0073 clock — time as a gate input |

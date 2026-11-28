@@ -4,6 +4,8 @@ import { fileURLToPath } from "node:url";
 import { describe, it, expect } from "vitest";
 import YAML from "yaml";
 import { loadPack, packCandidates, validatePack, type Pack } from "./load.js";
+import { metaRefs, orderedFields } from "../model/refs.js";
+import type { ItemMeta } from "../model/item.js";
 import { JobState, JobStepState } from "../ops/job.js";
 import { StepKind } from "../ops/playbook.js";
 import { EDGE_KINDS } from "../ops/machine.js";
@@ -68,6 +70,25 @@ describe("the ops pack (TE-0280)", () => {
   it("waiting and failed are flags on in_progress, not phases", () => {
     expect(pack.statuses.find((s) => s.id === "waiting")?.flag).toBe("awaiting");
     expect(pack.statuses.find((s) => s.id === "failed")?.flag).toBe("pauses");
+  });
+
+  it("has_steps declares ordered: true — the step list order is relation data (TE-0293)", () => {
+    const rel = pack.relations?.find((r) => r.id === "has_steps");
+    expect(rel?.ordered).toBe(true);
+    expect(orderedFields(pack)).toContain("steps");
+  });
+
+  it("metaRefs returns an ordered field's refs in stored order — no sort, no dedupe", () => {
+    const field = pack.relations!.find((r) => r.ordered)!.field;
+    const meta = { [field]: ["ST-0003", "ST-0001", "ST-0002", "ST-0001"] } as unknown as ItemMeta;
+    expect(metaRefs(meta, field)).toEqual(["ST-0003", "ST-0001", "ST-0002", "ST-0001"]);
+  });
+
+  it("validatePack refuses ordered on a non-list field", () => {
+    const raw = YAML.parse(readFileSync(PACK_PATH, "utf8")) as Record<string, unknown>;
+    const rels = raw.relations as Array<Record<string, unknown>>;
+    rels.find((r) => r.id === "target_machine")!.ordered = true; // field: machine — a scalar ref
+    expect(() => validatePack(raw, PACK_PATH)).toThrow(/ordered.*not a ref list/);
   });
 
   it("keeps the step kinds and the machine edge kinds as field values", () => {

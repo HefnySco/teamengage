@@ -199,6 +199,41 @@ const TypeSpec = z.object({
   note: z.string().optional(),
 });
 
+const FieldSpec = z.object({
+  kind: z.enum([
+    "string",
+    "int",
+    "number",
+    "boolean",
+    "enum",
+    "array",
+    "object",
+    "ref",
+    "date",
+  ]),
+  optional: z.boolean().optional(),
+  values: z.array(z.string()).optional(),
+  /** enum whose members are the pack's own types or statuses */
+  values_ref: z.enum(["types", "statuses"]).optional(),
+  items: z.enum(["string", "ref", "object"]).optional(),
+  min: z.number().optional(),
+  max: z.number().optional(),
+  default: z.unknown().optional(),
+  note: z.string().optional(),
+});
+
+/**
+ * An instance field (TE-0292 / C5): typed data on the edge itself — the
+ * FieldSpec kinds plus `pin`. `pin: <field>` copies the named field off
+ * the target node at edge write time and never rewrites it — a fixed
+ * version on the edge. An instance field without `pin` is written by the
+ * actor with the edge.
+ */
+const InstanceFieldSpec = FieldSpec.extend({
+  /** the pack field copied off the target node at edge write time */
+  pin: z.string().min(1).optional(),
+});
+
 /**
  * A declared relation (TE-0271 / B4, SE-0073 Relation primitive): `field`
  * names the ItemMeta field storing the ref (scalar or list). The kernel
@@ -215,6 +250,12 @@ const RelationSpec = z.object({
   child: z.enum(CHILD_KINDS).optional(),
   /** a cycle on this edge is refused at write time and reported at read */
   acyclic: z.boolean().optional(),
+  /** the field's list order is relation data (TE-0293 / C6): the kernel
+   *  preserves it verbatim — never sorts, never dedupes — and metaRefs
+   *  returns refs in stored order. The walk direction is the consumer's
+   *  (forward = execution order, reverse = rollback). List fields only —
+   *  validatePack refuses it on a scalar ref. */
+  ordered: z.boolean().optional(),
   /** derived state climbs this edge */
   rolls_up: z.boolean().optional(),
   /** a held node pauses everything under it on this edge */

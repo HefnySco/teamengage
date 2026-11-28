@@ -67,14 +67,14 @@ types:
 # Declared edges. The kernel picks relations by property, never by id.
 relations:
   # a playbook contains its step specs; a job contains its step records —
-  # the parts live under the node and never outlive it
-  # GAP: gap-ordered — the steps are an ORDERED list: the job's cursor
-  # walks them in declared order and a rollback runs them in reverse.
-  # The schema has no `ordered` relation property (SE-0073 names it).
+  # the parts live under the node and never outlive it. ordered: the list
+  # order is relation data — the job's cursor walks it forward and a
+  # rollback walks it in reverse; the kernel keeps it verbatim
   - id: has_steps
     field: steps
     to: [step]
     child: container
+    ordered: true
   # a job is an instance of its playbook
   # GAP: gap-instance-of — the job pins the playbook's sha256
   # (playbook_sha256; a rollback job also freezes step_specs): SE-0073
@@ -169,7 +169,7 @@ fields:
   secret_env:       {kind: array, items: string, optional: true}
   repos:            {kind: array, items: object, optional: true}
   version_from:     {kind: string, optional: true}
-  # GAP: gap-ordered — see has_steps: the list order is the execution order
+  # the list order is the execution order — see has_steps (ordered: true)
   steps:            {kind: array, items: ref, optional: true}
   step_specs:       {kind: array, items: object, optional: true}
   cursor:           {kind: int, min: 0, optional: true}

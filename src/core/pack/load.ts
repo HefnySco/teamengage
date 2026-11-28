@@ -110,6 +110,9 @@ export function validatePack(raw: unknown, path: string): Pack {
     else if (!(f.kind === "ref" || (f.kind === "array" && f.items === "ref"))) {
       fail(path, `relation '${r.id}' field '${r.field}' is not ref-carrying (kind: ref or items: ref)`);
     }
+    if (r.ordered && f.kind !== "array") {
+      fail(path, `relation '${r.id}' is ordered but field '${r.field}' is not a ref list`);
+    }
     for (const ty of r.to ?? []) {
       if (!typeSet.has(ty)) fail(path, `relation '${r.id}' targets undeclared type '${ty}'`);
     }
@@ -131,7 +134,7 @@ export function validatePack(raw: unknown, path: string): Pack {
       fail(path, `relation '${r.id}' feeds derived facet '${r.derives}' but is not effect: none`);
     }
     if (r.allocates) {
-      if (r.child || r.acyclic || r.rolls_up || r.pauses || r.blocks || r.effect || r.derives) {
+      if (r.child || r.acyclic || r.ordered || r.rolls_up || r.pauses || r.blocks || r.effect || r.derives) {
         fail(path, `relation '${r.id}' allocates — it takes no other edge property`);
       }
       if (!(r.to ?? []).length) {

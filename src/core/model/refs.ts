@@ -55,7 +55,18 @@ export function relationFields(pack: Pack, pred: (r: PackRelation) => boolean): 
   return [...new Set((pack.relations ?? []).filter(pred).map((r) => r.field))];
 }
 
-/** The ref ids a meta field carries — scalar ref → one, list → all, absent → none. */
+/** The fields of the relations declared `ordered` — their list order is relation data (TE-0293 / C6). */
+export function orderedFields(pack: Pack): string[] {
+  return relationFields(pack, (r) => !!r.ordered);
+}
+
+/**
+ * The ref ids a meta field carries — scalar ref → one, list → all,
+ * absent → none. The stored order comes back verbatim: on an `ordered`
+ * relation field that order is relation data (never sorted, never
+ * deduped); which way a consumer walks it — forward or reverse — is the
+ * consumer's choice.
+ */
 export function metaRefs(meta: ItemMeta, field: string): string[] {
   const v = (meta as unknown as Record<string, unknown>)[field];
   if (v === undefined || v === null) return [];
