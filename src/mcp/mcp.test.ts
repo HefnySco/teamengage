@@ -408,3 +408,59 @@ describe("domains for agents", () => {
     }
   });
 });
+
+describe("pending mail rides every tool result (TE-0286)", () => {
+  const tell = (id: string, body: unknown) =>
+    fetch(`${daemon.url}/api/items/${id}/tell`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${daemon.token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(body),
+    });
+
+  it("a log call by a session with a queued message returns the block, marks it delivered via=reply, then stops", async () => {
+    // WS-0002 was claimed and released earlier — ready and free again
+    const c = await client.callTool({ name: "claim", arguments: { id: "WS-0002" } });
+    expect(text(c as never)).toMatch(/^claimed WS-0002/);
+
+    const res = await tell("WS-0002", { text: "check the antenna plug" });
+    expect(res.status).toBe(200);
+    const m = (await res.json()) as { id: string; state: string };
+
+    const r = await client.callTool({
+      name: "log",
+      arguments: { id: "WS-0002", note: "wip" },
+    });
+    const lines = text(r as never).split("\n");
+    expect(lines[0]).toBe(
+      `MESSAGE FROM THE HUMAN (${m.id}, normal): check the antenna plug — answer with ack ${m.id} {reply}`,
+    );
+    expect(lines[1]).toBe("logged WS-0002");
+
+    const items = (await (
+      await fetch(`${daemon.url}/api/items/WS-0002`, {
+        headers: { authorization: `Bearer ${daemon.token}` },
+      })
+    ).json()) as { messages: Array<{ id: string; state: string; delivered_via?: string }> };
+    expect(items.messages.find((x) => x.id === m.id)).toMatchObject({
+      state: "delivered",
+      delivered_via: "reply",
+    });
+
+    // delivered once — the next result carries no block for the same message
+    const r2 = await client.callTool({
+      name: "log",
+      arguments: { id: "WS-0002", note: "wip2" },
+    });
+    expect(text(r2 as never)).toBe("logged WS-0002");
+
+    // an error result keeps its ERROR first line and carries the block under it
+    await tell("WS-0002", { text: "stop the flux run" });
+    const bad = await client.callTool({ name: "brief", arguments: { id: "WS-9999" } });
+    const bl = text(bad as never).split("\n");
+    expect(bl[0]).toMatch(/^ERROR [A-Z_]+:/);
+    expect(bl[1]).toMatch(/^MESSAGE FROM THE HUMAN \(M-\d+, urgent\): stop the flux run/);
+  });
+});

@@ -3648,10 +3648,17 @@ describe("mail — the human tells a running agent, the agent acks (TE-0285)", (
 
     const t = await agent("mail-late");
     expect(await (await acall("GET", "/mail", t)).text()).not.toContain(m.id);
-    expect((await acall("POST", "/claim/WS-0021", t)).status).toBe(200);
-    expect(await (await acall("GET", "/mail", t)).text()).toContain(m.id);
+    const claim = await acall("POST", "/claim/WS-0021", t);
+    expect(claim.status).toBe(200);
+    // TE-0286 (T2): the claim reply itself hands the message over — a later
+    // mail poll finds it already delivered (via=reply), not queued again
+    expect(await claim.text()).toContain(m.id);
+    expect(await (await acall("GET", "/mail", t)).text()).toContain("no mail");
     const brief = await briefOf("WS-0021");
-    expect(brief.messages.find((x) => x.id === m.id)).toMatchObject({ state: "delivered" });
+    expect(brief.messages.find((x) => x.id === m.id)).toMatchObject({
+      state: "delivered",
+      delivered_via: "reply",
+    });
   });
 
   it("a safety word in the text makes the message urgent unless the sender sets normal", async () => {
@@ -3675,21 +3682,23 @@ describe("mail — the human tells a running agent, the agent acks (TE-0285)", (
     // the first holder lets go without answering — the messages must not strand
     expect((await acall("POST", "/release/WS-0023", t1, { note: "moving on" })).status).toBe(200);
     const t2 = await agent("mail-second");
-    expect((await acall("POST", "/claim/WS-0023", t2)).status).toBe(200);
+    const claim2 = await acall("POST", "/claim/WS-0023", t2);
+    expect(claim2.status).toBe(200);
+    // TE-0286 (T2): the claim reply redelivers the open mail to the new holder
+    const claimText = await claim2.text();
+    expect(claimText).toContain(m1.id);
+    expect(claimText).toContain(m2.id);
 
     // the current holder answers a delivered record even before polling mail
     expect((await acall("POST", `/ack/${m1.id}`, t2, { reply: "took over" })).status).toBe(200);
 
-    // and the still-open message is handed to the new holder on the next poll
-    const mail = await acall("GET", "/mail?via=reply", t2);
-    expect(await mail.text()).toContain(m2.id);
     const holder = await holderOf("WS-0023");
     const brief = await briefOf("WS-0023");
     expect(brief.messages.find((x) => x.id === m2.id)).toMatchObject({
       state: "delivered",
       delivered_to: holder,
     });
-    // once redelivered to this session a later poll is quiet, and its ack lands
+    // once redelivered to this session a poll is quiet, and its ack lands
     expect(await (await acall("GET", "/mail", t2)).text()).toContain("no mail");
     expect((await acall("POST", `/ack/${m2.id}`, t2, { reply: "done" })).status).toBe(200);
   });

@@ -4,7 +4,11 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { DaemonCtx, WorkspaceRuntime } from "../daemon/server/context.js";
 import type { Session } from "../core/model/session.js";
-import type { AgentBinding } from "../mcp/server/mcp.js";
+import {
+  pendingMailBlock,
+  withMailBlock,
+  type AgentBinding,
+} from "../mcp/server/mcp.js";
 import { registerReadTools } from "../mcp/tools/read.js";
 import { registerWriteTools } from "../mcp/tools/write.js";
 import { registerOpsTools } from "./ops-tools.js";
@@ -224,10 +228,13 @@ OPS — playbooks and jobs (repeatable deploys; the daemon never runs the comman
   A task "Apply note to machine/playbook ..." turns a human note into YAML —
   follow the te-ops skill, section 7 "Apply a machine or playbook note".
 
-MAIL — the human's messages to you (TE-0285)
+MAIL — the human's messages to you (TE-0285, TE-0286)
   The human sends a message to an item you hold (te tell <id>, the Tell box).
   GET /agent/mail returns your queued messages (M-NN each) and marks them
-  delivered — with via=reply when you poll it yourself. Answer EVERY message:
+  delivered — with via=reply when you poll it yourself. Waiting mail also
+  rides on top of your next reply (and every MCP tool result), marked
+  delivered via=reply — a reply whose first line is a token or a status line
+  keeps that line first and carries the block under it. Answer EVERY message:
   POST /agent/ack/<M-NN> {"reply":"..."} — only the session a message was
   delivered to may ack it. tell <id> {text, relay} exists only to relay the
   human's words — called without relay it is refused; an agent never tells
@@ -285,11 +292,23 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: DaemonCtx): void 
     });
 
     const base = (req: FastifyRequest) => `http://${req.headers.host}`;
-    const send = (reply: FastifyReply, code: number, text: string) =>
-      reply
+    // TE-0286 (T2): a session's waiting mail opens its reply — pass the binding
+    // so the block (delivered via=reply) rides on top; hello, bye and
+    // sessionless calls pass none and never carry it
+    const send = async (
+      reply: FastifyReply,
+      code: number,
+      text: string,
+      binding?: AgentBinding,
+    ) => {
+      const body = binding
+        ? withMailBlock(text, await pendingMailBlock(binding, ctx))
+        : text;
+      return reply
         .code(code)
         .type("text/plain; charset=utf-8")
-        .send(text.endsWith("\n") ? text : `${text}\n`);
+        .send(body.endsWith("\n") ? body : `${body}\n`);
+    };
 
     scope.get("/agent", async (req, reply) => {
       // a throwaway binding just to list the tools for the guide
@@ -334,14 +353,24 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: DaemonCtx): void 
         // once set, the pid probe (not last_seen) decides liveness
         const pid = Number((req.body as { pid?: unknown } | undefined)?.pid);
         if (!Number.isInteger(pid) || pid <= 0) {
-          return send(reply, 400, "ERROR USAGE: pid needs {\"pid\":<positive int>}");
+          return send(
+            reply,
+            400,
+            "ERROR USAGE: pid needs {\"pid\":<positive int>}",
+            s.binding,
+          );
         }
         if (s.binding.session) ctx.sessions.attachPid(s.binding.session.id, pid);
-        return send(reply, 200, `pid ${pid}`);
+        return send(reply, 200, `pid ${pid}`, s.binding);
       }
       const t = s.tools.get(tool);
       if (!t || tool === "hello")
-        return send(reply, 404, `ERROR NOT_FOUND: no tool '${tool}' (see GET /agent)`);
+        return send(
+          reply,
+          404,
+          `ERROR NOT_FOUND: no tool '${tool}' (see GET /agent)`,
+          s.binding,
+        );
       const raw: Record<string, unknown> = {};
       for (const [k, v] of Object.entries((req.query ?? {}) as Record<string, unknown>))
         raw[k] = coerce(v);
@@ -352,10 +381,20 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: DaemonCtx): void 
         const why = parsed.error.issues
           .map((i) => `${i.path.join(".") || "body"}: ${i.message}`)
           .join("; ");
-        return send(reply, 400, `ERROR USAGE: ${tool} — ${why} (args: ${describeArgs(t.shape)})`);
+        return send(
+          reply,
+          400,
+          `ERROR USAGE: ${tool} — ${why} (args: ${describeArgs(t.shape)})`,
+          s.binding,
+        );
       }
       const r = await t.handler(parsed.data, {});
-      return send(reply, statusOf(r), r.content.map((c) => c.text).join("\n"));
+      return send(
+        reply,
+        statusOf(r),
+        r.content.map((c) => c.text).join("\n"),
+        s.binding,
+      );
     };
     scope.get("/agent/:tool", call);
     scope.post("/agent/:tool", call);

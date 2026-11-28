@@ -9,6 +9,8 @@ import YAML from "yaml";
 import { z } from "zod";
 import type { DaemonCtx, WorkspaceRuntime } from "../../daemon/server/context.js";
 import type { Session } from "../../core/model/session.js";
+import { WorkspaceOps } from "../../daemon/api/ops.js";
+import type { Message } from "../../daemon/store/mail.js";
 import { errText, CLIENT_PID_HEADER, type ToolResult } from "../format.js";
 import { AUTHORING_RULES } from "../../core/files/template.js";
 import { repoSkillsDir } from "../../cli/commands/skills.js";
@@ -227,6 +229,20 @@ export function createMcpServer(deps: McpDeps): {
 } {
   const server = new McpServer(SERVER_INFO, { instructions: MCP_INSTRUCTIONS });
   const binding: AgentBinding = {};
+  // TE-0286 (T2): every tool result of a session with waiting mail opens with
+  // the message block — wrap registerTool so the read/write tools get it with
+  // no per-tool code. hello is the exception: its reply starts the session.
+  const registerTool = server.registerTool.bind(server) as (
+    name: string,
+    meta: unknown,
+    handler: (args: never, extra: never) => Promise<ToolResult> | ToolResult,
+  ) => unknown;
+  server.registerTool = ((name: string, meta: unknown, handler: (args: never, extra: never) => Promise<ToolResult> | ToolResult) =>
+    registerTool(name, meta, async (args: never, extra: never) => {
+      const r = await handler(args, extra);
+      if (name === "hello") return r;
+      return toolResultWithMailBlock(r, await pendingMailBlock(binding, deps.ctx));
+    })) as unknown as McpServer["registerTool"];
   deps.tools(server, binding, deps.ctx);
   registerSkills(server);
   return { server, binding };
@@ -244,6 +260,68 @@ function pickWorkspace(binding: AgentBinding, ctx: DaemonCtx, name?: string): Wo
 }
 
 export { pickWorkspace };
+
+/* --- Pending mail on every reply (TE-0286 / PHASE-52 T2) ------------------- */
+
+/**
+ * TE-0286 (T2): the block an agent reply opens with while the session has
+ * waiting mail — one line per message, identical over HTTP and MCP.
+ */
+export function mailBlockText(msgs: Message[]): string {
+  return msgs
+    .map(
+      (m) =>
+        `MESSAGE FROM THE HUMAN (${m.id}, ${m.priority}): ${m.text} — answer with ack ${m.id} {reply}`,
+    )
+    .join("\n");
+}
+
+/** First lines a caller may parse at position 0 — the block goes under them. */
+const MAIL_BLOCK_YIELDS_TO = /^(token |session |pid |ERROR [A-Z_]+:)/;
+
+/**
+ * The mail block opens the reply — unless line 1 is a token or a status line
+ * a caller parses at position 0 (token, session, pid, ERROR), then the block
+ * sits directly under that line.
+ */
+export function withMailBlock(text: string, block: string): string {
+  if (!block) return text;
+  const nl = text.indexOf("\n");
+  const first = nl === -1 ? text : text.slice(0, nl);
+  if (!MAIL_BLOCK_YIELDS_TO.test(first)) return `${block}\n${text}`;
+  return nl === -1 ? `${first}\n${block}` : `${first}\n${block}\n${text.slice(nl + 1)}`;
+}
+
+/**
+ * Deliver the binding session's queued mail (via=reply) and return it
+ * formatted as the reply block. Best-effort: no session, no resolved
+ * workspace or a delivery failure yields an empty block — a mail problem
+ * never breaks the reply itself.
+ */
+export async function pendingMailBlock(
+  binding: AgentBinding,
+  ctx: DaemonCtx,
+): Promise<string> {
+  try {
+    if (!binding.session) return "";
+    const wsr = pickWorkspace(binding, ctx);
+    if ("content" in wsr) return "";
+    const ops = new WorkspaceOps(wsr, ctx.sessions, wsr.links, ctx.home);
+    return mailBlockText(await ops.mail(binding.session, "reply"));
+  } catch {
+    return "";
+  }
+}
+
+/** Merge the block into a tool result — inside the first text content. */
+function toolResultWithMailBlock(r: ToolResult, block: string): ToolResult {
+  if (!block) return r;
+  const i = r.content.findIndex((c) => c.type === "text");
+  if (i === -1) return { ...r, content: [{ type: "text", text: block }, ...r.content] };
+  const content = [...r.content];
+  content[i] = { ...content[i], text: withMailBlock(content[i].text, block) };
+  return { ...r, content };
+}
 
 export function registerMcpRoutes(app: FastifyInstance, deps: McpDeps): void {
   app.route({

@@ -14,6 +14,8 @@ import type { DaemonCtx } from "../daemon/server/context.js";
 import { SessionRegistry } from "../daemon/sessions/sessions.js";
 import { EventBus } from "../daemon/api/events.js";
 import { registerAgentRoutes, SESSION_HEADER } from "./http.js";
+import { registerApiRoutes } from "../daemon/api/api.js";
+import { daemonApi } from "../cli/client.js";
 import { WorkspaceOps } from "../daemon/api/ops.js";
 
 /**
@@ -111,6 +113,14 @@ beforeAll(async () => {
     join(plans, "items", "WS", "WS-0009.md"),
     `---\nid: WS-0009\ntype: task\ntitle: dependent task\nstatus: draft\nversion: 1\ndepends_on: [WS-0008]\n---\n\n## Summary\nx\n`,
   );
+  // TE-0286: one ready task per mail-block test — each gets its own session
+  for (const n of ["0040", "0041", "0042"]) {
+    const id = `WS-${n}`;
+    writeFileSync(
+      join(plans, "items", "WS", `${id}.md`),
+      `---\nid: ${id}\ntype: task\ntitle: mail task ${n}\nstatus: ready\nversion: 1\ntargets: ["@self:src/m${n}.ts"]\n---\n\n## Summary\nx\n`,
+    );
+  }
   // GL-0324: peer questions — WS-0015 and WS-0016 get claimed + peer-asked in the tests
   for (const n of ["0015", "0016"]) {
     const id = `WS-${n}`;
@@ -168,7 +178,13 @@ beforeAll(async () => {
     bus: new EventBus(),
   };
   await watcher.start();
-  daemon = await startDaemon({ home, register: (app) => registerAgentRoutes(app, ctx) });
+  daemon = await startDaemon({
+    home,
+    register: (app) => {
+      registerAgentRoutes(app, ctx);
+      registerApiRoutes(app, ctx); // the daemonApi (te CLI client) checks need /api
+    },
+  });
 }, 30_000);
 
 afterAll(async () => {
@@ -861,5 +877,77 @@ describe("fixed port", () => {
     await d.close();
     blocker.close();
     rmSync(h2, { recursive: true, force: true });
+  });
+});
+
+describe("pending mail rides every agent reply (TE-0286)", () => {
+  const ops = () => {
+    const wsr = ctx.workspaces.get("ws")!;
+    return new WorkspaceOps(wsr, ctx.sessions, wsr.links, home);
+  };
+
+  it("a log call by a session with a queued message returns the block, marks it delivered via=reply, then stops", async () => {
+    const token = await hello("mail-block");
+    expect((await call("POST", "/agent/claim/WS-0040", { token })).status).toBe(200);
+    const m = await ops().tell("WS-0040", "human", "check the antenna plug", {});
+    expect(m.state).toBe("queued");
+
+    const r = await call("POST", "/agent/log/WS-0040", { token, body: { note: "wip" } });
+    expect(r.status).toBe(200);
+    const lines = r.text.split("\n");
+    expect(lines[0]).toBe(
+      `MESSAGE FROM THE HUMAN (${m.id}, normal): check the antenna plug — answer with ack ${m.id} {reply}`,
+    );
+    expect(lines[1]).toBe("logged WS-0040");
+    const stored = (await ops().messagesOf("WS-0040")).find((x) => x.id === m.id);
+    expect(stored).toMatchObject({ state: "delivered", delivered_via: "reply" });
+
+    // delivered once — the next call carries no block for the same message
+    const r2 = await call("POST", "/agent/log/WS-0040", { token, body: { note: "wip2" } });
+    expect(r2.text).not.toContain("MESSAGE FROM THE HUMAN");
+    expect(r2.text).toBe("logged WS-0040\n");
+  });
+
+  it("an error reply keeps its ERROR first line and carries the block under it", async () => {
+    const token = await hello("mail-block-err");
+    expect((await call("POST", "/agent/claim/WS-0041", { token })).status).toBe(200);
+    await ops().tell("WS-0041", "human", "stop the flux run", {});
+
+    // missing note → USAGE error; the block sits under the ERROR line
+    const r = await call("POST", "/agent/log/WS-0041", { token, body: {} });
+    expect(r.status).toBe(400);
+    const lines = r.text.split("\n");
+    expect(lines[0]).toMatch(/^ERROR USAGE:/);
+    expect(lines[1]).toMatch(/^MESSAGE FROM THE HUMAN \(M-\d+, urgent\): stop the flux run/);
+  });
+
+  it("hello and bye carry no block, a status-line reply keeps line 1, and the te CLI client stays JSON", async () => {
+    const token = await hello("mail-block-quiet");
+    expect((await call("POST", "/agent/claim/WS-0042", { token })).status).toBe(200);
+    await ops().tell("WS-0042", "human", "hello there", {});
+
+    // hello: `token …` stays the first line — the parse callers rely on holds
+    const h = await call("POST", "/agent/hello", { body: { agent: "mail-block-quiet-2" } });
+    expect(h.text).toMatch(/^token \S+/);
+
+    // a status-line reply keeps its first line; the block sits under it
+    const p = await call("POST", "/agent/pid", { token, body: { pid: 4321 } });
+    const pl = p.text.split("\n");
+    expect(pl[0]).toBe("pid 4321");
+    expect(pl[1]).toMatch(/^MESSAGE FROM THE HUMAN \(M-\d+, normal\): hello there/);
+
+    // the te CLI client (daemonApi) talks JSON to /api — a text block can
+    // never leak there while this session has mail in flight
+    process.env.TE_SESSION = token;
+    try {
+      const items = await daemonApi("GET", "/api/items", undefined, home);
+      expect(Array.isArray(items)).toBe(true);
+    } finally {
+      delete process.env.TE_SESSION;
+    }
+
+    // bye stays clean — and delivers nothing for the ended session
+    const b = await call("POST", "/agent/bye", { token });
+    expect(b.text).toBe("bye\n");
   });
 });
