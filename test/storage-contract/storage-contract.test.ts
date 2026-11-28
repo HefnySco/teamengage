@@ -29,7 +29,8 @@ import { reconcile, checkRemoteClaims } from "../../src/daemon/sync/sync.js";
 import { transition, type Actor, type TransitionCtx } from "../../src/core/state/machine.js";
 import { ItemMeta } from "../../src/core/model/item.js";
 import type { Claim } from "../../src/core/model/claim.js";
-import { loadPack, packCandidates } from "../../src/core/pack/load.js";
+import { loadPack, packCandidates, isLocalRecord } from "../../src/core/pack/load.js";
+import { KERNEL_SYNCED_RECORDS } from "../../src/core/pack/schema.js";
 import { leaseAdmission, leaseStateOf, type LeaseRecord } from "../../src/core/index/index.js";
 import { probePath } from "../../src/core/ops/probe.js";
 import { ConflictError } from "../../src/core/model/errors.js";
@@ -377,18 +378,56 @@ describe("SC-12 — a pack declares its record streams, never the mechanics", ()
       const ids = (pack.records ?? []).map((r) => r.id);
       expect(ids.length).toBeGreaterThan(0);
       expect(new Set(ids).size).toBe(ids.length);
-      // a declaration names the stream — it can carry no merge rule or path
+      // a declaration names the stream — id + note, plus the optional SC-13
+      // local mark; it can carry no merge rule or path
       for (const r of pack.records ?? []) {
-        expect(Object.keys(r).sort()).toEqual(["id", "note"].sort());
+        expect(Object.keys(r).sort()).toEqual(
+          r.local === true ? ["id", "local", "note"] : ["id", "note"],
+        );
       }
     }
   });
 });
 
-// GAP (spec gap list row 3): RecordSpec is {id, note} — a pack cannot mark
-// a record or field local; probe and ops-log locality exists only in code
-// paths and note text.
-it.todo("SC-13 — a pack can mark a record or field local");
+describe("SC-13 — a pack can mark a record or field local", () => {
+  it("every declared-local record maps to a machine-local path; no synced record carries the mark", () => {
+    const local = teHome(home);
+    // the SC-07 machine-local table: each declared-local record id maps to
+    // a real path it lives at — the declaration must match the code path
+    const localPaths: Record<string, string> = {
+      transcript: join(local, "transcripts", "ws", "DISC-01.jsonl.gz"),
+      verify_log: join(local, "verify-logs", "GL-0001.log"),
+      probe: probePath("rpi5", home),
+      reach_probe: join(local, "ops-probes", "reach", "prod.json"),
+    };
+    const seenLocal = new Set<string>();
+    for (const name of ["teamengage", "ops"]) {
+      const pack = loadPack(
+        packCandidates(name).find((p) => p.endsWith(`packs/${name}/pack.yaml`))!,
+        name,
+      );
+      // no record the kernel stores synced may carry the mark
+      for (const id of KERNEL_SYNCED_RECORDS) {
+        expect(isLocalRecord(pack, id), `${name}:${id} must stay synced`).toBe(false);
+      }
+      for (const r of pack.records ?? []) {
+        if (isLocalRecord(pack, r.id)) {
+          seenLocal.add(r.id);
+          const p = localPaths[r.id];
+          expect(p, `${name}:${r.id} is declared local but maps to no SC-07 local path`).toBeDefined();
+          expect(p.startsWith(local), `${name}:${r.id} path is outside ~/.teamengage`).toBe(true);
+          expect(p.startsWith(plans), `${name}:${r.id} path is inside the plans dir`).toBe(false);
+        } else {
+          // an unmarked record is a synced stream — it must not be a local path
+          expect(localPaths[r.id], `${name}:${r.id} is machine-local but undeclared`).toBeUndefined();
+        }
+      }
+    }
+    // the table and the declarations agree exactly — a machine-local stream
+    // with no declared mark would stay invisible to the kernel
+    expect([...seenLocal].sort()).toEqual(Object.keys(localPaths).sort());
+  });
+});
 
 describe("SC-14 — fetch/pull before a shared-state mutation; unsynced marks the residue", () => {
   it("an unreachable remote never blocks the write — the claim is marked unsynced", async () => {

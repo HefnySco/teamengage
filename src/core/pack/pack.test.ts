@@ -7,6 +7,8 @@ import {
   expandFrom,
   expandTo,
   initialStatusOf,
+  isLocalField,
+  isLocalRecord,
   loadPack,
   parseToType,
   resolvePackPath,
@@ -926,6 +928,30 @@ describe("validatePack", () => {
     const task = (r.types as Array<Record<string, unknown>>).find((t) => t.id === "task")!;
     task.initial = "ready";
     expect(() => validatePack(r, "test.yaml")).toThrow(/initial without statuses/);
+  });
+
+  it("accepts a local mark on a record and a field (SC-13 / TE-0305)", () => {
+    const r = raw();
+    (r.records as Array<Record<string, unknown>>).push({ id: "run_log", local: true });
+    (r.fields as Record<string, Record<string, unknown>>).scratch = {
+      kind: "string",
+      optional: true,
+      local: true,
+    };
+    const p = validatePack(r, "test.yaml");
+    expect(isLocalRecord(p, "run_log")).toBe(true);
+    expect(isLocalRecord(p, "event")).toBe(false);
+    expect(isLocalRecord(p, "undeclared")).toBe(false);
+    expect(isLocalField(p, "scratch")).toBe(true);
+    expect(isLocalField(p, "title")).toBe(false);
+    expect(isLocalField(p, "undeclared")).toBe(false);
+  });
+
+  it("rejects a local mark on a synced record id — the error names the record (SC-13 / TE-0305)", () => {
+    const r = raw();
+    (r.records as Array<Record<string, unknown>>).find((x) => x.id === "event")!.local = true;
+    expect(() => validatePack(r, "test.yaml")).toThrow(PackError);
+    expect(() => validatePack(r, "test.yaml")).toThrow(/record 'event' is stored on the synced side/);
   });
 });
 

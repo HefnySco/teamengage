@@ -279,3 +279,7 @@ records:
   # delivered → acked states with the ack reply. Per-machine stream
   # messages/<machine>.jsonl beside the event log; each machine writes its own.
   - {id: message,  note: "human → holder mail — messages/<machine>.jsonl, state queued|delivered|acked"}
+  # TE-0305 (K1, SC-13): the streams that stay on the machine that made them —
+  # the synced verify record keeps the result summary, its full log is local.
+  - {id: verify_log, local: true, note: "full check output — ~/.teamengage/verify-logs/<ID>.log; the synced verify record keeps the summary"}
+  - {id: transcript, local: true, note: "raw saved-chat exports — ~/.teamengage/transcripts/<ws>/<id>.jsonl.gz, machine-local"}

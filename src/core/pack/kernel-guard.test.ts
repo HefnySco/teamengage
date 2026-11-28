@@ -51,8 +51,10 @@ const ALLOW: Record<string, Set<string>> = {
   // union reusing the spellings ("ready", "draft", "waiting")
   "src/core/index/feature.ts": new Set(["draft", "ready", "in_progress", "in_review", "waiting"]),
   // KERNEL_PHASES — the kernel's own fixed lifecycle; the pack's status
-  // ids happen to share the spellings
-  "src/core/pack/schema.ts": new Set(["draft", "ready", "in_progress", "in_review", "done"]),
+  // ids happen to share the spellings. KERNEL_SYNCED_RECORDS names the
+  // record streams the kernel stores synced (TE-0305) — "review" shares
+  // a pack type's spelling
+  "src/core/pack/schema.ts": new Set(["draft", "ready", "in_progress", "in_review", "done", "review"]),
 };
 
 /** `.ts` files, tests excluded. */

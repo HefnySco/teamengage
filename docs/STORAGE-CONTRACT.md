@@ -116,13 +116,16 @@ Machine-local side — never in the plans repo, so a pull never carries it:
   diverged pull.
 - **SC-12 — a pack declares its record streams, never the mechanics.**
   `records:` in `pack.yaml` lists `{id, note}` entries — the append-only
-  fact streams a node carries. Merge rules stay kernel-side (D-0146); the
-  declaration answers "what does a node store", never "how does it merge".
-- **SC-13 — a pack may mark a record or field `local`.** A declared-local
-  record lives on the machine-local side of SC-07 and stays out of the
-  plans repo. **GAP — not implemented:** `RecordSpec` is `{id, note}`
-  only; machine-local records (probes, ops-logs tails) are local by code
-  path and note text, not by declaration — a pack cannot say so.
+  fact streams a node carries, plus an optional `local` mark (SC-13).
+  Merge rules stay kernel-side (D-0146); the declaration answers "what
+  does a node store", never "how does it merge".
+- **SC-13 — a pack may mark a record or field `local`.** `local: true` on
+  a `records:` entry declares the stream machine-local — it lives on the
+  machine-local side of SC-07 and stays out of the plans repo. The loader
+  refuses the mark on a record the kernel stores synced (event, log,
+  review, handoff, decision, message). A field may carry the same mark —
+  **declaration only today:** the store does not split field storage on
+  it yet; local field storage lands with the observed-state work (K2/K3).
 - **SC-14 — fetch/pull before a shared-state mutation; `unsynced` marks
   the residue.** A mutation that takes shared state (claim, propose,
   target lock) fetches the plans repo first in `sync: manual`, pulls it
@@ -149,4 +152,3 @@ breaks today, and why:
 | ----- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
 | SC-10 | no reconcile for lease records — a double lock taken offline is a raw git conflict on `ops/locks/<target>.yaml`, not an earlier-wins resolution |
 | SC-11 | `te init` provisions `.gitignore` but not `.gitattributes`; nothing checks merge=union coverage                                                 |
-| SC-13 | `RecordSpec` has no `local` mark — a pack cannot declare a record or field machine-local                                                        |

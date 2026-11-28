@@ -301,7 +301,7 @@ records:
   - {id: event,       note: "ops.job.start / ops.step.result / ops.job.abort / resume / rollback — ts, actor, machine"}
   - {id: step_output, note: "the stored tail + sha256 per step; the full log stays on the runner (~/.teamengage/ops-logs)"}
   - {id: job_trans,   note: "one ledger line per terminal job on the target's machine — machines/<id>.machine.trans.md"}
-  # GAP: gap-observed — probe results are observed state, not node records
-  - {id: probe,       note: "stored probe results + history — machine-local under ~/.teamengage/ops-probes, never synced"}
-  - {id: reach_probe, note: "per-env reach results — observed, machine-local"}
+  # probe results are observed state — machine-local (SC-13), never synced
+  - {id: probe,       local: true, note: "stored probe results + history — machine-local under ~/.teamengage/ops-probes, never synced"}
+  - {id: reach_probe, local: true, note: "per-env reach results — observed, machine-local"}
   - {id: note,        note: "human notes — machines/<id>.machine.md ## Human notes and ops/<name>.notes.md"}

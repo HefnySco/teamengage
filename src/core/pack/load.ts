@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
-import { KERNEL_PHASES, PackSpec, type PackFrom, type PackRelation, type PackTransition } from "./schema.js";
+import { KERNEL_PHASES, KERNEL_SYNCED_RECORDS, PackSpec, type PackFrom, type PackRelation, type PackTransition } from "./schema.js";
 
 /** The pack is missing, malformed or inconsistent — the daemon refuses to start. */
 export class PackError extends Error {}
@@ -32,6 +32,23 @@ export function flagOf(pack: Pack, id: string) {
 /** The type spec for an id — undefined for an undeclared id. */
 export function typeSpec(pack: Pack, id: string) {
   return pack.types.find((t) => t.id === id);
+}
+
+/**
+ * Whether a declared record stream is machine-local (TE-0305 / K1, SC-13)
+ * — the one lookup later phases use instead of reading pack.yaml. An
+ * undeclared or unmarked id answers false (synced side).
+ */
+export function isLocalRecord(pack: Pack, id: string): boolean {
+  return pack.records?.find((r) => r.id === id)?.local === true;
+}
+
+/**
+ * Whether a declared field is marked machine-local (SC-13) — declaration
+ * only today: the store does not split field storage on the mark yet.
+ */
+export function isLocalField(pack: Pack, field: string): boolean {
+  return pack.fields[field]?.local === true;
 }
 
 /**
@@ -320,6 +337,14 @@ export function validatePack(raw: unknown, path: string): Pack {
   }
   for (const s of statusIds) {
     if (!seen.has(s)) fail(path, `status '${s}' is in no turn list — human or agent?`);
+  }
+
+  // TE-0305 / K1 (SC-13): a record the kernel stores on the synced side
+  // may not be marked local — the store could not keep that promise
+  for (const r of pack.records ?? []) {
+    if (r.local && (KERNEL_SYNCED_RECORDS as readonly string[]).includes(r.id)) {
+      fail(path, `record '${r.id}' is stored on the synced side — it cannot be marked local`);
+    }
   }
 
   for (const [fname, f] of Object.entries(pack.fields)) {

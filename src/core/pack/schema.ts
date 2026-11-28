@@ -86,6 +86,20 @@ export type Condition = (typeof CONDITIONS)[number];
 export const DERIVED_FACETS = ["idea_state", "found_here", "feature_plans"] as const;
 export type DerivedFacet = (typeof DERIVED_FACETS)[number];
 
+/**
+ * Record ids the kernel stores on the synced side of the storage contract
+ * (TE-0305 / K1, SC-13): a pack may not mark one `local` — the store could
+ * not keep that promise. Kernel vocabulary, like gates and conditions.
+ */
+export const KERNEL_SYNCED_RECORDS = [
+  "event",
+  "log",
+  "review",
+  "handoff",
+  "decision",
+  "message",
+] as const;
+
 /** What a child edge links: `same_type` is a node's sub-node of its own
  *  type (sub-tasks, sub-plans); `container` is a container's parts
  *  (plan → task). */
@@ -225,6 +239,10 @@ const FieldSpec = z.object({
   min: z.number().optional(),
   max: z.number().optional(),
   default: z.unknown().optional(),
+  /** machine-local field (SC-13) — declaration only; the store does not
+   *  split field storage yet (local field storage lands with the
+   *  observed-state work) */
+  local: z.boolean().optional(),
   note: z.string().optional(),
 });
 
@@ -368,6 +386,9 @@ const RelationSpec = z.object({
 
 const RecordSpec = z.object({
   id: z.string().min(1),
+  /** the record lives on the machine-local side of SC-07 — never synced.
+   *  validatePack refuses it on a KERNEL_SYNCED_RECORDS id */
+  local: z.boolean().optional(),
   note: z.string().optional(),
 });
 
