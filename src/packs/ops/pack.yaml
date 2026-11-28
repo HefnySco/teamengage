@@ -157,14 +157,15 @@ relations:
       note: {kind: string}
 
 # The action table — the moves JobStore implements today. No `when`
-# conditions: the kernel's named conditions are fixed vocabulary and none
-# of them is an ops rule.
-# GAP: gap-conditions — several ops rules are gates on NODE FIELDS:
-# a result on a `gate` step is human-only, `skip` needs the cursor step's
-# optional flag, an agent `start`/`rollback` needs the playbook's
-# start/min_tier fields, and every mutation needs the job's own writer
-# machine. The schema's conditions are a fixed kernel list a pack cannot
-# extend — the rows below carry the widest gate that is honest.
+# conditions: none of the kernel's code conditions is an ops rule, and the
+# ops rules that read node fields read ANOTHER node — declared
+# `conditions:` (TE-0309 / K2) read the node's own fields only.
+# GAP: gap-conditions — several ops rules are gates on node fields across
+# a relation or on the writer machine: a result on a `gate` step is
+# human-only, `skip` needs the cursor step's optional flag, an agent
+# `start`/`rollback` needs the playbook's start/min_tier fields, and every
+# mutation needs the job's own writer machine. The rows below carry the
+# widest gate that is honest.
 transitions:
   # a job is created at running, or at waiting when the first step is an
   # agent or gate step; an agent may start only a `start: agent` playbook

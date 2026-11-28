@@ -49,9 +49,12 @@ export type Gate = (typeof GATES)[number];
 
 /**
  * Named preconditions a transition may require beyond the status and the
- * actor — context the state machine reads (a claim, an open question, a
- * flag, the verdict on the action). The pack test maps each name to the
- * fixture that satisfies it.
+ * actor — the CODE vocabulary: context the state machine reads in its
+ * HOLDS table (a claim, the verdict on the action, the action's own
+ * payload). A `when` row may also name a condition the pack declares
+ * under `conditions:` — a field-only rule on the node's own stored
+ * fields (TE-0309 / K2); validatePack resolves every `when` name to one
+ * or the other.
  */
 export const CONDITIONS = [
   "deps_done",
@@ -61,21 +64,49 @@ export const CONDITIONS = [
   "takeover_dead_holder",
   "attempts_left",
   "peer_question",
-  "open_question",
-  "open_peer_question",
-  "tiered_draft",
   "verdict_ok",
   "verdict_issues",
-  "drop_flagged",
-  "not_archived",
-  "archived",
-  "starred",
   "not_same_star_color",
-  "dispatch_blocked",
-  "dispatch_pushed",
-  "unreviewed",
 ] as const;
 export type Condition = (typeof CONDITIONS)[number];
+
+/**
+ * One clause of a declared field condition (TE-0309 / K2): `field` names
+ * the node's stored field — a dotted path walks an object field — and the
+ * clause carries exactly one operator: `present` (the field carries a
+ * truthy value), `absent` (it does not), `equals` (strict ===) or `in`
+ * (strict member of the list). A clause reads the node's own fields only
+ * — Markov-only: no actor, no claim, no clock, no other node, no history.
+ */
+const FieldConditionClause = z
+  .object({
+    field: z.string().min(1),
+    /** the field carries a truthy value */
+    present: z.literal(true).optional(),
+    /** the field carries no truthy value (unset, null, false, 0, "") */
+    absent: z.literal(true).optional(),
+    /** the field value is exactly this (strict ===) */
+    equals: z.unknown().optional(),
+    /** the field value is one of these (strict ===) */
+    in: z.array(z.unknown()).min(1).optional(),
+  })
+  .strict();
+
+/**
+ * A declared `when` condition: one clause, or `{any: […]}` to OR several
+ * (a rule like "starred = a colour OR the legacy flag").
+ */
+export const FieldConditionSpec = z.union([
+  FieldConditionClause,
+  z
+    .object({
+      any: z.array(FieldConditionClause).min(2),
+    })
+    .strict(),
+]);
+export type FieldConditionClause = z.infer<typeof FieldConditionClause>;
+export type FieldConditionSpec = z.infer<typeof FieldConditionSpec>;
+export type PackConditions = Record<string, FieldConditionSpec>;
 
 /**
  * Derived facets an `effect: none` relation may feed (TE-0271 / B4) —
@@ -198,7 +229,9 @@ const TransitionSpec = z.object({
   /** absent = the status is untouched; a list = every reachable target */
   to: z.union([StatusName, z.array(StatusName).min(1)]).optional(),
   by: z.enum(GATES),
-  when: z.array(z.enum(CONDITIONS)).optional(),
+  /** named preconditions — a kernel CONDITION or a pack-declared
+   *  `conditions:` name; validatePack resolves each one */
+  when: z.array(z.string().min(1)).optional(),
   /** when set, only these node types take this path */
   types: z.array(z.string().min(1)).optional(),
   note: z.string().optional(),
@@ -415,6 +448,10 @@ export const PackSpec = z.object({
   types: z.array(TypeSpec).min(1),
   /** the declared relations between nodes (SE-0073 Relation primitive) */
   relations: z.array(RelationSpec).optional(),
+  /** `when` names the pack owns (TE-0309 / K2) — field-only rules on the
+   *  node's own stored fields; a name the kernel implements in code
+   *  (CONDITIONS) is refused */
+  conditions: z.record(FieldConditionSpec).optional(),
   transitions: z.array(TransitionSpec).min(1),
   fields: z.record(FieldSpec),
   /** unknown frontmatter keys are preserved — never rejected, never lost */

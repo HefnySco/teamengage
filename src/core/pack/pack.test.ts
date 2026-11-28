@@ -4,6 +4,7 @@ import YAML from "yaml";
 import {
   accessRelations,
   cardinalityRelations,
+  conditionHolds,
   expandFrom,
   expandTo,
   initialStatusOf,
@@ -19,7 +20,13 @@ import {
   type Pack,
   type PackTransition,
 } from "./load.js";
-import { KERNEL_PHASES, KERNEL_SYNCED_RECORDS, GATES, type Condition, type Gate } from "./schema.js";
+import {
+  CONDITIONS,
+  KERNEL_PHASES,
+  KERNEL_SYNCED_RECORDS,
+  GATES,
+  type Gate,
+} from "./schema.js";
 import {
   transition,
   terminalStatuses,
@@ -78,7 +85,8 @@ function meta(status: StatusT, type: ItemTypeT = "task"): ItemMeta {
  */
 interface Variant {
   name: string;
-  conditions?: Condition[];
+  /** `when` names this context satisfies — code or pack-declared */
+  conditions?: string[];
   /** node type the item carries (default task) */
   type?: ItemTypeT;
   meta?: (m: ItemMeta) => void;
@@ -722,11 +730,61 @@ describe("the teamengage pack matches the hard-coded tables", () => {
     expect((m as Record<string, unknown>).something_new).toBe(1);
   });
 
-  it("every gate and condition the pack uses is in the kernel vocabulary", () => {
+  it("every gate and condition the pack uses resolves to code or a declaration", () => {
+    const declared = Object.keys(pack.conditions ?? {});
+    const vocabulary = [...(CONDITIONS as readonly string[]), ...declared];
     for (const t of pack.transitions) {
       expect(GATES).toContain(t.by);
+      for (const w of t.when ?? []) {
+        expect(vocabulary, `${t.action} when '${w}'`).toContain(w);
+      }
       for (const ty of t.types ?? []) expect(pack.types.map((x) => x.id)).toContain(ty);
     }
+  });
+
+  it("the field-only gate conditions are pack declarations, not code (TE-0309)", () => {
+    for (const name of [
+      "open_question",
+      "open_peer_question",
+      "tiered_draft",
+      "drop_flagged",
+      "not_archived",
+      "archived",
+      "starred",
+      "dispatch_blocked",
+      "dispatch_pushed",
+      "unreviewed",
+    ]) {
+      expect(pack.conditions?.[name], name).toBeDefined();
+      expect(CONDITIONS as readonly string[], name).not.toContain(name);
+    }
+  });
+
+  it("a declared condition reads the node's own fields — there is no actor, ctx or clock to give it (TE-0309)", () => {
+    // conditionHolds(spec, node): the two-argument signature is the
+    // Markov guarantee — no parameter an actor, a claim, the action or
+    // the clock could reach it through
+    expect(conditionHolds.length).toBe(2);
+    const c = (n: string) => pack.conditions![n];
+    expect(conditionHolds(c("open_question"), { question: { text: "?" } })).toBe(true);
+    expect(conditionHolds(c("open_question"), {})).toBe(false);
+    expect(conditionHolds(c("open_peer_question"), { question: { to: "peer" } })).toBe(true);
+    expect(conditionHolds(c("open_peer_question"), { question: {} })).toBe(false);
+    expect(conditionHolds(c("tiered_draft"), { authored_tier: "light" })).toBe(true);
+    expect(conditionHolds(c("tiered_draft"), {})).toBe(false);
+    expect(conditionHolds(c("drop_flagged"), { drop_request: { by: "a" } })).toBe(true);
+    expect(conditionHolds(c("not_archived"), {})).toBe(true);
+    expect(conditionHolds(c("not_archived"), { archived: true })).toBe(false);
+    expect(conditionHolds(c("archived"), { archived: true })).toBe(true);
+    expect(conditionHolds(c("archived"), {})).toBe(false);
+    // `any` ORs: a colour, or the legacy boolean the colour replaced
+    expect(conditionHolds(c("starred"), { star_color: "red" })).toBe(true);
+    expect(conditionHolds(c("starred"), { starred: true })).toBe(true);
+    expect(conditionHolds(c("starred"), {})).toBe(false);
+    expect(conditionHolds(c("dispatch_blocked"), { dispatch_blocked: { reason: "r" } })).toBe(true);
+    expect(conditionHolds(c("dispatch_pushed"), { dispatch_push: {} })).toBe(true);
+    expect(conditionHolds(c("unreviewed"), {})).toBe(true);
+    expect(conditionHolds(c("unreviewed"), { ai_review: { verdict: "ok" } })).toBe(false);
   });
 
   it("declared relations carry each kernel role exactly once", () => {
@@ -961,6 +1019,63 @@ describe("validatePack", () => {
         new RegExp(`record '${id}' is stored on the synced side`),
       );
     }
+  });
+
+  it("accepts declared field conditions — present, absent, equals, in (TE-0309)", () => {
+    const r = raw();
+    r.conditions = {
+      ...(r.conditions as Record<string, unknown>),
+      has_q: { field: "question", present: true },
+      no_review: { field: "ai_review", absent: true },
+      is_peer: { field: "question.to", equals: "peer" },
+      low_tier: { field: "tier", in: ["light", "standard"] },
+      // `{any: [...]}` ORs its clauses
+      starred_any: {
+        any: [
+          { field: "star_color", present: true },
+          { field: "starred", equals: true },
+        ],
+      },
+    };
+    // a `when` row may name a declared condition
+    (r.transitions as Array<Record<string, unknown>>)[0].when = ["has_q"];
+    const p = validatePack(r, "test.yaml");
+    expect(conditionHolds(p.conditions!.has_q, { question: { text: "?" } })).toBe(true);
+    expect(conditionHolds(p.conditions!.has_q, {})).toBe(false);
+    expect(conditionHolds(p.conditions!.no_review, {})).toBe(true);
+    expect(conditionHolds(p.conditions!.no_review, { ai_review: {} })).toBe(false);
+    expect(conditionHolds(p.conditions!.is_peer, { question: { to: "peer" } })).toBe(true);
+    expect(conditionHolds(p.conditions!.is_peer, { question: { to: "human" } })).toBe(false);
+    expect(conditionHolds(p.conditions!.low_tier, { tier: "light" })).toBe(true);
+    expect(conditionHolds(p.conditions!.low_tier, { tier: "heavy" })).toBe(false);
+    expect(conditionHolds(p.conditions!.starred_any, { starred: true })).toBe(true);
+    expect(conditionHolds(p.conditions!.starred_any, {})).toBe(false);
+  });
+
+  it("rejects a declared condition on an undeclared field (TE-0309)", () => {
+    const r = raw();
+    r.conditions = { bogus: { field: "nowhere", present: true } };
+    expect(() => validatePack(r, "test.yaml")).toThrow(/undeclared field 'nowhere'/);
+  });
+
+  it("rejects a condition name declared in the pack and implemented in code (TE-0309)", () => {
+    const r = raw();
+    r.conditions = { deps_done: { field: "title", present: true } };
+    expect(() => validatePack(r, "test.yaml")).toThrow(/implemented in code/);
+  });
+
+  it("rejects a condition clause without exactly one operator, or a path off a non-object field (TE-0309)", () => {
+    const r = raw();
+    r.conditions = { bad: { field: "title", present: true, equals: "x" } };
+    expect(() => validatePack(r, "test.yaml")).toThrow(/exactly one of present\/absent\/equals\/in/);
+    r.conditions = { bad: { field: "title.x", equals: "y" } };
+    expect(() => validatePack(r, "test.yaml")).toThrow(/not an object field/);
+  });
+
+  it("rejects a `when` naming a condition nobody declares (TE-0309)", () => {
+    const r = raw();
+    (r.transitions as Array<Record<string, unknown>>)[0].when = ["no_such_condition"];
+    expect(() => validatePack(r, "test.yaml")).toThrow(/unknown condition 'no_such_condition'/);
   });
 });
 

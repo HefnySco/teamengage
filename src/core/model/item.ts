@@ -312,6 +312,8 @@ const ITEM_META_OBJECT = z
       .optional(),
     /** the human's watch marker — board ★ colour, no workflow effect; unset = not starred */
     star_color: StarColor.optional(),
+    /** the pre-star_color marker — read-only compat; star/unstar delete it */
+    starred: z.boolean().optional(),
     /** autonomy: solo — the human stopped auto-accept for this submission (cleared on submit) */
     auto_accept_off: z.boolean().optional(),
     /** set when the submission went in with unverified_reason (GL-0349) —

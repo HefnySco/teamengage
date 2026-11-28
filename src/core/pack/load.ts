@@ -2,7 +2,16 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
-import { KERNEL_PHASES, KERNEL_SYNCED_RECORDS, PackSpec, type PackFrom, type PackRelation, type PackTransition } from "./schema.js";
+import {
+  CONDITIONS,
+  KERNEL_PHASES,
+  KERNEL_SYNCED_RECORDS,
+  PackSpec,
+  type FieldConditionSpec,
+  type PackFrom,
+  type PackRelation,
+  type PackTransition,
+} from "./schema.js";
 
 /** The pack is missing, malformed or inconsistent — the daemon refuses to start. */
 export class PackError extends Error {}
@@ -49,6 +58,39 @@ export function isLocalRecord(pack: Pack, id: string): boolean {
  */
 export function isLocalField(pack: Pack, field: string): boolean {
   return pack.fields[field]?.local === true;
+}
+
+/**
+ * Resolve a declared condition's field path on the node — a dotted path
+ * walks an object field (`question.to`); a non-object mid-path resolves
+ * to undefined and the clause's operator decides what that means.
+ */
+function fieldValue(node: Record<string, unknown>, path: string): unknown {
+  let v: unknown = node;
+  for (const seg of path.split(".")) {
+    if (v === null || typeof v !== "object") return undefined;
+    v = (v as Record<string, unknown>)[seg];
+  }
+  return v;
+}
+
+/**
+ * Evaluate a declared field condition (TE-0309 / K2) against a node — the
+ * node's stored fields are the ONLY input: no actor, no claim, no action,
+ * no clock, no other node (Markov). A clause carries exactly one operator
+ * — present (truthy), absent (not truthy), equals or in (strict ===);
+ * `{any: [...]}` ORs its clauses.
+ */
+export function conditionHolds(spec: FieldConditionSpec, node: object): boolean {
+  const clauses = "any" in spec ? spec.any : [spec];
+  return clauses.some((c) => {
+    const v = fieldValue(node as Record<string, unknown>, c.field);
+    if (c.present === true) return !!v;
+    if (c.absent === true) return !v;
+    if ("equals" in c) return v === c.equals;
+    if ("in" in c) return (c.in ?? []).some((x) => x === v);
+    return false; // validatePack refuses a clause with no operator
+  });
 }
 
 /**
@@ -271,7 +313,38 @@ export function validatePack(raw: unknown, path: string): Pack {
     }
   }
 
+  // TE-0309 / K2: declared field conditions — a `when` name the pack
+  // owns. A name the kernel implements in code is refused; every clause
+  // reads a declared field (a dotted path needs an object field) and
+  // carries exactly one operator.
+  for (const [cname, spec] of Object.entries(pack.conditions ?? {})) {
+    if ((CONDITIONS as readonly string[]).includes(cname)) {
+      fail(path, `condition '${cname}' is implemented in code — it cannot also be declared`);
+    }
+    for (const c of "any" in spec ? spec.any : [spec]) {
+      const ops = ["present", "absent", "equals", "in"].filter((k) => k in c).length;
+      if (ops !== 1) {
+        fail(path, `condition '${cname}' clause needs exactly one of present/absent/equals/in — found ${ops}`);
+      }
+      const top = c.field.split(".")[0];
+      const f = pack.fields[top];
+      if (!f) {
+        fail(path, `condition '${cname}' reads undeclared field '${c.field}'`);
+      }
+      if (c.field.includes(".") && f.kind !== "object") {
+        fail(path, `condition '${cname}' walks '${c.field}' — '${top}' is not an object field`);
+      }
+    }
+  }
+
   for (const t of pack.transitions) {
+    // a `when` name resolves to the code vocabulary or a declared
+    // condition — anything else is a typo the pack refuses at load
+    for (const w of t.when ?? []) {
+      if (!(CONDITIONS as readonly string[]).includes(w) && pack.conditions?.[w] === undefined) {
+        fail(path, `transition '${t.action}' names unknown condition '${w}' — declare it under conditions: or use a kernel condition`);
+      }
+    }
     for (const s of expandFrom(t.from, statusIds, terminal)) {
       if (!statusSet.has(s)) fail(path, `transition '${t.action}' runs from undeclared status '${s}'`);
     }

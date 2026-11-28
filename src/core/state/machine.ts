@@ -16,7 +16,7 @@ import {
   InvalidTransitionError,
   ClaimRefusedError,
 } from "../model/errors.js";
-import { expandFrom, expandTo, loadPack, PackError } from "../pack/index.js";
+import { conditionHolds, expandFrom, expandTo, loadPack, PackError } from "../pack/index.js";
 import type { Condition, Gate, PackRelation, PackTransition } from "../pack/index.js";
 import { relationRefs } from "../model/refs.js";
 
@@ -284,14 +284,14 @@ const forType = (entries: PackTransition[], type: string) => {
 };
 const fromAllowed = (e: PackTransition, from: Status) =>
   expandFrom(e.from, PACK.statusIds, PACK.terminal).has(from);
-const needs = (e: PackTransition, c: Condition) => (e.when ?? []).includes(c);
+const needs = (e: PackTransition, c: string) => (e.when ?? []).includes(c);
 
 /**
  * `when` conditions that pick WHICH pack entry applies — failing one means
  * the row does not govern the move, not that the move is refused. The other
  * conditions are refusal checks each case turns into its own error.
  */
-export const PATH_WHEN: readonly Condition[] = [
+export const PATH_WHEN: readonly string[] = [
   "takeover_flagged",
   "takeover_dead_holder",
   "peer_question",
@@ -301,8 +301,11 @@ export const PATH_WHEN: readonly Condition[] = [
 ];
 
 /**
- * The `when` evaluators, keyed by the condition names the pack table uses —
- * a table, not a switch: the machine's `case "x"` labels are the actions
+ * The `when` evaluators the kernel implements in code — conditions on the
+ * action, the actor, the claim or the transition ctx. A condition that
+ * reads only the node's own fields is pack-declared (`conditions:` in
+ * pack.yaml — TE-0309 / K2) and evaluates through conditionHolds; a
+ * table, not a switch: the machine's `case "x"` labels are the actions
  * alone (the coverage test reads them off this file).
  */
 const HOLDS: Record<
@@ -325,30 +328,30 @@ const HOLDS: Record<
   attempts_left: (meta, _a, _x, ctx) =>
     (meta.attempts ?? 0) + 1 < (ctx.escalation?.max ?? 5),
   peer_question: (_m, action) => action.type === "ask" && action.to === "peer",
-  open_question: (meta) => !!meta.question,
-  open_peer_question: (meta) => meta.question?.to === "peer",
-  tiered_draft: (meta) => !!meta.authored_tier,
   verdict_ok: (_m, action) => action.type === "review" && action.verdict === "ok",
   verdict_issues: (_m, action) => action.type === "review" && action.verdict === "issues",
-  drop_flagged: (meta) => !!meta.drop_request,
-  not_archived: (meta) => !meta.archived,
-  archived: (meta) => meta.archived === true,
-  starred: (meta) => !!meta.star_color || (meta as Record<string, unknown>).starred === true,
   not_same_star_color: (meta, action) =>
     action.type === "star" && meta.star_color !== (action.color ?? "yellow"),
-  dispatch_blocked: (meta) => !!meta.dispatch_blocked,
-  dispatch_pushed: (meta) => !!meta.dispatch_push,
-  unreviewed: (meta) => !meta.ai_review,
 };
 
-/** Evaluate a named `when` precondition against the action's context. */
+/**
+ * Evaluate a named `when` precondition: a pack-declared condition reads
+ * the node's fields only (Markov); a kernel condition is a HOLDS entry
+ * reading the action's context.
+ */
 const holds = (
-  c: Condition,
+  c: string,
   meta: ItemMeta,
   action: Action,
   actor: Actor,
   ctx: TransitionCtx,
-): boolean => HOLDS[c](meta, action, actor, ctx);
+): boolean => {
+  const declared = PACK.conditions?.[c];
+  if (declared !== undefined) return conditionHolds(declared, meta);
+  const impl = HOLDS[c as Condition];
+  if (!impl) throw new PackError(`pack: unknown when condition '${c}'`);
+  return impl(meta, action, actor, ctx);
+};
 
 /** the entry's path conditions hold — this selects a pack row, never refuses */
 const pathOk = (
@@ -912,7 +915,7 @@ function apply(
       const e = pathRule(action, meta, actor, ctx)!;
       gate(e.by, action.type, actor, ctx, meta);
       const q = meta.question;
-      if (!q || (needs(e, "open_peer_question") && q.to !== "peer")) {
+      if (!q || (needs(e, "open_peer_question") && !holds("open_peer_question", meta, action, actor, ctx))) {
         throw new InvalidTransitionError("no open peer question", from, action.type);
       }
       if (actor.session === q.asked_by) {
@@ -938,7 +941,7 @@ function apply(
       const e = pathRule(action, meta, actor, ctx)!;
       gate(e.by, action.type, actor, ctx, meta);
       const q = meta.question;
-      if (!q || (needs(e, "open_peer_question") && q.to !== "peer")) {
+      if (!q || (needs(e, "open_peer_question") && !holds("open_peer_question", meta, action, actor, ctx))) {
         throw new InvalidTransitionError("no open peer question", from, action.type);
       }
       // strip the peer marker — it is a normal human question now
@@ -1296,7 +1299,7 @@ function apply(
       const e = pathRule(action, meta, actor, ctx)!;
       gate(e.by, action.type, actor, ctx, meta, "vet is an agent-only action (the human approves)");
       if (!fromAllowed(e, from)) fail(from, action.type);
-      if (needs(e, "tiered_draft") && !meta.authored_tier) {
+      if (needs(e, "tiered_draft") && !holds("tiered_draft", meta, action, actor, ctx)) {
         throw new InvalidTransitionError("vet: only drafts proposed by a tiered (light) session need vetting", from, action.type);
       }
       if (tierRank(actor.tier) <= tierRank(meta.authored_tier)) {
@@ -1391,7 +1394,7 @@ function apply(
     case "unflag_drop": {
       const e = pathRule(action, meta, actor, ctx)!;
       gate(e.by, action.type, actor, ctx, meta);
-      if (needs(e, "drop_flagged") && !meta.drop_request) {
+      if (needs(e, "drop_flagged") && !holds("drop_flagged", meta, action, actor, ctx)) {
         throw new InvalidTransitionError("cannot unflag_drop: not flagged for drop", from, action.type);
       }
       delete out.meta.drop_request;
@@ -1469,7 +1472,7 @@ function apply(
     case "archive": {
       const e = pathRule(action, meta, actor, ctx)!;
       gate(e.by, action.type, actor, ctx, meta);
-      if (needs(e, "not_archived") && meta.archived) {
+      if (needs(e, "not_archived") && !holds("not_archived", meta, action, actor, ctx)) {
         throw new InvalidTransitionError("already archived", from, action.type);
       }
       if (needs(e, "unclaimed") && ctx.claim) {
@@ -1485,7 +1488,7 @@ function apply(
     case "unarchive": {
       const e = pathRule(action, meta, actor, ctx)!;
       gate(e.by, action.type, actor, ctx, meta);
-      if (needs(e, "archived") && !meta.archived) {
+      if (needs(e, "archived") && !holds("archived", meta, action, actor, ctx)) {
         throw new InvalidTransitionError("not archived", from, action.type);
       }
       delete out.meta.archived;
@@ -1514,8 +1517,7 @@ function apply(
     case "unstar": {
       const e = pathRule(action, meta, actor, ctx)!;
       gate(e.by, action.type, actor, ctx, meta);
-      const legacy = (meta as Record<string, unknown>).starred;
-      if (needs(e, "starred") && !meta.star_color && !legacy) {
+      if (needs(e, "starred") && !holds("starred", meta, action, actor, ctx)) {
         throw new InvalidTransitionError("not starred", from, action.type);
       }
       delete out.meta.star_color;
@@ -1549,7 +1551,7 @@ function apply(
     case "dispatch_unblock": {
       const e = pathRule(action, meta, actor, ctx)!;
       gate(e.by, action.type, actor, ctx, meta, `${action.type} is a daemon/human action`);
-      if (needs(e, "dispatch_blocked") && !meta.dispatch_blocked)
+      if (needs(e, "dispatch_blocked") && !holds("dispatch_blocked", meta, action, actor, ctx))
         throw new InvalidTransitionError("not dispatch_blocked", from, action.type);
       delete out.meta.dispatch_blocked;
       out.events.push(ev(actor, stamp, meta.id, "dispatch_unblock", from, from));
@@ -1579,7 +1581,7 @@ function apply(
     case "dispatch_unpush": {
       const e = pathRule(action, meta, actor, ctx)!;
       gate(e.by, action.type, actor, ctx, meta, `${action.type} is a daemon/human action`);
-      if (needs(e, "dispatch_pushed") && !meta.dispatch_push)
+      if (needs(e, "dispatch_pushed") && !holds("dispatch_pushed", meta, action, actor, ctx))
         throw new InvalidTransitionError("not dispatch_push", from, action.type);
       delete out.meta.dispatch_push;
       out.events.push(ev(actor, stamp, meta.id, "dispatch_unpush", from, from));

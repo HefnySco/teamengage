@@ -114,6 +114,31 @@ relations:
     to: [resource]
     allocates: {capacity: capacity}
 
+# Declared field conditions (TE-0309 / K2) — `when` names the pack owns;
+# a rule of this kind is one line here, not a kernel change. Each clause
+# reads only the node's own stored fields — Markov-only: no actor, no
+# claim, no clock, no other node. `field` names the stored field — a
+# dotted path walks an object field — and carries exactly one operator:
+# present (the field carries a truthy value), absent (it does not),
+# equals or in (strict ===). `any` ORs its clauses.
+conditions:
+  # a question object sits on the node — open until answer/answer_peer
+  open_question:       {field: question, present: true}
+  # the open question is the `to: peer` kind
+  open_peer_question:  {field: question.to, equals: peer}
+  # a tiered (light) session authored the draft — it needs vetting
+  tiered_draft:        {field: authored_tier, present: true}
+  # an agent asked the human to drop it (flag_drop)
+  drop_flagged:        {field: drop_request, present: true}
+  not_archived:        {field: archived, absent: true}
+  archived:            {field: archived, equals: true}
+  # a star colour, or the legacy `starred` boolean the colour replaced
+  starred:             {any: [{field: star_color, present: true}, {field: starred, equals: true}]}
+  dispatch_blocked:    {field: dispatch_blocked, present: true}
+  dispatch_pushed:     {field: dispatch_push, present: true}
+  # no ai_review marker yet — a submission a peer has not reviewed
+  unreviewed:          {field: ai_review, absent: true}
+
 # The transition table (machine.ts apply()). Each entry: the action, the
 # from-statuses (`any` | `non_terminal` | `terminal` | list | {not}),
 # the target (absent = no status move; a list = every reachable target),
@@ -257,6 +282,8 @@ fields:
   vetted_by:        {kind: string, optional: true}
   drop_request:     {kind: object, optional: true}
   star_color:       {kind: enum, values: [yellow, red, green, blue], optional: true}
+  # the pre-star_color marker — read-only compat: star/unstar delete it
+  starred:          {kind: boolean, optional: true}
   auto_accept_off:  {kind: boolean, optional: true}
   unverified_reason: {kind: string, optional: true}
   starred_at:       {kind: string, optional: true}
