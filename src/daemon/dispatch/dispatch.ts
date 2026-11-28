@@ -1151,8 +1151,9 @@ export class Dispatcher {
       }
     }
     // devin keeps sessions in its own store; `devin list` in the workspace
-    // root names them — the one active since this spawn is the child's
-    if (entry.command && agentName(entry.command).toLowerCase().startsWith("devin")) {
+    // root names them — the one active since this spawn is the child's.
+    // Word-match: an adopted orphan's argv is `bash -c devin -p ...`.
+    if (entry.command && /\bdevin\b/.test(entry.command)) {
       return this.devinConversation(entry);
     }
     return undefined;
@@ -1174,11 +1175,14 @@ export class Dispatcher {
       let bestId: string | undefined;
       let bestTs = -Infinity;
       for (const row of rows as Array<Record<string, unknown>>) {
-        const ts = Date.parse(
-          String(
-            row.last_activity_at ?? row.last_activity ?? row.updated_at ?? row.created_at ?? "",
-          ),
-        );
+        // devin reports epoch seconds as a bare number; a numeric string or
+        // an ISO date also shows up in older versions
+        const raw =
+          row.last_activity_at ?? row.last_activity ?? row.updated_at ?? row.created_at;
+        const ts =
+          typeof raw === "number" || /^\d+$/.test(String(raw ?? ""))
+            ? Number(raw) * (Number(raw) < 1e12 ? 1000 : 1)
+            : Date.parse(String(raw ?? ""));
         if (!Number.isFinite(ts) || ts < floor || ts <= bestTs) continue;
         bestTs = ts;
         if (typeof row.id === "string" && row.id) bestId = row.id;
@@ -1535,8 +1539,8 @@ export class Dispatcher {
         sessionId: session.id,
         baselineAttempts: it.meta.attempts ?? 0,
         log: this.latestLogPath(item),
-        // TE-0289: argv[0] is enough for the conversation probe's agent check
-        command: p.cmdline?.split("\0")[0],
+        // TE-0289: the whole argv — a `bash -c` wrapper still names its agent
+        command: p.cmdline?.split("\0").filter(Boolean).join(" "),
       });
       this.emit("dispatch_discover", {
         id: item,
