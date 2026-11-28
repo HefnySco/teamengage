@@ -8,6 +8,7 @@ import { readdirSync, readFileSync, existsSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CONTEXT_MAX_LINES } from "../files/repo-context.js";
+import { missingGitattributesLines } from "../files/gitattributes.js";
 import { KERNEL_PHASES, phaseOf, type Pack } from "../pack/index.js";
 
 /** Plan-graph health check (DESIGN CR-0009). Feeds the human inbox + `te validate`. */
@@ -58,6 +59,7 @@ export type FindingKind =
   | "context_file"
   | "review_models"
   | "web_bundle"
+  | "gitattributes"
   // overlay mode (item-file tracking)
   | "untracked_task_file"
   | "missing_source"
@@ -84,6 +86,9 @@ export interface ValidateOpts {
   /** GL-0368: web/ dir holding app.js, teamengage.css and dist/app.js.
    *  Defaults to the tool's own web/ dir; null disables the check. */
   webDir?: string | null;
+  /** SC-11: the plans git repo root — its .gitattributes is checked for the
+   *  required merge=union lines. Absent/null skips the check. */
+  plansRepoRoot?: string | null;
 }
 
 /** The tool's own web/ dir — src/core/validate → repo root → web (same in dist/). */
@@ -372,6 +377,19 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
       path: join(webDir, "dist", "app.js"),
       message: "web/dist bundle is stale — run npm run build:web (or te restart) to update",
     });
+  }
+
+  // SC-11: a plans repo without merge=union on its synced streams turns
+  // every diverged pull into raw conflicts — one finding per missing line
+  if (opts.plansRepoRoot) {
+    for (const line of missingGitattributesLines(opts.plansRepoRoot)) {
+      f({
+        severity: "warning",
+        kind: "gitattributes",
+        path: join(opts.plansRepoRoot, ".gitattributes"),
+        message: `.gitattributes is missing '${line}' — run te init again to add it`,
+      });
+    }
   }
 
   return findings;

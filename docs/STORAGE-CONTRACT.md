@@ -110,10 +110,9 @@ Machine-local side — never in the plans repo, so a pull never carries it:
 - **SC-11 — synced append-only and store-regenerated files merge by
   union.** The plans repo's `.gitattributes` carries merge=union for
   `.teamengage/**/*.jsonl`, `.teamengage/items/**/*.md` and
-  `machines/*.trans.md`. **GAP — not provisioned:** `te init` writes
-  `.gitignore` but never `.gitattributes`, and nothing checks the
-  coverage — a plans repo without it hits raw conflicts on every
-  diverged pull.
+  `machines/*.trans.md`. `te init` writes the missing lines at the git
+  repo root — existing lines and comments stay, a present line is never
+  duplicated — and `te validate` reports one finding per missing line.
 - **SC-12 — a pack declares its record streams, never the mechanics.**
   `records:` in `pack.yaml` lists `{id, note}` entries — the append-only
   fact streams a node carries, plus an optional `local` mark (SC-13).
@@ -151,4 +150,3 @@ breaks today, and why:
 | Rule  | Gap                                                                                                                                             |
 | ----- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
 | SC-10 | no reconcile for lease records — a double lock taken offline is a raw git conflict on `ops/locks/<target>.yaml`, not an earlier-wins resolution |
-| SC-11 | `te init` provisions `.gitignore` but not `.gitattributes`; nothing checks merge=union coverage                                                 |

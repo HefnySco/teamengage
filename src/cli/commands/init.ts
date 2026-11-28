@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { hostname } from "node:os";
 import YAML from "yaml";
 import { teHome, MACHINE_RUN_TEMPLATE } from "../../core/config/config.js";
+import { ensureGitattributes } from "../../core/files/gitattributes.js";
 import { isRepo, git } from "../../resources/git/git.js";
 
 /**
@@ -56,8 +57,21 @@ export async function initCmd(args: string[], home?: string): Promise<number> {
   const ignore = join(plansDir, ".gitignore");
   if (!existsSync(ignore)) writeFileSync(ignore, "*.tmp\nworktrees/\n");
 
-  if (!overlay && !(await isRepo(plansDir))) {
+  const freshRepo = !overlay && !(await isRepo(plansDir));
+  if (freshRepo) {
     execFileSync("git", ["init", "-b", "main"], { cwd: plansDir, windowsHide: true });
+  }
+
+  // SC-11: merge=union on the synced streams lives in .gitattributes at the
+  // plans git repo root — the task folder in overlay layout, the plans dir
+  // itself in standard layout. A bare overlay folder has no repo yet: the
+  // task folder root is the root it will get.
+  const repoRoot = await git(plansDir, ["rev-parse", "--show-toplevel"])
+    .then((t) => t.trim())
+    .catch(() => (overlay ? root : plansDir));
+  ensureGitattributes(repoRoot);
+
+  if (freshRepo) {
     await git(plansDir, ["add", "-A"]);
     await git(plansDir, ["-c", "user.email=teamengage@local", "-c", "user.name=teamengage", "commit", "-m", "te: init workspace"]);
   }

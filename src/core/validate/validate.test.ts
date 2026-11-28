@@ -1,8 +1,10 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, utimesSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Index } from "../index/index.js";
+import { REQUIRED_GITATTRIBUTES_LINES } from "../files/gitattributes.js";
 import { validate, webBundleStale, type FindingKind } from "./validate.js";
 
 let dir: string;
@@ -168,6 +170,43 @@ describe("validate", () => {
 
     // a dir that is not a web dir — no finding
     expect(webBundleStale(join(d, "nowhere"))).toBe(false);
+
+    rmSync(d, { recursive: true, force: true });
+  });
+
+  it("SC-11: one warning per missing merge=union line in the repo .gitattributes", async () => {
+    const d = mkdtempSync(join(tmpdir(), "te-ga-"));
+    const p = join(d, ".teamengage");
+    mkdirSync(join(p, "items", "GL"), { recursive: true });
+    writeFileSync(
+      join(p, "items", "GL", "GL-0001.md"),
+      "---\nid: GL-0001\ntype: task\ntitle: x\nstatus: ready\nversion: 1\n---\n",
+    );
+    execFileSync("git", ["init", "-b", "main"], { cwd: d });
+    const idx = await Index.load(p);
+    const attr = join(d, ".gitattributes");
+    const gitattr = (v: ReturnType<typeof validate>) => v.filter((f) => f.kind === "gitattributes");
+
+    // no .gitattributes → one warning per required line, each naming the line
+    const missing = gitattr(validate(idx, { webDir: null, plansRepoRoot: d }));
+    expect(missing).toHaveLength(REQUIRED_GITATTRIBUTES_LINES.length);
+    for (const line of REQUIRED_GITATTRIBUTES_LINES) {
+      expect(missing.some((f) => f.message.includes(line) && f.message.includes("te init"))).toBe(true);
+    }
+    expect(missing.every((f) => f.severity === "warning" && f.path === attr)).toBe(true);
+
+    // one line missing → one finding naming it
+    writeFileSync(attr, REQUIRED_GITATTRIBUTES_LINES.slice(1).join("\n") + "\n");
+    const one = gitattr(validate(idx, { webDir: null, plansRepoRoot: d }));
+    expect(one).toHaveLength(1);
+    expect(one[0].message).toContain(REQUIRED_GITATTRIBUTES_LINES[0]);
+
+    // all lines present → no finding
+    writeFileSync(attr, "# comment kept\n*.bin binary\n" + REQUIRED_GITATTRIBUTES_LINES.join("\n") + "\n");
+    expect(gitattr(validate(idx, { webDir: null, plansRepoRoot: d }))).toHaveLength(0);
+
+    // no repo root passed → the check stays off
+    expect(gitattr(validate(idx, { webDir: null }))).toHaveLength(0);
 
     rmSync(d, { recursive: true, force: true });
   });

@@ -34,6 +34,8 @@ import { KERNEL_SYNCED_RECORDS } from "../../src/core/pack/schema.js";
 import { leaseAdmission, leaseStateOf, type LeaseRecord } from "../../src/core/index/index.js";
 import { probePath } from "../../src/core/ops/probe.js";
 import { ConflictError } from "../../src/core/model/errors.js";
+import { REQUIRED_GITATTRIBUTES_LINES } from "../../src/core/files/gitattributes.js";
+import { initCmd } from "../../src/cli/commands/init.js";
 import type { WorkspaceRuntime } from "../../src/daemon/server/context.js";
 
 /**
@@ -363,10 +365,49 @@ describe("SC-09 — a live exclusive lease refuses a second taker", () => {
 // file path and surface as a raw git conflict, not an earlier-ts resolution.
 it.todo("SC-10 — a double lease across a sync gap resolves to the earlier ts");
 
-// GAP (spec gap list row 2): te init provisions .gitignore but never the
-// plans repo's .gitattributes, so nothing guarantees merge=union on the
-// synced .jsonl streams, item files and machine ledgers.
-it.todo("SC-11 — synced append-only and regenerated files carry merge=union");
+describe("SC-11 — synced append-only and regenerated files merge by union", () => {
+  it("te init provisions .gitattributes at the plans repo root; git applies merge=union to the synced paths", async () => {
+    const r = join(home, "ga-ws");
+    mkdirSync(r, { recursive: true });
+    // overlay layout — the task folder is the plans repo, like de_tasks
+    execFileSync("git", ["init", "-b", "main"], { cwd: r });
+    // an existing .gitattributes keeps its lines — only the missing ones are added
+    writeFileSync(join(r, ".gitattributes"), "# custom\n*.bin binary\n");
+    expect(await initCmd(["--root", r, "--overlay", "--name", "ga", "--prefix", "ga"], home)).toBe(0);
+
+    const attr = join(r, ".gitattributes");
+    const text = readFileSync(attr, "utf8");
+    expect(text).toContain("*.bin binary");
+    for (const line of REQUIRED_GITATTRIBUTES_LINES) {
+      expect(text).toContain(line);
+    }
+    // the paths the store actually writes carry merge=union — git itself answers
+    const check = (p: string) =>
+      execFileSync("git", ["-C", r, "check-attr", "merge", "--", p], { encoding: "utf8" }).trim();
+    expect(check(".teamengage/events/desk/2026-10.jsonl")).toBe(
+      ".teamengage/events/desk/2026-10.jsonl: merge: union",
+    );
+    expect(check(".teamengage/messages/desk.jsonl")).toBe(".teamengage/messages/desk.jsonl: merge: union");
+    expect(check(".teamengage/items/GA/GA-0001.md")).toBe(".teamengage/items/GA/GA-0001.md: merge: union");
+    expect(check("machines/desk.machine.trans.md")).toBe("machines/desk.machine.trans.md: merge: union");
+
+    // a second init is a no-op — a present line is never duplicated
+    const before = readFileSync(attr, "utf8");
+    expect(await initCmd(["--root", r, "--overlay", "--name", "ga"], home)).toBe(0);
+    expect(readFileSync(attr, "utf8")).toBe(before);
+  });
+
+  it("a standard-layout workspace gets the same lines at its own repo root", async () => {
+    const r = join(home, "ga-std");
+    mkdirSync(r, { recursive: true });
+    expect(await initCmd(["--root", r], home)).toBe(0);
+    // standard layout: the plans dir is the git repo root
+    const attr = join(r, ".teamengage", ".gitattributes");
+    for (const line of REQUIRED_GITATTRIBUTES_LINES) {
+      expect(readFileSync(attr, "utf8")).toContain(line);
+    }
+  });
+});
 
 describe("SC-12 — a pack declares its record streams, never the mechanics", () => {
   it("each pack's records: entries are {id, note} declarations with unique ids", () => {

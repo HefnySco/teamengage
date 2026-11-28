@@ -73,7 +73,7 @@ import {
   updateLesson,
 } from "../../core/files/lessons.js";
 import { readRepoContext, writeRepoContext } from "../../core/files/repo-context.js";
-import { isRepo, revParse, commitFiles as gitCommitFiles } from "../../resources/git/git.js";
+import { git, isRepo, revParse, commitFiles as gitCommitFiles } from "../../resources/git/git.js";
 import { validate, type Finding } from "../../core/validate/validate.js";
 import { loadPlaybooks, playbookFindings } from "../../core/ops/playbook.js";
 import { loadMachines, machineFindings, targetMachineFindings } from "../../core/ops/machine.js";
@@ -1609,12 +1609,17 @@ export class WorkspaceOps {
       ...targetMachineFindings(this.wsr.ws.config.targets, machines),
       ...transFindings(this.wsr.ws.root, machineIds),
     ];
+    // SC-11: the plans git repo root — null when the plans dir is no repo
+    const plansRepoRoot = await git(this.wsr.ws.plansDir, ["rev-parse", "--show-toplevel"])
+      .then((t) => t.trim())
+      .catch(() => null);
     return [
       ...validate(this.index, {
         staleAfterMs: parseDuration(this.wsr.ws.config.stale_after),
         roots: resourceRoots(this.wsr.ws),
         contextDir: join(this.wsr.ws.root, "repos"),
         reviewModels: this.wsr.ws.config.review_models,
+        plansRepoRoot,
       }),
       ...dead,
       ...ops,
