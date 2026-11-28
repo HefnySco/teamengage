@@ -246,7 +246,7 @@ same actor context as transition gates — `holder*` gates read the node's
 claim. Kernel-driven edge removal — a lease release on a terminal
 status, a claim end freeing an allocation — needs no actor.
 
-### Cross-pack relations
+### Cross-pack relations (landed — TE-0298)
 
 A node in one pack may name a `to` type in another pack — `pack:type`
 (the phase-C decision's case: a strategy objective or a company branch, a

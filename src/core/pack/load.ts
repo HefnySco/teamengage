@@ -63,6 +63,18 @@ export function expandTo(t: PackTransition): Set<string> | null {
   return new Set(Array.isArray(t.to) ? t.to : [t.to]);
 }
 
+/**
+ * A relation `to` entry names a target type (TE-0298 / C11): a bare type
+ * resolves in the pack's own type list; `pack:type` resolves against
+ * another pack loaded in the same workspace — registry validation owns
+ * that check.
+ */
+export function parseToType(entry: string): { pack?: string; type: string } {
+  const i = entry.indexOf(":");
+  if (i < 0) return { type: entry };
+  return { pack: entry.slice(0, i), type: entry.slice(i + 1) };
+}
+
 function fail(path: string, msg: string): never {
   throw new PackError(`pack ${path}: ${msg}`);
 }
@@ -129,6 +141,16 @@ export function validatePack(raw: unknown, path: string): Pack {
       fail(path, `relation '${r.id}' is ordered but field '${r.field}' is not a ref list`);
     }
     for (const ty of r.to ?? []) {
+      // TE-0298 / C11: `pack:type` resolves at registry validation against
+      // the workspace's loaded packs — the local pass checks only the
+      // form; a bare type still resolves in the pack's own type list
+      const q = parseToType(ty);
+      if (q.pack !== undefined) {
+        if (q.pack === "" || q.type === "" || q.type.includes(":")) {
+          fail(path, `relation '${r.id}' targets malformed type '${ty}' — expected 'type' or 'pack:type'`);
+        }
+        continue;
+      }
       if (!typeSet.has(ty)) fail(path, `relation '${r.id}' targets undeclared type '${ty}'`);
     }
     // TE-0292 / C5: edge data — a pin names the pack field copied off the
@@ -204,6 +226,8 @@ export function validatePack(raw: unknown, path: string): Pack {
         fail(path, `relation '${r.id}' allocates but names no target type (to:)`);
       }
       for (const ty of r.to ?? []) {
+        // a pack:type target's reusability is registry validation's check
+        if (parseToType(ty).pack !== undefined) continue;
         if (!pack.types.find((t) => t.id === ty)?.reusable) {
           fail(path, `relation '${r.id}' allocates non-reusable type '${ty}'`);
         }
@@ -271,6 +295,43 @@ export function validatePack(raw: unknown, path: string): Pack {
   }
 
   return { ...pack, statusIds, terminal };
+}
+
+/**
+ * The workspace's pack registry (TE-0298 / C11): the cross-pack check the
+ * single-pack pass defers. Every `pack:type` `to` entry must name a pack
+ * loaded in the workspace and a type declared in it — an unknown pack or
+ * type is a PackError, as is an `allocates` target that is not reusable
+ * in its own pack. Returns the name→pack map.
+ */
+export function validateRegistry(packs: Iterable<Pack>): Map<string, Pack> {
+  const registry = new Map<string, Pack>();
+  for (const p of packs) {
+    if (registry.has(p.name)) {
+      throw new PackError(`pack registry: pack '${p.name}' loaded twice`);
+    }
+    registry.set(p.name, p);
+  }
+  for (const p of registry.values()) {
+    for (const r of p.relations ?? []) {
+      for (const entry of r.to ?? []) {
+        const q = parseToType(entry);
+        if (q.pack === undefined) continue; // a bare type was checked locally
+        const target = registry.get(q.pack);
+        if (!target) {
+          throw new PackError(`pack ${p.name}: relation '${r.id}' targets unknown pack '${q.pack}'`);
+        }
+        const spec = typeSpec(target, q.type);
+        if (!spec) {
+          throw new PackError(`pack ${p.name}: relation '${r.id}' targets undeclared type '${entry}'`);
+        }
+        if (r.allocates && spec.reusable !== true) {
+          throw new PackError(`pack ${p.name}: relation '${r.id}' allocates non-reusable type '${entry}'`);
+        }
+      }
+    }
+  }
+  return registry;
 }
 
 /** Type ids marked reusable — shared resource nodes (TE-0273 / B6). */

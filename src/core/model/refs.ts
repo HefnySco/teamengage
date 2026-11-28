@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { parseToType } from "../pack/load.js";
 import type { Pack, PackRelation } from "../pack/index.js";
 import type { ItemMeta } from "./item.js";
 
@@ -115,4 +116,27 @@ function edgeMatch(v: unknown, match: Record<string, unknown>): boolean {
     typeof v === "object" &&
     Object.entries(match).every(([k, val]) => (v as Record<string, unknown>)[k] === val)
   );
+}
+
+/**
+ * Does a resolved node satisfy the relation's `to` spec (TE-0298 / C11)?
+ * The stored ref is a plain node id resolved in the shared index; a bare
+ * type entry checks the node's type in the relation's own pack, a
+ * `pack:type` entry checks the resolved node's pack name and type. A node
+ * carrying no pack mark counts as the relation's own pack — the
+ * single-pack behavior; an empty `to` admits any node.
+ */
+export function targetAllowed(
+  rel: PackRelation,
+  selfPack: string,
+  node: { pack?: string; type: string } | undefined,
+): boolean {
+  if (!node) return false;
+  const to = rel.to ?? [];
+  if (!to.length) return true;
+  const nodePack = node.pack ?? selfPack;
+  return to.some((entry) => {
+    const q = parseToType(entry);
+    return node.type === q.type && nodePack === (q.pack ?? selfPack);
+  });
 }

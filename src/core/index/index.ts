@@ -4,7 +4,7 @@ import { join, relative, isAbsolute } from "node:path";
 import { parseItemFile, parseMarkdown } from "../files/markdown.js";
 import { parseClaimFile } from "../claims/claims.js";
 import { DecisionMeta, PACK, parseDuration, type Artifact, type Check, type ItemMeta, type Section, type Status, type Turn, turnOf } from "../model/index.js";
-import { metaRef, metaRefs, relationFields, relationRefs, soleRelation } from "../model/refs.js";
+import { metaRef, metaRefs, relationFields, relationRefs, soleRelation, targetAllowed } from "../model/refs.js";
 import { flagOf, phaseOf, phaseStatus, typeSpec, capacityOf, type Pack, type PackRelation } from "../pack/index.js";
 import { parseItemRef, compareIds } from "../address/refs.js";
 import type { Claim } from "../model/claim.js";
@@ -282,6 +282,9 @@ export function readyAdmission(pack: Pack, meta: ItemMeta): { ok: boolean; reaso
 
 export interface IndexedItem {
   meta: ItemMeta;
+  /** the pack this node belongs to — a `pack:type` `to` spec checks it
+   *  (TE-0298 / C11); absent = the index's own pack */
+  pack?: string;
   sections: Section[];
   /** `## Artifacts` lines parsed at index time (domains already resolved) */
   artifacts: Artifact[];
@@ -307,6 +310,10 @@ export interface IndexedItem {
   turn: Turn;
   /** containers only: derived plan lifecycle (undefined on non-containers) */
   plan_state?: PlanState;
+  /** containers only: derived state aggregated from the nodes the
+   *  container names through non-child rolls_up edges — each serving
+   *  node's status maps through its own pack (TE-0298 / C11) */
+  rollup_state?: string;
   /** containers only: finished/total over all non-container descendants */
   plan_progress?: { done: number; total: number };
   /** source types only: derived state from the items naming it through the referrer edge */
@@ -369,14 +376,21 @@ export class Index {
     readonly plansDir: string,
     /** resolve a (possibly cross-workspace) dep ref → its status, or undefined if unknown */
     private depStatus: (ref: string) => Status | undefined = () => undefined,
+    /** the pack bound to this plans dir — stamped on every indexed node so
+     *  a `pack:type` `to` spec can check a resolved node's pack and type
+     *  (TE-0298 / C11); `packs` is the workspace's pack registry */
+    readonly pack?: string,
+    private packs?: Map<string, Pack>,
   ) {}
 
   /** Scan items/, claims/, decisions/ into memory. */
   static async load(
     plansDir: string,
     depStatus?: (ref: string) => Status | undefined,
+    pack?: string,
+    packs?: Map<string, Pack>,
   ): Promise<Index> {
-    const idx = new Index(plansDir, depStatus);
+    const idx = new Index(plansDir, depStatus, pack, packs);
     const itemsDir = join(plansDir, "items");
     if (existsSync(itemsDir)) {
       const files: string[] = [];
@@ -396,6 +410,7 @@ export class Index {
             }
             idx.items.set(doc.meta.id, {
               meta: doc.meta,
+              pack: idx.pack,
               sections: doc.sections,
               artifacts: doc.artifacts,
               checks: doc.checks,
@@ -466,6 +481,7 @@ export class Index {
     }
     this.items.set(id, {
       meta: doc.meta,
+      pack: this.pack,
       sections: doc.sections,
       artifacts: doc.artifacts,
       checks: doc.checks,
@@ -614,6 +630,7 @@ export class Index {
     for (const it of this.items.values()) {
       it.plan_state = this.planState(it.meta.id);
       it.plan_progress = this.planProgress(it.meta.id);
+      it.rollup_state = this.rollupState(it.meta.id);
     }
     // found_here: reverse of the problem-origin edge, problem items only
     for (const it of this.items.values()) it.found_here = [];
@@ -749,6 +766,72 @@ export class Index {
       if (st !== undefined && FLIGHT_PHASES.has(phaseOf(PACK, st) ?? "")) return true;
     }
     return false;
+  }
+
+  /**
+   * The pack a node belongs to (TE-0298 / C11): its stamped pack name
+   * resolved in the workspace registry; a node with no stamp belongs to
+   * this index's own pack. Without a registry the kernel's single loaded
+   * pack answers — every node is a local node.
+   */
+  private packOf(it: IndexedItem): Pack | undefined {
+    if (this.packs === undefined) return PACK;
+    const name = it.pack ?? this.pack;
+    return name === undefined ? PACK : this.packs.get(name);
+  }
+
+  /**
+   * rolls_up (TE-0298 / C11): derived state climbs a rolls_up edge toward
+   * the container. A `child` edge climbs backward — the named container
+   * aggregates the parts naming it (planState). A non-child edge climbs
+   * forward — the container that names serving nodes aggregates their
+   * phases, each mapped through the serving node's own pack, so the roll-up
+   * works across packs the same as within one and the reading pack needs
+   * no code from the serving pack. The aggregate lands on the container
+   * pack's own status names; a target the `to` spec does not admit is no
+   * serving node.
+   */
+  private rollupState(id: string): string | undefined {
+    const it = this.items.get(id);
+    if (!it) return undefined;
+    const pack = this.packOf(it);
+    if (pack === undefined || typeSpec(pack, it.meta.type)?.container !== true) {
+      return undefined;
+    }
+    const rels = (pack.relations ?? []).filter(
+      (r) => r.rolls_up === true && r.child === undefined,
+    );
+    if (!rels.length) return undefined;
+    const named = (phase: string): string =>
+      pack.statuses.find((s) => s.phase === phase && !s.flag)?.id ?? phase;
+    // the closed verdict is the human's kill — it wins over the serving nodes
+    const closedStatus = pack.statuses.find((s) => s.phase === "closed" && !s.flag)?.id;
+    if (closedStatus !== undefined && it.meta.status === closedStatus) return closedStatus;
+    const phases: (string | undefined)[] = [];
+    for (const rel of rels) {
+      for (const ref of relationRefs(it.meta, rel)) {
+        try {
+          const p = parseItemRef(ref);
+          if (p.workspace) continue; // a foreign workspace rolls up in its own index
+          const node = this.items.get(p.id);
+          if (!node) continue;
+          const nodePack = node.pack ?? this.pack;
+          if (!targetAllowed(rel, pack.name, { pack: nodePack, type: node.meta.type })) continue;
+          const tp = this.packOf(node);
+          phases.push(tp === undefined ? undefined : phaseOf(tp, node.meta.status));
+        } catch {
+          /* bad ref → validator finding, not a serving node */
+        }
+      }
+    }
+    if (!phases.length || phases.every((p) => p === "draft")) return named("draft");
+    // live work in flight marks the container in progress — a serving node
+    // on a flight phase drags it off done the same way a reopened part does
+    if (phases.some((p) => p === "in_progress" || p === "in_review")) {
+      return named("in_progress");
+    }
+    if (phases.every((p) => p === "done" || p === "closed")) return named("done");
+    return named("ready");
   }
 
   /** `{done, total}` over all non-container descendants; done counts every terminal status. */

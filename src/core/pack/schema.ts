@@ -254,7 +254,10 @@ const RelationSpec = z.object({
   id: z.string().min(1),
   /** the ItemMeta field carrying the ref(s) — scalar or list */
   field: z.string().min(1),
-  /** the ref must name a node of these types */
+  /** the ref must name a node of these types — a `pack:type` entry
+   *  resolves against another pack loaded in the same workspace's
+   *  registry (TE-0298 / C11); a bare type resolves in the pack's own
+   *  type list */
   to: z.array(z.string().min(1)).optional(),
   child: z.enum(CHILD_KINDS).optional(),
   /** a cycle on this edge is refused at write time and reported at read */

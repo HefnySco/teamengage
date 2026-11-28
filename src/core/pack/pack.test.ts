@@ -2,11 +2,15 @@ import { readFileSync } from "node:fs";
 import { describe, it, expect } from "vitest";
 import YAML from "yaml";
 import {
+  accessRelations,
+  cardinalityRelations,
   expandFrom,
   expandTo,
   loadPack,
+  parseToType,
   resolvePackPath,
   validatePack,
+  validateRegistry,
   PackError,
   type Pack,
   type PackTransition,
@@ -33,6 +37,8 @@ import {
   type Status as StatusT,
 } from "../model/item.js";
 import type { Claim } from "../model/claim.js";
+import { relationRefs, targetAllowed } from "../model/refs.js";
+import { Index, cardinalityAdmission, type IndexedItem } from "../index/index.js";
 
 const NOW = "2026-10-08T12:00:00Z";
 const OTHER = "claude-code@desktop#a1f3";
@@ -819,5 +825,173 @@ describe("validatePack", () => {
     const uses = (r.relations as Array<Record<string, unknown>>).find((x) => x.id === "uses")!;
     uses.allocates = { capacity: "title" };
     expect(() => validatePack(r, "test.yaml")).toThrow(/not int or number/);
+  });
+});
+
+/**
+ * Cross-pack relations (TE-0298 / C11): a `to` entry may carry
+ * `pack:type` — bare types still resolve in the pack's own list,
+ * `pack:type` resolves against the workspace's pack registry. The stored
+ * ref is a plain node id resolved in the shared index; a `pack:type`
+ * target checks the resolved node's pack name and type, and rolls_up
+ * aggregates the serving nodes' phases across packs the same as within
+ * one.
+ *
+ * The proof fixture: a small second pack — a strategy-style container
+ * type — declaring served_by with to: [teamengage:epic] and rolls_up.
+ */
+const STRATEGY_RAW = {
+  name: "strategy",
+  version: "0.1.0",
+  phases: ["draft", "ready", "in_progress", "done", "closed"],
+  statuses: [
+    { id: "draft", phase: "draft" },
+    { id: "open", phase: "ready" },
+    { id: "active", phase: "in_progress" },
+    { id: "achieved", phase: "done", terminal: true },
+    { id: "dropped", phase: "closed", terminal: true, closed_as: "dropped" },
+  ],
+  turn: { human: ["draft"], agent: ["open", "active", "achieved", "dropped"] },
+  actors: ["agent", "human", "daemon"],
+  types: [
+    { id: "objective", claimable: false, container: true },
+    { id: "note", claimable: false },
+  ],
+  relations: [
+    {
+      id: "served_by",
+      field: "served_by",
+      to: ["teamengage:epic"],
+      rolls_up: true,
+      cardinality: { max: 4 },
+      access: { write: "agent_or_human" },
+    },
+  ],
+  transitions: [
+    { action: "open", from: ["draft"], to: "open", by: "any" },
+    { action: "achieve", from: ["open", "active"], to: "achieved", by: "agent_or_human" },
+    { action: "close", from: ["open", "active"], to: "dropped", by: "human" },
+  ],
+  fields: {
+    served_by: { kind: "array", items: "ref", optional: true },
+  },
+};
+
+const strategyPack: Pack = validatePack(STRATEGY_RAW, "strategy/pack.yaml");
+const REGISTRY = validateRegistry([pack, strategyPack]);
+
+describe("cross-pack relations (TE-0298)", () => {
+  const rel = strategyPack.relations![0];
+  const node = (packName: string | undefined, meta: Record<string, unknown>): IndexedItem => ({
+    meta: meta as ItemMeta,
+    pack: packName,
+    sections: [],
+    artifacts: [],
+    checks: [],
+    path: `items/${meta.id}.md`,
+    blocked: false,
+    paused: false,
+    blocks: [],
+    children: [],
+    allocations: [],
+    found_here: [],
+    ready: false,
+    turn: "agent",
+  });
+
+  it("a to entry accepts pack:type; single-pack validation keeps bare types local", () => {
+    expect(rel.to).toEqual(["teamengage:epic"]);
+    expect(parseToType("teamengage:epic")).toEqual({ pack: "teamengage", type: "epic" });
+    expect(parseToType("epic")).toEqual({ type: "epic" });
+    // a bare undeclared type still fails locally
+    const bare = { ...STRATEGY_RAW, relations: [{ ...STRATEGY_RAW.relations[0], to: ["goblin"] }] };
+    expect(() => validatePack(bare, "strategy/pack.yaml")).toThrow(/targets undeclared type 'goblin'/);
+    // a malformed qualified entry fails locally too
+    for (const bad of ["teamengage:", ":epic", "a:b:c"]) {
+      const m = { ...STRATEGY_RAW, relations: [{ ...STRATEGY_RAW.relations[0], to: [bad] }] };
+      expect(() => validatePack(m, "strategy/pack.yaml"), bad).toThrow(/malformed type/);
+    }
+  });
+
+  it("registry validation resolves pack:type and refuses an unknown pack or type", () => {
+    expect(REGISTRY.get("strategy")).toBe(strategyPack);
+    expect(REGISTRY.get("teamengage")).toBe(pack);
+    const unknownPack = { ...STRATEGY_RAW, relations: [{ ...STRATEGY_RAW.relations[0], to: ["nowhere:epic"] }] };
+    const up = validatePack(unknownPack, "strategy/pack.yaml"); // local pass stays clean
+    expect(() => validateRegistry([pack, up])).toThrow(/targets unknown pack 'nowhere'/);
+    const unknownType = { ...STRATEGY_RAW, relations: [{ ...STRATEGY_RAW.relations[0], to: ["teamengage:goblin"] }] };
+    const ut = validatePack(unknownType, "strategy/pack.yaml");
+    expect(() => validateRegistry([pack, ut])).toThrow(/targets undeclared type 'teamengage:goblin'/);
+    expect(() => validateRegistry([pack, up, pack])).toThrow(/loaded twice/);
+  });
+
+  it("a ref resolves to a node in the shared index and a pack:type target checks its pack and type", () => {
+    const idx = new Index("<no-plans>", undefined, "strategy", REGISTRY);
+    idx.items.set(
+      "OBJ-0001",
+      node("strategy", { id: "OBJ-0001", type: "objective", title: "o", status: "open", served_by: ["TE-0001", "MC-0001"] }),
+    );
+    idx.items.set("TE-0001", node("teamengage", { id: "TE-0001", type: "epic", title: "e", status: "ready" }));
+    idx.items.set("MC-0001", node("ops", { id: "MC-0001", type: "machine", title: "m", status: "running" }));
+    // the stored refs are plain node ids — resolution is id-keyed in the shared index
+    const obj = idx.get("OBJ-0001")!;
+    const resolved = relationRefs(obj.meta, rel).map((r) => idx.get(r));
+    expect(resolved.map((n) => n?.meta.id)).toEqual(["TE-0001", "MC-0001"]);
+    // the pack:type target admits the teamengage epic and no other pack or type
+    expect(targetAllowed(rel, "strategy", { pack: resolved[0]!.pack, type: resolved[0]!.meta.type })).toBe(true);
+    expect(targetAllowed(rel, "strategy", { pack: resolved[1]!.pack, type: resolved[1]!.meta.type })).toBe(false);
+    expect(targetAllowed(rel, "strategy", { pack: "teamengage", type: "task" })).toBe(false);
+    expect(targetAllowed(rel, "strategy", { pack: "strategy", type: "epic" })).toBe(false);
+    expect(targetAllowed(rel, "strategy", undefined)).toBe(false);
+  });
+
+  it("rolls_up on a cross-pack edge aggregates the serving nodes' phases into the container's derived state", () => {
+    const idx = new Index("<no-plans>", undefined, "strategy", REGISTRY);
+    idx.items.set(
+      "OBJ-0001",
+      node("strategy", { id: "OBJ-0001", type: "objective", title: "o", status: "open", served_by: ["TE-0001", "TE-0002"] }),
+    );
+    idx.items.set("TE-0001", node("teamengage", { id: "TE-0001", type: "epic", title: "e", status: "in_progress" }));
+    idx.items.set("TE-0002", node("teamengage", { id: "TE-0002", type: "epic", title: "e2", status: "ready" }));
+    idx.items.set(
+      "OBJ-0002",
+      node("strategy", { id: "OBJ-0002", type: "objective", title: "o2", status: "open", served_by: ["MC-0001"] }),
+    );
+    idx.items.set("MC-0001", node("ops", { id: "MC-0001", type: "machine", title: "m", status: "running" }));
+    idx.setClaim(null); // run derive
+    // an in-flight serving node marks the objective active — the strategy
+    // pack's own in_progress status, derived from teamengage phases
+    expect(idx.get("OBJ-0001")!.rollup_state).toBe("active");
+    // the ops machine is no serving node — it fails the pack:type check
+    expect(idx.get("OBJ-0002")!.rollup_state).toBe("draft");
+    // serving nodes all waiting on ready → the objective stays open
+    idx.items.set("TE-0001", node("teamengage", { id: "TE-0001", type: "epic", title: "e", status: "ready" }));
+    idx.setClaim(null);
+    expect(idx.get("OBJ-0001")!.rollup_state).toBe("open");
+    // every serving node finished → the objective shows achieved
+    idx.items.set("TE-0001", node("teamengage", { id: "TE-0001", type: "epic", title: "e", status: "done" }));
+    idx.items.set("TE-0002", node("teamengage", { id: "TE-0002", type: "epic", title: "e2", status: "done" }));
+    idx.setClaim(null);
+    expect(idx.get("OBJ-0001")!.rollup_state).toBe("achieved");
+    // a closed objective keeps its stored verdict over the serving nodes
+    idx.items.set(
+      "OBJ-0003",
+      node("strategy", { id: "OBJ-0003", type: "objective", title: "o3", status: "dropped", served_by: ["TE-0002"] }),
+    );
+    idx.setClaim(null);
+    expect(idx.get("OBJ-0003")!.rollup_state).toBe("dropped");
+  });
+
+  it("cardinality and access declarations apply on cross-pack edges unchanged", () => {
+    expect(rel.cardinality).toEqual({ max: 4 });
+    expect(rel.access).toEqual({ write: "agent_or_human" });
+    expect(cardinalityRelations(strategyPack).map((r) => r.id)).toEqual(["served_by"]);
+    expect(accessRelations(strategyPack).map((x) => x.relation.id)).toEqual(["served_by"]);
+    // the write-time checks take the edge's ref count the same way
+    expect(cardinalityAdmission(rel.cardinality!, 5, true).ok).toBe(false);
+    expect(cardinalityAdmission(rel.cardinality!, 4, true).ok).toBe(true);
+    // a min over the max is still refused at load on the cross-pack edge
+    const bad = { ...STRATEGY_RAW, relations: [{ ...STRATEGY_RAW.relations[0], cardinality: { min: 5, max: 4 } }] };
+    expect(() => validatePack(bad, "strategy/pack.yaml")).toThrow(/cardinality min 5 exceeds max 4/);
   });
 });
