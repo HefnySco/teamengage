@@ -299,6 +299,28 @@ const RelationSpec = z.object({
    *  refuses match on a field that is not `array items: object` and on an
    *  instance field the relation does not declare. */
   match: z.record(z.unknown()).optional(),
+  /** a stored, state-bound, expiring hold on the target (TE-0295 / C8):
+   *  the lease is its own file-per-key record at `paths` — `{target}`
+   *  expands to the ref id — carrying {target, holder, machine, session,
+   *  ts, unsynced?}; the storage contract owns the record layout, the
+   *  pack only declares the lease. Live while the record exists, the
+   *  holder node sits on a `held_by` status and `expires` has not passed;
+   *  the holder leaving held_by releases it, `expires` frees a stale one.
+   *  `exclusive` refuses a second lease on a live target. Unlike
+   *  `allocates` — a derived claim-slot count that stores no record — a
+   *  lease is a stored record bound to the source node's own status. */
+  lease: z
+    .object({
+      /** one live lease per target — a second write is refused */
+      exclusive: z.boolean().optional(),
+      /** the holder (source) statuses that keep the lease */
+      held_by: z.array(z.string().min(1)).min(1),
+      /** optional expiry: the holder's field names a TTL — record ts + it ends the lease */
+      expires: z.object({ field: z.string().min(1) }).optional(),
+      /** the lease record's path template — {target} expands to the ref id */
+      paths: z.string().min(1),
+    })
+    .optional(),
 });
 
 const RecordSpec = z.object({

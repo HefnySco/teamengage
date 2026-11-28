@@ -3,10 +3,17 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, it, expect } from "vitest";
 import YAML from "yaml";
-import { loadPack, packCandidates, validatePack, type Pack } from "./load.js";
+import { leaseRelations, loadPack, packCandidates, validatePack, type Pack } from "./load.js";
 import { metaRef, metaRefs, orderedFields, relationRefs } from "../model/refs.js";
 import type { ItemMeta } from "../model/item.js";
-import { Index, type IndexedItem } from "../index/index.js";
+import {
+  Index,
+  leaseAdmission,
+  leasePath,
+  leaseStateOf,
+  type IndexedItem,
+  type LeaseRecord,
+} from "../index/index.js";
 import { JobState, JobStepState } from "../ops/job.js";
 import { StepKind } from "../ops/playbook.js";
 import { EDGE_KINDS } from "../ops/machine.js";
@@ -264,6 +271,103 @@ describe("the ops pack (TE-0280)", () => {
     const rels = raw.relations as Array<Record<string, unknown>>;
     rels.find((r) => r.id === "deploys_to")!.match = { kind: "deploys" };
     expect(() => validatePack(raw, PACK_PATH)).toThrow(/matches on 'deploys' — not a 'kind' value/);
+  });
+
+  it("locks declares the lease relation property (TE-0295)", () => {
+    const rel = pack.relations?.find((r) => r.id === "locks");
+    expect(rel?.lease).toEqual({
+      exclusive: true,
+      held_by: ["running", "waiting", "failed"],
+      paths: "ops/locks/{target}.yaml",
+    });
+    // the allocates stand-in is out — a lease is a stored record, not a
+    // claim allocation
+    expect(rel?.allocates).toBeUndefined();
+    expect(leaseRelations(pack).map((l) => l.relation.id)).toEqual(["locks"]);
+    expect(leasePath(rel!.lease!, "cloud")).toBe("ops/locks/cloud.yaml");
+  });
+
+  it("a lease is live on record + held_by status + unexpired; exclusive refuses a second take (TE-0295)", () => {
+    const spec = pack.relations!.find((r) => r.id === "locks")!.lease!;
+    const record: LeaseRecord = {
+      target: "cloud",
+      holder: "laptop-0007",
+      machine: "laptop",
+      ts: new Date().toISOString(),
+    };
+    const holder = (status: string) => ({ meta: { status } as unknown as ItemMeta });
+    // record present + holder on a held_by status → live
+    expect(leaseStateOf(spec, record, holder("running"))).toBe("live");
+    expect(leaseStateOf(spec, record, holder("waiting"))).toBe("live");
+    expect(leaseStateOf(spec, record, holder("failed"))).toBe("live");
+    // no record → no lease
+    expect(leaseStateOf(spec, undefined, holder("running"))).toBe("none");
+    // exclusive: a second lease write on the live target is refused
+    const busy = leaseAdmission(spec, "cloud", record, holder("running"));
+    expect(busy.ok).toBe(false);
+    expect(busy.reason).toContain("laptop-0007");
+    // a dead lease is free to take; a non-exclusive spec never refuses
+    expect(leaseAdmission(spec, "cloud", record, holder("succeeded")).ok).toBe(true);
+    expect(leaseAdmission({ ...spec, exclusive: false }, "cloud", record, holder("running")).ok).toBe(true);
+  });
+
+  it("the holder leaving held_by releases the lease; an expired lease is dead (TE-0295)", () => {
+    const spec = pack.relations!.find((r) => r.id === "locks")!.lease!;
+    const record: LeaseRecord = {
+      target: "cloud",
+      holder: "laptop-0007",
+      machine: "laptop",
+      ts: new Date().toISOString(),
+    };
+    const holder = (status: string) => ({ meta: { status } as unknown as ItemMeta });
+    // a terminal job releases the record; a gone holder frees it too
+    expect(leaseStateOf(spec, record, holder("succeeded"))).toBe("released");
+    expect(leaseStateOf(spec, record, holder("aborted"))).toBe("released");
+    expect(leaseStateOf(spec, record, undefined)).toBe("released");
+    // expiry: record ts + the holder's TTL field — the stale record is dead
+    const expiring = { ...spec, expires: { field: "lease_ttl" } };
+    const now = Date.now();
+    const stale = {
+      ...record,
+      ts: new Date(now - 2 * 3_600_000).toISOString(),
+    };
+    const ttlHolder = (ttl: string) => ({
+      meta: { status: "running", lease_ttl: ttl } as unknown as ItemMeta,
+    });
+    expect(leaseStateOf(expiring, stale, ttlHolder("1h"), now)).toBe("expired");
+    expect(leaseStateOf(expiring, stale, ttlHolder("1h"), now)).not.toBe("live");
+    // inside the TTL the lease stays live; no readable TTL cannot expire it
+    expect(leaseStateOf(expiring, record, ttlHolder("1h"), now)).toBe("live");
+    expect(leaseStateOf(expiring, stale, { meta: { status: "running" } as unknown as ItemMeta }, now)).toBe("live");
+  });
+
+  it("validatePack refuses held_by statuses the pack does not declare (TE-0295)", () => {
+    const raw = YAML.parse(readFileSync(PACK_PATH, "utf8")) as Record<string, unknown>;
+    const rels = raw.relations as Array<Record<string, unknown>>;
+    (rels.find((r) => r.id === "locks")!.lease as Record<string, unknown>).held_by = [
+      "running",
+      "nowhere",
+    ];
+    expect(() => validatePack(raw, PACK_PATH)).toThrow(/held by undeclared status 'nowhere'/);
+  });
+
+  it("validatePack refuses lease on a record path without {target} and expires on an undeclared field (TE-0295)", () => {
+    const parse = () =>
+      YAML.parse(readFileSync(PACK_PATH, "utf8")) as Record<string, unknown>;
+    const rels = (r: Record<string, unknown>) => r.relations as Array<Record<string, unknown>>;
+    const noTarget = parse();
+    (rels(noTarget).find((r) => r.id === "locks")!.lease as Record<string, unknown>).paths =
+      "ops/locks/lock.yaml";
+    expect(() => validatePack(noTarget, PACK_PATH)).toThrow(/no \{target\} placeholder/);
+    const badField = parse();
+    (rels(badField).find((r) => r.id === "locks")!.lease as Record<string, unknown>).expires = {
+      field: "nowhere",
+    };
+    expect(() => validatePack(badField, PACK_PATH)).toThrow(/expires on undeclared field 'nowhere'/);
+  });
+
+  it("carries no '# GAP: gap-lease' comment (TE-0295)", () => {
+    expect(gapIds()).not.toContain("gap-lease");
   });
 
   it("keeps the step kinds and the machine edge kinds as field values", () => {

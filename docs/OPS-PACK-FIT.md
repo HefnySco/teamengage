@@ -14,7 +14,7 @@ the SE-0073 construct the kernel would need.
 | job — one run of a playbook | `job.ts` `Job` | type `job` (`claimable: false` — started, never claimed) |
 | step — spec plus run state | `playbook.ts` `PlaybookStep`, `job.ts` `JobStepRecord` | type `step` (`claimable: false`), under `has_steps` (`child: container`) |
 | machine — where ops work lands | `machine.ts` `Machine` | type `machine` (`claimable: false`, document node) |
-| target — a named deployment slot | `workspace.yaml` `targets:` | type `target` (`reusable: true` — the `locks` relation allocates against it) |
+| target — a named deployment slot | `workspace.yaml` `targets:` | type `target` (`reusable: true` — a live job's lease holds it) |
 | env — expected network, positions, reach | `env.ts` `Env` | type `env` (`claimable: false`, document node) |
 
 ## Job states (JobState)
@@ -51,7 +51,7 @@ the SE-0073 construct the kernel would need.
 
 | Ops rule | Source | Pack construct or gap |
 |---|---|---|
-| target lock — one live job per target, across machines; `failed` keeps it, terminal releases it; `unsynced` marks a lock taken with the remote unreachable | `lock.ts` `TargetLock`, `job.ts` `start()`/`releaseLock()`, `sync.ts` remote half | relation `locks` (`allocates`, capacity 1 = exclusive) covers only the exclusive slot — **gap-lease**: the kernel needs SE-0073 `lease` (exclusive, expires, paths): a lease keyed on live job state with `ts`/`session`/`unsynced`, not a claim allocation |
+| target lock — one live job per target, across machines; `failed` keeps it, terminal releases it; `unsynced` marks a lock taken with the remote unreachable | `lock.ts` `TargetLock`, `job.ts` `start()`/`releaseLock()`, `sync.ts` remote half | relation `locks` — `lease: {exclusive, held_by: [running, waiting, failed], paths: ops/locks/{target}.yaml}`: the lock is a stored lease record keyed on live job state with `ts`/`session`/`unsynced`, not a claim allocation; `expires` stays undeclared — the ops lock has no TTL today |
 | rollback — a `kind: rollback` job that runs the source's passed steps' rollback commands in reverse, frozen in `step_specs`; `rollback_of`/`rollback_job` link the two | `job.ts` `startRollback()` | `rollback` transition (status untouched, creates the rollback job), relation `rollback_of` (`effect: none`), fields `rollback_of`/`rollback_job`/`step_specs` — the reversed order walks `has_steps`'s `ordered` list in reverse — the consumer's direction — the frozen spec snapshot is node data copied at creation, outside the `instance_of` edge pin |
 
 ## Machine edge kinds (MachineEdge.kind)

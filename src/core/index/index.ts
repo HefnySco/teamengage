@@ -3,9 +3,9 @@ import { existsSync } from "node:fs";
 import { join, relative, isAbsolute } from "node:path";
 import { parseItemFile, parseMarkdown } from "../files/markdown.js";
 import { parseClaimFile } from "../claims/claims.js";
-import { DecisionMeta, PACK, type Artifact, type Check, type ItemMeta, type Section, type Status, type Turn, turnOf } from "../model/index.js";
+import { DecisionMeta, PACK, parseDuration, type Artifact, type Check, type ItemMeta, type Section, type Status, type Turn, turnOf } from "../model/index.js";
 import { metaRef, metaRefs, relationFields, soleRelation } from "../model/refs.js";
-import { flagOf, phaseOf, phaseStatus, typeSpec, capacityOf } from "../pack/index.js";
+import { flagOf, phaseOf, phaseStatus, typeSpec, capacityOf, type PackRelation } from "../pack/index.js";
 import { parseItemRef, compareIds } from "../address/refs.js";
 import type { Claim } from "../model/claim.js";
 
@@ -118,6 +118,88 @@ export function discussionStateOf(status: Status, referrerStatuses: Status[]): I
 /** A problem item: a problem-flagged type, or any item carrying a domain named after one. */
 export function isProblemItem(meta: ItemMeta): boolean {
   return isProblemType(meta.type) || (meta.domains ?? []).some((d) => isProblemType(d));
+}
+
+/**
+ * Lease mechanics (TE-0295 / C8): a stored, state-bound, expiring hold on
+ * a relation target — distinct from `allocates`, which derives capacity
+ * consumption from live claims and stores no record. The lease is its own
+ * file-per-key record at the relation's `paths` template; the storage
+ * contract (TE-0282) owns the layout — {target, holder, machine, session,
+ * ts, unsynced?}. The kernel derives the state; the file write and delete
+ * stay with the runtime.
+ */
+export interface LeaseRecord {
+  /** the ref id the lease holds — expands {target} in `paths` */
+  target: string;
+  /** the node id holding the lease */
+  holder: string;
+  /** the machine the holder runs on */
+  machine: string;
+  session?: string;
+  ts: string;
+  /** taken while the plans remote was unreachable */
+  unsynced?: boolean;
+}
+
+/** What the derivation says about a stored lease record. */
+export type LeaseState = "none" | "live" | "released" | "expired";
+
+type LeaseSpec = NonNullable<PackRelation["lease"]>;
+
+/** The record's path — `paths` with {target} expanded to the ref id. */
+export function leasePath(spec: LeaseSpec, target: string): string {
+  return spec.paths.replaceAll("{target}", target);
+}
+
+/**
+ * The live-lease rule: live while the record exists, the holder node sits
+ * on a `held_by` status and `expires` has not passed. No record is
+ * `none`; a holder gone or off `held_by` is `released` — the record is
+ * freed; `expires` — record ts plus the holder's TTL field — frees a
+ * stale one.
+ */
+export function leaseStateOf(
+  spec: LeaseSpec,
+  record: LeaseRecord | undefined,
+  holder: { meta: ItemMeta } | undefined,
+  now = Date.now(),
+): LeaseState {
+  if (!record) return "none";
+  if (holder === undefined || !spec.held_by.includes(holder.meta.status)) return "released";
+  const field = spec.expires?.field;
+  if (field !== undefined) {
+    const raw = (holder.meta as unknown as Record<string, unknown>)[field];
+    let ttl: number | undefined;
+    try {
+      ttl = typeof raw === "string" ? parseDuration(raw) : undefined;
+    } catch {
+      ttl = undefined; // an unreadable TTL cannot end the lease
+    }
+    if (ttl !== undefined && Date.parse(record.ts) + ttl <= now) return "expired";
+  }
+  return "live";
+}
+
+/**
+ * The exclusive write rule: a second lease write on a target whose stored
+ * lease is still live is refused; a dead one (released, expired) is free
+ * to take — kernel-driven release needs no actor.
+ */
+export function leaseAdmission(
+  spec: LeaseSpec,
+  target: string,
+  existing: LeaseRecord | undefined,
+  holder: { meta: ItemMeta } | undefined,
+  now = Date.now(),
+): { ok: boolean; reason?: string } {
+  if (spec.exclusive && leaseStateOf(spec, existing, holder, now) === "live") {
+    return {
+      ok: false,
+      reason: `target ${target} holds a live lease — holder ${existing!.holder}`,
+    };
+  }
+  return { ok: true };
 }
 
 export interface IndexedItem {

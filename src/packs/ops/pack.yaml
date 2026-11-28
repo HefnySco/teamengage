@@ -61,7 +61,7 @@ types:
   - {id: job,      claimable: false, note: "one run of a playbook on a target — created running or waiting, never claimed"}
   - {id: step,     claimable: false, note: "one step of a job — the spec (kind, run, timeout) plus the run state"}
   - {id: machine,  claimable: false, note: "a machines/*.machine.md document — where ops work lands"}
-  - {id: target,   claimable: false, reusable: true, note: "a deployment slot from workspace.yaml targets: — a live job allocates it"}
+  - {id: target,   claimable: false, reusable: true, note: "a deployment slot from workspace.yaml targets: — a live job holds it by lease"}
   - {id: env,      claimable: false, note: "an envs/*.env.md document — expected network, machine positions, reach edges"}
 
 # Declared edges. The kernel picks relations by property, never by id.
@@ -86,15 +86,19 @@ relations:
     instance_of: true
     instance_fields:
       sha256: {kind: string, pin: sha256}
-  # a live job holds its target — one live job per target
-  # GAP: gap-lease — `allocates` covers only the exclusive capacity;
-  # the lock is a LEASE keyed on live job state (running|waiting|failed),
-  # carrying ts, session and unsynced, with a remote half in plans sync:
-  # SE-0073 `lease` (exclusive, expires, paths), not a claim allocation.
+  # a live job holds its target — one live job per target, across
+  # machines: the lock is a stored LEASE record at
+  # ops/locks/{target}.yaml carrying {target, holder, machine, session,
+  # ts, unsynced?}, live while the job sits on a held_by status;
+  # exclusive refuses a second job on a live lease, a terminal job
+  # releases it, and plans sync carries the remote half
   - id: locks
     field: target
     to: [target]
-    allocates: {capacity: capacity}
+    lease:
+      exclusive: true
+      held_by: [running, waiting, failed]
+      paths: ops/locks/{target}.yaml
   # a target names the machine its app lands on
   - id: target_machine
     field: machine
@@ -159,8 +163,7 @@ relations:
 transitions:
   # a job is created at running, or at waiting when the first step is an
   # agent or gate step; an agent may start only a `start: agent` playbook
-  # at min_tier, and only while the target lease is free (gap-conditions,
-  # gap-lease)
+  # at min_tier, and only while the target lease is free (gap-conditions)
   - {action: start,      from: [draft], to: [running, waiting], by: agent_or_human, types: [job]}
   # the executor marks the cursor step running — a job at an agent/gate
   # step parks as waiting
@@ -271,7 +274,7 @@ fields:
   probe_every:      {kind: string, optional: true}   # the max age — see gap-clock
   version_match:    {kind: string, optional: true}
   ssh_opts:         {kind: string, optional: true}
-  capacity:         {kind: int, min: 1, optional: true}  # locks.allocation max; absent = exclusive
+  capacity:         {kind: int, min: 1, optional: true}  # workspace targets: slot count — the locks lease reads none of it (exclusive = one live job)
   # env node fields — reach ({from, to, via, expected}) and machines
   # ({id, row, col}) keep the object-list shape the match discriminator
   # does not cover: reach carries two refs and no kind tag, machines

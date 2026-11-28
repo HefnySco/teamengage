@@ -19,6 +19,7 @@ export {
   PackError,
   allocatingRelations,
   capacityOf,
+  leaseRelations,
   expandFrom,
   expandTo,
   loadPack,

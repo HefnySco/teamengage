@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
-import { KERNEL_PHASES, PackSpec, type PackFrom, type PackTransition } from "./schema.js";
+import { KERNEL_PHASES, PackSpec, type PackFrom, type PackRelation, type PackTransition } from "./schema.js";
 
 /** The pack is missing, malformed or inconsistent — the daemon refuses to start. */
 export class PackError extends Error {}
@@ -155,6 +155,20 @@ export function validatePack(raw: unknown, path: string): Pack {
         fail(path, `relation '${r.id}' matches on '${mval}' — not a '${mkey}' value`);
       }
     }
+    // TE-0295 / C8: lease — held_by names declared statuses; expires
+    // names a declared holder field; paths carries the {target} placeholder
+    if (r.lease) {
+      for (const s of r.lease.held_by) {
+        if (!statusSet.has(s)) fail(path, `relation '${r.id}' is held by undeclared status '${s}'`);
+      }
+      const ef = r.lease.expires?.field;
+      if (ef !== undefined && !pack.fields[ef]) {
+        fail(path, `relation '${r.id}' expires on undeclared field '${ef}'`);
+      }
+      if (!r.lease.paths.includes("{target}")) {
+        fail(path, `relation '${r.id}' lease paths '${r.lease.paths}' has no {target} placeholder`);
+      }
+    }
     for (const s of r.blocks?.satisfied_by ?? []) {
       if (!statusSet.has(s)) fail(path, `relation '${r.id}' is satisfied by undeclared status '${s}'`);
     }
@@ -173,7 +187,7 @@ export function validatePack(raw: unknown, path: string): Pack {
       fail(path, `relation '${r.id}' feeds derived facet '${r.derives}' but is not effect: none`);
     }
     if (r.allocates) {
-      if (r.child || r.acyclic || r.ordered || r.rolls_up || r.pauses || r.blocks || r.effect || r.derives) {
+      if (r.child || r.acyclic || r.ordered || r.rolls_up || r.pauses || r.blocks || r.effect || r.derives || r.lease) {
         fail(path, `relation '${r.id}' allocates — it takes no other edge property`);
       }
       if (!(r.to ?? []).length) {
@@ -259,6 +273,13 @@ export function allocatingRelations(pack: Pack): Array<{ field: string; capacity
   return (pack.relations ?? [])
     .filter((r) => r.allocates)
     .map((r) => ({ field: r.field, capacity: r.allocates!.capacity }));
+}
+
+/** The relations declared leasing — relation plus its lease spec (TE-0295 / C8). */
+export function leaseRelations(pack: Pack): Array<{ relation: PackRelation; lease: NonNullable<PackRelation["lease"]> }> {
+  return (pack.relations ?? [])
+    .filter((r) => r.lease !== undefined)
+    .map((r) => ({ relation: r, lease: r.lease! }));
 }
 
 /** Capacity a reusable node admits — its configured field, default 1 (exclusive). */
