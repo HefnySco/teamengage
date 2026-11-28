@@ -1,8 +1,9 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
+import YAML from "yaml";
 import { PlansStore } from "../store/store.js";
 import { resolveWorkspace } from "../../core/config/config.js";
 import { SessionRegistry } from "../sessions/sessions.js";
@@ -12,6 +13,9 @@ import { reconcile, syncStatus, remoteClaims } from "./sync.js";
 import { claimToYaml, parseClaimFile } from "../../core/claims/claims.js";
 import type { Claim } from "../../core/model/claim.js";
 import { ClaimRefusedError } from "../../core/model/errors.js";
+import { JobStore } from "../../core/ops/job.js";
+import { Playbook } from "../../core/ops/playbook.js";
+import { parseLockText, readLockFile } from "../../core/ops/lock.js";
 
 /**
  * SY-0001/2: fetch-before-claim and post-pull reconciliation.
@@ -308,6 +312,55 @@ describe("two-machine integration (SY-0003)", () => {
     const back = tryGit(["show", "origin/main:claims/WS-0006.yaml"], plansC);
     execFileSync("git", ["fetch"], { cwd: plansC });
     expect(back.out).toContain("c@desktop#c1");
+  });
+
+  it("an offline double lock merges without a conflict — the earlier ts wins and the loser stops at a gate (SC-10)", async () => {
+    const pb = Playbook.parse({ name: "deploy", target: "rpi5", steps: [{ id: "s1", kind: "cmd", run: "x" }] });
+    for (const d of [join(home, "e"), join(home, "f")]) {
+      mkdirSync(join(d, "ops"), { recursive: true });
+      writeFileSync(join(d, "ops", "deploy.playbook.yaml"), YAML.stringify(pb));
+    }
+    const jobsC = new JobStore(join(home, "e"), plansC, "machine-c");
+    const jobsD = new JobStore(join(home, "f"), plansD, "machine-d");
+    // C and D each take the same target lock while offline — per-machine
+    // paths, so no two takes ever share one file
+    const jc = await jobsC.start(pb, { by: "tester" });
+    const jd = await jobsD.start(pb, { by: "tester" });
+    expect(existsSync(join(plansC, "ops", "locks", "rpi5", "machine-c.yaml"))).toBe(true);
+    expect(existsSync(join(plansD, "ops", "locks", "rpi5", "machine-d.yaml"))).toBe(true);
+    for (const dir of [plansC, plansD]) {
+      execFileSync("git", ["add", "-A"], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "lock rpi5"], { cwd: dir });
+    }
+    tryGit(["fetch"], plansC);
+    expect(tryGit(["merge", "origin/main"], plansC).ok).toBe(true); // catch C up
+    execFileSync("git", ["push"], { cwd: plansC });
+    expect(tryGit(["push"], plansD).ok).toBe(false); // C got there first
+    tryGit(["fetch"], plansD);
+    // the pull applies clean — two takes, two different paths, no raw conflict
+    expect(tryGit(["merge", "origin/main"], plansD).ok).toBe(true);
+    // reconcile on D: D's own take is the later one — marked conflicted, not deleted
+    await reconcile(wsrD);
+    const dLock = parseLockText(readFileSync(join(plansD, "ops", "locks", "rpi5", "machine-d.yaml"), "utf8"))!;
+    expect(dLock.conflicted).toBe(true);
+    const cLock = parseLockText(readFileSync(join(plansD, "ops", "locks", "rpi5", "machine-c.yaml"), "utf8"))!;
+    expect(cLock.conflicted).toBeUndefined();
+    // C's earlier take is the effective lock on D
+    expect(readLockFile(join(plansD, "ops", "locks"), "rpi5")?.job).toBe(jc.id);
+    // the loser's next step is refused — the job waits on a human
+    await expect(jobsD.stepResult(jd, pb, "s1", { exit_code: 0 }, "tester")).rejects.toMatchObject({
+      code: "OPS_STATE",
+    });
+    // D pushes the mark (reconcile committed it); C pulls — the same verdict
+    tryGit(["add", "-A"], plansD);
+    tryGit(["commit", "-m", "d marks conflicted"], plansD);
+    execFileSync("git", ["push"], { cwd: plansD });
+    tryGit(["fetch"], plansC);
+    expect(tryGit(["merge", "origin/main"], plansC).ok).toBe(true);
+    await reconcile(wsrC); // stable — the winner marks nothing
+    expect(parseLockText(readFileSync(join(plansC, "ops", "locks", "rpi5", "machine-c.yaml"), "utf8"))?.conflicted).toBeUndefined();
+    expect(parseLockText(readFileSync(join(plansC, "ops", "locks", "rpi5", "machine-d.yaml"), "utf8"))?.conflicted).toBe(true);
+    expect(readLockFile(join(plansC, "ops", "locks"), "rpi5")?.job).toBe(jc.id);
   });
 
   it("concurrent edits to the same item surface as a conflict, both sides kept", async () => {

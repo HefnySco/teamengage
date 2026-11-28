@@ -16,13 +16,15 @@ import { EventLog, readAllEvents, eventFilePath } from "../../src/core/events/lo
 import { MailStore } from "../../src/daemon/store/mail.js";
 import { resolveDoubleClaim, claimToYaml, parseClaimFile } from "../../src/core/claims/claims.js";
 import {
-  lockFilePath,
+  machineLockPath,
   writeLockFile,
   readLockFile,
+  readLockFiles,
   removeLockFile,
   TargetLock,
 } from "../../src/core/ops/lock.js";
 import { JobStore, Job } from "../../src/core/ops/job.js";
+import { Playbook } from "../../src/core/ops/playbook.js";
 import { PlansStore } from "../../src/daemon/store/store.js";
 import { resolveWorkspace, teHome } from "../../src/core/config/config.js";
 import { reconcile, checkRemoteClaims } from "../../src/daemon/sync/sync.js";
@@ -232,14 +234,15 @@ describe("SC-04 — mutable keyed state is file-per-key", () => {
     const vf = YAML.parse(readFileSync(verifyPath, "utf8")) as { results: { check: string }[] };
     expect(vf.results.map((r) => r.check)).toEqual(["parity"]);
 
-    // a lease record lands at ops/locks/<target>.yaml — one file per key
+    // a lease record lands at ops/locks/<target>/<machine>.yaml — one file
+    // per (target, machine), so two machines never share a path (SC-10)
     const locksDir = join(plans, "ops", "locks");
     const lock: TargetLock = { target: "rpi5", job: "desk-0001", machine: "desk", ts: NOW };
-    writeLockFile(locksDir, lock);
+    const lockPath = writeLockFile(locksDir, lock);
+    expect(lockPath).toBe(machineLockPath(locksDir, "rpi5", "desk"));
     expect(readLockFile(locksDir, "rpi5")).toEqual(lock);
-    expect(lockFilePath(locksDir, "rpi5")).toBe(join(locksDir, "rpi5.yaml"));
-    expect(lockFilePath(locksDir, "other")).not.toBe(lockFilePath(locksDir, "rpi5"));
-    expect(removeLockFile(locksDir, "rpi5")).toBe(lockFilePath(locksDir, "rpi5"));
+    expect(machineLockPath(locksDir, "other", "desk")).not.toBe(lockPath);
+    expect(removeLockFile(locksDir, "rpi5")).toBe(lockPath);
   });
 });
 
@@ -360,10 +363,78 @@ describe("SC-09 — a live exclusive lease refuses a second taker", () => {
   });
 });
 
-// GAP (spec gap list row 1): reconcile() covers claims only — two locks on
-// one target taken on different machines between syncs collide on the same
-// file path and surface as a raw git conflict, not an earlier-ts resolution.
-it.todo("SC-10 — a double lease across a sync gap resolves to the earlier ts");
+describe("SC-10 — a double lease across a sync gap goes to the earlier ts", () => {
+  const pb = (target: string) =>
+    Playbook.parse({ name: "deploy", target, steps: [{ id: "s1", kind: "cmd", run: "x" }] });
+
+  /** a synced job record — the lock's liveness half (SC-09) */
+  const jobFile = (machine: string, id: string, status = "running") => {
+    const dir = join(plans, "ops", "jobs", machine);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      join(dir, `${id}.yaml`),
+      YAML.stringify({
+        id,
+        machine,
+        playbook: "deploy",
+        playbook_sha256: "x",
+        status,
+        started: { ts: NOW, by: "a" },
+        steps: [],
+      }),
+    );
+  };
+
+  it("two live locks on one target resolve like claims: the earlier ts wins and the loser is marked on its own machine", async () => {
+    const locksDir = join(plans, "ops", "locks");
+    mkdirSync(join(root, "ops"), { recursive: true });
+    writeFileSync(join(root, "ops", "deploy.playbook.yaml"), YAML.stringify(pb("cloud")));
+    // desk takes the lock for real — it lands at <target>/desk.yaml
+    const jobs = new JobStore(root, plans, "desk");
+    const mine = await jobs.start(pb("cloud"), { by: "tester" });
+    // a pull then lands lap's earlier take — same target, its own path
+    jobFile("lap", "lap-0001");
+    writeLockFile(locksDir, { target: "cloud", job: "lap-0001", machine: "lap", ts: "2000-01-01T00:00:00Z" });
+
+    const notified: string[] = [];
+    await reconcile(wsr, (m) => notified.push(m));
+    // lap's earlier ts wins; desk's own record is marked — never deleted
+    const mineEntry = readLockFiles(locksDir, "cloud").find((e) => e.lock.job === mine.id)!;
+    expect(mineEntry.lock.conflicted).toBe(true);
+    expect(mineEntry.path).toBe(machineLockPath(locksDir, "cloud", "desk"));
+    // lap's record is untouched — a lock another machine owns is never rewritten (SC-08)
+    const lapEntry = readLockFiles(locksDir, "cloud").find((e) => e.lock.job === "lap-0001")!;
+    expect(lapEntry.lock.conflicted).toBeUndefined();
+    expect(readLockFile(locksDir, "cloud")?.job).toBe("lap-0001");
+    expect(notified.some((m) => m.includes("lock conflict"))).toBe(true);
+    // the resolution is stable — a second reconcile marks nothing again
+    await reconcile(wsr);
+    expect(readLockFiles(locksDir, "cloud").filter((e) => e.lock.conflicted)).toHaveLength(1);
+    // the loser's next step is refused — the job stops at a gate for the human
+    await expect(jobs.stepResult(mine, pb("cloud"), "s1", { exit_code: 0 }, "tester")).rejects.toThrow(
+      /lost the lock/,
+    );
+    // the human aborts the loser — the dead record is released, the winner stays
+    await jobs.abort(mine, "human");
+    expect(readLockFiles(locksDir, "cloud").map((e) => e.lock.job)).toEqual(["lap-0001"]);
+    expect(readLockFile(locksDir, "cloud")?.job).toBe("lap-0001");
+  });
+
+  it("a lock written in the old single-file layout still loads and still refuses a second taker", async () => {
+    const locksDir = join(plans, "ops", "locks");
+    mkdirSync(locksDir, { recursive: true });
+    jobFile("lap", "lap-0009");
+    writeFileSync(
+      join(locksDir, "solo.yaml"),
+      YAML.stringify({ target: "solo", job: "lap-0009", machine: "lap", ts: NOW }),
+    );
+    expect(readLockFile(locksDir, "solo")?.job).toBe("lap-0009");
+    const jobs = new JobStore(root, plans, "desk");
+    await expect(jobs.start(pb("solo"), { by: "tester" })).rejects.toMatchObject({
+      code: "OPS_TARGET_BUSY",
+    });
+  });
+});
 
 describe("SC-11 — synced append-only and regenerated files merge by union", () => {
   it("te init provisions .gitattributes at the plans repo root; git applies merge=union to the synced paths", async () => {

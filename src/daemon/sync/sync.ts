@@ -1,4 +1,6 @@
+import { readFileSync } from "node:fs";
 import { join, relative } from "node:path";
+import YAML from "yaml";
 import { writeFileAtomic } from "../store/atomic.js";
 import {
   git,
@@ -11,13 +13,13 @@ import {
   revParse,
   gitErrorSummary,
 } from "../../resources/git/git.js";
-import { parseClaimFile, claimToYaml, targetsOverlap, resolveDoubleClaim } from "../../core/claims/claims.js";
+import { parseClaimFile, claimToYaml, targetsOverlap, resolveEarlierWins, resolveDoubleClaim } from "../../core/claims/claims.js";
 import { resourceRoots } from "../../core/config/config.js";
 import { ClaimRefusedError } from "../../core/model/errors.js";
 import type { Claim } from "../../core/model/claim.js";
 import type { WorkspaceRuntime } from "../server/context.js";
-import { parseLockText, type TargetLock } from "../../core/ops/lock.js";
-import { OpsError } from "../../core/ops/job.js";
+import { listLockFiles, lockOrderKey, parseLockText, type LockFileEntry, type TargetLock } from "../../core/ops/lock.js";
+import { Job, OpsError, type JobState } from "../../core/ops/job.js";
 import { hasRef, mirrorNotMounted, missingLocalRemotePath, repoMirrors } from "./mirror.js";
 
 /**
@@ -288,7 +290,7 @@ export async function checkRemoteTargetLock(
     ? (await aheadBehind(wsr.ws.plansDir, upstream).catch(() => ({ ahead: 0, behind: 0 }))).behind
     : 0;
   for (const l of remote) {
-    if (l.target !== target) continue;
+    if (l.target !== target || l.conflicted) continue;
     // our own machine's remote lock: a pushed copy of a lock we hold — or
     // already released — locally; the local state is authoritative
     if (l.machine === wsr.store.machine) continue;
@@ -424,21 +426,37 @@ export async function syncStatus(wsr: WorkspaceRuntime): Promise<SyncStatus> {
   return { repo: { remote: hasRemote, ahead, behind, upstream }, unsyncedClaims, notPushed, pushed };
 }
 
+/** job statuses a lock stays live on — SC-09's held_by list for ops locks */
+const LIVE_LOCK_JOB: ReadonlySet<JobState> = new Set(["running", "waiting", "failed"]);
+
+/** the stored status of a lock's holder job, read from the synced job record */
+function lockJobStatus(plansDir: string, lock: TargetLock): JobState | undefined {
+  try {
+    const p = join(plansDir, "ops", "jobs", lock.machine, `${lock.job}.yaml`);
+    const parsed = Job.safeParse(YAML.parse(readFileSync(p, "utf8")));
+    return parsed.success ? parsed.data.status : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
- * Post-pull reconciliation (SY-0002): two machines can claim overlapping
- * targets between syncs. Keep the earlier claimed_at, mark the loser
- * `conflicted` in its claim file (agent told to stop+release on next call,
- * item lands in the human inbox). The loser's worktree is kept.
+ * Post-pull reconciliation (SY-0002, SC-10): two machines can claim
+ * overlapping targets — or take the same target lock — between syncs.
+ * Claims keep the earlier claimed_at, locks the earlier ts (one shared
+ * earlier-wins ordering); the loser's record is marked `conflicted`, never
+ * deleted — a claim's agent stops and releases on next call, a lock's job
+ * stops at a human gate on its next step. Only locks this machine owns are
+ * marked: a record another machine owns is never rewritten (SC-08).
+ * The loser's worktree is kept.
+ * Runs inside the store's write queue — the pull paths call this directly;
+ * `reconcile` wraps it for callers outside the queue.
  * Returns ids newly marked conflicted.
  */
-export async function reconcile(
+async function reconcileIn(
   wsr: WorkspaceRuntime,
   notify?: (msg: string) => void,
 ): Promise<string[]> {
-  // claim-file writes + commit run inside the store's write queue —
-  // reconciling outside it can collide with a mutation's git commands
-  // (index.lock) or interleave with a release
-  return wsr.store.enqueue(async () => {
     const claims = [...wsr.store.idx.claims.values()].filter((c) => !c.conflicted);
     const roots = resourceRoots(wsr.ws);
     const marked = new Set<string>();
@@ -466,17 +484,55 @@ export async function reconcile(
         );
       }
     }
+    // SC-10: two machines can take the same target lock between syncs —
+    // the per-machine paths merge cleanly, then the same earlier-wins
+    // ordering decides: earlier ts wins, ties by machine then job. The
+    // loser's record is marked conflicted — on its owning machine only
+    // (SC-08); the other machine resolves the same winner when it pulls.
+    const plansDir = wsr.ws.plansDir;
+    const byTarget = new Map<string, LockFileEntry[]>();
+    for (const e of listLockFiles(join(plansDir, "ops", "locks"))) {
+      const group = byTarget.get(e.lock.target) ?? [];
+      group.push(e);
+      byTarget.set(e.lock.target, group);
+    }
+    for (const [target, entries] of byTarget) {
+      // live leases only (SC-09): unmarked record + holder job on a live
+      // status — a dead record cannot take the target
+      const live = entries.filter(
+        (e) => !e.lock.conflicted && LIVE_LOCK_JOB.has(lockJobStatus(plansDir, e.lock) as JobState),
+      );
+      if (live.length < 2) continue;
+      const { winner, losers } = resolveEarlierWins(live.map((e) => e.lock), lockOrderKey);
+      for (const e of live) {
+        if (!losers.includes(e.lock) || e.lock.machine !== wsr.store.machine) continue;
+        const yaml = YAML.stringify({ ...e.lock, conflicted: true });
+        await writeFileAtomic(e.path, yaml);
+        wsr.store.onFileWrite?.(e.path, yaml);
+        touched.push(relative(plansDir, e.path));
+        notify?.(
+          `lock conflict: ${target} job ${e.lock.job} on ${e.lock.machine} loses to job ${winner.job} on ${winner.machine} (earlier ts) — marked conflicted, the job stops at a gate`,
+        );
+      }
+    }
     // claim-file writes are plans mutations too — commit them so they sync
     // (or only stage them when the workspace leaves committing to the human)
-    if (touched.length && (await isRepo(wsr.ws.plansDir))) {
-      await git(wsr.ws.plansDir, ["add", "--", ...touched]).catch(() => {});
+    if (touched.length && (await isRepo(plansDir))) {
+      await git(plansDir, ["add", "--", ...touched]).catch(() => {});
       if (wsr.ws.config.commit) {
-        await git(wsr.ws.plansDir, ["commit", "-m", `te: reconcile marked ${marked.size} conflicted`, "--", ...touched]).catch(() => {});
+        await git(plansDir, ["commit", "-m", `te: reconcile marked ${touched.length} conflicted`, "--", ...touched]).catch(() => {});
         wsr.store.onCommit?.();
       }
     }
     return [...marked];
-  });
+}
+
+/** Reconcile from outside the store's write queue (the watcher's claim_change path). */
+export async function reconcile(
+  wsr: WorkspaceRuntime,
+  notify?: (msg: string) => void,
+): Promise<string[]> {
+  return wsr.store.enqueue(() => reconcileIn(wsr, notify));
 }
 
 // ---- human-triggered sync of the plans (task folder) repo -----------------
@@ -651,6 +707,8 @@ async function pullIn(
     }
     await wsr.store.reindex();
     void wsr.overlay?.rescan();
+    // the pull may have brought a second claim or target lock — settle it now
+    await reconcileIn(wsr);
     return { remote: r.name, pulled: r.behind, stashed: false, status: markFetched(await plansGitStatus(wsr), r.name, true) };
   }
   let stashed = false;
@@ -677,6 +735,8 @@ async function pullIn(
   }
   await wsr.store.reindex();
   void wsr.overlay?.rescan();
+  // the pull may have brought a second claim or target lock — settle it now
+  await reconcileIn(wsr);
   return { remote: r.name, pulled: r.behind, stashed, status: markFetched(await plansGitStatus(wsr), r.name, true) };
 }
 
@@ -814,6 +874,7 @@ export async function syncPlansMirrors(
               rep.done.push(`pulled ${branch} (+${ab.behind}) from ${name}`);
               await wsr.store.reindex();
               void wsr.overlay?.rescan();
+              await reconcileIn(wsr);
             } catch (e) {
               rep.problems.push(`${branch}: ${name} is ahead (${ab.behind}) but the fast-forward was refused: ${gitErrorSummary(e)}`);
             }

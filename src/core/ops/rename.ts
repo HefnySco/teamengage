@@ -14,7 +14,9 @@ import { ValidationError } from "../model/errors.js";
  *   4. <teHome>/ops-probes/reach/*.json — stored from/to fields;
  *   5. <plansDir>/ops/{jobs,events}/<old> — runner-keyed dirs renamed,
  *      job ids `old-NNNN` and `machine:` fields rewritten inside;
- *   6. <plansDir>/ops/locks/*.yaml — `machine:` and `job:` fields.
+ *   6. <plansDir>/ops/locks — `machine:` and `job:` fields in every record
+ *      (per-machine <target>/<machine>.yaml and legacy <target>.yaml), and
+ *      the <old>.yaml file names renamed.
  * Prose (rules text, file bodies, note blocks) is left alone — mentions
  * in notes are history, not references.
  */
@@ -213,19 +215,28 @@ export function renameMachine(
       report.renamed.push({ from: `events/${o}`, to: `events/${n}` });
     }
 
-    // 6 — locks: files are keyed by target; the machine: and job: fields inside name the runner
+    // 6 — locks: the machine: and job: fields inside name the runner; the
+    // per-machine <target>/<old>.yaml file name carries it too (SC-10)
     const locksDir = join(plansDir, "ops", "locks");
     if (existsSync(locksDir)) {
+      const lockRules = [
+        { re: new RegExp(`^([ \\t]*machine:[ \\t]*)${E}[ \\t]*$`, "gm"), rep: `$1${n}` },
+        { re: new RegExp(`^([ \\t]*job:[ \\t]*)${E}-`, "gm"), rep: `$1${n}-` },
+      ];
       for (const name of readdirSync(locksDir).filter((x) => x.endsWith(".yaml"))) {
-        sweepFile(
-          join(locksDir, name),
-          [
-            { re: new RegExp(`^([ \\t]*machine:[ \\t]*)${E}[ \\t]*$`, "gm"), rep: `$1${n}` },
-            { re: new RegExp(`^([ \\t]*job:[ \\t]*)${E}-`, "gm"), rep: `$1${n}-` },
-          ],
-          false,
-          report.edited,
-        );
+        sweepFile(join(locksDir, name), lockRules, false, report.edited);
+      }
+      for (const ent of readdirSync(locksDir, { withFileTypes: true })) {
+        if (!ent.isDirectory()) continue;
+        const dir = join(locksDir, ent.name);
+        for (const f of readdirSync(dir).filter((x) => x.endsWith(".yaml"))) {
+          const file = join(dir, f);
+          sweepFile(file, lockRules, false, report.edited);
+          if (f === `${o}.yaml`) {
+            renameSync(file, join(dir, `${n}.yaml`));
+            report.renamed.push({ from: `ops/locks/${ent.name}/${f}`, to: `ops/locks/${ent.name}/${n}.yaml` });
+          }
+        }
       }
     }
   }

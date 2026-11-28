@@ -101,15 +101,43 @@ export function targetsOverlap(
 }
 
 /**
+ * Earlier-wins ordering (DESIGN §6.5): earliest `at` wins; ties break on
+ * machine name then holder. One ordering shared by double claims (SC-06)
+ * and double target locks (SC-10) — deterministic regardless of input
+ * order, so every machine resolves the same winner.
+ */
+export interface EarlierWinsKey {
+  /** the record's own timestamp — claimed_at on a claim, ts on a lock */
+  at: string;
+  machine: string;
+  /** the holder name — the session on a claim, the job id on a lock */
+  holder: string;
+}
+
+export function resolveEarlierWins<T>(
+  records: T[],
+  key: (r: T) => EarlierWinsKey,
+): { winner: T; losers: T[] } {
+  const sorted = [...records].sort((a, b) => {
+    const ka = key(a);
+    const kb = key(b);
+    return (
+      ka.at.localeCompare(kb.at) ||
+      ka.machine.localeCompare(kb.machine) ||
+      ka.holder.localeCompare(kb.holder)
+    );
+  });
+  return { winner: sorted[0], losers: sorted.slice(1) };
+}
+
+/**
  * Double-claim resolution (DESIGN §6.5): earliest claimed_at wins; ties break
- * on machine name then holder. Deterministic regardless of input order.
+ * on machine name then holder — the shared earlier-wins ordering.
  */
 export function resolveDoubleClaim(claims: Claim[]): { winner: Claim; losers: Claim[] } {
-  const sorted = [...claims].sort(
-    (a, b) =>
-      a.claimed_at.localeCompare(b.claimed_at) ||
-      a.machine.localeCompare(b.machine) ||
-      a.holder.localeCompare(b.holder),
-  );
-  return { winner: sorted[0], losers: sorted.slice(1) };
+  return resolveEarlierWins(claims, (c) => ({
+    at: c.claimed_at,
+    machine: c.machine,
+    holder: c.holder,
+  }));
 }

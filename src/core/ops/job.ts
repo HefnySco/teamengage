@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import YAML from "yaml";
 import { z } from "zod";
 import { TeError, ValidationError } from "../model/errors.js";
 import { EventLog } from "../events/log.js";
-import { readLockFile, removeLockFile, writeLockFile } from "./lock.js";
+import { readLockFiles, removeLockFile, writeLockFile } from "./lock.js";
 import { kebab } from "./machine.js";
 import { PlaybookStep, type Playbook } from "./playbook.js";
 import { appendTrans, transFile } from "./trans.js";
@@ -291,12 +291,30 @@ export class JobStore {
     return `${this.machine}-${String(max + 1).padStart(4, "0")}`;
   }
 
+  /**
+   * SC-10: a lock this job lost to an earlier take (marked `conflicted`
+   * by the post-pull reconcile) gates every next step — the human decides:
+   * abort this job or release the winning lock.
+   */
+  private checkLockLost(job: Job): void {
+    if (!job.target) return;
+    const entries = readLockFiles(this.locksDir(), job.target);
+    const mine = entries.find((e) => e.lock.job === job.id)?.lock;
+    if (!mine?.conflicted) return;
+    const winner = entries.find((e) => !e.lock.conflicted && e.lock.job !== job.id)?.lock;
+    throw new OpsError(
+      "OPS_STATE",
+      `job ${job.id} lost the lock on ${job.target}${winner ? ` to ${winner.job} on ${winner.machine}` : ""} — the human decides: abort it or release the winning lock`,
+    );
+  }
+
   /** guards shared by every step mutation: live job, unchanged playbook, cursor step */
   private guard(job: Job, step_id: string): { step: JobStepRecord; index: number } {
     this.checkOwn(job);
     if (job.status !== "running" && job.status !== "waiting") {
       throw new OpsError("OPS_STATE", `job ${job.id} is ${job.status} — no step may change`);
     }
+    this.checkLockLost(job);
     if (this.playbookSha(job.playbook) !== job.playbook_sha256) {
       throw new OpsError(
         "OPS_PLAYBOOK_CHANGED",
@@ -389,10 +407,11 @@ export class JobStore {
     this.settle(job, playbook);
     // one live job per target: a live lock — running, waiting or failed
     // — refuses the start; a stale lock (finished or missing job) is
-    // simply overwritten
+    // simply overwritten. Every lock record for the target decides
+    // (SC-10); a conflicted one is dead and cannot refuse.
     if (job.target) {
-      const existing = readLockFile(this.locksDir(), job.target);
-      if (existing) {
+      for (const { lock: existing } of readLockFiles(this.locksDir(), job.target)) {
+        if (existing.conflicted) continue;
         const st = this.jobStatus(existing.machine, existing.job);
         if (st === "running" || st === "waiting" || st === "failed") {
           throw new OpsError(
@@ -405,15 +424,16 @@ export class JobStore {
     }
     this.save(job);
     if (job.target) {
-      const p = writeLockFile(this.locksDir(), {
+      const lock = {
         target: job.target,
         job: job.id,
         machine: this.machine,
         session: args.session,
         ts: new Date().toISOString(),
         unsynced: args.unsynced || undefined,
-      });
-      this.onFileWrite?.(p, YAML.stringify(readLockFile(this.locksDir(), job.target)));
+      };
+      const p = writeLockFile(this.locksDir(), lock);
+      this.onFileWrite?.(p, YAML.stringify(lock));
     }
     await this.emit("ops.job.start", args.by, job, { target: job.target, params: job.params });
     return job;
@@ -528,17 +548,21 @@ export class JobStore {
     if (job.status !== "failed") {
       throw new OpsError("OPS_STATE", `job ${job.id} is ${job.status} — only a failed job resumes`);
     }
+    this.checkLockLost(job);
     job.status = "running";
     const step = job.steps[job.cursor];
     if (step && step.status === "failed") {
       job.steps[job.cursor] = { id: step.id, status: "pending" };
     }
-    // the lock stays with the job — refresh who holds it now
+    // the lock stays with the job — refresh who holds it now; a record at
+    // the pre-SC-10 single-file path moves to this machine's own path
     if (job.target) {
-      const lock = readLockFile(this.locksDir(), job.target);
-      if (lock?.job === job.id && lock.session !== by) {
-        const p = writeLockFile(this.locksDir(), { ...lock, session: by });
-        this.onFileWrite?.(p, YAML.stringify(lock));
+      const mine = readLockFiles(this.locksDir(), job.target).find((e) => e.lock.job === job.id);
+      if (mine && mine.lock.session !== by) {
+        const next = { ...mine.lock, session: by };
+        const p = writeLockFile(this.locksDir(), next);
+        if (mine.path !== p) unlinkSync(mine.path);
+        this.onFileWrite?.(p, YAML.stringify(next));
       }
     }
     this.save(job);
@@ -615,10 +639,11 @@ export class JobStore {
     });
     this.settle(job, sourcePlaybook);
     // the target lock: a live lock the source still holds moves to the
-    // rollback job; a live lock of any other job refuses the start
+    // rollback job; a live lock of any other job refuses the start —
+    // conflicted records are dead and decide nothing (SC-10)
     if (job.target) {
-      const existing = readLockFile(this.locksDir(), job.target);
-      if (existing && existing.job !== sourceJob.id) {
+      for (const { lock: existing } of readLockFiles(this.locksDir(), job.target)) {
+        if (existing.conflicted || existing.job === sourceJob.id) continue;
         const st = this.jobStatus(existing.machine, existing.job);
         if (st === "running" || st === "waiting" || st === "failed") {
           throw new OpsError(
@@ -631,15 +656,16 @@ export class JobStore {
     }
     this.save(job);
     if (job.target) {
-      const p = writeLockFile(this.locksDir(), {
+      const lock = {
         target: job.target,
         job: job.id,
         machine: this.machine,
         session: args.session,
         ts: new Date().toISOString(),
         unsynced: args.unsynced || undefined,
-      });
-      this.onFileWrite?.(p, YAML.stringify(readLockFile(this.locksDir(), job.target)));
+      };
+      const p = writeLockFile(this.locksDir(), lock);
+      this.onFileWrite?.(p, YAML.stringify(lock));
     }
     // the source names its rollback
     sourceJob.rollback_job = job.id;
