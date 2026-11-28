@@ -4746,6 +4746,9 @@ const ItemView = ({ id }) => {
   const last = history.at(-1);
   const dependents = b.dependents ?? [];
   const closed = st === "done" || st === "dropped";
+  // TE-0303: the tell box needs a live holder — a claim whose session ended
+  // reaches nobody; past messages stay visible even with no claim now
+  const tellable = (it.claim && !it.claim.dead) || (b.messages ?? []).length > 0;
   // unblocks policy as a radio line — in the chain strip for real items;
   // for drafts it stays one level down inside details (nothing waits on a draft)
   const policy = it.meta.unblocks_on ?? "default";
@@ -5015,7 +5018,7 @@ ${it.meta.question && html`<div class="alert alert-info py-2 px-2 small mb-2">
       <div class="md-view mt-1" dangerouslySetInnerHTML=${{ __html: markdownToHtml(it.meta.question.text) }} />
       ${!["done", "dropped"].includes(it.meta.status) && html`<div class="mt-2"><${AnswerBox} id=${id} opts=${it.meta.question.options} onAnswer=${(text) => act("answer", { text })} /></div>`}
     </div>`}
-    ${!closed && html`<${TellBox} id=${id} messages=${b.messages} onTell=${(text) => act("tell", { text })} />`}
+    ${tellable && html`<${TellBox} id=${id} messages=${b.messages} onTell=${(text) => act("tell", { text })} />`}
     ${viewMode === "full" ? postQ : ""}
 ${b.decisions.map((d) => html`<${DecisionCard} d=${d} canChange=${!closed && d.meta.id === ownLast}
       onChange=${(text) => act("change_answer", { text })} />`)}
