@@ -747,8 +747,10 @@ export class Index {
 
   /**
    * A container's derived plan lifecycle — the children alone decide it,
-   * no stored flag: the closed state when the human drops it; the draft
-   * state while it has no children or every child is still a draft; the
+   * no stored flag: the closed state when the human drops it; a childless
+   * container shows its own stored lifecycle — there are no parts to
+   * derive from, so an approved plan with no tasks yet reads ready, not
+   * draft; the draft state while every child is still a draft; the
    * active state while any part is in flight (the plan belongs to no
    * machine: its parts may run on different ones); the finished state
    * when its stored status is finished — a hand or auto-done verdict — or
@@ -762,7 +764,16 @@ export class Index {
     if (!it || !isContainer(it.meta.type)) return undefined;
     // the closed verdict is the human's kill — it wins over whatever the parts say
     if (it.meta.status === CLOSED_S) return CLOSED_S as PlanState;
-    if (it.children.length === 0) return DRAFT_S as PlanState;
+    // no parts to derive from — the stored lifecycle speaks: its phase
+    // names the plan state, a flight status reads as in progress, an
+    // undeclared status keeps the old draft reading
+    if (it.children.length === 0) {
+      const phase = phaseOf(PACK, it.meta.status);
+      if (phase === "done") return DONE_S as PlanState;
+      if (phase === "in_progress" || phase === "in_review") return ACTIVE_S as PlanState;
+      if (phase === "ready") return READY_S as PlanState;
+      return DRAFT_S as PlanState;
+    }
     if (it.children.every((cid) => this.items.get(cid)?.meta.status === DRAFT_S))
       return DRAFT_S as PlanState;
     // live work in flight beats a stored finished — a reopened part drags

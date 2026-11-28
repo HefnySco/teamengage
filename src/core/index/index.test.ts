@@ -194,8 +194,25 @@ describe("Index", () => {
 });
 
 describe("plan_state and plan_progress (epics)", () => {
+  it("a childless container shows its own stored lifecycle (TE-0302)", async () => {
+    writeItem("EM-0001", { type: "epic", status: "ready" });
+    writeItem("EM-0002", { type: "epic", status: "draft" });
+    writeItem("EM-0003", { type: "epic", status: "done" });
+    writeItem("EM-0004", { type: "epic", status: "dropped" });
+    writeItem("EM-0005", { type: "epic", status: "hold" });
+    writeItem("EM-0006", { type: "epic", status: "waiting" });
+    const idx = await Index.load(plans);
+    expect(idx.planState("EM-0001")).toBe("ready"); // approved, no tasks yet
+    expect(idx.get("EM-0001")!.plan_state).toBe("ready");
+    expect(idx.planState("EM-0002")).toBe("draft");
+    expect(idx.planState("EM-0003")).toBe("done");
+    expect(idx.planState("EM-0004")).toBe("dropped");
+    expect(idx.planState("EM-0005")).toBe("ready"); // hold sits on the ready phase
+    expect(idx.planState("EM-0006")).toBe("in_progress"); // a flight status
+  });
+
   it("draft → ready → in_progress → done as children appear, approve, run and finish", async () => {
-    writeItem("PL-0001", { type: "epic" });
+    writeItem("PL-0001", { type: "epic", status: "draft" });
     let idx = await Index.load(plans);
     expect(idx.planState("PL-0001")).toBe("draft");
     expect(idx.get("PL-0001")!.plan_state).toBe("draft");
@@ -246,7 +263,7 @@ describe("plan_state and plan_progress (epics)", () => {
     expect([...idx.invalidFiles.keys()].some((k) => k.includes("OLD-"))).toBe(false);
     expect(idx.get("OLD-0003")!.ready).toBe(true);
     expect(idx.planState("OLD-0001")).toBe("ready");
-    expect(idx.planState("OLD-0002")).toBe("draft");
+    expect(idx.planState("OLD-0002")).toBe("ready"); // childless: its stored status shows
   });
 
   it("nested: a plan isn't done until sub-plans and their parts finish", async () => {
@@ -331,8 +348,9 @@ describe("plan_state and plan_progress (epics)", () => {
     writeItem("PL-0041", { type: "epic", parent: "PL-0040" }); // empty sub-epic
     writeItem("PL-0042", { parent: "PL-0040", status: "done" });
     let idx = await Index.load(plans);
-    // the empty sub-plan is draft, and the parent must not auto-complete over it
-    expect(idx.planState("PL-0041")).toBe("draft");
+    // the empty sub-plan shows its own stored state, and the parent must
+    // not auto-complete over it — a childless container is never finished
+    expect(idx.planState("PL-0041")).toBe("ready");
     expect(idx.planState("PL-0040")).toBe("ready");
 
     // a dropped empty sub-epic still counts as finished
