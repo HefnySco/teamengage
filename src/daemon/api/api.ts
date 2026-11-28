@@ -11,6 +11,7 @@ import { readTeTag, toSourcePath, globToRegExp } from "../../core/files/source.j
 import { compareIds } from "../../core/address/refs.js";
 import { featureQuality } from "../../core/index/feature.js";
 import { ItemType } from "../../core/model/item.js";
+import type { Message } from "../store/mail.js";
 import type { ItemKind } from "../../core/mermaid/mermaid.js";
 import type { Ambiguity } from "../../import/import.js";
 
@@ -29,6 +30,12 @@ const VerifyPost = z.object({
   output_tail: z.string().optional(),
   output_sha256: z.string().optional(),
   session: z.string().optional(),
+});
+
+// TE-0285 (T1): a message the human sends to an item's holder
+const TellPost = z.object({
+  text: z.string().min(1),
+  priority: z.enum(["normal", "urgent"]).optional(),
 });
 
 function wsrFor(ctx: DaemonCtx, ws?: string): WorkspaceRuntime {
@@ -224,6 +231,19 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
     }
   });
 
+  // TE-0285 (T1): the human sends a message to an item's holder — `te tell`
+  // and the item page's Tell box post here; agents relay through /agent/tell.
+  app.post("/api/items/:id/tell", async (req, reply) => {
+    try {
+      const { id } = IdParam.parse(req.params);
+      const ops = opsFor(ctx, wsOf(req.query));
+      const body = TellPost.parse(req.body ?? {});
+      return await ops.tell(id.toUpperCase(), "human", body.text, { priority: body.priority });
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+
 
   app.get("/api/next", async (req, reply) => {
     try {
@@ -404,12 +424,16 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       // GL-0329: the team panel shows what each live session holds —
       // in_progress only; an in_review claim is parked for review, not worked
       const holding = new Map<string, string[]>();
+      // TE-0285: each session's unacked mail — the seat badge + the row's list
+      const mail = new Map<string, Message[]>();
       for (const wsr of ctx.workspaces.values()) {
-        const index = new WorkspaceOps(wsr, ctx.sessions, wsr.links, ctx.home).index;
-        for (const c of index.claims.values()) {
-          if (index.get(c.item)?.meta.status !== "in_progress") continue;
+        const ops = new WorkspaceOps(wsr, ctx.sessions, wsr.links, ctx.home);
+        for (const c of ops.index.claims.values()) {
+          if (ops.index.get(c.item)?.meta.status !== "in_progress") continue;
           holding.set(c.holder, [...(holding.get(c.holder) ?? []), c.item]);
         }
+        for (const [h, ms] of await ops.mailByHolder())
+          mail.set(h, [...(mail.get(h) ?? []), ...ms]);
       }
       return ctx.sessions.list().map((s) => ({
         id: s.id,
@@ -422,6 +446,15 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         connected_at: s.connected_at,
         last_seen: s.last_seen,
         holding: holding.get(s.id) ?? [],
+        mail: mail.get(s.id)?.length ?? 0,
+        mail_items: (mail.get(s.id) ?? []).map((m) => ({
+          id: m.id,
+          item: m.item,
+          priority: m.priority,
+          state: m.state,
+          text: m.text,
+          sent_at: m.sent_at,
+        })),
       }));
     } catch (e) {
       return sendErr(reply, e);

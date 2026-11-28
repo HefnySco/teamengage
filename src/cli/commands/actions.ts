@@ -428,3 +428,34 @@ export async function reparentCmd(args: string[], home?: string): Promise<number
   process.stdout.write(`${id.toUpperCase()} → parent ${r.parent ?? "cleared"}\n`);
   return 0;
 }
+
+/**
+ * `te tell <ID> [--urgent|--normal] <text>` — send a message to the item's
+ * holder (TE-0285/T1). 'stop', 'pause' or 'halt' in the text makes it urgent
+ * by default; --normal overrides. An item with no holder keeps it queued for
+ * the next claimer.
+ */
+export async function tellCmd(args: string[], home?: string): Promise<number> {
+  // --urgent/--normal are boolean flags — positional() would eat the next word
+  const [id, ...rest] = positional(args.filter((a) => a !== "--urgent" && a !== "--normal"));
+  const text = rest.join(" ").trim();
+  const priority = args.includes("--urgent")
+    ? "urgent"
+    : args.includes("--normal")
+      ? "normal"
+      : opt(args, "--priority");
+  if (!id || !text) {
+    process.stderr.write("usage: te tell <ID> [--urgent|--normal] <text>\n");
+    return 2;
+  }
+  const r = (await daemonApi(
+    "POST",
+    `/api/items/${encodeURIComponent(id.toUpperCase())}/tell${wsQ(args)}`,
+    { text, ...(priority ? { priority } : {}) },
+    home,
+  )) as { id?: string; priority?: string; session?: string };
+  process.stdout.write(
+    `${r.id ?? "?"} [${r.priority ?? "normal"}] → ${r.session ?? "queued for the next claimer"}\n`,
+  );
+  return 0;
+}

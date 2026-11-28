@@ -224,6 +224,15 @@ OPS — playbooks and jobs (repeatable deploys; the daemon never runs the comman
   A task "Apply note to machine/playbook ..." turns a human note into YAML —
   follow the te-ops skill, section 7 "Apply a machine or playbook note".
 
+MAIL — the human's messages to you (TE-0285)
+  The human sends a message to an item you hold (te tell <id>, the Tell box).
+  GET /agent/mail returns your queued messages (M-NN each) and marks them
+  delivered — with via=reply when you poll it yourself. Answer EVERY message:
+  POST /agent/ack/<M-NN> {"reply":"..."} — only the session a message was
+  delivered to may ack it. tell <id> {text, relay} exists only to relay the
+  human's words — called without relay it is refused; an agent never tells
+  another agent on its own behalf.
+
 EXAMPLES
   T=$(curl -s -X POST ${base}/agent/hello -d '{"agent":"gemini-cli"}' | sed -n 's/^token //p')
   curl -s ${base}/agent/next -H "X-TE-Session: $T"

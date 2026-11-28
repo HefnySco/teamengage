@@ -103,6 +103,7 @@ import type { WorkspaceRuntime } from "../server/context.js";
 import type { SessionRegistry } from "../sessions/sessions.js";
 import type { Session } from "../../core/model/session.js";
 import type { Index } from "../../core/index/index.js";
+import { messagePriority, type MailVia, type Message } from "../store/mail.js";
 
 /**
  * Workspace operations shared by MCP tools (compact text) and the human REST
@@ -903,6 +904,8 @@ export class WorkspaceOps {
       autoAcceptAt: this.autoAcceptAt(it),
       autoAcceptRule: this.autoAcceptRuleLabel(it),
       overlap: await this.touchOverlaps(id),
+      // TE-0285: the item's message record — the Tell box lists them
+      messages: await this.store.mailStore.list(id),
       ...(it.meta.type === "feature" ? { feature: await this.featureView(it) } : {}),
       // TE-0278: the human's action buttons on this item — the web bar draws
       // them; the answer comes from the kernel, not from page code
@@ -1986,6 +1989,77 @@ export class WorkspaceOps {
       to,
     });
     return { ...r, warnings };
+  }
+
+  /**
+   * TE-0285 (T1): queue a message for an item's holder. actor "human" →
+   * from 'human'; a Session may only relay the human's words — `relay`
+   * carries the human's request and the record reads
+   * 'relayed by <session> for the human'. No holder → the message stays
+   * queued for the next claimer.
+   */
+  async tell(
+    id: string,
+    actor: Session | "human",
+    text: string,
+    opts: { priority?: "normal" | "urgent"; relay?: string } = {},
+  ): Promise<Message> {
+    const it = this.item(id);
+    const t = text.trim();
+    if (!t) throw new ValidationError("tell needs a non-empty text");
+    let from: string;
+    if (actor === "human") {
+      from = "human";
+    } else {
+      if (!opts.relay?.trim()) {
+        throw new ForbiddenError(
+          "an agent may only relay the human's words — pass the human's request in 'relay'",
+        );
+      }
+      from = `relayed by ${actor.id} for the human`;
+    }
+    const holder = it.claim && it.claim.actor === "agent" ? it.claim.holder : undefined;
+    return this.store.tellMessage(
+      {
+        item: id,
+        ...(holder ? { session: holder } : {}),
+        text: t,
+        priority: messagePriority(t, opts.priority),
+        from,
+      },
+      this.actorFor(actor),
+    );
+  }
+
+  /** TE-0285 (T1): the calling session's queued mail — marks each delivered with `via`. */
+  mail(session: Session, via: MailVia): Promise<Message[]> {
+    return this.store.deliverMessages(session, via);
+  }
+
+  /** TE-0285 (T1): the session a message was delivered to answers it. */
+  ack(mid: string, session: Session, reply: string): Promise<Message> {
+    const r = reply.trim();
+    if (!r) throw new ValidationError("ack needs a reply text");
+    return this.store.ackMessage(mid.toUpperCase(), session, r);
+  }
+
+  /** The item's message list — every machine's stream folded (item page). */
+  async messagesOf(id: string): Promise<Message[]> {
+    this.item(id); // 404 for an unknown item
+    return this.store.mailStore.list(id);
+  }
+
+  /** unacked messages per holder session — the ops floor badge + row list. */
+  async mailByHolder(): Promise<Map<string, Message[]>> {
+    const claims = this.index.claims;
+    const out = new Map<string, Message[]>();
+    for (const m of await this.store.mailStore.list()) {
+      if (m.state === "acked") continue;
+      const holder = claims.get(m.item)?.holder;
+      if (!holder) continue;
+      out.set(holder, [...(out.get(holder) ?? []), m]);
+    }
+    return out;
   }
 
   /** A peer session answers a `to: "peer"` question — the item stays with its holder (GL-0324). */

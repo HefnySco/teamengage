@@ -328,6 +328,98 @@ export function registerWriteTools(
   );
 
   server.registerTool(
+    "tell",
+    {
+      description:
+        "TE-0285 (T1): queue a message for an item's holder — a RELAY only: " +
+        "an agent may not tell another agent; pass the human's request in " +
+        "relay (required — without it the call is refused) and the record " +
+        "reads 'relayed by <you> for the human'. The human's own channel is " +
+        "`te tell` / the item page's Tell box. An item with no holder keeps " +
+        "the message queued for its next claimer.",
+      inputSchema: {
+        id: z.string(),
+        text: z.string(),
+        relay: z.string().optional(),
+        priority: z.enum(["normal", "urgent"]).optional(),
+      },
+    },
+    async ({ id, text, relay, priority }) => {
+      try {
+        const s = session();
+        if (isToolResult(s)) return s;
+        const o = ops();
+        if (isToolResult(o)) return o;
+        const m = await o.tell(id, s, text, { relay, priority });
+        return okText(
+          `sent ${m.id} on ${m.item} [${m.priority}] — ${m.session ? `for ${m.session}` : "queued for the next claimer"}`,
+        );
+      } catch (e) {
+        return errFrom(e);
+      }
+    },
+  );
+
+  server.registerTool(
+    "mail",
+    {
+      description:
+        "TE-0285 (T1): pick up messages queued for the items you hold — each " +
+        "is marked delivered with `via` (reply: you polled; hook/resume: the " +
+        "framework handed it to you). Answer every one with ack.",
+      inputSchema: {
+        via: z.enum(["hook", "reply", "resume"]).optional(),
+      },
+    },
+    async ({ via }) => {
+      try {
+        const s = session();
+        if (isToolResult(s)) return s;
+        const o = ops();
+        if (isToolResult(o)) return o;
+        const msgs = await o.mail(s, via ?? "reply");
+        if (!msgs.length) return okText("no mail");
+        return okText(
+          msgs
+            .map(
+              (m) =>
+                `${m.id} [${m.priority}] on ${m.item} — ${m.from}: ${m.text} — answer with: ack ${m.id} {reply}`,
+            )
+            .join("\n"),
+        );
+      } catch (e) {
+        return errFrom(e);
+      }
+    },
+  );
+
+  server.registerTool(
+    "ack",
+    {
+      description:
+        "TE-0285 (T1): answer a message that was delivered to you — only the " +
+        "session it was delivered to may ack. id is the message id (M-NN), " +
+        "reply your answer for the human.",
+      inputSchema: {
+        id: z.string(),
+        reply: z.string(),
+      },
+    },
+    async ({ id, reply }) => {
+      try {
+        const s = session();
+        if (isToolResult(s)) return s;
+        const o = ops();
+        if (isToolResult(o)) return o;
+        const m = await o.ack(id, s, reply);
+        return okText(`acked ${m.id} on ${m.item}`);
+      } catch (e) {
+        return errFrom(e);
+      }
+    },
+  );
+
+  server.registerTool(
     "submit",
     {
       description:

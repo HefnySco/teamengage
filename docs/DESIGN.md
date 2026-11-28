@@ -92,6 +92,7 @@ same plan concurrently. That is TeamEngage's reason to exist.
     decisions/D-0007.md
     events/desktop/2026-10.jsonl   # append-only, one stream per machine
     events/laptop/2026-10.jsonl    #   → never a git merge conflict
+    messages/desktop.jsonl         # human→agent mail (§16), one stream per machine
     lessons/simulation.md          # shared lessons per domain (GL-0322)
     .gitignore                     # worktrees/, local state
     worktrees/                     # agent worktrees, machine-local
@@ -1334,3 +1335,49 @@ Archived and dropped items stay hidden like in every other list. The
 report is read-only: the index alone answers — nothing is written and no
 check, probe or runtime command runs. `GET /api/vision` serves the same
 payload to the CLI and the web UI.
+
+## 16. Mail — the human's messages to a running agent (TE-0285)
+
+A **message record** (M-NN) lets the human send words to the session
+holding an item and get an answer back. The human writes with `te tell
+<ID> <text>` or the item page's Tell box; the agent reads its queue with
+`GET /agent/mail` and answers with `POST /agent/ack/<M-NN>`.
+
+The record:
+
+| field            | meaning                                                                 |
+| ---------------- | ----------------------------------------------------------------------- |
+| `id`             | `M-NN` — allocated across all machines' streams (max+1)                 |
+| `item`           | the item the message is about                                            |
+| `session`        | the holder session at send time — informational; delivery follows the live claim |
+| `text`           | the message                                                              |
+| `priority`       | `normal` \| `urgent` — the safety words *stop, pause, halt* make a message urgent by default; an explicit value always wins |
+| `from`           | `human`, or `relayed by <session> for the human`                        |
+| `sent_at`        | send timestamp                                                           |
+| `machine`        | the machine that wrote the record                                        |
+| `state`          | `queued` → `delivered` → `acked`                                         |
+| `delivered_via`  | `hook` \| `reply` \| `resume` — how the agent got it                    |
+| `delivered_at` / `delivered_to` | when and to which session it was handed           |
+| `ack_text` / `acked_at`        | the agent's answer and its timestamp              |
+
+Storage mirrors the event log: an append-only per-machine stream
+`messages/<machine>.jsonl` under the plans repo. Each line is a full
+record; a state change is a new line with the same id — the last line
+wins. Every machine writes only its own file, so sync merges never
+conflict; reads fold every machine's stream together.
+
+Rules:
+
+- `te tell` and the UI Tell box record `from: human` (route
+  `POST /api/items/:id/tell`).
+- `POST /agent/tell/:id` is a relay channel only: an agent must pass the
+  human's request in `relay`; without it the call is FORBIDDEN — an agent
+  never tells another agent on its own behalf.
+- `GET /agent/mail` returns the calling session's queued messages — every
+  queued record whose item the session currently holds — and marks them
+  `delivered` with the caller's `via`. Only that session may then ack.
+- `POST /agent/ack/:mid {reply}` by the delivered-to session sets
+  `acked` with the reply; any other session is FORBIDDEN.
+- A message on an item with no holder stays `queued` and goes to the next
+  session that claims the item — delivery resolves at read time to the
+  current holder.

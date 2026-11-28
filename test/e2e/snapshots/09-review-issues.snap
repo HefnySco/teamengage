@@ -559,6 +559,10 @@ tier: light
 # lessons — #flux
 
 - <DATE> fake-coder@fakebox#xxxx — the fake drift window loses its state on restart — write it to the drift window first
+=== .teamengage/messages/e2e.jsonl
+{"id":"M-01","item":"FA-0010","session":"e2e-coder@e2e#xxxx","text":"check the flux relay led","priority":"normal","from":"human","sent_at":"<TS>","machine":"e2e","state":"queued"}
+{"id":"M-01","item":"FA-0010","session":"e2e-coder@e2e#xxxx","text":"check the flux relay led","priority":"normal","from":"human","sent_at":"<TS>","machine":"e2e","state":"delivered","delivered_via":"reply","delivered_at":"<TS>","delivered_to":"e2e-coder@e2e#xxxx"}
+{"id":"M-01","item":"FA-0010","session":"e2e-coder@e2e#xxxx","text":"check the flux relay led","priority":"normal","from":"human","sent_at":"<TS>","machine":"e2e","state":"acked","delivered_via":"reply","delivered_at":"<TS>","delivered_to":"e2e-coder@e2e#xxxx","ack_text":"led is green — continuing","acked_at":"<TS>"}
 === .teamengage/ops/jobs/fakebox/fakebox-0001.yaml
 id: fakebox-0001
 machine: fakebox
@@ -1100,9 +1104,12 @@ version_from: version-check
 {"ts":"<TS>","machine":"e2e","actor":"human","item":"FA-0011","action":"approve_plan","from":"draft","to":"ready","seq":2}
 {"ts":"<TS>","machine":"e2e","actor":"e2e-coder@e2e#xxxx","session":"e2e-coder@e2e#xxxx","item":"FA-0010","action":"claim","from":"ready","to":"in_progress","seq":3}
 {"ts":"<TS>","machine":"e2e","actor":"e2e-coder@e2e#xxxx","session":"e2e-coder@e2e#xxxx","item":"FA-0010","action":"log","from":"in_progress","to":"in_progress","note":"harness probing the fake relay","seq":4}
-{"ts":"<TS>","machine":"e2e","actor":"e2e-coder@e2e#xxxx","session":"e2e-coder@e2e#xxxx","item":"FA-0010","action":"ask","from":"in_progress","to":"waiting","seq":5}
-{"ts":"<TS>","machine":"e2e","actor":"human","item":"FA-0010","action":"answer","from":"waiting","to":"in_progress","seq":6}
-{"ts":"<TS>","machine":"e2e","actor":"e2e-coder@e2e#xxxx","session":"e2e-coder@e2e#xxxx","item":"FA-0010","action":"submit","from":"in_progress","to":"in_review","data":{"model":"e2e-coder-model"},"seq":7}
-{"ts":"<TS>","machine":"e2e","actor":"e2e-reviewer@e2e#xxxx","session":"e2e-reviewer@e2e#xxxx","item":"FA-0010","action":"review","from":"in_review","to":"in_progress","note":"issues","data":{"model":"e2e-reviewer-model"},"seq":8}
+{"ts":"<TS>","actor":"human","item":"FA-0010","action":"tell","note":"M-01 normal → e2e-coder@e2e#xxxx — check the flux relay led","seq":5,"machine":"e2e"}
+{"ts":"<TS>","actor":"e2e-coder@e2e#xxxx","session":"e2e-coder@e2e#xxxx","action":"mail","note":"M-01 delivered via reply","seq":6,"machine":"e2e"}
+{"ts":"<TS>","actor":"e2e-coder@e2e#xxxx","session":"e2e-coder@e2e#xxxx","item":"FA-0010","action":"ack","note":"M-01 — led is green — continuing","seq":7,"machine":"e2e"}
+{"ts":"<TS>","machine":"e2e","actor":"e2e-coder@e2e#xxxx","session":"e2e-coder@e2e#xxxx","item":"FA-0010","action":"ask","from":"in_progress","to":"waiting","seq":8}
+{"ts":"<TS>","machine":"e2e","actor":"human","item":"FA-0010","action":"answer","from":"waiting","to":"in_progress","seq":9}
+{"ts":"<TS>","machine":"e2e","actor":"e2e-coder@e2e#xxxx","session":"e2e-coder@e2e#xxxx","item":"FA-0010","action":"submit","from":"in_progress","to":"in_review","data":{"model":"e2e-coder-model"},"seq":10}
+{"ts":"<TS>","machine":"e2e","actor":"e2e-reviewer@e2e#xxxx","session":"e2e-reviewer@e2e#xxxx","item":"FA-0010","action":"review","from":"in_review","to":"in_progress","note":"issues","data":{"model":"e2e-reviewer-model"},"seq":11}
 ## remote
 refs/heads/main <HEX>

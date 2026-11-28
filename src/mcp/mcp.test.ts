@@ -93,6 +93,7 @@ describe("MCP tools (MC-0001/2/3)", () => {
     const names = tools.map((t) => t.name).sort();
     expect(names).toEqual(
       [
+        "ack",
         "actions",
         "answer_peer",
         "ask",
@@ -111,6 +112,7 @@ describe("MCP tools (MC-0001/2/3)", () => {
         "history",
         "lesson",
         "log",
+        "mail",
         "next",
         "note",
         "overview",
@@ -126,6 +128,7 @@ describe("MCP tools (MC-0001/2/3)", () => {
         "simple",
         "submit",
         "supersede",
+        "tell",
         "vet",
         "withdraw",
       ].sort(),

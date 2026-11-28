@@ -44,6 +44,15 @@ warn: FA-0004 touches fake_repo: src/**; FA-0011 touches fake_repo: src/**
 $ POST /agent/log/FA-0010
 logged FA-0010
 
+$ te tell FA-0010 "check the flux relay led" --ws fake_ws
+M-01 [normal] → e2e-coder@e2e#xxxx
+
+$ POST /agent/mail
+M-01 [normal] on FA-0010 — human: check the flux relay led — answer with: ack M-01 {reply}
+
+$ POST /agent/ack/M-01
+acked M-01 on FA-0010
+
 $ POST /agent/ask/FA-0010
 waiting FA-0010: human's turn
 
@@ -89,7 +98,7 @@ $ te archive FA-0010 --ws fake_ws
 FA-0010 → done
 
 $ te sync --ws fake_ws -m "e2e sync"
-plans: committed 8, pushed (origin)
+plans: committed 9, pushed (origin)
 
 remote main now at <HEX>
 $ POST /agent/ops_start {playbook:fake-update}
@@ -138,6 +147,12 @@ server "teamengage" if your IDE has it configured — same tools, same rules.
    for one release)
 You may NOT set ready/done and must never git push — the human decides.
 Ask, don't guess.
+
+Mail — the human can send you a message on an item you hold. GET
+/agent/mail returns your queued messages (M-NN each) and marks them
+delivered; answer EVERY message with ack <M-NN> {reply}. tell <id>
+{text, relay} exists only to relay the human's words — called without
+relay it is refused.
 
 Reviewing (a second session, never the holder): query status=in_review lists
 submissions; review <id> {verdict: ok|issues, summary, findings?, needs_human?}

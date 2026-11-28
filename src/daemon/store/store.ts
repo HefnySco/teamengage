@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Index } from "../../core/index/index.js";
 import { EventLog, eventFileName } from "../../core/events/log.js";
+import { MailStore, type MailVia, type Message } from "./mail.js";
 import {
   parseItemFile,
   parseMarkdown,
@@ -54,7 +55,8 @@ import { claimToYaml } from "../../core/claims/claims.js";
 import { transition, type Action, type Actor, type Effect } from "../../core/state/machine.js";
 import { DecisionMeta, type Check, type Event, type ItemMeta, type Question, VerifyFile, type VerifyResult } from "../../core/model/index.js";
 import type { Claim } from "../../core/model/claim.js";
-import { ConflictError, InvalidTransitionError, NotFoundError, ValidationError } from "../../core/model/errors.js";
+import { ConflictError, ForbiddenError, InvalidTransitionError, NotFoundError, ValidationError } from "../../core/model/errors.js";
+import type { Session } from "../../core/model/session.js";
 import { git, mergeInProgress, isRepo } from "../../resources/git/git.js";
 import { remotePlanIds } from "../sync/sync.js";
 import { writeFileAtomic } from "./atomic.js";
@@ -94,6 +96,7 @@ export class PlansStore {
   private tail: Promise<unknown> = Promise.resolve();
   private index!: Index;
   private events!: EventLog;
+  private mail!: MailStore;
   private ready = false;
   /** Called for each committed event (SSE fan-out; meta is the item's new meta). */
   onEvent?: (ev: Event, meta?: ItemMeta) => void;
@@ -120,12 +123,129 @@ export class PlansStore {
     this.index = await Index.load(this.ws.plansDir);
     this.index.setReviewUnblocks(this.ws.config.review_unblocks);
     this.events = new EventLog(join(this.ws.plansDir, "events"), this.machine);
+    this.mail = new MailStore(this.ws.plansDir, this.machine);
     this.ready = true;
+  }
+
+  /** The per-machine message store beside the event log (TE-0285/T1). */
+  get mailStore(): MailStore {
+    return this.mail;
   }
 
   /** Append one event outside a transition — for ops that write state directly (GL-0355). */
   logEvent(e: Omit<Event, "seq" | "machine">): Promise<Event> {
     return this.events.append(e);
+  }
+
+  /**
+   * TE-0285 (T1): queue a message record for an item — the mail file and the
+   * event join one commit, like a transition's writes. Called from ops.tell;
+   * the ops layer resolves the holder session and the sender line.
+   */
+  tellMessage(
+    m: { item: string; session?: string; text: string; priority: "normal" | "urgent"; from: string },
+    actor: Actor,
+  ): Promise<Message> {
+    return this.enqueue(async () => {
+      await this.assertReady();
+      const msg = await this.mail.send(m);
+      const ev = await this.events.append({
+        ts: msg.sent_at,
+        actor: actor.session,
+        item: m.item,
+        action: "tell",
+        note: `${msg.id} ${msg.priority}${msg.session ? ` → ${msg.session}` : ""} — ${m.text.slice(0, 120)}`,
+      });
+      this.onEvent?.(ev);
+      await this.commitPaths(
+        [this.mail.relFile(), join("events", this.machine, eventFileName(ev.ts))],
+        `te: tell ${m.item} ${msg.id} by ${actor.session}`,
+      );
+      return msg;
+    });
+  }
+
+  /**
+   * TE-0285 (T1): hand the calling session its queued messages — every
+   * queued record whose item the session currently holds — and mark them
+   * delivered with the caller's `via`. One mail-file append per record,
+   * one event, one commit.
+   */
+  deliverMessages(session: Session, via: MailVia): Promise<Message[]> {
+    return this.enqueue(async () => {
+      await this.assertReady();
+      const held = new Set(
+        [...this.index.claims.values()]
+          .filter((c) => c.holder === session.id && !c.conflicted)
+          .map((c) => c.item),
+      );
+      const now = new Date().toISOString();
+      const out: Message[] = [];
+      for (const m of await this.mail.list()) {
+        if (m.state !== "queued" || !held.has(m.item)) continue;
+        const d = await this.mail.update(m.id, {
+          state: "delivered",
+          delivered_via: via,
+          delivered_at: now,
+          delivered_to: session.id,
+        });
+        if (d) out.push(d);
+      }
+      if (out.length) {
+        const ev = await this.events.append({
+          ts: now,
+          actor: session.id,
+          session: session.id,
+          action: "mail",
+          note: `${out.map((m) => m.id).join(", ")} delivered via ${via}`,
+        });
+        this.onEvent?.(ev);
+        await this.commitPaths(
+          [this.mail.relFile(), join("events", this.machine, eventFileName(ev.ts))],
+          `te: mail delivered to ${session.id}`,
+        );
+      }
+      return out;
+    });
+  }
+
+  /**
+   * TE-0285 (T1): the target session answers a delivered message. Only the
+   * session the message was delivered to may ack it.
+   */
+  ackMessage(mid: string, session: Session, reply: string): Promise<Message> {
+    return this.enqueue(async () => {
+      await this.assertReady();
+      const cur = await this.mail.get(mid);
+      if (!cur) throw new NotFoundError(`message ${mid} not found`);
+      if (cur.state === "queued") {
+        throw new ValidationError(`message ${mid} was never delivered to a session`);
+      }
+      if (cur.delivered_to !== session.id) {
+        throw new ForbiddenError(`message ${mid} was delivered to ${cur.delivered_to} — only that session answers it`);
+      }
+      if (cur.state === "acked") return cur; // idempotent re-ack
+      const now = new Date().toISOString();
+      const msg = (await this.mail.update(mid, {
+        state: "acked",
+        ack_text: reply,
+        acked_at: now,
+      }))!;
+      const ev = await this.events.append({
+        ts: now,
+        actor: session.id,
+        session: session.id,
+        item: cur.item,
+        action: "ack",
+        note: `${mid} — ${reply.slice(0, 120)}`,
+      });
+      this.onEvent?.(ev);
+      await this.commitPaths(
+        [this.mail.relFile(), join("events", this.machine, eventFileName(ev.ts))],
+        `te: ack ${mid} by ${session.id}`,
+      );
+      return msg;
+    });
   }
 
   /** Re-read every plan file from disk (after a pull changed many at once). */

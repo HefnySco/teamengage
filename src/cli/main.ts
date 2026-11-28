@@ -65,6 +65,7 @@ import {
   featureCmd,
   attachCmd,
   detachCmd,
+  tellCmd,
 } from "./commands/actions.js";
 
 function version(): string {
@@ -159,6 +160,7 @@ const USAGE_ALL = `te — every command
   discover [--ws w]               reattach orphaned agent processes after a restart (TE-0219)
   approve | accept | claim | release <ID> [note]
   answer <ID> <text>
+  tell <ID> [--urgent|--normal] <text>   send a message to the item's holder (urgent by default on stop/pause/halt)
   reject | drop <ID> [reason]     (reject --release: claim freed → ready for another agent)
   undrop <ID>         restore a dropped item back to draft
   unflag <ID>         dismiss an agent's drop flag — the item stays
@@ -237,6 +239,12 @@ server "teamengage" if your IDE has it configured — same tools, same rules.
    for one release)
 You may NOT set ready/done and must never git push — the human decides.
 Ask, don't guess.
+
+Mail — the human can send you a message on an item you hold. GET
+/agent/mail returns your queued messages (M-NN each) and marks them
+delivered; answer EVERY message with ack <M-NN> {reply}. tell <id>
+{text, relay} exists only to relay the human's words — called without
+relay it is refused.
 
 Reviewing (a second session, never the holder): query status=in_review lists
 submissions; review <id> {verdict: ok|issues, summary, findings?, needs_human?}
@@ -351,6 +359,8 @@ async function main(argv: string[]): Promise<number> {
       return approveCmd(rest, home);
     case "answer":
       return answerCmd(rest, home);
+    case "tell":
+      return tellCmd(rest, home);
     case "accept":
       return acceptCmd(rest, home);
     case "reject":

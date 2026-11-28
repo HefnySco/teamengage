@@ -189,6 +189,24 @@ change, and the line just inherits anyway). `sensitive: true` marks
 `!sensitive` (the file still goes into the plans repo — check the
 warning). `detach` removes a line, keeps the file.
 
+### Mail from the human
+
+The human can send a message to an item you hold (`te tell`, the Tell
+box). Your queued mail arrives inside tool replies or the guard hook —
+and you can always poll it:
+
+```bash
+curl -s $B/mail -H "$H"                        # your queued messages, marked delivered
+curl -s -X POST $B/ack/M-01 -H "$H" -d '{"reply":"torch is off — continuing"}'
+```
+
+**Answer every message with `ack`** — an unacked message stays on the
+human's desk. Only the session a message was delivered to may ack it.
+`tell` is a relay channel only: it exists so a front-desk session can
+pass the human's words on (`"relay":"<the human's request>"` required —
+without it the call is refused). An agent never tells another agent on
+its own behalf.
+
 ## 6. Unsure? Ask — don't guess
 
 ```bash

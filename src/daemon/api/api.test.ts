@@ -49,6 +49,10 @@ beforeAll(async () => {
     item("WS-0010", "ready", "question:\n  text: widen?\n  options: [yes, no]\n  asked_by: x\n  asked_at: 2026-10-10T00:00:00Z\n"),
   );
   writeFileSync(join(plans, "items", "WS", "WS-0011.md"), item("WS-0011"));
+  // TE-0285 mail fixtures — 0020 claimed+spoken to, 0021 unclaimed at tell time
+  writeFileSync(join(plans, "items", "WS", "WS-0020.md"), item("WS-0020", "ready"));
+  writeFileSync(join(plans, "items", "WS", "WS-0021.md"), item("WS-0021", "ready"));
+  writeFileSync(join(plans, "items", "WS", "WS-0022.md"), item("WS-0022", "ready"));
   execFileSync("git", ["add", "-A"], { cwd: plans });
   execFileSync("git", ["commit", "-m", "init"], { cwd: plans });
 
@@ -91,7 +95,14 @@ describe("REST API (DM-0005)", () => {
     const res = await api("/api/items?status=ready");
     expect(res.status).toBe(200);
     const items = (await res.json()) as Array<{ id: string; ready: boolean }>;
-    expect(items.map((i) => i.id).sort()).toEqual(["WS-0001", "WS-0002", "WS-0010"]);
+    expect(items.map((i) => i.id).sort()).toEqual([
+      "WS-0001",
+      "WS-0002",
+      "WS-0010",
+      "WS-0020",
+      "WS-0021",
+      "WS-0022",
+    ]);
   });
 
   it("items carry the Touches-overlap warning field (GL-0326)", async () => {
@@ -3529,5 +3540,125 @@ describe("POST /api/dispatch/discover — te discover (TE-0219)", () => {
       ctx.dispatchers!.delete("ws2");
       rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe("mail — the human tells a running agent, the agent acks (TE-0285)", () => {
+  const agent = async (name: string) => {
+    const h = await fetch(`${daemon.url}/agent/hello`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ agent: name }),
+    });
+    const token = /^token (\S+)/m.exec(await h.text())?.[1];
+    expect(token).toBeDefined();
+    return token!;
+  };
+  const acall = (method: "GET" | "POST", path: string, token: string, body?: unknown) =>
+    fetch(`${daemon.url}/agent${path}`, {
+      method,
+      headers: { "x-te-session": token, "content-type": "application/json" },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+  const tell = (id: string, body: unknown) =>
+    api(`/api/items/${id}/tell`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  const briefOf = async (id: string) =>
+    (await (await api(`/api/items/${id}`)).json()) as { messages: Array<Record<string, unknown>> };
+  const holderOf = async (id: string) =>
+    ((await (await api("/api/claims")).json()) as Array<{ item: string; holder: string }>).find(
+      (c) => c.item === id,
+    )?.holder;
+
+  it("te tell queues a message for the holder; mail delivers it once; only the target session acks", async () => {
+    const t = await agent("mail-holder");
+    expect((await acall("POST", "/claim/WS-0020", t)).status).toBe(200);
+    const holder = await holderOf("WS-0020");
+    expect(holder).toContain("mail-holder");
+
+    const res = await tell("WS-0020", { text: "check the antenna plug" });
+    expect(res.status).toBe(200);
+    const m = (await res.json()) as {
+      id: string;
+      item: string;
+      state: string;
+      session?: string;
+      from: string;
+      priority: string;
+    };
+    expect(m.id).toMatch(/^M-\d+$/);
+    expect(m).toMatchObject({
+      item: "WS-0020",
+      state: "queued",
+      from: "human",
+      priority: "normal",
+      session: holder,
+    });
+
+    // the holder picks it up exactly once — marked delivered with the caller's via
+    const mail1 = await acall("GET", "/mail?via=reply", t);
+    expect(mail1.status).toBe(200);
+    expect(await mail1.text()).toContain(m.id);
+    const brief = await briefOf("WS-0020");
+    expect(brief.messages.find((x) => x.id === m.id)).toMatchObject({
+      state: "delivered",
+      delivered_via: "reply",
+      delivered_to: holder,
+    });
+    expect(await (await acall("GET", "/mail", t)).text()).toContain("no mail");
+
+    // another session may not ack it — the holder's ack lands
+    const other = await agent("mail-other");
+    expect((await acall("POST", `/ack/${m.id}`, other, { reply: "not mine" })).status).toBe(403);
+    const ack = await acall("POST", `/ack/${m.id}`, t, { reply: "plugged in — green" });
+    expect(ack.status).toBe(200);
+    expect(await ack.text()).toContain(`acked ${m.id}`);
+    const brief2 = await briefOf("WS-0020");
+    expect(brief2.messages.find((x) => x.id === m.id)).toMatchObject({
+      state: "acked",
+      ack_text: "plugged in — green",
+    });
+  });
+
+  it("agent tell without relay is refused; with relay the record reads 'relayed by <session> for the human'", async () => {
+    const t = await agent("mail-desk");
+    expect((await acall("POST", "/tell/WS-0022", t, { text: "move faster" })).status).toBe(403);
+    const res = await acall("POST", "/tell/WS-0022", t, {
+      text: "check the camera feed",
+      relay: "the human saw the torch flash",
+    });
+    expect(res.status).toBe(200);
+    const brief = await briefOf("WS-0022");
+    const m = brief.messages.at(-1)!;
+    expect(m).toMatchObject({ item: "WS-0022", state: "queued", text: "check the camera feed" });
+    expect(String(m.from)).toMatch(/^relayed by mail-desk@test#\w+ for the human$/);
+  });
+
+  it("a message to an unclaimed item waits, then goes to the next session that claims it", async () => {
+    const res = await tell("WS-0021", { text: "hello future claimer" });
+    const m = (await res.json()) as { id: string; state: string; session?: string };
+    expect(m.state).toBe("queued");
+    expect(m.session).toBeUndefined();
+
+    const t = await agent("mail-late");
+    expect(await (await acall("GET", "/mail", t)).text()).not.toContain(m.id);
+    expect((await acall("POST", "/claim/WS-0021", t)).status).toBe(200);
+    expect(await (await acall("GET", "/mail", t)).text()).toContain(m.id);
+    const brief = await briefOf("WS-0021");
+    expect(brief.messages.find((x) => x.id === m.id)).toMatchObject({ state: "delivered" });
+  });
+
+  it("a safety word in the text makes the message urgent unless the sender sets normal", async () => {
+    const urgent = (await (
+      await tell("WS-0021", { text: "stop what you are doing" })
+    ).json()) as { priority: string };
+    expect(urgent.priority).toBe("urgent");
+    const forced = (await (
+      await tell("WS-0021", { text: "stop after this step", priority: "normal" })
+    ).json()) as { priority: string };
+    expect(forced.priority).toBe("normal");
   });
 });

@@ -219,6 +219,27 @@ async function main(): Promise<number> {
       expect(r.status === 200, `log refused (HTTP ${r.status}): ${r.text}`);
     });
 
+    // ---- the human's message channel: tell → mail → ack (TE-0285) ----
+    await step("05b-tell-mail-ack", async () => {
+      const t = te(home, ["tell", ids[0], "check the flux relay led", "--ws", "fake_ws"]);
+      rec(`$ te tell ${ids[0]} "check the flux relay led" --ws fake_ws\n${t.out}`);
+      expect(t.code === 0, `te tell exited ${t.code}: ${t.out}`);
+      const mid = /^(M-\d+)/m.exec(t.out)?.[1] ?? "";
+      expect(mid, `no message id in: ${t.out}`);
+
+      const mail = await coder.call("mail");
+      rec(`$ POST /agent/mail\n${mail.text}`);
+      expect(mail.status === 200, `mail refused (HTTP ${mail.status}): ${mail.text}`);
+      expect(mail.text.includes(mid), `mail misses ${mid}: ${mail.text}`);
+      const mail2 = await coder.call("mail");
+      expect(mail2.text.includes("no mail"), `second mail call: ${mail2.text}`);
+
+      const ack = await coder.call("ack", mid, { reply: "led is green — continuing" });
+      rec(`$ POST /agent/ack/${mid}\n${ack.text}`);
+      expect(ack.status === 200, `ack refused (HTTP ${ack.status}): ${ack.text}`);
+      expect(ack.text.startsWith(`acked ${mid}`), `ack output: ${ack.text}`);
+    });
+
     await step("06-ask", async () => {
       const r = await coder.call("ask", ids[0], {
         question: "Run the fake relay check once or twice?",

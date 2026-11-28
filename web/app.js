@@ -622,6 +622,40 @@ const DecisionCard = ({ d, canChange, onChange }) => {
   `;
 };
 
+// TE-0285 (T1): the item's message record — the human's messages to the
+// holder and the holder's acks; the box posts through POST /api/items/:id/tell.
+// Also used on the team page's session row, where it targets one held item.
+const TellBox = ({ id, messages, onTell, compact }) => {
+  const [text, setText] = useState("");
+  const send = async () => {
+    const t = text.trim();
+    if (t && (await confirmDialog("send this message", `Tell ${id}'s holder:\n\n${t}`, { ok: "send" }))) {
+      onTell(t);
+      setText("");
+    }
+  };
+  return html`
+    <div class=${compact ? "small" : "alert alert-secondary py-2 px-2 small mb-2"}>
+      ${!compact && html`<b>tell</b> <span class="text-secondary">— a message for the item's holder; the agent reads it with GET /agent/mail and answers with ack. 'stop', 'pause' or 'halt' sends urgent.</span>`}
+      ${(messages ?? []).map((m) => html`
+        <div key=${m.id} class="mt-1 d-flex gap-2 align-items-baseline flex-wrap">
+          <span class="id text-nowrap">${m.id}</span>
+          <span class="badge text-bg-${m.state === "acked" ? "success" : m.state === "delivered" ? "info" : "secondary"}">${m.state}</span>
+          ${m.priority === "urgent" && html`<span class="badge text-bg-danger">urgent</span>`}
+          <span class="flex-grow-1"><b class=${whoCls(m.from)}>${m.from}</b>: ${m.text}
+            <span class="text-secondary">· ${ago(m.sent_at)} ago${m.session ? ` → ${m.session}` : ""}</span>
+            ${m.ack_text && html`<div class="ps-3 mt-1"><b>ack</b>${m.delivered_to ? html` <b class=${whoCls(m.delivered_to)}>${m.delivered_to}</b>` : ""}: ${m.ack_text}${m.acked_at ? html` <span class="text-secondary">· ${ago(m.acked_at)} ago</span>` : ""}</div>`}
+          </span>
+        </div>`)}
+      <div class="d-flex gap-2 mt-1 align-items-center">
+        <input class="form-control form-control-sm flex-grow-1" value=${text} onInput=${(e) => setText(e.target.value)}
+          onKeyDown=${(e) => e.key === "Enter" && send()} placeholder="message for the holder…" />
+        <button class="btn btn-sm btn-primary btn-act" disabled=${!text.trim()} onClick=${send}>tell</button>
+      </div>
+    </div>
+  `;
+};
+
 // quiet domain tag: grey chip, the domain colour shrunk to a 6px dot;
 // pass onClick to make it a filter control (board cards + filter row)
 const DomainTags = ({ ds, onClick, active }) => {
@@ -1012,6 +1046,7 @@ const Seat = ({ e, docs, questionIds, tiers, verdict, onLog, onStop }) => {
         <span class="of-nm">${s.agent}</span>
         <span class="of-lb">${s.machine}</span>
         ${s.model && html`<span class="of-model">${s.model}</span>`}
+        ${s.mail ? html`<span class="badge text-bg-info" title="unacked mail for this session">✉ ${s.mail}</span>` : ""}
       </div>
       <${DocTray}
         loc=${"seat:" + s.id}
@@ -1695,6 +1730,45 @@ function useFloorSnapshot() {
   return { ...snap, reload };
 }
 
+// TE-0285 (T1): a session's diagnostics row — agent, held items, the unacked
+// mail badge, and a 'tell' button that opens the pending mail list plus one
+// compact TellBox per held item
+const SessionRow = ({ s, onTold }) => {
+  const [open, setOpen] = useState(false);
+  const items = s.holding ?? [];
+  const tell = (iid) => async (text) => {
+    await post(`/api/items/${iid}/tell`, { text }).catch((e) => toast(e.message));
+    onTold();
+  };
+  return html`
+    <div class="triage-li">
+      <span class="id text-secondary" title=${s.id}>${s.agent}@${s.machine}${s.label ? ` · ${s.label}` : ""}</span>
+      <span class="t">
+        ${s.role ? html`<span class="triage-tag">${s.role}</span> ` : ""}${s.tier ? html`<span class="triage-tag">${s.tier}</span> ` : ""}${s.model ? html`<span class="triage-tag">${s.model}</span> ` : ""}
+        ${s.mail ? html`<span class="badge text-bg-info" title="unacked mail for this session">✉ ${s.mail}</span> ` : ""}
+        ${items.map((id) => html`<a class="item id" href=${"#/item/" + id} target="_blank" rel="noopener">${id}</a> `)}
+        <span class="text-secondary">${items.length ? "" : "idle — "}seen ${ago(s.last_seen)} ago</span>
+        ${items.length ? html` <button class="btn btn-sm btn-outline-secondary py-0" title="tell — send a message to an item this session holds" onClick=${() => setOpen(!open)}>tell</button>` : ""}
+      </span>
+      ${open && html`
+        <div class="w-100 mt-1">
+          ${(s.mail_items ?? []).map((m) => html`
+            <div key=${m.id} class="small d-flex gap-2 align-items-baseline flex-wrap">
+              <span class="id">${m.id}</span>
+              <a class="item id" href=${"#/item/" + m.item}>${m.item}</a>
+              <span class="badge text-bg-${m.state === "delivered" ? "info" : "secondary"}">${m.state}</span>
+              ${m.priority === "urgent" && html`<span class="badge text-bg-danger">urgent</span>`}
+              <span>${m.text}</span>
+            </div>`)}
+          ${items.map((iid) => html`
+            <div key=${iid} class="d-flex gap-2 align-items-baseline mt-1">
+              <a class="item id" href=${"#/item/" + iid}>${iid}</a>
+              <${TellBox} id=${iid} compact messages=${[]} onTell=${tell(iid)} />
+            </div>`)}
+        </div>`}
+    </div>`;
+};
+
 // GL-0329 / TE-0204 — the live team page: sessions with what they hold, plus
 // per-item dispatch controls (on/off, max online issues, wildcard selector,
 // matched preview, and last 10 events). Refreshes over SSE.
@@ -2004,15 +2078,7 @@ const Team = () => {
     <div class="triage-group">sessions <span class="n">${ss.length}</span></div>
     <div class="d-flex flex-column gap-1 mt-1 mb-3">
       ${ss.length === 0 && html`<div class="small text-secondary">no live sessions — agents appear here when they say hello</div>`}
-      ${ss.map((s) => html`
-        <div class="triage-li" key=${s.id}>
-          <span class="id text-secondary" title=${s.id}>${s.agent}@${s.machine}${s.label ? ` · ${s.label}` : ""}</span>
-          <span class="t">
-            ${s.role ? html`<span class="triage-tag">${s.role}</span> ` : ""}${s.tier ? html`<span class="triage-tag">${s.tier}</span> ` : ""}${s.model ? html`<span class="triage-tag">${s.model}</span> ` : ""}
-            ${(s.holding ?? []).map((id) => html`<a class="item id" href=${"#/item/" + id} target="_blank" rel="noopener">${id}</a> `)}
-            <span class="text-secondary">${(s.holding ?? []).length ? "" : "idle — "}seen ${ago(s.last_seen)} ago</span>
-          </span>
-        </div>`)}
+      ${ss.map((s) => html`<${SessionRow} key=${s.id} s=${s} onTold=${reloadFloor} />`)}
     </div>
     <div class="triage-group">dispatch <span class="n">${onlineIssues}/${serverMax}</span></div>
     ${dispatch &&
@@ -4914,6 +4980,7 @@ ${it.meta.question && html`<div class="alert alert-info py-2 px-2 small mb-2">
       <div class="md-view mt-1" dangerouslySetInnerHTML=${{ __html: markdownToHtml(it.meta.question.text) }} />
       ${!["done", "dropped"].includes(it.meta.status) && html`<div class="mt-2"><${AnswerBox} id=${id} opts=${it.meta.question.options} onAnswer=${(text) => act("answer", { text })} /></div>`}
     </div>`}
+    ${!closed && html`<${TellBox} id=${id} messages=${b.messages} onTell=${(text) => act("tell", { text })} />`}
     ${viewMode === "full" ? postQ : ""}
 ${b.decisions.map((d) => html`<${DecisionCard} d=${d} canChange=${!closed && d.meta.id === ownLast}
       onChange=${(text) => act("change_answer", { text })} />`)}

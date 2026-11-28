@@ -265,3 +265,8 @@ records:
   - {id: handoff,  note: "a holder's stuck report in ## Handoff"}
   - {id: verify,   note: "te verify results — verify/<ID>.yaml"}
   - {id: decision, note: "the human's answers — decisions/*.md"}
+  # TE-0285 (T1): a message the human sends an item's holder — M-NN, the
+  # holder session at send time, text, priority, sender, and the queued →
+  # delivered → acked states with the ack reply. Per-machine stream
+  # messages/<machine>.jsonl beside the event log; each machine writes its own.
+  - {id: message,  note: "human → holder mail — messages/<machine>.jsonl, state queued|delivered|acked"}
