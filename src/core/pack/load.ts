@@ -107,13 +107,23 @@ export function validatePack(raw: unknown, path: string): Pack {
     relIds.add(r.id);
     const f = pack.fields[r.field];
     if (!f) fail(path, `relation '${r.id}' stores its ref in undeclared field '${r.field}'`);
-    else if (!(f.kind === "ref" || (f.kind === "array" && f.items === "ref"))) {
-      fail(
-        path,
-        r.instance_fields
-          ? `relation '${r.id}' declares instance_fields on non-ref field '${r.field}' (kind: ref or items: ref expected)`
-          : `relation '${r.id}' field '${r.field}' is not ref-carrying (kind: ref or items: ref)`,
-      );
+    else {
+      // TE-0294 / C7: a match relation stores its edge objects in a shared
+      // object list — `array items: object` is ref-carrying for it (each
+      // object carries `to`); without match it is not a relation field
+      const refCarrying = f.kind === "ref" || (f.kind === "array" && f.items === "ref");
+      const objectList = f.kind === "array" && f.items === "object";
+      if (!refCarrying && !(r.match !== undefined && objectList)) {
+        fail(
+          path,
+          r.instance_fields
+            ? `relation '${r.id}' declares instance_fields on non-ref field '${r.field}' (kind: ref or items: ref expected)`
+            : `relation '${r.id}' field '${r.field}' is not ref-carrying (kind: ref or items: ref)`,
+        );
+      }
+      if (r.match !== undefined && !objectList) {
+        fail(path, `relation '${r.id}' has match but field '${r.field}' is not an object list (kind: array, items: object expected)`);
+      }
     }
     if (r.ordered && f.kind !== "array") {
       fail(path, `relation '${r.id}' is ordered but field '${r.field}' is not a ref list`);
@@ -132,6 +142,17 @@ export function validatePack(raw: unknown, path: string): Pack {
       const pins = Object.values(r.instance_fields ?? {}).filter((s) => s.pin !== undefined);
       if (pins.length !== 1) {
         fail(path, `relation '${r.id}' is instance_of — it needs exactly one pin instance field, found ${pins.length}`);
+      }
+    }
+    // TE-0294 / C7: each match key names the instance field an edge object
+    // must equal to belong to this relation — an enum instance field also
+    // bounds the value a match may name
+    for (const [mkey, mval] of Object.entries(r.match ?? {})) {
+      const ispec = r.instance_fields?.[mkey];
+      if (!ispec) {
+        fail(path, `relation '${r.id}' matches on undeclared instance field '${mkey}'`);
+      } else if (ispec.values && !ispec.values.includes(mval as string)) {
+        fail(path, `relation '${r.id}' matches on '${mval}' — not a '${mkey}' value`);
       }
     }
     for (const s of r.blocks?.satisfied_by ?? []) {

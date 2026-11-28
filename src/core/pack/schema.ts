@@ -291,6 +291,14 @@ const RelationSpec = z.object({
   /** the edge binds the source to a fixed version of the target (TE-0292 /
    *  C5) — needs exactly one `pin` instance field, captured at edge write */
   instance_of: z.boolean().optional(),
+  /** the match discriminator (TE-0294 / C7): several relations may share
+   *  one object-list field — each key names an instance field whose value
+   *  an edge object must equal to belong to this relation. The unfiltered
+   *  metaRefs(field) still returns every object's ref; the relation-scoped
+   *  read returns only the matching ones. Object lists only — validatePack
+   *  refuses match on a field that is not `array items: object` and on an
+   *  instance field the relation does not declare. */
+  match: z.record(z.unknown()).optional(),
 });
 
 const RecordSpec = z.object({

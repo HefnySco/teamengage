@@ -106,6 +106,46 @@ relations:
     field: rollback_of
     to: [job]
     effect: none
+  # the four machine edge kinds (MachineEdge.kind) — four relations over
+  # the one `edges` object list, each picking its edge objects by the
+  # `kind` instance field (match). An edge object is {kind, to, repo?,
+  # note?} — `to` the fixed ref key (machine, or machine/app on deploy)
+  - id: deploys_to
+    field: edges
+    to: [machine]
+    effect: none
+    match: {kind: deploy}
+    instance_fields:
+      kind: {kind: enum, values: [deploy, sync, shadow_of, talks_to]}
+      repo: {kind: string}
+      note: {kind: string}
+  - id: sync_to
+    field: edges
+    to: [machine]
+    effect: none
+    match: {kind: sync}
+    instance_fields:
+      kind: {kind: enum, values: [deploy, sync, shadow_of, talks_to]}
+      repo: {kind: string}
+      note: {kind: string}
+  - id: shadow_of
+    field: edges
+    to: [machine]
+    effect: none
+    match: {kind: shadow_of}
+    instance_fields:
+      kind: {kind: enum, values: [deploy, sync, shadow_of, talks_to]}
+      repo: {kind: string}
+      note: {kind: string}
+  - id: talks_to
+    field: edges
+    to: [machine]
+    effect: none
+    match: {kind: talks_to}
+    instance_fields:
+      kind: {kind: enum, values: [deploy, sync, shadow_of, talks_to]}
+      repo: {kind: string}
+      note: {kind: string}
 
 # The action table — the moves JobStore implements today. No `when`
 # conditions: the kernel's named conditions are fixed vocabulary and none
@@ -214,12 +254,9 @@ fields:
   databases:        {kind: array, items: object, optional: true}
   handled_by:       {kind: object, optional: true}
   rules:            {kind: array, items: string, optional: true}
-  # GAP: gap-typed-refs — machine edges are {kind, to, repo, note} objects:
-  # a kind-tagged ref inside an object list. A relation field must be a
-  # scalar ref or a ref list — there is no object ref and no way to pick a
-  # relation by a discriminator field, so deploy/sync/shadow_of/talks_to
-  # cannot be declared as relations. Same shape in env: reach ({from, to,
-  # via, expected}) and machines ({id, row, col}).
+  # machine edges are {kind, to, repo, note} objects — deploys_to,
+  # sync_to, shadow_of and talks_to are declared over this one object
+  # list, each matching its edge objects by the kind instance field
   edges:            {kind: array, items: object, optional: true}
   # target node fields
   service:          {kind: string, optional: true}
@@ -235,7 +272,10 @@ fields:
   version_match:    {kind: string, optional: true}
   ssh_opts:         {kind: string, optional: true}
   capacity:         {kind: int, min: 1, optional: true}  # locks.allocation max; absent = exclusive
-  # env node fields — reach and machines carry the gap-typed-refs shape
+  # env node fields — reach ({from, to, via, expected}) and machines
+  # ({id, row, col}) keep the object-list shape the match discriminator
+  # does not cover: reach carries two refs and no kind tag, machines
+  # carries none
   network:          {kind: array, items: string, optional: true}
   machines:         {kind: array, items: object, optional: true}
   reach:            {kind: array, items: object, optional: true}

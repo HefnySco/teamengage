@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { describe, it, expect } from "vitest";
 import YAML from "yaml";
 import { loadPack, packCandidates, validatePack, type Pack } from "./load.js";
-import { metaRef, metaRefs, orderedFields } from "../model/refs.js";
+import { metaRef, metaRefs, orderedFields, relationRefs } from "../model/refs.js";
 import type { ItemMeta } from "../model/item.js";
 import { Index, type IndexedItem } from "../index/index.js";
 import { JobState, JobStepState } from "../ops/job.js";
@@ -204,12 +204,75 @@ describe("the ops pack (TE-0280)", () => {
     expect(() => validatePack(twoPins, PACK_PATH)).toThrow(/exactly one pin instance field/);
   });
 
+  it("declares the four machine edge kinds as relations over `edges`, matched on kind (TE-0294)", () => {
+    const expected: Array<[string, string]> = [
+      ["deploys_to", "deploy"],
+      ["sync_to", "sync"],
+      ["shadow_of", "shadow_of"],
+      ["talks_to", "talks_to"],
+    ];
+    for (const [id, kind] of expected) {
+      const rel = pack.relations?.find((r) => r.id === id);
+      expect(rel, `relation ${id}`).toBeDefined();
+      expect(rel?.field).toBe("edges");
+      expect(rel?.to).toEqual(["machine"]);
+      expect(rel?.match).toEqual({ kind });
+      expect(rel?.instance_fields?.kind.values).toEqual([...EDGE_KINDS]);
+    }
+  });
+
+  it("the relation-scoped read returns only edge objects matching the discriminator (TE-0294)", () => {
+    const rel = pack.relations!.find((r) => r.id === "deploys_to")!;
+    const meta = {
+      edges: [
+        { kind: "deploy", to: "MC-0001", repo: "app" },
+        { kind: "sync", to: "MC-0002" },
+        "MC-0009", // a bare ref never matches
+        { kind: "deploy", to: "MC-0003" },
+      ],
+    } as unknown as ItemMeta;
+    expect(relationRefs(meta, rel)).toEqual(["MC-0001", "MC-0003"]);
+    // the unfiltered read still returns every object's ref
+    expect(metaRefs(meta, "edges")).toEqual(["MC-0001", "MC-0002", "MC-0009", "MC-0003"]);
+  });
+
+  it("a relation without match reads every entry in its field (TE-0294)", () => {
+    const rel = pack.relations!.find((r) => r.id === "has_steps")!;
+    const meta = { steps: ["ST-0001", { to: "ST-0002", x: 1 }] } as unknown as ItemMeta;
+    expect(relationRefs(meta, rel)).toEqual(metaRefs(meta, "steps"));
+    expect(relationRefs(meta, rel)).toEqual(["ST-0001", "ST-0002"]);
+  });
+
+  it("validatePack refuses a match naming an undeclared instance field (TE-0294)", () => {
+    const raw = YAML.parse(readFileSync(PACK_PATH, "utf8")) as Record<string, unknown>;
+    const rels = raw.relations as Array<Record<string, unknown>>;
+    rels.find((r) => r.id === "deploys_to")!.match = { nowhere: "deploy" };
+    expect(() => validatePack(raw, PACK_PATH)).toThrow(/matches on undeclared instance field 'nowhere'/);
+  });
+
+  it("validatePack refuses match on a field that is not an object list (TE-0294)", () => {
+    const raw = YAML.parse(readFileSync(PACK_PATH, "utf8")) as Record<string, unknown>;
+    const rels = raw.relations as Array<Record<string, unknown>>;
+    const rel = rels.find((r) => r.id === "target_machine")!; // field: machine — a scalar ref
+    rel.match = { kind: "deploy" };
+    rel.instance_fields = { kind: { kind: "string" } };
+    expect(() => validatePack(raw, PACK_PATH)).toThrow(/match but field 'machine' is not an object list/);
+  });
+
+  it("validatePack refuses a match value outside the instance field's values (TE-0294)", () => {
+    const raw = YAML.parse(readFileSync(PACK_PATH, "utf8")) as Record<string, unknown>;
+    const rels = raw.relations as Array<Record<string, unknown>>;
+    rels.find((r) => r.id === "deploys_to")!.match = { kind: "deploys" };
+    expect(() => validatePack(raw, PACK_PATH)).toThrow(/matches on 'deploys' — not a 'kind' value/);
+  });
+
   it("keeps the step kinds and the machine edge kinds as field values", () => {
     for (const k of StepKind.options) {
       expect(pack.fields.kind.values, `step kind ${k}`).toContain(k);
     }
     expect(pack.fields.edges.items).toBe("object");
-    // the edge kinds themselves live inside the objects — gap-typed-refs
+    // the edge kinds are the kind instance field's values — see the
+    // deploys_to/sync_to/shadow_of/talks_to relations (match)
     for (const k of EDGE_KINDS) expect(fitText).toContain(k);
   });
 

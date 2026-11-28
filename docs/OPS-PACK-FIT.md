@@ -58,10 +58,10 @@ the SE-0073 construct the kernel would need.
 
 | Ops rule | Source | Pack construct or gap |
 |---|---|---|
-| `deploy` — this machine may deploy to `machine/app`, optionally from `repo:` | `machine.ts` `EDGE_KINDS`, `runner.ts` deploy guard | **gap-typed-refs**: edges are `{kind, to, repo, note}` objects in a list — the kernel needs a relation whose refs live in object lists, picked by a discriminator field |
-| `sync` — this machine syncs code to the target | `machine.ts` `EDGE_KINDS` | **gap-typed-refs** — same object-ref edge |
-| `shadow_of` — this machine mirrors another | `machine.ts` `EDGE_KINDS` | **gap-typed-refs** — same object-ref edge |
-| `talks_to` — a network dependency | `machine.ts` `EDGE_KINDS` | **gap-typed-refs** — same object-ref edge |
+| `deploy` — this machine may deploy to `machine/app`, optionally from `repo:` | `machine.ts` `EDGE_KINDS`, `runner.ts` deploy guard | relation `deploys_to` — `match: {kind: deploy}` picks its `{kind, to, repo, note}` edge objects out of the shared `edges` list; `instance_fields` types `kind`/`repo`/`note` |
+| `sync` — this machine syncs code to the target | `machine.ts` `EDGE_KINDS` | relation `sync_to` — `match: {kind: sync}` over the same `edges` field |
+| `shadow_of` — this machine mirrors another | `machine.ts` `EDGE_KINDS` | relation `shadow_of` — `match: {kind: shadow_of}` over the same `edges` field |
+| `talks_to` — a network dependency | `machine.ts` `EDGE_KINDS` | relation `talks_to` — `match: {kind: talks_to}` over the same `edges` field |
 
 ## The remaining ops rules
 

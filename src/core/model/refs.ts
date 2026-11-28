@@ -92,3 +92,27 @@ function edgeRef(v: unknown): string {
 export function metaRef(meta: ItemMeta, field: string): string | undefined {
   return metaRefs(meta, field)[0];
 }
+
+/**
+ * The refs one relation sees (TE-0294 / C7): a relation declared `match`
+ * shares its object-list field with other relations — it reads only the
+ * edge objects whose named instance fields equal the match values. A
+ * bare string entry never matches. A relation without `match` sees
+ * every entry — the same read as metaRefs.
+ */
+export function relationRefs(meta: ItemMeta, relation: PackRelation): string[] {
+  const v = (meta as unknown as Record<string, unknown>)[relation.field];
+  if (v === undefined || v === null) return [];
+  const entries = Array.isArray(v) ? v : [v];
+  if (!relation.match) return entries.map(edgeRef);
+  return entries.filter((e) => edgeMatch(e, relation.match!)).map(edgeRef);
+}
+
+/** An edge object belongs to a match relation when every match key equals its instance field value. */
+function edgeMatch(v: unknown, match: Record<string, unknown>): boolean {
+  return (
+    v !== null &&
+    typeof v === "object" &&
+    Object.entries(match).every(([k, val]) => (v as Record<string, unknown>)[k] === val)
+  );
+}
