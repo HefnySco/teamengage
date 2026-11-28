@@ -166,8 +166,10 @@ export class PlansStore {
   }
 
   /**
-   * TE-0285 (T1): hand the calling session its queued messages — every
-   * queued record whose item the session currently holds — and mark them
+   * TE-0285 (T1): hand the calling session its messages — every queued
+   * record whose item the session currently holds, and every delivered
+   * record whose delivered_to session lost the claim (delivery follows the
+   * live claim, so the new holder picks it up again) — and mark them
    * delivered with the caller's `via`. One mail-file append per record,
    * one event, one commit.
    */
@@ -182,7 +184,8 @@ export class PlansStore {
       const now = new Date().toISOString();
       const out: Message[] = [];
       for (const m of await this.mail.list()) {
-        if (m.state !== "queued" || !held.has(m.item)) continue;
+        const staleDelivery = m.state === "delivered" && m.delivered_to !== session.id;
+        if ((m.state !== "queued" && !staleDelivery) || !held.has(m.item)) continue;
         const d = await this.mail.update(m.id, {
           state: "delivered",
           delivered_via: via,
@@ -210,8 +213,10 @@ export class PlansStore {
   }
 
   /**
-   * TE-0285 (T1): the target session answers a delivered message. Only the
-   * session the message was delivered to may ack it.
+   * TE-0285 (T1): the target session answers a delivered message. The
+   * session the message was delivered to may ack it — and so may the item's
+   * current holder, because a delivered record can outlive the session that
+   * picked it up (delivery follows the live claim).
    */
   ackMessage(mid: string, session: Session, reply: string): Promise<Message> {
     return this.enqueue(async () => {
@@ -221,7 +226,9 @@ export class PlansStore {
       if (cur.state === "queued") {
         throw new ValidationError(`message ${mid} was never delivered to a session`);
       }
-      if (cur.delivered_to !== session.id) {
+      const claim = this.index.claims.get(cur.item);
+      const isCurrentHolder = claim?.holder === session.id && !claim.conflicted;
+      if (cur.delivered_to !== session.id && !isCurrentHolder) {
         throw new ForbiddenError(`message ${mid} was delivered to ${cur.delivered_to} — only that session answers it`);
       }
       if (cur.state === "acked") return cur; // idempotent re-ack

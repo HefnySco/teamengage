@@ -49,10 +49,12 @@ beforeAll(async () => {
     item("WS-0010", "ready", "question:\n  text: widen?\n  options: [yes, no]\n  asked_by: x\n  asked_at: 2026-10-10T00:00:00Z\n"),
   );
   writeFileSync(join(plans, "items", "WS", "WS-0011.md"), item("WS-0011"));
-  // TE-0285 mail fixtures — 0020 claimed+spoken to, 0021 unclaimed at tell time
+  // TE-0285 mail fixtures — 0020 claimed+spoken to, 0021 unclaimed at tell time,
+  // 0023 handed over while a delivered message is still open
   writeFileSync(join(plans, "items", "WS", "WS-0020.md"), item("WS-0020", "ready"));
   writeFileSync(join(plans, "items", "WS", "WS-0021.md"), item("WS-0021", "ready"));
   writeFileSync(join(plans, "items", "WS", "WS-0022.md"), item("WS-0022", "ready"));
+  writeFileSync(join(plans, "items", "WS", "WS-0023.md"), item("WS-0023", "ready"));
   execFileSync("git", ["add", "-A"], { cwd: plans });
   execFileSync("git", ["commit", "-m", "init"], { cwd: plans });
 
@@ -102,6 +104,7 @@ describe("REST API (DM-0005)", () => {
       "WS-0020",
       "WS-0021",
       "WS-0022",
+      "WS-0023",
     ]);
   });
 
@@ -3660,5 +3663,34 @@ describe("mail — the human tells a running agent, the agent acks (TE-0285)", (
       await tell("WS-0021", { text: "stop after this step", priority: "normal" })
     ).json()) as { priority: string };
     expect(forced.priority).toBe("normal");
+  });
+
+  it("a delivered message outlives its session — the next holder can ack it and open mail is redelivered", async () => {
+    const t1 = await agent("mail-first");
+    expect((await acall("POST", "/claim/WS-0023", t1)).status).toBe(200);
+    const m1 = (await (await tell("WS-0023", { text: "first ping" })).json()) as { id: string };
+    const m2 = (await (await tell("WS-0023", { text: "second ping" })).json()) as { id: string };
+    expect(await (await acall("GET", "/mail?via=reply", t1)).text()).toContain(m1.id);
+
+    // the first holder lets go without answering — the messages must not strand
+    expect((await acall("POST", "/release/WS-0023", t1, { note: "moving on" })).status).toBe(200);
+    const t2 = await agent("mail-second");
+    expect((await acall("POST", "/claim/WS-0023", t2)).status).toBe(200);
+
+    // the current holder answers a delivered record even before polling mail
+    expect((await acall("POST", `/ack/${m1.id}`, t2, { reply: "took over" })).status).toBe(200);
+
+    // and the still-open message is handed to the new holder on the next poll
+    const mail = await acall("GET", "/mail?via=reply", t2);
+    expect(await mail.text()).toContain(m2.id);
+    const holder = await holderOf("WS-0023");
+    const brief = await briefOf("WS-0023");
+    expect(brief.messages.find((x) => x.id === m2.id)).toMatchObject({
+      state: "delivered",
+      delivered_to: holder,
+    });
+    // once redelivered to this session a later poll is quiet, and its ack lands
+    expect(await (await acall("GET", "/mail", t2)).text()).toContain("no mail");
+    expect((await acall("POST", `/ack/${m2.id}`, t2, { reply: "done" })).status).toBe(200);
   });
 });

@@ -8,9 +8,12 @@ import { z } from "zod";
  * human writes a message to an item's holder, the agent answers with an ack.
  * Messages live in the per-machine store beside the event log —
  * `messages/<machine>.jsonl`, append-only, each line a full record: a state
- * change is a new line with the same id, the last line wins. Every machine
+ * change is a new line with the same id, the newer record wins. Every machine
  * writes only its own file, so sync merges never conflict; reads fold every
- * machine's stream together so the human sees the whole conversation.
+ * machine's stream together so the human sees the whole conversation. File
+ * order says nothing about recency — a create line on one machine and a
+ * delivered line on another merge by state rank and timestamp, never by
+ * which file was read last.
  *
  * Delivery resolves at read time to the item's CURRENT holder: a message to
  * an item with no live holder stays queued until the next claim, whoever
@@ -44,18 +47,35 @@ export const Message = z
     /** 'human', or 'relayed by <session> for the human' */
     from: z.string().min(1),
     sent_at: z.string(),
-    /** the machine that wrote the record */
+    /** the machine that wrote this line — a state change names its writer, not the creator */
     machine: z.string(),
     state: z.enum(["queued", "delivered", "acked"]),
     delivered_via: MailVia.optional(),
     delivered_at: z.string().optional(),
-    /** the session that picked the message up — the only session allowed to ack */
+    /** the session that picked the message up — it, or the item's current holder, may ack */
     delivered_to: z.string().optional(),
     ack_text: z.string().optional(),
     acked_at: z.string().optional(),
   })
   .passthrough();
 export type Message = z.infer<typeof Message>;
+
+/** queued < delivered < acked — the state only moves forward, so rank orders lines written on different machines without trusting their clocks. */
+const STATE_RANK: Record<Message["state"], number> = { queued: 0, delivered: 1, acked: 2 };
+
+/**
+ * Which of two lines for one id is newer: the further state wins, then the
+ * later of that state's own timestamp (redelivery rewrites delivered_*). A
+ * tie keeps the first line read — file order is deterministic, recency is
+ * what decides.
+ */
+function newerLine(a: Message, b: Message): number {
+  const rank = STATE_RANK[a.state] - STATE_RANK[b.state];
+  if (rank !== 0) return rank;
+  return (a.acked_at ?? a.delivered_at ?? a.sent_at).localeCompare(
+    b.acked_at ?? b.delivered_at ?? b.sent_at,
+  );
+}
 
 export class MailStore {
   constructor(
@@ -88,7 +108,7 @@ export class MailStore {
     }
   }
 
-  /** Every machine's stream folded by id — the last line for an id wins. */
+  /** Every machine's stream folded by id — the newer record for an id wins, not the last line read. */
   async list(item?: string): Promise<Message[]> {
     const byId = new Map<string, Message>();
     if (existsSync(this.dir())) {
@@ -98,7 +118,8 @@ export class MailStore {
           if (!line.trim()) continue;
           try {
             const m = Message.parse(JSON.parse(line));
-            byId.set(m.id, m);
+            const prev = byId.get(m.id);
+            if (!prev || newerLine(m, prev) > 0) byId.set(m.id, m);
           } catch {
             /* a truncated trailing line — skip it */
           }
@@ -152,7 +173,7 @@ export class MailStore {
   async update(id: string, patch: Partial<Message>): Promise<Message | undefined> {
     const cur = await this.get(id);
     if (!cur) return undefined;
-    const next = { ...cur, ...patch, id: cur.id, machine: cur.machine };
+    const next = { ...cur, ...patch, id: cur.id, machine: this.machine };
     await this.append(next);
     return next;
   }
