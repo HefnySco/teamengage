@@ -45,7 +45,12 @@ async function spawnAgent(): Promise<Agent> {
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [shimBundle],
-    env: { ...(process.env as Record<string, string>), TEAMENGAGE_HOME: home },
+    env: {
+      ...(process.env as Record<string, string>),
+      TEAMENGAGE_HOME: home,
+      // the bundle sits outside src/, so the pack's relative candidates miss — point at it directly
+      TE_PACK_PATH: join(repo, "src", "packs", "teamengage", "pack.yaml"),
+    },
     stderr: "ignore",
   });
   const client = new Client({ name: "ide", version: "0.0.1" });
@@ -69,7 +74,7 @@ const holderOf = (id: string) => ctx.workspaces.get("ws")!.store.idx.claims.get(
 
 beforeAll(async () => {
   // bundle the current shim source — never trust a possibly stale dist/
-  shimBundle = join(repo, "node_modules", ".cache", "te-test", `shim-${process.pid}.mjs`);
+  shimBundle = join(repo, "node_modules", ".cache", `shim-${process.pid}.mjs`);
   await build({
     entryPoints: [join(repo, "src", "mcp", "shim", "shim.ts")],
     outfile: shimBundle,
