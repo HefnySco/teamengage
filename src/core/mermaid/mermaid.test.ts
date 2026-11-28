@@ -81,8 +81,8 @@ describe("renderMermaid", () => {
     expect(out).toContain('GL_0007["💡 GL-0007'); // idea
     expect(out).toContain('GL_0008["💬 GL-0008'); // discussion
     expect(out).toContain('GL_0009["✨ GL-0009'); // feature
-    expect(out).toContain('GL_0006["🐛 GL-0006'); // type bug
-    expect(out).toContain('GL_0010["🐛 GL-0010'); // task tagged #bug
+    expect(out).toContain('GL_0006["🐞 GL-0006'); // type bug
+    expect(out).toContain('GL_0010["🐞 GL-0010'); // task tagged #bug
     // /api/graph returns this map so the web tooltip can name the kind
     expect(kinds).toMatchObject({
       "TE-0001": "plan",

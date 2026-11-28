@@ -39,14 +39,14 @@ export function itemKind(it: IndexedItem): ItemKind {
 
 // the compact marker each node's label opens with — matches the
 // ItemKindIcon glyph: 📄 DocIcon, 📋 PlanIcon, 💡 BulbIcon,
-// 💬 ChatIcon, ✨ StarsIcon, 🐛 BugIcon
+// 💬 ChatIcon, ✨ StarsIcon, 🐞 BugIcon
 export const KIND_MARK: Record<ItemKind, string> = {
   task: "📄",
   plan: "📋",
   idea: "💡",
   discuss: "💬",
   feature: "✨",
-  bug: "🐛",
+  bug: "🐞",
 };
 
 const CLASS_FOR: Record<string, string> = {
