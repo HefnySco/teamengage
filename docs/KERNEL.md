@@ -80,6 +80,218 @@ kernel would need. The ops model is not part of the kernel — the pack is
 a description of it, so `src/core/ops/` stays pack-flavoured code outside
 the guarded folders for now.
 
+## The relation layer — instance fields, cardinality and access control (TE-0283 / C4)
+
+The C1 gap list (`docs/OPS-PACK-FIT.md`) names what the SE-0073 relation
+model needs next. This section is the design; each build task it maps to
+is a draft under TE-0279 for the human to approve.
+
+Two decisions bound the design (the phase-C human decision on TE-0283):
+no Job layer and no node-processes-node layer in the kernel — work is any
+claimable type, an execution is a claim (a lease) plus the actor session
+and run records, containers group work, sources feed plans. The ops job
+stays an ops-pack type; a run-of-a-template concept enters the kernel
+only when a third pack needs the same shape (TE-0163).
+
+### Instance fields — data on an edge, not on a node
+
+A relation today stores bare refs in a declared field (`kind: ref` or
+`items: ref`). `instance_fields` puts typed data on the edge itself:
+
+```yaml
+- id: instance_of
+  field: playbook
+  to: [playbook]
+  instance_fields:
+    sha256: {kind: string, pin: sha256}
+```
+
+Storage: a ref-carrying field stores edge objects `{to: <ref>, …}`
+instead of bare refs — `{to: PB-0007, sha256: "a1b2…"}`. `to` is the
+fixed ref key (kernel vocabulary); `metaRefs()` resolves the `to` of each
+object, so every existing consumer — `blocks`, `rolls_up`, `pauses`,
+`acyclic`, `child` — reads edge objects unchanged.
+
+Kernel rules:
+
+- `pin: <field>` copies the named field off the target node at edge write
+  time and never rewrites it — a fixed version on the edge. Drift is the
+  pin vs the target's current value, and gates read it (the ops pack's
+  `OPS_PLAYBOOK_CHANGED` is exactly that comparison).
+- An instance field without `pin` is written by the actor with the edge
+  (a lease's `session`, a machine edge's `note`).
+- A scalar field holds one edge object; a list field holds one per ref,
+  in stored order.
+
+### New relation properties
+
+**`ordered`** — the field's list order is relation data:
+
+```yaml
+- id: has_steps
+  field: steps
+  to: [step]
+  child: container
+  ordered: true
+```
+
+The kernel preserves the stored order verbatim — never sorts, never
+dedupes; `metaRefs` returns it in order. The walk direction is the
+consumer's: forward is the execution order (the job cursor), reverse is
+the rollback order. Without `ordered`, list order carries no meaning
+(today's behavior).
+
+**`instance_of`** — the edge binds the source to a fixed version of the
+target:
+
+```yaml
+- id: instance_of
+  field: playbook
+  to: [playbook]
+  instance_of: true
+  instance_fields:
+    sha256: {kind: string, pin: sha256}
+```
+
+`instance_of: true` requires exactly one `pin` instance field. The
+kernel captures the pin at edge write; later target writes never touch
+it. The kernel gets only the pin mechanic — no run-of-template concept.
+
+**`lease`** — a stored, state-bound, expiring hold on the target:
+
+```yaml
+- id: locks
+  field: target
+  to: [target]
+  lease:
+    exclusive: true                        # one live lease per target
+    held_by: [running, waiting, failed]    # source statuses that keep it
+    expires: {field: lease_ttl}            # optional: ts + holder field ends it
+    paths: "ops/locks/{target}.yaml"       # the lease record's path template
+```
+
+A lease is its own file-per-key record at `paths` (`{target}` expands to
+the ref id), carrying `{target, holder, machine, session, ts, unsynced?}`
+— the record layout belongs to the storage contract, not the pack.
+Kernel rules:
+
+- A lease is **live** while its record exists, the holder node sits on a
+  `held_by` status, and `expires` has not passed.
+- `exclusive: true` refuses a second lease write on a target that has a
+  live lease (`OPS_TARGET_BUSY`).
+- The holder leaving `held_by` releases the lease (record deleted);
+  `expires` frees a stale one — the Clock evaluates it.
+- `unsynced` marks a lease taken while the plans remote was unreachable —
+  the same fetch-before pattern claims use.
+- `lease` ≠ `allocates`: `allocates` derives capacity consumption from
+  live claims and stores no record; a lease is a stored record bound to
+  the source node's own status, exclusive or expiring, at its own path.
+
+**Typed refs (`match`)** — several relations may share one object-list
+field, picked by a discriminator instance field:
+
+```yaml
+- id: deploys_to
+  field: edges
+  to: [machine]
+  match: {kind: deploy}
+  instance_fields:
+    kind: {kind: enum, values: [deploy, sync, shadow_of, talks_to]}
+    repo: {kind: string}
+    note: {kind: string}
+```
+
+`match: {<instance-field>: <value>}` selects which edge objects in the
+field belong to the relation. The unfiltered `metaRefs(field)` still
+returns every object's ref; the relation-scoped read returns only the
+matching ones — a machine's `edges` list holds deploy, sync, shadow_of
+and talks_to edges as four declared relations over one stored field.
+
+### Cardinality
+
+```yaml
+- id: locks
+  field: target
+  to: [target]
+  cardinality: {min: 1, max: 1}    # source end — the field's ref count
+  to_cardinality: {max: 1}         # target end — edges landing on one node
+```
+
+- Source end `min`/`max` bounds the ref count the field carries. `max` is
+  checked at write time — a write past max is refused. `min` is checked
+  at the phase entry to `ready` — a node cannot leave draft without its
+  required edges — and on every field write after that.
+- Target end `to_cardinality.max` bounds how many nodes may hold an edge
+  to one target at once, checked at write time on the writer. `max: 1` is
+  the static exclusivity rule — distinct from `lease.exclusive`, which
+  counts live leases, and from `allocates`, which counts claim slots.
+- A violation that arrives through sync (a merge producing two edges on
+  an exclusive target) is a plan-graph validation finding, never a
+  silent rewrite.
+
+### Access control
+
+```yaml
+- id: locks
+  field: target
+  to: [target]
+  access: {write: agent_or_human, remove: daemon}
+```
+
+`access` puts an actor gate on the edge, drawn from the same `GATES`
+vocabulary transitions use: a field write that adds a ref through the
+relation must pass `access.write`; a write that drops one must pass
+`access.remove` (default: the write gate). Gates evaluate against the
+same actor context as transition gates — `holder*` gates read the node's
+claim. Kernel-driven edge removal — a lease release on a terminal
+status, a claim end freeing an allocation — needs no actor.
+
+### Cross-pack relations
+
+A node in one pack may name a `to` type in another pack — `pack:type`
+(the phase-C decision's case: a strategy objective or a company branch, a
+container, is served by teamengage work):
+
+```yaml
+# in a strategy pack, not the ops pack
+- id: served_by
+  field: served_by
+  to: [teamengage:epic, teamengage:task]
+  rolls_up: true
+  access: {write: agent_or_human}
+```
+
+- A bare `to` type resolves in the pack's own type list (today's rule).
+  A `pack:type` resolves against another pack loaded in the same
+  workspace — the loader gains a pack-registry step: single-pack
+  validation stays local, cross-pack `to` checks run at registry
+  validation.
+- The stored ref is a plain node id (or `ws:ID` cross-workspace, the
+  existing `ITEM_REF_RE`). Resolution is id-keyed in the shared node
+  index; a `pack:type` target checks the resolved node's pack name and
+  type.
+- `rolls_up` works across packs the same as within one: the container's
+  derived state aggregates the serving nodes' phases — the objective
+  shows progress from the work under it, and the reading pack needs no
+  code from the serving pack.
+- `cardinality`, `to_cardinality` and `access` apply unchanged.
+
+### Gap map
+
+Every C1 gap id and the design item that closes it — or why it stays out
+of this epic:
+
+| Gap | Design item |
+|---|---|
+| `gap-ordered` | `ordered` |
+| `gap-instance-of` | `instance_of` + the `pin` instance field |
+| `gap-lease` | `lease` (`exclusive`, `held_by`, `expires`, `paths`) |
+| `gap-typed-refs` | edge objects + the `match` discriminator |
+| `gap-observed` | out of scope — observed state is a node state kind, not a relation property; it belongs to the observed-state design line (the C2 spike's `local` mark covers its storage half) |
+| `gap-clock` | `lease.expires` lands the syntax here, but the Clock primitive — time as a gate input — is its own design item, together with observed state |
+| `gap-conditions` | out of scope — pack-declared conditions on node fields are transition gate inputs, not relation properties |
+| `gap-per-type-fields` | partially covered — `instance_fields` types the edge data; per-type node field sets are a field-model change, not a relation one |
+
 ## Still hard-coded (known residual surfaces)
 
 Each allowed literal sits in `kernel-guard.test.ts`'s `ALLOW` map with a

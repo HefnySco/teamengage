@@ -91,3 +91,20 @@ Verdict: the ops model does not fit the pack form with no special code —
   (pack-declared conditions on node fields)
 - **field model (2):** `gap-typed-refs` (kind-tagged refs inside object
   lists), `gap-per-type-fields` (typed field sets per node type)
+
+## C4 design map (TE-0283)
+
+The C4 design (`docs/KERNEL.md`, "The relation layer") names the
+construct that closes each gap — or why it stays out of the relation
+epic:
+
+| Gap | C4 design item |
+|---|---|
+| `gap-ordered` | `ordered` relation property — the field's list order is relation data; rollback walks it in reverse |
+| `gap-instance-of` | `instance_of` + `pin` instance field — the edge stores the target's field value at write time, never updated |
+| `gap-lease` | `lease` (`exclusive`, `held_by`, `expires`, `paths`) — a stored record keyed on the source's live statuses |
+| `gap-typed-refs` | edge objects (`{to, …}`) + `match` discriminator — several relations over one object-list field |
+| `gap-observed` | out of the C4 scope — a node state kind, not a relation property; belongs to the observed-state design line (the C2 spike's `local` field mark covers its storage half) |
+| `gap-clock` | `lease.expires` lands the syntax; the Clock primitive — time as a gate input — is its own design item |
+| `gap-conditions` | out of the C4 scope — pack-declared conditions on node fields are transition gate inputs, not relation properties; the C4 `access` gates cover who writes an edge, not when a transition may fire |
+| `gap-per-type-fields` | partially covered — `instance_fields` types the data on an edge; per-type node field sets are a field-model change outside the relation epic |
