@@ -120,6 +120,7 @@ peer_answer_after: 30m # a peer question unanswered this long becomes the human'
 brief_inherit_lines: 60 # brief: per-block cap on inherited text — parent plan, relates sources (§4)
 lessons_max: 25 # cap on the bullet lines in each lessons/<domain>.md — over it the inbox asks which to drop
 extra_touches_max: 2 # most files outside Touches a submit may declare — they show as 'outside scope'
+message_resume_after: 10m # a normal message undelivered this long on a dispatched item stops and resumes the child (§16)
 dispatch: # unset = off: the daemon starts per-item agent runs when matched work exists (§5)
   enabled: false            # the human turns it on: te dispatch on (agents get FORBIDDEN)
   max_issues: 2             # active local issues (dispatches + live local in_progress claims)
@@ -610,6 +611,15 @@ done     = terminal, but ──to_draft──▶ draft reopens it (done-by-mista
   clears the in-memory tried/fix/failure counters so a repaired item retries
   clean. The team page puts pause/resume beside the toggle and
   block/unblock/reset on matched candidates.
+  Each child's agent-CLI conversation id is recorded on the running entry,
+  in `te dispatch status` and in its run log — devin ids come from
+  `devin list` in the session's directory, everything else from a
+  `session_id` line in the child's output (claude `--output-format
+  stream-json` prints one). The id feeds the urgent-mail resume path: a
+  `coder_resume_command` / `reviewer_resume_command` under `run:` in
+  `~/.teamengage/machine.yaml` (e.g. `devin -r {conversation} -p
+  --permission-mode dangerous --`) restarts a stopped child inside its own
+  conversation so the agent keeps its work (§16).
 - `peer_answer_after` (workspace.yaml, default `30m`) is how long a
   `to: "peer"` question waits for a peer before the daemon turns it into a
   normal human question: the item moves to `waiting` and shows in the
@@ -1359,11 +1369,14 @@ The record:
 | `delivered_via`  | `hook` \| `reply` \| `resume` — how the agent got it                    |
 | `delivered_at` / `delivered_to` | when and to which session it was handed           |
 | `ack_text` / `acked_at`        | the agent's answer and its timestamp              |
+| `delivery_problem` / `flagged_at` | why a queued message could not be delivered — 'cannot deliver now — <reason>' and when the flag was written |
 
 Storage mirrors the event log: an append-only per-machine stream
 `messages/<machine>.jsonl` under the plans repo. Each line is a full
-record; a state change is a new line with the same id — the last line
-wins. Every machine writes only its own file, so sync merges never
+record; a state change is a new line with the same id — the further
+state wins, then the later of that state's own timestamp (a
+`delivery_problem` flag stamps `flagged_at` so it beats the send line).
+Every machine writes only its own file, so sync merges never
 conflict; reads fold every machine's stream together.
 
 Rules:
@@ -1381,3 +1394,27 @@ Rules:
 - A message on an item with no holder stays `queued` and goes to the next
   session that claims the item — delivery resolves at read time to the
   current holder.
+
+Path 3 — stop and resume for urgent mail (TE-0289): while a dispatched
+child runs, the daemon cannot push words into it and a `via=reply`
+delivery waits for the child's next call. So on every dispatch sweep an
+**urgent** queued message — or a **normal** one still queued after
+`message_resume_after` (workspace.yaml, default `10m`) — to an item with
+a running child takes the stop-and-resume path:
+
+- With a `coder_resume_command` / `reviewer_resume_command` (machine.yaml
+  `run:`, `{conversation}` replaced by the recorded id) and a known
+  conversation id, the dispatcher stops the child's marked process tree —
+  claim, session and `TE_SESSION` token are kept and the stop counts no
+  attempt — waits for the tree to die (resume CLIs refuse to start while
+  the old run holds the session lock, up to 10s), then spawns the resume
+  command with the same token and the messages as `TE_PROMPT`. The prompt
+  names each `M-NN` and the `ack` curl so the resumed session answers
+  first, then continues its work. Each message lands `delivered` with
+  `delivered_via: resume` (`dispatch_resume` event).
+- Without a resume command or a conversation id the child is left alone
+  and the message gets `delivery_problem: 'cannot deliver now — <reason>'`
+  (`mail_blocked` event); it stays queued — a later reply delivery or a
+  fixed config still delivers it, and delivery clears the flag.
+- An `urgent` tell on a dispatched item kicks the sweep at once rather
+  than waiting for the next tick.

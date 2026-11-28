@@ -1,5 +1,7 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { promisify } from "node:util";
 import {
+  appendFileSync,
   closeSync,
   createWriteStream,
   existsSync,
@@ -10,6 +12,7 @@ import {
   readSync,
   realpathSync,
   statSync,
+  type WriteStream,
 } from "node:fs";
 import { basename, isAbsolute, join, relative } from "node:path";
 import { pidAlive, type SessionRegistry } from "../sessions/sessions.js";
@@ -17,6 +20,7 @@ import { readDaemonInfo } from "../server/server.js";
 import { writeFileAtomicSync } from "../store/atomic.js";
 import type { Session } from "../../core/model/session.js";
 import { agentTokens } from "../../agent/http.js";
+import type { Message } from "../store/mail.js";
 import type { WorkspaceRuntime } from "../server/context.js";
 import { WorkspaceOps } from "../api/ops.js";
 import { loadMachineConfig } from "../../core/config/config.js";
@@ -49,6 +53,8 @@ export interface RunningDispatch {
   has_log?: boolean;
   /** TE-0229: the log's last non-empty line, capped at 160 chars */
   last_line?: string;
+  /** TE-0289: the agent CLI conversation id — what resume_command's {conversation} fills */
+  conversation?: string;
 }
 
 export interface DispatchUpdate {
@@ -76,6 +82,12 @@ interface ActiveChild extends RunningDispatch {
   sessionId?: string;
   /** TE-0229: the run log this child's stdout/stderr is piped to */
   log?: string;
+  /** TE-0289: the write stream behind `log` — daemon marker lines go through it */
+  logStream?: WriteStream;
+  /** the spawned command — the conversation probe picks the agent's method from it */
+  command?: string;
+  /** TE-0289: tick probes so far — capped so a quiet agent is not polled forever */
+  conversationTries?: number;
   /** TE-0219: item meta.attempts when an orphan was reattached — the reap baseline */
   baselineAttempts?: number;
 }
@@ -94,10 +106,18 @@ interface ResolvedCommands {
   defaultConcurrency: number;
   /** machine.yaml run.exclude_domains — domains this machine never runs (TE-0248) */
   excludeDomains?: string[];
+  /** machine.yaml run.coder_resume_command / reviewer_resume_command (TE-0289) */
+  coderResume?: string;
+  reviewerResume?: string;
 }
 
 const LEGACY_TE_RUN_RE = /(?:^|\s|\/)(?:te|teamengage)\s+run(?:\s|$)/;
 const PROMPT_ARG_TAIL_RE = /(?:^|\s)(?:--|-p|--prompt)\s*$/;
+const execFileAsync = promisify(execFile);
+/** TE-0289: how often a tick probes a child's log/devin for its conversation id */
+const CONVERSATION_PROBE_MAX = 12;
+/** TE-0289: a killed child's tree gets this long to die before the resume spawns */
+const RESUME_KILL_WAIT_MS = 10_000;
 
 export function isLegacyTeRunCommand(command: string): boolean {
   return LEGACY_TE_RUN_RE.test(command.trim());
@@ -265,6 +285,10 @@ export class Dispatcher {
   /** set by the pause lever (TE-0209) — reported through status().why_idle */
   pausedReason?: string;
   private eventLog: Array<{ kind: string; at: string; data: Record<string, unknown> }> = [];
+  /** TE-0289: items whose conversation probe is running */
+  private conversationProbing = new Set<string>();
+  /** TE-0289: items mid stop+resume — the next sweep skips them */
+  private resumeInFlight = new Set<string>();
   private enabled: boolean;
   private maxIssues: number;
   private filter: DispatchFilter;
@@ -520,25 +544,7 @@ export class Dispatcher {
     if (!active) throw new NotFoundError(`no running dispatch for '${id}'`);
     this.children.delete(id);
     if (this.pendingClaim === id) this.pendingClaim = undefined;
-    if (active.child) {
-      active.child.kill();
-    } else if (active.pid > 0) {
-      try {
-        process.kill(active.pid, "SIGTERM");
-      } catch {
-        // already gone — the next reap probe would have caught it
-      }
-    }
-    // TE-0238: kill the whole marked tree — every descendant inherited
-    // TE_ITEM; a survivor would be rediscovered as the agent
-    for (const p of scanProcesses()) {
-      if (p.item !== id || p.pid === process.pid || p.pid === active.pid) continue;
-      try {
-        process.kill(p.pid, "SIGTERM");
-      } catch {
-        // gone mid-sweep — the next discover run would have caught it
-      }
-    }
+    this.killMarkedTree(id, active);
     const ops = new WorkspaceOps(this.wsr, this.sessions, this.wsr.links, this.home);
     const it = ops.index.get(id);
     const canRelease =
@@ -562,6 +568,31 @@ export class Dispatcher {
       if (active.sessionId) this.sessions.disconnect(active.sessionId);
       this.emit("dispatch_stop", { id, pid: active.pid, release });
       this.persistLever("dispatch_stop", release ? "stopped + claim released" : "stopped", id);
+    }
+  }
+
+  /**
+   * Kill the child's whole marked tree (TE-0238): every descendant inherited
+   * TE_ITEM; a survivor would be rediscovered as the agent. Shared by the
+   * per-item stop and the TE-0289 stop-for-resume.
+   */
+  private killMarkedTree(id: string, active: ActiveChild): void {
+    if (active.child) {
+      active.child.kill();
+    } else if (active.pid > 0) {
+      try {
+        process.kill(active.pid, "SIGTERM");
+      } catch {
+        // already gone — the next reap probe would have caught it
+      }
+    }
+    for (const p of scanProcesses()) {
+      if (p.item !== id || p.pid === process.pid || p.pid === active.pid) continue;
+      try {
+        process.kill(p.pid, "SIGTERM");
+      } catch {
+        // gone mid-sweep — the next discover run would have caught it
+      }
     }
   }
 
@@ -621,6 +652,8 @@ export class Dispatcher {
       fixRounds: runCfg.fix_rounds,
       defaultConcurrency: hasRunBlock ? runCfg.concurrency : 2,
       excludeDomains: runCfg.exclude_domains,
+      ...(runCfg.coder_resume_command ? { coderResume: runCfg.coder_resume_command } : {}),
+      ...(runCfg.reviewer_resume_command ? { reviewerResume: runCfg.reviewer_resume_command } : {}),
     };
   }
 
@@ -865,6 +898,7 @@ export class Dispatcher {
         started_at: entry.started_at,
         has_log: log !== undefined,
         last_line: log === undefined ? "" : this.lastLogLine(log),
+        ...(entry.conversation ? { conversation: entry.conversation } : {}),
       };
     });
     const agentsReady = Boolean(resolved.coders.length || resolved.reviewers.length);
@@ -984,6 +1018,15 @@ export class Dispatcher {
   }
 
   tick(): void {
+    // TE-0289: mail delivery runs even while disabled or paused — an urgent
+    // message to a child that is still running is the human's hand
+    for (const entry of this.children.values()) {
+      if (!entry.conversation && (entry.conversationTries ?? 0) < CONVERSATION_PROBE_MAX) {
+        entry.conversationTries = (entry.conversationTries ?? 0) + 1;
+        void this.captureConversation(entry);
+      }
+    }
+    void this.mailSweep();
     if (!this.enabled || this.pausedReason !== undefined) return;
     const resolved = this.resolveCommands();
     if (!resolved.coders.length && !resolved.reviewers.length) return;
@@ -1060,6 +1103,283 @@ export class Dispatcher {
       this.startItem(pick, cmdSpec, startVersion, startAttempts);
       if (pick.mode === "work") break;
     }
+  }
+
+  // ---- TE-0289: mail delivery path 3 — stop and resume for the message --
+
+  /**
+   * Record the child agent's own conversation id on the active entry, in
+   * the run log and on status().running. A `session_id` printed in the log
+   * covers stream-json agents (claude --output-format stream-json); devin
+   * names its sessions through `devin list --format json` run in the
+   * workspace root (TE-0288). Returns the id once known, else undefined.
+   */
+  async captureConversation(entry: ActiveChild): Promise<string | undefined> {
+    if (entry.conversation) return entry.conversation;
+    if (this.conversationProbing.has(entry.id)) return undefined;
+    this.conversationProbing.add(entry.id);
+    try {
+      const found = await this.probeConversation(entry);
+      if (found && this.children.get(entry.id) === entry && !entry.conversation) {
+        entry.conversation = found;
+        try {
+          // the stream keeps write order with the child's output; an adopted
+          // orphan has none — append to the file directly
+          if (entry.logStream) entry.logStream.write(`\n[teamengage] agent conversation: ${found}\n`);
+          else if (entry.log) appendFileSync(entry.log, `\n[teamengage] agent conversation: ${found}\n`);
+        } catch {
+          // a closed stream only loses the marker line — the id still lands
+        }
+        this.emit("dispatch_conversation", { id: entry.id, conversation: found });
+      }
+      return entry.conversation;
+    } finally {
+      this.conversationProbing.delete(entry.id);
+    }
+  }
+
+  private async probeConversation(entry: ActiveChild): Promise<string | undefined> {
+    // the log scan covers stream-json agents — claude prints session_id
+    if (entry.log && existsSync(entry.log)) {
+      try {
+        for (const line of tailLines(entry.log, 100)) {
+          const m = /"session_id"\s*:\s*"([A-Za-z0-9_-]+)"/.exec(line);
+          if (m) return m[1];
+        }
+      } catch {
+        // log unreadable — fall through to the agent probe
+      }
+    }
+    // devin keeps sessions in its own store; `devin list` in the workspace
+    // root names them — the one active since this spawn is the child's
+    if (entry.command && agentName(entry.command).toLowerCase().startsWith("devin")) {
+      return this.devinConversation(entry);
+    }
+    return undefined;
+  }
+
+  private async devinConversation(entry: ActiveChild): Promise<string | undefined> {
+    try {
+      const { stdout } = await execFileAsync("devin", ["list", "--format", "json"], {
+        cwd: this.wsr.ws.root,
+        timeout: 15_000,
+      });
+      const parsed: unknown = JSON.parse(stdout);
+      const rows = Array.isArray(parsed)
+        ? parsed
+        : ((parsed as { sessions?: unknown[] }).sessions ?? []);
+      // only a session touched since the spawn counts — an older devin
+      // session in the same root must never be resumed by mistake
+      const floor = Date.parse(entry.started_at) - 60_000;
+      let bestId: string | undefined;
+      let bestTs = -Infinity;
+      for (const row of rows as Array<Record<string, unknown>>) {
+        const ts = Date.parse(
+          String(
+            row.last_activity_at ?? row.last_activity ?? row.updated_at ?? row.created_at ?? "",
+          ),
+        );
+        if (!Number.isFinite(ts) || ts < floor || ts <= bestTs) continue;
+        bestTs = ts;
+        if (typeof row.id === "string" && row.id) bestId = row.id;
+      }
+      return bestId;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * TE-0289: every queued message that is due for stop+resume — urgent at
+   * once, normal after message_resume_after undelivered — to an item with
+   * a dispatched child. With a resume_command and a recorded conversation
+   * the child is stopped (claim, session and token kept — not an attempt)
+   * and restarted with the message as the prompt; without either the child
+   * keeps running and the message is flagged 'cannot deliver now'.
+   * Called on every tick and kicked by the tell route for urgent mail.
+   */
+  async mailSweep(): Promise<void> {
+    if (this.children.size === 0) return;
+    let messages: Message[];
+    try {
+      messages = await this.wsr.store.mailStore.list();
+    } catch {
+      return; // store not ready — the next tick retries
+    }
+    let resumeAfterMs: number;
+    try {
+      resumeAfterMs = parseDuration(this.wsr.ws.config.message_resume_after);
+    } catch {
+      resumeAfterMs = 10 * 60_000;
+    }
+    const now = Date.now();
+    const due = new Map<string, Message[]>();
+    for (const m of messages) {
+      if (m.state !== "queued" || !this.children.has(m.item)) continue;
+      const age = now - Date.parse(m.sent_at);
+      if (m.priority !== "urgent" && (!Number.isFinite(age) || age < resumeAfterMs)) continue;
+      due.set(m.item, [...(due.get(m.item) ?? []), m]);
+    }
+    if (due.size === 0) return;
+    const resolved = this.resolveCommands();
+    for (const [item, list] of due) {
+      if (this.resumeInFlight.has(item)) continue;
+      const active = this.children.get(item);
+      if (!active) continue;
+      const resumeCommand =
+        active.role === "reviewer" ? resolved.reviewerResume : resolved.coderResume;
+      if (!resumeCommand) {
+        for (const m of list) await this.flagUndeliverable(m, "no resume_command configured");
+        continue;
+      }
+      let conversation = active.conversation;
+      if (!conversation) {
+        // one last probe round before the message is flagged — a slow agent
+        // may not have printed its session id yet
+        const deadline = Date.now() + 5_000;
+        while (!conversation && Date.now() < deadline) {
+          conversation = await this.captureConversation(active);
+          if (!conversation) await new Promise((r) => setTimeout(r, 200));
+        }
+      }
+      if (!conversation) {
+        for (const m of list) await this.flagUndeliverable(m, "no agent conversation id");
+        continue;
+      }
+      this.resumeInFlight.add(item);
+      try {
+        await this.deliverByResume(item, list, active, resumeCommand);
+      } finally {
+        this.resumeInFlight.delete(item);
+      }
+    }
+  }
+
+  /**
+   * Flag a queued message the resume path cannot deliver — the child keeps
+   * running. The record's delivery_problem line is what the human reads;
+   * a later resume still works (delivery replaces the flag).
+   */
+  private async flagUndeliverable(m: Message, why: string): Promise<void> {
+    const note = `cannot deliver now — ${why}`;
+    if (typeof m.delivery_problem === "string" && m.delivery_problem === note) return;
+    try {
+      await this.wsr.store.enqueue(async () => {
+        await this.wsr.store.mailStore.update(m.id, {
+          delivery_problem: note,
+          flagged_at: new Date().toISOString(),
+        } as Partial<Message>);
+        await this.wsr.store.logEvent({
+          ts: new Date().toISOString(),
+          actor: "daemon",
+          item: m.item,
+          action: "mail_blocked",
+          note: `${m.id} ${note}`,
+        });
+      });
+      this.emit("dispatch_mail_blocked", { id: m.item, message: m.id, reason: why });
+    } catch {
+      // store not ready — the next sweep retries
+    }
+  }
+
+  /**
+   * Stop the child and restart it on the role's resume_command with the
+   * queued messages as the prompt. The entry keeps its token, session and
+   * claim — a stop for resume is never an attempt — and each message is
+   * marked delivered via resume so the resumed session may ack it.
+   */
+  private async deliverByResume(
+    item: string,
+    list: Message[],
+    active: ActiveChild,
+    resumeCommand: string,
+  ): Promise<void> {
+    const conversation = active.conversation!;
+    // the killed child's exit handlers go first — its late exit must not
+    // reap the resumed entry or count a failure
+    active.child?.removeAllListeners("exit");
+    active.child?.removeAllListeners("error");
+    const oldPid = active.pid;
+    this.killMarkedTree(item, active);
+    active.child = undefined;
+    // pid 0 makes the reap probe skip the entry while the tree dies —
+    // resume CLIs refuse to start while the old run holds the session lock
+    active.pid = 0;
+    const killDeadline = Date.now() + RESUME_KILL_WAIT_MS;
+    while (Date.now() < killDeadline) {
+      const alive = scanProcesses().some(
+        (p) => p.item === item && p.pid !== process.pid && pidAlive(p.pid),
+      );
+      if (!alive) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    // a stopAll/per-item stop during the wait removed the entry — no resume
+    if (this.children.get(item) !== active) return;
+    active.mode = "resume";
+    active.started_at = new Date().toISOString();
+    const command = resumeCommand.replace(/\{conversation\}/g, conversation);
+    const prompt = this.resumePrompt(list, active);
+    const startAttempts =
+      new WorkspaceOps(this.wsr, this.sessions, this.wsr.links, this.home).index.get(item)?.meta
+        .attempts ?? 0;
+    this.emit("dispatch_resume", { id: item, pid: oldPid, messages: list.map((m) => m.id) });
+    this.spawnChildProcess(
+      { id: item, mode: "resume", reasons: list.map((m) => `mail ${m.id} ${m.priority}`) },
+      active.role,
+      { command, source: "run" },
+      startAttempts,
+      active,
+      active.token,
+      { prompt },
+    );
+    const deliveredAt = new Date().toISOString();
+    try {
+      await this.wsr.store.enqueue(async () => {
+        for (const m of list) {
+          // delivery replaces a 'cannot deliver now' flag — drop both fields
+          await this.wsr.store.mailStore.update(m.id, {
+            state: "delivered",
+            delivered_via: "resume",
+            delivered_at: deliveredAt,
+            delivery_problem: undefined,
+            flagged_at: undefined,
+            ...(active.sessionId ? { delivered_to: active.sessionId } : {}),
+          });
+        }
+        await this.wsr.store.logEvent({
+          ts: deliveredAt,
+          actor: "daemon",
+          item,
+          action: "mail",
+          note: `${list.map((m) => m.id).join(", ")} delivered via resume`,
+        });
+      });
+    } catch {
+      // store not ready — the prompt already delivered it; the record stays queued
+    }
+  }
+
+  /** The prompt the resume command gets: the message plus how to ack it. */
+  private resumePrompt(list: Message[], active: ActiveChild): string {
+    const port =
+      this.preferredPort ?? readDaemonInfo(this.home)?.port ?? (Number(process.env.TE_PORT) || 0);
+    const base = this.baseUrl ?? `http://127.0.0.1:${port}`;
+    const tokenArg = active.token ?? "<your session token>";
+    const lines = list
+      .map((m) => `MESSAGE FROM THE HUMAN (${m.id}, ${m.priority}): ${m.text}`)
+      .join("\n");
+    const acks = list
+      .map(
+        (m) =>
+          `curl -s -X POST ${base}/agent/ack/${m.id} -H "X-TE-Session: ${tokenArg}" -d '{"reply":"..."}'`,
+      )
+      .join(" ; ");
+    return (
+      `${lines}\n` +
+      `You still hold ${active.id} — do not claim it again; send the header "X-TE-Session: ${tokenArg}" on every call. ` +
+      `Answer the message${list.length > 1 ? "s" : ""} now (${acks}), then continue your work on ${active.id}.`
+    );
   }
 
   private async openRemoteSession(
@@ -1215,6 +1535,8 @@ export class Dispatcher {
         sessionId: session.id,
         baselineAttempts: it.meta.attempts ?? 0,
         log: this.latestLogPath(item),
+        // TE-0289: argv[0] is enough for the conversation probe's agent check
+        command: p.cmdline?.split("\0")[0],
       });
       this.emit("dispatch_discover", {
         id: item,
@@ -1299,12 +1621,15 @@ export class Dispatcher {
     startAttempts: number,
     activeEntry: ActiveChild,
     token: string | undefined,
+    opts: { prompt?: string } = {},
   ): void {
     const logDir = join(this.home, "runs", this.wsr.ws.name);
     mkdirSync(logDir, { recursive: true });
     const log = join(logDir, `dispatch-${pick.id}-${pick.mode}-${Date.now()}.log`);
     const out = createWriteStream(log);
     activeEntry.log = log;
+    activeEntry.logStream = out;
+    activeEntry.command = cmdSpec.command;
     // an unhandled stream error (e.g. home removed mid-run) must not crash the daemon
     out.on("error", () => {});
     // baseUrl is the bound port set right after listen; before that use the
@@ -1312,7 +1637,8 @@ export class Dispatcher {
     const port = this.preferredPort ?? readDaemonInfo(this.home)?.port ?? (Number(process.env.TE_PORT) || 0);
     const base = this.baseUrl ?? `http://127.0.0.1:${port}`;
     const name = agentName(cmdSpec.command);
-    const prompt = promptFor(pick.mode, pick.id, name, base, token);
+    // TE-0289: a resume spawn passes the message itself, not the te-work prompt
+    const prompt = opts.prompt ?? promptFor(pick.mode, pick.id, name, base, token);
     const script = buildSpawnScript(cmdSpec.command, cmdSpec.source);
     const { ACP_BACKEND: _acp, AI_AGENT: _ai, ...cleanEnv } = process.env;
 

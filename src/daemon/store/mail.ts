@@ -56,6 +56,10 @@ export const Message = z
     delivered_to: z.string().optional(),
     ack_text: z.string().optional(),
     acked_at: z.string().optional(),
+    /** TE-0289 (T5): why a queued message could not be delivered — 'cannot deliver now — <why>' */
+    delivery_problem: z.string().optional(),
+    /** write time of the delivery_problem line — the fold's tie-break for same-state writes */
+    flagged_at: z.string().optional(),
   })
   .passthrough();
 export type Message = z.infer<typeof Message>;
@@ -65,15 +69,16 @@ const STATE_RANK: Record<Message["state"], number> = { queued: 0, delivered: 1, 
 
 /**
  * Which of two lines for one id is newer: the further state wins, then the
- * later of that state's own timestamp (redelivery rewrites delivered_*). A
- * tie keeps the first line read — file order is deterministic, recency is
+ * later of that state's own timestamp (redelivery rewrites delivered_*;
+ * a delivery_problem flag stamps flagged_at so it beats the send line).
+ * A tie keeps the first line read — file order is deterministic, recency is
  * what decides.
  */
 function newerLine(a: Message, b: Message): number {
   const rank = STATE_RANK[a.state] - STATE_RANK[b.state];
   if (rank !== 0) return rank;
-  return (a.acked_at ?? a.delivered_at ?? a.sent_at).localeCompare(
-    b.acked_at ?? b.delivered_at ?? b.sent_at,
+  return (a.acked_at ?? a.delivered_at ?? a.flagged_at ?? a.sent_at).localeCompare(
+    b.acked_at ?? b.delivered_at ?? b.flagged_at ?? b.sent_at,
   );
 }
 

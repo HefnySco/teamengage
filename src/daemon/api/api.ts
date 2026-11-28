@@ -236,9 +236,16 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
   app.post("/api/items/:id/tell", async (req, reply) => {
     try {
       const { id } = IdParam.parse(req.params);
-      const ops = opsFor(ctx, wsOf(req.query));
+      const wsr = wsrFor(ctx, wsOf(req.query));
+      const ops = new WorkspaceOps(wsr, ctx.sessions, wsr.links, ctx.home);
       const body = TellPost.parse(req.body ?? {});
-      return await ops.tell(id.toUpperCase(), "human", body.text, { priority: body.priority });
+      const r = await ops.tell(id.toUpperCase(), "human", body.text, { priority: body.priority });
+      // TE-0289: an urgent message goes out now — the dispatcher stops and
+      // resumes the child instead of waiting for the next tick
+      if (r.priority === "urgent") {
+        void ctx.dispatchers?.get(wsr.ws.name)?.mailSweep();
+      }
+      return r;
     } catch (e) {
       return sendErr(reply, e);
     }
@@ -454,6 +461,9 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
           state: m.state,
           text: m.text,
           sent_at: m.sent_at,
+          ...(typeof m.delivery_problem === "string"
+            ? { delivery_problem: m.delivery_problem }
+            : {}),
         })),
       }));
     } catch (e) {

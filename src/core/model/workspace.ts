@@ -238,6 +238,13 @@ export const WorkspaceConfig = z
      * question — the daemon's sweep moves the item to waiting (GL-0324).
      */
     peer_answer_after: z.string().default("30m"),
+    /**
+     * TE-0289: a normal message to a dispatched agent left undelivered this
+     * long is delivered by stop+resume — the dispatcher stops the child and
+     * restarts it on the role's resume_command with the message as the
+     * prompt. An urgent message never waits (§16).
+     */
+    message_resume_after: z.string().default("10m"),
     /** daemon-side agent launcher — unset = the daemon starts nothing (GL-0328) */
     dispatch: DispatchConfig.optional(),
     /**
@@ -352,6 +359,16 @@ export const RunConfig = z.object({
   coder: z.string().min(1).optional(),
   /** e.g. `claude -p --model sonnet --permission-mode acceptEdits` — unset: the human reviews */
   reviewer: z.string().min(1).optional(),
+  /**
+   * TE-0289: restart a running coder with a queued message — the dispatcher
+   * stops the child and runs this command with `{conversation}` replaced by
+   * the recorded agent conversation id and the message as the prompt, e.g.
+   * `devin -r {conversation} -p --permission-mode dangerous --`. Unset =
+   * urgent mail stays queued, flagged 'cannot deliver now'.
+   */
+  coder_resume_command: z.string().min(1).optional(),
+  /** TE-0289: the reviewer role's resume_command — same rules as coder_resume_command */
+  reviewer_resume_command: z.string().min(1).optional(),
   /** agents running at once */
   concurrency: z.number().int().min(1).default(1),
   /** times the coder is sent back to fix an `issues` review before the human decides */

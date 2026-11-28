@@ -6,7 +6,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { Dispatcher, isLegacyTeRunCommand, scanProcesses } from "./dispatch.js";
 import { resolveWorkspace, type LoadedWorkspace } from "../../core/config/config.js";
 import { PlansStore } from "../store/store.js";
-import { SessionRegistry } from "../sessions/sessions.js";
+import { SessionRegistry, pidAlive } from "../sessions/sessions.js";
 import { WorkspaceOps } from "../api/ops.js";
 import type { WorkspaceRuntime } from "../server/context.js";
 
@@ -2285,5 +2285,228 @@ describe("resource admission (TE-0273 / B6)", () => {
     await ops.release("WS-0001", holder, "done with rpi5");
     await ops.claim("WS-0002", second);
     expect(ops.index.get("RS-0001")!.allocations).toEqual(["WS-0002"]);
+  });
+});
+
+describe("urgent mail stops and resumes a dispatched child (TE-0289)", () => {
+  /**
+   * A real daemon + two bash fakes: agent.sh prints a stream-json session_id,
+   * claims in work mode and sleeps; resume.sh records the resume env, acks
+   * every M-NN its prompt names and sleeps. machine.yaml carries the
+   * coder_resume_command — the rest mirrors the e2e takeover test.
+   */
+  const startMailFixture = async (opts: {
+    resume?: boolean;
+    wsExtra?: string;
+  }) => {
+    const { startDaemon } = await import("../server/server.js");
+    const { registerAgentRoutes } = await import("../../agent/http.js");
+    const { EventBus } = await import("../api/events.js");
+
+    const serverHome = mkdtempSync(join(tmpdir(), "te-dispatch-mail-"));
+    const outFile = join(serverHome, "agent.out");
+    const resumeFile = join(serverHome, "resume.out");
+    const agentScript = join(serverHome, "agent.sh");
+    const resumeScript = join(serverHome, "resume.sh");
+    writeFileSync(
+      agentScript,
+      [
+        "#!/usr/bin/env bash",
+        "set -euo pipefail",
+        'BASE="$1"',
+        'OUT="$2"',
+        "echo '{\"session_id\":\"conv-test-1\"}'",
+        '{ echo "mode=$TE_MODE"; echo "token=$TE_SESSION"; } >> "$OUT"',
+        'if [ "$TE_MODE" = "work" ]; then',
+        '  curl -sf -X POST "$BASE/agent/claim/$TE_ITEM" -H "X-TE-Session: $TE_SESSION" >/dev/null',
+        "fi",
+        '# the claim reply may still ride a mail delivery — mark it done so a',
+        "# tell after this line always lands on a quiet session",
+        'echo "claim_done" >> "$OUT"',
+        "exec sleep 60",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    writeFileSync(
+      resumeScript,
+      [
+        "#!/usr/bin/env bash",
+        "set -euo pipefail",
+        'BASE="$1"',
+        'OUT="$2"',
+        'CONV="$3"',
+        '{ echo "mode=$TE_MODE"; echo "token=$TE_SESSION"; echo "conversation=$CONV";',
+        '  echo "prompt=$TE_PROMPT"; } >> "$OUT"',
+        'for mid in $(printf \'%s\' "$TE_PROMPT" | grep -o \'M-[0-9]*\' | sort -u); do',
+        '  curl -sf -X POST "$BASE/agent/ack/$mid" -H "X-TE-Session: $TE_SESSION" -d \'{"reply":"resumed and acked"}\' || true',
+        "done",
+        "exec sleep 60",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 2\n${opts.wsExtra ?? ""}`,
+      [{ id: "WS-0001", status: "ready" }],
+    );
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const ctx = {
+      home: serverHome,
+      machine: "test",
+      workspaces: new Map([["ws", wsr]]),
+      sessions,
+      bus: new EventBus(),
+      dispatchers: new Map(),
+    };
+    const handle = await startDaemon({
+      home: serverHome,
+      port: 0,
+      health: () => ({ machine: "test", workspaces: ["ws"] }),
+      register: async (app) => {
+        registerAgentRoutes(app, ctx);
+      },
+    });
+    if (opts.resume) {
+      mkdirSync(join(home, ".teamengage"), { recursive: true });
+      writeFileSync(
+        join(home, ".teamengage", "machine.yaml"),
+        `name: test\nrun:\n  coder_resume_command: "${resumeScript} ${handle.url} ${resumeFile} {conversation} #"\n`,
+      );
+    }
+    wsr.ws.config.dispatch = {
+      enabled: true,
+      max_issues: 2,
+      filter: "*",
+      agents: [{ role: "coder", command: `${agentScript} ${handle.url} ${outFile} #` }],
+    };
+    const waitFile = async (path: string, needle: string) => {
+      const deadline = Date.now() + 8000;
+      for (;;) {
+        try {
+          if (readFileSync(path, "utf8").includes(needle)) return;
+        } catch {
+          /* not written yet */
+        }
+        if (Date.now() > deadline) return;
+        await sleep(50);
+      }
+    };
+    const d = dispatcher(wsr);
+    d.setBaseUrl(handle.url);
+    d.tick();
+    await untilEvent("dispatch_start", 1);
+    const waitClaim = async () => {
+      const deadline = Date.now() + 8000;
+      while (ops.index.get("WS-0001")?.claim == null && Date.now() < deadline) await sleep(40);
+    };
+    await waitClaim();
+    // and until its reply is fully sent — the reply may carry the next mail
+    // block, so a tell must land only after every /agent call has finished
+    await waitFile(outFile, "claim_done");
+    const cleanup = async () => {
+      d.stopAll();
+      await handle.close();
+      for (const proc of scanProcesses()) {
+        if (proc.item !== "WS-0001" || proc.pid === process.pid) continue;
+        try {
+          process.kill(proc.pid, "SIGKILL");
+        } catch {
+          /* already gone */
+        }
+      }
+      rmSync(serverHome, { recursive: true, force: true });
+    };
+    return { wsr, ops, d, handle, serverHome, outFile, resumeFile, waitFile, cleanup };
+  };
+
+  it("an urgent message with a resume_command stops the child and starts the resume command with the message and the same TE_SESSION", async () => {
+    const fx = await startMailFixture({ resume: true });
+    try {
+      const before = fx.d.status().running[0];
+      const workToken = /token=(\S+)/.exec(readFileSync(fx.outFile, "utf8"))?.[1];
+      expect(workToken).toBeTruthy();
+
+      const msg = await fx.ops.tell("WS-0001", "human", "hold the deploy", {
+        priority: "urgent",
+      });
+      await fx.d.mailSweep();
+      await fx.waitFile(fx.resumeFile, "mode=resume");
+
+      const resumed = fx.d.status().running[0];
+      expect(resumed.mode).toBe("resume");
+      expect(resumed.pid).not.toBe(before.pid);
+      expect(pidAlive(before.pid)).toBe(false);
+      const out = readFileSync(fx.resumeFile, "utf8");
+      expect(out).toContain(`token=${workToken}`);
+      expect(out).toContain("conversation=conv-test-1");
+      expect(out).toContain("hold the deploy");
+      expect(out).toContain(msg.id);
+      const stored = await fx.wsr.store.mailStore.get(msg.id);
+      // delivered via resume — the fake's ack may already have moved it on
+      expect(stored?.delivered_via).toBe("resume");
+      expect(stored?.state).not.toBe("queued");
+    } finally {
+      await fx.cleanup();
+    }
+  });
+
+  it("the claim stays and attempts do not change after a resume stop", async () => {
+    const fx = await startMailFixture({ resume: true });
+    try {
+      const claimBefore = fx.ops.index.get("WS-0001")!.claim!;
+      const attemptsBefore = fx.ops.index.get("WS-0001")!.meta.attempts ?? 0;
+
+      await fx.ops.tell("WS-0001", "human", "hold the deploy", { priority: "urgent" });
+      await fx.d.mailSweep();
+      await fx.waitFile(fx.resumeFile, "mode=resume");
+
+      const after = fx.ops.index.get("WS-0001")!;
+      expect(after.claim?.holder).toBe(claimBefore.holder);
+      expect(after.meta.attempts ?? 0).toBe(attemptsBefore);
+      expect(after.meta.status).toBe("in_progress");
+      expect(after.meta.dispatch_blocked).toBeUndefined();
+    } finally {
+      await fx.cleanup();
+    }
+  });
+
+  it("a normal message undelivered past message_resume_after triggers the same resume", async () => {
+    const fx = await startMailFixture({ resume: true, wsExtra: `message_resume_after: "1ms"\n` });
+    try {
+      const msg = await fx.ops.tell("WS-0001", "human", "check the logs when free", {
+        priority: "normal",
+      });
+      await sleep(50); // let the message age past the 1ms config
+      await fx.d.mailSweep();
+      await fx.waitFile(fx.resumeFile, "mode=resume");
+
+      const stored = await fx.wsr.store.mailStore.get(msg.id);
+      expect(stored?.delivered_via).toBe("resume");
+      expect(stored?.state).not.toBe("queued");
+      expect(readFileSync(fx.resumeFile, "utf8")).toContain("check the logs when free");
+    } finally {
+      await fx.cleanup();
+    }
+  });
+
+  it("with no resume_command the child keeps running and the message shows cannot deliver now", async () => {
+    const fx = await startMailFixture({ resume: false });
+    try {
+      const before = fx.d.status().running[0];
+      const msg = await fx.ops.tell("WS-0001", "human", "stop now", { priority: "urgent" });
+      await fx.d.mailSweep();
+      await sleep(200);
+
+      const stored = await fx.wsr.store.mailStore.get(msg.id);
+      expect(stored?.state).toBe("queued");
+      expect(String(stored?.delivery_problem)).toContain("cannot deliver now");
+      const running = fx.d.status().running;
+      expect(running).toHaveLength(1);
+      expect(running[0].pid).toBe(before.pid);
+      expect(pidAlive(before.pid)).toBe(true);
+      expect(events.filter((e) => e.kind === "dispatch_resume")).toHaveLength(0);
+    } finally {
+      await fx.cleanup();
+    }
   });
 });
