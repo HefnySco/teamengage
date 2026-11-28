@@ -606,6 +606,18 @@ describe("the ops pack (TE-0280)", () => {
     expect(gapIds()).not.toContain("gap-lease");
   });
 
+  it("every ops type declares a field set and required names sit inside it (TE-0308 / K2)", () => {
+    for (const t of pack.types) {
+      expect(t.fields, `type ${t.id}`).toBeDefined();
+      for (const fn of t.fields ?? []) {
+        expect(pack.fields[fn], `type ${t.id} field ${fn}`).toBeDefined();
+      }
+      for (const fn of t.required ?? []) {
+        expect(t.fields, `type ${t.id} requires ${fn} outside its set`).toContain(fn);
+      }
+    }
+  });
+
   it("keeps the step kinds and the machine edge kinds as field values", () => {
     for (const k of StepKind.options) {
       expect(pack.fields.kind.values, `step kind ${k}`).toContain(k);

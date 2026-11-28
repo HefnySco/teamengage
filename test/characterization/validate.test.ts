@@ -47,6 +47,12 @@ beforeAll(() => {
   item("GL-0008");
   item("GL-0009");
   item("GL-0010");
+  // TE-0308 / K2: an idea carrying a claimable-only field → type_field;
+  // every fixture item lacks `created` → required_field
+  item("GL-0011", {
+    type: "idea",
+    ai_review: "{verdict: ok, reviewed_by: a@m#1, reviewed_at: '2026-01-01'}",
+  });
   item("CY-0001", { depends_on: "[CY-0002]" });
   item("CY-0002", { depends_on: "[CY-0001]" });
   // duplicate id in a second file

@@ -258,6 +258,15 @@ const TypeSpec = z.object({
    *  status field's default. */
   statuses: z.array(z.string().min(1)).min(1).optional(),
   initial: z.string().min(1).optional(),
+  /** TE-0308 / K2: the pack `fields:` names a node of the type may hold.
+   *  A type with no list keeps all pack fields (the one-global-map
+   *  behaviour). A stored field outside the set is a te validate
+   *  finding — a report, never a refusal or a rewrite. */
+  fields: z.array(z.string().min(1)).min(1).optional(),
+  /** the `fields` entries a node of the type must carry — validatePack
+   *  refuses a required name outside the declared set, and a required
+   *  list with no field set at all */
+  required: z.array(z.string().min(1)).min(1).optional(),
   note: z.string().optional(),
 });
 
@@ -434,6 +443,24 @@ const RecordSpec = z.object({
   note: z.string().optional(),
 });
 
+/**
+ * A declared observed value (TE-0311 / K3, SE-0073): something the daemon
+ * saw at a time — a check result, a heartbeat. `max_age` is how long the
+ * observation stays fresh (a parseDuration string); `local` marks it
+ * machine-local under SC-13 — stored under ~/.teamengage, never the plans
+ * repo. Freshness (fresh|stale|unknown) derives from the Clock at read
+ * time — the pack declares the rule, never a freshness value.
+ */
+const ObservedSpec = z
+  .object({
+    max_age: z.string().min(1),
+    /** machine-local observation (SC-13); refused on a KERNEL_SYNCED_RECORDS id */
+    local: z.boolean().optional(),
+    note: z.string().optional(),
+  })
+  .strict();
+export type ObservedSpec = z.infer<typeof ObservedSpec>;
+
 export const PackSpec = z.object({
   name: z.string().min(1),
   version: z.string().min(1),
@@ -457,6 +484,8 @@ export const PackSpec = z.object({
   /** unknown frontmatter keys are preserved — never rejected, never lost */
   fields_passthrough: z.boolean().optional(),
   records: z.array(RecordSpec).optional(),
+  /** observed values the pack declares, with their max_age (TE-0311 / K3) */
+  observed: z.record(ObservedSpec).optional(),
 });
 export type PackSpec = z.infer<typeof PackSpec>;
 export type PackTransition = PackSpec["transitions"][number];

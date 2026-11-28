@@ -988,6 +988,51 @@ describe("validatePack", () => {
     expect(() => validatePack(r, "test.yaml")).toThrow(/initial without statuses/);
   });
 
+  it("every shipped type declares a field set and required names sit inside it (TE-0308 / K2)", () => {
+    const r = raw();
+    const fieldsMap = r.fields as Record<string, unknown>;
+    for (const t of r.types as Array<Record<string, unknown>>) {
+      const set = t.fields as string[] | undefined;
+      expect(set, `type ${t.id} declares no field set`).toBeDefined();
+      for (const fn of set!) {
+        expect(fieldsMap[fn], `type ${t.id} field ${fn}`).toBeDefined();
+      }
+      const required = t.required as string[] | undefined;
+      expect(required, `type ${t.id} declares no required list`).toBeDefined();
+      for (const fn of required!) {
+        expect(set!, `type ${t.id} requires ${fn} outside its set`).toContain(fn);
+      }
+    }
+    // the acceptance path itself — the shipped pack parses unchanged
+    expect(() => validatePack(r, "test.yaml")).not.toThrow();
+  });
+
+  it("rejects a type field name outside the pack fields map (TE-0308 / K2)", () => {
+    const r = raw();
+    const task = (r.types as Array<Record<string, unknown>>).find((t) => t.id === "task")!;
+    task.fields = ["id", "nowhere"];
+    task.required = ["id"];
+    expect(() => validatePack(r, "test.yaml")).toThrow(
+      /type 'task' field 'nowhere' is not in the pack fields map/,
+    );
+  });
+
+  it("rejects a required name outside the type's field set (TE-0308 / K2)", () => {
+    const r = raw();
+    const task = (r.types as Array<Record<string, unknown>>).find((t) => t.id === "task")!;
+    task.required = [...(task.required as string[]), "capacity"]; // resource's field — not task's
+    expect(() => validatePack(r, "test.yaml")).toThrow(
+      /type 'task' requires 'capacity' — outside its declared field set/,
+    );
+    const noSet = raw();
+    const idea = (noSet.types as Array<Record<string, unknown>>).find((t) => t.id === "idea")!;
+    delete idea.fields;
+    idea.required = ["id"];
+    expect(() => validatePack(noSet, "test.yaml")).toThrow(
+      /type 'idea' declares required without a field set/,
+    );
+  });
+
   it("accepts a local mark on a record and a field (SC-13 / TE-0305)", () => {
     const r = raw();
     (r.records as Array<Record<string, unknown>>).push({ id: "run_log", local: true });

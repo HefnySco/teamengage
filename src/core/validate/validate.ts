@@ -9,7 +9,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CONTEXT_MAX_LINES } from "../files/repo-context.js";
 import { missingGitattributesLines } from "../files/gitattributes.js";
-import { KERNEL_PHASES, phaseOf, type Pack } from "../pack/index.js";
+import { KERNEL_PHASES, phaseOf, typeFieldSpec, type Pack } from "../pack/index.js";
 
 /** Plan-graph health check (DESIGN CR-0009). Feeds the human inbox + `te validate`. */
 
@@ -56,6 +56,8 @@ export type FindingKind =
   | "check"
   | "ops_probe"
   | "cardinality"
+  | "type_field"
+  | "required_field"
   | "context_file"
   | "review_models"
   | "web_bundle"
@@ -180,6 +182,51 @@ export function cardinalityFindings(pack: Pack, index: Index): Finding[] {
           kind: "cardinality",
           item: target,
           message: `'${rel.id}' allows ${tmax} edge(s) on one target — ${holders.length} land on ${target} (${holders.join(", ")})`,
+        });
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Per-type field sets in the loaded graph (TE-0308 / K2): a type's
+ * declared `fields` bounds what a node of it may carry — a stored field
+ * outside the set is a finding, and so is a declared `required` field
+ * the node lacks. A field holding only its pack default does not count
+ * as carried — an empty depends_on on an idea is the parser's fill, not
+ * stored data — and an undeclared (passthrough) key counts against the
+ * set too, so a mistyped field name surfaces. Report-only: nothing is
+ * refused, nothing is rewritten — the stored file keeps every key.
+ */
+export function typeFieldFindings(pack: Pack, index: Index): Finding[] {
+  const out: Finding[] = [];
+  for (const it of index.items.values()) {
+    const { fields: set, required } = typeFieldSpec(pack, it.meta.type);
+    const stored = it.meta as unknown as Record<string, unknown>;
+    for (const fn of required) {
+      if (stored[fn] === undefined) {
+        out.push({
+          severity: "warning",
+          kind: "required_field",
+          item: it.meta.id,
+          path: it.path,
+          message: `${it.meta.id} misses '${fn}' — type '${it.meta.type}' requires it`,
+        });
+      }
+    }
+    if (!set) continue;
+    for (const [fn, v] of Object.entries(stored)) {
+      if (v === undefined) continue;
+      const spec = pack.fields[fn];
+      if (spec?.default !== undefined && JSON.stringify(v) === JSON.stringify(spec.default)) continue;
+      if (!set.has(fn)) {
+        out.push({
+          severity: "warning",
+          kind: "type_field",
+          item: it.meta.id,
+          path: it.path,
+          message: `${it.meta.id} carries '${fn}' — outside type '${it.meta.type}' field set`,
         });
       }
     }
@@ -313,6 +360,10 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
   // TE-0296 / C9: a cardinality violation arriving through sync — a
   // finding, never a silent rewrite
   for (const v of cardinalityFindings(PACK, index)) f(v);
+
+  // TE-0308 / K2: a stored field outside its type's declared set, or a
+  // required field the item lacks — the same report-only pattern
+  for (const v of typeFieldFindings(PACK, index)) f(v);
 
   const claims = [...index.claims.values()].filter((c) => !c.conflicted);
   for (let i = 0; i < claims.length; i++) {

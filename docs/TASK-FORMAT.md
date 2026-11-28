@@ -111,6 +111,38 @@ that name it in `**Relates:**` — `done` when every live referrer is,
    `## Artifacts`), never a task file of its own: import and the
    untracked-file check skip it.
 
+## Fields per type
+
+The pack declares a field set for each type (`types[].fields` in
+`src/packs/teamengage/pack.yaml`): the frontmatter keys a node of the
+type may carry. `te validate` reports a stored key outside the set as a
+`type_field` finding, and a missing `required` entry as a
+`required_field` finding — a report only: the file keeps every key and
+nothing is rewritten. A key holding only its pack default (an empty
+`depends_on`) does not count as stored. A type with no declared set
+keeps all pack fields.
+
+Every type carries the shared base — `id`, `type`, `title`, `status`,
+`project`, `domains`, `relates`, `found_by`, `priority`, `version`,
+`created`, `updated`, `legacy_id`, `imported_from`, `source`,
+`simple_source`, `unblocks_on`, `archived`, `archived_at`,
+`finished_at`, `tier`, `dispatch_blocked`, `dispatch_push`,
+`authored_tier`, `drop_request`, `star_color`, `starred`, `starred_at` —
+plus `vetted_by` on every type but the two sources (idea, discussion).
+Each type adds:
+
+| Type | Extra fields | Required |
+|---|---|---|
+| epic | `targets`, `depends_on`, `parent`, `feature` | `id`, `type`, `title`, `status`, `version`, `created` |
+| task, bug, wish, spike, review | `targets`, `depends_on`, `parent`, `question`, `peer_answer`, `ai_review`, `findings`, `attempts`, `submitted_model`, `auto_accept_off`, `unverified_reason`, `uses` | `id`, `type`, `title`, `status`, `version`, `created` |
+| idea, discussion | — (base set only) | `id`, `type`, `title`, `status`, `version`, `created` |
+| feature | — (base set only) | `id`, `type`, `title`, `status`, `version`, `created` |
+| resource | `parent`, `capacity` | `id`, `type`, `title`, `status`, `version`, `created` |
+
+The work-order fields (`depends_on`, `parent`, `targets`, `ai_review`,
+`attempts`…) sit only on the types that may be claimed — an idea or a
+feature carrying one is reported, not rejected.
+
 ## Who changes what
 
 - **Agents** create task files only through `propose` and never by hand. In

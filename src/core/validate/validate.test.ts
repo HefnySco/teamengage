@@ -211,6 +211,46 @@ describe("validate", () => {
     rmSync(d, { recursive: true, force: true });
   });
 
+  it("TE-0308 / K2: reports a stored field outside its type's set and a missing required field", async () => {
+    const d = mkdtempSync(join(tmpdir(), "te-tf-"));
+    const p = join(d, ".teamengage");
+    mkdirSync(join(p, "items", "GL"), { recursive: true });
+    const mk = (id: string, body: string) => writeFileSync(join(p, "items", "GL", `${id}.md`), body);
+    // an idea carrying a claimable-only field — the parser keeps it, the
+    // set refuses it; an ai_review object needs verdict/reviewed_by/reviewed_at
+    mk(
+      "GL-0001",
+      "---\nid: GL-0001\ntype: idea\ntitle: x\nstatus: ready\nversion: 1\ncreated: 2026-01-01T00:00:00Z\nai_review: {verdict: ok, reviewed_by: a@m#1, reviewed_at: '2026-01-01'}\n---\n",
+    );
+    // a mistyped key on a task — passthrough keeps it, the set names it
+    mk(
+      "GL-0002",
+      "---\nid: GL-0002\ntype: task\ntitle: x\nstatus: ready\nversion: 1\ncreated: 2026-01-01T00:00:00Z\ndepens_on: [GL-0001]\n---\n",
+    );
+    // a task missing the required `created`
+    mk("GL-0003", "---\nid: GL-0003\ntype: task\ntitle: x\nstatus: ready\nversion: 1\n---\n");
+    // a clean task — defaults fill, nothing flags
+    mk(
+      "GL-0004",
+      "---\nid: GL-0004\ntype: task\ntitle: x\nstatus: ready\nversion: 1\ncreated: 2026-01-01T00:00:00Z\ndepends_on: []\n---\n",
+    );
+    const idx = await Index.load(p);
+    const findings = validate(idx, { webDir: null });
+    const tf = findings.filter((f) => f.kind === "type_field");
+    const byItem = (id: string) => tf.find((x) => x.item === id);
+    expect(tf).toHaveLength(2);
+    expect(byItem("GL-0001")?.message).toContain("ai_review");
+    expect(byItem("GL-0001")?.message).toContain("idea");
+    expect(byItem("GL-0002")?.message).toContain("depens_on");
+    expect(byItem("GL-0002")?.message).toContain("task");
+    const rq = findings.filter((f) => f.kind === "required_field");
+    expect(rq.map((x) => x.item)).toEqual(["GL-0003"]);
+    expect(rq[0].message).toContain("created");
+    // and the stored key survives — a report, never a rewrite
+    expect(idx.get("GL-0002")!.meta.depens_on).toEqual(["GL-0001"]);
+    rmSync(d, { recursive: true, force: true });
+  });
+
   it("runs on 500 items in < 200ms", async () => {
     const big = mkdtempSync(join(tmpdir(), "te-bigv-"));
     const bp = join(big, ".teamengage", "items", "GL");

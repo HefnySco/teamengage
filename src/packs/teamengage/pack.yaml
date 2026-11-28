@@ -49,17 +49,68 @@ actors: [agent, human, daemon]
 # (TE-0299) bound the lifecycle a type may hold: the stored statuses it
 # may sit at and the one a new node lands on — a type without them holds
 # the full lifecycle and starts at the status field's default.
+# fields+required (TE-0308 / K2): the pack `fields:` names a node of the
+# type may hold — a stored field outside the set is a te validate
+# finding, never a rewrite. required names the entries a node must
+# carry. The sets follow what the code reads per type: review and
+# claim fields sit on the claimable types only, the feature edge on
+# epics, capacity on resources, and the document types keep the shared
+# base set.
 types:
-  - {id: epic,       claimable: false, container: true, note: "epics are plans — claim their tasks"}
-  - {id: task,       claimable: true}
-  - {id: bug,        claimable: true, problem: true}
-  - {id: wish,       claimable: true}
-  - {id: spike,      claimable: true}
-  - {id: review,     claimable: true}
-  - {id: idea,       claimable: false, source: true, statuses: [ready, done, dropped], initial: ready, note: "ideas are sources — plan from them"}
-  - {id: feature,    claimable: false, note: "features are deliveries — claim their plans' tasks"}
-  - {id: discussion, claimable: false, source: true, statuses: [ready, done, dropped], initial: ready, note: "discussions are never claimed — a saved chat is a source; plan from it"}
-  - {id: resource,   claimable: false, reusable: true, note: "a shared resource node — never claimed itself; a claim on work that names it through uses consumes capacity on it"}
+  - id: epic
+    claimable: false
+    container: true
+    note: "epics are plans — claim their tasks"
+    fields: [id, type, title, status, project, domains, targets, depends_on, parent, feature, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, unblocks_on, archived, archived_at, finished_at, tier, dispatch_blocked, dispatch_push, authored_tier, vetted_by, drop_request, star_color, starred, starred_at]
+    required: [id, type, title, status, version, created]
+  - id: task
+    claimable: true
+    fields: [id, type, title, status, project, domains, targets, depends_on, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, uses]
+    required: [id, type, title, status, version, created]
+  - id: bug
+    claimable: true
+    problem: true
+    fields: [id, type, title, status, project, domains, targets, depends_on, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, uses]
+    required: [id, type, title, status, version, created]
+  - id: wish
+    claimable: true
+    fields: [id, type, title, status, project, domains, targets, depends_on, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, uses]
+    required: [id, type, title, status, version, created]
+  - id: spike
+    claimable: true
+    fields: [id, type, title, status, project, domains, targets, depends_on, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, uses]
+    required: [id, type, title, status, version, created]
+  - id: review
+    claimable: true
+    fields: [id, type, title, status, project, domains, targets, depends_on, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, uses]
+    required: [id, type, title, status, version, created]
+  - id: idea
+    claimable: false
+    source: true
+    statuses: [ready, done, dropped]
+    initial: ready
+    note: "ideas are sources — plan from them"
+    fields: [id, type, title, status, project, domains, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, unblocks_on, archived, archived_at, finished_at, tier, dispatch_blocked, dispatch_push, authored_tier, drop_request, star_color, starred, starred_at]
+    required: [id, type, title, status, version, created]
+  - id: feature
+    claimable: false
+    note: "features are deliveries — claim their plans' tasks"
+    fields: [id, type, title, status, project, domains, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, unblocks_on, archived, archived_at, finished_at, tier, dispatch_blocked, dispatch_push, authored_tier, vetted_by, drop_request, star_color, starred, starred_at]
+    required: [id, type, title, status, version, created]
+  - id: discussion
+    claimable: false
+    source: true
+    statuses: [ready, done, dropped]
+    initial: ready
+    note: "discussions are never claimed — a saved chat is a source; plan from it"
+    fields: [id, type, title, status, project, domains, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, unblocks_on, archived, archived_at, finished_at, tier, dispatch_blocked, dispatch_push, authored_tier, drop_request, star_color, starred, starred_at]
+    required: [id, type, title, status, version, created]
+  - id: resource
+    claimable: false
+    reusable: true
+    note: "a shared resource node — never claimed itself; a claim on work that names it through uses consumes capacity on it"
+    fields: [id, type, title, status, project, domains, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, unblocks_on, archived, archived_at, finished_at, tier, dispatch_blocked, dispatch_push, authored_tier, vetted_by, drop_request, star_color, starred, starred_at, capacity]
+    required: [id, type, title, status, version, created]
 
 # SE-0073 relations (TE-0271 / B4) — the declared links between nodes.
 # `field` names the ItemMeta field storing the ref (scalar or list);

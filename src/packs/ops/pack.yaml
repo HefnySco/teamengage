@@ -56,13 +56,44 @@ actors: [agent, human, daemon]
 # relation instead. playbook/machine/env are permanent documents: they
 # carry no status and no lifecycle moves (the `source` flag does not fit —
 # they never derive done from referrers).
+# fields+required (TE-0308 / K2): the pack `fields:` names a node of the
+# type may hold — a stored field outside the set is a te validate
+# finding, never a rewrite. required names the entries a node must
+# carry. The sets follow the zod models: only job and step carry a
+# status, the spec fields (kind, run, timeout…) sit on the step, and the
+# documents keep their own field groups.
 types:
-  - {id: playbook, claimable: false, note: "an ops/*.playbook.yaml document — the ordered step list a job runs"}
-  - {id: job,      claimable: false, note: "one run of a playbook on a target — created running or waiting, never claimed"}
-  - {id: step,     claimable: false, note: "one step of a job — the spec (kind, run, timeout) plus the run state"}
-  - {id: machine,  claimable: false, note: "a machines/*.machine.md document — where ops work lands"}
-  - {id: target,   claimable: false, reusable: true, note: "a deployment slot from workspace.yaml targets: — a live job holds it by lease"}
-  - {id: env,      claimable: false, note: "an envs/*.env.md document — expected network, machine positions, reach edges"}
+  - id: playbook
+    claimable: false
+    note: "an ops/*.playbook.yaml document — the ordered step list a job runs"
+    fields: [id, name, title, description, target, start, min_tier, cwd, params, secret_env, repos, version_from, step_specs, steps, sha256]
+    required: [id, name, step_specs]
+  - id: job
+    claimable: false
+    note: "one run of a playbook on a target — created running or waiting, never claimed"
+    fields: [id, machine, playbook, playbook_sha256, target, kind, status, params, started, cursor, version, repos, rollback_of, rollback_job, step_specs, steps]
+    required: [id, machine, playbook, playbook_sha256, target, status, started, steps]
+  - id: step
+    claimable: false
+    note: "one step of a job — the spec (kind, run, timeout) plus the run state"
+    fields: [id, title, kind, status, run, expect_exit, timeout, on_fail, optional, rollback, instruction, exit_code, output_tail, output_sha256, evidence, reason, session, started, ended]
+    required: [id, status]
+  - id: machine
+    claimable: false
+    note: "a machines/*.machine.md document — where ops work lands"
+    fields: [id, title, host, mount, hostnames, ip, tier, kind, sys, runner, ssh, roles, apps, listeners, hardware, folders, databases, handled_by, rules, edges]
+    required: [id]
+  - id: target
+    claimable: false
+    reusable: true
+    note: "a deployment slot from workspace.yaml targets: — a live job holds it by lease"
+    fields: [id, title, service, env, probe, probe_every, version_match, machine, app, ssh_opts, capacity]
+    required: [id]
+  - id: env
+    claimable: false
+    note: "an envs/*.env.md document — expected network, machine positions, reach edges"
+    fields: [id, title, network, machines, reach]
+    required: [id]
 
 # Declared edges. The kernel picks relations by property, never by id.
 relations:

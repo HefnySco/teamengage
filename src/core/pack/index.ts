@@ -37,6 +37,7 @@ export {
   phaseOf,
   flagOf,
   typeSpec,
+  typeFieldSpec,
   phaseStatus,
   type Pack,
 } from "./load.js";
