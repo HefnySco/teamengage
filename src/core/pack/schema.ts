@@ -235,6 +235,15 @@ const InstanceFieldSpec = FieldSpec.extend({
 });
 
 /**
+ * A ref-count bound (TE-0296 / C9): `min` required, `max` allowed edges —
+ * ints only; validatePack refuses a min over the max.
+ */
+const CardinalityBound = z.object({
+  min: z.number().int().min(0).optional(),
+  max: z.number().int().positive().optional(),
+});
+
+/**
  * A declared relation (TE-0271 / B4, SE-0073 Relation primitive): `field`
  * names the ItemMeta field storing the ref (scalar or list). The kernel
  * picks relations by these properties — never by id. A child edge rolls
@@ -334,6 +343,18 @@ const RelationSpec = z.object({
       paths: z.string().min(1),
     })
     .optional(),
+  /** source-end bound on the ref count the field carries (TE-0296 / C9):
+   *  `max` is a write-time refusal — a write past it is refused; `min` is
+   *  enforced from the phase entry to ready on — a draft may still carry
+   *  an empty required field — and on every field write after */
+  cardinality: CardinalityBound.optional(),
+  /** target-end bound on the edges landing on one node (TE-0296 / C9):
+   *  `to_cardinality.max` bounds how many nodes may hold an edge to one
+   *  target at once — checked at write time on the writer; `max: 1` is
+   *  static exclusivity, distinct from `lease.exclusive` (live leases)
+   *  and `allocates` (claim slots). A violation arriving through sync is
+   *  a plan-graph validation finding, never a silent rewrite */
+  to_cardinality: CardinalityBound.optional(),
 });
 
 const RecordSpec = z.object({

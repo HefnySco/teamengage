@@ -83,6 +83,7 @@ relations:
     field: playbook
     to: [playbook]
     effect: none
+    cardinality: {min: 1, max: 1}  # a job names exactly one playbook — required to leave draft
     instance_of: true
     instance_fields:
       sha256: {kind: string, pin: sha256}
@@ -95,6 +96,7 @@ relations:
   - id: locks
     field: target
     to: [target]
+    cardinality: {min: 1, max: 1}  # a job names exactly one target — required to leave draft
     lease:
       exclusive: true
       held_by: [running, waiting, failed]

@@ -169,6 +169,16 @@ export function validatePack(raw: unknown, path: string): Pack {
         fail(path, `relation '${r.id}' lease paths '${r.lease.paths}' has no {target} placeholder`);
       }
     }
+    // TE-0296 / C9: a cardinality bound whose min sits over its max can
+    // never hold — refuse it at load
+    for (const [end, c] of [
+      ["cardinality", r.cardinality],
+      ["to_cardinality", r.to_cardinality],
+    ] as const) {
+      if (c?.min !== undefined && c.max !== undefined && c.min > c.max) {
+        fail(path, `relation '${r.id}' ${end} min ${c.min} exceeds max ${c.max}`);
+      }
+    }
     for (const s of r.blocks?.satisfied_by ?? []) {
       if (!statusSet.has(s)) fail(path, `relation '${r.id}' is satisfied by undeclared status '${s}'`);
     }
@@ -280,6 +290,13 @@ export function leaseRelations(pack: Pack): Array<{ relation: PackRelation; leas
   return (pack.relations ?? [])
     .filter((r) => r.lease !== undefined)
     .map((r) => ({ relation: r, lease: r.lease! }));
+}
+
+/** The relations declared cardinality-bounded — source or target end (TE-0296 / C9). */
+export function cardinalityRelations(pack: Pack): PackRelation[] {
+  return (pack.relations ?? []).filter(
+    (r) => r.cardinality !== undefined || r.to_cardinality !== undefined,
+  );
 }
 
 /** Capacity a reusable node admits — its configured field, default 1 (exclusive). */

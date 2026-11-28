@@ -5,6 +5,7 @@ import { describe, it, expect } from "vitest";
 import YAML from "yaml";
 import {
   accessRelations,
+  cardinalityRelations,
   leaseRelations,
   loadPack,
   packCandidates,
@@ -18,12 +19,16 @@ import { ForbiddenError } from "../model/errors.js";
 import { checkRelationAccess, type Actor, type TransitionCtx } from "../state/machine.js";
 import {
   Index,
+  cardinalityAdmission,
   leaseAdmission,
   leasePath,
   leaseStateOf,
+  readyAdmission,
+  toCardinalityAdmission,
   type IndexedItem,
   type LeaseRecord,
 } from "../index/index.js";
+import { cardinalityFindings } from "../validate/validate.js";
 import { JobState, JobStepState } from "../ops/job.js";
 import { StepKind } from "../ops/playbook.js";
 import { EDGE_KINDS } from "../ops/machine.js";
@@ -374,6 +379,160 @@ describe("the ops pack (TE-0280)", () => {
       field: "nowhere",
     };
     expect(() => validatePack(badField, PACK_PATH)).toThrow(/expires on undeclared field 'nowhere'/);
+  });
+
+  it("locks and instance_of declare cardinality {min: 1, max: 1} (TE-0296)", () => {
+    const locks = pack.relations?.find((r) => r.id === "locks");
+    const inst = pack.relations?.find((r) => r.id === "instance_of");
+    expect(locks?.cardinality).toEqual({ min: 1, max: 1 });
+    expect(inst?.cardinality).toEqual({ min: 1, max: 1 });
+    expect(cardinalityRelations(pack).map((r) => r.id)).toEqual(["instance_of", "locks"]);
+  });
+
+  it("a field write past source max is refused; min waits for the ready entry (TE-0296)", () => {
+    const spec = pack.relations!.find((r) => r.id === "locks")!.cardinality!;
+    // a write leaving two refs on the `target` field is refused at max 1
+    const over = cardinalityAdmission(spec, 2, false);
+    expect(over.ok).toBe(false);
+    expect(over.reason).toContain("cardinality max is 1");
+    // a draft may still carry an empty required field — min refuses only out of draft
+    expect(cardinalityAdmission(spec, 0, false).ok).toBe(true);
+    const under = cardinalityAdmission(spec, 0, true);
+    expect(under.ok).toBe(false);
+    expect(under.reason).toContain("cardinality min is 1");
+    expect(cardinalityAdmission(spec, 1, true).ok).toBe(true);
+  });
+
+  it("a write past a target's to_cardinality.max is refused (TE-0296)", () => {
+    // static exclusivity at max 1 — a second edge on the target is refused
+    expect(toCardinalityAdmission({ max: 1 }, 0).ok).toBe(true);
+    const second = toCardinalityAdmission({ max: 1 }, 1);
+    expect(second.ok).toBe(false);
+    expect(second.reason).toContain("to_cardinality max is 1");
+    // two writes fit max 2; a third does not
+    expect(toCardinalityAdmission({ max: 2 }, 1).ok).toBe(true);
+    expect(toCardinalityAdmission({ max: 2 }, 1, 2).ok).toBe(false);
+    // no bound declared — never refused
+    expect(toCardinalityAdmission({}, 9).ok).toBe(true);
+  });
+
+  it("the writer-side check counts the edges on the target (TE-0296)", () => {
+    const node = (meta: Record<string, unknown>): IndexedItem => ({
+      meta: meta as ItemMeta,
+      sections: [],
+      artifacts: [],
+      checks: [],
+      path: `items/${meta.id}.md`,
+      blocked: false,
+      paused: false,
+      blocks: [],
+      children: [],
+      allocations: [],
+      found_here: [],
+      ready: false,
+      turn: "agent",
+    });
+    const rel = { ...pack.relations!.find((r) => r.id === "locks")!, to_cardinality: { max: 1 } };
+    const idx = new Index("<no-plans>");
+    idx.items.set("JOB-0001", node({ id: "JOB-0001", type: "job", status: "running", target: "TG-0001" }));
+    // one edge already lands on TG-0001 — a second job's write is refused
+    expect(idx.edgesOn(rel, "TG-0001")).toBe(1);
+    expect(toCardinalityAdmission(rel.to_cardinality!, idx.edgesOn(rel, "TG-0001")).ok).toBe(false);
+    // JOB-0001 rewriting its own edge adds nothing — the write stands
+    expect(toCardinalityAdmission(rel.to_cardinality!, idx.edgesOn(rel, "TG-0001", "JOB-0001")).ok).toBe(true);
+  });
+
+  it("a node cannot leave draft while a min-1 relation field is empty (TE-0296)", () => {
+    const meta = (m: Record<string, unknown>) => m as unknown as ItemMeta;
+    // no playbook, no target — the ready entry names the first missing edge
+    const empty = readyAdmission(pack, meta({ id: "JOB-0001" }));
+    expect(empty.ok).toBe(false);
+    expect(empty.reason).toContain("instance_of");
+    // the playbook alone is not enough — locks still needs its target
+    const half = readyAdmission(pack, meta({ playbook: "PB-0001" }));
+    expect(half.ok).toBe(false);
+    expect(half.reason).toContain("locks");
+    expect(readyAdmission(pack, meta({ playbook: "PB-0001", target: "TG-0001" })).ok).toBe(true);
+  });
+
+  it("validatePack refuses a cardinality min over its max (TE-0296)", () => {
+    const raw = () => YAML.parse(readFileSync(PACK_PATH, "utf8")) as Record<string, unknown>;
+    const rels = (r: Record<string, unknown>) => r.relations as Array<Record<string, unknown>>;
+    const badMin = raw();
+    rels(badMin).find((r) => r.id === "locks")!.cardinality = { min: 2, max: 1 };
+    expect(() => validatePack(badMin, PACK_PATH)).toThrow(/cardinality min 2 exceeds max 1/);
+    const badTo = raw();
+    rels(badTo).find((r) => r.id === "locks")!.to_cardinality = { min: 3, max: 2 };
+    expect(() => validatePack(badTo, PACK_PATH)).toThrow(/to_cardinality min 3 exceeds max 2/);
+  });
+
+  it("a synced cardinality violation surfaces as a validate finding (TE-0296)", () => {
+    const node = (meta: Record<string, unknown>): IndexedItem => ({
+      meta: meta as ItemMeta,
+      sections: [],
+      artifacts: [],
+      checks: [],
+      path: `items/${meta.id}.md`,
+      blocked: false,
+      paused: false,
+      blocks: [],
+      children: [],
+      allocations: [],
+      found_here: [],
+      ready: false,
+      turn: "agent",
+    });
+    const idx = new Index("<no-plans>");
+    // a merge left two refs on the scalar `target` field — over max 1
+    idx.items.set(
+      "JOB-0001",
+      node({ id: "JOB-0001", type: "job", status: "running", playbook: "PB-0001", target: ["TG-0001", "TG-0002"] }),
+    );
+    // a running job missing its required playbook — under min, out of draft
+    idx.items.set("JOB-0002", node({ id: "JOB-0002", type: "job", status: "running", target: "TG-0003" }));
+    // a draft may still be empty — no finding
+    idx.items.set("JOB-0003", node({ id: "JOB-0003", type: "job", status: "draft" }));
+    const findings = cardinalityFindings(pack, idx);
+    const over = findings.find((x) => x.item === "JOB-0001");
+    expect(over?.severity).toBe("error");
+    expect(over?.message).toContain("cardinality max is 1");
+    const under = findings.find((x) => x.item === "JOB-0002");
+    expect(under?.severity).toBe("warning");
+    expect(under?.message).toContain("cardinality min is 1");
+    expect(findings.some((x) => x.item === "JOB-0003")).toBe(false);
+  });
+
+  it("a synced to_cardinality violation names the target and its holders (TE-0296)", () => {
+    const node = (meta: Record<string, unknown>): IndexedItem => ({
+      meta: meta as ItemMeta,
+      sections: [],
+      artifacts: [],
+      checks: [],
+      path: `items/${meta.id}.md`,
+      blocked: false,
+      paused: false,
+      blocks: [],
+      children: [],
+      allocations: [],
+      found_here: [],
+      ready: false,
+      turn: "agent",
+    });
+    // a pack declaring to_cardinality on locks — a merge put two jobs on one target
+    const bounded = {
+      ...pack,
+      relations: (pack.relations ?? []).map((r) =>
+        r.id === "locks" ? { ...r, to_cardinality: { max: 1 } } : r,
+      ),
+    };
+    const idx = new Index("<no-plans>");
+    idx.items.set("JOB-0001", node({ id: "JOB-0001", type: "job", status: "running", target: "TG-0001" }));
+    idx.items.set("JOB-0002", node({ id: "JOB-0002", type: "job", status: "running", target: "TG-0001" }));
+    const found = cardinalityFindings(bounded, idx).find((x) => x.item === "TG-0001");
+    expect(found?.severity).toBe("error");
+    expect(found?.message).toContain("2 land on TG-0001");
+    expect(found?.message).toContain("JOB-0001");
+    expect(found?.message).toContain("JOB-0002");
   });
 
   it("locks declares access: {write: agent_or_human} (TE-0297)", () => {
