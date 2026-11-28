@@ -1,5 +1,16 @@
 import { describe, it, expect } from "vitest";
-import { guardToolUse, sessionContext, isAdditive, type GuardWorkspace } from "./guard.js";
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  guardToolUse,
+  hookMailBlock,
+  hookSessionToken,
+  mailBlockText,
+  sessionContext,
+  isAdditive,
+  type GuardWorkspace,
+} from "./guard.js";
 
 const ws: GuardWorkspace = {
   name: "de_tasks",
@@ -126,5 +137,79 @@ describe("session context", () => {
     expect(sessionContext("/r/Tasks/global", [ws], "RULES")).toMatch(/de_tasks \(\/r\/Tasks, task folder\)[\s\S]*RULES$/);
     expect(sessionContext("/r", [ws], "RULES")).toMatch(/TeamEngage coordinates work here/);
     expect(sessionContext("/elsewhere", [ws], "RULES")).toBeNull();
+  });
+});
+
+describe("hook session token (TE-0287)", () => {
+  const mkProc = (entries: Record<number, { env?: string; ppid?: number }>) => {
+    const root = mkdtempSync(join(tmpdir(), "te-proc-"));
+    for (const [pid, e] of Object.entries(entries)) {
+      mkdirSync(join(root, pid), { recursive: true });
+      writeFileSync(join(root, pid, "environ"), e.env ?? "");
+      writeFileSync(join(root, pid, "status"), `Name:\tp\nPPid:\t${e.ppid ?? 1}\n`);
+    }
+    return root;
+  };
+
+  it("env wins; an ancestor's TE_SESSION is the fallback; none → undefined", () => {
+    expect(hookSessionToken({ TE_SESSION: "tok-env" }, "/nonexistent", 1)).toBe("tok-env");
+    const proc = mkProc({
+      100: { env: "A=1", ppid: 50 },
+      50: { env: `B=2\0TE_SESSION=tok-anc\0C=3`, ppid: 1 },
+    });
+    expect(hookSessionToken({}, proc, 100)).toBe("tok-anc");
+    expect(hookSessionToken({}, proc, 1)).toBeUndefined();
+    // no /proc at all → no session, never a throw
+    expect(hookSessionToken({}, "/nonexistent", 100)).toBeUndefined();
+  });
+});
+
+describe("mail block text (TE-0287)", () => {
+  it("rewrites the mail reply in the T2 block form; no mail → null", () => {
+    expect(mailBlockText("no mail\n")).toBeNull();
+    expect(mailBlockText("\n")).toBeNull();
+    expect(
+      mailBlockText("M-01 [urgent] on WS-0020 — human: check the antenna plug — answer with: ack M-01 {reply}\n"),
+    ).toBe("MESSAGE FROM THE HUMAN (M-01, urgent): check the antenna plug — answer with ack M-01 {reply}");
+    // a relayed origin stays visible; a line that does not parse passes through
+    expect(
+      mailBlockText(
+        "M-02 [normal] on WS-0020 — relayed by devin@test#ab12 for the human: hi — answer with: ack M-02 {reply}\nstray\n",
+      ),
+    ).toBe(
+      "MESSAGE FROM THE HUMAN (M-02, normal): relayed by devin@test#ab12 for the human: hi — answer with ack M-02 {reply}\nstray",
+    );
+  });
+});
+
+describe("hook mail block (TE-0287)", () => {
+  it("no session → no call at all; a daemon answer → the block", async () => {
+    let called = 0;
+    const f = (async () => {
+      called++;
+      return new Response("no mail\n");
+    }) as typeof fetch;
+    expect(await hookMailBlock({ env: {}, procRoot: "/nonexistent", fetchImpl: f })).toBeNull();
+    expect(called).toBe(0);
+    const mail = new Response("M-03 [normal] on WS-0020 — human: ping — answer with: ack M-03 {reply}\n");
+    expect(
+      await hookMailBlock({ token: "tok", port: 1, fetchImpl: (async () => mail) as typeof fetch }),
+    ).toBe("MESSAGE FROM THE HUMAN (M-03, normal): ping — answer with ack M-03 {reply}");
+  });
+
+  it("a hung or failing daemon → null inside the timeout", async () => {
+    const hang = ((_u: unknown, init?: RequestInit) =>
+      new Promise<Response>((_res, rej) => {
+        init?.signal?.addEventListener("abort", () => rej(new Error("aborted")));
+      })) as typeof fetch;
+    const t0 = Date.now();
+    expect(await hookMailBlock({ token: "tok", port: 1, timeoutMs: 50, fetchImpl: hang })).toBeNull();
+    expect(Date.now() - t0).toBeLessThan(1000);
+    const bad = (async () => new Response("x", { status: 401 })) as typeof fetch;
+    expect(await hookMailBlock({ token: "tok", port: 1, fetchImpl: bad })).toBeNull();
+    const boom = (async () => {
+      throw new Error("conn refused");
+    }) as typeof fetch;
+    expect(await hookMailBlock({ token: "tok", port: 1, fetchImpl: boom })).toBeNull();
   });
 });

@@ -137,6 +137,12 @@ break:
     edits of task files; and shell commands that write into `.teamengage/`,
     edit task files in place (`sed -i` …), move files into `done/`, or
     `git push` from the workspace.
+  - *PostToolUse* (`*`) and *UserPromptSubmit* deliver the human's mail
+    (TE-0287): after each tool call and on each prompt `te guard` reads the
+    session token from `TE_SESSION` (the dispatcher and `te run` set it) or
+    from an ancestor process's environment, calls `GET /agent/mail?via=hook`,
+    and injects the message as `additionalContext`. A session with no token
+    never calls; a slow daemon fails open inside 1 s.
   - The agent gets the reason and can correct itself. The guard fails open
     on any error. `TE_GUARD=off` disables it for a session started with that
     variable. Humans editing files directly are never affected.

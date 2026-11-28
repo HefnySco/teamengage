@@ -207,7 +207,7 @@ export function guardToolUse(input: ToolUse, wss: GuardWorkspace[], read: ReadFi
  * daemon will bind). Read by hand so this module stays free of the daemon's
  * server imports — the hook runs on every tool call.
  */
-function recordedDaemonPort(home?: string): number | undefined {
+export function recordedDaemonPort(home?: string): number | undefined {
   try {
     const info = JSON.parse(readFileSync(join(teHome(home), "daemon.json"), "utf8")) as {
       port?: unknown;
@@ -241,4 +241,95 @@ export function sessionContext(cwd: string, wss: GuardWorkspace[], rules: string
     "",
     rules.trim(),
   ].join("\n");
+}
+
+// ---- human mail delivery (TE-0287 / T3) -----------------------------------
+
+/**
+ * The X-TE-Session token this hook belongs to: TE_SESSION in the env (the
+ * dispatcher and `te run` set it when they spawn the agent), else the same
+ * variable read from an ancestor process — a hook runner that scrubs env
+ * still leaves the agent's own session token under /proc. No token means no
+ * session, and mail is never fetched for anyone else.
+ */
+export function hookSessionToken(
+  env: Record<string, string | undefined> = process.env,
+  procRoot = "/proc",
+  startPid = process.ppid,
+): string | undefined {
+  if (env.TE_SESSION) return env.TE_SESSION;
+  let pid = startPid;
+  for (let i = 0; i < 8 && pid > 1; i++) {
+    let envText: string;
+    try {
+      envText = readFileSync(join(procRoot, String(pid), "environ")).toString("latin1");
+    } catch {
+      return undefined;
+    }
+    const hit = envText.split("\0").find((p) => p.startsWith("TE_SESSION="));
+    if (hit) return hit.slice("TE_SESSION=".length) || undefined;
+    try {
+      pid = Number(/^PPid:\s*(\d+)$/m.exec(readFileSync(join(procRoot, String(pid), "status"), "utf8"))?.[1] ?? 0);
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The mail reply's lines, rewritten in T2's block form —
+ * `MESSAGE FROM THE HUMAN (M-NN, <priority>): <text> — answer with ack M-NN {reply}`.
+ * `no mail` and an empty reply give null; a line that does not parse passes
+ * through verbatim rather than being dropped.
+ */
+export function mailBlockText(mailReply: string): string | null {
+  const lines = mailReply
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (!lines.length || lines[0] === "no mail") return null;
+  const out = lines.map((line) => {
+    const m = /^(M-\d+) \[(\w+)\] on \S+ — (.*) — answer with: ack \S+ \{reply\}$/.exec(line);
+    if (!m) return line;
+    const [, id, priority, body] = m;
+    // the header already names the human; a relayed origin stays visible
+    const text = body.replace(/^human: /, "");
+    return `MESSAGE FROM THE HUMAN (${id}, ${priority}): ${text} — answer with ack ${id} {reply}`;
+  });
+  return out.join("\n");
+}
+
+/**
+ * Mail for the PostToolUse / UserPromptSubmit hook: GET /agent/mail?via=hook
+ * with this session's token, formatted as the context block the agent sees.
+ * Fail-open like the guard: no token → no call at all; any error or the
+ * timeout → null (the caller prints nothing and exits 0).
+ */
+export async function hookMailBlock(opts: {
+  token?: string;
+  port?: number;
+  home?: string;
+  timeoutMs?: number;
+  fetchImpl?: typeof fetch;
+  env?: Record<string, string | undefined>;
+  procRoot?: string;
+}): Promise<string | null> {
+  const env = opts.env ?? process.env;
+  const token = opts.token ?? hookSessionToken(env, opts.procRoot);
+  if (!token) return null;
+  const port =
+    opts.port ?? recordedDaemonPort(opts.home ?? env.TEAMENGAGE_HOME) ?? (Number(env.TE_PORT) || 0);
+  if (!port) return null;
+  const f = opts.fetchImpl ?? fetch;
+  try {
+    const res = await f(`http://127.0.0.1:${port}/agent/mail?via=hook`, {
+      headers: { "x-te-session": token },
+      signal: AbortSignal.timeout(opts.timeoutMs ?? 1000),
+    });
+    if (!res.ok) return null;
+    return mailBlockText(await res.text());
+  } catch {
+    return null;
+  }
 }

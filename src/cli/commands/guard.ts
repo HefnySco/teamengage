@@ -3,14 +3,22 @@ import { homedir } from "node:os";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadRegistry, resolveWorkspace, expandTilde } from "../../core/config/config.js";
-import { guardToolUse, sessionContext, type GuardWorkspace } from "../../core/guard/guard.js";
+import {
+  guardToolUse,
+  hookMailBlock,
+  sessionContext,
+  type GuardWorkspace,
+} from "../../core/guard/guard.js";
 import { AUTHORING_RULES } from "../../core/files/template.js";
 
 /**
- * `te guard` — Claude Code hook handler (PreToolUse + SessionStart).
- * Reads the hook JSON on stdin; on a violation prints a PreToolUse "deny"
- * with the reason, on SessionStart prints the rules as additionalContext.
- * Fails open: any error, or TE_GUARD=off, allows silently.
+ * `te guard` — Claude Code hook handler (PreToolUse + SessionStart +
+ * PostToolUse + UserPromptSubmit). Reads the hook JSON on stdin; on a
+ * violation prints a PreToolUse "deny" with the reason, on SessionStart
+ * prints the rules as additionalContext, and on PostToolUse /
+ * UserPromptSubmit prints the session's queued human mail as
+ * additionalContext (TE-0287 / T3). Fails open: any error, or TE_GUARD=off,
+ * allows silently.
  *
  * `te hooks [--install|--uninstall] [--settings <file>]` — print or merge the
  * hook config (default ~/.claude/settings.json).
@@ -50,6 +58,21 @@ export async function guardCmd(_args: string[], home?: string): Promise<number> 
       tool_input?: Record<string, unknown>;
       cwd?: string;
     };
+    // TE-0287 (T3): after each tool call, and on each interactive prompt,
+    // hand the session its queued mail — no session, no daemon or any error
+    // prints nothing. Runs before the workspace check: mail follows the
+    // session, not the cwd.
+    if (input.hook_event_name === "PostToolUse" || input.hook_event_name === "UserPromptSubmit") {
+      const mail = await hookMailBlock({ home });
+      if (mail) {
+        process.stdout.write(
+          JSON.stringify({
+            hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext: mail },
+          }),
+        );
+      }
+      return 0;
+    }
     const wss = guardWorkspaces(home);
     if (!wss.length) return 0;
     if (input.hook_event_name === "SessionStart") {
@@ -119,6 +142,14 @@ export function mergeHooks(settings: Settings, command: string | null): Settings
     hooks: [{ type: "command", command: command ?? "", timeout: 10, statusMessage: "TeamEngage guard" }],
   });
   put("SessionStart", { hooks: [{ type: "command", command: command ?? "", timeout: 10 }] });
+  // TE-0287 (T3): mail delivery — after each tool call and on each prompt
+  put("PostToolUse", {
+    matcher: "*",
+    hooks: [{ type: "command", command: command ?? "", timeout: 10 }],
+  });
+  put("UserPromptSubmit", {
+    hooks: [{ type: "command", command: command ?? "", timeout: 10 }],
+  });
   if (!Object.keys(out.hooks!).length) delete out.hooks;
   return out;
 }
@@ -150,7 +181,8 @@ export async function hooksCmd(args: string[]): Promise<number> {
   process.stdout.write(
     uninstall
       ? `removed the TeamEngage guard hooks from ${file}\n`
-      : `TeamEngage guard hooks installed in ${file} (PreToolUse ${MATCHER}, SessionStart)\n` +
+      : `TeamEngage guard hooks installed in ${file} ` +
+          `(PreToolUse ${MATCHER}, SessionStart, PostToolUse *, UserPromptSubmit)\n` +
           `takes effect in new Claude Code sessions; TE_GUARD=off disables it for one session\n`,
   );
   return 0;
