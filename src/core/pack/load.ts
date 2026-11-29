@@ -226,6 +226,11 @@ export function validatePack(raw: unknown, path: string): Pack {
   const typeSet = new Set(typeIds);
   if (typeSet.size !== typeIds.length) fail(path, "duplicate type ids");
 
+  const capSet = new Set(pack.capabilities ?? []);
+  if (capSet.size !== (pack.capabilities ?? []).length) {
+    fail(path, "duplicate capability names");
+  }
+
   const relIds = new Set<string>();
   for (const r of pack.relations ?? []) {
     if (relIds.has(r.id)) fail(path, `duplicate relation id '${r.id}'`);

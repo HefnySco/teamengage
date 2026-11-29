@@ -20,7 +20,7 @@ The guarded folders — code that must stay generic:
 | Folder | Holds |
 |---|---|
 | `src/core/pack/` | The pack loader: `schema.ts` (the zod pack shape + the fixed kernel vocabulary: `KERNEL_PHASES`, `GATES`, `CONDITIONS`, `DERIVED_FACETS`, `CHILD_KINDS`), `load.ts` (`loadPack`, `validatePack`, the accessors `phaseOf`/`flagOf`/`typeSpec`/`phaseStatus`/`expandFrom`/`expandTo`, `PackError`). |
-| `src/core/model/` | The persisted shapes: `ItemMeta`, `Claim`, `DecisionMeta`, `Event`, `Session`, workspace/machine config, ref regexes, the error hierarchy. Field and enum definitions are derived from the pack at module load (TE-0270). |
+| `src/core/model/` | The persisted shapes: `ItemMeta`, `Claim`, `DecisionMeta`, `Event`, `Session`, `Actor`, workspace/machine config, ref regexes, the error hierarchy. Field and enum definitions are derived from the pack at module load (TE-0270). |
 | `src/core/state/` | `machine.ts` — the pure transition machine. Every status, phase, transition row, actor gate, `when` condition and type rule is read from the loaded pack (TE-0269). |
 | `src/core/validate/` | `validate.ts` — the plan-graph health findings; started/finished/terminal status sets come from kernel phases and `pack.terminal`. |
 | `src/core/index/` | `index.ts` (the in-memory graph + derived state), `feature.ts`, `history.ts`, `search.ts`, `overlap.ts`. Relations are picked by declared property (`child`, `blocks`, `pauses`, `rolls_up`, `effect: none` + `derives`), never by id (TE-0271). |
@@ -37,7 +37,12 @@ The guarded folders — code that must stay generic:
   `awaiting`), `terminal`, `closed_as`. `pack.terminal` /
   `terminalStatuses()` replace hard-coded terminal sets.
 - **`turn`** — which actor side each status belongs to (`turnOf`).
-- **`actors`** — `agent | human | daemon`.
+- **`actors`** — `agent | human | daemon`, drawn from the kernel
+  vocabulary `ACTOR_KINDS`.
+- **`capabilities`** — the capability names an actor may carry
+  (`planner | coder | reviewer | ops`). A session's `role` and an
+  `Actor`'s `role`/`capabilities` validate against the list; kernel code
+  names no role or tier literal (TE-0385 / K4).
 - **`types`** — node types with `claimable`, `container`, `source`,
   `problem`, `reusable` flags and the refusal `note` an unclaimable type's
   claim throws. `reusable` marks a shared resource node (TE-0273 / B6):
@@ -79,6 +84,34 @@ instead of a hack; `docs/OPS-PACK-FIT.md` lists every gap and what the
 kernel would need. The ops model is not part of the kernel — the pack is
 a description of it, so `src/core/ops/` stays pack-flavoured code outside
 the guarded folders for now.
+
+## The Actor contract (TE-0385 / K4)
+
+One kernel description of who acts on the task bank, in
+`src/core/model/actor.ts`:
+
+- **`Actor`** — `{kind, session, machine, tier?, model?, role?,
+  capabilities?, exclude_domains?}`. `kind` is a pack `actors:` member
+  (`ACTOR_KINDS` is the kernel vocabulary); `role` and `capabilities`
+  name members of the pack's `capabilities:` list; `exclude_domains` is
+  the actor's domain access (machine.yaml `run.exclude_domains` rides it).
+  A `Session` IS one Actor record — `actorOfSession()` projects the
+  registered session; the stored session file is untouched.
+- **Liveness** — `actorLiveness(obs, maxAgeMs, clock)` is the one derived
+  answer every holder rule reads: `live` while the holder-liveness
+  observation (TE-0311) says live and is fresh under the declared
+  max_age, `away` when the last sighting was live but has gone stale,
+  `dead` on a dead verdict or no observation at all. Freshness comes off
+  the Clock (TE-0310) — never stored, never a second timer.
+- **Takeover** — `mayTakeClaim(taker, claim, holderState, {flagged})` in
+  `src/core/claims/takeover.ts` is the one rule for who may take a claim
+  from an actor in each liveness state: only an agent, only on the same
+  machine; a not-live agent holder's claim is takeable; a live holder's
+  only when the submission is flagged (the AI `issues` verdict); a
+  human-held claim is never taken. Claim resume and adopt (`hello`), the
+  flagged-submission check in `claim` (`assertClaimable`), and the state
+  machine's `takeover_flagged` / `takeover_dead_holder` conditions all
+  call it — one answer for the same holder everywhere.
 
 ## The storage contract (TE-0282 / C3)
 

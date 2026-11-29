@@ -44,6 +44,8 @@ import { loadPack, observedSpec, phaseOf } from "../../core/pack/index.js";
 import { JobStore } from "../../core/ops/job.js";
 import { renderMermaid, type MermaidOpts } from "../../core/mermaid/mermaid.js";
 import { MAX_AI_BOUNCES, availableActions, type Actor } from "../../core/state/machine.js";
+import { mayTakeClaim } from "../../core/claims/takeover.js";
+import { actorOfSession, type Liveness } from "../../core/model/actor.js";
 import type { Claim } from "../../core/model/claim.js";
 import type { ItemMetrics } from "../../core/metrics/metrics.js";
 import type { SessionProtocolUsage } from "../../core/metrics/protocol.js";
@@ -289,13 +291,15 @@ export class WorkspaceOps {
       model: model?.toLowerCase(),
       label,
     });
-    // only claims held by DEAD sessions are candidates — a second window of
-    // the same agent on this machine must not take over a live session's
-    // claims. (Dead = transport closed, client process gone, or minted
-    // before a daemon restart.)
+    // only claims held by NOT-LIVE sessions are candidates — a second window
+    // of the same agent on this machine must not take over a live session's
+    // claims. (Not live = the session's observation went away or dead:
+    // transport closed, client process gone, or minted before a daemon
+    // restart.) The one takeover rule decides (TE-0385 / K4).
+    const taker = { kind: "agent" as const, machine: session.machine };
     const dead = this.sessions
       .resumeClaims(agent, this.index.claims.values())
-      .filter((c) => !this.sessions.isLive(c.holder));
+      .filter((c) => mayTakeClaim(taker, c, this.sessions.actorState(c.holder)));
     // TE-0211 label-only adoption: many sessions share one agent name (every
     // dispatch, every te run child, every interactive chat), so a hello may
     // adopt only the claim of its own label item — plus, on a repeat hello
@@ -319,13 +323,8 @@ export class WorkspaceOps {
       return { kind: "human", session: "human", machine: this.wsr.store.machine };
     }
     this.sessions.touch(session.id);
-    return {
-      kind: "agent",
-      session: session.id,
-      machine: session.machine,
-      ...(session.tier ? { tier: session.tier } : {}),
-      ...(session.model ? { model: session.model } : {}),
-    };
+    // TE-0385 / K4: the session IS one Actor record
+    return actorOfSession(session);
   }
 
   private depsDone(it: IndexedItem): boolean {
@@ -1918,12 +1917,14 @@ export class WorkspaceOps {
   private assertClaimable(it: IndexedItem, session: Session): void {
     const mine = it.claim;
     if (!mine) return;
+    const taker = { kind: "agent" as const, machine: session.machine };
+    const holder = this.holderState(mine.holder);
     const takeover =
       (it.meta.status === "in_review" &&
         it.meta.ai_review?.verdict === "issues" &&
         !it.meta.ai_review.needs_human &&
-        mine.machine === session.machine) ||
-      (it.meta.status === "in_progress" && this.holderAway(it) && mine.machine === session.machine);
+        mayTakeClaim(taker, mine, holder, { flagged: true })) ||
+      (it.meta.status === "in_progress" && mayTakeClaim(taker, mine, holder));
     if (!takeover) {
       throw new ClaimRefusedError(
         `already claimed by ${mine.holder} on ${mine.machine} — release on ${mine.machine} or by the human here`,
@@ -2114,17 +2115,13 @@ export class WorkspaceOps {
   }
 
   /**
-   * The holder's liveness observation (TE-0311 / K3): live only while the
-   * session's heartbeat reports live AND the observation is fresh under
-   * the effective max_age — the registry's idle bound, declared as
+   * The holder's actor liveness state (TE-0385 / K4): the one derived
+   * value over the session's heartbeat observation (TE-0311) and the
+   * effective max_age — the registry's idle bound, declared as
    * holder_liveness in the pack. Computed from the Clock, never stored.
    */
-  private holderLive(holder: string): boolean {
-    const obs = this.sessions.liveness(holder);
-    return (
-      obs?.value === true &&
-      freshness(obs, this.sessions.idleAfterMs, this.clock) === "fresh"
-    );
+  private holderState(holder: string): Liveness {
+    return this.sessions.actorState(holder);
   }
 
   /**
@@ -2135,7 +2132,7 @@ export class WorkspaceOps {
   private holderAway(it: IndexedItem): boolean {
     const c = it.claim;
     if (!c || c.actor === "human") return false;
-    return c.machine !== this.wsr.store.machine || !this.holderLive(c.holder);
+    return c.machine !== this.wsr.store.machine || this.holderState(c.holder) !== "live";
   }
 
   /**
@@ -2146,7 +2143,9 @@ export class WorkspaceOps {
    */
   claimDead(c: Claim): boolean {
     return (
-      c.actor === "agent" && c.machine === this.wsr.store.machine && !this.holderLive(c.holder)
+      c.actor === "agent" &&
+      c.machine === this.wsr.store.machine &&
+      this.holderState(c.holder) !== "live"
     );
   }
 

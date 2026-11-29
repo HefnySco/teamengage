@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { normalizeAgentName, sessionIdMatches, type Session } from "../../core/model/session.js";
+import { actorLiveness, type Liveness } from "../../core/model/actor.js";
 import type { Claim } from "../../core/model/claim.js";
 import { SYSTEM_CLOCK, type Clock } from "../../core/clock/clock.js";
 import { loadPack } from "../../core/pack/index.js";
@@ -142,6 +143,15 @@ export class SessionRegistry {
    */
   isLive(id: string, now = this.clock.now()): boolean {
     return this.liveness(id, now)?.value === true;
+  }
+
+  /**
+   * The session's actor liveness state (TE-0385 / K4): the one derived
+   * value the holder rules read — live, away or dead — over this
+   * registry's own observation and the effective max_age.
+   */
+  actorState(id: string, now = this.clock.now()): Liveness {
+    return actorLiveness(this.liveness(id, now), this.idleAfterMs, this.clock, now);
   }
 
   /** Mark a session dead — its transport closed (or it was replaced). */

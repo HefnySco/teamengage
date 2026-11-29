@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { targetsOverlap, resolveDoubleClaim, parseClaimFile, claimToYaml } from "./claims.js";
+import { mayTakeClaim } from "./takeover.js";
 import type { Claim } from "../model/claim.js";
 
 const T = (xs: string[]) => xs;
@@ -87,5 +88,45 @@ describe("claim file io", () => {
     };
     const back = parseClaimFile(claimToYaml(claim));
     expect(back).toEqual(claim);
+  });
+});
+
+describe("mayTakeClaim — the one takeover rule (TE-0385 / K4)", () => {
+  const agent = { kind: "agent" as const, machine: "desktop" };
+  const human = { kind: "human" as const, machine: "desktop" };
+  const localClaim = { actor: "agent" as const, machine: "desktop" };
+  const remoteClaim = { actor: "agent" as const, machine: "laptop" };
+  const humanClaim = { actor: "human" as const, machine: "desktop" };
+
+  it("a live holder's claim is never taken — except a flagged submission", () => {
+    expect(mayTakeClaim(agent, localClaim, "live")).toBe(false);
+    expect(mayTakeClaim(agent, localClaim, "live", { flagged: true })).toBe(true);
+  });
+
+  it("an away or dead agent holder's claim is takeable", () => {
+    for (const state of ["away", "dead"] as const) {
+      expect(mayTakeClaim(agent, localClaim, state)).toBe(true);
+    }
+  });
+
+  it("a claim on another machine is never taken — the synced copy may be stale", () => {
+    for (const state of ["live", "away", "dead"] as const) {
+      expect(mayTakeClaim(agent, remoteClaim, state)).toBe(false);
+    }
+    expect(mayTakeClaim(agent, remoteClaim, "dead", { flagged: true })).toBe(false);
+  });
+
+  it("only an agent takes over — the human and the daemon never claim work", () => {
+    expect(mayTakeClaim(human, localClaim, "dead")).toBe(false);
+    expect(mayTakeClaim({ kind: "daemon" as const, machine: "desktop" }, localClaim, "dead")).toBe(
+      false,
+    );
+  });
+
+  it("a human-held claim is never taken over — the human's release ends it", () => {
+    expect(mayTakeClaim(agent, humanClaim, "dead")).toBe(false);
+    expect(mayTakeClaim(agent, humanClaim, "away")).toBe(false);
+    // a flagged submission may still be taken — the verdict marks it for a peer
+    expect(mayTakeClaim(agent, humanClaim, "live", { flagged: true })).toBe(true);
   });
 });

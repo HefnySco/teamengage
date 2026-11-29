@@ -21,24 +21,17 @@ import {
 import { conditionHolds, expandFrom, expandTo, loadPack, PackError } from "../pack/index.js";
 import type { Condition, Gate, PackRelation, PackTransition } from "../pack/index.js";
 import { relationRefs } from "../model/refs.js";
+import { mayTakeClaim } from "../claims/takeover.js";
+import type { Actor } from "../model/actor.js";
 
 /**
  * Pure state machine (DESIGN §5). No I/O: side effects the daemon must perform
  * (claim file, merge, worktrees, decision file) are returned as `effects`.
  */
 
-export type ActorKind = "agent" | "human" | "daemon";
-
-export interface Actor {
-  kind: ActorKind;
-  /** Session id (`agent@machine#hex`) or `human`/`daemon`. */
-  session: string;
-  machine: string;
-  /** declared model tier of an agent session (unset = not tier-limited) */
-  tier?: Tier;
-  /** declared model id of an agent session (GL-0360) */
-  model?: string;
-}
+// TE-0385 / K4: the Actor contract lives in the kernel model now — the
+// transition signature keeps re-exporting it for existing consumers.
+export type { Actor, ActorKind } from "../model/actor.js";
 
 export type Action =
   | { type: "approve_plan" }
@@ -319,16 +312,15 @@ const HOLDS: Record<
   deps_done: (_m, _a, _x, ctx) => ctx.depsDone !== false,
   unclaimed: (_m, _a, _x, ctx) => !ctx.claim,
   claimed: (_m, _a, _x, ctx) => !!ctx.claim,
+  // TE-0385 / K4: both takeover paths answer through the one kernel rule —
+  // ctx.holderAway collapses to the holder's liveness (a remote claim fails
+  // the rule's same-machine side before liveness is ever read).
   takeover_flagged: (meta, _a, actor, ctx) =>
-    actor.kind === "agent" &&
+    meta.ai_review?.verdict === "issues" &&
     !!ctx.claim &&
-    ctx.claim.machine === actor.machine &&
-    meta.ai_review?.verdict === "issues",
+    mayTakeClaim(actor, ctx.claim, ctx.holderAway === true ? "dead" : "live", { flagged: true }),
   takeover_dead_holder: (_m, _a, actor, ctx) =>
-    actor.kind === "agent" &&
-    !!ctx.claim &&
-    ctx.claim.machine === actor.machine &&
-    ctx.holderAway === true,
+    !!ctx.claim && mayTakeClaim(actor, ctx.claim, ctx.holderAway === true ? "dead" : "live"),
   attempts_left: (meta, _a, _x, ctx) =>
     (meta.attempts ?? 0) + 1 < (ctx.escalation?.max ?? 5),
   peer_question: (_m, action) => action.type === "ask" && action.to === "peer",

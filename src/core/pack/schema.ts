@@ -48,6 +48,13 @@ export const GATES = [
 export type Gate = (typeof GATES)[number];
 
 /**
+ * The actor kinds a pack may declare under `actors:` (TE-0385 / K4) —
+ * kernel vocabulary, like gates and conditions: the Actor model's `kind`
+ * and the pack's `actors:` list both draw from it.
+ */
+export const ACTOR_KINDS = ["agent", "human", "daemon"] as const;
+
+/**
  * Named preconditions a transition may require beyond the status and the
  * actor — the CODE vocabulary: context the state machine reads in its
  * HOLDS table (a claim, the verdict on the action, the action's own
@@ -551,7 +558,10 @@ export const PackSpec = z.object({
     human: z.array(StatusName),
     agent: z.array(StatusName),
   }),
-  actors: z.array(z.enum(["agent", "human", "daemon"])).min(1),
+  actors: z.array(z.enum(ACTOR_KINDS)).min(1),
+  /** the capability names an actor may carry — a session role and an
+   *  Actor's capabilities list validate against it (TE-0385 / K4) */
+  capabilities: z.array(z.string().min(1)).optional(),
   types: z.array(TypeSpec).min(1),
   /** the declared relations between nodes (SE-0073 Relation primitive) */
   relations: z.array(RelationSpec).optional(),

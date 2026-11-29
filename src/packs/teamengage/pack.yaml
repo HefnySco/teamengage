@@ -38,6 +38,12 @@ turn:
 
 actors: [agent, human, daemon]
 
+# The capability names an actor may carry (TE-0385 / K4): a session's
+# declared role and an Actor's capabilities list validate against this
+# list — the kernel owns no role name itself. Dispatch run commands name
+# the ones they hand to a spawned agent.
+capabilities: [planner, coder, reviewer, ops]
+
 # Node types (item.ts ItemType). claimable: an actor may take it — claim
 # refuses epics (plans), ideas/discussions (sources) and features
 # (deliveries); an unclaimable type's note is the refusal line the claim

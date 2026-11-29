@@ -478,7 +478,11 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
         }
         if (firstHello) {
           lines.push(...handoffLines(await handoffStatus(ops.wsr)));
-          lines.push(session.role ? ROLE_HELLO_RULES[session.role] : HELLO_RULES);
+          lines.push(
+            session.role
+              ? (ROLE_HELLO_RULES[session.role as keyof typeof ROLE_HELLO_RULES] ?? HELLO_RULES)
+              : HELLO_RULES,
+          );
         }
         if (session.role === "planner") {
           const vet = [...ops.index.items.values()].filter(

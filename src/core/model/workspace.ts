@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { Prefix } from "./refs.js";
 import { Tier, TIERS } from "./item.js";
+import { Capability } from "./actor.js";
 
 /**
  * Resource kinds (DESIGN §4, §6.3). A `git` resource is either a local checkout
@@ -124,8 +125,8 @@ export type NotifyRule = z.infer<typeof NotifyRule>;
  * that role exists — until `max_sessions` live sessions are reached.
  */
 export const DispatchAgent = z.object({
-  /** which pool of work starts this command: planner | coder | reviewer | ops */
-  role: z.enum(["planner", "coder", "reviewer", "ops"]),
+  /** which pool of work starts this command — a pack capability name */
+  role: Capability,
   /** the command's model tier — caps what its `next` probe sees */
   tier: Tier.optional(),
   /** e.g. `claude -p "$TE_PROMPT" --model sonnet` — runs in the workspace root */

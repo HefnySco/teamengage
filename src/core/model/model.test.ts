@@ -20,7 +20,11 @@ import {
   NotFoundError,
   ConflictMarkersError,
   ValidationError,
+  Actor,
+  actorLiveness,
+  actorOfSession,
 } from "./index.js";
+import { FakeClock } from "../clock/clock.js";
 
 const validItem = {
   id: "GL-0013",
@@ -156,6 +160,57 @@ describe("DecisionMeta / Event / Session", () => {
       last_seen: "2026-10-08T09:00:00Z",
     });
     expect(s.machine).toBe("desktop");
+  });
+});
+
+describe("Actor (TE-0385 / K4)", () => {
+  const sessionRecord = {
+    id: "claude-code@desktop#a1f3",
+    agent: "claude-code",
+    machine: "desktop",
+    connected_at: "2026-10-08T09:00:00Z",
+    last_seen: "2026-10-08T09:30:00Z",
+    pid: 4321,
+    tier: "standard" as const,
+    role: "coder" as const,
+    model: "claude-sonnet-5-5",
+    label: "GL-0013",
+  };
+
+  it("a Session validates as an Actor — one record", () => {
+    const a = Actor.parse(actorOfSession(Session.parse(sessionRecord)));
+    expect(a.kind).toBe("agent");
+    expect(a.session).toBe(sessionRecord.id);
+    expect(a.machine).toBe("desktop");
+    expect(a.tier).toBe("standard");
+    expect(a.model).toBe("claude-sonnet-5-5");
+    expect(a.role).toBe("coder");
+  });
+
+  it("the fixed actors validate too", () => {
+    expect(Actor.parse({ kind: "human", session: "human", machine: "desktop" }).kind).toBe("human");
+    expect(Actor.parse({ kind: "daemon", session: "daemon", machine: "desktop" }).kind).toBe("daemon");
+    expect(() => Actor.parse({ kind: "robot", session: "x", machine: "m" })).toThrow();
+  });
+
+  it("a session record written before the Actor change loads unchanged — no migration", () => {
+    // the pre-change stored shape: every field a Session file carried then
+    const s = Session.parse(sessionRecord);
+    expect(s.id).toBe(sessionRecord.id);
+    expect(s.role).toBe("coder");
+    // and it still projects to a valid Actor
+    expect(() => Actor.parse(actorOfSession(s))).not.toThrow();
+  });
+
+  it("liveness moves live → away → dead off the observation and the Clock", () => {
+    const clock = new FakeClock("2026-10-08T12:00:00Z");
+    const seen = { value: true, observed_at: "2026-10-08T12:00:00Z" };
+    expect(actorLiveness(seen, 60_000, clock)).toBe("live");
+    clock.advance(61_000);
+    expect(actorLiveness(seen, 60_000, clock)).toBe("away");
+    clock.advance(60_000);
+    expect(actorLiveness({ value: false, observed_at: clock.iso() }, 60_000, clock)).toBe("dead");
+    expect(actorLiveness(undefined, 60_000, clock)).toBe("dead");
   });
 });
 
