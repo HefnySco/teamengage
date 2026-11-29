@@ -1198,7 +1198,7 @@ describe("each refusal names the next call (TE-0343)", () => {
       }
 
       // an error with no next stays one line, as before
-      const usage = await tool(agent, "attach", { id: "WS-0070", path: "x.png" });
+      const usage = await tool(agent, "start", { item: "WS-0070", pick: true });
       expect(usage).toMatch(/^ERROR USAGE:/);
       expect(usage.trim().split("\n")).toHaveLength(1);
     } finally {

@@ -727,7 +727,14 @@ function admittedNext(meta: ItemMeta, actor: Actor, ctx: TransitionCtx): string 
   probeDepth++;
   try {
     const ok = availableActions(meta, actor, ctx).filter((a) => a.ok);
-    if (!ok.length) return `query {status:"ready"} — ${meta.id} admits no action for you now`;
+    if (!ok.length) {
+      // the pool query names the status the plain claim row draws from —
+      // pack-supplied, so no status literal sits in the kernel
+      const row = entriesFor("claim").find((e) => needs(e, "unclaimed"));
+      const pool = row ? [...expandFrom(row.from, PACK.statusIds, PACK.terminal)] : [];
+      const call = pool.length === 1 ? `query {status:"${pool[0]}"}` : "query";
+      return `${call} — ${meta.id} admits no action for you now`;
+    }
     const calls = ok
       .slice(0, 3)
       .map((a) => `${a.action} ${meta.id}${a.params ? ` ${JSON.stringify(a.params)}` : ""}`);
