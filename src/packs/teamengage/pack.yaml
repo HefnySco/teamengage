@@ -210,6 +210,25 @@ relations:
     instance_fields:
       reason: {kind: string}
       approved_by: {kind: string}
+  # TE-0397 (App layer / K-f): the claim pins the rule set — the kernel
+  # writes one edge per guideline `applies_to` puts in scope at the phase
+  # entry (`writes`), each `pin` copying the guideline's `version` at
+  # write. The pin is the version in force while the item is worked —
+  # brief and claim show it, a later version bump on the guideline marks
+  # the pin "changed", and the review answers the rule's
+  # `review_question`. Agents never write the field: it carries no
+  # `write` access, and a re-claim rewrites the whole edge set from the
+  # live projection. Dormant like `touches` when the workspace names no
+  # `apps` pack.
+  - id: governed_by
+    field: governed_by
+    to: [apps:guideline]
+    effect: none
+    instance_of: true
+    instance_fields:
+      version: {kind: int, pin: version}
+    writes: {at: in_progress, from_inherits: apps:applies_to}
+    context: {show: [title, version], on: [brief, claim]}
 
 # Declared field conditions (TE-0309 / K2) — `when` names the pack owns;
 # a rule of this kind is one line here, not a kernel change. Each clause
@@ -396,6 +415,10 @@ fields:
   # `{to, reason, approved_by}` or bare refs; the human writes them on a
   # plan to keep a projected rule off its parts
   waivers:          {kind: array, items: ref, optional: true}
+  # TE-0397 (K-f): the governed_by relation's pinned guideline edges —
+  # edge objects `{to, version}` the kernel writes at claim; the pin is
+  # the version in force while the item is worked
+  governed_by:      {kind: array, items: ref, optional: true}
   # App-context vocabulary (K-c): `show` entries on the touches relation
   # name these — each renders the resolved App node's stored value; items
   # never store them

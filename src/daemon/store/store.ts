@@ -60,7 +60,7 @@ import {
 } from "../../core/files/template.js";
 import { claimToYaml } from "../../core/claims/claims.js";
 import { transition, type Action, type Actor, type Effect } from "../../core/state/machine.js";
-import { initialStatusOf, typeSpec } from "../../core/pack/load.js";
+import { initialStatusOf, loadPack, typeSpec } from "../../core/pack/load.js";
 import {
   DEFAULT_TYPE,
   DISCUSSION_TYPE,
@@ -447,6 +447,14 @@ export class PlansStore {
         planHold: ctx.planHold ? ctx.planHold() : undefined,
         escalation: { after: this.ws.config.escalate_after, max: this.ws.config.max_attempts },
         reviewModels: this.ws.config.review_models,
+        // TE-0397 / K-f: the phase-entry `writes` scope — the item's own
+        // pack decides which relations write, the index's projections
+        // which sources are in scope, the node map what a `pin` copies
+        phaseScope: {
+          pack: this.index.packOf(it) ?? loadPack(),
+          inherited: it.inherited ?? [],
+          nodes: this.index.items,
+        },
       });
 
       const newMeta = { ...tr.meta, version: expectedVersion + 1 };

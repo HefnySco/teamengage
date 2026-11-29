@@ -18,8 +18,17 @@ import {
   ClaimRefusedError,
   TeError,
 } from "../model/errors.js";
-import { conditionHolds, expandFrom, expandTo, loadPack, PackError } from "../pack/index.js";
-import type { Condition, Gate, PackRelation, PackTransition } from "../pack/index.js";
+import {
+  conditionHolds,
+  expandFrom,
+  expandTo,
+  loadPack,
+  PackError,
+  parseToType,
+  phaseOf as packPhaseOf,
+} from "../pack/index.js";
+import type { Condition, Gate, Pack, PackRelation, PackTransition } from "../pack/index.js";
+import type { IndexedItem, InheritedProjection } from "../index/index.js";
 import { relationRefs } from "../model/refs.js";
 import { mayTakeClaim } from "../claims/takeover.js";
 import type { Actor } from "../model/actor.js";
@@ -108,7 +117,7 @@ export type Action =
    * it keeps the accept strictly the human's (no auto-accept). `report` is the
    * optional multi-line decision report for the human; nothing parses it.
    */
-  | { type: "review"; verdict: AiReview["verdict"]; note?: string; summary?: string; needs_human?: boolean; report?: string; findings?: ReviewFinding[]; ask_human?: AiReview["ask_human"]; /** TE-0358: the session's protocol meter snapshot — lands on the event's data */ protocol?: SessionProtocolUsage }
+  | { type: "review"; verdict: AiReview["verdict"]; note?: string; summary?: string; needs_human?: boolean; report?: string; findings?: ReviewFinding[]; ask_human?: AiReview["ask_human"]; /** TE-0397 / K-f: one answer per inherited review_question — `source` names the projecting node */ answers?: { source: string; answer: string }[]; /** TE-0358: the session's protocol meter snapshot — lands on the event's data */ protocol?: SessionProtocolUsage }
   /**
    * The holder pulls its own submission back to keep working
    * (in_review → in_progress, claim kept) — before the human looks at it.
@@ -222,6 +231,18 @@ export interface TransitionCtx {
   holderAway?: boolean;
   /** workspace review_models (GL-0361) — which declared model may review which tier */
   reviewModels?: { deep?: string; quick?: string; deep_from_tier: Tier };
+  /**
+   * TE-0397 / K-f: the scope a `writes` relation needs at the claim's
+   * phase entry — the item's own pack (its relations and phases decide
+   * what writes and when), the `inherits` projections in force on the
+   * item, and the index's node map the `pin` instance fields read their
+   * pinned value off. The store fills it; absent, `writes` stays dormant.
+   */
+  phaseScope?: {
+    pack: Pack;
+    inherited: InheritedProjection[];
+    nodes: Map<string, IndexedItem>;
+  };
 }
 
 export type Effect =
@@ -768,6 +789,43 @@ export function transition(
     const last = out.events[out.events.length - 1];
     last.data = { ...(last.data ?? {}), protocol };
   }
+  // TE-0397 / K-f: a relation's `writes` fires at the phase entry — the
+  // transition landed the node on the `at` phase by emitting write_claim,
+  // and the scope the store filled carries the `inherits` projections in
+  // force on the item. One edge object per in-scope source, each `pin`
+  // instance field copying its named pack field off the target node at
+  // write — the derived set, never hand-written: a re-claim rewrites the
+  // whole list from the live projection, a transition that merely
+  // revisits the phase keeps the pin (the version in force at claim is
+  // what a review checks).
+  if (ctx.phaseScope !== undefined) {
+    const { pack, inherited, nodes } = ctx.phaseScope;
+    const landing = packPhaseOf(pack, out.meta.status);
+    for (const r of pack.relations ?? []) {
+      const w = r.writes;
+      if (w === undefined || w.at !== landing) continue;
+      if (!out.effects.some((e) => e.type === "write_claim")) continue;
+      const q = parseToType(w.from_inherits);
+      const relPack = q.pack ?? pack.name;
+      const edges = inherited
+        .filter((p) => p.pack === relPack && p.relation === q.type)
+        .map((p) => {
+          const obj: Record<string, unknown> = { to: p.source };
+          const node = nodes.get(p.source);
+          for (const [iname, ispec] of Object.entries(r.instance_fields ?? {})) {
+            if (ispec.pin !== undefined) {
+              obj[iname] = (node?.meta as Record<string, unknown> | undefined)?.[ispec.pin];
+            }
+          }
+          return obj;
+        });
+      if (edges.length) {
+        (out.meta as Record<string, unknown>)[r.field] = edges;
+      } else {
+        delete (out.meta as Record<string, unknown>)[r.field];
+      }
+    }
+  }
   // TE-0192: a finished item never keeps its claim file. A path that misses
   // the delete (an auto-done sweep, a file synced from another machine)
   // leaves a lock that keeps paths busy and makes the bank lie — drop it
@@ -1258,6 +1316,11 @@ function apply(
         ...(flagHuman ? { needs_human: true } : {}),
         ...(action.report ? { report: action.report } : {}),
         ...(action.ask_human ? { ask_human: action.ask_human } : {}),
+        // TE-0397 / K-f: the reviewer's answers to the inherited
+        // review_questions — ops.review refuses a missing one naming the
+        // question; the answers ride on the review so the human reads
+        // which rule the reviewer checked
+        ...(action.answers?.length ? { answers: action.answers } : {}),
       };
       // GL-0365: the reviewer table keys verdicts by model
       if (actor.model && out.events.length) {
@@ -1274,6 +1337,17 @@ function apply(
           ? `- ${stamp} ${who} ${action.verdict}${flagHuman ? " — needs your call" : ""} — ${action.summary}\n`
           : `- ${stamp} ${who} ${verdict}${flagHuman ? " (needs the human's call)" : ""}\n`,
       });
+      // TE-0397 / K-f: the answers to the inherited review_questions sit
+      // next to the verdict so the human reads which rule was checked
+      if (action.answers?.length) {
+        out.sectionWrites.push({
+          heading: "Review",
+          text:
+            `  answered:\n` +
+            action.answers.map((a) => `  - ${a.source}: ${a.answer}`).join("\n") +
+            "\n",
+        });
+      }
       // GL-0321: a new review replaces the findings checklist; a review
       // without findings clears the old list (it was already answered).
       // TE-0178 compat: an old-style report, note and ask_human options

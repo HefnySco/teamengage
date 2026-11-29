@@ -319,6 +319,37 @@ returns every object's ref; the relation-scoped read returns only the
 matching ones — a machine's `edges` list holds deploy, sync, shadow_of
 and talks_to edges as four declared relations over one stored field.
 
+**`writes` (TE-0397 / K-f)** — the kernel writes the relation's edge set
+at a phase entry, from an `inherits` scope:
+
+```yaml
+- id: governed_by
+  field: governed_by
+  to: [apps:guideline]
+  effect: none
+  instance_of: true
+  instance_fields:
+    version: {kind: int, pin: version}
+  writes: {at: in_progress, from_inherits: apps:applies_to}
+```
+
+`writes.at` names a declared phase of the relation's own pack,
+`writes.from_inherits` an `inherits` relation — bare `<id>` in this
+pack, `pack:<id>` across packs (registry-validated like `exempts`). A
+transition that lands the node on the `at` phase by emitting
+`write_claim` (the claim's phase entry) writes one edge object per node
+the `from_inherits` projection puts in scope; each `pin` instance field
+copies its named pack field off the target at write. Kernel rules:
+
+- The edge set is derived, never hand-written: a re-claim rewrites the
+  whole list from the live projection, and a projection that shrank to
+  nothing clears the field.
+- A transition that merely revisits the phase (a send-back, an answer)
+  emits no `write_claim` and keeps the pin — the version in force at
+  claim is what a review checks.
+- A `pin` instance field shown by the K-c projection marks the value
+  "changed" when it differs from the target's current field.
+
 ### Cardinality
 
 ```yaml
@@ -425,7 +456,8 @@ loaded: a `packs:` list that omits `apps`/`ops` still type-checks the
 refs against the resolvable pack files (`loadWorkspacePacks`), and the
 no-`packs:` default keeps loading the single teamengage pack with no
 registry pass at all. `waives` landed with the guideline-inheritance
-work (K-f, TE-0396); `governed_by` still waits.
+work (K-f, TE-0396); `governed_by` landed with the claim-pin work (K-f,
+TE-0397).
 
 ### Where the App type lives
 
@@ -524,7 +556,7 @@ Notes on the edges:
 | K-c | relation context projection — `context: {show: […], on: [brief, claim]}` prints one line per linked node; a `show` entry naming a field prints it (with freshness when observed), one naming a relation id renders the target's edges on it with their instance fields | TE-0328 |
 | K-d | runtime pack registry — `workspace.yaml packs:` names the packs; each resolves to `<task-folder>/packs/<name>/pack.yaml` first, then the tool's `src/packs/`; the daemon runs `validateRegistry` once at start; no `packs:` line keeps the single-teamengage default | TE-0324 |
 | K-e | per-type document files — `files:` on a type names the glob the index loads as nodes (the strategy `context_files` `{path, kind}` shape reused at type granularity); a file that fails the type's field set is a `te validate` finding, never a load refusal | TE-0325 |
-| K-f | inherited checks — a relation declares `inherits` to project named fields of its source node onto every node in scope (a node is in scope when a `resolve` relation resolves one of its stored strings to the edge's target and the string's path part overlaps the edge's `paths`); a guideline's `check`/`review_question` lands on every task in its `applies_to` scope: `te verify` runs the check with the item's `## Checks`, the reviewer answers the question; an `exempts` relation's edge (the `waives` edge) exempts the holder's plan and its parts | TE-0396 |
+| K-f | inherited checks + the claim pin — a relation declares `inherits` to project named fields of its source node onto every node in scope (a node is in scope when a `resolve` relation resolves one of its stored strings to the edge's target and the string's path part overlaps the edge's `paths`); a guideline's `check`/`review_question` lands on every task in its `applies_to` scope: `te verify` runs the check with the item's `## Checks`, the review answers the question (a missing answer refuses naming it); an `exempts` relation's edge (the `waives` edge) exempts the holder's plan and its parts; a relation's `writes` writes the `governed_by` edge set — pinned `version` included — at the claim's phase entry | TE-0396, TE-0397 |
 
 ### Guidelines — standing rules for an App
 
@@ -542,19 +574,21 @@ because a rule binds to the App it guards, not to a plan:
 - `derived_from` — the DISC or D-record the rule came from; `promote`
   gains `to: guideline` beside `lesson`/`decision` — a pending
   candidate the human activates, the same inbox flow as today.
-- Version pin at claim: the claim writes `governed_by` edge objects
-  `{to: <guideline>, version: <pinned>}` (`instance_of` + `pin:
-  version`), so a review checks the task against the version in force
-  at claim — a guideline edited mid-work shows as pin ≠ current.
-- Display: `context` (K-c) on `governed_by` and on the `touches`
-  resolution shows each active guideline's title and pinned version in
-  brief and claim.
+- Version pin at claim (landed TE-0397): the claim writes `governed_by`
+  edge objects `{to: <guideline>, version: <pinned>}` (`instance_of` +
+  `pin: version` on a relation declaring `writes`), so a review checks
+  the task against the version in force at claim — a guideline edited
+  mid-work shows as pin ≠ current.
+- Display (landed TE-0397): `context` (K-c) on `governed_by` and on the
+  `touches` resolution shows each active guideline's title and pinned
+  version in brief and claim, a drifted pin marked "changed".
 - K-f inherited checks (landed TE-0396): `check` (the `## Checks` shape
   `{name, run, repo?, expect_exit, timeout?}`) and `review_question` on
   the guideline land on every in-scope task — `applies_to` declares
   `inherits: [check, review_question]`, `te verify` runs the check with
   the item's own checks, the verify result and the submit gate name it
-  `<guideline id>: <check name>`, and the reviewer answers the question.
+  `<guideline id>: <check name>`, and the reviewer answers the question
+  (a missing answer is refused with the question text — TE-0397).
 - Plan × App is **derived, never stored**: the guidelines over a plan
   are the union of its tasks' resolved Apps. The only stored
   plan-to-guideline edge is `waives` — `{reason, approved_by}` behind a

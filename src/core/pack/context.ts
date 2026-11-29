@@ -324,7 +324,16 @@ function renderShow(
       return `${name}=${obs ? fmt(obs.value) : "?"} ${fresh}${seriesSuffix(obs)}`;
     }
     const v = edge.obj?.[name];
-    return v === undefined ? undefined : `${name}=${fmt(v)}`;
+    if (v === undefined) return undefined;
+    // TE-0397 / K-f: a `pin` drifted — the target's current value differs
+    // from what the edge copied at write; the line marks it changed
+    if (ispec.pin !== undefined && t.node !== undefined) {
+      const cur = metaField(t.node.meta, ispec.pin);
+      if (cur !== undefined && cur !== v) {
+        return `${name}=${fmt(v)} changed (current ${fmt(cur)})`;
+      }
+    }
+    return `${name}=${fmt(v)}`;
   }
   // an observed: name — the node's own observation keyed by its id + freshness
   const ospec = pack.observed?.[name];

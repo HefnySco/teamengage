@@ -616,6 +616,25 @@ const RelationSpec = z.object({
    *  source node; the stored edge object keeps the reason a consumer
    *  shows next to "waived". */
   exempts: z.string().min(1).optional(),
+  /** TE-0397 / K-f: the kernel writes this relation's edge objects at the
+   *  phase entry — a claim landing the node on the `at` phase emits its
+   *  write_claim effect, and that entry writes one edge object per node
+   *  the `from_inherits` relation's projection puts in scope (`<id>`
+   *  names a relation in this pack, `pack:<id>` one in another). The
+   *  edge set is derived, never hand-written: a re-claim rewrites the
+   *  whole list, each `pin` instance field copying its named pack field
+   *  off the target at write — a later edit on the target shows as a
+   *  changed pin. A transition that only revisits the phase (a
+   *  send-back, an answer) keeps the pin — the version in force at
+   *  claim is what a review checks. */
+  writes: z
+    .object({
+      /** the phase the claim entry writes on — a declared phase id */
+      at: z.string().min(1),
+      /** the `inherits` relation whose in-scope sources the edges name */
+      from_inherits: z.string().min(1),
+    })
+    .optional(),
 });
 
 /**

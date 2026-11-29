@@ -355,6 +355,28 @@ export function validatePack(raw: unknown, path: string): Pack {
         }
       }
     }
+    // TE-0397 / K-f: `writes.at` names a declared phase — the claim lands
+    // the node on it — and `from_inherits` names an inherits relation the
+    // same way `exempts` does: a bare id resolves in this pack, the
+    // `pack:<id>` form at registry validation
+    if (r.writes !== undefined) {
+      if (!declaredPhases.has(r.writes.at)) {
+        fail(path, `relation '${r.id}' writes at unknown phase '${r.writes.at}'`);
+      }
+      const q = parseToType(r.writes.from_inherits);
+      if (q.pack !== undefined) {
+        if (q.pack === "" || q.type === "" || q.type.includes(":")) {
+          fail(path, `relation '${r.id}' writes from malformed relation '${r.writes.from_inherits}' — expected 'id' or 'pack:id'`);
+        }
+      } else {
+        const target = (pack.relations ?? []).find((x) => x.id === q.type);
+        if (!target) {
+          fail(path, `relation '${r.id}' writes from '${r.writes.from_inherits}' — no such relation`);
+        } else if (target.inherits === undefined) {
+          fail(path, `relation '${r.id}' writes from '${r.writes.from_inherits}' which declares no inherits`);
+        }
+      }
+    }
     // TE-0292 / C5: edge data — a pin names the pack field copied off the
     // target at edge write; instance_of binds the edge to one pinned field
     for (const [iname, ispec] of Object.entries(r.instance_fields ?? {})) {
@@ -713,6 +735,25 @@ export function validateRegistry(
           }
           if (rel.inherits === undefined) {
             throw new PackError(`pack ${p.name}: relation '${r.id}' exempts '${r.exempts}' which declares no inherits`);
+          }
+        }
+      }
+      // TE-0397 / K-f: `writes.from_inherits` in the `pack:<id>` form
+      // resolves the same way — the pack must resolve and the relation
+      // must declare `inherits`; a bare `<id>` was checked locally
+      if (r.writes !== undefined) {
+        const q = parseToType(r.writes.from_inherits);
+        if (q.pack !== undefined) {
+          const target = resolving.get(q.pack);
+          if (!target) {
+            throw new PackError(`pack ${p.name}: relation '${r.id}' writes from unknown pack '${q.pack}'`);
+          }
+          const rel = (target.relations ?? []).find((x) => x.id === q.type);
+          if (!rel) {
+            throw new PackError(`pack ${p.name}: relation '${r.id}' writes from '${r.writes.from_inherits}' — no such relation`);
+          }
+          if (rel.inherits === undefined) {
+            throw new PackError(`pack ${p.name}: relation '${r.id}' writes from '${r.writes.from_inherits}' which declares no inherits`);
           }
         }
       }

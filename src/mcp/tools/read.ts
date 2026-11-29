@@ -327,6 +327,14 @@ export async function briefReply(
     count: b.found_by.length,
     lines: b.found_by.map((r) => `found by ${r.ref} ${r.status}`),
   });
+  // TE-0397 / K-f: the inherited review_questions a review must answer
+  blocks.push({
+    name: "review_questions",
+    count: b.review_questions?.length ?? 0,
+    lines: (b.review_questions ?? []).map(
+      (q) => `review question ${q.source}${q.title ? ` "${q.title}"` : ""}: ${q.question}`,
+    ),
+  });
   blocks.push({
     name: "referenced_by",
     count: b.referenced_by.length,

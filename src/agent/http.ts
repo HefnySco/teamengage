@@ -318,7 +318,10 @@ export function agentGuideSections(base: string): Record<AgentGuideTopic, string
   submissions; review <id> {verdict: ok|issues, summary, findings?, needs_human?}
   records your verdict for the human — summary in STE saying
   what you verified and why; findings is the numbered fix list; note and
-  report are accepted for one release and render inside it. needs_human marks
+  report are accepted for one release and render inside it. A brief that
+  shows "review question" lines needs one answer each —
+  answers: [{source, answer}] keys by the named node; a missing answer
+  is refused with the question text. needs_human marks
   "ok, but the human should
   decide" (never auto-accepted). issues is the one send-back path: a holder
   live on this machine keeps the claim and fixes; a dead holder's claim goes

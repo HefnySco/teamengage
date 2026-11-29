@@ -104,6 +104,9 @@ export const AiReview = z.object({
   report: z.string().optional(),
   /** the human's decision card — required on needs_human and issues verdicts and on bounces (GL-0344) */
   ask_human: AskHuman.optional(),
+  /** TE-0397 / K-f: the reviewer's answer per inherited review_question —
+   * `source` names the projecting node, `answer` the reply */
+  answers: z.array(z.object({ source: z.string(), answer: z.string() })).optional(),
 });
 export type AiReview = z.infer<typeof AiReview>;
 
@@ -340,6 +343,14 @@ const ITEM_META_OBJECT = z
      * carries them to exempt its parts from a projected rule.
      */
     waivers: z.array(z.union([ItemRef, z.record(z.string(), z.unknown())])).optional(),
+    /**
+     * The pinned guideline edges of the `governed_by` relation (TE-0397 /
+     * K-f): edge objects `{to: <guideline ref>, version: <pin>}` written
+     * by the kernel at claim — the pin is the version in force while the
+     * item is worked; the kernel rewrites the set on a re-claim, never
+     * the agent.
+     */
+    governed_by: z.array(z.union([ItemRef, z.record(z.string(), z.unknown())])).optional(),
     /**
      * App-context vocabulary (TE-0329 / K-c): the teamengage `touches`
      * relation's context `show` names `repo`/`build` — pack-field entries

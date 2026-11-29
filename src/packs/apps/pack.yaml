@@ -18,7 +18,7 @@
 #                  extract before ':'; context show [repo, build,
 #                  installed_on] on brief+claim)
 #   governed_by    teamengage:task → apps:guideline (instance_of + pin
-#                  version — written at claim, still to land)
+#                  version — written at claim — landed TE-0397)
 #   waives         teamengage:epic → apps:guideline (instance fields
 #                  reason, approved_by; access write human — landed
 #                  TE-0396)

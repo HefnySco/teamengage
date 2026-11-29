@@ -1251,6 +1251,9 @@ export class WorkspaceOps {
       source,
       checks: (await this.checksOf(it)).checks,
       checks_waived: this.waivedChecksOf(it),
+      // TE-0397 / K-f: the inherited review_questions a review must
+      // answer — the reviewer reads them here, keys `answers` by source
+      review_questions: this.inheritedQuestionsOf(it),
       verify,
       verify_stale: verify.some((r) => r.freshness !== "fresh") || undefined,
       verified: this.verifiedBadge(it),
@@ -1749,6 +1752,23 @@ export class WorkspaceOps {
           title: this.index.get(proj.source)?.meta.title,
           reason,
         });
+      }
+    }
+    return out;
+  }
+
+  /**
+   * The review questions landing on an item through the index's inherited
+   * projections (TE-0397 / K-f): each projected `review_question` string
+   * is one question a review must answer — `source` names the projecting
+   * node so the reviewer's `answers` key by it.
+   */
+  private inheritedQuestionsOf(it: IndexedItem): { source: string; title?: string; question: string }[] {
+    const out: { source: string; title?: string; question: string }[] = [];
+    for (const proj of it.inherited ?? []) {
+      const q = proj.fields.review_question;
+      if (typeof q === "string" && q.trim()) {
+        out.push({ source: proj.source, title: this.index.get(proj.source)?.meta.title, question: q });
       }
     }
     return out;
@@ -3136,6 +3156,7 @@ export class WorkspaceOps {
     report?: string,
     findings?: ReviewFinding[],
     askHuman?: AskHuman,
+    answers?: { source: string; answer: string }[],
   ) {
     // TE-0178: every verdict needs a summary — anything the human must
     // decide on also needs the ask_human card (problem + recommendation)
@@ -3144,6 +3165,22 @@ export class WorkspaceOps {
       ...(verdict === "ok" && !needsHuman ? [] : askHumanWarnings(askHuman, true)),
     ].filter((w): w is string => !!w);
     const it = this.item(id);
+    // TE-0397 / K-f: the reviewer answers each inherited review_question —
+    // the claim's governed_by pin named the rule; a missing answer is a
+    // refusal that names the question text so the reviewer fixes and
+    // retries
+    const questions = this.inheritedQuestionsOf(it);
+    if (questions.length) {
+      const answered = new Map((answers ?? []).map((a) => [a.source, a.answer]));
+      for (const q of questions) {
+        const a = answered.get(q.source);
+        if (a === undefined || !a.trim()) {
+          throw new InvalidTransitionError(
+            `cannot review ${id}: ${q.source} asks "${q.question}" — answer it with answers [{source, answer}]`,
+          );
+        }
+      }
+    }
     // TE-0247: one verdict per submission. A fresh submit clears
     // meta.ai_review, so a standing verdict belongs to the current
     // submission. The same session repeating an identical verdict is a
@@ -3162,7 +3199,9 @@ export class WorkspaceOps {
         prior.report === (report || undefined) &&
         JSON.stringify(prior.ask_human ?? null) === JSON.stringify(askHuman ?? null) &&
         JSON.stringify(it.meta.findings?.length ? it.meta.findings : null) ===
-          JSON.stringify(findings?.length ? findings : null);
+          JSON.stringify(findings?.length ? findings : null) &&
+        JSON.stringify(prior.answers?.length ? prior.answers : null) ===
+          JSON.stringify(answers?.length ? answers : null);
       if (identical)
         return { meta: it.meta, effects: [], external: [], events: [], warnings };
     }
@@ -3175,7 +3214,7 @@ export class WorkspaceOps {
         id,
         it.meta.version,
         this.actorFor(session),
-        { type: REVIEW_ACTION, verdict, note, summary, needs_human: needsHuman, report, findings, ask_human: askHuman, ...(usage ? { protocol: usage } : {}) },
+        { type: REVIEW_ACTION, verdict, note, summary, needs_human: needsHuman, report, findings, ask_human: askHuman, answers, ...(usage ? { protocol: usage } : {}) },
         {
           ...(verdict === "issues"
             ? { priorBounces: () => this.aiBouncesSinceHumanTouch(id) }
@@ -3207,8 +3246,9 @@ export class WorkspaceOps {
     summary?: string,
     findings?: ReviewFinding[],
     askHuman?: AskHuman,
+    answers?: { source: string; answer: string }[],
   ) {
-    return this.review(id, session, "issues", reason, summary, undefined, undefined, findings, askHuman);
+    return this.review(id, session, "issues", reason, summary, undefined, undefined, findings, askHuman, answers);
   }
 
   /**

@@ -665,7 +665,7 @@ export function registerWriteTools(
         "Peer-review another session's submission — never your own (query status=in_review). " +
         "verdict ok|issues + summary (STE). findings = {text, where?, must|should}; `must` " +
         "blocks resubmit. issues|needs_human needs ask_human {problem, recommendation, " +
-        "options}.",
+        "options}. answers: [{source,answer}] per inherited review_question.",
       inputSchema: {
         id: z.string(),
         verdict: z.enum(["ok", "issues"]),
@@ -675,15 +675,16 @@ export function registerWriteTools(
         report: z.string().optional(),
         findings: z.array(reviewFinding).optional(),
         ask_human: askHuman.optional(),
+        answers: z.array(z.object({ source: z.string(), answer: z.string() })).optional(),
       },
     },
-    async ({ id, verdict, summary, note, needs_human, report, findings, ask_human }) => {
+    async ({ id, verdict, summary, note, needs_human, report, findings, ask_human, answers }) => {
       try {
         const s = session();
         if (isToolResult(s)) return s;
         const o = ops();
         if (isToolResult(o)) return o;
-        const r = await o.review(id, s, verdict, note, summary, needs_human, report, findings, ask_human);
+        const r = await o.review(id, s, verdict, note, summary, needs_human, report, findings, ask_human, answers);
         const where =
           r.meta.status === "in_progress"
             ? " — sent back to the holder, claim kept"
@@ -714,15 +715,16 @@ export function registerWriteTools(
         summary: z.string(),
         findings: z.array(reviewFinding).optional(),
         ask_human: askHuman,
+        answers: z.array(z.object({ source: z.string(), answer: z.string() })).optional(),
       },
     },
-    async ({ id, reason, summary, findings, ask_human }) => {
+    async ({ id, reason, summary, findings, ask_human, answers }) => {
       try {
         const s = session();
         if (isToolResult(s)) return s;
         const o = ops();
         if (isToolResult(o)) return o;
-        const r = await o.bounce(id, s, reason, summary, findings, ask_human);
+        const r = await o.bounce(id, s, reason, summary, findings, ask_human, answers);
         const m = r.meta;
         const where =
           m.status === "in_progress"
