@@ -5,7 +5,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Index } from "../index/index.js";
 import { REQUIRED_GITATTRIBUTES_LINES } from "../files/gitattributes.js";
-import { validate, webBundleStale, type FindingKind } from "./validate.js";
+import {
+  validate,
+  webBundleStale,
+  enrichFinding,
+  typeFieldRepairs,
+  FINDING_KINDS,
+  FINDING_FIXES,
+  type FindingKind,
+} from "./validate.js";
 
 let dir: string;
 let plans: string;
@@ -86,6 +94,52 @@ describe("validate", () => {
       expect(f.severity).toMatch(/error|warning|info/);
       expect(f.message.length).toBeGreaterThan(0);
     }
+  });
+
+  it("every FindingKind has an owner and a fix line (TE-0347)", () => {
+    for (const k of FINDING_KINDS) {
+      const e = FINDING_FIXES[k];
+      expect(e, `missing ${k}`).toBeTruthy();
+      expect(["human", "agent", "daemon"], `bad owner on ${k}`).toContain(e.owner);
+      expect(e.fix.length, `empty fix on ${k}`).toBeGreaterThan(0);
+    }
+  });
+
+  it("findings carry owner and fix; a producer-set pair is never overwritten (TE-0347)", async () => {
+    const idx = await Index.load(plans);
+    for (const f of validate(idx)) {
+      expect(f.owner, `no owner on ${f.kind}`).toMatch(/human|agent|daemon/);
+      expect(f.fix?.length, `no fix on ${f.kind}`).toBeGreaterThan(0);
+    }
+    const f = enrichFinding({
+      severity: "warning",
+      kind: "cycle",
+      message: "x",
+      owner: "daemon",
+      fix: "fix text from the pack",
+    });
+    expect(f.owner).toBe("daemon");
+    expect(f.fix).toBe("fix text from the pack");
+  });
+
+  it("typeFieldRepairs lists only empty stray keys on done items (TE-0347)", async () => {
+    const d = mkdtempSync(join(tmpdir(), "te-tfr-"));
+    const p = join(d, ".teamengage");
+    mkdirSync(join(p, "items", "GL"), { recursive: true });
+    const mk = (id: string, status: string, extra = "") =>
+      writeFileSync(
+        join(p, "items", "GL", `${id}.md`),
+        `---\nid: ${id}\ntype: task\ntitle: x\nstatus: ${status}\nversion: 1\ncreated: '2026-01-01'\n${extra}---\n`,
+      );
+    mk("GL-0001", "done", "depens_on: []\n"); // empty stray key → repairable
+    mk("GL-0002", "done", "depens_on: [GL-0001]\n"); // non-empty → the human's call
+    mk("GL-0003", "ready", "depens_on: []\n"); // not done → no repair
+    const idx = await Index.load(p);
+    const repairs = typeFieldRepairs(idx);
+    expect(repairs).toHaveLength(1);
+    expect(repairs[0].item).toBe("GL-0001");
+    expect(repairs[0].field).toBe("depens_on");
+    rmSync(d, { recursive: true, force: true });
   });
 
   it("overlap check honours resource roots + escaped targets are findings", async () => {

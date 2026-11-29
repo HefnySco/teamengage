@@ -246,18 +246,49 @@ export async function graphCmd(args: string[], home?: string): Promise<number> {
 }
 
 export async function validateCmd(args: string[], home?: string): Promise<number> {
+  const by = opt(args, "--by");
+  if (by !== undefined && by !== "owner") {
+    process.stderr.write(`usage: te validate [--by owner] [--repair] [--json] — unknown --by '${by}'\n`);
+    return 2;
+  }
+  // TE-0347: --repair runs the daemon's safe fixes first, then lists what
+  // is left — each repair prints one line, a repair never changes a status
+  if (flag(args, "--repair")) {
+    const r = (await daemonApi("POST", `/api/findings/repair?${wsQ(args)}`, {}, home)) as {
+      lines: string[];
+    };
+    for (const l of r.lines) process.stdout.write(`${l}\n`);
+    if (!r.lines.length) process.stdout.write("no safe repairs\n");
+  }
   const findings = (await daemonApi(
     "GET",
     `/api/findings?${wsQ(args)}`,
     undefined,
     home,
-  )) as Array<{ severity: string; item?: string; path?: string; message: string }>;
+  )) as Array<{
+    severity: string;
+    kind?: string;
+    item?: string;
+    path?: string;
+    message: string;
+    owner?: string;
+    fix?: string;
+  }>;
   if (flag(args, "--json")) {
     process.stdout.write(JSON.stringify(findings, null, 2) + "\n");
     return findings.some((f) => f.severity === "error") ? 1 : 0;
   }
-  for (const f of findings) {
-    process.stdout.write(`${f.severity} ${f.item ?? f.path ?? ""} ${f.message}\n`);
+  const line = (f: (typeof findings)[number]) =>
+    `${f.severity} ${f.item ?? f.path ?? ""} ${f.message}${f.fix ? ` — fix (${f.owner ?? "human"}): ${f.fix}` : ""}`;
+  if (by === "owner") {
+    for (const owner of ["human", "agent", "daemon"]) {
+      const group = findings.filter((f) => (f.owner ?? "human") === owner);
+      if (!group.length) continue;
+      process.stdout.write(`${owner} (${group.length})\n`);
+      for (const f of group) process.stdout.write(`  ${line(f)}\n`);
+    }
+  } else {
+    for (const f of findings) process.stdout.write(`${line(f)}\n`);
   }
   if (!findings.length) process.stdout.write("no findings\n");
   return findings.some((f) => f.severity === "error") ? 1 : 0;

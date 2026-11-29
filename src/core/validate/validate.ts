@@ -3,7 +3,7 @@ import { PACK, TIERS } from "../model/item.js";
 import { relationRefs } from "../model/refs.js";
 import { parseItemRef, parseTargetRef } from "../address/refs.js";
 import { targetsOverlap, type Roots } from "../claims/claims.js";
-import { depSatisfied, type Index } from "../index/index.js";
+import { depSatisfied, type Index, type IndexedItem } from "../index/index.js";
 import { readdirSync, readFileSync, existsSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -37,40 +37,51 @@ const DONE_STATUSES = new Set(
 
 export type Severity = "error" | "warning" | "info";
 
-export type FindingKind =
-  | "dangling_ref"
-  | "cycle"
-  | "done_with_open_deps"
-  | "started_on_open_dep"
-  | "duplicate_id"
-  | "invalid_frontmatter"
-  | "conflict_markers"
-  | "claim_on_missing"
-  | "claim_on_done"
-  | "overlapping_claims"
-  | "stale_claim"
-  | "dead_claim"
-  | "unsynced_claim"
-  | "bad_target"
-  | "playbook"
-  | "machine"
-  | "env"
-  | "check"
-  | "ops_probe"
-  | "cardinality"
-  | "type_field"
-  | "required_field"
-  | "unresolved_ref"
-  | "context_file"
-  | "review_models"
-  | "web_bundle"
-  | "gitattributes"
+/** Who must act on a finding (TE-0347): the human decides, an agent fixes,
+ *  or the daemon repairs it by itself (`te validate --repair`). */
+export type FindingOwner = "human" | "agent" | "daemon";
+
+/**
+ * Every finding kind `te validate` can report (TE-0347) — a runtime list,
+ * so the type derives from it and a new kind with no FINDING_FIXES entry
+ * fails both typecheck and the "every kind has an owner and a fix" test.
+ */
+export const FINDING_KINDS = [
+  "dangling_ref",
+  "cycle",
+  "done_with_open_deps",
+  "started_on_open_dep",
+  "duplicate_id",
+  "invalid_frontmatter",
+  "conflict_markers",
+  "claim_on_missing",
+  "claim_on_done",
+  "overlapping_claims",
+  "stale_claim",
+  "dead_claim",
+  "unsynced_claim",
+  "bad_target",
+  "playbook",
+  "machine",
+  "env",
+  "check",
+  "ops_probe",
+  "cardinality",
+  "type_field",
+  "required_field",
+  "unresolved_ref",
+  "context_file",
+  "review_models",
+  "web_bundle",
+  "gitattributes",
   // overlay mode (item-file tracking)
-  | "untracked_task_file"
-  | "missing_source"
-  | "duplicate_tag"
-  | "unknown_tag"
-  | "agents_md";
+  "untracked_task_file",
+  "missing_source",
+  "duplicate_tag",
+  "unknown_tag",
+  "agents_md",
+] as const;
+export type FindingKind = (typeof FINDING_KINDS)[number];
 
 export interface Finding {
   severity: Severity;
@@ -78,6 +89,64 @@ export interface Finding {
   item?: string;
   path?: string;
   message: string;
+  /** who must act (TE-0347) — enrichFinding fills it from FINDING_FIXES;
+   *  a producer that sets its own owner keeps it */
+  owner?: FindingOwner;
+  /** one line — the command or the action that clears the finding */
+  fix?: string;
+}
+
+/**
+ * The kernel's fix table (TE-0347): one owner and one fix line per finding
+ * kind. Kernel data about kernel kinds — a finding a pack rule creates
+ * carries its own fix text from the pack, and enrichFinding never
+ * overwrites it.
+ */
+export const FINDING_FIXES: Record<FindingKind, { owner: FindingOwner; fix: string }> = {
+  dangling_ref: { owner: "human", fix: "remove the dead reference, or create the missing item" },
+  cycle: { owner: "human", fix: "remove one reference on the cycle to break it" },
+  done_with_open_deps: { owner: "human", fix: "reopen the item, or drop the unfinished dependencies" },
+  started_on_open_dep: { owner: "human", fix: "check the work built on the reopened dependency" },
+  duplicate_id: { owner: "human", fix: "give one of the items a different id" },
+  invalid_frontmatter: { owner: "human", fix: "fix the file's frontmatter so it parses" },
+  conflict_markers: { owner: "human", fix: "resolve the conflict markers in the file" },
+  claim_on_missing: { owner: "human", fix: "release the claim — the item is gone" },
+  claim_on_done: { owner: "daemon", fix: "te validate --repair removes the claim" },
+  overlapping_claims: { owner: "human", fix: "release one of the overlapping claims" },
+  stale_claim: { owner: "agent", fix: "take the item over with claim, or release the claim" },
+  dead_claim: { owner: "agent", fix: "claim the item to take it over, or release the claim" },
+  unsynced_claim: { owner: "daemon", fix: "te sync pushes the claim to the other machines" },
+  bad_target: { owner: "human", fix: "fix or remove the target reference" },
+  playbook: { owner: "human", fix: "fix the playbook file" },
+  machine: { owner: "human", fix: "fix the machine record or workspace.yaml" },
+  env: { owner: "human", fix: "fix the env file" },
+  check: { owner: "agent", fix: "fix the item's ## Checks section" },
+  ops_probe: { owner: "human", fix: "check the target host, then run te ops probe <target>" },
+  cardinality: { owner: "human", fix: "remove the extra references, or change the pack's limit" },
+  type_field: {
+    owner: "daemon",
+    fix: "te validate --repair drops an empty stray key on a done item; a human removes the rest",
+  },
+  required_field: { owner: "human", fix: "add the required field" },
+  unresolved_ref: { owner: "human", fix: "fix the string so it names exactly one node" },
+  context_file: { owner: "agent", fix: "trim the repo context card under the line limit" },
+  review_models: { owner: "human", fix: "set review_models in workspace.yaml" },
+  web_bundle: { owner: "daemon", fix: "run npm run build:web (or te restart) to rebuild the bundle" },
+  gitattributes: { owner: "human", fix: "run te init again to add the missing lines" },
+  untracked_task_file: { owner: "human", fix: "te import it, or add it to ignore" },
+  missing_source: { owner: "human", fix: "restore the task file, or pull the plans" },
+  duplicate_tag: { owner: "human", fix: "remove the te: line from the copy" },
+  unknown_tag: { owner: "human", fix: "pull the plans, or remove the te: line" },
+  agents_md: { owner: "agent", fix: "regenerate with te agents-md and write the file" },
+};
+
+/** Fill owner and fix from FINDING_FIXES where the producer left them unset (TE-0347). */
+export function enrichFinding<T extends Finding>(f: T): T {
+  const t = FINDING_FIXES[f.kind];
+  if (!t) return f;
+  if (f.owner === undefined) f.owner = t.owner;
+  if (f.fix === undefined) f.fix = t.fix;
+  return f;
 }
 
 export interface ValidateOpts {
@@ -230,7 +299,7 @@ export function typeFieldFindings(index: Index): Finding[] {
   for (const it of index.items.values()) {
     const pack = index.packOf(it);
     if (!pack) continue;
-    const { fields: set, required } = typeFieldSpec(pack, it.meta.type);
+    const { required } = typeFieldSpec(pack, it.meta.type);
     const stored = it.meta as unknown as Record<string, unknown>;
     for (const fn of required) {
       if (stored[fn] === undefined) {
@@ -243,25 +312,71 @@ export function typeFieldFindings(index: Index): Finding[] {
         });
       }
     }
-    if (!set) continue;
-    // a glob-loaded document node is checked against the fields its file
-    // stores (TE-0325 / K-e) — the kernel-filled plumbing (`type`, a
-    // derived `id`, the empty list fields) never counts against the set
-    const keys = it.stored_fields ?? Object.keys(stored);
-    for (const fn of keys) {
-      const v = stored[fn];
-      if (v === undefined) continue;
-      const spec = pack.fields[fn];
-      if (spec?.default !== undefined && JSON.stringify(v) === JSON.stringify(spec.default)) continue;
-      if (!set.has(fn)) {
-        out.push({
-          severity: "warning",
-          kind: "type_field",
-          item: it.meta.id,
-          path: it.path,
-          message: `${it.meta.id} carries '${fn}' — outside type '${it.meta.type}' field set`,
-        });
-      }
+    for (const fn of strayTypeFields(it, pack)) {
+      out.push({
+        severity: "warning",
+        kind: "type_field",
+        item: it.meta.id,
+        path: it.path,
+        message: `${it.meta.id} carries '${fn}' — outside type '${it.meta.type}' field set`,
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * The stored keys a node carries outside its type's declared field set —
+ * shared by the type_field finding and the repair list (TE-0347). A
+ * glob-loaded document node answers against the keys its file stores
+ * (TE-0325 / K-e): the kernel-filled plumbing (`type`, a derived `id`,
+ * the empty list fields) never counts, and a field holding only its pack
+ * default is the parser's fill, not stored data.
+ */
+function strayTypeFields(it: IndexedItem, pack: Pack): string[] {
+  const { fields: set } = typeFieldSpec(pack, it.meta.type);
+  if (!set) return [];
+  const stored = it.meta as unknown as Record<string, unknown>;
+  const keys = it.stored_fields ?? Object.keys(stored);
+  const out: string[] = [];
+  for (const fn of keys) {
+    const v = stored[fn];
+    if (v === undefined) continue;
+    const spec = pack.fields[fn];
+    if (spec?.default !== undefined && JSON.stringify(v) === JSON.stringify(spec.default)) continue;
+    if (!set.has(fn)) out.push(fn);
+  }
+  return out;
+}
+
+/**
+ * TE-0347: an "empty" stored value — a repair may drop the key without
+ * losing anything the human wrote (false and 0 are values, not empty).
+ */
+function isEmptyStoredValue(v: unknown): boolean {
+  return (
+    v === null ||
+    v === "" ||
+    (Array.isArray(v) && v.length === 0) ||
+    (typeof v === "object" && v !== null && !Array.isArray(v) && Object.keys(v).length === 0)
+  );
+}
+
+/**
+ * The type_field findings `te validate --repair` may fix by itself
+ * (TE-0347): done items only, never document nodes (a pack document's
+ * stray key is a human edit on the doc file), and only keys holding an
+ * empty value — a non-empty stray key stays the human's call.
+ */
+export function typeFieldRepairs(index: Index): Array<{ item: string; path: string; field: string }> {
+  const out: Array<{ item: string; path: string; field: string }> = [];
+  for (const it of index.items.values()) {
+    if (!DONE_STATUSES.has(it.meta.status) || it.stored_fields !== undefined) continue;
+    const pack = index.packOf(it);
+    if (!pack) continue;
+    const stored = it.meta as unknown as Record<string, unknown>;
+    for (const fn of strayTypeFields(it, pack)) {
+      if (isEmptyStoredValue(stored[fn])) out.push({ item: it.meta.id, path: it.path, field: fn });
     }
   }
   return out;
@@ -535,5 +650,6 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
     }
   }
 
-  return findings;
+  // TE-0347: every finding leaves here naming its owner and its fix
+  return findings.map(enrichFinding);
 }

@@ -29,7 +29,7 @@ routes in `src/agent` + `src/daemon/api`, tools in `src/mcp/tools` +
 | `te graph` — dep tree / mermaid | daemon/api/api.test.ts › "q matches like the board; linked adds one step of neighbours" · core/mermaid/mermaid.test.ts › "output parses as a real mermaid flowchart" |
 | `te history` — done items that touched a path | daemon/api/history.test.ts › "returns done items that touched the path, with the what line; open items excluded" |
 | `te search` — deep search | daemon/api/search.test.ts › "two words return the done items that hold both, with a snippet; open items excluded" |
-| `te validate` — workspace findings | core/validate/validate.test.ts › "reports every finding kind" |
+| `te validate [--by owner] [--repair]` — findings name their owner (human/agent/daemon) and their fix; --repair fixes the safe daemon-owned ones (claim on a finished item, empty stray field on a done item) | core/validate/validate.test.ts › "every FindingKind has an owner and a fix line" · daemon/api/ops.test.ts › "removes a claim on a done item and an empty stray field" |
 | `te verify` — run an item's ## Checks | cli/commands/verify.test.ts › "a passing check prints pass and the repo commit id" |
 | `te status` — what needs the human now | daemon/api/api.test.ts › "findings + inbox endpoints work" |
 | `te metrics` — scorecards | core/metrics/metrics.test.ts › "model scorecard + reviewer table (GL-0365" |

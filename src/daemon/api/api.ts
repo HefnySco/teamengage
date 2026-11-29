@@ -438,6 +438,17 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
     }
   });
 
+  // TE-0347: `te validate --repair` — the daemon's safe fixes (a claim on
+  // a finished item, an empty stray field on a done item); one line each
+  app.post("/api/findings/repair", async (req, reply) => {
+    try {
+      const ops = opsFor(ctx, wsOf(req.query));
+      return { lines: await ops.repairFindings() };
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+
   app.get("/api/sessions", async (_req, reply) => {
     try {
       // GL-0329: the team panel shows what each live session holds —

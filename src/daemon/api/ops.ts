@@ -83,7 +83,7 @@ import {
 } from "../../core/files/lessons.js";
 import { readRepoContext, writeRepoContext } from "../../core/files/repo-context.js";
 import { git, isRepo, revParse, commitFiles as gitCommitFiles } from "../../resources/git/git.js";
-import { validate, type Finding } from "../../core/validate/validate.js";
+import { validate, enrichFinding, typeFieldRepairs, type Finding } from "../../core/validate/validate.js";
 import { loadPlaybooks, playbookFindings } from "../../core/ops/playbook.js";
 import { loadMachines, machineFindings, targetMachineFindings } from "../../core/ops/machine.js";
 import { envFindings, loadEnvs } from "../../core/ops/env.js";
@@ -1810,6 +1810,9 @@ export class WorkspaceOps {
     const plansRepoRoot = await git(this.wsr.ws.plansDir, ["rev-parse", "--show-toplevel"])
       .then((t) => t.trim())
       .catch(() => null);
+    // TE-0347: every finding names its owner and its fix — validate()
+    // enriches its own; the daemon-side sources (dead claims, ops files,
+    // overlay, checks, probes) get theirs here
     return [
       ...validate(this.index, {
         now: this.clock.now(),
@@ -1824,7 +1827,7 @@ export class WorkspaceOps {
       ...(this.wsr.overlay?.findings() ?? []),
       ...this.checkFindings(),
       ...this.probeFindings(),
-    ];
+    ].map(enrichFinding);
   }
 
   /**
@@ -3695,6 +3698,32 @@ export class WorkspaceOps {
       }
     }
     return done;
+  }
+
+  /**
+   * `te validate --repair` (TE-0347): the daemon-owned findings whose
+   * repair is safe. A claim on a finished item is an orphan lock —
+   * drop_orphan_claim removes it (status untouched, branches kept). A
+   * done item's stored key outside its type field set is dropped — only
+   * when the key holds an empty value, so nothing the human wrote is
+   * lost. Each repair returns one line; a repair never changes a status.
+   */
+  async repairFindings(): Promise<string[]> {
+    const lines: string[] = [];
+    // field repairs first: the claim drop goes through the state machine,
+    // whose rewrite strips undeclared keys and would hide the stray field
+    for (const r of typeFieldRepairs(this.index)) {
+      try {
+        const removed = await this.store.removeFields(r.item, [r.field], this.daemonActor(), "te validate --repair");
+        if (removed.length) lines.push(`removed empty field '${r.field}' on done item ${r.item}`);
+      } catch {
+        // a field that vanished between the index read and the write — skip
+      }
+    }
+    for (const id of await this.dropOrphanedClaims()) {
+      lines.push(`removed the claim on finished item ${id}`);
+    }
+    return lines;
   }
 
   // ---- human writes -------------------------------------------------------

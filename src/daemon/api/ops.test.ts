@@ -848,3 +848,57 @@ describe("auto-sweep claims nobody handles (TE-0207)", () => {
     expect(ops.autoReleaseDue()).not.toContain(id);
   });
 });
+
+describe("te validate --repair (TE-0347)", () => {
+  const claimFile = (id: string) => join(plans, "claims", `${id}.yaml`);
+
+  it("removes a claim on a done item and an empty stray field — one line each, no status change", async () => {
+    // a done item with a claim file left on it and a stray empty key
+    // outside the task field set (depens_on is a mistyped depends_on)
+    const f = join(plans, "items", "WS", "WS-0090.md");
+    writeFileSync(
+      f,
+      "---\nid: WS-0090\ntype: task\ntitle: WS-0090\nstatus: done\nversion: 1\ncreated: '2026-01-01'\ndepens_on: []\n---\n\n## Summary\nx\n",
+    );
+    await wsr.store.index.upsertFile(f);
+    const yaml = [
+      "item: WS-0090",
+      "holder: old@otherbox#aa11",
+      "actor: agent",
+      "machine: otherbox",
+      "targets: []",
+      "claimed_at: '2026-01-01T00:00:00Z'",
+      "last_seen: '2026-01-01T00:00:00Z'",
+      "",
+    ].join("\n");
+    writeFileSync(claimFile("WS-0090"), yaml);
+    wsr.store.index.setClaim(parseClaimFile(yaml));
+    expect(ops.index.get("WS-0090")!.claim).toBeTruthy();
+
+    const lines = await ops.repairFindings();
+    expect(lines.some((l) => l.includes("WS-0090") && l.includes("claim"))).toBe(true);
+    expect(lines.some((l) => l.includes("WS-0090") && l.includes("depens_on"))).toBe(true);
+
+    // the claim file is gone and the stray key left the item file;
+    // the status never moved
+    expect(existsSync(claimFile("WS-0090"))).toBe(false);
+    const it = ops.index.get("WS-0090")!;
+    expect(it.meta.status).toBe("done");
+    expect((it.meta as unknown as Record<string, unknown>).depens_on).toBeUndefined();
+    // the frontmatter key is gone (the History log line naming it stays)
+    expect(readFileSync(f, "utf8")).not.toMatch(/^depens_on:/m);
+  });
+
+  it("a non-empty stray key on a done item is left for the human", async () => {
+    const f = join(plans, "items", "WS", "WS-0091.md");
+    writeFileSync(
+      f,
+      "---\nid: WS-0091\ntype: task\ntitle: WS-0091\nstatus: done\nversion: 1\ncreated: '2026-01-01'\ndepens_on: [WS-0090]\n---\n\n## Summary\nx\n",
+    );
+    await wsr.store.index.upsertFile(f);
+    const lines = await ops.repairFindings();
+    expect(lines.some((l) => l.includes("WS-0091"))).toBe(false);
+    expect(readFileSync(f, "utf8")).toContain("depens_on");
+    expect(ops.index.get("WS-0091")!.meta.status).toBe("done");
+  });
+});

@@ -2299,6 +2299,40 @@ export class PlansStore {
   }
 
   /**
+   * TE-0347 (`te validate --repair`): drop stored fields from one item's
+   * meta — validate calls it only for stray keys outside the type field
+   * set that hold empty values on done items. Returns the keys actually
+   * removed; the status is never touched.
+   */
+  removeFields(id: string, fields: string[], actor: Actor, why: string): Promise<string[]> {
+    return this.enqueue(async () => {
+      await this.assertReady();
+      await this.plansRepoHealthy();
+      const it = this.index.get(id);
+      if (!it) throw new NotFoundError(`item ${id} not found`);
+      const now = this.clock.iso();
+      const who = actor.kind === "human" ? "human" : actor.session;
+      const removed: string[] = [];
+      await this.rewriteItem(
+        id,
+        (m) => {
+          const next = { ...m };
+          for (const f of fields) {
+            if (f in next) {
+              delete (next as Record<string, unknown>)[f];
+              removed.push(f);
+            }
+          }
+          return removed.length ? next : null;
+        },
+        [`- ${now} ${who} removed field(s) ${fields.join(", ")} — ${why}`],
+      );
+      if (removed.length) await this.commitPaths([it.path], `te: ${id} removed field(s) ${fields.join(", ")}`);
+      return removed;
+    });
+  }
+
+  /**
    * Remove a daemon-written note block, identified by its `**ts · who**`
    * header (`body` disambiguates same-minute notes by one author). Overlay →
    * the task file's `## Notes`; standard → the item's `## Notes` section.

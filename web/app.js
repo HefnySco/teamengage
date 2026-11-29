@@ -2470,7 +2470,11 @@ const Inbox = ({ onOpen }) => {
           <div class="triage-li" key=${i}>
             ${f.item ? idCell(f.item) : html`<span class="id text-secondary" title=${f.path}>${f.path ?? ""}</span>`}
             <span class="triage-sev ${f.severity === "error" ? "err" : ""}">${f.severity ?? "warning"}</span>
-            <span class="t text-secondary" title=${f.message}><${LinkedText} text=${f.message} onOpen=${onOpen} /></span>
+            <span class="t text-secondary" title=${f.fix ? `${f.message} — fix (${f.owner ?? "human"}): ${f.fix}` : f.message}>
+              <${LinkedText} text=${f.message} onOpen=${onOpen} />${" "}
+              ${f.owner ? html`<span class="badge text-bg-secondary fw-normal" title="who fixes it">${f.owner}</span>${" "}` : ""}
+              ${f.fix ? html`<span class="text-secondary">→ ${f.fix}</span>` : ""}
+            </span>
             <span></span>
             ${ageCell(f.item ? byId[f.item] : null)}
             <span class="acts">${f.item && html`<button class="btn btn-sm py-0 text-secondary" onClick=${() => onOpen(f.item)}>open</button>`}</span>
