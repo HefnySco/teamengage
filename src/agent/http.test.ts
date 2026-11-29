@@ -17,6 +17,14 @@ import { registerAgentRoutes, SESSION_HEADER } from "./http.js";
 import { registerApiRoutes } from "../daemon/api/api.js";
 import { daemonApi } from "../cli/client.js";
 import { WorkspaceOps } from "../daemon/api/ops.js";
+import {
+  HELLO_RULES,
+  TIER_RULES,
+  ROLE_RULES,
+  SOLO_RULES,
+  ROLE_HELLO_RULES,
+  RULES_POINTER,
+} from "../mcp/tools/read.js";
 
 /**
  * Plain-HTTP agent API: the protocol an AI with only curl and a URL can use.
@@ -555,6 +563,25 @@ describe("plain-HTTP agent API", () => {
     expect((await call("GET", "/agent/next?limit=20", { token: pt })).text).toContain(
       "nothing ready",
     );
+  });
+
+  it("the HTTP hello gives the same text as the MCP hello — one rule line for the role (TE-0351)", async () => {
+    const r = await call("POST", "/agent/hello", {
+      body: { agent: "http-coder", role: "coder" },
+    });
+    expect(r.status).toBe(200);
+    const body = r.text.replace(/^token \S+\n/, "");
+    expect(body).toContain(ROLE_HELLO_RULES.coder);
+    expect(body.trimEnd().endsWith(RULES_POINTER)).toBe(true);
+    // none of the moved rule blocks: no reviewer/planner/tier/autonomy text
+    expect(body).not.toContain(HELLO_RULES);
+    expect(body).not.toContain(TIER_RULES);
+    expect(body).not.toContain(ROLE_RULES);
+    expect(body).not.toContain(SOLO_RULES);
+    // no role: the general line instead
+    const plain = await call("POST", "/agent/hello", { body: { agent: "http-plain" } });
+    expect(plain.text).toContain(HELLO_RULES);
+    expect(plain.text).not.toContain("role coder:");
   });
 
   it("touches overlap: claim succeeds but warns, brief warns; done/dropped/other repos don't count", async () => {

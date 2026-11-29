@@ -29,6 +29,8 @@ import {
   TIER_RULES,
   ROLE_RULES,
   SOLO_RULES,
+  ROLE_HELLO_RULES,
+  RULES_POINTER,
   RULES_TOPICS,
 } from "./tools/read.js";
 import { registerWriteTools } from "./tools/write.js";
@@ -196,6 +198,113 @@ describe("MCP tools (MC-0001/2/3)", () => {
     expect(t).toContain("workspace ws");
     // the rules reach every session, whatever its instruction files say
     expect(t).toMatch(/^rules: claim before code · new tasks only via propose/m);
+  });
+
+  it("hello sends one rule line for the declared role (TE-0351)", async () => {
+    const c2 = new Client({ name: "role-coder", version: "0.0.1" });
+    const tr = new StreamableHTTPClientTransport(new URL(`${daemon.url}/mcp`), {
+      requestInit: { headers: { authorization: `Bearer ${daemon.token}` } },
+    });
+    await c2.connect(tr);
+    try {
+      const r = await c2.callTool({
+        name: "hello",
+        arguments: { agent: "role-coder", role: "coder" },
+      });
+      const t = text(r as never);
+      expect(t).toContain(ROLE_HELLO_RULES.coder);
+      // the pointer names the topics that hold the moved texts
+      expect(t.trimEnd().endsWith(RULES_POINTER)).toBe(true);
+      // a coder does not get the reviewer/planner/tier/autonomy text
+      expect(t).not.toContain(HELLO_RULES);
+      expect(t).not.toContain(TIER_RULES);
+      expect(t).not.toContain(ROLE_RULES);
+      expect(t).not.toContain(SOLO_RULES);
+      expect(t).not.toContain("reviewer");
+      expect(t).not.toContain("planner");
+    } finally {
+      await c2.close();
+    }
+  });
+
+  it("a second hello on one connection returns no rule line (TE-0351)", async () => {
+    const c2 = new Client({ name: "twice", version: "0.0.1" });
+    const tr = new StreamableHTTPClientTransport(new URL(`${daemon.url}/mcp`), {
+      requestInit: { headers: { authorization: `Bearer ${daemon.token}` } },
+    });
+    await c2.connect(tr);
+    try {
+      await c2.callTool({ name: "hello", arguments: { agent: "twice", role: "coder" } });
+      const r = await c2.callTool({
+        name: "hello",
+        arguments: { agent: "twice", role: "coder" },
+      });
+      const t = text(r as never);
+      expect(t).toMatch(/^session twice@test#[0-9a-f]{4} on test role coder/);
+      // only the session line and the changes — no rules, pointer or workspace
+      expect(t).not.toContain("rules:");
+      expect(t).not.toContain("role coder:");
+      expect(t).not.toContain(RULES_POINTER);
+      expect(t).not.toContain("workspace ws");
+    } finally {
+      await c2.close();
+    }
+  });
+
+  it("the 'to vet' line appears only for role planner (TE-0351)", async () => {
+    const mk = async (name: string) => {
+      const c = new Client({ name, version: "0.0.1" });
+      await c.connect(
+        new StreamableHTTPClientTransport(new URL(`${daemon.url}/mcp`), {
+          requestInit: { headers: { authorization: `Bearer ${daemon.token}` } },
+        }),
+      );
+      return c;
+    };
+    const coder = await mk("vet-coder");
+    const planner = await mk("vet-planner");
+    const plain = await mk("vet-plain");
+    try {
+      // a light-authored draft — a VT id so the WS numbering is untouched
+      mkdirSync(join(plans, "items", "VT"), { recursive: true });
+      writeFileSync(
+        join(plans, "items", "VT", "VT-0001.md"),
+        item("VT-0001", "draft", "authored_tier: light\n"),
+      );
+      await ctx.workspaces.get("ws")!.store.idx.upsertFile(
+        join(plans, "items", "VT", "VT-0001.md"),
+      );
+
+      const plannerHello = text(
+        (await planner.callTool({
+          name: "hello",
+          arguments: { agent: "vet-planner", role: "planner" },
+        })) as never,
+      );
+      expect(plannerHello).toContain("to vet (light-authored drafts):");
+
+      const coderHello = text(
+        (await coder.callTool({
+          name: "hello",
+          arguments: { agent: "vet-coder", role: "coder", tier: "heavy" },
+        })) as never,
+      );
+      expect(coderHello).not.toContain("to vet");
+
+      // a no-role session gets the general line — and no vet line either
+      const plainHello = text(
+        (await plain.callTool({
+          name: "hello",
+          arguments: { agent: "vet-plain", tier: "heavy" },
+        })) as never,
+      );
+      expect(plainHello).toContain(HELLO_RULES);
+      expect(plainHello).not.toContain("to vet");
+    } finally {
+      await coder.close();
+      await planner.close();
+      await plain.close();
+    }
   });
 
   it("server instructions carry the protocol and authoring rules", () => {

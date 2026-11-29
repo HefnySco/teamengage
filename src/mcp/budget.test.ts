@@ -39,6 +39,7 @@ const BUDGET = {
   tools_list: 25056, // fixture tools/list payload, chars — measured 23,863
   tool_descriptions: 8020, // descriptions total, chars — measured 7,639
   instructions: 1065, // MCP_INSTRUCTIONS, chars — measured 1,015
+  hello: 700, // TE-0351: fixture hello reply for role coder, chars — measured 639
   brief: 1992, // fixture brief of FA-0003 (in_review task), chars — measured 1,897
   // TE-0317: write-tool replies, chars each — the meter's probe sequence
   // (scripts/mcp-meter.mjs measureWrites) on this fixture, measured
@@ -212,6 +213,24 @@ describe("MCP context budget (TE-0313)", () => {
   it("server instructions stay under budget", () => {
     const chars = (client.getInstructions() ?? "").length;
     expect(budgetViolations([{ name: "instructions", chars }])).toEqual([]);
+  });
+
+  it("the fixture hello reply for role coder stays under budget (TE-0351)", async () => {
+    const coder = new Client({ name: "budget-hello-coder", version: "0.0.1" });
+    await coder.connect(
+      new StreamableHTTPClientTransport(new URL(`${daemon.url}/mcp`), {
+        requestInit: { headers: { authorization: `Bearer ${daemon.token}` } },
+      }),
+    );
+    try {
+      const r = await coder.callTool({
+        name: "hello",
+        arguments: { agent: "budget-coder", role: "coder" },
+      });
+      expect(budgetViolations([{ name: "hello", chars: text(r as never).length }])).toEqual([]);
+    } finally {
+      await coder.close();
+    }
   });
 
   it("the fixture brief of FA-0003 stays under budget", async () => {

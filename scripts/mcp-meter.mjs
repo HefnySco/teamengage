@@ -18,6 +18,7 @@
  *       with --writes; fixture mode always measures them.
  *
  * Options: --seed <n> --size small|large (fixture), --agent <name> (hello),
+ * --role <planner|coder|reviewer|ops> (hello),
  * --writes (measure write-tool replies on a live daemon), --profile <name>.
  *
  * Fixture mode needs the compiled tree: run `npx tsc` (or npm run build)
@@ -50,6 +51,7 @@ function parseArgs(argv) {
     tokenFile: opt("--token-file") ?? join(homedir(), ".teamengage", "token"),
     brief: opt("--brief"),
     agent: opt("--agent") ?? "meter",
+    role: opt("--role"), // TE-0351: hello takes a role — each role's reply differs
     profile: opt("--profile"), // TE-0315: measure one tool profile (?profile=)
     writes: argv.includes("--writes"), // TE-0317: write replies mutate — opt-in on a live daemon
     seed: Number(opt("--seed") ?? "1"),
@@ -79,7 +81,9 @@ async function measure(client, opts) {
   const serverInfo = client.getServerVersion();
 
   const replies = {};
-  replies.hello = await call(client, "hello", { agent: opts.agent });
+  replies.hello = await call(client, "hello", { agent: opts.agent, role: opts.role });
+  // TE-0351: a repeat hello on the same connection drops the rule block
+  replies["hello again"] = await call(client, "hello", { agent: opts.agent, role: opts.role });
   replies.next = await call(client, "next", {});
   replies.query = await call(client, "query", {});
   replies.overview = await call(client, "overview", {});

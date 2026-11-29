@@ -262,7 +262,7 @@ export function agentGuide(base: string, tools: Map<string, Tool>): string {
   return `TeamEngage — agent interface (plain HTTP)
 =========================================
 Base URL: ${base}/agent        (loopback only; no MCP needed — use curl)
-GET ${base}/agent/overview?role=coder|reviewer|planner|ops — your queue: counts, top ids, next step · GET ${base}/agent/rules — the rules hello prints
+GET ${base}/agent/overview?role=coder|reviewer|planner|ops — your queue: counts, top ids, next step · GET ${base}/agent/rules — the full rule texts (hello sends your role's line)
 
 ${s.rules}
 

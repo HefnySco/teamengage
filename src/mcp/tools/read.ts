@@ -49,6 +49,11 @@ export function isToolResult(x: unknown): x is ToolResult {
   );
 }
 
+/** The `session <id> on <machine> …` first line hello and start open with. */
+export function sessionLine(session: Session, binding: AgentBinding): string {
+  return `session ${session.id} on ${session.machine}${session.tier ? ` tier ${session.tier}` : ""}${session.role ? ` role ${session.role}` : ""}${session.model ? ` model ${session.model}` : ""}${session.label ? ` label ${session.label}` : ""}${binding.profile ? ` profile ${binding.profile}` : ""}`;
+}
+
 /** One line every session sees, whatever its instruction files say. */
 export const HELLO_RULES =
   "rules: claim before code · new tasks only via propose · never edit te: lines or .teamengage/, never move files to done/ · task-file edits additive + log · never push · scope is the human's — wider work → propose a dependent task (or edit, once the human moved it to draft) · stale or wrong task → flag_drop, the human decides · ask, don't guess · review only others' submissions, never your own · all text for the human in STE (ASD-STE100)";
@@ -79,6 +84,23 @@ export const RULES_TOPICS = [
   "roles",
   "autonomy",
 ] as const;
+
+/**
+ * TE-0351: one short rule line per declared session role — hello sends the
+ * session's own instead of every rule block. No declared role → HELLO_RULES.
+ */
+export const ROLE_HELLO_RULES: Record<"planner" | "coder" | "reviewer" | "ops", string> = {
+  planner:
+    "role planner: new tasks only via propose · write task text in STE · a stale or wrong task → flag_drop, the human decides",
+  coder:
+    "role coder: claim before code · stay inside the task's Touches · never push · stuck twice? handoff — a fresh session continues",
+  reviewer:
+    "role reviewer: review only submissions that are not yours · verdict ok or issues with findings · accept and reject stay the human's",
+  ops: "role ops: read the machine's record before you act on it · run the steps with te ops exec · gate steps are human-only",
+};
+
+/** TE-0351: hello ends with this pointer — the topics the `rules` tool serves. */
+export const RULES_POINTER = `the full rules: rules {topic} — ${RULES_TOPICS.join(", ")}`;
 
 export function registerReadTools(server: McpServer, binding: AgentBinding, ctx: DaemonCtx): void {
   server.registerTool(
@@ -113,11 +135,16 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
         );
         binding.session = session;
         const ws = ops.wsr.ws;
-        const counts = { ready: ops.index.readyItems().length, items: ops.index.items.size };
+        // TE-0351: a repeat hello on one connection gets only the session line
+        // and what changed — workspace, held-on, rule and pointer lines come once
+        const firstHello = replaced === undefined;
         const lines = [
           `session ${session.id} on ${session.machine}${session.tier ? ` tier ${session.tier}` : ""}${session.role ? ` role ${session.role}` : ""}${session.model ? ` model ${session.model}` : ""}${session.label ? ` label ${session.label}` : ""}${binding.profile ? ` profile ${binding.profile}` : ""}`,
-          `workspace ${ws.name} items:${counts.items} ready:${counts.ready}`,
         ];
+        if (firstHello) {
+          const counts = { ready: ops.index.readyItems().length, items: ops.index.items.size };
+          lines.push(`workspace ${ws.name} items:${counts.items} ready:${counts.ready}`);
+        }
         if (resume.length) {
           lines.push(`resume: ${resume.map((c) => c.item).join(", ")}`);
         }
@@ -126,17 +153,17 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
             `resumable: ${resumable.map((c) => c.item).join(", ")} — dead claims of your agent name, not adopted; claim one only if it is yours to continue`,
           );
         }
-        lines.push(...handoffLines(await handoffStatus(ops.wsr)));
-        lines.push(HELLO_RULES);
-        lines.push(TIER_RULES);
-        lines.push(ROLE_RULES);
-        if (session.tier && session.tier !== "light") {
+        if (firstHello) {
+          lines.push(...handoffLines(await handoffStatus(ops.wsr)));
+          lines.push(session.role ? ROLE_HELLO_RULES[session.role] : HELLO_RULES);
+        }
+        if (session.role === "planner") {
           const vet = [...ops.index.items.values()].filter(
             (i) => i.meta.status === "draft" && i.meta.authored_tier === "light" && !i.meta.vetted_by && !i.meta.archived,
           );
           if (vet.length) lines.push(`to vet (light-authored drafts): ${vet.map((i) => i.meta.id).join(", ")}`);
         }
-        if (ws.config.autonomy === "solo") lines.push(SOLO_RULES);
+        if (firstHello) lines.push(RULES_POINTER);
         return okText(lines.join("\n"));
       } catch (e) {
         return errFrom(e);
