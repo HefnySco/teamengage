@@ -2368,9 +2368,14 @@ describe("urgent mail stops and resumes a dispatched child (TE-0289)", () => {
       { mode: 0o755 },
     );
 
+    // unique to this run (the pid makes it so): a parallel run of this
+    // file sweeps /proc by item id — fixture cleanup, killMarkedTree, the
+    // deliverByResume dead-tree wait — and a shared marker lets a foreign
+    // sweep kill this run's child mid-test or stall its resume wait
+    const item = `WS-${process.pid}9001`;
     const wsr = await makeWs(
       `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 2\n${opts.wsExtra ?? ""}`,
-      [{ id: "WS-0001", status: "ready" }],
+      [{ id: item, status: "ready" }],
     );
     const ops = new WorkspaceOps(wsr, sessions, undefined, home);
     const ctx = {
@@ -2420,7 +2425,7 @@ describe("urgent mail stops and resumes a dispatched child (TE-0289)", () => {
     await untilEvent("dispatch_start", 1);
     const waitClaim = async () => {
       const deadline = Date.now() + 8000;
-      while (ops.index.get("WS-0001")?.claim == null && Date.now() < deadline) await sleep(40);
+      while (ops.index.get(item)?.claim == null && Date.now() < deadline) await sleep(40);
     };
     await waitClaim();
     // and until its reply is fully sent — the reply may carry the next mail
@@ -2430,7 +2435,7 @@ describe("urgent mail stops and resumes a dispatched child (TE-0289)", () => {
       d.stopAll();
       await handle.close();
       for (const proc of scanProcesses()) {
-        if (proc.item !== "WS-0001" || proc.pid === process.pid) continue;
+        if (proc.item !== item || proc.pid === process.pid) continue;
         try {
           process.kill(proc.pid, "SIGKILL");
         } catch {
@@ -2439,7 +2444,7 @@ describe("urgent mail stops and resumes a dispatched child (TE-0289)", () => {
       }
       rmSync(serverHome, { recursive: true, force: true });
     };
-    return { wsr, ops, d, handle, serverHome, outFile, resumeFile, waitFile, cleanup };
+    return { wsr, ops, d, handle, serverHome, outFile, resumeFile, waitFile, cleanup, item };
   };
 
   it("an urgent message with a resume_command stops the child and starts the resume command with the message and the same TE_SESSION", async () => {
@@ -2449,7 +2454,7 @@ describe("urgent mail stops and resumes a dispatched child (TE-0289)", () => {
       const workToken = /token=(\S+)/.exec(readFileSync(fx.outFile, "utf8"))?.[1];
       expect(workToken).toBeTruthy();
 
-      const msg = await fx.ops.tell("WS-0001", "human", "hold the deploy", {
+      const msg = await fx.ops.tell(fx.item, "human", "hold the deploy", {
         priority: "urgent",
       });
       await fx.d.mailSweep();
@@ -2476,14 +2481,14 @@ describe("urgent mail stops and resumes a dispatched child (TE-0289)", () => {
   it("the claim stays and attempts do not change after a resume stop", async () => {
     const fx = await startMailFixture({ resume: true });
     try {
-      const claimBefore = fx.ops.index.get("WS-0001")!.claim!;
-      const attemptsBefore = fx.ops.index.get("WS-0001")!.meta.attempts ?? 0;
+      const claimBefore = fx.ops.index.get(fx.item)!.claim!;
+      const attemptsBefore = fx.ops.index.get(fx.item)!.meta.attempts ?? 0;
 
-      await fx.ops.tell("WS-0001", "human", "hold the deploy", { priority: "urgent" });
+      await fx.ops.tell(fx.item, "human", "hold the deploy", { priority: "urgent" });
       await fx.d.mailSweep();
       await fx.waitFile(fx.resumeFile, "mode=mail");
 
-      const after = fx.ops.index.get("WS-0001")!;
+      const after = fx.ops.index.get(fx.item)!;
       expect(after.claim?.holder).toBe(claimBefore.holder);
       expect(after.meta.attempts ?? 0).toBe(attemptsBefore);
       expect(after.meta.status).toBe("in_progress");
@@ -2496,7 +2501,7 @@ describe("urgent mail stops and resumes a dispatched child (TE-0289)", () => {
   it("a normal message undelivered past message_resume_after triggers the same resume", async () => {
     const fx = await startMailFixture({ resume: true, wsExtra: `message_resume_after: "1ms"\n` });
     try {
-      const msg = await fx.ops.tell("WS-0001", "human", "check the logs when free", {
+      const msg = await fx.ops.tell(fx.item, "human", "check the logs when free", {
         priority: "normal",
       });
       await sleep(50); // let the message age past the 1ms config
@@ -2516,11 +2521,18 @@ describe("urgent mail stops and resumes a dispatched child (TE-0289)", () => {
     const fx = await startMailFixture({ resume: false });
     try {
       const before = fx.d.status().running[0];
-      const msg = await fx.ops.tell("WS-0001", "human", "stop now", { priority: "urgent" });
-      await fx.d.mailSweep();
-      await sleep(200);
+      expect(before).toBeDefined();
+      const msg = await fx.ops.tell(fx.item, "human", "stop now", { priority: "urgent" });
+      // the flag lands inside an awaited sweep; re-sweep until it shows —
+      // a store enqueue that fails under load is retried only by a new sweep
+      let stored = await fx.wsr.store.mailStore.get(msg.id);
+      const flagDeadline = Date.now() + 8000;
+      while (stored?.delivery_problem === undefined && Date.now() < flagDeadline) {
+        await fx.d.mailSweep();
+        await sleep(50);
+        stored = await fx.wsr.store.mailStore.get(msg.id);
+      }
 
-      const stored = await fx.wsr.store.mailStore.get(msg.id);
       expect(stored?.state).toBe("queued");
       expect(String(stored?.delivery_problem)).toContain("cannot deliver now");
       const running = fx.d.status().running;
@@ -2543,7 +2555,7 @@ describe("urgent mail stops and resumes a dispatched child (TE-0289)", () => {
       const waitClaimDead = async () => {
         const deadline = Date.now() + 8000;
         for (;;) {
-          const claim = fx.ops.index.get("WS-0001")?.claim;
+          const claim = fx.ops.index.get(fx.item)?.claim;
           if (claim && fx.ops.claimDead(claim)) return;
           if (Date.now() > deadline) return;
           await sleep(50);
@@ -2556,7 +2568,7 @@ describe("urgent mail stops and resumes a dispatched child (TE-0289)", () => {
 
       // first urgent message: the work child stops, the one-shot mail child
       // answers and exits 0 — that exit must not book a failed run
-      await fx.ops.tell("WS-0001", "human", "first message", { priority: "urgent" });
+      await fx.ops.tell(fx.item, "human", "first message", { priority: "urgent" });
       await fx.d.mailSweep();
       await fx.waitFile(fx.resumeFile, "mode=mail");
       await waitNoChildren();
@@ -2570,7 +2582,7 @@ describe("urgent mail stops and resumes a dispatched child (TE-0289)", () => {
 
       // second urgent message: a second mail child answers and exits 0 —
       // before the fix this booked failure #2 and dispatch_blocked the item
-      await fx.ops.tell("WS-0001", "human", "second message", { priority: "urgent" });
+      await fx.ops.tell(fx.item, "human", "second message", { priority: "urgent" });
       await fx.d.mailSweep();
       await fx.waitFile(fx.resumeFile, "mode=mail");
       await waitNoChildren();
@@ -2580,7 +2592,7 @@ describe("urgent mail stops and resumes a dispatched child (TE-0289)", () => {
       fx.d.tick();
       await waitChild();
       expect(fx.d.status().running).toHaveLength(1);
-      expect(fx.ops.index.get("WS-0001")!.meta.dispatch_blocked).toBeUndefined();
+      expect(fx.ops.index.get(fx.item)!.meta.dispatch_blocked).toBeUndefined();
     } finally {
       await fx.cleanup();
     }
