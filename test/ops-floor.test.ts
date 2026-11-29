@@ -113,6 +113,34 @@ describe("derive", () => {
     ]);
   });
 
+  it("seats a running review only on the reviewer session — stale coder sessions with the same label get nothing (TE-0321)", () => {
+    const stale1 = session({ id: "devin@desktop#aa01", label: "TE-0317", holding: [] });
+    const stale2 = session({ id: "devin@desktop#aa02", label: "TE-0317", holding: [] });
+    const reviewer = session({ id: "claude-review@desktop#bb01", role: "reviewer", label: "TE-0317", holding: [] });
+    const dispatch = {
+      ...emptyDispatch,
+      running: [{ id: "TE-0317", mode: "review", role: "reviewer", started_at: "2026-11-29T09:00:00.000Z" }],
+    };
+    const { seats } = derive([stale1, stale2, reviewer], dispatch, emptyInbox);
+    expect(seats.get(stale1.id)).toEqual([]);
+    expect(seats.get(stale2.id)).toEqual([]);
+    expect(seats.get(reviewer.id)).toEqual([
+      { id: "TE-0317", mode: "review", started_at: "2026-11-29T09:00:00.000Z" },
+    ]);
+  });
+
+  it("seats a running work entry only on coder-kind sessions (TE-0321)", () => {
+    const coder = session({ id: "devin@desktop#cc01", label: "TE-0321", holding: [] });
+    const reviewer = session({ id: "claude-review@desktop#cc02", role: "reviewer", label: "TE-0321", holding: [] });
+    const dispatch = {
+      ...emptyDispatch,
+      running: [{ id: "TE-0321", mode: "work", role: "coder" }],
+    };
+    const { seats } = derive([coder, reviewer], dispatch, emptyInbox);
+    expect(seats.get(coder.id)).toEqual([{ id: "TE-0321", mode: "work" }]);
+    expect(seats.get(reviewer.id)).toEqual([]);
+  });
+
   it("keeps a waiting item off a desk even when holding lists it", () => {
     const s = session({ label: "WC-0118", holding: ["WC-0118"] });
     const inbox = { ...emptyInbox, questions: [{ id: "WC-0118", question: {} }] };

@@ -76,10 +76,16 @@ export function derive(sessions, dispatch, inbox) {
     // a waiting item (open question) is on the human's desk, never on a seat
     const ids = (s.holding ?? []).filter((id) => !questionIds.has(id));
     // a reviewer (or any dispatched child) holds no in_progress claim —
-    // its item is the running entry named by its label
+    // its item is the running entry named by its label. The entry seats
+    // only on a session whose kind matches the run's role: a stale coder
+    // session that still carries the item as its label must not wear the
+    // reviewer's card (TE-0321). role wins; mode "review" covers an entry
+    // that carries no role.
+    const run = s.label ? running.get(s.label) : undefined;
+    const runReviewer = run !== undefined && (isReviewerRole(run.role) || run.mode === "review");
     if (
-      s.label &&
-      running.has(s.label) &&
+      run !== undefined &&
+      (runReviewer ? sessionKind(s) === "reviewer" : sessionKind(s) === "coder") &&
       !ids.includes(s.label) &&
       !questionIds.has(s.label)
     )
