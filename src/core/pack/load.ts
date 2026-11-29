@@ -606,3 +606,61 @@ export function loadPack(path?: string, name = "teamengage"): Pack {
   }
   return validatePack(raw, p);
 }
+
+/**
+ * The workspace's pack list (TE-0324 / K-d): `packs:` in workspace.yaml
+ * names every pack the workspace loads — a workspace ships its own pack at
+ * `<task-folder>/packs/<name>/pack.yaml` with no code change. No `packs:`
+ * line keeps the single-pack default.
+ */
+export function workspacePackNames(plansDir: string): string[] {
+  const wsYaml = join(plansDir, "workspace.yaml");
+  if (!existsSync(wsYaml)) return ["teamengage"];
+  let raw: unknown;
+  try {
+    raw = YAML.parse(readFileSync(wsYaml, "utf8"));
+  } catch (e) {
+    throw new PackError(`workspace.yaml ${wsYaml}: unreadable — ${(e as Error).message}`);
+  }
+  const packs = (raw as Record<string, unknown> | null)?.packs;
+  if (packs === undefined || packs === null) return ["teamengage"];
+  if (!Array.isArray(packs) || !packs.length || packs.some((n) => typeof n !== "string" || !n)) {
+    throw new PackError(`workspace.yaml ${wsYaml}: packs must be a non-empty list of pack names`);
+  }
+  return packs as string[];
+}
+
+/**
+ * The workspace-side dirs a pack name may resolve under, nearest first —
+ * the task folder itself (`plans/packs` when the plans dir is the root)
+ * and its parent (`root/packs` when the plans dir is `.teamengage`).
+ */
+function workspacePackDirs(plansDir: string): string[] {
+  return [join(plansDir, "packs"), join(dirname(plansDir), "packs")];
+}
+
+/**
+ * Resolve a workspace pack name to its pack.yaml: the task folder's
+ * packs/ dir first (the workspace's own pack), then the tool's src/packs
+ * — where TE_PACK_PATH still wins, inside resolvePackPath.
+ */
+export function resolveWorkspacePackPath(plansDir: string, name: string): string {
+  for (const dir of workspacePackDirs(plansDir)) {
+    const p = join(dir, name, "pack.yaml");
+    if (existsSync(p)) return p;
+  }
+  return resolvePackPath(name); // throws PackError when nothing matches
+}
+
+/**
+ * Load the workspace's pack registry (TE-0324 / K-d): every pack
+ * workspace.yaml names, each resolved workspace-dir-then-tool, and
+ * `validateRegistry` runs once over the whole set — a bad pack or a
+ * dangling `pack:type` ref refuses the load at start. `primary` is the
+ * workspace's own pack — the first name in the list.
+ */
+export function loadWorkspacePacks(plansDir: string): { primary: string; packs: Map<string, Pack> } {
+  const names = workspacePackNames(plansDir);
+  const loaded = names.map((name) => loadPack(resolveWorkspacePackPath(plansDir, name), name));
+  return { primary: names[0], packs: validateRegistry(loaded) };
+}

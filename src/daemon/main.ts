@@ -213,6 +213,9 @@ async function main(): Promise<number | undefined> {
       const ws = resolveWorkspace(entry.root, { home });
       const store = new PlansStore(ws, machine, SYSTEM_CLOCK);
       await store.init();
+      // TE-0324 / K-d: the workspace's pack registry is loaded and validated
+      // inside Index.load — surface what the workspace actually runs on
+      process.stdout.write(`teamengaged: workspace '${name}' packs: ${store.idx.packNames.join(", ")}\n`);
       store.onEvent = (ev, meta) => {
         ctx.bus.publish(ev);
         // GL-0327: decision events alert the human through notify: rules
