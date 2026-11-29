@@ -91,6 +91,8 @@ interface ActiveChild extends RunningDispatch {
   conversationTries?: number;
   /** TE-0219: item meta.attempts when an orphan was reattached — the reap baseline */
   baselineAttempts?: number;
+  /** TE-0383: the run tag this tree was spawned under — the stop sweep kills by it */
+  run?: string;
 }
 
 interface ResolvedCommand {
@@ -146,6 +148,8 @@ export interface ProcScan {
   mode?: Mode;
   role?: "coder" | "reviewer";
   token?: string;
+  /** TE-0383: the dispatcher run tag the tree was spawned under (TE_RUN) */
+  run?: string;
   /** TE-0238: raw /proc/<pid>/cmdline (NUL-separated argv) — the agent check */
   cmdline?: string;
 }
@@ -201,6 +205,7 @@ export function scanProcesses(procRoot = "/proc"): ProcScan[] {
       if (env.TE_MODE && SCAN_MODES.has(env.TE_MODE)) scan.mode = env.TE_MODE as Mode;
       if (env.TE_ROLE === "coder" || env.TE_ROLE === "reviewer") scan.role = env.TE_ROLE;
       if (env.TE_SESSION) scan.token = env.TE_SESSION;
+      if (env.TE_RUN) scan.run = env.TE_RUN;
     } catch {
       // unreadable or exited mid-scan — stays unmarked
     }
@@ -287,6 +292,9 @@ function tailLines(path: string, n: number): string[] {
   }
 }
 
+/** TE-0383: per-process counter behind each dispatcher instance's runTag */
+let dispatchRunSeq = 0;
+
 export class Dispatcher {
   private children = new Map<string, ActiveChild>();
   private failures = new Map<string, number>();
@@ -313,6 +321,10 @@ export class Dispatcher {
   /** the store's clock — sweeps, admission and record stamps read it (TE-0310);
    *  real-time wait deadlines keep Date.now() — a pinned test clock must not stall them */
   private readonly clock: Clock;
+  /** TE-0383: stamped as TE_RUN into every spawned child so a marked tree is
+   *  attributable to this dispatcher — the stop sweep kills only its own tag
+   *  and untagged strays, never a foreign run's tree that shares the item id */
+  private readonly runTag = `run-${process.pid}-${++dispatchRunSeq}`;
 
   constructor(
     private wsr: WorkspaceRuntime,
@@ -607,8 +619,13 @@ export class Dispatcher {
         // already gone — the next reap probe would have caught it
       }
     }
+    // TE-0383: kill only this tree's run — a foreign dispatcher can mark a
+    // tree under the same item id (a second daemon, a parallel test run),
+    // and an untagged proc is a stray the old sweep would also have caught
+    const tag = active.run ?? this.runTag;
     for (const p of scanProcesses()) {
       if (p.item !== id || p.pid === process.pid || p.pid === active.pid) continue;
+      if (p.run && p.run !== tag) continue;
       try {
         process.kill(p.pid, "SIGTERM");
       } catch {
@@ -1337,9 +1354,14 @@ export class Dispatcher {
     // resume CLIs refuse to start while the old run holds the session lock
     active.pid = 0;
     const killDeadline = Date.now() + RESUME_KILL_WAIT_MS;
+    const killTag = active.run ?? this.runTag;
     while (Date.now() < killDeadline) {
       const alive = scanProcesses().some(
-        (p) => p.item === item && p.pid !== process.pid && pidAlive(p.pid),
+        (p) =>
+          p.item === item &&
+          p.pid !== process.pid &&
+          (!p.run || p.run === killTag) &&
+          pidAlive(p.pid),
       );
       if (!alive) break;
       await new Promise((r) => setTimeout(r, 100));
@@ -1572,6 +1594,7 @@ export class Dispatcher {
         started_at: p.started_at || this.clock.iso(),
         token: p.token,
         sessionId: session.id,
+        run: p.run,
         baselineAttempts: it.meta.attempts ?? 0,
         log: this.latestLogPath(item),
         // TE-0289: the whole argv — a `bash -c` wrapper still names its agent
@@ -1618,6 +1641,7 @@ export class Dispatcher {
       role,
       pid: 0,
       started_at: startedAt,
+      run: this.runTag,
     };
     this.children.set(pick.id, activeEntry);
 
@@ -1691,6 +1715,7 @@ export class Dispatcher {
           TE_ITEM: pick.id,
           TE_MODE: pick.mode,
           TE_PROMPT: prompt,
+          TE_RUN: this.runTag,
           ...(token ? { TE_SESSION: token } : {}),
         },
         stdio: ["ignore", "pipe", "pipe"],

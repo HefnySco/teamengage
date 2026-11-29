@@ -31,6 +31,14 @@ const waitProcArgv = async (pid: number, program = "sleep"): Promise<void> => {
   }
 };
 
+/**
+ * Real /proc scans see every marked process on the machine — including a
+ * parallel run of this file's own marked children, and that run's
+ * killMarkedTree sweeps by TE_ITEM alone. Stamping each marker with this
+ * run's pid keeps two runs of this file from sharing a tree.
+ */
+const zz = (n: string) => `ZZ-${process.pid}${n}`;
+
 let home: string;
 let sessions: SessionRegistry;
 const events: Array<{ kind: string; data: Record<string, unknown> }> = [];
@@ -1549,10 +1557,11 @@ describe("a dispatch-minted session carries the spawned child's pid (TE-0218)", 
 });
 
 describe("te discover: reattach orphaned agent processes (TE-0219)", () => {
-  // real spawned children carry a ZZ-xxxx marker unique to each test: a
-  // real /proc scan sees every marked process on the machine (agent
-  // sessions mark whole trees; a parallel run of this file kills its own
-  // WS-0001 tree), and a foreign WS-0001 proc would pollute the assertions
+  // real spawned children carry a ZZ-xxxx marker unique to each test and
+  // this run (zz stamps process.pid): a real /proc scan sees every marked
+  // process on the machine (agent sessions mark whole trees; a parallel
+  // run of this file sweeps its own markers), and a foreign marked proc
+  // would pollute the assertions
   const markedChild = async (env: Record<string, string>) => {
     const c = spawn("bash", ["-c", "sleep 30"], { env: { ...process.env, ...env } });
     await waitProcArgv(c.pid!);
@@ -1561,7 +1570,7 @@ describe("te discover: reattach orphaned agent processes (TE-0219)", () => {
 
   it("scanProcesses finds a spawned child's TE_* markers in /proc", async () => {
     const child = await markedChild({
-      TE_ITEM: "ZZ-0101",
+      TE_ITEM: zz("0101"),
       TE_MODE: "work",
       TE_ROLE: "coder",
       TE_SESSION: "tok-scan",
@@ -1569,7 +1578,7 @@ describe("te discover: reattach orphaned agent processes (TE-0219)", () => {
     try {
       const found = scanProcesses("/proc").find((p) => p.pid === child.pid);
       expect(found).toMatchObject({
-        item: "ZZ-0101",
+        item: zz("0101"),
         mode: "work",
         role: "coder",
         token: "tok-scan",
@@ -1584,16 +1593,16 @@ describe("te discover: reattach orphaned agent processes (TE-0219)", () => {
   it("an orphan gets a live pid session, the dead claim, its rebound token and a children entry that reaps on exit", async () => {
     const wsr = await makeWs(
       `dispatch:\n  enabled: false\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
-      [{ id: "ZZ-0102", status: "ready" }],
+      [{ id: zz("0102"), status: "ready" }],
     );
     const ops = new WorkspaceOps(wsr, sessions, undefined, home);
     // the orphan's old session once claimed the item, then vanished
     const gone = await ops.hello("devin");
-    await ops.claim("ZZ-0102", gone.session);
+    await ops.claim(zz("0102"), gone.session);
     sessions.disconnect(gone.session.id);
 
     const child = await markedChild({
-      TE_ITEM: "ZZ-0102",
+      TE_ITEM: zz("0102"),
       TE_MODE: "work",
       TE_ROLE: "coder",
       TE_SESSION: "tok-orphan",
@@ -1608,7 +1617,7 @@ describe("te discover: reattach orphaned agent processes (TE-0219)", () => {
             pid: child.pid!,
             ppid: process.pid,
             started_at: new Date().toISOString(),
-            item: "ZZ-0102",
+            item: zz("0102"),
             mode: "work",
             role: "coder",
             token: "tok-orphan",
@@ -1618,7 +1627,7 @@ describe("te discover: reattach orphaned agent processes (TE-0219)", () => {
       expect(report.reattached).toEqual([
         {
           pid: child.pid,
-          id: "ZZ-0102",
+          id: zz("0102"),
           session: expect.any(String),
           claim: "adopted",
           token: true,
@@ -1629,14 +1638,14 @@ describe("te discover: reattach orphaned agent processes (TE-0219)", () => {
       expect(sessions.get(sessionId)?.pid).toBe(child.pid);
       expect(sessions.isLive(sessionId)).toBe(true);
       // the item's dead claim is adopted — holder is the new session
-      expect(ops.index.get("ZZ-0102")!.claim!.holder).toBe(sessionId);
+      expect(ops.index.get(zz("0102"))!.claim!.holder).toBe(sessionId);
       // the recovered token is re-bound to that session
       expect(rebound).toEqual([{ token: "tok-orphan", session: sessionId }]);
       // and the pid counts in online_issues and the running list
       expect(d.status().online_issues).toBe(1);
       expect(d.status().running).toEqual([
         {
-          id: "ZZ-0102",
+          id: zz("0102"),
           mode: "work",
           role: "coder",
           pid: child.pid,
@@ -1663,33 +1672,33 @@ describe("te discover: reattach orphaned agent processes (TE-0219)", () => {
     const wsr = await makeWs(
       `dispatch:\n  enabled: false\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
       [
-        { id: "ZZ-0103", status: "ready" },
-        { id: "ZZ-0104", status: "ready" },
-        { id: "ZZ-0105", status: "ready" },
+        { id: zz("0103"), status: "ready" },
+        { id: zz("0104"), status: "ready" },
+        { id: zz("0105"), status: "ready" },
       ],
     );
     const ops = new WorkspaceOps(wsr, sessions, undefined, home);
     const live = sessions.hello("devin");
-    await ops.claim("ZZ-0103", live); // a live claim — the proc must not take it
+    await ops.claim(zz("0103"), live); // a live claim — the proc must not take it
 
     const plain = spawn("bash", ["-c", "sleep 30"]);
-    const rootA = await markedChild({ TE_ITEM: "ZZ-0103", TE_SESSION: "tok-a" });
-    const rootB = await markedChild({ TE_ITEM: "ZZ-0104", TE_SESSION: "tok-b" });
-    const twin = await markedChild({ TE_ITEM: "ZZ-0104", TE_SESSION: "tok-b2" });
-    const other = await markedChild({ TE_ITEM: "ZZ-0199" });
+    const rootA = await markedChild({ TE_ITEM: zz("0103"), TE_SESSION: "tok-a" });
+    const rootB = await markedChild({ TE_ITEM: zz("0104"), TE_SESSION: "tok-b" });
+    const twin = await markedChild({ TE_ITEM: zz("0104"), TE_SESSION: "tok-b2" });
+    const other = await markedChild({ TE_ITEM: zz("0199") });
     const deadPid = 4_194_303; // past the usual pid_max — never alive
     const d = dispatcher(wsr);
     try {
       const report = await d.discoverOrphans({
         scan: () => [
           { pid: plain.pid!, ppid: process.pid, started_at: "" },
-          { pid: rootA.pid!, ppid: process.pid, started_at: "", item: "ZZ-0103", token: "tok-a" },
+          { pid: rootA.pid!, ppid: process.pid, started_at: "", item: zz("0103"), token: "tok-a" },
           // a descendant: its parent carries the same TE_ITEM
-          { pid: 4_194_302, ppid: rootA.pid!, started_at: "", item: "ZZ-0103", token: "tok-a" },
-          { pid: rootB.pid!, ppid: process.pid, started_at: "", item: "ZZ-0104", token: "tok-b" },
-          { pid: twin.pid!, ppid: process.pid, started_at: "", item: "ZZ-0104", token: "tok-b2" },
-          { pid: deadPid, ppid: process.pid, started_at: "", item: "ZZ-0105" },
-          { pid: other.pid!, ppid: process.pid, started_at: "", item: "ZZ-0199" },
+          { pid: 4_194_302, ppid: rootA.pid!, started_at: "", item: zz("0103"), token: "tok-a" },
+          { pid: rootB.pid!, ppid: process.pid, started_at: "", item: zz("0104"), token: "tok-b" },
+          { pid: twin.pid!, ppid: process.pid, started_at: "", item: zz("0104"), token: "tok-b2" },
+          { pid: deadPid, ppid: process.pid, started_at: "", item: zz("0105") },
+          { pid: other.pid!, ppid: process.pid, started_at: "", item: zz("0199") },
         ],
       });
       const reason = (pid?: number) =>
@@ -1699,16 +1708,16 @@ describe("te discover: reattach orphaned agent processes (TE-0219)", () => {
       expect(reason(rootA.pid)).toBe("claim_live");
       expect(reason(deadPid)).toBe("exited");
       expect(reason(other.pid)).toBe("unknown_item");
-      // ZZ-0104 has no claim — the first root reattaches, the second is a duplicate
-      expect(report.reattached.map((r) => r.id)).toEqual(["ZZ-0104"]);
+      // zz("0104") has no claim — the first root reattaches, the second is a duplicate
+      expect(report.reattached.map((r) => r.id)).toEqual([zz("0104")]);
       expect(report.reattached[0].claim).toBe("none");
       expect(report.reattached[0].token).toBe(true);
       expect(reason(twin.pid)).toBe("already_running");
       const minted = report.reattached[0].session;
       expect(minted.startsWith("discovered@test#")).toBe(true);
       expect(sessions.isDispatchMinted(minted)).toBe(true);
-      expect(ops.index.get("ZZ-0104")!.claim ?? null).toBeNull();
-      expect(ops.index.get("ZZ-0103")!.claim!.holder).toBe(live.id);
+      expect(ops.index.get(zz("0104"))!.claim ?? null).toBeNull();
+      expect(ops.index.get(zz("0103"))!.claim!.holder).toBe(live.id);
     } finally {
       for (const c of [plain, rootA, rootB, twin, other]) c.kill();
     }
@@ -1717,15 +1726,15 @@ describe("te discover: reattach orphaned agent processes (TE-0219)", () => {
   it("a review-mode orphan gets the -review name, does not adopt the claim, and the daemon's own pid is skipped", async () => {
     const wsr = await makeWs(
       `dispatch:\n  enabled: false\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
-      [{ id: "ZZ-0106", status: "ready" }],
+      [{ id: zz("0106"), status: "ready" }],
     );
     const ops = new WorkspaceOps(wsr, sessions, undefined, home);
     const gone = await ops.hello("devin");
-    await ops.claim("ZZ-0106", gone.session);
+    await ops.claim(zz("0106"), gone.session);
     sessions.disconnect(gone.session.id);
 
     const rev = await markedChild({
-      TE_ITEM: "ZZ-0106",
+      TE_ITEM: zz("0106"),
       TE_MODE: "review",
       TE_ROLE: "reviewer",
     });
@@ -1733,8 +1742,8 @@ describe("te discover: reattach orphaned agent processes (TE-0219)", () => {
     try {
       const report = await d.discoverOrphans({
         scan: () => [
-          { pid: process.pid, ppid: 1, started_at: "", item: "ZZ-0106", mode: "work" },
-          { pid: rev.pid!, ppid: 1, started_at: "", item: "ZZ-0106", mode: "review", role: "reviewer" },
+          { pid: process.pid, ppid: 1, started_at: "", item: zz("0106"), mode: "work" },
+          { pid: rev.pid!, ppid: 1, started_at: "", item: zz("0106"), mode: "review", role: "reviewer" },
         ],
       });
       expect(report.skipped.find((s) => s.pid === process.pid)?.reason).toBe("daemon_self");
@@ -1743,7 +1752,7 @@ describe("te discover: reattach orphaned agent processes (TE-0219)", () => {
       expect(r.claim).toBe("none");
       expect(r.session.startsWith("devin-review@test#")).toBe(true);
       // the submitter's claim is untouched, so the review is not a self-review
-      expect(ops.index.get("ZZ-0106")!.claim!.holder).toBe(gone.session.id);
+      expect(ops.index.get(zz("0106"))!.claim!.holder).toBe(gone.session.id);
     } finally {
       rev.kill();
     }
@@ -1776,11 +1785,11 @@ describe("discover trusts only real agent processes, stop kills the marked tree 
   it("a marked root whose argv names no configured agent is skipped as not_an_agent", async () => {
     const wsr = await makeWs(
       `dispatch:\n  enabled: false\n  agents:\n    - { role: coder, command: "devin -p" }\n    - { role: reviewer, command: "claude -p --model sonnet" }\n`,
-      [{ id: "ZZ-0201", status: "ready" }],
+      [{ id: zz("0201"), status: "ready" }],
     );
     // the GL-0218 case: a reparented dev server that inherited the marker
     const helper = await markedHelper({
-      TE_ITEM: "ZZ-0201",
+      TE_ITEM: zz("0201"),
       TE_MODE: "work",
       TE_ROLE: "coder",
       TE_SESSION: "tok-dev",
@@ -1793,7 +1802,7 @@ describe("discover trusts only real agent processes, stop kills the marked tree 
             pid: helper.pid!,
             ppid: 1,
             started_at: "",
-            item: "ZZ-0201",
+            item: zz("0201"),
             mode: "work",
             role: "coder",
             token: "tok-dev",
@@ -1804,7 +1813,7 @@ describe("discover trusts only real agent processes, stop kills the marked tree 
       expect(report.skipped.find((s) => s.pid === helper.pid)?.reason).toBe("not_an_agent");
       expect(report.reattached).toHaveLength(0);
       // no session is minted and no children entry is created for it
-      expect(sessions.list().filter((s) => s.label === "ZZ-0201")).toHaveLength(0);
+      expect(sessions.list().filter((s) => s.label === zz("0201"))).toHaveLength(0);
       expect(d.status().running).toHaveLength(0);
       expect(events.some((e) => e.kind === "dispatch_discover")).toBe(false);
     } finally {
@@ -1815,15 +1824,15 @@ describe("discover trusts only real agent processes, stop kills the marked tree 
   it("a daemonized agent (ppid 1) whose argv names a configured command still reattaches", async () => {
     const wsr = await makeWs(
       `dispatch:\n  enabled: false\n  agents:\n    - { role: coder, command: "devin -p" }\n`,
-      [{ id: "ZZ-0202", status: "ready" }],
+      [{ id: zz("0202"), status: "ready" }],
     );
     const ops = new WorkspaceOps(wsr, sessions, undefined, home);
     const gone = await ops.hello("devin");
-    await ops.claim("ZZ-0202", gone.session);
+    await ops.claim(zz("0202"), gone.session);
     sessions.disconnect(gone.session.id);
 
     const agent = await markedHelper({
-      TE_ITEM: "ZZ-0202",
+      TE_ITEM: zz("0202"),
       TE_MODE: "work",
       TE_ROLE: "coder",
       TE_SESSION: "tok-agent",
@@ -1836,7 +1845,7 @@ describe("discover trusts only real agent processes, stop kills the marked tree 
             pid: agent.pid!,
             ppid: 1,
             started_at: "",
-            item: "ZZ-0202",
+            item: zz("0202"),
             mode: "work",
             role: "coder",
             token: "tok-agent",
@@ -1846,7 +1855,7 @@ describe("discover trusts only real agent processes, stop kills the marked tree 
       });
       expect(report.reattached).toHaveLength(1);
       expect(report.reattached[0].claim).toBe("adopted");
-      expect(ops.index.get("ZZ-0202")!.claim!.holder).toBe(report.reattached[0].session);
+      expect(ops.index.get(zz("0202"))!.claim!.holder).toBe(report.reattached[0].session);
     } finally {
       agent.kill();
     }
@@ -1856,10 +1865,10 @@ describe("discover trusts only real agent processes, stop kills the marked tree 
     // the TE-0219-style fake scans carry no cmdline — the pid is real
     const wsr = await makeWs(
       `dispatch:\n  enabled: false\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
-      [{ id: "ZZ-0203", status: "ready" }],
+      [{ id: zz("0203"), status: "ready" }],
     );
     const child = await markedHelper({
-      TE_ITEM: "ZZ-0203",
+      TE_ITEM: zz("0203"),
       TE_MODE: "work",
       TE_ROLE: "coder",
     });
@@ -1871,7 +1880,7 @@ describe("discover trusts only real agent processes, stop kills the marked tree 
             pid: child.pid!,
             ppid: 1,
             started_at: "",
-            item: "ZZ-0203",
+            item: zz("0203"),
             mode: "work",
             role: "coder",
           },
@@ -1886,13 +1895,14 @@ describe("discover trusts only real agent processes, stop kills the marked tree 
   it("a marked helper outliving its root is not rediscovered, and stop kills the whole marked tree", async () => {
     // the fake agent leaves a marked sleep behind when its root dies; the
     // helper's argv ("sleep 60") names no configured command ("bash").
-    // The item id is unique to this test: a real /proc scan under an agent
-    // session (or a parallel run) is full of foreign marked processes —
-    // TE_* env propagates down every tree — and a foreign WS-0001 proc
-    // would pollute every assertion here.
+    // The item id is unique to this test and this run (zz stamps
+    // process.pid): a real /proc scan under an agent session (or a
+    // parallel run) is full of foreign marked processes — TE_* env
+    // propagates down every tree — and a foreign marked proc would
+    // pollute every assertion here.
     const wsr = await makeWs(
       `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n  agents:\n    - { role: coder, command: "bash -c 'sleep 60 & wait'" }\n`,
-      [{ id: "ZZ-0001", status: "ready" }],
+      [{ id: zz("0001"), status: "ready" }],
     );
     const d = dispatcher(wsr);
     try {
@@ -1902,7 +1912,7 @@ describe("discover trusts only real agent processes, stop kills the marked tree 
       // the helper is the marked child of the root — any other marked
       // process in /proc is a leftover from another test, not this run's
       const markedChildOf = (pid: number) =>
-        scanProcesses().find((p) => p.item === "ZZ-0001" && p.ppid === pid)?.pid;
+        scanProcesses().find((p) => p.item === zz("0001") && p.ppid === pid)?.pid;
       await waitUntil(() => markedChildOf(rootPid) !== undefined);
       const helperPid = markedChildOf(rootPid);
       expect(helperPid).toBeDefined();
@@ -1914,23 +1924,23 @@ describe("discover trusts only real agent processes, stop kills the marked tree 
       } catch {
         // already gone — the helper is still orphaned
       }
-      await waitUntil(() => !markedPids("ZZ-0001").includes(rootPid) && !alive(rootPid));
+      await waitUntil(() => !markedPids(zz("0001")).includes(rootPid) && !alive(rootPid));
       const report = await d.discoverOrphans();
       expect(report.skipped.find((s) => s.pid === helperPid)?.reason).toBe("not_an_agent");
       expect(report.reattached).toHaveLength(0);
       expect(alive(helperPid!)).toBe(true);
 
-      // a fresh run, then stop — every pid carrying TE_ITEM=ZZ-0001 dies,
+      // a fresh run, then stop — every pid carrying the run's marker dies,
       // the orphaned helper from the first run included
-      await d.resetItem("ZZ-0001");
+      await d.resetItem(zz("0001"));
       d.tick();
       await untilEvent("dispatch_start", 2);
-      await waitUntil(() => markedPids("ZZ-0001").length >= 3);
-      await d.stopItem("ZZ-0001");
-      await waitUntil(() => markedPids("ZZ-0001").length === 0);
-      expect(markedPids("ZZ-0001")).toEqual([]);
+      await waitUntil(() => markedPids(zz("0001")).length >= 3);
+      await d.stopItem(zz("0001"));
+      await waitUntil(() => markedPids(zz("0001")).length === 0);
+      expect(markedPids(zz("0001"))).toEqual([]);
     } finally {
-      for (const pid of markedPids("ZZ-0001")) {
+      for (const pid of markedPids(zz("0001"))) {
         try {
           process.kill(pid, "SIGKILL");
         } catch {
