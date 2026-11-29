@@ -70,6 +70,14 @@ describe("agent swarm (MC-0006)", () => {
       const errors: unknown[] = [];
       const violations: string[] = [];
       let contention = 0;
+      // One increment per successful store mutation. The run's real cost is
+      // ~4 serialized git child spawns per mutation (~1k total), so its wall
+      // time tracks machine load — a fixed timeout flakes under the parallel
+      // suite (60s held standalone but not in a full `vitest run`). The stall
+      // watchdog below fails on "no mutation finished for STALL_MS" instead:
+      // load-independent, and a genuine deadlock is caught faster with a
+      // diagnostic message. The it() timeout is only the last-resort failsafe.
+      let steps = 0;
       const checkLive = () => {
         const live = [...wsr.store.idx.claims.values()];
         for (let a = 0; a < live.length; a++) {
@@ -95,9 +103,12 @@ describe("agent swarm (MC-0006)", () => {
           const it = candidates[Math.floor(Math.random() * candidates.length)];
           try {
             await ops.claim(it.meta.id, session);
+            steps++;
             checkLive(); // probe: no two live claims may overlap right now
             await ops.log(it.meta.id, session, "working");
+            steps++;
             await ops.submit(it.meta.id, session, { notes: "done", what: "task done", how: "ran the steps" });
+            steps++;
             done.add(it.meta.id);
           } catch (e) {
             // claim refused / CAS retry / submit-after-accept — expected
@@ -119,13 +130,42 @@ describe("agent swarm (MC-0006)", () => {
       const acceptor = async () => {
         while (done.size < N_ITEMS || [...wsr.store.idx.items.values()].some((i) => i.meta.status === "in_review")) {
           for (const i of wsr.store.idx.items.values()) {
-            if (i.meta.status === "in_review") await ops.accept(i.meta.id).catch(() => {});
+            if (i.meta.status === "in_review")
+              await ops
+                .accept(i.meta.id)
+                .then(() => steps++)
+                .catch(() => {});
           }
           await new Promise((r) => setTimeout(r, 2));
         }
       };
 
-      await Promise.all([...Array.from({ length: N_AGENTS }, (_, i) => agent(i)), acceptor()]);
+      // Stall watchdog: no successful mutation for STALL_MS means a real
+      // stall (wedged store queue, dead git child), whatever the host speed.
+      const STALL_MS = 60_000;
+      let stallReject!: (e: Error) => void;
+      const stalled = new Promise<never>((_, rej) => (stallReject = rej));
+      let lastSteps = -1;
+      let quietSince = Date.now();
+      const stallTimer = setInterval(() => {
+        if (steps > lastSteps) {
+          lastSteps = steps;
+          quietSince = Date.now();
+        } else if (Date.now() - quietSince > STALL_MS) {
+          stallReject(
+            new Error(
+              `swarm stalled: ${done.size}/${N_ITEMS} done, ${steps} mutations, none finished for ${STALL_MS / 1000}s`,
+            ),
+          );
+        }
+      }, 100);
+      const work = Promise.all([...Array.from({ length: N_AGENTS }, (_, i) => agent(i)), acceptor()]);
+      work.catch(() => {}); // a late agent error must not be unhandled if the stall won the race
+      try {
+        await Promise.race([work, stalled]);
+      } finally {
+        clearInterval(stallTimer);
+      }
 
       expect(errors).toEqual([]);
       expect(violations).toEqual([]);
@@ -164,6 +204,6 @@ describe("agent swarm (MC-0006)", () => {
       );
       expect(commits - 1).toBe(events); // minus the seed commit
     },
-    60_000,
+    600_000, // last-resort failsafe — the stall watchdog inside is the real detector
   );
 });
