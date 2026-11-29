@@ -7,6 +7,7 @@ import { TeError, ValidationError } from "../model/errors.js";
 import { EventLog } from "../events/log.js";
 import { LIVE_LOCK_JOB, readLockFiles, removeLockFile, writeLockFile } from "./lock.js";
 import { kebab } from "./machine.js";
+import { hookSteps } from "./apps.js";
 import { PlaybookStep, type Playbook } from "./playbook.js";
 import { appendTrans, transFile } from "./trans.js";
 import { loadWorkspaceConfig } from "../config/config.js";
@@ -89,7 +90,7 @@ export const Job = z.object({
   /** rollback jobs: the job they roll back; source jobs: the rollback job id */
   rollback_of: z.string().optional(),
   rollback_job: z.string().optional(),
-  /** rollback jobs: the frozen spec list (reversed rollback commands) — replaces playbook.steps */
+  /** frozen spec list replacing playbook.steps — rollback jobs: reversed rollback commands; hooked playbooks: hook steps + own steps (TE-0332) */
   step_specs: z.array(PlaybookStep).optional(),
   steps: z.array(JobStepRecord),
 });
@@ -126,13 +127,15 @@ function outputTail(output: string): string {
 /** last non-empty line of a step's stored tail — the deployed version */
 /**
  * The spec list a job actually runs: rollback jobs carry their own frozen
- * `step_specs` (reversed rollback commands); normal jobs run the playbook.
- * `version_from` only makes sense against the source playbook — it is
- * dropped for rollback jobs so a rollback never sets a deployed version.
+ * `step_specs` (reversed rollback commands); a hooked playbook's job
+ * carries the expanded list (prebuild + own + postbuild, TE-0332);
+ * normal jobs run the playbook. `version_from` only makes sense against
+ * the source playbook — it is dropped for rollback jobs so a rollback
+ * never sets a deployed version.
  */
 export function jobPlaybook(job: Job, playbook: Playbook): Playbook {
   if (!job.step_specs) return playbook;
-  return { ...playbook, steps: job.step_specs, version_from: undefined };
+  return { ...playbook, steps: job.step_specs, version_from: job.kind === "rollback" ? undefined : playbook.version_from };
 }
 
 export function versionFromTail(tail: string | undefined): string | undefined {
@@ -423,6 +426,11 @@ export class JobStore {
       }
       params[p.name] = v;
     }
+    // hook expansion (TE-0332): each tool-App hook becomes an ordinary
+    // cmd step — prebuild before, postbuild after the playbook's own —
+    // and the frozen spec list pins the App's run spec like the sha256
+    const specs = hookSteps(this.root, playbook);
+    const run = specs ?? playbook.steps;
     const job: Job = Job.parse({
       id: this.nextId(),
       machine: this.machine,
@@ -433,7 +441,8 @@ export class JobStore {
       params,
       started: { ts: new Date().toISOString(), by: args.by },
       cursor: 0,
-      steps: playbook.steps.map((s) => ({ id: s.id, status: "pending" })),
+      steps: run.map((s) => ({ id: s.id, status: "pending" })),
+      ...(specs ? { step_specs: specs } : {}),
       ...(args.repos?.length ? { repos: args.repos } : {}),
     });
     this.settle(job, playbook);

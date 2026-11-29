@@ -76,7 +76,7 @@ types:
   - id: step
     claimable: false
     note: "one step of a job — the spec (kind, run, timeout) plus the run state"
-    fields: [id, title, kind, status, run, expect_exit, timeout, on_fail, optional, rollback, instruction, exit_code, output_tail, output_sha256, evidence, reason, session, started, ended]
+    fields: [id, title, kind, status, run, cwd, expect_exit, timeout, on_fail, optional, rollback, instruction, exit_code, output_tail, output_sha256, evidence, reason, session, started, ended]
     required: [id, status]
   - id: machine
     claimable: false

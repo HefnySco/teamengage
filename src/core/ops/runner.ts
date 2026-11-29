@@ -10,7 +10,8 @@ import { edgeTarget, kebab, loadMachines, sameApp, type Machine } from "./machin
 /**
  * The ops runner — the only process that ever executes playbook commands.
  * `te ops exec` (CLI) and tests drive it; the daemon never runs steps
- * itself. Each cmd/check step runs under `bash -c` in the playbook cwd,
+ * itself. Each cmd/check step runs under `bash -c` in the playbook cwd —
+ * a step's own `cwd` (a hook step's App dir) resolves against it —
  * output streams to the terminal and to a full local log under
  * `~/.teamengage/ops-logs/<job>/<step>.log` (never synced). The posted
  * output is masked for the values of the playbook's secret_env names —
@@ -95,7 +96,11 @@ export async function execStep(
   }
   const ran = await new Promise<{ code: number; output: string; timed_out?: boolean }>((resolvePromise, rejectPromise) => {
     const stream = createWriteStream(log_file);
-    const child = spawn(opts.bash ?? "bash", ["-c", step.run ?? ""], { cwd: opts.cwd, env, windowsHide: true });
+    const child = spawn(opts.bash ?? "bash", ["-c", step.run ?? ""], {
+      cwd: step.cwd ? resolve(opts.cwd, step.cwd) : opts.cwd,
+      env,
+      windowsHide: true,
+    });
     let text = "";
     let timed_out = false;
     const timer = timeout_ms

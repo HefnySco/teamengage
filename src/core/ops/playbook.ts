@@ -21,6 +21,8 @@ export const PlaybookStep = z.object({
   kind: StepKind.default("cmd"),
   /** shell — required on cmd/check, forbidden on agent/gate (checked as findings) */
   run: z.string().optional(),
+  /** step working dir, resolved against the playbook cwd — hook steps carry their App's */
+  cwd: z.string().optional(),
   expect_exit: z.number().int().default(0),
   /** duration string like 10m, 30s */
   timeout: z.string().default("10m"),
@@ -61,6 +63,10 @@ export const Playbook = z.object({
   repos: z.array(z.string()).default([]),
   /** step id whose last non-empty output line becomes the deployed version */
   version_from: z.string().optional(),
+  /** tool-App hooks — {to, phase} edge objects; the job expands each to a cmd step at start (TE-0332) */
+  hooks: z
+    .array(z.object({ to: z.string().min(1), phase: z.enum(["prebuild", "postbuild"]) }))
+    .default([]),
   steps: z.array(PlaybookStep).min(1),
 });
 export type Playbook = z.infer<typeof Playbook>;

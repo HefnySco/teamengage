@@ -111,6 +111,30 @@ accepted task's page lists the jobs whose recorded HEAD contains one of
 its Evidence commits.
 ```
 
+### Hooks: run a tool App before or after the steps
+
+A tool or script **App** (`apps/<id>.app.md`) is a document that holds
+how to run it — `run`, `cwd`, `args`. A playbook names Apps in
+`hooks:`:
+
+```yaml
+hooks:
+  - {to: lint-rules, phase: prebuild}    # becomes the job's first step
+  - {to: smoke-report, phase: postbuild} # becomes the job's last step
+```
+
+At job start every `prebuild` hook expands to an ordinary `cmd` step
+(`prebuild-<app id>`) placed before the playbook's own steps, and every
+`postbuild` hook to one placed after (`postbuild-<app id>`), each in its
+listed order. The App's `run` plus `args` is the step's `run`; its `cwd`
+is the step's `cwd`, resolved against the playbook `cwd`.
+
+The expanded step list is frozen into the job record like the playbook
+sha256 — editing the App afterwards does not change a running job. A
+hook to an App with no `run` is refused at job start, with an error that
+names the App. An App is never a second playbook: it has no steps,
+gates or rollback.
+
 ## Running a job
 
 ```bash
