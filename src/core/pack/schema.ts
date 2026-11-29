@@ -267,6 +267,12 @@ const TypeSpec = z.object({
    *  refuses a required name outside the declared set, and a required
    *  list with no field set at all */
   required: z.array(z.string().min(1)).min(1).optional(),
+  /** TE-0327 / K-b: the stored fields whose values identify the node — a
+   *  `resolve` relation looks a stored string up against them (`id`,
+   *  `repo`, `aliases` for an App: the node's id, its repo name and every
+   *  alias are names it answers to). Names pack fields; when the type
+   *  declares a field set, inside it. */
+  keys: z.array(z.string().min(1)).min(1).optional(),
   note: z.string().optional(),
 });
 
@@ -343,6 +349,37 @@ const CardinalityBound = z.object({
   min: z.number().int().min(0).optional(),
   max: z.number().int().positive().optional(),
 });
+
+/**
+ * Key-resolved refs (TE-0327 / K-b): the field stores plain strings —
+ * existing data like Touches prefixes or `targets.app` — and the index
+ * resolves each against the target type's declared `keys` at index time.
+ * The stored string never changes. `resolve: keys` resolves the stored
+ * string as-is; the object form tunes it: `member` picks the string out
+ * of an object-list entry (the `to` member when absent — the same member
+ * an edge object's ref lives in), `extract.before` keeps the part before
+ * the first delimiter (`'droneengage_mavlink: src/**'` resolves on
+ * `droneengage_mavlink`; a value without the delimiter yields no
+ * candidate). No match or several matches is a `te validate` finding —
+ * never a silent pick.
+ */
+const ResolveSpec = z.union([
+  z.literal("keys"),
+  z
+    .object({
+      /** the object member holding the string — `to` when absent */
+      member: z.string().min(1).optional(),
+      /** transform the candidate before lookup */
+      extract: z
+        .object({
+          /** keep the part before this delimiter's first occurrence */
+          before: z.string().min(1),
+        })
+        .strict()
+        .optional(),
+    })
+    .strict(),
+]);
 
 /**
  * A declared relation (TE-0271 / B4, SE-0073 Relation primitive): `field`
@@ -459,6 +496,9 @@ const RelationSpec = z.object({
    *  and `allocates` (claim slots). A violation arriving through sync is
    *  a plan-graph validation finding, never a silent rewrite */
   to_cardinality: CardinalityBound.optional(),
+  /** TE-0327 / K-b: the field stores plain strings — the index resolves
+   *  each against the `to` types' declared `keys`. See ResolveSpec. */
+  resolve: ResolveSpec.optional(),
 });
 
 const RecordSpec = z.object({

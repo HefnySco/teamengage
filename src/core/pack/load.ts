@@ -232,7 +232,31 @@ export function validatePack(raw: unknown, path: string): Pack {
     relIds.add(r.id);
     const f = pack.fields[r.field];
     if (!f) fail(path, `relation '${r.id}' stores its ref in undeclared field '${r.field}'`);
-    else {
+    else if (r.resolve !== undefined) {
+      // TE-0327 / K-b: a resolve field stores strings, never refs — a
+      // scalar, a string list, or an object list whose member holds the
+      // string (`to` when the relation names no member). A ref-kind field
+      // counts too: the stored ref is a string the same lookup resolves.
+      const objectList = f.kind === "array" && f.items === "object";
+      const stringCarrying =
+        f.kind === "string" ||
+        f.kind === "ref" ||
+        (f.kind === "array" &&
+          (f.items === "string" || f.items === "ref" || f.items === "object"));
+      if (!stringCarrying) {
+        fail(
+          path,
+          `relation '${r.id}' declares resolve on field '${r.field}' — not string-carrying (kind: string or an array of strings/objects expected)`,
+        );
+      }
+      const member = typeof r.resolve === "object" ? r.resolve.member : undefined;
+      if (member !== undefined && !objectList) {
+        fail(
+          path,
+          `relation '${r.id}' resolves member '${member}' but field '${r.field}' is not an object list (kind: array, items: object expected)`,
+        );
+      }
+    } else {
       // TE-0294 / C7: a match relation stores its edge objects in a shared
       // object list — `array items: object` is ref-carrying for it (each
       // object carries `to`); without match it is not a relation field
@@ -265,6 +289,11 @@ export function validatePack(raw: unknown, path: string): Pack {
         continue;
       }
       if (!typeSet.has(ty)) fail(path, `relation '${r.id}' targets undeclared type '${ty}'`);
+      // TE-0327 / K-b: a keyless target type can never match — declare
+      // `keys` on it or the resolve finds nothing
+      if (r.resolve !== undefined && pack.types.find((t) => t.id === ty)!.keys === undefined) {
+        fail(path, `relation '${r.id}' resolves against type '${ty}' which declares no keys`);
+      }
     }
     // TE-0292 / C5: edge data — a pin names the pack field copied off the
     // target at edge write; instance_of binds the edge to one pinned field
@@ -468,6 +497,15 @@ export function validatePack(raw: unknown, path: string): Pack {
         }
       }
     }
+    // TE-0327 / K-b: `keys` names the fields whose values identify the
+    // node — pack field names, inside the type's own set when it has one
+    for (const kn of ty.keys ?? []) {
+      if (!pack.fields[kn]) {
+        fail(path, `type '${ty.id}' key '${kn}' is not in the pack fields map`);
+      } else if (ty.fields !== undefined && !ty.fields.includes(kn)) {
+        fail(path, `type '${ty.id}' key '${kn}' is outside its declared field set`);
+      }
+    }
   }
 
   const turnSets = [pack.turn.human, pack.turn.agent];
@@ -548,6 +586,10 @@ export function validateRegistry(packs: Iterable<Pack>): Map<string, Pack> {
         }
         if (r.allocates && spec.reusable !== true) {
           throw new PackError(`pack ${p.name}: relation '${r.id}' allocates non-reusable type '${entry}'`);
+        }
+        // TE-0327 / K-b: the same keyless-target check as the local pass
+        if (r.resolve !== undefined && spec.keys === undefined) {
+          throw new PackError(`pack ${p.name}: relation '${r.id}' resolves against '${entry}' which declares no keys`);
         }
       }
     }

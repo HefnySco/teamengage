@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { parseToType } from "../pack/load.js";
+import { parseToType, typeSpec } from "../pack/load.js";
 import type { Pack, PackRelation } from "../pack/index.js";
 import type { ItemMeta } from "./item.js";
 
@@ -139,4 +139,55 @@ export function targetAllowed(
     const q = parseToType(entry);
     return node.type === q.type && nodePack === (q.pack ?? selfPack);
   });
+}
+
+/**
+ * The candidate key strings a `resolve` relation's field carries
+ * (TE-0327 / K-b): `member` picks the string out of an object-list entry
+ * (absent member an object entry's `to` is read — the member a stored
+ * ref lives in); `extract.before` then keeps the part before the
+ * delimiter's first occurrence — a value without the delimiter yields no
+ * candidate. Stored order is kept; non-strings and empty results are
+ * skipped. A bare string in a member relation carries no member, so it
+ * yields no candidate either.
+ */
+export function resolveStrings(meta: ItemMeta, relation: PackRelation): string[] {
+  const v = (meta as unknown as Record<string, unknown>)[relation.field];
+  if (v === undefined || v === null) return [];
+  const rs = typeof relation.resolve === "object" ? relation.resolve : undefined;
+  const out: string[] = [];
+  for (const e of Array.isArray(v) ? v : [v]) {
+    let raw: unknown = e;
+    if (e !== null && typeof e === "object") {
+      raw = (e as Record<string, unknown>)[rs?.member ?? "to"];
+    } else if (rs?.member !== undefined) {
+      continue; // a bare string holds no member
+    }
+    if (typeof raw !== "string") continue;
+    let s = raw.trim();
+    const before = rs?.extract?.before;
+    if (before !== undefined) {
+      const i = s.indexOf(before);
+      if (i < 0) continue;
+      s = s.slice(0, i).trim();
+    }
+    if (s) out.push(s);
+  }
+  return out;
+}
+
+/**
+ * The strings a node answers to (TE-0327 / K-b): every value of the
+ * fields its type's `keys` declares — a scalar contributes itself, a
+ * list every member. Non-strings are skipped.
+ */
+export function keyValues(pack: Pack, meta: ItemMeta): string[] {
+  const out: string[] = [];
+  for (const field of typeSpec(pack, meta.type)?.keys ?? []) {
+    const v = (meta as unknown as Record<string, unknown>)[field];
+    for (const s of Array.isArray(v) ? v : [v]) {
+      if (typeof s === "string" && s) out.push(s);
+    }
+  }
+  return out;
 }

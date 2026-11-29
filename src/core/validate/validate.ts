@@ -58,6 +58,7 @@ export type FindingKind =
   | "cardinality"
   | "type_field"
   | "required_field"
+  | "unresolved_ref"
   | "context_file"
   | "review_models"
   | "web_bundle"
@@ -234,6 +235,42 @@ export function typeFieldFindings(pack: Pack, index: Index): Finding[] {
   return out;
 }
 
+/**
+ * Key-resolved refs in the loaded graph (TE-0327 / K-b): the index
+ * resolved every string a `resolve` relation field carries against the
+ * target types' declared `keys`. A string naming no node is a warning;
+ * naming several is an error — the same ambiguity rule `duplicate_id`
+ * carries, since two nodes answer to one name. Report-only: the stored
+ * string is never rewritten, nothing is refused.
+ */
+export function resolveFindings(index: Index): Finding[] {
+  const out: Finding[] = [];
+  for (const it of index.items.values()) {
+    for (const [rel, entries] of Object.entries(it.resolved ?? {})) {
+      for (const e of entries) {
+        if (e.nodes.length === 0) {
+          out.push({
+            severity: "warning",
+            kind: "unresolved_ref",
+            item: it.meta.id,
+            path: it.path,
+            message: `${it.meta.id} '${rel}' string '${e.key}' resolves to no node`,
+          });
+        } else if (e.nodes.length > 1) {
+          out.push({
+            severity: "error",
+            kind: "unresolved_ref",
+            item: it.meta.id,
+            path: it.path,
+            message: `${it.meta.id} '${rel}' string '${e.key}' resolves to ${e.nodes.length} nodes (${e.nodes.join(", ")})`,
+          });
+        }
+      }
+    }
+  }
+  return out;
+}
+
 export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
   const findings: Finding[] = [];
   const now = opts.now ?? Date.now();
@@ -364,6 +401,10 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
   // TE-0308 / K2: a stored field outside its type's declared set, or a
   // required field the item lacks — the same report-only pattern
   for (const v of typeFieldFindings(PACK, index)) f(v);
+
+  // TE-0327 / K-b: a resolve-relation string naming no node, or several —
+  // a finding, never a silent pick, never a stored rewrite
+  for (const v of resolveFindings(index)) f(v);
 
   const claims = [...index.claims.values()].filter((c) => !c.conflicted);
   for (let i = 0; i < claims.length; i++) {

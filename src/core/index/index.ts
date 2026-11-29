@@ -4,7 +4,7 @@ import { join, relative, isAbsolute } from "node:path";
 import { parseItemFile, parseMarkdown } from "../files/markdown.js";
 import { parseClaimFile } from "../claims/claims.js";
 import { DecisionMeta, PACK, parseDuration, type Artifact, type Check, type ItemMeta, type Section, type Status, type Turn, turnOf } from "../model/index.js";
-import { metaRef, metaRefs, relationFields, relationRefs, soleRelation, targetAllowed } from "../model/refs.js";
+import { keyValues, metaRef, metaRefs, relationFields, relationRefs, resolveStrings, soleRelation, targetAllowed } from "../model/refs.js";
 import { flagOf, loadWorkspacePacks, phaseOf, phaseStatus, typeSpec, capacityOf, workspacePackNames, type Pack, type PackRelation } from "../pack/index.js";
 import { parseItemRef, compareIds } from "../address/refs.js";
 import type { Claim } from "../model/claim.js";
@@ -291,6 +291,17 @@ export function readyAdmission(pack: Pack, meta: ItemMeta): { ok: boolean; reaso
   return { ok: true };
 }
 
+/**
+ * One stored string's resolution (TE-0327 / K-b): `key` is the candidate
+ * after `member`/`extract`, `nodes` the matching node ids the relation's
+ * `to` admits — exactly one is resolved, zero is no match, several is
+ * ambiguous. The stored string is never rewritten.
+ */
+export interface ResolvedRef {
+  key: string;
+  nodes: string[];
+}
+
 export interface IndexedItem {
   meta: ItemMeta;
   /** the pack this node belongs to — a `pack:type` `to` spec checks it
@@ -335,6 +346,9 @@ export interface IndexedItem {
   idea_refs?: string[];
   /** derived: problem items whose origin edge names this item */
   found_here: { id: string; status: Status }[];
+  /** derived (TE-0327 / K-b): per `resolve` relation id, each stored
+   *  string's resolution — set only on items carrying candidates */
+  resolved?: Record<string, ResolvedRef[]>;
   /** containers only: problem items found under this node or its parts, open vs finished */
   plan_problems?: { open: number; done: number };
   /** delivery types only: ids of the containers naming this node through the delivery edge */
@@ -754,6 +768,51 @@ export class Index {
       const live = statuses.filter((s) => s !== CLOSED_S);
       it.idea_progress = { done: live.filter((s) => s === DONE_S).length, total: live.length };
       it.idea_refs = refs.map((r) => r.id).sort(compareIds);
+    }
+    // key-resolved refs (TE-0327 / K-b): every string a `resolve` relation
+    // field carries resolves against the key-carrying nodes' declared
+    // `keys` — case-insensitive, at most one match among the types `to`
+    // admits. Zero or several matches is the validator's finding; the
+    // stored string is never rewritten. The whole pass is skipped when no
+    // loaded pack uses the feature — today's packs declare neither side.
+    const packs = this.packs === undefined ? [PACK] : [...this.packs.values()];
+    const usesResolve = packs.some((p) => (p.relations ?? []).some((r) => r.resolve !== undefined));
+    const usesKeys = packs.some((p) => p.types.some((t) => t.keys !== undefined));
+    if (usesResolve && usesKeys) {
+      const keyMap = new Map<string, Set<string>>(); // lowercased key → node ids
+      for (const it of this.items.values()) {
+        const p = this.packOf(it);
+        if (!p) continue;
+        for (const key of keyValues(p, it.meta)) {
+          const l = key.toLowerCase();
+          let ids = keyMap.get(l);
+          if (!ids) keyMap.set(l, (ids = new Set()));
+          ids.add(it.meta.id);
+        }
+      }
+      for (const it of this.items.values()) {
+        it.resolved = undefined;
+        const p = this.packOf(it);
+        if (!p) continue;
+        for (const rel of (p.relations ?? []).filter((r) => r.resolve !== undefined)) {
+          const entries = resolveStrings(it.meta, rel);
+          if (!entries.length) continue;
+          const out: ResolvedRef[] = [];
+          for (const key of entries) {
+            const nodes = [...(keyMap.get(key.toLowerCase()) ?? [])]
+              .filter((nid) => {
+                const node = this.items.get(nid);
+                return (
+                  node !== undefined &&
+                  targetAllowed(rel, p.name, { pack: node.pack ?? this.pack, type: node.meta.type })
+                );
+              })
+              .sort(compareIds);
+            out.push({ key, nodes });
+          }
+          (it.resolved ??= {})[rel.id] = out;
+        }
+      }
     }
   }
 
