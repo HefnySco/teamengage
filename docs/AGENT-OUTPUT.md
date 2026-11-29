@@ -31,6 +31,63 @@ the daemon does the condensing, not the agent.
 - Agents never see other sessions' data, credentials, or file paths outside
   the workspace unless they are resolved target paths.
 
+## Measured size — the lean-flow proof (TE-0359)
+
+`npm run mcp:meter` on the standard fixture (scripts/fake-workspace.ts,
+seed 1, small), same day as the recorded baseline (2026-11-29).
+Approximate tokens are chars / 4. Baseline rows marked * come from the
+epic's earlier live-daemon baseline (2026-11-28); the rest are the task's
+recorded fixture numbers.
+
+| measurement | baseline | now |
+|---|---|---|
+| tools/list — all tools | 38 tools · 24,130 chars | 31 tools · 16,069 chars |
+| tools/list — coder profile | — | 12 tools · 6,910 chars |
+| tools/list — core (no profile) | — | 9 tools · 4,118 chars |
+| tool descriptions | 15,556 chars* | 4,665 chars |
+| server instructions | 3,385 chars* | 1,034 chars |
+| `hello` reply (role coder) | 1,847 chars | 511 chars |
+| `brief` reply (fixture FA-0003) | 1,893 chars | 1,893 chars |
+| `brief` repeat, unchanged item | — | 56 chars |
+| calls to start work | 4 (hello, next, brief, claim) | 1 (`start`) |
+| `te agents-md` text | 4,686 chars | 1,065 chars |
+| `GET /agent` | 22,767 chars | 1,076 chars (the guide sits behind `?role=`, 24,187 for coder) |
+| te-work skill | 22,144 chars | 7,065 chars |
+| **start of session total** | **54,700 chars** | **15,684 chars — 71.3% below** |
+
+The start-of-session total is the tools/list of the coder profile, the one
+`start` reply, the `te agents-md` text and the te-work skill. The baseline
+counts its four-call start at the two recorded replies (hello 1,847 +
+brief 1,893); the unrecorded `next` and `claim` replies make the true
+baseline larger. The meter prints both totals and the % below.
+
+Three real tasks of different tiers were dispatched on de_tasks to check
+the live cost — for each, the calls its agent session made before the
+first code change and the protocol tokens (`te metrics --protocol <ID>`):
+
+| task | tier | calls before first code change | protocol |
+|---|---|---|---|
+| TE-0408 | light | 2 (hello + start) | 10 calls · ~4,937 tok |
+| TE-0399 | standard | 1 (start) | 4 calls · ~3,259 tok |
+| TE-0385 | heavy | 2 (hello + start) | 21 calls · ~30,859 tok |
+
+(The protocol column counts every session on the item — work and review —
+at measure time; TE-0399's review had not run yet.)
+
+Generated-file check on this machine (2026-11-29): `te agents-md`
+regenerated Tasks/AGENTS.md (committed as the 1,065-char form above),
+`te skills --install` linked all seven te-* skills into ~/.claude,
+~/.config/devin and ~/.codeium/windsurf, and `te agents-md --check`
+reports "no stale protocol copies".
+
+Hidden one-version aliases (hello, next, claim, withdraw, detach, tell,
+ack, rescope, bounce): only `hello` was called during the proof (5 calls
+across the TE-0356, TE-0345 and TE-0385 sessions) — stale instruction
+copies still reach it.
+All nine stay for this version; the verdict and reasons are recorded in
+docs/FEATURES.md (mcp section). Removal is queued for next version as its
+own task (mcp.ts + mcp.test.ts are outside this task's Touches).
+
 ## Error codes
 
 | code           | meaning                                              |

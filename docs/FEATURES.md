@@ -244,6 +244,15 @@ withdraw path), detach→`attach {remove:true}`, tell→`mail {action:"send"}`,
 ack→`mail {action:"ack"}`, rescope→`edit` (add_acceptance rides it),
 bounce→`review {verdict:"issues"}`.
 
+TE-0359 proof verdict on the aliases: only `hello` was called during the
+proof sessions (5 calls across TE-0356, TE-0345 and TE-0385) — stale
+instruction copies are still live enough to reach it. The other eight saw no calls, but all
+nine stay for this version: the `hello` calls prove the deprecation net is
+still catching real callers (two global rule files on this machine still
+taught the hello→next→claim flow until the proof's `agents-md --check` pass
+fixed them), and removal is a code+test change (mcp.ts, mcp.test.ts) that
+belongs to its own task next version — not to a proof task's scope.
+
 Read tools:
 
 | tool | test |

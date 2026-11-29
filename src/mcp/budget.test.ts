@@ -33,38 +33,39 @@ import { BRIEF_BUDGET } from "./format.js";
  * TE-0314 lowered the budgets to the post-shortening fixture values + 5%,
  * measured on 2026-11-29 (fixture: scripts/fake-workspace.ts, seed 1, small —
  * same one `npm run mcp:meter` prints), and capped each description at 400
- * chars. Later tasks of the epic lower them further.
+ * chars. TE-0359 re-measured every entry on 2026-11-29 after the epic's last
+ * shrink and locked each at the measured value + 5% (the comments hold the
+ * measured sizes).
  */
 const BUDGET = {
   // TE-0352: 31 visible tools (9 names kept as hidden one-version aliases) —
-  // measured 2026-11-29: 15,932 chars; the cap itself is the task's ceiling.
-  // TE-0356: brief's repeat-read/full:true words pushed it to 16,069
-  tools_list: 16100,
-  tools_list_core: 4200, // TE-0353: the default (no-profile) tools/list payload — measured 3,981
-  tool_descriptions: 4800, // descriptions total, chars — measured 4,554
-  instructions: 1065, // MCP_INSTRUCTIONS, chars — measured 1,034
-  hello: 830, // TE-0351: fixture hello reply for role coder, chars — measured 787 (+ alias note)
-  brief: 1992, // fixture brief of FA-0003 (in_review task), chars — measured 1,893
+  // measured 2026-11-29: 16,069 chars (TE-0356's repeat-read words included)
+  tools_list: 16873,
+  tools_list_core: 4324, // TE-0353: the default (no-profile) tools/list payload — measured 4,118
+  tool_descriptions: 4899, // descriptions total, chars — measured 4,665
+  instructions: 1086, // MCP_INSTRUCTIONS, chars — measured 1,034
+  hello: 537, // TE-0351: fixture hello reply for role coder, chars — measured 511
+  brief: 1988, // fixture brief of FA-0003 (in_review task), chars — measured 1,893
   // TE-0356: the repeat-brief one-liner 'ID unchanged since v<N> — brief
-  // full:true resends all' — ~57 chars on the fixture ids
-  brief_repeat: 90,
-  // TE-0317: write-tool replies, chars each — the meter's probe sequence
-  // (scripts/mcp-meter.mjs measureWrites) on this fixture, measured
-  // 2026-11-29 + ~15% headroom for tmpdir path lengths; TE-0352 raised the
-  // alias probes (claim/bounce/withdraw — their replies carry the alias note)
-  write_start: 900, // TE-0350: session + claim + the inlined brief in one reply — measured 631
-  write_claim: 260, // measured 227 (alias note + worktree paths)
-  write_log: 66,
-  write_note: 78,
-  write_submit: 70,
-  write_withdraw: 160, // measured 138
-  write_handoff: 71,
-  write_ask: 66,
-  write_release: 28,
-  write_review: 24,
-  write_bounce: 180, // measured 156
-  write_propose: 55,
-  write_edit: 92,
+  // full:true resends all' — measured 56
+  brief_repeat: 59,
+  // TE-0317: write-tool replies, chars each — this test's probe sequence on
+  // this fixture, measured 2026-11-29 (the comments hold the measured size);
+  // claim and start carry a tmpdir worktree path, so their headroom also
+  // covers path-length variance (DE-0337)
+  write_start: 823, // TE-0350: session + claim + the inlined brief in one reply — measured 783
+  write_claim: 239, // measured 227 (alias note + worktree paths)
+  write_log: 15, // measured 14
+  write_note: 53, // measured 50
+  write_submit: 18, // measured 17
+  write_withdraw: 145, // measured 138
+  write_handoff: 74, // measured 70
+  write_ask: 31, // measured 29
+  write_release: 26, // measured 24
+  write_review: 21, // measured 20
+  write_bounce: 164, // measured 156
+  write_propose: 50, // measured 47
+  write_edit: 84, // measured 80
 } as const;
 
 /** Per-description cap (TE-0314) — procedure lives in the skills, not here. */

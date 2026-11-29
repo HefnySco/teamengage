@@ -17,6 +17,13 @@
  *       Write tools mutate state — on a live daemon they are measured only
  *       with --writes; fixture mode always measures them.
  *
+ * The "start of session" block (TE-0359) totals what an agent pays before
+ * its first code change: the coder profile's tools/list, the one `start`
+ * reply, the `te agents-md` text and the te-work SKILL.md file. It prints
+ * the same total for the epic's recorded baseline and the % below it.
+ * The `start` reply mutates, so the total is complete only when write
+ * probes ran (fixture mode always, a live daemon with --writes).
+ *
  * Options: --seed <n> --size small|large (fixture), --agent <name> (hello),
  * --role <planner|coder|reviewer|ops> (hello),
  * --writes (measure write-tool replies on a live daemon), --profile <name>.
@@ -165,6 +172,67 @@ async function measureWrites(client, replies) {
   if (pid) await w("edit", { id: pid, reason: "meter probe", title: "meter probe item v2" });
 }
 
+async function connectClient(url, token, profile) {
+  const client = new Client({ name: "te-mcp-meter", version: "0.0.1" });
+  const mcpUrl = `${url}/mcp${profile ? `?profile=${encodeURIComponent(profile)}` : ""}`;
+  await client.connect(
+    new StreamableHTTPClientTransport(new URL(mcpUrl), {
+      requestInit: { headers: { authorization: `Bearer ${token}` } },
+    }),
+  );
+  return client;
+}
+
+// ---------- start of session (TE-0359) ----------
+
+/**
+ * The epic's recorded baseline for the same four parts (2026-11-29, task
+ * summary of TE-0359): the pre-profile tools/list, the four-call start —
+ * hello and brief were recorded, next and claim were not — the generated
+ * Tasks/AGENTS.md and the te-work skill.
+ */
+const SESSION_BASELINE = {
+  toolsList: 24130,
+  startReply: 1847 + 1893,
+  agentsMd: 4686,
+  skill: 22144,
+};
+const SESSION_BASELINE_TOTAL = Object.values(SESSION_BASELINE).reduce((s, n) => s + n, 0);
+
+/**
+ * What one coder session pays before its first code change: the coder
+ * profile's tools/list (a second read-only connection when the meter runs
+ * another profile), the `start` reply (the write probe — undefined when
+ * writes did not run), the `te agents-md` text for this daemon's URL and
+ * the shipped te-work SKILL.md.
+ */
+async function sessionStart(m, url, token, opts) {
+  const parts = {};
+  if (opts.profile === "coder") {
+    parts.toolsList = m.toolsChars;
+  } else {
+    const coder = await connectClient(url, token, "coder");
+    try {
+      parts.toolsList = JSON.stringify((await coder.listTools()).tools).length;
+    } finally {
+      await coder.close().catch(() => {});
+    }
+  }
+  parts.startReply = m.replies["write start"]?.length;
+  try {
+    const { agentsMdText } = await import("../dist/core/files/template.js");
+    parts.agentsMd = agentsMdText(url).length;
+  } catch {
+    parts.agentsMd = undefined; // no compiled tree on this machine
+  }
+  try {
+    parts.skill = readFileSync(join(ROOT, "skills/te-work/SKILL.md"), "utf8").length;
+  } catch {
+    parts.skill = undefined;
+  }
+  return parts;
+}
+
 // ---------- fixture daemon ----------
 
 async function startFixture(opts) {
@@ -246,10 +314,34 @@ const tok = (chars) => `~${Math.round(chars / 4)} tok`;
 const pad = (s, n) => String(s).padEnd(n);
 const rpad = (s, n) => String(s).padStart(n);
 
-function report(m, label) {
+function report(m, label, start) {
   const out = [];
   out.push(`MCP token meter — ${label}`);
   out.push("tokens are approximate: chars / 4");
+  out.push("");
+  out.push("== start of session (TE-0359) — what an agent pays before its first code change ==");
+  const row = (name, chars, base) =>
+    out.push(
+      `  ${pad(name, 18)} ${chars === undefined ? "not measured" : `${rpad(chars, 7)} chars`}` +
+        (base === undefined ? "" : `   (baseline ${base})`),
+    );
+  row("tools/list coder", start.toolsList, SESSION_BASELINE.toolsList);
+  row("start reply", start.startReply, SESSION_BASELINE.startReply);
+  row("te agents-md", start.agentsMd, SESSION_BASELINE.agentsMd);
+  row("te-work skill", start.skill, SESSION_BASELINE.skill);
+  const total = Object.values(start).reduce((s, n) => s + (n ?? 0), 0);
+  if (start.startReply === undefined) {
+    out.push(
+      `  total (no start reply — needs --writes)  ${rpad(total, 7)} chars  ${tok(total)}`,
+    );
+    out.push(`  baseline              ${rpad(SESSION_BASELINE_TOTAL, 7)} chars`);
+  } else {
+    const pct = ((1 - total / SESSION_BASELINE_TOTAL) * 100).toFixed(1);
+    out.push(`  total                ${rpad(total, 7)} chars  ${tok(total)}`);
+    out.push(
+      `  baseline             ${rpad(SESSION_BASELINE_TOTAL, 7)} chars — ${pct}% below (target: 40%+)`,
+    );
+  }
   out.push("");
   out.push("== fixed per session ==");
   out.push(
@@ -295,16 +387,11 @@ async function main() {
     // the fixture is disposable — write probes always run there
     opts.writes = true;
   }
-  const client = new Client({ name: "te-mcp-meter", version: "0.0.1" });
+  const client = await connectClient(url, token, opts.profile);
   try {
-    const mcpUrl = `${url}/mcp${opts.profile ? `?profile=${encodeURIComponent(opts.profile)}` : ""}`;
-    await client.connect(
-      new StreamableHTTPClientTransport(new URL(mcpUrl), {
-        requestInit: { headers: { authorization: `Bearer ${token}` } },
-      }),
-    );
     const m = await measure(client, opts);
-    console.log(report(m, label + (opts.profile ? ` · profile ${opts.profile}` : "")));
+    const start = await sessionStart(m, url, token, opts);
+    console.log(report(m, label + (opts.profile ? ` · profile ${opts.profile}` : ""), start));
   } finally {
     await client.close().catch(() => {});
     await cleanup();
