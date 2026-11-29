@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -50,11 +50,12 @@ const BUDGET = {
   // full:true resends all' — measured 56
   brief_repeat: 59,
   // TE-0317: write-tool replies, chars each — this test's probe sequence on
-  // this fixture, measured 2026-11-29 (the comments hold the measured size);
-  // claim and start carry a tmpdir worktree path, so their headroom also
-  // covers path-length variance (DE-0337)
-  write_start: 823, // TE-0350: session + claim + the inlined brief in one reply — measured 783
-  write_claim: 239, // measured 227 (alias note + worktree paths)
+  // this fixture, measured 2026-11-29 (the comments hold the measured size).
+  // DE-0337: claim and start carry the fixture's worktree paths, which embed
+  // the TMPDIR-dependent home — the probe folds home to a fixed token before
+  // measuring, so the budgets do not move with the machine's TMPDIR length
+  write_start: 783, // TE-0350: session + claim + the inlined brief in one reply — measured 745 with home folded
+  write_claim: 219, // measured 208 with home folded (alias note + worktree paths)
   write_log: 15, // measured 14
   write_note: 53, // measured 50
   write_submit: 18, // measured 17
@@ -435,10 +436,14 @@ describe("write-tool replies (TE-0317)", () => {
   it("each write reply stays under its budget and echoes no payload", async () => {
     const sizes = new Map<keyof typeof BUDGET, number>();
     const replies: { name: string; text: string }[] = [];
+    // DE-0337: fold the TMPDIR-dependent fixture home to a fixed token so
+    // the measured reply size does not depend on the machine's TMPDIR
+    const foldHome = (t: string) =>
+      t.replaceAll(home, "<home>").replaceAll(realpathSync(home), "<home>");
     const probe = async (name: string, args: Record<string, unknown>) => {
       const t = text((await client.callTool({ name, arguments: args })) as never);
       const key = `write_${name}` as keyof typeof BUDGET;
-      sizes.set(key, Math.max(sizes.get(key) ?? 0, t.length));
+      sizes.set(key, Math.max(sizes.get(key) ?? 0, foldHome(t).length));
       replies.push({ name, text: t });
       return t;
     };
