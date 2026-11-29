@@ -16,5 +16,10 @@ The browser UI the daemon serves at `/` (UI-0001). A dependency-light SPA:
 - `index.html`, `favicon.svg`, `logo.svg` — the shell page and assets.
 - `dist/` — generated bundle, do not edit (rebuilt by `npm run build:web`).
 
+The top bar is a small first screen: inbox, plans and advice are pinned by
+default and every other page sits behind the ⋯ menu; a stored
+`te.nav.hidden` choice still wins. The inbox opens with one line of three
+linked counts — decisions waiting, advice groups ready, plans in progress.
+
 The UI is a pure client: it never writes files — every action goes through
 the daemon API.

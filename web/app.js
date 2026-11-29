@@ -2229,6 +2229,7 @@ const Team = () => {
 const Inbox = ({ onOpen }) => {
   const { data, reload } = useApi("/api/inbox");
   const { data: digest } = useApi("/api/digest");
+  const { data: adviceData } = useApi("/api/advice");
   // the inbox lists ids; the item list supplies titles, projects and files to search
   const { data: all, reload: reloadAll } = useApi("/api/items?archived=all");
   const [q, setQ] = useState(() => loadSearch("te.inbox.q"));
@@ -2332,6 +2333,17 @@ const Inbox = ({ onOpen }) => {
     pending_lessons: sortRows("pending_lessons", (data.pending_lessons ?? []).filter((x) => hit(x.domain, x.text, x.by, x.source))),
   };
   const total = data.questions.length + data.drafts.length + data.reviews.length + (data.drop_flags?.length ?? 0) + data.claims.length + data.findings.length + (data.peer_questions?.length ?? 0) + (data.promotions?.length ?? 0) + (data.pending_lessons?.length ?? 0) + (data.decisions?.length ?? 0);
+  // TE-0370: the top line's three counts — decisions that wait (the inbox's
+  // decision cards; the plain lists on an older daemon), advice groups
+  // ready, and top-level plans with work in flight
+  const decisionsN = data.cards
+    ? data.cards.length
+    : data.drafts.length + data.questions.length + data.reviews.length + (data.drop_flags?.length ?? 0);
+  const adviceGroupsN = adviceGroups(adviceData).length;
+  const knownIds = new Set((all ?? []).map((i) => i.id));
+  const plansN = (all ?? []).filter(
+    (i) => i.type === "epic" && !i.archived && i.plan_state === "in_progress" && !(i.parent && knownIds.has(i.parent)),
+  ).length;
   const shown = Object.values(view).reduce((n, a) => n + a.length, 0);
   // every item the inbox lists, deduped — the pool the search filters and the
   // suggestion dropdown's @agent / #domain counts draw from
@@ -2690,6 +2702,9 @@ const Inbox = ({ onOpen }) => {
           )}
           ${updatedItems.length > 0 && html`<button class="btn btn-outline-secondary${effKind === "updated" ? " active" : ""}" title="every inbox item, stalest first — how long since it was last touched" onClick=${() => setKind("updated")}>Updated ${updatedItems.length}</button>`}
         </span>`}
+    </div>
+    <div class="inbox-line small text-secondary mb-2">
+      <a href="#/inbox" title="every decision that waits on you">${decisionsN} decision${decisionsN === 1 ? "" : "s"} ${decisionsN === 1 ? "waits" : "wait"}</a><span class="inbox-sep">·</span><a href="#/advice" title="the advisor's recommendations, one group per action">${adviceGroupsN} advice group${adviceGroupsN === 1 ? "" : "s"} ready</a><span class="inbox-sep">·</span><a href="#/plans" title="plans with work in flight">${plansN} plan${plansN === 1 ? "" : "s"} in progress</a>
     </div>
     ${effKind === "updated"
       ? html`
@@ -7008,7 +7023,10 @@ const App = () => {
 // every route starts as a bar tab; a tab's × (hover) hides it into the ⋯
 // menu and a menu row's ← pins it back. the hidden set persists like the
 // theme — a route not in it (e.g. a new page) shows in the bar by default.
-const NAV_PINNED_DEFAULT = ["inbox", "board", "team", "plans", "ideas", "discussions"];
+// TE-0370: the default bar is the small first screen — inbox, plans, advice;
+// every other route starts hidden in the ⋯ menu. a stored te.nav.hidden
+// still wins, so a human who arranged the bar keeps it
+const NAV_PINNED_DEFAULT = ["inbox", "plans", "advice"];
 const navHiddenDefault = () => Object.keys(routes).filter((r) => !NAV_PINNED_DEFAULT.includes(r));
 function navHidden() {
   try {

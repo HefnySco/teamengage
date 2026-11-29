@@ -828,6 +828,19 @@ details.sec > .sec-bd {
 .dense {
   font-size: 0.8rem;
 }
+/* TE-0370 — the inbox's top line: three linked counts, one per place that
+   holds work for the human */
+.inbox-line a {
+  font-weight: 600;
+  text-decoration: none;
+}
+.inbox-line a:hover {
+  text-decoration: underline;
+}
+.inbox-line .inbox-sep {
+  margin: 0 0.5rem;
+  color: var(--bs-tertiary-color);
+}
 /* inbox: one dense triage list — group headers, one line per item, actions on hover */
 /* the list itself is the grid and each row subgrids it, so the tag and action
    columns share one width across every row instead of sizing per row */
