@@ -545,7 +545,9 @@ comment. Removing one should remove its `ALLOW` entry too.
 | `src/core/pack/schema.ts` | the five phase names | `KERNEL_PHASES` — the kernel's own lifecycle vocabulary; the pack's status ids share the spellings. |
 
 Outside the guarded folders the split has not happened yet — these still
-name pack vocabulary by design and join the scan as the cut widens:
+name pack vocabulary by design and join the scan as the cut widens. The
+full file-by-file list with classes lives in `docs/KERNEL-SURFACES.md`
+(TE-0389; regenerate with `node scripts/kernel-surface-report.mjs`):
 
 - the rest of `src/core/` (`claims`, `events`, `files`, `address`,
   `domains`, `mermaid`, `config`, `guard`, `dispatch`, `metrics`, `ops`,
