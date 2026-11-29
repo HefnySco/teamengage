@@ -2100,3 +2100,62 @@ details.of-diag > summary:hover { color: var(--bs-body-color); }
   border-radius: 3px;
   padding: .1rem .7rem;
 }
+
+/* advice page (TE-0365): one group per advised action, checkbox lines */
+.adv-group {
+  margin-bottom: 1rem;
+}
+.adv-head {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.3rem 0;
+  border-bottom: 1px solid var(--bs-border-color);
+}
+.adv-li {
+  display: grid;
+  grid-template-columns: 1rem 5.5rem minmax(10rem, 2fr) auto 4.5rem minmax(8rem, 1.5fr) auto;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.2rem 0.2rem;
+  border-bottom: 1px solid var(--bs-border-color-translucent);
+  font-size: 0.8rem;
+}
+.adv-li:last-child {
+  border-bottom: 0;
+}
+.adv-li:hover,
+.adv-li:focus-within {
+  background: var(--bs-secondary-bg);
+}
+.adv-li .adv-plain,
+.adv-li .adv-reason {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.adv-li input[type="checkbox"] {
+  margin: 0;
+}
+.adv-opt {
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+.adv-hint {
+  font-size: 0.78rem;
+  color: var(--bs-warning-text-emphasis, #997404);
+  background: var(--bs-warning-bg-subtle, #fff3cd);
+  border: 1px solid var(--bs-warning-border-subtle, #ffecb5);
+  border-radius: 0.35rem;
+  padding: 0.1rem 0.5rem;
+}
+.adv-skipped {
+  font-size: 0.78rem;
+  color: var(--bs-danger-text-emphasis, #842029);
+  background: var(--bs-danger-bg-subtle, #f8d7da);
+  border: 1px solid var(--bs-danger-border-subtle, #f5c2c7);
+  border-radius: 0.35rem;
+  padding: 0.35rem 0.6rem;
+  margin-bottom: 0.75rem;
+}

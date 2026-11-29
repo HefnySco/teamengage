@@ -505,3 +505,4 @@ glossary:
   - {word: domains,     text: "The domains page manages the topic tags items carry.", see_also: domain}
   - {word: artifacts,   text: "The artifacts page lists files attached to items."}
   - {word: glossary,    text: "The glossary page explains each tool word that the UI shows."}
+  - {word: advice,      text: "The advice page lists the agent's recommendations — apply a group with one click."}

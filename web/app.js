@@ -4,6 +4,7 @@ import { markdownToHtml, inlineMarkdown, notesSection } from "./markdown.js";
 import { Discussions } from "./discussions.js";
 import { derive, dispatchMood, feed, isReviewerSession, sessionKind, seatMood, seatReviewing, verdictMarks } from "./ops-floor.js";
 import { actionControls } from "./item-actions.js";
+import { adviceGroups, batchBody, defaultChecked, lastRunAt, staleRun } from "./advice.js";
 import { confirmDialog, promptDialog, toast, DialogHost } from "./dialogs.js";
 import { h, render } from "preact";
 import { useState, useEffect, useLayoutEffect, useRef, useMemo, useId } from "preact/hooks";
@@ -6886,7 +6887,107 @@ const Glossary = ({ id }) => {
   `;
 };
 
-const routes = { inbox: Inbox, board: Board, team: Team, plans: Plans, ideas: Ideas, discussions: Discussions, graph: Graph, diagrams: Diagrams, activity: Activity, metrics: Metrics, sync: Sync, ops: Ops, domains: Domains, artifacts: Artifacts, glossary: Glossary, archive: Archive };
+// ---- advice (TE-0365): the daily recommendations, one apply per group ------
+// the same groups and lines `te advise` prints — one per advised action plus
+// the decide-items with no advice. Each advised line starts checked when its
+// risk is low; 'apply N' fires one POST /api/batch for the checked lines.
+const Advice = ({ onOpen }) => {
+  const { data, reload } = useApi("/api/advice");
+  const { data: inbox } = useApi("/api/inbox");
+  // the human's checkbox overrides; a line not in it uses its risk default
+  const [over, setOver] = useState({});
+  // the last apply reply — its skipped items stay on the page until the next
+  const [applied, setApplied] = useState(null);
+  if (!data) return html`<p class="text-secondary">loading…</p>`;
+  const groups = adviceGroups(data);
+  const checked = (rec) => over[rec.item] ?? defaultChecked(rec);
+  const lastRun = lastRunAt(data);
+  const advised = new Set(groups.flatMap((g) => g.records.map((r) => r.item)));
+  const unadvised = (inbox?.cards ?? []).filter((c) => !advised.has(c.id));
+  const apply = async (g) => {
+    const body = batchBody(g, checked);
+    const r = await post("/api/batch", body).catch((e) => (toast(e.message), null));
+    if (!r) return;
+    setApplied({ label: g.label, ...r });
+    toast(
+      r.skipped?.length
+        ? `${g.label}: applied ${r.done.length}, skipped ${r.skipped.length}`
+        : `${g.label}: applied to ${r.done.length} item(s)`,
+      r.skipped?.length ? "danger" : "success",
+    );
+    await reload();
+  };
+  const riskCls = { low: "text-bg-success", medium: "text-bg-warning", high: "text-bg-danger" };
+  return html`
+    <div class="d-flex align-items-center gap-3 mb-2 flex-wrap">
+      <h2 class="h4 mb-0">Advice</h2>
+      <${RefreshBtn} refresh=${reload} />
+      <span class="text-secondary small">
+        ${lastRun ? html`last run ${ago(lastRun)} ago — ${new Date(lastRun).toLocaleString()}` : "no advice run yet"}
+      </span>
+      ${(staleRun(lastRun) || !lastRun) && html`
+        <span class="adv-hint" title="the advice run is older than 24 hours — fresh items may have no recommendation">run <code>te advise --run</code> for a fresh pass</span>`}
+    </div>
+    ${applied?.skipped?.length
+      ? html`<div class="adv-skipped" role="status">
+          skipped: ${applied.skipped.map((s) => `${s.id} (${s.reason})`).join(" · ")}
+        </div>`
+      : ""}
+    ${groups.length === 0 && html`<p class="text-secondary">no advice yet — run <code>te advise --run</code> and this page lists what it recommends</p>`}
+    ${groups.map((g) => {
+      const n = g.records.filter(checked).length;
+      return html`
+        <div class="adv-group" key=${g.action}>
+          <div class="adv-head">
+            <h3 class="h6 mb-0">${g.label}</h3>
+            <span class="text-secondary small">${g.records.length} item(s)</span>
+            <button
+              class="btn btn-sm btn-primary ms-auto"
+              disabled=${!g.op || n === 0}
+              title=${g.op ? `apply '${g.op}' to the ${n} checked item(s)` : `no batch action for '${g.action}' — act on the item page`}
+              onClick=${() => apply(g)}>apply ${n}</button>
+          </div>
+          ${g.records.map(
+            (rec) => html`
+              <label class="adv-li" key=${rec.item}>
+                <input
+                  type="checkbox"
+                  checked=${checked(rec)}
+                  title=${`risk ${rec.risk} — ${defaultChecked(rec) ? "checked by default" : "unchecked by default"}`}
+                  onChange=${(e) => setOver((o) => ({ ...o, [rec.item]: e.target.checked }))} />
+                <a class="item id" onClick=${() => onOpen(rec.item)}>${rec.item}</a>
+                <span class="adv-plain" title=${rec.plain}>${rec.plain}</span>
+                ${rec.action === "answer" && rec.option ? html`<code class="adv-opt" title="the advised answer">${rec.option}</code>` : ""}
+                <span class="badge ${riskCls[rec.risk] ?? "text-bg-secondary"}" title="the advisor's risk read">${rec.risk}</span>
+                <span class="adv-reason text-secondary" title=${rec.reason}>${rec.reason}</span>
+                <span class="text-secondary small text-nowrap" title=${`advised by ${rec.by}`}>${rec.by.split("@")[0]} · ${ago(rec.at)}</span>
+              </label>`,
+          )}
+        </div>`;
+    })}
+    ${unadvised.length > 0 && html`
+      <div class="adv-group">
+        <div class="adv-head">
+          <h3 class="h6 mb-0 text-secondary">no advice yet</h3>
+          <span class="text-secondary small">${unadvised.length} item(s)</span>
+        </div>
+        ${unadvised.map(
+          (c) => html`
+            <div class="adv-li text-secondary" key=${c.id}>
+              <span></span>
+              <a class="item id" onClick=${() => onOpen(c.id)}>${c.id}</a>
+              <span class="adv-plain" title=${c.plain}>${c.plain}</span>
+              <span></span>
+              <span></span>
+              <span class="adv-reason">${c.kind.replace("_", " ")}</span>
+              <span></span>
+            </div>`,
+        )}
+      </div>`}
+  `;
+};
+
+const routes = { inbox: Inbox, board: Board, team: Team, plans: Plans, ideas: Ideas, discussions: Discussions, graph: Graph, diagrams: Diagrams, activity: Activity, metrics: Metrics, sync: Sync, ops: Ops, domains: Domains, artifacts: Artifacts, glossary: Glossary, advice: Advice, archive: Archive };
 const App = () => {
   const [r, setR] = useState(route());
   useEffect(() => {

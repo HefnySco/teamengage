@@ -3937,10 +3937,19 @@ export class WorkspaceOps {
    * done/dropped. With `plan`, approve targets the plan's draft children and
    * `ids` — when sent — only limits that set. What refused is returned
    * skipped, never thrown.
+   *
+   * TE-0365: reject, drop and answer join the ops for the advice page's
+   * one-click apply — answer takes `{id, option}` pairs and records the
+   * option as the answer. An item whose advice for the requested op went
+   * stale (its status or version moved since the recommendation was
+   * written) is skipped and named; the stale record stays put (SC-08) and
+   * the human re-runs `te advise` for a fresh one. A stale record for a
+   * different action never gates the call — that advice is void, not this
+   * op's, so a done item's old accept advice cannot block its archive.
    */
   async batch(
-    op: "accept" | "approve" | "archive",
-    body: { ids?: string[]; plan?: string },
+    op: "accept" | "approve" | "archive" | "reject" | "drop" | "answer",
+    body: { ids?: string[]; plan?: string; pairs?: { id: string; option: string }[] },
   ): Promise<{ done: string[]; skipped: { id: string; reason: string }[] }> {
     let ids = (body.ids ?? []).map((s) => s.toUpperCase());
     if (op === "approve" && body.plan) {
@@ -3950,12 +3959,30 @@ export class WorkspaceOps {
       );
       ids = ids.length ? parts.filter((id) => ids.includes(id)) : parts;
     }
+    const work =
+      op === "answer"
+        ? (body.pairs ?? []).map((p) => ({ id: String(p.id).toUpperCase(), option: p.option }))
+        : ids.map((id) => ({ id, option: undefined as string | undefined }));
+    // the advice action a batch op applies — approve_plan is the kernel name
+    const adviceAction = op === "approve" ? "approve_plan" : op;
+    const advice = await this.adviceLatest();
     const done: string[] = [];
     const skipped: { id: string; reason: string }[] = [];
-    for (const id of ids) {
+    for (const { id, option } of work) {
       try {
         const it = this.item(id);
         const m = it.meta;
+        const rec = advice.get(m.id);
+        const stale = rec !== undefined && (rec.status !== m.status || rec.version !== m.version);
+        if (stale && rec.action === adviceAction) {
+          skipped.push({
+            id,
+            reason: `advice is stale — written at ${rec.status} v${rec.version}; run te advise --run again`,
+          });
+          continue;
+        }
+        // a current record for this op hands its reason to reject and drop
+        const current = rec && !stale && rec.action === adviceAction ? rec : undefined;
         if (op === "accept") {
           if (m.status !== "in_review") {
             skipped.push({ id, reason: `not in_review (${m.status})` });
@@ -3980,12 +4007,22 @@ export class WorkspaceOps {
           await this.accept(id);
         } else if (op === "approve") {
           await this.approve(id);
-        } else {
+        } else if (op === "archive") {
           if (m.status !== "done" && m.status !== "dropped") {
             skipped.push({ id, reason: `not finished (${m.status})` });
             continue;
           }
           await this.archive(id);
+        } else if (op === "reject") {
+          await this.reject(id, current?.reason);
+        } else if (op === "drop") {
+          await this.drop(id, current?.reason);
+        } else {
+          if (!option?.trim()) {
+            skipped.push({ id, reason: "answer needs a non-empty option" });
+            continue;
+          }
+          await this.answer(id, option);
         }
         done.push(id);
       } catch (e) {

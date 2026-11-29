@@ -165,7 +165,7 @@ routes in `src/agent` + `src/daemon/api`, tools in `src/mcp/tools` +
 | `POST /api/items/:id/promotions/:n` | daemon/api/overlay.test.ts › "promote moves a guideline to an approved lesson and a decision line to a D-record (TE-0160" |
 | `POST /api/discussions` · `GET /api/discussions/:id/transcript` | daemon/api/overlay.test.ts › "capture writes the DISC file and the .transcript.md sidecar, linked in ## Artifacts" · "query type=discussion lists only discussions; search finds key points, transcripts only with in:transcript; brief pages the chat" |
 | `POST /api/import` | daemon/api/api.test.ts › "subfolder import, then its parent: same files are not imported twice" |
-| `POST /api/batch` | daemon/api/api.test.ts › "accept all takes the ok-reviewed, approve takes a plan's drafts, archive takes finished — agents get FORBIDDEN" |
+| `POST /api/batch` — accept, approve, archive plus reject, drop and answer ({id, option} pairs); an item whose advice for the op went stale is skipped and named | daemon/api/api.test.ts › "accept all takes the ok-reviewed, approve takes a plan's drafts, archive takes finished — agents get FORBIDDEN" · "reject, drop and answer are human-only; a stale advice is skipped and named" |
 | `GET /api/decisions/review-card-picks` | daemon/api/api.test.ts › "review-card-picks lists legacy card decisions; domain_decisions excludes them" |
 | `POST /api/decisions/:id/process` | daemon/api/api.test.ts › "a pick lists under decisions; an agent cannot process; a human's process removes it" |
 
@@ -357,6 +357,7 @@ MANUAL check for the human to run once with `te ui`.
 | `#/domains` | parity tests above · MANUAL: `te ui` → #/domains — the domain list renders with item counts |
 | `#/artifacts` | parity tests above · MANUAL: `te ui` → #/artifacts — the artifact list renders and a file link serves it |
 | `#/glossary` — one sentence per tool word; see_also links land on #/glossary/<word> | parity tests above · MANUAL: `te ui` → #/glossary — the entries render grouped by pack and a chip tooltip shows the same sentence |
+| `#/advice` — the daily advice: one group per advised action plus a no-advice group; lines check by risk, one 'apply N' batch button per group, last-run time and a `te advise --run` hint past 24h | test/advice.test.ts › "orders groups like te advise and labels approve_plan/unflag_drop" · "checks low-risk lines only — medium and high stay off by default" · "batchBody sends the checked ids, and {id, option} pairs for answer" · MANUAL: `te ui` → #/advice — the groups render and apply fires the batch |
 | `#/archive` | parity tests above · MANUAL: `te ui` → #/archive — done/dropped items render and unarchive works |
 
 ## sync — plans and code sync (src/daemon/sync)

@@ -1366,20 +1366,56 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
   // ---- human actions -------------------------------------------------------
 
   // batch actions (GL-0316): accept all ok reviews / approve all parts of a
-  // plan / archive finished — one call, one event per item, human-only
+  // plan / archive finished — one call, one event per item, human-only.
+  // TE-0365: reject, drop and answer ({id, option} pairs) serve the advice
+  // page's one-click apply; same human-only gate
   app.post("/api/batch", async (req, reply) => {
     try {
       if (req.headers["x-te-session"]) {
         throw new ForbiddenError("batch actions are human-only");
       }
-      const b = (req.body ?? {}) as { op?: string; ids?: unknown; plan?: unknown };
-      if (b.op !== "accept" && b.op !== "approve" && b.op !== "archive") {
-        throw new TeError("USAGE", `batch op must be accept|approve|archive, got '${b.op}'`);
+      const b = (req.body ?? {}) as {
+        op?: string;
+        ids?: unknown;
+        plan?: unknown;
+        pairs?: unknown;
+      };
+      if (
+        b.op !== "accept" &&
+        b.op !== "approve" &&
+        b.op !== "archive" &&
+        b.op !== "reject" &&
+        b.op !== "drop" &&
+        b.op !== "answer"
+      ) {
+        throw new TeError(
+          "USAGE",
+          `batch op must be accept|approve|archive|reject|drop|answer, got '${b.op}'`,
+        );
+      }
+      // TE-0365: the answer op takes {id, option} pairs — each needs both
+      if (b.pairs !== undefined && !Array.isArray(b.pairs)) {
+        throw new TeError("USAGE", "batch pairs must be an array of {id, option}");
+      }
+      const pairs = (b.pairs as Array<{ id?: unknown; option?: unknown }> | undefined)?.map(
+        (p) => {
+          if (typeof p?.id !== "string" || !p.id.trim()) {
+            throw new TeError("USAGE", "batch answer pair needs a non-empty id");
+          }
+          if (typeof p?.option !== "string" || !p.option.trim()) {
+            throw new TeError("USAGE", `batch answer pair for ${p?.id} needs a non-empty option`);
+          }
+          return { id: p.id, option: p.option };
+        },
+      );
+      if (b.op === "answer" && !pairs?.length) {
+        throw new TeError("USAGE", "batch answer needs at least one {id, option} pair");
       }
       const ops = opsFor(ctx, wsOf(req.query));
       return await ops.batch(b.op, {
         ids: Array.isArray(b.ids) ? b.ids.map(String) : [],
         plan: typeof b.plan === "string" ? b.plan : undefined,
+        pairs,
       });
     } catch (e) {
       return sendErr(reply, e);

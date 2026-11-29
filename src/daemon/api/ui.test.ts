@@ -529,7 +529,7 @@ describe("web view wiring (TE-0266)", () => {
   const here = dirname(fileURLToPath(import.meta.url)); // src/daemon/api
   const repoRoot = join(here, "..", "..", "..");
   const appSrc = readFileSync(join(repoRoot, "web", "app.js"), "utf8");
-  const webSrc = ["app.js", "discussions.js", "dialogs.js", "markdown.js", "ops-floor.js"]
+  const webSrc = ["app.js", "advice.js", "discussions.js", "dialogs.js", "markdown.js", "ops-floor.js"]
     .map((f) => readFileSync(join(repoRoot, "web", f), "utf8"))
     .join("\n");
 
@@ -538,7 +538,7 @@ describe("web view wiring (TE-0266)", () => {
     expect(routesBlock, "routes table not found in web/app.js").not.toBeNull();
     const entries = [...routesBlock![1].matchAll(/(\w+):\s*(\w+)/g)].map((m) => [m[1], m[2]]);
     expect(entries.map(([r]) => r).sort()).toEqual(
-      ["inbox", "board", "team", "plans", "ideas", "discussions", "graph", "diagrams", "activity", "metrics", "sync", "ops", "domains", "artifacts", "glossary", "archive"].sort(),
+      ["inbox", "board", "team", "plans", "ideas", "discussions", "graph", "diagrams", "activity", "metrics", "sync", "ops", "domains", "artifacts", "glossary", "advice", "archive"].sort(),
     );
     for (const [r, comp] of entries) {
       expect(webSrc, `#/${r} → ${comp} is not defined`).toMatch(new RegExp(`\\b${comp}\\s*=`));

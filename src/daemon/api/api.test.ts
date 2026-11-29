@@ -1747,6 +1747,96 @@ describe("batch actions", () => {
     expect(store.idx.get(fa)!.meta.archived).toBe(true);
     expect(store.idx.get(da)!.meta.archived).toBeUndefined();
   });
+
+  // TE-0365: the advice page's ops — reject, drop and answer ({id, option}
+  // pairs) — same human-only gate, plus the stale-advice skip
+  it("reject, drop and answer are human-only; a stale advice is skipped and named", async () => {
+    const { WorkspaceOps } = await import("./ops.js");
+    const wsr = ctx.workspaces.get("ws")!;
+    const store = wsr.store;
+    const ops = new WorkspaceOps(wsr, ctx.sessions);
+    const human = { kind: "human" as const, session: "human", machine: "test" };
+    const { ids } = await store.createItems(
+      [
+        { type: "task", title: "to reject" },
+        { type: "task", title: "to drop" },
+        { type: "task", title: "to answer" },
+        { type: "task", title: "stale advice" },
+      ],
+      human,
+    );
+    const [rj, dr, an, st] = ids;
+    const agent = ctx.sessions.hello("batch2-agent");
+    // reject needs in_review; answer needs an open question from the holder
+    await ops.approve(rj);
+    await ops.claim(rj, agent);
+    await ops.submit(rj, agent, { what: "task done", how: "ran the steps" });
+    await ops.approve(an);
+    await ops.claim(an, agent);
+    await ops.ask(an, agent, "which one?", ["a", "b"]);
+
+    const call = (body: unknown, headers: Record<string, string> = {}) =>
+      api("/api/batch", {
+        method: "POST",
+        headers: { "content-type": "application/json", ...headers },
+        body: JSON.stringify(body),
+      }).then((r) => r.json().then((j) => ({ status: r.status, j })));
+
+    // each new op stays human-only — an agent session is refused
+    for (const body of [
+      { op: "reject", ids: [rj] },
+      { op: "drop", ids: [dr] },
+      { op: "answer", pairs: [{ id: an, option: "a" }] },
+    ]) {
+      expect((await call(body, { "x-te-session": "agent-x" })).status).toBe(403);
+    }
+
+    // answer refuses a call without pairs
+    expect((await call({ op: "answer", ids: [an] })).status).toBe(400);
+
+    // the pair's option becomes the answer; the question clears
+    const ans = await call({ op: "answer", pairs: [{ id: an, option: "a" }] });
+    expect(ans.j.done).toEqual([an]);
+    expect(store.idx.get(an)!.meta.question).toBeUndefined();
+    expect(store.idx.get(an)!.meta.status).toBe("in_progress");
+
+    // drop and reject land like their single-item forms
+    const drp = await call({ op: "drop", ids: [dr] });
+    expect(drp.j.done).toEqual([dr]);
+    expect(store.idx.get(dr)!.meta.status).toBe("dropped");
+    const rej = await call({ op: "reject", ids: [rj] });
+    expect(rej.j.done).toEqual([rj]);
+    expect(store.idx.get(rj)!.meta.status).toBe("in_progress");
+
+    // an advice record pinned to an older status/version is stale — the
+    // batch for its action skips the item and names it
+    const pinned = store.idx.get(st)!;
+    mkdirSync(join(plans, "advice", "test"), { recursive: true });
+    writeFileSync(
+      join(plans, "advice", "test", `${st}.json`),
+      JSON.stringify({
+        item: st,
+        action: "approve_plan",
+        plain: "looks ready",
+        reason: "small",
+        risk: "low",
+        by: "adv@test#1",
+        machine: "test",
+        at: "2026-11-29T00:00:00Z",
+        status: pinned.meta.status,
+        version: pinned.meta.version,
+      }),
+    );
+    await ops.approve(st); // status and version move past the pin
+    const skipped = await call({ op: "approve", ids: [st] });
+    expect(skipped.j.done).toEqual([]);
+    expect(skipped.j.skipped).toEqual([{ id: st, reason: expect.stringContaining("stale") }]);
+    expect(store.idx.get(st)!.meta.status).toBe("ready");
+    // a stale record for a different action never gates — drop still lands
+    const d2 = await call({ op: "drop", ids: [st] });
+    expect(d2.j.done).toEqual([st]);
+    expect(store.idx.get(st)!.meta.status).toBe("dropped");
+  });
 });
 
 describe("drop flags: agent asks, human decides", () => {
