@@ -18,6 +18,7 @@ import {
   graphCmd,
   historyCmd,
   searchCmd,
+  glossaryCmd,
   validateCmd,
   statusCmd,
   syncCmd,
@@ -151,6 +152,7 @@ const USAGE_ALL = `te — every command
   graph [--root <ID>] [--depth n]
   history <path> [--repo <name>] [--limit N] [--json]   the finished items that changed a path
   search <words…> [--domain d] [--limit N] [--json]   deep search over finished work, decisions, lessons
+  glossary [word] [--json]   one sentence per tool word the UI shows
   validate [--json]
   verify <ID> [--ws w] [--json]               run the item's ## Checks and print pass/fail per check
   status [--json]
@@ -284,6 +286,8 @@ async function main(argv: string[]): Promise<number> {
       return historyCmd(rest, home);
     case "search":
       return searchCmd(rest, home);
+    case "glossary":
+      return glossaryCmd(rest, home);
     case "validate":
       return validateCmd(rest, home);
     case "status":

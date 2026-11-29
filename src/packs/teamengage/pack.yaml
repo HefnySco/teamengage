@@ -408,3 +408,100 @@ observed:
   # machine's copy says nothing about liveness here. session_idle_after
   # tunes the effective bound; this is the declared default.
   holder_liveness: {max_age: "2h", local: true, note: "claim holder heartbeat — session last_seen (daemon memory)"}
+
+# The glossary (TE-0367): the tool words the UI and `te` show, each with
+# one STE sentence. Pack data — no word list lives in daemon or web code;
+# GET /api/glossary serves the block of the loaded packs, the glossary
+# page and `te glossary` read it, and src/core/pack/glossary.test.ts
+# fails when a status, type, tier, verdict, human action or page name has
+# no entry. `see_also` names another entry of this pack.
+glossary:
+  # statuses
+  - {word: draft,        text: "A draft waits for the human to approve it before agents can work on it.", see_also: approve_plan}
+  - {word: ready,        text: "A ready item is approved and waits for an agent to claim it.", see_also: claim}
+  - {word: hold,         text: "Hold parks the item — status or action — so no agent can claim it until resumed.", see_also: unhold}
+  - {word: in_progress,  text: "An agent holds the item and is working on it now.", see_also: claim}
+  - {word: waiting,      text: "The item waits for an answer — usually a question for the human.", see_also: answer}
+  - {word: in_review,    text: "The agent submitted its work and it waits for a review or acceptance.", see_also: submit}
+  - {word: done,         text: "The work is finished and accepted — the item is closed.", see_also: accept}
+  - {word: dropped,      text: "The item was abandoned on purpose — it is closed, not deleted.", see_also: drop}
+  # node types
+  - {word: epic,         text: "An epic is a plan that groups smaller tasks toward one goal.", see_also: task}
+  - {word: task,         text: "A task is one piece of work an agent can claim and finish."}
+  - {word: bug,          text: "A bug is a defect to fix — a task tagged #bug counts as a problem too."}
+  - {word: wish,         text: "A wish is a wanted feature or improvement, worked like a task."}
+  - {word: spike,        text: "A spike is a time-boxed investigation that answers a question, not a deliverable."}
+  - {word: review,       text: "Review is both an item type for review work and the action that records a verdict.", see_also: verdict}
+  - {word: idea,         text: "An idea is a source document — never claimed; plans are made from it.", see_also: discussion}
+  - {word: feature,      text: "A feature groups the plans and tasks that deliver one capability.", see_also: epic}
+  - {word: discussion,   text: "A discussion is a saved chat kept as a source for later planning.", see_also: idea}
+  - {word: resource,     text: "A resource is shared capacity — using it in work consumes a slot.", see_also: claim}
+  # model tiers
+  - {word: tier,         text: "A tier is the minimum agent level an item needs — light, standard or heavy.", see_also: light}
+  - {word: light,        text: "The light tier is the lowest agent level — for simple work.", see_also: tier}
+  - {word: standard,     text: "The standard tier is the middle agent level.", see_also: tier}
+  - {word: heavy,        text: "The heavy tier is the highest agent level — for hard or risky work.", see_also: tier}
+  # review verdicts
+  - {word: ok,           text: "The verdict ok means the reviewer found no problems — the work can be accepted.", see_also: verdict}
+  - {word: issues,       text: "The verdict issues means the reviewer found problems — the work goes back.", see_also: verdict}
+  # human actions — the transitions whose gate admits the human
+  - {word: accept,          text: "Accept merges the submitted work and marks the item done.", see_also: in_review}
+  - {word: answer,          text: "The human's answer to a waiting question sends the item back to work.", see_also: waiting}
+  - {word: answer_peer,     text: "A peer answer replies to another agent's question — the human is not needed.", see_also: peer}
+  - {word: approve_plan,    text: "Approve moves a draft to ready so agents can claim it.", see_also: draft}
+  - {word: archive,         text: "Archive hides a finished item from the lists — its status stays.", see_also: done}
+  - {word: change_answer,   text: "The human can change an answer already given on an item.", see_also: answer}
+  - {word: claim,           text: "A claim gives one agent exclusive work on the item for now.", see_also: in_progress}
+  - {word: complete,        text: "Complete marks the item done now, with an optional note — no review.", see_also: done}
+  - {word: dispatch_block,  text: "Dispatch block keeps the item out of the agent launcher.", see_also: dispatch}
+  - {word: dispatch_unblock, text: "Dispatch unblock lets the launcher pick the item again.", see_also: dispatch_block}
+  - {word: dispatch_push,   text: "Dispatch push queues the item for the launcher — a work or review pick.", see_also: dispatch}
+  - {word: dispatch_unpush, text: "Dispatch unpush removes the item from the dispatch queue.", see_also: dispatch_push}
+  - {word: dispatch_reset,  text: "Dispatch reset clears the item's tried and failure memory for the launcher.", see_also: dispatch}
+  - {word: drop,            text: "Drop abandons the item with a reason — it is closed, not deleted.", see_also: dropped}
+  - {word: merge_conflict,  text: "A merge conflict means the submitted work could not merge and needs a fix.", see_also: accept}
+  - {word: peer_timeout,    text: "A peer question left unanswered becomes the human's question.", see_also: answer_peer}
+  - {word: process_decision, text: "Processing a decision marks it handled and removes it from the inbox.", see_also: record_decision}
+  - {word: propose,         text: "Propose creates a new item — usually an agent planning its next task.", see_also: draft}
+  - {word: record_decision, text: "A recorded decision keeps the human's choice on the item without a status change.", see_also: answer}
+  - {word: reject,          text: "Reject sends a submission back with a reason — the claim may stay or be freed.", see_also: in_review}
+  - {word: set_tier,        text: "The human sets the minimum agent tier an item needs, or resets it.", see_also: tier}
+  - {word: source_ready,    text: "Source ready is the internal move that lands a new idea or discussion on ready.", see_also: idea}
+  - {word: star,            text: "Star bookmarks an item with a colour so it is easy to find."}
+  - {word: to_draft,        text: "To draft pulls a ready, held or done item back for edits.", see_also: draft}
+  - {word: unflag_drop,     text: "Unflag clears an agent's request to drop the item — the item stays.", see_also: drop}
+  - {word: unhold,          text: "Resume takes a held item off hold and makes it ready again.", see_also: hold}
+  - {word: undrop,          text: "Undrop brings a dropped item back to work.", see_also: dropped}
+  - {word: unarchive,       text: "Unarchive brings an archived item back to the lists.", see_also: archive}
+  - {word: unstar,          text: "Unstar removes the bookmark colour from an item.", see_also: star}
+  # other tool words the UI and agents use
+  - {word: brief,       text: "A brief is the full context an agent gets when it claims an item.", see_also: claim}
+  - {word: dispatch,    text: "Dispatch is the daemon's launcher that starts agent sessions on ready items.", see_also: dispatch_push}
+  - {word: domain,      text: "A domain is a topic tag like #ui or #bug that groups related items.", see_also: task}
+  - {word: finding,     text: "A finding is a reviewer's noted problem on a submission.", see_also: review}
+  - {word: handoff,     text: "A handoff is a stuck agent's report — problem, tried steps and next step for a fresh session.", see_also: claim}
+  - {word: peer,        text: "A peer is another agent session that reviews or answers for this one.", see_also: review}
+  - {word: simple,      text: "The simple text is the plain-English version of an item for the human."}
+  - {word: status,      text: "A status is where an item sits in its lifecycle — from draft to done.", see_also: turn}
+  - {word: submit,      text: "Submit hands finished work to review — the item moves to in_review.", see_also: in_review}
+  - {word: touches,     text: "Touches lists the repos and paths a task may change — its allowed scope.", see_also: task}
+  - {word: turn,        text: "The turn says whose move it is — the human's or an agent's.", see_also: status}
+  - {word: verdict,     text: "A verdict is a reviewer's decision on a submission — ok or issues.", see_also: review}
+  - {word: vet,         text: "Vet is a stronger session's check of a draft written by a light-tier agent.", see_also: draft}
+  - {word: worktree,    text: "A worktree is the item's own checkout where its agent commits changes.", see_also: claim}
+  # page names — the hash routes of web/app.js
+  - {word: inbox,       text: "The inbox lists everything that waits for the human's action."}
+  - {word: board,       text: "The board shows work items in lanes by status.", see_also: status}
+  - {word: team,        text: "The team page shows live agent sessions and the dispatch desk.", see_also: dispatch}
+  - {word: plans,       text: "The plans page lists epics — the plans that group tasks.", see_also: epic}
+  - {word: ideas,       text: "The ideas page lists source documents and their planning progress.", see_also: idea}
+  - {word: discussions, text: "The discussions page lists saved chats kept as sources.", see_also: discussion}
+  - {word: graph,       text: "The graph draws the dependency links between items."}
+  - {word: diagrams,    text: "The diagrams page renders diagrams embedded in item bodies."}
+  - {word: activity,    text: "The activity page is the live feed of events on the workspace."}
+  - {word: metrics,     text: "The metrics page shows scorecards derived from the event log."}
+  - {word: sync,        text: "The sync page shows what plans and code are ahead or behind."}
+  - {word: ops,         text: "The ops pages run and watch playbook jobs on machines."}
+  - {word: domains,     text: "The domains page manages the topic tags items carry.", see_also: domain}
+  - {word: artifacts,   text: "The artifacts page lists files attached to items."}
+  - {word: glossary,    text: "The glossary page explains each tool word that the UI shows."}

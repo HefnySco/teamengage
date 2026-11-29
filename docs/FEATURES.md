@@ -29,6 +29,7 @@ routes in `src/agent` + `src/daemon/api`, tools in `src/mcp/tools` +
 | `te graph` — dep tree / mermaid | daemon/api/api.test.ts › "q matches like the board; linked adds one step of neighbours" · core/mermaid/mermaid.test.ts › "output parses as a real mermaid flowchart" |
 | `te history` — done items that touched a path | daemon/api/history.test.ts › "returns done items that touched the path, with the what line; open items excluded" |
 | `te search` — deep search | daemon/api/search.test.ts › "two words return the done items that hold both, with a snippet; open items excluded" |
+| `te glossary` — one sentence per tool word | core/pack/glossary.test.ts › "every status, type, tier, verdict, human action and page has an entry" |
 | `te validate` — workspace findings (incl. `simple_missing` info for a draft or in_review item with no simple text) | core/validate/validate.test.ts › "reports every finding kind" · "TE-0366: simple_missing — info for a draft or in_review item with no simple text, naming the simple call" |
 | `te verify` — run an item's ## Checks | cli/commands/verify.test.ts › "a passing check prints pass and the repo commit id" |
 | `te status` — what needs the human now | daemon/api/api.test.ts › "findings + inbox endpoints work" |
@@ -110,6 +111,7 @@ routes in `src/agent` + `src/daemon/api`, tools in `src/mcp/tools` +
 | `POST /api/artifacts/import` | daemon/api/api.test.ts › "dry-run plans; --apply attaches and moves; reruns are no-ops" |
 | `GET /api/search` | daemon/api/search.test.ts › "two words return the done items that hold both, with a snippet; open items excluded" |
 | `GET /api/history` | daemon/api/history.test.ts › "returns done items that touched the path, with the what line; open items excluded" |
+| `GET /api/glossary` | core/pack/glossary.test.ts › "every status, type, tier, verdict, human action and page has an entry" |
 | `GET /api/next` | daemon/api/api.test.ts › "role picks next's pool: reviewer sees others' submissions, no role sees ready items" |
 | `GET /api/graph` | daemon/api/api.test.ts › "under=<epic> scopes the graph to the plan subtree — no ancestors or outside dependents" |
 | `GET /api/findings` | daemon/api/api.test.ts › "findings + inbox endpoints work" |
@@ -354,6 +356,7 @@ MANUAL check for the human to run once with `te ui`.
 | `#/ops/machines` · `#/ops/machines/<env>` | daemon/api/ui.test.ts › "/api/ops/machines and /api/ops/envs serve the fixture data" · "POST /api/ops/envs/:id/probe is human-only; the wrong wifi answers not_expected without ssh" |
 | `#/domains` | parity tests above · MANUAL: `te ui` → #/domains — the domain list renders with item counts |
 | `#/artifacts` | parity tests above · MANUAL: `te ui` → #/artifacts — the artifact list renders and a file link serves it |
+| `#/glossary` — one sentence per tool word; see_also links land on #/glossary/<word> | parity tests above · MANUAL: `te ui` → #/glossary — the entries render grouped by pack and a chip tooltip shows the same sentence |
 | `#/archive` | parity tests above · MANUAL: `te ui` → #/archive — done/dropped items render and unarchive works |
 
 ## sync — plans and code sync (src/daemon/sync)

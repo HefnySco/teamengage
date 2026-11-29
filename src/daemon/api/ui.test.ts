@@ -538,7 +538,7 @@ describe("web view wiring (TE-0266)", () => {
     expect(routesBlock, "routes table not found in web/app.js").not.toBeNull();
     const entries = [...routesBlock![1].matchAll(/(\w+):\s*(\w+)/g)].map((m) => [m[1], m[2]]);
     expect(entries.map(([r]) => r).sort()).toEqual(
-      ["inbox", "board", "team", "plans", "ideas", "discussions", "graph", "diagrams", "activity", "metrics", "sync", "ops", "domains", "artifacts", "archive"].sort(),
+      ["inbox", "board", "team", "plans", "ideas", "discussions", "graph", "diagrams", "activity", "metrics", "sync", "ops", "domains", "artifacts", "glossary", "archive"].sort(),
     );
     for (const [r, comp] of entries) {
       expect(webSrc, `#/${r} → ${comp} is not defined`).toMatch(new RegExp(`\\b${comp}\\s*=`));

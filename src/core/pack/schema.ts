@@ -575,6 +575,23 @@ const RecordSpec = z.object({
   note: z.string().optional(),
 });
 
+/**
+ * A glossary entry (TE-0367): one tool word the UI and `te` show, with
+ * one plain STE sentence. Pack data — the daemon route, the glossary
+ * page and `te glossary` read the block; no word list lives in code.
+ * `see_also` names another entry of the same pack.
+ */
+const GlossaryEntry = z
+  .object({
+    word: z.string().min(1),
+    /** the one-sentence explanation */
+    text: z.string().min(1),
+    /** another glossary word this one points to */
+    see_also: z.string().min(1).optional(),
+  })
+  .strict();
+export type GlossaryEntry = z.infer<typeof GlossaryEntry>;
+
 export const PackSpec = z.object({
   name: z.string().min(1),
   version: z.string().min(1),
@@ -603,6 +620,8 @@ export const PackSpec = z.object({
   records: z.array(RecordSpec).optional(),
   /** observed values the pack declares, with their max_age (TE-0311 / K3) */
   observed: z.record(ObservedSpec).optional(),
+  /** the tool words the UI shows, each explained in one sentence (TE-0367) */
+  glossary: z.array(GlossaryEntry).optional(),
 });
 export type PackSpec = z.infer<typeof PackSpec>;
 export type PackTransition = PackSpec["transitions"][number];

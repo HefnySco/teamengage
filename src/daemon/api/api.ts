@@ -12,6 +12,8 @@ import { compareIds } from "../../core/address/refs.js";
 import { featureQuality } from "../../core/index/feature.js";
 import { ItemType } from "../../core/model/item.js";
 import { relationContextLines, contextEnvFor } from "../../core/pack/context.js";
+import { loadWorkspacePacks } from "../../core/pack/index.js";
+import type { GlossaryEntry } from "../../core/pack/schema.js";
 import type { Message } from "../store/mail.js";
 import type { ItemKind } from "../../core/mermaid/mermaid.js";
 import type { Ambiguity } from "../../import/import.js";
@@ -185,6 +187,23 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       if (!q.path) return reply.code(400).send({ error: "USAGE", message: "path is required" });
       const ops = opsFor(ctx, q.ws);
       return await ops.history({ path: q.path, repo: q.repo, limit: q.limit ? Number(q.limit) : undefined });
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+
+  // TE-0367: the glossary blocks of the workspace's loaded packs — the
+  // tool words the UI shows, each explained in one sentence
+  app.get("/api/glossary", async (req, reply) => {
+    try {
+      const q = req.query as { ws?: string };
+      const ops = opsFor(ctx, q.ws);
+      const { packs } = loadWorkspacePacks(ops.wsr.ws.plansDir);
+      const out: Record<string, GlossaryEntry[]> = {};
+      for (const [name, pack] of packs) {
+        if (pack.glossary?.length) out[name] = pack.glossary;
+      }
+      return { packs: out };
     } catch (e) {
       return sendErr(reply, e);
     }

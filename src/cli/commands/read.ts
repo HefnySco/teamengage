@@ -164,6 +164,40 @@ export async function showCmd(args: string[], home?: string): Promise<number> {
   return 0;
 }
 
+interface GlossaryEntry {
+  word: string;
+  text: string;
+  see_also?: string;
+}
+
+/** `te glossary [word]` — one sentence per tool word the UI shows (TE-0367). */
+export async function glossaryCmd(args: string[], home?: string): Promise<number> {
+  const word = args.find((a) => !a.startsWith("-"));
+  const r = (await daemonApi("GET", `/api/glossary?${wsQ(args)}`, undefined, home)) as {
+    packs: Record<string, GlossaryEntry[]>;
+  };
+  const packs = Object.keys(r.packs);
+  const entries = packs
+    .flatMap((pack) => r.packs[pack].map((e) => ({ pack, ...e })))
+    .sort((a, b) => a.word.localeCompare(b.word));
+  if (flag(args, "--json")) {
+    process.stdout.write(JSON.stringify(entries, null, 2) + "\n");
+    return 0;
+  }
+  const needle = word?.toLowerCase();
+  const hits = needle ? entries.filter((e) => e.word.toLowerCase().includes(needle)) : entries;
+  if (!hits.length) {
+    process.stdout.write(word ? `no glossary entry for "${word}"\n` : "no glossary entries\n");
+    return 0;
+  }
+  for (const e of hits) {
+    const dup = packs.length > 1 ? ` (${e.pack})` : "";
+    const also = e.see_also ? ` (see also: ${e.see_also})` : "";
+    process.stdout.write(`${e.word}${dup} — ${e.text}${also}\n`);
+  }
+  return 0;
+}
+
 /** `te search <words…>` — deep search over finished work, decisions and lessons (GL-0354). */
 export async function searchCmd(args: string[], home?: string): Promise<number> {
   const words = args.filter((a) => !a.startsWith("-"));

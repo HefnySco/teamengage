@@ -184,6 +184,34 @@ function useDomains() {
   }, []);
   return rows;
 }
+// TE-0367 — the pack glossary: one STE sentence per tool word the UI shows.
+// A shared module store like domainColors — the glossary page lists it and
+// the chips read their tooltip off it; refetched on each socket resync.
+let glossaryEntries = [];
+const glossaryListeners = new Set();
+const refreshGlossary = () =>
+  api("/api/glossary")
+    .then((r) => {
+      glossaryEntries = Object.entries(r.packs ?? {}).flatMap(([pack, list]) =>
+        (list ?? []).map((e) => ({ ...e, pack })),
+      );
+      glossaryListeners.forEach((f) => f(glossaryEntries));
+    })
+    .catch(() => {});
+refreshGlossary();
+onEvent((m) => {
+  if (m.kind === "socket_sync") refreshGlossary();
+});
+const glossText = (word) => glossaryEntries.find((e) => e.word === word)?.text;
+function useGlossary() {
+  const [rows, setRows] = useState(glossaryEntries);
+  useEffect(() => {
+    glossaryListeners.add(setRows);
+    return () => glossaryListeners.delete(setRows);
+  }, []);
+  return rows;
+}
+
 const DomainChip = ({ d, onClick, onRemove, active }) => html`
   <span class="badge domain-chip ${active ? "active" : ""}" style=${{ background: domainColors[d] ?? fallbackColor(d) }}
     title=${onClick ? `filter by #${d}` : `#${d}`}
@@ -193,13 +221,13 @@ const DomainChip = ({ d, onClick, onRemove, active }) => html`
 const DomainChips = ({ ds, onClick, active }) =>
   (ds ?? []).length ? html`<span class="d-inline-flex flex-wrap gap-1">${ds.map((d) => html`<${DomainChip} key=${d} d=${d} onClick=${onClick} active=${active === d} />`)}</span>` : null;
 
-const Badge = ({ s }) => html`<span class="badge ${ST_BADGE[s] ?? "text-bg-secondary"}">${s}</span>`;
+const Badge = ({ s }) => html`<span class="badge ${ST_BADGE[s] ?? "text-bg-secondary"}" title=${glossText(s)}>${s}</span>`;
 
 // item tier flag — light/standard/heavy = the minimum agent level that may
 // claim it; a one-letter chip so a full ready column still scans
 const TIER_LETTER = { light: "L", standard: "S", heavy: "H" };
 const TierChip = ({ t }) => t == null ? null : html`
-  <span class=${`tier-chip tier-${t}`} title=${`tier ${t} — the minimum agent level that may claim this item`}>${TIER_LETTER[t] ?? t}</span>`;
+  <span class=${`tier-chip tier-${t}`} title=${`tier ${t} — the minimum agent level that may claim this item${glossText(t) ? `\n${glossText(t)}` : ""}`}>${TIER_LETTER[t] ?? t}</span>`;
 // an epic's derived plan lifecycle (plan_state) — draft → ready → in_progress → done
 const PLAN_CHIP = {
   draft: "ps-draft",
@@ -524,11 +552,15 @@ const KIND_MARK_SVG = {
 };
 const KIND_ICON = { bug: BugIcon, task: DocIcon, plan: PlanIcon, idea: BulbIcon, discuss: ChatIcon, feature: StarsIcon };
 const KIND_TITLE = { bug: "bug — a task tagged #bug", task: "task", plan: "plan — an epic with parts", idea: "idea — a source document", discuss: "discussion — a saved chat", feature: "feature — a delivery grouping" };
+// the icon's kind word → the glossary entry that explains it (plan/discuss
+// are the UI's names for the epic/discussion node types)
+const KIND_GLOSS = { plan: "epic", discuss: "discussion" };
 const KIND_CLS = { bug: "text-danger", plan: "text-primary", idea: "text-warning", discuss: "text-info", feature: "text-success" };
 export const ItemKindIcon = ({ i }) => {
   const k = itemKind(i);
   const Ico = KIND_ICON[k] ?? DocIcon;
-  return html`<span class="kind-ico flex-shrink-0 ${KIND_CLS[k] ?? "text-secondary"}" title=${KIND_TITLE[k] ?? k}><${Ico} /></span>`;
+  const tip = [KIND_TITLE[k] ?? k, glossText(KIND_GLOSS[k] ?? k)].filter(Boolean).join("\n");
+  return html`<span class="kind-ico flex-shrink-0 ${KIND_CLS[k] ?? "text-secondary"}" title=${tip}><${Ico} /></span>`;
 };
 // search field with a × clear button inside (the native type=search one is webkit-only)
 // onEscape may return true to keep the query (e.g. it dismissed a dropdown instead)
@@ -700,7 +732,7 @@ const DomainTags = ({ ds, onClick, active }) => {
 
 // status as a coloured dot + text — the only place colour carries meaning
 const InboxStatus = ({ s, c, label }) => html`
-  <span class="triage-st ${s ? `st-${s}` : ""}" style=${c ? `--st:${c}` : null}>${label ?? (s ?? "").replace("_", " ")}</span>`;
+  <span class="triage-st ${s ? `st-${s}` : ""}" style=${c ? `--st:${c}` : null} title=${s ? glossText(s) : undefined}>${label ?? (s ?? "").replace("_", " ")}</span>`;
 
 // last-update duration — the right-hand column on every inbox row
 const ageCell = (i) => {
@@ -1277,7 +1309,7 @@ const AcceptPop = ({ d, onDone, onClose }) => {
   return html`<div class="of-pop" data-pop=${d.id}>
     <${PopHead} d=${d} kind="accept" onClose=${onClose} />
     <div class="of-pt">${err ? "could not load the item" : it ? it.meta.title : "loading…"}</div>
-    ${rev && html`<div class=${"of-pv " + (rev.verdict === "ok" ? "of-pv-ok" : "of-pv-issues")}>AI review: <b>${rev.verdict}</b>${rev.summary ? " — " + rev.summary : ""}</div>`}
+    ${rev && html`<div class=${"of-pv " + (rev.verdict === "ok" ? "of-pv-ok" : "of-pv-issues")} title=${glossText(rev.verdict)}>AI review: <b>${rev.verdict}</b>${rev.summary ? " — " + rev.summary : ""}</div>`}
     ${deps.length > 0 &&
     html`<div class="of-pd">waits on ${deps.join(", ")} — accept is off until they land</div>`}
     <div class="d-flex gap-2 mt-2">
@@ -2190,7 +2222,7 @@ const Inbox = ({ onOpen }) => {
     const at = it?.auto_accept_at;
     const cls = r ? (r.verdict === "ok" ? "text-success" : "text-danger") : "text-secondary";
     const tip = r
-      ? `AI review: ${r.verdict}${r.needs_human ? " — needs your call" : ""} — ${r.reviewed_by}${r.summary ? `\n${r.summary}` : ""}${r.note ? `\n${r.note}` : ""}${at ? `\nauto-accepts ${untilText(at)}` : it.auto_accept_rule ? `\n${it.auto_accept_rule}` : ""}`
+      ? `${glossText(r.verdict) ? glossText(r.verdict) + "\n" : ""}AI review: ${r.verdict}${r.needs_human ? " — needs your call" : ""} — ${r.reviewed_by}${r.summary ? `\n${r.summary}` : ""}${r.note ? `\n${r.note}` : ""}${at ? `\nauto-accepts ${untilText(at)}` : it.auto_accept_rule ? `\n${it.auto_accept_rule}` : ""}`
       : "no AI review yet";
     const badge = !r
       ? null
@@ -6735,7 +6767,42 @@ const Diagrams = () => {
   `;
 };
 
-const routes = { inbox: Inbox, board: Board, team: Team, plans: Plans, ideas: Ideas, discussions: Discussions, graph: Graph, diagrams: Diagrams, activity: Activity, metrics: Metrics, sync: Sync, ops: Ops, domains: Domains, artifacts: Artifacts, archive: Archive };
+// ---- glossary: one sentence per tool word (TE-0367) -------------------------
+// the pack glossary — statuses, types, tiers, verdicts, actions, page names.
+// #/glossary/<word> pre-fills the filter, so see_also links land on the word.
+const Glossary = ({ id }) => {
+  const rows = useGlossary();
+  const [q, setQ] = useState(id ?? "");
+  useEffect(() => {
+    if (id) setQ(id);
+  }, [id]);
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  const list = rows
+    .filter((e) => !words.length || words.every((w) => `${e.word} ${e.text} ${e.see_also ?? ""}`.toLowerCase().includes(w)))
+    .sort((a, b) => a.word.localeCompare(b.word));
+  const packs = [...new Set(list.map((e) => e.pack))];
+  return html`
+    <div class="d-flex align-items-center gap-2 mb-3 flex-wrap">
+      <h2 class="h4 mb-0 me-2">Glossary</h2>
+      <${SearchBox} value=${q} onChange=${setQ} placeholder="filter words" />
+      <span class="text-secondary small ms-auto">${list.length} / ${rows.length}</span>
+    </div>
+    ${!rows.length && html`<p class="text-secondary">loading…</p>`}
+    ${rows.length > 0 && list.length === 0 && html`<p class="text-secondary">no glossary entry matches</p>`}
+    ${packs.map((p) => html`
+      <h3 class="h6 text-secondary mt-3 mb-1">${p}</h3>
+      <div class="table-responsive"><table class="table table-sm align-middle">
+        <tbody>
+          ${list.filter((e) => e.pack === p).map((e) => html`<tr key=${e.pack + "/" + e.word}>
+            <td class="text-nowrap"><code>${e.word}</code></td>
+            <td class="small">${e.text}${e.see_also ? html` <span class="text-secondary">· see also <a href=${`#/glossary/${e.see_also}`}>${e.see_also}</a></span>` : ""}</td>
+          </tr>`)}
+        </tbody>
+      </table></div>`)}
+  `;
+};
+
+const routes = { inbox: Inbox, board: Board, team: Team, plans: Plans, ideas: Ideas, discussions: Discussions, graph: Graph, diagrams: Diagrams, activity: Activity, metrics: Metrics, sync: Sync, ops: Ops, domains: Domains, artifacts: Artifacts, glossary: Glossary, archive: Archive };
 const App = () => {
   const [r, setR] = useState(route());
   useEffect(() => {
