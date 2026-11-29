@@ -200,31 +200,40 @@ describe("te validate", () => {
     const agents = join(dir, "AGENTS.md");
     writeFileSync(agents, `# TeamEngage agent protocol\n${OLD_AGENTS_MD}\n`);
     const idx = await Index.load(plans);
-    const hits = validate(idx, { now: Date.now() }).filter((f) => f.kind === "agents_md");
+    const hits = validate(idx, { now: Date.now(), daemonHome: dir }).filter(
+      (f) => f.kind === "agents_md",
+    );
     expect(hits).toHaveLength(1);
     expect(hits[0].message).toContain("te agents-md");
     writeFileSync(agents, agentsMdText(BASE));
     expect(
-      validate(await Index.load(plans), { now: Date.now() }).filter((f) => f.kind === "agents_md"),
+      validate(await Index.load(plans), { now: Date.now(), daemonHome: dir }).filter(
+        (f) => f.kind === "agents_md",
+      ),
     ).toHaveLength(0);
   });
 
-  it("flags a copy that differs from the expected agents-md text", async () => {
+  it("flags a copy that differs from the text the daemon's port prints", async () => {
     const agents = join(dir, "AGENTS.md");
-    // a wrong port — the marker check calls it current, the text check calls it stale
+    // daemon.json says the daemon prints the 9999 text — the file holds the
+    // 4747 copy: a wrong port, so stale even though the mark is current
+    writeFileSync(join(plans, "daemon.json"), JSON.stringify({ pid: 1, port: 9999, token: "t" }));
+    writeFileSync(agents, agentsMdText(BASE));
+    let hits = validate(await Index.load(plans), { now: Date.now(), daemonHome: dir }).filter(
+      (f) => f.kind === "agents_md",
+    );
+    expect(hits).toHaveLength(1);
     writeFileSync(agents, agentsMdText("http://127.0.0.1:9999"));
-    const idx = await Index.load(plans);
-    const hits = validate(idx, {
+    hits = validate(await Index.load(plans), { now: Date.now(), daemonHome: dir }).filter(
+      (f) => f.kind === "agents_md",
+    );
+    expect(hits).toHaveLength(0);
+    // an explicit expected text wins over the daemon.json read
+    hits = validate(await Index.load(plans), {
       now: Date.now(),
+      daemonHome: dir,
       agentsMdExpected: agentsMdText(BASE),
     }).filter((f) => f.kind === "agents_md");
     expect(hits).toHaveLength(1);
-    writeFileSync(agents, agentsMdText(BASE));
-    expect(
-      validate(await Index.load(plans), {
-        now: Date.now(),
-        agentsMdExpected: agentsMdText(BASE),
-      }).filter((f) => f.kind === "agents_md"),
-    ).toHaveLength(0);
   });
 });

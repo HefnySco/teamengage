@@ -83,8 +83,6 @@ import {
 import { readRepoContext, writeRepoContext } from "../../core/files/repo-context.js";
 import { git, isRepo, revParse, commitFiles as gitCommitFiles } from "../../resources/git/git.js";
 import { validate, type Finding } from "../../core/validate/validate.js";
-import { agentsMdText } from "../../core/files/template.js";
-import { readDaemonInfo } from "../server/server.js";
 import { loadPlaybooks, playbookFindings } from "../../core/ops/playbook.js";
 import { loadMachines, machineFindings, targetMachineFindings } from "../../core/ops/machine.js";
 import { envFindings, loadEnvs } from "../../core/ops/env.js";
@@ -209,13 +207,6 @@ const checkFileCache = new Map<string, ChecksAndTouches>();
  * src/core/state/machine.ts: read once at module load.
  */
 const PACK = loadPack();
-
-/** TE-0354: the text `te agents-md` prints for this daemon — validate
- *  compares the task folder's AGENTS.md to it exactly. */
-function agentsMdExpected(home?: string): string | undefined {
-  const info = readDaemonInfo(home);
-  return info ? agentsMdText(`http://127.0.0.1:${info.port}`) : undefined;
-}
 
 export class WorkspaceOps {
   /** the process clock — sweeps, gates and record stamps read it (TE-0310); defaults to the store's */
@@ -1704,7 +1695,6 @@ export class WorkspaceOps {
         contextDir: join(this.wsr.ws.root, "repos"),
         reviewModels: this.wsr.ws.config.review_models,
         plansRepoRoot,
-        agentsMdExpected: agentsMdExpected(this.home),
       }),
       ...dead,
       ...ops,

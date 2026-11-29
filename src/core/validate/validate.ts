@@ -10,7 +10,8 @@ import { fileURLToPath } from "node:url";
 import { CONTEXT_MAX_LINES } from "../files/repo-context.js";
 import { missingGitattributesLines } from "../files/gitattributes.js";
 import { KERNEL_PHASES, phaseOf, taskFolderOf, typeFieldSpec, type Pack } from "../pack/index.js";
-import { agentsMdStatus } from "../files/template.js";
+import { teHome } from "../config/config.js";
+import { agentsMdStatus, agentsMdText } from "../files/template.js";
 
 /** Plan-graph health check (DESIGN CR-0009). Feeds the human inbox + `te validate`. */
 
@@ -95,9 +96,25 @@ export interface ValidateOpts {
    *  required merge=union lines. Absent/null skips the check. */
   plansRepoRoot?: string | null;
   /** TE-0354: the text `te agents-md` prints now — agentsMdText(daemon base).
-   *  Given it, a task-folder AGENTS.md that differs at all reports stale;
-   *  absent, the marker check decides. */
+   *  Absent, it is read from <daemonHome>/.teamengage/daemon.json; if that
+   *  read fails the marker check decides. */
   agentsMdExpected?: string;
+  /** TE-0354: the machine home daemon.json lives under — tests pass a temp
+   *  dir so the read stays hermetic. */
+  daemonHome?: string;
+}
+
+/** The text `te agents-md` prints for this machine's daemon — null while no
+ *  daemon has ever run here (no daemon.json, or no port in it). */
+function daemonAgentsMdText(daemonHome?: string): string | undefined {
+  try {
+    const info = JSON.parse(readFileSync(join(teHome(daemonHome), "daemon.json"), "utf8")) as {
+      port?: number;
+    };
+    return info?.port ? agentsMdText(`http://127.0.0.1:${info.port}`) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** The tool's own web/ dir — src/core/validate → repo root → web (same in dist/). */
@@ -504,7 +521,10 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
   // outdated flow
   const agentsMdPath = join(taskFolderOf(index.plansDir), "AGENTS.md");
   if (existsSync(agentsMdPath)) {
-    const st = agentsMdStatus(readFileSync(agentsMdPath, "utf8"), opts.agentsMdExpected);
+    const st = agentsMdStatus(
+      readFileSync(agentsMdPath, "utf8"),
+      opts.agentsMdExpected ?? daemonAgentsMdText(opts.daemonHome),
+    );
     if (st === "stale" || st === "full-copy") {
       f({
         severity: "warning",
