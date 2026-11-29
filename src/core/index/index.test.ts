@@ -524,19 +524,18 @@ describe("500-item fixture", () => {
         `---\nid: ${id}\ntype: task\ntitle: "item ${i}"\nstatus: ${i === 1 ? "done" : "ready"}\n${dep}priority: 2\nversion: 1\n---\n\n## Summary\nx\n`,
       );
     }
-    // Baseline probe: file-read + YAML-parse work like a small load, but
-    // independent of Index.load. Its wall time tracks how loaded this
-    // machine is right now, so the budget stretches under the parallel
-    // suite instead of flaking (a fixed 300ms bound failed under full-
-    // suite load). Measured before and after the loads: a contention
-    // spike that starts mid-run still raises the budget.
-    const probeDir = join(big, "probe");
-    mkdirSync(probeDir, { recursive: true });
-    const probeDoc = 'id: P-0001\ntitle: "probe"\nstatus: ready\n';
-    for (let i = 0; i < 40; i++) writeFileSync(join(probeDir, `p${i}.md`), probeDoc);
+    // Baseline probe: pure-CPU YAML-parse work — the dominant cost inside
+    // Index.load — so its wall time tracks CPU contention the way the real
+    // load does. An earlier probe read files and parsed them; under CPU
+    // load those reads stay cache-hit fast, the probe barely stretched,
+    // and the 300ms floor still flaked. Measured before and after the
+    // loads: a contention spike that starts mid-run still raises the
+    // budget.
+    const probeDoc =
+      'id: GL-0000\ntype: task\ntitle: "item 0"\nstatus: ready\ndepends_on: [GL-0001]\npriority: 2\nversion: 1';
     const probe = () => {
       const p0 = performance.now();
-      for (let i = 0; i < 40; i++) YAML.parse(readFileSync(join(probeDir, `p${i}.md`), "utf8"));
+      for (let i = 0; i < 200; i++) YAML.parse(probeDoc);
       return performance.now() - p0;
     };
     const probeBefore = probe();
@@ -548,7 +547,7 @@ describe("500-item fixture", () => {
       idx = await Index.load(join(big, ".teamengage"));
       ms = Math.min(ms, performance.now() - t0);
     }
-    const budget = Math.max(300, Math.max(probeBefore, probe()) * 30);
+    const budget = Math.max(300, Math.max(probeBefore, probe()) * 10);
     expect(idx.items.size).toBe(500);
     expect(idx.get("GL-0002")!.blocked).toBe(false);
     expect(idx.get("GL-0500")!.blocked).toBe(true);

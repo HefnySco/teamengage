@@ -224,6 +224,22 @@ function procCmdline(pid: number, procRoot = "/proc"): string | undefined {
 }
 
 /**
+ * A shell child shows its argv early, then execs the real command — a read
+ * that lands inside exec() comes back empty even though the process is
+ * alive, and the agent check would skip a real orphan as not_an_agent.
+ * Retry an empty read for a short while; a process that is gone
+ * (undefined) is not retried.
+ */
+async function procCmdlineSettled(pid: number, procRoot = "/proc"): Promise<string | undefined> {
+  for (let i = 0; i < 50; i++) {
+    const cmdline = procCmdline(pid, procRoot);
+    if (cmdline === undefined || cmdline.length > 0) return cmdline;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  return "";
+}
+
+/**
  * TE-0238: a marked root counts as an agent only when an argv token's
  * basename names a configured agent command. The TE_* env propagates to
  * every descendant, so a helper (dev server, watcher) that outlived its
@@ -1513,7 +1529,10 @@ export class Dispatcher {
       // helper is a marked root too. When agent commands are configured,
       // trust only a root whose argv names one; a workspace with no
       // configured commands has nothing to compare and keeps the old trust.
-      if (agentNames.size && !cmdlineMatchesAgent(p.cmdline ?? procCmdline(p.pid), agentNames)) {
+      // an argv read — the scan entry's or a live one — can land in the
+      // child's exec window and come back empty; settle it before the check
+      const cmdline = p.cmdline || (await procCmdlineSettled(p.pid));
+      if (agentNames.size && !cmdlineMatchesAgent(cmdline, agentNames)) {
         skip("not_an_agent");
         continue;
       }
@@ -1556,7 +1575,7 @@ export class Dispatcher {
         baselineAttempts: it.meta.attempts ?? 0,
         log: this.latestLogPath(item),
         // TE-0289: the whole argv — a `bash -c` wrapper still names its agent
-        command: p.cmdline?.split("\0").filter(Boolean).join(" "),
+        command: cmdline?.split("\0").filter(Boolean).join(" "),
       });
       this.emit("dispatch_discover", {
         id: item,
