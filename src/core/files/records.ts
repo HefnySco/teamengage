@@ -86,6 +86,168 @@ export function streamSpec(id: string) {
   return recordStream(PACK, id);
 }
 
+/**
+ * A correction record (TE-0388 / K4): the same stored shape on every
+ * stream — `supersedes "<old>" → <correct> — <reason> (<who>, <when>)`.
+ * A section stream stores it as a `- ` line, a line-file stream (lesson)
+ * under its `- <date> <session> — ` prefix, a file-per-key record
+ * (decision) under a `## Corrections` section. The record it names stays
+ * stored; the read path marks it superseded and reports its live value.
+ */
+export function correctionBody(
+  of: string,
+  correct: string,
+  reason: string | undefined,
+  who: string,
+  now: string,
+): string {
+  return `supersedes "${of}" → ${correct}${reason?.trim() ? ` — ${reason.trim()}` : ""} (${who}, ${now.slice(0, 16).replace("T", " ")})`;
+}
+
+const SUPERSEDE_RE = /supersedes\s+"(.+?)"\s*→\s*(.+?)\s*$/;
+/** the ` (<who>, <when>)` provenance tail a stored correction carries */
+const CORRECTION_TAIL_RE = /\s*\([^,()]+,\s*[^()]*\)\s*$/;
+
+export interface Correction {
+  /** the quoted text the correction names */
+  of: string;
+  /** the corrected value — the record's live text after the correction */
+  correct: string;
+  reason?: string;
+}
+
+/**
+ * The correction a record's first line carries — undefined for a plain
+ * record. The reason is the LAST ` — `-separated clause: a correct value
+ * may itself hold dashes, so the clause split happens at the last dash.
+ */
+export function correctionOf(body: string): Correction | undefined {
+  const m = SUPERSEDE_RE.exec(body.split("\n")[0]);
+  if (!m) return undefined;
+  const rest = m[2].replace(CORRECTION_TAIL_RE, "");
+  const dash = rest.lastIndexOf(" — ");
+  const correct = (dash < 0 ? rest : rest.slice(0, dash)).trim();
+  const reason = dash < 0 ? undefined : rest.slice(dash + 3).trim();
+  return { of: m[1], correct, ...(reason ? { reason } : {}) };
+}
+
+/**
+ * Append a correction line under a doc-file record's `## Corrections`
+ * section (created at the end of file when missing) — the file-per-key
+ * shape of a supersede (a decision). Returns the file's new text.
+ */
+export function appendCorrectionToDoc(text: string, line: string): string {
+  const lines = text.split("\n");
+  const hIdx = lines.findIndex((l) => /^##\s+corrections\b/i.test(l));
+  if (hIdx < 0) {
+    const base = text.endsWith("\n") ? text : text + "\n";
+    return `${base}\n## Corrections\n${line}\n`;
+  }
+  let end = lines.length;
+  for (let i = hIdx + 1; i < lines.length; i++) {
+    if (/^##\s/.test(lines[i])) {
+      end = i;
+      break;
+    }
+  }
+  let ins = end;
+  while (ins > hIdx + 1 && lines[ins - 1].trim() === "") ins--;
+  lines.splice(ins, 0, line);
+  return lines.join("\n");
+}
+
+/**
+ * Mark supersede chains on a parsed record list (TE-0388 / K4): a record
+ * whose body carries the text a later correction quotes loads
+ * `fields.superseded`, `fields.of` (the quoted text), `fields.live` (the
+ * corrected value after the whole chain), `fields.corrections` (the chain
+ * length) and `fields.superseded_by` (its corrector's id). The correction
+ * record itself loads `fields.correction`, `of`, `correct`, `reason` and
+ * `supersedes_id` when its quote matched a stored record. The stored text
+ * never changes — the mark is derived on read.
+ */
+function markCorrections(out: KernelRecord[]): void {
+  const norm = (s: string) => s.replace(/\s+/g, " ").trim();
+  const byId = new Map(out.map((r) => [r.id, r]));
+  for (const [i, c] of out.entries()) {
+    const co = correctionOf(c.body);
+    if (!co) continue;
+    c.fields.correction = true;
+    c.fields.of = co.of;
+    c.fields.correct = co.correct;
+    if (co.reason) c.fields.reason = co.reason;
+    const target = out
+      .slice(0, i)
+      .reverse()
+      .find((r) => norm(r.body).includes(norm(co.of)));
+    if (!target) continue;
+    c.fields.supersedes_id = target.id;
+    target.fields.superseded = true;
+    target.fields.superseded_by = c.id;
+  }
+  const liveOf = (r: KernelRecord, depth = 0): string => {
+    if (depth > 9) return r.body;
+    if (r.fields.superseded !== true) return correctionOf(r.body)?.correct ?? r.body;
+    const c = byId.get(String(r.fields.superseded_by));
+    if (!c) return r.body;
+    return liveOf(c, depth + 1);
+  };
+  for (const r of out) {
+    if (r.fields.superseded !== true) continue;
+    const c = byId.get(String(r.fields.superseded_by));
+    if (c) r.fields.of = correctionOf(c.body)?.of;
+    r.fields.live = liveOf(r);
+    let n = 0;
+    for (let cur = r; cur.fields.superseded === true && n < 10; n++) {
+      const next = byId.get(String(cur.fields.superseded_by));
+      if (!next) break;
+      cur = next;
+    }
+    r.fields.corrections = n;
+  }
+}
+
+/**
+ * A record's live body (TE-0388 / K4): the stored text with the superseded
+ * part replaced by its corrected value. A record no correction names is
+ * returned as stored.
+ */
+export function liveBody(rec: KernelRecord): string {
+  if (rec.fields.superseded !== true) return rec.body;
+  const of = typeof rec.fields.of === "string" ? rec.fields.of : "";
+  const live = typeof rec.fields.live === "string" ? rec.fields.live : "";
+  if (of && live && rec.body.includes(of)) return rec.body.replace(of, live);
+  return live || rec.body;
+}
+
+/**
+ * The records a reader should show (TE-0388 / K4): every record except a
+ * correction that named a stored record — those fold into their target's
+ * live value. An unmatched correction stays visible on its own.
+ */
+export function liveRecords(streamId: string, text: string, node?: string): KernelRecord[] {
+  return readRecords(streamId, text, node).filter(
+    (r) => !(r.fields.correction === true && r.fields.supersedes_id !== undefined),
+  );
+}
+
+/** The ` (N corrections)` mark a superseded record shows — "" for a live one. */
+export function correctionsMark(rec: KernelRecord): string {
+  const n = typeof rec.fields.corrections === "number" ? rec.fields.corrections : 0;
+  return n ? ` (${n} correction${n === 1 ? "" : "s"})` : "";
+}
+
+/**
+ * The title a decision shows (TE-0388 / K4): its stored title, or the
+ * corrected value when a `## Corrections` record superseded it.
+ */
+export function liveDecisionTitle(d: DecisionDoc): string {
+  const rec = recordOfDecision(d);
+  return rec.fields.superseded === true && typeof rec.fields.live === "string"
+    ? rec.fields.live
+    : d.meta.title;
+}
+
 /** The stream whose records carry a verdict — the pack `fields` list names it. */
 const VERDICT_STREAM = (PACK.records ?? []).find((r) => r.fields?.includes("verdict"))?.id;
 
@@ -220,6 +382,13 @@ export function provenanceFields(rec: NewRecord): { [k: string]: unknown } {
 /** A decision's typed record (SC-20): provenance reads off its frontmatter. */
 export function recordOfDecision(d: DecisionDoc): KernelRecord {
   const meta = d.meta as DecisionDoc["meta"] & { machine?: string; question?: string; options?: string[] };
+  // TE-0388: the supersede records under `## Corrections` mark the
+  // decision superseded and carry its live value
+  const corrections = (d.sections.find((s) => /^corrections$/i.test(s.heading))?.body ?? "")
+    .split("\n")
+    .map((l) => correctionOf(stripTrailer(l)))
+    .filter((c): c is Correction => c !== undefined);
+  const last = corrections.at(-1);
   return KernelRecord.parse({
     id: meta.id,
     stream: "decision",
@@ -232,6 +401,14 @@ export function recordOfDecision(d: DecisionDoc): KernelRecord {
       title: meta.title,
       ...(meta.question ? { question: meta.question } : {}),
       ...(meta.processed ? { processed: meta.processed } : {}),
+      ...(corrections.length
+        ? {
+            superseded: true,
+            of: last!.of,
+            live: last!.correct,
+            corrections: corrections.length,
+          }
+        : {}),
     },
   });
 }
@@ -294,6 +471,7 @@ export function readRecords(streamId: string, text: string, node?: string): Kern
       }),
     );
   }
+  markCorrections(out);
   return out;
 }
 
@@ -320,18 +498,22 @@ export function sectionRecords(sections: Section[], node?: string): KernelRecord
  */
 export function recordView(streamId: string, text: string, node?: string): string {
   const out: string[] = [];
-  for (const rec of readRecords(streamId, text, node)) {
+  for (const rec of liveRecords(streamId, text, node)) {
     const parts: string[] = [];
+    const body = liveBody(rec);
     // a `- <iso> <who>` / `### <iso> <who>` line already shows its actor
-    const showsActor = /^-?\s*#{0,3}\s*\d{4}-\d{2}-\d{2}/.test(rec.body);
+    const showsActor = /^-?\s*#{0,3}\s*\d{4}-\d{2}-\d{2}/.test(body);
     if (rec.actor.session !== "unknown" && !showsActor) {
       parts.push(`by ${rec.actor.session}${rec.actor.machine !== "unknown" && !rec.actor.session.includes("@") ? `@${rec.actor.machine}` : ""}`);
     }
     if (rec.basis.kind !== "unknown" && rec.basis.ref) {
       parts.push(`of ${rec.basis.ref}`);
     }
+    if (typeof rec.fields.corrections === "number" && rec.fields.corrections > 0) {
+      parts.push(`${rec.fields.corrections} correction${rec.fields.corrections === 1 ? "" : "s"}`);
+    }
     const suffix = parts.length ? ` (${parts.join(", ")})` : "";
-    const lines = rec.body.split("\n");
+    const lines = body.split("\n");
     lines[0] += suffix;
     out.push(lines.join("\n"));
   }

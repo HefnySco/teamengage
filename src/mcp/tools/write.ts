@@ -349,23 +349,25 @@ export function registerWriteTools(
     "supersede",
     {
       description:
-        "Correct a wrong ## Evidence line — appends a 'supersedes' entry naming the old line " +
-        "+ fix + why. No claim.",
+        "Correct a wrong record — appends a 'supersedes' entry naming the old text + fix + why; " +
+        "the old record stays, marked superseded. stream: the record stream (default evidence); " +
+        "id: the item for a section stream, D-NNNN for decision, #domain for lesson. No claim.",
       inputSchema: {
         id: z.string(),
+        stream: z.string().optional(),
         line: z.string(),
         correct: z.string(),
         reason: z.string().optional(),
       },
     },
-    async ({ id, line, correct, reason }) => {
+    async ({ id, stream, line, correct, reason }) => {
       try {
         const s = session();
         if (isToolResult(s)) return s;
         const o = ops();
         if (isToolResult(o)) return o;
-        await o.supersede(id, s, { line, correct, reason });
-        return okText(`superseded evidence on ${id}`);
+        await o.supersede(id, s, { stream, line, correct, reason });
+        return okText(`superseded ${stream ?? "evidence"} on ${id}`);
       } catch (e) {
         return errFrom(e);
       }

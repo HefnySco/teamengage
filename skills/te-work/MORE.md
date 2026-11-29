@@ -147,8 +147,10 @@ Keep the card under 80 lines — `te validate` reports a bigger one.
   it must stop: `POST $B/dispatch_block/<id> -d '{"reason":"…"}'`; only
   `te dispatch unblock` by the human lifts it. Claim and status stay
   untouched. Ordinary give-backs stay release / handoff / flag_drop.
-- `supersede` — a wrong `## Evidence` line is never rewritten: append a
-  correction naming the old line: `POST $B/supersede/<id> -d
-  '{"line":"…","correct":"…","reason":"…"}'` (no claim needed).
+- `supersede` — a wrong record is never rewritten: append a correction
+  naming the old text: `POST $B/supersede/<id> -d
+  '{"line":"…","correct":"…","reason":"…","stream":"log"}'` (no claim
+  needed). `stream` defaults to `evidence`; a decision takes its D-NNNN
+  as id, a lesson the #domain.
 - `tell` — relay only: pass the human's words on with `relay` (refused
   without it); an agent never tells another agent on its own behalf.

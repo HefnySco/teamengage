@@ -120,6 +120,17 @@ when the human must decide — `ask_human`: `problem`, `recommendation` and
 `options` for the decision card. The detail stays in `note`, `report` and
 `findings`.
 
+A wrong record is corrected with `supersede` — never rewritten. The call
+takes `{line, correct, reason}` and an optional `stream`: the record
+stream the wrong text lives on (`evidence` by default — a log note, a
+review verdict and a handoff block take their stream's name; a decision
+takes its `D-NNNN` as `id`, a lesson the `#domain`). The call appends a
+`supersedes` record that names the old text; the old record stays stored,
+marked superseded, and brief shows the corrected value with a corrections
+count. The same call reaches the human as `te supersede <id> --line …
+--correct …`. A stream the pack marks `correctable: false` (an event, a
+check result, mail) refuses — its records are append-only facts.
+
 ## Multiple machines
 
 The MCP server talks only to the local daemon (`127.0.0.1`). Each machine runs

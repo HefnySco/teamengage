@@ -68,8 +68,10 @@ The guarded folders — code that must stay generic:
   unknown keys are preserved, never rejected.
 - **`records`** — the append-only record streams a node carries, each
   with its `storage` (`section` under a `## ` heading, or `file` at a
-  templated path) and the `fields` the read path lifts into
-  `record.fields` (TE-0387 / K4).
+  templated path), the `fields` the read path lifts into
+  `record.fields` (TE-0387 / K4) and an optional `correctable: false`
+  mark — a fact stream that takes no `supersede` corrections
+  (TE-0388 / K4).
 - **`import`** — the importer's vocabulary (TE-0393 / K6): `prefix_type`
   maps a filename's CAPS prefix to a declared type (`MEGAPLAN` → epic),
   `status_word` maps a folder word to a declared status
@@ -146,9 +148,13 @@ in `src/core/model/record.ts`:
   `recordOfDecision`, `recordView`. A pre-contract line loads with
   `basis: unknown`, never a refusal; `recordView` renders the readable
   form for brief (the trailer never shows; extra provenance renders
-  ` (by <session>@<machine>, of <ref>)`).
+  ` (by <session>@<machine>, of <ref>)`). A stored `supersedes`
+  record (TE-0388 / K4) marks the record it names — `fields.superseded`,
+  `fields.live`, `fields.corrections` — and folds out of the live view
+  (`liveRecords`, `recordView`, `liveDecisionTitle`), which shows the
+  corrected value with a ` (N corrections)` mark.
 
-The rules live in `docs/STORAGE-CONTRACT.md` as SC-18..21.
+The rules live in `docs/STORAGE-CONTRACT.md` as SC-18..22.
 
 ## The storage contract (TE-0282 / C3)
 

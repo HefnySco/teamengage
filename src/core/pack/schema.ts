@@ -643,6 +643,10 @@ const RecordSpec = z.object({
   storage: RecordStorage.optional(),
   /** the stream's declared extras a record's `fields` map may carry */
   fields: z.array(z.string().min(1)).optional(),
+  /** TE-0388 (K4): the stream takes `supersede` corrections — default true;
+   *  a fact stream (an event, a check result, mail) marks false — its
+   *  records are append-only, a wrong one is answered by a new record */
+  correctable: z.boolean().optional(),
   note: z.string().optional(),
 });
 export type PackRecord = z.infer<typeof RecordSpec>;

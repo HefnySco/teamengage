@@ -460,3 +460,28 @@ export async function tellCmd(args: string[], home?: string): Promise<number> {
   );
   return 0;
 }
+
+/**
+ * `te supersede <id> --line "old" --correct "new" [--stream s] [--reason r]`
+ * (TE-0388 / K4) — append a correction to a record stream; the record id is
+ * the item for a section stream, D-NNNN for decision, #domain for lesson.
+ */
+export async function supersedeCmd(args: string[], home?: string): Promise<number> {
+  const [id] = positional(args);
+  const line = opt(args, "--line");
+  const correct = opt(args, "--correct");
+  if (!id || !line || !correct) {
+    process.stderr.write(
+      'usage: te supersede <id> --line "old" --correct "new" [--stream s] [--reason r]\n',
+    );
+    return 2;
+  }
+  await daemonApi(
+    "POST",
+    `/api/supersede${wsQ(args)}`,
+    { id, stream: opt(args, "--stream"), line, correct, reason: opt(args, "--reason") },
+    home,
+  );
+  process.stdout.write(`${id} superseded\n`);
+  return 0;
+}

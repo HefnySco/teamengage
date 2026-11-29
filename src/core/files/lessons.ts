@@ -1,8 +1,17 @@
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
 import { normalizeDomain } from "../domains/domains.js";
-import { appendRecordFile, stripTrailer, trailerOf } from "./records.js";
-import type { RecordBasisKind } from "../model/record.js";
+import {
+  appendRecordFile,
+  correctionsMark,
+  liveBody,
+  liveRecords,
+  readRecords,
+  stripTrailer,
+  trailerOf,
+} from "./records.js";
+import { NotFoundError } from "../model/errors.js";
+import type { Record as KernelRecord, RecordBasisKind } from "../model/record.js";
 
 /**
  * Shared lessons per domain (GL-0322). One markdown list per domain at
@@ -29,6 +38,67 @@ export async function readLessons(plansDir: string, domain: string): Promise<str
   } catch {
     return [];
   }
+}
+
+/** The typed lesson records of one domain — supersede marks resolved. */
+export async function lessonRecords(plansDir: string, domain: string): Promise<KernelRecord[]> {
+  try {
+    return readRecords("lesson", await fs.readFile(fileFor(plansDir, domain), "utf8"));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * A domain's live lesson lines for brief (TE-0388 / K4): every stored
+ * record except a matched correction, each superseded lesson showing its
+ * corrected value and a ` (N corrections)` mark. `<date> <session> —
+ * <text>` shape, missing file → [].
+ */
+export async function liveLessons(plansDir: string, domain: string): Promise<string[]> {
+  return liveRecords("lesson", await storedLessons(plansDir, domain)).map(
+    (r) => liveBody(r).replace(/^-\s+/, "") + correctionsMark(r),
+  );
+}
+
+/** The raw text of a domain's lessons file — "" when missing. */
+async function storedLessons(plansDir: string, domain: string): Promise<string> {
+  try {
+    return await fs.readFile(fileFor(plansDir, domain), "utf8");
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Append a `supersedes` correction record to a domain's lessons file
+ * (TE-0388 / K4) — the line-file shape of a supersede. The file must
+ * exist: an empty stream holds nothing to correct. Returns the written
+ * path for the caller's commit.
+ */
+export async function appendLessonCorrection(
+  plansDir: string,
+  domain: string,
+  body: string,
+  rec: {
+    at: string;
+    actor: { session: string; machine: string };
+    basis?: { kind: RecordBasisKind; ref?: string };
+  },
+): Promise<string> {
+  const file = fileFor(plansDir, domain);
+  const stored = await storedLessons(plansDir, domain);
+  if (stored === "") throw new NotFoundError(`no lessons file for #${normalizeDomain(domain)}`);
+  const out = appendRecordFile("lesson", stored, {
+    stream: "lesson",
+    at: rec.at,
+    actor: rec.actor,
+    basis: rec.basis,
+    body,
+    fields: { domain: normalizeDomain(domain) },
+  });
+  await fs.writeFile(file, out);
+  return file;
 }
 
 /** A lesson line's provenance — the machine and the basis it was learned on. */

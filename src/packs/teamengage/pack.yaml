@@ -410,23 +410,23 @@ fields_passthrough: true
 # `file` names the path template the records live at — and `fields` names
 # the stream's declared extras on the kernel Record contract.
 records:
-  - {id: event,    storage: {kind: file, path: "events/{machine}/{month}.jsonl"}, fields: [action, from, to, note], note: "transition facts — ts, machine, actor, action, from, to"}
+  - {id: event,    correctable: false, storage: {kind: file, path: "events/{machine}/{month}.jsonl"}, fields: [action, from, to, note], note: "transition facts — ts, machine, actor, action, from, to"}
   - {id: log,      storage: {kind: section, section: Log}, note: "note lines on the item body"}
   - {id: review,   storage: {kind: section, section: Review}, fields: [verdict, findings], note: "peer verdicts and findings in ## Review"}
   - {id: handoff,  storage: {kind: section, section: Handoff}, fields: [problem, tried, state, next], note: "a holder's stuck report in ## Handoff"}
   - {id: evidence, storage: {kind: section, section: Evidence}, fields: [check, passed, commits], note: "the submission's proof lines in ## Evidence"}
-  - {id: verify,   storage: {kind: file, path: "verify/{node}.yaml"}, fields: [check, passed, commit], note: "te verify results — verify/<ID>.yaml"}
+  - {id: verify,   correctable: false, storage: {kind: file, path: "verify/{node}.yaml"}, fields: [check, passed, commit], note: "te verify results — verify/<ID>.yaml"}
   - {id: decision, storage: {kind: file, path: "decisions/{id}.md"}, fields: [title, question, processed], note: "the human's answers — decisions/*.md"}
   - {id: lesson,   storage: {kind: file, path: "lessons/{domain}.md"}, fields: [domain, source], note: "shared per-domain lessons — lessons/<domain>.md"}
   # TE-0285 (T1): a message the human sends an item's holder — M-NN, the
   # holder session at send time, text, priority, sender, and the queued →
   # delivered → acked states with the ack reply. Per-machine stream
   # messages/<machine>.jsonl beside the event log; each machine writes its own.
-  - {id: message,  storage: {kind: file, path: "messages/{machine}.jsonl"}, fields: [item, session, priority, state], note: "human → holder mail — messages/<machine>.jsonl, state queued|delivered|acked"}
+  - {id: message,  correctable: false, storage: {kind: file, path: "messages/{machine}.jsonl"}, fields: [item, session, priority, state], note: "human → holder mail — messages/<machine>.jsonl, state queued|delivered|acked"}
   # TE-0305 (K1, SC-13): the streams that stay on the machine that made them —
   # the synced verify record keeps the result summary, its full log is local.
-  - {id: verify_log, local: true, storage: {kind: file, path: "verify-logs/{node}.log"}, note: "full check output — ~/.teamengage/verify-logs/<ID>.log; the synced verify record keeps the summary"}
-  - {id: transcript, local: true, storage: {kind: file, path: "transcripts/{ws}/{id}.jsonl.gz"}, note: "raw saved-chat exports — ~/.teamengage/transcripts/<ws>/<id>.jsonl.gz, machine-local"}
+  - {id: verify_log, local: true, correctable: false, storage: {kind: file, path: "verify-logs/{node}.log"}, note: "full check output — ~/.teamengage/verify-logs/<ID>.log; the synced verify record keeps the summary"}
+  - {id: transcript, local: true, correctable: false, storage: {kind: file, path: "transcripts/{ws}/{id}.jsonl.gz"}, note: "raw saved-chat exports — ~/.teamengage/transcripts/<ws>/<id>.jsonl.gz, machine-local"}
 
 # Observed values (TE-0311 / K3, SE-0073) — things the daemon saw at a
 # time: a check result, a heartbeat. Each entry names the value and its

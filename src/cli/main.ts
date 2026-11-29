@@ -70,6 +70,7 @@ import {
   attachCmd,
   detachCmd,
   tellCmd,
+  supersedeCmd,
 } from "./commands/actions.js";
 
 function version(): string {
@@ -168,6 +169,8 @@ const USAGE_ALL = `te — every command
   approve | accept | claim | release <ID> [note]
   answer <ID> <text>
   tell <ID> [--urgent|--normal] <text>   send a message to the item's holder (urgent by default on stop/pause/halt)
+  supersede <id> --line "old" --correct "new" [--stream s] [--reason r]
+                   append a correction to a record stream (TE-0388)
   reject | drop <ID> [reason]     (reject --release: claim freed → ready for another agent)
   undrop <ID>         restore a dropped item back to draft
   unflag <ID>         dismiss an agent's drop flag — the item stays
@@ -327,6 +330,8 @@ async function main(argv: string[]): Promise<number> {
       return answerCmd(rest, home);
     case "tell":
       return tellCmd(rest, home);
+    case "supersede":
+      return supersedeCmd(rest, home);
     case "accept":
       return acceptCmd(rest, home);
     case "reject":

@@ -629,11 +629,12 @@ describe("SC-12 — a pack declares its record streams, never the mechanics", ()
       expect(ids.length).toBeGreaterThan(0);
       expect(new Set(ids).size).toBe(ids.length);
       // a declaration names the stream — id + note, its declared storage
-      // and fields (TE-0387 / K4), plus the optional SC-13 local mark; it
-      // can carry no merge rule or absolute path
+      // and fields (TE-0387 / K4), the optional SC-13 local mark and the
+      // optional SC-22 correctable mark; it can carry no merge rule or
+      // absolute path
       for (const r of pack.records ?? []) {
         for (const k of Object.keys(r)) {
-          expect(["id", "note", "local", "storage", "fields"]).toContain(k);
+          expect(["id", "note", "local", "storage", "fields", "correctable"]).toContain(k);
         }
         if (r.storage) {
           expect(["section", "file"]).toContain(r.storage.kind);

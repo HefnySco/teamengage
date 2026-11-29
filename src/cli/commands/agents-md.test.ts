@@ -74,8 +74,10 @@ item stays in_review for it. After 2 issues verdicts in a row the item
 stays in review for the human. The holder pulls its own submission back
 with withdraw <id> (claim kept). Accept/reject stay human-only.
 
-A wrong "## Evidence" line is never rewritten — supersede <id> {line,
-correct, reason} appends a correction naming the old line; it stays visible.
+A wrong record is never rewritten — supersede <id> {line, correct,
+reason, stream?} appends a correction naming the old text; it stays
+visible, marked superseded. stream defaults to evidence; a decision
+takes its D-NNNN, a lesson the #domain.
 
 ${WRITING_RULES}
 

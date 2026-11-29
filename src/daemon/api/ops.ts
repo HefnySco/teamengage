@@ -6,7 +6,7 @@ import { gzipSync } from "node:zlib";
 import { homedir } from "node:os";
 import { join, resolve, sep, isAbsolute, relative, dirname } from "node:path";
 import { resolveSource, resolveSourceSync, stripFrontmatter, sectionBody } from "../../core/files/source.js";
-import { parseArtifacts, parseChecks } from "../../core/files/markdown.js";
+import { parseArtifacts, parseChecks, parseMarkdown } from "../../core/files/markdown.js";
 import { scanSecrets, redactSecrets } from "../../core/files/secrets.js";
 import { normalizeSpeakerLines, transcriptToMarkdown } from "../../core/files/transcript.js";
 import {
@@ -78,7 +78,9 @@ import {
 import { parseDuration, type AutoAcceptRule } from "../../core/model/workspace.js";
 import {
   appendLesson,
+  appendLessonCorrection,
   lessonKey,
+  liveLessons,
   pendingLesson,
   pendingLessons,
   readLessons,
@@ -88,7 +90,15 @@ import {
   touchPendingLesson,
   updateLesson,
 } from "../../core/files/lessons.js";
-import { recordView, stripTrailer } from "../../core/files/records.js";
+import {
+  appendCorrectionToDoc,
+  correctionBody,
+  liveDecisionTitle,
+  recordTrailer,
+  recordView,
+  streamSpec,
+  stripTrailer,
+} from "../../core/files/records.js";
 import { readRepoContext, writeRepoContext } from "../../core/files/repo-context.js";
 import { git, isRepo, revParse, commitFiles as gitCommitFiles } from "../../resources/git/git.js";
 import { validate, type Finding } from "../../core/validate/validate.js";
@@ -98,6 +108,7 @@ import { envFindings, loadEnvs } from "../../core/ops/env.js";
 import { transFindings } from "../../core/ops/trans.js";
 import { probeHistory, probeStats } from "../../core/ops/probe.js";
 import type { AskHuman, Question } from "../../core/model/item.js";
+import { DecisionMeta } from "../../core/model/decision.js";
 import { renumber as doRenumber } from "../../core/address/renumber.js";
 import {
   plannedPaths,
@@ -778,7 +789,8 @@ export class WorkspaceOps {
   async lessonsFor(domains: string[], limit = 10): Promise<string[]> {
     const all: { date: string; line: string }[] = [];
     for (const d of domains) {
-      for (const l of await readLessons(this.wsr.ws.plansDir, d)) {
+      // live view: a corrected lesson shows its live text + mark (TE-0388)
+      for (const l of await liveLessons(this.wsr.ws.plansDir, d)) {
         const date = /^(\d{4}-\d{2}-\d{2})\s/.exec(l)?.[1] ?? "";
         all.push({ date, line: `[#${d}] ${l}` });
       }
@@ -928,14 +940,18 @@ export class WorkspaceOps {
           : [],
       };
     });
-    const decisions = [...this.index.decisions.values()].filter((d) => {
-      try {
-        const depIds = new Set(it.meta.depends_on.map((r) => parseItemRef(r).id));
-        return depIds.has(parseItemRef(d.meta.item).id) || parseItemRef(d.meta.item).id === id;
-      } catch {
-        return false;
-      }
-    });
+    const decisions = [...this.index.decisions.values()]
+      .filter((d) => {
+        try {
+          const depIds = new Set(it.meta.depends_on.map((r) => parseItemRef(r).id));
+          return depIds.has(parseItemRef(d.meta.item).id) || parseItemRef(d.meta.item).id === id;
+        } catch {
+          return false;
+        }
+      })
+      // brief shows the live value: a corrected decision renders its
+      // corrected title (TE-0388) — the stored meta stays untouched
+      .map((d) => ({ ...d, meta: { ...d.meta, title: liveDecisionTitle(d) } }));
     const targets = it.meta.targets.map((t) => {
       const parsed = parseTargetRef(t);
       const res = this.wsr.ws.resources.get(parsed.resource);
@@ -1024,7 +1040,7 @@ export class WorkspaceOps {
                   return false;
                 }
               })
-              .map((d) => ({ id: d.meta.id, title: d.meta.title })),
+              .map((d) => ({ id: d.meta.id, title: liveDecisionTitle(d) })),
           };
         }
       } catch {
@@ -1066,7 +1082,7 @@ export class WorkspaceOps {
           return false;
         }
       })
-      .map((d) => ({ id: d.meta.id, title: d.meta.title }));
+      .map((d) => ({ id: d.meta.id, title: liveDecisionTitle(d) }));
     const myTouches = await this.touchesOf(it);
     const histAll: HistoryRow[] = [];
     // TE-0197: open bugs on the same paths — a coder must see them before it
@@ -4613,28 +4629,131 @@ export class WorkspaceOps {
   }
 
   /**
-   * Correct a wrong `## Evidence` line without rewriting it: appends a
-   * `supersedes` entry naming the old line, the correct value and the
-   * reason — the old line stays visible. Append-only; any session may
-   * correct the record (the reviewer who spots it is rarely the holder).
+   * Correct a wrong record without rewriting it (TE-0388 / K4): appends a
+   * `supersedes` record naming the old text, the correct value and the
+   * reason — the old record stays stored and loads marked superseded.
+   * `stream` names the record stream (default `evidence`): a section
+   * stream takes the item id, `decision` the D-NNNN, `lesson` the
+   * #domain. A stream the pack marks `correctable: false` refuses — its
+   * records are append-only facts. Any session may correct the record
+   * (the reviewer who spots it is rarely the holder).
    */
   async supersede(
     id: string,
     actor: Session | "human",
-    s: { line: string; correct: string; reason?: string },
+    s: { stream?: string; line: string; correct: string; reason?: string },
   ) {
-    this.item(id);
     const line = s.line.trim();
     const correct = s.correct.trim();
     if (!line || !correct) throw new ValidationError("supersede needs {line, correct[, reason]}");
     const who = actor === "human" ? "human" : actor.id;
     const now = this.clock.iso();
+    const body = correctionBody(line, correct, s.reason, who, now);
+    const streamId = (s.stream?.trim() || "evidence").toLowerCase();
+    const spec = streamSpec(streamId);
+    if (!spec) throw new ValidationError(`unknown record stream '${streamId}'`);
+    if (spec.correctable === false)
+      throw new ValidationError(`stream '${streamId}' takes no corrections — it is append-only`);
+    if (spec.storage?.kind === "file") {
+      if (streamId === "lesson") return this.supersedeLesson(id, actor, body, who, now);
+      if (streamId === "decision") return this.supersedeDecision(id, actor, body, who, now);
+      throw new ValidationError(`stream '${streamId}' takes no corrections`);
+    }
+    this.item(id);
+    const heading = spec.storage?.kind === "section" ? spec.storage.section! : streamId;
     return this.store.annotate(id, {
-      heading: "Evidence",
-      lines: [
-        `- supersedes "${line}" → ${correct}${s.reason?.trim() ? ` — ${s.reason.trim()}` : ""} (${who}, ${now.slice(0, 16).replace("T", " ")})`,
-      ],
-      log: [`- ${now} ${who} superseded an Evidence line`],
+      heading,
+      lines: [`- ${body}`],
+      log: [`- ${now} ${who} superseded ${/^[aeiou]/i.test(heading) ? "an" : "a"} ${heading} line`],
+      actor: this.actorFor(actor),
+    });
+  }
+
+  /**
+   * The lesson side of supersede (TE-0388 / K4): `id` is the #domain —
+   * the correction lands as a `- <date> <session> — supersedes …` record
+   * in lessons/<domain>.md.
+   */
+  private async supersedeLesson(
+    domain: string,
+    actor: Session | "human",
+    body: string,
+    who: string,
+    now: string,
+  ) {
+    const dom = normalizeDomain(domain);
+    if (!dom)
+      throw new ValidationError("supersede on stream 'lesson' needs the #domain as id");
+    const machine = this.wsr.store.machine;
+    return this.store.enqueue(async () => {
+      const file = await appendLessonCorrection(this.wsr.ws.plansDir, dom, body, {
+        at: now,
+        actor: { session: who, machine },
+        basis: { kind: "record", ref: `lesson:${dom}` },
+      });
+      const ev = await this.store.logEvent({
+        ts: now,
+        actor: who,
+        session: actor === "human" ? undefined : actor.id,
+        action: "supersede",
+        note: `lesson #${dom}`,
+      });
+      this.store.onEvent?.(ev);
+      await this.store.commitPlanFiles(
+        [relative(this.wsr.ws.plansDir, file), join("events", machine, eventFileName(ev.ts))],
+        `te: supersede lesson #${dom} by ${who}`,
+      );
+      return { domain: dom };
+    });
+  }
+
+  /**
+   * The decision side of supersede (TE-0388 / K4): `id` is the D-NNNN —
+   * the correction lands as a `- supersedes …` record under a
+   * `## Corrections` section at the end of the decision file.
+   */
+  private async supersedeDecision(
+    id: string,
+    actor: Session | "human",
+    body: string,
+    who: string,
+    now: string,
+  ) {
+    const did = id.trim().toUpperCase();
+    if (!this.index.decisions.has(did)) throw new NotFoundError(`no decision ${did}`);
+    const machine = this.wsr.store.machine;
+    const rel = join("decisions", `${did}.md`);
+    return this.store.enqueue(async () => {
+      const abs = join(this.wsr.ws.plansDir, rel);
+      const next = appendCorrectionToDoc(
+        await readFile(abs, "utf8"),
+        `- ${body}${recordTrailer({
+          at: now,
+          actor: { session: who, machine },
+          basis: { kind: "record", ref: `decision:${did}` },
+        })}`,
+      );
+      await writeFileAtomic(abs, next);
+      const parsed = parseMarkdown(next, DecisionMeta, abs);
+      this.index.decisions.set(did, {
+        meta: parsed.meta,
+        sections: parsed.sections,
+        path: abs,
+      });
+      const ev = await this.store.logEvent({
+        ts: now,
+        actor: who,
+        session: actor === "human" ? undefined : actor.id,
+        item: typeof parsed.meta.item === "string" ? parsed.meta.item : undefined,
+        action: "supersede",
+        note: `decision ${did}`,
+      });
+      this.store.onEvent?.(ev);
+      await this.store.commitPlanFiles(
+        [rel, join("events", machine, eventFileName(ev.ts))],
+        `te: supersede decision ${did} by ${who}`,
+      );
+      return { decision: did };
     });
   }
 

@@ -1656,6 +1656,31 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       return sendErr(reply, e);
     }
   });
+  // TE-0388 (K4): correct a record on any declared stream — the CLI/web
+  // path beside the MCP tool. id is the item for a section stream,
+  // D-NNNN for decision, #domain for lesson.
+  app.post("/api/supersede", async (req, reply) => {
+    try {
+      const b = (req.body ?? {}) as {
+        id?: string;
+        stream?: string;
+        line?: string;
+        correct?: string;
+        reason?: string;
+      };
+      if (!b.id || !b.line || !b.correct) {
+        throw new TeError("USAGE", "supersede needs {id, line, correct[, stream, reason]}");
+      }
+      return await opsFor(ctx, wsOf(req.query)).supersede(b.id, "human", {
+        stream: b.stream,
+        line: b.line,
+        correct: b.correct,
+        reason: b.reason,
+      });
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
   route("GET", "/api/domains/suggest", (ops) => ops.suggestDomains());
   route("POST", "/api/domains/suggest/apply", (ops, req) => {
     const ids = ((req.body ?? {}) as { ids?: unknown }).ids;

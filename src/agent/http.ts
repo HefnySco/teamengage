@@ -257,9 +257,10 @@ export function agentGuideSections(base: string): Record<AgentGuideTopic, string
      claim is released and a fresh session continues from your note. Issues
      verdicts and handoffs count as attempts; the tier goes up after escalate_after
      of them, and at max_attempts the item waits for the human.
-  8. A wrong "## Evidence" line is never rewritten — supersede <id> {line,
-     correct, reason} appends a correction naming the old line; it stays
-     visible.`,
+  8. A wrong record is never rewritten — supersede <id> {line, correct,
+     reason, stream?} appends a correction naming the old text; it stays
+     visible, marked superseded. stream defaults to evidence; a decision
+     takes its D-NNNN, a lesson the #domain.`,
     authoring: `AUTHORING\n${guideIndent(AUTHORING_RULES)}`,
     writing: `WRITING\n${guideIndent(WRITING_RULES)}`,
     session: `SESSION

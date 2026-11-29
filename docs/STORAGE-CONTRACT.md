@@ -226,6 +226,20 @@ Machine-local side — never in the plans repo, so a pull never carries it:
   record's basis defaults to its node; a write may name a narrower one
   (`record:verify:<ID>`). `unknown` is the stored value of last
   resort, never an omitted field.
+- **SC-22 — a record is corrected by appending a `supersedes` record,
+  never by rewriting.** `supersede` on any stream the pack does not
+  mark `correctable: false` stores one correction record —
+  `supersedes "<old>" → <correct> — <reason> (<who>, <when>)` — in the
+  stream's own storage: a `- ` line in the section, a `- <date>
+  <session> — ` lesson line, a `- ` line under a `## Corrections`
+  section appended at the end of a file-per-key record (a decision).
+  The named record stays stored; the read path marks it
+  `fields.superseded` with `fields.live` (the corrected value after
+  the whole chain) and `fields.corrections` (the chain length), and
+  the live view shows the corrected value with a ` (N corrections)`
+  mark while a matched correction record folds into its target. A
+  correction that names no stored record stays visible on its own —
+  the quote never has to hit. (TE-0388 / K4)
 
 ## Compatibility with the current `.teamengage` layout
 
