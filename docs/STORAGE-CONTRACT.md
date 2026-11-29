@@ -36,6 +36,7 @@ human's remotes carry it (`te sync`, or pull-before/push-after in
 | lesson                  | `.teamengage/lessons/<domain>.md`                              | `lesson` call                                         | appended lines, `lessons_max` cap                                                                           | SC-02               |
 | machine ledger          | `machines/<id>.machine.trans.md`                               | `appendTrans`                                         | merge=union                                                                                                 | SC-02               |
 | artifact                | `.artifacts/<project>/<id>-<name>`                             | `attach`                                              | file-per-artifact, no merge                                                                                 | SC-04               |
+| observed value          | `.teamengage/observed/<name>/<key>.json`; edge fields under `.teamengage/observed/edges/<machine>/<relation>.<field>/<edge>.json` | `ObservedStore` | file-per-key; the synced edge path carries the writer machine — one writer per path | SC-15, SC-16 |
 | workspace config        | `.teamengage/workspace.yaml`                                   | human + `init`/`import`                               | normal git merge                                                                                            | —                   |
 | task file (overlay)     | `<project>/TASK-*.md`                                          | human edits + `propose`                               | plain markdown; a git conflict is the human's                                                               | —                   |
 
@@ -52,6 +53,7 @@ Machine-local side — never in the plans repo, so a pull never carries it:
 | verify full logs                | `~/.teamengage/verify-logs/`                                                               |
 | probe results + history         | `~/.teamengage/ops-probes/` — a local observation, never synced                            |
 | raw transcripts                 | `~/.teamengage/transcripts/<ws>/<id>.jsonl.gz`                                             |
+| observed values marked `local`  | `~/.teamengage/observed/<workspace>/<name>/`, `…/edges/<relation>.<field>/`                |
 | worktrees, clones, snapshots    | `.teamengage/worktrees/` (gitignored), `~/.teamengage/clones`, `snapshots`                 |
 
 ## The rules
@@ -161,6 +163,17 @@ Machine-local side — never in the plans repo, so a pull never carries it:
   The submit gate refuses a check result older than its declared
   `verify` max_age, and a holder counts as away when its liveness
   observation reports not-live or has itself gone stale.
+- **SC-16 — an observation on an edge is file-per-(machine, edge).** An
+  instance field may declare `observed: {max_age, local?}` (K-a): the
+  value is not stored on the node — a write lands in the observed store
+  and needs no edit to the node file. A synced entry persists under
+  `observed/edges/<machine>/<relation>.<field>/<edge>.json` — the writer
+  machine sits in the path, so two machines' observations on their own
+  edges merge file-by-file (SC-01). A `local` entry stays under
+  `~/.teamengage/observed/<workspace>/edges/<relation>.<field>/`
+  (SC-07). The record and its freshness follow SC-15; `pin` and
+  `observed` never combine on one field — a pin is fixed at edge write,
+  an observation is rewritten by sightings.
 
 ## Compatibility with the current `.teamengage` layout
 

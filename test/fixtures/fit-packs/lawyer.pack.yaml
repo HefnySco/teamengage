@@ -70,13 +70,15 @@ relations:
     field: uses
     to: [asset]
     effect: none
-  # GAP: K-a — filed_in carries an observed instance field:
-  #   instance_fields:
-  #     filing_status: {kind: enum, values: [pending, accepted, rejected], observed: {max_age: 14d}}
+  # filed_in carries an observed instance field (K-a, landed TE-0326) —
+  # the value lives in the observed store beside the edge, freshness
+  # derived off the Clock.
   - id: filed_in
     field: filed_in
     to: [party]
     effect: none
+    instance_fields:
+      filing_status: {kind: enum, values: [pending, accepted, rejected], observed: {max_age: 14d}}
   # the conflict check hooks a tool asset before the engagement — two
   # ordered+match relations over one `checks` object list {to, phase}
   - id: checks_before

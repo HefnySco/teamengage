@@ -5,9 +5,11 @@ import {
   accessRelations,
   cardinalityRelations,
   conditionHolds,
+  edgeObservedSpec,
   expandFrom,
   expandTo,
   initialStatusOf,
+  isLocalEdgeObserved,
   isLocalField,
   isLocalRecord,
   loadPack,
@@ -1121,6 +1123,60 @@ describe("validatePack", () => {
     const r = raw();
     (r.transitions as Array<Record<string, unknown>>)[0].when = ["no_such_condition"];
     expect(() => validatePack(r, "test.yaml")).toThrow(/unknown condition 'no_such_condition'/);
+  });
+
+  it("accepts an observed instance field and refuses observed together with pin on one field (TE-0326 / K-a)", () => {
+    const r = raw();
+    const relates = (r.relations as Array<Record<string, unknown>>).find(
+      (x) => x.id === "relates",
+    )!;
+    relates.instance_fields = {
+      // a synced observed field and a local one — both validate
+      version: { kind: "string", observed: { max_age: "24h" } },
+      state: { kind: "enum", values: ["up", "down"], observed: { max_age: "30d", local: true } },
+      pinned_at: { kind: "int" },
+    };
+    const p = validatePack(r, "test.yaml");
+    expect(edgeObservedSpec(p, "relates", "version")?.max_age).toBe("24h");
+    expect(isLocalEdgeObserved(p, "relates", "version")).toBe(false);
+    expect(isLocalEdgeObserved(p, "relates", "state")).toBe(true);
+    expect(edgeObservedSpec(p, "relates", "pinned_at")).toBeUndefined();
+    expect(edgeObservedSpec(p, "relates", "undeclared")).toBeUndefined();
+    expect(edgeObservedSpec(p, "depends_on", "version")).toBeUndefined();
+
+    // pin and observed never combine — a pin is fixed at edge write, an
+    // observation is rewritten by sightings
+    const r2 = raw();
+    const rel2 = (r2.relations as Array<Record<string, unknown>>).find(
+      (x) => x.id === "relates",
+    )!;
+    rel2.instance_fields = {
+      version: { kind: "string", pin: "version", observed: { max_age: "24h" } },
+    };
+    expect(() => validatePack(r2, "test.yaml")).toThrow(PackError);
+    expect(() => validatePack(r2, "test.yaml")).toThrow(/both pin and observed/);
+  });
+
+  it("rejects a match key naming an observed instance field — the value is not on the edge object (TE-0326 / K-a)", () => {
+    const r = raw();
+    (r.fields as Record<string, Record<string, unknown>>).edge_list = {
+      kind: "array",
+      items: "object",
+      optional: true,
+    };
+    (r.relations as Array<Record<string, unknown>>).push({
+      id: "linked",
+      field: "edge_list",
+      effect: "none",
+      match: { phase: "prebuild" },
+      instance_fields: {
+        phase: { kind: "enum", values: ["prebuild", "postbuild"], observed: { max_age: "1h" } },
+      },
+    });
+    expect(() => validatePack(r, "test.yaml")).toThrow(PackError);
+    expect(() => validatePack(r, "test.yaml")).toThrow(
+      /matches on observed instance field 'phase'/,
+    );
   });
 });
 

@@ -3,7 +3,14 @@ import { dirname, join } from "node:path";
 import { z } from "zod";
 import { SYSTEM_CLOCK, type Clock } from "../clock/clock.js";
 import { teHome } from "../config/config.js";
-import { isLocalObserved, observedSpec, PackError, type Pack } from "../pack/load.js";
+import {
+  edgeObservedSpec,
+  isLocalObserved,
+  observedSpec,
+  PackError,
+  type Pack,
+} from "../pack/load.js";
+import type { ObservedSpec } from "../pack/schema.js";
 import { parseDuration } from "../model/workspace.js";
 
 /**
@@ -75,6 +82,30 @@ export function observedMaxAgeMs(pack: Pack, name: string): number | undefined {
 }
 
 /**
+ * The declared max_age of an observed edge field in ms (TE-0326 / K-a) —
+ * undefined when the relation's instance field declares no `observed`.
+ */
+export function edgeObservedMaxAgeMs(
+  pack: Pack,
+  relation: string,
+  field: string,
+): number | undefined {
+  const s = edgeObservedSpec(pack, relation, field);
+  return s ? parseDuration(s.max_age) : undefined;
+}
+
+/** Read one observation file — undefined when absent or corrupt. */
+function readObsFile(path: string): ObservedValue | undefined {
+  if (!existsSync(path)) return undefined;
+  try {
+    const parsed = ObservedValue.safeParse(JSON.parse(readFileSync(path, "utf8")));
+    return parsed.success ? (parsed.data as ObservedValue) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Storage for declared observed values (SC-13): an entry the pack marks
  * `local` persists under `<home>/.teamengage/observed/<workspace>/<name>/`
  * — never under the plans dir, so a pull can never carry a local
@@ -90,6 +121,8 @@ export class ObservedStore {
       plansDir: string;
       home?: string;
       clock?: Clock;
+      /** this machine's name — the writer key of synced edge observations (SC-16) */
+      machine?: string;
     },
   ) {}
 
@@ -125,14 +158,7 @@ export class ObservedStore {
 
   /** The stored observation for a key — undefined when absent or corrupt. */
   get(name: string, key: string): ObservedValue | undefined {
-    const path = this.pathFor(name, key);
-    if (!existsSync(path)) return undefined;
-    try {
-      const parsed = ObservedValue.safeParse(JSON.parse(readFileSync(path, "utf8")));
-      return parsed.success ? (parsed.data as ObservedValue) : undefined;
-    } catch {
-      return undefined;
-    }
+    return readObsFile(this.pathFor(name, key));
   }
 
   /** Every stored observation under a declared name, keyed by key. */
@@ -155,6 +181,128 @@ export class ObservedStore {
   ): { freshness: Freshness; age_ms?: number } {
     const obs = this.get(name, key);
     const maxAge = observedMaxAgeMs(this.opts.pack, name)!;
+    return {
+      freshness: freshness(obs, maxAge, this.clock(), now),
+      age_ms: observedAgeMs(obs, this.clock(), now),
+    };
+  }
+
+  /**
+   * The observed spec a relation's instance field declares (TE-0326 /
+   * K-a) — the pack owns the vocabulary; an undeclared one is refused.
+   */
+  private edgeSpec(relation: string, field: string): ObservedSpec {
+    const spec = edgeObservedSpec(this.opts.pack, relation, field);
+    if (!spec) {
+      throw new PackError(
+        `edge field '${relation}.${field}' is not declared observed in pack '${this.opts.pack.name}'`,
+      );
+    }
+    return spec;
+  }
+
+  /**
+   * The directory edge observations on `relation.field` persist to
+   * (SC-16). A synced entry names the writer machine — one machine
+   * writes the observations on its own edges under its own path, so a
+   * plans merge never meets two writers on one file; `machine` defaults
+   * to the store's own. A `local` entry stays under
+   * `~/.teamengage/observed/<workspace>/edges/` (SC-07) and needs no
+   * machine — the local side is already single-machine.
+   */
+  edgeDirFor(relation: string, field: string, machine = this.opts.machine): string {
+    const spec = this.edgeSpec(relation, field);
+    if (spec.local) {
+      return join(
+        teHome(this.opts.home),
+        "observed",
+        this.opts.workspace,
+        "edges",
+        `${relation}.${field}`,
+      );
+    }
+    if (!machine) {
+      throw new PackError(
+        `a synced edge observation on '${relation}.${field}' needs a machine — its path is single-writer (SC-16)`,
+      );
+    }
+    return join(this.opts.plansDir, "observed", "edges", machine, `${relation}.${field}`);
+  }
+
+  private edgePathFor(relation: string, field: string, key: string, machine?: string): string {
+    return join(this.edgeDirFor(relation, field, machine), `${key}.json`);
+  }
+
+  /**
+   * Record an observation on one edge — `key` names the edge (its target
+   * ref or member name). The record lives beside the edge in the
+   * observed store; the node file is never touched.
+   */
+  putEdge(
+    relation: string,
+    field: string,
+    key: string,
+    value: unknown,
+    source?: string,
+  ): ObservedValue {
+    const obs = observe(value, this.clock().iso(), source);
+    const path = this.edgePathFor(relation, field, key);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, JSON.stringify(obs, null, 2) + "\n");
+    return obs;
+  }
+
+  /**
+   * The stored observation on one edge — undefined when absent or
+   * corrupt. `machine` names the synced writer (default: this store's).
+   */
+  getEdge(
+    relation: string,
+    field: string,
+    key: string,
+    machine?: string,
+  ): ObservedValue | undefined {
+    return readObsFile(this.edgePathFor(relation, field, key, machine));
+  }
+
+  /**
+   * Every stored observation on the edge field — a synced field scans
+   * every writer machine's dir and keys the result `<machine>/<edgeKey>`;
+   * a local one scans the local dir and keys it `<edgeKey>`.
+   */
+  listEdge(relation: string, field: string): Map<string, ObservedValue> {
+    const spec = this.edgeSpec(relation, field);
+    const out = new Map<string, ObservedValue>();
+    const readDir = (dir: string, prefix = "") => {
+      if (!existsSync(dir)) return;
+      for (const f of readdirSync(dir).filter((n) => n.endsWith(".json"))) {
+        const obs = readObsFile(join(dir, f));
+        if (obs) out.set(prefix + f.slice(0, -5), obs);
+      }
+    };
+    if (spec.local) {
+      readDir(this.edgeDirFor(relation, field));
+    } else {
+      const base = join(this.opts.plansDir, "observed", "edges");
+      if (existsSync(base)) {
+        for (const m of readdirSync(base)) {
+          readDir(join(base, m, `${relation}.${field}`), `${m}/`);
+        }
+      }
+    }
+    return out;
+  }
+
+  /** Freshness + age of an edge observation, against the declared max_age. */
+  freshnessOfEdge(
+    relation: string,
+    field: string,
+    key: string,
+    machine?: string,
+    now = this.clock().now(),
+  ): { freshness: Freshness; age_ms?: number } {
+    const obs = this.getEdge(relation, field, key, machine);
+    const maxAge = parseDuration(this.edgeSpec(relation, field).max_age);
     return {
       freshness: freshness(obs, maxAge, this.clock(), now),
       age_ms: observedAgeMs(obs, this.clock(), now),

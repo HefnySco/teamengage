@@ -31,7 +31,7 @@ import { reconcile, checkRemoteClaims } from "../../src/daemon/sync/sync.js";
 import { transition, type Actor, type TransitionCtx } from "../../src/core/state/machine.js";
 import { ItemMeta } from "../../src/core/model/item.js";
 import type { Claim } from "../../src/core/model/claim.js";
-import { loadPack, packCandidates, isLocalRecord, isLocalObserved } from "../../src/core/pack/load.js";
+import { loadPack, packCandidates, isLocalRecord, isLocalObserved, type Pack } from "../../src/core/pack/load.js";
 import { ObservedStore } from "../../src/core/observed/observed.js";
 import { KERNEL_SYNCED_RECORDS } from "../../src/core/pack/schema.js";
 import { leaseAdmission, leaseStateOf, type LeaseRecord } from "../../src/core/index/index.js";
@@ -655,5 +655,94 @@ describe("SC-15 — an observed value carries its time; freshness is derived, ne
     expect("fresh" in raw || "freshness" in raw || "expires_at" in raw).toBe(false);
     expect(existsSync(join(plans, "observed", "holder_liveness"))).toBe(false);
     rmSync(join(local, "observed"), { recursive: true, force: true });
+  });
+});
+
+describe("SC-16 — an observation on an edge is file-per-(machine, edge)", () => {
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync("git", args, { cwd, encoding: "utf8" });
+
+  /** a pack declaring an observed instance field on a relation (K-a) */
+  const EDGE_PACK = {
+    name: "ops",
+    relations: [
+      {
+        id: "installed_on",
+        field: "apps",
+        instance_fields: {
+          version: { kind: "string", observed: { max_age: "24h" } },
+        },
+      },
+    ],
+  } as unknown as Pack;
+
+  it("two machines write observations on their own edges and a plans merge never conflicts", () => {
+    // a real plans sync: one bare remote, one clone per machine
+    const remote = join(home, "sc16-remote.git");
+    execFileSync("git", ["init", "--bare", "-b", "main", remote]);
+    const seed = join(home, "sc16-seed");
+    mkdirSync(seed, { recursive: true });
+    execFileSync("git", ["init", "-b", "main"], { cwd: seed });
+    git(seed, "config", "user.email", "t@t");
+    git(seed, "config", "user.name", "t");
+    writeFileSync(join(seed, "README"), "plans\n");
+    git(seed, "add", "-A");
+    git(seed, "commit", "-m", "init");
+    git(seed, "remote", "add", "origin", remote);
+    git(seed, "push", "-u", "origin", "main");
+    const clone = (m: string) => {
+      const dir = join(home, `sc16-${m}`);
+      execFileSync("git", ["clone", remote, dir]);
+      git(dir, "config", "user.email", "t@t");
+      git(dir, "config", "user.name", "t");
+      return dir;
+    };
+    const deskPlans = clone("desk");
+    const lapPlans = clone("lap");
+
+    // desk observes a version on its own installed_on edge — the record
+    // lands under the writer machine's path and commits alone
+    const desk = new ObservedStore({
+      pack: EDGE_PACK,
+      workspace: "ws",
+      plansDir: deskPlans,
+      home,
+      machine: "desk",
+    });
+    desk.putEdge("installed_on", "version", "de_comm", "2.7.10", "probe");
+    git(deskPlans, "add", "-A");
+    git(deskPlans, "commit", "-m", "desk observation");
+    git(deskPlans, "push");
+
+    // lap diverges: its own edge observation commits before it pulls
+    const lap = new ObservedStore({
+      pack: EDGE_PACK,
+      workspace: "ws",
+      plansDir: lapPlans,
+      home,
+      machine: "lap",
+    });
+    lap.putEdge("installed_on", "version", "de_ai", "1.2.3", "scan");
+    git(lapPlans, "add", "-A");
+    git(lapPlans, "commit", "-m", "lap observation");
+
+    // the pull merges clean — the single-writer paths never meet
+    git(lapPlans, "fetch", "origin");
+    git(lapPlans, "merge", "--no-edit", "origin/main");
+    const deskFile = join(
+      "observed", "edges", "desk", "installed_on.version", "de_comm.json",
+    );
+    const lapFile = join(
+      "observed", "edges", "lap", "installed_on.version", "de_ai.json",
+    );
+    expect(existsSync(join(lapPlans, deskFile))).toBe(true);
+    expect(existsSync(join(lapPlans, lapFile))).toBe(true);
+    // each record still reads back on either side
+    expect(lap.getEdge("installed_on", "version", "de_comm", "desk")?.value).toBe("2.7.10");
+    // desk pulls the other way — the same merged state lands there too
+    git(lapPlans, "push");
+    git(deskPlans, "fetch", "origin");
+    git(deskPlans, "merge", "--ff-only", "origin/main");
+    expect(desk.getEdge("installed_on", "version", "de_ai", "lap")?.value).toBe("1.2.3");
   });
 });

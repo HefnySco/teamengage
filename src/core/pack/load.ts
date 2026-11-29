@@ -74,6 +74,20 @@ export function isLocalObserved(pack: Pack, name: string): boolean {
 }
 
 /**
+ * The observed spec an instance field on a relation declares (TE-0326 /
+ * K-a) — its max_age and the SC-13 local mark. A field without
+ * `observed` answers undefined.
+ */
+export function edgeObservedSpec(pack: Pack, relation: string, field: string) {
+  return pack.relations?.find((r) => r.id === relation)?.instance_fields?.[field]?.observed;
+}
+
+/** Whether an observed edge field is machine-local (SC-13/SC-16). */
+export function isLocalEdgeObserved(pack: Pack, relation: string, field: string): boolean {
+  return edgeObservedSpec(pack, relation, field)?.local === true;
+}
+
+/**
  * Resolve a declared condition's field path on the node — a dotted path
  * walks an object field (`question.to`); a non-object mid-path resolves
  * to undefined and the clause's operator decides what that means.
@@ -258,6 +272,11 @@ export function validatePack(raw: unknown, path: string): Pack {
       if (ispec.pin !== undefined && !pack.fields[ispec.pin]) {
         fail(path, `relation '${r.id}' instance field '${iname}' pins undeclared field '${ispec.pin}'`);
       }
+      // TE-0326 / K-a: a pinned value is fixed at edge write; an observed
+      // one is rewritten by sightings — one field never carries both
+      if (ispec.pin !== undefined && ispec.observed !== undefined) {
+        fail(path, `relation '${r.id}' instance field '${iname}' declares both pin and observed — a pinned value is fixed at edge write, an observed one is rewritten by sightings`);
+      }
     }
     if (r.instance_of) {
       const pins = Object.values(r.instance_fields ?? {}).filter((s) => s.pin !== undefined);
@@ -272,6 +291,10 @@ export function validatePack(raw: unknown, path: string): Pack {
       const ispec = r.instance_fields?.[mkey];
       if (!ispec) {
         fail(path, `relation '${r.id}' matches on undeclared instance field '${mkey}'`);
+      } else if (ispec.observed !== undefined) {
+        // TE-0326 / K-a: a match reads the stored edge object — an observed
+        // value lives in the observed store, never on the object
+        fail(path, `relation '${r.id}' matches on observed instance field '${mkey}' — an observed value is not stored on the edge object`);
       } else if (ispec.values && !ispec.values.includes(mval as string)) {
         fail(path, `relation '${r.id}' matches on '${mval}' — not a '${mkey}' value`);
       }

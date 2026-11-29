@@ -298,6 +298,25 @@ const FieldSpec = z.object({
 });
 
 /**
+ * A declared observed value (TE-0311 / K3, SE-0073): something the daemon
+ * saw at a time — a check result, a heartbeat. `max_age` is how long the
+ * observation stays fresh (a parseDuration string); `local` marks it
+ * machine-local under SC-13 — stored under ~/.teamengage, never the plans
+ * repo. Freshness (fresh|stale|unknown) derives from the Clock at read
+ * time — the pack declares the rule, never a freshness value.
+ */
+const ObservedSpec = z
+  .object({
+    /** a parseDuration string — the same shape workspace durations carry */
+    max_age: z.string().regex(/^\d+(?:\.\d+)?(ms|s|m|h|d)$/, "bad duration (expected e.g. 24h, 30m, 7d)"),
+    /** machine-local observation (SC-13); refused on a KERNEL_SYNCED_RECORDS id */
+    local: z.boolean().optional(),
+    note: z.string().optional(),
+  })
+  .strict();
+export type ObservedSpec = z.infer<typeof ObservedSpec>;
+
+/**
  * An instance field (TE-0292 / C5): typed data on the edge itself — the
  * FieldSpec kinds plus `pin`. `pin: <field>` copies the named field off
  * the target node at edge write time and never rewrites it — a fixed
@@ -307,6 +326,13 @@ const FieldSpec = z.object({
 const InstanceFieldSpec = FieldSpec.extend({
   /** the pack field copied off the target node at edge write time */
   pin: z.string().min(1).optional(),
+  /** TE-0326 / K-a: the field's value is observed state on the edge —
+   *  `{value, observed_at, source}` in the observed store beside the
+   *  edge, never on the node file (SC-16); freshness derives off the
+   *  Clock against `max_age` (SC-15), `local` keeps it machine-side
+   *  (SC-13). Never combined with `pin` — a pinned value is fixed at
+   *  edge write, an observed one is rewritten by sightings. */
+  observed: ObservedSpec.optional(),
 });
 
 /**
@@ -442,25 +468,6 @@ const RecordSpec = z.object({
   local: z.boolean().optional(),
   note: z.string().optional(),
 });
-
-/**
- * A declared observed value (TE-0311 / K3, SE-0073): something the daemon
- * saw at a time — a check result, a heartbeat. `max_age` is how long the
- * observation stays fresh (a parseDuration string); `local` marks it
- * machine-local under SC-13 — stored under ~/.teamengage, never the plans
- * repo. Freshness (fresh|stale|unknown) derives from the Clock at read
- * time — the pack declares the rule, never a freshness value.
- */
-const ObservedSpec = z
-  .object({
-    /** a parseDuration string — the same shape workspace durations carry */
-    max_age: z.string().regex(/^\d+(?:\.\d+)?(ms|s|m|h|d)$/, "bad duration (expected e.g. 24h, 30m, 7d)"),
-    /** machine-local observation (SC-13); refused on a KERNEL_SYNCED_RECORDS id */
-    local: z.boolean().optional(),
-    note: z.string().optional(),
-  })
-  .strict();
-export type ObservedSpec = z.infer<typeof ObservedSpec>;
 
 export const PackSpec = z.object({
   name: z.string().min(1),

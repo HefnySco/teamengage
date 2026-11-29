@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { describe, it, expect } from "vitest";
 import YAML from "yaml";
 import {
+  edgeObservedSpec,
   loadPack,
   packCandidates,
   validatePack,
@@ -92,6 +93,14 @@ describe("the fit packs (TE-0323)", () => {
       expect(rawText, `${file}: guidelines document glob`).toContain(".guideline.md");
       expect(rawText, `${file}: an example guideline node`).toContain("Example node");
     }
+  });
+
+  it("the landed K-a constructs: pmo and lawyer declare observed instance fields (TE-0326)", () => {
+    const pmo = loadFixture("pmo.pack.yaml").pack;
+    expect(edgeObservedSpec(pmo, "deployed_at", "rag")?.max_age).toBe("30d");
+    expect(edgeObservedSpec(pmo, "deployed_at", "kpi")?.max_age).toBe("30d");
+    const lawyer = loadFixture("lawyer.pack.yaml").pack;
+    expect(edgeObservedSpec(lawyer, "filed_in", "filing_status")?.max_age).toBe("14d");
   });
 
   it("the apps pack's cross-pack edges resolve in the registry with teamengage and ops", () => {
