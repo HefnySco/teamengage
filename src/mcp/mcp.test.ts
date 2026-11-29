@@ -21,10 +21,18 @@ import { startDaemon, type DaemonHandle } from "../daemon/server/server.js";
 import type { DaemonCtx } from "../daemon/server/context.js";
 import { SessionRegistry } from "../daemon/sessions/sessions.js";
 import { EventBus } from "../daemon/api/events.js";
-import { registerMcpRoutes, TOOL_PROFILES } from "./server/mcp.js";
-import { registerReadTools } from "./tools/read.js";
+import { registerMcpRoutes, TOOL_PROFILES, profilesHaving } from "./server/mcp.js";
+import {
+  registerReadTools,
+  HELLO_RULES,
+  TIER_RULES,
+  ROLE_RULES,
+  SOLO_RULES,
+  RULES_TOPICS,
+} from "./tools/read.js";
 import { registerWriteTools } from "./tools/write.js";
 import { registerApiRoutes } from "../daemon/api/api.js";
+import { agentGuide, agentGuideSections } from "../agent/http.js";
 
 let home: string;
 let plans: string;
@@ -495,6 +503,47 @@ describe("MCP tool profiles (TE-0315)", () => {
       requestInit: { headers: { authorization: `Bearer ${daemon.token}` } },
     });
     await expect(c.connect(tr)).rejects.toThrow();
+  });
+});
+
+describe("rules tool topics (TE-0319)", () => {
+  it("with no topic returns the same text as before", async () => {
+    const r = await client.callTool({ name: "rules", arguments: {} });
+    // the workspace fixture is not autonomy:solo — three hello rule lines
+    expect(text(r as never)).toBe([HELLO_RULES, TIER_RULES, ROLE_RULES].join("\n"));
+  });
+
+  it("each guide topic returns the matching GET /agent section — from the same source", async () => {
+    const sections = agentGuideSections(daemon.url);
+    for (const topic of ["rules", "authoring", "writing", "session", "examples"] as const) {
+      const r = await client.callTool({ name: "rules", arguments: { topic } });
+      const t = text(r as never);
+      expect(t).toBe(sections[topic]);
+      // the guide composes the same constants — the tool serves no copy
+      expect(agentGuide(daemon.url, new Map())).toContain(sections[topic]);
+    }
+  });
+
+  it("tiers, roles and autonomy return their hello rule lines", async () => {
+    for (const [topic, line] of [
+      ["tiers", TIER_RULES],
+      ["roles", ROLE_RULES],
+      ["autonomy", SOLO_RULES],
+    ] as const) {
+      const r = await client.callTool({ name: "rules", arguments: { topic } });
+      expect(text(r as never)).toBe(line);
+    }
+  });
+
+  it("an unknown topic is refused with every valid topic listed", async () => {
+    const r = await client.callTool({ name: "rules", arguments: { topic: "bogus" } });
+    expect(r.isError).toBe(true);
+    const t = text(r as never);
+    for (const topic of RULES_TOPICS) expect(t).toContain(topic);
+  });
+
+  it("rules is in every profile — coder, reviewer, planner, ops and full", () => {
+    expect(profilesHaving("rules")).toEqual([...Object.keys(TOOL_PROFILES), "full"]);
   });
 });
 

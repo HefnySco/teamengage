@@ -68,6 +68,7 @@ export const TOOL_PROFILES = {
     "hello",
     "next",
     "brief",
+    "rules",
     "claim",
     "log",
     "ask",

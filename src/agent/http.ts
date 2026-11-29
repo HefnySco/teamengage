@@ -124,17 +124,33 @@ function describeArgs(shape: Record<string, ZodTypeAny>): string {
   return parts.length ? parts.join(", ") : "—";
 }
 
-export function agentGuide(base: string, tools: Map<string, Tool>): string {
-  const rows = [...tools.entries()]
-    // hello opens the session; overview and rules are named in the header line (TE-0196)
-    .filter(([name]) => name !== "hello" && name !== "overview" && name !== "rules")
-    .map(([name, t]) => `  ${name.padEnd(8)} ${describeArgs(t.shape).padEnd(34)} ${t.description}`);
-  return `TeamEngage — agent interface (plain HTTP)
-=========================================
-Base URL: ${base}/agent        (loopback only; no MCP needed — use curl)
-GET ${base}/agent/overview?role=coder|reviewer|planner|ops — your queue: counts, top ids, next step · GET ${base}/agent/rules — the rules hello prints
+/** Indent each non-empty line two spaces — the guide's AUTHORING/WRITING bodies. */
+const guideIndent = (s: string): string =>
+  s
+    .split("\n")
+    .map((l) => (l ? `  ${l}` : l))
+    .join("\n");
 
-RULES
+/** The named sections of the GET /agent protocol text. */
+export const AGENT_GUIDE_TOPICS = [
+  "rules",
+  "authoring",
+  "writing",
+  "session",
+  "ops",
+  "mail",
+  "examples",
+] as const;
+export type AgentGuideTopic = (typeof AGENT_GUIDE_TOPICS)[number];
+
+/**
+ * TE-0319: one source for the long protocol text — agentGuide composes these
+ * sections into GET /agent, and the MCP `rules` tool serves one by topic, so
+ * no copy can drift. `base` is the daemon URL the curl examples embed.
+ */
+export function agentGuideSections(base: string): Record<AgentGuideTopic, string> {
+  return {
+    rules: `RULES
   1. Read freely: GET endpoints, or the plan files themselves.
   2. Change state ONLY through these endpoints — never edit .teamengage/ files.
   3. claim before touching code; work only in the paths brief/claim return.
@@ -190,32 +206,18 @@ RULES
      progress — STOP and call handoff (problem, tried, state, next): the
      claim is released and a fresh session continues from your note. Issues
      verdicts and handoffs count as attempts; the tier goes up after escalate_after
-     of them, and at max_attempts the item waits for the human.
-
-AUTHORING
-${AUTHORING_RULES.split("\n")
-  .map((l) => (l ? `  ${l}` : l))
-  .join("\n")}
-WRITING
-${WRITING_RULES.split("\n")
-  .map((l) => (l ? `  ${l}` : l))
-  .join("\n")}
-SESSION
+     of them, and at max_attempts the item waits for the human.`,
+    authoring: `AUTHORING\n${guideIndent(AUTHORING_RULES)}`,
+    writing: `WRITING\n${guideIndent(WRITING_RULES)}`,
+    session: `SESSION
   curl -s -X POST ${base}/agent/hello -d '{"agent":"<your-name>"}'
     → first line: "token <TOKEN>"; send it on every later call:
   -H "X-TE-Session: <TOKEN>"
   Keep the token for the whole task. After a daemon restart, call hello again
   with "label":"<task id>": only that task's claim is rebound to your new
   session. Your other dead claims show as "resumable: …" — claim one only if
-  it is yours to continue (the claim takes it over).
-
-CALLS  (POST with a JSON body, or GET with query args; <id> may go in the path)
-  ${"tool".padEnd(8)} ${"args".padEnd(34)} what it does
-${rows.join("\n")}
-  bye      —                                  end this session (claims stay; hello with the task as label to resume)
-  pid      pid                                attach your process id — liveness follows it, not the idle limit
-
-OPS — playbooks and jobs (repeatable deploys; the daemon never runs the commands)
+  it is yours to continue (the claim takes it over).`,
+    ops: `OPS — playbooks and jobs (repeatable deploys; the daemon never runs the commands)
   A job runs the steps of a playbook in order. A cursor points at the
   current step. Only the step at the cursor takes a start, a result or a
   skip — anything else is refused with OPS_ORDER. A result while the
@@ -226,9 +228,8 @@ OPS — playbooks and jobs (repeatable deploys; the daemon never runs the comman
   ops_approve is human-only: an agent session gets FORBIDDEN.
   Read 'te machines show <id>' before you act on a machine — its rules come first.
   A task "Apply note to machine/playbook ..." turns a human note into YAML —
-  follow the te-ops skill, section 7 "Apply a machine or playbook note".
-
-MAIL — the human's messages to you (TE-0285, TE-0286)
+  follow the te-ops skill, section 7 "Apply a machine or playbook note".`,
+    mail: `MAIL — the human's messages to you (TE-0285, TE-0286)
   The human sends a message to an item you hold (te tell <id>, the Tell box).
   GET /agent/mail returns your queued messages (M-NN each) and marks them
   delivered — with via=reply when you poll it yourself. Waiting mail also
@@ -238,9 +239,8 @@ MAIL — the human's messages to you (TE-0285, TE-0286)
   POST /agent/ack/<M-NN> {"reply":"..."} — only the session a message was
   delivered to may ack it. tell <id> {text, relay} exists only to relay the
   human's words — called without relay it is refused; an agent never tells
-  another agent on its own behalf.
-
-EXAMPLES
+  another agent on its own behalf.`,
+    examples: `EXAMPLES
   T=$(curl -s -X POST ${base}/agent/hello -d '{"agent":"gemini-cli"}' | sed -n 's/^token //p')
   curl -s ${base}/agent/next -H "X-TE-Session: $T"
   curl -s ${base}/agent/brief/MP-0002 -H "X-TE-Session: $T"
@@ -249,7 +249,38 @@ EXAMPLES
   curl -s -X POST ${base}/agent/ask/MP-0002 -H "X-TE-Session: $T" -d '{"question":"A or B?","options":["A","B"]}'
   curl -s -X POST ${base}/agent/attach/MP-0002 -H "X-TE-Session: $T" -d '{"path":"mockups/home.png","caption":"home tab mockup"}'
   (attach: omit "domains" to inherit the item's tags — domains is for artifact-specific tags only)
-  curl -s -X POST ${base}/agent/submit/MP-0002 -H "X-TE-Session: $T" -d '{"commits":["abc123"],"summary":"the link retries on timeout — added a retry loop in connect"}'
+  curl -s -X POST ${base}/agent/submit/MP-0002 -H "X-TE-Session: $T" -d '{"commits":["abc123"],"summary":"the link retries on timeout — added a retry loop in connect"}'`,
+  };
+}
+
+export function agentGuide(base: string, tools: Map<string, Tool>): string {
+  const rows = [...tools.entries()]
+    // hello opens the session; overview and rules are named in the header line (TE-0196)
+    .filter(([name]) => name !== "hello" && name !== "overview" && name !== "rules")
+    .map(([name, t]) => `  ${name.padEnd(8)} ${describeArgs(t.shape).padEnd(34)} ${t.description}`);
+  const s = agentGuideSections(base);
+  return `TeamEngage — agent interface (plain HTTP)
+=========================================
+Base URL: ${base}/agent        (loopback only; no MCP needed — use curl)
+GET ${base}/agent/overview?role=coder|reviewer|planner|ops — your queue: counts, top ids, next step · GET ${base}/agent/rules — the rules hello prints
+
+${s.rules}
+
+${s.authoring}
+${s.writing}
+${s.session}
+
+CALLS  (POST with a JSON body, or GET with query args; <id> may go in the path)
+  ${"tool".padEnd(8)} ${"args".padEnd(34)} what it does
+${rows.join("\n")}
+  bye      —                                  end this session (claims stay; hello with the task as label to resume)
+  pid      pid                                attach your process id — liveness follows it, not the idle limit
+
+${s.ops}
+
+${s.mail}
+
+${s.examples}
 
 Responses are compact text. Errors: "ERROR <CODE>: message" with HTTP 4xx/5xx.
 `;

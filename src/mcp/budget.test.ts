@@ -179,7 +179,7 @@ describe("MCP context budget (TE-0313)", () => {
     expect(budgetViolations([{ name: "brief", chars }])).toEqual([]);
   });
 
-  it("the coder profile's tools/list is at least 60% smaller than full (TE-0315)", async () => {
+  it("the coder profile's tools/list is at least 55% smaller than full (TE-0315)", async () => {
     const coder = new Client({ name: "budget-coder", version: "0.0.1" });
     await coder.connect(
       new StreamableHTTPClientTransport(new URL(`${daemon.url}/mcp?profile=coder`), {
@@ -191,10 +191,12 @@ describe("MCP context budget (TE-0313)", () => {
       const { tools: slim } = await coder.listTools();
       const fullChars = JSON.stringify(full).length;
       const slimChars = JSON.stringify(slim).length;
+      // 0.45: TE-0319 added `rules` (description + topic enum) to coder —
+      // the profile still serves under half of full (was 0.4 at TE-0315)
       expect(
         slimChars,
         `coder ${slimChars} chars vs full ${fullChars} chars`,
-      ).toBeLessThanOrEqual(fullChars * 0.4);
+      ).toBeLessThanOrEqual(fullChars * 0.45);
     } finally {
       await coder.close();
     }

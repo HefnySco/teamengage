@@ -20,6 +20,8 @@ import {
 } from "../format.js";
 import { handoffStatus, handoffLines } from "../../daemon/sync/sync.js";
 import { historyLine } from "../../core/index/history.js";
+import { agentGuideSections } from "../../agent/http.js";
+import { readDaemonInfo } from "../../daemon/server/server.js";
 
 /**
  * Read tools (DESIGN §7): hello, next, brief, query, graph.
@@ -61,6 +63,21 @@ export const ROLE_RULES =
 /** Model tiers: what a session declares at hello, and what it may then do. */
 export const TIER_RULES =
   "tiers: declare yours at hello (light|standard|heavy) · you can't claim an item above your tier · stuck (same error twice, no progress)? STOP and handoff with problem/tried/state/next — a fresh session continues from your note · every issues verdict or handoff is an attempt; after escalate_after attempts the item's tier goes up, at max_attempts it waits for the human";
+
+/**
+ * TE-0319: the `rules` tool's topic enum — the GET /agent sections plus the
+ * three hello lines (tiers, roles, autonomy) that are not guide sections.
+ */
+export const RULES_TOPICS = [
+  "rules",
+  "authoring",
+  "writing",
+  "session",
+  "examples",
+  "tiers",
+  "roles",
+  "autonomy",
+] as const;
 
 export function registerReadTools(server: McpServer, binding: AgentBinding, ctx: DaemonCtx): void {
   server.registerTool(
@@ -643,16 +660,28 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
   server.registerTool(
     "rules",
     {
-      description: "The protocol rules hello prints — claims, scope, reviews, tiers, roles, autonomy.",
-      inputSchema: {},
+      description:
+        "The protocol rules hello prints — claims, scope, reviews, tiers, roles, autonomy. " +
+        "topic: one section of the GET /agent protocol — rules, authoring, writing, session, " +
+        "examples, tiers, roles, autonomy.",
+      inputSchema: { topic: z.enum(RULES_TOPICS).optional() },
     },
-    () => {
+    ({ topic }) => {
       try {
         const ops = opsFor(binding, ctx);
         if ("content" in ops) return ops;
-        const lines = [HELLO_RULES, TIER_RULES, ROLE_RULES];
-        if (ops.wsr.ws.config.autonomy === "solo") lines.push(SOLO_RULES);
-        return okText(lines.join("\n"));
+        if (!topic) {
+          const lines = [HELLO_RULES, TIER_RULES, ROLE_RULES];
+          if (ops.wsr.ws.config.autonomy === "solo") lines.push(SOLO_RULES);
+          return okText(lines.join("\n"));
+        }
+        // tiers/roles/autonomy serve the hello rule lines; the rest are
+        // GET /agent sections from the same source agentGuide composes (TE-0319)
+        if (topic === "tiers") return okText(TIER_RULES);
+        if (topic === "roles") return okText(ROLE_RULES);
+        if (topic === "autonomy") return okText(SOLO_RULES);
+        const base = `http://127.0.0.1:${readDaemonInfo(ctx.home)?.port ?? 4747}`;
+        return okText(agentGuideSections(base)[topic]);
       } catch (e) {
         return errFrom(e);
       }
