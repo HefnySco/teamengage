@@ -53,6 +53,27 @@ export function isLocalRecord(pack: Pack, id: string): boolean {
 }
 
 /**
+ * The declared spec of a record stream (TE-0387 / K4) — its storage
+ * (a body section or a file path), its declared extra fields and the
+ * SC-13 local mark. An undeclared id answers undefined.
+ */
+export function recordStream(pack: Pack, id: string) {
+  return pack.records?.find((r) => r.id === id);
+}
+
+/**
+ * The section-stream spec a body heading belongs to (TE-0387 / K4) —
+ * `headingToSection` maps `## Log`/`## Review`/… back to their declared
+ * record stream. A heading no stream declares answers undefined.
+ */
+export function recordStreamOfSection(pack: Pack, heading: string) {
+  const h = heading.trim().toLowerCase();
+  return pack.records?.find(
+    (r) => r.storage?.kind === "section" && r.storage.section?.toLowerCase() === h,
+  );
+}
+
+/**
  * Whether a declared field is marked machine-local (SC-13) — declaration
  * only today: the store does not split field storage on the mark yet.
  */
@@ -546,6 +567,16 @@ export function validatePack(raw: unknown, path: string): Pack {
   for (const r of pack.records ?? []) {
     if (r.local && (KERNEL_SYNCED_RECORDS as readonly string[]).includes(r.id)) {
       fail(path, `record '${r.id}' is stored on the synced side — it cannot be marked local`);
+    }
+    // TE-0387 / K4 (SC-21): a storage declaration names its where — a
+    // section kind needs the heading, a file kind needs the path template
+    if (r.storage) {
+      if (r.storage.kind === "section" && !r.storage.section) {
+        fail(path, `record '${r.id}' storage kind 'section' needs a section name`);
+      }
+      if (r.storage.kind === "file" && !r.storage.path) {
+        fail(path, `record '${r.id}' storage kind 'file' needs a path template`);
+      }
     }
   }
 

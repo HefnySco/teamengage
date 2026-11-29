@@ -43,6 +43,16 @@ import { FakeClock } from "../../src/core/clock/clock.js";
 import { ConflictError } from "../../src/core/model/errors.js";
 import { REQUIRED_GITATTRIBUTES_LINES } from "../../src/core/files/gitattributes.js";
 import { initCmd } from "../../src/cli/commands/init.js";
+import {
+  readRecords,
+  sectionRecords,
+  recordView,
+  stripTrailer,
+  trailerOf,
+} from "../../src/core/files/records.js";
+import { parseItemFile } from "../../src/core/files/markdown.js";
+import { sectionBody } from "../../src/core/files/source.js";
+import { appendLesson, readLessons } from "../../src/core/files/lessons.js";
 import type { WorkspaceRuntime } from "../../src/daemon/server/context.js";
 
 /**
@@ -609,7 +619,7 @@ describe("SC-11 — synced append-only and regenerated files merge by union", ()
 });
 
 describe("SC-12 — a pack declares its record streams, never the mechanics", () => {
-  it("each pack's records: entries are {id, note} declarations with unique ids", () => {
+  it("each pack's records: entries are {id, storage?, fields?, note} declarations with unique ids", () => {
     for (const name of ["teamengage", "ops"]) {
       const pack = loadPack(
         packCandidates(name).find((p) => p.endsWith(`packs/${name}/pack.yaml`))!,
@@ -618,12 +628,18 @@ describe("SC-12 — a pack declares its record streams, never the mechanics", ()
       const ids = (pack.records ?? []).map((r) => r.id);
       expect(ids.length).toBeGreaterThan(0);
       expect(new Set(ids).size).toBe(ids.length);
-      // a declaration names the stream — id + note, plus the optional SC-13
-      // local mark; it can carry no merge rule or path
+      // a declaration names the stream — id + note, its declared storage
+      // and fields (TE-0387 / K4), plus the optional SC-13 local mark; it
+      // can carry no merge rule or absolute path
       for (const r of pack.records ?? []) {
-        expect(Object.keys(r).sort()).toEqual(
-          r.local === true ? ["id", "local", "note"] : ["id", "note"],
-        );
+        for (const k of Object.keys(r)) {
+          expect(["id", "note", "local", "storage", "fields"]).toContain(k);
+        }
+        if (r.storage) {
+          expect(["section", "file"]).toContain(r.storage.kind);
+          if (r.storage.kind === "section") expect(r.storage.section).toBeTruthy();
+          if (r.storage.kind === "file") expect(r.storage.path).toBeTruthy();
+        }
       }
     }
   });
@@ -900,5 +916,193 @@ describe("SC-17 — an observed value may keep a bounded series", () => {
       existsSync(join(local, "observed", "ws", "mileage", "car.json")),
     ).toBe(true);
     expect(existsSync(join(plans, "observed", "mileage"))).toBe(false);
+  });
+});
+
+describe("SC-18 — a record loads without provenance, never a refusal", () => {
+  it("pre-contract section lines and lesson lines parse with basis unknown", async () => {
+    // an item file whose record sections carry no trailer — what every
+    // plans repo held before the contract
+    writeItem("GL-0060", "done");
+    const p = join(plans, "items", "GL", "GL-0060.md");
+    const text = readFileSync(p, "utf8");
+    const withOld = `${text}
+## Log
+- 2026-10-01T08:00:00Z human approved plan
+- 2026-10-01T08:10:00Z devin@desk#aa01 claimed
+
+## Evidence
+- commit 8881da3
+- tests: npm test — all pass
+
+## Review
+- 2026-10-01T09:00:00Z claude@lap#bb02 ok — looks right
+  findings:
+  1. [report] nothing to add
+`;
+    writeFileSync(p, withOld);
+    const parsed = parseItemFile(withOld, p);
+    const recs = sectionRecords(parsed.sections, "GL-0060");
+    expect(recs.map((r) => r.stream)).toEqual([
+      "log",
+      "log",
+      "evidence",
+      "evidence",
+      "review",
+    ]);
+    for (const r of recs) {
+      expect(r.basis.kind).toBe("unknown");
+      expect(r.body).not.toContain("te:rec");
+    }
+    // the prefix still gives at + actor; the machine reads off the session id
+    expect(recs[0].actor).toEqual({ session: "human", machine: "unknown" });
+    expect(recs[1].actor).toEqual({ session: "devin@desk#aa01", machine: "desk" });
+    expect(recs.at(-1)!.fields.verdict).toBe("ok");
+
+    // an old lesson line — `- <date> <session> — <text>` — loads the same way
+    mkdirSync(join(plans, "lessons"), { recursive: true });
+    writeFileSync(
+      join(plans, "lessons", "old.md"),
+      `# lessons — #old\n\n- 2026-10-02 claude@lap#bb02 — never trust a stale lock\n`,
+    );
+    const lessonRecs = readRecords(
+      "lesson",
+      readFileSync(join(plans, "lessons", "old.md"), "utf8"),
+    );
+    expect(lessonRecs[0].at).toBe("2026-10-02");
+    expect(lessonRecs[0].actor).toEqual({ session: "claude@lap#bb02", machine: "lap" });
+    expect(lessonRecs[0].basis.kind).toBe("unknown");
+    // and the plain readLessons text is unchanged — no trailer to strip
+    expect((await readLessons(plans, "old"))[0]).toBe(
+      "2026-10-02 claude@lap#bb02 — never trust a stale lock",
+    );
+  });
+});
+
+describe("SC-19 — one append path per stream kind", () => {
+  it("a store write to a record section carries the mark; a non-record section stays bare", async () => {
+    // the same writeItemDoc path discriminates by the pack's declared
+    // streams — Evidence is a stream, Notes is not
+    const v = store.idx.get("GL-0001")!.meta.version;
+    await store.annotate("GL-0001", {
+      heading: "Evidence",
+      lines: ["- commit repo@abc1234 the change"],
+      actor: desk,
+      basis: { kind: "record", ref: "verify:GL-0001" },
+    });
+    await store.annotate("GL-0001", {
+      heading: "Notes",
+      lines: ["- a plain note, not a record"],
+      actor: desk,
+    });
+    const itemPath = join(plans, store.idx.get("GL-0001")!.path);
+    const text = readFileSync(itemPath, "utf8");
+    const evLine = sectionBody(text, "Evidence")!
+      .split("\n")
+      .find((l) => l.includes("abc1234"))!;
+    expect(evLine).toContain("<!-- te:rec");
+    expect(trailerOf(evLine)).toMatchObject({
+      session: desk.session,
+      machine: "desk",
+      basis: { kind: "record", ref: "verify:GL-0001" },
+    });
+    const noteLine = sectionBody(text, "Notes")!
+      .split("\n")
+      .find((l) => l.includes("plain note"))!;
+    expect(noteLine).not.toContain("te:rec");
+
+    // a transition's own log line is a record too — the ## Log entry
+    // the hold writes lands through the same append
+    const v2 = store.idx.get("GL-0001")!.meta.version;
+    await store.perform("GL-0001", v2, human, { type: "hold", reason: "sc-19" });
+    const logLine = sectionBody(readFileSync(itemPath, "utf8"), "Log")!
+      .split("\n")
+      .find((l) => l.includes("put on hold"))!;
+    expect(logLine).toContain("<!-- te:rec");
+
+    // the lesson stream goes through appendRecordFile — same mark
+    await appendLesson(plans, "sc19", desk.session, "the append path is one", NOW, {
+      machine: "desk",
+      basis: { kind: "item", ref: "GL-0001" },
+    });
+    const lessonFile = readFileSync(join(plans, "lessons", "sc19.md"), "utf8");
+    expect(lessonFile).toContain(`<!-- te:rec ${NOW} ${desk.session} desk item:GL-0001 -->`);
+    void v;
+  });
+});
+
+describe("SC-20 — one typed read path", () => {
+  it("the read returns kernel records and the readable view never shows a trailer", async () => {
+    // the SC-19 writes above left records on GL-0001 — read them back typed
+    const itemPath = join(plans, store.idx.get("GL-0001")!.path);
+    const recs = sectionRecords(
+      parseItemFile(readFileSync(itemPath, "utf8"), itemPath).sections,
+      "GL-0001",
+    );
+    const ev = recs.find((r) => r.stream === "evidence" && r.body.includes("abc1234"))!;
+    expect(ev.at).not.toBe("unknown");
+    expect(ev.actor).toEqual({ session: desk.session, machine: "desk" });
+    expect(ev.basis).toEqual({ kind: "record", ref: "verify:GL-0001" });
+    expect(ev.fields.commits).toEqual(["abc1234"]);
+    // the hold log line records the writing actor
+    const hold = recs.find((r) => r.stream === "log" && r.body.includes("put on hold"))!;
+    expect(hold.actor).toEqual({ session: "human", machine: "desk" });
+    expect(hold.basis).toEqual({ kind: "item", ref: "GL-0001" });
+
+    // the view form: no comment mark, the hidden provenance rendered
+    const view = recordView("evidence", `- commit repo@abc1234 the change <!-- te:rec ${NOW} ${desk.session} desk record:verify:GL-0001 -->`);
+    expect(view).not.toContain("<!--");
+    expect(view).toContain("by devin@desk#aa01");
+    expect(view).toContain("of verify:GL-0001");
+
+    // brief/history/search never leak the mark: ops.ts reads its sections
+    // through recordView/stripTrailer and history.ts through stripTrailer
+    const opsSrc = readFileSync(join(process.cwd(), "src/daemon/api/ops.ts"), "utf8");
+    expect(opsSrc).toContain("recordView");
+    expect(opsSrc).toContain("stripTrailer");
+    const histSrc = readFileSync(
+      join(process.cwd(), "src/core/index/history.ts"),
+      "utf8",
+    );
+    expect(histSrc).toContain("stripTrailer");
+    // and nothing shows a raw trailer through the read path
+    expect(stripTrailer(`- x <!-- te:rec ${NOW} a b item:GL-0001 -->`)).toBe("- x");
+  });
+});
+
+describe("SC-21 — a record carries its provenance", () => {
+  it("a store write stamps at, actor and basis; a decision keeps them on its frontmatter", async () => {
+    // every annotated record above already proved the trailer — a fresh
+    // one shows `at` is stored too
+    await store.annotate("GL-0001", {
+      heading: "Evidence",
+      lines: ["- verified: parity — passed"],
+      actor: desk,
+      basis: { kind: "record", ref: "verify:GL-0001" },
+    });
+    const itemPath = join(plans, store.idx.get("GL-0001")!.path);
+    const line = sectionBody(readFileSync(itemPath, "utf8"), "Evidence")!
+      .split("\n")
+      .find((l) => l.includes("verified: parity"))!;
+    const t = trailerOf(line)!;
+    expect(t.at).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    expect(t.session).toBe(desk.session);
+    expect(t.machine).toBe("desk");
+    expect(t.basis).toEqual({ kind: "record", ref: "verify:GL-0001" });
+
+    // a decision file carries provenance on its keys, not a trailer
+    const v = store.idx.get("GL-0003")!.meta.version;
+    await store.perform("GL-0003", v, human, {
+      type: "record_decision",
+      decisionId: "D-0009",
+      decisionTitle: "keep the record contract",
+    });
+    const dText = readFileSync(join(plans, "decisions", "D-0009.md"), "utf8");
+    const meta = YAML.parse(dText.split("---")[1]);
+    expect(meta.decided_by).toBe("human");
+    expect(meta.machine).toBe("desk");
+    expect(meta.item).toBe("GL-0003");
+    expect(meta.created).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(dText).not.toContain("te:rec");
   });
 });

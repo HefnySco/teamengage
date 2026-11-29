@@ -131,10 +131,13 @@ Machine-local side — never in the plans repo, so a pull never carries it:
   repo root — existing lines and comments stay, a present line is never
   duplicated — and `te validate` reports one finding per missing line.
 - **SC-12 — a pack declares its record streams, never the mechanics.**
-  `records:` in `pack.yaml` lists `{id, note}` entries — the append-only
-  fact streams a node carries, plus an optional `local` mark (SC-13).
-  Merge rules stay kernel-side (D-0146); the declaration answers "what
-  does a node store", never "how does it merge".
+  `records:` in `pack.yaml` lists `{id, storage, fields, note}` entries —
+  the append-only fact streams a node carries, each with its declared
+  storage (`section` under a `## ` heading, or `file` at a templated
+  path) and the extras `readRecords` lifts into `record.fields`, plus an
+  optional `local` mark (SC-13). Merge rules stay kernel-side (D-0146);
+  the declaration answers "what does a node store and where", never
+  "how does it merge".
 - **SC-13 — a pack may mark a record or field `local`.** `local: true` on
   a `records:` entry declares the stream machine-local — it lives on the
   machine-local side of SC-07 and stays out of the plans repo. The loader
@@ -189,6 +192,40 @@ Machine-local side — never in the plans repo, so a pull never carries it:
   already on disk changes. The series lives inside the same
   file-per-key record, so the single-writer paths of SC-15 and SC-16
   are unchanged and a merge still never meets two writers on one file.
+- **SC-18 — a record loads without provenance, never a refusal.** A
+  record written before the contract carries no provenance mark. The
+  read path parses what the stored text still shows — the `- <at>
+  <actor>` prefix on a log or review line, a lesson's `- <date>
+  <session>` — and answers `unknown` for the fields the text does not
+  carry (basis, machine when the session id does not embed one). A
+  bare line with no readable prefix loads fully `unknown`. Old data
+  needs no migration.
+- **SC-19 — one append path per stream kind.** A record lands in its
+  declared storage only through the kernel append — `appendRecord` for
+  a section stream (log, review, evidence, handoff), `appendRecordFile`
+  for a line-file stream (lesson), the record's frontmatter keys via
+  `provenanceFields` for a file-per-key record (decision). The stored
+  text keeps the stream's layout; provenance rides a `<!-- te:rec <at>
+  <session> <machine> <kind>:<ref> -->` trailer on the record's first
+  line — every `^- ` parser keeps working. No second writer may put a
+  line in a declared stream without the mark.
+- **SC-20 — one typed read path.** `readRecords` (one stream),
+  `sectionRecords` (a node's sections), `recordOfDecision` (a file
+  record) and `recordView` (the readable form) decode stored text into
+  the kernel `Record` — `{id, stream, node, at, actor{session,
+  machine}, basis{kind, ref}, body, fields}`. Brief, search and
+  history read through it: the trailer never reaches a row or a
+  snippet, and provenance the line does not already show renders as
+  ` (by <session>@<machine>, of <ref>)`. One record per top-level
+  `- ` or `### ` line; indented continuations belong to the record
+  above.
+- **SC-21 — a record carries its provenance.** Every new record stores
+  `at`, `actor{session, machine}` and `basis{kind, ref}` — a line
+  record on its trailer, a file record on its frontmatter keys
+  (`created`, `decided_by`, `machine`, `item`). A section-stream
+  record's basis defaults to its node; a write may name a narrower one
+  (`record:verify:<ID>`). `unknown` is the stored value of last
+  resort, never an omitted field.
 
 ## Compatibility with the current `.teamengage` layout
 

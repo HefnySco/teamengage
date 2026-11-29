@@ -17,6 +17,12 @@ import {
   renderChecks,
 } from "../../core/files/markdown.js";
 import {
+  appendRecord,
+  provenanceFields,
+  streamOfSection,
+  type RecordCtx,
+} from "../../core/files/records.js";
+import {
   withTeTag,
   withoutTeTag,
   toSourcePath,
@@ -350,18 +356,29 @@ export class PlansStore {
     }
   }
 
-  /** Write one item file atomically; bumps version and `updated`. */
+  /**
+   * Write one item file atomically; bumps version and `updated`. `recCtx`
+   * carries the write's provenance: every log line and every section write
+   * whose heading is a declared record stream lands through the kernel
+   * append path (TE-0387 / K4) — a record with at/actor/basis, never a
+   * bare line.
+   */
   private async writeItemDoc(
     path: string,
     text: string,
     meta: ItemMeta,
     logLines: string[],
     sectionWrites: Array<{ heading: string; text: string }> = [],
+    recCtx: RecordCtx = {},
   ): Promise<string> {
     const doc = parseItemFile(text, path);
     doc.meta = meta;
-    for (const l of logLines) appendLog(doc, l);
-    for (const s of sectionWrites) appendToSection(doc, s.heading, s.text);
+    for (const l of logLines) appendLog(doc, l, recCtx);
+    for (const s of sectionWrites) {
+      const stream = streamOfSection(s.heading);
+      if (stream) appendRecord(doc, stream.id, s.text, recCtx);
+      else appendToSection(doc, s.heading, s.text);
+    }
     const out = serializeMarkdown(doc);
     await writeFileAtomic(path, out);
     this.onFileWrite?.(path, out);
@@ -473,7 +490,11 @@ export class PlansStore {
       }
 
       const relItem = relative(this.ws.plansDir, absPath);
-      await this.writeItemDoc(absPath, doc.raw.text, newMeta, tr.log, tr.sectionWrites);
+      await this.writeItemDoc(absPath, doc.raw.text, newMeta, tr.log, tr.sectionWrites, {
+        node: id,
+        at: now,
+        actor: { session: actor.session, machine: actor.machine },
+      });
       for (const w of writes) {
         const p = join(this.ws.plansDir, w.rel);
         await writeFileAtomic(p, w.content);
@@ -1101,7 +1122,15 @@ export class PlansStore {
    */
   annotate(
     id: string,
-    opts: { heading: string; lines: string[]; metaPatch?: Record<string, unknown>; log?: string[] },
+    opts: {
+      heading: string;
+      lines: string[];
+      metaPatch?: Record<string, unknown>;
+      log?: string[];
+      /** the writing actor for the record's provenance — defaults to the daemon */
+      actor?: Actor;
+      basis?: RecordCtx["basis"];
+    },
   ): Promise<ItemMeta> {
     return this.enqueue(async () => {
       await this.assertReady();
@@ -1115,9 +1144,20 @@ export class PlansStore {
         version: doc.meta.version + 1,
         updated: this.clock.iso(),
       } as ItemMeta;
-      await this.writeItemDoc(absPath, doc.raw.text, meta, opts.log ?? [], [
-        { heading: opts.heading, text: opts.lines.join("\n") + "\n" },
-      ]);
+      const a = opts.actor;
+      await this.writeItemDoc(
+        absPath,
+        doc.raw.text,
+        meta,
+        opts.log ?? [],
+        [{ heading: opts.heading, text: opts.lines.join("\n") + "\n" }],
+        {
+          node: id,
+          at: meta.updated,
+          actor: { session: a?.session ?? "daemon", machine: a?.machine ?? this.machine },
+          ...(opts.basis ? { basis: opts.basis } : {}),
+        },
+      );
       await this.commitPaths([it.path], `te: ${id} annotated`);
       await this.index.upsertFile(absPath);
       return meta;
@@ -1160,9 +1200,19 @@ export class PlansStore {
         version: doc.meta.version + 1,
         updated: this.clock.iso(),
       } as ItemMeta;
-      await this.writeItemDoc(absPath, doc.raw.text, meta, [], [
-        { heading: "Evidence", text: evidenceLine + "\n" },
-      ]);
+      await this.writeItemDoc(
+        absPath,
+        doc.raw.text,
+        meta,
+        [],
+        [{ heading: "Evidence", text: evidenceLine + "\n" }],
+        {
+          node: id,
+          at: result.at,
+          actor: { session: actor.session, machine: actor.machine },
+          basis: { kind: "record", ref: `verify:${id}` },
+        },
+      );
 
       const ev = await this.events.append({
         ts: this.clock.iso(),
@@ -1216,7 +1266,11 @@ export class PlansStore {
           updated: now,
         } as ItemMeta;
         const lines = Object.entries(patch).map(([k, v]) => `- ${now} human moved ${k} → ${v as string}`);
-        await this.writeItemDoc(absPath, doc.raw.text, meta, lines);
+        await this.writeItemDoc(absPath, doc.raw.text, meta, lines, [], {
+          node: m.id,
+          at: now,
+          actor: { session: "human", machine: this.machine },
+        });
         await this.index.upsertFile(absPath);
         done.push(m.id);
         touched.push(it.path);
@@ -2461,11 +2515,18 @@ function decisionFile(
   const question = q?.text ?? (prev?.question as string | undefined);
   const options = q?.options ?? (prev?.options as string[] | undefined);
   const done = processed ?? (prev?.processed as string | undefined);
+  // a decision is a frontmatter record (TE-0387 / K4): actor, machine and
+  // basis (its item) store in the meta keys, never a trailer
   const meta = {
     id,
     title,
-    item,
-    decided_by: actor.kind === "human" ? "human" : actor.session,
+    ...provenanceFields({
+      stream: "decision",
+      node: item,
+      at: now,
+      actor: { session: actor.kind === "human" ? "human" : actor.session, machine: actor.machine },
+      body: title,
+    }),
     created: prev?.created ?? now.slice(0, 10),
     version: (prev?.version ?? 0) + 1,
     ...(question ? { question } : {}),

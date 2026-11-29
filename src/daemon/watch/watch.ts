@@ -214,7 +214,11 @@ export class PlansWatcher {
         // every bump carries a ## Log line so no version rises silently
         doc.meta.version += 1;
         doc.meta.updated = this.store.clock.iso();
-        appendLog(doc, `- ${doc.meta.updated} human edited the file`);
+        appendLog(doc, `- ${doc.meta.updated} human edited the file`, {
+          node: doc.meta.id,
+          at: doc.meta.updated,
+          actor: { session: "human", machine: this.store.machine },
+        });
         const out = serializeMarkdown(doc);
         await writeFileAtomic(path, out);
         this.markOwnWrite(path, out);

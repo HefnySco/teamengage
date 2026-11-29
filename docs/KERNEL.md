@@ -66,7 +66,10 @@ The guarded folders — code that must stay generic:
   `CONDITIONS`), optional `types` restriction.
 - **`fields`** / **`fields_passthrough`** — the item frontmatter shape;
   unknown keys are preserved, never rejected.
-- **`records`** — the append-only record streams a node carries.
+- **`records`** — the append-only record streams a node carries, each
+  with its `storage` (`section` under a `## ` heading, or `file` at a
+  templated path) and the `fields` the read path lifts into
+  `record.fields` (TE-0387 / K4).
 
 Kernel vocabulary (fixed in `schema.ts`, not pack data): the six phases,
 the actor gates, the named `when` conditions, the derived facets
@@ -112,6 +115,34 @@ One kernel description of who acts on the task bank, in
   flagged-submission check in `claim` (`assertClaimable`), and the state
   machine's `takeover_flagged` / `takeover_dead_holder` conditions all
   call it — one answer for the same holder everywhere.
+
+## The Record contract (TE-0387 / K4)
+
+One kernel shape for every append-only fact a node stores — a log line,
+a review verdict, an evidence line, a handoff, a lesson, a decision —
+in `src/core/model/record.ts`:
+
+- **`Record`** — `{id, stream, node?, at, actor{session, machine},
+  basis{kind, ref}, body, fields}`. `basis` names what the record comes
+  from (`item | commit | discussion | record`, or `unknown` for a
+  pre-contract write). `fields` carries the stream's declared extras —
+  a review's `verdict`, an evidence line's `check`/`passed`/`commits`,
+  a lesson's `domain`.
+- **One append path** — `src/core/files/records.ts`. `appendRecord`
+  writes a section-stream record (`## Log`, `## Review`, `## Evidence`,
+  `## Handoff`), `appendRecordFile` a line-file record (lessons), and a
+  file record (a decision) stores its provenance on the frontmatter
+  keys via `provenanceFields` + `recordOfDecision`. The stored layout
+  never changes: provenance rides a `<!-- te:rec <at> <session>
+  <machine> <kind>:<ref> -->` trailer on the record's first line, so
+  every existing `^- ` parser keeps working.
+- **One typed read** — `readRecords`, `sectionRecords`,
+  `recordOfDecision`, `recordView`. A pre-contract line loads with
+  `basis: unknown`, never a refusal; `recordView` renders the readable
+  form for brief (the trailer never shows; extra provenance renders
+  ` (by <session>@<machine>, of <ref>)`).
+
+The rules live in `docs/STORAGE-CONTRACT.md` as SC-18..21.
 
 ## The storage contract (TE-0282 / C3)
 

@@ -88,6 +88,7 @@ import {
   touchPendingLesson,
   updateLesson,
 } from "../../core/files/lessons.js";
+import { recordView, stripTrailer } from "../../core/files/records.js";
 import { readRepoContext, writeRepoContext } from "../../core/files/repo-context.js";
 import { git, isRepo, revParse, commitFiles as gitCommitFiles } from "../../resources/git/git.js";
 import { validate, type Finding } from "../../core/validate/validate.js";
@@ -634,7 +635,10 @@ export class WorkspaceOps {
     const existing = await readLessons(plansDir, d);
     const at = existing.findIndex((l) => lessonKey(l) === lessonKey(body));
     if (at >= 0) {
-      await updateLesson(plansDir, d, at + 1, session.id, now);
+      await updateLesson(plansDir, d, at + 1, session.id, now, {
+        machine: session.machine,
+        ...(src ? { basis: { kind: "item", ref: src } } : {}),
+      });
       await logLesson();
       return { domain: d, merged: at + 1 };
     }
@@ -687,7 +691,12 @@ export class WorkspaceOps {
         const removed = await removeLesson(plansDir, p.domain, drop);
         if (removed === null) throw new NotFoundError(`no lesson ${drop} for #${p.domain}`);
       }
-      await appendLesson(plansDir, p.domain, p.by, p.text, this.clock.iso());
+      await appendLesson(plansDir, p.domain, p.by, p.text, this.clock.iso(), {
+        machine: this.wsr.store.machine,
+        basis: p.source
+          ? { kind: "item", ref: p.source }
+          : { kind: "record", ref: `pending-lesson:${n}` },
+      });
     }
     const settled = await settlePendingLesson(plansDir, n, verdict);
     return { pending: n, verdict, domain: p.domain, line: settled?.text };
@@ -846,13 +855,17 @@ export class WorkspaceOps {
     const source = await this.source(it);
     const sectionBody = (dep: IndexedItem, name: string) =>
       dep.sections.find((s) => s.heading.toLowerCase() === name.toLowerCase())?.body ?? "";
-    // archiving/starring is bookkeeping, not an outcome — skip those lines
-    const lastLine = (s: string) =>
-      s
-        .trim()
-        .split("\n")
-        .filter((l) => l && !/ (un)?(archived|starred)( \w+)? \(status /.test(l))
-        .at(-1) ?? "";
+    // archiving/starring is bookkeeping, not an outcome — skip those lines;
+    // the record trailer renders as "(by s@m, of ref)" (TE-0387 / K4)
+    const lastLine = (s: string, streamId: string) =>
+      recordView(
+        streamId,
+        s
+          .trim()
+          .split("\n")
+          .filter((l) => l && !/ (un)?(archived|starred)( \w+)? \(status /.test(l))
+          .at(-1) ?? "",
+      );
     const deps = it.meta.depends_on.map((ref) => {
       const parsed = parseItemRef(ref);
       const dep = parsed.workspace ? undefined : this.index.get(parsed.id);
@@ -868,13 +881,13 @@ export class WorkspaceOps {
         key:
           (dep?.meta.unblocks_on ?? (this.wsr.ws.config.review_unblocks ? "review" : "done")) ===
           "done",
-        outcome: dep ? lastLine(sectionBody(dep, "Log")) : "",
-        evidence: dep ? lastLine(sectionBody(dep, "Evidence")) : "",
+        outcome: dep ? lastLine(sectionBody(dep, "Log"), "log") : "",
+        evidence: dep ? lastLine(sectionBody(dep, "Evidence"), "evidence") : "",
         /** provides: lines from all of the dep's ## Evidence (GL-0325) */
         provides: dep
           ? sectionBody(dep, "Evidence")
               .split("\n")
-              .map((l) => /^- provides:\s*(.+)$/.exec(l.trim())?.[1])
+              .map((l) => /^- provides:\s*(.+)$/.exec(stripTrailer(l).trim())?.[1])
               .filter((x): x is string => Boolean(x))
           : [],
       };
@@ -989,13 +1002,18 @@ export class WorkspaceOps {
     const reviewLines = reviewBody.split("\n");
     let lastReview = -1;
     for (const [i, l] of reviewLines.entries()) if (l.startsWith("- ")) lastReview = i;
+    // evidence and the review verdict are record streams — the view shows
+    // who wrote each line and on what basis (TE-0387 / K4)
     const submission =
       it.meta.status === "in_review" || (it.meta.attempts ?? 0) > 0
         ? {
-            evidence: sectionBody(it, "Evidence").trim(),
+            evidence: recordView("evidence", sectionBody(it, "Evidence").trim(), id),
             for_human: sectionBody(it, "For the human").trim(),
             walkthrough: sectionBody(it, "Walkthrough").trim(),
-            latest_review: lastReview < 0 ? "" : reviewLines.slice(lastReview).join("\n"),
+            latest_review:
+              lastReview < 0
+                ? ""
+                : recordView("review", reviewLines.slice(lastReview).join("\n"), id),
           }
         : undefined;
     const listed = new Set(decisions.map((d) => d.meta.id));
@@ -1334,7 +1352,7 @@ export class WorkspaceOps {
             ? true
             : /^(summary|notes|for the human|walkthrough|evidence|review|simple)$/i.test(s.heading),
         )
-        .map((s) => s.body),
+        .map((s) => s.body.split("\n").map(stripTrailer).join("\n")),
     ];
     if (this.wsr.ws.config.mode === "overlay" && it.meta.source) {
       const file = join(this.wsr.ws.root, it.meta.source);
@@ -1633,12 +1651,12 @@ export class WorkspaceOps {
     let lines: string[] = [];
     try {
       const text = readFileSync(join(this.wsr.ws.plansDir, it.path), "utf8");
-      lines = (sectionBody(text, "Evidence") ?? "").split("\n");
+      lines = (sectionBody(text, "Evidence") ?? "").split("\n").map(stripTrailer);
     } catch {
       /* source-doc items keep evidence in the source file — try it */
       try {
         const text = readFileSync(join(this.wsr.ws.root, it.meta.source ?? ""), "utf8");
-        lines = (sectionBody(text, "Evidence") ?? "").split("\n");
+        lines = (sectionBody(text, "Evidence") ?? "").split("\n").map(stripTrailer);
       } catch {
         return [];
       }
@@ -4813,6 +4831,7 @@ export class WorkspaceOps {
           "human",
           `${line} (from ${it.meta.id})`,
           now,
+          { machine: this.wsr.store.machine, basis: { kind: "item", ref: it.meta.id } },
         );
         lessonAppended = true;
         result = `lesson for #${lessonDomain}`;

@@ -583,13 +583,34 @@ const RelationSpec = z.object({
   context: RelationContextSpec.optional(),
 });
 
+/**
+ * Where a record stream is stored (TE-0387 / K4): `section` names the
+ * node body's `## <name>` section that holds the records; `file` names a
+ * path template under the plans dir (`{id}`, `{node}`, `{domain}`,
+ * `{machine}` expand per record) — or, for a `local` stream, under
+ * `~/.teamengage`.
+ */
+export const RecordStorage = z.object({
+  kind: z.enum(["section", "file"]),
+  /** kind: section — the body heading that holds the records */
+  section: z.string().min(1).optional(),
+  /** kind: file — the path template the stream's records live at */
+  path: z.string().min(1).optional(),
+});
+export type RecordStorage = z.infer<typeof RecordStorage>;
+
 const RecordSpec = z.object({
   id: z.string().min(1),
   /** the record lives on the machine-local side of SC-07 — never synced.
    *  validatePack refuses it on a KERNEL_SYNCED_RECORDS id */
   local: z.boolean().optional(),
+  /** the stream's storage — a body section or a file path (SC-21) */
+  storage: RecordStorage.optional(),
+  /** the stream's declared extras a record's `fields` map may carry */
+  fields: z.array(z.string().min(1)).optional(),
   note: z.string().optional(),
 });
+export type PackRecord = z.infer<typeof RecordSpec>;
 
 /**
  * A glossary entry (TE-0367): one tool word the UI and `te` show, with

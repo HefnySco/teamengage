@@ -8,6 +8,7 @@
 import type { IndexedItem } from "./index.js";
 import type { Status } from "../model/index.js";
 import { covers, type Touch } from "./overlap.js";
+import { stripTrailer } from "../files/records.js";
 
 export interface HistoryRow {
   id: string;
@@ -27,8 +28,13 @@ export interface HistoryQuery {
   limit?: number;
 }
 
+// record trailers (TE-0387 / K4) never reach the row — they are provenance,
+// not content
 const section = (it: IndexedItem, name: string) =>
-  it.sections.find((s) => s.heading.toLowerCase() === name.toLowerCase())?.body ?? "";
+  (it.sections.find((s) => s.heading.toLowerCase() === name.toLowerCase())?.body ?? "")
+    .split("\n")
+    .map(stripTrailer)
+    .join("\n");
 
 /**
  * `repo@sha` (+ extra `+ sha`) pairs from an item's `## Evidence` — one entry

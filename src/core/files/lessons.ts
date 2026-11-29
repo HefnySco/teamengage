@@ -1,6 +1,8 @@
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
 import { normalizeDomain } from "../domains/domains.js";
+import { appendRecordFile, stripTrailer, trailerOf } from "./records.js";
+import type { RecordBasisKind } from "../model/record.js";
 
 /**
  * Shared lessons per domain (GL-0322). One markdown list per domain at
@@ -23,30 +25,49 @@ export async function readLessons(plansDir: string, domain: string): Promise<str
     return text
       .split("\n")
       .filter((l) => l.startsWith(MARK))
-      .map((l) => l.slice(MARK.length).trim());
+      .map((l) => stripTrailer(l.slice(MARK.length)).trim());
   } catch {
     return [];
   }
 }
 
-/** Append one `- <date> <session> — <text>` line; creates file + dir as needed. */
+/** A lesson line's provenance — the machine and the basis it was learned on. */
+export interface LessonProvenance {
+  machine?: string;
+  basis?: { kind: RecordBasisKind; ref?: string };
+}
+
+/**
+ * Append one `- <date> <session> — <text>` line; creates file + dir as
+ * needed. A lesson is a record (TE-0387 / K4): the line lands through the
+ * kernel append path with its actor and basis on the trailer.
+ */
 export async function appendLesson(
   plansDir: string,
   domain: string,
   session: string,
   text: string,
   now: string,
+  prov: LessonProvenance = {},
 ): Promise<void> {
   const file = fileFor(plansDir, domain);
   await fs.mkdir(join(plansDir, "lessons"), { recursive: true });
-  const line = `${MARK}${now.slice(0, 10)} ${session} — ${text.trim().replace(/\s*\n\s*/g, " ")}`;
   let head = "";
+  let stored = "";
   try {
-    await fs.access(file);
+    stored = await fs.readFile(file, "utf8");
   } catch {
     head = `# lessons — #${normalizeDomain(domain)}\n\n`;
   }
-  await fs.appendFile(file, `${head}${line}\n`);
+  const out = appendRecordFile("lesson", stored, {
+    stream: "lesson",
+    at: now,
+    actor: { session, machine: prov.machine ?? "unknown" },
+    basis: prov.basis,
+    body: text,
+    fields: { domain: normalizeDomain(domain) },
+  });
+  await fs.writeFile(file, head + out);
 }
 
 /**
@@ -69,7 +90,7 @@ export async function removeLesson(
   let seen = 0;
   const idx = lines.findIndex((l) => l.startsWith(MARK) && ++seen === n);
   if (idx < 0) return null;
-  const removed = lines[idx].slice(MARK.length).trim();
+  const removed = stripTrailer(lines[idx].slice(MARK.length)).trim();
   lines.splice(idx, 1);
   await fs.writeFile(file, lines.join("\n"));
   return removed;
@@ -86,6 +107,7 @@ export async function updateLesson(
   n: number,
   session: string,
   now: string,
+  prov: LessonProvenance = {},
 ): Promise<boolean> {
   const file = fileFor(plansDir, domain);
   let text: string;
@@ -98,10 +120,23 @@ export async function updateLesson(
   let seen = 0;
   const idx = lines.findIndex((l) => l.startsWith(MARK) && ++seen === n);
   if (idx < 0) return false;
-  const body = lines[idx].slice(MARK.length);
+  // keep the old basis when the refresh does not name one
+  const kept = trailerOf(lines[idx])?.basis;
+  const prevBasis =
+    kept && kept.kind !== "unknown"
+      ? (kept as { kind: RecordBasisKind; ref?: string })
+      : undefined;
+  const body = stripTrailer(lines[idx].slice(MARK.length));
   // keep the lesson text after the last " — " (the date + session prefix)
   const lessonText = body.includes(" — ") ? body.slice(body.lastIndexOf(" — ") + 3) : body;
-  lines[idx] = `${MARK}${now.slice(0, 10)} ${session} — ${lessonText.trim()}`;
+  lines[idx] = appendRecordFile("lesson", "", {
+    stream: "lesson",
+    at: now,
+    actor: { session, machine: prov.machine ?? "unknown" },
+    basis: prov.basis ?? prevBasis,
+    body: lessonText,
+    fields: { domain: normalizeDomain(domain) },
+  }).trimEnd();
   await fs.writeFile(file, lines.join("\n"));
   return true;
 }
@@ -112,7 +147,7 @@ export async function updateLesson(
  * normalize equal are the same lesson.
  */
 export function lessonKey(line: string): string {
-  const body = line.trim().replace(/^[-*]\s*/, "");
+  const body = stripTrailer(line).trim().replace(/^[-*]\s*/, "");
   const text = body.includes(" — ") ? body.slice(body.lastIndexOf(" — ") + 3) : body;
   return text.trim().toLowerCase().replace(/\s+/g, " ");
 }

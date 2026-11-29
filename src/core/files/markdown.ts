@@ -2,6 +2,7 @@ import YAML from "yaml";
 import { ParseError, ConflictMarkersError } from "../model/errors.js";
 import { ItemMeta, Check, type Artifact, type Section, PACK, relationFields } from "../model/index.js";
 import { normalizeDomains } from "../domains/domains.js";
+import { appendRecord, type RecordCtx } from "./records.js";
 import { z, type ZodTypeAny } from "zod";
 
 export interface ParsedFile<T> {
@@ -275,13 +276,11 @@ export function appendToSection<T>(doc: ParsedFile<T>, heading: string, text: st
   s.body += text.endsWith("\n") ? text : text + "\n";
 }
 
-/** Append a line at the end of `## Log` (creates the section if missing). */
-export function appendLog<T>(doc: ParsedFile<T>, line: string): void {
-  const s = doc.sections.find((x) => x.heading.toLowerCase() === "log");
-  if (!s) {
-    doc.sections.push({ heading: "Log", body: `${line}\n` });
-    return;
-  }
-  if (!s.body.endsWith("\n") && s.body.length > 0) s.body += "\n";
-  s.body += `${line}\n`;
+/**
+ * Append a line at the end of `## Log` (creates the section if missing) —
+ * a `log` record through the kernel append path (TE-0387 / K4): the line
+ * keeps its layout and gains the provenance trailer.
+ */
+export function appendLog<T>(doc: ParsedFile<T>, line: string, ctx?: RecordCtx): void {
+  appendRecord(doc, "log", line, ctx ?? {});
 }
