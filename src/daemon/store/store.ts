@@ -857,7 +857,7 @@ export class PlansStore {
    * dead session id and every log/ask/submit returns FORBIDDEN. Serialized
    * and committed like any other claim mutation.
    */
-  rebindClaims(claims: Claim[], holder: string): Promise<Claim[]> {
+  rebindClaims(claims: Claim[], holder: string, model?: string): Promise<Claim[]> {
     return this.enqueue(async () => {
       await this.assertReady();
       const rebound: Claim[] = [];
@@ -870,7 +870,12 @@ export class PlansStore {
         // TE-0206: adoption rebinds the holder only — it must not refresh
         // last_seen, or dead claims would look freshly worked and block
         // dispatch capacity
-        const next = { ...c, holder };
+        const next: Claim = { ...c, holder };
+        // TE-0346: the declared model is the adopter's — a stale one would
+        // let the in-review sweep read the submitter's claim as foreign.
+        // No model means the sweep assumes the claim is the submitter's.
+        if (model === undefined) delete next.model;
+        else next.model = model;
         const rel = join("claims", `${c.item}.yaml`);
         const abs = join(this.ws.plansDir, rel);
         const yaml = claimToYaml(next);

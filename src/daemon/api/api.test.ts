@@ -1534,6 +1534,49 @@ describe("auto_release_after", () => {
       delete wsr.ws.config.auto_release_after;
     }
   });
+
+  it("TE-0346: an adopted claim carries the adopter's model — the in-review sweep keeps the submitter's claim", async () => {
+    const { FakeClock } = await import("../../core/clock/clock.js");
+    const wsr = ctx.workspaces.get("ws")!;
+    const store = wsr.store;
+    const clock = new FakeClock("2026-11-29T00:00:00Z");
+    const sessions = new SessionRegistry("test", undefined, clock);
+    const ops = new WorkspaceOps(wsr, sessions, undefined, undefined, clock);
+    const human = { kind: "human" as const, session: "human", machine: "test" };
+    const { ids } = await store.createItems([{ type: "task", title: "adopted work" }], human);
+    const [item] = ids;
+    await ops.approve(item);
+    // session A claims under model-x and dies
+    const a = sessions.hello("coder", { model: "model-x" });
+    await ops.claim(item, a);
+    sessions.disconnect(a.id);
+    // a new session of the same agent name under model-y adopts the claim
+    const { session: b, resume } = await ops.hello(
+      "coder",
+      undefined,
+      undefined,
+      undefined,
+      "model-y",
+      item,
+    );
+    expect(resume.map((c) => c.item)).toEqual([item]);
+    // the rebound claim declares the adopter's model, not the dead session's
+    expect(store.idx.claims.get(item)?.model).toBe("model-y");
+    await ops.submit(item, b, { what: "task done", how: "ran the steps" });
+    sessions.disconnect(b.id);
+    wsr.ws.config.auto_release_after = "2h";
+    try {
+      clock.advance(2 * 60 * 60_000 + 1);
+      // claim.model (model-y) matches submitted_model — the submitter's
+      // claim is not a dead foreign one, so the sweep leaves it alone
+      expect(ops.autoReleaseDue()).toEqual([]);
+      expect(await ops.autoRelease()).toEqual([]);
+      expect(store.idx.claims.get(item)?.holder).toBe(b.id);
+      expect(store.idx.get(item)!.meta.status).toBe("in_review");
+    } finally {
+      delete wsr.ws.config.auto_release_after;
+    }
+  });
 });
 
 describe("batch actions", () => {

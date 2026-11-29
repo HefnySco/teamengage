@@ -1,5 +1,6 @@
 import { daemonApi } from "../client.js";
 import { historyLine, type HistoryRow } from "../../core/index/history.js";
+import { heldDetailLines } from "../../daemon/sync/sync.js";
 
 /** Read commands (CL-0001): ls, show, graph, validate, status, inbox. */
 
@@ -455,11 +456,7 @@ export async function statusCmd(args: string[], home?: string): Promise<number> 
   for (const l of h.lines) process.stdout.write(`${l}\n`);
   // TE-0346: --held expands the per-machine count lines into one line per claim
   if (flag(args, "--held")) {
-    for (const c of h.foreign ?? []) {
-      process.stdout.write(
-        `held on ${c.machine}: ${c.item} by ${c.holder} since ${c.claimed_at}${c.conflicted ? " (conflicted)" : ""}\n`,
-      );
-    }
+    for (const l of heldDetailLines(h.foreign ?? [])) process.stdout.write(`${l}\n`);
   }
   return 0;
 }

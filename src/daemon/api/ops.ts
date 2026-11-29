@@ -313,7 +313,7 @@ export class WorkspaceOps {
         )
       : [];
     const resumable = dead.filter((c) => !prior.includes(c));
-    const resume = await this.store.rebindClaims(prior, session.id);
+    const resume = await this.store.rebindClaims(prior, session.id, session.model);
     if (dispatch) this.sessions.markDispatchMinted(session.id);
     return { session, resume, resumable };
   }

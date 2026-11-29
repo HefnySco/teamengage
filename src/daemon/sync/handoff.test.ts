@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import { PlansStore } from "../store/store.js";
 import { resolveWorkspace } from "../../core/config/config.js";
 import type { WorkspaceRuntime } from "../server/context.js";
-import { handoffStatus, handoffLines } from "./sync.js";
+import { handoffStatus, handoffLines, heldDetailLines } from "./sync.js";
 import { claimToYaml } from "../../core/claims/claims.js";
 
 /**
@@ -100,6 +100,10 @@ describe("handoffStatus", () => {
     expect(lines).toContain("2 uncommitted file(s)");
     // TE-0346: foreign claims print as one count per machine
     expect(lines).toContain("held on laptop: 1 claim(s) — te status --held lists the ids");
+    // TE-0346: `te status --held` expands the count into one line per claim
+    expect(heldDetailLines(h.foreign)).toEqual([
+      "held on laptop: GL-0001 by gemini-cli@laptop#77b0 since 2026-10-09T08:00:00Z",
+    ]);
   });
 
   it("offline: last-known state, flagged", async () => {

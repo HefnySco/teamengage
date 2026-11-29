@@ -375,6 +375,16 @@ export function handoffLines(h: Handoff): string[] {
   return lines;
 }
 
+/** TE-0346: `te status --held` — the count's expansion, one line per foreign claim. */
+export function heldDetailLines(
+  foreign: Array<Pick<Claim, "item" | "holder" | "machine" | "claimed_at"> & { conflicted?: boolean }>,
+): string[] {
+  return foreign.map(
+    (c) =>
+      `held on ${c.machine}: ${c.item} by ${c.holder} since ${c.claimed_at}${c.conflicted ? " (conflicted)" : ""}`,
+  );
+}
+
 export interface SyncStatus {
   repo: { remote: boolean; ahead: number; behind: number; upstream?: string };
   /** claims made locally since the last plans-repo push. */
