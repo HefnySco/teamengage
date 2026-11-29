@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo } from "preact/hooks";
-import { html, api, post, useApi, nav, ItemActions, ItemKindIcon } from "./app.js";
-import { toast, confirmDialog } from "./dialogs.js";
+import { html, api, post, useApi, nav, ItemActions, ItemKindIcon, StarBtn, TrashIcon } from "./app.js";
+import { toast, confirmDialog, promptDialog } from "./dialogs.js";
 import { markdownToHtml } from "./markdown.js";
 
 /**
@@ -297,7 +297,7 @@ const CaptureForm = ({ projects, onSaved }) => {
 
 // ---- the list ----------------------------------------------------------------
 const DiscussionsList = ({ onSaved }) => {
-  const { data } = useApi("/api/items?type=discussion");
+  const { data, reload } = useApi("/api/items?type=discussion");
   const { data: ws } = useApi("/api/workspace");
   const [q, setQ] = useState("");
   const [capturing, setCapturing] = useState(false);
@@ -323,6 +323,19 @@ const DiscussionsList = ({ onSaved }) => {
     .filter((i) => words.every((w) => `${i.id} ${i.title}`.toLowerCase().includes(w)))
     .sort((a, b) => (b.updated ?? b.created ?? "").localeCompare(a.updated ?? a.created ?? ""));
   const projects = (ws?.projects ?? []).map((p) => p.name);
+  // same flow as the detail bar's delete slot, minus the file path the
+  // row does not know — confirm, optional reason, then reload the list
+  const remove = async (i) => {
+    if (!(await confirmDialog(`delete ${i.id}?`, "Its tracking and history entry go away. The DISC file stays as plain Markdown.", { ok: "delete", danger: true }))) return;
+    const reason = await promptDialog("delete reason", { label: "reason (optional)" });
+    if (reason === null) return;
+    try {
+      await post(`/api/items/${i.id}/delete`, { reason });
+      reload();
+    } catch (e) {
+      toast(e.message);
+    }
+  };
   return html`
     <div>
       <div class="d-flex align-items-center gap-3 mb-3 flex-wrap">
@@ -340,12 +353,18 @@ const DiscussionsList = ({ onSaved }) => {
         <div key=${i.id} class="d-flex align-items-center gap-2 py-1 border-bottom flex-wrap disc-row"
           style=${{ cursor: "pointer" }} onClick=${() => nav(`discussions/${i.id}`)}>
           <${ItemKindIcon} i=${i} /><span class="id text-nowrap">${i.id}</span>
+          <${StarBtn} i=${i} reload=${reload} />
           <${StateChip} st=${i.idea_state} />
           <span class="fw-semibold">${i.title}</span>
           ${(parts[i.id] ?? []).map((p) => html`<span key=${p} class="badge text-bg-light">${p}</span>`)}
           <span class="ms-auto d-flex align-items-center gap-3 small text-secondary">
             <span title="items that name this discussion in relates">${(i.idea_refs ?? []).length} related</span>
             <span>${(i.updated ?? i.created ?? "").slice(0, 10)}</span>
+            <button class="icon-btn text-danger" title="delete — remove tracking, keep the DISC file"
+              onClick=${(e) => {
+                e.stopPropagation(); // don't open the discussion
+                remove(i);
+              }}><${TrashIcon} /></button>
           </span>
         </div>`)}
       </div>

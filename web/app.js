@@ -311,7 +311,7 @@ const GraphIcon = () => html`
     <path d="M4.9 4.6 11.3 7.5M4.9 11.4l6.4-2.9" stroke="currentColor" stroke-width="1.1" fill="none"/>
     <circle cx="3.5" cy="3.5" r="2.2"/><circle cx="13" cy="8" r="2.2"/><circle cx="3.5" cy="12.5" r="2.2"/>
   </svg>`;
-const TrashIcon = () => html`
+export const TrashIcon = () => html`
   <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
     <path d="M5.5 5.5A.5.5 0 0 1 6 6v6a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5m2.5 0a.5.5 0 0 1 .5.5v6a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5m3 .5a.5.5 0 0 0-1 0v6a.5.5 0 0 0 1 0z"/>
     <path d="M14.5 3a1 1 0 0 1-1 1H13v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V4h-.5a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1H6a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1h3.5a1 1 0 0 1 1 1zM4.118 4 4 4.059V13a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V4.059L11.882 4zM2.5 3h11V2h-11z"/>
@@ -337,7 +337,7 @@ const toggleStar = async (i, reload) => {
   reload?.();
 };
 // always rendered — the empty star holds the slot so rows stay aligned
-const StarBtn = ({ i, reload }) => html`
+export const StarBtn = ({ i, reload }) => html`
   <button class="icon-btn ${i.star_color ? `on ${STAR_TEXT[i.star_color]}` : ""}"
     title=${i.star_color ? `starred ${i.star_color} — click to flip, ends on unstar` : "star — bookmark this task"}
     onClick=${(e) => {
@@ -4380,8 +4380,10 @@ const ActBtn = ({ variant = "outline-secondary", title, disabled, onClick, child
 // click opens and extra body fields. A refused entry draws only when its hint
 // says `refused`, disabled with the kernel's reason — the bar holds no status
 // tests. Star and delete stay named slots: the star picker is a control, not a
-// call; delete is not a pack action. `mode` picks the discuss/work wording for
-// file names and the star/graph slots (sources never show them).
+// call; delete is not a pack action. The star slot draws when the kernel
+// admits star/unstar for the item — the pack scopes starability per type.
+// `mode` picks the discuss/work wording for file names and the graph slot
+// (sources never show it).
 // filePath is the item's task/DISC file (worded into the delete confirm);
 // onDeleted is where to nav after delete (default: the board).
 const UI_ICONS = {
@@ -4439,6 +4441,11 @@ export const ItemActions = ({ mode, it, act, actions, filePath, onDeleted, revie
       toast(e.message);
     }
   };
+  // starability is a kernel answer, not a UI mode rule: the star/unstar rows
+  // carry no ui hint but they are in the actions list — scoped per type by the
+  // pack's transition table. The slot draws when either call is admitted, so
+  // a type the pack scopes away from star loses the slot with no UI change.
+  const starable = (actions ?? []).some((a) => (a.action === "star" || a.action === "unstar") && a.ok);
   return html`<div class="d-flex gap-2 ms-auto flex-nowrap flex-shrink-0">
     ${actionControls(actions, reviewRunning).map(({ a, h }, i) => {
       const Icon = UI_ICONS[h.icon] ?? FlagIcon;
@@ -4446,7 +4453,7 @@ export const ItemActions = ({ mode, it, act, actions, filePath, onDeleted, revie
         title=${a.ok ? (h.label ?? a.action) : `${h.label ?? a.action} — ${a.reason}`}
         onClick=${() => fire(a, h)}><${Icon} /></${ActBtn}>`;
     })}
-    ${work && html`<${ActBtn} title=${it.meta.star_color ? `starred ${it.meta.star_color} — click to flip, ends on unstar` : "star — bookmark this task"}
+    ${starable && html`<${ActBtn} title=${it.meta.star_color ? `starred ${it.meta.star_color} — click to flip, ends on unstar` : "star — bookmark this item"}
       onClick=${() => { const next = nextStarColor(it.meta.star_color); act(next ? "star" : "unstar", next ? { color: next } : undefined); }}>
       <span class=${STAR_TEXT[it.meta.star_color] ?? ""}><${StarIcon} filled=${Boolean(it.meta.star_color)} /></span>
     </${ActBtn}>`}
