@@ -14,6 +14,7 @@ import { resolveWorkspace } from "../../core/config/config.js";
 import type { DaemonCtx } from "../server/context.js";
 import { SessionRegistry } from "../sessions/sessions.js";
 import { EventBus } from "./events.js";
+import * as webPack from "../../../web/pack.js";
 
 let home: string;
 let daemon: DaemonHandle;
@@ -578,5 +579,92 @@ describe("web view wiring (TE-0266)", () => {
     expect(calls.size).toBeGreaterThan(30);
     const unrouted = [...calls].map(norm).filter((p) => ![...registered].some((r) => match(p, r)));
     expect(unrouted).toEqual([]);
+  });
+});
+
+// TE-0394 / K6: GET /api/pack — the route the web labels itself from.
+// The workspace's own pack file (plansDir/packs/<name>/pack.yaml) adds one
+// status the shipped pack does not have; the route must serve it and the
+// web's pack store must draw it — board column, label and badge class —
+// with no web code change.
+describe("pack UI API (TE-0394)", () => {
+  let home3: string;
+  let daemon3: DaemonHandle;
+  const cookie = () => ({ cookie: `te_token=${daemon3.token}` });
+
+  beforeAll(async () => {
+    home3 = mkdtempSync(join(tmpdir(), "te-ui-pack-"));
+    const root = join(home3, "ws2");
+    const plans = join(root, ".teamengage");
+    mkdirSync(join(plans, "items", "W2"), { recursive: true });
+    mkdirSync(join(plans, "packs", "teamengage"), { recursive: true });
+    writeFileSync(join(plans, "workspace.yaml"), `name: ws2\nprefix: W2\npacks: [teamengage]\n`);
+    const shipped = YAML.parse(
+      readFileSync(
+        join(dirname(fileURLToPath(import.meta.url)), "..", "..", "packs", "teamengage", "pack.yaml"),
+        "utf8",
+      ),
+    );
+    shipped.statuses.push({ id: "triaged", phase: "ready", display: { label: "triaged!", color: "info" } });
+    shipped.turn.agent.push("triaged");
+    writeFileSync(join(plans, "packs", "teamengage", "pack.yaml"), YAML.stringify(shipped));
+    for (const a of [
+      ["init", "-b", "main"],
+      ["config", "user.email", "t@t"],
+      ["config", "user.name", "t"],
+      ["add", "-A"],
+      ["commit", "-m", "init"],
+    ]) {
+      execFileSync("git", a, { cwd: plans });
+    }
+    const ws = resolveWorkspace(root, { home: home3 });
+    const store = new PlansStore(ws, "test");
+    await store.init();
+    const ctx: DaemonCtx = {
+      home: home3,
+      machine: "test",
+      workspaces: new Map([["ws2", { ws, store }]] as never),
+      sessions: new SessionRegistry("test"),
+      bus: new EventBus(),
+    };
+    daemon3 = await startDaemon({ home: home3, register: (app) => { registerUiRoutes(app); registerApiRoutes(app, ctx); } });
+  }, 30_000);
+
+  afterAll(async () => {
+    await daemon3.close();
+    rmSync(home3, { recursive: true, force: true });
+  });
+
+  it("serves the loaded packs' display vocabulary — a pack's added status included", async () => {
+    const res = await fetch(`${daemon3.url}/api/pack`, { headers: cookie() });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.primary).toBe("teamengage");
+    const te = body.packs.teamengage;
+    expect(te.statuses.find((s: { id: string }) => s.id === "done")).toMatchObject({
+      phase: "done",
+      terminal: true,
+      display: { color: "success" },
+    });
+    expect(te.types.find((t: { id: string }) => t.id === "epic").display.kind).toBe("plan");
+    expect(te.transitions.length).toBeGreaterThan(0);
+    expect(te.transitions.some((t: { ui?: unknown }) => t.ui)).toBe(true);
+    expect(te.relations.length).toBeGreaterThan(0);
+    expect(te.ui.action_groups).toEqual(["triage", "dispatch", "review", "claim", "life", "danger", "restore", "file"]);
+    expect(body.kernel.finding_states).toEqual(["done", "skipped"]);
+    // the status the workspace pack added arrives with its label+colour
+    expect(te.statuses.find((s: { id: string }) => s.id === "triaged")).toMatchObject({
+      phase: "ready",
+      display: { label: "triaged!", color: "info" },
+    });
+    // and the web's pack store draws it — a board column with the pack's
+    // own label and badge class, no web code change
+    webPack.setPackData(body);
+    expect(webPack.statuses()).toContain("triaged");
+    expect(webPack.statusLabel("triaged")).toBe("triaged!");
+    expect(webPack.statusBadge("triaged")).toBe("text-bg-info");
+    expect(webPack.phaseOf("triaged")).toBe("ready");
+    expect(webPack.actionGroups()).toContain("dispatch");
+    expect(webPack.typeKind("epic")).toBe("plan");
   });
 });

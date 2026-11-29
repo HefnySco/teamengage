@@ -14,11 +14,16 @@ import YAML from "yaml";
  *
  * TE-0390 (K6): the whole core now scans — every src/core folder except
  * ops (the ops pack's own surface, K9) plus the loose .ts files at the
- * core root. web/app.js still labels itself from the pack's vocabulary —
- * it is listed in docs/KERNEL.md, not scanned here.
+ * core root.
+ *
+ * TE-0394 (K6): the web surfaces joined the scan — every top-level
+ * web/*.js (web/dist is generated, never scanned). The web reads its pack
+ * vocabulary from GET /api/pack; the only ALLOW entry under web/ is
+ * ops-floor.js (K9 — the ops pack's own surface).
  */
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const WEB_ROOT = join(ROOT, "..", "web");
 
 // every src/core folder — the ops pack's own surface (core/ops) stays out
 const SCAN_DIRS = readdirSync(join(ROOT, "core"), { withFileTypes: true })
@@ -29,6 +34,12 @@ const SCAN_DIRS = readdirSync(join(ROOT, "core"), { withFileTypes: true })
 const SCAN_FILES = readdirSync(join(ROOT, "core"), { withFileTypes: true })
   .filter((e) => e.isFile() && e.name.endsWith(".ts") && !e.name.endsWith(".test.ts"))
   .map((e) => join("core", e.name));
+
+// TE-0394 (K6): the web surfaces — top-level web/*.js only (dist is the
+// esbuild output, not a surface)
+const SCAN_WEB = readdirSync(WEB_ROOT, { withFileTypes: true })
+  .filter((e) => e.isFile() && e.name.endsWith(".js"))
+  .map((e) => join(WEB_ROOT, e.name));
 
 /**
  * Known residual surfaces — each entry is documented in docs/KERNEL.md
@@ -68,6 +79,10 @@ const ALLOW: Record<string, Set<string>> = {
   // record streams the kernel stores synced (TE-0305) — "review" shares
   // a pack type's spelling
   "src/core/pack/schema.ts": new Set(["draft", "ready", "in_progress", "in_review", "done", "review"]),
+  // K9 (TE-0394): the ops floor is the ops pack's own surface — its
+  // "review" marks read the dispatch wire's reviewer mode, a wire value
+  // ops-floor owns, not the teamengage pack's type
+  "web/ops-floor.js": new Set(["review"]),
 };
 
 /** `.ts` files, tests excluded. */
@@ -82,7 +97,14 @@ function sources(): string[] {
   };
   for (const d of SCAN_DIRS) walk(join(ROOT, d));
   for (const f of SCAN_FILES) out.push(join(ROOT, f));
+  for (const f of SCAN_WEB) out.push(f);
   return out;
+}
+
+/** the path the ALLOW map keys — web/ files sit one level above src/ */
+function relName(file: string): string {
+  const rel = relative(ROOT, file).replace(/\\/g, "/");
+  return rel.startsWith("../web/") ? rel.slice(3) : "src/" + rel;
 }
 
 /** Every literal the guard scans for, read from every shipped pack. */
@@ -150,7 +172,7 @@ describe("kernel guard (TE-0272): no pack literal outside comments", () => {
   it("finds no pack type/status/relation literal in kernel sources", () => {
     const hits: string[] = [];
     for (const file of files) {
-      const rel = ("src/" + relative(ROOT, file)).replace(/\\/g, "/");
+      const rel = relName(file);
       const text = stripComments(readFileSync(file, "utf8"));
       const allowed = ALLOW[rel] ?? new Set<string>();
       for (const lit of literals) {
@@ -189,7 +211,7 @@ import "../../packs/teamengage/side.js";
   it("finds no packs/ import under the kernel folders", () => {
     const hits: string[] = [];
     for (const file of files) {
-      const rel = ("src/" + relative(ROOT, file)).replace(/\\/g, "/");
+      const rel = relName(file);
       if (IMPORT_ALLOW.has(rel)) continue;
       for (const spec of packImports(stripComments(readFileSync(file, "utf8")))) {
         hits.push(`${rel} imports '${spec}'`);

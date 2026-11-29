@@ -259,6 +259,25 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
     }
   });
 
+  // TE-0394 / K6: the workspace's loaded packs — the display vocabulary
+  // (labels, colours, icons, phases, ordered action groups, transition ui
+  // hints) the web reads from this route instead of hard-coding them
+  app.get("/api/pack", async (req, reply) => {
+    try {
+      const q = req.query as { ws?: string };
+      const ops = opsFor(ctx, q.ws);
+      const { primary, packs } = loadWorkspacePacks(ops.wsr.ws.plansDir);
+      const out: Record<string, unknown> = {};
+      for (const [name, pack] of packs) {
+        const { statusIds: _statusIds, terminal: _terminal, ...spec } = pack;
+        out[name] = spec;
+      }
+      return { primary, packs: out, kernel: { finding_states: ["done", "skipped"] } };
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+
   app.get("/api/items/:id", async (req, reply) => {
     try {
       const { id } = IdParam.parse(req.params);

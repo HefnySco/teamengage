@@ -20,26 +20,26 @@ phases: [draft, ready, in_progress, done, closed]
 statuses:
   # a job before `te ops start` is outside the system — draft is the
   # virtual entry the start action consumes; it is never stored
-  - {id: draft,     phase: draft}
+  - {id: draft,     phase: draft,       display: {color: secondary}}
   # a step queued at its turn — part of the system, not started (step)
-  - {id: pending,   phase: ready}
+  - {id: pending,   phase: ready,       display: {color: secondary, icon: "·"}}
   # job or step mid-flight (job, step)
-  - {id: running,   phase: in_progress}
+  - {id: running,   phase: in_progress, display: {color: warning, icon: "▸"}}
   # a job parked on an agent or gate step — an actor's move (job)
-  - {id: waiting,   phase: in_progress, flag: awaiting}
+  - {id: waiting,   phase: in_progress, flag: awaiting, display: {color: info}}
   # job or step failed — live, parked for resume/abort; a failed job
   # still holds its target, so the flag is pauses, not awaiting (job, step)
-  - {id: failed,    phase: in_progress, flag: pauses}
+  - {id: failed,    phase: in_progress, flag: pauses,   display: {color: danger, icon: "✗"}}
   # step done ok; job done ok — two end states on done (SE-0073 allows a
   # phase to hold more than one named state)
-  - {id: passed,    phase: done, terminal: true}   # step
-  - {id: succeeded, phase: done, terminal: true}   # job
+  - {id: passed,    phase: done, terminal: true, display: {color: success, icon: "✓"}}   # step
+  - {id: succeeded, phase: done, terminal: true, display: {color: success}}   # job
   # a step with on_fail: stop ended the job — "checked, nothing to do" (job)
-  - {id: stopped,   phase: done, terminal: true}
+  - {id: stopped,   phase: done, terminal: true, display: {color: secondary}}
   # a step skipped with a reason — abandoned before it ran (step)
-  - {id: skipped,   phase: closed, terminal: true, closed_as: dropped}
+  - {id: skipped,   phase: closed, terminal: true, closed_as: dropped, display: {color: secondary, icon: "—"}}
   # a live job killed by an actor (job)
-  - {id: aborted,   phase: closed, terminal: true, closed_as: dropped}
+  - {id: aborted,   phase: closed, terminal: true, closed_as: dropped, display: {color: dark}}
 
 # Whose move it is. waiting sits with the human only as the common case —
 # at an agent step it is the agent's move (the gate reads the cursor

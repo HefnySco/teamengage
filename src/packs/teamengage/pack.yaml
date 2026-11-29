@@ -20,14 +20,14 @@ phases: [draft, ready, in_progress, in_review, done, closed]
 # pauses its subtree); waiting = awaiting (an open question, the human's
 # turn). Flags on the phase, not phases themselves.
 statuses:
-  - {id: draft,       phase: draft}
-  - {id: ready,       phase: ready}
-  - {id: hold,        phase: ready,       flag: pauses}
-  - {id: in_progress, phase: in_progress}
-  - {id: waiting,     phase: in_progress, flag: awaiting}
-  - {id: in_review,   phase: in_review}
-  - {id: done,        phase: done,   terminal: true}
-  - {id: dropped,     phase: closed, terminal: true, closed_as: dropped}
+  - {id: draft,       phase: draft,       display: {color: secondary}}
+  - {id: ready,       phase: ready,       display: {color: primary}}
+  - {id: hold,        phase: ready,       flag: pauses,   display: {color: hold}}
+  - {id: in_progress, phase: in_progress, display: {color: warning}}
+  - {id: waiting,     phase: in_progress, flag: awaiting, display: {color: info}}
+  - {id: in_review,   phase: in_review,   display: {color: review}}
+  - {id: done,        phase: done,   terminal: true,      display: {color: success}}
+  - {id: dropped,     phase: closed, terminal: true, closed_as: dropped, display: {color: danger}}
 
 # Whose move it is — derived from the status (turnOf in item.ts). The
 # terminal statuses read "agent" only because the rule has no third value;
@@ -64,7 +64,7 @@ capabilities: [planner, coder, reviewer, ops]
 # base set.
 types:
   - id: epic
-    display: {kind: plan}
+    display: {kind: plan, label: plan, color: primary}
     claimable: false
     container: true
     note: "epics are plans — claim their tasks"
@@ -76,7 +76,7 @@ types:
     fields: [id, type, title, status, project, domains, targets, depends_on, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, uses]
     required: [id, type, title, status, version, created]
   - id: bug
-    display: {kind: bug}
+    display: {kind: bug, color: danger}
     claimable: true
     problem: true
     fields: [id, type, title, status, project, domains, targets, depends_on, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, uses]
@@ -97,7 +97,7 @@ types:
     fields: [id, type, title, status, project, domains, targets, depends_on, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, uses]
     required: [id, type, title, status, version, created]
   - id: idea
-    display: {kind: idea}
+    display: {kind: idea, color: warning}
     claimable: false
     source: true
     statuses: [ready, done, dropped]
@@ -106,13 +106,13 @@ types:
     fields: [id, type, title, status, project, domains, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, unblocks_on, archived, archived_at, finished_at, tier, dispatch_blocked, dispatch_push, authored_tier, drop_request, star_color, starred, starred_at]
     required: [id, type, title, status, version, created]
   - id: feature
-    display: {kind: feature}
+    display: {kind: feature, color: success}
     claimable: false
     note: "features are deliveries — claim their plans' tasks"
     fields: [id, type, title, status, project, domains, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, unblocks_on, archived, archived_at, finished_at, tier, dispatch_blocked, dispatch_push, authored_tier, vetted_by, drop_request, star_color, starred, starred_at]
     required: [id, type, title, status, version, created]
   - id: discussion
-    display: {kind: discuss}
+    display: {kind: discuss, color: info}
     claimable: false
     source: true
     statuses: [ready, done, dropped]
@@ -319,7 +319,7 @@ transitions:
   # TE-0278: ui statuses/claimed scope the levers — a claimed ready item or
   # a pushed draft admits the call but draws no button.
   - {action: dispatch_push,     from: [in_review],            by: human_or_daemon, when: [unreviewed], ui:
-      {types: {not: [discussion]}, name: review, label: "dispatch review — queue it for a one-shot review pick; the spawned review session clears the flag", icon: robot, group: dispatch, variant: outline-secondary}}
+      {types: {not: [discussion]}, name: dispatch_review, label: "dispatch review — queue it for a one-shot review pick; the spawned review session clears the flag", icon: robot, group: dispatch, variant: outline-secondary}}
   - {action: dispatch_push,     from: non_terminal,           by: human_or_daemon, ui:
       {types: {not: [discussion]}, statuses: [ready], claimed: false, label: "push to dispatch — queue it for the dispatcher; a work pick admits it past the filter, a claim clears the flag", icon: robot, group: dispatch, variant: outline-secondary}}
   - {action: dispatch_unpush,   from: any,                    by: human_or_daemon, when: [dispatch_pushed], ui:
@@ -541,3 +541,9 @@ glossary:
   - {word: artifacts,   text: "The artifacts page lists files attached to items."}
   - {word: glossary,    text: "The glossary page explains each tool word that the UI shows."}
   - {word: advice,      text: "The advice page lists the agent's recommendations — apply a group with one click."}
+
+# TE-0394 / K6 (gap 2): the action bar's clusters in bar order — every
+# transition's ui.group names one; the list owns the ordering the web
+# used to hard-code.
+ui:
+  action_groups: [triage, dispatch, review, claim, life, danger, restore, file]

@@ -67,7 +67,8 @@ describe("actionControls — grouping and suppression (TE-0278)", () => {
       },
       { action: "x", ok: true, ui: [{ label: "no group" }] },
     ];
-    const got = actionControls(actions).map(({ a, h }) => `${a.action}/${h.label}`);
+    // the group order comes from the pack's ui.action_groups (/api/pack)
+    const got = actionControls(actions, false, ["triage", "dispatch", "review", "claim", "life", "danger", "restore", "file"]).map(({ a, h }) => `${a.action}/${h.label}`);
     expect(got).toEqual([
       "approve_plan/approve",
       "reject/reject",
@@ -79,7 +80,7 @@ describe("actionControls — grouping and suppression (TE-0278)", () => {
 
   it("hides the named review control while a review pick runs", () => {
     const actions = [
-      { action: "dispatch_push", ok: true, ui: [{ name: "review", group: "dispatch" }] },
+      { action: "dispatch_push", ok: true, ui: [{ name: "dispatch_review", group: "dispatch" }] },
       { action: "drop", ok: true, ui: [{ group: "danger" }] },
     ];
     expect(actionControls(actions, true).map(({ a }) => a.action)).toEqual(["drop"]);
@@ -92,9 +93,9 @@ describe("actionControls — grouping and suppression (TE-0278)", () => {
 
 describe("the dispatch lever comes from the actions list (TE-0277/TE-0278)", () => {
   it("an unreviewed in_review item draws the review control", () => {
-    expect(leverOf(meta("in_review"))).toBe("review");
+    expect(leverOf(meta("in_review"))).toBe("dispatch_review");
     // a submitter's claim on the item does not hide it
-    expect(leverOf(meta("in_review"), claimOf())).toBe("review");
+    expect(leverOf(meta("in_review"), claimOf())).toBe("dispatch_review");
   });
 
   it("the control is hidden once a review session runs for the item", () => {

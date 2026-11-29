@@ -70,6 +70,12 @@ The guarded folders — code that must stay generic:
   with its `storage` (`section` under a `## ` heading, or `file` at a
   templated path) and the `fields` the read path lifts into
   `record.fields` (TE-0387 / K4).
+- **`import`** — the importer's vocabulary (TE-0393 / K6): `prefix_type`
+  maps a filename's CAPS prefix to a declared type (`MEGAPLAN` → epic),
+  `status_word` maps a folder word to a declared status
+  (`on_hold` → the pauses status), `default_type`/`default_status` name
+  the type and status a file lands on when no key matches. Every value
+  must name a declared type or status.
 
 Kernel vocabulary (fixed in `schema.ts`, not pack data): the six phases,
 the actor gates, the named `when` conditions, the derived facets
@@ -577,6 +583,9 @@ comment. Removing one should remove its `ALLOW` entry too.
 | `src/core/index/history.ts` | `"done"`, `"dropped"` | The `found_here` roll-up still compares stored statuses — should read `pack.terminal`. |
 | `src/core/index/search.ts` | `"discussion"` | The search-result kind names the pack's source type. |
 | `src/core/pack/schema.ts` | the five phase names | `KERNEL_PHASES` — the kernel's own lifecycle vocabulary; the pack's status ids share the spellings. |
+| `web/ops-floor.js` | `"review"` | The ops floor's page still names ops-pack vocabulary — the K9 surface; `web/` joined the guard's scan in TE-0394. |
+| `src/cli/commands/machines.ts` | `"job"`, `"env"` | The machines/env command is the ops pack's own surface — the trans-entry kind and the `te env` command word are ops vocabulary (K9); `src/cli/` joined the guard's scan in TE-0393. |
+| `src/cli/commands/ops.ts` | the job exec states | The ops command is the ops pack's own surface — `"waiting"`, `"paused"`, `"refused"`, `"succeeded"`, `"stopped"`, `"failed"` are job-state spellings (K9). |
 
 Outside the guarded folders the split has not happened yet — these still
 name pack vocabulary by design and join the scan as the cut widens. The
@@ -585,8 +594,18 @@ full file-by-file list with classes lives in `docs/KERNEL-SURFACES.md`
 
 - `src/core/ops/` — the ops pack's own surface (K9): the only core
   folder outside the scan since TE-0390 widened the guard to the rest,
-- `src/daemon/`, `src/cli/`, `src/agent/`, `src/mcp/` — routes, command
-  tables and dispatch still name statuses, types and actions directly,
-- `web/app.js` — the UI still labels itself from pack vocabulary
-  (strategy-engage labels its UI from `GET /api/pack`; that port has not
-  happened here).
+- `src/daemon/`, `src/agent/`, `src/mcp/` — routes and dispatch still
+  name statuses, types and actions directly,
+- `src/cli/` — reads the pack since TE-0393: statuses come off their
+  kernel phase or flag, action ids off the transition that lands on the
+  status, relation fields off the relation's property and the
+  `unblocks_on`/`feature` words off field enums and the delivers edge —
+  all derived once in `src/cli/pack.ts`. The importer's
+  filename-prefix/folder-word maps moved into the pack's `import:`
+  block. The guard scans `src/cli/`; only the two ops command files keep
+  `ALLOW` entries until K9,
+- `web/` — labelled itself from `GET /api/pack` since TE-0394 (status
+  and type display data plus the ordered action groups live in the
+  pack's `ui` block; the web reads them through `web/pack.js`). The
+  guard scans `web/*.js`; only `web/ops-floor.js` keeps an `ALLOW`
+  entry until K9.

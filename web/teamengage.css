@@ -169,10 +169,11 @@
 .domain-chip {
   transition: opacity 0.15s;
 }
-.domain-chip.active {
+/* "active" is a pack status name (TE-0394) — the filtered chip wears .on */
+.domain-chip.on {
   font-weight: 700;
 }
-*:has(> .domain-chip.active) > .domain-chip:not(.active) {
+*:has(> .domain-chip.on) > .domain-chip:not(.on) {
   opacity: 0.45;
 }
 .domain-chip.suggested {
@@ -231,6 +232,14 @@
 }
 #nav::-webkit-scrollbar {
   display: none;
+}
+/* "active" is a pack status name (TE-0394) — the current tab wears .on,
+ * the same look bootstrap gives nav-underline's .nav-link.active */
+#nav a.on,
+#nav-more-btn.on {
+  font-weight: 700;
+  color: var(--bs-nav-underline-link-active-color);
+  border-bottom-color: currentcolor;
 }
 /* inbox count (faint number) and sync badge (warning) sit after the label */
 #nav a[data-count]:not([data-count=""])::after {
@@ -2099,7 +2108,7 @@ details.of-diag > summary:hover { color: var(--bs-body-color); }
 
 /* the test deployment's banner — a hazard strip above every view */
 #te-env-banner {
-  margin: -1rem -1.5rem .75rem; /* cancel #app's px-4 py-3 so it spans the view */
+  margin: -1rem -1.5rem .75rem; /* cancel #te-app's px-4 py-3 so it spans the view */
   padding: .3rem .75rem;
   background: repeating-linear-gradient(45deg, var(--bs-warning) 0 14px, #553c00 14px 28px);
   color: #f7c948;

@@ -4,6 +4,7 @@ import { markdownToHtml, inlineMarkdown, notesSection } from "./markdown.js";
 import { Discussions } from "./discussions.js";
 import { derive, dispatchMood, feed, isReviewerSession, sessionKind, seatMood, seatReviewing, verdictMarks } from "./ops-floor.js";
 import { actionControls } from "./item-actions.js";
+import * as pack from "./pack.js";
 import { adviceGroups, batchBody, defaultChecked, lastRunAt, staleRun } from "./advice.js";
 import { confirmDialog, promptDialog, toast, DialogHost } from "./dialogs.js";
 import { h, render } from "preact";
@@ -31,7 +32,7 @@ const authBanner = () => {
   d.id = "te-auth-banner";
   d.className = "alert alert-danger py-2 small";
   d.textContent = "session expired — the daemon has a different token; reopen the UI with `te ui`";
-  document.getElementById("app")?.prepend(d);
+  document.getElementById("te-app")?.prepend(d);
 };
 export const api = async (path, init) => {
   const res = await fetch(path, {
@@ -104,17 +105,9 @@ if (eventBus && navigator.locks) {
   openSocket();
 }
 
-const STATUSES = ["draft", "ready", "hold", "in_progress", "waiting", "in_review", "done", "dropped"];
-const ST_BADGE = {
-  draft: "text-bg-secondary",
-  ready: "text-bg-primary",
-  hold: "badge-hold",
-  in_progress: "text-bg-warning",
-  waiting: "text-bg-info",
-  in_review: "badge-review",
-  done: "text-bg-success",
-  dropped: "text-bg-danger",
-};
+// TE-0394 / K6: the lifecycle's statuses, labels and badge classes come
+// from GET /api/pack — pack.statuses(), pack.statusLabel(), pack.statusBadge().
+// No local copy: a status the pack adds renders on the board untouched.
 const ago = (ts) => {
   const s = Math.max(0, (Date.now() - Date.parse(ts)) / 1000);
   if (s < 60) return `${s | 0}s`;
@@ -150,7 +143,7 @@ const isStuck = (i, ctx = {}) =>
     !doneish(i.status) &&
       !i.archived &&
       ((ctx.maxAttempts !== undefined && (i.attempts ?? 0) >= ctx.maxAttempts) ||
-        i.status === "hold" ||
+        pack.flagOf(i.status) === "pauses" ||
         (i.claim && staleClaimMs(i.claim, ctx.staleMs ?? STALE_MS))),
   );
 // domain colours, fetched once and refreshed on change (chips everywhere use them)
@@ -213,8 +206,48 @@ function useGlossary() {
   return rows;
 }
 
+// TE-0394 / K6 — GET /api/pack: the workspace's display vocabulary —
+// labels, colour tokens, icons, phases and the action bar's group order.
+// A module store like the glossary; refreshed on each socket resync.
+const refreshPack = () =>
+  api("/api/pack")
+    .then((r) => pack.setPackData(r))
+    .catch(() => {});
+refreshPack();
+onEvent((m) => {
+  if (m.kind === "socket_sync") refreshPack();
+});
+// the id maps call sites destructure — S.done, T.epic, OS.failed —
+// rebuilt with each pack load so member access stays unquoted and the
+// kernel guard finds no quoted pack literal in web/*.js
+let S = {}, T = {}, A = {}, PH = {}, FS = {}, OS = {}, OT = {}, OR = {}, UB = {};
+const refreshPackIds = () => {
+  S = pack.primaryIds("statuses");
+  T = pack.primaryIds("types");
+  A = pack.actionIds();
+  PH = pack.phaseMap();
+  FS = pack.findingIds();
+  OS = pack.idsOf("ops", "statuses");
+  OT = pack.idsOf("ops", "types");
+  OR = pack.idsOf("ops", "relations");
+  UB = pack.fieldIds("unblocks_on");
+};
+pack.onPack(refreshPackIds);
+refreshPackIds();
+const problemTypeId = () => pack.types().find((t) => pack.typeFlag(t, "problem"));
+// the pack's problem rule: a problem type, or a domain named after one
+const isProblemMeta = (type, domains) => pack.typeFlag(type, "problem") || (domains ?? []).includes(problemTypeId());
+const opsStatuses = () => (pack.packOf("ops")?.statuses ?? []).map((s) => s.id);
+// live ops jobs = every ops status on the in_progress phase
+const opsLive = () => opsStatuses().filter((s) => pack.phaseOf(s) === PH.in_progress);
+function usePack() {
+  const [v, setV] = useState(0);
+  useEffect(() => pack.onPack(() => setV((x) => x + 1)), []);
+  return v;
+}
+
 const DomainChip = ({ d, onClick, onRemove, active }) => html`
-  <span class="badge domain-chip ${active ? "active" : ""}" style=${{ background: domainColors[d] ?? fallbackColor(d) }}
+  <span class="badge domain-chip ${active ? "on" : ""}" style=${{ background: domainColors[d] ?? fallbackColor(d) }}
     title=${onClick ? `filter by #${d}` : `#${d}`}
     onClick=${onClick ? (e) => { e.stopPropagation(); onClick(d); } : undefined}>
     #${d}${onRemove && html`<span class="ms-1 chip-x" title="remove" onClick=${(e) => { e.stopPropagation(); onRemove(d); }}>×</span>`}
@@ -222,7 +255,7 @@ const DomainChip = ({ d, onClick, onRemove, active }) => html`
 const DomainChips = ({ ds, onClick, active }) =>
   (ds ?? []).length ? html`<span class="d-inline-flex flex-wrap gap-1">${ds.map((d) => html`<${DomainChip} key=${d} d=${d} onClick=${onClick} active=${active === d} />`)}</span>` : null;
 
-const Badge = ({ s }) => html`<span class="badge ${ST_BADGE[s] ?? "text-bg-secondary"}" title=${glossText(s)}>${s}</span>`;
+const Badge = ({ s }) => html`<span class="badge ${pack.statusBadge(s)}" title=${glossText(s)}>${pack.statusLabel(s)}</span>`;
 
 // item tier flag — light/standard/heavy = the minimum agent level that may
 // claim it; a one-letter chip so a full ready column still scans
@@ -248,19 +281,19 @@ const FEATURE_PART_CHIP = { active: "ps-active", ready: "ps-ready", draft: "ps-d
 // clicking opens the plan's dependency graph
 // ---- idea state — the API serves idea_state/idea_progress on idea rows (the canonical index
 // rule); the local copy below only fills in for daemons too old to serve them
-const IDEA_STATES = ["draft", "ready", "done", "dropped"];
+const ideaStates = () => pack.ideaStates();
 const IDEA_STATE_CLS = { draft: "ps-draft", ready: "ps-decomposing", done: "ps-done", dropped: "ps-dropped" };
 const servedIdea = (i) => (i.idea_state ? { state: i.idea_state, done: i.idea_progress?.done ?? 0, total: i.idea_progress?.total ?? 0 } : undefined);
 // statuses: the idea's own status plus the status of every item that
 // references it (dropped referrers do not count)
 const ideaStateOf = (status, statuses) => {
-  const live = statuses.filter((st) => st !== "dropped");
-  const done = live.filter((st) => st === "done").length;
+  const live = statuses.filter((st) => !pack.phaseIs(st, PH.closed));
+  const done = live.filter((st) => pack.phaseIs(st, PH.done)).length;
   const total = live.length;
-  let state = "ready";
-  if (status === "dropped") state = "dropped";
-  else if (status === "draft") state = "draft";
-  else if (status === "done" || (total > 0 && done === total)) state = "done";
+  let state = S.ready;
+  if (pack.phaseIs(status, PH.closed)) state = S.dropped;
+  else if (pack.phaseIs(status, PH.draft)) state = S.draft;
+  else if (pack.phaseIs(status, PH.done) || (total > 0 && done === total)) state = S.done;
   return { state, done, total };
 };
 const IdeaChip = ({ st }) => {
@@ -420,7 +453,7 @@ const toggleDispatchFilter = async (i, dispatch, reload) => {
 // rendered on ready/in_review cards only — anything else is outside the
 // states the dispatcher can pick from the board
 const DispatchFilterBtn = ({ i, dispatch, reload }) => {
-  if (i.status !== "ready" && i.status !== "in_review") return null;
+  if (![PH.ready, PH.in_review].includes(pack.phaseOf(i.status))) return null;
   const on = dispatch ? filterHasId(dispatch.filter ?? "", i.id) : false;
   return html`<button class="icon-btn ${on ? "on text-primary" : ""}"
     title=${on
@@ -498,14 +531,10 @@ const FlagIcon = () => glyph([
 const itemKind = (i) => {
   const meta = i?.meta ?? i ?? {};
   const t = meta.type;
-  if (t === "epic") return "plan";
-  if (t === "discussion") return "discuss";
-  if (t === "idea") return "idea";
-  if (t === "feature") return "feature";
-  // a bug-type item or a task tagged #bug — the same rule the graph
+  // a problem-type item or a task tagged #bug — the same rule the graph
   // renderer uses (src/core/mermaid/mermaid.ts itemKind)
-  if (t === "bug" || (meta.domains ?? []).includes("bug")) return "bug";
-  return "task";
+  if (isProblemMeta(t, meta.domains)) return pack.typeKind(problemTypeId());
+  return pack.typeKind(t) ?? pack.typeKind(T.task);
 };
 const BUG_PATHS = [
   "M4.355.522a.5.5 0 0 1 .623.333l.291.956A4.992 4.992 0 0 1 8 1c1.007 0 1.946.298 2.731.811l.29-.956a.5.5 0 0 1 .957.29l-.41 1.352A4.985 4.985 0 0 1 13 6h.5a.5.5 0 0 0 .5-.5V5a.5.5 0 0 1 1 0v.5A1.5 1.5 0 0 1 13.5 7H13v1h1.5a.5.5 0 0 1 0 1H13v1h.5a1.5 1.5 0 0 1 1.5 1.5v.5a.5.5 0 1 1-1 0v-.5a.5.5 0 0 0-.5-.5H13a5 5 0 0 1-10 0h-.5a.5.5 0 0 0-.5.5v.5a.5.5 0 1 1-1 0v-.5A1.5 1.5 0 0 1 2.5 10H3V9H1.5a.5.5 0 0 1 0-1H3V7h-.5A1.5 1.5 0 0 1 1 5.5V5a.5.5 0 0 1 1 0v.5a.5.5 0 0 0 .5.5H3c0-1.364.547-2.601 1.432-3.503l-.41-1.352a.5.5 0 0 1 .333-.623zM4 7v4a4 4 0 0 0 3.5 3.97V7H4zm4.5 0v7.97A4 4 0 0 0 12 11V7H8.5zM12 6a3.988 3.988 0 0 0-1.334-2.982A3.983 3.983 0 0 0 8 2a3.983 3.983 0 0 0-2.667 1.018A3.988 3.988 0 0 0 4 6h8z",
@@ -552,16 +581,17 @@ const KIND_MARK_SVG = {
   "🐞": svgMark(BUG_PATHS),
 };
 const KIND_ICON = { bug: BugIcon, task: DocIcon, plan: PlanIcon, idea: BulbIcon, discuss: ChatIcon, feature: StarsIcon };
-const KIND_TITLE = { bug: "bug — a task tagged #bug", task: "task", plan: "plan — an epic with parts", idea: "idea — a source document", discuss: "discussion — a saved chat", feature: "feature — a delivery grouping" };
-// the icon's kind word → the glossary entry that explains it (plan/discuss
-// are the UI's names for the epic/discussion node types)
-const KIND_GLOSS = { plan: "epic", discuss: "discussion" };
-const KIND_CLS = { bug: "text-danger", plan: "text-primary", idea: "text-warning", discuss: "text-info", feature: "text-success" };
 export const ItemKindIcon = ({ i }) => {
   const k = itemKind(i);
   const Ico = KIND_ICON[k] ?? DocIcon;
-  const tip = [KIND_TITLE[k] ?? k, glossText(KIND_GLOSS[k] ?? k)].filter(Boolean).join("\n");
-  return html`<span class="kind-ico flex-shrink-0 ${KIND_CLS[k] ?? "text-secondary"}" title=${tip}><${Ico} /></span>`;
+  // the pack's display data: label + note + glossary text, the kind's own
+  // colour token for the icon tint
+  const tip = [
+    isProblemMeta(i?.type, i?.domains) ? `${pack.typeLabel(i?.type)} tagged #${problemTypeId()}` : pack.typeLabel(i?.type),
+    pack.typeOf(i?.type)?.note,
+    glossText(i?.type),
+  ].filter(Boolean).join("\n");
+  return html`<span class="kind-ico flex-shrink-0 ${pack.typeTint(pack.typeForKind(k))}" title=${tip}><${Ico} /></span>`;
 };
 // search field with a × clear button inside (the native type=search one is webkit-only)
 // onEscape may return true to keep the query (e.g. it dismissed a dropdown instead)
@@ -751,12 +781,12 @@ const QuestionRow = ({ q, item, onOpen, onAnswer }) => {
         ${item && html`<${ItemKindIcon} i=${item} />`}<a class="item id" onClick=${() => onOpen(q.id)}>${q.id}</a>
         ${item?.star_color && html`<span class="${STAR_TEXT[item.star_color]}" title="starred ${item.star_color}"><${StarIcon} filled /></span>`}
       </span>
-      <${InboxStatus} s="waiting" />
+      <${InboxStatus} s=${S.waiting} />
       <span class="t text-secondary" title=${q.question?.text}>${(q.question?.text ?? item?.title ?? "").replace(/\s+/g, " ")}</span>
       <${DomainTags} ds=${item?.domains} />
       ${ageCell(item)}
       <span class="acts">
-        <button class="btn btn-sm py-0 ${open ? "btn-outline-secondary" : "btn-primary"}" disabled=${item && ["done", "dropped"].includes(item.status)} title=${item && ["done", "dropped"].includes(item.status) ? "a closed item's question is part of the record" : ""} onClick=${() => setOpen(!open)}>${open ? "close" : "answer"}</button>
+        <button class="btn btn-sm py-0 ${open ? "btn-outline-secondary" : "btn-primary"}" disabled=${item && pack.isTerminal(item.status)} title=${item && pack.isTerminal(item.status) ? "a closed item's question is part of the record" : ""} onClick=${() => setOpen(!open)}>${open ? "close" : "answer"}</button>
       </span>
       ${open && html`
         <div class="triage-detail">
@@ -1709,8 +1739,8 @@ const canonicalFilter = (raw) => {
 // suggestion rows for the filter box, driven by the token being typed —
 // mirrors the selector grammar: -exclusions, #domains, plan:/in: subtrees,
 // :status suffixes and plain task ids
-const DISPATCH_STATUS_SUG = [
-  ["ready", "work picks"],
+const dispatchStatusSug = () => [
+  [S.ready, "work picks"],
   ["inreview", "review + fix picks"],
   ["inprogress", "resume + takeover picks"],
 ];
@@ -1726,7 +1756,7 @@ const filterSug = (q, tasks, plans) => {
   const statusSug = () => {
     const idx = body.lastIndexOf(":");
     const w = body.slice(idx + 1).toLowerCase();
-    const items = DISPATCH_STATUS_SUG.filter(([s]) => s.startsWith(w)).map(([s, d]) => ({
+    const items = dispatchStatusSug().filter(([s]) => s.startsWith(w)).map(([s, d]) => ({
       insert: `${neg}${body.slice(0, idx)}:${s}`,
       body: html`<b>:${s}</b> <span class="text-secondary">${d}</span>`,
     }));
@@ -2056,10 +2086,10 @@ const Team = () => {
   // filter suggestions — the pool is what the selector can reach: task-type
   // items for ids/domains, epics+features for plan: subtrees
   const tasks = (items ?? []).filter(
-    (i) => !i.archived && !["epic", "idea", "discussion", "feature"].includes(i.type),
+    (i) => !i.archived && (pack.typeFlag(i.type, "claimable") || pack.typeFlag(i.type, "reusable")),
   );
   const plans = (items ?? []).filter(
-    (i) => !i.archived && (i.type === "epic" || i.type === "feature"),
+    (i) => !i.archived && (pack.typeFlag(i.type, "container") || pack.kindIs(i.type, T.feature)),
   );
   const { def: sugDef, tok: filterTok } = filterSug(filterText, tasks, plans);
   const sug = sugFocus && !sugOff ? sugDef : null;
@@ -2342,7 +2372,7 @@ const Inbox = ({ onOpen }) => {
   const adviceGroupsN = adviceGroups(adviceData).length;
   const knownIds = new Set((all ?? []).map((i) => i.id));
   const plansN = (all ?? []).filter(
-    (i) => i.type === "epic" && !i.archived && i.plan_state === "in_progress" && !(i.parent && knownIds.has(i.parent)),
+    (i) => pack.typeFlag(i.type, "container") && !i.archived && i.plan_state === S.in_progress && !(i.parent && knownIds.has(i.parent)),
   ).length;
   const shown = Object.values(view).reduce((n, a) => n + a.length, 0);
   // every item the inbox lists, deduped — the pool the search filters and the
@@ -2427,7 +2457,7 @@ const Inbox = ({ onOpen }) => {
           return html`<${QuestionRow} key=${x.id} q=${x} item=${byId[x.id]} onOpen=${onOpen}
             onAnswer=${(text) => act(x.id, "answer", { text })} />`;
         return html`<${CardRow} key=${x.id} card=${card} item=${byId[x.id]} onOpen=${onOpen} act=${act}
-          status=${html`<${InboxStatus} s="waiting" />`}
+          status=${html`<${InboxStatus} s=${S.waiting} />`}
           detail=${html`
             ${byId[x.id]?.title && html`<div class="small text-secondary mb-1">${byId[x.id].title}</div>`}
             <div class="my-2 md-view" dangerouslySetInnerHTML=${{ __html: markdownToHtml(x.question?.text ?? "") }} />
@@ -2441,7 +2471,7 @@ const Inbox = ({ onOpen }) => {
       rows: view.peer_questions.map((x) =>
         itemRow(
           x.id,
-          html`<${InboxStatus} s="in_progress" />`,
+          html`<${InboxStatus} s=${S.in_progress} />`,
           html` <span class="text-secondary">· ${x.question.text} — asked by <b class=${whoCls(x.question.asked_by)}>${x.question.asked_by}</b> ${ago(x.question.asked_at)} ago — a peer answers, or it comes to you</span>`,
           "",
         ),
@@ -2475,17 +2505,17 @@ const Inbox = ({ onOpen }) => {
           }}>accept</button>
           <button class="btn btn-sm py-0 text-danger" onClick=${() => askThen(id, "reject", "reject reason")}>reject</button>
           <button class="btn btn-sm py-0 text-danger" title="reject & release — frees the claim → ready for another agent (the branch is kept)" onClick=${() => askThen(id, "reject", "reject reason", { release: true })}>reject+release</button>`;
-        const card = cardOf("review", id);
+        const card = cardOf(T.review, id);
         if (!card)
           return itemRow(
             id,
-            html`<span class="d-inline-flex align-items-center gap-2"><${InboxStatus} s="in_review" />${aiMark(id)}</span>`,
+            html`<span class="d-inline-flex align-items-center gap-2"><${InboxStatus} s=${S.in_review} />${aiMark(id)}</span>`,
             claimNote(id),
             acts,
           );
         const r = byId[id]?.ai_review;
         return html`<${CardRow} key=${id} card=${card} item=${byId[id]} onOpen=${onOpen} act=${act}
-          status=${html`<span class="d-inline-flex align-items-center gap-2"><${InboxStatus} s="in_review" />${aiMark(id)}</span>`}
+          status=${html`<span class="d-inline-flex align-items-center gap-2"><${InboxStatus} s=${S.in_review} />${aiMark(id)}</span>`}
           detail=${html`
             <div class="small text-secondary mb-1">${title(id) || "—"}${claimNote(id)}</div>
             ${r && html`<div class="small">AI review: <b>${r.verdict}</b> — <b class=${whoCls(r.reviewed_by)}>${r.reviewed_by}</b>${r.needs_human ? " — needs your call" : ""}${r.summary ? html` · ${r.summary}` : ""}${r.note ? html` · ${r.note}` : ""}</div>`}`}
@@ -2525,7 +2555,7 @@ const Inbox = ({ onOpen }) => {
       rows: (view.promotions ?? []).map((x) =>
         itemRow(
           x.id,
-          html`<${InboxStatus} s="ready" />`,
+          html`<${InboxStatus} s=${S.ready} />`,
           html` <span class="text-secondary">· ${x.to === "lesson" ? `lesson for #${x.domain}` : "decision"} — "${x.line.length > 80 ? `${x.line.slice(0, 80)}…` : x.line}" — promoted by <b class=${whoCls(x.by)}>${x.by}</b> ${ago(x.at)} ago</span>`,
           html`<button class="btn btn-sm py-0 btn-primary" title=${x.to === "lesson" ? `write it into lessons/${x.domain}.md — the line names the discussion` : "create the decision record — it names the discussion"} onClick=${async () => {
             if (await confirmDialog(`approve promotion #${x.n} on ${x.id}?`, `"${x.line}" → ${x.to === "lesson" ? `a lesson for #${x.domain}` : "a decision record"}`, { ok: "approve" })) {
@@ -2544,7 +2574,7 @@ const Inbox = ({ onOpen }) => {
         (view.pending_lessons ?? []).map((x) =>
           html`<div class="triage-li" key=${"lesson-" + x.n}>
             <span class="id-cell d-flex align-items-center gap-1">${x.source ? html`<a class="item id" onClick=${() => onOpen(x.source)}>${x.source}</a>` : html`<span class="item id text-secondary">#${x.domain}</span>`}</span>
-            <${InboxStatus} s="ready" />
+            <${InboxStatus} s=${S.ready} />
             <span class="t" title=${x.text}>${x.text.length > 120 ? `${x.text.slice(0, 120)}…` : x.text}
               <span class="text-secondary"> · lesson — offered by <b class=${whoCls(x.by)}>${x.by}</b> ${ago(x.at)} ago</span></span>
             <${DomainTags} ds=${[x.domain]} />
@@ -2610,11 +2640,11 @@ const Inbox = ({ onOpen }) => {
         const acts = html`<button class="btn btn-sm py-0 btn-primary" onClick=${() => act(id, "approve")}>approve</button>
           <button class="btn btn-sm py-0 text-secondary" onClick=${() => act(id, "complete", { note: "already done" })}>done</button>
           <button class="btn btn-sm py-0 text-danger" onClick=${() => askThen(id, "drop", "drop reason")}>drop</button>`;
-        const card = cardOf("draft", id);
+        const card = cardOf(S.draft, id);
         if (!card)
-          return itemRow(id, html`<${InboxStatus} s="draft" />`, claimNote(id), acts);
+          return itemRow(id, html`<${InboxStatus} s=${S.draft} />`, claimNote(id), acts);
         return html`<${CardRow} key=${id} card=${card} item=${byId[id]} onOpen=${onOpen} act=${act}
-          status=${html`<${InboxStatus} s="draft" />`}
+          status=${html`<${InboxStatus} s=${S.draft} />`}
           detail=${html`<div class="small text-secondary mb-1">${title(id) || "—"}${claimNote(id)}</div>`}
           acts=${acts}
         />`;
@@ -2626,12 +2656,12 @@ const Inbox = ({ onOpen }) => {
     {
       key: "digest_finished",
       label: "Finished",
-      rows: view.digest_finished.map((r) => digestRow(r, byId[r.id]?.status ?? "done")),
+      rows: view.digest_finished.map((r) => digestRow(r, byId[r.id]?.status ?? S.done)),
     },
     {
       key: "digest_stuck",
       label: "Stuck",
-      rows: view.digest_stuck.map((r) => digestRow(r, byId[r.id]?.status ?? "hold")),
+      rows: view.digest_stuck.map((r) => digestRow(r, byId[r.id]?.status ?? S.hold)),
     },
     {
       key: "digest_waits",
@@ -2760,18 +2790,18 @@ const saveSearch = (key, q) => {
   }
 };
 // is:flag search filters — name → [description for the dropdown, item predicate]
-const FLAG_FILTERS = {
+const flagFilters = () => ({
   starred: ["only starred cards", (i) => Boolean(i.star_color)],
   claimed: ["an agent holds a claim", (i) => Boolean(i.claim)],
   unclaimed: ["nobody holds it", (i) => !i.claim],
   blocked: ["waiting on dependencies", (i) => Boolean(i.blocked)],
   "ai-ok": ["AI review approved", (i) => i.ai_review?.verdict === "ok"],
   "ai-flagged": ["AI review flagged issues", (i) => Boolean(i.ai_review) && i.ai_review.verdict !== "ok"],
-  plan: ["epic — a plan with parts", (i) => i.type === "epic"],
-  idea: ["idea — a source document, never claimed", (i) => i.type === "idea"],
-  feature: ["feature — a delivery grouping, never claimed", (i) => i.type === "feature"],
+  plan: [`${pack.typeLabel(T.epic)} — a plan with parts`, (i) => pack.typeFlag(i.type, "container")],
+  idea: [`${pack.typeLabel(T.idea)} — a source document, never claimed`, (i) => pack.kindIs(i.type, T.idea)],
+  feature: [`${pack.typeLabel(T.feature)} — a delivery grouping, never claimed`, (i) => pack.kindIs(i.type, T.feature)],
   stuck: ["at max attempts, on hold, or a stale claim", (i, ctx) => isStuck(i, ctx)],
-};
+});
 // every word must appear in id, title, project or source path. @word filters the
 // claim holder's name, is:flag a boolean trait, in:<id> the plan subtree; a
 // lone @ or # is not a filter. ctx: {byId (Map|object), maxAttempts, staleMs}.
@@ -2790,7 +2820,7 @@ const matches = (i, words, ctx) => {
       const h = (i.claim?.holder ?? "").toLowerCase();
       return x.includes("@") ? h.startsWith(x) : h.startsWith(x + "@");
     }
-    if (w.startsWith("is:")) return FLAG_FILTERS[w.slice(3)]?.[1](i, ctx) ?? true;
+    if (w.startsWith("is:")) return flagFilters()[w.slice(3)]?.[1](i, ctx) ?? true;
     if (w.startsWith("in:")) {
       // inside a plan's subtree — the plan itself and anything under it
       const want = w.slice(3).toUpperCase();
@@ -2854,7 +2884,7 @@ const searchSug = (q, pool) => {
     const w = tok.slice(3);
     def = {
       title: "flags",
-      items: Object.entries(FLAG_FILTERS)
+      items: Object.entries(flagFilters())
         .filter(([f]) => f.includes(w))
         .map(([f, [desc]]) => ({
           insert: `is:${f}`,
@@ -2924,7 +2954,7 @@ const NewIdea = ({ projects, onClose, onCreated }) => {
     try {
       const r = await post("/api/propose", {
         items: [{
-          type: "idea",
+          type: T.idea,
           title: title.trim(),
           summary: body.trim() || undefined,
           project: project || undefined,
@@ -3036,7 +3066,7 @@ const Board = ({ onOpen }) => {
   const inAi = aiFilter ? inStar.filter((i) => i.ai_review?.verdict === aiFilter) : inStar;
   // plans live on the plans page, ideas on the ideas page, discussions on the
   // discussions page, features on their own views — the board is work cards only
-  const noIdeas = inAi.filter((i) => i.type !== "idea" && i.type !== "epic" && i.type !== "discussion" && i.type !== "feature");
+  const noIdeas = inAi.filter((i) => pack.typeFlag(i.type, "claimable") || pack.typeFlag(i.type, "reusable"));
   // "found problems" mirrors the plans chip: found_by/found_here links AND
   // bug items (type bug or #bug) sitting inside a plan's subtree
   const byIdMap = new Map(data.map((i) => [i.id, i]));
@@ -3047,12 +3077,12 @@ const Board = ({ onOpen }) => {
       seen.add(p);
       const a = byIdMap.get(p);
       if (!a) return false;
-      if (a.type === "epic") return true;
+      if (pack.typeFlag(a.type, "container")) return true;
       p = a.parent;
     }
     return false;
   };
-  const isPlanProblem = (i) => (i.type === "bug" || (i.domains ?? []).includes("bug")) && hasEpicAbove(i);
+  const isPlanProblem = (i) => isProblemMeta(i.type, i.domains) && hasEpicAbove(i);
   const foundMatch = (i) => hasFound(i) || isPlanProblem(i);
   const inFound = foundOnly ? noIdeas.filter(foundMatch) : noIdeas;
   const mctx = { byId: byIdMap, maxAttempts: ws?.max_attempts, staleMs: parseDurMs(ws?.stale_after) ?? STALE_MS };
@@ -3168,7 +3198,7 @@ const Board = ({ onOpen }) => {
               )}
       </div></div>`
     : html`<div class="board-cols">
-      ${STATUSES.map((s) => {
+      ${pack.statuses().map((s) => {
         const items = hits.filter((i) => i.status === s);
         if (SORTS[eff]) items.sort(SORTS[eff]);
         // empty columns collapse to a thin strip (mockup sample 3)
@@ -3181,7 +3211,7 @@ const Board = ({ onOpen }) => {
             <div class="col-hd">
               <${InboxStatus} s=${s} label=${s.replace("_", " ")} />
               <span class="n">${items.length}</span>
-              ${s === "done" && items.some((i) => !i.claim) && html`<button class="icon-btn ms-auto"
+              ${pack.phaseIs(s, PH.done) && items.some((i) => !i.claim) && html`<button class="icon-btn ms-auto"
                 title="archive every done card shown (respects the search)"
                 onClick=${async () => {
                   const ids = items.filter((i) => !i.claim).map((i) => i.id);
@@ -3193,11 +3223,11 @@ const Board = ({ onOpen }) => {
                 (i) => html`
                   <div class="card bcard p-2" key=${i.id} onClick=${() => onOpen(i.id)}>
                     <div class="d-flex align-items-center gap-1 flex-wrap">
-                      <${ItemKindIcon} i=${i} /><span class="id">${i.id}${i.unblocks_on === "done" ? html` <span title="key task: dependents wait for its acceptance">🔑</span>` : ""}</span>
+                      <${ItemKindIcon} i=${i} /><span class="id">${i.id}${i.unblocks_on === UB.done ? html` <span title="key task: dependents wait for its acceptance">🔑</span>` : ""}</span>
                       <${TierChip} t=${i.tier} />
-                      ${i.type === "feature" && html`<span class="plan-chip ps-active" title=${`feature ${i.feature_status ?? "planned"} — ${i.feature_quality?.headline ?? ""} · completion ${i.feature_quality?.completion ?? "?"}, correctness ${i.feature_quality?.correctness ?? "?"}, activity ${i.feature_quality?.activity ?? "?"} · ${i.feature_progress?.done ?? 0}/${i.feature_progress?.total ?? 0} parts done across ${(i.feature_plans ?? []).length} plan(s)`}>feat ${i.feature_quality?.headline ?? i.feature_status ?? ""} ${i.feature_progress?.done ?? 0}/${i.feature_progress?.total ?? 0}</span>`}
+                      ${pack.kindIs(i.type, T.feature) && html`<span class="plan-chip ps-active" title=${`feature ${i.feature_status ?? "planned"} — ${i.feature_quality?.headline ?? ""} · completion ${i.feature_quality?.completion ?? "?"}, correctness ${i.feature_quality?.correctness ?? "?"}, activity ${i.feature_quality?.activity ?? "?"} · ${i.feature_progress?.done ?? 0}/${i.feature_progress?.total ?? 0} parts done across ${(i.feature_plans ?? []).length} plan(s)`}>feat ${i.feature_quality?.headline ?? i.feature_status ?? ""} ${i.feature_progress?.done ?? 0}/${i.feature_progress?.total ?? 0}</span>`}
                       <span class="ms-auto d-flex align-items-center gap-1">
-                        ${s === "done" && !i.claim && html`<button class="icon-btn" title="archive"
+                        ${pack.phaseIs(s, PH.done) && !i.claim && html`<button class="icon-btn" title="archive"
                           onClick=${(e) => {
                             e.stopPropagation(); // don't open the item
                             archive([i.id]);
@@ -3212,7 +3242,7 @@ const Board = ({ onOpen }) => {
                       <div class="bcard-meta d-flex align-items-center gap-1 flex-wrap">
                         <${DomainTags} ds=${i.domains} onClick=${setDomain} active=${domain} />
                         ${i.blocked && html`<span>blocked</span>`}
-                        ${i.dispatch_push && html`<span title=${`queued for dispatch — ${i.status === "in_review" ? "a one-shot review pick admits it past the filter; the spawned review clears the flag" : "a work pick admits it past the filter until a claim clears it"}`}>queued</span>`}
+                        ${i.dispatch_push && html`<span title=${`queued for dispatch — ${pack.phaseIs(i.status, PH.in_review) ? "a one-shot review pick admits it past the filter; the spawned review clears the flag" : "a work pick admits it past the filter until a claim clears it"}`}>queued</span>`}
                         ${i.paused && html`<span title=${`paused — plan ${i.paused_by} is on hold`}>paused</span>`}
                         ${(i.overlap ?? []).length > 0 && html`<span class="badge text-bg-warning"
                           title=${`Touches overlap — warning only:\n${i.overlap.map((o) => `${o.id}: ${o.paths.join(", ")}`).join("\n")}`}
@@ -3256,11 +3286,11 @@ const PlanBar = ({ p }) => {
     <div class="progress-bar bg-success" style=${{ width: `${pct}%` }}></div></div>`;
 };
 const PlanNode = ({ i, depth, tree }) => {
-  const isPlan = i.type === "epic";
+  const isPlan = pack.typeFlag(i.type, "container");
   const isOpen = isPlan && tree.isOpenOf(i, depth);
   const children = tree.kids.get(i.id) ?? [];
   // approve-all-parts: the plan's draft children, one confirm for the lot
-  const draftParts = children.filter((c) => c.status === "draft");
+  const draftParts = children.filter((c) => pack.phaseIs(c.status, PH.draft));
   const approveParts = async (e) => {
     e.stopPropagation();
     if (!(await confirmDialog(`approve ${draftParts.length} draft part(s) of ${i.id}?`, draftParts.map((c) => `${c.id} — ${c.title}`).join("\n"), { ok: `approve ${draftParts.length}` }))) return;
@@ -3299,7 +3329,7 @@ const PlanNode = ({ i, depth, tree }) => {
           }}><${GraphIcon} /></${ActBtn}></span>`}
         ${!isPlan && html`<span class="ms-auto d-flex align-items-center gap-2">
           <${DomainTags} ds=${i.domains} />
-          ${i.status === "draft" && html`<span class="acts"><${ActBtn} variant="primary" title="approve this draft — it becomes ready for agents"
+          ${pack.phaseIs(i.status, PH.draft) && html`<span class="acts"><${ActBtn} variant="primary" title="approve this draft — it becomes ready for agents"
             onClick=${(e) => {
               e.stopPropagation(); // the row itself opens the item
               tree.act(i.id, "approve");
@@ -3313,11 +3343,11 @@ const PlanNode = ({ i, depth, tree }) => {
 // descendant is finished — tasks done/dropped, sub-plans themselves fully
 // completed. The hide applies to root rows only: a finished sub-plan under an
 // unfinished parent keeps showing inside the parent's tree.
-const doneish = (s) => s === "done" || s === "dropped";
+const doneish = (s) => pack.isTerminal(s);
 const fullyCompleted = (kids, i, seen = new Set()) => {
   if (seen.has(i.id)) return false; // parent cycle — not done
   seen.add(i.id);
-  return doneish(i.status) && (kids.get(i.id) ?? []).every((c) => (c.type === "epic" ? fullyCompleted(kids, c, seen) : doneish(c.status)));
+  return doneish(i.status) && (kids.get(i.id) ?? []).every((c) => (pack.typeFlag(c.type, "container") ? fullyCompleted(kids, c, seen) : doneish(c.status)));
 };
 const Plans = ({ onOpen }) => {
   const { data, reload } = useApi("/api/items");
@@ -3349,8 +3379,8 @@ const Plans = ({ onOpen }) => {
   }
   const effSort = SORTS[sort] ? sort : "created-desc";
   // tasks first, then sub-plans — tasks in id order, sub-plans in the chosen order
-  for (const list of kids.values()) list.sort((a, b) => (a.type === "epic") - (b.type === "epic") || (a.type === "epic" ? SORTS[effSort](a, b) : byId(a, b)));
-  const roots = data.filter((i) => i.type === "epic" && !(i.parent && items.has(i.parent))).sort(SORTS[effSort]);
+  for (const list of kids.values()) list.sort((a, b) => (pack.typeFlag(a.type, "container") - pack.typeFlag(b.type, "container")) || (pack.typeFlag(a.type, "container") ? SORTS[effSort](a, b) : byId(a, b)));
+  const roots = data.filter((i) => pack.typeFlag(i.type, "container") && !(i.parent && items.has(i.parent))).sort(SORTS[effSort]);
   const words = q.toLowerCase().split(/\s+/).filter(Boolean);
   // a plan matches when it or any descendant matches the search
   const subtreeMatches = (i) => matches(i, words, { byId: items }) || (kids.get(i.id) ?? []).some(subtreeMatches);
@@ -3368,7 +3398,7 @@ const Plans = ({ onOpen }) => {
     saveSearch("te.plans.sort", v);
   };
   const isOpenOf = (i, depth) => open[i.id] ?? (depth === 0 || words.length > 0);
-  const setAll = (v) => setOpen(Object.fromEntries(data.filter((i) => i.type === "epic").map((i) => [i.id, v])));
+  const setAll = (v) => setOpen(Object.fromEntries(data.filter((i) => pack.typeFlag(i.type, "container")).map((i) => [i.id, v])));
   const act = async (id, action, body) => {
     await post(`/api/items/${id}/${action}`, body).catch((e) => toast(e.message));
     reload();
@@ -3438,7 +3468,7 @@ const IdeaNode = ({ i, depth, tree }) => {
         <span class="fw-semibold">${i.title}</span>
         <span class="ms-auto d-flex align-items-center gap-2"><${DomainTags} ds=${i.domains} /><${Badge} s=${i.status} /><${PlanBar} p=${i.idea_progress} /></span>
         <span class="acts">
-          ${i.status === "draft" && html`<${ActBtn} variant="primary" title="approve this idea — it is triaged, agents may plan from it"
+          ${pack.phaseIs(i.status, PH.draft) && html`<${ActBtn} variant="primary" title="approve this idea — it is triaged, agents may plan from it"
             onClick=${(e) => {
               e.stopPropagation(); // the row itself opens the item
               tree.act(i.id, "approve");
@@ -3454,7 +3484,7 @@ const Ideas = ({ onOpen }) => {
   const [ideaOpen, setIdeaOpen] = useState(false);
   const [q, setQ] = useState(() => loadSearch("te.ideas.q"));
   const [showDone, setShowDoneState] = useState(() => loadSearch("te.ideas.done") === "1");
-  const [stateFilter, setStateFilterState] = useState(() => (IDEA_STATES.includes(loadSearch("te.ideas.state")) ? loadSearch("te.ideas.state") : ""));
+  const [stateFilter, setStateFilterState] = useState(() => (ideaStates().includes(loadSearch("te.ideas.state")) ? loadSearch("te.ideas.state") : ""));
   const [sort, setSortState] = useState(() => loadSearch("te.ideas.sort"));
   const [open, setOpenState] = useState(() => {
     try {
@@ -3485,19 +3515,19 @@ const Ideas = ({ onOpen }) => {
     (i.idea_refs ?? data.filter((r) => (r.relates ?? []).some((ref) => ref.split(":").pop() === i.id)).map((r) => r.id))
       .map((id) => items.get(id))
       .filter(Boolean);
-  const ideas = data.filter((i) => i.type === "idea");
+  const ideas = data.filter((i) => pack.kindIs(i.type, T.idea));
   for (const i of ideas) kids.set(i.id, refsFor(i));
   const stateOf = (i) => servedIdea(i) ?? ideaStateOf(i.status, (kids.get(i.id) ?? []).map((c) => c.status));
   const effSort = SORTS[sort] ? sort : "created-desc";
   // referrers first-order like plan parts: tasks in id order, plans in the
   // chosen order — the sort is shared with the plans page via progressOf
-  for (const list of kids.values()) list.sort((a, b) => (a.type === "epic") - (b.type === "epic") || (a.type === "epic" ? SORTS[effSort](a, b) : byId(a, b)));
+  for (const list of kids.values()) list.sort((a, b) => (pack.typeFlag(a.type, "container") - pack.typeFlag(b.type, "container")) || (pack.typeFlag(a.type, "container") ? SORTS[effSort](a, b) : byId(a, b)));
   const roots = ideas.filter((i) => !(i.parent && items.has(i.parent))).sort(SORTS[effSort]);
   const words = q.toLowerCase().split(/\s+/).filter(Boolean);
   // an idea matches when it or any descendant (referrer or plan part) matches
   const subtreeMatches = (i) => matches(i, words, { byId: items }) || (kids.get(i.id) ?? []).some(subtreeMatches);
-  const finished = (i) => ["done", "dropped"].includes(stateOf(i).state);
-  const stateCounts = Object.fromEntries(IDEA_STATES.map((k) => [k, 0]));
+  const finished = (i) => pack.isTerminal(stateOf(i).state);
+  const stateCounts = Object.fromEntries(ideaStates().map((k) => [k, 0]));
   for (const i of ideas) stateCounts[stateOf(i).state] += 1;
   const visible = roots.filter(
     (r) => (showDone || !finished(r)) && (!stateFilter || stateOf(r).state === stateFilter) && (!words.length || subtreeMatches(r)),
@@ -3564,7 +3594,7 @@ const Ideas = ({ onOpen }) => {
         onCreated=${(id) => { setIdeaOpen(false); reload(); onOpen(id); }} />`}
     </div>
     <div class="d-flex align-items-center gap-1 flex-wrap mb-2">
-      ${IDEA_STATES.map((k) => html`<span key=${k} class="plan-chip clickable ${IDEA_STATE_CLS[k]} ${stateFilter === k ? "on" : ""}" role="button"
+      ${ideaStates().map((k) => html`<span key=${k} class="plan-chip clickable ${IDEA_STATE_CLS[k]} ${stateFilter === k ? "on" : ""}" role="button"
         title="show only ${k} ideas (click again to clear)" onClick=${() => setStateFilter(k)}>${k} <span class="n">${stateCounts[k]}</span></span>`)}
       ${stateFilter && html`<button class="btn btn-sm btn-link py-0" onClick=${() => setStateFilter(stateFilter)}>clear</button>`}
     </div>
@@ -3581,7 +3611,7 @@ const Ideas = ({ onOpen }) => {
 // needs no arc special-casing (its dash runs the full circumference); the
 // segment colour is the stable name-hash colour used for domains
 const ShareDonut = ({ rows, unit }) => {
-  const u = unit ?? { items: "items", done: "done" };
+  const u = unit ?? { items: "items", done: pack.statusLabel(S.done) };
   const total = rows.reduce((a, r) => a + r.items, 0);
   const size = 118, R = 46, C = 2 * Math.PI * R, w = 20;
   let off = 0;
@@ -3738,7 +3768,7 @@ const Metrics = ({ onOpen }) => {
               ? html`<a title="the session names inside this kind — click to fold" onClick=${() => setOpenRow(openRow === g.key ? null : g.key)}>${openRow === g.key ? "▾ " : "▸ "}${g.key}</a>`
               : g.key}</td>
             <td class="text-end">${num(g.items, sec, g.key, "items")}</td>
-            <td class="text-end">${num(g.done, sec, g.key, "done")}</td>
+            <td class="text-end">${num(g.done, sec, g.key, pack.statusLabel(S.done))}</td>
             <td class="text-end">${num(g.bounces, sec, g.key, "bounces", pct(g.bounce_rate))}</td>
             <td class="text-end">${num(g.handoffs, sec, g.key, "handoffs")}</td>
             <td class="text-end">${num(g.median_claim_to_accept_ms, sec, g.key, "durations", metFmtMed(g.median_claim_to_accept_ms))}</td>
@@ -3746,7 +3776,7 @@ const Metrics = ({ onOpen }) => {
           </tr>
           ${openRow === g.key && html`<tr key=${`${g.key}-members`}><td colspan=${cols} class="small text-secondary">
             ${(g.members ?? []).map((mm) => html`<div>
-              ${num(mm.items, sec, g.key, "items", mm.name, mm.name)} — ${num(mm.items, sec, g.key, "items", undefined, mm.name)} item(s), ${num(mm.done, sec, g.key, "done", undefined, mm.name)} done
+              ${num(mm.items, sec, g.key, "items", mm.name, mm.name)} — ${num(mm.items, sec, g.key, "items", undefined, mm.name)} item(s), ${num(mm.done, sec, g.key, pack.statusLabel(S.done), undefined, mm.name)} done
               ${drill && drill.sec === sec && drill.key === g.key && drill.member === mm.name && html`<${MetDrill} items=${drill.items} onOpen=${onOpen} sec=${sec} />`}
             </div>`)}
           </td></tr>`}
@@ -3778,7 +3808,7 @@ const Metrics = ({ onOpen }) => {
       <${RefreshBtn} refresh=${() => Promise.all([reload()])} />
       <span class="d-inline-flex gap-2">
         ${chip("met-chip-items", "total items", num(m.totals.items, "all", "all", "items"), "items with events")}
-        ${chip("met-chip-done", "total done", num(m.totals.done, "all", "all", "done"), "accepted items")}
+        ${chip("met-chip-done", "total done", num(m.totals.done, "all", "all", pack.statusLabel(S.done)), "accepted items")}
         ${chip("met-chip-bounce", "bounce", num(m.totals.bounces, "all", "all", "bounces", pct(bouncePerItem)), `${m.totals.bounces} bounces over ${m.totals.items} items (weighted per item)`)}
       </span>
       <span class="text-secondary small">${num(m.totals.review_rounds, "all", "all", "rounds", `${m.totals.review_rounds} review rounds`)}</span>
@@ -4167,7 +4197,7 @@ const Graph = ({ onOpen, id }) => {
   // drag anywhere pans the scrollable view; a press that moves <5px still counts as a click (opens the item)
   const viewRef = useRef(null);
   // a hover on a node shows its full kind text (TE-0276): the api's kinds map
-  // + KIND_TITLE — the same words an item row's ItemKindIcon tooltip uses.
+  // + the kind's pack label — the same words an item row's ItemKindIcon tooltip uses.
   // Mermaid has no per-node tooltip, so each node <g> gets an svg <title>
   const svgBox = useRef(null);
   useEffect(() => {
@@ -4188,7 +4218,7 @@ const Graph = ({ onOpen, id }) => {
       const k = m && kinds[m[0].replace(/_/g, "-")];
       if (!k) continue;
       const t = document.createElementNS("http://www.w3.org/2000/svg", "title");
-      t.textContent = KIND_TITLE[k] ?? k;
+      t.textContent = pack.typeLabel(pack.typeForKind(k)) || k;
       g.prepend(t);
     }
   }, [svg, kinds]);
@@ -4287,7 +4317,7 @@ const Graph = ({ onOpen, id }) => {
         placeholder="search id, title, project, file, #domain…" />
       <select class="form-select form-select-sm w-auto" value=${f.status} onChange=${(e) => update({ status: e.target.value })}>
         <option value="">all statuses</option>
-        ${STATUSES.map((st) => html`<option value=${st}>${st}</option>`)}
+        ${pack.statuses().map((st) => html`<option value=${st}>${pack.statusLabel(st)}</option>`)}
       </select>
       <select class="form-select form-select-sm w-auto" value=${f.domain} onChange=${(e) => update({ domain: e.target.value })}>
         <option value="">all domains</option>
@@ -4371,7 +4401,7 @@ const whoCls = (w) => `who-${whoKind(w)}`;
 
 // release is only a valid transition from in_progress/waiting — anything
 // else (e.g. in_review) is refused by the state machine
-const canRelease = (status) => status === "in_progress" || status === "waiting";
+const canRelease = (status) => pack.phaseIs(status, PH.in_progress);
 const releaseTitle = (status) =>
   canRelease(status)
     ? "release the claim — work is kept, the item goes back to ready"
@@ -4658,7 +4688,7 @@ export const ItemActions = ({ mode, it, act, actions, filePath, onDeleted, revie
   // a type the pack scopes away from star loses the slot with no UI change.
   const starable = (actions ?? []).some((a) => (a.action === "star" || a.action === "unstar") && a.ok);
   return html`<div class="d-flex gap-2 ms-auto flex-nowrap flex-shrink-0">
-    ${actionControls(actions, reviewRunning).map(({ a, h }, i) => {
+    ${actionControls(actions, reviewRunning, pack.actionGroups()).map(({ a, h }, i) => {
       const Icon = UI_ICONS[h.icon] ?? FlagIcon;
       return html`<${ActBtn} key=${i} variant=${h.variant ?? "outline-secondary"} disabled=${!a.ok}
         title=${a.ok ? (h.label ?? a.action) : `${h.label ?? a.action} — ${a.reason}`}
@@ -4803,7 +4833,7 @@ const HumanCard = ({ it, simpleText, onAccept, onSendBack, onFollowUp, onHold })
   const outside = it.sections
     ?.find((s) => s.heading.toLowerCase() === "evidence")
     ?.body.match(/^- outside scope:\s*.+$/gm) ?? [];
-  const reviewing = it.meta.status === "in_review";
+  const reviewing = pack.phaseIs(it.meta.status, PH.in_review);
   return html`<div class="card hcard mb-2"><div class="card-body py-2 px-3">
     ${simpleText
       ? html`<div class="md-view hc-simple" dangerouslySetInnerHTML=${{ __html: markdownToHtml(simpleText) }} />`
@@ -4870,7 +4900,7 @@ const FollowUp = ({ id, onClose }) => {
     try {
       const r = await post("/api/propose", {
         items: [{
-          type: "task",
+          type: T.task,
           title: title.trim(),
           summary: body.trim() || undefined,
           project: project ?? undefined,
@@ -4947,7 +4977,7 @@ const ItemView = ({ id }) => {
   // a discussion opens in its own view — #/item/<id> links (relates chips,
   // markdown ids, lists) land there; replace the hash so Back still works
   useEffect(() => {
-    if (b?.item?.meta?.type === "discussion") {
+    if (pack.kindIs(b?.item?.meta?.type, T.discussion)) {
       window.history.replaceState(null, "", `#/discussions/${id}`);
       dispatchEvent(new HashChangeEvent("hashchange"));
     }
@@ -4955,11 +4985,11 @@ const ItemView = ({ id }) => {
   if (err) return html`<p class="text-danger mt-3">${id} — ${String(err.message ?? err).split("\n")[0].slice(0, 300)}</p>`;
   if (!b) return html`<p class="text-secondary">loading…</p>`;
   const it = b.item;
-  if (it.meta.type === "discussion") return html`<p class="text-secondary">loading…</p>`;
+  if (pack.kindIs(it.meta.type, T.discussion)) return html`<p class="text-secondary">loading…</p>`;
   const st = it.meta.status;
   const sec = (n) => it.sections.find((s) => s.heading.toLowerCase() === n.toLowerCase())?.body.trim() ?? "";
   // open on the plain-English tab only when the item has one
-  const tab = picked ?? (st === "in_review" && sec("walkthrough")
+  const tab = picked ?? (pack.phaseIs(st, PH.in_review) && sec("walkthrough")
     ? "walkthrough" // what the submitter says they changed — the review starts here
     : b.source?.simple?.text || sec("simple") ? "simple" : "technical");
   const act = async (action, body) => {
@@ -4973,7 +5003,7 @@ const ItemView = ({ id }) => {
   const history = parseLog(sec("log"));
   const last = history.at(-1);
   const dependents = b.dependents ?? [];
-  const closed = st === "done" || st === "dropped";
+  const closed = pack.isTerminal(st);
   // TE-0303: the tell box needs a live holder — a claim whose session ended
   // reaches nobody; past messages stay visible even with no claim now
   const tellable = (it.claim && !it.claim.dead) || (b.messages ?? []).length > 0;
@@ -4984,8 +5014,8 @@ const ItemView = ({ id }) => {
     <span class="pol-r">
       ${[
         ["default", `default (${b.reviewUnblocks === false ? "at acceptance" : "at review"})`],
-        ["review", "at review"],
-        ["done", "🔑 only after acceptance"],
+        [UB.review, "at review"],
+        [UB.done, "🔑 only after acceptance"],
       ].map(
         ([v, l]) => html`
           <label key=${v} class=${policy === v ? "on" : ""} title="when dependents may start">
@@ -5013,7 +5043,7 @@ const ItemView = ({ id }) => {
         <button class="btn btn-sm btn-outline-secondary py-0" title="dismiss the flag — the item stays" onClick=${() => act("unflag")}>keep</button>
       </span>
     </div>`}
-    ${it.meta.type === "feature" && b.feature && html`
+    ${pack.kindIs(it.meta.type, T.feature) && b.feature && html`
       <div class="card mb-2 p-2">
         <div class="d-flex align-items-center gap-2 mb-1 flex-wrap">
           <b>feature</b>
@@ -5033,7 +5063,7 @@ const ItemView = ({ id }) => {
         ${b.feature.plans.length === 0 && html`<div class="text-secondary small">no plan names this feature yet — set <code>feature: ${id}</code> on an epic</div>`}
         ${b.feature.plans.map((p) => html`
           <div key=${p.id} class="d-flex align-items-center gap-2 small py-1">
-            <${ItemKindIcon} i=${{ type: "epic" }} /><a class="item id" onClick=${() => nav(`item/${p.id}`)}>${p.id}</a>
+            <${ItemKindIcon} i=${{ type: T.epic }} /><a class="item id" onClick=${() => nav(`item/${p.id}`)}>${p.id}</a>
             <span class="text-truncate" title=${p.title}>${p.title}</span>
             ${p.plan_state && html`<span class="plan-chip ${PLAN_CHIP[p.plan_state] ?? "ps-draft"}">${p.plan_state}</span>`}
             <span class="ms-auto d-flex align-items-center gap-2 flex-shrink-0">
@@ -5072,12 +5102,12 @@ const ItemView = ({ id }) => {
       <span class="sep">·</span>
       <span class="text-secondary">unblocks →</span>
       ${dependents.length === 0 ? html`<span class="text-secondary">nothing yet</span>` : dependents.map(depLink)}
-      ${st === "draft"
+      ${pack.phaseIs(st, PH.draft)
         ? html`<span class="text-secondary ms-auto">policy lives in details</span>`
         : html`<span class="sep">·</span><span class="text-secondary">when:</span>${polLine}
-          ${st === "done" && html`<span class="text-secondary" title="done satisfies dependents under every setting — this is stored policy for a rerun">applies if reopened</span>`}`}
+          ${pack.phaseIs(st, PH.done) && html`<span class="text-secondary" title="done satisfies dependents under every setting — this is stored policy for a rerun">applies if reopened</span>`}`}
     </div>
-    ${it.meta.type === "epic" && html`
+    ${pack.typeFlag(it.meta.type, "container") && html`
     <div class="chain st-${st}">
       <span class="text-secondary">feature</span>
       ${it.meta.feature
@@ -5088,7 +5118,7 @@ const ItemView = ({ id }) => {
       ${!closed && html`<a class="ms-1" title="the feature this plan delivers — a feature item id; empty clears" onClick=${async () => {
         const v = await promptDialog(`feature — ${id}`, { label: "feature item id (empty clears)", value: it.meta.feature ?? "" });
         if (v === null) return;
-        act("feature", { feature: v.trim() || null });
+        act(pack.relationDeriving("feature_plans"), { [pack.relationDeriving("feature_plans")]: v.trim() || null });
       }}><${PencilIcon} /></a>`}
     </div>`}
     ${((b.found_by ?? []).length > 0 || (b.found_here ?? []).length > 0) && html`
@@ -5097,7 +5127,7 @@ const ItemView = ({ id }) => {
       ${(b.found_by ?? []).length > 0 && (b.found_here ?? []).length > 0 && html`<span class="sep">·</span>`}
       ${(b.found_here ?? []).length > 0 && html`<span class="text-secondary">Problems found</span>${b.found_here.map((f) => depLink({ ref: f.id, status: f.status }))}`}
     </div>`}
-    ${(it.meta.type === "idea" || (b.relates ?? []).length > 0 || (b.referenced_by ?? []).length > 0) && html`
+    ${(pack.kindIs(it.meta.type, T.idea) || (b.relates ?? []).length > 0 || (b.referenced_by ?? []).length > 0) && html`
     <div class="chain st-${st}">
       <span class="text-secondary">relates</span>
       ${(b.relates ?? []).length === 0 ? html`<span class="text-secondary">nothing</span>` : b.relates.map(depLink)}
@@ -5110,7 +5140,7 @@ const ItemView = ({ id }) => {
       <span class="text-secondary">referenced by ←</span>
       ${(b.referenced_by ?? []).length === 0 ? html`<span class="text-secondary">nothing yet</span>` : b.referenced_by.map(depLink)}
     </div>`}
-    ${it.meta.type === "idea" && (() => {
+    ${pack.kindIs(it.meta.type, T.idea) && (() => {
       const ist = servedIdea(it) ?? ideaStateOf(it.meta.status, (b.referenced_by ?? []).map((r) => r.status));
       const pct = ist.total ? Math.round((100 * ist.done) / ist.total) : 0;
       return html`<div class="idea-progress d-flex align-items-center gap-2 mb-2 small">
@@ -5131,7 +5161,7 @@ const ItemView = ({ id }) => {
         <div class="d-flex align-items-center gap-2 mb-1 small"><span class="text-secondary item-lbl">meta</span><span class="text-secondary">v${it.meta.version} · ${it.meta.type}${it.meta.project ? " · " + it.meta.project : ""}${it.meta.archived ? " · archived" : ""}</span></div>
         ${it.claim && html`<div class="d-flex align-items-center gap-2 mb-1 small"><span class="text-secondary item-lbl">claim</span><span>${it.claim.holder}@${it.claim.machine}${it.claim.dead && html` <span class="badge text-bg-warning" title="the holder's session ended — another agent can claim-take it over, or release it">session ended</span>`}${it.claim.claimed_at && html` <span class="text-secondary">· ${ago(it.claim.claimed_at)} ago — release via the button above</span>`}${it.meta.submitted_model && html` <span class="text-secondary">· developed by </span><span class="triage-tag">${it.meta.submitted_model}</span>`}</span></div>`}
         ${b.source && html`<div class="d-flex align-items-center gap-2 mb-1 small"><span class="text-secondary item-lbl">source</span><span class="text-secondary">${b.source.path}${b.source.missing ? " (MISSING)" : b.source.moved ? " (moved)" : ""}</span></div>`}
-        ${st === "draft" && html`<div class="d-flex align-items-center gap-2 small"><span class="text-secondary item-lbl">unblocks</span>${polLine}</div>`}
+        ${pack.phaseIs(st, PH.draft) && html`<div class="d-flex align-items-center gap-2 small"><span class="text-secondary item-lbl">unblocks</span>${polLine}</div>`}
       </div>
     </details>
     ${last && html`<div class="d-flex align-items-baseline gap-2 mt-2 small flex-wrap">
@@ -5172,7 +5202,7 @@ const ItemView = ({ id }) => {
     ${(it.meta.findings ?? []).length > 0 && html`<div class="alert alert-secondary py-2 px-2 small mb-2">
       <b>findings</b> <span class="text-secondary">— the last review's checklist; each <b>must</b> needs done or skipped on the next submit</span>
       ${it.meta.findings.map((f, i) => html`<div key=${i} class="d-flex gap-2 mt-1 align-items-baseline">
-        <span title=${f.state === "done" ? "done" : f.state === "skipped" ? `skipped${f.reason ? `: ${f.reason}` : ""}` : "not answered yet"}>${f.state === "done" ? "☑" : f.state === "skipped" ? "⊘" : "☐"}</span>
+        <span title=${f.state === FS.done ? FS.done : f.state === FS.skipped ? `${FS.skipped}${f.reason ? `: ${f.reason}` : ""}` : "not answered yet"}>${f.state === FS.done ? "☑" : f.state === FS.skipped ? "⊘" : "☐"}</span>
         <span class="badge text-bg-${f.severity === "must" ? "danger" : "warning"}">${f.severity}</span>
         <span>${i + 1}. ${f.text}${f.where ? html` <span class="text-secondary">(${f.where})</span>` : ""}${f.reason ? html` <span class="text-secondary">— ${f.reason}</span>` : ""}</span>
       </div>`)}
@@ -5220,32 +5250,32 @@ ${b.deps.length > 0 && html`
 
     <div class="sticky-top bg-body border-bottom py-1 d-flex align-items-center gap-2 flex-wrap" style=${{ top: "2.75rem", zIndex: 1010 }}>
       <${ItemKindIcon} i=${it} /><span class="id flex-shrink-0">${it.meta.id}</span>
-      ${it.meta.type === "epic"
+      ${pack.typeFlag(it.meta.type, "container")
         ? html`<span class="plan-chip ${PLAN_CHIP[it.plan_state] ?? "ps-draft"}" title=${`plan ${it.plan_state} — derived from its parts`}>${(it.plan_state ?? "").replace("_", " ")}</span>`
         : html`<${Badge} s=${st} />`}
-      ${it.meta.type === "epic" && html`<${PlanBadge} i=${it} /><${PlanProblems} id=${it.meta.id} p=${it.plan_problems} onOpen=${(pid) => nav(`item/${pid}`)} />`}
-      ${it.meta.type === "idea" && html`<span class="badge badge-idea" title="idea — a source document; agents plan from it, it is never claimed">idea</span>`}
+      ${pack.typeFlag(it.meta.type, "container") && html`<${PlanBadge} i=${it} /><${PlanProblems} id=${it.meta.id} p=${it.plan_problems} onOpen=${(pid) => nav(`item/${pid}`)} />`}
+      ${pack.kindIs(it.meta.type, T.idea) && html`<span class="badge badge-idea" title=${pack.typeOf(T.idea)?.note}>${pack.typeLabel(it.meta.type)}</span>`}
       ${it.meta.archived && html`<span class="badge text-bg-secondary">archived</span>`}
-      ${it.meta.dispatch_push && html`<span class="badge text-bg-info" title=${`queued for dispatch${it.meta.dispatch_push.by ? ` by ${it.meta.dispatch_push.by}` : ""}${it.meta.dispatch_push.at ? ` · pushed ${ago(it.meta.dispatch_push.at)} ago` : ""} — ${st === "in_review" ? "a one-shot review pick admits it past the filter; the spawned review clears the flag" : "a work pick admits it past the filter until a claim clears it"}`}>queued</span>`}
+      ${it.meta.dispatch_push && html`<span class="badge text-bg-info" title=${`queued for dispatch${it.meta.dispatch_push.by ? ` by ${it.meta.dispatch_push.by}` : ""}${it.meta.dispatch_push.at ? ` · pushed ${ago(it.meta.dispatch_push.at)} ago` : ""} — ${pack.phaseIs(st, PH.in_review) ? "a one-shot review pick admits it past the filter; the spawned review clears the flag" : "a work pick admits it past the filter until a claim clears it"}`}>queued</span>`}
       <span class="text-truncate text-secondary" title=${it.meta.title}>${it.meta.title}</span>
       <span class="view-sw small text-nowrap ms-auto" title="simple — the human layer first, agent detail folded · full — everything expanded">
         <a class=${viewMode === "simple" ? "on" : ""} onClick=${() => setItemView("simple")}>simple</a>
         <span class="text-secondary"> | </span>
         <a class=${viewMode === "full" ? "on" : ""} onClick=${() => setItemView("full")}>full</a>
       </span>
-      <${ItemActions} mode=${it.meta.type === "epic" ? "plan" : it.meta.type === "idea" ? "idea" : "task"} it=${it} act=${act} actions=${b.actions} filePath=${b.source?.path} reviewRunning=${Boolean(dispatch?.running?.some((r) => r.id === id && r.mode === "review"))} />
+      <${ItemActions} mode=${pack.typeFlag(it.meta.type, "container") ? "plan" : pack.kindIs(it.meta.type, T.idea) ? pack.typeKind(T.idea) : pack.typeKind(T.task)} it=${it} act=${act} actions=${b.actions} filePath=${b.source?.path} reviewRunning=${Boolean(dispatch?.running?.some((r) => r.id === id && r.mode === T.review))} />
     </div>
     <${HumanCard} it=${it} simpleText=${(b.source?.simple?.text || sec("simple")).trim()}
       onAccept=${async () => { if (await confirmDialog(`accept ${id}?`, "the claim's worktrees merge into the task repo(s) and the item becomes done — the merges cannot be undone from here.", { ok: "accept" })) act("accept"); }}
       onSendBack=${async () => { const reason = await promptDialog("send back — what must the coder fix?", { label: "note for the coder (optional)" }); if (reason !== null) act("send_back", { reason }); }}
       onFollowUp=${() => setFollowUp(true)}
-      onHold=${async () => { const reason = await promptDialog("hold reason", { label: "reason (optional)" }); if (reason !== null) act("hold", { reason }); }} />
+      onHold=${async () => { const reason = await promptDialog("hold reason", { label: "reason (optional)" }); if (reason !== null) act(A.hold, { reason }); }} />
     ${followUp && html`<${FollowUp} id=${id} onClose=${() => setFollowUp(false)} />`}
     ${viewMode === "full" ? preQ : ""}
 ${it.meta.question && html`<div class="alert alert-info py-2 px-2 small mb-2">
       <b>question</b>${it.meta.question.asked_by ? html` <span class="text-secondary">from <b class=${whoCls(it.meta.question.asked_by)}>${it.meta.question.asked_by}</b></span>` : ""}
       <div class="md-view mt-1" dangerouslySetInnerHTML=${{ __html: markdownToHtml(it.meta.question.text) }} />
-      ${!["done", "dropped"].includes(it.meta.status) && html`<div class="mt-2"><${AnswerBox} id=${id} opts=${it.meta.question.options} onAnswer=${(text) => act("answer", { text })} /></div>`}
+      ${!pack.isTerminal(it.meta.status) && html`<div class="mt-2"><${AnswerBox} id=${id} opts=${it.meta.question.options} onAnswer=${(text) => act("answer", { text })} /></div>`}
     </div>`}
     ${tellable && html`<${TellBox} id=${id} messages=${b.messages} onTell=${(text) => act("tell", { text })} />`}
     ${viewMode === "full" ? postQ : ""}
@@ -5633,7 +5663,7 @@ function refreshInboxBadge(d) {
 }
 // nav badge on "ops": live jobs (running, waiting, failed) — warning like sync
 function refreshOpsBadge(jobs) {
-  const n = Array.isArray(jobs) ? jobs.filter((j) => ["running", "waiting", "failed"].includes(j.status)).length : 0;
+  const n = Array.isArray(jobs) ? jobs.filter((j) => pack.phaseIs(j.status, PH.in_progress)).length : 0;
   setNavBadge("ops", "badge", n || "");
 }
 const pollNavBadges = () => {
@@ -5672,12 +5702,9 @@ const Sync = () => {
 };
 
 // ---- Ops (GL-0276): playbook jobs — filterable list + per-job stepper ------
-const OPS_JOB_BADGE = {
-  running: "text-bg-warning", waiting: "text-bg-info", failed: "text-bg-danger",
-  stopped: "text-bg-secondary", succeeded: "text-bg-success", aborted: "text-bg-dark",
-};
-const OPS_STEP_MARK = { pending: "·", running: "▸", passed: "✓", failed: "✗", skipped: "—" };
-const OPS_LIVE = ["running", "waiting", "failed"];
+// TE-0394 / K6: job badges, step marks and the live list come from the ops
+// pack's status display (colour/icon) and phases — pack.statusBadge(),
+// pack.statusIcon(), opsLive() — no local copy.
 
 const Ops = () => {
   const seg = route().split("/");
@@ -5685,13 +5712,13 @@ const Ops = () => {
   if (sub === "jobs") return html`<${OpsList} />`;
   if (sub === "machines") return html`<${OpsMachines} envId=${seg[2] ? decodeURIComponent(seg[2]) : ""} />`;
   if (sub === "playbooks") return html`<${OpsPlaybooks} />`;
-  if (sub === "playbook") return html`<${OpsPlaybook} name=${decodeURIComponent(seg[2] ?? "")} />`;
+  if (sub === OT.playbook) return html`<${OpsPlaybook} name=${decodeURIComponent(seg[2] ?? "")} />`;
   return sub ? html`<${OpsJob} id=${sub} />` : html`<${OpsMatrix} />`;
 };
 
 const OpsTabs = ({ view }) => {
   const { data: jobs } = useApi("/api/ops/jobs");
-  const live = (jobs ?? []).filter((j) => OPS_LIVE.includes(j.status)).length;
+  const live = (jobs ?? []).filter((j) => opsLive().includes(j.status)).length;
   const tabs = [
     ["matrix", "#/ops", "matrix"],
     ["jobs", "#/ops/jobs", "jobs"],
@@ -5717,7 +5744,7 @@ const OpsMatrix = () => {
   if (!targets || !jobs || !probes) return html`<p class="text-secondary">loading…</p>`;
   const ids = Object.keys(targets).sort();
   const lastOk = {};
-  for (const j of jobs) if (j.status === "succeeded" && j.target && (!lastOk[j.target] || j.started.ts > lastOk[j.target].started.ts)) lastOk[j.target] = j;
+  for (const j of jobs) if (j.status === OS.succeeded && j.target && (!lastOk[j.target] || j.started.ts > lastOk[j.target].started.ts)) lastOk[j.target] = j;
   const services = [...new Set(ids.map((t) => targets[t].service ?? "—"))].sort();
   const envs = [...new Set(ids.map((t) => targets[t].env ?? "—"))].sort();
   const byServiceEnv = (s, e) => ids.filter((t) => (targets[t].service ?? "—") === s && (targets[t].env ?? "—") === e);
@@ -5872,7 +5899,7 @@ const OPS_NAV_ICON = {
 const OpsNotes = ({ kind, id, notes, reload, bare }) => {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
-  const path = `/api/ops/${kind === "machine" ? "machines" : "playbooks"}/${encodeURIComponent(id)}/notes`;
+  const path = `/api/ops/${kind === OT.machine ? "machines" : "playbooks"}/${encodeURIComponent(id)}/notes`;
   const add = async () => {
     if (!text.trim()) return toast("write a note first");
     setBusy(true);
@@ -5894,7 +5921,7 @@ const OpsNotes = ({ kind, id, notes, reload, bare }) => {
       <div style="white-space:pre-wrap">${n.text}</div>
     </li>`)}</ul>` : ""}
     <textarea class="form-control form-control-sm" rows="3" value=${text} disabled=${busy}
-      placeholder=${kind === "machine" ? "a fact or rule about this machine — an agent turns it into YAML" : "a change to this playbook — an agent writes it, you accept it"}
+      placeholder=${kind === OT.machine ? "a fact or rule about this machine — an agent turns it into YAML" : "a change to this playbook — an agent writes it, you accept it"}
       onInput=${(e) => setText(e.target.value)}></textarea>
     <button class="btn btn-sm btn-outline-primary mt-1" disabled=${busy || !text.trim()} onClick=${add}>${busy ? "adding…" : "add note"}</button>
   </div>`;
@@ -5938,7 +5965,7 @@ const OpsMachineCard = ({ m, targets, jobs, reload, onClose, onProbe, onRename }
   const kind = machineKind(m);
   const machineTargets = Object.entries(targets ?? {}).filter(([, t]) => t.machine === m.id);
   const lastOk = {};
-  for (const j of (jobs ?? []).filter((x) => x.status === "succeeded" && x.version)) if (!lastOk[j.target]) lastOk[j.target] = j;
+  for (const j of (jobs ?? []).filter((x) => x.status === OS.succeeded && x.version)) if (!lastOk[j.target]) lastOk[j.target] = j;
   const groups = { prod: [], shadow: [], other: [] };
   for (const a of m.deployed ?? []) groups[a.env === "prod" ? "prod" : a.env === "shadow" ? "shadow" : "other"].push(a);
   const counts = {
@@ -5950,7 +5977,7 @@ const OpsMachineCard = ({ m, targets, jobs, reload, onClose, onProbe, onRename }
     log: m.trans?.length ?? 0,
     notes: m.human_notes?.length ?? 0,
   };
-  const order = ["machine", "apps", "rules", "storage", "targets", "log"].filter((k) => counts[k]).concat("notes");
+  const order = [OT.machine, "apps", "rules", "storage", "targets", "log"].filter((k) => counts[k]).concat("notes");
   const [tab, setTab] = useState(order[0]);
   const cur = order.includes(tab) ? tab : order[0];
   const appRow = (a) => {
@@ -5987,12 +6014,12 @@ const OpsMachineCard = ({ m, targets, jobs, reload, onClose, onProbe, onRename }
     targets: machineTargets.map(([t]) => html`<div class="ops-app-row ops-probe-row" key=${t}><span class="ops-app-name">${t}</span><span class="ops-app-st">${lastOk[t] ? html`<a class="small" href=${`#/ops/${encodeURIComponent(lastOk[t].id)}`} title=${`job ${lastOk[t].id}`}>${lastOk[t].version}</a>` : ""}<${ProbeStrip} id=${t} /></span></div>`),
     // the machine's activity log (machines/<id>.machine.trans.md) — newest first
     log: html`<div class="ops-mc-log">${[...(m.trans ?? [])].reverse().map((e) => html`<div class="ops-mc-log-e" key=${e.ts + (e.job ?? "")}>
-      <span class="badge ${e.kind === "job" ? "text-bg-info" : "text-bg-secondary"}">${e.kind === "job" ? "job" : "ad-hoc"}</span>
+      <span class="badge ${e.kind === OT.job ? "text-bg-info" : "text-bg-secondary"}">${e.kind === OT.job ? OT.job : "ad-hoc"}</span>
       ${e.job ? html` <a href=${`#/ops/${encodeURIComponent(e.job)}`} title=${`job ${e.job}`}>${e.job}</a>` : ""}
       <span class="text-secondary"> ${e.actor} · ${ago(e.ts)} ago</span>
       <div class="ops-mc-log-t">${e.text}</div>
     </div>`)}</div>`,
-    notes: html`${m.notes ? html`<div class="md-view ops-note-body" dangerouslySetInnerHTML=${{ __html: markdownToHtml(m.notes) }} />` : ""}<${OpsNotes} bare kind="machine" id=${m.id} notes=${m.human_notes} reload=${reload} key=${m.id} />`,
+    notes: html`${m.notes ? html`<div class="md-view ops-note-body" dangerouslySetInnerHTML=${{ __html: markdownToHtml(m.notes) }} />` : ""}<${OpsNotes} bare kind=${OT.machine} id=${m.id} notes=${m.human_notes} reload=${reload} key=${m.id} />`,
   };
   return html`<div class="ops-panel">
     <div class="ops-mc-hd">
@@ -6022,7 +6049,7 @@ const OpsMachineCard = ({ m, targets, jobs, reload, onClose, onProbe, onRename }
       ${[...(m.handled_by?.agents ?? []), ...(m.handled_by?.skills ?? [])].map((r) => html`<span key=${r} class="badge text-bg-dark fw-normal" title="handled by">${r}</span>`)}
     </div>` : ""}
     <div class="ops-mc-tabs mt-1">
-      ${order.map((k) => html`<a key=${k} class=${cur === k ? "on" : ""} onClick=${() => setTab(k)}>${k} <span class="n">${k === "machine" ? "" : counts[k] || ""}</span></a>`)}
+      ${order.map((k) => html`<a key=${k} class=${cur === k ? "on" : ""} onClick=${() => setTab(k)}>${k} <span class="n">${k === OT.machine ? "" : counts[k] || ""}</span></a>`)}
     </div>
     <div class="ops-mc-bd">${body[cur]}</div>
   </div>`;
@@ -6258,7 +6285,7 @@ const OpsEnvDiagram = ({ envId, picked, setPicked }) => {
           })}
         </svg>
         <div class="small text-secondary d-flex gap-3 flex-wrap mt-1">
-          ${[["ops-edge-deploy", "deploy"], ["ops-edge-sync", "sync"], ["ops-edge-shadow", "shadow_of"], ["ops-edge-talks", "talks_to"], ["ops-edge-reach-ok", "reach ok"], ["ops-edge-reach-bad", "reach failed / not expected"], ["ops-edge-reach-none", "reach unprobed / not probed here"]].map(([cls, label]) => html`
+          ${[["ops-edge-deploy", "deploy"], ["ops-edge-sync", "sync"], ["ops-edge-shadow", OR.shadow_of], ["ops-edge-talks", OR.talks_to], ["ops-edge-reach-ok", "reach ok"], ["ops-edge-reach-bad", "reach failed / not expected"], ["ops-edge-reach-none", "reach unprobed / not probed here"]].map(([cls, label]) => html`
             <span key=${cls}><svg class="ops-key" viewBox="0 0 26 8" aria-hidden="true"><line x1="1" y1="4" x2="25" y2="4" class=${`ops-edge ${cls}`} /></svg>${label}</span>`)}
         </div>
       </div>
@@ -6287,10 +6314,10 @@ const OpsList = () => {
   return html`
     <${OpsTabs} view="jobs" />
     <div class="d-flex align-items-center gap-2 flex-wrap mb-2">
-      ${sel("playbook", "all playbooks", playbooks)}
-      ${sel("target", "all targets", targetIds)}
-      ${sel("status", "all statuses", Object.keys(OPS_JOB_BADGE))}
-      ${sel("machine", "all machines", machines)}
+      ${sel(OT.playbook, "all playbooks", playbooks)}
+      ${sel(OT.target, "all targets", targetIds)}
+      ${sel("status", "all statuses", opsStatuses())}
+      ${sel(OT.machine, "all machines", machines)}
       <span class="text-secondary small ms-auto">${jobs.length} job(s)</span>
     </div>
     ${!jobs.length && html`<p class="text-secondary">no ops jobs yet — start one with <code>te ops start &lt;playbook&gt;</code></p>`}
@@ -6303,7 +6330,7 @@ const OpsList = () => {
           ${j.target ? html`<span class="text-secondary small">${j.target}</span>` : ""}
           ${j.version ? html`<span class="small text-secondary">${j.version}</span>` : ""}
           <span class="ms-auto small text-secondary">${j.machine} · ${ago(j.started.ts)}</span>
-          <span class=${`badge ${OPS_JOB_BADGE[j.status] ?? "text-bg-secondary"}`}>${j.status}</span>
+          <span class=${`badge ${pack.statusBadge(j.status)}`}>${j.status}</span>
         </a>`)}
     </div>
   `;
@@ -6319,8 +6346,8 @@ const OpsJob = ({ id }) => {
   const pb = (pbs ?? []).find((l) => l.playbook?.name === job.playbook)?.playbook;
   const specs = job.step_specs ?? pb?.steps ?? [];
   const spec = specs[job.cursor];
-  const atGate = job.status === "waiting" && spec?.kind === "gate";
-  const live = OPS_LIVE.includes(job.status);
+  const atGate = job.status === OS.waiting && spec?.kind === "gate";
+  const live = opsLive().includes(job.status);
   const act = async (path, body) => {
     setBusy(true);
     try { await post(path, body); reload(); }
@@ -6346,13 +6373,13 @@ const OpsJob = ({ id }) => {
     <div class="d-flex align-items-center gap-2 flex-wrap mb-2">
       <a href="#/ops" class="text-decoration-none small">‹ ops</a>
       <h2 class="h4 mb-0 id">${job.id}</h2>
-      <span class=${`badge ${OPS_JOB_BADGE[job.status] ?? "text-bg-secondary"}`}>${job.status}</span>
+      <span class=${`badge ${pack.statusBadge(job.status)}`}>${job.status}</span>
       ${job.kind === "rollback" && html`<span class="badge text-bg-secondary">rollback of <a href=${`#/ops/${encodeURIComponent(job.rollback_of)}`}>${job.rollback_of}</a></span>`}
       ${job.rollback_job && html`<span class="badge text-bg-secondary">rollback: <a href=${`#/ops/${encodeURIComponent(job.rollback_job)}`}>${job.rollback_job}</a></span>`}
       <span class="ms-auto d-flex gap-1">
         ${atGate && html`<button class="btn btn-sm btn-success" disabled=${busy}
           onClick=${async () => (await confirmDialog(`approve step '${job.steps[job.cursor]?.id}'?`, spec.instruction ?? "", { ok: "approve" })) && act(`/api/ops/approve/${id}`, { step: job.steps[job.cursor].id })}>Approve</button>`}
-        ${job.status === "failed" && html`<button class="btn btn-sm btn-outline-warning" disabled=${busy} onClick=${() => act(`/api/ops/resume/${id}`, {})}>Resume</button>`}
+        ${job.status === OS.failed && html`<button class="btn btn-sm btn-outline-warning" disabled=${busy} onClick=${() => act(`/api/ops/resume/${id}`, {})}>Resume</button>`}
         ${live && html`<button class="btn btn-sm btn-outline-danger" disabled=${busy}
           onClick=${async () => (await confirmDialog(`abort job ${job.id}?`, "The cursor step is cancelled and the target lock is released.", { ok: "abort", danger: true })) && act(`/api/ops/abort/${id}`, {})}>Abort</button>`}
       </span>
@@ -6373,18 +6400,18 @@ const OpsJob = ({ id }) => {
       ${job.steps.map((s, i) => {
         const sp = specs[i];
         return html`<li key=${s.id} class=${`ops-step ${s.status} ${i === job.cursor && live ? "cursor" : ""}`}>
-          <span class="ops-dot">${OPS_STEP_MARK[s.status] ?? "?"}</span>
+          <span class="ops-dot">${pack.statusIcon(s.status)}</span>
           <div class="d-flex align-items-center gap-2 flex-wrap">
             <b class="id">${s.id}</b>
             ${sp?.kind ? html`<span class="text-secondary small">${sp.kind}</span>` : ""}
-            <span class=${`badge ${OPS_JOB_BADGE[s.status === "passed" ? "succeeded" : s.status === "skipped" ? "stopped" : s.status] ?? "text-bg-secondary"}`}>${s.status}</span>
+            <span class=${`badge ${pack.statusBadge(s.status)}`}>${s.status}</span>
             ${i === job.cursor && live ? html`<span class="small text-secondary">◂ cursor</span>` : ""}
-            ${s.status === "failed" && html`<button class="btn btn-sm btn-outline-secondary py-0" disabled=${busy} onClick=${() => bug(s)}>create bug task</button>`}
+            ${s.status === OS.failed && html`<button class="btn btn-sm btn-outline-secondary py-0" disabled=${busy} onClick=${() => bug(s)}>create bug task</button>`}
             <span class="ms-auto small text-secondary">
               ${s.started ? ago(s.started) + " ago" : ""}${s.session ? ` · ${s.session}` : ""}${s.exit_code !== undefined ? ` · exit ${s.exit_code}` : ""}
             </span>
           </div>
-          ${sp?.instruction && (s.status === "pending" || s.status === "running") && i === job.cursor
+          ${sp?.instruction && ([OS.pending, OS.running].includes(s.status)) && i === job.cursor
             ? html`<div class="small text-secondary mt-1">${sp.instruction}</div>` : ""}
           ${s.reason ? html`<div class="small text-secondary mt-1">skipped: ${s.reason}</div>` : ""}
           ${s.evidence ? html`<details class="small mt-1"><summary class="text-secondary">evidence</summary><pre class="mb-0 mt-1 p-2 bg-body-tertiary rounded">${s.evidence}</pre></details>` : ""}
@@ -6420,7 +6447,7 @@ const OpsPlaybooks = () => {
           ${pb.target ? html`<span class="badge text-bg-secondary">${pb.target}</span>` : ""}
           <span class="small text-secondary">start: ${pb.start}${pb.min_tier ? ` · ${pb.min_tier}+ tier` : ""}</span>
           <span class="ms-auto small text-secondary">
-            ${j ? html`last job <a href=${`#/ops/${encodeURIComponent(j.id)}`} onClick=${(e) => e.stopPropagation()}><span class=${`badge ${OPS_JOB_BADGE[j.status] ?? "text-bg-secondary"}`}>${j.status}</span></a> ${ago(j.started.ts)} ago` : "no jobs yet"}
+            ${j ? html`last job <a href=${`#/ops/${encodeURIComponent(j.id)}`} onClick=${(e) => e.stopPropagation()}><span class=${`badge ${pack.statusBadge(j.status)}`}>${j.status}</span></a> ${ago(j.started.ts)} ago` : "no jobs yet"}
           </span>
           <code class="small text-secondary" title=${l.sha256}>${l.sha256.slice(0, 12)}</code>
         </a>`;
@@ -6490,10 +6517,10 @@ const OpsPlaybook = ({ name }) => {
     ${pb.description ? html`<div class="small text-secondary mb-2">${pb.description}</div>` : ""}
     <div class="small text-secondary mb-2">
       ${pb.target ? `target ${pb.target} · ` : ""}${pb.steps.length} steps${pb.cwd ? ` · cwd ${pb.cwd}` : ""}
-      ${last ? html` · last job <a href=${`#/ops/${encodeURIComponent(last.id)}`}><span class=${`badge ${OPS_JOB_BADGE[last.status] ?? "text-bg-secondary"}`}>${last.status}</span></a> ${ago(last.started.ts)} ago${last.playbook_sha256 !== l.sha256 ? html` <span class="badge text-bg-warning" title="the playbook file changed since this job pinned it">file changed since</span>` : ""}` : ""}
+      ${last ? html` · last job <a href=${`#/ops/${encodeURIComponent(last.id)}`}><span class=${`badge ${pack.statusBadge(last.status)}`}>${last.status}</span></a> ${ago(last.started.ts)} ago${last.playbook_sha256 !== l.sha256 ? html` <span class="badge text-bg-warning" title="the playbook file changed since this job pinned it">file changed since</span>` : ""}` : ""}
     </div>
     <details class="small mb-2"><summary class="text-secondary">sha256</summary><code>${l.sha256}</code></details>
-    <div class="mb-3" style=${{ maxWidth: "40em" }}><${OpsNotes} kind="playbook" id=${pb.name} notes=${pbNotes} reload=${reloadNotes} /></div>
+    <div class="mb-3" style=${{ maxWidth: "40em" }}><${OpsNotes} kind=${OT.playbook} id=${pb.name} notes=${pbNotes} reload=${reloadNotes} /></div>
     ${form && html`
       <div class="card card-body mb-3">
         <div class="d-flex align-items-center gap-2 flex-wrap">
@@ -6701,7 +6728,10 @@ const dgHeatColor = (f) => {
 
 const DG_HEAT_W = { waiting: 6, in_progress: 4, in_review: 4, ready: 2, hold: 1 };
 const DG_PART_ORDER = { waiting: 0, in_progress: 1, in_review: 2, blocked: 3, ready: 4, attempts: 5, hold: 6 };
-const DG_PART_LAB = { waiting: "waiting", in_progress: "in progress", in_review: "in review", blocked: "blocked", ready: "ready", attempts: "failed attempts", hold: "hold" };
+// part reason → printed word — pack statuses show their label (spaced);
+// the two non-status reasons keep their own text
+const DG_PART_EXTRA = { blocked: "blocked", attempts: "failed attempts" };
+const dgPartLabel = (k) => (pack.statusOf(k) ? pack.statusLabel(k).replaceAll("_", " ") : DG_PART_EXTRA[k] ?? k);
 
 const Diagrams = () => {
   const { data: items } = useApi("/api/items");
@@ -6756,7 +6786,7 @@ const Diagrams = () => {
     const rows = {};
     let unt = 0;
     for (const i of items ?? []) {
-      if (i.status === "done" || i.status === "dropped") continue;
+      if (pack.isTerminal(i.status)) continue;
       const ds = new Set(i.domains ?? []);
       if (!ds.size) {
         unt++;
@@ -6792,7 +6822,7 @@ const Diagrams = () => {
   const fmtParts = (r) =>
     Object.entries(r.parts)
       .sort((a, b) => (DG_PART_ORDER[a[0]] ?? 9) - (DG_PART_ORDER[b[0]] ?? 9))
-      .map(([k, n]) => `${n} ${DG_PART_LAB[k] ?? k}`)
+      .map(([k, n]) => `${n} ${dgPartLabel(k) ?? k}`)
       .join(" · ");
   return html`
     <div class="card mb-3">
@@ -7005,6 +7035,7 @@ const Advice = ({ onOpen }) => {
 const routes = { inbox: Inbox, board: Board, team: Team, plans: Plans, ideas: Ideas, discussions: Discussions, graph: Graph, diagrams: Diagrams, activity: Activity, metrics: Metrics, sync: Sync, ops: Ops, domains: Domains, artifacts: Artifacts, glossary: Glossary, advice: Advice, archive: Archive };
 const App = () => {
   const [r, setR] = useState(route());
+  usePack(); // a pack refresh re-renders — the new vocabulary lands live
   useEffect(() => {
     const f = () => setR(route());
     addEventListener("hashchange", f);
@@ -7056,9 +7087,9 @@ function setNavBadge(r, key, v) {
 function markNavActive() {
   const [name] = route().split("/");
   const r = routes[name] ? name : "items";
-  document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.r === r));
+  document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("on", a.dataset.r === r));
   const more = document.getElementById("nav-more-btn");
-  if (more) more.classList.toggle("active", navHidden().includes(r));
+  if (more) more.classList.toggle("on", navHidden().includes(r));
 }
 
 function renderNav() {
@@ -7145,7 +7176,7 @@ fetch("/health")
     const s = document.createElement("span");
     s.textContent = "TEST ENVIRONMENT — fake tasks, nothing here is real";
     d.appendChild(s);
-    document.getElementById("app")?.prepend(d);
+    document.getElementById("te-app")?.prepend(d);
   })
   .catch(() => {});
-render(html`<${App} />`, document.getElementById("app"));
+render(html`<${App} />`, document.getElementById("te-app"));

@@ -504,6 +504,11 @@ export function validatePack(raw: unknown, path: string): Pack {
         if (!statusSet.has(s))
           fail(path, `transition '${t.action}' ui hint names undeclared status '${s}'`);
       }
+      // TE-0394 / K6 (gap 2): a declared action-group list owns the bar's
+      // order — a hint's group must name one of them
+      if (pack.ui?.action_groups && u.group !== undefined && !pack.ui.action_groups.includes(u.group)) {
+        fail(path, `transition '${t.action}' ui hint names undeclared action group '${u.group}'`);
+      }
     }
   }
 

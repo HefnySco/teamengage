@@ -77,10 +77,12 @@ fit-packs):
 2. **An ordered action-bar group list** — transition `ui` hints name
    `group` ids but nothing declares the groups or their order;
    `web/item-actions.js` `ACTION_GROUPS` does.
-3. **An import mapping** — filename pattern → `type` (`MEGAPLAN`→epic,
-   `DISC`→discussion) and word → `status` (`on_hold`→`hold`,
-   `archive`→`dropped`). `src/import/import.ts` holds both maps; no pack
-   construct declares them. (TE-0393 step 2 assumes this exists.)
+3. ~~An import mapping~~ — **landed (TE-0393)**: the pack's `import:`
+   block declares `prefix_type` (filename CAPS prefix → `type`,
+   `MEGAPLAN`→epic, `DISC`→discussion), `status_word` (folder word →
+   `status`, `on_hold`→`hold`, `archive`→`dropped`) and
+   `default_type`/`default_status`. `src/import/import.ts` reads it;
+   `validatePack` refuses a map value the pack does not declare.
 4. **A `findings` field spec** — `fields.findings` is `array of object`
    with no sub-schema, so the `state: "done" | "skipped"` enum is free
    text that collides with status spellings.
@@ -158,52 +160,57 @@ Zero hits: `src/mcp/shim/`, `src/mcp/index.ts`, `src/mcp/server-info.ts`.
 | `src/mcp/tools/read.ts` | 27 | relation-field (`"parent"`, `.relates`, `.found_by`), type-test, status-test, wire (record names `review`/`handoff`) |
 | `src/mcp/tools/write.ts` | 33 | action (tool verb table), status-test, wire (`"done"\|"skipped"` finding states — gap 4, `"resume"` via enum) |
 
-## `src/cli/` — → TE-0393
+## `src/cli/` — → TE-0393 (done)
 
-Zero hits: `src/cli/{client,index}.ts` and
-`commands/{agents-md,artifacts,backfill,devin-scope,digest,discover,
-discuss,domains,import,init,skills,vision}.ts`.
+Every quoted pack literal is cleared and the kernel guard now scans
+`src/cli`. The commands read the pack once in `src/cli/pack.ts`:
+statuses by kernel phase (`phaseStatus`) or flag (`pauses`/`awaiting`),
+action ids off the transition landing on the target status (`te hold`),
+status-level words off the field enum (`unblocks_on` → review/done),
+relation fields by relation property (`child` → the parent column) and
+the feature type off the delivers edge. The pick mode compares against
+the selector's `REVIEW_MODE`. The importer's maps (gap 3) moved into
+the pack's `import:` block — `src/import/import.ts` reads them with the
+workspace's primary pack passed in from the daemon.
+
+`src/cli/commands/{ops,machines}.ts` stay flagged — the ops pack's own
+surfaces (job exec states, the `job` trans kind, the `env` command
+word); they keep `ALLOW` entries until K9. `te env`'s command word is
+exported from machines.ts as `ENV_COMMAND` so `main.ts` needs no `env`
+literal.
+
+## `web/` — TE-0394 landed
+
+TE-0394 moved every label/status-test/type-test off the literals:
+`GET /api/pack` serves the workspace's loaded packs (statuses with
+phase/flag/`display`, types with `display`, transitions with `ui` hints,
+relations, `ui.action_groups`, kernel `finding_states`) and `web/pack.js`
+feeds it to the pages. The kernel guard scans `web/*.js`; the only
+`ALLOW` entry is `web/ops-floor.js` (K9).
+
+The hits below are all **wire names**, not display vocabulary — API
+action verbs sent to the daemon (`act("…")`, batch `op:`) and payload
+field member access (`i.parent`, `i.depends_on`, `e.target` DOM). The
+guard's quoted-literal rule does not flag either class; the ops-floor's
+ops-pack words stay with K9.
 
 | File | Hits | Classes |
 |---|---|---|
-| `src/cli/main.ts` | 23 | action (verb table → `act()`), wire (`run`/`env`/`feature`/`start`/`done` subcommand names — gap 5) |
-| `src/cli/commands/actions.ts` | 29 | action (`act("…")` per command), relation-field (printed field reads), wire (`unblocks_on` enum) |
-| `src/cli/commands/advise.ts` | 12 | action (advice op map), wire (`inbox.drafts` group, `.machine`) |
-| `src/cli/commands/dispatch.ts` | 3 | action (subcommands → `dispatch_*` — gap 5) |
-| `src/cli/commands/guard.ts` | 8 | wire (`.hooks` settings) |
-| `src/cli/commands/machines.ts` | 13 | **ops pack — K9 scope** |
-| `src/cli/commands/metrics.ts` | 2 | label (column heads) |
-| `src/cli/commands/ops.ts` | 40 | **ops pack — K9 scope** |
-| `src/cli/commands/read.ts` | 8 | relation-field, label (`"ready"` flag, `"done"` column) |
-| `src/cli/commands/restart.ts` | 1 | wire (`npm run`) |
-| `src/cli/commands/run.ts` | 22 | status-test, wire (pick modes — gap 6, `.machine`) |
-| `src/cli/commands/verify.ts` | 2 | wire |
-
-## `web/` — → TE-0394
-
-Zero hits: `markdown.js`. Ops-only vocabulary in `app.js` (ops statuses,
-`.playbook`/`.steps`/`.target`/`.edges` fields, ops types) stays with the
-ops-floor/K9 path; it is counted in the hits but flagged `ops`.
-
-| File | Hits | Classes |
-|---|---|---|
-| `web/app.js` | 397 | label (`DG_PART_LAB`, badge maps, `OPS_JOB_BADGE`), status-test, type-test, action (`act("…")`), relation-field (`.parent`/`.depends_on`/`.relates`/`.found_by`/`.feature`), wire (`e.target` DOM, `.machine` display, `"active"` class, `"app"` element id), **ops — K9** (job statuses + fields) |
+| `web/app.js` | 227 | field (`.parent`/`.depends_on`/`.relates`/`.feature` payload access, `e.target` DOM, `.machine`), action (`act("…")`, batch `op:` verbs) |
 | `web/advice.js` | 14 | action (advice op map + `GROUP_ORDER`) |
+| `web/discussions.js` | 9 | wire (`e.target`, scroll `"start"`) |
+| `web/item-actions.js` | 2 | action (`dispatch_push`/`unpush`) |
+| `web/ops-floor.js` | 11 | action (`e.action === "review"`), label (`"accept"` label), wire (mode/`role` strings) — **ops — K9** |
 | `web/decision-card.js` | 1 | action (`"accept"`) |
 | `web/dialogs.js` | 1 | wire (`e.target`) |
-| `web/discussions.js` | 9 | wire (`e.target`, scroll `"start"`) |
-| `web/item-actions.js` | 7 | action (`dispatch_push`/`unpush`, `review`), label (`ACTION_GROUPS` — gap 2) |
-| `web/ops-floor.js` | 11 | action (`e.action === "review"`), label (`"accept"` label), wire (mode/`role` strings) |
 
 ## Outside the five surfaces
 
-- **`src/import/import.ts` — 37 hits**: type-test (the filename→type
-  map), status-test (the word→status map), relation-field. This is
-  TE-0393's step 2 work — the import mapping moves to pack data (gap 3)
-  — but the file sits outside `src/cli/**`, so TE-0393's `**Touches:**`
-  does not cover it. It needs a scope add on TE-0393 (or declared
-  `extra_touches`); no separate task is proposed since the work is
-  already written into TE-0393.
+- **`src/import/import.ts` — landed (TE-0393)**: the filename→type and
+  word→status maps moved into the pack's `import:` block (gap 3); the
+  daemon passes the workspace's primary pack into `planImport`. The file
+  sits outside `src/cli/**` — declared `extra_touches` on the TE-0393
+  submission (with `src/daemon/api/api.ts`, which passes the pack in).
 - **Guarded kernel folders — 261 hits**: `state/machine.ts` (175, the
   `Action` union + representative-call table — mostly `action` hits now
   that the scan names them), `model/item.ts`, `model/workspace.ts`,

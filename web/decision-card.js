@@ -29,7 +29,7 @@ const reviewAction = (r) => (r.verdict === "ok" ? "accept" : "send_back");
  * One card for one inbox entry.
  *
  * input:
- *   id, kind   — kind: "draft" | "question" | "review" | "drop_flag"
+ *   id, kind   — kind: draft | question | review | drop_flag
  *   title      — the item title, the plain line's last fallback
  *   advice     — the item's current AdviceRecord, or undefined:
  *                {action, plain, reason, risk, option?}

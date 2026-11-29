@@ -155,6 +155,22 @@ export type ChildKind = (typeof CHILD_KINDS)[number];
 
 const StatusName = z.string().min(1);
 
+/**
+ * TE-0394 / K6 (gap 1 in docs/KERNEL-SURFACES.md): display data a UI
+ * surface reads instead of hard-coding a label, colour or icon per
+ * status. `label` is the text the surface prints (default: the id);
+ * `color` is a UI colour token the surface maps to its own classes;
+ * `icon` names a glyph in the surface's icon registry.
+ */
+const StatusDisplaySpec = z.object({
+  /** the UI text — a badge, a filter option, a part label (default: the id) */
+  label: z.string().optional(),
+  /** a UI colour token — the surface owns the class it maps to */
+  color: z.string().optional(),
+  /** the surface's icon-registry name for this status */
+  icon: z.string().optional(),
+});
+
 const StatusSpec = z.object({
   id: StatusName,
   /** the SE-0073 phase this stored status belongs to */
@@ -163,6 +179,8 @@ const StatusSpec = z.object({
   terminal: z.boolean().optional(),
   /** closed-phase statuses keep the reason: dropped | archived | deleted */
   closed_as: z.string().optional(),
+  /** TE-0394 / K6: UI display data — label, colour token, icon */
+  display: StatusDisplaySpec.optional(),
 });
 
 /** `any` | `non_terminal` | `terminal` | [list] | {not: [list]} */
@@ -255,7 +273,7 @@ const TransitionSpec = z.object({
  * kind bucket an item renders as (plan, task, idea, discuss, feature,
  * bug); label/colour/icon land as their surfaces need them.
  */
-const TypeDisplaySpec = z.object({
+const TypeDisplaySpec = StatusDisplaySpec.extend({
   /** the UI kind bucket the type renders as — icon set, graph label, file prefix */
   kind: z.string().optional(),
 });
@@ -646,6 +664,18 @@ const GlossaryEntry = z
   .strict();
 export type GlossaryEntry = z.infer<typeof GlossaryEntry>;
 
+/**
+ * TE-0394 / K6 (gap 2 in docs/KERNEL-SURFACES.md): presentation data the
+ * pack owns for its UI surfaces. `action_groups` declares the action
+ * bar's clusters in bar order — a transition's `ui.group` names one, and
+ * validatePack refuses a hint that names no declared group.
+ */
+const PackUiSpec = z
+  .object({
+    action_groups: z.array(z.string().min(1)).min(1).optional(),
+  })
+  .strict();
+
 export const PackSpec = z.object({
   name: z.string().min(1),
   version: z.string().min(1),
@@ -676,6 +706,8 @@ export const PackSpec = z.object({
   observed: z.record(ObservedSpec).optional(),
   /** the tool words the UI shows, each explained in one sentence (TE-0367) */
   glossary: z.array(GlossaryEntry).optional(),
+  /** TE-0394 / K6: UI presentation data — the action bar's group order */
+  ui: PackUiSpec.optional(),
 });
 export type PackSpec = z.infer<typeof PackSpec>;
 export type PackTransition = PackSpec["transitions"][number];
