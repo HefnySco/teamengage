@@ -100,6 +100,16 @@ interface MetricsResponse {
   tiers?: Group[];
   models?: Group[];
   reviewers?: { model: string; ok: number; issues: number; wrong_ok: number }[];
+  advice?: {
+    action: string;
+    item_type: string;
+    tier: string;
+    project: string;
+    risk: string;
+    followed: number;
+    overridden: number;
+    run: number;
+  }[];
   domains?: Group[];
   protocol?: ProtocolSection;
   plan?: string;
@@ -259,6 +269,26 @@ export async function metricsCmd(args: string[], home?: string): Promise<number>
     table(
       ["model", "ok", "issues", "wrong ok"],
       reviewers.map((r) => [r.model, String(r.ok), String(r.issues), String(r.wrong_ok)]),
+    );
+    process.stdout.write("\n");
+  }
+  // TE-0368: the human's follow record per advice type — the same rows
+  // GET /api/advice/trust serves (run = followed outcomes in a row now)
+  const advice = data.advice ?? [];
+  if (advice.length) {
+    process.stdout.write("advice\n");
+    table(
+      ["action", "type", "tier", "project", "risk", "followed", "overridden", "run"],
+      advice.map((r) => [
+        r.action,
+        r.item_type || "-",
+        r.tier || "-",
+        r.project || "-",
+        r.risk || "-",
+        String(r.followed),
+        String(r.overridden),
+        String(r.run),
+      ]),
     );
     process.stdout.write("\n");
   }

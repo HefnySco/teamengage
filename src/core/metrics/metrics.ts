@@ -594,3 +594,92 @@ export function deriveReviewers(events: Event[], agentModels?: Record<string, st
     }))
     .sort((a, b) => b.ok + b.issues - (a.ok + a.issues) || a.model.localeCompare(b.model));
 }
+
+/* --- Advice trust (TE-0368) ------------------------------------------------
+ * A human action on an item that held a current advice writes one
+ * `advice_outcome` event carrying the whole advice type in data.advice
+ * (action, item type, tier, project, risk) plus the outcome — followed when
+ * the applied action was the advised one, overridden on any other. The rows
+ * below are a pure replay of those events: no stored counter, so a daemon
+ * restart changes nothing. An action with no current advice writes nothing
+ * and counts as neither.
+ */
+
+/** The advice outcome the ops layer stamps onto an `advice_outcome` event. */
+export interface AdviceOutcome {
+  /** the action the advice recommended */
+  action: string;
+  /** the action the human actually applied */
+  applied: string;
+  outcome: "followed" | "overridden";
+  risk: string;
+  item_type: string;
+  tier: string;
+  project: string;
+}
+
+/** One trust row — a distinct advice type. */
+export interface AdviceTrustRow {
+  action: string;
+  item_type: string;
+  tier: string;
+  project: string;
+  risk: string;
+  followed: number;
+  overridden: number;
+  /** length of the current run of followed outcomes with no override */
+  run: number;
+}
+
+/** The advice's own outcome record off an event, or undefined. */
+export function adviceOutcomeOf(e: Event): AdviceOutcome | undefined {
+  if (e.action !== "advice_outcome") return undefined;
+  const a = e.data?.advice as AdviceOutcome | undefined;
+  return a && typeof a.action === "string" && (a.outcome === "followed" || a.outcome === "overridden")
+    ? a
+    : undefined;
+}
+
+/**
+ * Follow counts per advice type — the tuple (action, item type, tier,
+ * project, risk). `run` is the current streak: a followed outcome grows it,
+ * an overridden one zeroes it. Rows sort by total outcomes, then the tuple.
+ */
+export function deriveAdviceTrust(events: Event[]): AdviceTrustRow[] {
+  const rows = new Map<string, AdviceTrustRow>();
+  for (const e of events) {
+    const a = adviceOutcomeOf(e);
+    if (!a) continue;
+    const key = `${a.action}\n${a.item_type ?? ""}\n${a.tier ?? ""}\n${a.project ?? ""}\n${a.risk ?? ""}`;
+    let row = rows.get(key);
+    if (!row) {
+      row = {
+        action: a.action,
+        item_type: a.item_type ?? "",
+        tier: a.tier ?? "",
+        project: a.project ?? "",
+        risk: a.risk ?? "",
+        followed: 0,
+        overridden: 0,
+        run: 0,
+      };
+      rows.set(key, row);
+    }
+    if (a.outcome === "followed") {
+      row.followed++;
+      row.run++;
+    } else {
+      row.overridden++;
+      row.run = 0;
+    }
+  }
+  return [...rows.values()].sort(
+    (a, b) =>
+      b.followed + b.overridden - (a.followed + a.overridden) ||
+      a.action.localeCompare(b.action) ||
+      a.item_type.localeCompare(b.item_type) ||
+      a.tier.localeCompare(b.tier) ||
+      a.project.localeCompare(b.project) ||
+      a.risk.localeCompare(b.risk),
+  );
+}

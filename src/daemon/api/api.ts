@@ -291,6 +291,17 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
     }
   });
 
+  // TE-0368: the follow counts per advice type — action, item type, tier,
+  // project, risk — replayed from the advice_outcome events
+  app.get("/api/advice/trust", async (req, reply) => {
+    try {
+      const ops = opsFor(ctx, wsOf(req.query));
+      return await ops.adviceTrust();
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+
   // TE-0278: the actions the human may fire on the item now — the kernel's
   // availableActions list: ok, the refusal reason, and the pack's ui hints
   app.get("/api/items/:id/actions", async (req, reply) => {

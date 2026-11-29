@@ -5,6 +5,7 @@ import {
   mkdirSync,
   writeFileSync,
   readFileSync,
+  readdirSync,
   existsSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -95,6 +96,22 @@ beforeAll(async () => {
       "question:\n  text: which?\n  options: [a, b]\n  asked_by: x\n  asked_at: 2026-10-10T00:00:00Z\n",
     ),
   );
+  // TE-0368 fixtures: three for the claim→submit→accept/reject path, two
+  // drafts for the batch approve
+  writeFileSync(
+    join(plans, "items", "WS", "WS-0003.md"),
+    item("WS-0003", "ready", 'targets: ["@self:src/c.ts"]\n'),
+  );
+  writeFileSync(
+    join(plans, "items", "WS", "WS-0004.md"),
+    item("WS-0004", "ready", 'targets: ["@self:src/d.ts"]\n'),
+  );
+  writeFileSync(
+    join(plans, "items", "WS", "WS-0005.md"),
+    item("WS-0005", "ready", 'targets: ["@self:src/e.ts"]\n'),
+  );
+  writeFileSync(join(plans, "items", "WS", "WS-0006.md"), item("WS-0006", "draft"));
+  writeFileSync(join(plans, "items", "WS", "WS-0007.md"), item("WS-0007", "draft"));
   execFileSync("git", ["init", "-b", "main"], { cwd: plans });
   execFileSync("git", ["config", "user.email", "t@t"], { cwd: plans });
   execFileSync("git", ["config", "user.name", "t"], { cwd: plans });
@@ -297,5 +314,156 @@ describe("advise (TE-0362)", () => {
     });
     expect(warned.status).toBe(200);
     expect(warned.text).toContain("warn: advise.plain");
+  });
+});
+
+describe("advice outcomes (TE-0368)", () => {
+  // claim + submit puts the item in_review; a different model then advises
+  async function toReview(id: string, workerModel = "coder-a") {
+    const w = await hello(`w-${id.toLowerCase()}`, workerModel);
+    expect((await call("POST", `/agent/claim/${id}`, { token: w })).text).toMatch(
+      /^claimed/,
+    );
+    const sub = await call("POST", `/agent/submit/${id}`, {
+      token: w,
+      body: { what: "did the task", how: "ran the steps", tests: "1 passed" },
+    });
+    expect(sub.text).toMatch(/^in_review/);
+  }
+
+  const trust = async () =>
+    (await (await api("/api/advice/trust")).json()) as {
+      action: string;
+      item_type: string;
+      tier: string;
+      project: string;
+      risk: string;
+      followed: number;
+      overridden: number;
+      run: number;
+    }[];
+
+  const outcomeEvents = (id: string) => {
+    const dir = join(plans, "events", "test");
+    if (!existsSync(dir)) return [] as Record<string, unknown>[];
+    const out: Record<string, unknown>[] = [];
+    for (const f of readdirSync(dir)) {
+      for (const line of readFileSync(join(dir, f), "utf8").split("\n")) {
+        if (!line.trim()) continue;
+        const e = JSON.parse(line) as Record<string, unknown>;
+        if (e.item === id && e.action === "advice_outcome") out.push(e);
+      }
+    }
+    return out;
+  };
+
+  it("an accept on advised accept records followed; a reject on the same advice records overridden", async () => {
+    // WS-0003: the advisor recommends accept and the human accepts → followed
+    await toReview("WS-0003");
+    const adv3 = await hello("adv-3", "coder-b");
+    expect(
+      (
+        await adviceOn(adv3, "WS-0003", {
+          action: "accept",
+          plain: "ship it",
+          reason: "it works",
+          risk: "low",
+        })
+      ).status,
+    ).toBe(200);
+    expect((await api("/api/items/WS-0003/accept", { method: "POST" })).status).toBe(200);
+    let evs = outcomeEvents("WS-0003");
+    expect(evs).toHaveLength(1);
+    expect(evs[0].actor).toBe("human");
+    expect((evs[0].data as { advice: Record<string, unknown> }).advice).toMatchObject({
+      action: "accept",
+      applied: "accept",
+      outcome: "followed",
+      risk: "low",
+      item_type: "task",
+    });
+
+    // WS-0004: the advisor recommends accept and the human rejects → overridden
+    await toReview("WS-0004");
+    const adv4 = await hello("adv-4", "coder-b");
+    expect(
+      (
+        await adviceOn(adv4, "WS-0004", {
+          action: "accept",
+          plain: "ship it",
+          reason: "looks done",
+          risk: "medium",
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await api("/api/items/WS-0004/reject", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ reason: "not yet" }),
+        })
+      ).status,
+    ).toBe(200);
+    evs = outcomeEvents("WS-0004");
+    expect(evs).toHaveLength(1);
+    expect((evs[0].data as { advice: Record<string, unknown> }).advice).toMatchObject({
+      action: "accept",
+      applied: "reject",
+      outcome: "overridden",
+      risk: "medium",
+    });
+
+    // WS-0005: an accept with no current advice records neither
+    await toReview("WS-0005");
+    expect((await api("/api/items/WS-0005/accept", { method: "POST" })).status).toBe(200);
+    expect(outcomeEvents("WS-0005")).toHaveLength(0);
+
+    // GET /api/advice/trust folds the same events: followed, overridden and
+    // the current run per advice type
+    const rows = await trust();
+    const low = rows.find((r) => r.action === "accept" && r.risk === "low")!;
+    expect(low).toMatchObject({ item_type: "task", followed: 1, overridden: 0, run: 1 });
+    const med = rows.find((r) => r.action === "accept" && r.risk === "medium")!;
+    expect(med).toMatchObject({ followed: 0, overridden: 1, run: 0 });
+  });
+
+  it("a batch action records one outcome for each item", async () => {
+    for (const id of ["WS-0006", "WS-0007"]) {
+      const a = await hello(`adv-${id.toLowerCase()}`, "coder-c");
+      expect(
+        (
+          await adviceOn(a, id, {
+            action: "approve_plan",
+            plain: "ready to go",
+            reason: "scoped",
+            risk: "low",
+          })
+        ).status,
+      ).toBe(200);
+    }
+    const r = await api("/api/batch", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ op: "approve", ids: ["WS-0006", "WS-0007"] }),
+    });
+    expect(r.status).toBe(200);
+    const body = (await r.json()) as { done: string[] };
+    expect(body.done.sort()).toEqual(["WS-0006", "WS-0007"]);
+    expect(outcomeEvents("WS-0006")).toHaveLength(1);
+    expect(outcomeEvents("WS-0007")).toHaveLength(1);
+    const row = (await trust()).find((x) => x.action === "approve_plan")!;
+    expect(row).toMatchObject({ followed: 2, overridden: 0, run: 2 });
+  });
+
+  it("the counts come from the events — a fresh replay gives the same rows", async () => {
+    // the endpoint itself replays the log every call, so this is what a
+    // daemon restart re-derives: same rows, nothing stored
+    const { readAllEvents } = await import("../../core/events/log.js");
+    const { deriveAdviceTrust } = await import("../../core/metrics/metrics.js");
+    const replayed = deriveAdviceTrust(
+      (await readAllEvents(join(plans, "events"))).events,
+    );
+    expect(replayed).toEqual(await trust());
   });
 });

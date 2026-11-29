@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { deriveMetrics, rollUp, median, agentName, agentKind, agentModel, deriveReviewers, deriveLessonNudges } from "./metrics.js";
+import { deriveMetrics, rollUp, median, agentName, agentKind, agentModel, deriveReviewers, deriveLessonNudges, deriveAdviceTrust } from "./metrics.js";
 import type { Event } from "../model/event.js";
 
 const ev = (
@@ -367,5 +367,76 @@ describe("deriveProtocol (TE-0358)", () => {
     const p = deriveProtocol(events);
     expect(p.roles[0].key).toBe("unset");
     expect(p.items.get("GL-1")!.calls).toBe(2);
+  });
+});
+
+describe("deriveAdviceTrust (TE-0368)", () => {
+  const outcome = (
+    ts: string,
+    item: string,
+    o: "followed" | "overridden",
+    advice: { action: string; item_type?: string; tier?: string; project?: string; risk?: string; applied?: string },
+  ): Event =>
+    ev(ts, "advice_outcome", item, "human", {
+      data: {
+        advice: {
+          action: advice.action,
+          applied: advice.applied ?? advice.action,
+          outcome: o,
+          risk: advice.risk ?? "low",
+          item_type: advice.item_type ?? "task",
+          tier: advice.tier ?? "standard",
+          project: advice.project ?? "",
+        },
+      },
+    });
+
+  it("counts followed and overridden per advice type and keeps the current run", () => {
+    const events = [
+      outcome("2026-11-01T00:00:00Z", "GL-1", "followed", { action: "accept" }),
+      outcome("2026-11-01T01:00:00Z", "GL-2", "followed", { action: "accept" }),
+      outcome("2026-11-01T02:00:00Z", "GL-3", "overridden", { action: "accept", applied: "reject" }),
+      outcome("2026-11-01T03:00:00Z", "GL-4", "followed", { action: "accept" }),
+      outcome("2026-11-01T04:00:00Z", "GL-5", "overridden", { action: "drop", applied: "hold" }),
+      ev("2026-11-01T05:00:00Z", "accept", "GL-6", "human"), // no advice — neither
+      ev("2026-11-01T06:00:00Z", "advise", "GL-7", "advisor@dt#aa"), // the write, not an outcome
+    ];
+    const rows = deriveAdviceTrust(events);
+    expect(rows).toHaveLength(2);
+    const accept = rows.find((r) => r.action === "accept")!;
+    expect(accept).toMatchObject({
+      item_type: "task",
+      tier: "standard",
+      project: "",
+      risk: "low",
+      followed: 3,
+      overridden: 1,
+      run: 1, // the override broke the streak, one followed since
+    });
+    const drop = rows.find((r) => r.action === "drop")!;
+    expect(drop).toMatchObject({ followed: 0, overridden: 1, run: 0 });
+  });
+
+  it("splits rows on every part of the tuple — same action, different risk or project", () => {
+    const events = [
+      outcome("2026-11-01T00:00:00Z", "GL-1", "followed", { action: "accept", risk: "low" }),
+      outcome("2026-11-01T01:00:00Z", "GL-2", "followed", { action: "accept", risk: "high" }),
+      outcome("2026-11-01T02:00:00Z", "GL-3", "followed", { action: "accept", project: "web" }),
+      outcome("2026-11-01T03:00:00Z", "GL-4", "followed", { action: "accept", tier: "heavy" }),
+      outcome("2026-11-01T04:00:00Z", "GL-5", "followed", { action: "accept", item_type: "epic" }),
+    ];
+    const rows = deriveAdviceTrust(events);
+    expect(rows).toHaveLength(5);
+    for (const r of rows) expect(r.followed).toBe(1);
+  });
+
+  it("the run survives in log order across other advice types", () => {
+    const events = [
+      outcome("2026-11-01T00:00:00Z", "GL-1", "followed", { action: "accept" }),
+      outcome("2026-11-01T01:00:00Z", "GL-2", "overridden", { action: "drop", applied: "keep" }),
+      outcome("2026-11-01T02:00:00Z", "GL-3", "followed", { action: "accept" }),
+    ];
+    const accept = deriveAdviceTrust(events).find((r) => r.action === "accept")!;
+    expect(accept).toMatchObject({ followed: 2, overridden: 0, run: 2 });
   });
 });

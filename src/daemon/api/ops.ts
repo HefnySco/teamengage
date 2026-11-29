@@ -43,7 +43,12 @@ import {
 import { loadPack, observedSpec, phaseOf } from "../../core/pack/index.js";
 import { JobStore } from "../../core/ops/job.js";
 import { renderMermaid, type MermaidOpts } from "../../core/mermaid/mermaid.js";
-import { MAX_AI_BOUNCES, availableActions, type Actor } from "../../core/state/machine.js";
+import {
+  MAX_AI_BOUNCES,
+  availableActions,
+  type Action,
+  type Actor,
+} from "../../core/state/machine.js";
 import { mayTakeClaim } from "../../core/claims/takeover.js";
 import { actorOfSession, type Liveness } from "../../core/model/actor.js";
 import type { Claim } from "../../core/model/claim.js";
@@ -116,6 +121,7 @@ import type { SessionRegistry } from "../sessions/sessions.js";
 import type { Session } from "../../core/model/session.js";
 import type { Index } from "../../core/index/index.js";
 import { messagePriority, type MailVia, type Message } from "../store/mail.js";
+import type { PerformResult } from "../store/store.js";
 import { writeFileAtomic } from "../store/atomic.js";
 import { eventFileName } from "../../core/events/log.js";
 
@@ -375,6 +381,60 @@ export class WorkspaceOps {
     this.sessions.touch(session.id);
     // TE-0385 / K4: the session IS one Actor record
     return actorOfSession(session);
+  }
+
+  /**
+   * TE-0368: one `advice_outcome` event right after a human action on an
+   * item that held a current advice — followed when the applied action is
+   * the advised one, overridden on any other. The outcome rides its own
+   * event (the kernel's event builder knows nothing of advice) carrying
+   * the whole advice type — action, item type, tier, project, risk — so
+   * the trust rows are a pure replay of the log, no stored counter. A
+   * stale record counts as neither: the caller snapshots before the
+   * transition and adviceFor() pins status+version.
+   */
+  private async recordAdviceOutcome(
+    it: IndexedItem,
+    rec: AdviceRecord,
+    applied: string,
+  ): Promise<void> {
+    const outcome = applied === rec.action ? "followed" : "overridden";
+    await this.store.logEvent({
+      ts: this.clock.iso(),
+      actor: "human",
+      item: it.meta.id,
+      action: "advice_outcome",
+      note: `${outcome} — advised ${rec.action}, did ${applied}`,
+      data: {
+        advice: {
+          action: rec.action,
+          applied,
+          outcome,
+          risk: rec.risk,
+          item_type: it.meta.type,
+          tier: it.meta.tier ?? "unset",
+          project: it.meta.project ?? "",
+        },
+      },
+    });
+  }
+
+  /**
+   * `store.perform` for the human actor (TE-0368) — snapshots the item's
+   * current advice before the write and records the outcome after. The
+   * lookup runs first because any action bumps the version and makes the
+   * record stale: one advice yields at most one outcome.
+   */
+  private async humanPerform(
+    id: string,
+    action: Action,
+    ctx: Parameters<WorkspaceRuntime["store"]["perform"]>[4] = {},
+  ): Promise<PerformResult> {
+    const it = this.item(id);
+    const rec = await this.adviceFor(it.meta.id);
+    const r = await this.store.perform(id, it.meta.version, this.actorFor("human"), action, ctx);
+    if (rec) await this.recordAdviceOutcome(it, rec, action.type);
+    return r;
   }
 
   private depsDone(it: IndexedItem): boolean {
@@ -2154,10 +2214,13 @@ export class WorkspaceOps {
   async release(id: string, actor: Session | "human", note?: string) {
     const it = this.item(id);
     const claim = it.claim;
+    // TE-0368: a human release on an advised item records its outcome
+    const rec = actor === "human" ? await this.adviceFor(it.meta.id) : undefined;
     const r = await this.store.perform(id, it.meta.version, this.actorFor(actor), {
       type: "release",
       note,
     });
+    if (rec) await this.recordAdviceOutcome(it, rec, "release");
     if (claim) {
       await cleanupWork(this.wsr.ws, id, claim, { keepBranches: true, home: this.home });
     }
@@ -2387,6 +2450,19 @@ export class WorkspaceOps {
       if (it && rec.status === it.meta.status && rec.version === it.meta.version) out.set(id, rec);
     }
     return out;
+  }
+
+  /**
+   * GET /api/advice/trust (TE-0368): the follow counts per advice type —
+   * action, item type, tier, project, risk — derived by replaying the
+   * `advice_outcome` events. Nothing is stored, so a daemon restart
+   * changes nothing.
+   */
+  async adviceTrust() {
+    const { readAllEvents } = await import("../../core/events/log.js");
+    const { deriveAdviceTrust } = await import("../../core/metrics/metrics.js");
+    const r = await readAllEvents(join(this.wsr.ws.plansDir, "events"));
+    return deriveAdviceTrust(r.events);
   }
 
   /**
@@ -2814,10 +2890,8 @@ export class WorkspaceOps {
   async sendBack(id: string, note?: string) {
     const it = this.item(id);
     const claim = it.claim;
-    const r = await this.store.perform(
+    const r = await this.humanPerform(
       id,
-      it.meta.version,
-      this.actorFor("human"),
       { type: "review", verdict: "issues", note },
       { holderAway: () => this.holderAway(this.item(id)) },
     );
@@ -2833,7 +2907,12 @@ export class WorkspaceOps {
    */
   async withdraw(id: string, actor: Session | "human") {
     const it = this.item(id);
-    return this.store.perform(id, it.meta.version, this.actorFor(actor), { type: "withdraw" });
+    const rec = actor === "human" ? await this.adviceFor(it.meta.id) : undefined;
+    const r = await this.store.perform(id, it.meta.version, this.actorFor(actor), {
+      type: "withdraw",
+    });
+    if (rec) await this.recordAdviceOutcome(it, rec, "withdraw");
+    return r;
   }
 
   /**
@@ -2914,8 +2993,7 @@ export class WorkspaceOps {
 
   /** Human: set or clear the tier an item needs; `reset` zeroes its attempts. */
   async setTier(id: string, tier?: Session["tier"], reset = false) {
-    const it = this.item(id);
-    return this.store.perform(id, it.meta.version, this.actorFor("human"), {
+    return this.humanPerform(id, {
       type: "set_tier",
       tier,
       reset,
@@ -2966,7 +3044,7 @@ export class WorkspaceOps {
    */
   async metrics(plan?: string) {
     const { readAllEvents } = await import("../../core/events/log.js");
-    const { deriveMetrics, rollUp, agentKind, deriveReviewers, deriveLessonNudges, deriveProtocol } = await import("../../core/metrics/metrics.js");
+    const { deriveMetrics, rollUp, agentKind, deriveReviewers, deriveLessonNudges, deriveProtocol, deriveAdviceTrust } = await import("../../core/metrics/metrics.js");
     const r = await readAllEvents(join(this.wsr.ws.plansDir, "events"));
     const stats = deriveMetrics(r.events, this.wsr.ws.config.agent_models);
     const lessons_after_hard = deriveLessonNudges(r.events);
@@ -3073,6 +3151,9 @@ export class WorkspaceOps {
           .sort((a, b) => b.done - a.done || a.key.localeCompare(b.key));
       })(),
       reviewers: deriveReviewers(r.events, this.wsr.ws.config.agent_models),
+      // TE-0368: the human's follow record per advice type — the same rows
+      // GET /api/advice/trust serves
+      advice: deriveAdviceTrust(r.events),
       domains: by((id) => {
         const d = this.index.items.get(id)?.meta.domains;
         return d && d.length ? d : "untagged";
@@ -4040,7 +4121,7 @@ export class WorkspaceOps {
    */
   async approve(id: string) {
     const it = this.item(id);
-    const r = await this.store.perform(id, it.meta.version, this.actorFor("human"), {
+    const r = await this.humanPerform(id, {
       type: "approve_plan",
     });
     if (it.meta.type === "epic") {
@@ -4048,7 +4129,7 @@ export class WorkspaceOps {
         const c = this.index.get(cid);
         if (!c || c.meta.status !== "draft") continue;
         try {
-          await this.store.perform(cid, c.meta.version, this.actorFor("human"), {
+          await this.humanPerform(cid, {
             type: "approve_plan",
           });
         } catch {
@@ -4066,9 +4147,8 @@ export class WorkspaceOps {
   }
 
   async answer(id: string, decisionTitle: string) {
-    const it = this.item(id);
     const decisionId = await this.nextDecisionId();
-    return this.store.perform(id, it.meta.version, this.actorFor("human"), {
+    return this.humanPerform(id, {
       type: "answer",
       decisionId,
       decisionTitle,
@@ -4078,9 +4158,8 @@ export class WorkspaceOps {
   /** GL-0345: an option-button pick on a review's ask_human card — a decision
    *  record for the human, the item's status never moves. */
   async recordDecision(id: string, decisionTitle: string, question?: Question) {
-    const it = this.item(id);
     const decisionId = await this.nextDecisionId();
-    return this.store.perform(id, it.meta.version, this.actorFor("human"), {
+    return this.humanPerform(id, {
       type: "record_decision",
       decisionId,
       decisionTitle,
@@ -4108,7 +4187,7 @@ export class WorkspaceOps {
         "change_answer",
       );
     }
-    return this.store.perform(id, it.meta.version, this.actorFor("human"), {
+    return this.humanPerform(id, {
       type: "change_answer",
       decisionId: last.meta.id,
       decisionTitle,
@@ -4232,8 +4311,7 @@ export class WorkspaceOps {
     if (!d) throw new NotFoundError(`no decision ${decisionId}`);
     if (d.meta.processed) return { ok: true };
     const itemId = parseItemRef(d.meta.item).id;
-    const it = this.item(itemId);
-    return this.store.perform(itemId, it.meta.version, this.actorFor("human"), {
+    return this.humanPerform(itemId, {
       type: "process_decision",
       decisionId: d.meta.id,
     });
@@ -4286,14 +4364,12 @@ export class WorkspaceOps {
       }
       merged = m.merged;
     }
-    const r = await this.store.perform(
-      id,
-      it.meta.version,
-      by === "daemon" ? this.daemonActor() : this.actorFor("human"),
-      {
-        type: "accept",
-      },
-    );
+    // TE-0368: only the human's accept scores the advice — an auto-accept
+    // is the daemon's, not the human's call
+    const r =
+      by === "daemon"
+        ? await this.store.perform(id, it.meta.version, this.daemonActor(), { type: "accept" })
+        : await this.humanPerform(id, { type: "accept" });
     for (const g of merged) {
       await this.store.annotate(id, {
         heading: "Evidence",
@@ -4321,7 +4397,7 @@ export class WorkspaceOps {
   async reject(id: string, reason?: string, release = false) {
     const it = this.item(id);
     const claim = it.claim;
-    const r = await this.store.perform(id, it.meta.version, this.actorFor("human"), {
+    const r = await this.humanPerform(id, {
       type: "reject",
       reason,
       release,
@@ -4337,7 +4413,7 @@ export class WorkspaceOps {
   async drop(id: string, reason?: string) {
     const it = this.item(id);
     const claim = it.claim;
-    const r = await this.store.perform(id, it.meta.version, this.actorFor("human"), {
+    const r = await this.humanPerform(id, {
       type: "drop",
       reason,
     });
@@ -4349,7 +4425,7 @@ export class WorkspaceOps {
   async complete(id: string, note?: string) {
     const it = this.item(id);
     const claim = it.claim;
-    const r = await this.store.perform(id, it.meta.version, this.actorFor("human"), {
+    const r = await this.humanPerform(id, {
       type: "complete",
       note,
     });
@@ -4359,8 +4435,7 @@ export class WorkspaceOps {
 
   /** Human: park a draft/ready item — agents can't see or claim it. */
   async hold(id: string, reason?: string) {
-    const it = this.item(id);
-    return this.store.perform(id, it.meta.version, this.actorFor("human"), {
+    return this.humanPerform(id, {
       type: "hold",
       reason,
     });
@@ -4368,14 +4443,12 @@ export class WorkspaceOps {
 
   /** Human: release a hold → ready. */
   async unhold(id: string) {
-    const it = this.item(id);
-    return this.store.perform(id, it.meta.version, this.actorFor("human"), { type: "unhold" });
+    return this.humanPerform(id, { type: "unhold" });
   }
 
   /** Human: ready/hold/done → draft (needs approval again; reopens a done-by-mistake item). */
   async toDraft(id: string, reason?: string) {
-    const it = this.item(id);
-    return this.store.perform(id, it.meta.version, this.actorFor("human"), {
+    return this.humanPerform(id, {
       type: "to_draft",
       reason,
     });
@@ -4383,34 +4456,30 @@ export class WorkspaceOps {
 
   /** Human: hide an item (status kept); refused while claimed. */
   async archive(id: string, reason?: string) {
-    const it = this.item(id);
-    return this.store.perform(id, it.meta.version, this.actorFor("human"), {
+    return this.humanPerform(id, {
       type: "archive",
       reason,
     });
   }
 
   async unarchive(id: string) {
-    const it = this.item(id);
-    return this.store.perform(id, it.meta.version, this.actorFor("human"), { type: "unarchive" });
+    return this.humanPerform(id, { type: "unarchive" });
   }
 
   /** Human: bookmark an item (any status, even claimed — board ★, no workflow effect). */
   async star(id: string, color?: string) {
-    const it = this.item(id);
     const parsed = color === undefined ? undefined : StarColor.safeParse(color);
     if (parsed && !parsed.success) {
       throw new TeError("USAGE", `star color must be one of ${StarColor.options.join("|")}`);
     }
-    return this.store.perform(id, it.meta.version, this.actorFor("human"), {
+    return this.humanPerform(id, {
       type: "star",
       color: parsed?.data,
     });
   }
 
   async unstar(id: string) {
-    const it = this.item(id);
-    return this.store.perform(id, it.meta.version, this.actorFor("human"), { type: "unstar" });
+    return this.humanPerform(id, { type: "unstar" });
   }
 
   /** Human: remove an item from tracking (task file stays, untagged). */
@@ -4794,8 +4863,7 @@ export class WorkspaceOps {
     }
     if (decisionId) {
       try {
-        const cur = this.item(it.meta.id);
-        await this.store.perform(cur.meta.id, cur.meta.version, this.actorFor("human"), {
+        await this.humanPerform(it.meta.id, {
           type: "record_decision",
           decisionId,
           decisionTitle: line.length > 80 ? `${line.slice(0, 80)}…` : line,
@@ -4967,8 +5035,7 @@ export class WorkspaceOps {
 
   /** Human dismisses a drop flag — the item stays. */
   async unflagDrop(id: string) {
-    const it = this.item(id);
-    return this.store.perform(id, it.meta.version, this.actorFor("human"), {
+    return this.humanPerform(id, {
       type: "unflag_drop",
     });
   }
@@ -5283,8 +5350,7 @@ export class WorkspaceOps {
   }
 
   async undrop(id: string) {
-    const it = this.item(id);
-    return this.store.perform(id, it.meta.version, this.actorFor("human"), { type: "undrop" });
+    return this.humanPerform(id, { type: "undrop" });
   }
 
   async humanClaim(id: string) {
@@ -5300,10 +5366,8 @@ export class WorkspaceOps {
       last_seen: now,
       paths: await plannedPaths(this.wsr.ws, id, it.meta.targets),
     };
-    const r = await this.store.perform(
+    const r = await this.humanPerform(
       id,
-      it.meta.version,
-      this.actorFor("human"),
       { type: "claim", claim },
       // a human claim locks paths against agents — it must not trample a
       // live agent claim either
