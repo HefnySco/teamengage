@@ -3754,6 +3754,12 @@ describe("touch_overlap: hold — a ready item on paths an in-flight claim holds
 
     // the hold stands while the in-flight claim lives
     expect((await opsH.next(50)).map((i) => i.meta.id)).not.toContain("WS-0002");
+    // the holder releases → WS-0001 leaves in progress and WS-0002 frees
+    await opsH.release("WS-0001", holder);
+    expect((await opsH.next(50)).map((i) => i.meta.id)).toContain("WS-0002");
+    // a fresh claim holds it again — the submit path frees it the same way
+    await opsH.claim("WS-0001", holder);
+    expect((await opsH.next(50)).map((i) => i.meta.id)).not.toContain("WS-0002");
     // the holder submits → WS-0001 leaves in progress and WS-0002 frees
     await opsH.submit("WS-0001", holder, { what: "task done", how: "ran the steps" });
     expect((await opsH.next(50)).map((i) => i.meta.id)).toContain("WS-0002");
