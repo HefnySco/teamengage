@@ -3,7 +3,7 @@ import { PACK, TIERS } from "../model/item.js";
 import { relationRefs } from "../model/refs.js";
 import { parseItemRef, parseTargetRef } from "../address/refs.js";
 import { targetsOverlap, type Roots } from "../claims/claims.js";
-import { depSatisfied, type Index } from "../index/index.js";
+import { depSatisfied, type Index, type IndexedItem } from "../index/index.js";
 import { readdirSync, readFileSync, existsSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -43,6 +43,7 @@ export type FindingKind =
   | "done_with_open_deps"
   | "started_on_open_dep"
   | "duplicate_id"
+  | "twin_items"
   | "invalid_frontmatter"
   | "conflict_markers"
   | "claim_on_missing"
@@ -77,6 +78,10 @@ export interface Finding {
   kind: FindingKind;
   item?: string;
   path?: string;
+  /** who must act on it — default the human's findings stay unnamed */
+  owner?: "human" | "agent";
+  /** the one-line remedy, when a finding knows it */
+  fix?: string;
   message: string;
 }
 
@@ -303,6 +308,70 @@ export function resolveFindings(index: Index): Finding[] {
   return out;
 }
 
+/**
+ * TE-0348: the title key the twin check compares — the same normalization
+ * the propose duplicate guard applies (ops.ts titleKey, TE-0341): case,
+ * spaces and punctuation ignored, a leading "TASK-NN —" or "Bug:" prefix
+ * dropped. Keep the two in sync.
+ */
+const titleKey = (title: string): string =>
+  title
+    .toLowerCase()
+    .replace(/^\s*task-\d+[\s\-—–:]*/, "")
+    .replace(/^\s*bug\s*:/, "")
+    .replace(/[\s\p{P}\p{S}]+/gu, "");
+
+/** The item names `id` in relates, depends_on or found_by — it knows it exists. */
+const namesItem = (it: IndexedItem, id: string): boolean =>
+  [...it.meta.relates, ...it.meta.depends_on, ...(it.meta.found_by ?? [])].some((r) => {
+    if (r.trim() === id) return true;
+    try {
+      const p = parseItemRef(r);
+      return !p.workspace && p.id.toUpperCase() === id;
+    } catch {
+      return false; // a malformed ref fails as dangling_ref elsewhere
+    }
+  });
+
+/**
+ * TE-0348: two open items of one project carrying the same normalized
+ * title — the twins an id-collision repair leaves when both machines'
+ * copies land under different ids, or a retried propose. A pair where one
+ * names the other in relates, depends_on or found_by is exempt — the same
+ * rule the propose guard applies. Terminal items never count. Report-only,
+ * owner human: drop one item, or relate them.
+ */
+export function twinItemFindings(index: Index): Finding[] {
+  const out: Finding[] = [];
+  const byTitle = new Map<string, IndexedItem[]>();
+  for (const it of index.items.values()) {
+    if (PACK.terminal.has(it.meta.status)) continue;
+    const key = `${it.meta.project ?? ""}\n${titleKey(it.meta.title ?? "")}`;
+    const l = byTitle.get(key) ?? [];
+    l.push(it);
+    byTitle.set(key, l);
+  }
+  for (const group of byTitle.values()) {
+    for (let i = 0; i + 1 < group.length; i++) {
+      for (let j = i + 1; j < group.length; j++) {
+        const a = group[i];
+        const b = group[j];
+        if (namesItem(a, b.meta.id) || namesItem(b, a.meta.id)) continue;
+        out.push({
+          severity: "warning",
+          kind: "twin_items",
+          item: a.meta.id,
+          path: a.path,
+          owner: "human",
+          fix: "drop one item, or relate them",
+          message: `${a.meta.id} (${a.meta.status}) and ${b.meta.id} (${b.meta.status}) share the title '${a.meta.title}' — drop one item, or relate them`,
+        });
+      }
+    }
+  }
+  return out;
+}
+
 export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
   const findings: Finding[] = [];
   const now = opts.now ?? Date.now();
@@ -437,6 +506,10 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
   // TE-0327 / K-b: a resolve-relation string naming no node, or several —
   // a finding, never a silent pick, never a stored rewrite
   for (const v of resolveFindings(index)) f(v);
+
+  // TE-0348: the twins an id-collision repair leaves — two open items of
+  // one project sharing a title; report, never merge
+  for (const v of twinItemFindings(index)) f(v);
 
   const claims = [...index.claims.values()].filter((c) => !c.conflicted);
   for (let i = 0; i < claims.length; i++) {

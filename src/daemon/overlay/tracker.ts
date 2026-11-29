@@ -76,6 +76,23 @@ export class OverlayTracker {
       simple_source: i.meta.simple_source,
     }));
     const { moves, findings } = overlayReport(scan, items);
+    // TE-0348: a file tagged with an id this workspace does not know can
+    // still be held by an item (its `te:` line kept a pre-rename id —
+    // the id-collision repair committed the item, not the tag). The
+    // finding names that item instead of guessing a missing pull.
+    const holder = new Map<string, string>();
+    for (const i of items) {
+      if (i.source) holder.set(i.source, i.id);
+      if (i.simple_source) holder.set(i.simple_source, i.id);
+    }
+    for (const f of findings) {
+      if (f.kind !== "unknown_tag" || !f.path) continue;
+      const heldBy = holder.get(f.path);
+      if (!heldBy) continue;
+      f.item = heldBy;
+      f.message = f.message.replace(/ — pull the plans first\?$/, "");
+      f.message += ` — ${heldBy} holds this file now`;
+    }
     if (moves.length) {
       const moved = await this.store.setSources(moves);
       if (moved.length) {

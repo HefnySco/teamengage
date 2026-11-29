@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, existsSync } from "node:fs";
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -287,6 +287,43 @@ describe("sync:auto — divergence and repair", () => {
     expect(a.wsr.store.idx.items.get("WS-0003")!.meta.title).toBe("remote wins");
     // nothing is left over: the repair folded its work into one child of the tip
     expect(gitOk(["status", "--porcelain"], plansA).trim()).toBe("");
+  });
+
+  it("TE-0348: the renamed item's task file carries the new te: id", async () => {
+    const { plansA, plansB, a } = await mkPair("tf");
+    // B takes WS-0003 first and pushes — A allocates the same id on stale state
+    writeFileSync(
+      join(plansB, "items", "WS", "WS-0003.md"),
+      "---\nid: WS-0003\ntype: task\ntitle: remote wins\nstatus: draft\nversion: 1\n---\n",
+    );
+    pushAll(plansB, "ws-0003");
+    const r = await a.wsr.store.createItems(
+      [{ type: "task", title: "local loses", domains: ["sync"] }],
+      { kind: "agent", session: "a@test#1", machine: "machine-tf-a" },
+    );
+    expect(r.ids).toEqual(["WS-0003"]);
+    // the overlay task file carries te: WS-0003 — record it as the source
+    const wsRoot = join(plansA, "..");
+    writeFileSync(join(wsRoot, "task.md"), "---\nte: WS-0003\n---\n# local loses\n");
+    await a.wsr.store.setSources([{ id: "WS-0003", source: "task.md" }]);
+    const push1 = await pushPlansAuto(a.wsr);
+    expect(push1.diverged).toBe(true);
+    const remoteTaken = await remotePlanIds(plansA);
+    const collided = r.ids.filter((id) => remoteTaken.has(id));
+    const taken = new Set([...a.wsr.store.idx.items.keys(), ...remoteTaken]);
+    const renames = new Map<string, string>();
+    for (const oldId of collided) {
+      const fresh = allocateId(idPrefix(oldId), taken);
+      taken.add(fresh);
+      renames.set(oldId, fresh);
+    }
+    await a.wsr.store.repairIdCollision(renames);
+    // the task file now carries the new id — no file keeps the old one
+    const taskText = readFileSync(join(wsRoot, "task.md"), "utf8");
+    expect(taskText).toContain("te: WS-0004");
+    expect(taskText).not.toContain("WS-0003");
+    const push2 = await pushPlansAuto(a.wsr);
+    expect(push2.pushed).toBe(true);
   });
 });
 

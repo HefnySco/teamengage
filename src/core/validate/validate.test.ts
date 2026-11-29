@@ -251,6 +251,34 @@ describe("validate", () => {
     rmSync(d, { recursive: true, force: true });
   });
 
+  it("TE-0348: twin_items — one warning per open same-title pair, relates exempts", async () => {
+    const d = mkdtempSync(join(tmpdir(), "te-twin-"));
+    const p = join(d, ".teamengage");
+    mkdirSync(join(p, "items", "GL"), { recursive: true });
+    const mk = (id: string, title: string, status = "ready", extra = "") =>
+      writeFileSync(
+        join(p, "items", "GL", `${id}.md`),
+        `---\nid: ${id}\ntype: task\ntitle: "${title}"\nstatus: ${status}\nversion: 1\n${extra}---\n`,
+      );
+    mk("GL-0001", "Same work");
+    mk("GL-0002", "same   work!", "in_progress"); // twin of GL-0001
+    mk("GL-0003", "Same work", "done"); // terminal — never counted
+    mk("GL-0004", "Other work");
+    mk("GL-0005", "other work", "ready", "relates: [GL-0004]\n"); // names its twin — exempt
+    mk("GL-0006", "Same work", "ready", "project: other\n"); // another project
+    const idx = await Index.load(p);
+    const twin = validate(idx, { webDir: null }).filter((f) => f.kind === "twin_items");
+    expect(twin).toHaveLength(1);
+    expect(twin[0].severity).toBe("warning");
+    expect(twin[0].item).toBe("GL-0001");
+    expect(twin[0].owner).toBe("human");
+    expect(twin[0].fix).toBe("drop one item, or relate them");
+    // the message names the two ids and their statuses
+    expect(twin[0].message).toContain("GL-0001 (ready)");
+    expect(twin[0].message).toContain("GL-0002 (in_progress)");
+    rmSync(d, { recursive: true, force: true });
+  });
+
   it("runs on 500 items in < 200ms", async () => {
     const big = mkdtempSync(join(tmpdir(), "te-bigv-"));
     const bp = join(big, ".teamengage", "items", "GL");
