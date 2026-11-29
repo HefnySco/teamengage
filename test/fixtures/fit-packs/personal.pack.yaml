@@ -1,0 +1,126 @@
+# Personal-manager fit pack (TE-0323) — an imagined household pack. It
+# exists only to test the App-layer design (docs/KERNEL.md 'The App
+# layer'; docs/APP-PACK-FIT.md lists every gap): asset = car, house,
+# policy, device, passport; place = home or office; observed = mileage
+# or warranty state; hooks = a routine before a trip.
+name: personal
+version: "0.1.0"
+
+phases: [draft, ready, in_progress, done, closed]
+
+statuses:
+  - {id: proposed,   phase: draft}                      # routine candidate
+  - {id: open,       phase: ready}
+  - {id: active,     phase: ready}                      # routine in force
+  - {id: underway,   phase: in_progress}
+  - {id: done,       phase: done,   terminal: true}
+  - {id: superseded, phase: closed, terminal: true, closed_as: archived}
+  - {id: cancelled,  phase: closed, terminal: true, closed_as: dropped}
+
+turn:
+  human: [proposed, underway]
+  agent: [open, active, done, superseded, cancelled]
+
+actors: [agent, human, daemon]
+
+types:
+  - id: asset                       # car, house, policy, device, passport
+    claimable: false
+    files: 'assets/*.asset.md'            # GAP: K-e — per-type document files
+    keys: [id, name, aliases]             # GAP: K-b — key-resolved refs
+    fields: [id, title, status, kind, name, aliases, located_at, warranty_until, expires, private]
+    required: [id, title, kind]
+  - id: place                       # home or office
+    claimable: false
+    files: 'places/*.place.md'            # GAP: K-e
+    fields: [id, title, status, kind]
+    required: [id]
+  - id: trip                        # the work item a routine hooks onto
+    claimable: true
+    fields: [id, title, status, routines]
+    required: [id, title, status]
+  - id: guideline                   # a routine — a standing personal rule
+    claimable: false
+    files: 'routines/*.guideline.md'      # GAP: K-e
+    statuses: [proposed, active, superseded]
+    initial: proposed
+    fields: [id, title, status, version, applies_to, derived_from, check, review_question]
+    required: [id, title, status]
+    # Example node — routines/pre-trip.guideline.md:
+    #   title: "the pre-trip routine runs before every departure"
+    #   applies_to: [{to: AST-CAR}]
+    #   check: {name: pre-trip, run: 'checklist tires,fuel,doors'}
+    #   review_question: "did the pre-trip routine run?"
+
+relations:
+  - id: located_at                  # asset → place
+    field: located_at
+    to: [place]
+    effect: none
+  # the pre/post-trip routine hooks — two ordered+match relations over
+  # one `routines` object list {to: <guideline>, phase}
+  - id: routines_before
+    field: routines
+    to: [guideline]
+    effect: none
+    ordered: true
+    match: {phase: before}
+    instance_fields:
+      phase: {kind: enum, values: [before, after]}
+  - id: routines_after
+    field: routines
+    to: [guideline]
+    effect: none
+    ordered: true
+    match: {phase: after}
+    instance_fields:
+      phase: {kind: enum, values: [before, after]}
+  - id: applies_to                  # routine → asset
+    field: applies_to
+    to: [asset]
+    effect: none
+    # GAP: K-b — `paths` narrows the edge to a path glob (path scope).
+    instance_fields:
+      paths: {kind: string}
+  - id: derived_from
+    field: derived_from
+    effect: none
+
+transitions:
+  - {action: depart,    from: [open],       to: underway,   by: agent_or_human, types: [trip]}
+  - {action: arrive,    from: [underway],   to: done,       by: human,          types: [trip]}
+  - {action: cancel,    from: non_terminal, to: cancelled,  by: human,          types: [trip]}
+  - {action: activate,  from: [proposed],   to: active,     by: human,          types: [guideline]}
+  - {action: supersede, from: [active],     to: superseded, by: human,          types: [guideline]}
+
+fields:
+  id:            {kind: string}
+  title:         {kind: string, optional: true}
+  status:        {kind: enum, values_ref: statuses, default: open}
+  kind:          {kind: enum, values: [car, house, policy, device, passport, home, office]}
+  name:          {kind: string, optional: true}
+  aliases:       {kind: array, items: string, optional: true}
+  version:       {kind: int, optional: true}
+  located_at:    {kind: ref, optional: true}
+  routines:      {kind: array, items: object, optional: true}
+  applies_to:    {kind: array, items: ref, optional: true}
+  derived_from:  {kind: ref, optional: true}
+  # GAP: G1 — warranty_until and expires are dates that drive state: an
+  # expiring passport or a lapsed policy must flag the asset.
+  warranty_until: {kind: date, optional: true}
+  expires:       {kind: date, optional: true}
+  # GAP: G2 — the passport scan is private: read access, not a write gate.
+  private:       {kind: boolean, optional: true}
+  # GAP: K-f — an inherited check: every task in the routine's scope
+  # gets it — te verify runs it with the item's ## Checks
+  check:           {kind: object, optional: true}
+  # GAP: K-f — the review question every in-scope submission answers
+  review_question: {kind: string, optional: true}
+
+# mileage and warranty state are OBSERVED state on the node (K3 landed):
+# a value with a timestamp and a max age, freshness derived off the
+# Clock, never stored. GAP: G3 — each wants its series (the trend), not
+# only the latest value: the observed store must keep a bounded history.
+observed:
+  mileage:        {max_age: 30d, local: true}
+  warranty_state: {max_age: 90d, local: true}

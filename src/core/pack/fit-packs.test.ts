@@ -1,0 +1,112 @@
+import { readFileSync, readdirSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, it, expect } from "vitest";
+import YAML from "yaml";
+import {
+  loadPack,
+  packCandidates,
+  validatePack,
+  validateRegistry,
+  type Pack,
+} from "./load.js";
+
+/**
+ * TE-0323: the fit packs — the App-layer design (docs/KERNEL.md 'The App
+ * layer') tested on paper against four pack shapes: the planned apps
+ * pack plus imagined PMO, lawyer and personal packs, all fixtures under
+ * test/fixtures/fit-packs/. Only this test loads them, never the runtime.
+ *
+ * Where the schema has no construct a fixture carries a '# GAP: <id>'
+ * marker — a real key on one line (its syntax is the proposal) or a
+ * comment quoting the intended YAML. Each pack must pass validatePack
+ * once its GAP lines are left out, and docs/APP-PACK-FIT.md must list
+ * every gap id the fixtures use.
+ */
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const FIXTURES = join(HERE, "..", "..", "..", "test", "fixtures", "fit-packs");
+const FIT_PATH = join(HERE, "..", "..", "..", "docs", "APP-PACK-FIT.md");
+
+/** a pack.yaml text with every '# GAP:' line removed */
+function stripGaps(text: string): string {
+  return text
+    .split("\n")
+    .filter((l) => !/#\s*GAP:/.test(l))
+    .join("\n");
+}
+
+/** the '# GAP: <id>' ids a fixture names, in file order, deduplicated */
+function gapIds(text: string): string[] {
+  return [...new Set([...text.matchAll(/#\s*GAP:\s*([A-Za-z0-9-]+)/g)].map((m) => m[1]))];
+}
+
+function loadFixture(file: string): { pack: Pack; text: string; path: string } {
+  const path = join(FIXTURES, file);
+  const text = readFileSync(path, "utf8");
+  return { pack: validatePack(YAML.parse(stripGaps(text)), path), text, path };
+}
+
+const files = readdirSync(FIXTURES)
+  .filter((f) => f.endsWith(".pack.yaml"))
+  .sort();
+
+describe("the fit packs (TE-0323)", () => {
+  it("ships the planned apps pack plus the three imagined packs", () => {
+    expect(files).toEqual([
+      "apps.pack.yaml",
+      "lawyer.pack.yaml",
+      "personal.pack.yaml",
+      "pmo.pack.yaml",
+    ]);
+  });
+
+  for (const file of files) {
+    it(`${file} passes validatePack once its GAP lines are left out`, () => {
+      const { pack } = loadFixture(file);
+      expect(pack.name).toBe(file.replace(/\.pack\.yaml$/, ""));
+    });
+  }
+
+  it("every '# GAP: <id>' in the fixtures has a row in docs/APP-PACK-FIT.md", () => {
+    const fitText = readFileSync(FIT_PATH, "utf8");
+    for (const file of files) {
+      for (const id of gapIds(readFileSync(join(FIXTURES, file), "utf8"))) {
+        expect(fitText, `${file}: ${id}`).toContain(id);
+      }
+    }
+  });
+
+  it("each imagined pack carries a guideline type — proposed/active/superseded, a files glob and an inherited check", () => {
+    for (const file of ["pmo.pack.yaml", "lawyer.pack.yaml", "personal.pack.yaml"]) {
+      const { pack } = loadFixture(file);
+      const rawText = readFileSync(join(FIXTURES, file), "utf8");
+      const g = pack.types.find((t) => t.id === "guideline");
+      expect(g, `${file}: guideline type`).toBeDefined();
+      expect(g?.claimable).toBe(false);
+      expect(g?.statuses).toEqual(["proposed", "active", "superseded"]);
+      expect(g?.initial).toBe("proposed");
+      expect(g?.fields).toContain("applies_to");
+      expect(g?.fields).toContain("check");
+      expect(g?.fields).toContain("review_question");
+      expect(rawText, `${file}: guidelines document glob`).toContain(".guideline.md");
+      expect(rawText, `${file}: an example guideline node`).toContain("Example node");
+    }
+  });
+
+  it("the apps pack's cross-pack edges resolve in the registry with teamengage and ops", () => {
+    const apps = loadFixture("apps.pack.yaml").pack;
+    const teamengage = loadPack(
+      packCandidates("teamengage").find((p) => p.includes("packs/teamengage/pack.yaml")),
+      "teamengage",
+    );
+    const ops = loadPack(
+      packCandidates("ops").find((p) => p.includes("packs/ops/pack.yaml")),
+      "ops",
+    );
+    const registry = validateRegistry([apps, teamengage, ops]);
+    expect(registry.get("apps")).toBeDefined();
+    expect(registry.get("teamengage")).toBeDefined();
+    expect(registry.get("ops")).toBeDefined();
+  });
+});

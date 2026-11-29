@@ -303,6 +303,188 @@ of this epic:
 | `gap-conditions` | out of scope — pack-declared conditions on node fields are transition gate inputs, not relation properties |
 | `gap-per-type-fields` | partially covered — `instance_fields` types the edge data; per-type node field sets are a field-model change, not a relation one |
 
+## The App layer (TE-0323)
+
+The plan goal (TE-0322): an agent loses the location of a module because
+an app is only a string — `targets.app`, the machine `apps` list, a
+`**Touches:**` prefix. This section is the design that makes modules,
+servers, tools and libraries kernel nodes — the App type, its edges,
+the kernel gaps each edge needs, and the guideline type that binds
+standing rules to an App. The rule the epic set itself: **the App type
+is pack data only** — every mechanic it needs is a generic kernel
+feature with its own build task; no code under `src/` names an App
+literal (kernel-guard.test.ts proves it).
+
+### Where the App type lives
+
+A new pack — `src/packs/apps/pack.yaml` — not the ops pack:
+
+- An App is not an ops rule. The ops pack describes playbooks, jobs,
+  steps and machines; a module or a library is a permanent document a
+  second domain (a PMO portfolio, a lawyer's filing) also carries —
+  folding it into ops couples every later pack to ops vocabulary.
+- A dedicated pack is the honest proof of K-d: the runtime registry is
+  untested until a real second pack rides on it; riding the ops pack
+  would prove only the single-pack path again.
+- The seams already exist: cross-pack `to: [apps:app]` (TE-0298) lets
+  the ops and teamengage packs declare their side of each App edge —
+  `installed_on` and `hooks` live on ops nodes (machine, playbook,
+  target), `touches`/`governed_by`/`waives` on teamengage work — so the
+  apps pack declares only the App side, where the type and its kind
+  vocabulary belong.
+
+### The App type and its kind list
+
+```yaml
+# src/packs/apps/pack.yaml — the design in one file
+name: apps
+version: "0.1.0"
+phases: [draft, ready, closed]
+statuses:
+  - {id: proposed,   phase: draft}
+  - {id: active,     phase: ready}     # a standing state, never done
+  - {id: superseded, phase: closed, terminal: true, closed_as: archived}
+turn: {human: [proposed], agent: [active, superseded]}
+actors: [agent, human, daemon]
+types:
+  - id: app
+    claimable: false                  # a document node — never worked
+    files: 'apps/*.app.md'            # K-e: one document per App
+    keys: [id, repo, aliases]         # K-b: the strings that name it
+    statuses: [active]
+    initial: active
+    fields: [id, title, status, kind, repo, build, run, cwd, args,
+             aliases, domains, uses, version]
+    required: [id, title, kind]
+  - id: guideline
+    claimable: false
+    files: 'guidelines/*.guideline.md'
+    statuses: [proposed, active, superseded]
+    initial: proposed
+    fields: [id, title, status, version, applies_to, derived_from,
+             decision, check, review_question]
+    required: [id, title, status]
+```
+
+- `kind` is an `enum` field whose `values` the pack declares:
+  `module, server, tool, script, common_lib`. The list is **open**: it
+  lives in pack data, so a workspace adds a kind by extending its pack
+  file — K-d resolves a pack under the task folder before the tool's
+  `src/packs/` — never by a code change. A stored kind outside the
+  declared list is a `te validate` finding, not a refusal.
+- `repo`, `build` say where the code is and how to build it;
+  `run`/`cwd`/`args` matter for `tool` and `script` kinds.
+- `keys` (K-b) — `id`, `repo` and `aliases` identify the node: the
+  strings existing data already carries (`targets.app`,
+  `apps[].name`, Touches prefixes) resolve against them.
+
+### The edges
+
+| Edge | Declared in | Field | Relation properties |
+|---|---|---|---|
+| `app_domain` | apps | `domains` | a name list, not a node edge — domains live in `domains.yaml`, not the node index; `te validate` flags an unknown name |
+| `uses` | apps | `uses` | App → App; `effect: none` |
+| `installed_on` | ops | `apps` | machine → App; the existing object list `{name, port, env, path, paths}` — `resolve: {member: name}` (K-b) resolves each `name`, instance fields type `path`/`port`/`env`, `version` is an observed instance field (K-a) |
+| `touches` | teamengage | `touches` | task → App; `resolve: {extract: {before: ':'}}` (K-b) — `droneengage_mavlink: src/**` resolves on the prefix; `effect: none`; `context: {show: [repo, build, installed_on], on: [brief, claim]}` (K-c) |
+| `target_app` | ops | `app` | target → App; `resolve: keys` (K-b) — `targets.app` strings resolve unchanged |
+| `hooks` | ops | `hooks` | playbook → tool App; edge objects `{to, phase}` on one object list, two `ordered` + `match` relations (`phase: prebuild` / `phase: postbuild`); the job expands each to a step at start (TE-0332) |
+| `applies_to` | apps | `applies_to` | guideline → App; `instance_fields.paths` narrows scope to a path glob (the K-b path scope) |
+| `derived_from` | apps | `derived_from` | guideline → `teamengage:discussion`; `effect: none`; the `decision` field names a D-record |
+| `governed_by` | teamengage | `governed_by` | task → guideline, kernel-written at claim; `instance_of` + `pin: version` fixes the version a review checks against |
+| `waives` | teamengage | `waivers` | plan → guideline; `instance_fields` `{reason, approved_by}`; `access: {write: human}` |
+
+Notes on the edges:
+
+- `installed_on` points machine → App: the edge lives on the machine
+  node, matching today's `apps:` list, and its per-machine data (`path`,
+  `version`) stays edge data — it differs per machine.
+- An object-list field whose entries are all edges of one relation
+  needs no `match` discriminator — `resolve.member` names the string
+  member when the stored key is not `to` (`name` today).
+- `hooks` phase values (`prebuild | postbuild`) are pack data.
+
+### The kernel gaps and their build tasks
+
+| Gap | The construct | Build task |
+|---|---|---|
+| K-a | observed instance fields — an instance field with `observed: {max_age, local?}` stores `{value, observed_at, source}` beside the edge in the observed store (single-writer machine paths, SC-13 for `local`); freshness derives off the Clock, never stored; `pin` and `observed` never combine on one field | TE-0326 |
+| K-b | key-resolved refs — a type declares `keys`, a relation `resolve:` turns a stored string into a node ref at index time (`member` picks the object member, `extract` transforms it first); no match or two matches is a `te validate` finding, never a silent pick, never a stored rewrite; the `paths` path scope on `applies_to` rides the same resolver | TE-0327 |
+| K-c | relation context projection — `context: {show: […], on: [brief, claim]}` prints one line per linked node; a `show` entry naming a field prints it (with freshness when observed), one naming a relation id renders the target's edges on it with their instance fields | TE-0328 |
+| K-d | runtime pack registry — `workspace.yaml packs:` names the packs; each resolves to `<task-folder>/packs/<name>/pack.yaml` first, then the tool's `src/packs/`; the daemon runs `validateRegistry` once at start; no `packs:` line keeps the single-teamengage default | TE-0324 |
+| K-e | per-type document files — `files:` on a type names the glob the index loads as nodes (the strategy `context_files` `{path, kind}` shape reused at type granularity); a file that fails the type's field set is a `te validate` finding, never a load refusal | TE-0325 |
+| K-f | inherited checks — a guideline's `check`/`review_question` lands on every task in its `applies_to` scope: `te verify` runs the check with the item's `## Checks`, the reviewer answers the question; a `waives` edge exempts a plan | **new task needed** — no child of TE-0322 covers it |
+
+### Guidelines — standing rules for an App
+
+A D-record belongs to one item and only its dependents inherit it; a
+lesson is a one-line gotcha per domain and brief shows only the newest
+few. Neither carries "every change to `src/core/pack/**` must update
+the fit packs". The guideline type fills that space — in the apps pack,
+because a rule binds to the App it guards, not to a plan:
+
+- Lifecycle: `proposed → active → superseded`, `claimable: false`; the
+  human approves (`activate`/`supersede` are `by: human`).
+- `applies_to` — edge objects `{to: <app>, paths: '<glob>'}`; `paths`
+  absent means the whole App. A task is in scope when a `**Touches:**`
+  entry resolves (K-b) to the App and its glob intersects `paths`.
+- `derived_from` — the DISC or D-record the rule came from; `promote`
+  gains `to: guideline` beside `lesson`/`decision` — a pending
+  candidate the human activates, the same inbox flow as today.
+- Version pin at claim: the claim writes `governed_by` edge objects
+  `{to: <guideline>, version: <pinned>}` (`instance_of` + `pin:
+  version`), so a review checks the task against the version in force
+  at claim — a guideline edited mid-work shows as pin ≠ current.
+- Display: `context` (K-c) on `governed_by` and on the `touches`
+  resolution shows each active guideline's title and pinned version in
+  brief and claim.
+- K-f inherited checks: `check` (the `## Checks` shape `{name, run,
+  repo?, expect_exit, timeout?}`) and `review_question` on the
+  guideline land on every in-scope task — `te verify` runs the check
+  with the item's own checks and the reviewer answers the question.
+- Plan × App is **derived, never stored**: the guidelines over a plan
+  are the union of its tasks' resolved Apps. The only stored
+  plan-to-guideline edge is `waives` — `{reason, approved_by}` behind a
+  human write gate.
+
+### The fit-pack proof (TE-0280 method)
+
+Four packs test the design on paper — the real strategy pack (read
+only, never rebuilt) and PMO, lawyer and personal packs written as
+fixtures under `test/fixtures/fit-packs/`; only `fit-packs.test.ts`
+loads them. Where the schema has no construct a fixture carries a
+`# GAP: <id>` line, never a hack, and `docs/APP-PACK-FIT.md` lists
+every gap row.
+
+New gaps the fit packs found — each with its decision:
+
+| Gap | What it is | Decision |
+|---|---|---|
+| G1 | dates that drive state — deadlines, expiry, recurrence (a limitation period, a policy renewal, a passport expiry); `max_age` measures stale data, not a due date | new epic — date-driven state: a pack-declared date field whose approach and expiry the Clock turns into derived flags and gate input |
+| G2 | read access — privileged or private nodes (client privilege, a passport scan); today `access` gates only edge writes; SC-13 `local` is the transport half of an answer | new epic — read-side access: per-node/per-field visibility marks carried through sync, the index and the surfaces |
+| G3 | observed series — latest value + freshness + history together (a KPI trend); K-a lands the latest value with freshness | new task needed — the observed store keeps a bounded history and K-c projects the series/trend |
+| G4 | one kernel for teamengage and strategy-engage — the two pack schemas differ (per-type lifecycles, flag-bag statuses, pack modules, `context_files`, record layouts) | new epic — kernel convergence: the differences in `docs/APP-PACK-FIT.md`, one design item each |
+
+### Migration — nothing stored changes
+
+- `targets.app` strings, the `apps:` lists in `machines/*.machine.md`
+  and every `**Touches:**` prefix resolve through K-b keys — the stored
+  values never change, and no file under `.teamengage/` is edited.
+- App documents are generated into `apps/*.app.md` in the task folder
+  (TE-0330) — ordinary plan files, never `.teamengage/` state.
+- Edge observations (a machine's `version` on `installed_on`) live in
+  the observed store — machine-side single-writer paths under the
+  storage contract — not in the machine document.
+
+## Design rules
+
+- **The fit-pack rule** — a change to the pack schema or to a kernel
+  spec section in this document must update the fit packs under
+  `test/fixtures/fit-packs/` (a landed construct removes its
+  `# GAP:` line; a dropped construct adds the line back) and keep
+  `fit-packs.test.ts` green. The migration later turns this section
+  into guideline nodes scoped to the teamengage App — until then the
+  rule lives here so it travels with the code.
+
 ## Still hard-coded (known residual surfaces)
 
 Each allowed literal sits in `kernel-guard.test.ts`'s `ALLOW` map with a

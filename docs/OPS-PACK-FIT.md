@@ -108,3 +108,16 @@ epic:
 | `gap-clock` | `lease.expires` lands the syntax; the Clock primitive — time as a gate input — is its own design item |
 | `gap-conditions` | out of the C4 scope — pack-declared conditions on node fields are transition gate inputs, not relation properties; the C4 `access` gates cover who writes an edge, not when a transition may fire |
 | `gap-per-type-fields` | partially covered — `instance_fields` types the data on an edge; per-type node field sets are a field-model change outside the relation epic |
+
+## App-layer edges (TE-0323)
+
+The App-layer design (`docs/KERNEL.md` 'The App layer') puts the App
+type in a new `apps` pack and declares the ops side of each App edge
+in this pack, on the node that owns the field:
+
+| Ops rule | Field | Pack construct or gap |
+|---|---|---|
+| a machine's `apps:` entries name the installed apps and their per-machine facts (`path`, `port`, `env`, `paths`, `version`) | `apps` | relation `installed_on` — `resolve: {member: name}` (K-b) resolves each `{name, …}` entry against the App's keys with no stored change; `instance_fields` types the per-machine data and `version` is an observed instance field (**K-a**). The field is an object list whose entries are all edges of this one relation — K-b's `resolve` covers an object list with no `match` discriminator |
+| a target's `app:` names the app it deploys | `app` | relation `target_app` — `resolve: keys` (K-b): the `targets.app` strings (`de_auth_node`) resolve unchanged |
+| a playbook hooks a tool App before/after its steps | `hooks` | relations `prebuild`/`postbuild` — `ordered` + `match: {phase: …}` over one `hooks` object list of `{to, phase}` edge objects; the mechanics are schema constructs today (TE-0293/TE-0294), the job-side expansion is TE-0332 |
+| brief/claim shows an App's location, build and install lines | `touches` (teamengage field) | `context: {show: [repo, build, installed_on], on: [brief, claim]}` on the teamengage-side `touches` relation — **K-c** |

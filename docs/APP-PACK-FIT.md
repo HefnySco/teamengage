@@ -1,0 +1,110 @@
+# APP-PACK-FIT — does the App layer fit the pack form? (TE-0323)
+
+Proof step from TE-0322, the TE-0280 method: the App layer design
+(`docs/KERNEL.md` 'The App layer') tested against four packs — the
+planned `apps` pack and three imagined packs (PMO, lawyer, personal)
+written as fixtures under `test/fixtures/fit-packs/`. Only
+`src/core/pack/fit-packs.test.ts` loads them. One row per `# GAP:`
+comment: the pack, the construct, the gap id and the kernel need that
+closes it. The real strategy pack
+(`~/code/mcp/strategy-engage/src/packs/strategy/pack.yaml`) is checked
+by reading, never rebuilt.
+
+## The gap rows
+
+| Pack | Construct | Gap | The kernel need |
+|---|---|---|---|
+| apps | nothing loads the pack at runtime | K-d | runtime pack registry — `workspace.yaml packs:` + `validateRegistry` once at start |
+| apps | `files: 'apps/*.app.md'`, `files: 'guidelines/*.guideline.md'` on types | K-e | per-type document files — a type declares the glob the index reads as nodes |
+| apps | `keys: [id, repo, aliases]` on app | K-b | key-resolved refs — declared key fields identify a node for string resolution |
+| apps | `applies_to` instance field `paths` | K-b | path scope — the edge applies where a resolved Touches path intersects the glob |
+| apps | `check` / `review_question` on guideline | K-f | inherited checks — in-scope tasks inherit the command (`te verify`) and the review question (review) |
+| pmo | `files:`/`keys:` on asset, site, guideline | K-e / K-b | same as the apps rows |
+| pmo | `deployed_at` observed instance fields `{rag, kpi}` | K-a | observed instance fields — `{value, observed_at, source}` on an edge, freshness derived off the Clock |
+| pmo | `deployed_at` `context: {show: [rag, kpi], on: [brief]}` | K-c | relation context projection — the linked node's fields in brief/claim |
+| pmo | `deadline`, `milestones.due` | G1 | dates that drive state — approach/expiry turns into derived flags via the Clock |
+| pmo | the `kpi` series per site | G3 | observed series — latest + freshness + history (trend), not only the latest value |
+| pmo | `check` / `review_question` on guideline | K-f | inherited checks (as the apps row) |
+| lawyer | `files:`/`keys:` on asset, party, guideline | K-e / K-b | same as the apps rows |
+| lawyer | `filed_in` instance field `filing_status` observed | K-a | observed instance fields (as the pmo row) |
+| lawyer | `limitation_date` | G1 | dates that drive state — a limitation period's approach flags the matter, its passing closes it |
+| lawyer | `privileged` on client assets | G2 | read access — visibility marks on nodes/fields, not only write gates; SC-13 `local` is the transport half |
+| lawyer | `check` / `review_question` on guideline | K-f | inherited checks (as the apps row) |
+| personal | `files:`/`keys:` on asset, place, guideline | K-e / K-b | same as the apps rows |
+| personal | `warranty_until`, `expires` | G1 | dates that drive state — a lapsed warranty or expiring passport flags the asset |
+| personal | `private` on the passport | G2 | read access (as the lawyer row) |
+| personal | `observed` `mileage`/`warranty_state` series | G3 | observed series — the node-level `observed:` declaration (K3) covers latest+freshness; the trend needs the history |
+| personal | `check` / `review_question` on guideline | K-f | inherited checks (as the apps row) |
+
+What the fit packs prove lands with no gap: the guideline lifecycle
+(`statuses`/`initial` on the type, human-gated `activate`/`supersede`
+transitions), the ordered+match hook relations (`checks_before`/
+`checks_after`, `routines_before`/`routines_after` — the same pattern
+the ops `hooks` edges use), the `instance_of` + `pin` version pin
+(lawyer's `amends`, the claim-time `governed_by` pin), the `access:
+{write: human}` waiver edge, `cardinality` on `client_of`, and the
+node-level `observed:` block (personal's mileage/warranty_state).
+
+## The real strategy pack (read-only findings)
+
+Facts found in planning, confirmed against the repo at
+`~/code/mcp/strategy-engage/` (pack.yaml under
+`src/packs/strategy/`, schema in `src/core/pack/pack.ts`):
+
+- **Departments and persons are context files, not nodes** —
+  `context_files` (pack.yaml ~L226) declares
+  `org/departments/*.dept.md` and `org/persons/*/*.person.md`; the index
+  never sees them as nodes, so nothing can ref them. With K-e each
+  becomes a `dept`/`person` type with a `files:` glob — the same
+  documents on disk, as nodes.
+- **`assignee` is a string that resolves against `org/departments/`**
+  (pack.yaml `fields.assignee`, "dept or dept/person — resolves against
+  org/departments/") — exactly the `targets.app` problem: K-b resolves
+  it once departments are nodes carrying `keys: [id, name]`.
+- **`context_files` vs K-e** — the strategy pack already declares path
+  globs for non-item files (`{id, path, kind}`,
+  `src/core/pack/pack.ts` `PackContextFile` ~L169). K-e reuses that
+  design at type granularity (`files:` on a type) instead of inventing
+  a third one: `context_files` is "files that are not nodes", K-e is
+  "files that ARE nodes of one type". A later convergence can fold the
+  first into the second plus a `source`-style mark.
+- **Check-in history vs K-a** — KPI current values are `checkin`
+  record streams (pack.yaml `records.checkin`, stored as
+  `checkins/<machine>/<ID>.jsonl`, `merge: by_at`): the whole series
+  is stored. K-a gives only the latest value with freshness on an edge
+  — the trend (G3) needs the observed series: the observed store keeps
+  a bounded history, or an observed value names the record stream it
+  summarizes.
+
+## G4 — the kernel differences that block a strategy pack
+
+The two packs are forks: the strategy schema grew per-type lifecycles
+and pack-shipped modules while the teamengage schema grew the kernel
+phases, relations and storage contract. Each row names the difference
+and both file references:
+
+| # | Difference | strategy-engage | teamengage |
+|---|---|---|---|
+| 1 | Status model — flag-bag statuses (`terminal`, `success`, `ready`, `pauses`, `started`, `awaiting`, several booleans each, no phases) vs the fixed six-phase lifecycle (`phase` ⊆ KERNEL_PHASES, one `flag`, `closed_as`) | `src/core/pack/pack.ts` `PackStatus` (~L30) | `src/core/pack/schema.ts` `StatusSpec`, `KERNEL_PHASES`, `STATUS_FLAGS` |
+| 2 | Per-type lifecycle — a type carries its own `statuses`, `transitions`, `default_status`, `legacy_statuses` (SE-0047) vs one transition table plus `types[].statuses`/`initial` (TE-0299) | `src/core/pack/pack.ts` `PackType` (~L112), `TypeState` (~L434) | `src/core/pack/schema.ts` `TypeSpec` (~L242), `transitions` table |
+| 3 | Transition extras — `guards` (named + inline `{name, field, message}` field guards), `sets`, `clears`, `log` templates vs `when` (kernel `CONDITIONS` + declared field-only `conditions:`) | `src/core/pack/pack.ts` `PackTransition` (~L62-83) | `src/core/pack/schema.ts` `TransitionSpec`, `CONDITIONS`, `FieldConditionSpec` |
+| 4 | Type parent rule — `parent: {type, required}` on the type spec vs `child: container`/`same_type` relations on fields | `src/core/pack/pack.ts` `PackType.parent` (~L101) | `src/core/pack/schema.ts` `RelationSpec.child`, `CHILD_KINDS` |
+| 5 | File naming in the pack — `prefix`, `aliases`, `default_type`, `default_prefix`, `removed_types` vs `workspace.yaml projects:` prefixes | `src/core/pack/pack.ts` `PackType`/`PackSchema` (~L88-186) | `src/core/model/workspace.ts` `projects` |
+| 6 | `context_files` — non-node file globs `{id, path, kind}` vs nothing (K-e covers type documents, not context files) | `src/core/pack/pack.ts` `PackContextFile` (~L169) | — |
+| 7 | Records — `{path, merge, fields}` map: storage layout + typed record fields in the pack vs a `{id, local, note}` list (the storage contract owns layout) | `src/core/pack/pack.ts` `PackRecord` (~L160) | `src/core/pack/schema.ts` `RecordSpec`, `docs/STORAGE-CONTRACT.md` |
+| 8 | Field model — recursive `PackField` (`shape`, `items: PackField`, `required` in shape, `roll_weight`) vs flat `FieldSpec` (`items: string\|ref\|object`) | `src/core/pack/pack.ts` `PackField` (~L123-158) | `src/core/pack/schema.ts` `FieldSpec` (~L273) |
+| 9 | Pack modules — `rollup`, `modules: {derived, context, records, guards, views, tools, commands}`: pack-shipped code vs kernel vocabulary (`DERIVED_FACETS`, pack-free code) | `src/core/pack/pack.ts` (~L201-209), `src/core/pack/modules.ts` | `src/core/pack/schema.ts` `DERIVED_FACETS` |
+| 10 | Policy/data blocks — `skills`, `docs`, `sweeps`, `cli_aliases`, `field_order`, `guards`, `metrics`, `imports`, `vocabulary`, `render`, `flags`, `legacy_statuses` have no slot vs required `turn` (+ required `phases`/`actors`) | `src/core/pack/pack.ts` `PackSchema` (~L210-260) | `src/core/pack/schema.ts` `PackSpec` (`turn`, `phases`, `actors` required) |
+| 11 | Loader — parses with `{merge: true}` (the pack uses `<<: *container_lifecycle` merge keys) vs plain `YAML.parse` | `src/core/pack/pack.ts` `loadPack` (~L401) | `src/core/pack/load.ts` `loadPack` (~L603) |
+| 12 | Actor vocabulary — 5 actors (`any|human|agent|daemon|human_or_daemon`) vs the 12-member `GATES` (`holder*`, `peer_reviewer`, `reviewer_or_human`, …) | `src/core/pack/pack.ts` `PackActor` (~L15) | `src/core/pack/schema.ts` `GATES` |
+
+## Verdict
+
+Verdict: the App layer fits the pack form the same way the relation
+layer did — the schema's landed constructs carry most of it (edge
+objects, `match`, `ordered`, `instance_of`/`pin`, `access`,
+`cardinality`, node-level `observed`, per-type `statuses`/`initial`),
+and the remaining needs are the six named kernel gaps (K-a…K-f, each
+with its build task or marked *new task needed*) plus four wider gaps
+(G1–G4) that are their own epics or a follow-up task, per the
+decisions in `docs/KERNEL.md` 'The App layer'.

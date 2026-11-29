@@ -1,0 +1,151 @@
+# Lawyer fit pack (TE-0323) — an imagined law-practice pack. It exists
+# only to test the App-layer design (docs/KERNEL.md 'The App layer';
+# docs/APP-PACK-FIT.md lists every gap): asset = contract, client entity
+# or regulation; place = jurisdiction or party; version pin = contract
+# amendment; observed = filing status; hooks = a conflict check before
+# the engagement.
+name: lawyer
+version: "0.1.0"
+
+phases: [draft, ready, in_progress, in_review, done, closed]
+
+statuses:
+  - {id: proposed,   phase: draft}                      # guideline candidate
+  - {id: open,       phase: ready}
+  - {id: active,     phase: ready}                      # guideline in force
+  - {id: engaged,    phase: in_progress}
+  - {id: filed,      phase: in_review}
+  - {id: closed_won, phase: done,   terminal: true}
+  - {id: superseded, phase: closed, terminal: true, closed_as: archived}
+  - {id: dropped,    phase: closed, terminal: true, closed_as: dropped}
+
+turn:
+  human: [proposed, filed]
+  agent: [open, active, engaged, closed_won, superseded, dropped]
+
+actors: [agent, human, daemon]
+
+types:
+  - id: matter                      # an engagement — the work item
+    claimable: true
+    fields: [id, title, status, client, checks, limitation_date, waivers]
+    required: [id, title, status]
+  - id: asset                       # contract, client entity or regulation
+    claimable: false
+    files: 'assets/*.asset.md'            # GAP: K-e — per-type document files
+    keys: [id, reference, aliases]        # GAP: K-b — key-resolved refs
+    fields: [id, title, status, kind, version, reference, aliases, amendments, filed_in, privileged, uses]
+    required: [id, title, kind]
+  - id: party                       # a jurisdiction or a party
+    claimable: false
+    files: 'parties/*.party.md'           # GAP: K-e
+    fields: [id, title, status, kind]
+    required: [id]
+  - id: guideline                   # a legal policy
+    claimable: false
+    files: 'guidelines/*.guideline.md'    # GAP: K-e
+    statuses: [proposed, active, superseded]
+    initial: proposed
+    fields: [id, title, status, version, applies_to, derived_from, check, review_question]
+    required: [id, title, status]
+    # Example node — guidelines/conflict-check.guideline.md:
+    #   title: "a conflict check is filed before every engagement"
+    #   applies_to: [{to: AST-FIRM}]
+    #   review_question: "was a conflict check filed before engagement?"
+
+relations:
+  - id: client_of                   # matter → its client asset
+    field: client
+    to: [asset]
+    effect: none
+    cardinality: {min: 1, max: 1}
+  - id: amends                      # a contract amendment — pins the base
+    field: amendments               # contract's version at edge write
+    to: [asset]
+    effect: none
+    instance_of: true
+    instance_fields:
+      version: {kind: string, pin: version}
+  - id: uses                        # asset → asset (a contract cites a regulation)
+    field: uses
+    to: [asset]
+    effect: none
+  # GAP: K-a — filed_in carries an observed instance field:
+  #   instance_fields:
+  #     filing_status: {kind: enum, values: [pending, accepted, rejected], observed: {max_age: 14d}}
+  - id: filed_in
+    field: filed_in
+    to: [party]
+    effect: none
+  # the conflict check hooks a tool asset before the engagement — two
+  # ordered+match relations over one `checks` object list {to, phase}
+  - id: checks_before
+    field: checks
+    to: [asset]
+    effect: none
+    ordered: true
+    match: {phase: before_engagement}
+    instance_fields:
+      phase: {kind: enum, values: [before_engagement, after_engagement]}
+  - id: checks_after
+    field: checks
+    to: [asset]
+    effect: none
+    ordered: true
+    match: {phase: after_engagement}
+    instance_fields:
+      phase: {kind: enum, values: [before_engagement, after_engagement]}
+  - id: applies_to                  # guideline → asset
+    field: applies_to
+    to: [asset]
+    effect: none
+    # GAP: K-b — `paths` narrows the edge to a path glob (path scope).
+    instance_fields:
+      paths: {kind: string}
+  - id: derived_from
+    field: derived_from
+    effect: none
+  - id: waives                      # an engagement's exemption — human-gated
+    field: waivers
+    to: [guideline]
+    effect: none
+    access: {write: human}
+    instance_fields:
+      reason: {kind: string}
+      approved_by: {kind: string}
+
+transitions:
+  - {action: engage,    from: [open],       to: engaged,    by: agent_or_human, types: [matter]}
+  - {action: file,      from: [engaged],    to: filed,      by: agent_or_human, types: [matter]}
+  - {action: close,     from: [filed],      to: closed_won, by: human,          types: [matter]}
+  - {action: drop,      from: non_terminal, to: dropped,    by: human,          types: [matter]}
+  - {action: activate,  from: [proposed],   to: active,     by: human,          types: [guideline]}
+  - {action: supersede, from: [active],     to: superseded, by: human,          types: [guideline]}
+
+fields:
+  id:            {kind: string}
+  title:         {kind: string, optional: true}
+  status:        {kind: enum, values_ref: statuses, default: open}
+  kind:          {kind: enum, values: [contract, client, regulation, tool, jurisdiction, party]}
+  version:       {kind: string, optional: true}
+  reference:     {kind: string, optional: true}
+  aliases:       {kind: array, items: string, optional: true}
+  client:        {kind: ref, optional: true}
+  checks:        {kind: array, items: object, optional: true}
+  amendments:    {kind: array, items: ref, optional: true}
+  filed_in:      {kind: array, items: ref, optional: true}
+  uses:          {kind: array, items: ref, optional: true}
+  applies_to:    {kind: array, items: ref, optional: true}
+  derived_from:  {kind: ref, optional: true}
+  waivers:       {kind: array, items: ref, optional: true}
+  # GAP: G1 — the limitation period is a date that drives state: its
+  # approach must flag the matter, its passing must close it.
+  limitation_date: {kind: date, optional: true}
+  # GAP: G2 — attorney-client privilege is read access, not a write
+  # gate: a privileged asset must not reach actors who may not see it.
+  privileged:    {kind: boolean, optional: true}
+  # GAP: K-f — an inherited check: every task in the guideline's scope
+  # gets it — te verify runs it with the item's ## Checks
+  check:           {kind: object, optional: true}
+  # GAP: K-f — the review question every in-scope submission answers
+  review_question: {kind: string, optional: true}

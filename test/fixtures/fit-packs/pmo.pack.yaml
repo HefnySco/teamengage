@@ -1,0 +1,129 @@
+# PMO fit pack (TE-0323) — an imagined project-management-office pack.
+# It exists only to test the App-layer design (docs/KERNEL.md 'The App
+# layer'; docs/APP-PACK-FIT.md lists every gap): asset = product or
+# system, place = business unit or site, observed = RAG status or KPI
+# per site, uses = system dependencies, hooks = a phase-gate checklist.
+name: pmo
+version: "0.1.0"
+
+phases: [draft, ready, in_progress, in_review, done, closed]
+
+statuses:
+  - {id: proposed,    phase: draft}                     # guideline candidate
+  - {id: planned,     phase: ready}
+  - {id: active,      phase: ready}                     # guideline in force
+  - {id: in_flight,   phase: in_progress}
+  - {id: gate_review, phase: in_review}
+  - {id: done,        phase: done,   terminal: true}
+  - {id: superseded,  phase: closed, terminal: true, closed_as: archived}
+  - {id: cancelled,   phase: closed, terminal: true, closed_as: dropped}
+
+turn:
+  human: [proposed, gate_review]
+  agent: [planned, active, in_flight, done, superseded, cancelled]
+
+actors: [agent, human, daemon]
+
+types:
+  - id: asset                       # a product or a system
+    claimable: false
+    files: 'assets/*.asset.md'            # GAP: K-e — per-type document files
+    keys: [id, code, aliases]             # GAP: K-b — key-resolved refs
+    statuses: [planned, in_flight, gate_review, done, cancelled]
+    initial: planned
+    fields: [id, title, status, kind, version, owner, deployments, uses, deadline, milestones]
+    required: [id, title, kind]
+  - id: site                        # a business unit or a site
+    claimable: false
+    files: 'sites/*.site.md'              # GAP: K-e
+    keys: [id, name]                      # GAP: K-b
+    fields: [id, title, status, region, deployments]
+    required: [id]
+  - id: project
+    claimable: true
+    fields: [id, title, status, deadline, milestones, gates, waivers]
+    required: [id, title, status]
+  - id: guideline                   # a PMO policy — the phase-gate checklist
+    claimable: false
+    files: 'guidelines/*.guideline.md'    # GAP: K-e
+    statuses: [proposed, active, superseded]
+    initial: proposed
+    fields: [id, title, status, version, applies_to, derived_from, check, review_question]
+    required: [id, title, status]
+    # Example node — guidelines/stage-gate.guideline.md:
+    #   title: "the stage-gate checklist runs before gate_review"
+    #   applies_to: [{to: AST-ERP}]
+    #   check: {name: gate-checklist, run: scripts/check-gates.sh}
+    #   review_question: "did every checklist item pass at the gate?"
+
+relations:
+  - id: uses                        # system dependencies
+    field: uses
+    to: [asset]
+    effect: none
+  # GAP: K-a — deployed_at carries per-site observed instance fields:
+  #   instance_fields:
+  #     rag: {kind: enum, values: [red, amber, green], observed: {max_age: 30d}}
+  #     kpi: {kind: number, observed: {max_age: 30d}}
+  # GAP: G3 — the KPI wants its series (the trend), not only the latest value.
+  - id: deployed_at
+    field: deployments
+    to: [asset]
+    effect: none
+    context: {show: [rag, kpi], on: [brief]}   # GAP: K-c — the site's rows in brief
+  - id: gates                       # the phase-gate checklist, in order
+    field: gates
+    to: [guideline]
+    ordered: true
+    effect: none
+  - id: applies_to                  # guideline → asset
+    field: applies_to
+    to: [asset]
+    effect: none
+    # GAP: K-b — `paths` narrows the edge to a path glob (path scope).
+    instance_fields:
+      paths: {kind: string}
+  - id: derived_from
+    field: derived_from
+    effect: none
+  - id: waives                      # a project's exemption — human-gated
+    field: waivers
+    to: [guideline]
+    effect: none
+    access: {write: human}
+    instance_fields:
+      reason: {kind: string}
+      approved_by: {kind: string}
+
+transitions:
+  - {action: start,      from: [planned],     to: in_flight,   by: agent_or_human, types: [project]}
+  - {action: gate,       from: [in_flight],   to: gate_review, by: agent_or_human, types: [project]}
+  - {action: pass_gate,  from: [gate_review], to: done,        by: human,          types: [project]}
+  - {action: fail_gate,  from: [gate_review], to: in_flight,   by: human,          types: [project]}
+  - {action: cancel,     from: non_terminal,  to: cancelled,   by: human,          types: [project]}
+  - {action: activate,   from: [proposed],    to: active,      by: human,          types: [guideline]}
+  - {action: supersede,  from: [active],      to: superseded,  by: human,          types: [guideline]}
+
+fields:
+  id:            {kind: string}
+  title:         {kind: string, optional: true}
+  status:        {kind: enum, values_ref: statuses, default: planned}
+  kind:          {kind: enum, values: [product, system]}
+  version:       {kind: string, optional: true}
+  owner:         {kind: string, optional: true}
+  region:        {kind: string, optional: true}
+  deployments:   {kind: array, items: ref, optional: true}
+  uses:          {kind: array, items: ref, optional: true}
+  gates:         {kind: array, items: ref, optional: true}
+  waivers:       {kind: array, items: ref, optional: true}
+  applies_to:    {kind: array, items: ref, optional: true}
+  derived_from:  {kind: ref, optional: true}
+  # GAP: G1 — deadline and milestone `due` are dates that drive state:
+  # a missed gate date must flag the project, not just sit as data.
+  deadline:      {kind: date, optional: true}
+  milestones:    {kind: array, items: object, optional: true}
+  # GAP: K-f — an inherited check: every task in the guideline's scope
+  # gets it — te verify runs it with the item's ## Checks
+  check:           {kind: object, optional: true}
+  # GAP: K-f — the review question every in-scope submission answers
+  review_question: {kind: string, optional: true}

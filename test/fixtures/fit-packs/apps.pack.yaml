@@ -1,0 +1,118 @@
+# The planned apps pack (TE-0323) — the App-layer design in pack form, as
+# KERNEL.md 'The App layer' specifies it. Only fit-packs.test.ts loads this
+# file; TE-0329 turns it into the real src/packs/apps/pack.yaml.
+#
+# Convention: where the schema has no construct the pack carries a
+# '# GAP: <id>' marker — a real key on one line whose syntax is the
+# proposal, or a comment quoting the intended YAML. fit-packs.test.ts
+# strips every GAP line before validatePack; docs/APP-PACK-FIT.md lists
+# every gap id.
+#
+# GAP: K-d — nothing loads this pack at runtime today: only the
+# teamengage pack loads (loadPack in src/daemon/main.ts); the runtime
+# registry lands with K-d.
+name: apps
+version: "0.1.0"
+
+# Three phases are enough: a guideline is drafted (proposed), in force
+# (active — a standing state, never done) or retired (superseded).
+phases: [draft, ready, closed]
+
+statuses:
+  - {id: proposed,   phase: draft}
+  - {id: active,     phase: ready}
+  - {id: superseded, phase: closed, terminal: true, closed_as: archived}
+
+turn:
+  human: [proposed]            # the human approves
+  agent: [active, superseded]
+
+actors: [agent, human, daemon]
+
+types:
+  - id: app
+    claimable: false                     # a document node — never worked
+    files: 'apps/*.app.md'               # GAP: K-e — per-type document files
+    keys: [id, repo, aliases]            # GAP: K-b — the strings that resolve to this node
+    statuses: [active]
+    initial: active
+    fields: [id, title, status, kind, repo, build, run, cwd, args, aliases, domains, uses, version]
+    required: [id, title, kind]
+    note: "a module, server, tool, script or common lib — where the code is and how to build/run it"
+  - id: guideline
+    claimable: false
+    files: 'guidelines/*.guideline.md'   # GAP: K-e
+    statuses: [proposed, active, superseded]
+    initial: proposed
+    fields: [id, title, status, version, applies_to, derived_from, decision, check, review_question]
+    required: [id, title, status]
+    note: "a standing rule bound to an App — the human activates it, a claim pins its version"
+    # Example node — guidelines/fit-pack-rule.guideline.md:
+    #   applies_to: [{to: APP-TEAMENGAGE, paths: 'src/core/pack/**'}]
+    #   check: {name: fit-packs, repo: teamengage, run: 'npx vitest run src/core/pack/fit-packs.test.ts'}
+    #   review_question: "did the change update the fit packs?"
+
+relations:
+  - id: uses                       # App → App (a module uses a common lib)
+    field: uses
+    to: [app]
+    effect: none
+  - id: applies_to                 # guideline → App; `paths` narrows scope
+    field: applies_to
+    to: [app]
+    effect: none
+    # GAP: K-b — `paths` narrows the edge to a path glob: the guideline
+    # applies where a resolved Touches path intersects it (path scope).
+    instance_fields:
+      paths: {kind: string}
+  - id: derived_from               # the DISC or D-record the rule came from
+    field: derived_from
+    to: [teamengage:discussion]
+    effect: none
+
+# The App edges this pack does NOT own — each lives on the pack that owns
+# the field, per KERNEL.md 'The edges':
+#   installed_on   ops:machine → apps:app   (field apps, resolve member
+#                  name; instance fields path; version observed — K-a)
+#   target_app     ops:target  → apps:app   (field app, resolve keys — K-b)
+#   hooks          ops:playbook→ apps:app   (field hooks, ordered+match
+#                  phase prebuild|postbuild)
+#   touches        teamengage:task → apps:app (field touches, resolve
+#                  extract before ':' — K-b; context show [repo, build,
+#                  installed_on] on brief+claim — K-c)
+#   governed_by    teamengage:task → apps:guideline (instance_of +
+#                  pin version — written at claim)
+#   waives         teamengage:epic → apps:guideline (instance fields
+#                  reason, approved_by; access write human)
+#   app_domain     field domains on app — a name list, not a node edge;
+#                  domains live in domains.yaml, not the node index
+
+transitions:
+  - {action: activate,  from: [proposed], to: active,     by: human, types: [guideline]}
+  - {action: supersede, from: [active],   to: superseded, by: human, types: [guideline]}
+
+fields:
+  id:              {kind: string}
+  title:           {kind: string, optional: true}
+  status:          {kind: enum, values_ref: statuses, default: proposed}
+  # the kind vocabulary is an open list in pack data — a workspace adds a
+  # kind by extending its pack file (K-d resolves a pack under the task
+  # folder first), never by a code change
+  kind:            {kind: enum, values: [module, server, tool, script, common_lib]}
+  repo:            {kind: string, optional: true}
+  build:           {kind: string, optional: true}
+  run:             {kind: string, optional: true}
+  cwd:             {kind: string, optional: true}
+  args:            {kind: array, items: string, optional: true}
+  aliases:         {kind: array, items: string, optional: true}
+  domains:         {kind: array, items: string, optional: true}
+  uses:            {kind: array, items: ref, optional: true}
+  version:         {kind: int, optional: true}
+  applies_to:      {kind: array, items: ref, optional: true}
+  derived_from:    {kind: ref, optional: true}
+  decision:        {kind: string, optional: true}
+  # GAP: K-f — an inherited check: every task in the guideline's scope
+  # gets it — te verify runs it with the item's ## Checks
+  check:           {kind: object, optional: true}
+  # GAP: K-f — the review question every in-scope submission answers
+  review_question: {kind: string, optional: true}
