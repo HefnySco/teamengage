@@ -16,11 +16,25 @@ export type TeErrorCode =
 export class TeError extends Error {
   readonly code: TeErrorCode;
   readonly details?: Record<string, unknown>;
-  constructor(code: TeErrorCode, message: string, details?: Record<string, unknown>) {
+  /** the call to make next — one short line; format prints it as `next: <call>` */
+  next?: string;
+  constructor(
+    code: TeErrorCode,
+    message: string,
+    details?: Record<string, unknown>,
+    next?: string,
+  ) {
     super(message);
     this.name = new.target.name;
     this.code = code;
     this.details = details;
+    this.next = next;
+  }
+
+  /** attach the call to make next — `throw new X(…).withNext("claim GL-1")` */
+  withNext(call: string): this {
+    this.next = call;
+    return this;
   }
 }
 

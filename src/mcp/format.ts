@@ -2,7 +2,8 @@ import { TeError } from "../core/model/errors.js";
 
 /**
  * Compact agent-facing output (DESIGN §7, principle 8): IDs and one-liners;
- * detail only on request. Errors are one line `ERROR <code>: message`.
+ * detail only on request. Errors are one line `ERROR <code>: message` plus a
+ * second `next: <call>` line when the refusal names the call to make.
  * See docs/AGENT-OUTPUT.md.
  */
 
@@ -16,13 +17,15 @@ export const okText = (text: string): ToolResult => ({
   content: [{ type: "text", text }],
 });
 
-export const errText = (code: string, message: string): ToolResult => ({
-  content: [{ type: "text", text: `ERROR ${code}: ${message}` }],
+export const errText = (code: string, message: string, next?: string): ToolResult => ({
+  content: [
+    { type: "text", text: `ERROR ${code}: ${message}${next ? `\nnext: ${next}` : ""}` },
+  ],
   isError: true,
 });
 
 export function errFrom(e: unknown): ToolResult {
-  if (e instanceof TeError) return errText(e.code, e.message);
+  if (e instanceof TeError) return errText(e.code, e.message, e.next);
   return errText("INTERNAL", e instanceof Error ? e.message : String(e));
 }
 

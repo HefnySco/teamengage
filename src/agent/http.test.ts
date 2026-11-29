@@ -947,6 +947,8 @@ describe("start — one setup call (TE-0350)", () => {
     expect(r.text).toMatch(
       /^token \S+\nsession http-late@test#\w{4} on test label WS-0060\nERROR CLAIM_REFUSED: already claimed by http-start@/,
     );
+    // TE-0343: the refusal names the call to make next
+    expect(r.text).toMatch(/^next: query \{/m);
     expect(r.text).not.toContain("summary:");
   });
 });

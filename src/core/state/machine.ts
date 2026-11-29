@@ -16,6 +16,7 @@ import {
   ForbiddenError,
   InvalidTransitionError,
   ClaimRefusedError,
+  TeError,
 } from "../model/errors.js";
 import { conditionHolds, expandFrom, expandTo, loadPack, PackError } from "../pack/index.js";
 import type { Condition, Gate, PackRelation, PackTransition } from "../pack/index.js";
@@ -712,6 +713,31 @@ function ev(
 }
 
 /**
+ * TE-0343: >0 while an availableActions probe runs — a refused probe call
+ * never fills `next` (the probe is the fill's own instrument).
+ */
+let probeDepth = 0;
+
+/**
+ * The `next` line of a refused call — built from the calls the machine
+ * admits for the item now, in pack-table order, not from hand-written text.
+ * Nothing admitted → the pool query, the call that finds free work.
+ */
+function admittedNext(meta: ItemMeta, actor: Actor, ctx: TransitionCtx): string {
+  probeDepth++;
+  try {
+    const ok = availableActions(meta, actor, ctx).filter((a) => a.ok);
+    if (!ok.length) return `query {status:"ready"} — ${meta.id} admits no action for you now`;
+    const calls = ok
+      .slice(0, 3)
+      .map((a) => `${a.action} ${meta.id}${a.params ? ` ${JSON.stringify(a.params)}` : ""}`);
+    return calls.join(" — or ") + (ok.length > 3 ? ` — more: actions ${meta.id}` : "");
+  } finally {
+    probeDepth--;
+  }
+}
+
+/**
  * Apply `action` to `meta`. Returns the new meta (status, question, updated)
  * plus log lines, event records and daemon effects — or throws a typed error.
  */
@@ -721,7 +747,20 @@ export function transition(
   actor: Actor,
   ctx: TransitionCtx,
 ): TransitionResult {
-  const out = apply(meta, action, actor, ctx);
+  let out: TransitionResult;
+  try {
+    out = apply(meta, action, actor, ctx);
+  } catch (e) {
+    // a refusal names the calls the item admits for this actor now
+    if (e instanceof TeError && !e.next && probeDepth === 0) {
+      try {
+        e.next = admittedNext(meta, actor, ctx);
+      } catch {
+        /* the hint is best-effort — the refusal itself stands */
+      }
+    }
+    throw e;
+  }
   // TE-0358: the session's protocol meter snapshot rides on the action's
   // own event — submit, handoff and review carry it in data.protocol,
   // like the submit's cost and model fields
@@ -1850,10 +1889,13 @@ export function availableActions(
       ok: true,
     };
     try {
+      probeDepth++;
       transition(meta, probe.action, actor, ctx);
     } catch (e) {
       entry.ok = false;
       entry.reason = e instanceof Error ? e.message : String(e);
+    } finally {
+      probeDepth--;
     }
     // the row the same call governs through (ruleFor: from-status + path
     // `when`s, first in pack order — the way dispatch_push picks the narrow

@@ -931,6 +931,8 @@ describe("start — hello, claim and brief in one reply (TE-0350)", () => {
       expect(t).toMatch(
         /^session st-two@test#\w{4} on test label WS-0050\nERROR CLAIM_REFUSED: already claimed by st-one@test#/,
       );
+      // TE-0343: the refusal names the call to make next
+      expect(t).toMatch(/^next: query \{/m);
       expect(t).not.toContain("summary:");
       // the refused session still exists — later calls on it work
       const n = await c.callTool({ name: "next", arguments: {} });
@@ -1069,6 +1071,138 @@ describe("start — hello, claim and brief in one reply (TE-0350)", () => {
       await holder.close();
       await rev.close();
       await fixer.close();
+    }
+  });
+});
+
+describe("each refusal names the next call (TE-0343)", () => {
+  const mk = async (name: string) => {
+    const c = new Client({ name, version: "0.0.1" });
+    await c.connect(
+      new StreamableHTTPClientTransport(new URL(`${daemon.url}/mcp?profile=full`), {
+        requestInit: { headers: { authorization: `Bearer ${daemon.token}` } },
+      }),
+    );
+    return c;
+  };
+  const mkItem = async (id: string, extra = "", status = "ready") => {
+    const p = join(plans, "items", "WS", `${id}.md`);
+    writeFileSync(p, item(id, status, extra));
+    await ctx.workspaces.get("ws")!.store.idx.upsertFile(p);
+  };
+  const tool = async (c: Client, name: string, args: Record<string, unknown> = {}) =>
+    text((await c.callTool({ name, arguments: args })) as never);
+
+  it("a table of the refusals an agent meets — every kind carries a non-empty next line", async () => {
+    await mkItem("WS-0070", 'targets: ["@self:src/nx70.ts"]\n');
+    await mkItem("WS-0071", 'targets: ["@self:src/nx70.ts"]\n');
+    await mkItem("WS-0072", "tier: heavy\n");
+    await mkItem("WS-0073", "depends_on: [WS-0074]\n");
+    await mkItem("WS-0074");
+    await mkItem("WS-0075");
+    await mkItem("WS-0076");
+    await mkItem("WS-0077");
+    await mkItem("WS-0078");
+
+    const clients: Client[] = [];
+    const track = async (name: string) => {
+      const c = await mk(name);
+      clients.push(c);
+      return c;
+    };
+    try {
+      const holder = await track("nx-hold");
+      await tool(holder, "start", { agent: "nx-hold", item: "WS-0070" });
+      const sub = await track("nx-sub");
+      await tool(sub, "start", { agent: "nx-sub", item: "WS-0076" });
+      const own = await track("nx-own");
+      await tool(own, "start", { agent: "nx-own", item: "WS-0078" });
+      await tool(own, "submit", {
+        id: "WS-0078",
+        commits: ["abc123"],
+        tests: "n/a",
+        summary: "made the change",
+      });
+      const agent = await track("nx-agent");
+      await tool(agent, "hello", { agent: "nx-agent" });
+
+      const rows: Array<{ kind: string; text: string; want?: RegExp }> = [];
+      const push = (kind: string, text: string, want?: RegExp) =>
+        rows.push({ kind, text, want });
+
+      const late = await track("nx-late");
+      await tool(late, "hello", { agent: "nx-late" });
+      push(
+        "claim refused — held",
+        await tool(late, "claim", { id: "WS-0070" }),
+        /^next: query \{/m,
+      );
+      const lock = await track("nx-lock");
+      await tool(lock, "hello", { agent: "nx-lock" });
+      push(
+        "claim refused — target locked",
+        await tool(lock, "claim", { id: "WS-0071" }),
+        /^next: query \{/m,
+      );
+      push(
+        "claim refused — tier too low",
+        await tool(await track("nx-lo"), "start", {
+          agent: "nx-lo",
+          item: "WS-0072",
+          tier: "light",
+        }),
+      );
+      push(
+        "claim refused — deps open",
+        await tool(await track("nx-dep"), "start", { agent: "nx-dep", item: "WS-0073" }),
+      );
+      push(
+        "invalid transition",
+        await tool(agent, "submit", { id: "WS-0075", summary: "x" }),
+        /^next: claim WS-0075/m,
+      );
+      push(
+        "submit refused",
+        await tool(sub, "submit", { id: "WS-0076", commits: ["abc"], tests: "n/a" }),
+        /^next: submit WS-0076/m,
+      );
+      push(
+        "propose refused",
+        await tool(agent, "propose", {
+          items: [{ title: "qxj zzn wobble", summary: "qxj zzn" }],
+        }),
+        /^next: propose/m,
+      );
+      push(
+        "review of own work",
+        await tool(own, "review", { id: "WS-0078", verdict: "ok", summary: "fine" }),
+        /^next: withdraw WS-0078/m,
+      );
+      push(
+        "scope refusal — edit a non-draft",
+        await tool(agent, "edit", { id: "WS-0077", reason: "fit", title: "t" }),
+        /^next: ask WS-0077/m,
+      );
+      push(
+        "unknown id",
+        await tool(agent, "brief", { id: "WS-9999" }),
+        /^next: query \{/m,
+      );
+
+      for (const row of rows) {
+        expect(row.text, `${row.kind}: ${row.text}`).toMatch(/^ERROR [A-Z_]+:/m);
+        const nextLine = row.text.split("\n").find((l) => l.startsWith("next: "));
+        expect(nextLine, `${row.kind} has no next line: ${row.text}`).toBeTruthy();
+        expect(nextLine!.length, `${row.kind}: empty next`).toBeGreaterThan("next: ".length);
+        if (row.want) expect(row.text, `${row.kind}: ${row.text}`).toMatch(row.want);
+      }
+
+      // an error with no next stays one line, as before
+      const usage = await tool(agent, "attach", { id: "WS-0070", path: "x.png" });
+      expect(usage).toMatch(/^ERROR USAGE:/);
+      expect(usage.trim().split("\n")).toHaveLength(1);
+    } finally {
+      for (const c of clients) await c.close().catch(() => {});
     }
   });
 });

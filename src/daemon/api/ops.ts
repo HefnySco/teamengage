@@ -724,7 +724,7 @@ export class WorkspaceOps {
 
   item(id: string): IndexedItem {
     const it = this.index.get(id);
-    if (!it) throw new NotFoundError(`item ${id} not found`);
+    if (!it) throw new NotFoundError(`item ${id} not found`).withNext('query {status:"ready"}');
     return it;
   }
 
@@ -1844,7 +1844,7 @@ export class WorkspaceOps {
         `already claimed by ${mine.holder} on ${mine.machine} — release on ${mine.machine} or by the human here`,
         mine.holder,
         mine.machine,
-      );
+      ).withNext('query {status:"ready"}');
     }
   }
 
@@ -1861,15 +1861,19 @@ export class WorkspaceOps {
   }> {
     let it = this.item(id);
     if (it.meta.type === "epic") {
-      throw new ClaimRefusedError("epics are plans — claim their tasks");
+      throw new ClaimRefusedError("epics are plans — claim their tasks").withNext(
+        'query {status:"ready"}',
+      );
     }
     if (it.meta.type === "idea") {
-      throw new ClaimRefusedError("ideas are sources — plan from them");
+      throw new ClaimRefusedError("ideas are sources — plan from them").withNext(
+        "propose — tasks naming the idea in relates",
+      );
     }
     if (it.meta.type === "discussion") {
       throw new ClaimRefusedError(
         "discussions are never claimed — a saved chat is a source; plan from it",
-      );
+      ).withNext("propose — tasks naming the discussion in relates");
     }
     this.assertClaimable(it, session);
     const now = this.clock.iso();
@@ -1972,7 +1976,7 @@ export class WorkspaceOps {
     if (live >= max) {
       throw new ClaimRefusedError(
         `dispatch cap: ${live} live in-progress claim(s) on ${this.wsr.store.machine} meets max_issues ${max} — a dispatch session may not claim past the cap`,
-      );
+      ).withNext("bye — the cap frees when a claim does");
     }
   }
 
@@ -1993,13 +1997,15 @@ export class WorkspaceOps {
             c.holder,
             c.machine,
             o.via?.[0],
-          );
+          ).withNext('query {status:"ready"}');
         }
       }
       // TE-0273 / B6: a live claim on the named resource leaves no free slot
       const admission = this.index.resourceAdmission(meta, except_item);
       if (!admission.ok) {
-        throw new ClaimRefusedError(admission.reason ?? "resource at capacity");
+        throw new ClaimRefusedError(admission.reason ?? "resource at capacity").withNext(
+          'query {status:"ready"}',
+        );
       }
     };
   }
@@ -2064,7 +2070,7 @@ export class WorkspaceOps {
         `claim on ${it.meta.id} lost a sync conflict — stop work and release (see inbox)`,
         it.claim.holder,
         it.claim.machine,
-      );
+      ).withNext(`release ${it.meta.id}`);
     }
   }
 
@@ -2260,12 +2266,12 @@ export class WorkspaceOps {
       if (extra_touches.length > max) {
         throw new ValidationError(
           `submit: extra_touches allows at most ${max} paths (extra_touches_max) — got ${extra_touches.length}; ask the human to widen Touches for more`,
-        );
+        ).withNext(`ask ${id} {question}`);
       }
       if (!evidence?.extra_touches_reason?.trim()) {
         throw new ValidationError(
           "submit: extra_touches needs extra_touches_reason — one line on why the file is outside the task's Touches",
-        );
+        ).withNext(`submit ${id}`);
       }
       const mine = parseTouches(`touches: ${extra_touches.join("; ")}`);
       for (const [oid, c] of this.index.claims) {
@@ -2276,11 +2282,13 @@ export class WorkspaceOps {
         if (locked.length) {
           throw new ValidationError(
             `submit: extra_touches overlaps ${oid}'s live claim (${locked.join(", ")}) — wait for it, or ask the human`,
-          );
+          ).withNext(`ask ${id} {question}`);
         }
       }
     } else if (evidence?.extra_touches_reason?.trim()) {
-      throw new ValidationError("submit: extra_touches_reason without extra_touches paths");
+      throw new ValidationError(
+        "submit: extra_touches_reason without extra_touches paths",
+      ).withNext(`submit ${id}`);
     }
     // GL-0349: an item with checks needs a passed verify result per check
     // at the current HEAD of its repo — unverified_reason is the way around
@@ -2296,12 +2304,12 @@ export class WorkspaceOps {
         if (!r) {
           throw new InvalidTransitionError(
             `submit: check '${check.name}' has no verify result — run te verify (or give unverified_reason)`,
-          );
+          ).withNext("te verify");
         }
         if (!r.passed) {
           throw new InvalidTransitionError(
             `submit: check '${check.name}' did not pass (exit ${r.exit_code}) — fix it or give unverified_reason`,
-          );
+          ).withNext("te verify — after the fix");
         }
         const resource = check.repo ?? firstRes;
         const dir = resource
@@ -2314,7 +2322,7 @@ export class WorkspaceOps {
           if (head && r.commit !== head) {
             throw new InvalidTransitionError(
               `submit: check '${check.name}' result is stale — it passed at ${r.commit.slice(0, 10) || "?"}, the repo is at ${head.slice(0, 10)} — run te verify again`,
-            );
+            ).withNext("te verify");
           }
         }
         // TE-0311 / K3: the result is an observed value — past the pack's
@@ -2326,13 +2334,13 @@ export class WorkspaceOps {
           if (Number.isNaN(t)) {
             throw new InvalidTransitionError(
               `submit: check '${check.name}' result has no usable observation time — run te verify again`,
-            );
+            ).withNext("te verify");
           }
           if (this.clock.now() - t > maxAge) {
             const ageMin = Math.round((this.clock.now() - t) / 60_000);
             throw new InvalidTransitionError(
               `submit: check '${check.name}' result is stale — recorded ${ageMin}m ago (max_age ${observedSpec(PACK, "verify")!.max_age}) — run te verify again`,
-            );
+            ).withNext("te verify");
           }
         }
       }
@@ -2349,11 +2357,13 @@ export class WorkspaceOps {
       throw new TeError(
         "USAGE",
         "summary is required — one short line for the human (what+how accepted for one release)",
-      );
+      ).withNext(`submit ${id} {summary}`);
     }
     // TE-0178: the walkthrough is required on heavy-tier work only
     if (it.meta.tier === "heavy" && !evidence?.walkthrough?.trim()) {
-      throw new TeError("USAGE", "walkthrough is required on heavy tasks");
+      throw new TeError("USAGE", "walkthrough is required on heavy tasks").withNext(
+        `submit ${id} {walkthrough}`,
+      );
     }
     const warnings = [
       wordLimitWarn("summary", summary),
@@ -3031,7 +3041,7 @@ export class WorkspaceOps {
       if (!domains.length && d.type !== "idea" && d.type !== "discussion") {
         throw new ValidationError(
           `propose item ${i} '${d.title}': no domain given and none inferred — a task needs at least one domain`,
-        );
+        ).withNext('propose — pass domains: ["<domain>"]');
       }
       // a follow-up stays in the project of the work it was found in — a
       // fix of a teamengage item is teamengage work, not default-project
@@ -4625,12 +4635,20 @@ export class WorkspaceOps {
     if (actor !== "human" && actor.tier === "light") {
       throw new ForbiddenError(
         "rescope needs a standard- or heavy-tier session (planner), not light",
-      );
+      ).withNext('query {status:"ready"}');
     }
     if (!change.touches && !change.addAcceptance?.length) {
-      throw new ValidationError("rescope: give touches and/or add_acceptance");
+      throw new ValidationError("rescope: give touches and/or add_acceptance").withNext(
+        `edit ${id} {reason, touches|add_acceptance}`,
+      );
     }
-    return this.store.rescope(id, change, this.actorFor(actor));
+    try {
+      return await this.store.rescope(id, change, this.actorFor(actor));
+    } catch (e) {
+      // store.rescope refuses a non-draft — the human moves it back to draft
+      if (e instanceof TeError && !e.next) e.withNext(`ask ${id} {question}`);
+      throw e;
+    }
   }
 
   /**
@@ -4664,12 +4682,16 @@ export class WorkspaceOps {
   ) {
     const existing = this.item(id);
     if (actor !== "human" && actor.tier === "light") {
-      throw new ForbiddenError("edit needs a standard- or heavy-tier session (planner), not light");
+      throw new ForbiddenError(
+        "edit needs a standard- or heavy-tier session (planner), not light",
+      ).withNext('query {status:"ready"}');
     }
-    if (!change.reason?.trim()) throw new ValidationError("edit needs a reason");
+    if (!change.reason?.trim()) {
+      throw new ValidationError("edit needs a reason").withNext(`edit ${id} {reason, ...}`);
+    }
     const { reason: _reason, ...fields } = change;
     if (!Object.values(fields).some((v) => v !== undefined)) {
-      throw new ValidationError("edit: give at least one field to change");
+      throw new ValidationError("edit: give at least one field to change").withNext(`edit ${id}`);
     }
     if (change.depends_on) this.assertDeps(id, change.depends_on);
     if (change.parent) this.assertParent(id, change.parent);
@@ -4699,7 +4721,13 @@ export class WorkspaceOps {
         throw new ValidationError(`edit ${id}: ${fault}`);
       }
     }
-    return this.store.editDraft(id, change, this.actorFor(actor));
+    try {
+      return await this.store.editDraft(id, change, this.actorFor(actor));
+    } catch (e) {
+      // store.editDraft refuses a non-draft — the human moves it back to draft
+      if (e instanceof TeError && !e.next) e.withNext(`ask ${id} {question}`);
+      throw e;
+    }
   }
 
   /** Human: replace an item's depends_on (any status). Refs + cycles checked here. */
@@ -4736,7 +4764,7 @@ export class WorkspaceOps {
       if (here && parsed.id === id)
         throw new ValidationError(`found_by: ${id} may not reference itself`);
       if (here ? !this.index.get(parsed.id) : this.links?.statusOf(r) === undefined) {
-        throw new ValidationError(`found_by: unknown item ${r}`);
+        throw new ValidationError(`found_by: unknown item ${r}`).withNext("query — find the real id");
       }
     }
   }
@@ -4756,7 +4784,7 @@ export class WorkspaceOps {
       }
       if (here) this.item(parsed.id);
       else if (this.links?.statusOf(r) === undefined) {
-        throw new NotFoundError(`reference ${r} not found`);
+        throw new NotFoundError(`reference ${r} not found`).withNext("query — find the real id");
       }
     }
   }
@@ -4776,7 +4804,7 @@ export class WorkspaceOps {
       }
       if (here) this.item(parsed.id);
       else if (this.links?.statusOf(r) === undefined) {
-        throw new NotFoundError(`dependency ${r} not found`);
+        throw new NotFoundError(`dependency ${r} not found`).withNext("query — find the real id");
       }
     }
     // a new dep closes a cycle iff `id` is reachable from it via depends_on
@@ -4814,7 +4842,7 @@ export class WorkspaceOps {
     const wsName = this.wsr.ws.config.name;
     if (parsed.workspace === undefined || parsed.workspace === wsName) this.item(parsed.id);
     else if (this.links?.statusOf(parent) === undefined) {
-      throw new NotFoundError(`parent ${parent} not found`);
+      throw new NotFoundError(`parent ${parent} not found`).withNext("query — find the real id");
     }
     // refuse a parent cycle: walk the new ancestor chain (local + linked)
     const seen = new Set<string>();
@@ -4849,7 +4877,7 @@ export class WorkspaceOps {
     const here = parsed.workspace === undefined || parsed.workspace === wsName;
     if (here) this.item(parsed.id);
     else if (this.links?.statusOf(feature) === undefined) {
-      throw new NotFoundError(`feature ${feature} not found`);
+      throw new NotFoundError(`feature ${feature} not found`).withNext("query — find the real id");
     }
     const type = here
       ? this.index.get(parsed.id)?.meta.type
