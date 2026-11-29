@@ -5,7 +5,7 @@ import { parseItemFile, parseMarkdown } from "../files/markdown.js";
 import { parseClaimFile } from "../claims/claims.js";
 import { DecisionMeta, PACK, parseDuration, type Artifact, type Check, type ItemMeta, type Section, type Status, type Turn, turnOf } from "../model/index.js";
 import { metaRef, metaRefs, relationFields, relationRefs, soleRelation, targetAllowed } from "../model/refs.js";
-import { flagOf, loadWorkspacePacks, phaseOf, phaseStatus, typeSpec, capacityOf, type Pack, type PackRelation } from "../pack/index.js";
+import { flagOf, loadWorkspacePacks, phaseOf, phaseStatus, typeSpec, capacityOf, workspacePackNames, type Pack, type PackRelation } from "../pack/index.js";
 import { parseItemRef, compareIds } from "../address/refs.js";
 import type { Claim } from "../model/claim.js";
 
@@ -408,10 +408,18 @@ export class Index {
     packs?: Map<string, Pack>,
   ): Promise<Index> {
     // TE-0324 / K-d: no explicit binding → the workspace's own pack list
-    // (workspace.yaml `packs:`) builds the registry once; no `packs:` line
-    // keeps the single-pack default
-    const reg = packs === undefined ? loadWorkspacePacks(plansDir) : undefined;
-    const idx = new Index(plansDir, depStatus, pack ?? reg?.primary, packs ?? reg?.packs);
+    // (workspace.yaml `packs:`) builds and validates the registry once;
+    // the default single-pack list keeps the module PACK path untouched —
+    // no registry work at all, so the common case loads exactly as before
+    if (packs === undefined && pack === undefined) {
+      const names = workspacePackNames(plansDir);
+      if (!(names.length === 1 && names[0] === "teamengage")) {
+        const reg = loadWorkspacePacks(plansDir);
+        pack = reg.primary;
+        packs = reg.packs;
+      }
+    }
+    const idx = new Index(plansDir, depStatus, pack, packs);
     const itemsDir = join(plansDir, "items");
     if (existsSync(itemsDir)) {
       const files: string[] = [];

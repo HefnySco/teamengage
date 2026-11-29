@@ -141,7 +141,9 @@ describe("runtime pack registry (TE-0324 / K-d)", () => {
     expect(reg.primary).toBe("teamengage");
     expect([...reg.packs.keys()]).toEqual(["teamengage"]);
     const idx = await Index.load(plansDir);
-    expect(idx.pack).toBe("teamengage");
+    // the default single-pack list keeps the module PACK path — no
+    // registry binding, the index resolves exactly as before
+    expect(idx.pack).toBeUndefined();
     expect(idx.packNames).toEqual(["teamengage"]);
   });
 
@@ -150,6 +152,11 @@ describe("runtime pack registry (TE-0324 / K-d)", () => {
     const reg = loadWorkspacePacks(plansDir);
     expect([...reg.packs.keys()]).toEqual(["teamengage", "ops"]);
     expect(reg.packs.get("ops")!.name).toBe("ops");
+    // a multi-pack list through Index.load binds the registry too —
+    // teamengage stays the workspace's own pack
+    const idx = await Index.load(plansDir);
+    expect(idx.pack).toBe("teamengage");
+    expect(idx.packNames).toEqual(["teamengage", "ops"]);
   });
 
   it("a workspace pack file wins over the tool's pack of the same name", async () => {
