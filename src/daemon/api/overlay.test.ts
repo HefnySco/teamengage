@@ -434,6 +434,91 @@ describe("propose: #N batch-local refs", () => {
   });
 });
 
+describe("propose refuses a same-title duplicate (TE-0341)", () => {
+  const human = { kind: "human" as const, session: "human", machine: "test" };
+
+  it("refuses a title an open item of the same project already has — the error names the id", async () => {
+    const { ids } = await store().createItems(
+      [{ type: "task", title: "Guard the scan window", project: "global", domains: ["x"] }],
+      human,
+    );
+    const [existing] = ids;
+    // case, spaces, punctuation and a leading "TASK-NN —" prefix all normalize away
+    const bad = await post("/api/propose", {
+      items: [{ type: "task", title: "TASK-77 — guard  THE  scan-window!", project: "global", domains: ["x"] }],
+    });
+    expect(bad.error).toBe("VALIDATION");
+    expect(String(bad.message)).toContain(existing);
+    expect(String(bad.message)).toMatch(/relates, depends_on or found_by/);
+    // a "Bug:" prefix normalizes away too
+    const badBug = await post("/api/propose", {
+      items: [{ type: "bug", title: "Bug: guard the scan window", project: "global", domains: ["x"] }],
+    });
+    expect(badBug.error).toBe("VALIDATION");
+    // a different project is a different namespace — no refusal
+    const other = await post("/api/propose", {
+      items: [{ type: "task", title: "Guard the scan window", domains: ["x"] }],
+    });
+    expect(other.error).toBeUndefined();
+  });
+
+  it("refuses two items with the same normalized title in one call", async () => {
+    const bad = await post("/api/propose", {
+      items: [
+        { type: "task", title: "One fresh batch title", domains: ["x"] },
+        { type: "task", title: "one fresh batch title!", domains: ["x"] },
+      ],
+    });
+    expect(bad.error).toBe("VALIDATION");
+    expect(String(bad.message)).toMatch(/same title as item 0/);
+  });
+
+  it("an item that names the match in relates, depends_on or found_by is created", async () => {
+    for (const field of ["relates", "depends_on", "found_by"] as const) {
+      const { ids } = await store().createItems(
+        [{ type: "task", title: `Named via ${field}`, project: "global", domains: ["x"] }],
+        human,
+      );
+      const ok = await post("/api/propose", {
+        items: [{ type: "task", title: `named via ${field}!`, project: "global", domains: ["x"], [field]: ids }],
+      });
+      expect(ok.error).toBeUndefined();
+      expect(ok.ids).toHaveLength(1);
+    }
+    // a batch sibling named by #N counts too
+    const pair = await post("/api/propose", {
+      items: [
+        { type: "task", title: "Batch twin", domains: ["x"] },
+        { type: "task", title: "batch twin", domains: ["x"], relates: ["#0"] },
+      ],
+    });
+    expect(pair.error).toBeUndefined();
+    expect(pair.ids).toHaveLength(2);
+  });
+
+  it("a done or dropped item with the same title does not cause a refusal", async () => {
+    // TASK-01-view was imported from done/ — its status is terminal
+    expect(byLegacy("TASK-01-view").meta.status).toBe("done");
+    const doneDup = await post("/api/propose", {
+      items: [{ type: "task", title: "View mode", project: "global", domains: ["x"] }],
+    });
+    expect(doneDup.error).toBeUndefined();
+    expect(doneDup.ids).toHaveLength(1);
+
+    const { ids } = await store().createItems(
+      [{ type: "task", title: "Short lived dup", project: "global", domains: ["x"] }],
+      human,
+    );
+    await post(`/api/items/${ids[0]}/drop`, {});
+    expect(store().idx.get(ids[0])!.meta.status).toBe("dropped");
+    const droppedDup = await post("/api/propose", {
+      items: [{ type: "task", title: "short lived dup", project: "global", domains: ["x"] }],
+    });
+    expect(droppedDup.error).toBeUndefined();
+    expect(droppedDup.ids).toHaveLength(1);
+  });
+});
+
 describe("ideas and relates", () => {
   const human = { kind: "human" as const, session: "human", machine: "test" };
 

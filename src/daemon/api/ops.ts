@@ -235,6 +235,17 @@ function checkFaults(checks: Check[], touches: Touch[]): string[] {
  */
 const PACK = loadPack();
 
+/**
+ * TE-0341: the key the propose duplicate check compares — case, spaces and
+ * punctuation ignored, a leading "TASK-NN —" or "Bug:" prefix dropped.
+ */
+const titleKey = (title: string): string =>
+  title
+    .toLowerCase()
+    .replace(/^\s*task-\d+[\s\-—–:]*/, "")
+    .replace(/^\s*bug\s*:/, "")
+    .replace(/[\s\p{P}\p{S}]+/gu, "");
+
 export class WorkspaceOps {
   /** the process clock — sweeps, gates and record stamps read it (TE-0310); defaults to the store's */
   private clock: Clock;
@@ -3077,6 +3088,45 @@ export class WorkspaceOps {
         "",
         (d.found_by ?? []).filter((r) => !/^#\d+$/.test(r.trim())),
       );
+    }
+    // TE-0341: refuse a same-title duplicate — two sessions, or one session
+    // after a retry, must not land the same item twice. An open item of the
+    // same project counts (terminal statuses do not — the pack decides what
+    // is finished). A draft that names the match in relates, depends_on or
+    // found_by knows it exists — create it anyway.
+    const openTitles = new Map<string, string>();
+    for (const it of this.index.items.values()) {
+      if (PACK.terminal.has(it.meta.status)) continue;
+      openTitles.set(`${it.meta.project ?? ""}\n${titleKey(it.meta.title)}`, it.meta.id);
+    }
+    const batchTitles = new Map<string, number>();
+    for (const [i, d] of enriched.entries()) {
+      const named = new Set<string>();
+      for (const ref of [...(d.relates ?? []), ...(d.depends_on ?? []), ...(d.found_by ?? [])]) {
+        named.add(ref.trim());
+        try {
+          const p = parseItemRef(ref);
+          if (!p.workspace) named.add(p.id.toUpperCase());
+        } catch {
+          // a malformed ref fails validation elsewhere — it just never names a match
+        }
+      }
+      const key = `${d.project ?? ""}\n${titleKey(d.title)}`;
+      const existing = openTitles.get(key);
+      if (existing && !named.has(existing)) {
+        throw new ValidationError(
+          `propose item ${i} '${d.title}': an open item already has this title — ${existing}. ` +
+            `Use ${existing}, or name it in relates, depends_on or found_by to create anyway.`,
+        );
+      }
+      const dup = batchTitles.get(key);
+      if (dup !== undefined && !named.has(`#${dup}`)) {
+        throw new ValidationError(
+          `propose item ${i} '${d.title}': same title as item ${dup} in this call — ` +
+            `name it in relates, depends_on or found_by to create anyway.`,
+        );
+      }
+      batchTitles.set(key, i);
     }
     const r = await this.store.createItems(
       // `type` after the spread: a caller may send the key with undefined

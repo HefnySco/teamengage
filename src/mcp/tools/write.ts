@@ -873,7 +873,8 @@ export function registerWriteTools(
         "Create draft items for the human to approve. One item per file: TASK-NN-<slug>.md (epics " +
         "PHASE-*, ideas IDEA-*). Each task needs ≥1 domain — give domains or they are inferred; " +
         "fixes get #bug. depends_on/parent/relates may use #N (0-based earlier item of this call); " +
-        "relates/found_by are reference only. tier = the least capable model. checks adds ## Checks.",
+        "relates/found_by are reference only. A same-title open item is refused. " +
+        "tier = the least capable model. checks adds ## Checks.",
       inputSchema: {
         items: z.array(
           z.object({

@@ -157,7 +157,7 @@ routes in `src/agent` + `src/daemon/api`, tools in `src/mcp/tools` +
 
 | route | test |
 |---|---|
-| `POST /api/propose` | daemon/api/overlay.test.ts › "the web UI can capture one: POST /api/propose as the human" · "renders TASK-NN / PHASE-NN files from the template, tagged and tracked" |
+| `POST /api/propose` | daemon/api/overlay.test.ts › "the web UI can capture one: POST /api/propose as the human" · "renders TASK-NN / PHASE-NN files from the template, tagged and tracked" · "refuses a title an open item of the same project already has — the error names the id" |
 | `POST /api/items/:id/promotions/:n` | daemon/api/overlay.test.ts › "promote moves a guideline to an approved lesson and a decision line to a D-record (TE-0160" |
 | `POST /api/discussions` · `GET /api/discussions/:id/transcript` | daemon/api/overlay.test.ts › "capture writes the DISC file and the .transcript.md sidecar, linked in ## Artifacts" · "query type=discussion lists only discussions; search finds key points, transcripts only with in:transcript; brief pages the chat" |
 | `POST /api/import` | daemon/api/api.test.ts › "subfolder import, then its parent: same files are not imported twice" |
@@ -272,7 +272,7 @@ Write tools:
 | `dispatch_block` | agent/dispatch-block.test.ts › "holder blocks its own claim — meta records actor=agent, session and reason; non-holder and unclaimed are refused" |
 | `edit` | daemon/api/api.test.ts › "fields + sections land on the item; drafts only, planner tier only" |
 | `vet` | core/state/machine.test.ts › "vet needs a session above the draft's author tier" |
-| `propose` | daemon/api/overlay.test.ts › "renders TASK-NN / PHASE-NN files from the template, tagged and tracked" · "resolves #N to earlier items of the same call, in the file and the item" |
+| `propose` — same normalized title refused (open item, same project, or same call; naming the match in relates/depends_on/found_by permits it) | daemon/api/overlay.test.ts › "renders TASK-NN / PHASE-NN files from the template, tagged and tracked" · "resolves #N to earlier items of the same call, in the file and the item" · "refuses a title an open item of the same project already has — the error names the id" · "refuses two items with the same normalized title in one call" · "an item that names the match in relates, depends_on or found_by is created" · "a done or dropped item with the same title does not cause a refusal" |
 | `lesson` | agent/http.test.ts › "an agent lesson waits in the inbox; the human accepts it; brief shows it" · daemon/api/ops.test.ts › "a duplicate lesson merges into the existing line" |
 | `repo_context` | daemon/api/repo-context.test.ts › "creates the card, then replaces one section and adds another" |
 | `capture` | daemon/api/overlay.test.ts › "the agent capture tool runs the same pipeline over /agent/capture" · "capture refuses a secret and names the line; redact masks it" |
