@@ -387,8 +387,8 @@ projection. App edges stay dormant wherever their target pack is not
 loaded: a `packs:` list that omits `apps`/`ops` still type-checks the
 refs against the resolvable pack files (`loadWorkspacePacks`), and the
 no-`packs:` default keeps loading the single teamengage pack with no
-registry pass at all. `governed_by`/`waives` wait for the
-guideline-inheritance work (K-f).
+registry pass at all. `waives` landed with the guideline-inheritance
+work (K-f, TE-0396); `governed_by` still waits.
 
 ### Where the App type lives
 
@@ -463,10 +463,10 @@ types:
 | `touches` | teamengage | `touches` | task → App; `resolve: {extract: {before: ':'}}` (K-b) — `droneengage_mavlink: src/**` resolves on the prefix; `effect: none`; `context: {show: [repo, build, installed_on], on: [brief, claim]}` (K-c) |
 | `target_app` | ops | `app` | target → App; `resolve: keys` (K-b) — `targets.app` strings resolve unchanged |
 | `hooks` | ops | `hooks` | playbook → tool App; edge objects `{to, phase}` on one object list, two `ordered` + `match` relations (`phase: prebuild` / `phase: postbuild`); the job expands each to a step at start (TE-0332) |
-| `applies_to` | apps | `applies_to` | guideline → App; `instance_fields.paths` narrows scope to a path glob (the K-b path scope) |
+| `applies_to` | apps | `applies_to` | guideline → App; `instance_fields.paths` narrows scope to a path glob (the K-b path scope); `inherits: [check, review_question]` projects the fields onto in-scope nodes (K-f) |
 | `derived_from` | apps | `derived_from` | guideline → `teamengage:discussion`; `effect: none`; the `decision` field names a D-record |
 | `governed_by` | teamengage | `governed_by` | task → guideline, kernel-written at claim; `instance_of` + `pin: version` fixes the version a review checks against |
-| `waives` | teamengage | `waivers` | plan → guideline; `instance_fields` `{reason, approved_by}`; `access: {write: human}` |
+| `waives` | teamengage | `waivers` | plan → guideline; `exempts: apps:applies_to` (K-f); `instance_fields` `{reason, approved_by}`; `access: {write: human}` |
 
 Notes on the edges:
 
@@ -487,7 +487,7 @@ Notes on the edges:
 | K-c | relation context projection — `context: {show: […], on: [brief, claim]}` prints one line per linked node; a `show` entry naming a field prints it (with freshness when observed), one naming a relation id renders the target's edges on it with their instance fields | TE-0328 |
 | K-d | runtime pack registry — `workspace.yaml packs:` names the packs; each resolves to `<task-folder>/packs/<name>/pack.yaml` first, then the tool's `src/packs/`; the daemon runs `validateRegistry` once at start; no `packs:` line keeps the single-teamengage default | TE-0324 |
 | K-e | per-type document files — `files:` on a type names the glob the index loads as nodes (the strategy `context_files` `{path, kind}` shape reused at type granularity); a file that fails the type's field set is a `te validate` finding, never a load refusal | TE-0325 |
-| K-f | inherited checks — a guideline's `check`/`review_question` lands on every task in its `applies_to` scope: `te verify` runs the check with the item's `## Checks`, the reviewer answers the question; a `waives` edge exempts a plan | **new task needed** — no child of TE-0322 covers it |
+| K-f | inherited checks — a relation declares `inherits` to project named fields of its source node onto every node in scope (a node is in scope when a `resolve` relation resolves one of its stored strings to the edge's target and the string's path part overlaps the edge's `paths`); a guideline's `check`/`review_question` lands on every task in its `applies_to` scope: `te verify` runs the check with the item's `## Checks`, the reviewer answers the question; an `exempts` relation's edge (the `waives` edge) exempts the holder's plan and its parts | TE-0396 |
 
 ### Guidelines — standing rules for an App
 
@@ -512,14 +512,17 @@ because a rule binds to the App it guards, not to a plan:
 - Display: `context` (K-c) on `governed_by` and on the `touches`
   resolution shows each active guideline's title and pinned version in
   brief and claim.
-- K-f inherited checks: `check` (the `## Checks` shape `{name, run,
-  repo?, expect_exit, timeout?}`) and `review_question` on the
-  guideline land on every in-scope task — `te verify` runs the check
-  with the item's own checks and the reviewer answers the question.
+- K-f inherited checks (landed TE-0396): `check` (the `## Checks` shape
+  `{name, run, repo?, expect_exit, timeout?}`) and `review_question` on
+  the guideline land on every in-scope task — `applies_to` declares
+  `inherits: [check, review_question]`, `te verify` runs the check with
+  the item's own checks, the verify result and the submit gate name it
+  `<guideline id>: <check name>`, and the reviewer answers the question.
 - Plan × App is **derived, never stored**: the guidelines over a plan
   are the union of its tasks' resolved Apps. The only stored
   plan-to-guideline edge is `waives` — `{reason, approved_by}` behind a
-  human write gate.
+  human write gate. The relation declares `exempts: apps:applies_to`;
+  an exempted task shows the check "waived" with the edge's reason.
 
 ### The fit-pack proof (TE-0280 method)
 

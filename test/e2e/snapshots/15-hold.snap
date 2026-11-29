@@ -73,8 +73,9 @@ title: once
 version: <V>
 created: <DATE>
 question: Run the fake relay check once or twice?
-item: FA-0010
 decided_by: human
+machine: e2e
+item: FA-0010
 options: [once, twice]
 ---
 
@@ -338,33 +339,33 @@ authored_tier: standard
 finished_at: <TS>
 ---
 ## Log
-- <TS> human approved plan
-- <TS> e2e-coder@e2e#xxxx claimed
-- <TS> e2e-coder@e2e#xxxx harness probing the fake relay
-- <TS> e2e-coder@e2e#xxxx asked: Run the fake relay check once or twice?
-- <TS> human answered → D-0002
-- <TS> e2e-coder@e2e#xxxx submitted for review
-- <TS> e2e-reviewer@e2e#xxxx sent the submission back with issues (attempt 1)
-- <TS> e2e-reviewer@e2e#xxxx ai-reviewed issues
-- <TS> e2e-coder@e2e#xxxx added the drain assertion
-- <TS> e2e-coder@e2e#xxxx submitted for review
-- <TS> e2e-reviewer@e2e#xxxx ai-reviewed ok
-- <TS> human accepted
+- <TS> human approved plan <!-- te:rec <TS> human e2e item:FA-0010 -->
+- <TS> e2e-coder@e2e#xxxx claimed <!-- te:rec <TS> e2e-coder@e2e#xxxx e2e item:FA-0010 -->
+- <TS> e2e-coder@e2e#xxxx harness probing the fake relay <!-- te:rec <TS> e2e-coder@e2e#xxxx e2e item:FA-0010 -->
+- <TS> e2e-coder@e2e#xxxx asked: Run the fake relay check once or twice? <!-- te:rec <TS> e2e-coder@e2e#xxxx e2e item:FA-0010 -->
+- <TS> human answered → D-0002 <!-- te:rec <TS> human e2e item:FA-0010 -->
+- <TS> e2e-coder@e2e#xxxx submitted for review <!-- te:rec <TS> e2e-coder@e2e#xxxx e2e item:FA-0010 -->
+- <TS> e2e-reviewer@e2e#xxxx sent the submission back with issues (attempt 1) <!-- te:rec <TS> e2e-reviewer@e2e#xxxx e2e item:FA-0010 -->
+- <TS> e2e-reviewer@e2e#xxxx ai-reviewed issues <!-- te:rec <TS> e2e-reviewer@e2e#xxxx e2e item:FA-0010 -->
+- <TS> e2e-coder@e2e#xxxx added the drain assertion <!-- te:rec <TS> e2e-coder@e2e#xxxx e2e item:FA-0010 -->
+- <TS> e2e-coder@e2e#xxxx submitted for review <!-- te:rec <TS> e2e-coder@e2e#xxxx e2e item:FA-0010 -->
+- <TS> e2e-reviewer@e2e#xxxx ai-reviewed ok <!-- te:rec <TS> e2e-reviewer@e2e#xxxx e2e item:FA-0010 -->
+- <TS> human accepted <!-- te:rec <TS> human e2e item:FA-0010 -->
 ## Evidence
-- tests: e2e step asserts
-- tests: e2e step asserts
+- tests: e2e step asserts <!-- te:rec <TS> e2e-coder@e2e#xxxx e2e item:FA-0010 -->
+- tests: e2e step asserts <!-- te:rec <TS> e2e-coder@e2e#xxxx e2e item:FA-0010 -->
 ## For the human
 - summary: the fake relay probe ran — the harness item went through the work loop
 - summary: the fake relay probe ran — now with the drain assertion the review asked for
 ## Review
-- <TS> e2e-reviewer@e2e#xxxx issues — The fake submission misses the drain assertion the acceptance asks for — it goes back for the fix.
-  findings:
+- <TS> e2e-reviewer@e2e#xxxx issues — The fake submission misses the drain assertion the acceptance asks for — it goes back for the fix. <!-- te:rec <TS> e2e-reviewer@e2e#xxxx e2e item:FA-0010 -->
+  findings: <!-- te:rec <TS> e2e-reviewer@e2e#xxxx e2e item:FA-0010 -->
   1. [must] Add the missing drain assertion to the fake check. (the e2e scenario)
   2. [option] fix and resubmit
   3. [option] accept anyway
-- <TS> e2e-coder@e2e#xxxx answered findings:
+- <TS> e2e-coder@e2e#xxxx answered findings: <!-- te:rec <TS> e2e-coder@e2e#xxxx e2e item:FA-0010 -->
   1. done — assertion added
-- <TS> e2e-reviewer@e2e#xxxx ok — The drain assertion is in now — the loop's acceptance items pass.
+- <TS> e2e-reviewer@e2e#xxxx ok — The drain assertion is in now — the loop's acceptance items pass. <!-- te:rec <TS> e2e-reviewer@e2e#xxxx e2e item:FA-0010 -->
 === .teamengage/items/FA/FA-0011.md
 ---
 id: FA-0011
@@ -383,10 +384,10 @@ submitted_model: e2e-coder-model
 authored_tier: standard
 ---
 ## Log
-- <TS> human approved plan
-- <TS> e2e-coder@e2e#xxxx claimed
-- <TS> e2e-coder@e2e#xxxx submitted for review
-- <TS> human rejected submission and released the claim: the drain fix is wrong fake_ws
+- <TS> human approved plan <!-- te:rec <TS> human e2e item:FA-0011 -->
+- <TS> e2e-coder@e2e#xxxx claimed <!-- te:rec <TS> e2e-coder@e2e#xxxx e2e item:FA-0011 -->
+- <TS> e2e-coder@e2e#xxxx submitted for review <!-- te:rec <TS> e2e-coder@e2e#xxxx e2e item:FA-0011 -->
+- <TS> human rejected submission and released the claim: the drain fix is wrong fake_ws <!-- te:rec <TS> human e2e item:FA-0011 -->
 ## For the human
 - summary: the quanta drain check ran — the reject path is exercised next
 === .teamengage/items/FB/FB-0001.md
@@ -546,7 +547,7 @@ tier: light
 ---
 ## Log
 - <TS> daemon approved plan
-- <TS> human put on hold (from ready): the e2e run holds it
+- <TS> human put on hold (from ready): the e2e run holds it <!-- te:rec <TS> human e2e item:FB-0008 -->
 === .teamengage/lessons/flux.md
 # lessons — #flux
 
@@ -1101,14 +1102,14 @@ version_from: version-check
 {"ts":"<TS>","actor":"e2e-coder@e2e#xxxx","session":"e2e-coder@e2e#xxxx","item":"FA-0010","action":"ack","note":"M-01 — led is green — continuing","seq":7,"machine":"e2e"}
 {"ts":"<TS>","machine":"e2e","actor":"e2e-coder@e2e#xxxx","session":"e2e-coder@e2e#xxxx","item":"FA-0010","action":"ask","from":"in_progress","to":"waiting","seq":8}
 {"ts":"<TS>","machine":"e2e","actor":"human","item":"FA-0010","action":"answer","from":"waiting","to":"in_progress","seq":9}
-{"ts":"<TS>","machine":"e2e","actor":"e2e-coder@e2e#xxxx","session":"e2e-coder@e2e#xxxx","item":"FA-0010","action":"submit","from":"in_progress","to":"in_review","data":{"model":"e2e-coder-model","protocol":{"agent":"e2e-coder","model":"e2e-coder-model","calls":8,"chars_in":825,"chars_out":1715,"tools":{"hello":{"calls":1,"chars_in":67,"chars_out":1139},"propose":{"calls":1,"chars_in":581,"chars_out":132},"claim":{"calls":1,"chars_in":4,"chars_out":207},"log":{"calls":1,"chars_in":43,"chars_out":15},"mail":{"calls":2,"chars_in":8,"chars_out":99},"ack":{"calls":1,"chars_in":39,"chars_out":93},"ask":{"calls":1,"chars_in":83,"chars_out":30}}}},"seq":10}
-{"ts":"<TS>","machine":"e2e","actor":"e2e-reviewer@e2e#xxxx","session":"e2e-reviewer@e2e#xxxx","item":"FA-0010","action":"review","from":"in_review","to":"in_progress","note":"issues","data":{"model":"e2e-reviewer-model","protocol":{"agent":"e2e-reviewer","role":"reviewer","model":"e2e-reviewer-model","calls":1,"chars_in":73,"chars_out":837,"tools":{"hello":{"calls":1,"chars_in":73,"chars_out":837}}}},"seq":11}
+{"ts":"<TS>","machine":"e2e","actor":"e2e-coder@e2e#xxxx","session":"e2e-coder@e2e#xxxx","item":"FA-0010","action":"submit","from":"in_progress","to":"in_review","data":{"model":"e2e-coder-model","protocol":{"agent":"e2e-coder","model":"e2e-coder-model","calls":8,"chars_in":825,"chars_out":1462,"tools":{"hello":{"calls":1,"chars_in":67,"chars_out":868},"propose":{"calls":1,"chars_in":581,"chars_out":132},"claim":{"calls":1,"chars_in":4,"chars_out":225},"log":{"calls":1,"chars_in":43,"chars_out":15},"mail":{"calls":2,"chars_in":8,"chars_out":99},"ack":{"calls":1,"chars_in":39,"chars_out":93},"ask":{"calls":1,"chars_in":83,"chars_out":30}}}},"seq":10}
+{"ts":"<TS>","machine":"e2e","actor":"e2e-reviewer@e2e#xxxx","session":"e2e-reviewer@e2e#xxxx","item":"FA-0010","action":"review","from":"in_review","to":"in_progress","note":"issues","data":{"model":"e2e-reviewer-model","protocol":{"agent":"e2e-reviewer","role":"reviewer","model":"e2e-reviewer-model","calls":1,"chars_in":73,"chars_out":566,"tools":{"hello":{"calls":1,"chars_in":73,"chars_out":566}}}},"seq":11}
 {"ts":"<TS>","machine":"e2e","actor":"e2e-coder@e2e#xxxx","session":"e2e-coder@e2e#xxxx","item":"FA-0010","action":"log","from":"in_progress","to":"in_progress","note":"added the drain assertion","seq":12}
 {"ts":"<TS>","machine":"e2e","actor":"e2e-coder@e2e#xxxx","session":"e2e-coder@e2e#xxxx","item":"FA-0010","action":"submit","from":"in_progress","to":"in_review","data":{"model":"e2e-coder-model","protocol":{"agent":"e2e-coder","model":"e2e-coder-model","calls":2,"chars_in":151,"chars_out":92,"tools":{"submit":{"calls":1,"chars_in":113,"chars_out":77},"log":{"calls":1,"chars_in":38,"chars_out":15}}}},"seq":13}
 {"ts":"<TS>","machine":"e2e","actor":"e2e-reviewer@e2e#xxxx","session":"e2e-reviewer@e2e#xxxx","item":"FA-0010","action":"review","from":"in_review","to":"in_review","note":"ok","data":{"model":"e2e-reviewer-model","protocol":{"agent":"e2e-reviewer","role":"reviewer","model":"e2e-reviewer-model","calls":1,"chars_in":426,"chars_out":63,"tools":{"review":{"calls":1,"chars_in":426,"chars_out":63}}}},"seq":14}
 {"ts":"<TS>","machine":"e2e","actor":"human","item":"FA-0010","action":"accept","from":"in_review","to":"done","seq":15}
 {"ts":"<TS>","machine":"e2e","actor":"e2e-coder@e2e#xxxx","session":"e2e-coder@e2e#xxxx","item":"FA-0011","action":"claim","from":"ready","to":"in_progress","seq":16}
-{"ts":"<TS>","machine":"e2e","actor":"e2e-coder@e2e#xxxx","session":"e2e-coder@e2e#xxxx","item":"FA-0011","action":"submit","from":"in_progress","to":"in_review","data":{"model":"e2e-coder-model","protocol":{"agent":"e2e-coder","model":"e2e-coder-model","calls":2,"chars_in":198,"chars_out":376,"tools":{"submit":{"calls":1,"chars_in":194,"chars_out":204},"claim":{"calls":1,"chars_in":4,"chars_out":172}}}},"seq":17}
+{"ts":"<TS>","machine":"e2e","actor":"e2e-coder@e2e#xxxx","session":"e2e-coder@e2e#xxxx","item":"FA-0011","action":"submit","from":"in_progress","to":"in_review","data":{"model":"e2e-coder-model","protocol":{"agent":"e2e-coder","model":"e2e-coder-model","calls":2,"chars_in":198,"chars_out":394,"tools":{"submit":{"calls":1,"chars_in":194,"chars_out":204},"claim":{"calls":1,"chars_in":4,"chars_out":190}}}},"seq":17}
 {"ts":"<TS>","machine":"e2e","actor":"human","item":"FA-0011","action":"reject","from":"in_review","to":"ready","note":"the drain fix is wrong fake_ws","seq":18}
 {"ts":"<TS>","machine":"e2e","actor":"human","item":"FB-0008","action":"hold","from":"ready","to":"hold","note":"the e2e run holds it","seq":19}
 ## remote

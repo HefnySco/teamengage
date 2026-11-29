@@ -44,6 +44,7 @@ claimed_at: <TS>
 last_seen: <TS>
 paths: {}
 tier: standard
+model: e2e-coder-model
 === .teamengage/claims/FB-0003.yaml
 item: FB-0003
 holder: fake-fixer@fakebox#xxxx
@@ -83,8 +84,9 @@ title: once
 version: <V>
 created: <DATE>
 question: Run the fake relay check once or twice?
-item: FA-0010
 decided_by: human
+machine: e2e
+item: FA-0010
 options: [once, twice]
 ---
 
@@ -340,14 +342,14 @@ authored_tier: standard
 submitted_model: e2e-coder-model
 ---
 ## Log
-- <TS> human approved plan
-- <TS> e2e-coder@e2e#xxxx claimed
-- <TS> e2e-coder@e2e#xxxx harness probing the fake relay
-- <TS> e2e-coder@e2e#xxxx asked: Run the fake relay check once or twice?
-- <TS> human answered → D-0002
-- <TS> e2e-coder@e2e#xxxx submitted for review
+- <TS> human approved plan <!-- te:rec <TS> human e2e item:FA-0010 -->
+- <TS> e2e-coder@e2e#xxxx claimed <!-- te:rec <TS> e2e-coder@e2e#xxxx e2e item:FA-0010 -->
+- <TS> e2e-coder@e2e#xxxx harness probing the fake relay <!-- te:rec <TS> e2e-coder@e2e#xxxx e2e item:FA-0010 -->
+- <TS> e2e-coder@e2e#xxxx asked: Run the fake relay check once or twice? <!-- te:rec <TS> e2e-coder@e2e#xxxx e2e item:FA-0010 -->
+- <TS> human answered → D-0002 <!-- te:rec <TS> human e2e item:FA-0010 -->
+- <TS> e2e-coder@e2e#xxxx submitted for review <!-- te:rec <TS> e2e-coder@e2e#xxxx e2e item:FA-0010 -->
 ## Evidence
-- tests: e2e step asserts
+- tests: e2e step asserts <!-- te:rec <TS> e2e-coder@e2e#xxxx e2e item:FA-0010 -->
 ## For the human
 - summary: the fake relay probe ran — the harness item went through the work loop
 === .teamengage/items/FA/FA-0011.md
@@ -367,7 +369,7 @@ tier: standard
 authored_tier: standard
 ---
 ## Log
-- <TS> human approved plan
+- <TS> human approved plan <!-- te:rec <TS> human e2e item:FA-0011 -->
 === .teamengage/items/FB/FB-0001.md
 ---
 id: FB-0001
@@ -1079,6 +1081,6 @@ version_from: version-check
 {"ts":"<TS>","actor":"e2e-coder@e2e#xxxx","session":"e2e-coder@e2e#xxxx","item":"FA-0010","action":"ack","note":"M-01 — led is green — continuing","seq":7,"machine":"e2e"}
 {"ts":"<TS>","machine":"e2e","actor":"e2e-coder@e2e#xxxx","session":"e2e-coder@e2e#xxxx","item":"FA-0010","action":"ask","from":"in_progress","to":"waiting","seq":8}
 {"ts":"<TS>","machine":"e2e","actor":"human","item":"FA-0010","action":"answer","from":"waiting","to":"in_progress","seq":9}
-{"ts":"<TS>","machine":"e2e","actor":"e2e-coder@e2e#xxxx","session":"e2e-coder@e2e#xxxx","item":"FA-0010","action":"submit","from":"in_progress","to":"in_review","data":{"model":"e2e-coder-model","protocol":{"agent":"e2e-coder","model":"e2e-coder-model","calls":8,"chars_in":825,"chars_out":1715,"tools":{"hello":{"calls":1,"chars_in":67,"chars_out":1139},"propose":{"calls":1,"chars_in":581,"chars_out":132},"claim":{"calls":1,"chars_in":4,"chars_out":207},"log":{"calls":1,"chars_in":43,"chars_out":15},"mail":{"calls":2,"chars_in":8,"chars_out":99},"ack":{"calls":1,"chars_in":39,"chars_out":93},"ask":{"calls":1,"chars_in":83,"chars_out":30}}}},"seq":10}
+{"ts":"<TS>","machine":"e2e","actor":"e2e-coder@e2e#xxxx","session":"e2e-coder@e2e#xxxx","item":"FA-0010","action":"submit","from":"in_progress","to":"in_review","data":{"model":"e2e-coder-model","protocol":{"agent":"e2e-coder","model":"e2e-coder-model","calls":8,"chars_in":825,"chars_out":1462,"tools":{"hello":{"calls":1,"chars_in":67,"chars_out":868},"propose":{"calls":1,"chars_in":581,"chars_out":132},"claim":{"calls":1,"chars_in":4,"chars_out":225},"log":{"calls":1,"chars_in":43,"chars_out":15},"mail":{"calls":2,"chars_in":8,"chars_out":99},"ack":{"calls":1,"chars_in":39,"chars_out":93},"ask":{"calls":1,"chars_in":83,"chars_out":30}}}},"seq":10}
 ## remote
 refs/heads/main <HEX>

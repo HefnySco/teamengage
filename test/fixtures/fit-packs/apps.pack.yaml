@@ -62,6 +62,8 @@ relations:
     # a resolved Touches path intersects it (K-b path scope, landed TE-0327)
     instance_fields:
       paths: {kind: string}
+    # the named fields project onto every in-scope node (K-f, landed TE-0396)
+    inherits: [check, review_question]
   - id: derived_from               # the DISC or D-record the rule came from
     field: derived_from
     to: [teamengage:discussion]
@@ -108,8 +110,10 @@ fields:
   applies_to:      {kind: array, items: ref, optional: true}
   derived_from:    {kind: ref, optional: true}
   decision:        {kind: string, optional: true}
-  # GAP: K-f — an inherited check: every task in the guideline's scope
-  # gets it — te verify runs it with the item's ## Checks
+  # an inherited check (K-f landed): applies_to's inherits projects it —
+  # every task in the guideline's scope gets it, te verify runs it with
+  # the item's ## Checks
   check:           {kind: object, optional: true}
-  # GAP: K-f — the review question every in-scope submission answers
+  # the review question every in-scope submission answers — projects the
+  # same way
   review_question: {kind: string, optional: true}

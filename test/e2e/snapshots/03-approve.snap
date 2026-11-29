@@ -308,7 +308,7 @@ tier: standard
 authored_tier: standard
 ---
 ## Log
-- <TS> human approved plan
+- <TS> human approved plan <!-- te:rec <TS> human e2e item:FA-0010 -->
 === .teamengage/items/FA/FA-0011.md
 ---
 id: FA-0011
@@ -326,7 +326,7 @@ tier: standard
 authored_tier: standard
 ---
 ## Log
-- <TS> human approved plan
+- <TS> human approved plan <!-- te:rec <TS> human e2e item:FA-0011 -->
 === .teamengage/items/FB/FB-0001.md
 ---
 id: FB-0001

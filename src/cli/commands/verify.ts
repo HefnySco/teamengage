@@ -21,6 +21,8 @@ interface BriefItem {
 interface Brief {
   item: BriefItem;
   checks?: Check[];
+  /** TE-0396 / K-f: checks a waiver keeps off the item — shown, never run */
+  checks_waived?: { name: string; source: string; title?: string; reason?: string }[];
   targets?: { resource: string; path?: string }[];
 }
 
@@ -49,8 +51,10 @@ export async function verifyCmd(args: string[], home?: string): Promise<number> 
   try {
     const brief = await api<Brief>("GET", `/api/items/${id}${ws}`, undefined, home);
     const checks = brief.checks ?? [];
+    const waived = brief.checks_waived ?? [];
     if (checks.length === 0) {
-      if (json) return console.log(JSON.stringify({ item: id, checks: [] }, null, 2)), 0;
+      if (json) return console.log(JSON.stringify({ item: id, checks: [], waived }, null, 2)), 0;
+      for (const w of waived) console.log(`${w.name}: waived — ${w.reason ?? "no reason"}`);
       console.log(`${id}: no checks`);
       return 0;
     }
@@ -97,8 +101,9 @@ export async function verifyCmd(args: string[], home?: string): Promise<number> 
         r.error = `post failed: ${(e as Error).message}`;
       }
     }
-    if (json) return console.log(JSON.stringify({ item: id, results }, null, 2)), results.every((r) => r.passed) ? 0 : 1;
+    if (json) return console.log(JSON.stringify({ item: id, results, waived }, null, 2)), results.every((r) => r.passed) ? 0 : 1;
     for (const r of results) console.log(fmt(r));
+    for (const w of waived) console.log(`${w.name}: waived — ${w.reason ?? "no reason"}`);
     const failed = results.filter((r) => !r.passed).length;
     console.log(`${id}: ${results.length - failed}/${results.length} checks passed`);
     if (posted.length) console.log(`posted ${posted.length} result(s)`);

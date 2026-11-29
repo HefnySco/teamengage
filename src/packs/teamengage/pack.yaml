@@ -195,6 +195,21 @@ relations:
     effect: none
     resolve: {extract: {before: ':'}}
     context: {show: [repo, build, installed_on], on: [brief, claim]}
+  # TE-0396 (App layer / K-f): the human's exemption — a plan names the
+  # standing rule its parts are exempt from; `exempts` names the
+  # inherits relation the edge waives. The exempted part keeps the
+  # projection off its checks and the brief shows "waived" with the
+  # edge's reason. Write is human-only — an agent never widens its own
+  # scope. Dormant like `touches` when the workspace names no `apps` pack.
+  - id: waives
+    field: waivers
+    to: [apps:guideline]
+    effect: none
+    exempts: apps:applies_to
+    access: {write: human}
+    instance_fields:
+      reason: {kind: string}
+      approved_by: {kind: string}
 
 # Declared field conditions (TE-0309 / K2) — `when` names the pack owns;
 # a rule of this kind is one line here, not a kernel change. Each clause
@@ -373,9 +388,14 @@ fields:
   capacity:         {kind: int, min: 1, optional: true}
   # TE-0329 (App layer): the item's `**Touches:**` entries as stored
   # strings — the touches relation resolves each entry's repo prefix
-  # against the App type's keys (K-b). Today only the body line carries
-  # them — nothing writes the field yet
+  # against the App type's keys (K-b). The index lifts them off the
+  # `**Touches:**` body line when frontmatter does not carry the field
+  # (TE-0396)
   touches:          {kind: array, items: string, optional: true}
+  # TE-0396 (K-f): the waives relation's exemption edges — edge objects
+  # `{to, reason, approved_by}` or bare refs; the human writes them on a
+  # plan to keep a projected rule off its parts
+  waivers:          {kind: array, items: ref, optional: true}
   # App-context vocabulary (K-c): `show` entries on the touches relation
   # name these — each renders the resolved App node's stored value; items
   # never store them

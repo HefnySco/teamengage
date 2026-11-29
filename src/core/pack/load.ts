@@ -331,6 +331,30 @@ export function validatePack(raw: unknown, path: string): Pack {
         fail(path, `relation '${r.id}' resolves against type '${ty}' which declares no keys`);
       }
     }
+    // TE-0396 / K-f: every name `inherits` projects must be a declared
+    // pack field; a bare `exempts` id names a relation of this pack —
+    // the `pack:<id>` form resolves at registry validation like a `to`
+    // entry
+    for (const fname of r.inherits ?? []) {
+      if (pack.fields[fname] === undefined) {
+        fail(path, `relation '${r.id}' inherits undeclared field '${fname}'`);
+      }
+    }
+    if (r.exempts !== undefined) {
+      const q = parseToType(r.exempts);
+      if (q.pack !== undefined) {
+        if (q.pack === "" || q.type === "" || q.type.includes(":")) {
+          fail(path, `relation '${r.id}' exempts malformed relation '${r.exempts}' — expected 'id' or 'pack:id'`);
+        }
+      } else {
+        const target = (pack.relations ?? []).find((x) => x.id === q.type);
+        if (!target) {
+          fail(path, `relation '${r.id}' exempts '${r.exempts}' — no such relation`);
+        } else if (target.inherits === undefined) {
+          fail(path, `relation '${r.id}' exempts '${r.exempts}' which declares no inherits`);
+        }
+      }
+    }
     // TE-0292 / C5: edge data — a pin names the pack field copied off the
     // target at edge write; instance_of binds the edge to one pinned field
     for (const [iname, ispec] of Object.entries(r.instance_fields ?? {})) {
@@ -651,6 +675,25 @@ export function validateRegistry(
         // TE-0327 / K-b: the same keyless-target check as the local pass
         if (r.resolve !== undefined && spec.keys === undefined) {
           throw new PackError(`pack ${p.name}: relation '${r.id}' resolves against '${entry}' which declares no keys`);
+        }
+      }
+      // TE-0396 / K-f: a `pack:<id>` exempts resolves like a `to` entry —
+      // the named pack must resolve, the named relation must exist there
+      // and declare `inherits`; a bare `<id>` was checked locally
+      if (r.exempts !== undefined) {
+        const q = parseToType(r.exempts);
+        if (q.pack !== undefined) {
+          const target = resolving.get(q.pack);
+          if (!target) {
+            throw new PackError(`pack ${p.name}: relation '${r.id}' exempts unknown pack '${q.pack}'`);
+          }
+          const rel = (target.relations ?? []).find((x) => x.id === q.type);
+          if (!rel) {
+            throw new PackError(`pack ${p.name}: relation '${r.id}' exempts '${r.exempts}' — no such relation`);
+          }
+          if (rel.inherits === undefined) {
+            throw new PackError(`pack ${p.name}: relation '${r.id}' exempts '${r.exempts}' which declares no inherits`);
+          }
         }
       }
       // TE-0328 / K-c: each context show entry must resolve — a relation

@@ -44,6 +44,7 @@ claimed_at: <TS>
 last_seen: <TS>
 paths: {}
 tier: standard
+model: e2e-coder-model
 === .teamengage/claims/FB-0003.yaml
 item: FB-0003
 holder: fake-fixer@fakebox#xxxx
@@ -83,8 +84,9 @@ title: once
 version: <V>
 created: <DATE>
 question: Run the fake relay check once or twice?
-item: FA-0010
 decided_by: human
+machine: e2e
+item: FA-0010
 options: [once, twice]
 ---
 
@@ -339,11 +341,11 @@ tier: standard
 authored_tier: standard
 ---
 ## Log
-- <TS> human approved plan
-- <TS> e2e-coder@e2e#xxxx claimed
-- <TS> e2e-coder@e2e#xxxx harness probing the fake relay
-- <TS> e2e-coder@e2e#xxxx asked: Run the fake relay check once or twice?
-- <TS> human answered → D-0002
+- <TS> human approved plan <!-- te:rec <TS> human e2e item:FA-0010 -->
+- <TS> e2e-coder@e2e#xxxx claimed <!-- te:rec <TS> e2e-coder@e2e#xxxx e2e item:FA-0010 -->
+- <TS> e2e-coder@e2e#xxxx harness probing the fake relay <!-- te:rec <TS> e2e-coder@e2e#xxxx e2e item:FA-0010 -->
+- <TS> e2e-coder@e2e#xxxx asked: Run the fake relay check once or twice? <!-- te:rec <TS> e2e-coder@e2e#xxxx e2e item:FA-0010 -->
+- <TS> human answered → D-0002 <!-- te:rec <TS> human e2e item:FA-0010 -->
 === .teamengage/items/FA/FA-0011.md
 ---
 id: FA-0011
@@ -361,7 +363,7 @@ tier: standard
 authored_tier: standard
 ---
 ## Log
-- <TS> human approved plan
+- <TS> human approved plan <!-- te:rec <TS> human e2e item:FA-0011 -->
 === .teamengage/items/FB/FB-0001.md
 ---
 id: FB-0001

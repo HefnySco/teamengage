@@ -44,6 +44,7 @@ export {
   reusableTypes,
   validatePack,
   statusSpec,
+  parseToType,
   phaseOf,
   flagOf,
   typeSpec,

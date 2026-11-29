@@ -85,6 +85,8 @@ relations:
     # GAP: K-b — `paths` narrows the edge to a path glob (path scope).
     instance_fields:
       paths: {kind: string}
+    # the named fields project onto every in-scope node (K-f, landed TE-0396)
+    inherits: [check, review_question]
   - id: derived_from
     field: derived_from
     effect: none
@@ -92,6 +94,9 @@ relations:
     field: waivers
     to: [guideline]
     effect: none
+    # exempts the holder's plan and its parts from applies_to's
+    # projection of the guideline the edge names (K-f, landed TE-0396)
+    exempts: applies_to
     access: {write: human}
     instance_fields:
       reason: {kind: string}
@@ -124,8 +129,10 @@ fields:
   # a missed gate date must flag the project, not just sit as data.
   deadline:      {kind: date, optional: true}
   milestones:    {kind: array, items: object, optional: true}
-  # GAP: K-f — an inherited check: every task in the guideline's scope
-  # gets it — te verify runs it with the item's ## Checks
+  # an inherited check (K-f landed): applies_to's inherits projects it —
+  # every task in the guideline's scope gets it, te verify runs it with
+  # the item's ## Checks
   check:           {kind: object, optional: true}
-  # GAP: K-f — the review question every in-scope submission answers
+  # the review question every in-scope submission answers — projects the
+  # same way
   review_question: {kind: string, optional: true}

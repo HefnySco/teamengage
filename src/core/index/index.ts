@@ -2,11 +2,12 @@ import { readdir, readFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { basename, join, relative, isAbsolute, sep } from "node:path";
 import { parseDocFile, parseItemFile, parseMarkdown } from "../files/markdown.js";
-import { globToRegExp } from "../files/source.js";
+import { globToRegExp, resolveSource } from "../files/source.js";
 import { parseClaimFile } from "../claims/claims.js";
 import { DecisionMeta, PACK, parseDuration, type Artifact, type Check, type ItemMeta, type Section, type Status, type Turn, turnOf } from "../model/index.js";
-import { keyValues, metaRef, metaRefs, relationFields, relationRefs, resolveStrings, soleRelation, targetAllowed } from "../model/refs.js";
-import { flagOf, initialStatusOf, loadWorkspacePacks, phaseOf, phaseStatus, taskFolderOf, typeSpec, capacityOf, workspacePackNames, type Pack, type PackRelation } from "../pack/index.js";
+import { keyValues, metaRef, metaRefs, relationEdgeEntries, relationFields, relationRefs, resolveEntries, soleRelation, targetAllowed, edgeRef } from "../model/refs.js";
+import { flagOf, initialStatusOf, loadWorkspacePacks, parseToType, phaseOf, phaseStatus, taskFolderOf, typeSpec, capacityOf, workspacePackNames, type Pack, type PackRelation } from "../pack/index.js";
+import { parseNamedList, pathOverlap } from "./overlap.js";
 import { parseItemRef, compareIds } from "../address/refs.js";
 import type { Claim } from "../model/claim.js";
 
@@ -301,6 +302,23 @@ export function readyAdmission(pack: Pack, meta: ItemMeta): { ok: boolean; reaso
 export interface ResolvedRef {
   key: string;
   nodes: string[];
+  /** the part of the stored string after `extract.before`'s delimiter —
+   *  the path-scope candidate an `inherits` edge's `paths` narrows on
+   *  (TE-0396 / K-f); absent when the relation declares no extract or
+   *  the string ends at the delimiter */
+  path?: string;
+}
+
+/**
+ * One projected field set (TE-0396 / K-f): `pack`/`relation` name the
+ * `inherits` relation in the source node's pack, `source` the node the
+ * values came from, `fields` the `{field: value}` map copied off it.
+ */
+export interface InheritedProjection {
+  pack: string;
+  relation: string;
+  source: string;
+  fields: Record<string, unknown>;
 }
 
 export interface IndexedItem {
@@ -350,6 +368,15 @@ export interface IndexedItem {
   /** derived (TE-0327 / K-b): per `resolve` relation id, each stored
    *  string's resolution — set only on items carrying candidates */
   resolved?: Record<string, ResolvedRef[]>;
+  /** derived (TE-0396 / K-f): the field projections landing on this node
+   *  through in-scope `inherits` edges — one entry per (relation,
+   *  source) pair, `fields` holding the named values copied off the
+   *  source node */
+  inherited?: InheritedProjection[];
+  /** derived (TE-0396 / K-f): projections an `exempts` edge on this node
+   *  or a child-edge ancestor kept off — `edge` is the stored edge
+   *  object the waiver's reason rides on */
+  exempted?: (InheritedProjection & { edge: unknown })[];
   /** containers only: problem items found under this node or its parts, open vs finished */
   plan_problems?: { open: number; done: number };
   /** delivery types only: ids of the containers naming this node through the delivery edge */
@@ -458,6 +485,8 @@ export class Index {
         const text = texts[i];
         try {
           const doc = parseItemFile(text, file);
+          // TE-0396 / K-f: fill an absent resolve-field from its body line
+          await idx.liftResolveStrings(doc.meta, idx.primaryPack(), text);
           const existing = idx.items.get(doc.meta.id);
           if (
             existing &&
@@ -589,6 +618,33 @@ export class Index {
     return idx;
   }
 
+  /** The pack object of this index's primary pack name. */
+  private primaryPack(): Pack {
+    return this.packs === undefined ? PACK : (this.packs.get(this.pack ?? "") ?? PACK);
+  }
+
+  /**
+   * TE-0396 / K-f: a field a `resolve` relation reads may keep its
+   * stored strings on the item's `**<field>:**` body line instead of
+   * frontmatter — the `**Touches:**` line is the human's write path for
+   * the field today. The lift reads the named line — the source doc for
+   * a source-file item, the item file itself otherwise — and fills the
+   * field only when frontmatter did not.
+   */
+  private async liftResolveStrings(meta: ItemMeta, pack: Pack, ownText: string): Promise<void> {
+    for (const rel of (pack.relations ?? []).filter((r) => r.resolve !== undefined)) {
+      if ((meta as unknown as Record<string, unknown>)[rel.field] !== undefined) continue;
+      let text = ownText;
+      if (meta.source) {
+        const found = await resolveSource(taskFolderOf(this.plansDir), meta.id, meta.source);
+        if (!found) continue;
+        text = found.text;
+      }
+      const entries = parseNamedList(text, rel.field);
+      if (entries.length) (meta as unknown as Record<string, unknown>)[rel.field] = entries;
+    }
+  }
+
   /** Incremental update of one item file (create/modify). */
   async upsertFile(path: string, deferDerive = false): Promise<void> {
     // callers pass absolute or relative paths; entries always store rel
@@ -612,6 +668,8 @@ export class Index {
     if (existing && existing.path !== rel) {
       if (!this.duplicates.includes(id)) this.duplicates.push(id);
     }
+    // TE-0396 / K-f: fill an absent resolve-field from its body line
+    await this.liftResolveStrings(doc.meta, this.primaryPack(), text);
     const flag = lifecycleFlag(doc.meta);
     this.items.set(id, {
       meta: doc.meta,
@@ -879,11 +937,11 @@ export class Index {
         const p = this.packOf(it);
         if (!p) continue;
         for (const rel of (p.relations ?? []).filter((r) => r.resolve !== undefined)) {
-          const entries = resolveStrings(it.meta, rel);
+          const entries = resolveEntries(it.meta, rel);
           if (!entries.length) continue;
           const out: ResolvedRef[] = [];
-          for (const key of entries) {
-            const nodes = [...(keyMap.get(key.toLowerCase()) ?? [])]
+          for (const e of entries) {
+            const nodes = [...(keyMap.get(e.key.toLowerCase()) ?? [])]
               .filter((nid) => {
                 const node = this.items.get(nid);
                 return (
@@ -892,9 +950,114 @@ export class Index {
                 );
               })
               .sort(compareIds);
-            out.push({ key, nodes });
+            out.push({ key: e.key, nodes, ...(e.path !== undefined ? { path: e.path } : {}) });
           }
           (it.resolved ??= {})[rel.id] = out;
+        }
+      }
+    }
+    // inherited projections (TE-0396 / K-f): a relation declared
+    // `inherits` projects the named fields of its source node onto every
+    // node in scope; an `exempts` edge on the node or a child-edge
+    // ancestor keeps the projection off — the stored edge carries the
+    // reason a consumer shows next to "waived". The pass rides the
+    // resolved refs K-b computed above: no `resolve`/`keys` in the
+    // loaded packs derives nothing, and a pack set declaring no
+    // `inherits` skips the whole thing.
+    for (const it of this.items.values()) {
+      it.inherited = undefined;
+      it.exempted = undefined;
+    }
+    const inheritsOf = (p: Pack) => (p.relations ?? []).filter((r) => r.inherits !== undefined);
+    if (packs.some((p) => inheritsOf(p).length)) {
+      // the projecting edges, keyed on the node they target — the source
+      // projects only while it sits on the ready phase of its pack
+      const byTarget = new Map<string, { entry: InheritedProjection; paths?: string }[]>();
+      for (const src of this.items.values()) {
+        const sp = this.packOf(src);
+        if (!sp || phaseOf(sp, src.meta.status) !== "ready") continue;
+        for (const rel of inheritsOf(sp)) {
+          const fields: Record<string, unknown> = {};
+          for (const fname of rel.inherits!) {
+            const v = (src.meta as unknown as Record<string, unknown>)[fname];
+            if (v !== undefined) fields[fname] = v;
+          }
+          if (!Object.keys(fields).length) continue;
+          for (const edge of relationEdgeEntries(src.meta, rel)) {
+            const target = edgeRef(edge);
+            if (typeof target !== "string" || !target) continue;
+            const paths =
+              edge !== null &&
+              typeof edge === "object" &&
+              typeof (edge as { paths?: unknown }).paths === "string"
+                ? (edge as { paths: string }).paths
+                : undefined;
+            const list = byTarget.get(target) ?? [];
+            list.push({
+              entry: { pack: sp.name, relation: rel.id, source: src.meta.id, fields },
+              paths,
+            });
+            byTarget.set(target, list);
+          }
+        }
+      }
+      if (byTarget.size) {
+        // the `exempts` marks — a holder's edge exempts the holder and
+        // every node under it on child edges from the named inherits
+        // relation's projection of the edge's target
+        const marks = new Map<
+          string,
+          { pack: string; relation: string; source: string; edge: unknown }[]
+        >();
+        for (const w of this.items.values()) {
+          const wp = this.packOf(w);
+          if (!wp) continue;
+          const rels = (wp.relations ?? []).filter((r) => r.exempts !== undefined);
+          if (!rels.length) continue;
+          const own = rels.flatMap((r) => {
+            const q = parseToType(r.exempts!);
+            return relationEdgeEntries(w.meta, r).map((edge) => ({
+              pack: q.pack ?? wp.name,
+              relation: q.type,
+              source: edgeRef(edge),
+              edge,
+            }));
+          });
+          for (const nid of [w.meta.id, ...this.descendants(w.meta.id)]) {
+            const list = marks.get(nid) ?? [];
+            list.push(...own);
+            marks.set(nid, list);
+          }
+        }
+        for (const it of this.items.values()) {
+          const p = this.packOf(it);
+          if (!p) continue;
+          const seen = new Set<string>();
+          for (const rel of (p.relations ?? []).filter((r) => r.resolve !== undefined)) {
+            for (const r of it.resolved?.[rel.id] ?? []) {
+              for (const nid of r.nodes) {
+                for (const cand of byTarget.get(nid) ?? []) {
+                  // a narrowed edge misses only when the resolved string
+                  // carries a path part that does not overlap `paths` —
+                  // no path part scopes the whole target
+                  if (cand.paths !== undefined && r.path !== undefined && !pathOverlap(r.path, cand.paths)) {
+                    continue;
+                  }
+                  const key = `${cand.entry.pack}:${cand.entry.relation}:${cand.entry.source}`;
+                  if (seen.has(key)) continue;
+                  seen.add(key);
+                  const waiver = marks.get(it.meta.id)?.find(
+                    (m) =>
+                      m.source === cand.entry.source &&
+                      m.relation === cand.entry.relation &&
+                      m.pack === cand.entry.pack,
+                  );
+                  if (waiver) (it.exempted ??= []).push({ ...cand.entry, edge: waiver.edge });
+                  else (it.inherited ??= []).push(cand.entry);
+                }
+              }
+            }
+          }
         }
       }
     }

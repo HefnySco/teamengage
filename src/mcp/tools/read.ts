@@ -279,12 +279,16 @@ export async function briefReply(
   }
   const acc = sec("Acceptance");
   if (acc) push("acceptance", [`acceptance:\n${acc}`]);
-  if (b.checks.length) {
+  if (b.checks.length || b.checks_waived?.length) {
     const clines = ["checks (te verify runs them):"];
     for (const c of b.checks) {
       clines.push(
-        `  - ${c.name}: ${c.run ?? "(no run)"}${c.repo ? ` [${c.repo}]` : ""}${c.timeout ? ` (timeout ${c.timeout}s)` : ""}${c.expect_exit !== undefined ? ` (expect exit ${c.expect_exit})` : ""}`,
+        `  - ${c.name}: ${c.run ?? "(no run)"}${c.repo ? ` [${c.repo}]` : ""}${c.timeout ? ` (timeout ${c.timeout}s)` : ""}${c.expect_exit !== undefined ? ` (expect exit ${c.expect_exit})` : ""}${c.inherited_from ? ` — inherited from ${c.inherited_title ?? c.inherited_from}` : ""}`,
       );
+    }
+    // TE-0396 / K-f: a waived projection shows the waiver's reason
+    for (const w of b.checks_waived ?? []) {
+      clines.push(`  - ${w.name}: waived — ${w.reason ?? "no reason"} (${w.title ?? w.source})`);
     }
     push("checks", clines);
   }

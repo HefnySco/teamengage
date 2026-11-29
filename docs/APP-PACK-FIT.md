@@ -18,23 +18,23 @@ by reading, never rebuilt.
 | apps | `files: 'apps/*.app.md'`, `files: 'guidelines/*.guideline.md'` on types | K-e | per-type document files — a type declares the glob the index reads as nodes |
 | apps | `keys: [id, repo, aliases]` on app | K-b | key-resolved refs — declared key fields identify a node for string resolution |
 | apps | `applies_to` instance field `paths` | K-b | path scope — the edge applies where a resolved Touches path intersects the glob |
-| apps | `check` / `review_question` on guideline | K-f | inherited checks — in-scope tasks inherit the command (`te verify`) and the review question (review) |
+| apps | `check` / `review_question` on guideline | K-f | inherited checks — `inherits` projects the named fields onto in-scope nodes (`te verify` runs the check, review answers the question); `waives` declares `exempts` (landed TE-0396) |
 | pmo | `files:`/`keys:` on asset, site, guideline | K-e / K-b | same as the apps rows |
 | pmo | `deployed_at` observed instance fields `{rag, kpi}` | K-a | observed instance fields — `{value, observed_at, source}` on an edge, freshness derived off the Clock |
 | pmo | `deployed_at` `context: {show: [rag, kpi], on: [brief]}` | K-c | relation context projection — the linked node's fields in brief/claim |
 | pmo | `deadline`, `milestones.due` | G1 | dates that drive state — approach/expiry turns into derived flags via the Clock |
 | pmo | `deployed_at` `kpi` `history: {keep: 12}` | G3 | observed series — latest + freshness + a bounded sighting series in the same record (SC-17, landed TE-0399) |
-| pmo | `check` / `review_question` on guideline | K-f | inherited checks (as the apps row) |
+| pmo | `check` / `review_question` on guideline | K-f | inherited checks (as the apps row — landed TE-0396) |
 | lawyer | `files:`/`keys:` on asset, party, guideline | K-e / K-b | same as the apps rows |
 | lawyer | `filed_in` instance field `filing_status` observed | K-a | observed instance fields (as the pmo row) |
 | lawyer | `limitation_date` | G1 | dates that drive state — a limitation period's approach flags the matter, its passing closes it |
 | lawyer | `privileged` on client assets | G2 | read access — visibility marks on nodes/fields, not only write gates; SC-13 `local` is the transport half |
-| lawyer | `check` / `review_question` on guideline | K-f | inherited checks (as the apps row) |
+| lawyer | `check` / `review_question` on guideline | K-f | inherited checks (as the apps row — landed TE-0396) |
 | personal | `files:`/`keys:` on asset, place, guideline | K-e / K-b | same as the apps rows |
 | personal | `warranty_until`, `expires` | G1 | dates that drive state — a lapsed warranty or expiring passport flags the asset |
 | personal | `private` on the passport | G2 | read access (as the lawyer row) |
 | personal | `observed` `mileage`/`warranty_state` `history` | G3 | observed series — a bounded sighting series on the node-level `observed:` declaration (SC-17, landed TE-0399) |
-| personal | `check` / `review_question` on guideline | K-f | inherited checks (as the apps row) |
+| personal | `check` / `review_question` on guideline | K-f | inherited checks (as the apps row — landed TE-0396) |
 
 What the fit packs prove lands with no gap: the guideline lifecycle
 (`statuses`/`initial` on the type, human-gated `activate`/`supersede`
@@ -104,7 +104,7 @@ Verdict: the App layer fits the pack form the same way the relation
 layer did — the schema's landed constructs carry most of it (edge
 objects, `match`, `ordered`, `instance_of`/`pin`, `access`,
 `cardinality`, node-level `observed`, per-type `statuses`/`initial`),
-and the remaining needs are the six named kernel gaps (K-a…K-f, each
+and the remaining needs are the named kernel gaps (K-a…K-e, each
 with its build task or marked *new task needed*) plus four wider gaps
 (G1–G4) that are their own epics or a follow-up task, per the
 decisions in `docs/KERNEL.md` 'The App layer'.

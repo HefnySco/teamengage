@@ -7,10 +7,7 @@ $ POST /agent/hello {agent:e2e-coder}
 token <TOK>
 session e2e-coder@e2e#xxxx on e2e tier standard model e2e-coder-model
 workspace fake_ws items:17 ready:5
-held on fakebox: FA-0003 by fake-coder@fakebox#xxxx since <TS>
-held on fakebox: FA-0005 by fake-coder@fakebox#xxxx since <TS>
-held on fakebox: FA-0006 by fake-coder@fakebox#xxxx since <TS>
-held on fakebox: FB-0003 by fake-fixer@fakebox#xxxx since <TS>
+held on fakebox: 4 claim(s) — te status --held lists the ids
 rules: claim before code · new tasks only via propose · never edit te: lines or .teamengage/, never move files to done/ · task-file edits additive + log · never push · scope is the human's — wider work → propose a dependent task (or edit, once the human moved it to draft) · stale or wrong task → flag_drop, the human decides · ask, don't guess · review only others' submissions, never your own · all text for the human in STE (ASD-STE100)
 the full rules: rules {topic} — rules, authoring, writing, session, ops, mail, reviewing, examples, tiers, roles, autonomy, layers
 note: 'hello' is an alias kept for one version — use start — one setup call (hello + claim + brief)
@@ -19,10 +16,7 @@ $ POST /agent/hello {agent:e2e-reviewer}
 token <TOK>
 session e2e-reviewer@e2e#xxxx on e2e role reviewer model e2e-reviewer-model
 workspace fake_ws items:17 ready:5
-held on fakebox: FA-0003 by fake-coder@fakebox#xxxx since <TS>
-held on fakebox: FA-0005 by fake-coder@fakebox#xxxx since <TS>
-held on fakebox: FA-0006 by fake-coder@fakebox#xxxx since <TS>
-held on fakebox: FB-0003 by fake-fixer@fakebox#xxxx since <TS>
+held on fakebox: 4 claim(s) — te status --held lists the ids
 role reviewer: review only submissions that are not yours · verdict ok or issues with findings · accept and reject stay the human's
 the full rules: rules {topic} — rules, authoring, writing, session, ops, mail, reviewing, examples, tiers, roles, autonomy, layers
 note: 'hello' is an alias kept for one version — use start — one setup call (hello + claim + brief)
@@ -37,6 +31,7 @@ FA-0011 → ready
 
 $ POST /agent/claim/FA-0010
 claimed FA-0010 v3 holder=e2e-coder@e2e#xxxx
+touches fake_repo
 brief FA-0010
 warn: FA-0004 touches fake_repo: src/**; FA-0011 touches fake_repo: src/**
 note: 'claim' is an alias kept for one version — use start {item:"<id>"}
@@ -80,6 +75,7 @@ FA-0010 → done
 
 $ POST /agent/claim/FA-0011
 claimed FA-0011 v3 holder=e2e-coder@e2e#xxxx
+touches fake_repo
 brief FA-0011
 warn: FA-0004 touches fake_repo: src/**
 note: 'claim' is an alias kept for one version — use start {item:"<id>"}

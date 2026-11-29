@@ -82,6 +82,8 @@ relations:
     # GAP: K-b — `paths` narrows the edge to a path glob (path scope).
     instance_fields:
       paths: {kind: string}
+    # the named fields project onto every in-scope node (K-f, landed TE-0396)
+    inherits: [check, review_question]
   - id: derived_from
     field: derived_from
     effect: none
@@ -111,10 +113,12 @@ fields:
   expires:       {kind: date, optional: true}
   # GAP: G2 — the passport scan is private: read access, not a write gate.
   private:       {kind: boolean, optional: true}
-  # GAP: K-f — an inherited check: every task in the routine's scope
-  # gets it — te verify runs it with the item's ## Checks
+  # an inherited check (K-f landed): applies_to's inherits projects it —
+  # every task in the routine's scope gets it, te verify runs it with
+  # the item's ## Checks
   check:           {kind: object, optional: true}
-  # GAP: K-f — the review question every in-scope submission answers
+  # the review question every in-scope submission answers — projects the
+  # same way
   review_question: {kind: string, optional: true}
 
 # mileage and warranty state are OBSERVED state on the node (K3 landed):

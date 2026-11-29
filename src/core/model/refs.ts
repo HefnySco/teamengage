@@ -82,7 +82,7 @@ export function metaRefs(meta: ItemMeta, field: string): string[] {
 }
 
 /** One stored ref entry → its ref id: a bare ref passes, an edge object resolves `to`. */
-function edgeRef(v: unknown): string {
+export function edgeRef(v: unknown): string {
   if (v !== null && typeof v === "object" && typeof (v as { to?: unknown }).to === "string") {
     return (v as { to: string }).to;
   }
@@ -107,6 +107,20 @@ export function relationRefs(meta: ItemMeta, relation: PackRelation): string[] {
   const entries = Array.isArray(v) ? v : [v];
   if (!relation.match) return entries.map(edgeRef);
   return entries.filter((e) => edgeMatch(e, relation.match!)).map(edgeRef);
+}
+
+/**
+ * The raw entries a relation's field carries — bare refs and edge
+ * objects alike, match-filtered the same way relationRefs is (TE-0396 /
+ * K-f): a consumer that needs an edge's instance fields (the `reason` a
+ * waiver carries) reads the stored object here and the ref off edgeRef.
+ */
+export function relationEdgeEntries(meta: ItemMeta, relation: PackRelation): unknown[] {
+  const v = (meta as unknown as Record<string, unknown>)[relation.field];
+  if (v === undefined || v === null) return [];
+  const entries = Array.isArray(v) ? v : [v];
+  if (!relation.match) return entries;
+  return entries.filter((e) => edgeMatch(e, relation.match!));
 }
 
 /** An edge object belongs to a match relation when every match key equals its instance field value. */
@@ -142,20 +156,32 @@ export function targetAllowed(
 }
 
 /**
- * The candidate key strings a `resolve` relation's field carries
+ * One `resolve` candidate (TE-0396 / K-f): `key` is the string the
+ * `to` types' keys match against; `path` is the remainder after
+ * `extract.before`'s delimiter — the path-scope part an `inherits`
+ * edge's `paths` narrows on. Absent when the relation declares no
+ * `extract` or the string ends at the delimiter.
+ */
+export interface ResolveEntry {
+  key: string;
+  path?: string;
+}
+
+/**
+ * The candidate entries a `resolve` relation's field carries
  * (TE-0327 / K-b): `member` picks the string out of an object-list entry
  * (absent member an object entry's `to` is read — the member a stored
  * ref lives in); `extract.before` then keeps the part before the
- * delimiter's first occurrence — a value without the delimiter yields no
- * candidate. Stored order is kept; non-strings and empty results are
- * skipped. A bare string in a member relation carries no member, so it
- * yields no candidate either.
+ * delimiter's first occurrence as the key and the part after as the
+ * path — a value without the delimiter yields no candidate. Stored
+ * order is kept; non-strings and empty keys are skipped. A bare string
+ * in a member relation carries no member, so it yields no candidate.
  */
-export function resolveStrings(meta: ItemMeta, relation: PackRelation): string[] {
+export function resolveEntries(meta: ItemMeta, relation: PackRelation): ResolveEntry[] {
   const v = (meta as unknown as Record<string, unknown>)[relation.field];
   if (v === undefined || v === null) return [];
   const rs = typeof relation.resolve === "object" ? relation.resolve : undefined;
-  const out: string[] = [];
+  const out: ResolveEntry[] = [];
   for (const e of Array.isArray(v) ? v : [v]) {
     let raw: unknown = e;
     if (e !== null && typeof e === "object") {
@@ -165,15 +191,23 @@ export function resolveStrings(meta: ItemMeta, relation: PackRelation): string[]
     }
     if (typeof raw !== "string") continue;
     let s = raw.trim();
+    let path: string | undefined;
     const before = rs?.extract?.before;
     if (before !== undefined) {
       const i = s.indexOf(before);
       if (i < 0) continue;
+      const rest = s.slice(i + before.length).trim();
+      if (rest) path = rest;
       s = s.slice(0, i).trim();
     }
-    if (s) out.push(s);
+    if (s) out.push({ key: s, path });
   }
   return out;
+}
+
+/** The candidate key strings a `resolve` relation's field carries (TE-0327 / K-b). */
+export function resolveStrings(meta: ItemMeta, relation: PackRelation): string[] {
+  return resolveEntries(meta, relation).map((e) => e.key);
 }
 
 /**

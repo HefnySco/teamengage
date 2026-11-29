@@ -262,6 +262,42 @@ interface ChecksAndTouches {
 const checkFileCache = new Map<string, ChecksAndTouches>();
 
 /**
+ * A projected field that is one check (TE-0396 / K-f): an object-shaped
+ * value carrying a `name` or a `run` — the `## Checks` shape. Field
+ * names stay pack data; the daemon reads the shape, never a field
+ * literal.
+ */
+function isCheckObject(v: unknown): v is Record<string, unknown> {
+  return (
+    v !== null &&
+    typeof v === "object" &&
+    !Array.isArray(v) &&
+    (typeof (v as { name?: unknown }).name === "string" ||
+      typeof (v as { run?: unknown }).run === "string")
+  );
+}
+
+/** A check as brief carries it — an item's own and a projection-inherited one share the shape (TE-0396 / K-f). */
+export interface BriefCheck extends Check {
+  /** set on an inherited check — the projecting source node's id */
+  inherited_from?: string;
+  /** its title for display */
+  inherited_title?: string;
+}
+
+/** A check a waiver keeps off the item — brief and `te verify` show it as waived (TE-0396 / K-f). */
+export interface WaivedCheck {
+  /** the check's name — `<source id>: <check name>` so the row names the node it came from */
+  name: string;
+  /** the projecting source node */
+  source: string;
+  /** its title for display */
+  title?: string;
+  /** the reason the stored edge carries */
+  reason?: string;
+}
+
+/**
  * The four `## Checks` rules (GL-0348 / TE-0342): a duplicate check name,
  * a check with no run, a check with no repo, and a check naming a repo
  * outside the item's Touches. One text for the validate findings and the
@@ -1095,6 +1131,7 @@ export class WorkspaceOps {
       history_total: histAll.length,
       source,
       checks: (await this.checksOf(it)).checks,
+      checks_waived: this.waivedChecksOf(it),
       verify,
       verify_stale: verify.some((r) => r.freshness !== "fresh") || undefined,
       verified: this.verifiedBadge(it),
@@ -1529,20 +1566,73 @@ export class WorkspaceOps {
 
   /**
    * An item's `## Checks` (GL-0348): the overlay task file for overlay
-   * items, the item file otherwise. A section that does not parse comes
-   * back as `error` — a finding, never a broken index.
+   * items, the item file otherwise, plus the checks landing on the item
+   * through the index's inherited projections (TE-0396 / K-f). A
+   * section that does not parse comes back as `error` — a finding,
+   * never a broken index.
    */
-  private async checksOf(it: IndexedItem): Promise<{ checks: Check[]; error?: string }> {
+  private async checksOf(it: IndexedItem): Promise<{ checks: BriefCheck[]; error?: string }> {
+    const inherited = this.inheritedChecksOf(it);
     if (this.wsr.ws.config.mode === "overlay" && it.meta.source) {
       const found = await resolveSource(this.wsr.ws.root, it.meta.id, it.meta.source);
-      if (!found) return { checks: [] };
+      if (!found) return { checks: inherited };
       try {
-        return { checks: parseChecks(sectionBody(found.text, "Checks")) };
+        return { checks: [...parseChecks(sectionBody(found.text, "Checks")), ...inherited] };
       } catch (e) {
-        return { checks: [], error: e instanceof Error ? e.message : String(e) };
+        return { checks: inherited, error: e instanceof Error ? e.message : String(e) };
       }
     }
-    return { checks: it.checks ?? [] };
+    return { checks: [...(it.checks ?? []), ...inherited] };
+  }
+
+  /**
+   * The checks landing on an item through the index's inherited
+   * projections (TE-0396 / K-f): each object-shaped projected field is
+   * one check — its name carries the source id so the verify result
+   * names the node it came from, `inherited_from`/`inherited_title`
+   * give display consumers the source node.
+   */
+  private inheritedChecksOf(it: IndexedItem): BriefCheck[] {
+    const out: BriefCheck[] = [];
+    for (const proj of it.inherited ?? []) {
+      for (const [fname, v] of Object.entries(proj.fields)) {
+        if (!isCheckObject(v)) continue;
+        const name = `${proj.source}: ${typeof v.name === "string" && v.name ? v.name : fname}`;
+        out.push({
+          ...(v as Check),
+          name,
+          inherited_from: proj.source,
+          inherited_title: this.index.get(proj.source)?.meta.title,
+        });
+      }
+    }
+    return out;
+  }
+
+  /**
+   * The checks an `exempts` edge keeps off the item (TE-0396 / K-f) —
+   * one row per waived projection for brief and `te verify` to show as
+   * waived; the reason rides the stored edge object.
+   */
+  private waivedChecksOf(it: IndexedItem): WaivedCheck[] {
+    const out: WaivedCheck[] = [];
+    for (const proj of it.exempted ?? []) {
+      for (const [fname, v] of Object.entries(proj.fields)) {
+        if (!isCheckObject(v)) continue;
+        const edge = proj.edge;
+        const reason =
+          edge !== null && typeof edge === "object" && typeof (edge as { reason?: unknown }).reason === "string"
+            ? (edge as { reason: string }).reason
+            : undefined;
+        out.push({
+          name: `${proj.source}: ${typeof v.name === "string" && v.name ? v.name : fname}`,
+          source: proj.source,
+          title: this.index.get(proj.source)?.meta.title,
+          reason,
+        });
+      }
+    }
+    return out;
   }
 
   /**
@@ -1570,16 +1660,20 @@ export class WorkspaceOps {
 
   /** checksOf for sync callers — the recorded source file only (no walk). */
   private checksSyncOf(it: IndexedItem): Check[] {
+    const inherited = this.inheritedChecksOf(it);
     if (this.wsr.ws.config.mode === "overlay" && it.meta.source) {
       try {
-        return parseChecks(
-          sectionBody(readFileSync(join(this.wsr.ws.root, it.meta.source), "utf8"), "Checks"),
-        );
+        return [
+          ...parseChecks(
+            sectionBody(readFileSync(join(this.wsr.ws.root, it.meta.source), "utf8"), "Checks"),
+          ),
+          ...inherited,
+        ];
       } catch {
-        return [];
+        return inherited;
       }
     }
-    return it.checks ?? [];
+    return [...(it.checks ?? []), ...inherited];
   }
 
   /**

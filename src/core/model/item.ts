@@ -330,10 +330,16 @@ const ITEM_META_OBJECT = z
     /**
      * The item's `**Touches:**` entries as stored strings (TE-0329 App
      * layer): the `touches` relation resolves each entry's repo prefix
-     * against the App type's keys at index time. Today only the body line
-     * carries them — nothing writes this field yet.
+     * against the App type's keys at index time. The index lifts them off
+     * the body line when frontmatter does not carry the field (TE-0396).
      */
     touches: z.array(z.string()).optional(),
+    /**
+     * The exemption edges of the `waives` relation (TE-0396 / K-f): edge
+     * objects `{to: <ref>, reason, approved_by}` or bare refs — a plan
+     * carries them to exempt its parts from a projected rule.
+     */
+    waivers: z.array(z.union([ItemRef, z.record(z.string(), z.unknown())])).optional(),
     /**
      * App-context vocabulary (TE-0329 / K-c): the teamengage `touches`
      * relation's context `show` names `repo`/`build` — pack-field entries

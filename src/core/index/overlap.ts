@@ -29,6 +29,27 @@ export function parseTouches(text: string): Touch[] {
     .filter((t) => t.path && t.path !== "TBD");
 }
 
+/**
+ * The `;`-separated entries of a `**<name>:**` body line (TE-0396 / K-f):
+ * a field a `resolve` relation reads may keep its stored strings on the
+ * body line the field name spells — `**Touches:**` is the case today,
+ * the human's write path for `meta.touches`. Entries with an empty or
+ * `TBD` tail drop the same way parseTouches drops them.
+ */
+export function parseNamedList(text: string, name: string): string[] {
+  const m = new RegExp(`^\\**${name}:?\\**:?[ \\t]*(.+)$`, "im").exec(text);
+  if (!m) return [];
+  return m[1]
+    .split(";")
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .filter((e) => {
+      const i = e.indexOf(":");
+      const tail = i < 0 ? e : e.slice(i + 1).trim();
+      return tail !== "" && tail !== "TBD";
+    });
+}
+
 /** Does path `a` cover path `b`? Exact match, or a glob whose literal prefix reaches b. */
 export function covers(a: string, b: string): boolean {
   if (a === b) return true;

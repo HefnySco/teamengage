@@ -18,10 +18,10 @@
 #                  extract before ':'; context show [repo, build,
 #                  installed_on] on brief+claim)
 #   governed_by    teamengage:task → apps:guideline (instance_of + pin
-#                  version — written at claim, lands with the guideline
-#                  inheritance work)
+#                  version — written at claim, still to land)
 #   waives         teamengage:epic → apps:guideline (instance fields
-#                  reason, approved_by; access write human)
+#                  reason, approved_by; access write human — landed
+#                  TE-0396)
 #   app_domain     field domains on app — a name list, not a node edge;
 #                  domains live in domains.yaml, not the node index
 name: apps
@@ -74,6 +74,10 @@ relations:
     # a resolved Touches path intersects it (K-b path scope)
     instance_fields:
       paths: {kind: string}
+    # K-f (TE-0396): the named fields project onto every node in scope —
+    # `check` lands on the node's checks for `te verify` and the submit
+    # gate; `review_question` is the in-scope reviewer's prompt
+    inherits: [check, review_question]
   - id: derived_from               # the DISC or D-record the rule came from
     field: derived_from
     to: [teamengage:discussion]
@@ -103,9 +107,10 @@ fields:
   applies_to:      {kind: array, items: ref, optional: true}
   derived_from:    {kind: ref, optional: true}
   decision:        {kind: string, optional: true}
-  # the `## Checks` shape {name, run, repo?, expect_exit, timeout?} — the
-  # K-f inheritance (it lands on every task in the guideline's applies_to
-  # scope) has its own task; the field is declared data today
+  # the `## Checks` shape {name, run, repo?, expect_exit, timeout?} —
+  # the K-f projection lands it on every task in the guideline's
+  # applies_to scope: `te verify` runs it, the submit gate treats it as
+  # an item check (landed TE-0396)
   check:           {kind: object, optional: true}
   # the review question every in-scope submission answers (K-f)
   review_question: {kind: string, optional: true}

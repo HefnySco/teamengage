@@ -581,6 +581,23 @@ const RelationSpec = z.object({
   /** TE-0328 / K-c: the context projection — brief/claim print one line
    *  per linked node carrying the `show` entries. See RelationContextSpec. */
   context: RelationContextSpec.optional(),
+  /** TE-0396 / K-f: the edge projects the named pack fields of the source
+   *  node onto every node in scope — a node is in scope when a `resolve`
+   *  relation of its own pack resolves one of its stored strings to the
+   *  edge's target AND the string's path part (the remainder after
+   *  `extract.before`'s delimiter) overlaps the edge's `paths` instance
+   *  field — absent `paths` scopes the whole target, and a stored string
+   *  with no path part scopes it too. The source projects only while it
+   *  sits on the `ready` phase of its pack. Every name must be a
+   *  declared pack field. */
+  inherits: z.array(z.string().min(1)).min(1).optional(),
+  /** TE-0396 / K-f: an edge through this relation exempts its holder —
+   *  and every node under it on child edges — from the named `inherits`
+   *  relation's projection: `<id>` names a relation in this pack,
+   *  `pack:<id>` one in another. The edge's ref names the projecting
+   *  source node; the stored edge object keeps the reason a consumer
+   *  shows next to "waived". */
+  exempts: z.string().min(1).optional(),
 });
 
 /**
