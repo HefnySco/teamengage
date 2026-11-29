@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync, lstatSync, existsSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { repoSkills, skillState, survey, skillsCmd } from "./skills.js";
 
 /** a fake repo skills/ + fake agent homes under one tmp root */
@@ -123,3 +124,20 @@ describe("skillsCmd --install/--uninstall (tmp home)", () => {
 function readFileSyncSafe(p: string): string {
   return readFileSync(p, "utf8");
 }
+
+// TE-0355: SKILL.md stays main-path sized — the two workhorse skills get a
+// larger budget, te-plan a middle one, the rest the small one. Rare-path
+// text moves to a MORE.md next to the skill instead of growing SKILL.md.
+describe("repo skills size budget", () => {
+  const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+  const realSkills = join(repoRoot, "skills");
+  const budget = (name: string) =>
+    name === "te-work" || name === "te-review" ? 8_000 : name === "te-plan" ? 7_000 : 5_000;
+
+  for (const skill of repoSkills(realSkills)) {
+    it(`${skill}/SKILL.md fits its budget`, () => {
+      const size = Buffer.byteLength(readFileSync(join(realSkills, skill, "SKILL.md"), "utf8"));
+      expect(size, `${skill}/SKILL.md is ${size} chars; budget is ${budget(skill)}`).toBeLessThanOrEqual(budget(skill));
+    });
+  }
+});

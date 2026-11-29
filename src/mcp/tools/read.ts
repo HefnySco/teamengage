@@ -71,6 +71,13 @@ export const TIER_RULES =
   "tiers: declare yours at hello (light|standard|heavy) · you can't claim an item above your tier · stuck (same error twice, no progress)? STOP and handoff with problem/tried/state/next — a fresh session continues from your note · every issues verdict or handoff is an attempt; after escalate_after attempts the item's tier goes up, at max_attempts it waits for the human";
 
 /**
+ * TE-0355: the two writing layers — one rule the te-* skills name instead
+ * of repeating it. Short human-first lines vs the deep agent fields.
+ */
+export const LAYER_RULES =
+  "two layers: the lines the human reads first stay short and name no code — submit's summary, a review's problem/recommendation, a task's title and simple text · the depth (files, functions, reasons) goes in the agent fields — notes, walkthrough, findings, report, acceptance · never put the depth in the human lines, never leave it out of the agent fields";
+
+/**
  * TE-0319: the `rules` tool's topic enum — the GET /agent sections plus the
  * three hello lines (tiers, roles, autonomy) that are not guide sections.
  */
@@ -83,6 +90,7 @@ export const RULES_TOPICS = [
   "tiers",
   "roles",
   "autonomy",
+  "layers",
 ] as const;
 
 /**
@@ -713,7 +721,7 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
       description:
         "The protocol rules hello prints — claims, scope, reviews, tiers, roles, autonomy. " +
         "topic: one section of the GET /agent protocol — rules, authoring, writing, session, " +
-        "examples, tiers, roles, autonomy.",
+        "examples, tiers, roles, autonomy, layers.",
       inputSchema: { topic: z.enum(RULES_TOPICS).optional() },
     },
     ({ topic }) => {
@@ -730,6 +738,7 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
         if (topic === "tiers") return okText(TIER_RULES);
         if (topic === "roles") return okText(ROLE_RULES);
         if (topic === "autonomy") return okText(SOLO_RULES);
+        if (topic === "layers") return okText(LAYER_RULES);
         const base = `http://127.0.0.1:${readDaemonInfo(ctx.home)?.port ?? 4747}`;
         return okText(agentGuideSections(base)[topic]);
       } catch (e) {
