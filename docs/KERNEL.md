@@ -319,10 +319,11 @@ Landed (TE-0329): `src/packs/apps/pack.yaml` declares the `app` and
 `guideline` types below; the ops pack carries `installed_on`,
 `target_app` and the `hooks` relations (`prebuild`/`postbuild`), and the
 teamengage pack carries the `touches` relation with its `context`
-projection. A workspace that names no `packs:` list keeps loading the
-single teamengage pack with no registry pass — the App edges stay
-dormant there until the workspace declares `apps`/`ops`
-(`loadWorkspacePacks`). `governed_by`/`waives` wait for the
+projection. App edges stay dormant wherever their target pack is not
+loaded: a `packs:` list that omits `apps`/`ops` still type-checks the
+refs against the resolvable pack files (`loadWorkspacePacks`), and the
+no-`packs:` default keeps loading the single teamengage pack with no
+registry pass at all. `governed_by`/`waives` wait for the
 guideline-inheritance work (K-f).
 
 ### Where the App type lives

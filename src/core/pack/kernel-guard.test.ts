@@ -7,8 +7,8 @@ import YAML from "yaml";
 /**
  * TE-0272 — the kernel guard (ported from strategy-engage SE-0036/SE-0038):
  * no non-test source file under the kernel folders may name a node type, a
- * stored status or a relation of the teamengage pack outside comments. The
- * names are read from packs/teamengage/pack.yaml so a new pack is checked
+ * stored status or a relation of a shipped pack outside comments. The
+ * names are read from every shipped pack under packs/ so a new pack is checked
  * too — only generic code may live in the kernel; everything domain rides
  * the pack seam.
  *
@@ -34,10 +34,10 @@ const SCAN_DIRS = ["core/state", "core/model", "core/validate", "core/index", "c
  */
 const ALLOW: Record<string, Set<string>> = {
   // the Action union and its dispatch name pack actions ("hold",
-  // "review"); "done" is a finding_states value, not an item status
-  "src/core/state/machine.ts": new Set(["done", "hold", "review"]),
+  // "review"); "done"/"skipped" are finding_states values, not statuses
+  "src/core/state/machine.ts": new Set(["done", "skipped", "hold", "review"]),
   // the finding_states field value — a finding is "done"|"skipped"
-  "src/core/model/item.ts": new Set(["done"]),
+  "src/core/model/item.ts": new Set(["done", "skipped"]),
   // the search-result kind for a saved chat names the pack's source type
   "src/core/index/search.ts": new Set(["discussion"]),
   // found_here roll-up still compares stored statuses — hard-coded,
@@ -47,9 +47,13 @@ const ALLOW: Record<string, Set<string>> = {
   // IdeaState are derived-state unions reusing the spellings; "done" in
   // the DFS visit marker is not a status
   "src/core/index/index.ts": new Set(["draft", "ready", "in_progress", "in_review", "done", "dropped"]),
+  // the finding kinds playbook/machine/env share the ops pack's type
+  // spellings — kernel vocabulary, like history.ts's done/dropped
+  "src/core/validate/validate.ts": new Set(["playbook", "machine", "env"]),
   // phaseStatus() args are phases; FeaturePartState is a derived-state
-  // union reusing the spellings ("ready", "draft", "waiting")
-  "src/core/index/feature.ts": new Set(["draft", "ready", "in_progress", "in_review", "waiting"]),
+  // union reusing the spellings ("ready", "draft", "waiting"); "active"
+  // is the FeatureActivity spelling the apps pack's status shares
+  "src/core/index/feature.ts": new Set(["draft", "ready", "in_progress", "in_review", "waiting", "active"]),
   // KERNEL_PHASES — the kernel's own fixed lifecycle; the pack's status
   // ids happen to share the spellings. KERNEL_SYNCED_RECORDS names the
   // record streams the kernel stores synced (TE-0305) — "review" shares
@@ -71,16 +75,21 @@ function sources(): string[] {
   return out;
 }
 
-/** Every literal the guard scans for, read from the pack itself. */
+/** Every literal the guard scans for, read from every shipped pack. */
 function packLiterals(): string[] {
-  const yaml = YAML.parse(
-    readFileSync(join(ROOT, "packs", "teamengage", "pack.yaml"), "utf8"),
-  );
-  return [
-    ...(yaml.types ?? []).map((t: { id: string }) => t.id),
-    ...(yaml.statuses ?? []).map((s: { id: string }) => s.id),
-    ...(yaml.relations ?? []).map((r: { id: string }) => r.id),
-  ] as string[];
+  const out = new Set<string>();
+  for (const dir of readdirSync(join(ROOT, "packs"))) {
+    let yaml: { types?: { id: string }[]; statuses?: { id: string }[]; relations?: { id: string }[] };
+    try {
+      yaml = YAML.parse(readFileSync(join(ROOT, "packs", dir, "pack.yaml"), "utf8"));
+    } catch {
+      continue; // not a pack dir or an unreadable file — nothing to scan
+    }
+    for (const t of yaml.types ?? []) out.add(t.id);
+    for (const s of yaml.statuses ?? []) out.add(s.id);
+    for (const r of yaml.relations ?? []) out.add(r.id);
+  }
+  return [...out];
 }
 
 /** Line and block comments hold prose, not literals — blank them out. */

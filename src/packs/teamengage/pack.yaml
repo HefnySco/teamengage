@@ -168,10 +168,11 @@ relations:
   # prefix names the App the work lands in; 'droneengage_mavlink: src/**'
   # resolves on the part before ':' against the App's keys (K-b). The
   # context (K-c) prints the App's repo, build and its installed_on edges
-  # (machine + path + observed version) in brief and claim. Single-pack
-  # workspaces (no `packs:` line) keep the unvalidated module pack —
-  # index.ts/context.ts mirror the same default — so the cross-pack
-  # `to`/`show` entries stay dormant until a workspace loads `apps`+`ops`
+  # (machine + path + observed version) in brief and claim. A `packs:`
+  # list that does not name `apps` or `ops` keeps the matching `to`/`show`
+  # entries dormant — loadWorkspacePacks still type-checks them against
+  # the resolvable pack files — and the no-`packs:` default keeps the
+  # single unvalidated teamengage pack (index.ts/context.ts mirror it)
   - id: touches
     field: touches
     to: [apps:app]

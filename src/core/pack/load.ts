@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
@@ -564,11 +564,17 @@ export function validatePack(raw: unknown, path: string): Pack {
 /**
  * The workspace's pack registry (TE-0298 / C11): the cross-pack check the
  * single-pack pass defers. Every `pack:type` `to` entry must name a pack
- * loaded in the workspace and a type declared in it — an unknown pack or
- * type is a PackError, as is an `allocates` target that is not reusable
- * in its own pack. Returns the name→pack map.
+ * resolvable in the workspace and a type declared in it — an unknown pack
+ * or type is a PackError, as is an `allocates` target that is not
+ * reusable in its own pack. `alsoResolve` joins packs the workspace
+ * resolves but does not load (TE-0329): a `to`/`show` ref into one still
+ * type-checks against its file but stays dormant, and only `packs`
+ * members get their own refs validated and land in the returned map.
  */
-export function validateRegistry(packs: Iterable<Pack>): Map<string, Pack> {
+export function validateRegistry(
+  packs: Iterable<Pack>,
+  opts?: { alsoResolve?: Iterable<Pack> },
+): Map<string, Pack> {
   const registry = new Map<string, Pack>();
   for (const p of packs) {
     if (registry.has(p.name)) {
@@ -576,12 +582,16 @@ export function validateRegistry(packs: Iterable<Pack>): Map<string, Pack> {
     }
     registry.set(p.name, p);
   }
+  const resolving = new Map(registry);
+  for (const p of opts?.alsoResolve ?? []) {
+    if (!resolving.has(p.name)) resolving.set(p.name, p);
+  }
   for (const p of registry.values()) {
     for (const r of p.relations ?? []) {
       for (const entry of r.to ?? []) {
         const q = parseToType(entry);
         if (q.pack === undefined) continue; // a bare type was checked locally
-        const target = registry.get(q.pack);
+        const target = resolving.get(q.pack);
         if (!target) {
           throw new PackError(`pack ${p.name}: relation '${r.id}' targets unknown pack '${q.pack}'`);
         }
@@ -608,7 +618,7 @@ export function validateRegistry(packs: Iterable<Pack>): Map<string, Pack> {
           p.observed?.[entry] !== undefined ||
           (p.relations ?? []).some((x) => x.id === entry);
         if (local) continue;
-        const elsewhere = [...registry.values()].some(
+        const elsewhere = [...resolving.values()].some(
           (q) => q !== p && (q.relations ?? []).some((x) => x.id === entry),
         );
         if (!elsewhere) {
@@ -671,12 +681,19 @@ export function accessRelations(pack: Pack): Array<{ relation: PackRelation; acc
  * runs dist/core/pack — the pack file stays in src/packs).
  */
 export function packCandidates(name = "teamengage"): string[] {
-  const here = dirname(fileURLToPath(import.meta.url));
   const out: string[] = [];
   if (process.env.TE_PACK_PATH) out.push(process.env.TE_PACK_PATH);
-  out.push(join(here, "..", "..", "packs", name, "pack.yaml")); // src/core/pack → src/packs
-  out.push(join(here, "..", "..", "..", "src", "packs", name, "pack.yaml")); // dist/core/pack → src/packs
+  for (const dir of toolPackDirs()) out.push(join(dir, name, "pack.yaml"));
   return out;
+}
+
+/** The dirs the tool's shipped packs live under — both layouts packCandidates probes. */
+function toolPackDirs(): string[] {
+  const here = dirname(fileURLToPath(import.meta.url));
+  return [
+    join(here, "..", "..", "packs"), // src/core/pack → src/packs
+    join(here, "..", "..", "..", "src", "packs"), // dist/core/pack → src/packs
+  ];
 }
 
 export function resolvePackPath(name = "teamengage"): string {
@@ -743,6 +760,32 @@ export function resolveWorkspacePackPath(plansDir: string, name: string): string
 }
 
 /**
+ * Every pack file the workspace could resolve — its own packs/ dirs, the
+ * tool's shipped packs and TE_PACK_PATH — so a cross-pack ref into a pack
+ * the workspace resolves but does not name stays dormant (TE-0329):
+ * validateRegistry type-checks the ref against the file, and only a ref
+ * naming a pack that resolves nowhere refuses the load.
+ */
+function resolvablePackFiles(plansDir: string): string[] {
+  const files: string[] = [];
+  for (const dir of [...workspacePackDirs(plansDir), ...toolPackDirs()]) {
+    let subs: string[];
+    try {
+      subs = readdirSync(dir);
+    } catch {
+      continue; // a dir that does not exist or is unreadable lists nothing
+    }
+    for (const sub of subs) {
+      const p = join(dir, sub, "pack.yaml");
+      if (existsSync(p)) files.push(p);
+    }
+  }
+  const env = process.env.TE_PACK_PATH;
+  if (env && existsSync(env)) files.push(env);
+  return files;
+}
+
+/**
  * Load the workspace's pack registry (TE-0324 / K-d): every pack
  * workspace.yaml names, each resolved workspace-dir-then-tool, and
  * `validateRegistry` runs once over the whole set — a bad pack or a
@@ -761,7 +804,21 @@ export function loadWorkspacePacks(plansDir: string): { primary: string; packs: 
     return { primary: names[0], packs: new Map([[pack.name, pack]]) };
   }
   const loaded = names.map((name) => loadPack(resolveWorkspacePackPath(plansDir, name), name));
-  return { primary: names[0], packs: validateRegistry(loaded) };
+  // TE-0329: packs the workspace resolves but does not name join the
+  // resolution set — a shipped `to`/`show` ref into one stays dormant
+  // instead of refusing the load (packs: [teamengage, ops] carried that
+  // regression), and still type-checks against the pack file.
+  const named = new Set(loaded.map((p) => p.name));
+  const dormant: Pack[] = [];
+  for (const file of resolvablePackFiles(plansDir)) {
+    try {
+      const p = loadPack(file);
+      if (!named.has(p.name) && !dormant.some((d) => d.name === p.name)) dormant.push(p);
+    } catch {
+      // an unparseable file cannot vouch for a dormant ref — its refs fail as unknown
+    }
+  }
+  return { primary: names[0], packs: validateRegistry(loaded, { alsoResolve: dormant }) };
 }
 
 /**

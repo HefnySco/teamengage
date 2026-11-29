@@ -163,6 +163,36 @@ describe("runtime pack registry (TE-0324 / K-d)", () => {
     });
   });
 
+  it("a packs: list that names some shipped packs keeps the rest dormant — [teamengage, ops] (TE-0329)", async () => {
+    // the regression the first review found: teamengage's `touches`
+    // targets apps:app and ops's App edges target it too — apps is
+    // resolvable but not loaded, so the refs stay dormant instead of
+    // refusing the load; the registry still holds only the named packs
+    const { plansDir } = makeWorkspace("packs: [teamengage, ops]\n");
+    const reg = loadWorkspacePacks(plansDir);
+    expect([...reg.packs.keys()]).toEqual(["teamengage", "ops"]);
+    const idx = await Index.load(plansDir);
+    expect(idx.pack).toBe("teamengage");
+    expect(idx.packNames).toEqual(["teamengage", "ops"]);
+  });
+
+  it("a context show entry naming a relation of an unloaded pack stays dormant — [teamengage, apps] (TE-0329)", () => {
+    // touches' show entry `installed_on` is an ops relation — ops is
+    // resolvable but not loaded, so the show entry resolves against the
+    // dormant set instead of refusing the load
+    const { plansDir } = makeWorkspace("packs: [teamengage, apps]\n");
+    const reg = loadWorkspacePacks(plansDir);
+    expect([...reg.packs.keys()]).toEqual(["teamengage", "apps"]);
+  });
+
+  it("a ref into an unloaded pack still type-checks against its file (TE-0329)", () => {
+    const { wsRoot, plansDir } = makeWorkspace("packs: [alpha]\n");
+    makePackDir(wsRoot, "alpha", ALPHA.replace('to: ["beta:thing"]', 'to: ["apps:goblin"]'));
+    // apps resolves on disk but the workspace does not load it — the
+    // dormant ref still fails on a type the pack does not declare
+    expect(() => loadWorkspacePacks(plansDir)).toThrow(/targets undeclared type 'apps:goblin'/);
+  });
+
   it("a name with no workspace pack file falls back to the tool's src/packs", async () => {
     const { plansDir } = makeWorkspace("packs: [teamengage, ops, apps]\n");
     const reg = loadWorkspacePacks(plansDir);
