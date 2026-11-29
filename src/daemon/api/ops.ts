@@ -2119,8 +2119,15 @@ export class WorkspaceOps {
     };
   }
 
-  query(filter: Parameters<Index["query"]>[0]): IndexedItem[] {
-    return this.index.query(filter);
+  query(filter: Parameters<Index["query"]>[0] & { parent?: string }): IndexedItem[] {
+    const items = this.index.query(filter);
+    if (filter.parent === undefined) return items;
+    // TE-0357: `parent` keeps only the item's children — the index's derived
+    // child edges, so a bare id and a ws:ID ref mean the same thing
+    const raw = filter.parent;
+    const pid = (raw.includes(":") ? raw.slice(raw.lastIndexOf(":") + 1) : raw).toUpperCase();
+    const kids = new Set(this.index.items.get(pid)?.children ?? []);
+    return items.filter((i) => kids.has(i.meta.id));
   }
 
   graph(opts: MermaidOpts): string {

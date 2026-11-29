@@ -161,8 +161,8 @@ describe("key-resolved refs (TE-0327 / K-b)", () => {
       task("TK-0001", { touches: ["droneengage_mavlink: src/**", "other_repo: lib/**"] }),
     );
     expect(idx.get("TK-0001")!.resolved!.touches).toEqual([
-      { key: "droneengage_mavlink", nodes: ["APP-0001"] },
-      { key: "other_repo", nodes: [] },
+      { key: "droneengage_mavlink", nodes: ["APP-0001"], path: "src/**" },
+      { key: "other_repo", nodes: [], path: "lib/**" },
     ]);
     // the stored string is never rewritten
     expect((idx.get("TK-0001")!.meta as unknown as Record<string, unknown>).touches).toEqual([

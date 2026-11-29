@@ -485,6 +485,77 @@ describe("MCP tools (MC-0001/2/3)", () => {
     });
     expect(text(bad as never)).toMatch(/ERROR|USAGE|needs/);
   });
+
+  it("query pages, counts, picks fields and lists an epic's children (TE-0357)", async () => {
+    const store = ctx.workspaces.get("ws")!.store;
+    writeFileSync(
+      join(plans, "items", "WS", "WS-0059.md"),
+      `---\nid: WS-0059\ntype: epic\ntitle: query fixture epic\nstatus: hold\nversion: 1\ncreated: 2026-01-05\n---\n\n## Summary\nepic\n`,
+    );
+    for (let n = 60; n <= 114; n++) {
+      const id = `WS-${String(n).padStart(4, "0")}`;
+      writeFileSync(
+        join(plans, "items", "WS", `${id}.md`),
+        item(id, "hold", "parent: WS-0059\n"),
+      );
+    }
+    await store.init();
+
+    // a list longer than one page ends with the range line; page=2 returns the rest
+    const p1 = text(
+      (await client.callTool({ name: "query", arguments: { status: "hold" } })) as never,
+    );
+    expect(p1).toContain("rows 1-50 of 56 — page=2 for more");
+    const p2 = text(
+      (await client.callTool({ name: "query", arguments: { status: "hold", page: 2 } })) as never,
+    );
+    expect(p2).toContain("WS-0114");
+    expect(p2).toContain("rows 51-56 of 56");
+    expect(p2).not.toContain("for more");
+
+    // count: a table of counts by status (and type), no item rows
+    const c = text(
+      (await client.callTool({ name: "query", arguments: { status: "hold", count: true } })) as never,
+    );
+    expect(c).toContain("status\tcount");
+    expect(c).toContain("hold\t56");
+    expect(c).toContain("type\tcount");
+    expect(c).toContain("task\t55");
+    expect(c).toContain("epic\t1");
+    expect(c).not.toContain('"');
+
+    // fields: tab-separated rows with the named columns only
+    const f = text(
+      (await client.callTool({
+        name: "query",
+        arguments: { status: "hold", page: 2, fields: "id,status" },
+      })) as never,
+    );
+    expect(f).toContain("WS-0110\thold");
+    for (const l of f.split("\n").filter((l) => l.startsWith("WS-"))) {
+      expect(l).toMatch(/^WS-\d{4}\thold$/);
+    }
+
+    // parent: the epic's children only — 55 of them, paged like any list
+    const kids = text(
+      (await client.callTool({ name: "query", arguments: { parent: "WS-0059" } })) as never,
+    );
+    expect(kids).toContain("WS-0060");
+    expect(kids).toContain("rows 1-50 of 55 — page=2 for more");
+    expect(kids).not.toContain("WS-0001");
+    expect(kids).not.toContain("WS-0059 ");
+    const kids2 = text(
+      (await client.callTool({ name: "query", arguments: { parent: "WS-0059", page: 2 } })) as never,
+    );
+    expect(kids2).toContain("WS-0114");
+    expect(kids2).toContain("rows 51-55 of 55");
+
+    // an unknown field name is a usage error naming the set
+    const badFields = text(
+      (await client.callTool({ name: "query", arguments: { fields: "id,bogus" } })) as never,
+    );
+    expect(badFields).toContain("ERROR USAGE");
+  });
 });
 
 describe("archived dependencies stay visible to agents", () => {

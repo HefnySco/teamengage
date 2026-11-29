@@ -1,7 +1,7 @@
 import { daemonApi } from "../client.js";
 import { historyLine, type HistoryRow } from "../../core/index/history.js";
 import { heldDetailLines } from "../../daemon/sync/sync.js";
-import { READY_STATUS, DONE_STATUS } from "../pack.js";
+import { READY_STATUS, DONE_STATUS, PARENT_FIELD } from "../pack.js";
 
 /** Read commands (CL-0001): ls, show, graph, validate, status, inbox. */
 
@@ -20,10 +20,46 @@ interface ItemRow {
   id: string;
   status: string;
   title: string;
+  type?: string;
+  parent?: string;
+  domains?: string[];
+  tier?: string;
+  updated?: string;
   ready?: boolean;
   blocked?: boolean;
   claim?: { holder: string } | null;
 }
+
+/** TE-0357: the columns `te ls --fields` may print — the agent query's set. */
+const LS_FIELDS = ["id", "status", "type", "title", PARENT_FIELD, "domains", "tier", "updated"];
+const LS_PAGE = 50;
+
+/** A `ws:ID` parent ref and a bare id mean the same child link. */
+const refId = (ref?: string) =>
+  ref === undefined ? "" : (ref.includes(":") ? ref.slice(ref.lastIndexOf(":") + 1) : ref).toUpperCase();
+
+/** `label\tcount` rows, biggest first — `--count` prints these, no items. */
+const countLines = (label: string, values: string[]): string[] => {
+  const m = new Map<string, number>();
+  for (const v of values) m.set(v, (m.get(v) ?? 0) + 1);
+  const rows = [...m.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  return [`${label}\tcount`, ...rows.map(([k, n]) => `${k}\t${n}`)];
+};
+
+/** One field's value for a tab-separated `--fields` row. */
+const fieldValue = (i: ItemRow, f: string): string => {
+  switch (f) {
+    case "id": return i.id;
+    case "status": return i.status;
+    case "type": return i.type ?? "";
+    case "title": return i.title;
+    case PARENT_FIELD: return i.parent ?? "";
+    case "domains": return (i.domains ?? []).map((d) => `#${d}`).join(" ");
+    case "tier": return i.tier ?? "";
+    case "updated": return i.updated ?? "";
+    default: return "";
+  }
+};
 
 const row = (i: ItemRow) => {
   const flags = [i.claim ? `held:${i.claim.holder}` : "", i.blocked ? "blocked" : i.ready ? READY_STATUS : ""]
@@ -100,6 +136,22 @@ export async function lsCmd(args: string[], home?: string): Promise<number> {
   ]
     .filter(Boolean)
     .join("&");
+  // TE-0357: the agent query's inputs — --parent keeps an epic's children,
+  // --fields picks tab-separated columns, --count prints counts, --page pages
+  const parentArg = opt(args, "--parent");
+  const fieldsArg = opt(args, "--fields");
+  const fields = fieldsArg?.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean) ?? [];
+  const badField = fields.find((f) => !LS_FIELDS.includes(f));
+  if (fieldsArg !== undefined && (!fields.length || badField !== undefined)) {
+    process.stderr.write(`usage: --fields <${LS_FIELDS.join("|")}>[,…]\n`);
+    return 2;
+  }
+  const pageArg = opt(args, "--page");
+  const page = pageArg === undefined ? undefined : Number(pageArg);
+  if (page !== undefined && (!Number.isInteger(page) || page < 1)) {
+    process.stderr.write("usage: --page <N>\n");
+    return 2;
+  }
   const rows = (await daemonApi("GET", `/api/items${q ? `?${q}` : ""}`, undefined, home)) as ItemRow[];
   // row-level filters the daemon already returns on every item
   const heldBy = opt(args, "--held-by");
@@ -111,13 +163,33 @@ export async function lsCmd(args: string[], home?: string): Promise<number> {
     (i) =>
       (!flag(args, "--ready") || i.ready) &&
       (!flag(args, "--blocked") || i.blocked) &&
-      (!heldBy || Boolean(i.claim?.holder?.includes(heldBy))),
+      (!heldBy || Boolean(i.claim?.holder?.includes(heldBy))) &&
+      (parentArg === undefined || refId(i.parent) === refId(parentArg)),
   );
   if (flag(args, "--json")) {
     process.stdout.write(JSON.stringify(items, null, 2) + "\n");
     return 0;
   }
-  for (const i of items) process.stdout.write(row(i) + "\n");
+  if (flag(args, "--count")) {
+    const lines = countLines("status", items.map((i) => i.status));
+    if (opt(args, "--type") === undefined)
+      lines.push(...countLines("type", items.map((i) => i.type ?? "")));
+    for (const l of lines) process.stdout.write(l + "\n");
+    return 0;
+  }
+  const from = page === undefined ? 0 : (page - 1) * LS_PAGE;
+  const slice = page === undefined ? items : items.slice(from, from + LS_PAGE);
+  for (const i of slice)
+    process.stdout.write(
+      (fields.length ? fields.map((f) => fieldValue(i, f)).join("\t") : row(i)) + "\n",
+    );
+  if (page !== undefined) {
+    const a = slice.length ? from + 1 : 0;
+    const b = from + slice.length;
+    process.stdout.write(
+      `rows ${a}-${b} of ${items.length}${b < items.length ? ` — page=${page + 1} for more` : ""}\n`,
+    );
+  }
   return 0;
 }
 

@@ -61,6 +61,7 @@ import {
 import { claimToYaml } from "../../core/claims/claims.js";
 import { transition, type Action, type Actor, type Effect } from "../../core/state/machine.js";
 import { initialStatusOf, loadPack, typeSpec } from "../../core/pack/load.js";
+import { PACK } from "../../core/model/item.js";
 import {
   DEFAULT_TYPE,
   DISCUSSION_TYPE,
@@ -76,7 +77,6 @@ import {
   type SeqField,
   type UnblocksOn,
 } from "../pack.js";
-import { PACK } from "../../core/model/item.js";
 import { DecisionMeta, type Check, type Event, type ItemMeta, type Question, type Status, VerifyFile, type VerifyResult } from "../../core/model/index.js";
 import type { Claim } from "../../core/model/claim.js";
 import { ConflictError, ForbiddenError, InvalidTransitionError, NotFoundError, ValidationError } from "../../core/model/errors.js";
