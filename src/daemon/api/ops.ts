@@ -203,6 +203,32 @@ interface ChecksAndTouches {
 const checkFileCache = new Map<string, ChecksAndTouches>();
 
 /**
+ * The four `## Checks` rules (GL-0348 / TE-0342): a duplicate check name,
+ * a check with no run, a check with no repo, and a check naming a repo
+ * outside the item's Touches. One text for the validate findings and the
+ * propose/edit refusals — returns one message per fault.
+ */
+function checkFaults(checks: Check[], touches: Touch[]): string[] {
+  const repos = new Set(touches.map((t) => t.repo).filter(Boolean));
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const check of checks) {
+    if (seen.has(check.name)) out.push(`duplicate check name '${check.name}'`);
+    seen.add(check.name);
+    if (!check.run?.trim()) out.push(`check '${check.name}' has no run`);
+    if (!check.repo?.trim()) {
+      out.push(`check '${check.name}' has no repo`);
+    } else if (!repos.has(check.repo)) {
+      out.push(
+        `check '${check.name}' names repo '${check.repo}' outside Touches` +
+          (repos.size ? ` (${[...repos].join(", ")})` : " (Touches has no repos)"),
+      );
+    }
+  }
+  return out;
+}
+
+/**
  * The loaded pack — the observed-value declarations (the verify result,
  * holder liveness) and their max_age (TE-0311 / K3). Same convention as
  * src/core/state/machine.ts: read once at module load.
@@ -1781,26 +1807,7 @@ export class WorkspaceOps {
     const id = it.meta.id;
     const f = (message: string): Finding => ({ severity: "error", kind: "check", item: id, path: it.path, message });
     if (c.error) return [f(`${id}: ${c.error}`)];
-    if (!c.checks.length) return [];
-    const out: Finding[] = [];
-    const repos = new Set(c.touches.map((t) => t.repo).filter(Boolean));
-    const seen = new Set<string>();
-    for (const check of c.checks) {
-      if (seen.has(check.name)) out.push(f(`${id}: duplicate check name '${check.name}'`));
-      seen.add(check.name);
-      if (!check.run?.trim()) out.push(f(`${id}: check '${check.name}' has no run`));
-      if (!check.repo?.trim()) {
-        out.push(f(`${id}: check '${check.name}' has no repo`));
-      } else if (!repos.has(check.repo)) {
-        out.push(
-          f(
-            `${id}: check '${check.name}' names repo '${check.repo}' outside Touches` +
-              (repos.size ? ` (${[...repos].join(", ")})` : " (Touches has no repos)"),
-          ),
-        );
-      }
-    }
-    return out;
+    return checkFaults(c.checks, c.touches).map((m) => f(`${id}: ${m}`));
   }
 
   // ---- agent writes -----------------------------------------------------
@@ -3040,6 +3047,16 @@ export class WorkspaceOps {
         }
         const only = srcProjects.size === 1 ? [...srcProjects][0] : "";
         if (only) project = only;
+      }
+      // TE-0342: the same four ## Checks rules findings() reports — a bad
+      // check is refused before the item exists, not after. Only the types
+      // whose file renders ## Checks are checked; a feature's work-order
+      // fields (checks included) are refused by the store with its own error.
+      if (!["idea", "discussion", "feature"].includes(d.type ?? "task")) {
+        const touches = parseTouches(`touches: ${(d.touches ?? []).join("; ")}`);
+        for (const fault of checkFaults(d.checks ?? [], touches)) {
+          throw new ValidationError(`propose item ${i} '${d.title}': ${fault}`);
+        }
       }
       return { ...d, project, domains };
     });
@@ -4588,7 +4605,7 @@ export class WorkspaceOps {
       checks?: Check[] | null;
     },
   ) {
-    this.item(id);
+    const existing = this.item(id);
     if (actor !== "human" && actor.tier === "light") {
       throw new ForbiddenError("edit needs a standard- or heavy-tier session (planner), not light");
     }
@@ -4611,6 +4628,20 @@ export class WorkspaceOps {
     if (change.relates) this.assertRefs(id, change.relates);
     if (change.found_by) this.assertFoundBy(id, change.found_by);
     for (const t of change.targets ?? []) parseTargetRef(t); // throws on a bad ref
+    // TE-0342: a checks or touches change is checked against the item's
+    // resulting checks+touches — the same rules propose enforces, so a
+    // fault never lands only to be reported by validate later
+    if (change.checks !== undefined || change.touches !== undefined) {
+      const checks =
+        change.checks === undefined ? (await this.checksOf(existing)).checks : (change.checks ?? []);
+      const touches =
+        change.touches === undefined
+          ? await this.touchesOf(existing)
+          : parseTouches(`touches: ${change.touches.join("; ")}`);
+      for (const fault of checkFaults(checks, touches)) {
+        throw new ValidationError(`edit ${id}: ${fault}`);
+      }
+    }
     return this.store.editDraft(id, change, this.actorFor(actor));
   }
 

@@ -1520,3 +1520,125 @@ describe("attach in overlay mode", () => {
     expect(existsSync(dest)).toBe(true);
   });
 });
+
+describe("propose/edit refuse a bad ## Checks entry (TE-0342)", () => {
+  const human = { kind: "human" as const, session: "human", machine: "test" };
+  const agent = async (path: string, body: unknown, token: string) => {
+    const r = await fetch(`${daemon.url}${path}`, {
+      method: "POST",
+      headers: { [SESSION_HEADER]: token },
+      body: JSON.stringify(body),
+    });
+    return { status: r.status, text: await r.text() };
+  };
+  const hello = async (name: string, tier?: string) => {
+    const r = await fetch(`${daemon.url}/agent/hello`, {
+      method: "POST",
+      body: JSON.stringify({ agent: name, ...(tier ? { tier } : {}) }),
+    });
+    return /^token (\S+)/.exec(await r.text())![1];
+  };
+  const base = { type: "task", project: "global", domains: ["meta"], touches: ["engine: src/**"] };
+
+  it("propose refuses each of the four check faults; a repo fault lists the permitted repos", async () => {
+    const token = await hello("check-planner", "standard");
+    const before = store().idx.items.size;
+    const cases: Array<[string, unknown[], string]> = [
+      ["outside", [{ name: "c", repo: "other", run: "true" }], "names repo 'other' outside Touches"],
+      [
+        "duplicate",
+        [
+          { name: "a", repo: "engine", run: "true" },
+          { name: "a", repo: "engine", run: "true" },
+        ],
+        "duplicate check name 'a'",
+      ],
+      ["no run", [{ name: "c", repo: "engine" }], "check 'c' has no run"],
+      ["no repo", [{ name: "c", run: "true" }], "check 'c' has no repo"],
+    ];
+    for (const [label, checks, fault] of cases) {
+      const r = await agent("/agent/propose", { items: [{ ...base, title: `bad checks ${label}`, checks }] }, token);
+      expect(r.status, label).toBe(400);
+      expect(r.text, label).toContain("ERROR VALIDATION");
+      expect(r.text, label).toContain(fault);
+    }
+    // the repo fault names the repos the touches allow
+    const r = await agent(
+      "/agent/propose",
+      { items: [{ ...base, title: "bad checks repo", checks: [{ name: "c", repo: "other", run: "true" }] }] },
+      token,
+    );
+    expect(r.text).toContain("engine");
+    // nothing was created
+    expect(store().idx.items.size).toBe(before);
+  });
+
+  it("propose with correct checks is unchanged — the file gets ## Checks", async () => {
+    const token = await hello("check-planner-2", "standard");
+    const r = await agent(
+      "/agent/propose",
+      {
+        items: [
+          {
+            ...base,
+            title: "good checks",
+            checks: [{ name: "unit", repo: "engine", run: "npm test", timeout: 60 }],
+          },
+        ],
+      },
+      token,
+    );
+    expect(r.status).toBe(200);
+    expect(r.text).toContain("proposed");
+    const id = /proposed (\S+)/.exec(r.text)![1];
+    const it = store().idx.get(id)!;
+    const text = readFileSync(join(root, it.meta.source!), "utf8");
+    expect(text).toContain("## Checks");
+    expect(text).toContain("- name: unit");
+  });
+
+  it("edit refuses the same faults on a draft and accepts the fix", async () => {
+    const { ids } = await store().createItems(
+      [{ type: "task", title: "Editable checks", project: "global", touches: ["engine: src/**"], domains: ["meta"] }],
+      human,
+    );
+    const [id] = ids;
+    const token = await hello("check-editor", "standard");
+
+    // a repo outside Touches — the error names the check, the fault and the permitted repo
+    const bad = await agent(
+      `/agent/edit/${id}`,
+      { reason: "add checks", checks: [{ name: "c", repo: "other", run: "true" }] },
+      token,
+    );
+    expect(bad.status).toBe(400);
+    expect(bad.text).toContain("names repo 'other' outside Touches");
+    expect(bad.text).toContain("engine");
+
+    // the other faults refuse the same way
+    const noRun = await agent(
+      `/agent/edit/${id}`,
+      { reason: "add checks", checks: [{ name: "c", repo: "engine" }] },
+      token,
+    );
+    expect(noRun.status).toBe(400);
+    expect(noRun.text).toContain("check 'c' has no run");
+
+    // a good set lands
+    const good = await agent(
+      `/agent/edit/${id}`,
+      { reason: "add checks", checks: [{ name: "unit", repo: "engine", run: "npm test" }] },
+      token,
+    );
+    expect(good.status).toBe(200);
+
+    // a touches change that would strand the check's repo refuses too
+    const stranded = await agent(`/agent/edit/${id}`, { reason: "rescope", touches: ["de_comm: src/**"] }, token);
+    expect(stranded.status).toBe(400);
+    expect(stranded.text).toContain("outside Touches");
+
+    // clearing the checks is always allowed
+    const cleared = await agent(`/agent/edit/${id}`, { reason: "drop checks", checks: [] }, token);
+    expect(cleared.status).toBe(200);
+  });
+});

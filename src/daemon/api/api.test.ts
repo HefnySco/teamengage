@@ -2803,18 +2803,19 @@ describe("feature item and feature page (GL-0331)", () => {
 });
 
 describe("## Checks (GL-0348)", () => {
-  it("propose writes the section, brief lists the checks, validate reports bad ones", async () => {
+  it("checks land in the file, brief lists them, validate reports bad ones", async () => {
     const { WorkspaceOps } = await import("./ops.js");
     const wsr = ctx.workspaces.get("ws")!;
     const ops = new WorkspaceOps(wsr, ctx.sessions);
     const human = { kind: "human" as const, session: "human", machine: "test" };
-    const { ids } = await ops.propose(
+    // TE-0342: propose refuses a check that would fault — the bad set lands
+    // through the store directly now, like a hand-edited file does
+    const { ids } = await wsr.store.createItems(
       [
         {
           type: "task",
           title: "Checks feature",
           domains: ["teamengage"],
-          touches: ["self: src/a.ts"],
           checks: [
             { name: "good", repo: "self", run: "npm test", timeout: 60, expect_exit: 0 },
             { name: "no-run", repo: "self" },
@@ -2823,7 +2824,7 @@ describe("## Checks (GL-0348)", () => {
           ],
         },
       ],
-      "human",
+      human,
     );
     const [id] = ids;
 
