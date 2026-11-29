@@ -25,6 +25,28 @@ import { historyLine } from "../../core/index/history.js";
 import { agentGuideSections } from "../../agent/http.js";
 import { readDaemonInfo } from "../../daemon/server/server.js";
 import { relationContextLines, contextEnvFor } from "../../core/pack/context.js";
+import { PACK } from "../../core/model/item.js";
+import {
+  DRAFT_STATUS,
+  READY_STATUS,
+  REVIEW_STATUS,
+  DONE_STATUS,
+  DISCUSSION_TYPE,
+  IDEA_TYPE,
+  DEPENDS_FIELD,
+  RELATES_FIELD,
+  FOUND_BY_FIELD,
+  HANDOFF_ACTION,
+  HANDOFF_HEADING,
+  HANDOFF_SECTION,
+  REVIEW_ACTION,
+  REVIEW_SECTION,
+  isSourceType,
+  isTerminal,
+  isContainerType,
+  enumOf,
+  packValues,
+} from "../pack.js";
 
 /**
  * Read tools (DESIGN §7): hello, next, brief, query, graph.
@@ -58,19 +80,19 @@ export function sessionLine(session: Session, binding: AgentBinding): string {
 
 /** One line every session sees, whatever its instruction files say. */
 export const HELLO_RULES =
-  "rules: claim before code · new tasks only via propose · never edit te: lines or .teamengage/, never move files to done/ · task-file edits additive + log · never push · scope is the human's — wider work → propose a dependent task (or edit, once the human moved it to draft) · stale or wrong task → flag_drop, the human decides · ask, don't guess · review only others' submissions, never your own · all text for the human in STE (ASD-STE100)";
+  `rules: claim before code · new tasks only via propose · never edit te: lines or .teamengage/, never move files to done/ · task-file edits additive + log · never push · scope is the human's — wider work → propose a dependent task (or edit, once the human moved it to ${DRAFT_STATUS}) · stale or wrong task → flag_drop, the human decides · ask, don't guess · review only others' submissions, never your own · all text for the human in STE (ASD-STE100)`;
 
 /** Extra line under `autonomy: solo` (one human / small team). */
 export const SOLO_RULES =
-  "autonomy: solo — a follow-up you propose with depends_on an existing task lands ready (no approve wait); a bug whose found_by names an existing item lands ready too (reference only — no ordering); an ok peer review is auto-accepted after a delay unless the human acts (a reviewer's needs_human flag keeps it the human's call); key tasks, drop/delete and pushing stay the human's";
+  `autonomy: solo — a follow-up you propose with ${DEPENDS_FIELD} an existing task lands ${READY_STATUS} (no approve wait); a bug whose ${FOUND_BY_FIELD} names an existing item lands ${READY_STATUS} too (reference only — no ordering); an ok peer review is auto-accepted after a delay unless the human acts (a reviewer's needs_human flag keeps it the human's call); key tasks, drop/delete and pushing stay the human's`;
 
 /** Session roles: what a session declares at hello, and what `next` picks. */
 export const ROLE_RULES =
-  "role: declare yours at hello (planner|coder|reviewer|ops) — next then picks for it: reviewer → in_review items you did not submit, planner → ready sources nothing references yet + light-authored drafts to vet, coder/ops → ready items; no role → next as usual";
+  `role: declare yours at hello (${(PACK.capabilities ?? []).join("|")}) — next then picks for it: reviewer → ${REVIEW_STATUS} items you did not submit, planner → ${READY_STATUS} sources nothing references yet + light-authored ${DRAFT_STATUS}s to vet, coder/ops → ${READY_STATUS} items; no role → next as usual`;
 
 /** Model tiers: what a session declares at hello, and what it may then do. */
 export const TIER_RULES =
-  "tiers: declare yours at hello (light|standard|heavy) · you can't claim an item above your tier · stuck (same error twice, no progress)? STOP and handoff with problem/tried/state/next — a fresh session continues from your note · every issues verdict or handoff is an attempt; after escalate_after attempts the item's tier goes up, at max_attempts it waits for the human";
+  `tiers: declare yours at hello (${(PACK.fields["tier"]?.values ?? []).join("|")}) · you can't claim an item above your tier · stuck (same error twice, no progress)? STOP and ${HANDOFF_ACTION} with problem/tried/state/next — a fresh session continues from your note · every issues verdict or ${HANDOFF_ACTION} is an attempt; after escalate_after attempts the item's tier goes up, at max_attempts it waits for the human`;
 
 /**
  * TE-0355: the two writing layers — one rule the te-* skills name instead
@@ -106,7 +128,7 @@ export const ROLE_HELLO_RULES: Record<"planner" | "coder" | "reviewer" | "ops", 
   planner:
     "role planner: new tasks only via propose · write task text in STE · a stale or wrong task → flag_drop, the human decides",
   coder:
-    "role coder: claim before code · stay inside the task's Touches · never push · stuck twice? handoff — a fresh session continues",
+    `role coder: claim before code · stay inside the task's Touches · never push · stuck twice? ${HANDOFF_ACTION} — a fresh session continues`,
   reviewer:
     "role reviewer: review only submissions that are not yours · verdict ok or issues with findings · accept and reject stay the human's",
   ops: "role ops: read the machine's record before you act on it · run the steps with te ops exec · gate steps are human-only",
@@ -203,17 +225,17 @@ export async function briefReply(
         `walkthrough:\n${foldRecordBlock(b.submission.walkthrough, "walkthrough", it.meta.id).join("\n")}`,
       ]);
     if (b.submission.latest_review)
-      push("review", [
-        `latest review:\n${foldRecordBlock(b.submission.latest_review, "review", it.meta.id).join("\n")}`,
+      push(REVIEW_SECTION, [
+        `latest review:\n${foldRecordBlock(b.submission.latest_review, REVIEW_SECTION, it.meta.id).join("\n")}`,
       ]);
   }
-  if (it.meta.type === "epic" && it.plan_state) {
+  if (isContainerType(it.meta.type) && it.plan_state) {
     push("plan", [
       `plan: ${it.plan_state} ${it.plan_progress?.done ?? 0}/${it.plan_progress?.total ?? 0} — epics are plans; work their children, not this item`,
     ]);
   }
   // TE-0316: an epic's children by id, status and title — not their text
-  if (it.meta.type === "epic" && it.children.length) {
+  if (isContainerType(it.meta.type) && it.children.length) {
     const clines = ["children:"];
     for (const cid of [...it.children].sort()) {
       const c = ops.index.items.get(cid);
@@ -221,12 +243,12 @@ export async function briefReply(
     }
     push("children", clines);
   }
-  if (it.meta.type === "idea") {
-    push("idea", [
+  if (it.meta.type === IDEA_TYPE) {
+    push(IDEA_TYPE, [
       `idea: a source document — plan from it (propose items with relates: ["${it.meta.id}"]); it is never claimed`,
     ]);
   }
-  if (it.meta.type === "discussion") {
+  if (it.meta.type === DISCUSSION_TYPE) {
     const dlines = [
       `discussion: a saved chat — a source document; plan from it (propose items with relates: ["${it.meta.id}"]); discussions are never claimed`,
     ];
@@ -238,7 +260,7 @@ export async function briefReply(
     } catch {
       dlines.push("transcript: none saved yet");
     }
-    push("discussion", dlines);
+    push(DISCUSSION_TYPE, dlines);
   }
   const tierLines: string[] = [];
   if (it.meta.tier || it.meta.attempts) {
@@ -246,10 +268,10 @@ export async function briefReply(
   }
   if (it.meta.authored_tier) tierLines.push(`authored by a ${it.meta.authored_tier}-tier session${it.meta.vetted_by ? ` · vetted by ${it.meta.vetted_by}` : " · not vetted yet"}`);
   push("tier", tierLines);
-  const handoff = sec("Handoff");
+  const handoff = sec(HANDOFF_HEADING);
   if (handoff)
-    push("handoff", [
-      `handoff notes:\n${foldRecordBlock(handoff, "handoff", it.meta.id).join("\n")}`,
+    push(HANDOFF_SECTION, [
+      `handoff notes:\n${foldRecordBlock(handoff, HANDOFF_SECTION, it.meta.id).join("\n")}`,
     ]);
   if (it.meta.domains.length)
     push("domains", [`domains: ${it.meta.domains.map((d) => `#${d}`).join(" ")}`]);
@@ -295,7 +317,7 @@ export async function briefReply(
   const depLines: string[] = [];
   for (const d of b.deps) {
     depLines.push(
-      `dep ${d.ref} ${d.status}${d.key && !["done", "dropped"].includes(d.status) ? " [key task — wait for its acceptance]" : ""}${d.pending ? " (not accepted yet — build on it, but it may still change)" : ""}${d.archived ? " [archived]" : ""}${d.outcome ? ` — ${d.outcome}` : ""}`,
+      `dep ${d.ref} ${d.status}${d.key && !isTerminal(d.status) ? " [key task — wait for its acceptance]" : ""}${d.pending ? " (not accepted yet — build on it, but it may still change)" : ""}${d.archived ? " [archived]" : ""}${d.outcome ? ` — ${d.outcome}` : ""}`,
     );
     for (const p of d.provides ?? []) depLines.push(`  provides: ${p}`);
   }
@@ -313,7 +335,7 @@ export async function briefReply(
     ),
   });
   blocks.push({
-    name: "relates",
+    name: RELATES_FIELD,
     count: b.relates.length,
     lines: b.relates.flatMap((r) => [
       `relates ${r.ref} ${r.status}`,
@@ -323,7 +345,7 @@ export async function briefReply(
     ]),
   });
   blocks.push({
-    name: "found_by",
+    name: FOUND_BY_FIELD,
     count: b.found_by.length,
     lines: b.found_by.map((r) => `found by ${r.ref} ${r.status}`),
   });
@@ -395,7 +417,7 @@ export async function briefReply(
     count: b.history_total ?? 0,
     lines: histRows.length
       ? [
-          `history (done items on the same paths — \`history <path>\` for all ${b.history_total}):`,
+          `history (${DONE_STATUS} items on the same paths — \`history <path>\` for all ${b.history_total}):`,
           ...histShown.map((r) => `  ${historyLine(r)}`),
         ]
       : [],
@@ -440,6 +462,8 @@ export async function briefReplyLines(
 }
 
 export function registerReadTools(server: McpServer, binding: AgentBinding, ctx: DaemonCtx): void {
+  // TE-0392 / K6: the enum lists come off the loaded packs, once per registration
+  const values = packValues(ctx);
   server.registerTool(
     "hello",
     {
@@ -451,8 +475,8 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
       inputSchema: {
         agent: z.string(),
         workspace: z.string().optional(),
-        tier: z.enum(["light", "standard", "heavy"]).optional(),
-        role: z.enum(["planner", "coder", "reviewer", "ops"]).optional(),
+        tier: enumOf(values.tiers).optional(),
+        role: enumOf(values.roles).optional(),
         model: z.string().optional(),
         label: z.string().optional(),
         dispatch: z.boolean().optional(),
@@ -498,9 +522,9 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
         }
         if (session.role === "planner") {
           const vet = [...ops.index.items.values()].filter(
-            (i) => i.meta.status === "draft" && i.meta.authored_tier === "light" && !i.meta.vetted_by && !i.meta.archived,
+            (i) => i.meta.status === DRAFT_STATUS && i.meta.authored_tier === "light" && !i.meta.vetted_by && !i.meta.archived,
           );
-          if (vet.length) lines.push(`to vet (light-authored drafts): ${vet.map((i) => i.meta.id).join(", ")}`);
+          if (vet.length) lines.push(`to vet (light-authored ${DRAFT_STATUS}s): ${vet.map((i) => i.meta.id).join(", ")}`);
         }
         if (firstHello) lines.push(RULES_POINTER);
         return okText(lines.join("\n"));
@@ -514,7 +538,7 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
     "next",
     {
       description:
-        'Alias for start {pick:true} (one version): ready, unclaimed items whose targets are ' +
+        `Alias for start {pick:true} (one version): ${READY_STATUS}, unclaimed items whose targets are ` +
         "free, best first. domain: only items tagged with it.",
       inputSchema: { limit: z.number().int().min(1).max(20).optional(), domain: z.string().optional() },
     },
@@ -531,7 +555,7 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
             lines.push(`  ${p.meta.id} "${p.meta.title}" — ${p.meta.question!.text}`);
           }
         }
-        if (!lines.length) return okText("nothing ready");
+        if (!lines.length) return okText(`nothing ${READY_STATUS}`);
         return okText(lines.join("\n"));
       } catch (e) {
         return errFrom(e);
@@ -788,7 +812,7 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
     {
       description:
         "Your role's queue: the counts, the top 5 ids the pool would hand you, the next call.",
-      inputSchema: { role: z.enum(["planner", "coder", "reviewer", "ops"]).optional() },
+      inputSchema: { role: enumOf(values.roles).optional() },
     },
     ({ role }) => {
       try {
@@ -804,22 +828,23 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
         const lines = [`overview ${eff_role ?? "any"} — ${ops.wsr.ws.name}`];
         if (eff_role === "reviewer") {
           const count = (t?: string) => pool.filter((i) => (i.meta.tier ?? "any") === t).length;
+          const tiered = values.tiers.map((t) => `${t} ${count(t)}`).join(", ");
           lines.push(
-            `reviewable: ${pool.length} (light ${count("light")}, standard ${count("standard")}, heavy ${count("heavy")}, untiered ${count("any")})`,
+            `reviewable: ${pool.length} (${tiered}, untiered ${count("any")})`,
           );
         } else if (eff_role === "planner") {
-          const sources = pool.filter((i) => i.meta.type === "idea" || i.meta.type === "discussion").length;
-          lines.push(`to plan: ${sources} source(s) + ${pool.length - sources} draft(s) to vet`);
+          const sources = pool.filter((i) => isSourceType(i.meta.type)).length;
+          lines.push(`to plan: ${sources} source(s) + ${pool.length - sources} ${DRAFT_STATUS}(s) to vet`);
         } else {
-          lines.push(`claimable: ${pool.length} ready item(s)${sess?.tier ? ` for tier ${sess.tier}` : ""}`);
+          lines.push(`claimable: ${pool.length} ${READY_STATUS} item(s)${sess?.tier ? ` for tier ${sess.tier}` : ""}`);
         }
         lines.push(`top: ${top.join(", ") || "-"}`);
         lines.push(
           `next: next — then ${
             eff_role === "reviewer"
-              ? "brief <id>, review <id> {verdict:ok|issues, summary}"
+              ? `brief <id>, ${REVIEW_ACTION} <id> {verdict:ok|issues, summary}`
               : eff_role === "planner"
-                ? "brief <id>; vet a draft or propose"
+                ? `brief <id>; vet a ${DRAFT_STATUS} or propose`
                 : eff_role === "ops"
                   ? "claim <id>, or ops <playbook>"
                   : "brief <id>, claim <id>"

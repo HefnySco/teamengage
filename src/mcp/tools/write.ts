@@ -5,8 +5,30 @@ import type { AgentBinding } from "../server/mcp.js";
 import type { WorkspaceOps } from "../../daemon/api/ops.js";
 import { okText, errText, errFrom, foldRecordBlock, type ToolResult } from "../format.js";
 import { opsFor, needSession, isToolResult, sessionLine, briefReply } from "./read.js";
-import { SubmitCost } from "../../core/model/item.js";
+import { SubmitCost, ReviewFinding } from "../../core/model/item.js";
 import { relationContextLines, contextEnvFor } from "../../core/pack/context.js";
+import {
+  DRAFT_STATUS,
+  READY_STATUS,
+  PROGRESS_STATUS,
+  REVIEW_STATUS,
+  HOLD_STATUS,
+  IDEA_TYPE,
+  DISCUSSION_TYPE,
+  CONTAINER_TYPE,
+  DEPENDS_FIELD,
+  PARENT_FIELD,
+  RELATES_FIELD,
+  FOUND_BY_FIELD,
+  FEATURE_FIELD,
+  REVIEW_ACTION,
+  HANDOFF_ACTION,
+  REVIEW_SECTION,
+  HANDOFF_SECTION,
+  FINDING_STATE,
+  enumOf,
+  packValues,
+} from "../pack.js";
 
 /**
  * Write tools (DESIGN §7): claim, release, withdraw, log, ask, submit, review, bounce,
@@ -43,11 +65,7 @@ const askHuman = z.object({
   options: z.array(z.string()).optional(),
 });
 
-const reviewFinding = z.object({
-  text: z.string().min(1),
-  where: z.string().optional(),
-  severity: z.enum(["must", "should"]),
-});
+const reviewFinding = ReviewFinding.pick({ text: true, where: true, severity: true });
 
 /** A machine check of a `## Checks` section (GL-0348). */
 const checkInput = z.object({
@@ -108,6 +126,8 @@ export function registerWriteTools(
   binding: AgentBinding,
   ctx: DaemonCtx,
 ): void {
+  // TE-0392 / K6: the enum lists come off the loaded packs, once per registration
+  const values = packValues(ctx);
   const ops = (): WorkspaceOps | ToolResult => opsFor(binding, ctx);
   const session = () => needSession(binding);
 
@@ -115,9 +135,9 @@ export function registerWriteTools(
     "claim",
     {
       description:
-        'Alias for start {item:"<id>"} (one version): take an item — writes the claim file, ' +
-        "locks targets, sets up worktrees/snapshots. Also takes over an in_review item with " +
-        "an 'issues' verdict, or an in_progress item with a dead holder — same machine only.",
+        `Alias for start {item:"<id>"} (one version): take an item — writes the claim file, ` +
+        `locks targets, sets up worktrees/snapshots. Also takes over an ${REVIEW_STATUS} item with ` +
+        `an 'issues' verdict, or an ${PROGRESS_STATUS} item with a dead holder — same machine only.`,
       inputSchema: { id: z.string() },
     },
     async ({ id }) => {
@@ -143,8 +163,8 @@ export function registerWriteTools(
       inputSchema: {
         agent: z.string().optional(),
         workspace: z.string().optional(),
-        tier: z.enum(["light", "standard", "heavy"]).optional(),
-        role: z.enum(["planner", "coder", "reviewer", "ops"]).optional(),
+        tier: enumOf(values.tiers).optional(),
+        role: enumOf(values.roles).optional(),
         model: z.string().optional(),
         label: z.string().optional(),
         dispatch: z.boolean().optional(),
@@ -174,7 +194,7 @@ export function registerWriteTools(
         if (!id) {
           if (!pick) return errText("USAGE", "start needs item or pick");
           const first = o.next(1, undefined, s)[0];
-          if (!first) return okText([...lines, "nothing ready"].join("\n"));
+          if (!first) return okText([...lines, `nothing ${READY_STATUS}`].join("\n"));
           id = first.meta.id;
         }
         const before = o.index.get(id);
@@ -185,8 +205,8 @@ export function registerWriteTools(
         const lead =
           adopted.includes(id) ||
           held ||
-          before?.meta.status === "in_review" ||
-          before?.meta.status === "in_progress";
+          before?.meta.status === REVIEW_STATUS ||
+          before?.meta.status === PROGRESS_STATUS;
         if (s.role !== "reviewer") {
           try {
             if (held) {
@@ -211,7 +231,7 @@ export function registerWriteTools(
         if (lead) {
           for (const section of b.item.sections) {
             const slug = section.heading.trim().toLowerCase();
-            if (slug !== "handoff" && slug !== "review") continue;
+            if (slug !== HANDOFF_SECTION && slug !== REVIEW_SECTION) continue;
             const body = section.body.trim();
             if (body) lines.push(`${slug}:\n${foldRecordBlock(body, slug, id).join("\n")}`);
           }
@@ -237,8 +257,8 @@ export function registerWriteTools(
     "release",
     {
       description:
-        "Give back an item you hold — in_review pulls your submission back to in_progress, " +
-        "else the claim releases → ready. Work kept.",
+        `Give back an item you hold — ${REVIEW_STATUS} pulls your submission back to ${PROGRESS_STATUS}, ` +
+        `else the claim releases → ${READY_STATUS}. Work kept.`,
       inputSchema: { id: z.string(), note: z.string().optional() },
     },
     async ({ id, note }) => {
@@ -248,12 +268,12 @@ export function registerWriteTools(
         const o = ops();
         if (isToolResult(o)) return o;
         // TE-0352: withdraw folded in — the item status selects the behaviour
-        if (o.index.get(id)?.meta.status === "in_review") {
+        if (o.index.get(id)?.meta.status === REVIEW_STATUS) {
           await o.withdraw(id, s);
-          return okText(`withdrew ${id} → in_progress`);
+          return okText(`withdrew ${id} → ${PROGRESS_STATUS}`);
         }
         await o.release(id, s, note);
-        return okText(`released ${id} → ready`);
+        return okText(`released ${id} → ${READY_STATUS}`);
       } catch (e) {
         return errFrom(e);
       }
@@ -265,7 +285,7 @@ export function registerWriteTools(
     {
       description:
         "Alias for release (one version): pull your own submission back to keep working — " +
-        "in_review → in_progress, claim and worktree kept.",
+        `${REVIEW_STATUS} → ${PROGRESS_STATUS}, claim and worktree kept.`,
       inputSchema: { id: z.string() },
     },
     async ({ id }) => {
@@ -275,7 +295,7 @@ export function registerWriteTools(
         const o = ops();
         if (isToolResult(o)) return o;
         await o.withdraw(id, s);
-        return okText(`withdrew ${id} → in_progress`);
+        return okText(`withdrew ${id} → ${PROGRESS_STATUS}`);
       } catch (e) {
         return errFrom(e);
       }
@@ -439,8 +459,8 @@ export function registerWriteTools(
     "ask",
     {
       description:
-        "Record a question → the item waits for the human. to=\"peer\" asks another agent first " +
-        "— item stays in_progress; unanswered reaches the human. ≤40 words.",
+        `Record a question → the item waits for the human. to="peer" asks another agent first ` +
+        `— item stays ${PROGRESS_STATUS}; unanswered reaches the human. ≤40 words.`,
       inputSchema: {
         id: z.string(),
         question: z.string(),
@@ -607,7 +627,7 @@ export function registerWriteTools(
     "submit",
     {
       description:
-        "Hand work to the human with evidence → in_review. summary = a short plain line. " +
+        `Hand work to the human with evidence → ${REVIEW_STATUS}. summary = a short plain line. ` +
         "finding_states answers each review finding — an unanswered `must` refuses. " +
         "extra_touches (+reason) = ≤2 files outside Touches.",
       inputSchema: {
@@ -628,7 +648,7 @@ export function registerWriteTools(
           .array(
             z.object({
               finding: z.number().int().min(1),
-              state: z.enum(["done", "skipped"]),
+              state: FINDING_STATE,
               reason: z.string().optional(),
             }),
           )
@@ -642,7 +662,7 @@ export function registerWriteTools(
         const o = ops();
         if (isToolResult(o)) return o;
         const r = await o.submit(id, s, { commits, tests, summary, notes, what, how, walkthrough, cost, provides, extra_touches, extra_touches_reason, unverified_reason, finding_states });
-        const lines = [`in_review ${id}` + warnLines(r)];
+        const lines = [`${REVIEW_STATUS} ${id}` + warnLines(r)];
         // TE-0198: a task that needed retries taught something — ask the
         // agent to leave it behind. Advisory only, the submit stands.
         const attempts = o.index.get(id)?.meta.attempts ?? 0;
@@ -659,10 +679,10 @@ export function registerWriteTools(
   );
 
   server.registerTool(
-    "review",
+    REVIEW_ACTION,
     {
       description:
-        "Peer-review another session's submission — never your own (query status=in_review). " +
+        `Peer-review another session's submission — never your own (query status=${REVIEW_STATUS}). ` +
         "verdict ok|issues + summary (STE). findings = {text, where?, must|should}; `must` " +
         "blocks resubmit. issues|needs_human needs ask_human {problem, recommendation, " +
         "options}. answers: [{source,answer}] per inherited review_question.",
@@ -686,12 +706,12 @@ export function registerWriteTools(
         if (isToolResult(o)) return o;
         const r = await o.review(id, s, verdict, note, summary, needs_human, report, findings, ask_human, answers);
         const where =
-          r.meta.status === "in_progress"
+          r.meta.status === PROGRESS_STATUS
             ? " — sent back to the holder, claim kept"
-            : r.meta.status === "ready"
-              ? " — holder can't act here, claim released → ready"
-              : r.meta.status === "hold"
-                ? " — out of attempts, on hold for the human"
+            : r.meta.status === READY_STATUS
+              ? ` — holder can't act here, claim released → ${READY_STATUS}`
+              : r.meta.status === HOLD_STATUS
+                ? ` — out of attempts, on ${HOLD_STATUS} for the human`
                 : "";
         return okText(
           `reviewed ${id}: ${verdict}${needs_human ? " (needs the human's call — never auto-accepted)" : ""}${where}` +
@@ -727,10 +747,10 @@ export function registerWriteTools(
         const r = await o.bounce(id, s, reason, summary, findings, ask_human, answers);
         const m = r.meta;
         const where =
-          m.status === "in_progress"
-            ? "in_progress (holder fixes and resubmits)"
-            : m.status === "ready"
-              ? `ready — claim released${m.tier ? ` (tier ${m.tier})` : ""}`
+          m.status === PROGRESS_STATUS
+            ? `${PROGRESS_STATUS} (holder fixes and resubmits)`
+            : m.status === READY_STATUS
+              ? `${READY_STATUS} — claim released${m.tier ? ` (tier ${m.tier})` : ""}`
               : `${m.status} — out of attempts, the human decides`;
         return okText(`bounced ${id} → ${where} (attempt ${m.attempts ?? 0})`);
       } catch (e) {
@@ -740,12 +760,12 @@ export function registerWriteTools(
   );
 
   server.registerTool(
-    "handoff",
+    HANDOFF_ACTION,
     {
       description:
         "Holder only, when stuck (same error twice, no progress): STOP, hand the item to a " +
-        "fresh session. problem = exact error; tried = attempts + why; state, next = where work " +
-        "stands and the next step. Claim released, branch kept → ready.",
+        `fresh session. problem = exact error; tried = attempts + why; state, next = where work ` +
+        `stands and the next step. Claim released, branch kept → ${READY_STATUS}.`,
       inputSchema: {
         id: z.string(),
         problem: z.string(),
@@ -775,8 +795,8 @@ export function registerWriteTools(
     "rescope",
     {
       description:
-        "Alias for edit (one version): change a DRAFT's scope — only after the human moved it " +
-        "back to draft. touches replaces the **Touches:** line (list old and new); " +
+        `Alias for edit (one version): change a ${DRAFT_STATUS.toUpperCase()}'s scope — only after the human moved it ` +
+        `back to ${DRAFT_STATUS}. touches replaces the **Touches:** line (list old and new); ` +
         "add_acceptance appends checklist items; reason required. Planner tiers only.",
       inputSchema: {
         id: z.string(),
@@ -792,7 +812,7 @@ export function registerWriteTools(
         const o = ops();
         if (isToolResult(o)) return o;
         const r = await o.rescope(id, s, { touches, addAcceptance: add_acceptance, reason });
-        return okText(`rescoped ${id} → ${r.path} (still draft — the human approves)`);
+        return okText(`rescoped ${id} → ${r.path} (still ${DRAFT_STATUS} — the human approves)`);
       } catch (e) {
         return errFrom(e);
       }
@@ -804,7 +824,7 @@ export function registerWriteTools(
     {
       description:
         "Ask the human to drop a stale, superseded, duplicated or wrong task — human decides. " +
-        "Stuck claim → handoff.",
+        `Stuck claim → ${HANDOFF_ACTION}.`,
       inputSchema: { id: z.string(), reason: z.string() },
     },
     async ({ id, reason }) => {
@@ -849,10 +869,10 @@ export function registerWriteTools(
     "edit",
     {
       description:
-        "Rewrite a DRAFT — planner tiers + reason; stays a draft. Fields: title, summary, " +
-        "acceptance (replaces), add_acceptance (appends — touches only), touches, depends_on, " +
-        "parent/feature/tier/domains/sections (clear: \"\" or \"any\"), relates, found_by, " +
-        "targets, checks ([] clears). Not a draft → ask first.",
+        `Rewrite a ${DRAFT_STATUS.toUpperCase()} — planner tiers + reason; stays a ${DRAFT_STATUS}. Fields: title, summary, ` +
+        `acceptance (replaces), add_acceptance (appends — touches only), touches, ${DEPENDS_FIELD}, ` +
+        `${PARENT_FIELD}/${FEATURE_FIELD}/tier/domains/sections (clear: "" or "any"), ${RELATES_FIELD}, ${FOUND_BY_FIELD}, ` +
+        `targets, checks ([] clears). Not a ${DRAFT_STATUS} → ask first.`,
       inputSchema: {
         id: z.string(),
         reason: z.string(),
@@ -860,7 +880,7 @@ export function registerWriteTools(
         /** draft epics only: the feature this plan delivers ("" clears) */
         feature: z.string().optional(),
         targets: z.array(z.string()).optional(),
-        tier: z.enum(["light", "standard", "heavy", "any"]).optional(),
+        tier: enumOf([...values.tiers, "any"]).optional(),
         sections: z.record(z.string(), z.string()).optional(),
         checks: z.array(checkInput).nullable().optional(),
         /** rescope merge: appends checklist items instead of replacing — with touches only */
@@ -884,7 +904,7 @@ export function registerWriteTools(
             );
           }
           const r = await o.rescope(id, s, { touches, addAcceptance: add_acceptance, reason });
-          return okText(`rescoped ${id} → ${r.path} (still draft — the human approves)`);
+          return okText(`rescoped ${id} → ${r.path} (still ${DRAFT_STATUS} — the human approves)`);
         }
         const r = await o.editDraft(id, s, {
           reason,
@@ -903,7 +923,7 @@ export function registerWriteTools(
           sections,
           checks,
         });
-        return okText(`edited ${id}${r.path ? ` → ${r.path}` : ""} (still draft — the human approves)`);
+        return okText(`edited ${id}${r.path ? ` → ${r.path}` : ""} (still ${DRAFT_STATUS} — the human approves)`);
       } catch (e) {
         return errFrom(e);
       }
@@ -914,8 +934,8 @@ export function registerWriteTools(
     "vet",
     {
       description:
-        "Vet a draft a light-tier session proposed — higher tier required. verdict ok|issues " +
-        "+ note. Under autonomy:solo an ok approves → ready.",
+        `Vet a ${DRAFT_STATUS} a light-tier session proposed — higher tier required. verdict ok|issues ` +
+        `+ note. Under autonomy:solo an ok approves → ${READY_STATUS}.`,
       inputSchema: { id: z.string(), verdict: z.enum(["ok", "issues"]), note: z.string().optional() },
     },
     async ({ id, verdict, note }) => {
@@ -925,7 +945,7 @@ export function registerWriteTools(
         const o = ops();
         if (isToolResult(o)) return o;
         const r = await o.vet(id, s, verdict, note);
-        return okText(`vetted ${id}: ${verdict}${r.approved ? " → ready (autonomy: solo)" : ""}`);
+        return okText(`vetted ${id}: ${verdict}${r.approved ? ` → ${READY_STATUS} (autonomy: solo)` : ""}`);
       } catch (e) {
         return errFrom(e);
       }
@@ -936,15 +956,15 @@ export function registerWriteTools(
     "propose",
     {
       description:
-        "Create draft items for the human to approve — one per file (TASK-NN-<slug>.md; epics " +
-        "PHASE-*, ideas IDEA-*). ≥1 domain each; fixes get #bug. depends_on/parent/relates may " +
-        "use #N (0-based earlier item). Same-title open item refused — name relates to create " +
-        "anyway. tier = least capable model; targets locks; feature = the epic's feature.",
+        `Create ${DRAFT_STATUS} items for the human to approve — one per file (TASK-NN-<slug>.md; ${CONTAINER_TYPE}s ` +
+        `PHASE-*, ${IDEA_TYPE}s IDEA-*). ≥1 domain each; fixes get #bug. ${DEPENDS_FIELD}/${PARENT_FIELD}/${RELATES_FIELD} may ` +
+        `use #N (0-based earlier item). Same-title open item refused — name ${RELATES_FIELD} to create ` +
+        `anyway. tier = least capable model; targets locks; ${FEATURE_FIELD} = the ${CONTAINER_TYPE}'s ${FEATURE_FIELD}.`,
       inputSchema: {
         items: z.array(
           z.object({
             ...itemFields,
-            type: z.string().optional(),
+            type: enumOf(values.types).optional(),
             title: z.string(),
             project: z.string().optional(),
             targets: z.array(z.string()).optional(),
@@ -952,8 +972,8 @@ export function registerWriteTools(
             feature: z.string().optional(),
             checks: z.array(checkInput).optional(),
             simple: z.string().optional(),
-            /** minimum model tier to claim it: light | standard | heavy */
-            tier: z.enum(["light", "standard", "heavy"]).optional(),
+            /** minimum model tier to claim it — the pack's tier values */
+            tier: enumOf(values.tiers).optional(),
           }),
         ),
       },
@@ -969,7 +989,7 @@ export function registerWriteTools(
           (files.length
             ? ids.map((id, i) => `proposed ${id} → ${files[i]}`).join("\n")
             : `proposed ${ids.join(", ")}`) +
-            (ready.length ? `\nready (autonomy: solo): ${ready.join(", ")}` : ""),
+            (ready.length ? `\n${READY_STATUS} (autonomy: solo): ${ready.join(", ")}` : ""),
         );
       } catch (e) {
         return errFrom(e);
@@ -1029,7 +1049,7 @@ export function registerWriteTools(
     "capture",
     {
       description:
-        "Save a chat as a discussion — DISC-NN-<slug>.md + .transcript.md under ## Artifacts. " +
+        `Save a chat as a ${DISCUSSION_TYPE} — DISC-NN-<slug>.md + .transcript.md under ## Artifacts. ` +
         "sections = bodies keyed by heading; transcript_text|transcript_path = the raw chat. " +
         "Secret hits refuse unless redact/sensitive.",
       inputSchema: {
@@ -1072,7 +1092,7 @@ export function registerWriteTools(
     "promote",
     {
       description:
-        "Promote a discussion line — {id, section, line, to lesson|decision, domain?}: a " +
+        `Promote a ${DISCUSSION_TYPE} line — {id, section, line, to lesson|decision, domain?}: a ` +
         "pending candidate the human settles.",
       inputSchema: {
         id: z.string(),

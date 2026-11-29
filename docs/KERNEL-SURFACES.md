@@ -167,18 +167,47 @@ member access, record ids) and the ops-pack words under the K9 entry:
 | `src/daemon/sync/sync.ts` | 33 | wire (`.machine`, lock `.target`, `"locks"` dir — ops) |
 | `src/daemon/watch/watch.ts` | 1 | wire (watcher `"ready"` — now `EVENTS.READY`) |
 
-## `src/agent/` + `src/mcp/` — → TE-0392
+## `src/agent/` + `src/mcp/` — → TE-0392 (done)
 
-Zero hits: `src/mcp/shim/`, `src/mcp/index.ts`, `src/mcp/server-info.ts`.
+Every quoted pack literal is cleared and the kernel guard now scans
+`src/agent` and `src/mcp`. The tools read their vocabulary once in
+`src/mcp/pack.ts`, the same pattern `src/cli/pack.ts` and
+`src/daemon/pack.ts` set: statuses by kernel phase (`phaseStatus`) or
+flag (`pauses`), terminal reads off `pack.terminal`, type tests off the
+declared flags (`container`/`source`), the idea/discussion type ids off
+`source` + `display.kind`, relation fields off the relation's property
+(`soleRelation`/`relationFields`), the review action off the
+peer-reviewer transition (`REVIEW_MODE`), the handoff action off the
+holder-agent transition, the record-stream section names off the
+streams declaring them, and the finding-state enum off the kernel
+model's `ReviewFinding`. Description and reply text spell the same
+words through interpolation.
+
+`packValues(ctx)` unions `types`/`tiers`/`roles` over every registered
+workspace's primary pack — the propose `type` enum and the `role`/`tier`
+enums are `enumOf(values.*)` z.enums built at registration, so a type a
+workspace's own pack.yaml declares shows in tools/list with no code
+change (`src/mcp/pack.test.ts` proves it).
+
+`src/agent/ops-tools.ts` stays flagged — the ops pack's own surface (the
+verify `passed` word); it keeps an `ALLOW` entry until K9.
+`src/agent/http.ts` never held a quoted pack literal.
+
+The hits below are what the report still lists after the clear — the
+registered tool names are the MCP wire (the guard does not scan action
+words), member access the guard does not scan, and the ops-pack words
+under the K9 entry:
+
+Zero hits: `src/mcp/shim/`, `src/mcp/index.ts`, `src/mcp/server-info.ts`,
+`src/mcp/format.ts`, `src/mcp/pack.ts`.
 
 | File | Hits | Classes |
 |---|---|---|
 | `src/agent/http.ts` | 3 | wire (`"start"` protocol verb shares an ops action spelling) |
-| `src/agent/ops-tools.ts` | 17 | **ops pack — K9 scope** |
-| `src/mcp/format.ts` | 1 | label (`"ready"` flag text) |
-| `src/mcp/server/mcp.ts` | 32 | action (tool verb table), type-test (`"review"` type list), label (`{status:"ready"}` hint), wire (`"supersede"` apps action as tool name) |
-| `src/mcp/tools/read.ts` | 27 | relation-field (`"parent"`, `.relates`, `.found_by`), type-test, status-test, wire (record names `review`/`handoff`) |
-| `src/mcp/tools/write.ts` | 33 | action (tool verb table), status-test, wire (`"done"\|"skipped"` finding states — gap 4, `"resume"` via enum) |
+| `src/agent/ops-tools.ts` | 17 | **ops pack — K9 scope** (the verify `passed` word under `ALLOW`) |
+| `src/mcp/server/mcp.ts` | 29 | action (tool verb table — the registered names are the wire), wire (skills `resultType: "complete"`) |
+| `src/mcp/tools/read.ts` | 7 | field (`.meta.parent`, `b.relates`, `b.found_by`, `session.machine`, `args.parent` — member access) |
+| `src/mcp/tools/write.ts` | 16 | action (registered tool names), wire (`"resume"` mail-via enum, `WorkspaceOps["claim"]` type access) |
 
 ## `src/cli/` — → TE-0393 (done)
 

@@ -652,6 +652,7 @@ comment. Removing one should remove its `ALLOW` entry too.
 | `src/cli/commands/machines.ts` | `"job"`, `"env"` | The machines/env command is the ops pack's own surface — the trans-entry kind and the `te env` command word are ops vocabulary (K9); `src/cli/` joined the guard's scan in TE-0393. |
 | `src/cli/commands/ops.ts` | the job exec states | The ops command is the ops pack's own surface — `"waiting"`, `"paused"`, `"refused"`, `"succeeded"`, `"stopped"`, `"failed"` are job-state spellings (K9). |
 | `src/daemon/api/opsapi.ts` | `"machine"`, `"playbook"`, `"waiting"`, `"passed"`, `"failed"` | The ops API routes are the ops pack's own surface — machine types, playbook kinds and job exec states are ops vocabulary (K9); `src/daemon/` joined the guard's scan in TE-0391. |
+| `src/agent/ops-tools.ts` | `"passed"` | The ops tools are the ops pack's own surface — the verify reply's `passed` word is ops vocabulary (K9); `src/agent/` + `src/mcp/` joined the guard's scan in TE-0392. |
 
 Outside the guarded folders the split has not happened yet — these still
 name pack vocabulary by design and join the scan as the cut widens. The
@@ -660,8 +661,18 @@ full file-by-file list with classes lives in `docs/KERNEL-SURFACES.md`
 
 - `src/core/ops/` — the ops pack's own surface (K9): the only core
   folder outside the scan since TE-0390 widened the guard to the rest,
-- `src/agent/`, `src/mcp/` — routes and dispatch still name statuses,
-  types and actions directly,
+- `src/agent/`, `src/mcp/` — read the pack since TE-0392, the same
+  pattern: `src/mcp/pack.ts` derives statuses off kernel phases and
+  flags, type tests off the declared flags, the idea/discussion type
+  ids off `source` + `display.kind`, the feature field off the
+  delivers edge, relation fields off relation properties, the review
+  and handoff actions off their transitions, and the record-stream
+  section names off the streams declaring them; the tools'
+  `type`/`role`/`tier` enums come off the bound workspace's loaded
+  packs (`packValues` + `enumOf`), so a workspace's own pack words
+  reach tools/list with no code change. The guard scans
+  `src/agent/` and `src/mcp/`; only `src/agent/ops-tools.ts` keeps an
+  `ALLOW` entry until K9,
 - `src/daemon/` — reads the pack since TE-0391, the same pattern
   `src/cli/pack.ts` set: `src/daemon/pack.ts` derives statuses off
   kernel phases and flags, type tests off the declared flags, relation

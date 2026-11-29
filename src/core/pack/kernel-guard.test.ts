@@ -28,6 +28,11 @@ import YAML from "yaml";
  * TE-0391 (K6): the daemon joined the scan — src/daemon reads its
  * vocabulary through daemon/pack.ts; the only ALLOW entry under
  * src/daemon is opsapi.ts (K9 — the ops pack's own surface).
+ *
+ * TE-0392 (K6): the agent surfaces joined the scan — src/mcp reads its
+ * vocabulary through mcp/pack.ts and builds its tool enums off the
+ * loaded packs; the only ALLOW entry under src/agent is ops-tools.ts
+ * (K9 — the ops pack's own surface).
  */
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -41,6 +46,8 @@ const SCAN_DIRS = [
     .map((e) => join("core", e.name)),
   "cli",
   "daemon",
+  "mcp",
+  "agent",
 ];
 
 // the loose .ts files at the core root (core/index.ts)
@@ -106,6 +113,9 @@ const ALLOW: Record<string, Set<string>> = {
   // machine types, playbook kinds and job exec states are ops-pack
   // vocabulary the routes read and print
   "src/daemon/api/opsapi.ts": new Set(["machine", "playbook", "waiting", "passed", "failed"]),
+  // K9 (TE-0392): the ops tools are the ops pack's own surface — the
+  // verify reply prints the ops check-result status
+  "src/agent/ops-tools.ts": new Set(["passed"]),
 };
 
 /** `.ts` files, tests excluded. */

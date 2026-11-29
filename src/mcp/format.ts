@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { TeError } from "../core/model/errors.js";
+import { READY_STATUS } from "./pack.js";
 
 /**
  * Compact agent-facing output (DESIGN §7, principle 8): IDs and one-liners;
@@ -45,7 +46,7 @@ export function itemLine(it: {
   if (it.meta.attempts) flags.push(`attempts:${it.meta.attempts}`);
   if (it.claim) flags.push(`held:${it.claim.holder}`);
   if (it.blocked) flags.push("blocked");
-  else if (it.ready) flags.push("ready");
+  else if (it.ready) flags.push(READY_STATUS);
   if (it.plan_state) {
     flags.push(
       `plan:${it.plan_state} ${it.plan_progress?.done ?? 0}/${it.plan_progress?.total ?? 0}`,

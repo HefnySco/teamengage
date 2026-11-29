@@ -15,6 +15,7 @@ import { errText, okText, CLIENT_PID_HEADER, type ToolResult } from "../format.j
 import { ProtocolMeter } from "../../core/metrics/protocol.js";
 import { repoSkillsDir } from "../../cli/commands/skills.js";
 import { SERVER_INFO } from "../server-info.js";
+import { READY_STATUS, REVIEW_ACTION } from "../pack.js";
 
 /**
  * Sent at initialize — MCP clients put it in the agent's system prompt.
@@ -94,7 +95,7 @@ export const TOOL_PROFILES = {
     "overview",
     "rules",
     "actions",
-    "review",
+    REVIEW_ACTION,
     "ask",
     "mail",
   ],
@@ -561,7 +562,7 @@ type RpcBody = { method?: string; params?: { name?: unknown }; id?: unknown } | 
  */
 export const TOOL_ALIASES: Record<string, string> = {
   hello: 'start — one setup call (hello + claim + brief)',
-  next: 'start {pick:true} — or query {status:"ready"} for a look',
+  next: `start {pick:true} — or query {status:"${READY_STATUS}"} for a look`,
   claim: 'start {item:"<id>"}',
   bounce: 'review {verdict:"issues"}',
   rescope: 'edit {reason, touches?, add_acceptance?}',
