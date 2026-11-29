@@ -23,14 +23,14 @@ import { SERVER_INFO } from "../server-info.js";
  * stays in its AUTHORING section).
  */
 export const MCP_INSTRUCTIONS = `TeamEngage coordinates the human's plans and the agents working on them.
-Workflow: hello (once) → next → brief <id> → claim <id> → log / ask → submit. Claim before
-touching code and work only in the paths brief/claim return. Ask instead of guessing. Never
-mark work done, never git push — the human approves and accepts. Change state only through
-these tools. Never edit or remove the "te:" frontmatter line, never edit files under
-.teamengage/, never move files into done/. Scope is the human's — never widen a task's Touches or
-acceptance; wider work goes through propose as a new task. Write every text the human reads
-in STE (ASD-STE100): short sentences, one idea each, active voice, plain words; technical
-names stay as-is.
+Workflow: start {item or pick} — one call that registers, claims and briefs → log / ask →
+submit. Claim before touching code and work only in the paths the reply returns. Ask instead
+of guessing. Never mark work done, never git push — the human approves and accepts. Change
+state only through these tools. Never edit or remove the "te:" frontmatter line, never edit
+files under .teamengage/, never move files into done/. Scope is the human's — never widen a
+task's Touches or acceptance; wider work goes through propose as a new task. Write every text
+the human reads in STE (ASD-STE100): short sentences, one idea each, active voice, plain
+words; technical names stay as-is.
 The how-to lives in the te-* skills — fetch the one for your job (te-work to implement a
 task, te-review for a submission, te-plan to break a goal down, te-discuss for saved chats,
 te-ops for playbooks, te-tag for domains). GET /agent prints the same protocol with the
@@ -72,28 +72,21 @@ export interface AgentBinding {
  */
 export const TOOL_PROFILES = {
   coder: [
-    "hello",
     "start",
-    "next",
     "brief",
     "rules",
-    "claim",
     "log",
     "ask",
     "note",
     "submit",
     "handoff",
     "release",
-    "withdraw",
     "mail",
-    "ack",
     "propose",
     "flag_drop",
   ],
   reviewer: [
-    "hello",
     "start",
-    "next",
     "brief",
     "query",
     "search",
@@ -104,11 +97,8 @@ export const TOOL_PROFILES = {
     "review",
     "ask",
     "mail",
-    "ack",
   ],
   planner: [
-    "hello",
-    "next",
     "brief",
     "query",
     "search",
@@ -119,7 +109,6 @@ export const TOOL_PROFILES = {
     "actions",
     "propose",
     "edit",
-    "rescope",
     "vet",
     "capture",
     "promote",
@@ -128,22 +117,17 @@ export const TOOL_PROFILES = {
     "ask",
     "answer_peer",
     "mail",
-    "ack",
     "attach",
-    "detach",
     "supersede",
     "flag_drop",
     "lesson",
     "repo_context",
   ],
   ops: [
-    "hello",
     "start",
-    "next",
     "brief",
     "overview",
     "rules",
-    "claim",
     "log",
     "note",
     "ask",
@@ -151,9 +135,7 @@ export const TOOL_PROFILES = {
     "submit",
     "handoff",
     "release",
-    "withdraw",
     "mail",
-    "ack",
     "flag_drop",
     "dispatch_block",
   ],
@@ -164,9 +146,7 @@ export const TOOL_PROFILES = {
    * points at it when a role profile would do.
    */
   core: [
-    "hello",
     "start",
-    "next",
     "brief",
     "query",
     "search",
@@ -215,6 +195,10 @@ function profilesText(current?: McpRole): string {
   });
   lines.push(`profile full${current === undefined ? " (this connection)" : ""}: every registered tool`);
   lines.push(`widen: reconnect with "args": ["mcp", "--profile", "<name>"] — or /mcp?profile=<name>`);
+  // TE-0352: the old names the list no longer shows — callable one version
+  lines.push(
+    `aliases (one version, replies name the replacement): ${Object.keys(TOOL_ALIASES).join(", ")}`,
+  );
   return lines.join("\n");
 }
 
@@ -443,12 +427,16 @@ export function createMcpServer(
     handler: (args: never, extra: never) => Promise<ToolResult> | ToolResult,
   ) => unknown;
   server.registerTool = ((name: string, meta: unknown, handler: (args: never, extra: never) => Promise<ToolResult> | ToolResult) => {
+    // TE-0352: a twin's old name stays callable one version as a hidden
+    // alias — its reply ends with the line naming the replacing call, and
+    // the tools/list filter (on the transport) keeps it out of the list.
+    const inner = TOOL_ALIASES[name] ? withAliasNote(name, handler) : handler;
     const tool = registerTool(name, meta, async (args: never, extra: never) => {
       // TE-0358: the daemon meters its own protocol cost — characters the
       // call took in and the reply sent back, per tool, per session. Calls
       // before hello buffer on the binding and fold in once a session is.
       const charsIn = JSON.stringify(args ?? {}).length;
-      const r = await handler(args, extra);
+      const r = await inner(args, extra);
       const out = name === "hello" ? r : toolResultWithMailBlock(r, await pendingMailBlock(binding, deps.ctx));
       const charsOut = JSON.stringify(out).length;
       if (binding.session) {
@@ -465,7 +453,8 @@ export function createMcpServer(
     // TE-0315: out-of-profile tools stay registered but hidden — the flag is
     // set directly: RegisteredTool.update() fires list_changed, noise for a
     // set fixed at connect. hiddenTools feeds the named tools/call error.
-    if (visible && !visible.has(name)) {
+    // TE-0352: an alias is callable on every profile — never disabled.
+    if (visible && !visible.has(name) && !TOOL_ALIASES[name]) {
       tool.enabled = false;
       hiddenTools.add(name);
     }
@@ -565,6 +554,63 @@ function toolResultWithMailBlock(r: ToolResult, block: string): ToolResult {
 /** One JSON-RPC message or a batch — the profile gate reads only the first. */
 type RpcBody = { method?: string; params?: { name?: unknown }; id?: unknown } | unknown[] | undefined;
 
+/**
+ * TE-0352: twin tools merged into one — the old name stays callable for one
+ * version as a hidden alias (callable on every profile, filtered out of
+ * tools/list). name → the call that replaces it, as the note prints it.
+ */
+export const TOOL_ALIASES: Record<string, string> = {
+  hello: 'start — one setup call (hello + claim + brief)',
+  next: 'start {pick:true} — or query {status:"ready"} for a look',
+  claim: 'start {item:"<id>"}',
+  bounce: 'review {verdict:"issues"}',
+  rescope: 'edit {reason, touches?, add_acceptance?}',
+  tell: 'mail {action:"send"}',
+  ack: 'mail {action:"ack"}',
+  detach: 'attach {remove:true}',
+  withdraw: 'release — the item status picks release or withdraw',
+};
+
+/** The line an alias call appends to its reply — names the replacing call. */
+export const aliasNoteLine = (name: string): string =>
+  `note: '${name}' is an alias kept for one version — use ${TOOL_ALIASES[name]}`;
+
+/**
+ * Wrap a tool handler so its reply ends with the alias note — appended inside
+ * the first text content, on errors too (a refused old call still names its
+ * replacement).
+ */
+export function withAliasNote<A, E>(
+  name: string,
+  handler: (args: A, extra: E) => Promise<ToolResult> | ToolResult,
+): (args: A, extra: E) => Promise<ToolResult> {
+  return async (args, extra) => {
+    const r = await handler(args, extra);
+    const note = aliasNoteLine(name);
+    const i = r.content.findIndex((c) => c.type === "text");
+    if (i === -1) return { ...r, content: [{ type: "text", text: note }, ...r.content] };
+    const content = [...r.content];
+    content[i] = { ...content[i], text: `${content[i].text}\n${note}` };
+    return { ...r, content };
+  };
+}
+
+/**
+ * TE-0352: drop $schema and additionalProperties from a tool-list entry —
+ * clients never validate against these keys, so they are pure payload cost.
+ */
+function stripSchemaKeys(v: unknown): void {
+  if (Array.isArray(v)) {
+    for (const e of v) stripSchemaKeys(e);
+    return;
+  }
+  if (typeof v !== "object" || v === null) return;
+  const o = v as Record<string, unknown>;
+  delete o.$schema;
+  delete o.additionalProperties;
+  for (const e of Object.values(o)) stripSchemaKeys(e);
+}
+
 export function registerMcpRoutes(app: FastifyInstance, deps: McpDeps): void {
   app.route({
     method: ["GET", "POST", "DELETE"],
@@ -622,8 +668,15 @@ export function registerMcpRoutes(app: FastifyInstance, deps: McpDeps): void {
         const rawSend = transport.send.bind(transport);
         transport.send = (async (msg: unknown, opts?: unknown) => {
           try {
-            const result = (msg as { result?: { tools?: unknown } }).result;
+            const result = (msg as { result?: { tools?: unknown[] } }).result;
             if (result && Array.isArray(result.tools)) {
+              // TE-0352: hidden aliases stay callable but leave the list;
+              // $schema and additionalProperties are dead weight the SDK
+              // does not need on the wire.
+              result.tools = result.tools.filter(
+                (t) => !TOOL_ALIASES[(t as { name?: string }).name ?? ""],
+              );
+              for (const t of result.tools) stripSchemaKeys(t);
               const chars = JSON.stringify(msg).length;
               if (binding.session) deps.ctx.sessions.recordProtocolToolsList(binding.session.id, chars);
               else (binding.protocolPending ??= new ProtocolMeter()).recordToolsList(chars);

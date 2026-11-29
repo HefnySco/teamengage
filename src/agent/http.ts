@@ -7,6 +7,8 @@ import type { Session } from "../core/model/session.js";
 import {
   pendingMailBlock,
   withMailBlock,
+  TOOL_ALIASES,
+  withAliasNote,
   type AgentBinding,
 } from "../mcp/server/mcp.js";
 import { registerReadTools } from "../mcp/tools/read.js";
@@ -56,6 +58,11 @@ function collectTools(binding: AgentBinding, ctx: DaemonCtx): Map<string, Tool> 
   registerReadTools(collector, binding, ctx);
   registerWriteTools(collector, binding, ctx);
   registerOpsTools(collector, binding, ctx);
+  // TE-0352: over HTTP the old names are aliases too — the reply names the
+  // replacing call the same way the MCP hidden alias does
+  for (const [name, t] of tools) {
+    if (TOOL_ALIASES[name]) t.handler = withAliasNote(name, t.handler);
+  }
   return tools;
 }
 

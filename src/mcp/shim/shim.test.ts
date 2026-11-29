@@ -85,7 +85,9 @@ describe("shim proxy (MC-0004)", () => {
       { method: "tools/list", params: {} },
       z.object({ tools: z.array(z.object({ name: z.string() })) }).passthrough(),
     )) as { tools: Array<{ name: string }> };
-    expect(res.tools.map((t) => t.name)).toContain("hello");
+    // TE-0352: hello is a hidden alias — off the list, still callable
+    expect(res.tools.map((t) => t.name)).toContain("start");
+    expect(res.tools.map((t) => t.name)).not.toContain("hello");
     const hello = (await client.request(
       { method: "tools/call", params: { name: "hello", arguments: { agent: "shimmed" } } },
       z.object({ content: z.array(z.object({ text: z.string() })) }).passthrough(),
@@ -108,7 +110,7 @@ describe("shim proxy (MC-0004)", () => {
     );
     try {
       expect(client.getServerVersion()?.name).toBe("teamengage");
-      expect(client.getInstructions()).toMatch(/hello \(once\) → next → brief[\s\S]*propose/);
+      expect(client.getInstructions()).toMatch(/start \{item or pick\}[\s\S]*propose/);
       // the stdio initialize result carries the same icon as the HTTP endpoint
       const icons = client.getServerVersion()?.icons ?? [];
       expect(icons).toHaveLength(2);

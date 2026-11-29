@@ -25,6 +25,7 @@ import {
   ROLE_HELLO_RULES,
   RULES_POINTER,
 } from "../mcp/tools/read.js";
+import { aliasNoteLine } from "../mcp/server/mcp.js";
 
 /**
  * Plain-HTTP agent API: the protocol an AI with only curl and a URL can use.
@@ -306,7 +307,9 @@ describe("plain-HTTP agent API", () => {
     const t = await hello("gemini-cli");
     const next = await call("GET", "/agent/next?limit=2", { token: t });
     expect(next.status).toBe(200);
-    expect(next.text.trim().split("\n")).toHaveLength(2); // query limit coerced to a number
+    // 2 items (query limit coerced to a number) + the alias note line (TE-0352)
+    expect(next.text.trim().split("\n")).toHaveLength(3);
+    expect(next.text.trimEnd().endsWith(aliasNoteLine("next"))).toBe(true);
     const brief = await call("GET", "/agent/brief/WS-0001", { token: t });
     expect(brief.text).toContain("WS-0001");
     expect((await call("POST", "/agent/claim/WS-0001", { token: t })).text).toMatch(
@@ -582,7 +585,9 @@ describe("plain-HTTP agent API", () => {
     expect(r.status).toBe(200);
     const body = r.text.replace(/^token \S+\n/, "");
     expect(body).toContain(ROLE_HELLO_RULES.coder);
-    expect(body.trimEnd().endsWith(RULES_POINTER)).toBe(true);
+    // TE-0352: hello is an alias — the reply ends with the note naming start
+    expect(body).toContain(RULES_POINTER);
+    expect(body.trimEnd().endsWith(aliasNoteLine("hello"))).toBe(true);
     // none of the moved rule blocks: no reviewer/planner/tier/autonomy text
     expect(body).not.toContain(HELLO_RULES);
     expect(body).not.toContain(TIER_RULES);

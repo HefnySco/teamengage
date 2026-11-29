@@ -14,6 +14,23 @@ import { relationContextLines, contextEnvFor } from "../../core/pack/context.js"
  * committed.
  */
 
+/**
+ * TE-0352: the item fields propose and edit share — one shape, short field
+ * names kept. propose adds type/project/simple/checks plus the rare-field
+ * `opts` object; edit adds feature/targets/sections/tier(+"any")/checks.
+ */
+const itemFields = {
+  title: z.string().optional(),
+  summary: z.string().optional(),
+  acceptance: z.array(z.string()).optional(),
+  touches: z.array(z.string()).optional(),
+  depends_on: z.array(z.string()).optional(),
+  parent: z.string().optional(),
+  relates: z.array(z.string()).optional(),
+  found_by: z.array(z.string()).optional(),
+  domains: z.array(z.string()).optional(),
+};
+
 /** A finding the reviewer sends (GL-0321) — state/reason are the holder's. */
 /** GL-0344: the human's short decision card — problem ≤40 w, recommendation ≤30 w, 2–3 options ≤4 w each. */
 /** TE-0177: an over-limit human-facing field warns in the reply — the action stands. */
@@ -98,9 +115,9 @@ export function registerWriteTools(
     "claim",
     {
       description:
-        "Take an item: writes the claim file, locks targets, sets up worktrees/snapshots. " +
-        "Also takes over an in_review item with an 'issues' verdict, or an in_progress item " +
-        "with a dead holder — same machine only.",
+        'Alias for start {item:"<id>"} (one version): take an item — writes the claim file, ' +
+        "locks targets, sets up worktrees/snapshots. Also takes over an in_review item with " +
+        "an 'issues' verdict, or an in_progress item with a dead holder — same machine only.",
       inputSchema: { id: z.string() },
     },
     async ({ id }) => {
@@ -121,9 +138,8 @@ export function registerWriteTools(
     "start",
     {
       description:
-        "One setup call: hello (only with no session), claim, brief — one reply. item = " +
-        "an id, or pick = next's first for your role. A reviewer session does not claim. " +
-        "Resume and takeover put Handoff and Review first.",
+        "One setup call: hello (only with no session), claim, brief — one reply. item = an id, " +
+        "or pick = the pool's first for your role (a reviewer does not claim).",
       inputSchema: {
         agent: z.string().optional(),
         workspace: z.string().optional(),
@@ -211,7 +227,9 @@ export function registerWriteTools(
   server.registerTool(
     "release",
     {
-      description: "Give back an item (claim deleted, work kept).",
+      description:
+        "Give back an item you hold — in_review pulls your submission back to in_progress, " +
+        "else the claim releases → ready. Work kept.",
       inputSchema: { id: z.string(), note: z.string().optional() },
     },
     async ({ id, note }) => {
@@ -220,6 +238,11 @@ export function registerWriteTools(
         if (isToolResult(s)) return s;
         const o = ops();
         if (isToolResult(o)) return o;
+        // TE-0352: withdraw folded in — the item status selects the behaviour
+        if (o.index.get(id)?.meta.status === "in_review") {
+          await o.withdraw(id, s);
+          return okText(`withdrew ${id} → in_progress`);
+        }
         await o.release(id, s, note);
         return okText(`released ${id} → ready`);
       } catch (e) {
@@ -232,8 +255,8 @@ export function registerWriteTools(
     "withdraw",
     {
       description:
-        "Holder only: pull your own submission back to keep working — in_review → in_progress, " +
-        "claim and worktree kept.",
+        "Alias for release (one version): pull your own submission back to keep working — " +
+        "in_review → in_progress, claim and worktree kept.",
       inputSchema: { id: z.string() },
     },
     async ({ id }) => {
@@ -274,8 +297,8 @@ export function registerWriteTools(
     "note",
     {
       description:
-        "Append a note (markdown, in STE) to an item's ## Notes with a timestamp — findings " +
-        "worth keeping; progress goes in log. No claim needed.",
+        "Append a timestamped note (markdown, STE) to an item's ## Notes — findings; progress " +
+        "goes in log. No claim.",
       inputSchema: { id: z.string(), text: z.string() },
     },
     async ({ id, text }) => {
@@ -296,8 +319,7 @@ export function registerWriteTools(
     "simple",
     {
       description:
-        "Write the item's plain-English version for the human in STE into ## Simple (or the " +
-        ".simple.md companion). No claim needed.",
+        "Write the item's plain-English version for the human in STE into ## Simple. No claim needed.",
       inputSchema: { id: z.string(), text: z.string() },
     },
     async ({ id, text }) => {
@@ -318,8 +340,8 @@ export function registerWriteTools(
     "supersede",
     {
       description:
-        "Correct a wrong ## Evidence line — append-only: adds a 'supersedes' entry naming the " +
-        "old line, the correct value and why. No claim needed.",
+        "Correct a wrong ## Evidence line — appends a 'supersedes' entry naming the old line " +
+        "+ fix + why. No claim.",
       inputSchema: {
         id: z.string(),
         line: z.string(),
@@ -345,24 +367,30 @@ export function registerWriteTools(
     "attach",
     {
       description:
-        "Attach a file to an item's ## Artifacts — copies it under .artifacts/, adds a captioned " +
-        "line. Any session, no claim needed. Omit domains to inherit the item's tags. sensitive: " +
-        "true tags !sensitive — the file still enters the plans git repo. Refused: '..' paths, " +
-        "files outside the task folder, oversize, unsupported types.",
+        "Attach a file to an item's ## Artifacts — copied under .artifacts/ with a captioned " +
+        "line; remove:true drops the line (file stays). sensitive:true tags !sensitive. " +
+        "No claim. Refused: '..', outside, oversize.",
       inputSchema: {
         id: z.string(),
         path: z.string(),
-        caption: z.string(),
+        caption: z.string().optional(),
         domains: z.array(z.string()).optional(),
         sensitive: z.boolean().optional(),
+        remove: z.boolean().optional(),
       },
     },
-    async ({ id, path, caption, domains, sensitive }) => {
+    async ({ id, path, caption, domains, sensitive, remove }) => {
       try {
         const s = session();
         if (isToolResult(s)) return s;
         const o = ops();
         if (isToolResult(o)) return o;
+        // TE-0352: detach folded in — remove drops only the ## Artifacts line
+        if (remove) {
+          await o.detach(id, s, path);
+          return okText(`detached .artifacts/${path} from ${id} (file kept)`);
+        }
+        if (!caption) return errText("USAGE", "attach needs a caption (or remove:true to detach)");
         const r = await o.attach(id, s, { path, caption, domains, sensitive });
         return okText(
           `attached .artifacts/${r.path} → ${id}${r.already ? " (already attached)" : ""}` +
@@ -378,7 +406,8 @@ export function registerWriteTools(
     "detach",
     {
       description:
-        "Remove one line from an item's ## Artifacts — the file on disk stays. Any session, no claim needed.",
+        "Alias for attach {remove:true} (one version): remove one line from an item's " +
+        "## Artifacts — the file on disk stays. Any session, no claim needed.",
       inputSchema: { id: z.string(), path: z.string() },
     },
     async ({ id, path }) => {
@@ -399,9 +428,8 @@ export function registerWriteTools(
     "ask",
     {
       description:
-        "Record a question → the item waits for the human. to=\"peer\" asks another agent first — " +
-        "the item stays in_progress; a peer answers with answer_peer, else peer_answer_after " +
-        "passes it to the human. question ≤40 words; context carries the detail.",
+        "Record a question → the item waits for the human. to=\"peer\" asks another agent first " +
+        "— item stays in_progress; unanswered reaches the human. ≤40 words.",
       inputSchema: {
         id: z.string(),
         question: z.string(),
@@ -431,8 +459,8 @@ export function registerWriteTools(
     "answer_peer",
     {
       description:
-        "Answer another session's peer question — not your own; your tier must be the asker's " +
-        "or higher. Lands in the item's ## Notes and the holder's brief.",
+        "Answer another session's peer question — not your own; tier ≥ asker's. Lands in " +
+        "## Notes + holder's brief.",
       inputSchema: {
         id: z.string(),
         answer: z.string(),
@@ -456,9 +484,9 @@ export function registerWriteTools(
     "tell",
     {
       description:
-        "Queue a message for an item's holder — relay only: pass the human's words in relay " +
-        "(required, refused without it); an agent never tells on its own behalf. No holder → " +
-        "queued for the next claimer.",
+        "Alias for mail {action:\"send\"} (one version): queue a message for an item's holder — " +
+        "relay only: pass the human's words in relay (required, refused without it); an agent " +
+        "never tells on its own behalf. No holder → queued for the next claimer.",
       inputSchema: {
         id: z.string(),
         text: z.string(),
@@ -486,18 +514,42 @@ export function registerWriteTools(
     "mail",
     {
       description:
-        "Pick up messages queued for the items you hold — each is marked delivered with via. " +
-        "Answer every one with ack.",
+        "Your messages: no action = pick up queued mail. send {id, text, relay} relays the " +
+        "human's words to the holder (relay required). ack {mid, reply} answers a delivered " +
+        "message — answer every one.",
       inputSchema: {
+        action: z.enum(["send", "ack"]).optional(),
+        id: z.string().optional(),
+        mid: z.string().optional(),
+        text: z.string().optional(),
+        relay: z.string().optional(),
+        priority: z.enum(["normal", "urgent"]).optional(),
+        reply: z.string().optional(),
         via: z.enum(["hook", "reply", "resume"]).optional(),
       },
     },
-    async ({ via }) => {
+    async ({ action, id, mid, text, relay, priority, reply, via }) => {
       try {
         const s = session();
         if (isToolResult(s)) return s;
         const o = ops();
         if (isToolResult(o)) return o;
+        // TE-0352: tell and ack folded in — action picks the behaviour
+        if (action === "send") {
+          if (!id || !text) return errText("USAGE", 'mail action:"send" needs id and text');
+          const m = await o.tell(id, s, text, { relay, priority });
+          return okText(
+            `sent ${m.id} on ${m.item} [${m.priority}] — ${m.session ? `for ${m.session}` : "queued for the next claimer"}`,
+          );
+        }
+        if (action === "ack") {
+          const message_id = mid ?? id;
+          if (!message_id || !reply) {
+            return errText("USAGE", 'mail action:"ack" needs mid and reply');
+          }
+          const m = await o.ack(message_id, s, reply);
+          return okText(`acked ${m.id} on ${m.item}`);
+        }
         const msgs = await o.mail(s, via ?? "reply");
         if (!msgs.length) return okText("no mail");
         return okText(
@@ -518,8 +570,9 @@ export function registerWriteTools(
     "ack",
     {
       description:
-        "Answer a message delivered to you — only the session it was delivered to may ack. " +
-        "id = the M-NN message id; reply = your answer for the human.",
+        'Alias for mail {action:"ack"} (one version): answer a message delivered to you — only ' +
+        "the session it was delivered to may ack. id = the M-NN message id; reply = your answer " +
+        "for the human.",
       inputSchema: {
         id: z.string(),
         reply: z.string(),
@@ -543,11 +596,9 @@ export function registerWriteTools(
     "submit",
     {
       description:
-        "Hand work to the human with evidence → in_review. summary required — one short line, " +
-        "plain words, no code names. finding_states answers each review finding — an unanswered " +
-        "`must` refuses. extra_touches (+reason) = ≤2 repo:path files outside Touches; " +
-        "unverified_reason skips a required te verify → needs_human. Optional: tests (auto-fills), " +
-        "walkthrough (required heavy), provides, cost.",
+        "Hand work to the human with evidence → in_review. summary = a short plain line. " +
+        "finding_states answers each review finding — an unanswered `must` refuses. " +
+        "extra_touches (+reason) = ≤2 files outside Touches.",
       inputSchema: {
         id: z.string(),
         commits: z.array(z.string()).optional(),
@@ -601,10 +652,9 @@ export function registerWriteTools(
     {
       description:
         "Peer-review another session's submission — never your own (query status=in_review). " +
-        "verdict ok|issues; summary required (STE for the human). findings = fix points {text, " +
-        "where?, must|should}; a `must` blocks resubmit. issues or needs_human needs ask_human " +
-        "{problem ≤40w, recommendation ≤30w, options ≤4w}. issues sends work back; two in a row " +
-        "stays with the human.",
+        "verdict ok|issues + summary (STE). findings = {text, where?, must|should}; `must` " +
+        "blocks resubmit. issues|needs_human needs ask_human {problem, recommendation, " +
+        "options}.",
       inputSchema: {
         id: z.string(),
         verdict: z.enum(["ok", "issues"]),
@@ -645,8 +695,8 @@ export function registerWriteTools(
     "bounce",
     {
       description:
-        "Deprecated alias, one release only — a bounce is review with verdict \"issues\": " +
-        "use review(id, \"issues\", summary, findings, ask_human). Same send-back rules.",
+        "Alias for review {verdict:\"issues\"} (one version): a bounce is review with verdict " +
+        "\"issues\" — use review(id, \"issues\", summary, findings, ask_human). Same send-back rules.",
       inputSchema: {
         id: z.string(),
         reason: z.string(),
@@ -680,10 +730,9 @@ export function registerWriteTools(
     "handoff",
     {
       description:
-        "Holder only, when stuck (same error twice, no progress): STOP and hand the item to a " +
-        "fresh session. problem = exact error; tried = attempts and why they failed; state = " +
-        "branch/files/what passes; next = the next step. Lands in ## Handoff; claim released " +
-        "(branch kept) → ready — counts as a failed attempt.",
+        "Holder only, when stuck (same error twice, no progress): STOP, hand the item to a " +
+        "fresh session. problem = exact error; tried = attempts + why; state, next = where work " +
+        "stands and the next step. Claim released, branch kept → ready.",
       inputSchema: {
         id: z.string(),
         problem: z.string(),
@@ -713,9 +762,9 @@ export function registerWriteTools(
     "rescope",
     {
       description:
-        "Change a DRAFT's scope — only after the human moved it back to draft. touches replaces " +
-        "the **Touches:** line (list old and new); add_acceptance appends checklist items; reason " +
-        "required. Planner tiers only; it stays a draft — the human approves.",
+        "Alias for edit (one version): change a DRAFT's scope — only after the human moved it " +
+        "back to draft. touches replaces the **Touches:** line (list old and new); " +
+        "add_acceptance appends checklist items; reason required. Planner tiers only.",
       inputSchema: {
         id: z.string(),
         reason: z.string(),
@@ -741,9 +790,8 @@ export function registerWriteTools(
     "flag_drop",
     {
       description:
-        "Ask the human to drop a stale, superseded, duplicated or wrong task — the human decides; " +
-        "advisory only. Any status but done/dropped, claimed or not. Stuck on your own claim → " +
-        "handoff instead.",
+        "Ask the human to drop a stale, superseded, duplicated or wrong task — human decides. " +
+        "Stuck claim → handoff.",
       inputSchema: { id: z.string(), reason: z.string() },
     },
     async ({ id, reason }) => {
@@ -764,9 +812,8 @@ export function registerWriteTools(
     "dispatch_block",
     {
       description:
-        "Self-eject an item you hold from auto-dispatch — the dispatcher never picks it again " +
-        "until 'te dispatch unblock' by the human (the only way back). Holder only, reason " +
-        "required. Ordinary give-backs → release, handoff or flag_drop.",
+        "Self-eject a held item from auto-dispatch — never picked until 'te dispatch unblock'. " +
+        "Holder only, reason required. Give-backs → release.",
       inputSchema: { id: z.string(), reason: z.string().min(1) },
     },
     async ({ id, reason }) => {
@@ -789,36 +836,43 @@ export function registerWriteTools(
     "edit",
     {
       description:
-        "Rewrite a DRAFT — planner tiers only, reason required; it stays a draft. Fields: title, " +
-        "summary, acceptance (replaces), touches, depends_on, parent/feature (\"\" clears), " +
-        "relates, found_by, targets, tier (\"any\" clears), domains, sections ({\"## Heading\": " +
-        "body} — managed refused), checks ([] or null clears). Not a draft → ask the human first.",
+        "Rewrite a DRAFT — planner tiers + reason; stays a draft. Fields: title, summary, " +
+        "acceptance (replaces), add_acceptance (appends — touches only), touches, depends_on, " +
+        "parent/feature/tier/domains/sections (clear: \"\" or \"any\"), relates, found_by, " +
+        "targets, checks ([] clears). Not a draft → ask first.",
       inputSchema: {
         id: z.string(),
         reason: z.string(),
-        title: z.string().optional(),
-        summary: z.string().optional(),
-        acceptance: z.array(z.string()).optional(),
-        touches: z.array(z.string()).optional(),
-        depends_on: z.array(z.string()).optional(),
-        parent: z.string().optional(),
+        ...itemFields,
         /** draft epics only: the feature this plan delivers ("" clears) */
         feature: z.string().optional(),
-        relates: z.array(z.string()).optional(),
-        found_by: z.array(z.string()).optional(),
         targets: z.array(z.string()).optional(),
         tier: z.enum(["light", "standard", "heavy", "any"]).optional(),
-        domains: z.array(z.string()).optional(),
         sections: z.record(z.string(), z.string()).optional(),
         checks: z.array(checkInput).nullable().optional(),
+        /** rescope merge: appends checklist items instead of replacing — with touches only */
+        add_acceptance: z.array(z.string()).optional(),
       },
     },
-    async ({ id, reason, title, summary, acceptance, touches, depends_on, parent, feature, relates, found_by, targets, tier, domains, sections, checks }) => {
+    async ({ id, reason, title, summary, acceptance, add_acceptance, touches, depends_on, parent, feature, relates, found_by, targets, tier, domains, sections, checks }) => {
       try {
         const s = session();
         if (isToolResult(s)) return s;
         const o = ops();
         if (isToolResult(o)) return o;
+        // TE-0352: rescope folded in — add_acceptance appends instead of
+        // replacing; it takes touches only, the rest is a plain edit call
+        if (add_acceptance !== undefined) {
+          const rest = { title, summary, acceptance, depends_on, parent, feature, relates, found_by, targets, tier, domains, sections, checks };
+          if (Object.values(rest).some((v) => v !== undefined)) {
+            return errText(
+              "USAGE",
+              "edit: add_acceptance goes with touches only — send the other fields as a second edit",
+            );
+          }
+          const r = await o.rescope(id, s, { touches, addAcceptance: add_acceptance, reason });
+          return okText(`rescoped ${id} → ${r.path} (still draft — the human approves)`);
+        }
         const r = await o.editDraft(id, s, {
           reason,
           title,
@@ -847,9 +901,8 @@ export function registerWriteTools(
     "vet",
     {
       description:
-        "Check a draft a light-tier session proposed (hello lists them) — a higher tier required. " +
-        "verdict ok|issues + note — scope clear, acceptance checkable, Touches right, tier " +
-        "sensible? Under autonomy: solo an ok approves → ready; else it marks the draft vetted.",
+        "Vet a draft a light-tier session proposed — higher tier required. verdict ok|issues " +
+        "+ note. Under autonomy:solo an ok approves → ready.",
       inputSchema: { id: z.string(), verdict: z.enum(["ok", "issues"]), note: z.string().optional() },
     },
     async ({ id, verdict, note }) => {
@@ -870,30 +923,22 @@ export function registerWriteTools(
     "propose",
     {
       description:
-        "Create draft items for the human to approve. One item per file: TASK-NN-<slug>.md (epics " +
-        "PHASE-*, ideas IDEA-*). Each task needs ≥1 domain — give domains or they are inferred; " +
-        "fixes get #bug. depends_on/parent/relates may use #N (0-based earlier item of this call); " +
-        "relates/found_by are reference only. A same-title open item is refused. " +
-        "tier = the least capable model. checks adds ## Checks.",
+        "Create draft items for the human to approve — one per file (TASK-NN-<slug>.md; epics " +
+        "PHASE-*, ideas IDEA-*). ≥1 domain each; fixes get #bug. depends_on/parent/relates may " +
+        "use #N (0-based earlier item). Same-title open item refused — name relates to create " +
+        "anyway. tier = least capable model; targets locks; feature = the epic's feature.",
       inputSchema: {
         items: z.array(
           z.object({
+            ...itemFields,
             type: z.string().optional(),
             title: z.string(),
             project: z.string().optional(),
             targets: z.array(z.string()).optional(),
-            depends_on: z.array(z.string()).optional(),
-            parent: z.string().optional(),
             /** epics only: the feature this plan delivers — a feature id (never claimed, status derived) */
             feature: z.string().optional(),
-            relates: z.array(z.string()).optional(),
-            found_by: z.array(z.string()).optional(),
-            summary: z.string().optional(),
-            acceptance: z.array(z.string()).optional(),
-            touches: z.array(z.string()).optional(),
             checks: z.array(checkInput).optional(),
             simple: z.string().optional(),
-            domains: z.array(z.string()).optional(),
             /** minimum model tier to claim it: light | standard | heavy */
             tier: z.enum(["light", "standard", "heavy"]).optional(),
           }),
@@ -923,9 +968,8 @@ export function registerWriteTools(
     "lesson",
     {
       description:
-        "Share a hard-won lesson for a domain — {domain, text, source?}: a candidate goes to the " +
-        "inbox; an accepted one lands in lessons/<domain>.md, shown by brief to that domain's " +
-        "next agent. A repeat refreshes its date. Unknown domain refused.",
+        "Share a hard-won lesson — {domain, text, source?}: a candidate goes to the inbox; " +
+        "accepted lands in lessons/<domain>.md, shows in brief.",
       inputSchema: { domain: z.string(), text: z.string(), source: z.string().optional() },
     },
     async ({ domain, text, source }) => {
@@ -950,9 +994,8 @@ export function registerWriteTools(
     "repo_context",
     {
       description:
-        "Fix one section of a repo's context card — {repo, section, text}: the card " +
-        "(repos/<repo>.context.md, ≤80 lines) is what brief shows whoever works that repo. " +
-        "One section per call.",
+        "Fix one section of a repo's context card (repos/<repo>.context.md, ≤80 lines, shown " +
+        "in brief) — one section per call.",
       inputSchema: { repo: z.string(), section: z.string(), text: z.string() },
     },
     async ({ repo, section, text }) => {
@@ -973,11 +1016,9 @@ export function registerWriteTools(
     "capture",
     {
       description:
-        "Save a chat as a discussion — DISC-NN-<slug>.md (distilled sections) + .transcript.md " +
-        "under ## Artifacts. sections = bodies keyed by heading; transcript_text|transcript_path " +
-        "carries the raw chat (Claude Code JSONL → Markdown). Secret-scanned — hits refuse unless " +
-        "redact/sensitive: true; it enters the plans git repo. keep_raw keeps the export locally. " +
-        "Never claimed.",
+        "Save a chat as a discussion — DISC-NN-<slug>.md + .transcript.md under ## Artifacts. " +
+        "sections = bodies keyed by heading; transcript_text|transcript_path = the raw chat. " +
+        "Secret hits refuse unless redact/sensitive.",
       inputSchema: {
         title: z.string(),
         project: z.string().optional(),
@@ -1018,9 +1059,8 @@ export function registerWriteTools(
     "promote",
     {
       description:
-        "Promote a discussion line — {id, section guidelines|decisions, line, to " +
-        "lesson|decision, domain?}: a pending candidate the human settles in the inbox; " +
-        "its ## Actions links the result.",
+        "Promote a discussion line — {id, section, line, to lesson|decision, domain?}: a " +
+        "pending candidate the human settles.",
       inputSchema: {
         id: z.string(),
         section: z.enum(["guidelines", "decisions"]),

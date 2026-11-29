@@ -363,9 +363,10 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
     "hello",
     {
       description:
-        "Register a session — returns session id, machine, workspace counts and resumed claims. " +
-        "agent = stable name; label = the task id for this run; model = your model id; workspace " +
-        "when several; dispatch = dispatcher-set; adopt = take dead claims over.",
+        "Alias for start (one version): register a session — returns session id, machine, " +
+        "workspace counts and resumed claims. agent = stable name; label = the task id for " +
+        "this run; model = your model id; workspace when several; dispatch/adopt are the rare " +
+        "flags.",
       inputSchema: {
         agent: z.string(),
         workspace: z.string().optional(),
@@ -427,7 +428,9 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
   server.registerTool(
     "next",
     {
-      description: "Ready, unclaimed items whose targets are free, best first. domain: only items tagged with it.",
+      description:
+        'Alias for start {pick:true} (one version): ready, unclaimed items whose targets are ' +
+        "free, best first. domain: only items tagged with it.",
       inputSchema: { limit: z.number().int().min(1).max(20).optional(), domain: z.string().optional() },
     },
     ({ limit, domain }) => {
@@ -455,10 +458,9 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
     "brief",
     {
       description:
-        "What an agent needs on an item: summary, acceptance, dep outcomes, decisions, resolved " +
-        "targets; on a submitted item, its evidence and latest review. Folded sections show a " +
-        "count — more=<name> fetches a block (lessons, decisions, bugs, history, context, " +
-        "repo_context) or transcript; more=<slug> page=N pages a section.",
+        "An item's working context: summary, acceptance, dep outcomes, decisions, resolved " +
+        "targets; submissions show evidence + latest review. more=<name> fetches a folded " +
+        "block; page=N pages.",
       inputSchema: { id: z.string(), more: z.string().optional(), page: z.number().int().min(1).optional() },
     },
     async ({ id, more, page }) => {
@@ -513,7 +515,7 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
     "actions",
     {
       description:
-        "The calls the state machine admits for you on this item now — a call not listed is refused; the error says why.",
+        "The calls the state machine admits for you on this item now — anything not listed is refused.",
       inputSchema: { id: z.string() },
     },
     async ({ id }) => {
@@ -582,9 +584,8 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
     "search",
     {
       description:
-        "Deep search finished items (summary, walkthrough, notes), decisions, lessons and " +
-        "discussions' distilled sections. Every word must hit; one snippet per result, ranked " +
-        "by matches. domain restricts to a #domain; in='transcript' searches the raw chats.",
+        "Deep search finished items, decisions, lessons, discussions — every word must hit. " +
+        "domain = #domain; in='transcript' = raw chat.",
       inputSchema: {
         text: z.string(),
         domain: z.string().optional(),
@@ -611,9 +612,8 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
     "history",
     {
       description:
-        "Finished items that changed a path — Touches globs and Evidence commit files (repo " +
-        "must be local). Rows: id, date, title, outcome, open problems. path may be repo:path; " +
-        "limit defaults to 5, newest first.",
+        "Finished items that changed a path — Touches globs and Evidence commit files (local " +
+        "repo only). Rows: id, date, title, outcome, open problems. path may be repo:path.",
       inputSchema: {
         path: z.string(),
         repo: z.string().optional(),
@@ -672,8 +672,7 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
     "overview",
     {
       description:
-        "Your role's queue at a glance — the counts that matter, the top 5 ids next would hand " +
-        "you, and the call to make next. role overrides your session role for this report.",
+        "Your role's queue: the counts, the top 5 ids the pool would hand you, the next call.",
       inputSchema: { role: z.enum(["planner", "coder", "reviewer", "ops"]).optional() },
     },
     ({ role }) => {
@@ -722,8 +721,8 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
     "rules",
     {
       description:
-        "The protocol rules hello prints — claims, scope, reviews, tiers, roles, autonomy. " +
-        "topic: one section of the GET /agent protocol text.",
+        "The protocol rules — claims, scope, reviews, tiers, roles, autonomy. topic = a " +
+        "GET /agent section.",
       inputSchema: { topic: z.enum(RULES_TOPICS).optional() },
     },
     ({ topic }) => {

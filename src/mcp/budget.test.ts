@@ -36,26 +36,29 @@ import { BRIEF_BUDGET } from "./format.js";
  * chars. Later tasks of the epic lower them further.
  */
 const BUDGET = {
-  tools_list: 25056, // fixture tools/list payload, chars — measured 25,010 (39 tools + `tools`)
-  tools_list_core: 6000, // TE-0353: the default (no-profile) tools/list payload — measured 5,920
-  tool_descriptions: 8020, // descriptions total, chars — measured 7,923
-  instructions: 1065, // MCP_INSTRUCTIONS, chars — measured 1,015
-  hello: 700, // TE-0351: fixture hello reply for role coder, chars — measured 639
-  brief: 1992, // fixture brief of FA-0003 (in_review task), chars — measured 1,897
+  // TE-0352: 31 visible tools (9 names kept as hidden one-version aliases) —
+  // measured 2026-11-29: 15,932 chars; the cap itself is the task's ceiling
+  tools_list: 16000,
+  tools_list_core: 4200, // TE-0353: the default (no-profile) tools/list payload — measured 3,981
+  tool_descriptions: 4800, // descriptions total, chars — measured 4,554
+  instructions: 1065, // MCP_INSTRUCTIONS, chars — measured 1,034
+  hello: 830, // TE-0351: fixture hello reply for role coder, chars — measured 787 (+ alias note)
+  brief: 1992, // fixture brief of FA-0003 (in_review task), chars — measured 1,893
   // TE-0317: write-tool replies, chars each — the meter's probe sequence
   // (scripts/mcp-meter.mjs measureWrites) on this fixture, measured
-  // 2026-11-29 + ~15% headroom for tmpdir path lengths
-  write_start: 900, // TE-0350: session + claim + the inlined brief in one reply — measured 783
-  write_claim: 180,
+  // 2026-11-29 + ~15% headroom for tmpdir path lengths; TE-0352 raised the
+  // alias probes (claim/bounce/withdraw — their replies carry the alias note)
+  write_start: 900, // TE-0350: session + claim + the inlined brief in one reply — measured 631
+  write_claim: 260, // measured 227 (alias note + worktree paths)
   write_log: 66,
   write_note: 78,
   write_submit: 70,
-  write_withdraw: 72,
+  write_withdraw: 160, // measured 138
   write_handoff: 71,
   write_ask: 66,
   write_release: 28,
   write_review: 24,
-  write_bounce: 88,
+  write_bounce: 180, // measured 156
   write_propose: 55,
   write_edit: 92,
 } as const;

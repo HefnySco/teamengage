@@ -22,7 +22,7 @@ import { startDaemon, type DaemonHandle } from "../daemon/server/server.js";
 import type { DaemonCtx } from "../daemon/server/context.js";
 import { SessionRegistry } from "../daemon/sessions/sessions.js";
 import { EventBus } from "../daemon/api/events.js";
-import { registerMcpRoutes, TOOL_PROFILES, profilesHaving } from "./server/mcp.js";
+import { registerMcpRoutes, TOOL_PROFILES, profilesHaving, TOOL_ALIASES, aliasNoteLine } from "./server/mcp.js";
 import {
   registerReadTools,
   HELLO_RULES,
@@ -146,32 +146,27 @@ afterAll(async () => {
 });
 
 describe("MCP tools (MC-0001/2/3)", () => {
-  it("lists all tools", async () => {
+  it("lists all tools — merged twins only, the old names are hidden aliases (TE-0352)", async () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
+    // TE-0352: the alias names stay callable but leave the list — 31 tools
     expect(names).toEqual(
       [
-        "ack",
         "actions",
         "answer_peer",
         "ask",
         "attach",
-        "bounce",
         "brief",
         "capture",
-        "claim",
-        "detach",
         "dispatch_block",
         "edit",
         "flag_drop",
         "graph",
         "handoff",
-        "hello",
         "history",
         "lesson",
         "log",
         "mail",
-        "next",
         "note",
         "overview",
         "promote",
@@ -179,7 +174,6 @@ describe("MCP tools (MC-0001/2/3)", () => {
         "query",
         "release",
         "repo_context",
-        "rescope",
         "review",
         "rules",
         "search",
@@ -187,12 +181,44 @@ describe("MCP tools (MC-0001/2/3)", () => {
         "start",
         "submit",
         "supersede",
-        "tell",
         "tools",
         "vet",
-        "withdraw",
       ].sort(),
     );
+    for (const alias of Object.keys(TOOL_ALIASES)) {
+      expect(names).not.toContain(alias);
+    }
+    // no $schema or additionalProperties keys survive on the wire
+    for (const t of tools) {
+      expect(JSON.stringify(t)).not.toContain("$schema");
+      expect(JSON.stringify(t)).not.toContain("additionalProperties");
+    }
+  });
+
+  it("an alias stays callable on every profile and its reply names the replacement", async () => {
+    const c = new Client({ name: "bare-alias", version: "0.0.1" });
+    await c.connect(
+      new StreamableHTTPClientTransport(new URL(`${daemon.url}/mcp`), {
+        requestInit: { headers: { authorization: `Bearer ${daemon.token}` } },
+      }),
+    );
+    try {
+      // claim is not in the core profile, yet as an alias it still reaches
+      // its handler — NO_SESSION, not NOT_IN_PROFILE — and names start
+      const r = await c.callTool({ name: "claim", arguments: { id: "WS-0001" } });
+      const t = text(r as never);
+      expect(t).toContain("NO_SESSION");
+      expect(t).toContain(aliasNoteLine("claim"));
+      expect(t).toContain('start {item:"<id>"}');
+      // hello over an alias connection still opens a session
+      const h = await c.callTool({ name: "hello", arguments: { agent: "bare-alias" } });
+      expect(text(h as never)).toMatch(/session bare-alias@test#/);
+      // next answers with the pick hint — and names its replacement
+      const n = await c.callTool({ name: "next", arguments: {} });
+      expect(text(n as never)).toContain(aliasNoteLine("next"));
+    } finally {
+      await c.close();
+    }
   });
 
   it("hello returns session + resume hint", async () => {
@@ -217,8 +243,10 @@ describe("MCP tools (MC-0001/2/3)", () => {
       });
       const t = text(r as never);
       expect(t).toContain(ROLE_HELLO_RULES.coder);
-      // the pointer names the topics that hold the moved texts
-      expect(t.trimEnd().endsWith(RULES_POINTER)).toBe(true);
+      // the pointer names the topics that hold the moved texts; the reply
+      // then ends with the alias note (TE-0352)
+      expect(t).toContain(RULES_POINTER);
+      expect(t.trimEnd().endsWith(aliasNoteLine("hello"))).toBe(true);
       // a coder does not get the reviewer/planner/tier/autonomy text
       expect(t).not.toContain(HELLO_RULES);
       expect(t).not.toContain(TIER_RULES);
@@ -313,7 +341,8 @@ describe("MCP tools (MC-0001/2/3)", () => {
 
   it("server instructions carry the protocol and authoring rules", () => {
     const ins = client.getInstructions() ?? "";
-    expect(ins).toMatch(/hello \(once\) → next → brief/);
+    // TE-0352: the flow teaches start — hello/next/claim are hidden aliases
+    expect(ins).toMatch(/start \{item or pick\}/);
     expect(ins).toContain('Never edit or remove the "te:" frontmatter line');
   });
 
@@ -715,20 +744,24 @@ describe("lean default profile (TE-0353)", () => {
       for (const p of ["coder", "reviewer", "planner", "ops", "full"]) {
         expect(t).toContain(`profile ${p}`);
       }
-      expect(t).toContain("profile core (11) (this connection)");
+      expect(t).toContain("profile core (9) (this connection)");
       expect(t).toContain('"args": ["mcp", "--profile", "<name>"]');
+      // TE-0352: the hidden alias names are discoverable here, off the list
+      expect(t).toContain("aliases (one version");
+      for (const alias of Object.keys(TOOL_ALIASES)) expect(t).toContain(alias);
     } finally {
       await c.close();
     }
   });
 
   it("a tool outside the profile answers NOT_IN_PROFILE with the selecting config line", async () => {
-    const c = await bareClient("bare-claim");
+    const c = await bareClient("bare-submit");
     try {
-      const r = await c.callTool({ name: "claim", arguments: { id: "WS-0001" } });
+      // TE-0352: submit is off the core profile and not an alias — the gate fires
+      const r = await c.callTool({ name: "submit", arguments: { id: "WS-0001" } });
       const t = text(r as never);
       expect(t).toContain("NOT_IN_PROFILE");
-      // 'coder' is the first profile that has claim — the config line names it
+      // 'coder' is the first profile that has submit — the config line names it
       expect(t).toContain('"args": ["mcp", "--profile", "coder"]');
     } finally {
       await c.close();
@@ -817,7 +850,7 @@ describe("domains for agents", () => {
       const none = text(
         (await client.callTool({ name: "next", arguments: { domain: "nothing-here" } })) as never,
       );
-      expect(none).toBe("nothing ready");
+      expect(none).toBe(`nothing ready\n${aliasNoteLine("next")}`);
       const b = text(
         (await client.callTool({ name: "brief", arguments: { id: "WS-0003" } })) as never,
       );
