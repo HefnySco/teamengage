@@ -6,12 +6,16 @@
 - a **coder**, which implements a task and submits it
 - a **reviewer** (optional), which checks the submission against the task's
   acceptance before you see it
+- an **advisor** (optional), which `te advise --run` starts once over the
+  inbox — it reads what waits for you and writes one recommendation per
+  item (`te advise` prints them). It never accepts, approves or drops.
 
 ```yaml
 name: work-pc
 run:
   coder: devin -p --model swe-2-high --permission-mode accept-edits --
   reviewer: claude -p "$TE_PROMPT" --model sonnet --permission-mode acceptEdits --allowedTools Bash Read Edit Write Glob Grep
+  advisor: claude -p "$TE_PROMPT" --model sonnet --permission-mode acceptEdits
   concurrency: 1   # agents at once
   fix_rounds: 1    # an "issues" review goes back to the coder this many times
 ```
@@ -26,7 +30,9 @@ from the submitter's model. The two reviewers run as the `lens-deep` and
 `lens-quick` agent files (`model:` line in each), or as two `reviewer`
 commands routed by item tier — `scout` sends a heavy item to `lens-deep`
 and a lighter item to `lens-quick`. With `review_models` unset only the
-different-model rule applies and one reviewer is enough. Each command gets its prompt as the last argument, or
+different-model rule applies and one reviewer is enough. The advisor
+follows the same different-model rule — it may not advise on an item its
+own model submitted. Each command gets its prompt as the last argument, or
 wherever you write `"$TE_PROMPT"`. Use `"$TE_PROMPT"` when a flag takes a
 list of values, like Claude's `--allowedTools`, or the prompt ends up in
 that list. Any CLI that takes a prompt and can run
@@ -52,7 +58,16 @@ agent's session and closes it when the process exits. Work sent back with issues
 or abandoned goes back to `ready` and doesn't sit on a dead claim.
 
 Agents need the `te-work` and `te-review` skills (`skills/`, linked during
-install; see [AGENTS.md](../AGENTS.md)).
+install; see [AGENTS.md](../AGENTS.md)). The advisor needs `te-advise`.
+
+## `te advise` — the daily advice
+
+`te advise --run` starts `run.advisor` once over the inbox: it reads each
+entry, checks it against its evidence, and stores one recommendation per
+item. `te advise` prints them — one group for each recommended action
+(accept, approve, drop, answer, keep), the items with no advice last. Each
+decision stays yours: the advisor recommends, you accept, approve or drop.
+The daemon stores the texts; it never calls a model API.
 
 ## `te dispatch` — the daemon runs the team
 

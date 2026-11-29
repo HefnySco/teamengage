@@ -309,6 +309,7 @@ Ask the human which agent CLI should **code** and which should **review**
 run:
   coder: devin -p --model swe-2-high --permission-mode accept-edits --
   reviewer: claude -p "$TE_PROMPT" --model sonnet --permission-mode acceptEdits --allowedTools Bash Read Edit Write Glob Grep
+  advisor: claude -p "$TE_PROMPT" --model sonnet --permission-mode acceptEdits   # te advise --run writes the daily advice
   exclude_domains: [android]    # domains this machine never runs — a permanent admission gate
 ```
 
@@ -316,6 +317,12 @@ run:
 refused by admission on this machine, whatever the dispatch filter says —
 use it for work this host cannot do (no Android SDK, no GPU). Absent or
 empty means no gate.
+
+`advisor` is optional too: `te advise --run` starts it once over the inbox
+and `te advise` prints the advice it wrote — one recommendation per item
+that waits for the human. It advises only; accept and approve stay yours.
+Its model must differ from the model that submitted an item, the same rule
+the reviewer follows.
 
 **Check:** `te run --dry-run` names the first task it would start. Details:
 `team/README.md`.

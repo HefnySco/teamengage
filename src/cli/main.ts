@@ -36,6 +36,7 @@ import { visionCmd } from "./commands/vision.js";
 import { dispatchCmd } from "./commands/dispatch.js";
 import { discoverCmd } from "./commands/discover.js";
 import { digestCmd } from "./commands/digest.js";
+import { adviseCmd } from "./commands/advise.js";
 import { machinesCmd, envCmd } from "./commands/machines.js";
 import {
   approveCmd,
@@ -111,6 +112,7 @@ the loop
   te run                 start agents on ready tasks; stops when only you can move things
   te wait --notify       block until something needs you (a question, a review)
   te status              what needs you now
+  te advise              the advice an agent wrote on each thing that waits for you
   te approve <ID>        a draft may be worked
   te answer <ID> <text>  answer an agent's question
   te accept <ID>         take the work (merges its branch)
@@ -158,6 +160,7 @@ const USAGE_ALL = `te — every command
   status [--json]
   metrics [--plan <ID>] [--json]  scorecards derived from the event log
   digest [--since 24h]            finished / stuck / waits-for-you since your last action
+  advise [--run] [--ws w]         the daily advice — what to accept, approve, drop, answer; --run starts the advisor agent
   vision [--json]                 every feature's quality + the graph's missing links (read-only)
   dispatch on|off|status          the daemon's agent launcher (GL-0328)
   discover [--ws w]               reattach orphaned agent processes after a restart (TE-0219)
@@ -296,6 +299,8 @@ async function main(argv: string[]): Promise<number> {
       return metricsCmd(rest, home);
     case "digest":
       return digestCmd(rest, home);
+    case "advise":
+      return adviseCmd(rest, home);
     case "vision":
       return visionCmd(rest, home);
     case "dispatch":

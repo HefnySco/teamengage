@@ -376,6 +376,14 @@ export const RunConfig = z.object({
   /** e.g. `claude -p --model sonnet --permission-mode acceptEdits` — unset: the human reviews */
   reviewer: z.string().min(1).optional(),
   /**
+   * TE-0364: `te advise --run` runs this command once over the inbox — the
+   * advisor reads what waits for the human and stores one recommendation
+   * per item. Unset: te advise --run prints how to set it. The advisor's
+   * declared model must differ from the model that submitted an item, the
+   * same rule the reviewer follows — a same-model advise is refused.
+   */
+  advisor: z.string().min(1).optional(),
+  /**
    * TE-0289: restart a running coder with a queued message — the dispatcher
    * stops the child and runs this command with `{conversation}` replaced by
    * the recorded agent conversation id and the message as the prompt, e.g.
