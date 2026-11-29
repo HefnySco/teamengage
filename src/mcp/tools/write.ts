@@ -16,8 +16,8 @@ import { relationContextLines, contextEnvFor } from "../../core/pack/context.js"
 
 /**
  * TE-0352: the item fields propose and edit share — one shape, short field
- * names kept. propose adds type/project/simple/checks plus the rare-field
- * `opts` object; edit adds feature/targets/sections/tier(+"any")/checks.
+ * names kept. propose adds type/project/simple/checks; edit adds
+ * feature/targets/sections/tier(+"any")/checks.
  */
 const itemFields = {
   title: z.string().optional(),

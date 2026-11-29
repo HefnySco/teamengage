@@ -1341,6 +1341,59 @@ describe("rescope", () => {
     expect(late.status).toBe(400);
     expect(((await late.json()) as { message: string }).message).toContain("only drafts");
   });
+
+  it("the old verb and edit {add_acceptance} give the same state change (TE-0352)", async () => {
+    const { ids, files } = await store().createItems(
+      [
+        { type: "task", title: "Old verb", project: "global", touches: ["engine: checks.py"], acceptance: ["old check"] },
+        { type: "task", title: "Merged form", project: "global", touches: ["engine: checks.py"], acceptance: ["old check"] },
+      ],
+      { kind: "human", session: "human", machine: "test" },
+    );
+    const [oldId, newId] = ids;
+    const token = await (async () => {
+      const r = await fetch(`${daemon.url}/agent/hello`, {
+        method: "POST",
+        body: JSON.stringify({ agent: "rs-planner", tier: "standard" }),
+      });
+      return /^token (\S+)/.exec(await r.text())![1];
+    })();
+    const agent = (path: string, body: unknown) =>
+      fetch(`${daemon.url}${path}`, {
+        method: "POST",
+        headers: { [SESSION_HEADER]: token, "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }).then(async (r) => ({ status: r.status, text: await r.text() }));
+
+    // the old verb still works — and names the call that replaces it
+    const old = await agent(`/agent/rescope/${oldId}`, {
+      touches: ["engine: checks.py", "de_comm: src/sv_core.cpp"],
+      add_acceptance: ["new check"],
+      reason: "needs core",
+    });
+    expect(old.status).toBe(200);
+    expect(old.text).toContain(`rescoped ${oldId}`);
+    expect(old.text).toContain("note: 'rescope' is an alias kept for one version");
+
+    // the merged call runs the same ops path — identical file changes
+    const merged = await agent(`/agent/edit/${newId}`, {
+      touches: ["engine: checks.py", "de_comm: src/sv_core.cpp"],
+      add_acceptance: ["new check"],
+      reason: "needs core",
+    });
+    expect(merged.status).toBe(200);
+    expect(merged.text).toContain(`rescoped ${newId}`);
+    expect(merged.text).not.toContain("is an alias");
+
+    for (const [i, id] of ids.entries()) {
+      const file = readFileSync(join(root, files[i]), "utf8");
+      expect(file).toContain("**Touches:** engine: checks.py; de_comm: src/sv_core.cpp\n");
+      expect(file).toMatch(/## Acceptance\n- \[ \] old check\n\n- \[ \] new check\n/);
+      const log = store().idx.get(id)!.sections.find((x) => x.heading === "Log")!.body;
+      expect(log).toMatch(/rescoped \(touches → engine: checks\.py; de_comm: src\/sv_core\.cpp, \+1 acceptance\): needs core/);
+      expect(store().idx.get(id)!.meta.status).toBe("draft");
+    }
+  });
 });
 
 describe("domains", () => {

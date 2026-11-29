@@ -1239,3 +1239,164 @@ describe("each refusal names the next call (TE-0343)", () => {
     }
   });
 });
+
+describe("merged twin calls — old names alias, new forms give the same change (TE-0352)", () => {
+  const mk = async (name: string) => {
+    const c = new Client({ name, version: "0.0.1" });
+    await c.connect(
+      new StreamableHTTPClientTransport(new URL(`${daemon.url}/mcp?profile=full`), {
+        requestInit: { headers: { authorization: `Bearer ${daemon.token}` } },
+      }),
+    );
+    return c;
+  };
+  const mkItem = async (id: string, extra = "", status = "ready") => {
+    const p = join(plans, "items", "WS", `${id}.md`);
+    writeFileSync(p, item(id, status, extra));
+    await ctx.workspaces.get("ws")!.store.idx.upsertFile(p);
+  };
+  const tool = async (c: Client, name: string, args: Record<string, unknown> = {}) =>
+    text((await c.callTool({ name, arguments: args })) as never);
+  const store = () => ctx.workspaces.get("ws")!.store;
+  const rootDir = () => join(home, "ws");
+  const SUBMIT = { commits: ["abc"], tests: "n/a", summary: "made the change" } as const;
+  const AH = {
+    problem: "the submission is broken",
+    recommendation: "send it back",
+    options: ["send back", "keep it"],
+  } as const;
+  /** the alias note is the only intended difference between twin replies */
+  const stripNote = (s: string) => s.split("\n").filter((l) => !/^note: '/.test(l)).join("\n");
+
+  it("a call to each old name still works and its reply names the replacing call", async () => {
+    await mkItem("WS-0120");
+    await mkItem("WS-0121");
+    await mkItem("WS-0122");
+    await mkItem("WS-0123", "", "draft");
+    const holder = await mk("tw-hold");
+    const other = await mk("tw-other");
+    try {
+      await tool(holder, "hello", { agent: "tw-hold" });
+      await tool(other, "hello", { agent: "tw-other" });
+
+      // withdraw: the holder pulls its own submission back
+      await tool(holder, "claim", { id: "WS-0120" });
+      await tool(holder, "submit", { id: "WS-0120", ...SUBMIT });
+      const wd = await tool(holder, "withdraw", { id: "WS-0120" });
+      expect(wd).toContain("withdrew WS-0120");
+      expect(wd).toContain(aliasNoteLine("withdraw"));
+      expect(store().idx.get("WS-0120")!.meta.status).toBe("in_progress");
+
+      // bounce: a second session sends the next submission back
+      await tool(holder, "submit", { id: "WS-0120", ...SUBMIT });
+      const bo = await tool(other, "bounce", {
+        id: "WS-0120", reason: "tests are red", summary: "broken work", ask_human: AH,
+      });
+      expect(bo).toContain("bounced WS-0120");
+      expect(bo).toContain(aliasNoteLine("bounce"));
+      expect(store().idx.get("WS-0120")!.meta.status).toBe("in_progress");
+
+      // tell: relay the human's words to the item's holder, then ack them
+      await tool(holder, "claim", { id: "WS-0121" });
+      const tl = await tool(other, "tell", {
+        id: "WS-0121", text: "check the antenna plug", relay: "the human asked for a check",
+      });
+      expect(tl).toContain(aliasNoteLine("tell"));
+      const mid = /sent (M-\d+)/.exec(tl)![1];
+      await tool(holder, "mail", {}); // delivers the queued message
+      const ack = await tool(holder, "ack", { id: mid, reply: "plugged back in" });
+      expect(ack).toContain(`acked ${mid} on WS-0121`);
+      expect(ack).toContain(aliasNoteLine("ack"));
+
+      // detach: the ## Artifacts line goes, the file stays
+      writeFileSync(join(rootDir(), "shot-122.png"), Buffer.from([1, 2]));
+      const at = await tool(holder, "attach", { id: "WS-0122", path: "shot-122.png", caption: "wiring" });
+      const rel = /\.artifacts\/(\S+)/.exec(at)![1];
+      const det = await tool(holder, "detach", { id: "WS-0122", path: rel });
+      expect(det).toContain(`detached .artifacts/${rel}`);
+      expect(det).toContain(aliasNoteLine("detach"));
+      const doc = readFileSync(join(plans, store().idx.get("WS-0122")!.path), "utf8");
+      expect(doc).not.toContain(`- ${rel} — wiring`);
+      expect(existsSync(join(rootDir(), ".artifacts", rel))).toBe(true);
+
+      // rescope: the call reaches its handler — off overlay the refusal still
+      // names the replacement (the real change runs in overlay.test.ts)
+      const rs = await tool(other, "rescope", {
+        id: "WS-0123", reason: "needs core", touches: ["self: src/c.ts"],
+      });
+      expect(rs).toContain("ERROR");
+      expect(rs).not.toContain("NOT_FOUND");
+      expect(rs).toContain(aliasNoteLine("rescope"));
+    } finally {
+      await holder.close();
+      await other.close();
+    }
+  });
+
+  it("each merged call gives the same state change as the old call", async () => {
+    await mkItem("WS-0124");
+    await mkItem("WS-0125");
+    await mkItem("WS-0126");
+    await mkItem("WS-0127", "", "draft");
+    const holder = await mk("mg-hold");
+    const other = await mk("mg-other");
+    try {
+      await tool(holder, "hello", { agent: "mg-hold" });
+      await tool(other, "hello", { agent: "mg-other" });
+
+      // release on an in_review item = withdraw — back to in_progress, claim kept
+      await tool(holder, "claim", { id: "WS-0124" });
+      await tool(holder, "submit", { id: "WS-0124", ...SUBMIT });
+      const rel = await tool(holder, "release", { id: "WS-0124" });
+      expect(rel).toContain("withdrew WS-0124");
+      expect(store().idx.get("WS-0124")!.meta.status).toBe("in_progress");
+      expect(store().idx.get("WS-0124")!.claim!.holder).toMatch(/^mg-hold@/);
+
+      // review verdict issues = bounce — sent back to the holder
+      await tool(holder, "submit", { id: "WS-0124", ...SUBMIT });
+      const rv = await tool(other, "review", {
+        id: "WS-0124", verdict: "issues", summary: "broken work",
+        findings: [{ text: "fix it", severity: "must" }], ask_human: AH,
+      });
+      expect(rv).toContain("reviewed WS-0124: issues");
+      expect(rv).toContain("sent back");
+      expect(store().idx.get("WS-0124")!.meta.status).toBe("in_progress");
+
+      // mail action send = tell, mail action ack = ack
+      await tool(holder, "claim", { id: "WS-0125" });
+      const ms = await tool(other, "mail", {
+        action: "send", id: "WS-0125", text: "reseat the cable", relay: "the human asked",
+      });
+      const mid = /sent (M-\d+) on WS-0125/.exec(ms)![1];
+      await tool(holder, "mail", {}); // delivers
+      const ma = await tool(holder, "mail", { action: "ack", mid, reply: "reseated" });
+      expect(ma).toContain(`acked ${mid} on WS-0125`);
+      expect((await store().mailStore.get(mid))!.state).toBe("acked");
+
+      // attach remove:true = detach — same line removal, file kept
+      writeFileSync(join(rootDir(), "shot-126.png"), Buffer.from([3, 4]));
+      const at = await tool(holder, "attach", { id: "WS-0126", path: "shot-126.png", caption: "mount" });
+      const rel2 = /\.artifacts\/(\S+)/.exec(at)![1];
+      const rm = await tool(holder, "attach", { id: "WS-0126", path: rel2, remove: true });
+      expect(rm).toContain(`detached .artifacts/${rel2} from WS-0126`);
+      const doc = readFileSync(join(plans, store().idx.get("WS-0126")!.path), "utf8");
+      expect(doc).not.toContain(`- ${rel2} — mount`);
+      expect(doc).toContain(`detached .artifacts/${rel2}`);
+      expect(existsSync(join(rootDir(), ".artifacts", rel2))).toBe(true);
+
+      // edit add_acceptance = rescope — the same code path, same refusal off overlay
+      const viaEdit = await tool(other, "edit", {
+        id: "WS-0127", reason: "needs core", touches: ["self: src/e.ts"],
+        add_acceptance: ["new check"],
+      });
+      const viaRescope = await tool(other, "rescope", {
+        id: "WS-0127", reason: "needs core", touches: ["self: src/e.ts"],
+      });
+      expect(viaEdit).toContain("rescope");
+      expect(stripNote(viaEdit)).toBe(stripNote(viaRescope));
+    } finally {
+      await holder.close();
+      await other.close();
+    }
+  });
+});
