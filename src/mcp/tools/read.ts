@@ -4,7 +4,6 @@ import type { DaemonCtx } from "../../daemon/server/context.js";
 import type { AgentBinding } from "../server/mcp.js";
 import { pickWorkspace } from "../server/mcp.js";
 import { WorkspaceOps, TRANSCRIPT_PAGE_LINES } from "../../daemon/api/ops.js";
-import type { IndexedItem } from "../../core/index/index.js";
 import type { Session } from "../../core/model/session.js";
 import {
   okText,
@@ -29,53 +28,6 @@ import { relationContextLines, contextEnvFor } from "../../core/pack/context.js"
  * Read tools (DESIGN §7): hello, next, brief, query, graph.
  * Output is compact text — ids and one-liners.
  */
-
-/** TE-0357: the columns `query fields` may print — anything else is a usage error. */
-export const QUERY_FIELDS = [
-  "id",
-  "status",
-  "type",
-  "title",
-  "parent",
-  "domains",
-  "tier",
-  "updated",
-] as const;
-type QueryField = (typeof QUERY_FIELDS)[number];
-/** `query` page size — one page is 50 rows. */
-export const QUERY_PAGE = 50;
-
-/** One field's value for a tab-separated `fields` row. */
-const QUERY_FIELD_VALUE: Record<QueryField, (it: IndexedItem) => string> = {
-  id: (it) => it.meta.id,
-  status: (it) => it.meta.status,
-  type: (it) => it.meta.type,
-  title: (it) => it.meta.title,
-  parent: (it) => it.meta.parent ?? "",
-  domains: (it) => it.meta.domains.map((d) => `#${d}`).join(" "),
-  tier: (it) => it.meta.tier ?? "",
-  updated: (it) => it.meta.updated ?? "",
-};
-
-/** `fields` takes a list or a comma string; an unknown name is a usage error naming the set. */
-function queryFields(input: string[] | string | undefined): QueryField[] | ToolResult {
-  if (input === undefined) return [];
-  const names = (Array.isArray(input) ? input : input.split(","))
-    .map((s) => s.trim().toLowerCase())
-    .filter(Boolean);
-  const bad = names.find((n) => !(QUERY_FIELDS as readonly string[]).includes(n));
-  if (bad !== undefined)
-    return errText("USAGE", `query fields: '${bad}' — pick from ${QUERY_FIELDS.join(", ")}`);
-  return names as QueryField[];
-}
-
-/** `label\tcount` rows, biggest first — count mode prints these, no items. */
-export function queryCountLines(label: string, values: string[]): string[] {
-  const m = new Map<string, number>();
-  for (const v of values) m.set(v, (m.get(v) ?? 0) + 1);
-  const rows = [...m.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-  return [`${label}\tcount`, ...rows.map(([k, n]) => `${k}\t${n}`)];
-}
 
 export function opsFor(binding: AgentBinding, ctx: DaemonCtx, workspace?: string) {
   const wsr = pickWorkspace(binding, ctx, workspace);
@@ -586,12 +538,9 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
     "query",
     {
       description:
-        "Search items by status/type/state/project/domain/resource/text/claimed/starred/parent; " +
-        "state = the type's own state; q = board search — all words in id/title/file/#domains. " +
-        "50 rows a page — page=N for the rest; the last line names the range and next page. " +
-        "count: counts by status (and by type when type is not given), no rows. " +
-        "fields: pick columns — id, status, type, title, parent, domains, tier, updated — " +
-        "tab-separated rows. Archived items never match.",
+        "Search items by status/type/state/project/domain/resource/text/claimed/starred; state = " +
+        "the type's own state; q = board search — all words in id/title/file/#domains. " +
+        "Archived items never match.",
       inputSchema: {
         status: z.string().optional(),
         domain: z.string().optional(),
@@ -603,18 +552,12 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
         q: z.string().optional(),
         claimed: z.boolean().optional(),
         starred: z.boolean().optional(),
-        parent: z.string().optional(),
-        page: z.number().int().min(1).optional(),
-        count: z.boolean().optional(),
-        fields: z.union([z.array(z.string()), z.string()]).optional(),
       },
     },
     (args) => {
       try {
         const ops = opsFor(binding, ctx);
         if ("content" in ops) return ops;
-        const fields = queryFields(args.fields);
-        if (isToolResult(fields)) return fields;
         const items = ops.query({
           status: args.status as never,
           type: args.type,
@@ -626,33 +569,9 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
           q: args.q,
           claimed: args.claimed,
           starred: args.starred,
-          parent: args.parent,
         });
-        // TE-0357: count mode — counts by status (and by type when no type
-        // filter), no rows
-        if (args.count) {
-          const lines = queryCountLines("status", items.map((i) => i.meta.status));
-          if (args.type === undefined)
-            lines.push(...queryCountLines("type", items.map((i) => i.meta.type)));
-          return okText(lines.join("\n"));
-        }
         if (!items.length) return okText("no matches");
-        const page = args.page ?? 1;
-        const from = (page - 1) * QUERY_PAGE;
-        const slice = items.slice(from, from + QUERY_PAGE);
-        const lines = slice.map((it) =>
-          fields.length ? fields.map((f) => QUERY_FIELD_VALUE[f](it)).join("\t") : itemLine(it),
-        );
-        // the page line makes a cut visible — a list longer than one page,
-        // or any page past the first, always ends with it
-        if (items.length > QUERY_PAGE || page > 1) {
-          const a = slice.length ? from + 1 : 0;
-          const b = from + slice.length;
-          lines.push(
-            `rows ${a}-${b} of ${items.length}${b < items.length ? ` — page=${page + 1} for more` : ""}`,
-          );
-        }
-        return okText(lines.join("\n"));
+        return okText(items.slice(0, 50).map(itemLine).join("\n"));
       } catch (e) {
         return errFrom(e);
       }

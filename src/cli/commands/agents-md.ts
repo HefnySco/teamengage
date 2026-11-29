@@ -2,9 +2,11 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { expandTilde, loadRegistry } from "../../core/config/config.js";
+import { readDaemonInfo } from "../../daemon/server/server.js";
 import {
   agentsMdGlobalText,
   agentsMdStatus,
+  agentsMdText,
   type AgentsMdStatus,
 } from "../../core/files/template.js";
 
@@ -50,32 +52,47 @@ export function agentsMdRuleFiles(osHome: string, roots: string[]): string[] {
 export interface AgentsMdFinding {
   path: string;
   status: Exclude<AgentsMdStatus, "none" | "current">;
-  /** the command that replaces the stale or full copy */
+  /** the fix that puts the current text back — a command, or where to edit */
   fix: string;
 }
 
-/** The command that puts the current text back — a task file regenerates, a global file takes the pointer. */
+/**
+ * How the human puts the current text back — a task-folder AGENTS.md is
+ * generated, so it regenerates whole; any other file can hold lines that
+ * are not the protocol (an imports list, other rules), so the fix names
+ * the block to replace and keeps the rest.
+ */
 function agentsMdFix(path: string, roots: string[]): string {
   const root = roots.find((r) => dirname(path) === r);
   if (root && basename(path) === "AGENTS.md") {
     return `te agents-md > ${path}`;
   }
   if (root && basename(path) === "CLAUDE.md") {
-    return `echo '@AGENTS.md' > ${path}`;
+    return `edit ${path} — replace the protocol block with the one line '@AGENTS.md', keep the file's other lines`;
   }
-  return "te agents-md --global";
+  return `edit ${path} — replace the protocol block with the 'te agents-md --global' pointer, keep the file's other lines`;
 }
 
 /** Every known rule file whose content is a stale or a full protocol copy. */
-export function checkAgentsMdFiles(osHome: string, roots: string[]): AgentsMdFinding[] {
+export function checkAgentsMdFiles(
+  osHome: string,
+  roots: string[],
+  expected?: string,
+): AgentsMdFinding[] {
   const out: AgentsMdFinding[] = [];
   for (const p of agentsMdRuleFiles(osHome, roots)) {
     if (!existsSync(p)) continue;
-    const status = agentsMdStatus(readFileSync(p, "utf8"));
+    const status = agentsMdStatus(readFileSync(p, "utf8"), expected);
     if (status === "none" || status === "current") continue;
     out.push({ path: p, status, fix: agentsMdFix(p, roots) });
   }
   return out;
+}
+
+/** The text `te agents-md` prints on this machine — null while no daemon has ever run. */
+function expectedAgentsMdText(home?: string): string | undefined {
+  const info = readDaemonInfo(home);
+  return info ? agentsMdText(`http://127.0.0.1:${info.port}`) : undefined;
 }
 
 function wsFlag(args: string[]): string | undefined {
@@ -97,7 +114,11 @@ export function agentsMdGlobalCmd(args: string[], home?: string): number {
 /** `te agents-md --check [--ws <name>]` — report stale and full copies; change nothing. */
 export function agentsMdCheckCmd(args: string[], home?: string): number {
   const osHome = home ?? homedir();
-  const findings = checkAgentsMdFiles(osHome, taskRoots(home, wsFlag(args)));
+  const findings = checkAgentsMdFiles(
+    osHome,
+    taskRoots(home, wsFlag(args)),
+    expectedAgentsMdText(home),
+  );
   if (!findings.length) {
     process.stdout.write("no stale protocol copies\n");
     return 0;

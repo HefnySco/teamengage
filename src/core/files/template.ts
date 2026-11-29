@@ -291,17 +291,23 @@ const AGENTS_MD_FULL_COPY_MARKS = [
   "Writing — ASD-STE100 Simplified Technical English",
 ];
 
-export function agentsMdStatus(content: string): AgentsMdStatus {
+/**
+ * `expected` is the text `te agents-md` prints now — agentsMdText(base) for
+ * this machine's daemon. When it is given, a protocol block counts as
+ * current only when it matches that text exactly: a copy with a wrong port
+ * or edited rules reports "stale". Without it the marks below decide.
+ */
+export function agentsMdStatus(content: string, expected?: string): AgentsMdStatus {
   if (!/teamengage/i.test(content)) return "none";
   if (AGENTS_MD_FULL_COPY_MARKS.some((m) => content.includes(m))) return "full-copy";
-  if (content.includes(AGENTS_MD_CURRENT_MARK)) return "current";
-  if (
+  const embedsProtocol =
+    content.includes(AGENTS_MD_CURRENT_MARK) ||
     content.includes("TeamEngage agent protocol") ||
     /127\.0\.0\.1:\d+\/agent/.test(content) ||
-    content.includes("X-TE-Session")
-  )
-    return "stale";
-  return "none";
+    content.includes("X-TE-Session");
+  if (!embedsProtocol) return "none";
+  if (expected !== undefined) return content.includes(expected) ? "current" : "stale";
+  return content.includes(AGENTS_MD_CURRENT_MARK) ? "current" : "stale";
 }
 
 /** What `te template` prints: the standard, as a filled-in example. */

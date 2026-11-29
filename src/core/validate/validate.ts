@@ -94,6 +94,10 @@ export interface ValidateOpts {
   /** SC-11: the plans git repo root — its .gitattributes is checked for the
    *  required merge=union lines. Absent/null skips the check. */
   plansRepoRoot?: string | null;
+  /** TE-0354: the text `te agents-md` prints now — agentsMdText(daemon base).
+   *  Given it, a task-folder AGENTS.md that differs at all reports stale;
+   *  absent, the marker check decides. */
+  agentsMdExpected?: string;
 }
 
 /** The tool's own web/ dir — src/core/validate → repo root → web (same in dist/). */
@@ -500,7 +504,7 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
   // outdated flow
   const agentsMdPath = join(taskFolderOf(index.plansDir), "AGENTS.md");
   if (existsSync(agentsMdPath)) {
-    const st = agentsMdStatus(readFileSync(agentsMdPath, "utf8"));
+    const st = agentsMdStatus(readFileSync(agentsMdPath, "utf8"), opts.agentsMdExpected);
     if (st === "stale" || st === "full-copy") {
       f({
         severity: "warning",

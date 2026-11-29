@@ -161,6 +161,27 @@ describe("te agents-md --check", () => {
     findings = checkAgentsMdFiles(home, [root]);
     expect(findings.find((f) => f.path === agents)).toBeUndefined();
   });
+
+  it("flags a protocol copy that differs from the te agents-md text", () => {
+    const agents = join(root, "AGENTS.md");
+    // the current mark but the wrong port — a marker-only check calls this current
+    writeFileSync(agents, agentsMdText("http://127.0.0.1:9999"));
+    const expected = agentsMdText(BASE);
+    let findings = checkAgentsMdFiles(home, [root], expected);
+    expect(findings.find((f) => f.path === agents)?.status).toBe("stale");
+    writeFileSync(agents, agentsMdText(BASE));
+    findings = checkAgentsMdFiles(home, [root], expected);
+    expect(findings.find((f) => f.path === agents)).toBeUndefined();
+  });
+
+  it("the CLAUDE.md fix replaces only the protocol block", () => {
+    const claude = join(root, "CLAUDE.md");
+    writeFileSync(claude, `@AGENTS.md\n@BUG_TRIAGE.md\n${OLD_AGENTS_MD}\n`);
+    const hit = checkAgentsMdFiles(home, [root]).find((f) => f.path === claude);
+    expect(hit?.status).toBe("full-copy");
+    expect(hit?.fix).toContain("keep the file's other lines");
+    expect(hit?.fix).not.toContain(" > ");
+  });
 });
 
 describe("te validate", () => {
@@ -185,6 +206,25 @@ describe("te validate", () => {
     writeFileSync(agents, agentsMdText(BASE));
     expect(
       validate(await Index.load(plans), { now: Date.now() }).filter((f) => f.kind === "agents_md"),
+    ).toHaveLength(0);
+  });
+
+  it("flags a copy that differs from the expected agents-md text", async () => {
+    const agents = join(dir, "AGENTS.md");
+    // a wrong port — the marker check calls it current, the text check calls it stale
+    writeFileSync(agents, agentsMdText("http://127.0.0.1:9999"));
+    const idx = await Index.load(plans);
+    const hits = validate(idx, {
+      now: Date.now(),
+      agentsMdExpected: agentsMdText(BASE),
+    }).filter((f) => f.kind === "agents_md");
+    expect(hits).toHaveLength(1);
+    writeFileSync(agents, agentsMdText(BASE));
+    expect(
+      validate(await Index.load(plans), {
+        now: Date.now(),
+        agentsMdExpected: agentsMdText(BASE),
+      }).filter((f) => f.kind === "agents_md"),
     ).toHaveLength(0);
   });
 });
