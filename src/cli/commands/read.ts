@@ -246,6 +246,29 @@ export async function graphCmd(args: string[], home?: string): Promise<number> {
 }
 
 export async function validateCmd(args: string[], home?: string): Promise<number> {
+  // TE-0345 / SC-11: rewrite every union-merged item record with unique
+  // frontmatter keys — one line per repair, nothing on a clean run
+  if (flag(args, "--repair")) {
+    const r = (await daemonApi(
+      "POST",
+      `/api/findings/repair?${wsQ(args)}`,
+      {},
+      home,
+    )) as { repaired: Array<{ path: string; item: string; versions: number[] }> };
+    if (flag(args, "--json")) {
+      process.stdout.write(JSON.stringify(r.repaired, null, 2) + "\n");
+      return 0;
+    }
+    for (const x of r.repaired) {
+      const versions = [...new Set(x.versions.filter(Number.isFinite))];
+      const kept = versions.length ? Math.max(...versions) : undefined;
+      process.stdout.write(
+        `repaired ${x.item} (${x.path})${kept !== undefined ? ` — kept version ${kept} of ${versions.join(", ")}` : ""}\n`,
+      );
+    }
+    if (!r.repaired.length) process.stdout.write("no unioned item records\n");
+    return 0;
+  }
   const findings = (await daemonApi(
     "GET",
     `/api/findings?${wsQ(args)}`,

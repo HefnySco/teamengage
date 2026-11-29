@@ -46,6 +46,7 @@ export type FindingKind =
   | "twin_items"
   | "invalid_frontmatter"
   | "conflict_markers"
+  | "unioned_record"
   | "claim_on_missing"
   | "claim_on_done"
   | "overlapping_claims"
@@ -384,6 +385,23 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
       kind: message.includes("conflict markers") ? "conflict_markers" : "invalid_frontmatter",
       path,
       message,
+    });
+  }
+
+  // SC-11 / TE-0345: a union-merged item record loads — the loader kept
+  // the highest version — but the file still holds both sides' lines.
+  // Warning, never an error; `te validate --repair` rewrites it normalised.
+  for (const [path, u] of index.unionedFiles) {
+    const item = index.items.get(u.id);
+    f({
+      severity: "warning",
+      kind: "unioned_record",
+      item: u.id,
+      path,
+      message:
+        u.versions.length > 1
+          ? `${u.id} record carries merged versions ${u.versions.join(" and ")} — kept ${item?.meta.version ?? u.versions[0]}; 'te validate --repair' rewrites the file`
+          : `${u.id} record carries duplicate frontmatter keys after a union merge — 'te validate --repair' rewrites the file`,
     });
   }
 

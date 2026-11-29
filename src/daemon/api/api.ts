@@ -438,6 +438,16 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
     }
   });
 
+  // TE-0345 / SC-11: `te validate --repair` — rewrite every union-merged
+  // item record with unique frontmatter keys through the store's write queue
+  app.post("/api/findings/repair", async (req, reply) => {
+    try {
+      return { repaired: await wsrFor(ctx, wsOf(req.query)).store.repairUnionedItems() };
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+
   app.get("/api/sessions", async (_req, reply) => {
     try {
       // GL-0329: the team panel shows what each live session holds —

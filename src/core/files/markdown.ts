@@ -9,6 +9,13 @@ export interface ParsedFile<T> {
   /** Body text before the first `## ` heading (usually just a blank line). */
   preamble: string;
   sections: Section[];
+  /**
+   * SC-11 / TE-0345: the `version` values a union-merged frontmatter
+   * carried, in file order — set only when duplicate keys were resolved
+   * (unionTolerant callers). The index flags the file `unioned_record`
+   * until a normalising write rewrites it.
+   */
+  unionedVersions?: number[];
   /** Originals captured at parse time for stable round-trips. */
   raw: { text: string; frontmatter: string; body: string; meta: T; eol: "\n" | "\r\n" };
 }
@@ -62,6 +69,74 @@ function splitSections(body: string): { preamble: string; sections: Section[] } 
   return { preamble, sections };
 }
 
+/** Options for parseMarkdown. */
+export interface ParseOptions {
+  /**
+   * SC-11 / TE-0345: tolerate the duplicate top-level keys a union merge
+   * leaves in an item record — keep the values of the side holding the
+   * highest `version`. Item files only; other records stay strict.
+   */
+  unionTolerant?: boolean;
+}
+
+/**
+ * Frontmatter of a union-merged item record. merge=union keeps the changed
+ * lines of both postimages — a key the two machines changed lands twice,
+ * ours first then theirs, the same order inside every conflicted hunk. The
+ * occurrence position holding the highest `version` therefore picks the
+ * record the whole file resolves to; a key changed on one side only
+ * appears once and is kept untouched. When `version` itself is not
+ * duplicated the positions cannot be told apart and the last occurrence
+ * wins — the usual YAML duplicate-key rule.
+ * Returns the deduplicated meta plus the `version` values seen in file
+ * order so the caller can flag the file for repair.
+ */
+function unionedFrontmatterMeta(
+  frontmatter: string,
+  path?: string,
+): { raw: unknown; unionedVersions?: number[] } {
+  const doc = YAML.parseDocument(frontmatter, { uniqueKeys: false });
+  const fatal = doc.errors.filter((e) => e.code !== "DUPLICATE_KEY");
+  if (fatal.length) {
+    throw new ParseError(`frontmatter does not validate: ${fatal[0].message}`, path);
+  }
+  const map = doc.contents;
+  if (!map || !YAML.isMap(map)) return { raw: doc.toJS() ?? {} };
+  // the pair indices of each top-level key, in file order
+  const groups = new Map<string, number[]>();
+  map.items.forEach((pair, i) => {
+    const key = pair.key;
+    const name =
+      key === null || key === undefined ? "" : String(YAML.isScalar(key) ? key.value : key);
+    const g = groups.get(name) ?? [];
+    g.push(i);
+    groups.set(name, g);
+  });
+  if (![...groups.values()].some((g) => g.length > 1)) return { raw: doc.toJS() ?? {} };
+  const versions = (groups.get("version") ?? []).map((i) => {
+    const v = map.items[i].value;
+    return YAML.isScalar(v) ? Number(v.value) : NaN;
+  });
+  // the winning occurrence position: the one holding the highest version —
+  // -1 means "no duplicated version to judge by" → last occurrence wins
+  let win = -1;
+  if (versions.length > 1) {
+    let best = -Infinity;
+    versions.forEach((v, pos) => {
+      if (v > best) {
+        best = v;
+        win = pos;
+      }
+    });
+  }
+  const keep = new Set<number>();
+  for (const g of groups.values()) {
+    keep.add(g[win >= 0 ? Math.min(win, g.length - 1) : g.length - 1]);
+  }
+  map.items = map.items.filter((_, i) => keep.has(i));
+  return { raw: doc.toJS() ?? {}, unionedVersions: versions };
+}
+
 /**
  * Parse `<frontmatter yaml>\n<body markdown>` into {meta, preamble, sections}.
  * Files containing git conflict markers throw ConflictMarkersError — they are
@@ -71,6 +146,7 @@ export function parseMarkdown<S extends ZodTypeAny>(
   text: string,
   schema: S,
   path?: string,
+  opts?: ParseOptions,
 ): ParsedFile<z.output<S>> {
   if (CONFLICT_RE.test(text)) throw new ConflictMarkersError(path);
   const eol = text.includes("\r\n") ? "\r\n" : "\n";
@@ -82,10 +158,19 @@ export function parseMarkdown<S extends ZodTypeAny>(
   const frontmatter = rest.slice(0, end.index);
   const body = rest.slice(end.index + end[0].length);
   let meta: z.output<S>;
+  let unionedVersions: number[] | undefined;
   try {
-    const rawMeta: unknown = YAML.parse(frontmatter) ?? {};
+    let rawMeta: unknown;
+    if (opts?.unionTolerant) {
+      const r = unionedFrontmatterMeta(frontmatter, path);
+      rawMeta = r.raw;
+      unionedVersions = r.unionedVersions;
+    } else {
+      rawMeta = YAML.parse(frontmatter) ?? {};
+    }
     meta = schema.parse(rawMeta);
   } catch (e) {
+    if (e instanceof ParseError) throw e;
     throw new ParseError(
       `frontmatter does not validate: ${e instanceof Error ? e.message : String(e)}`,
       path,
@@ -96,6 +181,7 @@ export function parseMarkdown<S extends ZodTypeAny>(
     meta,
     preamble,
     sections,
+    unionedVersions,
     raw: { text, frontmatter, body, meta: structuredClone(meta), eol },
   };
 }
@@ -163,7 +249,7 @@ export function parseArtifacts(body: string | undefined, itemDomains: string[] =
 }
 
 export const parseItemFile = (text: string, path?: string): ParsedItemFile => {
-  const doc = parseMarkdown(text, ItemMeta, path);
+  const doc = parseMarkdown(text, ItemMeta, path, { unionTolerant: true });
   return {
     ...doc,
     artifacts: parseArtifacts(getSection(doc, "artifacts"), doc.meta.domains),
@@ -252,6 +338,19 @@ export function serializeMarkdown<T>(doc: ParsedFile<T>): string {
   if (!metaChanged && !bodyChanged) return doc.raw.text;
   const fm = metaChanged ? emitFrontmatter(doc.meta as object) : `---\n${doc.raw.frontmatter}---\n`;
   let out = fm + (bodyChanged ? body : doc.raw.body);
+  if (doc.raw.eol === "\r\n") out = out.replace(/(?<!\r)\n/g, "\r\n");
+  return out;
+}
+
+/**
+ * The record's canonical text with unique frontmatter keys — the
+ * normalisation a union-merged file needs (TE-0345). Same output a store
+ * write emits after a meta change: canonical frontmatter, verbatim body,
+ * original EOL style. A file with conflict markers never reaches here —
+ * its parse throws first.
+ */
+export function normalizedItemText(doc: ParsedItemFile): string {
+  let out = emitFrontmatter(doc.meta) + doc.raw.body;
   if (doc.raw.eol === "\r\n") out = out.replace(/(?<!\r)\n/g, "\r\n");
   return out;
 }

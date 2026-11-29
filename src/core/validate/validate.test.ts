@@ -174,6 +174,39 @@ describe("validate", () => {
     rmSync(d, { recursive: true, force: true });
   });
 
+  it("SC-11 / TE-0345: a union-merged item file loads and reports unioned_record — no invalid_frontmatter", async () => {
+    const d = mkdtempSync(join(tmpdir(), "te-uni-"));
+    const p = join(d, ".teamengage");
+    mkdirSync(join(p, "items", "SL"), { recursive: true });
+    // the SL-0198 shape: a union merge kept both sides' lines
+    writeFileSync(
+      join(p, "items", "SL", "SL-0198.md"),
+      "---\nid: SL-0198\ntype: task\ntitle: x\nstatus: done\nstatus: ready\nversion: 44\nversion: 32\nupdated: 2026-11-26T00:21:15.079Z\nupdated: 2026-11-26T07:38:47.191Z\n---\n\n## Summary\nx\n",
+    );
+    // a conflict-marker file beside it stays an error
+    writeFileSync(
+      join(p, "items", "SL", "SL-0199.md"),
+      "---\nid: SL-0199\ntype: task\ntitle: x\n---\n<<<<<<< HEAD\na\n=======\nb\n>>>>>>> x\n",
+    );
+    const idx = await Index.load(p);
+    // the damaged record loads with the highest-version values
+    expect(idx.get("SL-0198")!.meta.status).toBe("done");
+    expect(idx.get("SL-0198")!.meta.version).toBe(44);
+    const findings = validate(idx, { webDir: null });
+    const uni = findings.filter((f) => f.kind === "unioned_record");
+    expect(uni).toHaveLength(1);
+    expect(uni[0].severity).toBe("warning");
+    expect(uni[0].item).toBe("SL-0198");
+    expect(uni[0].message).toContain("44");
+    expect(uni[0].message).toContain("32");
+    // a warning, not an error — no invalid_frontmatter for the unioned file
+    expect(findings.some((f) => f.kind === "invalid_frontmatter")).toBe(false);
+    // the conflict-marker file is still an error, not a unioned_record
+    expect(findings.some((f) => f.kind === "conflict_markers" && f.severity === "error")).toBe(true);
+    expect(idx.unionedFiles.size).toBe(1);
+    rmSync(d, { recursive: true, force: true });
+  });
+
   it("SC-11: one warning per missing merge=union line in the repo .gitattributes", async () => {
     const d = mkdtempSync(join(tmpdir(), "te-ga-"));
     const p = join(d, ".teamengage");

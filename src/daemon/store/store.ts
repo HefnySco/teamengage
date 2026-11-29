@@ -15,6 +15,7 @@ import {
   emitFrontmatter,
   parseArtifacts,
   renderChecks,
+  normalizedItemText,
 } from "../../core/files/markdown.js";
 import {
   withTeTag,
@@ -348,6 +349,48 @@ export class PlansStore {
     if (/^(UU|AA|DD|U.|.U) /m.test(bad)) {
       throw new ConflictError("plans repo has unresolved git conflicts — resolve them first");
     }
+  }
+
+  /**
+   * TE-0345 / SC-11: rewrite every union-merged item record with unique
+   * frontmatter keys — the values the tolerant load already picked (the
+   * highest `version` wins, so the record is regenerated, not mutated: no
+   * version bump, no log line, no event). A file holding conflict markers
+   * is never touched — it stays an error for the human. One commit covers
+   * every repaired record. Returns one entry per file rewritten.
+   */
+  repairUnionedItems(): Promise<Array<{ path: string; item: string; versions: number[] }>> {
+    return this.enqueue(async () => {
+      await this.assertReady();
+      const repaired: Array<{ path: string; item: string; versions: number[] }> = [];
+      for (const [file] of [...this.index.unionedFiles]) {
+        let doc;
+        try {
+          doc = parseItemFile(await readFile(file, "utf8"), file);
+        } catch {
+          continue; // conflict markers or a fresh parse fault — the finding stays, the file is never touched
+        }
+        if (!doc.unionedVersions) {
+          // a normalising write already cleaned it between index and repair
+          this.index.unionedFiles.delete(file);
+          continue;
+        }
+        const out = normalizedItemText(doc);
+        if (out !== doc.raw.text) {
+          await writeFileAtomic(file, out);
+          this.onFileWrite?.(file, out);
+        }
+        await this.index.upsertFile(file);
+        repaired.push({ path: file, item: doc.meta.id, versions: doc.unionedVersions });
+      }
+      if (repaired.length) {
+        await this.commitPaths(
+          repaired.map((r) => relative(this.ws.plansDir, r.path)),
+          `te: repair ${repaired.length} union-merged item record(s)`,
+        );
+      }
+      return repaired;
+    });
   }
 
   /** Write one item file atomically; bumps version and `updated`. */

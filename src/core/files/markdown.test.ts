@@ -6,6 +6,7 @@ import {
   getSection,
   setSection,
   emitFrontmatter,
+  normalizedItemText,
   parseChecks,
   renderChecks,
 } from "./markdown.js";
@@ -260,5 +261,101 @@ describe("checks (GL-0348)", () => {
   it("parseChecks throws on an entry with an invalid field", () => {
     expect(() => parseChecks("- name: x\n  timeout: soon\n")).toThrow(ParseError);
     expect(() => parseChecks("- timeout: 5\n")).toThrow(ParseError);
+  });
+});
+
+describe("union-merged item records (SC-11 / TE-0345)", () => {
+  // the SL-0198 shape — a union merge kept both sides' lines: every key the
+  // two machines changed lands twice, the higher-version side first here
+  const UNIONED = `---
+id: SL-0198
+type: task
+title: "Stage 1: select the critical sim and unit test set"
+status: done
+status: ready
+project: simulation_land
+domains: [simulation, studio, test]
+depends_on: [SL-0190]
+parent: SL-0189
+priority: 2
+version: 44
+created: 2026-11-05T12:10:54.304Z
+updated: 2026-11-26T00:21:15.079Z
+version: 32
+created: 2026-11-05T12:10:54.304Z
+updated: 2026-11-26T07:38:47.191Z
+source: simulation_land/TASK-180-stage-1-select-the-critical-sim-and-unit-test.md
+question:
+  text: how do runs 2 and 3 happen?
+  asked_by: devin@mhefnyDT#a90a
+  asked_at: 2026-11-23T16:22:19.980Z
+---
+
+## Summary
+one record, both postimages' lines
+`;
+
+  it("loads a duplicate-key record, keeping the values of the highest version", () => {
+    const doc = parseItemFile(UNIONED);
+    // the v44 side won: its status, updated and version all come through
+    expect(doc.meta.version).toBe(44);
+    expect(doc.meta.status).toBe("done");
+    expect(doc.meta.updated).toBe("2026-11-26T00:21:15.079Z");
+    // single-occurrence keys and a nested map survive untouched
+    expect(doc.meta.source).toBe("simulation_land/TASK-180-stage-1-select-the-critical-sim-and-unit-test.md");
+    expect(doc.meta.question?.text).toBe("how do runs 2 and 3 happen?");
+    expect(doc.unionedVersions).toEqual([44, 32]);
+    // the body is kept verbatim — both postimages' sections stay
+    expect(doc.sections.map((s) => s.heading)).toEqual(["Summary"]);
+  });
+
+  it("the store's next write normalises: a meta change re-emits unique keys", () => {
+    const doc = parseItemFile(UNIONED);
+    doc.meta.version += 1; // what writeItemDoc does on every mutation
+    const out = serializeMarkdown(doc);
+    const again = parseItemFile(out);
+    expect(again.unionedVersions).toBeUndefined();
+    expect(again.meta.version).toBe(45);
+    expect(again.meta.status).toBe("done");
+    expect(out.split("\n").filter((l) => l.startsWith("version:"))).toHaveLength(1);
+  });
+
+  it("keeps the last occurrence when no duplicated version can decide", () => {
+    // the TE-0245 shape — both sides at version 10, only `updated` doubled
+    const t = `---\nid: TE-0245\ntype: task\ntitle: x\nstatus: done\nversion: 10\ncreated: 2026-11-26T06:39:43.225Z\nupdated: 2026-11-26T17:56:54.779Z\nupdated: 2026-11-26T07:46:47.353Z\n---\n`;
+    const doc = parseItemFile(t);
+    expect(doc.meta.version).toBe(10);
+    expect(doc.meta.updated).toBe("2026-11-26T07:46:47.353Z");
+    expect(doc.unionedVersions).toEqual([10]);
+  });
+
+  it("picks the winning side per key — a duplicated nested map resolves whole", () => {
+    const t = `---\nid: GL-0009\ntype: task\ntitle: x\nstatus: ready\nversion: 2\nquestion:\n  text: newer\n  asked_by: a@m#1\n  asked_at: 2026-11-01T00:00:00Z\nversion: 1\nquestion:\n  text: older\n  asked_by: a@m#1\n  asked_at: 2026-10-01T00:00:00Z\n---\n`;
+    const doc = parseItemFile(t);
+    expect(doc.meta.version).toBe(2);
+    expect(doc.meta.question?.text).toBe("newer");
+  });
+
+  it("normalizedItemText emits the record with unique keys — strict YAML parses it", () => {
+    const doc = parseItemFile(UNIONED);
+    const out = normalizedItemText(doc);
+    const again = parseItemFile(out);
+    expect(again.unionedVersions).toBeUndefined();
+    expect(again.meta.version).toBe(44);
+    expect(again.meta.status).toBe("done");
+    expect(again.meta.question?.text).toBe("how do runs 2 and 3 happen?");
+    // the file the union produced holds no unique-keys violation now
+    expect(out.split("\n").filter((l) => l.startsWith("version:"))).toHaveLength(1);
+    // repair is a pure normalisation — no version bump, body verbatim
+    expect(out).toContain("version: 44\n");
+    expect(out.endsWith("one record, both postimages' lines\n")).toBe(true);
+  });
+
+  it("a file with conflict markers still throws — repair never touches it", () => {
+    const conflicted = UNIONED.replace(
+      "## Summary\n",
+      "## Summary\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> branch\n",
+    );
+    expect(() => parseItemFile(conflicted)).toThrow(ConflictMarkersError);
   });
 });

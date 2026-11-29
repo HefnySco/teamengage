@@ -129,6 +129,17 @@ Machine-local side — never in the plans repo, so a pull never carries it:
   `machines/*.trans.md`. `te init` writes the missing lines at the git
   repo root — existing lines and comments stay, a present line is never
   duplicated — and `te validate` reports one finding per missing line.
+  A union merge on an item record can leave both postimages' lines in
+  one file — frontmatter keys land duplicated. The loader tolerates
+  that damage: it keeps the values of the highest `version` (last
+  occurrence wins when the versions tie) and the record loads as that
+  version's side wrote it. `te validate` reports each such file as a
+  `unioned_record` warning — never an error — and `te validate
+  --repair` rewrites every unioned record with unique keys, one line
+  per repair, idempotent on a clean run. The store's next write of the
+  item normalises the file the same way — a repair never bumps
+  `version`, never touches the body, and never touches a file with
+  real conflict markers, which stays an error.
 - **SC-12 — a pack declares its record streams, never the mechanics.**
   `records:` in `pack.yaml` lists `{id, note}` entries — the append-only
   fact streams a node carries, plus an optional `local` mark (SC-13).

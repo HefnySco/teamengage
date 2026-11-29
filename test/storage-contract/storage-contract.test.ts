@@ -38,6 +38,8 @@ import { leaseAdmission, leaseStateOf, type LeaseRecord } from "../../src/core/i
 import { probePath } from "../../src/core/ops/probe.js";
 import { ConflictError } from "../../src/core/model/errors.js";
 import { REQUIRED_GITATTRIBUTES_LINES } from "../../src/core/files/gitattributes.js";
+import { parseItemFile } from "../../src/core/files/markdown.js";
+import { validate } from "../../src/core/validate/validate.js";
 import { initCmd } from "../../src/cli/commands/init.js";
 import type { WorkspaceRuntime } from "../../src/daemon/server/context.js";
 
@@ -540,6 +542,82 @@ describe("SC-11 — synced append-only and regenerated files merge by union", ()
     for (const line of REQUIRED_GITATTRIBUTES_LINES) {
       expect(readFileSync(attr, "utf8")).toContain(line);
     }
+  });
+
+  it("TE-0345: two clones change one item record, the union merge loads with the higher version and repair normalises it", async () => {
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync("git", args, { cwd, encoding: "utf8" });
+    // a real plans sync: one bare remote, one clone per machine
+    const remote = join(home, "sc11-remote.git");
+    execFileSync("git", ["init", "--bare", "-b", "main", remote]);
+    const seed = join(home, "sc11-seed");
+    mkdirSync(join(seed, ".teamengage", "items", "GL"), { recursive: true });
+    execFileSync("git", ["init", "-b", "main"], { cwd: seed });
+    git(seed, "config", "user.email", "t@t");
+    git(seed, "config", "user.name", "t");
+    writeFileSync(join(seed, ".gitattributes"), ".teamengage/items/**/*.md merge=union\n");
+    writeFileSync(join(seed, ".teamengage", "workspace.yaml"), "name: ws\nprefix: WS\n");
+    const itemFile = join(".teamengage", "items", "GL", "GL-0001.md");
+    const record = (status: string, version: number, updated: string) =>
+      `---\nid: GL-0001\ntype: task\ntitle: x\nstatus: ${status}\nversion: ${version}\nupdated: ${updated}\n---\n\n## Summary\nx\n`;
+    writeFileSync(join(seed, itemFile), record("ready", 1, "2026-11-01T00:00:00Z"));
+    git(seed, "add", "-A");
+    git(seed, "commit", "-m", "init");
+    git(seed, "remote", "add", "origin", remote);
+    git(seed, "push", "-u", "origin", "main");
+    const clone = (m: string) => {
+      const dir = join(home, `sc11-${m}`);
+      execFileSync("git", ["clone", remote, dir]);
+      git(dir, "config", "user.email", "t@t");
+      git(dir, "config", "user.name", "t");
+      return dir;
+    };
+    const deskDir = clone("desk");
+    const lapDir = clone("lap");
+
+    // desk moves ahead — the higher record
+    writeFileSync(join(deskDir, itemFile), record("done", 3, "2026-11-26T00:21:15.079Z"));
+    git(deskDir, "add", "-A");
+    git(deskDir, "commit", "-m", "desk v3");
+    git(deskDir, "push");
+    // lap diverges on the same record before pulling
+    writeFileSync(join(lapDir, itemFile), record("in_progress", 2, "2026-11-25T00:00:00Z"));
+    git(lapDir, "add", "-A");
+    git(lapDir, "commit", "-m", "lap v2");
+
+    // the pull merges union — both postimages' lines survive in one file
+    git(lapDir, "fetch", "origin");
+    git(lapDir, "merge", "--no-edit", "origin/main");
+    const merged = readFileSync(join(lapDir, itemFile), "utf8");
+    expect(merged).toContain("version: 3");
+    expect(merged).toContain("version: 2");
+
+    // the tolerant load keeps the higher-version record — desk's side won:
+    // status, updated and version all come from v3, not just position wins
+    const doc = parseItemFile(merged, itemFile);
+    expect(doc.unionedVersions).toBeDefined();
+    expect(doc.meta.version).toBe(3);
+    expect(doc.meta.status).toBe("done");
+    expect(doc.meta.updated).toBe("2026-11-26T00:21:15.079Z");
+
+    // validate flags the record — a warning, never an error
+    const lapStore = new PlansStore(resolveWorkspace(lapDir, { home }), "lap");
+    await lapStore.init();
+    const findings = validate(lapStore.idx, { webDir: null });
+    expect(findings.some((f) => f.kind === "unioned_record" && f.item === "GL-0001")).toBe(true);
+    expect(findings.some((f) => f.kind === "invalid_frontmatter")).toBe(false);
+
+    // repair rewrites the record normalised — one entry per file
+    const repaired = await lapStore.repairUnionedItems();
+    expect(repaired.map((r) => r.item)).toEqual(["GL-0001"]);
+    const fixed = readFileSync(join(lapDir, itemFile), "utf8");
+    const again = parseItemFile(fixed, itemFile);
+    expect(again.unionedVersions).toBeUndefined();
+    expect(again.meta.version).toBe(3);
+    expect(again.meta.status).toBe("done");
+    expect(lapStore.idx.unionedFiles.size).toBe(0);
+    // a second repair changes nothing
+    expect(await lapStore.repairUnionedItems()).toEqual([]);
   });
 });
 

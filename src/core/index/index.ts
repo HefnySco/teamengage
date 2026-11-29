@@ -403,6 +403,14 @@ export class Index {
   cycles: string[][] = [];
   /** files that failed to parse: path → message */
   invalidFiles = new Map<string, string>();
+  /**
+   * Union-merged item records (SC-11 / TE-0345): abs path → the item and
+   * the `version` values the merge left in the frontmatter. The file
+   * loads — the highest version won — but it is flagged `unioned_record`
+   * until the store's next write or `te validate --repair` rewrites it
+   * normalised.
+   */
+  unionedFiles = new Map<string, { id: string; versions: number[] }>();
 
   /** see workspace.yaml review_unblocks; set by the store from the config */
   reviewUnblocks = true;
@@ -458,6 +466,9 @@ export class Index {
         const text = texts[i];
         try {
           const doc = parseItemFile(text, file);
+          if (doc.unionedVersions) {
+            idx.unionedFiles.set(file, { id: doc.meta.id, versions: doc.unionedVersions });
+          }
           const existing = idx.items.get(doc.meta.id);
           if (
             existing &&
@@ -596,6 +607,7 @@ export class Index {
     const rel = relative(this.plansDir, abs);
     const text = await readFile(abs, "utf8");
     this.invalidFiles.delete(abs);
+    this.unionedFiles.delete(abs);
     let doc;
     try {
       doc = parseItemFile(text, abs);
@@ -606,6 +618,9 @@ export class Index {
       if (old) old.invalid = (e as Error).message;
       if (!deferDerive) this.derive();
       return;
+    }
+    if (doc.unionedVersions) {
+      this.unionedFiles.set(abs, { id: doc.meta.id, versions: doc.unionedVersions });
     }
     const id = doc.meta.id;
     const existing = this.items.get(id);
@@ -651,6 +666,7 @@ export class Index {
       }
     }
     this.invalidFiles.delete(path);
+    this.unionedFiles.delete(path);
     this.derive();
   }
 
