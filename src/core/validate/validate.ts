@@ -9,6 +9,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CONTEXT_MAX_LINES } from "../files/repo-context.js";
 import { missingGitattributesLines } from "../files/gitattributes.js";
+import { sectionBody } from "../files/source.js";
 import { KERNEL_PHASES, phaseOf, taskFolderOf, typeFieldSpec, type Pack } from "../pack/index.js";
 import { teHome } from "../config/config.js";
 import { agentsMdStatus, agentsMdText } from "../files/template.js";
@@ -79,6 +80,7 @@ export type FindingKind =
   | "review_models"
   | "web_bundle"
   | "gitattributes"
+  | "simple_missing"
   // overlay mode (item-file tracking)
   | "untracked_task_file"
   | "missing_source"
@@ -530,6 +532,39 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
   // TE-0348: the twins an id-collision repair leaves — two open items of
   // one project sharing a title; report, never merge
   for (const v of twinItemFindings(index)) f(v);
+
+  // TE-0366: the plain-word layer needs a simple text to lead the item page
+  // with. A draft or an item in review without one gets an info line that
+  // names the simple call — it never blocks.
+  const DRAFT_PHASE = PRE_WORK_PHASES[0];
+  const taskRoot = taskFolderOf(index.plansDir);
+  for (const it of index.items.values()) {
+    const phase = phaseOf(PACK, it.meta.status);
+    if (phase !== DRAFT_PHASE && phase !== REVIEW_PHASE) continue;
+    let hasSimple =
+      Boolean(it.meta.simple_source) ||
+      it.sections.some((s) => s.heading.toLowerCase() === "simple" && /\S/.test(s.body));
+    // overlay mode: the ## Simple section lives in the task file, not the
+    // record — read the recorded source path (a move shows as missing_source)
+    if (!hasSimple && it.meta.source) {
+      try {
+        const abs = join(taskRoot, it.meta.source);
+        if (existsSync(abs)) hasSimple = Boolean(sectionBody(readFileSync(abs, "utf8"), "Simple")?.trim());
+      } catch {
+        /* unreadable source — the overlay findings report it */
+      }
+    }
+    if (hasSimple) continue;
+    f({
+      severity: "info",
+      kind: "simple_missing",
+      item: it.meta.id,
+      path: it.path,
+      owner: "agent",
+      fix: `simple ${it.meta.id} {text}`,
+      message: `${it.meta.id} is ${it.meta.status} and has no simple text — the advisor writes it: simple ${it.meta.id} {text}`,
+    });
+  }
 
   const claims = [...index.claims.values()].filter((c) => !c.conflicted);
   for (let i = 0; i < claims.length; i++) {

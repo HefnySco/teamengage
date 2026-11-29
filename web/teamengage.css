@@ -1239,6 +1239,8 @@ a.met-num { cursor: pointer; text-decoration: underline dotted; text-underline-o
 /* the human card + view switch (GL-0345) — the card sits at the top of the
    item page; the switch lives in the page header */
 .hcard { border-color: var(--bs-success-border-subtle); }
+.hc-simple { margin-bottom: .4rem; }
+.hc-simple > :last-child { margin-bottom: 0; }
 .hc-line { font-size: .9rem; overflow-wrap: anywhere; }
 .hc-k { display: inline-block; min-width: 7.5rem; color: var(--bs-secondary-color); font-size: .75rem; text-transform: uppercase; letter-spacing: .03em; }
 .view-sw a { cursor: pointer; color: var(--bs-secondary-color); text-decoration: none; }

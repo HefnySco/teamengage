@@ -29,7 +29,7 @@ routes in `src/agent` + `src/daemon/api`, tools in `src/mcp/tools` +
 | `te graph` — dep tree / mermaid | daemon/api/api.test.ts › "q matches like the board; linked adds one step of neighbours" · core/mermaid/mermaid.test.ts › "output parses as a real mermaid flowchart" |
 | `te history` — done items that touched a path | daemon/api/history.test.ts › "returns done items that touched the path, with the what line; open items excluded" |
 | `te search` — deep search | daemon/api/search.test.ts › "two words return the done items that hold both, with a snippet; open items excluded" |
-| `te validate` — workspace findings | core/validate/validate.test.ts › "reports every finding kind" |
+| `te validate` — workspace findings (incl. `simple_missing` info for a draft or in_review item with no simple text) | core/validate/validate.test.ts › "reports every finding kind" · "TE-0366: simple_missing — info for a draft or in_review item with no simple text, naming the simple call" |
 | `te verify` — run an item's ## Checks | cli/commands/verify.test.ts › "a passing check prints pass and the repo commit id" |
 | `te status` — what needs the human now | daemon/api/api.test.ts › "findings + inbox endpoints work" |
 | `te metrics` — scorecards | core/metrics/metrics.test.ts › "model scorecard + reviewer table (GL-0365" |
@@ -102,7 +102,7 @@ routes in `src/agent` + `src/daemon/api`, tools in `src/mcp/tools` +
 
 | route | test |
 |---|---|
-| `GET /api/items` | daemon/api/api.test.ts › "lists items with derived flags" |
+| `GET /api/items` (incl. `has_simple` per item — TE-0366) | daemon/api/api.test.ts › "lists items with derived flags" |
 | `GET /api/items/:id` | daemon/api/api.test.ts › "brief resolves dep outcomes and target resources" |
 | `GET /api/items/:id/problems` | daemon/api/api.test.ts › "GET /api/items/:id/problems returns the chip's set — open first; non-epics get none" |
 | `GET /api/items/:id/followup-hints` | daemon/api/api.test.ts › "followup-hints: default title names the source; suggested domains merge its own with inferred (TE-0250)" |
@@ -338,7 +338,7 @@ MANUAL check for the human to run once with `te ui`.
 |---|---|
 | `#/inbox` | parity tests above · MANUAL: `te ui` → #/inbox — drafts, questions, reviews, conflicts and drop flags each render as a row |
 | `#/board` | parity tests above · MANUAL: `te ui` → #/board — items render in their status lanes and a card opens #/item/<id> |
-| `#/item/<id>` — item page | parity tests above (#/item/<id> resolves through the `routes[name] ?? (itemId ? ItemView : Inbox)` fallback) · MANUAL: `te ui` → open an item — title, body, Evidence and History render |
+| `#/item/<id>` — item page: the plain block leads (## Simple text or 'no simple text yet', then the For-the-human lines and the review recommendation); agent detail sits behind one control whose open state is remembered (TE-0366) | parity tests above (#/item/<id> resolves through the `routes[name] ?? (itemId ? ItemView : Inbox)` fallback) · MANUAL: `te ui` → open an item — title, body, Evidence and History render |
 | `#/team` — floor plan, dispatch desk, desks | test/ops-floor.test.ts › "seats a card for each item in a session's holding" · daemon/api/ui.test.ts › "the team page carries the dispatch levers and the pause reason on the dot (TE-0209)" · "the team page uses the in-app dialogs — no native browser prompts (TE-0226)" |
 | `#/plans` | parity tests above · MANUAL: `te ui` → #/plans — each plan renders with its progress and children |
 | `#/ideas` | parity tests above · MANUAL: `te ui` → #/ideas — the idea table renders with state and progress |

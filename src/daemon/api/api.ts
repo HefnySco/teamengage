@@ -1,4 +1,4 @@
-import { readFileSync, realpathSync } from "node:fs";
+import { readFileSync, realpathSync, existsSync } from "node:fs";
 import { extname, join, relative, sep } from "node:path";
 import { MIME } from "./ui.js";
 import { z } from "zod";
@@ -7,7 +7,7 @@ import type { DaemonCtx, WorkspaceRuntime } from "../server/context.js";
 import { WorkspaceOps } from "./ops.js";
 import { registerOpsApiRoutes } from "./opsapi.js";
 import { TeError, NotFoundError, ForbiddenError, ValidationError } from "../../core/model/errors.js";
-import { readTeTag, toSourcePath, globToRegExp } from "../../core/files/source.js";
+import { readTeTag, toSourcePath, globToRegExp, sectionBody } from "../../core/files/source.js";
 import { compareIds } from "../../core/address/refs.js";
 import { featureQuality } from "../../core/index/feature.js";
 import { ItemType } from "../../core/model/item.js";
@@ -109,10 +109,28 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
           .find((s) => s.heading.toLowerCase() === "for the human")
           ?.body.match(new RegExp(`^- ${key}:\\s*(.+)$`, "m"))?.[1]
           ?.trim() || undefined;
+      // TE-0366: a companion .simple.md or a non-empty ## Simple section —
+      // the list carries the flag so a page can count items with no simple text.
+      // Overlay mode keeps the section in the task file, not the record — one
+      // small read per item that lacks both cheaper signals.
+      const overlay = ops.wsr.ws.config.mode === "overlay";
+      const wsRoot = ops.wsr.ws.root;
+      const hasSimple = (it: (typeof items)[number]) => {
+        if (it.meta.simple_source) return true;
+        if (it.sections.some((s) => s.heading.toLowerCase() === "simple" && /\S/.test(s.body))) return true;
+        if (!overlay || !it.meta.source) return false;
+        try {
+          const abs = join(wsRoot, it.meta.source);
+          return existsSync(abs) && Boolean(sectionBody(readFileSync(abs, "utf8"), "Simple")?.trim());
+        } catch {
+          return false;
+        }
+      };
       return items.map((i) => ({
         ...i.meta,
         what: fhLineOf(i, "what"),
         how: fhLineOf(i, "how"),
+        has_simple: hasSimple(i),
         claim: i.claim ? { ...i.claim, dead: ops.claimDead(i.claim) } : i.claim,
         blocked: i.blocked,
         paused: i.paused,

@@ -4300,6 +4300,22 @@ const saveItemView = (v) => {
     /* storage blocked — the switch still works for this page view */
   }
 };
+// TE-0366: the folded agent-detail block's open state — remembered per browser
+// so the control stays as the human left it across a reload
+const loadDetailOpen = () => {
+  try {
+    return localStorage.getItem("te.item.detail") === "open";
+  } catch {
+    return false;
+  }
+};
+const saveDetailOpen = (open) => {
+  try {
+    localStorage.setItem("te.item.detail", open ? "open" : "closed");
+  } catch {
+    /* not remembered — fine */
+  }
+};
 // the human's short lines from the managed ## For the human section
 const fhLine = (sections, key) =>
   sections
@@ -4641,7 +4657,10 @@ const ArtStrip = ({ arts, onOpen }) => {
 // flagged review the problem and recommendation as text. The buttons do
 // real actions now: accept, send back, follow-up task, hold — no decision
 // records are written from here.
-const HumanCard = ({ it, onAccept, onSendBack, onFollowUp, onHold }) => {
+// TE-0366: the card is the plain block — the ## Simple text leads, then the
+// For-the-human lines and the reviewer's recommendation; every item renders
+// it, so a missing simple text shows as 'no simple text yet'.
+const HumanCard = ({ it, simpleText, onAccept, onSendBack, onFollowUp, onHold }) => {
   // TE-0178: one summary line on new submissions; what/how stays for old ones
   const sum = fhLine(it.sections, "summary");
   const what = fhLine(it.sections, "what");
@@ -4652,9 +4671,11 @@ const HumanCard = ({ it, onAccept, onSendBack, onFollowUp, onHold }) => {
   const outside = it.sections
     ?.find((s) => s.heading.toLowerCase() === "evidence")
     ?.body.match(/^- outside scope:\s*.+$/gm) ?? [];
-  if (!sum && !what && !how && !ah) return null;
   const reviewing = it.meta.status === "in_review";
   return html`<div class="card hcard mb-2"><div class="card-body py-2 px-3">
+    ${simpleText
+      ? html`<div class="md-view hc-simple" dangerouslySetInnerHTML=${{ __html: markdownToHtml(simpleText) }} />`
+      : html`<div class="hc-line text-secondary"><i>no simple text yet</i> — an agent writes it: <code>${`simple ${it.meta.id} {text}`}</code></div>`}
     ${sum && html`<div class="hc-line"><span class="hc-k">summary</span> ${sum}</div>`}
     ${what && html`<div class="hc-line"><span class="hc-k">what</span> ${what}</div>`}
     ${how && html`<div class="hc-line"><span class="hc-k">how</span> ${how}</div>`}
@@ -4783,6 +4804,7 @@ const ItemView = ({ id }) => {
   const [followUp, setFollowUp] = useState(false);
   const [mdView, setMdView] = useState(loadMdView);
   const [viewMode, setViewMode] = useState(loadItemView);
+  const [detailOpen, setDetailOpen] = useState(loadDetailOpen);
   const setItemView = (v) => { setViewMode(v); saveItemView(v); };
   const toggleMd = () => {
     const v = mdView === "formatted" ? "markdown" : "formatted";
@@ -5081,7 +5103,7 @@ ${b.deps.length > 0 && html`
       </span>
       <${ItemActions} mode=${it.meta.type === "epic" ? "plan" : it.meta.type === "idea" ? "idea" : "task"} it=${it} act=${act} actions=${b.actions} filePath=${b.source?.path} reviewRunning=${Boolean(dispatch?.running?.some((r) => r.id === id && r.mode === "review"))} />
     </div>
-    <${HumanCard} it=${it}
+    <${HumanCard} it=${it} simpleText=${(b.source?.simple?.text || sec("simple")).trim()}
       onAccept=${async () => { if (await confirmDialog(`accept ${id}?`, "the claim's worktrees merge into the task repo(s) and the item becomes done — the merges cannot be undone from here.", { ok: "accept" })) act("accept"); }}
       onSendBack=${async () => { const reason = await promptDialog("send back — what must the coder fix?", { label: "note for the coder (optional)" }); if (reason !== null) act("send_back", { reason }); }}
       onFollowUp=${() => setFollowUp(true)}
@@ -5098,7 +5120,7 @@ ${it.meta.question && html`<div class="alert alert-info py-2 px-2 small mb-2">
 ${b.decisions.map((d) => html`<${DecisionCard} d=${d} canChange=${!closed && d.meta.id === ownLast}
       onChange=${(text) => act("change_answer", { text })} />`)}
         ${viewMode === "simple"
-      ? html`<details class="sec"><summary><span class="caret"></span><b>agent detail</b><span class="text-secondary small">walkthrough, report, findings, evidence and log</span></summary><div class="sec-bd">${agentDetail}</div></details>`
+      ? html`<details class="sec" open=${detailOpen} onToggle=${(e) => { const v = e.currentTarget.open; setDetailOpen(v); saveDetailOpen(v); }}><summary><span class="caret"></span><b>agent detail</b><span class="text-secondary small">walkthrough, report, findings, evidence and log</span></summary><div class="sec-bd">${agentDetail}</div></details>`
       : tail}
   `;
 };

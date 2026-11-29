@@ -305,6 +305,37 @@ describe("validate", () => {
     rmSync(d, { recursive: true, force: true });
   });
 
+  it("TE-0366: simple_missing — info for a draft or in_review item with no simple text, naming the simple call", async () => {
+    const d = mkdtempSync(join(tmpdir(), "te-smpl-"));
+    const p = join(d, ".teamengage");
+    mkdirSync(join(p, "items", "GL"), { recursive: true });
+    const mk = (id: string, status: string, extra = "", body = "") =>
+      writeFileSync(
+        join(p, "items", "GL", `${id}.md`),
+        `---\nid: ${id}\ntype: task\ntitle: x\nstatus: ${status}\nversion: 1\n${extra}---\n${body}`,
+      );
+    mk("GL-0001", "draft"); // flagged
+    mk("GL-0002", "in_review"); // flagged
+    mk("GL-0003", "ready"); // other statuses are not checked
+    mk("GL-0004", "draft", "", "\n## Simple\nplain words here\n"); // inline section — has simple text
+    mk("GL-0005", "in_review", 'simple_source: "items/GL/GL-0005.simple.md"\n'); // companion file — has simple text
+    // overlay mode: the ## Simple section lives in the task file, not the record
+    mkdirSync(join(d, "tasks"), { recursive: true });
+    writeFileSync(join(d, "tasks", "TASK-6.md"), "# t\n\n## Simple\nplain words here\n");
+    mk("GL-0006", "draft", 'source: "tasks/TASK-6.md"\n');
+    mk("GL-0007", "draft", 'source: "tasks/TASK-7.md"\n'); // source without a Simple section — flagged
+    writeFileSync(join(d, "tasks", "TASK-7.md"), "# t\n\n## Summary\nx\n");
+    const idx = await Index.load(p);
+    const sm = validate(idx, { webDir: null }).filter((f) => f.kind === "simple_missing");
+    expect(sm.map((f) => f.item).sort()).toEqual(["GL-0001", "GL-0002", "GL-0007"]);
+    for (const f of sm) {
+      expect(f.severity).toBe("info");
+      expect(f.fix).toBe(`simple ${f.item} {text}`);
+      expect(f.message).toContain(`simple ${f.item} {text}`);
+    }
+    rmSync(d, { recursive: true, force: true });
+  });
+
   it("runs on 500 items in < 200ms", async () => {
     const big = mkdtempSync(join(tmpdir(), "te-bigv-"));
     const bp = join(big, ".teamengage", "items", "GL");
