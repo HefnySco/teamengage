@@ -33,8 +33,9 @@ export interface ProbeTargetRef {
  * matching installed_on edge — the machine the target names, the
  * apps[] entry whose `name` member matches the target's app (K-b
  * resolve.member — the entry name is the edge key). Only an ok probe
- * with a version line writes: a failed probe's last line is noise,
- * and a probe with no App match changes nothing and logs one line.
+ * with a version line writes: a failed probe's last line is noise, a
+ * target that names no app intends no edge and skips silently, and a
+ * probe with no App match changes nothing and logs one line.
  * Returns true when an observation was written.
  */
 export function observeInstalledVersion(
@@ -45,10 +46,10 @@ export function observeInstalledVersion(
   log: (line: string) => void = () => {},
 ): boolean {
   const version = result.ok ? result.version : undefined;
-  if (version === undefined) return false;
+  // a target that names no app is a pipeline target (build, git, unit) — no edge intent, no noise
+  if (version === undefined || target.app === undefined) return false;
   const m = target.machine !== undefined ? machines.get(kebab(target.machine)) : undefined;
-  const entry =
-    target.app !== undefined ? m?.apps.find((a) => sameApp(a.name, target.app!)) : undefined;
+  const entry = m?.apps.find((a) => sameApp(a.name, target.app!));
   if (!m || !entry) {
     log(
       `probe ${target.id}: no installed_on edge for app '${target.app ?? "?"}' on machine '${target.machine ?? "?"}' — version not recorded`,

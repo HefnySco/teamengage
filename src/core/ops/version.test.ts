@@ -143,6 +143,24 @@ describe("installed_on version sighting (TE-0331)", () => {
     }
   });
 
+  it("a pipeline target with no app field skips silently — no edge intent", () => {
+    const { home, store, machines, lines, log } = fixture();
+    try {
+      const wrote = observeInstalledVersion(
+        store,
+        machines,
+        { id: "rpi5-build", machine: "rpi5" },
+        probe("release 2026-11-29"),
+        log,
+      );
+      expect(wrote).toBe(false);
+      expect(lines).toEqual([]);
+      expect(store.listEdge("installed_on", "version").size).toBe(0);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it("a failed probe writes nothing — its last line is noise, not a sighting", () => {
     const { home, store, machines, log } = fixture();
     try {
