@@ -3507,6 +3507,12 @@ const MetDrill = ({ items, onOpen, sec }) =>
             <td class="text-end small text-secondary">${i.ts ? `${ago(i.ts)} ago` : ""}</td>
           </tr>`)}
         </tbody></table></div>`
+        : sec === "protocol"
+        ? html`<div class="met-drill table-responsive"><table class="table table-sm align-middle mb-0">
+        <thead><tr><th>item</th><th>status</th><th>title</th><th class="text-end">protocol calls</th></tr></thead>
+        <tbody>
+          ${items.map((i) => html`<${ProtoItemRow} key=${i.id} i=${i} onOpen=${onOpen} />`)}
+        </tbody></table></div>`
         : html`<div class="met-drill table-responsive"><table class="table table-sm align-middle mb-0">
         <thead><tr><th>item</th><th>status</th><th>title</th><th>worker</th><th>model(s)</th><th class="text-end">claims</th><th class="text-end">rounds</th><th class="text-end">bounces</th><th class="text-end">handoffs</th><th class="text-end">done</th><th class="text-end">med claim→accept</th><th class="text-end">tok in/out</th><th class="text-end">usd</th></tr></thead>
         <tbody>
@@ -3526,6 +3532,39 @@ const MetDrill = ({ items, onOpen, sec }) =>
             <td class="text-end">${metUsd(i.usd)}</td>
           </tr>`)}
         </tbody></table></div>`;
+
+// TE-0358: one item inside a protocol drill — its calls number folds open
+// the per-tool breakdown (by=protocol drill on the item id)
+const ProtoItemRow = ({ i, onOpen }) => {
+  const [open, setOpen] = useState(false);
+  const [detail, setDetail] = useState(null);
+  const toggle = async () => {
+    if (open) return setOpen(false);
+    setOpen(true);
+    const res = await api(`/api/metrics/drill?by=protocol&key=${encodeURIComponent(i.id)}`).catch(
+      (e) => (toast(e.message), null),
+    );
+    setDetail(res?.item ?? null);
+  };
+  return html`
+    <tr>
+      <td><a class="item id" onClick=${() => onOpen(i.id)}>${i.id}</a></td>
+      <td>${i.status && html`<${Badge} s=${i.status} />`}</td>
+      <td>${i.title}</td>
+      <td class="text-end"><a class="met-num" title="the per-tool counts of this item" onClick=${toggle}>${open ? "▾ " : "▸ "}${i.calls ?? ""}</a></td>
+    </tr>
+    ${open && html`<tr><td colspan=${4} class="met-drill-cell">
+      ${detail === null
+        ? html`<div class="text-secondary small">loading…</div>`
+        : html`<div class="small text-secondary mb-1">${detail.calls} calls · ${metTok(detail.chars)} chars · ~${metTok(detail.tokens)} tokens · ${(detail.sessions ?? []).join(", ")}</div>
+          <table class="table table-sm align-middle mb-0">
+            <thead><tr><th>tool</th><th class="text-end">calls</th><th class="text-end">chars in</th><th class="text-end">chars out</th></tr></thead>
+            <tbody>${(detail.tools ?? []).map((t) => html`<tr key=${t.tool}>
+              <td>${t.tool}</td><td class="text-end">${t.calls}</td><td class="text-end">${metTok(t.chars_in)}</td><td class="text-end">${metTok(t.chars_out)}</td>
+            </tr>`)}
+            </tbody></table>`}
+    </td></tr>`}`;
+};
 
 const Metrics = ({ onOpen }) => {
   const { data: m, reload } = useApi("/api/metrics");
@@ -3584,6 +3623,22 @@ const Metrics = ({ onOpen }) => {
   };
   const chip = (cls, k, v, title) => html`<span class="met-chip ${cls}" title=${title}>
     <span class="met-chip-k">${k}</span><span class="met-chip-v">${v}</span></span>`;
+  // TE-0358: the protocol's own bill — one table per grouping (role, agent
+  // kind); the calls number drills to the items behind it
+  const protoTable = (field, label, rows) => html`<div class="table-responsive"><table class="table table-sm align-middle">
+    <thead><tr><th>${label}</th><th class="text-end">calls</th><th class="text-end">chars</th><th class="text-end">~tokens</th><th>top tools</th></tr></thead>
+    <tbody>
+      ${rows.map((r) => html`
+        <tr key=${r.key}>
+          <td>${r.key}</td>
+          <td class="text-end">${num(r.calls, "protocol", r.key, field)}</td>
+          <td class="text-end">${metTok(r.chars)}</td>
+          <td class="text-end">~${metTok(r.tokens)}</td>
+          <td class="small">${(r.top_tools ?? []).map((t) => `${t.tool} ${metTok(t.chars)}`).join(" · ")}</td>
+        </tr>
+        ${drillRow("protocol", r.key, 5)}`)}
+    </tbody></table></div>`;
+  const proto = m.protocol;
   const bouncePerItem = m.totals.items ? m.totals.bounces / m.totals.items : undefined;
   return html`
     <div class="d-flex align-items-center gap-3 mb-3 flex-wrap">
@@ -3622,6 +3677,14 @@ const Metrics = ({ onOpen }) => {
       </tbody></table></div></div>
       <${ShareDonut} rows=${m.reviewers.map((r) => ({ key: r.model, items: r.ok + r.issues, done: r.ok }))} unit=${{ items: "reviews", done: "ok" }} /></div>`
       : html`<p class="text-secondary small">no reviews yet</p>`}
+    <h3 class="h6 text-secondary mt-3">protocol — per role</h3>
+    ${proto && (proto.roles ?? []).length
+      ? protoTable("roles", "role", proto.roles)
+      : html`<p class="text-secondary small">no protocol counts yet</p>`}
+    <h3 class="h6 text-secondary mt-3">protocol — per agent kind</h3>
+    ${proto && (proto.kinds ?? []).length
+      ? protoTable("kinds", "kind", proto.kinds)
+      : html`<p class="text-secondary small">no protocol counts yet</p>`}
   `;
 };
 

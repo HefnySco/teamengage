@@ -11,6 +11,7 @@ import type {
 } from "../model/item.js";
 import { nextTier, tierRank } from "../model/item.js";
 import type { Event } from "../model/event.js";
+import type { SessionProtocolUsage } from "../metrics/protocol.js";
 import {
   ForbiddenError,
   InvalidTransitionError,
@@ -102,6 +103,8 @@ export type Action =
         /** Why the outside-scope files belong in this change. */
         extra_touches_reason?: string;
       };
+      /** TE-0358: the session's protocol meter snapshot — lands on the event's data */
+      protocol?: SessionProtocolUsage;
     }
   /**
    * A second agent session records a peer review of the submission
@@ -111,7 +114,7 @@ export type Action =
    * it keeps the accept strictly the human's (no auto-accept). `report` is the
    * optional multi-line decision report for the human; nothing parses it.
    */
-  | { type: "review"; verdict: AiReview["verdict"]; note?: string; summary?: string; needs_human?: boolean; report?: string; findings?: ReviewFinding[]; ask_human?: AiReview["ask_human"] }
+  | { type: "review"; verdict: AiReview["verdict"]; note?: string; summary?: string; needs_human?: boolean; report?: string; findings?: ReviewFinding[]; ask_human?: AiReview["ask_human"]; /** TE-0358: the session's protocol meter snapshot — lands on the event's data */ protocol?: SessionProtocolUsage }
   /**
    * The holder pulls its own submission back to keep working
    * (in_review → in_progress, claim kept) — before the human looks at it.
@@ -122,7 +125,7 @@ export type Action =
    * and where it left off, and gives the item back for a fresh session
    * (claim released, branches kept). Counts as a failed attempt.
    */
-  | { type: "handoff"; problem: string; tried: string; state?: string; next?: string }
+  | { type: "handoff"; problem: string; tried: string; state?: string; next?: string; /** TE-0358: the session's protocol meter snapshot — lands on the event's data */ protocol?: SessionProtocolUsage }
   /**
    * A session stronger than the draft's author checks a light-authored
    * draft. Annotation only; under solo the daemon approves an `ok`.
@@ -719,6 +722,14 @@ export function transition(
   ctx: TransitionCtx,
 ): TransitionResult {
   const out = apply(meta, action, actor, ctx);
+  // TE-0358: the session's protocol meter snapshot rides on the action's
+  // own event — submit, handoff and review carry it in data.protocol,
+  // like the submit's cost and model fields
+  const protocol = (action as { protocol?: SessionProtocolUsage }).protocol;
+  if (protocol && out.events.length) {
+    const last = out.events[out.events.length - 1];
+    last.data = { ...(last.data ?? {}), protocol };
+  }
   // TE-0192: a finished item never keeps its claim file. A path that misses
   // the delete (an auto-done sweep, a file synced from another machine)
   // leaves a lock that keeps paths busy and makes the bank lie — drop it

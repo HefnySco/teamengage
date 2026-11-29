@@ -33,6 +33,7 @@ routes in `src/agent` + `src/daemon/api`, tools in `src/mcp/tools` +
 | `te verify` — run an item's ## Checks | cli/commands/verify.test.ts › "a passing check prints pass and the repo commit id" |
 | `te status` — what needs the human now | daemon/api/api.test.ts › "findings + inbox endpoints work" |
 | `te metrics` — scorecards | core/metrics/metrics.test.ts › "model scorecard + reviewer table (GL-0365" |
+| `te metrics --protocol` + protocol roll-up — the daemon's own call cost per session, on submit/review/handoff/bye events | daemon/protocol.test.ts › "an HTTP fixture session's submit event holds the per-tool counts" · "an MCP fixture session's submit event holds the per-tool counts + tools/list size" · core/metrics/metrics.test.ts › "sums calls and chars per item, rolls up by role and kind, picks top 3 tools" |
 | `te digest` — since-your-last-action summary | core/metrics/digest.test.ts › "groups accepted items by their top-level plan" |
 | `te vision` — feature quality + graph gaps | cli/commands/vision.test.ts › "prints one line per feature with headline, progress, open problems and unfinished parts" |
 | `te dispatch on\|off\|status` — daemon agent launcher | daemon/dispatch/dispatch.test.ts › "te dispatch on/set/status/off supports --max and --filter and prints issues, filter, matched, and running" |

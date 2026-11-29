@@ -12,6 +12,7 @@ import type { Session } from "../../core/model/session.js";
 import { WorkspaceOps } from "../../daemon/api/ops.js";
 import type { Message } from "../../daemon/store/mail.js";
 import { errText, okText, CLIENT_PID_HEADER, type ToolResult } from "../format.js";
+import { ProtocolMeter } from "../../core/metrics/protocol.js";
 import { repoSkillsDir } from "../../cli/commands/skills.js";
 import { SERVER_INFO } from "../server-info.js";
 
@@ -51,6 +52,12 @@ export interface AgentBinding {
   clientPid?: number;
   /** The tool profile this connection serves — undefined means full. */
   profile?: McpRole;
+  /**
+   * Protocol cost buffered before a session exists (TE-0358): tools/list
+   * replies and calls the client made before hello — folded into the
+   * session's meter on the first call after binding.
+   */
+  protocolPending?: ProtocolMeter;
 }
 
 /* --- Tool profiles (TE-0315, epic TE-0312) -------------------------------- */
@@ -437,9 +444,23 @@ export function createMcpServer(
   ) => unknown;
   server.registerTool = ((name: string, meta: unknown, handler: (args: never, extra: never) => Promise<ToolResult> | ToolResult) => {
     const tool = registerTool(name, meta, async (args: never, extra: never) => {
+      // TE-0358: the daemon meters its own protocol cost — characters the
+      // call took in and the reply sent back, per tool, per session. Calls
+      // before hello buffer on the binding and fold in once a session is.
+      const charsIn = JSON.stringify(args ?? {}).length;
       const r = await handler(args, extra);
-      if (name === "hello") return r;
-      return toolResultWithMailBlock(r, await pendingMailBlock(binding, deps.ctx));
+      const out = name === "hello" ? r : toolResultWithMailBlock(r, await pendingMailBlock(binding, deps.ctx));
+      const charsOut = JSON.stringify(out).length;
+      if (binding.session) {
+        if (binding.protocolPending) {
+          deps.ctx.sessions.mergeProtocolMeter(binding.session.id, binding.protocolPending);
+          delete binding.protocolPending;
+        }
+        deps.ctx.sessions.recordProtocolCall(binding.session.id, name, charsIn, charsOut);
+      } else {
+        (binding.protocolPending ??= new ProtocolMeter()).recordCall(name, charsIn, charsOut);
+      }
+      return out;
     }) as { enabled: boolean };
     // TE-0315: out-of-profile tools stay registered but hidden — the flag is
     // set directly: RegisteredTool.update() fires list_changed, noise for a
@@ -595,13 +616,43 @@ export function registerMcpRoutes(app: FastifyInstance, deps: McpDeps): void {
         const transport = new StreamableHTTPServerTransport({
           sessionIdGenerator: () => randomUUID(),
         });
+        // TE-0358: count the tools/list reply the connection got — it is
+        // served before hello, so it buffers on the binding until a
+        // session exists to charge it to.
+        const rawSend = transport.send.bind(transport);
+        transport.send = (async (msg: unknown, opts?: unknown) => {
+          try {
+            const result = (msg as { result?: { tools?: unknown } }).result;
+            if (result && Array.isArray(result.tools)) {
+              const chars = JSON.stringify(msg).length;
+              if (binding.session) deps.ctx.sessions.recordProtocolToolsList(binding.session.id, chars);
+              else (binding.protocolPending ??= new ProtocolMeter()).recordToolsList(chars);
+            }
+          } catch {
+            /* metering never breaks the wire */
+          }
+          return rawSend(msg as never, opts as never);
+        }) as typeof transport.send;
         // transport.onclose belongs to the connected protocol, and McpServer
         // wraps the inner Protocol — hook THAT one's onclose
         server.server.onclose = () => {
           if (transport.sessionId) sessions.delete(transport.sessionId);
           // the session is dead — a later hello() by the same agent may
           // rebind its claims; while it was live they were unreachable
-          if (binding.session) deps.ctx.sessions.disconnect(binding.session.id);
+          if (binding.session) {
+            const sess = binding.session;
+            // TE-0358: the meter's last flush — the counts land on the
+            // item the session still held (best-effort, like HTTP bye)
+            const wsr =
+              binding.wsr ??
+              (deps.ctx.workspaces.size === 1 ? deps.ctx.workspaces.values().next().value : undefined);
+            if (wsr) {
+              void new WorkspaceOps(wsr, deps.ctx.sessions, wsr.links, deps.ctx.home)
+                .protocolBye(sess)
+                .catch(() => {});
+            }
+            deps.ctx.sessions.disconnect(sess.id);
+          }
         };
         await server.connect(transport);
         entry = { transport, server, hiddenTools, profile };

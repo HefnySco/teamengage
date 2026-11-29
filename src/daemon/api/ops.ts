@@ -46,6 +46,7 @@ import { renderMermaid, type MermaidOpts } from "../../core/mermaid/mermaid.js";
 import { MAX_AI_BOUNCES, availableActions, type Actor } from "../../core/state/machine.js";
 import type { Claim } from "../../core/model/claim.js";
 import type { ItemMetrics } from "../../core/metrics/metrics.js";
+import type { SessionProtocolUsage } from "../../core/metrics/protocol.js";
 import {
   StarColor,
   tierRank,
@@ -2376,11 +2377,20 @@ export class WorkspaceOps {
     const ev = diffs.length
       ? { ...base, notes: [base.notes, diffs.join("\n")].filter(Boolean).join("\n") }
       : base;
-    const r = await this.store.perform(id, it.meta.version, this.actorFor(session), {
-      type: "submit",
-      evidence: ev,
-    });
-    return { ...r, warnings };
+    // TE-0358: the session's protocol meter flushes onto the submit event —
+    // counts taken for a write that fails go back onto the meter
+    const usage = this.sessions.takeProtocolUsage(session.id);
+    try {
+      const r = await this.store.perform(id, it.meta.version, this.actorFor(session), {
+        type: "submit",
+        evidence: ev,
+        ...(usage ? { protocol: usage } : {}),
+      });
+      return { ...r, warnings };
+    } catch (err) {
+      if (usage) this.sessions.restoreProtocolUsage(session.id, usage);
+      throw err;
+    }
   }
 
   /**
@@ -2433,18 +2443,26 @@ export class WorkspaceOps {
         return { meta: it.meta, effects: [], external: [], events: [], warnings };
     }
     const claim = it.claim;
-    const r = await this.store.perform(
-      id,
-      it.meta.version,
-      this.actorFor(session),
-      { type: "review", verdict, note, summary, needs_human: needsHuman, report, findings, ask_human: askHuman },
-      {
-        ...(verdict === "issues"
-          ? { priorBounces: () => this.aiBouncesSinceHumanTouch(id) }
-          : {}),
-        holderAway: () => this.holderAway(this.item(id)),
-      },
-    );
+    // TE-0358: the reviewer's protocol meter flushes onto the review event
+    const usage = this.sessions.takeProtocolUsage(session.id);
+    let r;
+    try {
+      r = await this.store.perform(
+        id,
+        it.meta.version,
+        this.actorFor(session),
+        { type: "review", verdict, note, summary, needs_human: needsHuman, report, findings, ask_human: askHuman, ...(usage ? { protocol: usage } : {}) },
+        {
+          ...(verdict === "issues"
+            ? { priorBounces: () => this.aiBouncesSinceHumanTouch(id) }
+            : {}),
+          holderAway: () => this.holderAway(this.item(id)),
+        },
+      );
+    } catch (err) {
+      if (usage) this.sessions.restoreProtocolUsage(session.id, usage);
+      throw err;
+    }
     // an issues verdict that freed the claim (dead or outgrown holder,
     // attempts exhausted) cleans the work up but keeps the branch
     if (claim && r.meta.status !== "in_review" && r.meta.status !== "in_progress") {
@@ -2513,12 +2531,48 @@ export class WorkspaceOps {
   ) {
     const it = this.item(id);
     const claim = it.claim;
-    const r = await this.store.perform(id, it.meta.version, this.actorFor(session), {
-      type: "handoff",
-      ...h,
-    });
+    // TE-0358: the session's protocol meter flushes onto the handoff event
+    const usage = this.sessions.takeProtocolUsage(session.id);
+    let r;
+    try {
+      r = await this.store.perform(id, it.meta.version, this.actorFor(session), {
+        type: "handoff",
+        ...h,
+        ...(usage ? { protocol: usage } : {}),
+      });
+    } catch (err) {
+      if (usage) this.sessions.restoreProtocolUsage(session.id, usage);
+      throw err;
+    }
     if (claim) await cleanupWork(this.wsr.ws, id, claim, { keepBranches: true, home: this.home });
     return r;
+  }
+
+  /**
+   * TE-0358: bye is the fourth flush point — the session ends, so its meter
+   * cannot wait for a later transition. Writes one `protocol` action event:
+   * on the session's item when it held exactly one claim, otherwise
+   * itemless (the meter cannot say which held item the calls went to, and
+   * copying the snapshot onto several items would double-count the
+   * roll-ups — the held ids go into the note). Itemless still counts into
+   * the role/kind rows. Best-effort: a flush failure never breaks the bye.
+   */
+  async protocolBye(session: Session): Promise<void> {
+    const usage: SessionProtocolUsage | undefined = this.sessions.takeProtocolUsage(session.id);
+    if (!usage) return;
+    const held = [...this.index.claims.entries()]
+      .filter(([, c]) => c.holder === session.id)
+      .map(([item]) => item);
+    const chars = usage.chars_in + usage.chars_out;
+    await this.store.logEvent({
+      ts: this.clock.iso(),
+      actor: session.id,
+      session: session.id,
+      ...(held.length === 1 ? { item: held[0] } : {}),
+      action: "protocol",
+      note: `bye — ${usage.calls} calls, ${chars} chars${held.length > 1 ? ` (held: ${held.join(", ")})` : ""}`,
+      data: { protocol: usage },
+    });
   }
 
   /** A stronger session checks a light-authored draft; under solo an `ok` approves it. */
@@ -2595,10 +2649,19 @@ export class WorkspaceOps {
    */
   async metrics(plan?: string) {
     const { readAllEvents } = await import("../../core/events/log.js");
-    const { deriveMetrics, rollUp, agentKind, deriveReviewers, deriveLessonNudges } = await import("../../core/metrics/metrics.js");
+    const { deriveMetrics, rollUp, agentKind, deriveReviewers, deriveLessonNudges, deriveProtocol } = await import("../../core/metrics/metrics.js");
     const r = await readAllEvents(join(this.wsr.ws.plansDir, "events"));
     const stats = deriveMetrics(r.events, this.wsr.ws.config.agent_models);
     const lessons_after_hard = deriveLessonNudges(r.events);
+    // TE-0358: the protocol's own bill — calls, chars and ≈tokens per item,
+    // rolled up by session role and agent kind
+    const protocol = deriveProtocol(r.events, this.wsr.ws.config.agent_kinds);
+    const protocolJson = () => ({
+      totals: protocol.totals,
+      roles: protocol.roles,
+      kinds: protocol.kinds,
+      items: Object.fromEntries(protocol.items),
+    });
 
     if (plan) {
       const ids = new Set([plan, ...this.index.descendants(plan)]);
@@ -2614,6 +2677,7 @@ export class WorkspaceOps {
             tier: it.meta.tier ?? "unset",
             domains: it.meta.domains,
             metrics: stats.get(id) ?? null,
+            protocol: protocol.items.get(id) ?? null,
           };
         });
       return {
@@ -2696,6 +2760,7 @@ export class WorkspaceOps {
         const d = this.index.items.get(id)?.meta.domains;
         return d && d.length ? d : "untagged";
       }),
+      protocol: protocolJson(),
       lessons_after_hard,
       warnings: r.warnings,
     };
@@ -2712,10 +2777,62 @@ export class WorkspaceOps {
    */
   async metricsDrill(q: { by?: string; key?: string; field?: string; member?: string }) {
     const { readAllEvents } = await import("../../core/events/log.js");
-    const { deriveMetrics, agentKind, deriveReviewers, median } = await import("../../core/metrics/metrics.js");
+    const { deriveMetrics, agentKind, deriveReviewers, deriveProtocol, median } = await import("../../core/metrics/metrics.js");
     const r = await readAllEvents(join(this.wsr.ws.plansDir, "events"));
     const stats = deriveMetrics(r.events, this.wsr.ws.config.agent_models);
     const by = q.by ?? "all";
+
+    if (by === "protocol") {
+      // TE-0358: `key` = an item id → that item's per-tool counts;
+      // `field` = roles|kinds → the items inside that roll-up row
+      const protocol = deriveProtocol(r.events, this.wsr.ws.config.agent_kinds);
+      if (q.field === "roles" || q.field === "kinds") {
+        const row = (q.field === "roles" ? protocol.roles : protocol.kinds).find(
+          (x) => x.key === q.key,
+        );
+        const items = (row?.items ?? []).map((p) => {
+          const it = this.index.items.get(p.id);
+          return {
+            id: p.id,
+            title: it?.meta.title ?? "",
+            status: it?.meta.status ?? "",
+            calls: p.calls,
+          };
+        });
+        return { by, key: q.key, field: q.field, member: q.member, items };
+      }
+      const p = q.key ? protocol.items.get(q.key) : undefined;
+      const it = q.key ? this.index.items.get(q.key) : undefined;
+      return {
+        by,
+        key: q.key,
+        field: q.field,
+        member: q.member,
+        item: p
+          ? {
+              id: p.id,
+              title: it?.meta.title ?? "",
+              status: it?.meta.status ?? "",
+              calls: p.calls,
+              chars: p.chars,
+              tokens: p.tokens,
+              sessions: p.sessions,
+              tools: Object.entries(p.tools)
+                .map(([tool, u]) => ({
+                  tool,
+                  calls: u.calls,
+                  chars_in: u.chars_in,
+                  chars_out: u.chars_out,
+                }))
+                .sort(
+                  (a, b) =>
+                    b.chars_in + b.chars_out - (a.chars_in + a.chars_out) ||
+                    a.tool.localeCompare(b.tool),
+                ),
+            }
+          : null,
+      };
+    }
 
     let list: ItemMetrics[];
     if (by === "reviewers") {

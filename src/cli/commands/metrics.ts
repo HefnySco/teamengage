@@ -62,6 +62,36 @@ interface Part {
     tokens_out: number;
     usd: number;
   } | null;
+  protocol?: {
+    calls: number;
+    chars: number;
+    tokens: number;
+    sessions: string[];
+    tools: Record<string, { calls: number; chars_in: number; chars_out: number }>;
+  } | null;
+}
+interface ProtocolRow {
+  key: string;
+  items: { id: string; calls: number }[];
+  calls: number;
+  chars: number;
+  tokens: number;
+  top_tools: { tool: string; calls: number; chars: number }[];
+}
+interface ProtocolSection {
+  totals: Omit<ProtocolRow, "key">;
+  roles: ProtocolRow[];
+  kinds: ProtocolRow[];
+  items: Record<
+    string,
+    {
+      calls: number;
+      chars: number;
+      tokens: number;
+      sessions: string[];
+      tools: Record<string, { calls: number; chars_in: number; chars_out: number }>;
+    }
+  >;
 }
 interface MetricsResponse {
   totals: Rollup;
@@ -71,6 +101,7 @@ interface MetricsResponse {
   models?: Group[];
   reviewers?: { model: string; ok: number; issues: number; wrong_ok: number }[];
   domains?: Group[];
+  protocol?: ProtocolSection;
   plan?: string;
   parts?: Part[];
 }
@@ -118,6 +149,7 @@ const groupTable = (label: string, gs: Group[]) => {
 
 export async function metricsCmd(args: string[], home?: string): Promise<number> {
   const plan = opt(args, "--plan");
+  const protocolId = opt(args, "--protocol");
   const q = [wsQ(args), plan ? `plan=${encodeURIComponent(plan.toUpperCase())}` : ""]
     .filter(Boolean)
     .join("&");
@@ -132,6 +164,33 @@ export async function metricsCmd(args: string[], home?: string): Promise<number>
     return 0;
   }
 
+  // TE-0358: --protocol <ID> — one item's protocol bill, per tool
+  if (protocolId) {
+    const id = protocolId.toUpperCase();
+    const p = data.protocol?.items?.[id];
+    if (!p) {
+      process.stdout.write(`${id}: no protocol counts recorded\n`);
+      return 1;
+    }
+    process.stdout.write(
+      `${id}: ${p.calls} calls, ${p.chars} chars, ~${p.tokens} protocol tokens\n`,
+    );
+    if (p.sessions.length)
+      process.stdout.write(`sessions: ${p.sessions.join(", ")}\n`);
+    const rows = Object.entries(p.tools)
+      .map(([tool, u]) => ({ tool, ...u }))
+      .sort(
+        (a, b) =>
+          b.chars_in + b.chars_out - (a.chars_in + a.chars_out) ||
+          a.tool.localeCompare(b.tool),
+      );
+    table(
+      ["tool", "calls", "chars in", "chars out"],
+      rows.map((r) => [r.tool, String(r.calls), String(r.chars_in), String(r.chars_out)]),
+    );
+    return 0;
+  }
+
   if (data.plan) {
     const t = data.totals;
     process.stdout.write(
@@ -143,8 +202,10 @@ export async function metricsCmd(args: string[], home?: string): Promise<number>
     const cost = parts.some(
       (p) => (p.metrics?.tokens_in ?? 0) + (p.metrics?.tokens_out ?? 0) > 0,
     );
+    const proto = parts.some((p) => (p.protocol?.calls ?? 0) > 0);
     const head = ["part", "status", "title", "rounds", "bounces", "worker"];
     if (cost) head.push("tok in/out");
+    if (proto) head.push("calls", "proto tok");
     const rows = parts.map((p) => {
       const r = [
         p.id,
@@ -155,6 +216,7 @@ export async function metricsCmd(args: string[], home?: string): Promise<number>
         p.metrics?.worker ?? "-",
       ];
       if (cost) r.push(`${tok(p.metrics?.tokens_in)}/${tok(p.metrics?.tokens_out)}`);
+      if (proto) r.push(String(p.protocol?.calls ?? 0), `~${tok(p.protocol?.tokens)}`);
       return r;
     });
     table(head, rows);
@@ -204,6 +266,38 @@ export async function metricsCmd(args: string[], home?: string): Promise<number>
   if (domains.length) {
     process.stdout.write("domains\n");
     groupTable("domain", domains);
+    process.stdout.write("\n");
+  }
+  // TE-0358: the protocol's own bill — per role and per agent kind
+  const protocol = data.protocol;
+  const protoTable = (label: string, rows: ProtocolRow[]) => {
+    table(
+      [label, "calls", "chars", "~tokens", "calls/item", "top tools"],
+      rows.map((r) => [
+        r.key,
+        String(r.calls),
+        tok(r.chars),
+        `~${tok(r.tokens)}`,
+        r.items.map((i) => `${i.id}:${i.calls}`).join(", "),
+        r.top_tools.map((t) => `${t.tool}:${tok(t.chars)}`).join(", "),
+      ]),
+    );
+  };
+  if (protocol && protocol.totals.calls > 0) {
+    process.stdout.write(
+      `protocol: ${protocol.totals.calls} calls, ${tok(protocol.totals.chars)} chars, ~${tok(protocol.totals.tokens)} tokens\n`,
+    );
+    if (protocol.roles.length) {
+      process.stdout.write("by role\n");
+      protoTable("role", protocol.roles);
+      process.stdout.write("\n");
+    }
+    if (protocol.kinds.length) {
+      process.stdout.write("by agent kind\n");
+      protoTable("kind", protocol.kinds);
+      process.stdout.write("\n");
+    }
+    process.stdout.write("per item — te metrics --protocol <ID>\n");
   }
   return 0;
 }

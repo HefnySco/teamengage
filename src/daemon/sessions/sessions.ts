@@ -4,6 +4,7 @@ import type { Claim } from "../../core/model/claim.js";
 import { SYSTEM_CLOCK, type Clock } from "../../core/clock/clock.js";
 import { loadPack } from "../../core/pack/index.js";
 import { observe, observedMaxAgeMs, type ObservedValue } from "../../core/observed/observed.js";
+import { ProtocolMeter, type SessionProtocolUsage } from "../../core/metrics/protocol.js";
 
 /**
  * The rules come from the loaded pack — same convention as
@@ -26,6 +27,13 @@ export class SessionRegistry {
    * max_issues; manual sessions are never marked and never refused.
    */
   private mintedByDispatch = new Set<string>();
+  /**
+   * Per-session protocol meter (TE-0358): the transports count every tool
+   * call's characters in and out, plus the tools/list / guide reply size.
+   * Machine-local observations — a flush point (submit, handoff, review,
+   * bye) snapshots them onto an event and the meter resets.
+   */
+  private protocolMeters = new Map<string, ProtocolMeter>();
   /**
    * Idle limit (TE-0165): a session with no pid whose last_seen is older than
    * this many ms is not live. A session with a pid keeps the pid rule only.
@@ -101,6 +109,7 @@ export class SessionRegistry {
       if (!alive) {
         this.sessions.delete(id);
         this.mintedByDispatch.delete(id);
+        this.protocolMeters.delete(id);
       }
       return observe(alive, this.clock.iso(), id);
     }
@@ -108,6 +117,7 @@ export class SessionRegistry {
       // TE-0165: a curl session that never said bye is gone after the idle limit
       this.sessions.delete(id);
       this.mintedByDispatch.delete(id);
+      this.protocolMeters.delete(id);
       this.onChange?.("end", s);
       return observe(false, s.last_seen, id);
     }
@@ -130,7 +140,56 @@ export class SessionRegistry {
     const s = this.sessions.get(id);
     this.sessions.delete(id);
     this.mintedByDispatch.delete(id);
+    this.protocolMeters.delete(id);
     if (s) this.onChange?.("end", s);
+  }
+
+  /* --- Protocol metering (TE-0358) --------------------------------------- */
+
+  private protocolMeter(sessionId: string): ProtocolMeter {
+    let m = this.protocolMeters.get(sessionId);
+    if (!m) {
+      m = new ProtocolMeter();
+      this.protocolMeters.set(sessionId, m);
+    }
+    return m;
+  }
+
+  /** One handled tool call: `tool`, characters received, characters sent. */
+  recordProtocolCall(sessionId: string | undefined, tool: string, charsIn: number, charsOut: number): void {
+    if (!sessionId) return;
+    this.protocolMeter(sessionId).recordCall(tool, charsIn, charsOut);
+  }
+
+  /** The tools/list (MCP) or protocol-guide (HTTP) reply the connection got. */
+  recordProtocolToolsList(sessionId: string | undefined, chars: number): void {
+    if (!sessionId) return;
+    this.protocolMeter(sessionId).recordToolsList(chars);
+  }
+
+  /** Fold calls buffered before the session existed into its meter. */
+  mergeProtocolMeter(sessionId: string | undefined, meter: ProtocolMeter): void {
+    if (!sessionId || meter.empty) return;
+    this.protocolMeter(sessionId).merge(meter);
+  }
+
+  /**
+   * Read the meter and reset it — a flush point (submit, handoff, review,
+   * bye) writes the snapshot onto an event; counts taken for a write that
+   * fails go back with restoreProtocolUsage. Undefined when nothing was
+   * observed since the last flush.
+   */
+  takeProtocolUsage(sessionId: string): SessionProtocolUsage | undefined {
+    const m = this.protocolMeters.get(sessionId);
+    if (!m || m.empty) return undefined;
+    this.protocolMeters.delete(sessionId);
+    const s = this.sessions.get(sessionId);
+    return m.snapshot(s?.agent ?? sessionId.split("@")[0] ?? "agent", s?.role, s?.model);
+  }
+
+  /** Put a taken snapshot back — the write it was taken for failed. */
+  restoreProtocolUsage(sessionId: string, usage: SessionProtocolUsage): void {
+    this.protocolMeter(sessionId).mergeUsage(usage);
   }
 
   /**

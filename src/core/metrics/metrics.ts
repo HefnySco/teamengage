@@ -1,4 +1,9 @@
 import type { Event } from "../model/event.js";
+import {
+  protocolTokens,
+  type ProtocolToolUsage,
+  type SessionProtocolUsage,
+} from "./protocol.js";
 
 /**
  * Derived metrics from the merged event log (GL-0317). Nothing is stored —
@@ -267,6 +272,196 @@ export function rollUp(stats: ItemMetrics[]): Rollup {
     median_claim_to_submit_ms: median(flat("claim_to_submit_ms")),
     median_submit_to_accept_ms: median(flat("submit_to_accept_ms")),
     median_claim_to_accept_ms: median(flat("claim_to_accept_ms")),
+  };
+}
+
+/* --- Protocol cost (TE-0358) ---------------------------------------------
+ * Flush points (submit, review, handoff, bye) stamp the session's protocol
+ * meter onto an event's `data.protocol` — calls, characters in and out per
+ * tool, and the tools/list size. deriveProtocol replays those events into
+ * per-item detail and per-role / per-agent-kind roll-ups. */
+
+/** One item's metered protocol cost — the union of every flush it saw. */
+export interface ItemProtocol {
+  id: string;
+  calls: number;
+  /** chars_in + chars_out + tools_list_chars — the protocol's text bill */
+  chars: number;
+  /** chars / 4 — the approximate token cost */
+  tokens: number;
+  tools: Record<string, ProtocolToolUsage>;
+  /** distinct sessions that flushed onto this item */
+  sessions: string[];
+}
+
+/** One roll-up row — a role or an agent kind. */
+export interface ProtocolRow {
+  key: string;
+  /** calls each item in the bucket cost — the web UI's per-item list */
+  items: { id: string; calls: number }[];
+  calls: number;
+  chars: number;
+  tokens: number;
+  /** the three most expensive tools by characters */
+  top_tools: { tool: string; calls: number; chars: number }[];
+}
+
+export interface ProtocolMetrics {
+  /** per-item detail — `te metrics --protocol <ID>` reads this */
+  items: Map<string, ItemProtocol>;
+  totals: Omit<ProtocolRow, "key">;
+  roles: ProtocolRow[];
+  kinds: ProtocolRow[];
+}
+
+/** Internal accumulator — one bucket's running meter. */
+interface ProtocolBucket {
+  calls: number;
+  chars: number;
+  perTool: Map<string, ProtocolToolUsage>;
+  itemCalls: Map<string, number>;
+}
+
+const protocolBucket = (): ProtocolBucket => ({
+  calls: 0,
+  chars: 0,
+  perTool: new Map(),
+  itemCalls: new Map(),
+});
+
+function addUsage(
+  b: ProtocolBucket,
+  u: SessionProtocolUsage,
+  item: string | undefined,
+  sessions?: Set<string>,
+): void {
+  const chars = u.chars_in + u.chars_out + (u.tools_list_chars ?? 0);
+  b.calls += u.calls;
+  b.chars += chars;
+  if (item) b.itemCalls.set(item, (b.itemCalls.get(item) ?? 0) + u.calls);
+  sessions?.add(u.agent);
+  for (const [tool, t] of Object.entries(u.tools)) {
+    const cur = b.perTool.get(tool) ?? { calls: 0, chars_in: 0, chars_out: 0 };
+    cur.calls += t.calls;
+    cur.chars_in += t.chars_in;
+    cur.chars_out += t.chars_out;
+    b.perTool.set(tool, cur);
+  }
+}
+
+function topTools(perTool: Map<string, ProtocolToolUsage>): ProtocolRow["top_tools"] {
+  return [...perTool.entries()]
+    .map(([tool, u]) => ({ tool, calls: u.calls, chars: u.chars_in + u.chars_out }))
+    .sort((a, b) => b.chars - a.chars || a.tool.localeCompare(b.tool))
+    .slice(0, 3);
+}
+
+function protocolRow(key: string, b: ProtocolBucket): ProtocolRow {
+  return {
+    key,
+    items: [...b.itemCalls.entries()]
+      .map(([id, calls]) => ({ id, calls }))
+      .sort((a, b) => b.calls - a.calls || a.id.localeCompare(b.id)),
+    calls: b.calls,
+    chars: b.chars,
+    tokens: protocolTokens(b.chars),
+    top_tools: topTools(b.perTool),
+  };
+}
+
+/**
+ * Protocol cost per item and per session grouping (TE-0358). Any event may
+ * carry `data.protocol` — submit/review/handoff carry it on their own
+ * event, bye writes a `protocol` action event; a bye with no held item is
+ * itemless and counts only into the role/kind rows. Roles with no declared
+ * role land in "unset"; kinds roll the session agent through `agentKinds`.
+ */
+export function deriveProtocol(
+  events: Event[],
+  agentKinds?: Record<string, string[]>,
+): ProtocolMetrics {
+  const items = new Map<string, ItemProtocol>();
+  const itemTools = new Map<string, Map<string, ProtocolToolUsage>>();
+  const itemSessions = new Map<string, Set<string>>();
+  const roleBuckets = new Map<string, ProtocolBucket>();
+  const kindBuckets = new Map<string, ProtocolBucket>();
+  const total = protocolBucket();
+
+  const mergeItemTool = (id: string, tool: string, u: ProtocolToolUsage) => {
+    let m = itemTools.get(id);
+    if (!m) {
+      m = new Map();
+      itemTools.set(id, m);
+    }
+    const cur = m.get(tool) ?? { calls: 0, chars_in: 0, chars_out: 0 };
+    cur.calls += u.calls;
+    cur.chars_in += u.chars_in;
+    cur.chars_out += u.chars_out;
+    m.set(tool, cur);
+  };
+
+  for (const e of events) {
+    const u = e.data?.protocol as SessionProtocolUsage | undefined;
+    if (!u || typeof u.calls !== "number") continue;
+    addUsage(total, u, e.item);
+    const role = u.role ?? "unset";
+    let rb = roleBuckets.get(role);
+    if (!rb) {
+      rb = protocolBucket();
+      roleBuckets.set(role, rb);
+    }
+    addUsage(rb, u, e.item);
+    const kind = agentKind(u.agent, agentKinds);
+    let kb = kindBuckets.get(kind);
+    if (!kb) {
+      kb = protocolBucket();
+      kindBuckets.set(kind, kb);
+    }
+    addUsage(kb, u, e.item);
+    if (e.item) {
+      const it =
+        items.get(e.item) ??
+        (() => {
+          const created: ItemProtocol = {
+            id: e.item!,
+            calls: 0,
+            chars: 0,
+            tokens: 0,
+            tools: {},
+            sessions: [],
+          };
+          items.set(e.item!, created);
+          itemSessions.set(e.item!, new Set());
+          return created;
+        })();
+      const chars = u.chars_in + u.chars_out + (u.tools_list_chars ?? 0);
+      it.calls += u.calls;
+      it.chars += chars;
+      itemSessions.get(e.item)!.add(u.agent);
+      for (const [tool, t] of Object.entries(u.tools)) mergeItemTool(e.item, tool, t);
+    }
+  }
+  for (const it of items.values()) {
+    it.tokens = protocolTokens(it.chars);
+    it.tools = Object.fromEntries(itemTools.get(it.id) ?? []);
+    it.sessions = [...(itemSessions.get(it.id) ?? [])].sort();
+  }
+  const sortRows = (m: Map<string, ProtocolBucket>): ProtocolRow[] =>
+    [...m.entries()]
+      .map(([key, b]) => protocolRow(key, b))
+      .sort((a, b) => b.tokens - a.tokens || a.key.localeCompare(b.key));
+  const totalsRow = protocolRow("totals", total);
+  return {
+    items,
+    totals: {
+      items: totalsRow.items,
+      calls: totalsRow.calls,
+      chars: totalsRow.chars,
+      tokens: totalsRow.tokens,
+      top_tools: totalsRow.top_tools,
+    },
+    roles: sortRows(roleBuckets),
+    kinds: sortRows(kindBuckets),
   };
 }
 

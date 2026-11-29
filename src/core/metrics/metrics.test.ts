@@ -254,3 +254,118 @@ describe("model scorecard + reviewer table (GL-0365)", () => {
     expect(sonnet.wrong_ok_events).toEqual([{ item: "GL-1", ts: "2026-11-01T02:00:00Z", actor: "rev@dt#bb" }]);
   });
 });
+
+import { deriveProtocol } from "./metrics.js";
+import type { SessionProtocolUsage } from "./protocol.js";
+
+const usage = (over: Partial<SessionProtocolUsage> = {}): SessionProtocolUsage => ({
+  agent: "devin",
+  calls: 0,
+  chars_in: 0,
+  chars_out: 0,
+  tools: {},
+  ...over,
+});
+
+describe("deriveProtocol (TE-0358)", () => {
+  it("sums calls and chars per item, rolls up by role and kind, picks top 3 tools", () => {
+    const events = [
+      ev("2026-11-01T00:00:00Z", "submit", "GL-1", "devin@dt#aa", {
+        data: {
+          protocol: usage({
+            agent: "devin",
+            role: "coder",
+            calls: 4,
+            chars_in: 400,
+            chars_out: 4000,
+            tools_list_chars: 600,
+            tools: {
+              brief: { calls: 1, chars_in: 50, chars_out: 3000 },
+              claim: { calls: 1, chars_in: 50, chars_out: 500 },
+              log: { calls: 1, chars_in: 150, chars_out: 300 },
+              hello: { calls: 1, chars_in: 150, chars_out: 200 },
+              "tools/list": { calls: 1, chars_in: 0, chars_out: 600 },
+            },
+          }),
+        },
+      }),
+      ev("2026-11-01T01:00:00Z", "protocol", "GL-1", "devin@dt#aa", {
+        data: {
+          protocol: usage({
+            agent: "devin",
+            role: "coder",
+            calls: 2,
+            chars_in: 100,
+            chars_out: 400,
+            tools: {
+              submit: { calls: 1, chars_in: 60, chars_out: 300 },
+              bye: { calls: 1, chars_in: 40, chars_out: 100 },
+            },
+          }),
+        },
+      }),
+      // a reviewer on the same item — its role bucket stays separate
+      ev("2026-11-01T02:00:00Z", "review", "GL-1", "claude@dt#bb", {
+        data: {
+          protocol: usage({
+            agent: "claude",
+            role: "reviewer",
+            calls: 3,
+            chars_in: 90,
+            chars_out: 510,
+            tools: {
+              brief: { calls: 1, chars_in: 30, chars_out: 300 },
+              review: { calls: 1, chars_in: 50, chars_out: 200 },
+              query: { calls: 1, chars_in: 10, chars_out: 10 },
+            },
+          }),
+        },
+      }),
+      // an itemless bye still counts into the role/kind rows, not the items
+      ev("2026-11-01T03:00:00Z", "protocol", "", "devin@dt#aa", {
+        data: {
+          protocol: usage({
+            agent: "devin",
+            role: "coder",
+            calls: 1,
+            chars_in: 20,
+            chars_out: 80,
+            tools: { next: { calls: 1, chars_in: 20, chars_out: 80 } },
+          }),
+        },
+      }),
+    ];
+    const p = deriveProtocol(events);
+    const item = p.items.get("GL-1")!;
+    expect(item.calls).toBe(9);
+    expect(item.chars).toBe(400 + 4000 + 600 + 100 + 400 + 90 + 510);
+    expect(item.tokens).toBe(Math.round(item.chars / 4));
+    expect(item.tools.brief).toEqual({ calls: 2, chars_in: 80, chars_out: 3300 });
+    expect(item.sessions).toEqual(["claude", "devin"]);
+
+    const coder = p.roles.find((r) => r.key === "coder")!;
+    expect(coder.calls).toBe(7); // 4 + 2 + the itemless 1
+    expect(coder.items).toEqual([{ id: "GL-1", calls: 6 }]); // only its own events
+    expect(coder.top_tools.map((t) => t.tool)).toEqual(["brief", "tools/list", "claim"]);
+    const reviewer = p.roles.find((r) => r.key === "reviewer")!;
+    expect(reviewer.calls).toBe(3);
+
+    const kind = p.kinds.find((r) => r.key === "devin")!;
+    expect(kind.calls).toBe(7);
+    expect(p.kinds.find((r) => r.key === "claude")!.calls).toBe(3);
+    expect(p.totals.calls).toBe(10);
+    expect(p.totals.tokens).toBe(Math.round(p.totals.chars / 4));
+  });
+
+  it("ignores events without a protocol snapshot and buckets role-less usage as unset", () => {
+    const events = [
+      ev("2026-11-01T00:00:00Z", "submit", "GL-1"),
+      ev("2026-11-01T01:00:00Z", "handoff", "GL-1", "devin@dt#aa", {
+        data: { protocol: usage({ calls: 2, chars_in: 10, chars_out: 20 }) },
+      }),
+    ];
+    const p = deriveProtocol(events);
+    expect(p.roles[0].key).toBe("unset");
+    expect(p.items.get("GL-1")!.calls).toBe(2);
+  });
+});

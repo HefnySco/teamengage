@@ -12,6 +12,7 @@ import {
 import { registerReadTools } from "../mcp/tools/read.js";
 import { registerWriteTools } from "../mcp/tools/write.js";
 import { registerOpsTools } from "./ops-tools.js";
+import { WorkspaceOps } from "../daemon/api/ops.js";
 import { AUTHORING_RULES, WRITING_RULES, agentsMdText } from "../core/files/template.js";
 import type { ToolResult } from "../mcp/format.js";
 
@@ -372,30 +373,57 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: DaemonCtx): void 
     const base = (req: FastifyRequest) => `http://${req.headers.host}`;
     // TE-0286 (T2): a session's waiting mail opens its reply — pass the binding
     // so the block (delivered via=reply) rides on top; hello, bye and
-    // sessionless calls pass none and never carry it
+    // sessionless calls pass none and never carry it.
+    // TE-0358: meterTool + meterCharsIn meter the protocol cost of the call —
+    // the reply's real character count is what the session gets charged.
     const send = async (
       reply: FastifyReply,
       code: number,
       text: string,
       binding?: AgentBinding,
+      meterTool?: string,
+      meterCharsIn = 0,
     ) => {
       const body = binding
         ? withMailBlock(text, await pendingMailBlock(binding, ctx))
         : text;
+      if (meterTool !== undefined && binding?.session) {
+        ctx.sessions.recordProtocolCall(binding.session.id, meterTool, meterCharsIn, body.length + 1);
+      }
       return reply
         .code(code)
         .type("text/plain; charset=utf-8")
         .send(body.endsWith("\n") ? body : `${body}\n`);
     };
 
+    /** what the call carried in: query + body, as the parser saw them (TE-0358) */
+    const meterIn = (req: FastifyRequest): number =>
+      JSON.stringify(req.query ?? {}).length + JSON.stringify(req.body ?? {}).length;
+
+    /**
+     * TE-0358: a sessioned GET /agent is the HTTP tools/list — the agent
+     * reads the tool catalog; its size goes on the session's meter.
+     */
+    const meterGuide = (req: FastifyRequest, chars: number): void => {
+      const token = req.headers[SESSION_HEADER];
+      const s = typeof token === "string" ? sessions.get(token) : undefined;
+      if (s?.binding.session) ctx.sessions.recordProtocolToolsList(s.binding.session.id, chars);
+    };
+
     scope.get("/agent", async (req, reply) => {
       // TE-0354: no role → the one short text; ?role=<role> and the rules
       // topics carry the detail
       const q = req.query as { role?: unknown };
-      if (q.role === undefined) return send(reply, 200, agentsMdText(base(req)));
+      if (q.role === undefined) {
+        const text = agentsMdText(base(req));
+        meterGuide(req, text.length);
+        return send(reply, 200, text);
+      }
       // a throwaway binding just to list the tools for the guide
       const tools = collectTools({}, ctx);
-      return send(reply, 200, agentGuide(base(req), tools));
+      const text = agentGuide(base(req), tools);
+      meterGuide(req, text.length);
+      return send(reply, 200, text);
     });
 
     scope.post("/agent/hello", async (req, reply) => {
@@ -411,7 +439,14 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: DaemonCtx): void 
       if (r.isError || !binding.session) return send(reply, statusOf(r), r.content[0].text);
       const token = randomBytes(18).toString("base64url");
       sessions.set(token, { binding, tools });
-      return send(reply, 200, `token ${token}\n${r.content.map((c) => c.text).join("\n")}`);
+      return send(
+        reply,
+        200,
+        `token ${token}\n${r.content.map((c) => c.text).join("\n")}`,
+        binding,
+        "hello",
+        meterIn(req),
+      );
     });
 
     /** Query args coerced, then the JSON body on top; a path <id> feeds both id and start's item. */
@@ -461,6 +496,8 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: DaemonCtx): void 
             statusOf(r),
             `token ${fresh}\n${r.content.map((c) => c.text).join("\n")}`,
             binding,
+            "start",
+            meterIn(req),
           );
         }
         return send(
@@ -470,7 +507,23 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: DaemonCtx): void 
         );
       }
       if (tool === "bye") {
-        if (s.binding.session) ctx.sessions.disconnect(s.binding.session.id);
+        if (s.binding.session) {
+          const sess = s.binding.session;
+          // TE-0358: bye is a flush point — count the call itself, then
+          // write the meter onto a protocol event for the held item
+          ctx.sessions.recordProtocolCall(sess.id, "bye", meterIn(req), 4);
+          try {
+            const wsr =
+              s.binding.wsr ??
+              (ctx.workspaces.size === 1 ? ctx.workspaces.values().next().value : undefined);
+            if (wsr) {
+              await new WorkspaceOps(wsr, ctx.sessions, wsr.links, ctx.home).protocolBye(sess);
+            }
+          } catch {
+            /* metering never breaks bye */
+          }
+          ctx.sessions.disconnect(sess.id);
+        }
         sessions.delete(token as string);
         return send(reply, 200, "bye");
       }
@@ -484,10 +537,12 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: DaemonCtx): void 
             400,
             "ERROR USAGE: pid needs {\"pid\":<positive int>}",
             s.binding,
+            "pid",
+            meterIn(req),
           );
         }
         if (s.binding.session) ctx.sessions.attachPid(s.binding.session.id, pid);
-        return send(reply, 200, `pid ${pid}`, s.binding);
+        return send(reply, 200, `pid ${pid}`, s.binding, "pid", meterIn(req));
       }
       const t = s.tools.get(tool);
       if (!t || tool === "hello")
@@ -496,6 +551,8 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: DaemonCtx): void 
           404,
           `ERROR NOT_FOUND: no tool '${tool}' (see GET /agent)`,
           s.binding,
+          tool,
+          meterIn(req),
         );
       const parsed = z.object(t.shape).safeParse(mergeArgs(req, id));
       if (!parsed.success) {
@@ -507,6 +564,8 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: DaemonCtx): void 
           400,
           `ERROR USAGE: ${tool} — ${why} (args: ${describeArgs(t.shape)})`,
           s.binding,
+          tool,
+          meterIn(req),
         );
       }
       const r = await t.handler(parsed.data, {});
@@ -515,6 +574,8 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: DaemonCtx): void 
         statusOf(r),
         r.content.map((c) => c.text).join("\n"),
         s.binding,
+        tool,
+        meterIn(req),
       );
     };
     scope.get("/agent/:tool", call);
