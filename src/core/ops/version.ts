@@ -1,0 +1,68 @@
+import type { ObservedStore } from "../observed/observed.js";
+import { kebab, sameApp, type Machine } from "./machine.js";
+import type { ProbeResult } from "./probe.js";
+
+/**
+ * Installed-version sightings (TE-0331): an ops probe prints
+ * "<runtime> <version>" as its last line — that line is the observed
+ * `version` on the machine→App `installed_on` edge (K-a). It lands in
+ * the observed store under the machine's writer key (SC-16) with the
+ * probe's own ts as observed_at; the stored edge object is never
+ * touched and freshness derives off the declared max_age.
+ *
+ * A target whose app is not in its machine's apps list has no
+ * installed_on edge: nothing is written and the caller's log gets one
+ * line. An App no target names stays unknown — it has no sighting
+ * source.
+ */
+
+/** the ops relation and the observed instance field a probe version feeds */
+const INSTALLED_ON = "installed_on";
+const VERSION = "version";
+
+/** What a probe run knows about its target — the edge ends it joins. */
+export interface ProbeTargetRef {
+  /** the target id — the sighting's source and the log line's subject */
+  id: string;
+  machine?: string;
+  app?: string;
+}
+
+/**
+ * Record one stored probe result as the version observation on the
+ * matching installed_on edge — the machine the target names, the
+ * apps[] entry whose `name` member matches the target's app (K-b
+ * resolve.member — the entry name is the edge key). Only an ok probe
+ * with a version line writes: a failed probe's last line is noise,
+ * and a probe with no App match changes nothing and logs one line.
+ * Returns true when an observation was written.
+ */
+export function observeInstalledVersion(
+  store: ObservedStore,
+  machines: ReadonlyMap<string, Pick<Machine, "id" | "apps">>,
+  target: ProbeTargetRef,
+  result: ProbeResult,
+  log: (line: string) => void = () => {},
+): boolean {
+  const version = result.ok ? result.version : undefined;
+  if (version === undefined) return false;
+  const m = target.machine !== undefined ? machines.get(kebab(target.machine)) : undefined;
+  const entry =
+    target.app !== undefined ? m?.apps.find((a) => sameApp(a.name, target.app!)) : undefined;
+  if (!m || !entry) {
+    log(
+      `probe ${target.id}: no installed_on edge for app '${target.app ?? "?"}' on machine '${target.machine ?? "?"}' — version not recorded`,
+    );
+    return false;
+  }
+  try {
+    store.putEdge(INSTALLED_ON, VERSION, entry.name, version, `probe:${target.id}`, {
+      at: result.ts,
+      machine: m.id,
+    });
+  } catch (e) {
+    log(`probe ${target.id}: version not recorded — ${(e as Error).message.split("\n")[0]}`);
+    return false;
+  }
+  return true;
+}

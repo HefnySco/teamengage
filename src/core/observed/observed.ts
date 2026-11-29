@@ -236,7 +236,10 @@ export class ObservedStore {
   /**
    * Record an observation on one edge — `key` names the edge (its target
    * ref or member name). The record lives beside the edge in the
-   * observed store; the node file is never touched.
+   * observed store; the node file is never touched. `opts.at` overrides
+   * the store clock's stamp (a probe's own ts is the honest
+   * observed_at); `opts.machine` names a writer machine other than the
+   * store's — the machine whose node owns the edge (SC-16).
    */
   putEdge(
     relation: string,
@@ -244,9 +247,10 @@ export class ObservedStore {
     key: string,
     value: unknown,
     source?: string,
+    opts?: { at?: string; machine?: string },
   ): ObservedValue {
-    const obs = observe(value, this.clock().iso(), source);
-    const path = this.edgePathFor(relation, field, key);
+    const obs = observe(value, opts?.at ?? this.clock().iso(), source);
+    const path = this.edgePathFor(relation, field, key, opts?.machine);
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, JSON.stringify(obs, null, 2) + "\n");
     return obs;

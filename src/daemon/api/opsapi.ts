@@ -10,6 +10,7 @@ import type { Event } from "../../core/model/event.js";
 import { loadPlaybooks, Playbook, type LoadedPlaybook } from "../../core/ops/playbook.js";
 import { ProbeResult, loadProbes, probeHistory, probeStats, runProbe, saveProbe, loadReachProbes, saveReachProbes, runReachProbe, PROBE_TIMEOUT_MS, type ReachProbeResult } from "../../core/ops/probe.js";
 import { loadMachines, type Machine } from "../../core/ops/machine.js";
+import { observeInstalledVersion } from "../../core/ops/version.js";
 import { deployedForMachine, type DeployedApp } from "../../core/ops/deployed.js";
 import { appendNote, bodyWithoutNotes, linkNote, noteFile, noteTaskDraft, parseNotes, readNotes } from "../../core/ops/notes.js";
 import { loadTrans } from "../../core/ops/trans.js";
@@ -23,6 +24,8 @@ import { hostname } from "node:os";
 import { checkRemoteTargetLock, commitPlans } from "../sync/sync.js";
 import { fireNotify, gateWait } from "../effects/notify.js";
 import { ForbiddenError, NotFoundError, ParseError, ValidationError } from "../../core/model/errors.js";
+import { ObservedStore } from "../../core/observed/observed.js";
+import { loadPack, resolveWorkspacePackPath } from "../../core/pack/index.js";
 import { tierRank } from "../../core/model/item.js";
 import type { DaemonCtx } from "../server/context.js";
 import type { WorkspaceRuntime } from "../server/context.js";
@@ -95,6 +98,37 @@ export function opsProbes(ctx: DaemonCtx): Record<string, ProbeResult> {
 }
 
 /**
+ * Write a stored probe's version as the installed_on edge observation
+ * (TE-0331 / K-a): the ops pack resolves workspace-dir-then-tool, so a
+ * workspace's own ops pack.yaml wins and the probe still feeds edges on
+ * a workspace that names no packs:. A failure logs and moves on — the
+ * probe result itself is already stored.
+ */
+function recordInstalledVersion(
+  wsr: WorkspaceRuntime,
+  ctx: DaemonCtx,
+  target: string,
+  t: { machine?: string; app?: string },
+  result: ProbeResult,
+): void {
+  const log = (line: string) => process.stderr.write(`teamengaged: ${line}\n`);
+  try {
+    const store = new ObservedStore({
+      pack: loadPack(resolveWorkspacePackPath(wsr.ws.plansDir, "ops"), "ops"),
+      workspace: wsr.ws.name,
+      plansDir: wsr.ws.plansDir,
+      home: ctx.home,
+    });
+    const machines = new Map(
+      loadMachines(wsr.ws.root).flatMap((l) => (l.machine ? [[l.machine.id, l.machine] as const] : [])),
+    );
+    observeInstalledVersion(store, machines, { id: target, machine: t.machine, app: t.app }, result, log);
+  } catch (e) {
+    log(`probe ${target}: version not recorded — ${(e as Error).message.split("\n")[0]}`);
+  }
+}
+
+/**
  * Run a target's probe — the one command the daemon itself executes
  * (DESIGN §14.5): read-only, killed at 30 s (or the target's
  * probe_timeout_ms). Human-only: a session identity refuses.
@@ -110,6 +144,7 @@ export async function opsProbe(wsr: WorkspaceRuntime, ctx: DaemonCtx, target: st
   const run = await runProbe(t.probe, { cwd: wsr.ws.root, timeoutMs: (t.probe_timeout_ms as number | undefined) ?? PROBE_TIMEOUT_MS });
   const result: ProbeResult = { target, by: "human", ...run };
   saveProbe(result, ctx.home);
+  recordInstalledVersion(wsr, ctx, target, t, result);
   return result;
 }
 
@@ -125,6 +160,7 @@ export function opsProbeResult(wsr: WorkspaceRuntime, ctx: DaemonCtx, target: st
   const run = ProbeResult.omit({ target: true, by: true, machine: true }).parse(body ?? {});
   const result: ProbeResult = { target, by: "watch", machine: ctx.machine, ...run };
   saveProbe(result, ctx.home);
+  recordInstalledVersion(wsr, ctx, target, t, result);
   return result;
 }
 
