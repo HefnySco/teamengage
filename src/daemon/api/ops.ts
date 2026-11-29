@@ -50,7 +50,17 @@ import {
   type Actor,
 } from "../../core/state/machine.js";
 import { mayTakeClaim } from "../../core/claims/takeover.js";
-import { actorOfSession, type Liveness } from "../../core/model/actor.js";
+import {
+  actorOfSession,
+  type Actor as KernelActor,
+  type Liveness,
+} from "../../core/model/actor.js";
+import {
+  admit,
+  type AdmissionContext,
+  type Mode,
+  type RunItem,
+} from "../../core/dispatch/selector.js";
 import type { Claim } from "../../core/model/claim.js";
 import type { ItemMetrics } from "../../core/metrics/metrics.js";
 import type { SessionProtocolUsage } from "../../core/metrics/protocol.js";
@@ -79,6 +89,7 @@ import {
 } from "../../core/model/errors.js";
 import {
   parseDuration,
+  RunConfig,
   WorkspaceConfig,
   type AutoAcceptRule,
 } from "../../core/model/workspace.js";
@@ -133,7 +144,12 @@ import {
   pushPlansAuto,
   remotePlanIds,
 } from "../sync/sync.js";
-import { resourceRoots, resolveRepoDir, resolveRepoDirs } from "../../core/config/config.js";
+import {
+  loadMachineConfig,
+  resourceRoots,
+  resolveRepoDir,
+  resolveRepoDirs,
+} from "../../core/config/config.js";
 import type { WorkspaceRuntime } from "../server/context.js";
 import type { SessionRegistry } from "../sessions/sessions.js";
 import type { Session } from "../../core/model/session.js";
@@ -2228,6 +2244,106 @@ export class WorkspaceOps {
     }
   }
 
+  /**
+   * TE-0386 / K4: which pick mode this claim maps to, so the gate asks
+   * admit() the same question the dispatcher asks — a ready item is a
+   * "work" pick, a flagged submission is a "fix" pick and a stranded
+   * in-progress item is a "takeover" pick. Other statuses have no pick;
+   * the state machine answers for them.
+   */
+  private claimMode(it: IndexedItem): Mode | undefined {
+    const status = it.meta.status;
+    if (status === "ready") return "work";
+    if (status === "in_progress") return "takeover";
+    if (
+      status === "in_review" &&
+      it.meta.ai_review?.verdict === "issues" &&
+      !it.meta.ai_review.needs_human
+    ) {
+      return "fix";
+    }
+    return undefined;
+  }
+
+  /** TE-0386 / K4: the item as admit() sees it — the same projection the
+   *  dispatcher builds, minus touch_held_by (touchHoldGuard owns that
+   *  refusal text here). */
+  private claimRunItem(it: IndexedItem): RunItem {
+    const meta = it.meta;
+    return {
+      id: meta.id,
+      status: meta.status,
+      title: meta.title,
+      type: meta.type,
+      parent: meta.parent,
+      domains: meta.domains,
+      tier: meta.tier,
+      attempts: meta.attempts,
+      dispatch_blocked: meta.dispatch_blocked,
+      dispatch_push: meta.dispatch_push,
+      drop_request: meta.drop_request,
+      findings: meta.findings?.length,
+      claim: it.claim ? { ...it.claim, dead: this.claimDead(it.claim) } : null,
+      ai_review: meta.ai_review,
+      submitted_model: meta.submitted_model,
+      question: meta.question,
+    };
+  }
+
+  /**
+   * TE-0386 / K4: the ops-side admission view — the claiming session is
+   * the only actor in the pool. Two dispatcher-state answers map to gate
+   * facts: minted sessions come from the sessions registry, and takeover
+   * grace is 0 — the grace is the dispatcher's courtesy delay before it
+   * spawns a takeover agent, never a bound on a claim. The gate counts no
+   * fix rounds, so fixRounds is unbounded; the rounds refusal stays the
+   * dispatcher's.
+   */
+  private claimAdmissionView(
+    it: IndexedItem,
+    session: Session,
+  ): { actor: KernelActor; ctx: AdmissionContext } {
+    const actor = actorOfSession(session);
+    // the machine's run.exclude_domains is the actor's domain access on
+    // this machine — the same access dispatch stamps on each run-command
+    // actor, so a refused pick stays refused for a claim
+    const excluded = RunConfig.parse(loadMachineConfig(this.home).run ?? {}).exclude_domains;
+    if (excluded?.length) actor.exclude_domains = excluded;
+    return {
+      actor,
+      ctx: {
+        machine: this.wsr.store.machine,
+        actors: [actor],
+        clock: this.clock,
+        maxAttempts: this.wsr.ws.config.max_attempts,
+        fixRounds: Number.MAX_SAFE_INTEGER,
+        fixes: new Map(),
+        mintedSessions: { has: (id) => this.sessions.isDispatchMinted(id) },
+        isLive: (id) => this.sessions.isLive(id),
+        takeoverGraceMs: 0,
+        reviewModels: this.wsr.ws.config.review_models,
+        // TE-0273 / B6: the same shared-resource admission, the item's own
+        // allocation excluded — identical to the dispatcher's resourceCheck
+        resourceCheck: (id) => this.index.resourceAdmission(it.meta, id),
+      },
+    };
+  }
+
+  /**
+   * TE-0386 / K4: the claim gate runs the same admit() the dispatcher
+   * runs — same item, same actor, same answer. A refusal becomes a
+   * ClaimRefusedError carrying the reason the board shows.
+   */
+  private assertAdmission(it: IndexedItem, session: Session): void {
+    const mode = this.claimMode(it);
+    if (!mode) return;
+    const { actor, ctx } = this.claimAdmissionView(it, session);
+    const a = admit(this.claimRunItem(it), actor, mode, ctx);
+    if (!a.ok) {
+      throw new ClaimRefusedError(a.reasons.join("; ")).withNext('query {status:"ready"}');
+    }
+  }
+
   async claim(
     id: string,
     session: Session,
@@ -2256,6 +2372,7 @@ export class WorkspaceOps {
       ).withNext("propose — tasks naming the discussion in relates");
     }
     this.assertClaimable(it, session);
+    this.assertAdmission(it, session);
     const now = this.clock.iso();
     const claim: Claim = {
       item: id,
@@ -2280,6 +2397,7 @@ export class WorkspaceOps {
     await checkRemoteClaims(this.wsr, claim);
     it = this.item(id);
     this.assertClaimable(it, session);
+    this.assertAdmission(it, session);
     claim.targets = it.meta.targets;
     claim.paths = await plannedPaths(this.wsr.ws, id, it.meta.targets);
     const roots = resourceRoots(this.wsr.ws);
@@ -2293,6 +2411,7 @@ export class WorkspaceOps {
         depsDone: this.depsDone(it),
         guard: async () => {
           this.dispatchCapGuard(session);
+          this.assertAdmission(this.item(id), session);
           overlapCheck();
           await this.touchHoldGuard(it);
         },

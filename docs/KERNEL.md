@@ -124,6 +124,31 @@ One kernel description of who acts on the task bank, in
   machine's `takeover_flagged` / `takeover_dead_holder` conditions all
   call it — one answer for the same holder everywhere.
 
+## Dispatch admission (TE-0386 / K4)
+
+One pure function answers "may this actor take this item" — `admit(item,
+actor, mode, ctx)` in `src/core/dispatch/selector.ts`. It reads the item
+and the `Actor` record only: domain access, tier and model ride the
+actor; the `AdmissionContext` carries the caller's live view (dispatcher
+state, liveness, minted sessions, workspace bounds, the Clock) — never
+machine.yaml fields or a command string, which are read exactly once, at
+`actorOfCommand()`, when the run commands become actors.
+
+- The **dispatcher** resolves every configured run command into an
+  `Actor` once per pass, then folds the pool with `admitAny` — a
+  candidate is admitted when one actor qualifies, and the qualifying
+  actor rides the `Pick` so the spawner runs its command. Refusal
+  reasons keep the texts the board has always shown.
+- The **claim gate** (`ops.claim`) asks the same `admit()` with
+  `actorOfSession(session)` — the machine's `run.exclude_domains` rides
+  the session actor as domain access — so the same item and actor get
+  the same answer from claim and from dispatch. The gate maps the claim
+  to the pick mode it stands for (ready → work, flagged submission →
+  fix, stranded in-progress → takeover); dispatcher-only bounds it never
+  had stay the dispatcher's (takeover grace is the launcher's courtesy
+  delay, fix-round counts are its own counter). A refusal surfaces as a
+  `ClaimRefusedError` carrying the reason the board shows.
+
 ## The Record contract (TE-0387 / K4)
 
 One kernel shape for every append-only fact a node stores — a log line,

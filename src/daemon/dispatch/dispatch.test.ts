@@ -9,6 +9,13 @@ import { PlansStore } from "../store/store.js";
 import { SessionRegistry, pidAlive } from "../sessions/sessions.js";
 import { WorkspaceOps } from "../api/ops.js";
 import type { WorkspaceRuntime } from "../server/context.js";
+import { SYSTEM_CLOCK } from "../../core/clock/clock.js";
+import { actorOfSession } from "../../core/model/actor.js";
+import {
+  admit,
+  type AdmissionContext,
+  type RunItem,
+} from "../../core/dispatch/selector.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -930,6 +937,86 @@ describe("admission checks before a dispatch (TE-0208)", () => {
     });
     expect(ops.index.get("WS-0001")!.meta.dispatch_blocked).toBeUndefined();
     expect(d.status().matched.find((c) => c.id === "WS-0001")?.admission?.ok).toBe(true);
+  });
+});
+
+describe("the claim gate gives the dispatch answer (TE-0386 / K4)", () => {
+  it("the same item and actor get the same answer from claim and from dispatch", async () => {
+    mkdirSync(join(home, ".teamengage"), { recursive: true });
+    writeFileSync(
+      join(home, ".teamengage", "machine.yaml"),
+      `name: test\nrun:\n  coder: 'true #'\n  exclude_domains: [android]\n`,
+    );
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 2\n`,
+      [
+        { id: "WS-0001", status: "ready", domains: ["android"] },
+        { id: "WS-0002", status: "ready" },
+        { id: "WS-0003", status: "ready", tier: "heavy" },
+      ],
+    );
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    // the claiming session is the actor the gate asks admit() about — a
+    // declared standard tier, like a configured coder command's
+    const hello = await ops.hello("devin", undefined, "standard");
+    const actor = actorOfSession(hello.session);
+    actor.exclude_domains = ["android"]; // the machine's domain access
+    // the dispatch-side view over the same actor — the caller's half of
+    // the pure function, built the way the dispatcher builds it
+    const ctx: AdmissionContext = {
+      machine: wsr.store.machine,
+      actors: [actor],
+      clock: SYSTEM_CLOCK,
+      maxAttempts: wsr.ws.config.max_attempts,
+      fixRounds: 3,
+      fixes: new Map(),
+      mintedSessions: new Set(),
+      isLive: (id) => sessions.isLive(id),
+      takeoverGraceMs: 0,
+      reviewModels: wsr.ws.config.review_models,
+      resourceCheck: (id) => {
+        const indexed = ops.index.get(id);
+        return indexed ? ops.index.resourceAdmission(indexed.meta, id) : { ok: true };
+      },
+    };
+    const runItem = (id: string): RunItem => {
+      const indexed = ops.index.get(id)!;
+      return {
+        id: indexed.meta.id,
+        status: indexed.meta.status,
+        title: indexed.meta.title,
+        type: indexed.meta.type,
+        domains: indexed.meta.domains,
+        tier: indexed.meta.tier,
+        attempts: indexed.meta.attempts,
+        dispatch_blocked: indexed.meta.dispatch_blocked,
+        claim: indexed.claim ? { ...indexed.claim, dead: ops.claimDead(indexed.claim) } : null,
+        ai_review: indexed.meta.ai_review,
+        submitted_model: indexed.meta.submitted_model,
+        question: indexed.meta.question,
+      };
+    };
+
+    // an excluded domain — dispatch admission refuses, and the claim gate
+    // refuses with the same reason the pick would show
+    const excluded = admit(runItem("WS-0001"), actor, "work", ctx);
+    expect(excluded.ok).toBe(false);
+    await expect(ops.claim("WS-0001", hello.session)).rejects.toThrow(
+      excluded.reasons.join("; "),
+    );
+
+    // an under-tier actor on a heavy item — same refusal both ways
+    const underTier = admit(runItem("WS-0003"), actor, "work", ctx);
+    expect(underTier.ok).toBe(false);
+    expect(underTier.reasons.join(" ")).toContain("heavy");
+    await expect(ops.claim("WS-0003", hello.session)).rejects.toThrow(
+      underTier.reasons.join("; "),
+    );
+
+    // a clean item — both admit
+    const clean = admit(runItem("WS-0002"), actor, "work", ctx);
+    expect(clean.ok).toBe(true);
+    await expect(ops.claim("WS-0002", hello.session)).resolves.toBeTruthy();
   });
 });
 

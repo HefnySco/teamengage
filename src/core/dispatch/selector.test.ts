@@ -1,8 +1,12 @@
 import { describe, it, expect } from "vitest";
 import { ValidationError } from "../model/errors.js";
 import { RunConfig } from "../model/workspace.js";
+import { FakeClock, SYSTEM_CLOCK } from "../clock/clock.js";
+import type { Actor } from "../model/actor.js";
 import {
+  actorOfCommand,
   admit,
+  admitAny,
   listDispatchCandidates,
   matchesDispatchFilter,
   parseDispatchFilter,
@@ -37,6 +41,22 @@ const makeState = (overrides: Partial<RunState> = {}): RunState => ({
   started: 0,
   ...overrides,
 });
+
+const makeActor = (overrides: Partial<Actor> = {}): Actor => ({
+  kind: "agent",
+  session: "devin",
+  machine: "box",
+  role: "coder",
+  ...overrides,
+});
+
+const reviewer = (model?: string, overrides: Partial<Actor> = {}): Actor =>
+  makeActor({
+    session: "claude",
+    role: "reviewer",
+    ...(model !== undefined ? { model } : {}),
+    ...overrides,
+  });
 
 describe("parseDispatchFilter and matchesDispatchFilter", () => {
   it("a blank filter admits nothing in any mode — clearing it must stop new picks", () => {
@@ -286,11 +306,11 @@ describe("parseDispatchFilter and matchesDispatchFilter", () => {
 describe("admit — admission checks before a pick (TE-0208)", () => {
   const makeAdmission = (overrides: Partial<AdmissionContext> = {}): AdmissionContext => ({
     machine: "box",
-    now: Date.now(),
+    actors: [makeActor()],
+    clock: SYSTEM_CLOCK,
     maxAttempts: 5,
     fixRounds: 3,
     fixes: new Map(),
-    coderNames: ["devin"],
     mintedSessions: new Set(),
     isLive: () => true,
     takeoverGraceMs: 15 * 60_000,
@@ -315,8 +335,8 @@ describe("admit — admission checks before a pick (TE-0208)", () => {
     expect(pick?.id).toBe("WS-0002");
     expect(pick?.mode).toBe("work");
     expect(pick?.reasons?.length).toBeGreaterThan(0);
-    expect(admit(spent, "work", ctx).ok).toBe(false);
-    expect(admit(spent, "work", ctx).reasons.join(" ")).toContain("max_attempts");
+    expect(admitAny(spent, "work", ctx).ok).toBe(false);
+    expect(admitAny(spent, "work", ctx).reasons.join(" ")).toContain("max_attempts");
   });
 
   it("dispatch_blocked is refused with its reason until the flag clears", () => {
@@ -324,11 +344,11 @@ describe("admit — admission checks before a pick (TE-0208)", () => {
     const blocked = makeItem("WS-0001", "ready", {
       dispatch_blocked: { reason: "two failed dispatch runs", at: "2026-11-24T00:00:00Z" },
     });
-    const a = admit(blocked, "work", ctx);
+    const a = admitAny(blocked, "work", ctx);
     expect(a.ok).toBe(false);
     expect(a.reasons.join(" ")).toContain("two failed dispatch runs");
     const cleared = makeItem("WS-0001", "ready");
-    expect(admit(cleared, "work", ctx).ok).toBe(true);
+    expect(admitAny(cleared, "work", ctx).ok).toBe(true);
   });
 
   it("fix needs fix_rounds left and an issues note or findings", () => {
@@ -337,17 +357,17 @@ describe("admit — admission checks before a pick (TE-0208)", () => {
       claim: { holder: "a@box#1", machine: "box" },
       ai_review: { verdict: "issues", summary: "broken" },
     });
-    expect(admit(bare, "fix", ctx).ok).toBe(false);
+    expect(admitAny(bare, "fix", ctx).ok).toBe(false);
     const noted = makeItem("WS-0001", "in_review", {
       claim: { holder: "a@box#1", machine: "box" },
       ai_review: { verdict: "issues", summary: "broken", note: "x.ts:1" },
     });
-    expect(admit(noted, "fix", ctx).ok).toBe(true);
+    expect(admitAny(noted, "fix", ctx).ok).toBe(true);
     const spent = makeItem("WS-0001", "in_review", {
       claim: { holder: "a@box#1", machine: "box" },
       ai_review: { verdict: "issues", note: "x" },
     });
-    expect(admit(spent, "fix", makeAdmission({ fixes: new Map([["WS-0001", 3]]) })).ok).toBe(false);
+    expect(admitAny(spent, "fix", makeAdmission({ fixes: new Map([["WS-0001", 3]]) })).ok).toBe(false);
   });
 
   it("resume needs an ended holder session that this dispatcher minted", () => {
@@ -358,15 +378,15 @@ describe("admit — admission checks before a pick (TE-0208)", () => {
       isLive: () => false,
     });
     // same name, never minted — the phantom-resume hole
-    expect(admit(claimedBy("devin@box#zzzz"), "resume", endedCtx).ok).toBe(false);
+    expect(admitAny(claimedBy("devin@box#zzzz"), "resume", endedCtx).ok).toBe(false);
     // minted and ended — ready for hello adoption
-    expect(admit(claimedBy("devin@box#aaaa"), "resume", endedCtx).ok).toBe(true);
+    expect(admitAny(claimedBy("devin@box#aaaa"), "resume", endedCtx).ok).toBe(true);
     // minted and still live — cannot resume while its session is active
     const liveCtx = makeAdmission({
       mintedSessions: new Set(["devin@box#aaaa"]),
       isLive: () => true,
     });
-    expect(admit(claimedBy("devin@box#aaaa", false), "resume", liveCtx).ok).toBe(false);
+    expect(admitAny(claimedBy("devin@box#aaaa", false), "resume", liveCtx).ok).toBe(false);
   });
 
   it("a dead un-minted same-name claim is a takeover, not a stuck resume", () => {
@@ -374,7 +394,7 @@ describe("admit — admission checks before a pick (TE-0208)", () => {
     // holder name matches the coder so only resume applied — and resume can
     // never admit a session this dispatcher did not mint
     const now = Date.now();
-    const ctx = makeAdmission({ now, isLive: () => false });
+    const ctx = makeAdmission({ clock: new FakeClock(now), isLive: () => false });
     const item = makeItem("GL-0217", "in_progress", {
       claim: {
         holder: "devin@box#zzzz",
@@ -406,7 +426,7 @@ describe("admit — admission checks before a pick (TE-0208)", () => {
       undefined,
       ctx,
     );
-    expect(pick).toEqual({ id: "GL-0217", mode: "takeover", reasons: expect.any(Array) });
+    expect(pick).toEqual(expect.objectContaining({ id: "GL-0217", mode: "takeover", reasons: expect.any(Array) }));
   });
 
   it("minted dead claims resume immediately, un-minted dead claims wait out grace, and live claims are untouched", () => {
@@ -455,15 +475,15 @@ describe("admit — admission checks before a pick (TE-0208)", () => {
 
   it("takeover waits out takeover_grace_after on a fresh dead claim", () => {
     const now = Date.now();
-    const ctx = makeAdmission({ now });
+    const ctx = makeAdmission({ clock: new FakeClock(now) });
     const freshDead = makeItem("WS-0001", "in_progress", {
       claim: { holder: "other@box#1", machine: "box", dead: true, last_seen: new Date(now - 60_000).toISOString() },
     });
-    expect(admit(freshDead, "takeover", ctx).ok).toBe(false);
+    expect(admitAny(freshDead, "takeover", ctx).ok).toBe(false);
     const oldDead = makeItem("WS-0001", "in_progress", {
       claim: { holder: "other@box#1", machine: "box", dead: true, last_seen: new Date(now - 20 * 60_000).toISOString() },
     });
-    expect(admit(oldDead, "takeover", ctx).ok).toBe(true);
+    expect(admitAny(oldDead, "takeover", ctx).ok).toBe(true);
   });
 
   it("review admits only a configured reviewer model that satisfies review_models (TE-0225)", () => {
@@ -472,36 +492,36 @@ describe("admit — admission checks before a pick (TE-0208)", () => {
     });
     const lightItem = makeItem("WS-0001", "in_review", { claim: { holder: "a@box#1", machine: "box" }, tier: "standard" });
     const heavyItem = makeItem("WS-0002", "in_review", { claim: { holder: "a@box#1", machine: "box" }, tier: "heavy" });
-    expect(admit(lightItem, "review", ctx).ok).toBe(false); // no reviewer configured
-    expect(admit(lightItem, "review", { ...ctx, reviewerModels: ["quick-model"] }).ok).toBe(true);
-    expect(admit(heavyItem, "review", { ...ctx, reviewerModels: ["quick-model"] }).ok).toBe(false);
-    expect(admit(heavyItem, "review", { ...ctx, reviewerModels: ["quick-model", "deep-model"] }).ok).toBe(true);
+    expect(admitAny(lightItem, "review", ctx).ok).toBe(false); // no reviewer configured
+    expect(admitAny(lightItem, "review", { ...ctx, actors: [makeActor(), reviewer("quick-model")] }).ok).toBe(true);
+    expect(admitAny(heavyItem, "review", { ...ctx, actors: [makeActor(), reviewer("quick-model")] }).ok).toBe(false);
+    expect(admitAny(heavyItem, "review", { ...ctx, actors: [makeActor(), reviewer("quick-model"), reviewer("deep-model")] }).ok).toBe(true);
     // a reviewer command without --model cannot serve while review_models is set
-    expect(admit(lightItem, "review", { ...ctx, reviewerModels: [undefined] }).ok).toBe(false);
+    expect(admitAny(lightItem, "review", { ...ctx, actors: [makeActor(), reviewer()] }).ok).toBe(false);
   });
 
   it("review refuses when no configured reviewer differs from submitted_model (TE-0225)", () => {
-    const ctx = makeAdmission({ reviewerModels: ["swe-2-high"] });
+    const ctx = makeAdmission({ actors: [makeActor(), reviewer("swe-2-high")] });
     const item = makeItem("WS-0001", "in_review", {
       claim: { holder: "a@box#1", machine: "box" },
       submitted_model: "swe-2-high",
     });
-    expect(admit(item, "review", ctx).ok).toBe(false);
-    expect(admit(item, "review", { ...ctx, reviewerModels: ["swe-2-high", "sonnet"] }).ok).toBe(true);
+    expect(admitAny(item, "review", ctx).ok).toBe(false);
+    expect(admitAny(item, "review", { ...ctx, actors: [makeActor(), reviewer("swe-2-high"), reviewer("sonnet")] }).ok).toBe(true);
     // an undeclared reviewer model counts as different — the review layer decides
-    expect(admit(item, "review", { ...ctx, reviewerModels: ["swe-2-high", undefined] }).ok).toBe(true);
+    expect(admitAny(item, "review", { ...ctx, actors: [makeActor(), reviewer("swe-2-high"), reviewer()] }).ok).toBe(true);
     // a submission with no declared model is reviewable by any configured reviewer
     const unmarked = makeItem("WS-0002", "in_review", {
       claim: { holder: "a@box#1", machine: "box" },
     });
-    expect(admit(unmarked, "review", { ...ctx, reviewerModels: [undefined] }).ok).toBe(true);
+    expect(admitAny(unmarked, "review", { ...ctx, actors: [makeActor(), reviewer()] }).ok).toBe(true);
   });
 
   it("resume matches a dead claim held by any configured coder name (TE-0225)", () => {
     // a second coder command minted 'claude' sessions — the default coderName
     // ('devin') alone would route its dead claim to takeover
     const ctx = makeAdmission({
-      coderNames: ["devin", "claude"],
+      actors: [makeActor(), makeActor({ session: "claude" })],
       mintedSessions: new Set(["claude@box#dead"]),
       isLive: () => false,
     });
@@ -520,11 +540,11 @@ describe("admit — admission checks before a pick (TE-0208)", () => {
       ctx,
     );
     expect(pick?.mode).toBe("resume");
-    // without the extra coder name the same claim is a takeover candidate
+    // without the second coder actor the same claim is a takeover candidate
     expect(
       pickNext(makeConfig(), makeState(), [item], [], "box", Infinity, "devin", undefined, {
         ...ctx,
-        coderNames: ["devin"],
+        actors: [makeActor()],
       })?.mode,
     ).toBe("takeover");
   });
@@ -538,11 +558,11 @@ describe("dispatch_push — the per-item queue lever (TE-0236)", () => {
     });
   const ctx: AdmissionContext = {
     machine: "box",
-    now: Date.now(),
+    actors: [makeActor()],
+    clock: SYSTEM_CLOCK,
     maxAttempts: 5,
     fixRounds: 3,
     fixes: new Map(),
-    coderNames: ["devin"],
     mintedSessions: new Set(),
     isLive: () => true,
     takeoverGraceMs: 15 * 60_000,
@@ -576,7 +596,7 @@ describe("dispatch_push — the per-item queue lever (TE-0236)", () => {
       filter,
       ctx,
     );
-    expect(pick).toEqual({ id: "ZZ-0001", mode: "work", reasons: expect.any(Array) });
+    expect(pick).toEqual(expect.objectContaining({ id: "ZZ-0001", mode: "work", reasons: expect.any(Array) }));
     expect(pick?.reasons?.join(" ")).toContain("dispatch_push");
   });
 
@@ -598,11 +618,11 @@ describe("dispatch_push — the per-item queue lever (TE-0236)", () => {
       ["maxed", pushed("WS-0003", { attempts: 5 })],
       ["blocked", pushed("WS-0004", { dispatch_blocked: { reason: "two failed runs", at: "x" } })],
     ] as const) {
-      const a = admit(item, "work", ctx);
+      const a = admitAny(item, "work", ctx);
       expect(a.ok, id).toBe(false);
       expect(a.reasons.length, id).toBeGreaterThan(0);
     }
-    expect(admit(pushed("WS-0005"), "work", ctx).ok).toBe(true);
+    expect(admitAny(pushed("WS-0005"), "work", ctx).ok).toBe(true);
   });
 });
 
@@ -615,11 +635,11 @@ describe("dispatch_push on an item in review — the one-shot review pick (TE-02
     });
   const ctx: AdmissionContext = {
     machine: "box",
-    now: Date.now(),
+    actors: [makeActor()],
+    clock: SYSTEM_CLOCK,
     maxAttempts: 5,
     fixRounds: 3,
     fixes: new Map(),
-    coderNames: ["devin"],
     mintedSessions: new Set(),
     isLive: () => true,
     takeoverGraceMs: 15 * 60_000,
@@ -635,9 +655,9 @@ describe("dispatch_push on an item in review — the one-shot review pick (TE-02
     expect(matchesDispatchFilter(filter, item, "fix", itemsById)).toBe(false);
     const pick = pickNext(makeConfig(), makeState(), [item], [], "box", Infinity, "devin", filter, {
       ...ctx,
-      reviewerModels: [undefined],
+      actors: [makeActor(), reviewer()],
     });
-    expect(pick).toEqual({ id: "WS-0001", mode: "review", reasons: expect.any(Array) });
+    expect(pick).toEqual(expect.objectContaining({ id: "WS-0001", mode: "review", reasons: expect.any(Array) }));
   });
 
   it("without the push an excluded in_review item gets no review pick", () => {
@@ -652,12 +672,12 @@ describe("dispatch_push on an item in review — the one-shot review pick (TE-02
 
   it("a pushed in_review item is still refused when the only reviewer model equals submitted_model", () => {
     const item = pushedReview("WS-0001", { submitted_model: "model-x" });
-    const a = admit(item, "review", { ...ctx, reviewerModels: ["model-x"] });
+    const a = admitAny(item, "review", { ...ctx, actors: [makeActor(), reviewer("model-x")] });
     expect(a.ok).toBe(false);
     expect(a.reasons.join(" ")).toContain("submitted_model");
     // a second, different reviewer model qualifies it again
     expect(
-      admit(item, "review", { ...ctx, reviewerModels: ["model-x", "model-y"] }).ok,
+      admitAny(item, "review", { ...ctx, actors: [makeActor(), reviewer("model-x"), reviewer("model-y")] }).ok,
     ).toBe(true);
   });
 
@@ -665,7 +685,7 @@ describe("dispatch_push on an item in review — the one-shot review pick (TE-02
     const item = pushedReview("WS-0001", {
       dispatch_blocked: { reason: "two failed runs", at: "x" },
     });
-    const a = admit(item, "review", { ...ctx, reviewerModels: [undefined] });
+    const a = admitAny(item, "review", { ...ctx, actors: [makeActor(), reviewer()] });
     expect(a.ok).toBe(false);
     expect(a.reasons.join(" ")).toContain("dispatch_blocked");
   });
@@ -674,11 +694,11 @@ describe("dispatch_push on an item in review — the one-shot review pick (TE-02
 describe("human-wait gate — drop_request and open questions (TE-0246)", () => {
   const makeAdmission = (overrides: Partial<AdmissionContext> = {}): AdmissionContext => ({
     machine: "box",
-    now: Date.now(),
+    actors: [makeActor()],
+    clock: SYSTEM_CLOCK,
     maxAttempts: 5,
     fixRounds: 3,
     fixes: new Map(),
-    coderNames: ["devin"],
     mintedSessions: new Set(["devin@box#aaaa"]),
     isLive: () => false,
     takeoverGraceMs: 15 * 60_000,
@@ -697,22 +717,22 @@ describe("human-wait gate — drop_request and open questions (TE-0246)", () => 
 
   it("refuses a work pick on a ready item flagged for drop — the reason names the drop request", () => {
     const ctx = makeAdmission();
-    const a = admit(flagged("WS-0001"), "work", ctx);
+    const a = admitAny(flagged("WS-0001"), "work", ctx);
     expect(a.ok).toBe(false);
     expect(a.reasons.join(" ")).toContain("drop_request");
     expect(a.reasons.join(" ")).toContain("stale — superseded");
     // the human unflags → the same item admits again
-    expect(admit(makeItem("WS-0001", "ready"), "work", ctx).ok).toBe(true);
+    expect(admitAny(makeItem("WS-0001", "ready"), "work", ctx).ok).toBe(true);
   });
 
   it("refuses a work pick on a ready item with an open question — the reason names the question", () => {
     const ctx = makeAdmission();
-    const a = admit(asked("WS-0002"), "work", ctx);
+    const a = admitAny(asked("WS-0002"), "work", ctx);
     expect(a.ok).toBe(false);
     expect(a.reasons.join(" ")).toContain("open question");
     expect(a.reasons.join(" ")).toContain("reset dedup on restart too?");
     // the human answers → the question clears and the item admits again
-    expect(admit(makeItem("WS-0002", "ready"), "work", ctx).ok).toBe(true);
+    expect(admitAny(makeItem("WS-0002", "ready"), "work", ctx).ok).toBe(true);
   });
 
   it("refuses fix picks the same way — the human must act before another round", () => {
@@ -721,13 +741,13 @@ describe("human-wait gate — drop_request and open questions (TE-0246)", () => 
       claim: { holder: "devin@box#aaaa", machine: "box" },
       ai_review: { verdict: "issues" as const, note: "x.ts:1" },
     };
-    expect(admit(flagged("WS-0001", { status: "in_review", ...issuesNote }), "fix", ctx).ok).toBe(
+    expect(admitAny(flagged("WS-0001", { status: "in_review", ...issuesNote }), "fix", ctx).ok).toBe(
       false,
     );
-    expect(admit(asked("WS-0002", { status: "in_review", ...issuesNote }), "fix", ctx).ok).toBe(
+    expect(admitAny(asked("WS-0002", { status: "in_review", ...issuesNote }), "fix", ctx).ok).toBe(
       false,
     );
-    expect(admit(makeItem("WS-0003", "in_review", issuesNote), "fix", ctx).ok).toBe(true);
+    expect(admitAny(makeItem("WS-0003", "in_review", issuesNote), "fix", ctx).ok).toBe(true);
   });
 
   it("resume and takeover still admit flagged or asked items — in-flight work finishes", () => {
@@ -735,19 +755,19 @@ describe("human-wait gate — drop_request and open questions (TE-0246)", () => 
     const dead = {
       claim: { holder: "devin@box#aaaa", machine: "box", dead: true, last_seen: new Date(Date.now() - 20 * 60_000).toISOString() },
     };
-    expect(admit(flagged("WS-0001", { status: "in_progress", ...dead }), "resume", ctx).ok).toBe(
+    expect(admitAny(flagged("WS-0001", { status: "in_progress", ...dead }), "resume", ctx).ok).toBe(
       true,
     );
-    expect(admit(asked("WS-0002", { status: "in_progress", ...dead }), "resume", ctx).ok).toBe(
+    expect(admitAny(asked("WS-0002", { status: "in_progress", ...dead }), "resume", ctx).ok).toBe(
       true,
     );
     const unminted = {
       claim: { holder: "other@box#zzzz", machine: "box", dead: true, last_seen: new Date(Date.now() - 20 * 60_000).toISOString() },
     };
-    expect(admit(flagged("WS-0003", { status: "in_progress", ...unminted }), "takeover", ctx).ok).toBe(
+    expect(admitAny(flagged("WS-0003", { status: "in_progress", ...unminted }), "takeover", ctx).ok).toBe(
       true,
     );
-    expect(admit(asked("WS-0004", { status: "in_progress", ...unminted }), "takeover", ctx).ok).toBe(
+    expect(admitAny(asked("WS-0004", { status: "in_progress", ...unminted }), "takeover", ctx).ok).toBe(
       true,
     );
   });
@@ -766,7 +786,7 @@ describe("human-wait gate — drop_request and open questions (TE-0246)", () => 
       undefined,
       ctx,
     );
-    expect(pick).toEqual({ id: "WS-0003", mode: "work", reasons: expect.any(Array) });
+    expect(pick).toEqual(expect.objectContaining({ id: "WS-0003", mode: "work", reasons: expect.any(Array) }));
     // the refused items still surface as candidates with their refusal reason
     const candidates = listDispatchCandidates(
       makeConfig(),
@@ -786,22 +806,21 @@ describe("human-wait gate — drop_request and open questions (TE-0246)", () => 
 describe("exclude_domains — the per-machine admission gate (TE-0248)", () => {
   const makeAdmission = (overrides: Partial<AdmissionContext> = {}): AdmissionContext => ({
     machine: "box",
-    now: Date.now(),
+    actors: [makeActor({ exclude_domains: ["android"] })],
+    clock: SYSTEM_CLOCK,
     maxAttempts: 5,
     fixRounds: 3,
     fixes: new Map(),
-    coderNames: ["devin"],
     mintedSessions: new Set(["devin@box#aaaa"]),
     isLive: () => false,
     takeoverGraceMs: 15 * 60_000,
-    excludeDomains: ["android"],
     ...overrides,
   });
 
   it("refuses a work pick on an #android item even when the filter matches it, and names the domain", () => {
     const ctx = makeAdmission();
     const item = makeItem("WS-0001", "ready", { domains: ["android"] });
-    const a = admit(item, "work", ctx);
+    const a = admitAny(item, "work", ctx);
     expect(a.ok).toBe(false);
     expect(a.reasons.join(" ")).toContain("android");
     // a filter clause that positively matches changes nothing — the gate wins
@@ -818,7 +837,7 @@ describe("exclude_domains — the per-machine admission gate (TE-0248)", () => {
       filter,
       ctx,
     );
-    expect(pick).toEqual({ id: "WS-0002", mode: "work", reasons: expect.any(Array) });
+    expect(pick).toEqual(expect.objectContaining({ id: "WS-0002", mode: "work", reasons: expect.any(Array) }));
     const refused = listDispatchCandidates(
       makeConfig(),
       makeState(),
@@ -835,18 +854,18 @@ describe("exclude_domains — the per-machine admission gate (TE-0248)", () => {
 
   it("an item with no excluded domain admits as before", () => {
     const ctx = makeAdmission();
-    expect(admit(makeItem("WS-0001", "ready", { domains: ["mavlink"] }), "work", ctx).ok).toBe(
+    expect(admitAny(makeItem("WS-0001", "ready", { domains: ["mavlink"] }), "work", ctx).ok).toBe(
       true,
     );
-    expect(admit(makeItem("WS-0002", "ready"), "work", ctx).ok).toBe(true);
+    expect(admitAny(makeItem("WS-0002", "ready"), "work", ctx).ok).toBe(true);
   });
 
   it("an unset or empty exclude_domains gates nothing — case-insensitive either way", () => {
     const item = makeItem("WS-0001", "ready", { domains: ["Android"] });
-    expect(admit(item, "work", makeAdmission({ excludeDomains: undefined })).ok).toBe(true);
-    expect(admit(item, "work", makeAdmission({ excludeDomains: [] })).ok).toBe(true);
+    expect(admitAny(item, "work", makeAdmission({ actors: [makeActor()] })).ok).toBe(true);
+    expect(admitAny(item, "work", makeAdmission({ actors: [makeActor({ exclude_domains: [] })] })).ok).toBe(true);
     // configured 'ANDROID' still matches the item's 'Android' — both normalize
-    const a = admit(item, "work", makeAdmission({ excludeDomains: ["ANDROID"] }));
+    const a = admitAny(item, "work", makeAdmission({ actors: [makeActor({ exclude_domains: ["ANDROID"] })] }));
     expect(a.ok).toBe(false);
     expect(a.reasons.join(" ")).toContain("#android");
   });
@@ -857,12 +876,12 @@ describe("exclude_domains — the per-machine admission gate (TE-0248)", () => {
       claim: { holder: "devin@box#aaaa", machine: "box", dead: true, last_seen: new Date(Date.now() - 20 * 60_000).toISOString() },
     };
     const tagged = (status: string) => makeItem("WS-0001", status, { domains: ["android"] });
-    expect(admit(tagged("ready"), "work", ctx).ok).toBe(false);
+    expect(admitAny(tagged("ready"), "work", ctx).ok).toBe(false);
     expect(
-      admit(tagged("in_review"), "review", { ...ctx, reviewerModels: ["sonnet"] }).ok,
+      admitAny(tagged("in_review"), "review", { ...ctx, actors: [makeActor({ exclude_domains: ["android"] }), reviewer("sonnet", { exclude_domains: ["android"] })] }).ok,
     ).toBe(false);
     expect(
-      admit(
+      admitAny(
         makeItem("WS-0001", "in_review", {
           domains: ["android"],
           claim: { holder: "a@box#1", machine: "box" },
@@ -873,14 +892,14 @@ describe("exclude_domains — the per-machine admission gate (TE-0248)", () => {
       ).ok,
     ).toBe(false);
     expect(
-      admit(makeItem("WS-0001", "in_progress", { domains: ["android"], ...dead }), "resume", ctx)
+      admitAny(makeItem("WS-0001", "in_progress", { domains: ["android"], ...dead }), "resume", ctx)
         .ok,
     ).toBe(false);
     const unminted = {
       claim: { holder: "other@box#zzzz", machine: "box", dead: true, last_seen: new Date(Date.now() - 20 * 60_000).toISOString() },
     };
     expect(
-      admit(makeItem("WS-0001", "in_progress", { domains: ["android"], ...unminted }), "takeover", ctx)
+      admitAny(makeItem("WS-0001", "in_progress", { domains: ["android"], ...unminted }), "takeover", ctx)
         .ok,
     ).toBe(false);
   });
@@ -894,7 +913,7 @@ describe("exclude_domains — the per-machine admission gate (TE-0248)", () => {
     expect(matchesDispatchFilter(parseDispatchFilter("SE-xxxx"), item, "work", makeMap([item]))).toBe(
       true,
     );
-    const a = admit(item, "work", ctx);
+    const a = admitAny(item, "work", ctx);
     expect(a.ok).toBe(false);
     expect(a.reasons.join(" ")).toContain("android");
   });
@@ -928,11 +947,11 @@ describe("promptFor names start as the one setup call (TE-0350)", () => {
 describe("touch_overlap hold — paths held by an in-flight claim (TE-0344)", () => {
   const makeAdmission = (overrides: Partial<AdmissionContext> = {}): AdmissionContext => ({
     machine: "box",
-    now: Date.now(),
+    actors: [makeActor()],
+    clock: SYSTEM_CLOCK,
     maxAttempts: 5,
     fixRounds: 3,
     fixes: new Map(),
-    coderNames: ["devin"],
     mintedSessions: new Set(["devin@box#aaaa"]),
     isLive: () => false,
     takeoverGraceMs: 15 * 60_000,
@@ -944,13 +963,13 @@ describe("touch_overlap hold — paths held by an in-flight claim (TE-0344)", ()
     const held = makeItem("WS-0001", "ready", {
       touch_held_by: { id: "WS-0007", paths: ["self: src/a.ts"] },
     });
-    const a = admit(held, "work", ctx);
+    const a = admitAny(held, "work", ctx);
     expect(a.ok).toBe(false);
     expect(a.reasons.join(" ")).toContain("touch_overlap hold");
     expect(a.reasons.join(" ")).toContain("WS-0007");
     expect(a.reasons.join(" ")).toContain("src/a.ts");
     // the holder leaves in progress → the same item admits again
-    expect(admit(makeItem("WS-0001", "ready"), "work", ctx).ok).toBe(true);
+    expect(admitAny(makeItem("WS-0001", "ready"), "work", ctx).ok).toBe(true);
   });
 
   it("other modes are not refused — only a fresh work pick grabs new paths", () => {
@@ -962,7 +981,7 @@ describe("touch_overlap hold — paths held by an in-flight claim (TE-0344)", ()
       });
     // fix on an in_review item whose review carries a note stays admitted
     expect(
-      admit(
+      admitAny(
         held("in_review", { ai_review: { verdict: "issues", note: "x.ts:1" } }),
         "fix",
         ctx,
@@ -970,10 +989,10 @@ describe("touch_overlap hold — paths held by an in-flight claim (TE-0344)", ()
     ).toBe(true);
     // a review pick is not the work pool
     expect(
-      admit(
+      admitAny(
         held("in_review", { ai_review: { verdict: "ok" } }),
         "review",
-        { ...ctx, reviewerModels: [undefined] },
+        { ...ctx, actors: [makeActor(), reviewer()] },
       ).ok,
     ).toBe(true);
   });
@@ -997,7 +1016,7 @@ describe("touch_overlap hold — paths held by an in-flight claim (TE-0344)", ()
       undefined,
       ctx,
     );
-    expect(pick).toEqual({ id: "WS-0002", mode: "work", reasons: expect.any(Array) });
+    expect(pick).toEqual(expect.objectContaining({ id: "WS-0002", mode: "work", reasons: expect.any(Array) }));
     const candidates = listDispatchCandidates(
       makeConfig(),
       makeState(),
@@ -1011,5 +1030,95 @@ describe("touch_overlap hold — paths held by an in-flight claim (TE-0344)", ()
     const refused = candidates.find((c) => c.id === "WS-0001");
     expect(refused?.admission?.ok).toBe(false);
     expect(refused?.admission?.reasons.join(" ")).toContain("WS-0007");
+  });
+});
+
+describe("actor-based admission — the kernel's one description of who acts (TE-0386 / K4)", () => {
+  const makeAdmission = (overrides: Partial<AdmissionContext> = {}): AdmissionContext => ({
+    machine: "box",
+    actors: [makeActor()],
+    clock: SYSTEM_CLOCK,
+    maxAttempts: 5,
+    fixRounds: 3,
+    fixes: new Map(),
+    mintedSessions: new Set(),
+    isLive: () => true,
+    takeoverGraceMs: 15 * 60_000,
+    ...overrides,
+  });
+
+  it("actorOfCommand reads the command exactly once — session, model, role, tier and domain access", () => {
+    const actor = actorOfCommand("devin -p --model swe-2-high --", {
+      machine: "box",
+      role: "coder",
+      tier: "heavy",
+      exclude_domains: ["android"],
+    });
+    expect(actor).toEqual({
+      kind: "agent",
+      session: "devin",
+      machine: "box",
+      tier: "heavy",
+      model: "swe-2-high",
+      role: "coder",
+      capabilities: ["coder"],
+      exclude_domains: ["android"],
+    });
+    // --model=x form parses the same; a command without it stays undeclared
+    expect(
+      actorOfCommand("claude -p --model=sonnet", { machine: "box", role: "reviewer" }).model,
+    ).toBe("sonnet");
+    expect(
+      actorOfCommand("devin -p --", { machine: "box", role: "coder" }).model,
+    ).toBeUndefined();
+  });
+
+  it("the actor's tier gates the pick — under-tier refuses, at-or-above and untiered admit", () => {
+    const ctx = makeAdmission();
+    const heavyItem = makeItem("WS-0001", "ready", { tier: "heavy" });
+    const standard = makeActor({ tier: "standard" });
+    const a = admit(heavyItem, standard, "work", ctx);
+    expect(a.ok).toBe(false);
+    expect(a.reasons.join(" ")).toContain("heavy");
+    expect(admit(heavyItem, makeActor({ tier: "heavy" }), "work", ctx).ok).toBe(true);
+    expect(admit(heavyItem, makeActor(), "work", ctx).ok).toBe(true); // untiered: every tier
+  });
+
+  it("the actor's domain access gates every pick — exclude_domains rides the actor, not the context", () => {
+    const ctx = makeAdmission();
+    const item = makeItem("WS-0001", "ready", { domains: ["android"] });
+    const blocked = makeActor({ exclude_domains: ["android"] });
+    const a = admit(item, blocked, "work", ctx);
+    expect(a.ok).toBe(false);
+    expect(a.reasons.join(" ")).toContain("android");
+    expect(admit(item, makeActor(), "work", ctx).ok).toBe(true);
+  });
+
+  it("the reviewer's own model answers reviewer-differs-from-coder — the item asks no command", () => {
+    const ctx = makeAdmission({
+      reviewModels: { quick: "sonnet", deep: "opus", deep_from_tier: "heavy" },
+    });
+    const item = makeItem("WS-0001", "in_review", {
+      claim: { holder: "a@box#1", machine: "box" },
+      submitted_model: "swe-2-high",
+    });
+    // same model as the submission — the clash refuses
+    expect(admit(item, reviewer("swe-2-high"), "review", ctx).ok).toBe(false);
+    // a different declared model, in the review_models pool — admits
+    expect(admit(item, reviewer("sonnet"), "review", ctx).ok).toBe(true);
+    // undeclared counts as different only while review_models is unset
+    const noRule = makeAdmission({ actors: [reviewer()] });
+    expect(admit(item, reviewer(), "review", noRule).ok).toBe(true);
+    expect(admit(item, reviewer(), "review", ctx).ok).toBe(false);
+  });
+
+  it("admitAny returns the qualifying actor — the spawner runs its command", () => {
+    const first = makeActor({ session: "weak", tier: "standard" });
+    const second = makeActor({ session: "strong", tier: "heavy" });
+    const ctx = makeAdmission({ actors: [first, second] });
+    const item = makeItem("WS-0001", "ready", { tier: "heavy" });
+    const a = admitAny(item, "work", ctx);
+    expect(a.ok).toBe(true);
+    expect(a.actor?.session).toBe("strong");
   });
 });

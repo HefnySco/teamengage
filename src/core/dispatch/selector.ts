@@ -4,7 +4,9 @@ import { PACK, tierRank, type Tier } from "../model/item.js";
 import { KERNEL_PHASES } from "../pack/schema.js";
 import { phaseStatus, deliveryType } from "../pack/load.js";
 import { normalizeAgentName, sessionIdMatches } from "../model/session.js";
+import type { Actor, Capability } from "../model/actor.js";
 import type { RunConfig } from "../model/workspace.js";
+import type { Clock } from "../clock/clock.js";
 
 /**
  * The review pick's mode name — the pack action that records a review
@@ -68,6 +70,8 @@ export interface Pick {
   mode: Mode;
   /** why this item qualified — carried into dispatch_start (TE-0208) */
   reasons?: string[];
+  /** the actor that qualified — which configured command spawns (TE-0386) */
+  actor?: Actor;
 }
 
 /** The three stored statuses the dispatch filter names — validated in parseStatusSuffix. */
@@ -101,27 +105,28 @@ export interface MatchedCandidate {
 }
 
 /**
- * Everything admit() needs that the item alone cannot say — caller feeds
- * live dispatcher state so the predicate stays pure (TE-0208).
+ * Everything admit() needs that the item and the actor cannot say —
+ * the caller's live view of the world: dispatcher state, liveness, the
+ * workspace's bounds and the clock (TE-0208, TE-0386 / K4). The pure
+ * function reads this view, never machine.yaml or a command string.
  */
 export interface AdmissionContext {
   machine: string;
-  now: number;
+  /** every configured run command as an Actor — the coder and reviewer pools (TE-0386) */
+  actors: Actor[];
+  /** the store's clock — freshness reads (takeover grace) derive off it (TE-0310) */
+  clock: Clock;
   maxAttempts: number;
   fixRounds: number;
   fixes: ReadonlyMap<string, number>;
-  /** agent names of every configured coder command — a dead claim by any of them is "ours" (TE-0225) */
-  coderNames: string[];
-  /** session ids this dispatcher opened itself — resume trusts only these */
-  mintedSessions: ReadonlySet<string>;
+  /** session ids this dispatcher opened itself — resume trusts only these.
+   *  A Set or any membership view (the claim gate answers from its
+   *  sessions registry). */
+  mintedSessions: { has(id: string): boolean };
   isLive: (sessionId: string) => boolean;
   takeoverGraceMs: number;
-  /** GL-0361 rule — the picked reviewer command's parsed model must satisfy it */
+  /** GL-0361 rule — the picked reviewer's model must satisfy it */
   reviewModels?: { deep?: string; quick?: string; deep_from_tier: Tier };
-  /** parsed --model of each configured reviewer command, config order — undefined = declares none (TE-0225) */
-  reviewerModels?: (string | undefined)[];
-  /** machine.yaml run.exclude_domains — domains this machine never runs, every mode (TE-0248) */
-  excludeDomains?: string[];
   /** TE-0273 / B6: shared-resource admission — the same rule the claim gate
    *  runs, injected by the daemon (the kernel selector stays pack-free). A
    *  refusal names the resource, its holder and the capacity rule. */
@@ -132,10 +137,46 @@ export interface Admission {
   ok: boolean;
   /** refused: why it failed · admitted: which checks qualified it */
   reasons: string[];
+  /** the actor that qualified — which command the spawner runs (TE-0386) */
+  actor?: Actor;
+}
+
+/** The model id a dispatch command declares (`--model x` or `--model=x`). */
+export function commandModel(cmd: string): string | undefined {
+  return /(?:^|\s)--?model(?:=|\s+)(\S+)/.exec(cmd)?.[1];
 }
 
 /**
- * TE-0225: may a reviewer command with this parsed --model review the item?
+ * TE-0386 / K4: a run command described as an Actor — the prospective
+ * agent it mints. The command string is read exactly once, here: the
+ * agent name seeds `session`, `--model` becomes `model`, and `role`
+ * (a pack capability) plus the machine's domain access ride the record.
+ * Admission reads this Actor, never the command.
+ */
+export function actorOfCommand(
+  command: string,
+  opts: {
+    machine: string;
+    role: Capability;
+    tier?: Tier;
+    exclude_domains?: string[];
+  },
+): Actor {
+  const model = commandModel(command);
+  return {
+    kind: "agent",
+    session: agentName(command),
+    machine: opts.machine,
+    ...(opts.tier ? { tier: opts.tier } : {}),
+    ...(model ? { model } : {}),
+    role: opts.role,
+    capabilities: [opts.role],
+    ...(opts.exclude_domains?.length ? { exclude_domains: opts.exclude_domains } : {}),
+  };
+}
+
+/**
+ * TE-0225: may a reviewer actor with this model review the item?
  * Two gates, same order as the state machine: the DE-0161 different-model
  * rule refuses only a proven same-model clash (either side unknown → the
  * review stands), then GL-0361 review_models — a declared model, deep at or
@@ -157,20 +198,35 @@ export function reviewerModelAllowed(
 }
 
 /**
- * TE-0208: no assignment without admission checks. Every refusal is a
- * reason the preview and the dispatcher can show; an admitted item carries
- * the checks it passed.
+ * TE-0208 / TE-0386 (K4): the ONE admission answer — a pure function over
+ * (item, actor, view, clock): an item and an actor give ok or the refusal
+ * reasons the board shows. Actor data only: domain access, tier and model
+ * ride the Actor, the rest comes from the caller's view. The dispatcher
+ * (via admitAny over the configured pool) and the claim gate both call it
+ * — the same item and actor get the same answer.
  */
-export function admit(item: RunItem, mode: Mode, ctx: AdmissionContext): Admission {
+export function admit(item: RunItem, actor: Actor, mode: Mode, ctx: AdmissionContext): Admission {
   const failed: string[] = [];
   const passed: string[] = [];
-  // TE-0248: machine.yaml run.exclude_domains is a permanent gate — an item
-  // in an excluded domain never runs on this machine, whatever the filter
-  // or a dispatch_push flag says. The reason names the refused domain.
-  const excluded = new Set((ctx.excludeDomains ?? []).map((d) => normalizeDomain(d)));
+  // TE-0248 → TE-0386: the actor's domain access is a permanent gate — an
+  // item in an excluded domain never runs for this actor, whatever the
+  // filter or a dispatch_push flag says. The reason names the refused domain.
+  const excluded = new Set((actor.exclude_domains ?? []).map((d) => normalizeDomain(d)));
   if (excluded.size) {
     const hit = (item.domains ?? []).map((d) => normalizeDomain(d)).find((d) => excluded.has(d));
     if (hit) failed.push(`domain #${hit} excluded by machine.yaml exclude_domains`);
+  }
+  // actor tier — a declared tier below the item's can never take it; the
+  // claim gate's state machine refuses the same with the same words.
+  // A reviewer actor's tier is not checked here — the review_models rule
+  // classifies reviewers by the item's tier instead.
+  if (
+    mode !== REVIEW_MODE &&
+    actor.tier !== undefined &&
+    item.tier !== undefined &&
+    tierRank(actor.tier) < tierRank(item.tier)
+  ) {
+    failed.push(`needs a ${item.tier}-tier agent (you are ${actor.tier})`);
   }
   const attempts = item.attempts ?? 0;
   if (attempts >= ctx.maxAttempts) {
@@ -235,7 +291,7 @@ export function admit(item: RunItem, mode: Mode, ctx: AdmissionContext): Admissi
     }
     case "takeover": {
       const deadSince = Date.parse(item.claim?.dead_since ?? item.claim?.last_seen ?? "");
-      const deadForMs = Number.isFinite(deadSince) ? ctx.now - deadSince : Infinity;
+      const deadForMs = Number.isFinite(deadSince) ? ctx.clock.now() - deadSince : Infinity;
       if (deadForMs < ctx.takeoverGraceMs) {
         failed.push(
           `claim dead ${Math.max(0, Math.round(deadForMs / 60_000))}m < takeover_grace_after ${Math.round(ctx.takeoverGraceMs / 60_000)}m`,
@@ -246,22 +302,12 @@ export function admit(item: RunItem, mode: Mode, ctx: AdmissionContext): Admissi
       break;
     }
     case REVIEW_MODE: {
-      // TE-0225: the pick spawns the first qualifying configured reviewer —
-      // refuse when none differs from submitted_model or satisfies review_models
-      const candidates = ctx.reviewerModels ?? [];
-      const qualifying = candidates.filter((model) =>
-        reviewerModelAllowed(model, item, ctx.reviewModels),
-      );
-      if (qualifying.length) {
-        passed.push(`reviewer model ${qualifying[0] ?? "undeclared"} allowed`);
-      } else if (!candidates.length) {
-        failed.push("no reviewer command is configured");
-      } else if (ctx.reviewModels && candidates.every((model) => model === undefined)) {
-        failed.push("no reviewer command declares a model and review_models is set");
+      // TE-0225 → TE-0386: the reviewer actor's own model answers — a
+      // proven same-model clash or a review_models miss refuses
+      if (reviewerModelAllowed(actor.model, item, ctx.reviewModels)) {
+        passed.push(`reviewer model ${actor.model ?? "undeclared"} allowed`);
       } else {
-        failed.push(
-          "no configured reviewer differs from submitted_model or satisfies review_models",
-        );
+        failed.push(`reviewer model ${actor.model ?? "undeclared"} not allowed`);
       }
       break;
     }
@@ -275,6 +321,74 @@ export function admit(item: RunItem, mode: Mode, ctx: AdmissionContext): Admissi
     if (!res.ok) failed.push(res.reason ?? "resource at capacity");
   }
   return { ok: failed.length === 0, reasons: failed.length ? failed : passed };
+}
+
+/** The coder pool's session names — a dead claim by any of them is "ours". */
+function coderNamesOf(actors: Actor[]): string[] {
+  return actors.filter((a) => a.role !== "reviewer").map((a) => a.session);
+}
+
+/** The preference order a coder actor spawns in (was pickCoder): the
+ *  lowest declared tier that reaches the item's, an untiered actor
+ *  counting as an exact-tier match; under-tier actors sort last —
+ *  admit() refuses them itself. */
+function coderPreferenceOrder(actors: Actor[], itemTier?: Tier): Actor[] {
+  const need = tierRank(itemTier);
+  const rank = (a: Actor) =>
+    a.tier === undefined
+      ? need
+      : tierRank(a.tier) < need
+        ? Number.POSITIVE_INFINITY
+        : tierRank(a.tier);
+  return [...actors].sort(
+    (a, b) => rank(a) - rank(b) || Number(b.tier !== undefined) - Number(a.tier !== undefined),
+  );
+}
+
+/**
+ * TE-0386 / K4: the pick's admission over the configured actor pool — a
+ * candidate is admitted when one actor passes admit(), and the qualifying
+ * actor rides the result so the spawner knows which command to run. The
+ * reviewer pool's refusals keep the texts the board has always shown.
+ */
+export function admitAny(item: RunItem, mode: Mode, ctx: AdmissionContext): Admission {
+  if (mode === REVIEW_MODE) {
+    const reviewers = ctx.actors.filter((a) => a.role === "reviewer");
+    if (!reviewers.length) return { ok: false, reasons: ["no reviewer command is configured"] };
+    const evals = reviewers.map((actor) => ({
+      modelOk: reviewerModelAllowed(actor.model, item, ctx.reviewModels),
+      admission: admit(item, actor, mode, ctx),
+      actor,
+    }));
+    for (const e of evals) if (e.admission.ok) return { ...e.admission, actor: e.actor };
+    // the board keeps the refusals every reviewer shares (item-level
+    // gates) plus the pool's model answer when no reviewer qualifies
+    const shared = evals[0].admission.reasons.filter((r) =>
+      evals.every((e) => e.admission.reasons.includes(r)),
+    );
+    const reasons = [...shared];
+    if (evals.every((e) => !e.modelOk)) {
+      reasons.push(
+        ctx.reviewModels && reviewers.every((a) => a.model === undefined)
+          ? "no reviewer command declares a model and review_models is set"
+          : "no configured reviewer differs from submitted_model or satisfies review_models",
+      );
+    }
+    return { ok: false, reasons };
+  }
+  const coders = coderPreferenceOrder(
+    ctx.actors.filter((a) => a.role !== "reviewer"),
+    item.tier,
+  );
+  if (!coders.length) return { ok: false, reasons: ["no coder command is configured"] };
+  // the best-ranked actor's refusal is the one the board shows
+  let best: Admission | undefined;
+  for (const actor of coders) {
+    const a = admit(item, actor, mode, ctx);
+    if (a.ok) return { ...a, actor };
+    best ??= a;
+  }
+  return best ?? { ok: false, reasons: [] };
 }
 
 const ALL_MODES: ReadonlySet<Mode> = new Set<Mode>([
@@ -613,7 +727,7 @@ export function listDispatchCandidates(
       mode,
       status: entry.status,
       title: entry.title,
-      ...(admission ? { admission: admit(entry, mode, admission) } : {}),
+      ...(admission ? { admission: admitAny(entry, mode, admission) } : {}),
     });
   };
 
@@ -638,11 +752,13 @@ export function listDispatchCandidates(
     }
   }
 
-  // TE-0225: a claim by any configured coder's name counts as ours — several
-  // coder commands may mint sessions under different agent names
+  // TE-0225 → TE-0386: a claim by any configured coder actor's name counts
+  // as ours — several coder commands may mint sessions under different names
   const ours = (entry: RunItem) => {
     if (entry.claim == null) return false;
-    const names = admission?.coderNames ?? [coderName];
+    const names = admission
+      ? coderNamesOf(admission.actors)
+      : [coderName];
     return names.some((name) => sessionIdMatches(entry.claim!.holder, name, machine));
   };
   const canResume = (entry: RunItem) =>
@@ -689,11 +805,12 @@ export function pickNext(
   const free = (id: string) => !st.running.has(id);
   const here = (entry: RunItem) => entry.claim?.machine === machine;
   const allowed = (entry: RunItem, mode: Mode) => matchesDispatchFilter(filter, entry, mode, itemsById);
-  // TE-0208: when the caller gives admission context, a candidate must pass
-  // admit() — the returned pick carries the checks it qualified on
+  // TE-0208 → TE-0386: when the caller gives admission context, a candidate
+  // must pass admitAny — the returned pick carries the checks it qualified
+  // on and the actor that qualified
   const admitted = (entry: RunItem, mode: Mode): Admission | undefined => {
     if (!admission) return { ok: true, reasons: [] };
-    const result = admit(entry, mode, admission);
+    const result = admitAny(entry, mode, admission);
     return result.ok ? result : undefined;
   };
 
@@ -709,7 +826,7 @@ export function pickNext(
         continue;
       }
       const a = admitted(entry, REVIEW_MODE);
-      if (a) return { id: entry.id, mode: REVIEW_MODE, ...(admission ? { reasons: a.reasons } : {}) };
+      if (a) return { id: entry.id, mode: REVIEW_MODE, ...(admission ? { reasons: a.reasons, ...(a.actor ? { actor: a.actor } : {}) } : {}) };
     }
   }
   if (!cfg.coder) return undefined;
@@ -727,14 +844,14 @@ export function pickNext(
       continue;
     }
     const a = admitted(entry, "fix");
-    if (a) return { id: entry.id, mode: "fix", ...(admission ? { reasons: a.reasons } : {}) };
+    if (a) return { id: entry.id, mode: "fix", ...(admission ? { reasons: a.reasons, ...(a.actor ? { actor: a.actor } : {}) } : {}) };
   }
 
-  // TE-0225: a claim by any configured coder's name counts as ours — several
-  // coder commands may mint sessions under different agent names
+  // TE-0225 → TE-0386: a claim by any configured coder actor's name counts
+  // as ours — several coder commands may mint sessions under different names
   const ours = (entry: RunItem) => {
     if (entry.claim == null) return false;
-    const names = admission?.coderNames ?? [coderName];
+    const names = admission ? coderNamesOf(admission.actors) : [coderName];
     return names.some((name) => sessionIdMatches(entry.claim!.holder, name, machine));
   };
   const canResume = (entry: RunItem) =>
@@ -752,7 +869,7 @@ export function pickNext(
       continue;
     }
     const a = admitted(entry, "resume");
-    if (a) return { id: entry.id, mode: "resume", ...(admission ? { reasons: a.reasons } : {}) };
+    if (a) return { id: entry.id, mode: "resume", ...(admission ? { reasons: a.reasons, ...(a.actor ? { actor: a.actor } : {}) } : {}) };
   }
 
   for (const entry of items) {
@@ -768,7 +885,7 @@ export function pickNext(
       continue;
     }
     const a = admitted(entry, "takeover");
-    if (a) return { id: entry.id, mode: "takeover", ...(admission ? { reasons: a.reasons } : {}) };
+    if (a) return { id: entry.id, mode: "takeover", ...(admission ? { reasons: a.reasons, ...(a.actor ? { actor: a.actor } : {}) } : {}) };
   }
 
   if (st.pendingClaim || st.started >= maxTasks) return undefined;
@@ -777,7 +894,7 @@ export function pickNext(
     const entry = itemsById.get(id.toUpperCase()) ?? { id, status: READY_STATUS, title: id };
     if (!allowed(entry, "work")) continue;
     const a = admitted(entry, "work");
-    if (a) return { id, mode: "work", ...(admission ? { reasons: a.reasons } : {}) };
+    if (a) return { id, mode: "work", ...(admission ? { reasons: a.reasons, ...(a.actor ? { actor: a.actor } : {}) } : {}) };
   }
   return undefined;
 }

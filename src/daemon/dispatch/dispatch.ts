@@ -27,14 +27,14 @@ import { WorkspaceOps } from "../api/ops.js";
 import { loadMachineConfig } from "../../core/config/config.js";
 import { ForbiddenError, NotFoundError, ValidationError } from "../../core/model/errors.js";
 import { RunConfig, parseDuration, type DispatchAgent } from "../../core/model/workspace.js";
-import { tierRank, type Tier } from "../../core/model/item.js";
+import type { Tier } from "../../core/model/item.js";
 import {
+  actorOfCommand,
   agentName,
   listDispatchCandidates,
   parseDispatchFilter,
   pickNext,
   promptFor,
-  reviewerModelAllowed,
   type AdmissionContext,
   type DispatchFilter,
   type MatchedCandidate,
@@ -43,6 +43,7 @@ import {
   type RunItem,
   type RunState,
 } from "../../core/dispatch/selector.js";
+import type { Actor } from "../../core/model/actor.js";
 
 export interface RunningDispatch {
   id: string;
@@ -100,6 +101,8 @@ interface ResolvedCommand {
   source: "dispatch" | "run";
   /** dispatch.agents tier — a run.* fallback carries none (untiered = every tier) */
   tier?: Tier;
+  /** TE-0386 / K4: the command as an Actor — admission reads it, never the command */
+  actor: Actor;
 }
 
 interface ResolvedCommands {
@@ -107,8 +110,6 @@ interface ResolvedCommands {
   reviewers: ResolvedCommand[];
   fixRounds: number;
   defaultConcurrency: number;
-  /** machine.yaml run.exclude_domains — domains this machine never runs (TE-0248) */
-  excludeDomains?: string[];
   /** machine.yaml run.coder_resume_command / reviewer_resume_command (TE-0289) */
   coderResume?: string;
   reviewerResume?: string;
@@ -124,11 +125,6 @@ const RESUME_KILL_WAIT_MS = 10_000;
 
 export function isLegacyTeRunCommand(command: string): boolean {
   return LEGACY_TE_RUN_RE.test(command.trim());
-}
-
-/** The model id a dispatch command declares (`--model x` or `--model=x`). */
-export function commandModel(cmd: string): string | undefined {
-  return /(?:^|\s)--?model(?:=|\s+)(\S+)/.exec(cmd)?.[1];
 }
 
 function buildSpawnScript(command: string, source: "dispatch" | "run"): string {
@@ -672,64 +668,64 @@ export class Dispatcher {
     );
     // TE-0225: every non-legacy entry stays a candidate — the pick chooses
     // one per item; the machine.yaml run: block fills a role with no entry
+    // TE-0386 / K4: every command becomes an Actor once, here — admission
+    // reads the Actor's tier, model, role and domain access, never the
+    // command string or machine.yaml again
+    const machine = this.wsr.store.machine;
+    const toActor = (command: string, role: "coder" | "reviewer", tier?: Tier): Actor =>
+      actorOfCommand(command, {
+        machine,
+        role,
+        ...(tier ? { tier } : {}),
+        ...(runCfg.exclude_domains ? { exclude_domains: runCfg.exclude_domains } : {}),
+      });
     const coders: ResolvedCommand[] = configuredAgents
       .filter((agent) => agent.role === "coder")
-      .map((agent) => ({ command: agent.command, source: "dispatch", tier: agent.tier }));
+      .map((agent) => ({
+        command: agent.command,
+        source: "dispatch",
+        tier: agent.tier,
+        actor: toActor(agent.command, "coder", agent.tier),
+      }));
     const reviewers: ResolvedCommand[] = configuredAgents
       .filter((agent) => agent.role === "reviewer")
-      .map((agent) => ({ command: agent.command, source: "dispatch", tier: agent.tier }));
+      .map((agent) => ({
+        command: agent.command,
+        source: "dispatch",
+        tier: agent.tier,
+        actor: toActor(agent.command, "reviewer", agent.tier),
+      }));
     if (!coders.length && runCfg.coder) {
-      coders.push({ command: runCfg.coder, source: "run" });
+      coders.push({ command: runCfg.coder, source: "run", actor: toActor(runCfg.coder, "coder") });
     }
     if (!reviewers.length && runCfg.reviewer) {
-      reviewers.push({ command: runCfg.reviewer, source: "run" });
+      reviewers.push({
+        command: runCfg.reviewer,
+        source: "run",
+        actor: toActor(runCfg.reviewer, "reviewer"),
+      });
     }
     return {
       coders,
       reviewers,
       fixRounds: runCfg.fix_rounds,
       defaultConcurrency: hasRunBlock ? runCfg.concurrency : 2,
-      excludeDomains: runCfg.exclude_domains,
       ...(runCfg.coder_resume_command ? { coderResume: runCfg.coder_resume_command } : {}),
       ...(runCfg.reviewer_resume_command ? { reviewerResume: runCfg.reviewer_resume_command } : {}),
     };
   }
 
   /**
-   * TE-0225: the lowest-tier coder entry that can take the item. A declared
-   * tier must be >= the item's; an untiered entry counts as an exact match
-   * for the item ("matches all tiers") and loses the tie to a declared
-   * entry at the item's tier — a specialist wins its own tier, the
-   * untiered default covers everything else.
+   * TE-0386 / K4: the command behind the actor the pick qualified — the
+   * pick's actor is an object from this resolve pass, so identity finds it.
+   * A pick with no actor (a caller that gave no admission context) falls
+   * back to the role's first entry.
    */
-  private pickCoder(resolved: ResolvedCommands, tier?: Tier): ResolvedCommand | undefined {
-    const need = tierRank(tier);
-    let best: ResolvedCommand | undefined;
-    let bestRank = Infinity;
-    let bestDeclared = false;
-    for (const entry of resolved.coders) {
-      if (entry.tier !== undefined && tierRank(entry.tier) < need) continue;
-      const rank = entry.tier === undefined ? need : tierRank(entry.tier);
-      const declared = entry.tier !== undefined;
-      if (rank < bestRank || (rank === bestRank && declared && !bestDeclared)) {
-        best = entry;
-        bestRank = rank;
-        bestDeclared = declared;
-      }
-    }
-    return best;
-  }
-
-  /**
-   * TE-0225: the first reviewer entry whose parsed --model differs from the
-   * submission's model and satisfies review_models (deep at or above
-   * deep_from_tier, quick or deep below).
-   */
-  private pickReviewer(resolved: ResolvedCommands, item: RunItem): ResolvedCommand | undefined {
-    const rm = this.wsr.ws.config.review_models;
-    return resolved.reviewers.find((entry) =>
-      reviewerModelAllowed(commandModel(entry.command), item, rm),
-    );
+  private commandForActor(
+    pool: ResolvedCommand[],
+    actor: Actor | undefined,
+  ): ResolvedCommand | undefined {
+    return (actor ? pool.find((entry) => entry.actor === actor) : undefined) ?? pool[0];
   }
 
   private effectiveAgents(resolved: ResolvedCommands): DispatchAgent[] {
@@ -870,25 +866,23 @@ export class Dispatcher {
     return { items, ready, onlineIds, tried };
   }
 
-  /** TE-0208: the live state admit() needs — rebuilt per tick, never cached. */
-  private admissionCtx(
-    resolved: ResolvedCommands,
-    now: number,
-    ops: WorkspaceOps,
-  ): AdmissionContext {
+  /**
+   * TE-0208 → TE-0386: the live view admit() needs — rebuilt per tick,
+   * never cached. Every configured command is already an Actor on
+   * `resolved`; the view adds dispatcher state, liveness and bounds.
+   */
+  private admissionCtx(resolved: ResolvedCommands, ops: WorkspaceOps): AdmissionContext {
     return {
       machine: this.wsr.store.machine,
-      now,
+      actors: [...resolved.coders, ...resolved.reviewers].map((entry) => entry.actor),
+      clock: this.clock,
       maxAttempts: this.wsr.ws.config.max_attempts,
       fixRounds: resolved.fixRounds,
       fixes: this.fixes,
-      coderNames: resolved.coders.map((entry) => agentName(entry.command)),
       mintedSessions: this.mintedIds,
       isLive: (id) => this.sessions.isLive(id),
       takeoverGraceMs: parseDuration(this.wsr.ws.config.takeover_grace_after),
       reviewModels: this.wsr.ws.config.review_models,
-      reviewerModels: resolved.reviewers.map((entry) => commandModel(entry.command)),
-      excludeDomains: resolved.excludeDomains,
       // TE-0273 / B6: the same admission the claim gate runs — the item's
       // own allocation never counts against it (except_item)
       resourceCheck: (id) => {
@@ -909,7 +903,7 @@ export class Dispatcher {
       concurrency: this.maxIssues,
       fix_rounds: resolved.fixRounds,
     });
-    const admission = this.admissionCtx(resolved, this.clock.now(), ops);
+    const admission = this.admissionCtx(resolved, ops);
     const blockedIds = new Set(items.filter((i) => i.dispatch_blocked).map((i) => i.id));
     // TE-0236: pushed-but-unclaimed items — the queue flags awaiting a claim.
     // TE-0277: an in_review item keeps its submitter's claim — the flag there
@@ -1106,7 +1100,7 @@ export class Dispatcher {
       pendingClaim: this.pendingClaim,
       started: 0,
     };
-    const admission = this.admissionCtx(resolved, this.clock.now(), ops);
+    const admission = this.admissionCtx(resolved, ops);
 
     while (this.enabled && onlineIds.size < this.maxIssues) {
       const pick = pickNext(
@@ -1121,15 +1115,12 @@ export class Dispatcher {
         admission,
       );
       if (!pick) break;
-      // TE-0225: the item decides which configured command spawns — coder
-      // by tier, reviewer by submitted_model + review_models
-      const pickedItem = items.find((entry) => entry.id === pick.id);
-      const cmdSpec =
-        pick.mode === "review"
-          ? pickedItem
-            ? this.pickReviewer(resolved, pickedItem)
-            : undefined
-          : this.pickCoder(resolved, pickedItem?.tier);
+      // TE-0386: the pick already carries the actor admission qualified —
+      // the spawn is its command, whatever mode it is
+      const cmdSpec = this.commandForActor(
+        pick.mode === "review" ? resolved.reviewers : resolved.coders,
+        pick.actor,
+      );
       if (!cmdSpec) break;
       const atStart = ops.index.get(pick.id);
       const startVersion = atStart?.meta.version ?? 0;

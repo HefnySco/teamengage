@@ -1,7 +1,8 @@
 import { describe, it, expect } from "vitest";
 import { pickNext, agentName, promptFor, inboxEntries, parseDispatchFilter, runCmd, type RunState, type RunItem } from "./run.js";
 import { RunConfig } from "../../core/model/workspace.js";
-import type { AdmissionContext } from "../../core/dispatch/selector.js";
+import { SYSTEM_CLOCK } from "../../core/clock/clock.js";
+import { actorOfCommand, type AdmissionContext } from "../../core/dispatch/selector.js";
 
 const cfg = (over: Partial<RunConfig> = {}) => RunConfig.parse({ coder: "devin -p --", reviewer: "claude -p", ...over });
 const st = (over: Partial<RunState> = {}): RunState => ({
@@ -104,18 +105,17 @@ describe("pickNext", () => {
   it("applies admission gates: dispatch_blocked, max_attempts, takeover grace, minted resume, reviewer model", () => {
     const adm = (over: Partial<AdmissionContext> = {}): AdmissionContext => ({
       machine: "work",
-      now: Date.now(),
+      actors: [],
+      clock: SYSTEM_CLOCK,
       maxAttempts: 5,
       fixRounds: 1,
       fixes: new Map(),
-      coderNames: ["devin"],
       mintedSessions: new Set(),
       isLive: () => false,
       takeoverGraceMs: 15 * 60_000,
       ...over,
     });
-    // reviewerModels comes from the configured command, as run.ts builds it
-    const modelOf = (cmd?: string) => cmd && /(?:^|\s)--?model(?:=|\s+)(\S+)/.exec(cmd)?.[1];
+    // actors come from the configured commands, as run.ts builds them
     const pick = (
       items: RunItem[],
       ready: string[],
@@ -124,7 +124,16 @@ describe("pickNext", () => {
     ) =>
       pickNext(config, st(), items, ready, "work", Infinity, undefined, undefined, {
         ...context,
-        reviewerModels: config.reviewer ? [modelOf(config.reviewer)] : [],
+        actors: context.actors.length
+          ? context.actors
+          : [
+              ...(config.coder
+                ? [actorOfCommand(config.coder, { machine: "work", role: "coder" })]
+                : []),
+              ...(config.reviewer
+                ? [actorOfCommand(config.reviewer, { machine: "work", role: "reviewer" })]
+                : []),
+            ],
       });
 
     // a blocked item and an item at the attempt cap are skipped, not picked

@@ -5,7 +5,9 @@ import { daemonApi, ensureDaemon } from "../client.js";
 import { loadMachineConfig, teHome } from "../../core/config/config.js";
 import { RunConfig, parseDuration } from "../../core/model/workspace.js";
 import type { Tier } from "../../core/model/item.js";
+import { SYSTEM_CLOCK } from "../../core/clock/clock.js";
 import {
+  actorOfCommand,
   agentName,
   parseDispatchFilter,
   pickNext,
@@ -85,10 +87,6 @@ interface Workspace {
   takeover_grace_after?: string;
   review_models?: { deep?: string; quick?: string; deep_from_tier: Tier };
 }
-
-/** The model id a command declares (`--model x` or `--model=x`). */
-const commandModel = (cmd: string): string | undefined =>
-  /(?:^|\s)--?model(?:=|\s+)(\S+)/.exec(cmd)?.[1];
 
 async function board(
   args: string[],
@@ -295,21 +293,28 @@ export async function runCmd(args: string[], home?: string): Promise<number> {
       say(`■ ${d.mode} ${d.id} → ${now?.status ?? "?"}${now?.ai_review && d.mode === REVIEW_MODE ? ` (${now.ai_review.verdict})` : ""}${d.code ? ` · exit ${d.code}, log ${d.log}` : ""}${line ? ` · ${line}` : ""}`);
       if (d.mode !== REVIEW_MODE && (now?.status === READY_STATUS || now?.status === PROGRESS_STATUS)) st.tried.add(d.id);
     }
-    // TE-0228: the same admission gates the dispatcher enforces — rebuilt
-    // per tick so attempts, blocks, liveness and minted sessions stay fresh
+    // TE-0228 → TE-0386: the same admission gates the dispatcher enforces,
+    // rebuilt per tick so attempts, blocks, liveness and minted sessions
+    // stay fresh. Each configured command is an Actor — admission reads it,
+    // never the command string
+    const actors = [
+      ...(cfg.coder ? [actorOfCommand(cfg.coder, { machine: ws.machine, role: "coder" })] : []),
+      ...(cfg.reviewer ? [actorOfCommand(cfg.reviewer, { machine: ws.machine, role: "reviewer" })] : []),
+    ];
+    if (cfg.exclude_domains?.length) {
+      for (const a of actors) a.exclude_domains = cfg.exclude_domains;
+    }
     const admission: AdmissionContext = {
       machine: ws.machine,
-      now: Date.now(),
+      actors,
+      clock: SYSTEM_CLOCK,
       maxAttempts: ws.max_attempts ?? 5,
       fixRounds: cfg.fix_rounds,
       fixes: st.fixes,
-      coderNames: cfg.coder ? [agentName(cfg.coder)] : [],
       mintedSessions: minted,
       isLive: (id) => live.has(id),
       takeoverGraceMs: parseDuration(ws.takeover_grace_after ?? "15m"),
       reviewModels: ws.review_models,
-      reviewerModels: cfg.reviewer ? [commandModel(cfg.reviewer)] : [],
-      excludeDomains: cfg.exclude_domains,
     };
     let p: Pick | undefined;
     while (!stopping && (p = pickNext(cfg, st, items, ready, ws.machine, maxTasks, undefined, filter, admission))) {
