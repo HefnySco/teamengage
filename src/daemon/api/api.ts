@@ -193,6 +193,17 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
     }
   });
 
+  // TE-0362: the stored agent recommendations — current advice across the
+  // workspace, grouped by the action each recommends (stale ones excluded)
+  app.get("/api/advice", async (req, reply) => {
+    try {
+      const ops = opsFor(ctx, wsOf(req.query));
+      return await ops.adviceAll();
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+
   // TE-0278: the actions the human may fire on the item now — the kernel's
   // availableActions list: ok, the refusal reason, and the pack's ui hints
   app.get("/api/items/:id/actions", async (req, reply) => {

@@ -26,6 +26,9 @@ import {
 import { JobStore, Job } from "../../src/core/ops/job.js";
 import { Playbook } from "../../src/core/ops/playbook.js";
 import { PlansStore } from "../../src/daemon/store/store.js";
+import { WorkspaceOps } from "../../src/daemon/api/ops.js";
+import { SessionRegistry } from "../../src/daemon/sessions/sessions.js";
+import type { Session } from "../../src/core/model/session.js";
 import { resolveWorkspace, teHome } from "../../src/core/config/config.js";
 import { reconcile, checkRemoteClaims } from "../../src/daemon/sync/sync.js";
 import { transition, type Actor, type TransitionCtx } from "../../src/core/state/machine.js";
@@ -134,6 +137,67 @@ describe("SC-01 — one writer per machine path", () => {
     await expect(jobs.abort(foreign, desk.session)).rejects.toThrow(
       "only that machine may change it",
     );
+  });
+
+  it("two machines' advice on one item never shares a path — the newest record wins the fold (TE-0362)", async () => {
+    // an agent's recommendation lands at advice/<machine>/<ID>.json — each
+    // machine owns its own dir, so a plans merge of the two trees can
+    // never touch the same file
+    writeItem("GL-0050", "ready");
+    await store.reindex();
+    const sessions = new SessionRegistry("desk");
+    const session = (id: string, machine: string): Session => ({
+      id,
+      agent: "devin",
+      machine,
+      connected_at: NOW,
+      last_seen: NOW,
+    });
+    const deskOps = new WorkspaceOps(
+      wsr,
+      sessions,
+      undefined,
+      home,
+      new FakeClock("2026-10-08T10:00:00Z"),
+    );
+    const lapStore = new PlansStore(wsr.ws, "lap");
+    await lapStore.init();
+    const lapOps = new WorkspaceOps(
+      { ws: wsr.ws, store: lapStore },
+      sessions,
+      undefined,
+      home,
+      new FakeClock("2026-10-08T11:00:00Z"),
+    );
+
+    await deskOps.advise(session("devin@desk#aa01", "desk"), "GL-0050", {
+      action: "hold",
+      plain: "hold it",
+      reason: "the scope is unclear",
+      risk: "low",
+    });
+    await lapOps.advise(session("devin@lap#bb02", "lap"), "GL-0050", {
+      action: "drop",
+      plain: "drop it",
+      reason: "superseded by newer work",
+      risk: "medium",
+    });
+
+    const deskFile = join(plans, "advice", "desk", "GL-0050.json");
+    const lapFile = join(plans, "advice", "lap", "GL-0050.json");
+    expect(deskFile).not.toBe(lapFile);
+    expect(existsSync(deskFile) && existsSync(lapFile)).toBe(true);
+    expect(readdirSync(join(plans, "advice")).sort()).toEqual(["desk", "lap"]);
+    expect(JSON.parse(readFileSync(deskFile, "utf8")).machine).toBe("desk");
+    expect(JSON.parse(readFileSync(lapFile, "utf8")).machine).toBe("lap");
+
+    // the fold is deterministic and identical on both readers — the later
+    // `at` wins, read order never decides
+    const fromDesk = await deskOps.adviceFor("GL-0050");
+    const fromLap = await lapOps.adviceFor("GL-0050");
+    expect(fromDesk).toEqual(fromLap);
+    expect(fromDesk?.machine).toBe("lap");
+    expect(fromDesk?.action).toBe("drop");
   });
 });
 

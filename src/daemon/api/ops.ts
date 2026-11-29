@@ -1,10 +1,10 @@
 import YAML from "yaml";
 import { execFileSync } from "node:child_process";
-import { readFile, readdir, unlink } from "node:fs/promises";
+import { readFile, readdir, unlink, mkdir } from "node:fs/promises";
 import { readFileSync, statSync, existsSync, readdirSync, mkdirSync, writeFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { homedir } from "node:os";
-import { join, resolve, sep, isAbsolute, relative } from "node:path";
+import { join, resolve, sep, isAbsolute, relative, dirname } from "node:path";
 import { resolveSource, resolveSourceSync, stripFrontmatter, sectionBody } from "../../core/files/source.js";
 import { parseArtifacts, parseChecks } from "../../core/files/markdown.js";
 import { scanSecrets, redactSecrets } from "../../core/files/secrets.js";
@@ -116,6 +116,8 @@ import type { SessionRegistry } from "../sessions/sessions.js";
 import type { Session } from "../../core/model/session.js";
 import type { Index } from "../../core/index/index.js";
 import { messagePriority, type MailVia, type Message } from "../store/mail.js";
+import { writeFileAtomic } from "../store/atomic.js";
+import { eventFileName } from "../../core/events/log.js";
 
 /**
  * Workspace operations shared by MCP tools (compact text) and the human REST
@@ -143,6 +145,8 @@ const WORD_LIMITS = {
   "ask_human.problem": 40,
   "ask_human.recommendation": 30,
   "ask_human option": 4,
+  "advise.plain": 30,
+  "advise.reason": 30,
 } as const;
 type WordField = keyof typeof WORD_LIMITS;
 
@@ -187,6 +191,52 @@ function askHumanWarnings(a: AskHuman | undefined, required: boolean): string[] 
     }
   }
   return warnings;
+}
+
+/**
+ * TE-0362: an agent's stored recommendation for an item that waits for the
+ * human — one record per (machine, item) at
+ * `.teamengage/advice/<machine>/<ID>.json`. The machine sits in the path,
+ * so two machines never write the same file (SC-01) and a plans merge
+ * never conflicts. The record pins the item's status and version at write
+ * time; a later change makes it stale and it stops being returned. The
+ * daemon stores the text only — it calls no model.
+ */
+export interface AdviceRecord {
+  item: string;
+  /** the human action the agent recommends — admitted at write time */
+  action: string;
+  plain: string;
+  reason: string;
+  risk: "low" | "medium" | "high";
+  /** the picked option — set when the action is answer */
+  option?: string;
+  /** the advising session and its declared model */
+  by: string;
+  model?: string;
+  machine: string;
+  /** write time — across machines the newest record wins */
+  at: string;
+  /** the item's status and version at write time — the staleness pin */
+  status: string;
+  version: number;
+}
+
+/** The advice record's plans-relative path — the machine dir makes it single-writer. */
+export function adviceRelPath(machine: string, id: string): string {
+  return join("advice", machine, `${id}.json`);
+}
+
+/** A stored record must at least carry item, action and its write time — anything else is skipped. */
+function parseAdviceRecord(text: string): AdviceRecord | undefined {
+  try {
+    const r = JSON.parse(text) as AdviceRecord;
+    return typeof r?.item === "string" && typeof r?.action === "string" && typeof r?.at === "string"
+      ? r
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 const FIX_WORDS =
@@ -2269,6 +2319,142 @@ export class WorkspaceOps {
       out.set(holder, [...(out.get(holder) ?? []), m]);
     }
     return out;
+  }
+
+  // ---- advice records (TE-0362) -------------------------------------------
+
+  /**
+   * The newest advice record per item across every machine's dir. `at`
+   * decides; a timestamp tie breaks on the machine name so every reader
+   * folds the same record — read order never does.
+   */
+  private async adviceLatest(): Promise<Map<string, AdviceRecord>> {
+    const dir = join(this.wsr.ws.plansDir, "advice");
+    const out = new Map<string, AdviceRecord>();
+    if (!existsSync(dir)) return out;
+    for (const machine of await readdir(dir, { withFileTypes: true })) {
+      if (!machine.isDirectory()) continue;
+      for (const f of await readdir(join(dir, machine.name))) {
+        if (!f.endsWith(".json")) continue;
+        const rec = parseAdviceRecord(await readFile(join(dir, machine.name, f), "utf8"));
+        if (!rec) continue;
+        const prev = out.get(rec.item);
+        if (!prev || rec.at > prev.at || (rec.at === prev.at && rec.machine > prev.machine)) {
+          out.set(rec.item, rec);
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
+   * The item's current advice — the newest record across machines, or
+   * undefined when none stands or the item's status/version moved since
+   * the write. A stale record is skipped, never rewritten (SC-08).
+   */
+  async adviceFor(id: string): Promise<AdviceRecord | undefined> {
+    const it = this.item(id.toUpperCase());
+    const rec = (await this.adviceLatest()).get(it.meta.id);
+    if (!rec || rec.status !== it.meta.status || rec.version !== it.meta.version) return undefined;
+    return rec;
+  }
+
+  /**
+   * GET /api/advice: every current advice in the workspace, grouped by the
+   * action it recommends — the human reads one list per decision kind.
+   */
+  async adviceAll(): Promise<Record<string, AdviceRecord[]>> {
+    const out: Record<string, AdviceRecord[]> = {};
+    const latest = await this.adviceLatest();
+    for (const id of [...latest.keys()].sort(compareIds)) {
+      const rec = latest.get(id)!;
+      const it = this.index.get(id);
+      if (!it || rec.status !== it.meta.status || rec.version !== it.meta.version) continue;
+      (out[rec.action] ??= []).push(rec);
+    }
+    return out;
+  }
+
+  /**
+   * Store the session's recommendation for an item. The action must be one
+   * the state machine admits for the human right now — the call reads
+   * `actions(id, "human")` and holds no list of its own; a non-admitted
+   * action is refused with the admitted list. A session may not advise on
+   * an item it submitted — the same model-keyed rule review uses. Writes
+   * go through the store's queue: record file, one event, one plans commit.
+   */
+  async advise(
+    session: Session,
+    id: string,
+    a: {
+      action: string;
+      plain: string;
+      reason: string;
+      risk: "low" | "medium" | "high";
+      option?: string;
+    },
+  ): Promise<{ advice: AdviceRecord; warnings: string[] }> {
+    const it = this.item(id.toUpperCase());
+    const warnings = [
+      wordLimitWarn("advise.plain", a.plain, true),
+      wordLimitWarn("advise.reason", a.reason, true),
+    ].filter((w): w is string => !!w);
+    // the submitter may not advise on its own submission — review's rule:
+    // model-keyed, falling back to the agent name on either side
+    const nameOf = (s: string) => s.split("@")[0];
+    const submitter = it.meta.submitted_model ?? (it.claim ? nameOf(it.claim.holder) : undefined);
+    const advisor = session.model ?? nameOf(session.id);
+    if (submitter && advisor === submitter) {
+      throw new ForbiddenError(
+        `advise: the advisor must be a different model — ${advisor} submitted this work`,
+      );
+    }
+    const admitted = this.actions(it.meta.id, "human")
+      .filter((x) => x.ok)
+      .map((x) => x.action);
+    if (!admitted.includes(a.action)) {
+      throw new ForbiddenError(
+        `advise: '${a.action}' is not admitted on ${it.meta.id} now — admitted: ${admitted.join(", ") || "none"}`,
+      );
+    }
+    if (a.action === "answer" && !a.option?.trim()) {
+      throw new TeError("USAGE", "advise: action 'answer' needs the picked option");
+    }
+    const machine = this.wsr.store.machine;
+    const rec: AdviceRecord = {
+      item: it.meta.id,
+      action: a.action,
+      plain: a.plain.trim(),
+      reason: a.reason.trim(),
+      risk: a.risk,
+      ...(a.option?.trim() ? { option: a.option.trim() } : {}),
+      by: session.id,
+      ...(session.model ? { model: session.model } : {}),
+      machine,
+      at: this.clock.iso(),
+      status: it.meta.status,
+      version: it.meta.version,
+    };
+    const rel = adviceRelPath(machine, it.meta.id);
+    await this.store.enqueue(async () => {
+      const abs = join(this.wsr.ws.plansDir, rel);
+      await mkdir(dirname(abs), { recursive: true });
+      await writeFileAtomic(abs, `${JSON.stringify(rec, null, 2)}\n`);
+      const ev = await this.store.logEvent({
+        ts: rec.at,
+        actor: session.id,
+        session: session.id,
+        item: it.meta.id,
+        action: "advise",
+        note: `${rec.action} (${rec.risk}) — ${rec.plain.slice(0, 120)}`,
+      });
+      this.store.onEvent?.(ev);
+      await this.store.commitPlanFiles(
+        [rel, join("events", machine, eventFileName(ev.ts))],
+        `te: advise ${it.meta.id} ${rec.action} by ${session.id}`,
+      );
+    });
+    return { advice: rec, warnings };
   }
 
   /** A peer session answers a `to: "peer"` question — the item stays with its holder (GL-0324). */

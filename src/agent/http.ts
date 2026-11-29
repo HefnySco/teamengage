@@ -9,6 +9,7 @@ import {
   withMailBlock,
   TOOL_ALIASES,
   withAliasNote,
+  pickWorkspace,
   type AgentBinding,
 } from "../mcp/server/mcp.js";
 import { registerReadTools } from "../mcp/tools/read.js";
@@ -16,7 +17,7 @@ import { registerWriteTools } from "../mcp/tools/write.js";
 import { registerOpsTools } from "./ops-tools.js";
 import { WorkspaceOps } from "../daemon/api/ops.js";
 import { AUTHORING_RULES, WRITING_RULES, agentsMdText } from "../core/files/template.js";
-import type { ToolResult } from "../mcp/format.js";
+import { errFrom, errText, okText, type ToolResult } from "../mcp/format.js";
 
 /**
  * Plain-HTTP agent interface (DESIGN §7): any local AI that can run `curl`
@@ -72,6 +73,37 @@ interface HttpSession {
 }
 
 export const SESSION_HEADER = "x-te-session";
+
+/** TE-0362: POST /agent/advise/<id> — a stored recommendation for the human. */
+const AdvisePost = z.object({
+  id: z.string().min(1),
+  action: z.string().min(1),
+  plain: z.string().min(1),
+  reason: z.string().min(1),
+  risk: z.enum(["low", "medium", "high"]),
+  option: z.string().min(1).optional(),
+  ws: z.string().optional(),
+});
+
+/** The advise call's session/workspace resolution and its reply — same shape a tool gives. */
+async function adviseCall(
+  binding: AgentBinding,
+  ctx: DaemonCtx,
+  a: z.infer<typeof AdvisePost>,
+): Promise<ToolResult> {
+  if (!binding.session) return errText("NO_SESSION", "call hello first");
+  const wsr = pickWorkspace(binding, ctx, a.ws);
+  if ("content" in wsr) return wsr;
+  try {
+    const ops = new WorkspaceOps(wsr, ctx.sessions, wsr.links, ctx.home);
+    const id = a.id.toUpperCase();
+    const r = await ops.advise(binding.session, id, a);
+    const warns = r.warnings.length ? `\n${r.warnings.map((w) => `warn: ${w}`).join("\n")}` : "";
+    return okText(`advised ${id}: ${r.advice.action}${warns}`);
+  } catch (e) {
+    return errFrom(e);
+  }
+}
 
 /**
  * TE-0219: filled by registerAgentRoutes so `te discover` can rebind an
@@ -328,6 +360,8 @@ CALLS  (POST with a JSON body, or GET with query args; <id> may go in the path)
 ${rows.join("\n")}
   bye      —                                  end this session (claims stay; hello with the task as label to resume)
   pid      pid                                attach your process id — liveness follows it, not the idle limit
+  advise   id, action, plain, reason, risk,   store a recommendation for an item that waits for the human
+           option?                            (HTTP only — no MCP tool)
 
 ${s.ops}
 
@@ -550,6 +584,34 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: DaemonCtx): void 
         }
         if (s.binding.session) ctx.sessions.attachPid(s.binding.session.id, pid);
         return send(reply, 200, `pid ${pid}`, s.binding, "pid", meterIn(req));
+      }
+      if (tool === "advise") {
+        // TE-0362: a recommendation the session stores on an item that
+        // waits for the human — HTTP only, no MCP tool (TE-0352 keeps
+        // tools/list small)
+        const parsed = AdvisePost.safeParse(mergeArgs(req, id));
+        if (!parsed.success) {
+          const why = parsed.error.issues
+            .map((i) => `${i.path.join(".") || "body"}: ${i.message}`)
+            .join("; ");
+          return send(
+            reply,
+            400,
+            `ERROR USAGE: advise — ${why} (args: id, action, plain, reason, risk, option?)`,
+            s.binding,
+            tool,
+            meterIn(req),
+          );
+        }
+        const r = await adviseCall(s.binding, ctx, parsed.data);
+        return send(
+          reply,
+          statusOf(r),
+          r.content.map((c) => c.text).join("\n"),
+          s.binding,
+          tool,
+          meterIn(req),
+        );
       }
       const t = s.tools.get(tool);
       if (!t || tool === "hello")

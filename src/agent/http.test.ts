@@ -1043,4 +1043,39 @@ describe("pending mail rides every agent reply (TE-0286)", () => {
     const b = await call("POST", "/agent/bye", { token });
     expect(b.text).toBe("bye\n");
   });
+
+  it("advise is an HTTP-only call — named in the guide, guarded like every call, stored via ops", async () => {
+    // TE-0362: the guide lists advise next to bye/pid; there is no MCP tool
+    const guide = await call("GET", "/agent?role=coder");
+    expect(guide.text).toMatch(/^ {2}advise\s/m);
+    expect(guide.text).toContain("HTTP only");
+    // sessionless → 401; bad args → a usage error, not an unknown-tool 404
+    expect(
+      (
+        await call("POST", "/agent/advise/WS-0007", {
+          body: { action: "hold", plain: "p", reason: "r", risk: "low" },
+        })
+      ).status,
+    ).toBe(401);
+    const t = await hello("advice-prober");
+    const bad = await call("POST", "/agent/advise/WS-0007", { token: t, body: {} });
+    expect(bad.status).toBe(400);
+    expect(bad.text).toContain("advise");
+    // WS-0007 is an unclaimed draft — `hold` is an action the human may take now
+    const ok = await call("POST", "/agent/advise/WS-0007", {
+      token: t,
+      body: { action: "hold", plain: "hold it", reason: "scope is unclear", risk: "low" },
+    });
+    expect(ok.status).toBe(200);
+    expect(ok.text.trim()).toBe("advised WS-0007: hold");
+    expect(
+      JSON.parse(readFileSync(join(plans, "advice", "test", "WS-0007.json"), "utf8")),
+    ).toMatchObject({ item: "WS-0007", action: "hold", machine: "test" });
+    // and the human reads it grouped under the recommended action
+    const grouped = (await daemonApi("GET", "/api/advice", undefined, home)) as Record<
+      string,
+      Array<{ item: string }>
+    >;
+    expect(grouped.hold?.map((r) => r.item)).toContain("WS-0007");
+  });
 });

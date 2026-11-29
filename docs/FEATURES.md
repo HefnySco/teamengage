@@ -91,6 +91,7 @@ routes in `src/agent` + `src/daemon/api`, tools in `src/mcp/tools` +
 | `GET\|POST /agent/:tool` · `GET\|POST /agent/:tool/:id` — every MCP tool over HTTP (arg coercion, error→status mapping) | agent/http.test.ts › "works with plain curl (form content-type body, path id" |
 | `/agent/bye` — end the session | agent/http.test.ts › "bye ends the session; hello again resumes the claim" |
 | `/agent/pid` — attach a process id | agent/http.test.ts › "pid attaches a process id to the caller's session; a bad pid is USAGE" |
+| `/agent/advise` — store a recommendation for an item that waits for the human (HTTP only, no MCP tool) | agent/http.test.ts › "advise is an HTTP-only call — named in the guide, guarded like every call, stored via ops" · daemon/api/advice.test.ts › "stores a recommendation, refuses the submitter, and drops the record once the item moves" |
 | loopback-only + no-Origin guard (browser refusal) | agent/http.test.ts › "refuses browsers: any Origin header, or a non-loopback Host (DNS rebinding" |
 | token rebind for a rediscovered orphan | daemon/api/api.test.ts › "reattaches an orphan over a real /proc scan — session live, claim adopted, old token answers again" |
 | session liveness — idle limit vs attached pid | daemon/sessions/sessions.test.ts › "a session with a live pid attached stays live past the idle limit without touch" |
@@ -114,6 +115,7 @@ routes in `src/agent` + `src/daemon/api`, tools in `src/mcp/tools` +
 | `GET /api/findings` | daemon/api/api.test.ts › "findings + inbox endpoints work" |
 | `GET /api/sessions` | daemon/api/api.test.ts › "/api/sessions lists live sessions with their role" · "sessions list each live session's held items (GL-0329)" |
 | `GET /api/claims` | daemon/api/api.test.ts › "GET /api/claims serves the live claim records (TE-0266)" |
+| `GET /api/advice` — current agent recommendations grouped by the advised action, stale ones dropped | daemon/api/advice.test.ts › "stores a recommendation, refuses the submitter, and drops the record once the item moves" · "advise answer needs the picked option; word-limit overflow warns" |
 | `GET /api/inbox` | daemon/api/api.test.ts › "findings + inbox endpoints work" |
 | `GET /api/metrics` · `GET /api/metrics/drill` | core/metrics/metrics.test.ts › "model scorecard + reviewer table (GL-0365" · "keeps the item ids behind each count for drill-down" |
 | `GET /api/digest` | core/metrics/digest.test.ts › "starts at the last human event, falls back when there is none" |
