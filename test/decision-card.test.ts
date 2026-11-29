@@ -3,7 +3,12 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 // web/decision-card.js is a plain ES module (no types) — vitest imports it as-is
-import { decisionCard, NO_ADVICE } from "../web/decision-card.js";
+import {
+  decisionCard,
+  NO_ADVICE,
+  trustSuggestionCard,
+  trustRuleCheckCard,
+} from "../web/decision-card.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -109,5 +114,36 @@ describe("the recommendation chain (TE-0363)", () => {
     });
     expect(c.source).toBe("review_verdict");
     expect(c.action).toBe("send_back");
+  });
+});
+
+describe("trust cards (TE-0369)", () => {
+  const accept = { action: "accept", item_type: "task", tier: "unset", project: "", risk: "low" };
+
+  it("the suggestion names the advice type and the run in plain words", () => {
+    const c = trustSuggestionCard({
+      advice: accept,
+      run: 10,
+      list: "auto_accept_rules",
+      rule_text: "auto_accept_rules — any tier, any project, after 30m, only when verified",
+    });
+    expect(c.plain).toBe("you followed accept advice on tasks 10 times in a row");
+    expect(c.detail).toContain("auto_accept_rules");
+  });
+
+  it("approve_plan reads 'approve'; tier and project join the words when set", () => {
+    const c = trustSuggestionCard({
+      advice: { ...accept, action: "approve_plan", tier: "light", project: "webclient" },
+      run: 3,
+    });
+    expect(c.plain).toBe(
+      "you followed approve advice on tasks of light tier in webclient 3 times in a row",
+    );
+  });
+
+  it("the keep-or-off card names the live rule by its index", () => {
+    const c = trustRuleCheckCard({ advice: accept, list: "auto_accept_rules", index: 0 });
+    expect(c.plain).toBe("you overrode accept advice on tasks — auto_accept_rules rule #1 is on");
+    expect(c.detail).toContain("turn it off");
   });
 });

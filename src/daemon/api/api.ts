@@ -707,6 +707,10 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         ),
         // TE-0182: agent lessons waiting for the human's OK
         pending_lessons: await ops.pendingLessons(),
+        // TE-0369: trust cards — rule suggestions after a long followed run,
+        // and the keep-or-off question after an override on a ruled type
+        trust_suggestions: await ops.trustSuggestions(),
+        trust_rule_checks: await ops.trustRuleChecks(),
         findings: await ops.findings(),
         // TE-0164: orphan decisions — picks nothing executed (see
         // WorkspaceOps.orphanDecisions for the settle rules)
@@ -1472,6 +1476,38 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       }
       const { id } = req.params as { id: string };
       return await opsFor(ctx, wsOf(req.query)).processDecision(id.toUpperCase());
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+
+  /**
+   * TE-0369: the human's answer to a trust card — turn a suggested rule on,
+   * snooze it, keep a ruled type after an override, or turn the rule off.
+   * Human-only: the daemon suggests, it never turns a rule on.
+   */
+  app.post("/api/trust/decision", async (req, reply) => {
+    try {
+      if (req.headers["x-te-session"]) {
+        throw new ForbiddenError("trust decisions are human-only");
+      }
+      const b = (req.body ?? {}) as { kind?: string; advice?: Record<string, unknown> };
+      const kind = String(b.kind ?? "");
+      if (!["on", "snooze", "keep", "off"].includes(kind)) {
+        throw new TeError("USAGE", "trust decision needs {kind: on|snooze|keep|off, advice}");
+      }
+      const a = b.advice ?? {};
+      const advice = {
+        action: String(a.action ?? ""),
+        item_type: String(a.item_type ?? ""),
+        tier: String(a.tier ?? ""),
+        project: String(a.project ?? ""),
+        risk: String(a.risk ?? ""),
+      };
+      return await opsFor(ctx, wsOf(req.query)).trustDecision(
+        kind as "on" | "snooze" | "keep" | "off",
+        advice,
+      );
     } catch (e) {
       return sendErr(reply, e);
     }

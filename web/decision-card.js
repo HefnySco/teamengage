@@ -90,3 +90,37 @@ export const decisionCard = ({ id, kind, title, advice, simple, summary, review 
   }
   return { id, kind, plain, recommendation: NO_ADVICE, source: "none" };
 };
+
+// ---- trust cards (TE-0369) ------------------------------------------------
+// The daemon's trust_suggestions / trust_rule_checks rendered like decision
+// cards — DOM-free so vitest can exercise the text. `advice` is the type
+// tuple {action, item_type, tier, project, risk}; tier "unset" and project
+// "" drop out of the words.
+
+/** An advice type in plain words: "approve advice on tasks in teamengage". */
+export const adviceTypeWords = (t) => {
+  const action = t.action === "approve_plan" ? "approve" : (t.action ?? "").replaceAll("_", " ");
+  const bits = [`${action} advice`];
+  if (t.item_type) bits.push(`on ${t.item_type}s`);
+  if (t.tier && t.tier !== "unset") bits.push(`of ${t.tier} tier`);
+  if (t.project) bits.push(`in ${t.project}`);
+  return bits.join(" ");
+};
+
+/**
+ * The suggestion card's text: what the human keeps doing + the rule the
+ * daemon offers to write. input: {advice, run, list, rule, rule_text}.
+ */
+export const trustSuggestionCard = (s) => ({
+  plain: `you followed ${adviceTypeWords(s.advice)} ${s.run} times in a row`,
+  detail: s.rule_text ?? "",
+});
+
+/**
+ * The keep-or-off card's text: an override landed on a type with a live
+ * rule. input: {advice, list, index, rule}.
+ */
+export const trustRuleCheckCard = (c) => ({
+  plain: `you overrode ${adviceTypeWords(c.advice)} — ${c.list} rule #${c.index + 1} is on`,
+  detail: "keep the rule, or turn it off?",
+});

@@ -185,6 +185,21 @@ export const WorkspaceConfig = z
      */
     auto_accept_rules: z.array(AutoAcceptRule).default([]),
     /**
+     * TE-0369: ordered approve rules — the first that matches a draft sets
+     * its delay. A matching draft with a current low-risk approve advice is
+     * approved by the daemon once the advice is older than `after`. Same
+     * condition fields as auto_accept_rules. The daemon never writes these
+     * itself — the human turns a suggested rule on from the inbox.
+     */
+    auto_approve_rules: z.array(AutoAcceptRule).default([]),
+    /**
+     * TE-0369: an advice type (action, item type, tier, project — risk low)
+     * whose current run of followed outcomes reaches this count shows one
+     * suggestion card in the inbox: turn the matching auto rule on, or
+     * 'not now' hides it until the run doubles.
+     */
+    trust_suggest_after: z.number().int().min(1).default(10),
+    /**
      * GL-0361: which model may review which work. `deep`/`quick` are model
      * ids a session declares at hello. Three rules apply when set: the
      * reviewer must declare a model; its model must differ from the

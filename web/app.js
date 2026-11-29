@@ -6,6 +6,7 @@ import { derive, dispatchMood, feed, isReviewerSession, sessionKind, seatMood, s
 import { actionControls } from "./item-actions.js";
 import * as pack from "./pack.js";
 import { adviceGroups, batchBody, defaultChecked, lastRunAt, staleRun } from "./advice.js";
+import { trustSuggestionCard, trustRuleCheckCard } from "./decision-card.js";
 import { confirmDialog, promptDialog, toast, DialogHost } from "./dialogs.js";
 import { h, render } from "preact";
 import { useState, useEffect, useLayoutEffect, useRef, useMemo, useId } from "preact/hooks";
@@ -2334,6 +2335,7 @@ const Inbox = ({ onOpen }) => {
     pending_lessons: (x) => ({ id: `#${x.domain}`, title: x.text }),
     decisions: (x) => byId[x.item] ?? { id: x.item },
     claims: (c) => byId[c.item] ?? { id: c.item },
+    trust: (x) => ({ id: "trust", title: x.text }),
     findings: (f) => byId[f.item] ?? { id: f.item ?? "", title: f.message ?? f.path ?? "" },
     digest_finished: (x) => byId[x.id] ?? { id: x.id, title: x.title },
     digest_stuck: (x) => byId[x.id] ?? { id: x.id, title: x.title },
@@ -2361,8 +2363,16 @@ const Inbox = ({ onOpen }) => {
     digest_stuck: sortRows("digest_stuck", digestStuck.filter((x) => hit(x.id, x.title, x.what, x.why))),
     digest_waits: sortRows("digest_waits", digestWaits.filter((x) => hit(x.id, x.title, x.what, x.why))),
     pending_lessons: sortRows("pending_lessons", (data.pending_lessons ?? []).filter((x) => hit(x.domain, x.text, x.by, x.source))),
+    // TE-0369: trust cards — the suggestion's plain text and rule text are searchable
+    trust: sortRows(
+      "trust",
+      [
+        ...(data.trust_suggestions ?? []).map((x) => ({ ...x, trust_kind: "suggestion" })),
+        ...(data.trust_rule_checks ?? []).map((x) => ({ ...x, trust_kind: "check" })),
+      ].filter((x) => hit(x.advice?.action ?? "", x.text, x.rule_text)),
+    ),
   };
-  const total = data.questions.length + data.drafts.length + data.reviews.length + (data.drop_flags?.length ?? 0) + data.claims.length + data.findings.length + (data.peer_questions?.length ?? 0) + (data.promotions?.length ?? 0) + (data.pending_lessons?.length ?? 0) + (data.decisions?.length ?? 0);
+  const total = data.questions.length + data.drafts.length + data.reviews.length + (data.drop_flags?.length ?? 0) + data.claims.length + data.findings.length + (data.peer_questions?.length ?? 0) + (data.promotions?.length ?? 0) + (data.pending_lessons?.length ?? 0) + (data.decisions?.length ?? 0) + (data.trust_suggestions?.length ?? 0) + (data.trust_rule_checks?.length ?? 0);
   // TE-0370: the top line's three counts — decisions that wait (the inbox's
   // decision cards; the plain lists on an older daemon), advice groups
   // ready, and top-level plans with work in flight
@@ -2416,6 +2426,12 @@ const Inbox = ({ onOpen }) => {
   const askThen = async (id, action, label, extra) => {
     const reason = await promptDialog(label);
     if (reason !== null) act(id, action, { reason, ...extra });
+  };
+  // TE-0369: the human's answer to a trust card — on writes the rule,
+  // snooze hides until the run doubles, keep/off settle an override card
+  const trustDecide = async (kind, advice) => {
+    await post("/api/trust/decision", { kind, advice }).catch((e) => toast(e.message));
+    reload();
   };
   const empty = !total;
   // same search language as the board: @agent, #domain, is:flag, plus plain words
@@ -2476,6 +2492,34 @@ const Inbox = ({ onOpen }) => {
           "",
         ),
       ),
+    },
+    // TE-0369 — the trust cards: rule suggestions after a long followed
+    // run, and the keep-or-off question after an override on a ruled type
+    {
+      key: "trust",
+      label: "Trust rules",
+      rows: view.trust.map((x) => {
+        const card = x.trust_kind === "suggestion" ? trustSuggestionCard(x) : trustRuleCheckCard(x);
+        const acts =
+          x.trust_kind === "suggestion"
+            ? html`<button class="btn btn-sm py-0 btn-primary" title=${`write the rule to workspace.yaml — the daemon applies it from now on: ${card.detail}`} onClick=${async () => {
+                if (await confirmDialog("turn this rule on?", card.detail, { ok: "turn on" })) trustDecide("on", x.advice);
+              }}>turn on</button>
+              <button class="btn btn-sm py-0 btn-outline-secondary" title="hide the suggestion until the run doubles" onClick=${() => trustDecide("snooze", x.advice)}>not now</button>`
+            : html`<button class="btn btn-sm py-0 btn-primary" title="the rule stays on — the card goes away" onClick=${() => trustDecide("keep", x.advice)}>keep</button>
+              <button class="btn btn-sm py-0 text-danger" title="remove the rule from workspace.yaml" onClick=${async () => {
+                if (await confirmDialog(`turn off ${x.list} rule #${x.index + 1}?`, "the daemon stops applying it — the suggestion can return when the run doubles.", { ok: "turn off", danger: true })) trustDecide("off", x.advice);
+              }}>turn off</button>`;
+        return html`
+          <div class="triage-li" key=${`trust-${x.advice?.action}-${x.advice?.risk}-${x.trust_kind}`}>
+            <span class="id-cell d-flex align-items-center gap-1"><span class="item id text-secondary" title="a workspace-level card, not an item">trust</span></span>
+            <${InboxStatus} c="var(--bs-info)" label=${x.trust_kind === "suggestion" ? "suggest" : "override"} />
+            <span class="t" title=${card.detail}>${card.plain} <span class="text-secondary">· ${card.detail}</span></span>
+            <span></span>
+            <span class="ages"></span>
+            <span class="acts">${acts}</span>
+          </div>`;
+      }),
     },
     {
       key: "claims",
@@ -5658,7 +5702,7 @@ function refreshSyncBadge(g) {
 }
 // nav count on "inbox": everything waiting on the human
 function refreshInboxBadge(d) {
-  const n = ["questions", "drafts", "reviews", "drop_flags", "claims", "findings", "promotions"].reduce((s, k) => s + (d?.[k]?.length ?? 0), 0);
+  const n = ["questions", "drafts", "reviews", "drop_flags", "claims", "findings", "promotions", "trust_suggestions", "trust_rule_checks"].reduce((s, k) => s + (d?.[k]?.length ?? 0), 0);
   setNavBadge("inbox", "count", n || "");
 }
 // nav badge on "ops": live jobs (running, waiting, failed) — warning like sync

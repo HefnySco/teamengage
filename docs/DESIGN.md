@@ -114,6 +114,9 @@ auto_accept_after: 30m # solo: ok peer review → daemon accepts after this
 auto_accept_rules: # solo: ordered rules; first match sets the item's delay
   - { tier: light, after: 5m } #   conditions (all must match): tier, project, domains
   - { domains: [meta], after: never } #   never = the accept stays the human's
+auto_approve_rules: # ordered rules; a matching draft + low-risk approve advice → daemon approves (§5)
+  - { project: webclient, after: 30m } #   same conditions as auto_accept_rules
+trust_suggest_after: 10 # followed advice outcomes in a row on one type → inbox suggests the rule (§5)
 auto_archive_after: 7d # unset = off: daemon archives items done/dropped longer than this (§5)
 auto_release_after: 24h # default 2h; 0 = off: daemon sweeps claims stale longer than this (§5)
 peer_answer_after: 30m # a peer question unanswered this long becomes the human's (§5)
@@ -531,6 +534,30 @@ done     = terminal, but ──to_draft──▶ draft reopens it (done-by-mista
     Everything else stays human-only in both modes: pushing, drop/undrop,
     delete, archive, star, hold, change_answer, and releasing
     another machine's claim. `hello` adds an `autonomy: solo` rules line.
+- `trust_suggest_after` (workspace.yaml, default 10) turns advice
+  follow-ups into rule suggestions — in either autonomy mode. When the
+  human has followed the same low-risk accept or approve advice type —
+  the (action, item type, tier, project, risk) tuple — that many times
+  in a row, the inbox shows a suggestion card with the rule's text.
+  **turn on** appends the rule to `auto_accept_rules` or
+  `auto_approve_rules` in workspace.yaml — the human's click is the only
+  path that writes one, the daemon suggests only. **not now** snoozes
+  the card until the run doubles. No suggestion comes for reject, drop
+  or answer advice, nor for risk medium or high. When the human later
+  overrides an advised item on a ruled type, a second card asks to keep
+  the rule or turn it off — off removes it from the yaml and snoozes the
+  suggestion the same way. Everything replays from `trust_rule` /
+  `trust_snooze` events — nothing is stored, a hand-edited
+  workspace.yaml re-derives the state.
+- `auto_approve_rules` (workspace.yaml) is the approve side of
+  `auto_accept_rules`, again in either mode: a matching draft whose
+  current advice is `approve_plan` at risk low is approved by the daemon
+  sweep once the advice is older than the rule's `after` (`never` keeps
+  the approve the human's; a malformed delay never approves). The Log
+  line marks it `auto — auto_approve_rules #N`, like
+  an auto-accept's. Key tasks (`unblocks_on: done`), items whose review
+  needs the human, and the types that are always human decisions (epic,
+  feature, idea, discussion) never match.
 - `auto_archive_after` (workspace.yaml, unset = off) removes the routine
   archive clicks: on its sweep the daemon archives any item whose status has
   been `done` or `dropped` for longer than the duration (`finished_at` in the

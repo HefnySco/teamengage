@@ -368,6 +368,13 @@ async function main(): Promise<number | undefined> {
           if (ids.length) ctx.bus.notify("auto_accept", { workspace: name, message: `auto-accepted ${ids.join(", ")}` });
         })
         .catch((err: Error) => ctx.bus.notify("auto_accept", { workspace: name, message: `auto-accept failed: ${err.message}` }));
+      // TE-0369: auto_approve_rules — drafts with a current low-risk approve
+      // advice past the rule's delay are approved on the same sweep
+      ops.autoApprove()
+        .then((ids) => {
+          if (ids.length) ctx.bus.notify("auto_approve", { workspace: name, message: `auto-approved ${ids.join(", ")}` });
+        })
+        .catch((err: Error) => ctx.bus.notify("auto_approve", { workspace: name, message: `auto-approve failed: ${err.message}` }));
       ops.autoCompletePlans()
         .then((ids) => {
           if (ids.length) ctx.bus.notify("auto_plan_done", { workspace: name, message: `auto-completed plans: ${ids.join(", ")}` });

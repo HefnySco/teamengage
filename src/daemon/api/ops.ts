@@ -57,8 +57,10 @@ import type { SessionProtocolUsage } from "../../core/metrics/protocol.js";
 import {
   StarColor,
   tierRank,
+  TIERS,
   type Check,
   type ItemMeta,
+  type Tier,
   type ReviewFinding,
   VerifyFile,
   type VerifyResult,
@@ -75,7 +77,11 @@ import {
   TeError,
   ValidationError,
 } from "../../core/model/errors.js";
-import { parseDuration, type AutoAcceptRule } from "../../core/model/workspace.js";
+import {
+  parseDuration,
+  WorkspaceConfig,
+  type AutoAcceptRule,
+} from "../../core/model/workspace.js";
 import {
   appendLesson,
   appendLessonCorrection,
@@ -243,6 +249,56 @@ export interface AdviceRecord {
 /** The advice record's plans-relative path — the machine dir makes it single-writer. */
 export function adviceRelPath(machine: string, id: string): string {
   return join("advice", machine, `${id}.json`);
+}
+
+/**
+ * TE-0369: the advice-type tuple — action, item type, tier, project, risk —
+ * that a trust suggestion, its card and the `trust_rule`/`trust_snooze`
+ * events all key on. `tier` is the meta tier or "unset", `project` "" when
+ * none — the same strings the advice_outcome record carries.
+ */
+export interface AdviceTypeRef {
+  action: string;
+  item_type: string;
+  tier: string;
+  project: string;
+  risk: string;
+}
+
+/** TE-0369: one inbox suggestion — a rule the human may turn on for an advice type. */
+export interface TrustSuggestion {
+  advice: AdviceTypeRef;
+  /** the current run of followed outcomes — the card's count */
+  run: number;
+  list: "auto_accept_rules" | "auto_approve_rules";
+  /** the entry 'turn on' writes to workspace.yaml */
+  rule: AutoAcceptRule;
+  /** the advice type in plain words + the count */
+  text: string;
+  /** the rule rendered for the card */
+  rule_text: string;
+}
+
+/** TE-0369: one keep-or-off card — an override landed on a type that has a rule. */
+export interface TrustRuleCheck {
+  advice: AdviceTypeRef;
+  list: "auto_accept_rules" | "auto_approve_rules";
+  /** the live rule index in the list — the card shows #index+1 */
+  index: number;
+  rule: AutoAcceptRule;
+  text: string;
+  /** the override's event timestamp */
+  at: string;
+}
+
+/** TE-0369: the per-type fold of trust events inside trustState(). */
+interface TrustTypeState {
+  /** the newest trust_rule event's record — state on/keep means the rule is live */
+  rule?: { state: string; list?: string; index?: number; rule?: AutoAcceptRule; ts: string };
+  /** the run count a snooze (or an off) hides the suggestion below double of */
+  snoozedRun?: number;
+  /** the newest overridden outcome's ts */
+  lastOverride?: string;
 }
 
 /** A stored record must at least carry item, action and its write time — anything else is skipped. */
@@ -3870,13 +3926,476 @@ export class WorkspaceOps {
     for (const id of this.autoAcceptDue(now)) {
       // TE-0194: an open dependency holds the accept — the next sweep retries
       if (this.acceptBlockedDeps(this.item(id)).length) continue;
+      const hit = this.autoAcceptRule(this.item(id));
       const r = await this.accept(id, "daemon");
       if (!r.bounced?.length) {
         await this.store.annotate(id, {
           heading: "Log",
-          lines: ["- auto-accepted after ok review (autonomy: solo)"],
+          lines: [
+            `- auto-accepted after ok review (autonomy: solo${hit ? `, auto — auto_accept_rules #${hit.index + 1}` : ""})`,
+          ],
         });
         done.push(id);
+      }
+    }
+    return done;
+  }
+
+  // ---- trust rules (TE-0369) ---------------------------------------------
+  //
+  // The human follows the same low-risk advice type again and again — after
+  // trust_suggest_after followed outcomes in a row the inbox shows one
+  // suggestion card with the matching auto rule's text. The daemon only
+  // suggests: the human's click is the single path that writes a rule into
+  // workspace.yaml (a `trust_rule` event, state on). 'not now' writes a
+  // `trust_snooze` event and the card returns when the run doubles past the
+  // snoozed count. An override on a ruled type raises the keep-or-off card;
+  // keep and off are `trust_rule` events too — off also hides the suggestion
+  // until the run doubles. Every state replays from the event log, so a
+  // daemon restart changes nothing.
+
+  /** The two advice actions a rule can automate — reject, drop and answer never get one. */
+  private trustRuleList(action: string): "auto_accept_rules" | "auto_approve_rules" | undefined {
+    if (action === "accept") return "auto_accept_rules";
+    if (action === "approve_plan") return "auto_approve_rules";
+    return undefined;
+  }
+
+  /** The tuple key a trust suggestion, its events and a trust row share. */
+  private adviceTypeKey(t: {
+    action: string;
+    item_type: string;
+    tier: string;
+    project: string;
+    risk: string;
+  }): string {
+    return `${t.action}\n${t.item_type}\n${t.tier}\n${t.project}\n${t.risk}`;
+  }
+
+  /** The advice type in plain words for a card: "approve advice on standard tasks in teamengage". */
+  private adviceTypeWords(t: { action: string; item_type: string; tier: string; project: string }): string {
+    const action = t.action === "approve_plan" ? "approve" : t.action.replaceAll("_", " ");
+    const bits = [`${action} advice`];
+    if (t.item_type) bits.push(`on ${t.item_type}s`);
+    if (t.tier && t.tier !== "unset") bits.push(`of ${t.tier} tier`);
+    if (t.project) bits.push(`in ${t.project}`);
+    return bits.join(" ");
+  }
+
+  /** The rule entry rendered for a card: "auto_accept_rules — tier light, any project, after 30m, only when verified". */
+  private trustRuleText(list: string, rule: AutoAcceptRule): string {
+    const conds = [
+      rule.tier ? `tier ${rule.tier}` : "any tier",
+      rule.project ? `project ${rule.project}` : "any project",
+      rule.domains?.length ? `domains ${rule.domains.join(", ")}` : undefined,
+      `after ${rule.after}`,
+      rule.require_verified ? "only when verified" : undefined,
+    ]
+      .filter(Boolean)
+      .join(", ");
+    return `${list} — ${conds}`;
+  }
+
+  /**
+   * The rule a suggestion for this advice type writes when turned on: tier
+   * and project from the type ("unset"/"" widen to a condition-less rule),
+   * the workspace's own delay, and require_verified on accept rules only.
+   */
+  private trustRuleFor(
+    t: { tier: string; project: string },
+    list: "auto_accept_rules" | "auto_approve_rules",
+  ): AutoAcceptRule {
+    const rule: AutoAcceptRule = { after: this.wsr.ws.config.auto_accept_after };
+    if (t.tier && t.tier !== "unset" && (TIERS as string[]).includes(t.tier)) {
+      rule.tier = t.tier as Tier;
+    }
+    if (t.project) rule.project = t.project;
+    if (list === "auto_accept_rules") rule.require_verified = true;
+    return rule;
+  }
+
+  /** Two rule entries count as the same rule on every condition field. */
+  private sameRule(a: AutoAcceptRule, b: AutoAcceptRule): boolean {
+    return (
+      a.tier === b.tier &&
+      a.project === b.project &&
+      a.after === b.after &&
+      (a.require_verified ?? false) === (b.require_verified ?? false) &&
+      JSON.stringify([...(a.domains ?? [])].sort()) === JSON.stringify([...(b.domains ?? [])].sort())
+    );
+  }
+
+  /** The live index of `rule` in config[list], or -1 — matched by content, not position. */
+  private configRuleIndex(list: "auto_accept_rules" | "auto_approve_rules", rule: AutoAcceptRule): number {
+    return (this.wsr.ws.config[list] ?? []).findIndex((r) => this.sameRule(r, rule));
+  }
+
+  /**
+   * Whether a config rule already automates this advice type's items — every
+   * listed condition must apply to the type ("unset" tier is only covered by
+   * a tier-less rule; a domains-bound rule is narrower than the type).
+   */
+  private ruleCoversType(rule: AutoAcceptRule, t: { tier: string; project: string }): boolean {
+    if (rule.tier !== undefined && (t.tier === "unset" || rule.tier !== t.tier)) return false;
+    if (rule.project !== undefined && rule.project !== t.project) return false;
+    if (rule.domains?.length) return false;
+    return true;
+  }
+
+  /**
+   * The live config position of a ruled type's rule, or undefined — ruled
+   * means the newest trust_rule event for the type is on/keep AND the
+   * recorded rule still stands in the config (a hand edit unrules it).
+   */
+  private ruledIndex(s: TrustTypeState | undefined):
+    | { list: "auto_accept_rules" | "auto_approve_rules"; index: number; rule: AutoAcceptRule }
+    | undefined {
+    const r = s?.rule;
+    if (!r || r.state === "off" || !r.rule) return undefined;
+    const list = r.list === "auto_approve_rules" ? "auto_approve_rules" : "auto_accept_rules";
+    const index = this.configRuleIndex(list, r.rule);
+    return index >= 0 ? { list, index, rule: r.rule } : undefined;
+  }
+
+  /**
+   * The fold of trust-relevant events per advice type: the trust rows
+   * (TE-0368), the newest trust_rule state, the snoozed run floor and the
+   * newest override timestamp — all from the one event read.
+   */
+  private async trustState() {
+    const { readAllEvents } = await import("../../core/events/log.js");
+    const { deriveAdviceTrust, adviceOutcomeOf } = await import("../../core/metrics/metrics.js");
+    const r = await readAllEvents(join(this.wsr.ws.plansDir, "events"));
+    const rows = deriveAdviceTrust(r.events);
+    const byType = new Map<string, TrustTypeState>();
+    const stateOf = (t: { action: string; item_type: string; tier: string; project: string; risk: string }) => {
+      const key = this.adviceTypeKey(t);
+      let s = byType.get(key);
+      if (!s) {
+        s = {};
+        byType.set(key, s);
+      }
+      return s;
+    };
+    for (const e of r.events) {
+      const oc = adviceOutcomeOf(e);
+      if (oc) {
+        if (oc.outcome === "overridden") {
+          stateOf({
+            action: oc.action,
+            item_type: oc.item_type ?? "",
+            tier: oc.tier ?? "",
+            project: oc.project ?? "",
+            risk: oc.risk ?? "",
+          }).lastOverride = e.ts;
+        }
+        continue;
+      }
+      const a = e.data?.advice as
+        | { action: string; item_type: string; tier: string; project: string; risk: string }
+        | undefined;
+      if (!a || typeof a.action !== "string") continue;
+      if (e.action === "trust_rule") {
+        const s = stateOf(a);
+        s.rule = {
+          state: String(e.data?.state ?? "on"),
+          list: e.data?.list as string | undefined,
+          index: e.data?.index as number | undefined,
+          rule: e.data?.rule as AutoAcceptRule | undefined,
+          ts: e.ts,
+        };
+        // 'off' doubles as a snooze — the suggestion returns when the run doubles
+        if (typeof e.data?.run === "number") s.snoozedRun = e.data.run as number;
+      } else if (e.action === "trust_snooze") {
+        const s = stateOf(a);
+        if (typeof e.data?.run === "number") s.snoozedRun = e.data.run as number;
+      }
+    }
+    return { rows, byType };
+  }
+
+  /**
+   * The inbox's trust cards: one suggestion per low-risk accept/approve
+   * advice type whose current run of followed outcomes reached
+   * trust_suggest_after. A type with a live rule — recorded or an exact
+   * hand-written match — gets no suggestion; a snoozed type returns when
+   * the run doubles.
+   */
+  async trustSuggestions(): Promise<TrustSuggestion[]> {
+    const cfg = this.wsr.ws.config;
+    const state = await this.trustState();
+    const out: TrustSuggestion[] = [];
+    for (const row of state.rows) {
+      const list = this.trustRuleList(row.action);
+      if (!list || row.risk !== "low" || row.run < cfg.trust_suggest_after) continue;
+      const s = state.byType.get(this.adviceTypeKey(row));
+      if (this.ruledIndex(s)) continue;
+      if ((cfg[list] ?? []).some((r) => this.ruleCoversType(r, row))) continue;
+      if (s?.snoozedRun !== undefined && row.run < s.snoozedRun * 2) continue;
+      const rule = this.trustRuleFor(row, list);
+      out.push({
+        advice: {
+          action: row.action,
+          item_type: row.item_type,
+          tier: row.tier,
+          project: row.project,
+          risk: row.risk,
+        },
+        run: row.run,
+        list,
+        rule,
+        text: `you followed ${this.adviceTypeWords(row)} ${row.run} times in a row`,
+        rule_text: this.trustRuleText(list, rule),
+      });
+    }
+    return out;
+  }
+
+  /**
+   * The keep-or-off cards: one per ruled advice type whose newest override
+   * is newer than its newest rule decision. The card shows the live rule
+   * index — 'keep' dismisses it, 'off' removes the rule.
+   */
+  async trustRuleChecks(): Promise<TrustRuleCheck[]> {
+    const state = await this.trustState();
+    const out: TrustRuleCheck[] = [];
+    for (const row of state.rows) {
+      const s = state.byType.get(this.adviceTypeKey(row));
+      const ruled = this.ruledIndex(s);
+      if (!ruled || !s?.rule || !s.lastOverride || s.lastOverride <= s.rule.ts) continue;
+      out.push({
+        advice: {
+          action: row.action,
+          item_type: row.item_type,
+          tier: row.tier,
+          project: row.project,
+          risk: row.risk,
+        },
+        list: ruled.list,
+        index: ruled.index,
+        rule: ruled.rule,
+        text: `you overrode ${this.adviceTypeWords(row)} — keep ${ruled.list} rule #${ruled.index + 1} or turn it off?`,
+        at: s.lastOverride,
+      });
+    }
+    return out;
+  }
+
+  /**
+   * The human's answer to a trust card — the only path that writes or
+   * removes a rule (the daemon suggests only, it never turns one on).
+   * `on` appends the derived rule to its list in workspace.yaml (an
+   * identical live rule just re-arms the on-state); `snooze` hides the
+   * suggestion until the run doubles; `off` removes the live rule and
+   * snoozes alike; `keep` only dismisses the override card. Yaml write and
+   * event land in one commit.
+   */
+  async trustDecision(
+    kind: "on" | "snooze" | "keep" | "off",
+    advice: { action: string; item_type: string; tier: string; project: string; risk: string },
+  ): Promise<Record<string, unknown>> {
+    const list = this.trustRuleList(advice.action);
+    if (!list) {
+      throw new ValidationError(
+        `trust: action '${advice.action}' never gets a rule — only accept and approve do`,
+      );
+    }
+    const state = await this.trustState();
+    const key = this.adviceTypeKey(advice);
+    const row = state.rows.find((r) => this.adviceTypeKey(r) === key);
+    const s = state.byType.get(key);
+
+    if (kind === "snooze") {
+      await this.trustWrite({
+        event: {
+          action: "trust_snooze",
+          note: `suggestion snoozed at run ${row?.run ?? 0}`,
+          data: { advice, run: row?.run ?? 0 },
+        },
+        commit: "te: trust suggestion snoozed",
+      });
+      return { snoozed: true, until_run: (row?.run ?? 0) * 2 };
+    }
+    if (kind === "keep") {
+      const ruled = this.ruledIndex(s);
+      if (!ruled) throw new ValidationError("trust: that advice type has no rule on");
+      await this.trustWrite({
+        event: {
+          action: "trust_rule",
+          note: `kept ${ruled.list} rule #${ruled.index + 1}`,
+          data: { advice, state: "keep", list: ruled.list, index: ruled.index, rule: ruled.rule },
+        },
+        commit: "te: trust rule kept",
+      });
+      return { kept: true, list: ruled.list, index: ruled.index };
+    }
+    if (kind === "off") {
+      const ruled = this.ruledIndex(s);
+      if (!ruled) throw new ValidationError("trust: that advice type has no rule on");
+      await this.trustWrite({
+        yaml: (doc) => {
+          const cur =
+            (((doc.toJS() ?? {}) as Record<string, unknown>)[ruled.list] as AutoAcceptRule[] | undefined) ?? [];
+          const next = cur.filter((_, i) => i !== ruled.index);
+          // an emptied list drops the key — no `auto_accept_rules: []` stub
+          if (next.length) doc.set(ruled.list, doc.createNode(next));
+          else doc.delete(ruled.list);
+        },
+        event: {
+          action: "trust_rule",
+          note: `turned off ${ruled.list} rule #${ruled.index + 1}`,
+          data: { advice, state: "off", list: ruled.list, index: ruled.index, rule: ruled.rule, run: row?.run ?? 0 },
+        },
+        commit: `te: trust rule off ${ruled.list} #${ruled.index + 1}`,
+      });
+      return { off: true, list: ruled.list, index: ruled.index };
+    }
+    // kind === "on": an identical live rule is re-armed without a yaml write
+    const rule = this.trustRuleFor(advice, list);
+    const existing = this.configRuleIndex(list, rule);
+    const index = existing >= 0 ? existing : (this.wsr.ws.config[list] ?? []).length;
+    await this.trustWrite({
+      yaml:
+        existing >= 0
+          ? undefined
+          : (doc) => {
+              const cur =
+                (((doc.toJS() ?? {}) as Record<string, unknown>)[list] as AutoAcceptRule[] | undefined) ?? [];
+              doc.set(list, doc.createNode([...cur, rule]));
+            },
+      event: {
+        action: "trust_rule",
+        note: `turned on ${list} rule #${index + 1}`,
+        data: { advice, state: "on", list, index, rule },
+      },
+      commit: `te: trust rule on ${list} #${index + 1}`,
+    });
+    return { on: true, list, index, already: existing >= 0 };
+  }
+
+  /**
+   * One queued plans write: an optional workspace.yaml edit + one event in
+   * the same commit. The in-memory config the rule match reads is refreshed
+   * from the written file.
+   */
+  private async trustWrite(opts: {
+    yaml?: (doc: YAML.Document) => void;
+    event: { action: string; note: string; data: Record<string, unknown> };
+    commit: string;
+  }): Promise<void> {
+    const machine = this.wsr.store.machine;
+    await this.wsr.store.enqueue(async () => {
+      const paths: string[] = [];
+      if (opts.yaml) {
+        const abs = join(this.wsr.ws.plansDir, "workspace.yaml");
+        const doc = YAML.parseDocument(await readFile(abs, "utf8"));
+        opts.yaml(doc);
+        const out = doc.toString();
+        await writeFileAtomic(abs, out);
+        this.wsr.store.onFileWrite?.(abs, out);
+        const fresh = WorkspaceConfig.parse(YAML.parse(out) ?? {});
+        this.wsr.ws.config.auto_accept_rules = fresh.auto_accept_rules;
+        this.wsr.ws.config.auto_approve_rules = fresh.auto_approve_rules;
+        this.wsr.ws.config.trust_suggest_after = fresh.trust_suggest_after;
+        paths.push("workspace.yaml");
+      }
+      const ev = await this.store.logEvent({
+        ts: this.clock.iso(),
+        actor: "human",
+        action: opts.event.action,
+        note: opts.event.note,
+        data: opts.event.data,
+      });
+      this.store.onEvent?.(ev);
+      paths.push(join("events", machine, eventFileName(ev.ts)));
+      await this.store.commitPlanFiles(paths, opts.commit);
+    });
+  }
+
+  // ---- auto-approve rules (TE-0369) ---------------------------------------
+  //
+  // auto_approve_rules in workspace.yaml: a matching draft with a current
+  // approve advice at risk low is approved by the daemon sweep once the
+  // advice is older than the rule's `after`. Key tasks, needs_human items
+  // and the types the human always approves (epic, feature, idea,
+  // discussion) never match — they stay human decisions.
+
+  /**
+   * The auto_approve_rules entry this item matches, or undefined when no
+   * rule matches. First match wins — same condition fields as
+   * autoAcceptRule.
+   */
+  autoApproveRule(it: IndexedItem): { rule: AutoAcceptRule; index: number } | undefined {
+    const rules = this.wsr.ws.config.auto_approve_rules ?? [];
+    const m = it.meta;
+    for (let index = 0; index < rules.length; index++) {
+      const rule = rules[index];
+      if (rule.tier !== undefined && rule.tier !== m.tier) continue;
+      if (rule.project !== undefined && rule.project !== m.project) continue;
+      if (rule.domains?.length && !rule.domains.every((d) => m.domains.includes(d))) continue;
+      return { rule, index };
+    }
+    return undefined;
+  }
+
+  /**
+   * When the daemon will auto-approve this draft (ISO), or undefined —
+   * a matching rule AND a current approve advice at risk low must both
+   * stand; the advice's write time plus the rule's delay is the moment.
+   */
+  autoApproveAt(it: IndexedItem, rec: AdviceRecord | undefined): string | undefined {
+    const m = it.meta;
+    if (
+      m.status !== "draft" ||
+      m.archived ||
+      m.unblocks_on === "done" ||
+      m.ai_review?.needs_human ||
+      m.type === "epic" ||
+      m.type === "idea" ||
+      m.type === "discussion" ||
+      m.type === "feature" ||
+      rec === undefined ||
+      rec.action !== "approve_plan" ||
+      rec.risk !== "low"
+    ) {
+      return undefined;
+    }
+    const hit = this.autoApproveRule(it);
+    if (!hit) return undefined;
+    if (hit.rule.require_verified && !this.verifiedBadge(it).ok) return undefined;
+    if (hit.rule.after === "never") return undefined;
+    try {
+      return new Date(Date.parse(rec.at) + parseDuration(hit.rule.after)).toISOString();
+    } catch {
+      // a malformed `after` must never auto-approve — the human decides
+      return undefined;
+    }
+  }
+
+  async autoApproveDue(now = this.clock.now()): Promise<string[]> {
+    const advice = await this.adviceCurrent();
+    return [...this.index.items.values()]
+      .filter((it) => {
+        const at = this.autoApproveAt(it, advice.get(it.meta.id));
+        return at !== undefined && Date.parse(at) <= now;
+      })
+      .map((it) => it.meta.id);
+  }
+
+  async autoApprove(now = this.clock.now()): Promise<string[]> {
+    const done: string[] = [];
+    for (const id of await this.autoApproveDue(now)) {
+      const it = this.item(id);
+      const hit = this.autoApproveRule(it);
+      try {
+        await this.store.perform(id, it.meta.version, this.daemonActor(), { type: "approve_plan" });
+        await this.store.annotate(id, {
+          heading: "Log",
+          lines: [`- auto-approved after low-risk approve advice (auto — auto_approve_rules #${(hit?.index ?? 0) + 1})`],
+        });
+        done.push(id);
+      } catch {
+        // a draft that moved between the scan and here is skipped — the next sweep retries
       }
     }
     return done;
