@@ -193,7 +193,8 @@ relations:
   # stored strings never change; the per-machine facts stay edge data and
   # `version` is an observed instance field (K-a): sightings land in the
   # observed store under the machine's writer key (SC-16), freshness
-  # derives off the Clock — never stored on the edge object
+  # derives off the Clock — never stored on the edge object; the store
+  # keeps the last five sightings (G3, SC-17), so a version change is visible
   - id: installed_on
     field: apps
     to: [apps:app]
@@ -205,7 +206,7 @@ relations:
       paths: {kind: array, items: string}
       port: {kind: int}
       env: {kind: enum, values: [prod, shadow]}
-      version: {kind: string, observed: {max_age: 30d}}
+      version: {kind: string, observed: {max_age: 30d, history: {keep: 5}}}
   # a target's `app:` names the app it deploys — the stored strings
   # (de_auth_node) resolve through the App's keys unchanged (K-b)
   - id: target_app

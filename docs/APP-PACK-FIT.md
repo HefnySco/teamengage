@@ -23,7 +23,7 @@ by reading, never rebuilt.
 | pmo | `deployed_at` observed instance fields `{rag, kpi}` | K-a | observed instance fields — `{value, observed_at, source}` on an edge, freshness derived off the Clock |
 | pmo | `deployed_at` `context: {show: [rag, kpi], on: [brief]}` | K-c | relation context projection — the linked node's fields in brief/claim |
 | pmo | `deadline`, `milestones.due` | G1 | dates that drive state — approach/expiry turns into derived flags via the Clock |
-| pmo | the `kpi` series per site | G3 | observed series — latest + freshness + history (trend), not only the latest value |
+| pmo | `deployed_at` `kpi` `history: {keep: 12}` | G3 | observed series — latest + freshness + a bounded sighting series in the same record (SC-17, landed TE-0399) |
 | pmo | `check` / `review_question` on guideline | K-f | inherited checks (as the apps row) |
 | lawyer | `files:`/`keys:` on asset, party, guideline | K-e / K-b | same as the apps rows |
 | lawyer | `filed_in` instance field `filing_status` observed | K-a | observed instance fields (as the pmo row) |
@@ -33,7 +33,7 @@ by reading, never rebuilt.
 | personal | `files:`/`keys:` on asset, place, guideline | K-e / K-b | same as the apps rows |
 | personal | `warranty_until`, `expires` | G1 | dates that drive state — a lapsed warranty or expiring passport flags the asset |
 | personal | `private` on the passport | G2 | read access (as the lawyer row) |
-| personal | `observed` `mileage`/`warranty_state` series | G3 | observed series — the node-level `observed:` declaration (K3) covers latest+freshness; the trend needs the history |
+| personal | `observed` `mileage`/`warranty_state` `history` | G3 | observed series — a bounded sighting series on the node-level `observed:` declaration (SC-17, landed TE-0399) |
 | personal | `check` / `review_question` on guideline | K-f | inherited checks (as the apps row) |
 
 What the fit packs prove lands with no gap: the guideline lifecycle
@@ -73,8 +73,8 @@ Facts found in planning, confirmed against the repo at
   `checkins/<machine>/<ID>.jsonl`, `merge: by_at`): the whole series
   is stored. K-a gives only the latest value with freshness on an edge
   — the trend (G3) needs the observed series: the observed store keeps
-  a bounded history, or an observed value names the record stream it
-  summarizes.
+  a bounded history (landed TE-0399, SC-17), or an observed value names
+  the record stream it summarizes.
 
 ## G4 — the kernel differences that block a strategy pack
 

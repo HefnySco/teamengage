@@ -1159,6 +1159,31 @@ describe("validatePack", () => {
     expect(() => validatePack(r2, "test.yaml")).toThrow(/both pin and observed/);
   });
 
+  it("accepts one history bound on an observed declaration and refuses two bounds or a count under two (TE-0399 / G3)", () => {
+    const r = raw();
+    r.observed = {
+      series: { max_age: "24h", history: { keep: 5 } },
+      window: { max_age: "24h", history: { keep_for: "7d" } },
+      plain: { max_age: "24h" },
+    };
+    const p = validatePack(r, "test.yaml");
+    expect(p.observed?.series?.history).toEqual({ keep: 5 });
+    expect(p.observed?.window?.history).toEqual({ keep_for: "7d" });
+    expect(p.observed?.plain?.history).toBeUndefined();
+
+    const both = raw();
+    both.observed = { series: { max_age: "24h", history: { keep: 5, keep_for: "7d" } } };
+    expect(() => validatePack(both, "test.yaml")).toThrow(/one bound/);
+
+    const neither = raw();
+    neither.observed = { series: { max_age: "24h", history: {} } };
+    expect(() => validatePack(neither, "test.yaml")).toThrow(/one bound/);
+
+    const tiny = raw();
+    tiny.observed = { series: { max_age: "24h", history: { keep: 1 } } };
+    expect(() => validatePack(tiny, "test.yaml")).toThrow();
+  });
+
   it("rejects a match key naming an observed instance field — the value is not on the edge object (TE-0326 / K-a)", () => {
     const r = raw();
     (r.fields as Record<string, Record<string, unknown>>).edge_list = {

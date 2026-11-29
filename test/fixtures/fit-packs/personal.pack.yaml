@@ -119,8 +119,9 @@ fields:
 
 # mileage and warranty state are OBSERVED state on the node (K3 landed):
 # a value with a timestamp and a max age, freshness derived off the
-# Clock, never stored. GAP: G3 — each wants its series (the trend), not
-# only the latest value: the observed store must keep a bounded history.
+# Clock, never stored. Each also keeps its series (G3, landed TE-0399):
+# the observed store bounds the history — the trend is a declaration,
+# not a second store.
 observed:
-  mileage:        {max_age: 30d, local: true}
-  warranty_state: {max_age: 90d, local: true}
+  mileage:        {max_age: 30d, local: true, history: {keep: 12}}
+  warranty_state: {max_age: 90d, local: true, history: {keep_for: 365d}}

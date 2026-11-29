@@ -317,6 +317,30 @@ const FieldSpec = z.object({
 });
 
 /**
+ * A bounded sighting series (TE-0399 / G3, SC-17): `keep` bounds by
+ * count — the N latest sightings, the current one included; `keep_for`
+ * bounds by window — the sightings inside the duration, measured back
+ * from the latest sighting's time. One bound, never both; a bound of
+ * fewer than two sightings means latest-only, which is what an absent
+ * `history` already says.
+ */
+const HistorySpec = z
+  .object({
+    /** keep the last N sightings, latest included — at least two */
+    keep: z.number().int().min(2).optional(),
+    /** keep the sightings inside this window back from the latest sighting */
+    keep_for: z
+      .string()
+      .regex(/^\d+(?:\.\d+)?(ms|s|m|h|d)$/, "bad duration (expected e.g. 24h, 30m, 7d)")
+      .optional(),
+  })
+  .strict()
+  .refine((h) => (h.keep !== undefined) !== (h.keep_for !== undefined), {
+    message: "history declares keep or keep_for — one bound, never both, never neither",
+  });
+export type HistorySpec = z.infer<typeof HistorySpec>;
+
+/**
  * A declared observed value (TE-0311 / K3, SE-0073): something the daemon
  * saw at a time — a check result, a heartbeat. `max_age` is how long the
  * observation stays fresh (a parseDuration string); `local` marks it
@@ -330,6 +354,9 @@ const ObservedSpec = z
     max_age: z.string().regex(/^\d+(?:\.\d+)?(ms|s|m|h|d)$/, "bad duration (expected e.g. 24h, 30m, 7d)"),
     /** machine-local observation (SC-13); refused on a KERNEL_SYNCED_RECORDS id */
     local: z.boolean().optional(),
+    /** TE-0399 / G3: keep a bounded series of sightings (SC-17); absent
+     *  stores the latest value only, as before */
+    history: HistorySpec.optional(),
     note: z.string().optional(),
   })
   .strict();

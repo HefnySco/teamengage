@@ -2,6 +2,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
+import { FakeClock } from "../clock/clock.js";
 import type { IndexedItem } from "../index/index.js";
 import type { ItemMeta } from "../model/item.js";
 import { ObservedStore } from "../observed/observed.js";
@@ -279,6 +280,49 @@ describe("relation context projection (TE-0328 / K-c)", () => {
     expect(relationContextLines(env, items(a, t1), a, "brief")).toEqual([]);
     // the same edges on a node of a pack the registry does not carry → nothing
     expect(relationContextLines(env, items(a), { ...a, pack: "ghost" }, "brief")).toEqual([]);
+  });
+
+  it("an observed instance field with history renders the bounded series — the last values with their times (TE-0399 / G3)", () => {
+    const { env, plansDir, wsRoot } = makeEnv();
+    const clock = new FakeClock("2026-11-29T10:00:00Z");
+    env.clock = clock;
+    const p = loadPackFrom(
+      PACK_YAML.replace(
+        "ver: {kind: string, observed: {max_age: 1h}}",
+        "ver: {kind: string, observed: {max_age: 1h, history: {keep: 3}}}",
+      ),
+    );
+    env.packs.set("alpha", p);
+    const a = node({ id: "AL-0001", type: "thing", title: "src", status: "open", touches: ["TH-0001"] });
+    const t1 = node({ id: "TH-0001", type: "thing", title: "first", status: "active" });
+    const srv = node({
+      id: "SRV-0001",
+      type: "thing",
+      title: "server",
+      status: "active",
+      served_by: [{ to: "TH-0001", path: "/opt/app", weight: 2 }],
+    });
+    const index = items(a, t1, srv);
+
+    const store = new ObservedStore({
+      pack: p,
+      workspace: "ws",
+      plansDir,
+      home: wsRoot,
+      machine: "SRV-0001",
+      clock,
+    });
+    store.putEdge("served_by", "ver", "TH-0001", "1.2.1", "probe");
+    clock.advance(60_000);
+    store.putEdge("served_by", "ver", "TH-0001", "1.2.2", "probe");
+    clock.advance(60_000);
+    store.putEdge("served_by", "ver", "TH-0001", "1.2.3", "probe");
+    // the latest sighting renders as before; the series trails it —
+    // keep: 3 dropped the first sighting's slot for the fourth write
+    store.putEdge("served_by", "ver", "TH-0001", "1.2.4", "probe");
+    expect(relationContextLines(env, index, a, "brief")[0]).toBe(
+      'touches TH-0001 title="first" served_by=SRV-0001(path="/opt/app", weight=2, ver="1.2.4" fresh history=["1.2.3"@2026-11-29T10:02:00.000Z, "1.2.2"@2026-11-29T10:01:00.000Z])',
+    );
   });
 
   it("an observed: show entry reads the node's own observation keyed by id", () => {

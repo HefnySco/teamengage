@@ -103,6 +103,14 @@ describe("the fit packs (TE-0323)", () => {
     expect(edgeObservedSpec(lawyer, "filed_in", "filing_status")?.max_age).toBe("14d");
   });
 
+  it("the landed G3 constructs: pmo's kpi and personal's observed declare a bounded history (TE-0399)", () => {
+    const pmo = loadFixture("pmo.pack.yaml").pack;
+    expect(edgeObservedSpec(pmo, "deployed_at", "kpi")?.history).toEqual({ keep: 12 });
+    const personal = loadFixture("personal.pack.yaml").pack;
+    expect(personal.observed?.mileage?.history).toEqual({ keep: 12 });
+    expect(personal.observed?.warranty_state?.history).toEqual({ keep_for: "365d" });
+  });
+
   it("the apps pack's cross-pack edges resolve in the registry with teamengage and ops", () => {
     const apps = loadFixture("apps.pack.yaml").pack;
     const teamengage = loadPack(

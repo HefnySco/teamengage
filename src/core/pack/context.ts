@@ -98,6 +98,17 @@ const edgeRef = (e: unknown): unknown => {
 const fmt = (v: unknown): string => JSON.stringify(v) ?? "?";
 
 /**
+ * The bounded-series suffix an observed value renders (TE-0399 / G3):
+ * ` history=["v"@<iso>, …]` — the earlier sightings, newest first, each
+ * with the time it was seen. No history declared means no suffix, and
+ * the line is exactly what a latest-only observation printed before.
+ */
+const seriesSuffix = (obs?: ObservedValue): string =>
+  obs?.history?.length
+    ? ` history=[${obs.history.map((h) => `${fmt(h.value)}@${h.observed_at}`).join(", ")}]`
+    : "";
+
+/**
  * One stored entry's resolve candidate (refs.ts resolveStrings): the
  * member string (or `to`, or the bare entry), then `extract.before` —
  * `key` is the candidate the index resolved, `edgeKey` the member string
@@ -286,7 +297,7 @@ function renderShow(
               ie.edgeKey,
               ie.src.meta.id,
             );
-            parts.push(`${f}=${obs ? fmt(obs.value) : "?"} ${fresh}`);
+            parts.push(`${f}=${obs ? fmt(obs.value) : "?"} ${fresh}${seriesSuffix(obs)}`);
           } else {
             const v = ie.obj?.[f];
             if (v !== undefined) parts.push(`${f}=${fmt(v)}`);
@@ -310,7 +321,7 @@ function renderShow(
         edge.edgeKey,
         env.machine,
       );
-      return `${name}=${obs ? fmt(obs.value) : "?"} ${fresh}`;
+      return `${name}=${obs ? fmt(obs.value) : "?"} ${fresh}${seriesSuffix(obs)}`;
     }
     const v = edge.obj?.[name];
     return v === undefined ? undefined : `${name}=${fmt(v)}`;
@@ -320,7 +331,7 @@ function renderShow(
   if (ospec !== undefined) {
     const obs = storeFor(pack).get(name, t.id);
     const fresh = freshness(obs, parseDuration(ospec.max_age), env.clock);
-    return `${name}=${obs ? fmt(obs.value) : "?"} ${fresh}`;
+    return `${name}=${obs ? fmt(obs.value) : "?"} ${fresh}${seriesSuffix(obs)}`;
   }
   // a pack field — the node's stored value
   if (pack.fields[name] !== undefined) {

@@ -8,7 +8,9 @@ import type { ProbeResult } from "./probe.js";
  * `version` on the machine→App `installed_on` edge (K-a). It lands in
  * the observed store under the machine's writer key (SC-16) with the
  * probe's own ts as observed_at; the stored edge object is never
- * touched and freshness derives off the declared max_age.
+ * touched and freshness derives off the declared max_age. The ops pack
+ * bounds the series (G3, SC-17) — the last sightings stay in the same
+ * record, so a version change is visible on the context lines.
  *
  * A target whose app is not in its machine's apps list has no
  * installed_on edge: nothing is written and the caller's log gets one

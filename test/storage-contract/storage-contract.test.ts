@@ -36,6 +36,7 @@ import { ObservedStore } from "../../src/core/observed/observed.js";
 import { KERNEL_SYNCED_RECORDS } from "../../src/core/pack/schema.js";
 import { leaseAdmission, leaseStateOf, type LeaseRecord } from "../../src/core/index/index.js";
 import { probePath } from "../../src/core/ops/probe.js";
+import { FakeClock } from "../../src/core/clock/clock.js";
 import { ConflictError } from "../../src/core/model/errors.js";
 import { REQUIRED_GITATTRIBUTES_LINES } from "../../src/core/files/gitattributes.js";
 import { initCmd } from "../../src/cli/commands/init.js";
@@ -744,5 +745,96 @@ describe("SC-16 — an observation on an edge is file-per-(machine, edge)", () =
     git(deskPlans, "fetch", "origin");
     git(deskPlans, "merge", "--ff-only", "origin/main");
     expect(desk.getEdge("installed_on", "version", "de_ai", "lap")?.value).toBe("1.2.3");
+  });
+});
+
+describe("SC-17 — an observed value may keep a bounded series", () => {
+  it("a declared history bound keeps the earlier sightings inside the same file-per-key record", () => {
+    // the ops pack declares history: {keep: 5} on the installed_on
+    // version — the series lives in the same SC-16 record file
+    const pack = loadPack(
+      packCandidates("ops").find((p) => p.endsWith("packs/ops/pack.yaml"))!,
+      "ops",
+    );
+    const clock = new FakeClock(NOW);
+    const obs = new ObservedStore({
+      pack,
+      workspace: "ws",
+      plansDir: plans,
+      home,
+      machine: "desk",
+      clock,
+    });
+    const edgeFile = join(
+      plans,
+      "observed",
+      "edges",
+      "desk",
+      "installed_on.version",
+      "de_x.json",
+    );
+    for (const v of ["1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6"]) {
+      obs.putEdge("installed_on", "version", "de_x", v, "probe");
+      clock.advance(60_000);
+    }
+    const raw = JSON.parse(readFileSync(edgeFile, "utf8"));
+    // keep: 5 — the latest plus the four newest earlier sightings,
+    // newest-first; the two oldest are gone from the record
+    expect(raw.value).toBe("1.6");
+    expect(raw.history.map((h: { value: string }) => h.value)).toEqual([
+      "1.5",
+      "1.4",
+      "1.3",
+      "1.2",
+    ]);
+    expect(readFileSync(edgeFile, "utf8")).not.toMatch(/1\.[01]/);
+    // every entry carries its own sighting time and source (SC-15 shape)
+    for (const h of raw.history) {
+      expect(Date.parse(h.observed_at)).not.toBeNaN();
+      expect(h.source).toBe("probe");
+    }
+
+    // a sighting of an unchanged value refreshes the latest entry's
+    // observed_at and adds no entry — the bound never grows
+    const at = clock.iso();
+    obs.putEdge("installed_on", "version", "de_x", "1.6", "probe2");
+    const again = JSON.parse(readFileSync(edgeFile, "utf8"));
+    expect(again.value).toBe("1.6");
+    expect(again.observed_at).toBe(at);
+    expect(again.source).toBe("probe2");
+    expect(again.history.map((h: { value: string }) => h.value)).toEqual([
+      "1.5",
+      "1.4",
+      "1.3",
+      "1.2",
+    ]);
+  });
+
+  it("a keep_for bound keeps the sightings inside the window back from the latest sighting", () => {
+    const WINDOW_PACK = {
+      name: "t",
+      observed: { mileage: { max_age: "30d", local: true, history: { keep_for: "2h" } } },
+    } as unknown as Pack;
+    const clock = new FakeClock(NOW);
+    const obs = new ObservedStore({
+      pack: WINDOW_PACK,
+      workspace: "ws",
+      plansDir: plans,
+      home,
+      clock,
+    });
+    obs.put("mileage", "car", 10);
+    clock.advance(90 * 60_000); // +1h30m
+    obs.put("mileage", "car", 20);
+    clock.advance(60 * 60_000); // +2h30m — the first sighting is past the window
+    const last = obs.put("mileage", "car", 30);
+    expect(last.history?.map((h) => h.value)).toEqual([20]);
+    // the local side of SC-07 still holds — the series file sits under
+    // ~/.teamengage/observed, never the plans dir
+    const local = teHome(home);
+    expect(
+      existsSync(join(local, "observed", "ws", "mileage", "car.json")),
+    ).toBe(true);
+    expect(existsSync(join(plans, "observed", "mileage"))).toBe(false);
   });
 });

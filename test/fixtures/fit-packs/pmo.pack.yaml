@@ -63,15 +63,15 @@ relations:
     effect: none
   # deployed_at carries per-site observed instance fields (K-a, landed
   # TE-0326) — the values live in the observed store beside the edge,
-  # freshness derived off the Clock.
-  # GAP: G3 — the KPI wants its series (the trend), not only the latest value.
+  # freshness derived off the Clock. The KPI keeps its series too (G3,
+  # landed TE-0399) — the last twelve sightings make the trend.
   - id: deployed_at
     field: deployments
     to: [asset]
     effect: none
     instance_fields:
       rag: {kind: enum, values: [red, amber, green], observed: {max_age: 30d}}
-      kpi: {kind: number, observed: {max_age: 30d}}
+      kpi: {kind: number, observed: {max_age: 30d, history: {keep: 12}}}
     context: {show: [rag, kpi], on: [brief]}   # GAP: K-c — the site's rows in brief
   - id: gates                       # the phase-gate checklist, in order
     field: gates

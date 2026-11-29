@@ -36,7 +36,7 @@ human's remotes carry it (`te sync`, or pull-before/push-after in
 | lesson                  | `.teamengage/lessons/<domain>.md`                              | `lesson` call                                         | appended lines, `lessons_max` cap                                                                           | SC-02               |
 | machine ledger          | `machines/<id>.machine.trans.md`                               | `appendTrans`                                         | merge=union                                                                                                 | SC-02               |
 | artifact                | `.artifacts/<project>/<id>-<name>`                             | `attach`                                              | file-per-artifact, no merge                                                                                 | SC-04               |
-| observed value          | `.teamengage/observed/<name>/<key>.json`; edge fields under `.teamengage/observed/edges/<machine>/<relation>.<field>/<edge>.json` | `ObservedStore` | file-per-key; the synced edge path carries the writer machine — one writer per path | SC-15, SC-16 |
+| observed value          | `.teamengage/observed/<name>/<key>.json`; edge fields under `.teamengage/observed/edges/<machine>/<relation>.<field>/<edge>.json` | `ObservedStore` | file-per-key; the synced edge path carries the writer machine — one writer per path; a `history:` declaration keeps the bounded series in the same record | SC-15, SC-16, SC-17 |
 | workspace config        | `.teamengage/workspace.yaml`                                   | human + `init`/`import`                               | normal git merge                                                                                            | —                   |
 | task file (overlay)     | `<project>/TASK-*.md`                                          | human edits + `propose`                               | plain markdown; a git conflict is the human's                                                               | —                   |
 
@@ -174,6 +174,20 @@ Machine-local side — never in the plans repo, so a pull never carries it:
   (SC-07). The record and its freshness follow SC-15; `pin` and
   `observed` never combine on one field — a pin is fixed at edge write,
   an observation is rewritten by sightings.
+- **SC-17 — an observed value may keep a bounded series.** `history:
+  {keep: N}` or `history: {keep_for: <duration>}` on an observed
+  declaration — a pack `observed:` entry or an edge instance field —
+  keeps the earlier sightings inside the same record file: the top
+  level stays the latest `{value, observed_at, source}`, `history`
+  lists the earlier entries newest-first, bounded by count (`keep` —
+  the N latest sightings, the current one included) or by window
+  (`keep_for` — the sightings inside the duration back from the latest
+  sighting's own time). A sighting of an unchanged value refreshes the
+  latest entry's `observed_at` and adds no entry. A declaration with no
+  `history` block stores the SC-15 record exactly as before — nothing
+  already on disk changes. The series lives inside the same
+  file-per-key record, so the single-writer paths of SC-15 and SC-16
+  are unchanged and a merge still never meets two writers on one file.
 
 ## Compatibility with the current `.teamengage` layout
 

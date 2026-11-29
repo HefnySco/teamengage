@@ -451,7 +451,7 @@ Notes on the edges:
 
 | Gap | The construct | Build task |
 |---|---|---|
-| K-a | observed instance fields — an instance field with `observed: {max_age, local?}` stores `{value, observed_at, source}` beside the edge in the observed store (single-writer machine paths, SC-13 for `local`); freshness derives off the Clock, never stored; `pin` and `observed` never combine on one field | TE-0326 |
+| K-a | observed instance fields — an instance field with `observed: {max_age, local?, history?}` stores `{value, observed_at, source}` beside the edge in the observed store (single-writer machine paths, SC-13 for `local`; `history` keeps a bounded series in the same record, SC-17); freshness derives off the Clock, never stored; `pin` and `observed` never combine on one field | TE-0326, TE-0399 |
 | K-b | key-resolved refs — a type declares `keys`, a relation `resolve:` turns a stored string into a node ref at index time (`member` picks the object member, `extract` transforms it first); no match or two matches is a `te validate` finding, never a silent pick, never a stored rewrite; the `paths` path scope on `applies_to` rides the same resolver | TE-0327 |
 | K-c | relation context projection — `context: {show: […], on: [brief, claim]}` prints one line per linked node; a `show` entry naming a field prints it (with freshness when observed), one naming a relation id renders the target's edges on it with their instance fields | TE-0328 |
 | K-d | runtime pack registry — `workspace.yaml packs:` names the packs; each resolves to `<task-folder>/packs/<name>/pack.yaml` first, then the tool's `src/packs/`; the daemon runs `validateRegistry` once at start; no `packs:` line keeps the single-teamengage default | TE-0324 |
@@ -505,7 +505,7 @@ New gaps the fit packs found — each with its decision:
 |---|---|---|
 | G1 | dates that drive state — deadlines, expiry, recurrence (a limitation period, a policy renewal, a passport expiry); `max_age` measures stale data, not a due date | new epic — date-driven state: a pack-declared date field whose approach and expiry the Clock turns into derived flags and gate input |
 | G2 | read access — privileged or private nodes (client privilege, a passport scan); today `access` gates only edge writes; SC-13 `local` is the transport half of an answer | new epic — read-side access: per-node/per-field visibility marks carried through sync, the index and the surfaces |
-| G3 | observed series — latest value + freshness + history together (a KPI trend); K-a lands the latest value with freshness | new task needed — the observed store keeps a bounded history and K-c projects the series/trend |
+| G3 | observed series — latest value + freshness + history together (a KPI trend); K-a lands the latest value with freshness | landed TE-0399 — `history: {keep: N}` or `{keep_for: <duration>}` on an observed declaration keeps a bounded series in the same record (SC-17) and the K-c projection renders it |
 | G4 | one kernel for teamengage and strategy-engage — the two pack schemas differ (per-type lifecycles, flag-bag statuses, pack modules, `context_files`, record layouts) | new epic — kernel convergence: the differences in `docs/APP-PACK-FIT.md`, one design item each |
 
 ### Migration — nothing stored changes

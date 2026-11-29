@@ -11,6 +11,7 @@ import {
   observe,
   observedAgeMs,
   observedMaxAgeMs,
+  observedSeries,
   ObservedStore,
 } from "./observed.js";
 
@@ -260,5 +261,141 @@ describe("edge observations (TE-0326 / K-a)", () => {
     expect(stale.freshness).toBe("stale");
     expect(stale.age_ms).toBe(maxAge + 1);
     expect(store.freshnessOfEdge("installed_on", "version", "missing").freshness).toBe("unknown");
+  });
+});
+
+/**
+ * A pack declaring bounded series (TE-0399 / G3): `keep` bounds by
+ * count on `series` and the `installed_on.version` edge field,
+ * `keep_for` bounds by window on `window`, `plain` keeps latest only.
+ */
+const HIST_PACK = {
+  name: "hist",
+  observed: {
+    series: { max_age: "24h", history: { keep: 3 } },
+    window: { max_age: "24h", history: { keep_for: "2h" } },
+    plain: { max_age: "24h" },
+  },
+} as unknown as Pack;
+
+const HIST_EDGE_PACK = {
+  name: "ops",
+  relations: [
+    {
+      id: "installed_on",
+      field: "apps",
+      instance_fields: {
+        version: { kind: "string", observed: { max_age: "24h", history: { keep: 3 } } },
+      },
+    },
+  ],
+} as unknown as Pack;
+
+describe("bounded history (TE-0399 / G3, SC-17)", () => {
+  let dir: string;
+  let plansDir: string;
+  let home: string;
+  let clock: FakeClock;
+  let store: ObservedStore;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "te-hist-"));
+    plansDir = join(dir, "plans");
+    home = join(dir, "home");
+    clock = new FakeClock(T0);
+    store = new ObservedStore({ pack: HIST_PACK, workspace: "ws", plansDir, home, clock });
+  });
+
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("keeps at most N entries — the N+1th sighting drops the oldest", () => {
+    store.put("series", "k", "v1");
+    clock.advance(1000);
+    const t2 = clock.iso();
+    store.put("series", "k", "v2", "probe");
+    clock.advance(1000);
+    store.put("series", "k", "v3");
+    clock.advance(1000);
+    const obs = store.put("series", "k", "v4");
+    // keep: 3 — the latest plus the two newest earlier sightings
+    expect(obs.value).toBe("v4");
+    expect(obs.history?.map((h) => h.value)).toEqual(["v3", "v2"]);
+    // the history entries carry their own times and sources
+    expect(obs.history?.[1]).toEqual({ value: "v2", observed_at: t2, source: "probe" });
+    // the store reads the same series back
+    expect(store.get("series", "k")).toEqual(obs);
+    expect(observedSeries(store.get("series", "k")).map((o) => o.value)).toEqual([
+      "v4",
+      "v3",
+      "v2",
+    ]);
+    // the oldest sighting is gone — the record file holds nothing of v1
+    const raw = readFileSync(join(store.dirFor("series"), "k.json"), "utf8");
+    expect(raw).not.toContain("v1");
+  });
+
+  it("a repeated equal value adds no entry and moves observed_at of the last entry", () => {
+    store.put("series", "k", "v1");
+    clock.advance(5000);
+    store.put("series", "k", "v2");
+    clock.advance(5000);
+    const obs = store.put("series", "k", "v2", "probe2");
+    // same value — the latest entry refreshes its stamp and source, no new entry
+    expect(obs.value).toBe("v2");
+    expect(obs.observed_at).toBe(clock.iso());
+    expect(obs.source).toBe("probe2");
+    expect(obs.history?.map((h) => h.value)).toEqual(["v1"]);
+    expect(store.get("series", "k")).toEqual(obs);
+    // a deep-equal object value also refreshes rather than appends
+    store.put("series", "o", { a: 1, b: [2] });
+    clock.advance(1000);
+    const again = store.put("series", "o", { a: 1, b: [2] });
+    expect(again.observed_at).toBe(clock.iso());
+    expect(again.history).toBeUndefined();
+  });
+
+  it("a keep_for window drops the sightings older than the bound", () => {
+    store.put("window", "k", "v1");
+    clock.advance(90 * 60_000); // +90m
+    store.put("window", "k", "v2");
+    clock.advance(60 * 60_000); // +2h30m total — v1 is 2h30m back, past the 2h window
+    const obs = store.put("window", "k", "v3");
+    expect(obs.history?.map((h) => h.value)).toEqual(["v2"]);
+    clock.advance(30 * 60_000); // +3h total — now v2 is 1h30m back, still inside 2h
+    const obs2 = store.put("window", "k", "v4");
+    expect(obs2.history?.map((h) => h.value)).toEqual(["v3", "v2"]);
+  });
+
+  it("an observed declaration with no history block stores the same file as before", () => {
+    store.put("plain", "k", "v1");
+    clock.advance(1000);
+    store.put("plain", "k", "v2");
+    const raw = JSON.parse(readFileSync(join(store.dirFor("plain"), "k.json"), "utf8"));
+    // the SC-15 record exactly — value + observed_at, no history key
+    expect(raw).toEqual({ value: "v2", observed_at: clock.iso() });
+    expect(store.get("plain", "k")).toEqual(raw);
+  });
+
+  it("the bound applies to edge observations too — the version series on installed_on", () => {
+    const edge = new ObservedStore({
+      pack: HIST_EDGE_PACK,
+      workspace: "ws",
+      plansDir,
+      home,
+      clock,
+      machine: "desk",
+    });
+    for (const v of ["2.7.45", "2.7.46", "2.7.47", "2.7.48"]) {
+      edge.putEdge("installed_on", "version", "de_comm", v, "probe:t1");
+      clock.advance(60_000);
+    }
+    const obs = edge.getEdge("installed_on", "version", "de_comm")!;
+    expect(obs.value).toBe("2.7.48");
+    expect(obs.history?.map((h) => h.value)).toEqual(["2.7.47", "2.7.46"]);
+    // an unchanged version sighting refreshes the stamp — no new entry
+    const same = edge.putEdge("installed_on", "version", "de_comm", "2.7.48", "probe:t2");
+    expect(same.observed_at).toBe(clock.iso());
+    expect(same.source).toBe("probe:t2");
+    expect(same.history?.map((h) => h.value)).toEqual(["2.7.47", "2.7.46"]);
   });
 });

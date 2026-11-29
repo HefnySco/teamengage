@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { SYSTEM_CLOCK, type Clock } from "../clock/clock.js";
 import { teHome } from "../config/config.js";
@@ -10,7 +11,7 @@ import {
   PackError,
   type Pack,
 } from "../pack/load.js";
-import type { ObservedSpec } from "../pack/schema.js";
+import type { HistorySpec, ObservedSpec } from "../pack/schema.js";
 import { parseDuration } from "../model/workspace.js";
 
 /**
@@ -25,17 +26,24 @@ import { parseDuration } from "../model/workspace.js";
  * Every freshness read goes through the Clock so tests move time instead
  * of patching globals.
  */
-export const ObservedValue = z.object({
+/** One sighting in a bounded series — the record's own shape, no nested history. */
+const HistoryEntry = z.object({
   value: z.unknown(),
   /** ISO timestamp of the observation */
   observed_at: z.string(),
   /** who observed it — a probe name, a session id, a command */
   source: z.string().optional(),
 });
+export const ObservedValue = HistoryEntry.extend({
+  /** TE-0399 / G3: the earlier sightings, newest first — present only
+   *  when the declaration keeps a `history` series */
+  history: z.array(HistoryEntry).optional(),
+});
 export interface ObservedValue<T = unknown> {
   value: T;
   observed_at: string;
   source?: string;
+  history?: ObservedValue<T>[];
 }
 
 export type Freshness = "fresh" | "stale" | "unknown";
@@ -105,6 +113,41 @@ function readObsFile(path: string): ObservedValue | undefined {
   }
 }
 
+/** One sighting's entry in a series — the record minus its own history. */
+const historyEntry = (obs: ObservedValue): ObservedValue => ({
+  value: obs.value,
+  observed_at: obs.observed_at,
+  ...(obs.source !== undefined ? { source: obs.source } : {}),
+});
+
+/**
+ * Apply a declared history bound (TE-0399 / G3, SC-17) to a newest-first
+ * entry list — `keep` bounds by count (the N latest sightings, the fresh
+ * one included, so the list holds at most N−1), `keep_for` bounds by
+ * the window back from the latest sighting's own time. An entry whose
+ * timestamp does not parse cannot be measured against the window — it
+ * is kept, never silently dropped.
+ */
+function boundHistory(
+  entries: ObservedValue[],
+  bound: HistorySpec,
+  latestAt: string,
+): ObservedValue[] {
+  if (bound.keep !== undefined) return entries.slice(0, Math.max(0, bound.keep - 1));
+  const window = parseDuration(bound.keep_for!);
+  const ref = Date.parse(latestAt);
+  return entries.filter((e) => {
+    const t = Date.parse(e.observed_at);
+    return Number.isNaN(ref) || Number.isNaN(t) || ref - t <= window;
+  });
+}
+
+/** The sighting series a record carries — latest first, then the bounded history. */
+export function observedSeries(obs: ObservedValue | undefined): ObservedValue[] {
+  if (!obs) return [];
+  return [obs, ...(obs.history ?? [])];
+}
+
 /**
  * Storage for declared observed values (SC-13): an entry the pack marks
  * `local` persists under `<home>/.teamengage/observed/<workspace>/<name>/`
@@ -147,13 +190,38 @@ export class ObservedStore {
     return join(this.dirFor(name), `${key}.json`);
   }
 
-  /** Record an observation — stamped by the store's clock. */
-  put(name: string, key: string, value: unknown, source?: string): ObservedValue {
-    const obs = observe(value, this.clock().iso(), source);
-    const path = this.pathFor(name, key);
+  /**
+   * Write one sighting at `path` — the record's top level is always the
+   * latest value (SC-15). When `spec.history` declares a bound (TE-0399
+   * / G3, SC-17): a sighting of an unchanged value refreshes the latest
+   * entry's observed_at (and source) and adds no entry; a changed value
+   * moves the previous latest into `history`, newest first, and the
+   * bound drops the overflow. Without `history` the file is exactly the
+   * SC-15 record it was before.
+   */
+  private writeObs(
+    path: string,
+    spec: ObservedSpec | undefined,
+    obs: ObservedValue,
+  ): ObservedValue {
+    const bound = spec?.history;
+    const prev = bound === undefined ? undefined : readObsFile(path);
+    if (prev !== undefined && bound !== undefined) {
+      const earlier = isDeepStrictEqual(prev.value, obs.value)
+        ? (prev.history ?? [])
+        : [historyEntry(prev), ...(prev.history ?? [])];
+      const kept = boundHistory(earlier, bound, obs.observed_at);
+      if (kept.length > 0) obs.history = kept;
+    }
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, JSON.stringify(obs, null, 2) + "\n");
     return obs;
+  }
+
+  /** Record an observation — stamped by the store's clock. */
+  put(name: string, key: string, value: unknown, source?: string): ObservedValue {
+    const obs = observe(value, this.clock().iso(), source);
+    return this.writeObs(this.pathFor(name, key), observedSpec(this.opts.pack, name), obs);
   }
 
   /** The stored observation for a key — undefined when absent or corrupt. */
@@ -250,10 +318,9 @@ export class ObservedStore {
     opts?: { at?: string; machine?: string },
   ): ObservedValue {
     const obs = observe(value, opts?.at ?? this.clock().iso(), source);
+    const spec = this.edgeSpec(relation, field);
     const path = this.edgePathFor(relation, field, key, opts?.machine);
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, JSON.stringify(obs, null, 2) + "\n");
-    return obs;
+    return this.writeObs(path, spec, obs);
   }
 
   /**
