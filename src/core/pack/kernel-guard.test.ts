@@ -24,6 +24,10 @@ import YAML from "yaml";
  * TE-0393 (K6): the CLI surface joined the scan — src/cli reads its
  * vocabulary through cli/pack.ts; the only ALLOW entries under src/cli
  * are the ops command files (K9 — the ops pack's own surface).
+ *
+ * TE-0391 (K6): the daemon joined the scan — src/daemon reads its
+ * vocabulary through daemon/pack.ts; the only ALLOW entry under
+ * src/daemon is opsapi.ts (K9 — the ops pack's own surface).
  */
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -36,6 +40,7 @@ const SCAN_DIRS = [
     .filter((e) => e.isDirectory() && e.name !== "ops")
     .map((e) => join("core", e.name)),
   "cli",
+  "daemon",
 ];
 
 // the loose .ts files at the core root (core/index.ts)
@@ -97,6 +102,10 @@ const ALLOW: Record<string, Set<string>> = {
   // K9 (TE-0393): the ops command is the ops pack's own surface — the
   // job exec states are ops-pack status spellings
   "src/cli/commands/ops.ts": new Set(["waiting", "paused", "refused", "succeeded", "stopped", "failed"]),
+  // K9 (TE-0391): the ops API routes are the ops pack's own surface —
+  // machine types, playbook kinds and job exec states are ops-pack
+  // vocabulary the routes read and print
+  "src/daemon/api/opsapi.ts": new Set(["machine", "playbook", "waiting", "passed", "failed"]),
 };
 
 /** `.ts` files, tests excluded. */

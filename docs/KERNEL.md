@@ -617,6 +617,7 @@ comment. Removing one should remove its `ALLOW` entry too.
 | `web/ops-floor.js` | `"review"` | The ops floor's page still names ops-pack vocabulary — the K9 surface; `web/` joined the guard's scan in TE-0394. |
 | `src/cli/commands/machines.ts` | `"job"`, `"env"` | The machines/env command is the ops pack's own surface — the trans-entry kind and the `te env` command word are ops vocabulary (K9); `src/cli/` joined the guard's scan in TE-0393. |
 | `src/cli/commands/ops.ts` | the job exec states | The ops command is the ops pack's own surface — `"waiting"`, `"paused"`, `"refused"`, `"succeeded"`, `"stopped"`, `"failed"` are job-state spellings (K9). |
+| `src/daemon/api/opsapi.ts` | `"machine"`, `"playbook"`, `"waiting"`, `"passed"`, `"failed"` | The ops API routes are the ops pack's own surface — machine types, playbook kinds and job exec states are ops vocabulary (K9); `src/daemon/` joined the guard's scan in TE-0391. |
 
 Outside the guarded folders the split has not happened yet — these still
 name pack vocabulary by design and join the scan as the cut widens. The
@@ -625,8 +626,15 @@ full file-by-file list with classes lives in `docs/KERNEL-SURFACES.md`
 
 - `src/core/ops/` — the ops pack's own surface (K9): the only core
   folder outside the scan since TE-0390 widened the guard to the rest,
-- `src/daemon/`, `src/agent/`, `src/mcp/` — routes and dispatch still
-  name statuses, types and actions directly,
+- `src/agent/`, `src/mcp/` — routes and dispatch still name statuses,
+  types and actions directly,
+- `src/daemon/` — reads the pack since TE-0391, the same pattern
+  `src/cli/pack.ts` set: `src/daemon/pack.ts` derives statuses off
+  kernel phases and flags, type tests off the declared flags, relation
+  fields off relation properties, action ids off the transitions that
+  carry them, and wire words that share a pack spelling ride object
+  keys. The guard scans `src/daemon/`; only `api/opsapi.ts` keeps an
+  `ALLOW` entry until K9,
 - `src/cli/` — reads the pack since TE-0393: statuses come off their
   kernel phase or flag, action ids off the transition that lands on the
   status, relation fields off the relation's property and the

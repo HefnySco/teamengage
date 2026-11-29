@@ -6,6 +6,11 @@ import type { NotifyOn } from "../../core/model/workspace.js";
 import type { Job } from "../../core/ops/job.js";
 import { jobPlaybook } from "../../core/ops/job.js";
 import type { Playbook } from "../../core/ops/playbook.js";
+import { flagOf, loadPack } from "../../core/pack/index.js";
+import { STATUS_FLAGS } from "../../core/pack/schema.js";
+import { HOLD_STATUS, REVIEW_ACTION } from "../pack.js";
+
+const OPS_PACK = loadPack(undefined, "ops");
 
 /**
  * Decision-event alerts (GL-0327): `notify:` rules in workspace.yaml fire on
@@ -22,8 +27,8 @@ export function notifyKind(
 ): NotifyOn | undefined {
   if (ev.action === "ask" || ev.action === "peer_timeout") return "question";
   if (ev.action === "flag_drop") return "needs_human";
-  if (ev.action === "review" && meta?.ai_review?.needs_human) return "needs_human";
-  if (ev.to === "hold" && (meta?.attempts ?? 0) >= maxAttempts) return "max_attempts";
+  if (ev.action === REVIEW_ACTION && meta?.ai_review?.needs_human) return "needs_human";
+  if (ev.to === HOLD_STATUS && (meta?.attempts ?? 0) >= maxAttempts) return "max_attempts";
   return undefined;
 }
 
@@ -32,7 +37,8 @@ export function gateWait(
   job: Job,
   playbook: Playbook,
 ): { step: string; instruction?: string } | undefined {
-  if (job.status !== "waiting") return undefined;
+  // a job parked on an agent or gate step carries the ops pack's awaiting flag
+  if (flagOf(OPS_PACK, job.status) !== STATUS_FLAGS[1]) return undefined;
   const spec = jobPlaybook(job, playbook).steps[job.cursor];
   return spec?.kind === "gate"
     ? { step: spec.id, ...(spec.instruction ? { instruction: spec.instruction } : {}) }

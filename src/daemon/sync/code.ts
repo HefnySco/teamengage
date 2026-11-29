@@ -6,6 +6,7 @@ import { parseTargetRef } from "../../core/address/refs.js";
 import type { Claim } from "../../core/model/claim.js";
 import { repoForResource, worktreePath } from "../effects/effects.js";
 import type { WorkspaceRuntime } from "../server/context.js";
+import { isTerminal } from "../pack.js";
 import { mirrorNotMounted, repoMirrors } from "./mirror.js";
 
 /**
@@ -184,7 +185,7 @@ export async function syncCode(wsr: WorkspaceRuntime, opts: CodeSyncOpts = {}): 
   const open = (b: string) => {
     const id = itemOfBranch(b);
     const s = id ? statusOf(id) : undefined;
-    return s !== undefined && s !== "done" && s !== "dropped";
+    return s !== undefined && !isTerminal(s);
   };
   const out: CodeSyncReport[] = [];
 

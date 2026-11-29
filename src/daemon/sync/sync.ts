@@ -1,4 +1,4 @@
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import YAML from "yaml";
 import { writeFileAtomic } from "../store/atomic.js";
 import {
@@ -17,9 +17,12 @@ import { resourceRoots } from "../../core/config/config.js";
 import { ClaimRefusedError } from "../../core/model/errors.js";
 import type { Claim } from "../../core/model/claim.js";
 import type { WorkspaceRuntime } from "../server/context.js";
+import { leaseRelations, loadPack } from "../../core/pack/index.js";
 import { isLiveLockRecord, listLockFiles, lockOrderKey, parseLockText, type LockFileEntry, type TargetLock } from "../../core/ops/lock.js";
 import { OpsError } from "../../core/ops/job.js";
 import { hasRef, mirrorNotMounted, missingLocalRemotePath, repoMirrors } from "./mirror.js";
+
+const OPS_PACK = loadPack(undefined, "ops");
 
 /**
  * Plans-repo sync (SY-0001/2, RS-0004). TeamEngage pushes nothing on its own (principle
@@ -377,7 +380,7 @@ export function handoffLines(h: Handoff): string[] {
 
 /** TE-0346: `te status --held` — the count's expansion, one line per foreign claim. */
 export function heldDetailLines(
-  foreign: Array<Pick<Claim, "item" | "holder" | "machine" | "claimed_at"> & { conflicted?: boolean }>,
+  foreign: Array<Pick<Claim, keyof { item: 0; holder: 0; machine: 0; claimed_at: 0 }> & { conflicted?: boolean }>,
 ): string[] {
   return foreign.map(
     (c) =>
@@ -495,7 +498,9 @@ async function reconcileIn(
     // loser's record is marked conflicted — on its owning machine only
     // (SC-08); the other machine resolves the same winner when it pulls.
     const plansDir = wsr.ws.plansDir;
-    const locksDir = join(plansDir, "ops", "locks");
+    // the lease records dir comes off the ops pack's locks relation paths template
+    const locksRel = leaseRelations(OPS_PACK)[0];
+    const locksDir = join(plansDir, dirname(locksRel?.lease?.paths ?? "ops/locks/{target}.yaml"));
     const byTarget = new Map<string, LockFileEntry[]>();
     for (const e of listLockFiles(locksDir)) {
       const group = byTarget.get(e.lock.target) ?? [];

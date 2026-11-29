@@ -41,6 +41,37 @@ import {
   type Freshness,
 } from "../../core/observed/observed.js";
 import { loadPack, observedSpec, phaseOf } from "../../core/pack/index.js";
+import { KERNEL_PHASES } from "../../core/pack/schema.js";
+import {
+  AWAIT_STATUS,
+  CLAIMABLE_TYPES,
+  DEFAULT_TYPE,
+  DISCUSSION_TYPE,
+  DONE_STATUS,
+  DRAFT_STATUS,
+  DROPPED_STATUS,
+  FEATURE_TYPE,
+  HOLD_ACTION,
+  IDEA_TYPE,
+  PASSED_TEXT,
+  PROGRESS_STATUS,
+  PROMO_PENDING,
+  PROBLEM_TYPE,
+  READY_STATUS,
+  REVIEW_ACTION,
+  REVIEW_RECORD,
+  REVIEW_STATUS,
+  TOUCH_HOLD_MODE,
+  UNBLOCK_DONE,
+  UNBLOCK_EARLY,
+  isContainerType,
+  isProblemType,
+  isSourceType,
+  isTerminal,
+  type FeatureStatus,
+  type FindingState,
+  type UnblocksOn,
+} from "../pack.js";
 import { JobStore } from "../../core/ops/job.js";
 import { renderMermaid, type MermaidOpts } from "../../core/mermaid/mermaid.js";
 import {
@@ -590,7 +621,7 @@ export class WorkspaceOps {
       }
       const local = parsed.workspace ? undefined : this.index.get(parsed.id);
       const status = local?.meta.status ?? this.links?.statusOf(ref);
-      return status !== "done";
+      return status !== DONE_STATUS;
     });
   }
 
@@ -610,7 +641,7 @@ export class WorkspaceOps {
       // the same model produced (model id, or agent name as the fallback)
       const mine = session.model ?? session.agent;
       return [...this.index.items.values()]
-        .filter((i) => i.meta.status === "in_review" && !i.meta.archived)
+        .filter((i) => i.meta.status === REVIEW_STATUS && !i.meta.archived)
         .filter((i) => i.claim?.holder !== session.id) // never your own submission
         .filter((i) => {
           const submitter = i.meta.submitted_model ?? i.claim?.holder.split("@")[0];
@@ -638,12 +669,12 @@ export class WorkspaceOps {
             // sources: only ready ones with no live referrer — a draft is
             // not offered (the human's approve queues it) and a referenced
             // one is planned already; refs left only by dropped items count as free
-            ((i.meta.type === "idea" || i.meta.type === "discussion") &&
-              i.meta.status === "ready" &&
+            (isSourceType(i.meta.type) &&
+              i.meta.status === READY_STATUS &&
               (i.idea_refs ?? []).every(
-                (rid) => this.index.get(rid)?.meta.status === "dropped",
+                (rid) => this.index.get(rid)?.meta.status === DROPPED_STATUS,
               )) ||
-            (i.meta.status === "draft" && i.meta.authored_tier === "light" && !i.meta.vetted_by),
+            (i.meta.status === DRAFT_STATUS && i.meta.authored_tier === "light" && !i.meta.vetted_by),
         )
         .filter((i) => !d || i.meta.domains.includes(d))
         .slice(0, limit);
@@ -657,7 +688,7 @@ export class WorkspaceOps {
     const held = this.touchHeldIds();
     return this.index
       .readyItems()
-      .filter((i) => i.meta.type !== "epic" && i.meta.type !== "idea" && i.meta.type !== "discussion") // plans and sources — agents claim tasks
+      .filter((i) => !isContainerType(i.meta.type) && !isSourceType(i.meta.type)) // plans and sources — agents claim tasks
       .filter((i) => !d || i.meta.domains.includes(d))
       .filter(
         (i) => !targetsOverlap(i.meta.targets, claimedTargets, resourceRoots(this.wsr.ws)).overlap,
@@ -685,7 +716,7 @@ export class WorkspaceOps {
         keywords: defs[name]?.keywords ?? [],
         color: domainColor(name, defs[name]),
         count: items.filter((i) => !i.meta.archived).length,
-        open: items.filter((i) => !i.meta.archived && !["done", "dropped"].includes(i.meta.status))
+        open: items.filter((i) => !i.meta.archived && !isTerminal(i.meta.status))
           .length,
         archived: items.filter((i) => i.meta.archived).length,
       };
@@ -966,7 +997,7 @@ export class WorkspaceOps {
 
   item(id: string): IndexedItem {
     const it = this.index.get(id);
-    if (!it) throw new NotFoundError(`item ${id} not found`).withNext('query {status:"ready"}');
+    if (!it) throw new NotFoundError(`item ${id} not found`).withNext(`query {status:"${READY_STATUS}"}`);
     return it;
   }
 
@@ -995,12 +1026,12 @@ export class WorkspaceOps {
         archived: Boolean(dep?.meta.archived),
         /** satisfied only because review_unblocks: its work may still be rejected */
         pending:
-          dep?.meta.status === "in_review" &&
-          depSatisfied("in_review", this.wsr.ws.config.review_unblocks, dep.meta.unblocks_on),
+          dep?.meta.status === REVIEW_STATUS &&
+          depSatisfied(REVIEW_STATUS, this.wsr.ws.config.review_unblocks, dep.meta.unblocks_on),
         /** a key task: dependents wait for its acceptance */
         key:
-          (dep?.meta.unblocks_on ?? (this.wsr.ws.config.review_unblocks ? "review" : "done")) ===
-          "done",
+          (dep?.meta.unblocks_on ?? (this.wsr.ws.config.review_unblocks ? UNBLOCK_EARLY : UNBLOCK_DONE)) ===
+          UNBLOCK_DONE,
         outcome: dep ? lastLine(sectionBody(dep, "Log"), "log") : "",
         evidence: dep ? lastLine(sectionBody(dep, "Evidence"), "evidence") : "",
         /** provides: lines from all of the dep's ## Evidence (GL-0325) */
@@ -1058,7 +1089,7 @@ export class WorkspaceOps {
       // a relates source gives its distilled text — summary, key points and
       // the decisions it reached — not only id + status
       const digest =
-        dep && (dep.meta.type === "idea" || dep.meta.type === "discussion")
+        dep && isSourceType(dep.meta.type)
           ? capInherited(
               ["Summary", "Key points", "Decisions reached"]
                 .map((h) => sectionBody(dep, h).trim())
@@ -1129,7 +1160,7 @@ export class WorkspaceOps {
     // evidence and the review verdict are record streams — the view shows
     // who wrote each line and on what basis (TE-0387 / K4)
     const submission =
-      it.meta.status === "in_review" || (it.meta.attempts ?? 0) > 0
+      it.meta.status === REVIEW_STATUS || (it.meta.attempts ?? 0) > 0
         ? {
             evidence: recordView("evidence", sectionBody(it, "Evidence").trim(), id),
             for_human: sectionBody(it, "For the human").trim(),
@@ -1137,7 +1168,7 @@ export class WorkspaceOps {
             latest_review:
               lastReview < 0
                 ? ""
-                : recordView("review", reviewLines.slice(lastReview).join("\n"), id),
+                : recordView(REVIEW_RECORD, reviewLines.slice(lastReview).join("\n"), id),
           }
         : undefined;
     const listed = new Set(decisions.map((d) => d.meta.id));
@@ -1164,14 +1195,14 @@ export class WorkspaceOps {
       if (d.meta.id === it.meta.id) continue;
       const overlapping = touchesOverlap(myTouches, await this.touchesOf(d)).length > 0;
       if (!overlapping) continue;
-      if (d.meta.status === "done") {
+      if (d.meta.status === DONE_STATUS) {
         histAll.push(historyRow(d));
         continue;
       }
       if (
-        d.meta.status !== "dropped" &&
+        d.meta.status !== DROPPED_STATUS &&
         !d.meta.archived &&
-        (d.meta.type === "bug" || d.meta.domains.includes("bug"))
+        isProblemItem(d.meta)
       ) {
         open_bugs.push({ id: d.meta.id, title: d.meta.title, status: d.meta.status });
       }
@@ -1231,7 +1262,7 @@ export class WorkspaceOps {
       overlap: await this.touchOverlaps(id),
       // TE-0285: the item's message record — the Tell box lists them
       messages: await this.store.mailStore.list(id),
-      ...(it.meta.type === "feature" ? { feature: await this.featureView(it) } : {}),
+      ...(it.meta.type === FEATURE_TYPE ? { feature: await this.featureView(it) } : {}),
       // TE-0278: the human's action buttons on this item — the web bar draws
       // them; the answer comes from the kernel, not from page code
       actions: this.actions(id, "human"),
@@ -1269,10 +1300,10 @@ export class WorkspaceOps {
    * incomplete work or an open problem, `planned` is everything else — no
    * second status model.
    */
-  async featureStatus(it: IndexedItem): Promise<"planned" | "in_progress" | "done"> {
+  async featureStatus(it: IndexedItem): Promise<FeatureStatus> {
     const q = featureQuality(it, this.index.items);
-    if (q.completion === "complete" && q.correctness === "clean") return "done";
-    if (q.completion === "incomplete" || q.completion === "complete") return "in_progress";
+    if (q.completion === "complete" && q.correctness === "clean") return DONE_STATUS as FeatureStatus;
+    if (q.completion === "incomplete" || q.completion === "complete") return PROGRESS_STATUS as FeatureStatus;
     return "planned";
   }
 
@@ -1307,7 +1338,7 @@ export class WorkspaceOps {
           return undefined;
         }
       })
-      .filter((d): d is IndexedItem => d?.meta.type === "idea" || d?.meta.type === "discussion")
+      .filter((d): d is IndexedItem => isSourceType(d?.meta.type))
       .map((d) => ({ id: d.meta.id, title: d.meta.title, idea_state: d.idea_state }));
     return {
       status: await this.featureStatus(it),
@@ -1321,7 +1352,7 @@ export class WorkspaceOps {
 
   /** Feature id → derived status, for the items list. */
   async featureStatusMap(): Promise<Map<string, string>> {
-    const feats = [...this.index.items.values()].filter((i) => i.meta.type === "feature");
+    const feats = [...this.index.items.values()].filter((i) => i.meta.type === FEATURE_TYPE);
     const out = new Map<string, string>();
     for (const f of feats) out.set(f.meta.id, await this.featureStatus(f));
     return out;
@@ -1337,15 +1368,15 @@ export class WorkspaceOps {
    * runtime command runs. Archived items stay hidden like in every list.
    */
   async vision() {
-    const finished = (s: Status) => s === "done" || s === "dropped";
+    const finished = (s: Status) => isTerminal(s);
     // approved work not parked and not finished — an agent can pick it up
     const active = (it: IndexedItem) =>
-      it.meta.status === "ready" ||
-      it.meta.status === "in_progress" ||
-      it.meta.status === "in_review" ||
-      it.meta.status === "waiting";
+      it.meta.status === READY_STATUS ||
+      it.meta.status === PROGRESS_STATUS ||
+      it.meta.status === REVIEW_STATUS ||
+      it.meta.status === AWAIT_STATUS;
     // types an agent can hold a claim on — epics are plans, the rest are records
-    const workTypes = new Set(["task", "bug", "wish", "spike", "review"]);
+    const workTypes = CLAIMABLE_TYPES;
 
     const items = [...this.index.items.values()]
       .filter((it) => !it.meta.archived)
@@ -1362,7 +1393,7 @@ export class WorkspaceOps {
 
     const features = [];
     for (const f of items) {
-      if (f.meta.type !== "feature" || f.meta.status === "dropped") continue;
+      if (f.meta.type !== FEATURE_TYPE || f.meta.status === DROPPED_STATUS) continue;
       const quality = featureQuality(f, this.index.items);
       features.push({
         id: f.meta.id,
@@ -1374,11 +1405,11 @@ export class WorkspaceOps {
     }
     for (const it of items) {
       const m = it.meta;
-      if (m.type === "epic" && !m.feature && active(it)) gap("plan_no_feature", it);
+      if (isContainerType(m.type) && !m.feature && active(it)) gap("plan_no_feature", it);
       if (isProblemItem(m) && !finished(m.status) && !m.parent && !(m.found_by ?? []).length)
         gap("problem_unlinked", it);
       if (workTypes.has(m.type) && active(it) && !m.parent) gap("work_no_parent", it);
-      if (m.status === "done") {
+      if (m.status === DONE_STATUS) {
         const open = m.depends_on.filter((ref) => {
           let status: Status | undefined;
           try {
@@ -1440,7 +1471,7 @@ export class WorkspaceOps {
     const query: HistoryQuery = { ...q, path: normPath(q.path) };
     const rows: HistoryRow[] = [];
     for (const it of this.index.items.values()) {
-      if (it.meta.status !== "done") continue;
+      if (it.meta.status !== DONE_STATUS) continue;
       let hit = (await this.touchesOf(it)).some((t) => touchMatches(t, query));
       if (!hit) {
         for (const c of evidenceCommits(it)) {
@@ -1473,7 +1504,7 @@ export class WorkspaceOps {
       it.meta.title,
       ...it.sections
         .filter((s) =>
-          it.meta.type === "discussion"
+          it.meta.type === DISCUSSION_TYPE
             ? true
             : /^(summary|notes|for the human|walkthrough|evidence|review|simple)$/i.test(s.heading),
         )
@@ -1526,7 +1557,7 @@ export class WorkspaceOps {
    */
   discussionTranscript(id: string, page = 1) {
     const it = this.item(id.toUpperCase());
-    if (it.meta.type !== "discussion") {
+    if (it.meta.type !== DISCUSSION_TYPE) {
       throw new ValidationError(
         `brief more=transcript: ${id} is a ${it.meta.type}, not a discussion`,
       );
@@ -1578,7 +1609,7 @@ export class WorkspaceOps {
       // TE-0158: `in: transcript` searches only the raw transcripts —
       // a word that lives only there is found here, not in the default corpus
       for (const it of this.index.items.values()) {
-        if (it.meta.type !== "discussion") continue;
+        if (it.meta.type !== DISCUSSION_TYPE) continue;
         const file = this.transcriptFileOf(it);
         if (!file) continue;
         docs.push({
@@ -1595,9 +1626,9 @@ export class WorkspaceOps {
     for (const it of this.index.items.values()) {
       // discussions enter the corpus at any status — the distilled layer is
       // what makes a saved chat findable again (TE-0158)
-      if (it.meta.type === "discussion") {
+      if (it.meta.type === DISCUSSION_TYPE) {
         docs.push({
-          kind: "discussion",
+          kind: DISCUSSION_TYPE as SearchDoc["kind"],
           id: it.meta.id,
           title: it.meta.title,
           domains: it.meta.domains,
@@ -1606,7 +1637,7 @@ export class WorkspaceOps {
         });
         continue;
       }
-      if (it.meta.status !== "done" && it.meta.status !== "dropped") continue;
+      if (!isTerminal(it.meta.status)) continue;
       docs.push({
         kind: "item",
         id: it.meta.id,
@@ -1909,7 +1940,7 @@ export class WorkspaceOps {
       actor: actor === "human" ? "human" : actor.id,
     };
     const at = result.commit ? ` @${result.commit.slice(0, 10)}` : "";
-    const line = `- verified: ${result.check} — ${result.passed ? "passed" : "not passed"} (exit ${result.exit_code})${at}`;
+    const line = `- verified: ${result.check} — ${result.passed ? PASSED_TEXT : `not ${PASSED_TEXT}`} (exit ${result.exit_code})${at}`;
     await this.store.recordVerify(it.meta.id, result, line, this.actorFor(actor));
     return result;
   }
@@ -1925,9 +1956,8 @@ export class WorkspaceOps {
     const out: { id: string; paths: string[] }[] = [];
     for (const other of this.index.items.values()) {
       if (other.meta.id === id || other.meta.archived) continue;
-      if (other.meta.type === "epic" || other.meta.type === "idea" || other.meta.type === "discussion")
-        continue;
-      if (other.meta.status !== "ready" && other.meta.status !== "in_progress") continue;
+      if (isContainerType(other.meta.type) || isSourceType(other.meta.type)) continue;
+      if (other.meta.status !== READY_STATUS && other.meta.status !== PROGRESS_STATUS) continue;
       const paths = touchesOverlap(mine, await this.touchesOf(other));
       if (paths.length) out.push({ id: other.meta.id, paths });
     }
@@ -1965,18 +1995,17 @@ export class WorkspaceOps {
    */
   touchHeldIds(): Map<string, { id: string; paths: string[] }> {
     const held = new Map<string, { id: string; paths: string[] }>();
-    if (this.wsr.ws.config.touch_overlap !== "hold") return held;
+    if (this.wsr.ws.config.touch_overlap !== TOUCH_HOLD_MODE) return held;
     const holders: { id: string; touches: Touch[] }[] = [];
     for (const c of this.index.claims.values()) {
       const it = this.index.items.get(c.item);
-      if (!it || phaseOf(PACK, it.meta.status) !== "in_progress") continue;
+      if (!it || phaseOf(PACK, it.meta.status) !== KERNEL_PHASES[2]) continue;
       const touches = this.touchesOfSync(it);
       if (touches.length) holders.push({ id: c.item, touches });
     }
     if (!holders.length) return held;
     for (const i of this.index.readyItems()) {
-      if (i.meta.type === "epic" || i.meta.type === "idea" || i.meta.type === "discussion")
-        continue;
+      if (isContainerType(i.meta.type) || isSourceType(i.meta.type)) continue;
       const mine = this.touchesOfSync(i);
       if (!mine.length) continue;
       for (const h of holders) {
@@ -1997,20 +2026,20 @@ export class WorkspaceOps {
    * it reads is the committed one. The human's humanClaim never runs it.
    */
   private async touchHoldGuard(it: IndexedItem): Promise<void> {
-    if (this.wsr.ws.config.touch_overlap !== "hold") return;
+    if (this.wsr.ws.config.touch_overlap !== TOUCH_HOLD_MODE) return;
     const mine = await this.touchesOf(it);
     if (!mine.length) return;
     for (const c of this.index.claims.values()) {
       if (c.item === it.meta.id) continue;
       const other = this.index.items.get(c.item);
-      if (!other || phaseOf(PACK, other.meta.status) !== "in_progress") continue;
+      if (!other || phaseOf(PACK, other.meta.status) !== KERNEL_PHASES[2]) continue;
       const paths = touchesOverlap(mine, await this.touchesOf(other));
       if (paths.length) {
         throw new ClaimRefusedError(
           `touch_overlap hold: ${c.item} is in progress — its claim by ${c.holder} on ${c.machine} holds ${paths.join(", ")} — frees when ${c.item} leaves in progress`,
           c.holder,
           c.machine,
-        ).withNext('query {status:"ready"}');
+        ).withNext(`query {status:"${READY_STATUS}"}`);
       }
     }
   }
@@ -2020,10 +2049,9 @@ export class WorkspaceOps {
     const open = [...this.index.items.values()].filter(
       (i) =>
         !i.meta.archived &&
-        i.meta.type !== "epic" &&
-        i.meta.type !== "idea" &&
-        i.meta.type !== "discussion" &&
-        (i.meta.status === "ready" || i.meta.status === "in_progress"),
+        !isContainerType(i.meta.type) &&
+        !isSourceType(i.meta.type) &&
+        (i.meta.status === READY_STATUS || i.meta.status === PROGRESS_STATUS),
     );
     const touches = new Map<string, Touch[]>();
     for (const i of open) touches.set(i.meta.id, await this.touchesOf(i));
@@ -2098,7 +2126,7 @@ export class WorkspaceOps {
       .filter((c) => {
         if (!this.claimDead(c)) return false;
         const st = this.index.items.get(c.item)?.meta.status;
-        return st !== undefined && st !== "done" && st !== "dropped";
+        return st !== undefined && !isTerminal(st);
       })
       .map((c) => ({
         severity: "warning" as const,
@@ -2230,17 +2258,17 @@ export class WorkspaceOps {
     const taker = { kind: "agent" as const, machine: session.machine };
     const holder = this.holderState(mine.holder);
     const takeover =
-      (it.meta.status === "in_review" &&
+      (it.meta.status === REVIEW_STATUS &&
         it.meta.ai_review?.verdict === "issues" &&
         !it.meta.ai_review.needs_human &&
         mayTakeClaim(taker, mine, holder, { flagged: true })) ||
-      (it.meta.status === "in_progress" && mayTakeClaim(taker, mine, holder));
+      (it.meta.status === PROGRESS_STATUS && mayTakeClaim(taker, mine, holder));
     if (!takeover) {
       throw new ClaimRefusedError(
         `already claimed by ${mine.holder} on ${mine.machine} — release on ${mine.machine} or by the human here`,
         mine.holder,
         mine.machine,
-      ).withNext('query {status:"ready"}');
+      ).withNext(`query {status:"${READY_STATUS}"}`);
     }
   }
 
@@ -2253,10 +2281,10 @@ export class WorkspaceOps {
    */
   private claimMode(it: IndexedItem): Mode | undefined {
     const status = it.meta.status;
-    if (status === "ready") return "work";
-    if (status === "in_progress") return "takeover";
+    if (status === READY_STATUS) return "work";
+    if (status === PROGRESS_STATUS) return "takeover";
     if (
-      status === "in_review" &&
+      status === REVIEW_STATUS &&
       it.meta.ai_review?.verdict === "issues" &&
       !it.meta.ai_review.needs_human
     ) {
@@ -2340,7 +2368,7 @@ export class WorkspaceOps {
     const { actor, ctx } = this.claimAdmissionView(it, session);
     const a = admit(this.claimRunItem(it), actor, mode, ctx);
     if (!a.ok) {
-      throw new ClaimRefusedError(a.reasons.join("; ")).withNext('query {status:"ready"}');
+      throw new ClaimRefusedError(a.reasons.join("; ")).withNext(`query {status:"${READY_STATUS}"}`);
     }
   }
 
@@ -2356,17 +2384,17 @@ export class WorkspaceOps {
     warn?: string;
   }> {
     let it = this.item(id);
-    if (it.meta.type === "epic") {
+    if (isContainerType(it.meta.type)) {
       throw new ClaimRefusedError("epics are plans — claim their tasks").withNext(
-        'query {status:"ready"}',
+        `query {status:"${READY_STATUS}"}`,
       );
     }
-    if (it.meta.type === "idea") {
+    if (it.meta.type === IDEA_TYPE) {
       throw new ClaimRefusedError("ideas are sources — plan from them").withNext(
         "propose — tasks naming the idea in relates",
       );
     }
-    if (it.meta.type === "discussion") {
+    if (it.meta.type === DISCUSSION_TYPE) {
       throw new ClaimRefusedError(
         "discussions are never claimed — a saved chat is a source; plan from it",
       ).withNext("propose — tasks naming the discussion in relates");
@@ -2461,7 +2489,7 @@ export class WorkspaceOps {
     const windowMs = parseDuration(this.wsr.ws.config.live_claim_window);
     return [...this.index.claims.values()].filter(
       (c) =>
-        this.index.items.get(c.item)?.meta.status === "in_progress" &&
+        this.index.items.get(c.item)?.meta.status === PROGRESS_STATUS &&
         this.sessions.claimIsLiveCapacity(c, machine, windowMs, now),
     );
   }
@@ -2501,14 +2529,14 @@ export class WorkspaceOps {
             c.holder,
             c.machine,
             o.via?.[0],
-          ).withNext('query {status:"ready"}');
+          ).withNext(`query {status:"${READY_STATUS}"}`);
         }
       }
       // TE-0273 / B6: a live claim on the named resource leaves no free slot
       const admission = this.index.resourceAdmission(meta, except_item);
       if (!admission.ok) {
         throw new ClaimRefusedError(admission.reason ?? "resource at capacity").withNext(
-          'query {status:"ready"}',
+          `query {status:"${READY_STATUS}"}`,
         );
       }
     };
@@ -2868,7 +2896,7 @@ export class WorkspaceOps {
     const moved: string[] = [];
     for (const it of this.index.items.values()) {
       const q = it.meta.question;
-      if (!q || q.to !== "peer" || it.meta.status !== "in_progress") continue;
+      if (!q || q.to !== "peer" || it.meta.status !== PROGRESS_STATUS) continue;
       if (now.getTime() - new Date(q.asked_at).getTime() < after) continue;
       await this.store.perform(
         it.meta.id,
@@ -2885,7 +2913,7 @@ export class WorkspaceOps {
   peerQuestionsFor(session?: Session): IndexedItem[] {
     return [...this.index.items.values()].filter((i) => {
       const q = i.meta.question;
-      if (!q || q.to !== "peer" || i.meta.status !== "in_progress") return false;
+      if (!q || q.to !== "peer" || i.meta.status !== PROGRESS_STATUS) return false;
       if (session && q.asked_by === session.id) return false;
       return tierRank(session?.tier ?? "standard") >= tierRank(q.peer_tier ?? "standard");
     });
@@ -2908,7 +2936,7 @@ export class WorkspaceOps {
       /** one-release compat (TE-0178): folds into summary */
       how?: string;
       cost?: SubmitCost;
-      finding_states?: Array<{ finding: number; state: "done" | "skipped"; reason?: string }>;
+      finding_states?: Array<{ finding: number; state: FindingState; reason?: string }>;
       provides?: string[];
       /** TE-0183: files outside Touches the commit carries — at most
        * extra_touches_max (default 2), each judged by the human at
@@ -3147,7 +3175,7 @@ export class WorkspaceOps {
         id,
         it.meta.version,
         this.actorFor(session),
-        { type: "review", verdict, note, summary, needs_human: needsHuman, report, findings, ask_human: askHuman, ...(usage ? { protocol: usage } : {}) },
+        { type: REVIEW_ACTION, verdict, note, summary, needs_human: needsHuman, report, findings, ask_human: askHuman, ...(usage ? { protocol: usage } : {}) },
         {
           ...(verdict === "issues"
             ? { priorBounces: () => this.aiBouncesSinceHumanTouch(id) }
@@ -3161,7 +3189,7 @@ export class WorkspaceOps {
     }
     // an issues verdict that freed the claim (dead or outgrown holder,
     // attempts exhausted) cleans the work up but keeps the branch
-    if (claim && r.meta.status !== "in_review" && r.meta.status !== "in_progress") {
+    if (claim && r.meta.status !== REVIEW_STATUS && r.meta.status !== PROGRESS_STATUS) {
       await cleanupWork(this.wsr.ws, id, claim, { keepBranches: true, home: this.home });
     }
     return { ...r, warnings };
@@ -3195,10 +3223,10 @@ export class WorkspaceOps {
     const claim = it.claim;
     const r = await this.humanPerform(
       id,
-      { type: "review", verdict: "issues", note },
+      { type: REVIEW_ACTION, verdict: "issues", note },
       { holderAway: () => this.holderAway(this.item(id)) },
     );
-    if (claim && r.meta.status !== "in_review" && r.meta.status !== "in_progress") {
+    if (claim && r.meta.status !== REVIEW_STATUS && r.meta.status !== PROGRESS_STATUS) {
       await cleanupWork(this.wsr.ws, id, claim, { keepBranches: true, home: this.home });
     }
     return r;
@@ -3283,7 +3311,7 @@ export class WorkspaceOps {
       note,
     });
     // a feature is a delivery record — the human approves it (DESIGN §15)
-    if (verdict === "ok" && this.wsr.ws.config.autonomy === "solo" && it.meta.type !== "feature") {
+    if (verdict === "ok" && this.wsr.ws.config.autonomy === "solo" && it.meta.type !== FEATURE_TYPE) {
       await this.store.perform(id, r.meta.version, this.daemonActor(), { type: "approve_plan" });
       await this.store.annotate(id, {
         heading: "Log",
@@ -3318,9 +3346,9 @@ export class WorkspaceOps {
       if (e.item !== id) continue;
       // a review event by the human (the send-back button) is a human
       // touch — the AI send-back count starts over
-      if (e.action === "review" && e.actor === "human") break;
+      if (e.action === REVIEW_ACTION && e.actor === "human") break;
       // legacy bounce events and unified issues-reviews both count
-      if (e.action === "bounce" || (e.action === "review" && (e.note ?? "").startsWith("issues"))) {
+      if (e.action === "bounce" || (e.action === REVIEW_ACTION && (e.note ?? "").startsWith("issues"))) {
         bounces++;
         continue;
       }
@@ -3329,7 +3357,7 @@ export class WorkspaceOps {
       if (
         e.action === "submit" ||
         e.action === "log" ||
-        e.action === "review" ||
+        e.action === REVIEW_ACTION ||
         e.action === "ask" ||
         e.action === "withdraw"
       ) {
@@ -3575,7 +3603,7 @@ export class WorkspaceOps {
 
     const keep = (m: ItemMetrics): boolean => {
       switch (q.field) {
-        case "done":
+        case DONE_STATUS:
           return m.done > 0;
         case "bounces":
           return m.bounces > 0;
@@ -3643,7 +3671,7 @@ export class WorkspaceOps {
   async rollback(id: string, force = false) {
     const it = this.item(id);
     // a stale snapshot must not silently revert live state long after the fact
-    if (it.meta.status === "done" && !force) {
+    if (it.meta.status === DONE_STATUS && !force) {
       throw new TeError(
         "INVALID_TRANSITION",
         `${id} is done — rollback refused (use --force to override)`,
@@ -3697,7 +3725,7 @@ export class WorkspaceOps {
       // TE-0180: a discussion infers too — a saved chat with no #tag is
       // invisible to domain filters and search. The refusal below still
       // covers tasks only: an unmatched chat stays untagged, never refused.
-      if (!domains.length && d.type !== "idea") {
+      if (!domains.length && d.type !== IDEA_TYPE) {
         domains = rankDomains(
           {
             strong: [d.title, ...(d.touches ?? [])].join("\n"),
@@ -3709,9 +3737,9 @@ export class WorkspaceOps {
           defs,
         );
       }
-      const isFix = d.type === "bug" || FIX_WORDS.test(`${d.title}\n${d.summary ?? ""}`);
-      if (isFix && !domains.includes("bug")) domains = [...domains, "bug"];
-      if (!domains.length && d.type !== "idea" && d.type !== "discussion") {
+      const isFix = isProblemType(d.type) || FIX_WORDS.test(`${d.title}\n${d.summary ?? ""}`);
+      if (isFix && !domains.some(isProblemType)) domains = [...domains, PROBLEM_TYPE];
+      if (!domains.length && !isSourceType(d.type)) {
         throw new ValidationError(
           `propose item ${i} '${d.title}': no domain given and none inferred — a task needs at least one domain`,
         ).withNext('propose — pass domains: ["<domain>"]');
@@ -3752,7 +3780,7 @@ export class WorkspaceOps {
       // refused by the store with its own error.
       if (
         this.wsr.ws.config.mode === "overlay" &&
-        !["idea", "discussion", "feature"].includes(d.type ?? "task")
+        !(isSourceType(d.type ?? DEFAULT_TYPE) || (d.type ?? DEFAULT_TYPE) === FEATURE_TYPE)
       ) {
         const touches = parseTouches(`touches: ${(d.touches ?? []).join("; ")}`);
         for (const fault of checkFaults(d.checks ?? [], touches)) {
@@ -3821,7 +3849,7 @@ export class WorkspaceOps {
     const r = await this.store.createItems(
       // `type` after the spread: a caller may send the key with undefined
       // (the REST route does), which would otherwise erase the default
-      enriched.map((d) => ({ ...d, type: d.type ?? "task" })),
+      enriched.map((d) => ({ ...d, type: d.type ?? DEFAULT_TYPE })),
       this.actorFor(actor),
     );
     // autonomy: solo — an agent's follow-up/fix of known work needs no
@@ -3832,7 +3860,7 @@ export class WorkspaceOps {
       const knownRef = (ref: string) => {
         try {
           const dep = this.index.items.get(parseItemRef(ref).id);
-          return dep !== undefined && dep.meta.status !== "dropped";
+          return dep !== undefined && dep.meta.status !== DROPPED_STATUS;
         } catch {
           return false;
         }
@@ -3841,16 +3869,15 @@ export class WorkspaceOps {
         const it = this.index.items.get(id);
         if (
           !it ||
-          it.meta.type === "epic" ||
-          it.meta.type === "idea" ||
-          it.meta.type === "discussion" ||
-          it.meta.type === "feature"
+          isContainerType(it.meta.type) ||
+          isSourceType(it.meta.type) ||
+          it.meta.type === FEATURE_TYPE
         )
           continue;
         if (it.meta.authored_tier === "light") continue; // a stronger session vets it first
         // TE-0199: a bug named in found_by of known work is a follow-up too —
         // found_by stays reference-only (no ordering, no dep gate)
-        const isBug = it.meta.type === "bug" || it.meta.domains.includes("bug");
+        const isBug = isProblemItem(it.meta);
         const foundBy = it.meta.found_by ?? [];
         const followUp =
           (it.meta.depends_on.length > 0 && it.meta.depends_on.every(knownRef)) ||
@@ -3969,11 +3996,11 @@ export class WorkspaceOps {
     const rv = m.ai_review;
     if (
       this.wsr.ws.config.autonomy !== "solo" ||
-      m.status !== "in_review" ||
+      m.status !== REVIEW_STATUS ||
       rv?.verdict !== "ok" ||
       rv.needs_human ||
       m.unverified_reason ||
-      m.unblocks_on === "done" ||
+      m.unblocks_on === UNBLOCK_DONE ||
       m.archived ||
       m.auto_accept_off ||
       (m.tier === "heavy" && rv.reviewer_tier === "light") ||
@@ -4003,11 +4030,11 @@ export class WorkspaceOps {
     const rv = m.ai_review;
     if (
       cfg.autonomy !== "solo" ||
-      m.status !== "in_review" ||
+      m.status !== REVIEW_STATUS ||
       rv?.verdict !== "ok" ||
       rv.needs_human ||
       m.unverified_reason ||
-      m.unblocks_on === "done" ||
+      m.unblocks_on === UNBLOCK_DONE ||
       m.archived ||
       m.auto_accept_off ||
       (m.tier === "heavy" && rv.reviewer_tier === "light") ||
@@ -4465,14 +4492,13 @@ export class WorkspaceOps {
   autoApproveAt(it: IndexedItem, rec: AdviceRecord | undefined): string | undefined {
     const m = it.meta;
     if (
-      m.status !== "draft" ||
+      m.status !== DRAFT_STATUS ||
       m.archived ||
-      m.unblocks_on === "done" ||
+      m.unblocks_on === UNBLOCK_DONE ||
       m.ai_review?.needs_human ||
-      m.type === "epic" ||
-      m.type === "idea" ||
-      m.type === "discussion" ||
-      m.type === "feature" ||
+      isContainerType(m.type) ||
+      isSourceType(m.type) ||
+      m.type === FEATURE_TYPE ||
       rec === undefined ||
       rec.action !== "approve_plan" ||
       rec.risk !== "low"
@@ -4535,7 +4561,7 @@ export class WorkspaceOps {
       .filter((it) => {
         const m = it.meta;
         if (m.archived || m.star_color || it.claim) return false;
-        if (m.status !== "done" && m.status !== "dropped") return false;
+        if (!isTerminal(m.status)) return false;
         const since = Date.parse(m.finished_at ?? m.updated ?? "");
         return !Number.isNaN(since) && since + ms <= now;
       })
@@ -4571,10 +4597,9 @@ export class WorkspaceOps {
       .filter((it) => {
         const m = it.meta;
         return (
-          m.type === "epic" &&
-          m.status !== "done" &&
-          m.status !== "dropped" &&
-          this.index.planState(m.id) === "done"
+          isContainerType(m.type) &&
+          !isTerminal(m.status) &&
+          this.index.planState(m.id) === DONE_STATUS
         );
       })
       .map((it) => it.meta.id);
@@ -4625,10 +4650,9 @@ export class WorkspaceOps {
       .filter((it) => {
         const m = it.meta;
         return (
-          (m.type === "idea" || m.type === "discussion") &&
-          m.status !== "done" &&
-          m.status !== "dropped" &&
-          it.idea_state === "done"
+          isSourceType(m.type) &&
+          !isTerminal(m.status) &&
+          it.idea_state === DONE_STATUS
         );
       })
       .map((it) => it.meta.id);
@@ -4642,7 +4666,7 @@ export class WorkspaceOps {
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
           const it = this.item(id);
-          if (it.meta.status === "done" || it.meta.status === "dropped") break;
+          if (isTerminal(it.meta.status)) break;
           await this.store.perform(id, it.meta.version, this.daemonActor(), {
             type: "source_auto_done",
           });
@@ -4680,7 +4704,7 @@ export class WorkspaceOps {
         if (c.actor !== "agent" || c.machine !== this.wsr.store.machine) return false;
         if (now - Date.parse(c.last_seen) <= ms) return false;
         const it = this.index.items.get(c.item);
-        if (it?.meta.status === "in_review") {
+        if (it?.meta.status === REVIEW_STATUS) {
           // the holder's key is its declared model — stored on the claim at
           // claim time so a dead session still tells; unknown model means
           // the claim is assumed the submitter's and stays
@@ -4692,7 +4716,7 @@ export class WorkspaceOps {
             holderModel !== (it.meta.submitted_model ?? c.holder.split("@")[0])
           );
         }
-        return it?.meta.status === "in_progress" || it?.meta.status === "waiting";
+        return it?.meta.status === PROGRESS_STATUS || it?.meta.status === AWAIT_STATUS;
       })
       .map((c) => c.item);
   }
@@ -4708,7 +4732,7 @@ export class WorkspaceOps {
         const ageMin = claim
           ? Math.max(0, Math.round((now - Date.parse(claim.last_seen)) / 60_000))
           : 0;
-        if (it.meta.status === "in_review") {
+        if (it.meta.status === REVIEW_STATUS) {
           // TE-0346: no pack row covers releasing a claim on an in-review
           // item — the sweep drops the claim file directly and never runs
           // cleanup_work: the item's paths may be the standing
@@ -4750,7 +4774,7 @@ export class WorkspaceOps {
     return [...this.index.claims.values()]
       .filter((c) => {
         const st = this.index.items.get(c.item)?.meta.status;
-        return st === "done" || st === "dropped";
+        return isTerminal(st);
       })
       .map((c) => c.item);
   }
@@ -4802,7 +4826,7 @@ export class WorkspaceOps {
     if (op === "approve" && body.plan) {
       const pid = body.plan.toUpperCase();
       const parts = (this.index.get(pid)?.children ?? []).filter(
-        (cid) => this.index.get(cid)?.meta.status === "draft",
+        (cid) => this.index.get(cid)?.meta.status === DRAFT_STATUS,
       );
       ids = ids.length ? parts.filter((id) => ids.includes(id)) : parts;
     }
@@ -4831,7 +4855,7 @@ export class WorkspaceOps {
         // a current record for this op hands its reason to reject and drop
         const current = rec && !stale && rec.action === adviceAction ? rec : undefined;
         if (op === "accept") {
-          if (m.status !== "in_review") {
+          if (m.status !== REVIEW_STATUS) {
             skipped.push({ id, reason: `not in_review (${m.status})` });
             continue;
           }
@@ -4855,7 +4879,7 @@ export class WorkspaceOps {
         } else if (op === "approve") {
           await this.approve(id);
         } else if (op === "archive") {
-          if (m.status !== "done" && m.status !== "dropped") {
+          if (!isTerminal(m.status)) {
             skipped.push({ id, reason: `not finished (${m.status})` });
             continue;
           }
@@ -4890,10 +4914,10 @@ export class WorkspaceOps {
     const r = await this.humanPerform(id, {
       type: "approve_plan",
     });
-    if (it.meta.type === "epic") {
+    if (isContainerType(it.meta.type)) {
       for (const cid of it.children) {
         const c = this.index.get(cid);
-        if (!c || c.meta.status !== "draft") continue;
+        if (!c || c.meta.status !== DRAFT_STATUS) continue;
         try {
           await this.humanPerform(cid, {
             type: "approve_plan",
@@ -5038,7 +5062,7 @@ export class WorkspaceOps {
   reviewCardDecisionIds(): Set<string> {
     const ids = new Set<string>();
     for (const it of this.index.items.values()) {
-      if (it.meta.type === "discussion") continue;
+      if (it.meta.type === DISCUSSION_TYPE) continue;
       const log = it.sections.find((s) => s.heading.toLowerCase() === "log");
       for (const l of log?.body.split("\n") ?? []) {
         const m = /picked ".*" → (D-\d+)/.exec(l);
@@ -5090,7 +5114,7 @@ export class WorkspaceOps {
   ): Promise<{ meta: unknown; merged: unknown[]; bounced?: string[] }> {
     const it = this.item(id);
     // refuse early — never merge work for an item that isn't in_review
-    if (it.meta.status !== "in_review") {
+    if (it.meta.status !== REVIEW_STATUS) {
       throw new InvalidTransitionError(
         `cannot accept from ${it.meta.status}`,
         it.meta.status,
@@ -5170,7 +5194,7 @@ export class WorkspaceOps {
     });
     // release: the transition deleted the claim — tear the worktree down
     // too. Branches stay, so the next claim resumes the same work.
-    if (claim && r.meta.status === "ready") {
+    if (claim && r.meta.status === READY_STATUS) {
       await cleanupWork(this.wsr.ws, id, claim, { keepBranches: true, home: this.home });
     }
     return r;
@@ -5202,9 +5226,9 @@ export class WorkspaceOps {
   /** Human: park a draft/ready item — agents can't see or claim it. */
   async hold(id: string, reason?: string) {
     return this.humanPerform(id, {
-      type: "hold",
+      type: HOLD_ACTION,
       reason,
-    });
+    } as Action);
   }
 
   /** Human: release a hold → ready. */
@@ -5496,7 +5520,7 @@ export class WorkspaceOps {
     const { ids, files } = await this.propose(
       [
         {
-          type: "discussion",
+          type: DISCUSSION_TYPE,
           title: a.title.trim(),
           project: a.project,
           summary: a.summary,
@@ -5572,7 +5596,7 @@ export class WorkspaceOps {
     a: { id: string; section: string; line: string; to: string; domain?: string },
   ) {
     const it = this.item(a.id.toUpperCase());
-    if (it.meta.type !== "discussion") {
+    if (it.meta.type !== DISCUSSION_TYPE) {
       throw new ValidationError(`promote: ${a.id} is a ${it.meta.type}, not a discussion`);
     }
     const section = a.section?.trim().toLowerCase();
@@ -5633,7 +5657,7 @@ export class WorkspaceOps {
       ...(domain ? { domain } : {}),
       by: who,
       at: now,
-      state: "pending",
+      state: PROMO_PENDING,
     };
     const short = line.length > 60 ? `${line.slice(0, 60)}…` : line;
     const target =
@@ -5664,7 +5688,7 @@ export class WorkspaceOps {
     const promos = (it.meta.promotions as Array<Record<string, unknown>> | undefined) ?? [];
     const promo = promos.find((p) => p.n === n);
     if (!promo) throw new NotFoundError(`${id}: no promotion #${n}`);
-    if (promo.state !== "pending") {
+    if (promo.state !== PROMO_PENDING) {
       throw new InvalidError(`${id}: promotion #${n} is ${String(promo.state)} — already settled`);
     }
     const now = this.clock.iso();
@@ -5744,7 +5768,7 @@ export class WorkspaceOps {
           it.meta.id,
           n,
           {
-            state: "pending",
+            state: PROMO_PENDING,
             action_line: `- promotion #${n} approval failed, back to pending (${now.slice(0, 16).replace("T", " ")})`,
           },
           this.actorFor("human"),
@@ -5779,7 +5803,7 @@ export class WorkspaceOps {
   /** Artifacts of an item; for an epic, of its descendants too (each with its item id). */
   async itemArtifacts(id: string) {
     const it = this.item(id);
-    const ids = new Set(it.meta.type === "epic" ? [id, ...this.index.descendants(id)] : [id]);
+    const ids = new Set(isContainerType(it.meta.type) ? [id, ...this.index.descendants(id)] : [id]);
     const out = [];
     for (const iid of ids) {
       const item = this.index.get(iid);
@@ -5792,7 +5816,7 @@ export class WorkspaceOps {
   async allArtifacts(filter: { domain?: string; project?: string } = {}) {
     const out = [];
     for (const it of this.index.items.values()) {
-      if (it.meta.type === "epic") continue;
+      if (isContainerType(it.meta.type)) continue;
       if (filter.project && it.meta.project !== filter.project) continue;
       for (const a of await this.artifactsOfItem(it)) {
         if (filter.domain && !a.domains.includes(filter.domain)) continue;
@@ -5925,7 +5949,7 @@ export class WorkspaceOps {
     if (actor !== "human" && actor.tier === "light") {
       throw new ForbiddenError(
         "rescope needs a standard- or heavy-tier session (planner), not light",
-      ).withNext('query {status:"ready"}');
+      ).withNext(`query {status:"${READY_STATUS}"}`);
     }
     if (!change.touches && !change.addAcceptance?.length) {
       throw new ValidationError("rescope: give touches and/or add_acceptance").withNext(
@@ -5974,7 +5998,7 @@ export class WorkspaceOps {
     if (actor !== "human" && actor.tier === "light") {
       throw new ForbiddenError(
         "edit needs a standard- or heavy-tier session (planner), not light",
-      ).withNext('query {status:"ready"}');
+      ).withNext(`query {status:"${READY_STATUS}"}`);
     }
     if (!change.reason?.trim()) {
       throw new ValidationError("edit needs a reason").withNext(`edit ${id} {reason, ...}`);
@@ -5987,7 +6011,7 @@ export class WorkspaceOps {
     if (change.parent) this.assertParent(id, change.parent);
     if (change.feature) {
       const it = this.item(id);
-      if (it.meta.type !== "epic") {
+      if (!isContainerType(it.meta.type)) {
         throw new ValidationError(
           `edit: only a plan (epic) names a feature — ${id} is a ${it.meta.type}`,
         );
@@ -6172,7 +6196,7 @@ export class WorkspaceOps {
     const type = here
       ? this.index.get(parsed.id)?.meta.type
       : this.links?.index(parsed.workspace!)?.get(parsed.id)?.meta.type;
-    if (type !== "feature") {
+    if (type !== FEATURE_TYPE) {
       throw new ValidationError(`feature '${feature}' does not name a feature item`);
     }
   }
@@ -6184,7 +6208,7 @@ export class WorkspaceOps {
   }
 
   /** Human: when may this item's dependents start — "done" (key task), "review", or default. */
-  async setUnblocksOn(id: string, on: "review" | "done" | "default") {
+  async setUnblocksOn(id: string, on: UnblocksOn | "default") {
     this.item(id);
     return this.store.setUnblocksOn(id, on === "default" ? undefined : on, this.actorFor("human"));
   }
@@ -6209,7 +6233,7 @@ export class WorkspaceOps {
   async setFeature(id: string, feature: string | undefined) {
     const it = this.item(id);
     if (feature !== undefined) {
-      if (it.meta.type !== "epic") {
+      if (!isContainerType(it.meta.type)) {
         throw new ValidationError(
           `feature: only a plan (epic) names a feature — ${id} is a ${it.meta.type}`,
         );

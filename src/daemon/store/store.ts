@@ -61,6 +61,21 @@ import {
 import { claimToYaml } from "../../core/claims/claims.js";
 import { transition, type Action, type Actor, type Effect } from "../../core/state/machine.js";
 import { initialStatusOf, typeSpec } from "../../core/pack/load.js";
+import {
+  DEFAULT_TYPE,
+  DISCUSSION_TYPE,
+  DRAFT_STATUS,
+  FEATURE_TYPE,
+  UNBLOCK_DONE,
+  UNBLOCK_EARLY,
+  DEPENDS_FIELD,
+  TOUCHES_FIELD,
+  isContainerType,
+  type MachineField,
+  type PromoState,
+  type SeqField,
+  type UnblocksOn,
+} from "../pack.js";
 import { PACK } from "../../core/model/item.js";
 import { DecisionMeta, type Check, type Event, type ItemMeta, type Question, type Status, VerifyFile, type VerifyResult } from "../../core/model/index.js";
 import type { Claim } from "../../core/model/claim.js";
@@ -84,7 +99,7 @@ export interface MutationSpec {
   run: (doc: { meta: ItemMeta; sections: { heading: string; body: string }[]; path: string }) => {
     meta: ItemMeta;
     logLines?: string[];
-    events?: Array<Omit<Event, "seq" | "machine">>;
+    events?: Array<Omit<Event, SeqField | MachineField>>;
     effects?: Effect[];
     writes?: Array<{ rel: string; content: string }>;
     deletes?: string[];
@@ -187,7 +202,7 @@ export class PlansStore {
   }
 
   /** Append one event outside a transition — for ops that write state directly (GL-0355). */
-  logEvent(e: Omit<Event, "seq" | "machine">): Promise<Event> {
+  logEvent(e: Omit<Event, SeqField | MachineField>): Promise<Event> {
     return this.events.append(e);
   }
 
@@ -620,27 +635,27 @@ export class PlansStore {
         // GL-0331: the feature field is a plan→feature edge — only an epic
         // names one, and the named item must be a feature; a feature is a
         // flat delivery grouping, so it may not sit inside a plan.
-        if (d.feature && d.type !== "epic") {
+        if (d.feature && !isContainerType(d.type)) {
           throw new ValidationError(`item ${at} '${d.title}': only a plan (epic) names a feature`);
         }
         if (d.feature) {
           const fid = parseItemRef(d.feature).id;
           const inBatch = ids.indexOf(fid);
-          const ft = inBatch >= 0 ? (drafts[inBatch].type ?? "task") : this.index.items.get(fid)?.meta.type;
-          if (ft !== "feature") {
+          const ft = inBatch >= 0 ? (drafts[inBatch].type ?? DEFAULT_TYPE) : this.index.items.get(fid)?.meta.type;
+          if (ft !== FEATURE_TYPE) {
             throw new ValidationError(`item ${at} '${d.title}': feature '${d.feature}' does not name a feature item`);
           }
         }
-        if (d.type === "feature" && d.parent) {
+        if (d.type === FEATURE_TYPE && d.parent) {
           throw new ValidationError(`item ${at} '${d.title}': a feature may not have a parent`);
         }
         // a feature is a delivery record (DESIGN §15): Summary + Simple say
         // what the customer gets — the work-order fields belong to the plans
         // that deliver it, so propose refuses them (older files keep loading)
-        if (d.type === "feature") {
+        if (d.type === FEATURE_TYPE) {
           const workOrder = [
-            d.depends_on?.length ? "depends_on" : "",
-            d.touches?.length ? "touches" : "",
+            d.depends_on?.length ? DEPENDS_FIELD : "",
+            d.touches?.length ? TOUCHES_FIELD : "",
             d.acceptance?.length ? "acceptance" : "",
             d.checks?.length ? "checks" : "",
           ].filter(Boolean);
@@ -714,7 +729,7 @@ export class PlansStore {
           body = `\n## Summary\n${d.summary ?? d.title}\n`;
           // a discussion's distilled layer lives in the item file here —
           // the overlay writes it to the DISC-*.md source instead
-          if (d.type === "discussion") {
+          if (d.type === DISCUSSION_TYPE) {
             for (const h of DISCUSSION_SECTIONS) body += `\n## ${h}\n${d.sections?.[h]?.trim() ?? ""}\n`;
           }
           if (d.acceptance?.length) {
@@ -1423,7 +1438,7 @@ export class PlansStore {
   }
 
   /** Set when an item's dependents may start (undefined = workspace default). */
-  setUnblocksOn(id: string, on: "review" | "done" | undefined, actor: Actor): Promise<{ unblocks_on?: string }> {
+  setUnblocksOn(id: string, on: UnblocksOn | undefined, actor: Actor): Promise<{ unblocks_on?: string }> {
     return this.enqueue(async () => {
       await this.assertReady();
       await this.plansRepoHealthy();
@@ -1433,8 +1448,8 @@ export class PlansStore {
       const now = this.clock.iso();
       const who = actor.kind === "human" ? "human" : actor.session;
       const what =
-        on === "done" ? "key task: dependents wait for acceptance"
-        : on === "review" ? "dependents may start once it is in review"
+        on === UNBLOCK_DONE ? "key task: dependents wait for acceptance"
+        : on === UNBLOCK_EARLY ? "dependents may start once it is in review"
         : "dependents follow the workspace default";
       await this.rewriteItem(
         id,
@@ -1905,7 +1920,7 @@ export class PlansStore {
       await this.plansRepoHealthy();
       const it = this.index.get(id);
       if (!it) throw new NotFoundError(`item ${id} not found`);
-      if (it.meta.type !== "discussion") {
+      if (it.meta.type !== DISCUSSION_TYPE) {
         throw new ValidationError(`captureTranscript: ${id} is a ${it.meta.type}, not a discussion`);
       }
       const now = this.clock.iso();
@@ -2010,7 +2025,7 @@ export class PlansStore {
   settlePromotion(
     id: string,
     n: number,
-    a: { state: "approved" | "rejected" | "pending"; action_line: string; commit_extra?: string[] },
+    a: { state: PromoState; action_line: string; commit_extra?: string[] },
     actor: Actor,
   ): Promise<ItemMeta> {
     return this.enqueue(async () => {
@@ -2077,7 +2092,7 @@ export class PlansStore {
       const who = actor.kind === "human" ? "human" : actor.session;
       const absItem = join(this.ws.plansDir, it.path);
       const doc = parseItemFile(await readFile(absItem, "utf8"), absItem);
-      if (doc.meta.status !== "draft") {
+      if (doc.meta.status !== DRAFT_STATUS) {
         throw new InvalidTransitionError(`rescope: ${id} is ${doc.meta.status} — only drafts can change scope`, doc.meta.status, "rescope");
       }
       if (this.ws.config.mode !== "overlay" || !doc.meta.source) {
@@ -2145,7 +2160,7 @@ export class PlansStore {
       if (!it) throw new NotFoundError(`item ${id} not found`);
       const absItem = join(this.ws.plansDir, it.path);
       const doc = parseItemFile(await readFile(absItem, "utf8"), absItem);
-      if (doc.meta.status !== "draft") {
+      if (doc.meta.status !== DRAFT_STATUS) {
         throw new InvalidTransitionError(`edit: ${id} is ${doc.meta.status} — only drafts can be edited`, doc.meta.status, "edit");
       }
       const now = this.clock.iso();
@@ -2240,7 +2255,7 @@ export class PlansStore {
         if (change.found_by) out = setFoundByLine(out, change.found_by);
         if (change.touches) {
           out = setTouches(out, change.touches);
-          what.push("touches");
+          what.push(TOUCHES_FIELD);
         }
         for (const [h, b] of bodyEdits) out = replaceSection(out, h, b);
         for (const h of clearSections) out = removeSection(out, h);

@@ -32,6 +32,7 @@ import {
   actorOfCommand,
   agentName,
   listDispatchCandidates,
+  REVIEW_MODE,
   parseDispatchFilter,
   pickNext,
   promptFor,
@@ -44,6 +45,15 @@ import {
   type RunState,
 } from "../../core/dispatch/selector.js";
 import type { Actor } from "../../core/model/actor.js";
+import {
+  AWAIT_STATUS,
+  DRAFT_STATUS,
+  PROGRESS_STATUS,
+  READY_STATUS,
+  REVIEW_STATUS,
+  STOPPED_TEXT,
+  isTerminal,
+} from "../pack.js";
 
 export interface RunningDispatch {
   id: string;
@@ -170,7 +180,7 @@ export interface DiscoverReport {
   skipped: DiscoverSkipped[];
 }
 
-const SCAN_MODES = new Set(["work", "fix", "resume", "review", "takeover", "mail"]);
+const SCAN_MODES = new Set(["work", "fix", "resume", REVIEW_MODE, "takeover", "mail"]);
 
 /**
  * TE-0219: read /proc for agent processes — a spawned child carries TE_ITEM,
@@ -580,7 +590,7 @@ export class Dispatcher {
       release &&
       it !== undefined &&
       it.claim != null &&
-      (it.meta.status === "in_progress" || it.meta.status === "waiting");
+      (it.meta.status === PROGRESS_STATUS || it.meta.status === AWAIT_STATUS);
     try {
       if (canRelease) await ops.release(id, "human");
     } finally {
@@ -596,7 +606,7 @@ export class Dispatcher {
       void cleanup.finally(() => this.persist());
       if (active.sessionId) this.sessions.disconnect(active.sessionId);
       this.emit("dispatch_stop", { id, pid: active.pid, release });
-      this.persistLever("dispatch_stop", release ? "stopped + claim released" : "stopped", id);
+      this.persistLever("dispatch_stop", release ? "stopped + claim released" : STOPPED_TEXT, id);
     }
   }
 
@@ -775,13 +785,13 @@ export class Dispatcher {
             this.home,
           ).index.get(entry.id);
           if (
-            entry.mode !== "review" &&
+            entry.mode !== REVIEW_MODE &&
             // TE-0289: a re-discovered mail child keeps TE_MODE=mail — its
             // exit is one-shot delivery, never a failed run
             entry.mode !== "mail" &&
             current &&
             (current.meta.attempts ?? 0) <= baseline &&
-            (current.meta.status === "ready" || current.meta.status === "in_progress")
+            (current.meta.status === READY_STATUS || current.meta.status === PROGRESS_STATUS)
           ) {
             this.triedVersions.set(entry.id, current.meta.version);
             this.recordItemFailure(entry.id, "discovered agent exited with no submission");
@@ -818,7 +828,7 @@ export class Dispatcher {
       if (indexed.meta.archived) continue;
       const dead = indexed.claim ? ops.claimDead(indexed.claim) : false;
       if (
-        indexed.meta.status === "in_progress" &&
+        indexed.meta.status === PROGRESS_STATUS &&
         indexed.claim &&
         this.sessions.claimIsLiveCapacity(indexed.claim, machine, windowMs, now)
       ) {
@@ -835,9 +845,8 @@ export class Dispatcher {
       }
       if (
         this.fixes.has(indexed.meta.id) &&
-        (indexed.meta.status === "done" ||
-          indexed.meta.status === "dropped" ||
-          indexed.meta.status === "draft")
+        (isTerminal(indexed.meta.status) ||
+          indexed.meta.status === DRAFT_STATUS)
       ) {
         this.fixes.delete(indexed.meta.id);
       }
@@ -910,7 +919,7 @@ export class Dispatcher {
     // queues a one-shot review pick instead.
     const pushedIds = new Set(
       items
-        .filter((i) => i.dispatch_push && (!i.claim || i.status === "in_review"))
+        .filter((i) => i.dispatch_push && (!i.claim || i.status === REVIEW_STATUS))
         .map((i) => i.id),
     );
     const matched: Array<MatchedCandidate & { blocked?: boolean; pushed?: boolean }> =
@@ -1075,7 +1084,7 @@ export class Dispatcher {
       if (
         !this.children.has(this.pendingClaim) ||
         pendingItem?.claim != null ||
-        pendingItem?.meta.status !== "ready"
+        pendingItem?.meta.status !== READY_STATUS
       ) {
         this.pendingClaim = undefined;
       }
@@ -1118,7 +1127,7 @@ export class Dispatcher {
       // TE-0386: the pick already carries the actor admission qualified —
       // the spawn is its command, whatever mode it is
       const cmdSpec = this.commandForActor(
-        pick.mode === "review" ? resolved.reviewers : resolved.coders,
+        pick.mode === REVIEW_MODE ? resolved.reviewers : resolved.coders,
         pick.actor,
       );
       if (!cmdSpec) break;
@@ -1559,7 +1568,7 @@ export class Dispatcher {
         continue;
       }
       // a reviewer never holds the claim — the submitter's claim stays as is
-      const isReview = p.mode === "review";
+      const isReview = p.mode === REVIEW_MODE;
       if (!isReview && it.claim && !ops.claimDead(it.claim)) {
         skip("claim_live");
         continue;
@@ -1628,7 +1637,7 @@ export class Dispatcher {
     startVersion: number,
     startAttempts: number,
   ): void {
-    const role: "coder" | "reviewer" = pick.mode === "review" ? "reviewer" : "coder";
+    const role: "coder" | "reviewer" = pick.mode === REVIEW_MODE ? "reviewer" : "coder";
     const startedAt = this.clock.iso();
     const activeEntry: ActiveChild = {
       id: pick.id,
@@ -1748,7 +1757,7 @@ export class Dispatcher {
     // TE-0277: a review push is one-shot like a work push — a reviewer never
     // claims, so the daemon consumes the flag as the session spawns. The
     // failed paths above already returned with the flag kept.
-    if (pick.mode === "review") this.clearReviewPush(pick.id);
+    if (pick.mode === REVIEW_MODE) this.clearReviewPush(pick.id);
 
     const finalizeExit = (errOrCode: Error | number | null) => {
       if (!this.children.has(pick.id)) return;
@@ -1778,13 +1787,13 @@ export class Dispatcher {
             // counts toward tier escalation.
             const endedInHandoff = (current?.meta.attempts ?? 0) > startAttempts;
             if (
-              pick.mode !== "review" &&
+              pick.mode !== REVIEW_MODE &&
               // TE-0289: a mail child is one-shot delivery — its clean exit
               // is the message answered, not a run that ended unsubmitted
               pick.mode !== "mail" &&
               current &&
               !endedInHandoff &&
-              (current.meta.status === "ready" || current.meta.status === "in_progress")
+              (current.meta.status === READY_STATUS || current.meta.status === PROGRESS_STATUS)
             ) {
               this.triedVersions.set(pick.id, current.meta.version);
               // TE-0208: a clean exit with no submission counts as a failed run

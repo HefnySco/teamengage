@@ -1,6 +1,7 @@
 import { watch, type FSWatcher } from "chokidar";
 import { basename } from "node:path";
 import { scanTaskTree, overlayReport, type OverlayFinding } from "../../core/files/source.js";
+import { WATCHER_READY } from "../pack.js";
 import type { PlansStore } from "../store/store.js";
 
 /**
@@ -44,7 +45,7 @@ export class OverlayTracker {
     });
     const kick = () => this.schedule();
     for (const ev of ["add", "change", "unlink", "unlinkDir"] as const) this.watcher.on(ev, kick);
-    await new Promise<void>((res) => this.watcher!.on("ready", () => res()));
+    await new Promise<void>((res) => this.watcher!.on(WATCHER_READY, () => res()));
   }
 
   /** Overlay findings from the last scan (inbox / `te validate`). */

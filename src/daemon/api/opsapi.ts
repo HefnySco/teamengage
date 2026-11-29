@@ -5,6 +5,7 @@ import YAML from "yaml";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { JobStore, jobPlaybook, type Job, type JobRepoState, type StepResult } from "../../core/ops/job.js";
 import { EventLog } from "../../core/events/log.js";
+import { UNBLOCK_DONE } from "../pack.js";
 import type { EventBus } from "./events.js";
 import type { Event } from "../../core/model/event.js";
 import { loadPlaybooks, Playbook, type LoadedPlaybook } from "../../core/ops/playbook.js";
@@ -267,7 +268,7 @@ export async function opsAddNote(
   const item = r.ids[0];
   linkNote(root, kind, id, ts, item);
   await ops.approve(item);
-  if (kind === "playbook") await ops.setUnblocksOn(item, "done");
+  if (kind === "playbook") await ops.setUnblocksOn(item, UNBLOCK_DONE);
   return { file, ts, item };
 }
 

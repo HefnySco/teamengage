@@ -17,6 +17,27 @@ import { decisionCard } from "../../../web/decision-card.js";
 import { ItemType } from "../../core/model/item.js";
 import { relationContextLines, contextEnvFor } from "../../core/pack/context.js";
 import { loadWorkspacePacks } from "../../core/pack/index.js";
+import {
+  DRAFT_STATUS,
+  FEATURE_TYPE,
+  FINDING_STATES,
+  HOLD_STATUS,
+  PROGRESS_STATUS,
+  PROMO_PENDING,
+  REVIEW_ACTION,
+  REVIEW_STATUS,
+  DEPENDS_FIELD,
+  FOUND_BY_FIELD,
+  RELATES_FIELD,
+  TOUCHES_FIELD,
+  UNBLOCK_DONE,
+  UNBLOCK_EARLY,
+  isSourceType,
+  isTerminal,
+  isContainerType,
+  type CardKind,
+  type UnblocksOn,
+} from "../pack.js";
 import type { GlossaryEntry } from "../../core/pack/schema.js";
 import type { Message } from "../store/mail.js";
 import type { ItemKind } from "../../core/mermaid/mermaid.js";
@@ -147,11 +168,11 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       const overlap = await ops.overlapMap();
       // derived feature statuses plus the TE-0254 quality roll-up — index-only
       // scans for the whole list, no check or runtime command runs
-      const hasFeatures = items.some((i) => i.meta.type === "feature");
+      const hasFeatures = items.some((i) => i.meta.type === FEATURE_TYPE);
       const featStatus = hasFeatures ? await ops.featureStatusMap() : new Map<string, string>();
       const featQuality = new Map(
         items
-          .filter((i) => i.meta.type === "feature")
+          .filter((i) => i.meta.type === FEATURE_TYPE)
           .map((i) => [i.meta.id, featureQuality(i, ops.index.items)]),
       );
       // GL-0345: the human's short lines ride the list so a row can show
@@ -192,17 +213,17 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         auto_accept_at: ops.autoAcceptAt(i),
         auto_accept_rule: ops.autoAcceptRuleLabel(i),
         verified: ops.verifiedBadge(i).ok,
-        ...(i.meta.type === "epic"
+        ...(isContainerType(i.meta.type)
           ? {
               plan_state: i.plan_state,
               plan_progress: i.plan_progress,
               plan_problems: i.plan_problems,
             }
           : {}),
-        ...(i.meta.type === "idea" || i.meta.type === "discussion"
+        ...(isSourceType(i.meta.type)
           ? { idea_state: i.idea_state, idea_progress: i.idea_progress, idea_refs: i.idea_refs }
           : {}),
-        ...(i.meta.type === "feature"
+        ...(i.meta.type === FEATURE_TYPE
           ? {
               feature_status: featStatus.get(i.meta.id),
               feature_progress: i.feature_progress,
@@ -272,7 +293,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         const { statusIds: _statusIds, terminal: _terminal, ...spec } = pack;
         out[name] = spec;
       }
-      return { primary, packs: out, kernel: { finding_states: ["done", "skipped"] } };
+      return { primary, packs: out, kernel: { finding_states: FINDING_STATES } };
     } catch (e) {
       return sendErr(reply, e);
     }
@@ -576,7 +597,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       for (const wsr of ctx.workspaces.values()) {
         const ops = new WorkspaceOps(wsr, ctx.sessions, wsr.links, ctx.home);
         for (const c of ops.index.claims.values()) {
-          if (ops.index.get(c.item)?.meta.status !== "in_progress") continue;
+          if (ops.index.get(c.item)?.meta.status !== PROGRESS_STATUS) continue;
           holding.set(c.holder, [...(holding.get(c.holder) ?? []), c.item]);
         }
         for (const [h, ms] of await ops.mailByHolder())
@@ -629,7 +650,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         .sort((a, b) => compareIds(a.meta.id, b.meta.id));
       // idea and discussion drafts are triaged on their own pages, not here
       const drafts = items.filter(
-        (i) => i.meta.status === "draft" && i.meta.type !== "idea" && i.meta.type !== "discussion",
+        (i) => i.meta.status === DRAFT_STATUS && !isSourceType(i.meta.type),
       );
       // TE-0259: any open non-peer question is the human's — a released
       // claim (waiting → ready) must not hide it from the inbox
@@ -637,17 +658,16 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         (i) =>
           i.meta.question &&
           i.meta.question.to !== "peer" &&
-          i.meta.status !== "done" &&
-          i.meta.status !== "dropped",
+          !isTerminal(i.meta.status),
       );
-      const reviews = items.filter((i) => i.meta.status === "in_review");
+      const reviews = items.filter((i) => i.meta.status === REVIEW_STATUS);
       const dropFlags = items.filter((i) => i.meta.drop_request);
       // TE-0363: one decision card per entry of the four decide lists —
       // decisionCard() is the same pure function the web inbox draws from
       const advice = await ops.adviceCurrent();
       const cardOf = (
         i: IndexedItem,
-        kind: "draft" | "question" | "review" | "drop_flag",
+        kind: CardKind,
       ): Record<string, unknown> =>
         decisionCard({
           id: i.meta.id,
@@ -666,15 +686,15 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
           .map((i) => ({ id: i.meta.id, question: i.meta.question })),
         reviews: reviews.map((i) => i.meta.id),
         cards: [
-          ...drafts.map((i) => cardOf(i, "draft")),
+          ...drafts.map((i) => cardOf(i, DRAFT_STATUS as CardKind)),
           ...questions.map((i) => cardOf(i, "question")),
-          ...reviews.map((i) => cardOf(i, "review")),
+          ...reviews.map((i) => cardOf(i, REVIEW_ACTION as CardKind)),
           ...dropFlags.map((i) => cardOf(i, "drop_flag")),
         ],
         // TE-0194: an in_review item whose dependencies are not done yet
         // refuses accept (unless --force); auto-accept skips it until they land
         accept_waiting: items
-          .filter((i) => i.meta.status === "in_review")
+          .filter((i) => i.meta.status === REVIEW_STATUS)
           .map((i) => ({ id: i.meta.id, deps: ops.acceptBlockedDeps(i) }))
           .filter((x) => x.deps.length),
         claims: [...ops.index.claims.values()].filter((c) => c.conflicted),
@@ -702,7 +722,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         // TE-0160: promoted discussion lines waiting for the human's OK
         promotions: items.flatMap((i) =>
           ((i.meta.promotions as Array<Record<string, unknown>> | undefined) ?? [])
-            .filter((p) => p.state === "pending")
+            .filter((p) => p.state === PROMO_PENDING)
             .map((p) => ({ id: i.meta.id, ...p })),
         ),
         // TE-0182: agent lessons waiting for the human's OK
@@ -1077,7 +1097,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
           if (c.machine !== ops.wsr.store.machine) continue;
           const status = ops.wsr.store.idx.items.get(c.item)?.meta.status;
           try {
-            if (status === "in_progress") {
+            if (status === PROGRESS_STATUS) {
               // release WIP-commits the worktree and keeps the branch
               await ops.release(
                 c.item,
@@ -1210,14 +1230,14 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
           title: d.title,
           project: d.project === undefined ? undefined : String(d.project),
           targets: list("targets"),
-          depends_on: list("depends_on"),
+          depends_on: list(DEPENDS_FIELD),
           parent: d.parent === undefined ? undefined : String(d.parent),
           feature: d.feature === undefined ? undefined : String(d.feature),
-          relates: list("relates"),
-          found_by: list("found_by"),
+          relates: list(RELATES_FIELD),
+          found_by: list(FOUND_BY_FIELD),
           summary: d.summary === undefined ? undefined : String(d.summary),
           acceptance: list("acceptance"),
-          touches: list("touches"),
+          touches: list(TOUCHES_FIELD),
           simple: d.simple === undefined ? undefined : String(d.simple),
           domains: list("domains"),
           tier: d.tier as "light" | "standard" | "heavy" | undefined,
@@ -1274,7 +1294,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         summary: b.summary === undefined ? undefined : String(b.summary),
         sections,
         participants: list("participants"),
-        relates: list("relates"),
+        relates: list(RELATES_FIELD),
         transcript_text: b.transcript_text === undefined ? undefined : String(b.transcript_text),
         transcript_path: b.transcript_path === undefined ? undefined : String(b.transcript_path),
         domains: list("domains"),
@@ -1551,9 +1571,9 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
   );
   act("undrop", (ops, id) => ops.undrop(id));
   act("complete", (ops, id, b) => ops.complete(id, b.note ? String(b.note) : undefined));
-  act("hold", (ops, id, b) => ops.hold(id, b.reason ? String(b.reason) : undefined));
+  act(HOLD_STATUS, (ops, id, b) => ops.hold(id, b.reason ? String(b.reason) : undefined));
   act("unhold", (ops, id) => ops.unhold(id));
-  act("draft", (ops, id, b) => ops.toDraft(id, b.reason ? String(b.reason) : undefined));
+  act(DRAFT_STATUS, (ops, id, b) => ops.toDraft(id, b.reason ? String(b.reason) : undefined));
   act("archive", (ops, id, b) => ops.archive(id, b.reason ? String(b.reason) : undefined));
   act("unarchive", (ops, id) => ops.unarchive(id));
   act("star", (ops, id, b) => ops.star(id, b.color === undefined ? undefined : String(b.color)));
@@ -1587,15 +1607,15 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
   });
   act("unblocks", (ops, id, b) => {
     const on = String(b.on ?? "default");
-    if (!["review", "done", "default"].includes(on))
+    if (![UNBLOCK_EARLY, UNBLOCK_DONE, "default"].includes(on))
       throw new TeError("USAGE", "unblocks needs {on: review|done|default}");
-    return ops.setUnblocksOn(id, on as "review" | "done" | "default");
+    return ops.setUnblocksOn(id, on as UnblocksOn | "default");
   });
   act("reparent", (ops, id, b) => {
     const p = b.parent;
     return ops.setParent(id, p === undefined || p === null || p === "" ? undefined : String(p));
   });
-  act("feature", (ops, id, b) => {
+  act(FEATURE_TYPE, (ops, id, b) => {
     const f = b.feature;
     return ops.setFeature(id, f === undefined || f === null || f === "" ? undefined : String(f));
   });

@@ -8,6 +8,7 @@ import { ConflictMarkersError, TeError } from "../../core/model/errors.js";
 import { validate, type Finding } from "../../core/validate/validate.js";
 import { writeFileAtomic } from "../store/atomic.js";
 import { resourceRoots } from "../../core/config/config.js";
+import { WATCHER_READY } from "../pack.js";
 import type { PlansStore } from "../store/store.js";
 
 /**
@@ -109,7 +110,7 @@ export class PlansWatcher {
         }).catch(() => {});
       }
     });
-    await new Promise<void>((res) => this.watcher.on("ready", res));
+    await new Promise<void>((res) => this.watcher.on(WATCHER_READY, res));
   }
 
   private isItemFile(p: string) {
