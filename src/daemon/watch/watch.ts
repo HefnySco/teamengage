@@ -92,7 +92,19 @@ export class PlansWatcher {
       if (this.isClaimFile(path)) {
         this.store.enqueue(async () => {
           const item = basename(path, ".yaml");
-          this.store.idx.setClaim(null, item);
+          // re-check inside the write queue: an atomic rename-over also
+          // surfaces as unlink — the file exists again and the claim stays
+          const text = await readFile(path, "utf8").catch(() => null);
+          if (text !== null) {
+            try {
+              const { parseClaimFile } = await import("../../core/claims/claims.js");
+              this.store.idx.setClaim(parseClaimFile(text, path));
+            } catch {
+              this.store.idx.setClaim(null, item);
+            }
+          } else {
+            this.store.idx.setClaim(null, item);
+          }
           this.emit({ kind: "claim_change", path, item });
         }).catch(() => {});
       }
@@ -127,6 +139,31 @@ export class PlansWatcher {
   }
 
   private async handle(path: string): Promise<void> {
+    // claim files: read and classify INSIDE the write queue. A text read
+    // outside it can predate a daemon write already queued ahead of this
+    // job — applying the stale parse after that write would regress the
+    // index (TE-0361: a rebound claim flipped back to its dead holder and
+    // the resumed session's next call got FORBIDDEN)
+    if (this.isClaimFile(path)) {
+      await this.store.enqueue(async () => {
+        const text = await readFile(path, "utf8").catch(() => null);
+        if (text === null) return;
+        const mark = this.ownWrites.get(path);
+        const hash = createHash("sha256").update(text).digest("hex");
+        const own = mark !== undefined && mark !== DELETED && mark === hash;
+        if (!own && mark !== undefined) this.ownWrites.delete(path);
+        try {
+          const { parseClaimFile } = await import("../../core/claims/claims.js");
+          this.store.idx.setClaim(parseClaimFile(text, path));
+          if (!own) {
+            this.emit({ kind: "claim_change", path, item: basename(path, ".yaml") });
+          }
+        } catch (e) {
+          if (!own) this.emit({ kind: "invalid", path, message: (e as Error).message });
+        }
+      });
+      return;
+    }
     const text = await readFile(path, "utf8").catch(() => null);
     if (text === null) return;
     // suppress the daemon's own writes (content-identical). A DELETED mark is
@@ -144,41 +181,24 @@ export class PlansWatcher {
         await this.store.enqueue(async () => {
           await this.store.idx.upsertFile(path);
         });
-      } else if (this.isClaimFile(path)) {
-        await this.store.enqueue(async () => {
-          try {
-            const { parseClaimFile } = await import("../../core/claims/claims.js");
-            this.store.idx.setClaim(parseClaimFile(text, path));
-          } catch {
-            /* unparseable — the unmarked path reports it */
-          }
-        });
       }
       return;
     }
     if (mark !== undefined) this.ownWrites.delete(path);
-    if (this.isClaimFile(path)) {
-      await this.store.enqueue(async () => {
-        try {
-          const { parseClaimFile } = await import("../../core/claims/claims.js");
-          this.store.idx.setClaim(parseClaimFile(text, path));
-          this.emit({ kind: "claim_change", path, item: basename(path, ".yaml") });
-        } catch (e) {
-          this.emit({ kind: "invalid", path, message: (e as Error).message });
-        }
-      });
-      return;
-    }
     if (!this.isItemFile(path)) return; // decisions: index already scans on demand
 
     await this.store.enqueue(async () => {
+      // re-read inside the write queue: a daemon write queued ahead of this
+      // job may have moved the file since the read outside it
+      const fresh = await readFile(path, "utf8").catch(() => null);
+      if (fresh === null) return;
       // git ops (stash/pull/checkout) restore files to their HEAD content —
       // that's repo state moving, not a human edit: re-index, never rewrite
       const root = await this.plansRepoRoot();
       if (root) {
         const rel = relative(root, path).split(sep).join("/");
         const committed = await showFile(root, "HEAD", rel).catch(() => null);
-        if (committed !== null && committed === text) {
+        if (committed !== null && committed === fresh) {
           await this.store.idx.upsertFile(path);
           const relPlans = relative(this.store.ws.plansDir, path);
           const item = [...this.store.idx.items.values()].find(
@@ -189,7 +209,7 @@ export class PlansWatcher {
         }
       }
       try {
-        const doc = parseItemFile(text, path);
+        const doc = parseItemFile(fresh, path);
         // human edit accepted: bump version, write back as actor human —
         // every bump carries a ## Log line so no version rises silently
         doc.meta.version += 1;

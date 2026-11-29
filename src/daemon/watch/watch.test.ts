@@ -155,6 +155,45 @@ describe("file watcher (DM-0002)", () => {
     expect(store.idx.items.has("WS-0004")).toBe(false);
   });
 
+  it("a claim-file event queued behind a newer daemon write cannot regress the index (TE-0361)", async () => {
+    // The http.test.ts 'bye … hello again resumes the claim' flake: the
+    // watcher read a claim file outside the write queue and its stale parse
+    // was applied after rebindClaims' setClaim — the holder flipped back to
+    // the dead session and the resumed session's log got FORBIDDEN. The
+    // blocker job below holds the queue so the handler's read reliably
+    // lands before the queued rebind's write.
+    mkdirSync(join(plans, "claims"), { recursive: true });
+    const p = join(plans, "claims", "WS-0010.yaml");
+    const s1 = "devin@test#aaaa";
+    const s2 = "devin@test#bbbb";
+    const now = new Date().toISOString();
+    await store.rebindClaims(
+      [
+        {
+          item: "WS-0010",
+          holder: "seed",
+          actor: "agent",
+          machine: "test",
+          claimed_at: now,
+          last_seen: now,
+        },
+      ],
+      s1,
+    );
+    expect(store.idx.claims.get("WS-0010")?.holder).toBe(s1);
+    // a slow daemon write stands in for load; the hello-resume rebind queues behind it
+    const blocker = store.enqueue(
+      () => new Promise<void>((res) => setTimeout(res, 400)),
+    );
+    const rebind = store.rebindClaims([store.idx.claims.get("WS-0010")!], s2);
+    // the fs event for the first write lands while the queue is held: the
+    // handler still sees the s1 content and queues an apply behind the rebind
+    await (watcher as unknown as { handle: (p: string) => Promise<void> }).handle(p);
+    await Promise.all([blocker, rebind]);
+    expect(store.idx.claims.get("WS-0010")?.holder).toBe(s2);
+    rmSync(p, { force: true });
+  });
+
   it("git stash/checkout restoring HEAD content is a resync, not a human edit", async () => {
     const p = join(plans, "items", "WS", "WS-0005.md");
     events = [];
