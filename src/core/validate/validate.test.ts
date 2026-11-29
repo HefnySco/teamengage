@@ -28,6 +28,8 @@ beforeAll(() => {
   item("GL-0001", { status: "done" });
   item("GL-0002", { depends_on: "[GL-0001, GL-9999]" }); // dangling
   item("GL-0003", { status: "done", depends_on: "[GL-0002]" }); // done w/ open dep
+  item("GL-0004", { status: "in_progress" }); // stale claim — the holder must work
+  item("GL-0005", { status: "in_review" }); // stale claim — waits on the human
   item("CY-0001", { depends_on: "[CY-0002]" });
   item("CY-0002", { depends_on: "[CY-0001]" });
   // duplicate id in a second file
@@ -57,6 +59,14 @@ beforeAll(() => {
     join(plans, "claims", "GL-0001.yaml"),
     "item: GL-0001\nholder: b@m#2\nactor: agent\nmachine: m\nclaimed_at: old\nlast_seen: 2020-01-01T00:00:00Z\ntargets: ['@r:src/**']\n",
   );
+  writeFileSync(
+    join(plans, "claims", "GL-0004.yaml"),
+    "item: GL-0004\nholder: c@m#3\nactor: agent\nmachine: m\nclaimed_at: old\nlast_seen: 2020-01-01T00:00:00Z\ntargets: []\n",
+  );
+  writeFileSync(
+    join(plans, "claims", "GL-0005.yaml"),
+    "item: GL-0005\nholder: d@m#4\nactor: agent\nmachine: m\nclaimed_at: old\nlast_seen: 2020-01-01T00:00:00Z\ntargets: []\n",
+  );
 });
 
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -76,8 +86,24 @@ describe("validate", () => {
       "claim_on_done",
       "overlapping_claims",
       "stale_claim",
+      "review_waiting",
     ];
     for (const k of want) expect(kinds, `missing ${k}`).toContain(k);
+  });
+
+  it("TE-0346: stale_claim warns only where the holder must work; in-review waits report as review_waiting info", async () => {
+    const idx = await Index.load(plans);
+    const findings = validate(idx, { now: Date.now() });
+    // an old claim on an in-progress item still warns
+    const stale = findings.find((f) => f.kind === "stale_claim" && f.item === "GL-0004");
+    expect(stale?.severity).toBe("warning");
+    // an old claim on an in-review item never warns — it waits on the human
+    expect(findings.some((f) => f.kind === "stale_claim" && f.item === "GL-0005")).toBe(false);
+    const waiting = findings.find((f) => f.kind === "review_waiting" && f.item === "GL-0005");
+    expect(waiting?.severity).toBe("info");
+    expect(waiting?.message).toMatch(/waits \d+[mhd] for review/);
+    // a stale claim on a non-work item (ready, done, missing) reports nothing extra
+    expect(findings.some((f) => f.kind === "stale_claim" && (f.item === "GL-0002" || f.item === "GL-0001" || f.item === "GHOST-1"))).toBe(false);
   });
 
   it("findings carry severity, item id, path, message", async () => {

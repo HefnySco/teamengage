@@ -1973,6 +1973,10 @@ export class WorkspaceOps {
       last_seen: now,
       paths: await plannedPaths(this.wsr.ws, id, it.meta.targets),
       ...(session.tier ? { tier: session.tier } : {}),
+      // TE-0346: the holder's declared model survives the session — the
+      // auto-release sweep reads it to tell the submitter's claim from a
+      // dead foreign one on an in-review item
+      ...(session.model ? { model: session.model } : {}),
     };
     // SY-0001: shrink the double-claim race — fetch plans repo and check
     // remote claims before writing ours (manual sync mode). In auto mode
@@ -3611,8 +3615,12 @@ export class WorkspaceOps {
    * last_seen is older than auto_release_after is due, whether the holder
    * session is dead or just never touches the item. A claim held by a
    * running dispatcher child (heldIds) is never due; claims on other
-   * machines and items already in review are kept. `auto_release_after`
-   * defaults to 2h; "0" (or 0ms) disables the sweep.
+   * machines are kept. TE-0346 (D-0156): an in-review item keeps its claim
+   * too — the submitter's claim pins the worktree accept merges — unless
+   * the claim is provably another actor's: a dead holder whose declared
+   * model differs from meta.submitted_model, the same submitter key
+   * machine.ts derives. `auto_release_after` defaults to 2h; "0" (or 0ms)
+   * disables the sweep.
    */
   autoReleaseDue(now = this.clock.now(), heldIds?: ReadonlySet<string>): string[] {
     const cfg = this.wsr.ws.config;
@@ -3624,8 +3632,20 @@ export class WorkspaceOps {
         if (heldIds?.has(c.item)) return false;
         if (c.actor !== "agent" || c.machine !== this.wsr.store.machine) return false;
         if (now - Date.parse(c.last_seen) <= ms) return false;
-        const st = this.index.items.get(c.item)?.meta.status;
-        return st === "in_progress" || st === "waiting";
+        const it = this.index.items.get(c.item);
+        if (it?.meta.status === "in_review") {
+          // the holder's key is its declared model — stored on the claim at
+          // claim time so a dead session still tells; unknown model means
+          // the claim is assumed the submitter's and stays
+          const holderModel =
+            typeof c.model === "string" ? c.model : this.sessions.get(c.holder)?.model;
+          return (
+            !this.sessions.isLive(c.holder, now) &&
+            holderModel !== undefined &&
+            holderModel !== (it.meta.submitted_model ?? c.holder.split("@")[0])
+          );
+        }
+        return it?.meta.status === "in_progress" || it?.meta.status === "waiting";
       })
       .map((c) => c.item);
   }
@@ -3641,12 +3661,23 @@ export class WorkspaceOps {
         const ageMin = claim
           ? Math.max(0, Math.round((now - Date.parse(claim.last_seen)) / 60_000))
           : 0;
-        // perform alone — unlike ops.release there is no cleanup_work: the
-        // worktree and the branch stay for whoever claims the item next
-        await this.store.perform(id, it.meta.version, this.daemonActor(), {
-          type: "release",
-          note: `claim swept — ${live ? "idle" : "dead"} holder ${holder}, last touch ${ageMin}m ago`,
-        });
+        if (it.meta.status === "in_review") {
+          // TE-0346: no pack row covers releasing a claim on an in-review
+          // item — the sweep drops the claim file directly and never runs
+          // cleanup_work: the item's paths may be the standing
+          // submission's own worktree
+          await this.store.dropClaim(
+            id,
+            `te: ${id} claim swept — dead non-submitter holder ${holder}, last touch ${ageMin}m ago`,
+          );
+        } else {
+          // perform alone — unlike ops.release there is no cleanup_work: the
+          // worktree and the branch stay for whoever claims the item next
+          await this.store.perform(id, it.meta.version, this.daemonActor(), {
+            type: "release",
+            note: `claim swept — ${live ? "idle" : "dead"} holder ${holder}, last touch ${ageMin}m ago`,
+          });
+        }
         await this.store.logEvent({
           ts: new Date(now).toISOString(),
           actor: "daemon",

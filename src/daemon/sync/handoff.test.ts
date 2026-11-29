@@ -98,7 +98,8 @@ describe("handoffStatus", () => {
     const lines = handoffLines(h).join("\n");
     expect(lines).toContain("plans behind origin/main by 1 — STOP");
     expect(lines).toContain("2 uncommitted file(s)");
-    expect(lines).toContain("held on laptop: GL-0001 by gemini-cli@laptop#77b0");
+    // TE-0346: foreign claims print as one count per machine
+    expect(lines).toContain("held on laptop: 1 claim(s) — te status --held lists the ids");
   });
 
   it("offline: last-known state, flagged", async () => {

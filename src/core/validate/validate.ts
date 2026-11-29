@@ -25,6 +25,10 @@ import { agentsMdStatus, agentsMdText } from "../files/template.js";
  */
 const PRE_WORK_PHASES: readonly string[] = KERNEL_PHASES.slice(0, 2);
 const CLOSED_PHASE = KERNEL_PHASES[KERNEL_PHASES.length - 1];
+/** TE-0346: the phase where the holder must work — the same phase test autoReleaseDue sweeps on. */
+const WORK_PHASE = KERNEL_PHASES[2];
+/** the phase where the item waits on the human's verdict */
+const REVIEW_PHASE = KERNEL_PHASES[3];
 const STARTED_STATUSES = new Set(
   PACK.statuses
     .filter((s) => !PACK.terminal.has(s.id) && !PRE_WORK_PHASES.includes(s.phase))
@@ -34,6 +38,14 @@ const STARTED_STATUSES = new Set(
 const DONE_STATUSES = new Set(
   PACK.statuses.filter((s) => s.terminal === true && s.phase !== CLOSED_PHASE).map((s) => s.id),
 );
+
+/** Compact wait age for the review_waiting finding: `5m` / `3h` / `12d`. */
+function waitAge(ts: string, now: number): string {
+  const s = Math.max(0, (now - Date.parse(ts)) / 1000);
+  if (s < 3600) return `${(s / 60) | 0}m`;
+  if (s < 86400) return `${(s / 3600) | 0}h`;
+  return `${(s / 86400) | 0}d`;
+}
 
 export type Severity = "error" | "warning" | "info";
 
@@ -50,6 +62,7 @@ export type FindingKind =
   | "claim_on_done"
   | "overlapping_claims"
   | "stale_claim"
+  | "review_waiting"
   | "dead_claim"
   | "unsynced_claim"
   | "bad_target"
@@ -475,7 +488,14 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
     if (claim.conflicted) {
       f({ severity: "error", kind: "overlapping_claims", item: claim.item, message: `claim conflicted after sync (${claim.holder} on ${claim.machine})` });
     } else if (isStale(claim, staleMs, now)) {
-      f({ severity: "warning", kind: "stale_claim", item: claim.item, message: `claim by ${claim.holder} on ${claim.machine} is stale` });
+      // TE-0346: warn only where the holder must still work. A stale lock on
+      // an in-review item waits on the human — an info line names the wait.
+      const phase = it === undefined ? undefined : phaseOf(PACK, it.meta.status);
+      if (phase === WORK_PHASE) {
+        f({ severity: "warning", kind: "stale_claim", item: claim.item, message: `claim by ${claim.holder} on ${claim.machine} is stale` });
+      } else if (phase === REVIEW_PHASE) {
+        f({ severity: "info", kind: "review_waiting", item: claim.item, message: `${claim.item} waits ${waitAge(claim.last_seen, now)} for review` });
+      }
     }
     if (claim.unsynced) {
       f({ severity: "info", kind: "unsynced_claim", item: claim.item, message: `claim ${claim.item} not yet pushed to other machines` });

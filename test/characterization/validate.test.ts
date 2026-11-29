@@ -47,6 +47,9 @@ beforeAll(() => {
   item("GL-0008");
   item("GL-0009");
   item("GL-0010");
+  // TE-0346: a stale claim on a submission parked for the human reports
+  // review_waiting (info), not stale_claim
+  item("GL-0013", { status: "in_review" });
   // TE-0308 / K2: an idea carrying a claimable-only field → type_field;
   // every fixture item lacks `created` → required_field
   item("GL-0011", {
@@ -94,6 +97,14 @@ beforeAll(() => {
   claim(
     "GL-0009",
     "item: GL-0009\nholder: f@m#6\nactor: agent\nmachine: m\nclaimed_at: now\nlast_seen: 2099-01-01T00:00:00Z\ntargets: ['@r:src/a/**']\n",
+  );
+  claim(
+    "GL-0004",
+    "item: GL-0004\nholder: g@m#7\nactor: agent\nmachine: m\nclaimed_at: old\nlast_seen: 2020-01-01T00:00:00Z\ntargets: []\n",
+  );
+  claim(
+    "GL-0013",
+    "item: GL-0013\nholder: h@m#8\nactor: agent\nmachine: m\nclaimed_at: old\nlast_seen: 2020-01-01T00:00:00Z\ntargets: []\n",
   );
 
   // a repo context card over the line limit
@@ -165,6 +176,7 @@ describe("FindingKind members validate() never emits", () => {
       "claim_on_done",
       "overlapping_claims",
       "stale_claim",
+      "review_waiting",
       "dead_claim",
       "unsynced_claim",
       "bad_target",

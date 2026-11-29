@@ -907,6 +907,28 @@ export class PlansStore {
   }
 
   /**
+   * TE-0346 (D-0156): delete a claim file outside the transition graph —
+   * the auto-release sweep's only use is a dead non-submitter claim on an
+   * in-review item, which no pack row covers (release runs from
+   * in_progress|waiting, drop_orphan_claim from terminal). The item's
+   * working paths are the caller's call — this only removes the lock.
+   */
+  dropClaim(item: string, message: string): Promise<void> {
+    return this.enqueue(async () => {
+      await this.assertReady();
+      const rel = join("claims", `${item}.yaml`);
+      const abs = join(this.ws.plansDir, rel);
+      if (existsSync(abs)) {
+        const { unlink } = await import("node:fs/promises");
+        await unlink(abs);
+        this.onFileWrite?.(abs, null);
+      }
+      this.index.setClaim(null, item);
+      await this.commitPaths([], message, [rel]);
+    });
+  }
+
+  /**
    * sync:auto (DE-0299) repair: the remote won the race for these ids — the
    * push after propose was refused and the ids exist on the upstream
    * already. Fold the unpushed te-commits back to the merge base (never a

@@ -359,8 +359,18 @@ export function handoffLines(h: Handoff): string[] {
     lines.push(`plans: ${h.uncommitted} uncommitted file(s) — other machines can't see them until the human commits+pushes`);
   }
   if (h.upstream && !h.fetched) lines.push("plans remote unreachable — sync state is last-known");
+  // TE-0346: one count per machine — the ids print on request (`te status --held`)
+  const held = new Map<string, { n: number; conflicted: number }>();
   for (const c of h.foreign) {
-    lines.push(`held on ${c.machine}: ${c.item} by ${c.holder} since ${c.claimed_at}${c.conflicted ? " (conflicted)" : ""}`);
+    const m = held.get(c.machine) ?? { n: 0, conflicted: 0 };
+    m.n += 1;
+    if (c.conflicted) m.conflicted += 1;
+    held.set(c.machine, m);
+  }
+  for (const [machine, m] of [...held.entries()].sort()) {
+    lines.push(
+      `held on ${machine}: ${m.n} claim(s)${m.conflicted ? ` (${m.conflicted} conflicted)` : ""} — te status --held lists the ids`,
+    );
   }
   return lines;
 }

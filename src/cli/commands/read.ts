@@ -442,7 +442,24 @@ export async function statusCmd(args: string[], home?: string): Promise<number> 
       `findings: ${i.findings.length}`,
     ].join("\n") + "\n",
   );
-  const h = (await daemonApi("GET", `/api/handoff?${wsQ(args)}`, undefined, home)) as { lines: string[] };
+  const h = (await daemonApi("GET", `/api/handoff?${wsQ(args)}`, undefined, home)) as {
+    lines: string[];
+    foreign?: Array<{
+      item: string;
+      holder: string;
+      machine: string;
+      claimed_at: string;
+      conflicted?: boolean;
+    }>;
+  };
   for (const l of h.lines) process.stdout.write(`${l}\n`);
+  // TE-0346: --held expands the per-machine count lines into one line per claim
+  if (flag(args, "--held")) {
+    for (const c of h.foreign ?? []) {
+      process.stdout.write(
+        `held on ${c.machine}: ${c.item} by ${c.holder} since ${c.claimed_at}${c.conflicted ? " (conflicted)" : ""}\n`,
+      );
+    }
+  }
   return 0;
 }

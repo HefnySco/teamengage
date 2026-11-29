@@ -1473,6 +1473,67 @@ describe("auto_release_after", () => {
       delete wsr.ws.config.auto_release_after;
     }
   });
+
+  it("TE-0346: a dead non-submitter claim on an in-review item is swept — the submitter's claim stays", async () => {
+    const { FakeClock } = await import("../../core/clock/clock.js");
+    const wsr = ctx.workspaces.get("ws")!;
+    const store = wsr.store;
+    // one shared FakeClock for ops and the registry — the sweep bound is pinned
+    const clock = new FakeClock("2026-11-29T00:00:00Z");
+    const sessions = new SessionRegistry("test", undefined, clock);
+    const ops = new WorkspaceOps(wsr, sessions, undefined, undefined, clock);
+    const human = { kind: "human" as const, session: "human", machine: "test" };
+    const { ids } = await store.createItems(
+      [
+        { type: "task", title: "submitted work" },
+        { type: "task", title: "work with a foreign claim" },
+      ],
+      human,
+    );
+    const [mine, foreign] = ids;
+    for (const id of ids) await ops.approve(id);
+    const coder = sessions.hello("coder", { model: "swe-2-high" });
+    await ops.claim(mine, coder);
+    await ops.submit(mine, coder, { what: "task done", how: "ran the steps" });
+    const reviewer = sessions.hello("reviewer", { model: "claude-sonnet" });
+    await ops.claim(foreign, reviewer);
+    await ops.submit(foreign, reviewer, { what: "task done", how: "ran the steps" });
+    // D-0156: reviewer claims cannot arise by the normal flow — fabricate
+    // one: a dead claim on an in-review item whose declared model is not
+    // the submitter of the standing submission
+    const base = new Date(clock.now()).toISOString();
+    store.idx.setClaim({
+      item: foreign,
+      holder: "ghost@test#zz99",
+      actor: "agent",
+      machine: "test",
+      targets: [],
+      claimed_at: base,
+      last_seen: base,
+      model: "other-model",
+    });
+    // the submitter's claim ages the same way and its session dies too
+    sessions.disconnect(coder.id);
+    sessions.disconnect(reviewer.id);
+    store.idx.setClaim({ ...store.idx.claims.get(mine)!, last_seen: base });
+    wsr.ws.config.auto_release_after = "2h";
+    try {
+      clock.advance(2 * 60 * 60_000 + 1);
+      const due = ops.autoReleaseDue();
+      expect(due).toContain(foreign);
+      expect(due).not.toContain(mine);
+      const got = await ops.autoRelease();
+      expect(got.map((s) => s.id)).toContain(foreign);
+      expect(store.idx.claims.get(foreign)).toBeUndefined();
+      // the submission keeps its claim and its status — only the lock went
+      const st = store.idx.get(mine)!;
+      expect(st.claim?.holder).toBe(coder.id);
+      expect(st.meta.status).toBe("in_review");
+      expect(store.idx.get(foreign)!.meta.status).toBe("in_review");
+    } finally {
+      delete wsr.ws.config.auto_release_after;
+    }
+  });
 });
 
 describe("batch actions", () => {
