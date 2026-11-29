@@ -32,18 +32,18 @@ types:
     required: [id, title, status]
   - id: asset                       # contract, client entity or regulation
     claimable: false
-    files: 'assets/*.asset.md'            # GAP: K-e — per-type document files
+    files: 'assets/*.asset.md'            # per-type document files (K-e, landed TE-0325)
     keys: [id, reference, aliases]        # GAP: K-b — key-resolved refs
     fields: [id, title, status, kind, version, reference, aliases, amendments, filed_in, privileged, uses]
     required: [id, title, kind]
   - id: party                       # a jurisdiction or a party
     claimable: false
-    files: 'parties/*.party.md'           # GAP: K-e
+    files: 'parties/*.party.md'           # per-type document files (K-e, landed TE-0325)
     fields: [id, title, status, kind]
     required: [id]
   - id: guideline                   # a legal policy
     claimable: false
-    files: 'guidelines/*.guideline.md'    # GAP: K-e
+    files: 'guidelines/*.guideline.md'    # per-type document files (K-e, landed TE-0325)
     statuses: [proposed, active, superseded]
     initial: proposed
     fields: [id, title, status, version, applies_to, derived_from, check, review_question]

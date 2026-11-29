@@ -1,11 +1,12 @@
 import { readdir, readFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
-import { join, relative, isAbsolute } from "node:path";
-import { parseItemFile, parseMarkdown } from "../files/markdown.js";
+import { basename, join, relative, isAbsolute, sep } from "node:path";
+import { parseDocFile, parseItemFile, parseMarkdown } from "../files/markdown.js";
+import { globToRegExp } from "../files/source.js";
 import { parseClaimFile } from "../claims/claims.js";
 import { DecisionMeta, PACK, parseDuration, type Artifact, type Check, type ItemMeta, type Section, type Status, type Turn, turnOf } from "../model/index.js";
 import { keyValues, metaRef, metaRefs, relationFields, relationRefs, resolveStrings, soleRelation, targetAllowed } from "../model/refs.js";
-import { flagOf, loadWorkspacePacks, phaseOf, phaseStatus, typeSpec, capacityOf, workspacePackNames, type Pack, type PackRelation } from "../pack/index.js";
+import { flagOf, initialStatusOf, loadWorkspacePacks, phaseOf, phaseStatus, taskFolderOf, typeSpec, capacityOf, workspacePackNames, type Pack, type PackRelation } from "../pack/index.js";
 import { parseItemRef, compareIds } from "../address/refs.js";
 import type { Claim } from "../model/claim.js";
 
@@ -49,8 +50,8 @@ const isReusable = (type: string) => typeSpec(PACK, type)?.reusable === true;
  * flagged at index time — the file still indexes (the validator reports
  * it, a stale draft start gets migrated); it is never silently rewritten.
  */
-const lifecycleFlag = (meta: ItemMeta): string | undefined => {
-  const declared = typeSpec(PACK, meta.type)?.statuses;
+const lifecycleFlag = (meta: ItemMeta, pack: Pack = PACK): string | undefined => {
+  const declared = typeSpec(pack, meta.type)?.statuses;
   if (!declared || declared.includes(meta.status)) return undefined;
   return `${meta.id} holds status '${meta.status}' — outside type '${meta.type}' declared statuses (${declared.join(", ")})`;
 };
@@ -357,6 +358,15 @@ export interface IndexedItem {
   feature_parts?: string[];
   /** delivery types only: done/total summed over the containers' parts (plan_progress semantics) */
   feature_progress?: { done: number; total: number };
+  /** set on glob-loaded document nodes (TE-0325 / K-e): the frontmatter
+   *  keys the file actually stores. The field-set check reads these, not
+   *  the kernel plumbing the loader fills (`type`, a derived `id`, the
+   *  empty list fields). Presence also marks the node a document — never
+   *  claimable work, so it is never `ready`. */
+  stored_fields?: Set<string>;
+  /** document nodes only: the body text before the first `## ` heading —
+   *  kept so a document loses nothing a reader sees */
+  preamble?: string;
   /** set when the file can't be parsed — index keeps it, validator reports it */
   invalid?: string;
 }
@@ -499,6 +509,79 @@ export class Index {
           idx.decisions.set(doc.meta.id, { ...doc, path: file });
         } catch (e) {
           idx.invalidFiles.set(file, (e as Error).message);
+        }
+      }
+    }
+    // TE-0325 / K-e: a pack type's `files:` glob names document files in
+    // the task folder — each parses into a node of the type (frontmatter
+    // = fields, body = sections). A file that fails to parse is an
+    // invalidFiles entry — a finding, never a load refusal. The whole
+    // pass is skipped when no loaded type declares a glob.
+    const loadedPacks: [string | undefined, Pack][] =
+      packs === undefined ? [[pack, PACK]] : [...packs.entries()];
+    const docTypes = loadedPacks.flatMap(([packName, p]) =>
+      p.types.filter((t) => t.files !== undefined).map((t) => ({ packName, pack: p, type: t })),
+    );
+    if (docTypes.length) {
+      const taskFolder = taskFolderOf(plansDir);
+      for (const { packName, pack: p, type: ty } of docTypes) {
+        const re = globToRegExp(ty.files!);
+        const root = docGlobDir(taskFolder, ty.files!);
+        if (!existsSync(root)) continue;
+        const files: string[] = [];
+        await collectDocFiles(root, taskFolder, re, files);
+        files.sort();
+        for (const file of files) {
+          const rel = relative(plansDir, file);
+          try {
+            const doc = parseDocFile(await readFile(file, "utf8"), file);
+            const meta = { ...doc.meta } as Record<string, unknown>;
+            const storedFields = new Set(Object.keys(meta));
+            if (meta.id === undefined || meta.id === null) meta.id = docFileId(basename(file), ty.files!);
+            if (typeof meta.id !== "string" || !meta.id) {
+              idx.invalidFiles.set(file, `document node has no usable 'id'`);
+              continue;
+            }
+            meta.type = ty.id;
+            // an absent status lands where a new node of the type does —
+            // the type's `initial`, or the status field's pack default
+            meta.status ??= initialStatusOf(p, ty.id);
+            for (const [fn, spec] of Object.entries(p.fields)) {
+              if (meta[fn] === undefined && spec.default !== undefined) meta[fn] = structuredClone(spec.default);
+            }
+            // the empty lists every consumer reads on an item — a document
+            // node is never worked but shares the same surfaces
+            meta.depends_on ??= [];
+            meta.relates ??= [];
+            meta.targets ??= [];
+            meta.domains ??= [];
+            const flag = lifecycleFlag(meta as ItemMeta, p);
+            if (idx.items.has(meta.id) && idx.items.get(meta.id)!.path !== rel && !idx.duplicates.includes(meta.id)) {
+              idx.duplicates.push(meta.id);
+            }
+            idx.items.set(meta.id, {
+              meta: meta as ItemMeta,
+              pack: packName,
+              sections: doc.sections,
+              artifacts: [],
+              checks: [],
+              preamble: doc.preamble,
+              path: rel,
+              blocked: false,
+              paused: false,
+              blocks: [],
+              children: [],
+              allocations: [],
+              found_here: [],
+              ready: false,
+              turn: "agent",
+              stored_fields: storedFields,
+              invalid: flag,
+            });
+            if (flag) idx.invalidFiles.set(file, flag);
+          } catch (e) {
+            idx.invalidFiles.set(file, (e as Error).message);
+          }
         }
       }
     }
@@ -677,6 +760,7 @@ export class Index {
         !it.blocked &&
         !it.claim &&
         !it.paused &&
+        it.stored_fields === undefined && // a document node is never worked
         !isReusable(it.meta.type); // a resource node is capacity, never work
     }
     // plan lifecycle for containers (children are already built above)
@@ -883,7 +967,7 @@ export class Index {
    * this index's own pack. Without a registry the kernel's single loaded
    * pack answers — every node is a local node.
    */
-  private packOf(it: IndexedItem): Pack | undefined {
+  packOf(it: IndexedItem): Pack | undefined {
     if (this.packs === undefined) return PACK;
     const name = it.pack ?? this.pack;
     return name === undefined ? PACK : this.packs.get(name);
@@ -1165,6 +1249,38 @@ export class Index {
       return true;
     });
   }
+}
+
+/**
+ * TE-0325 / K-e: the dir a document glob is walked from — the glob's
+ * literal leading path (`apps/*.app.md` → `apps`, `*` → the task folder
+ * itself). Only this subtree is scanned; the full regex still decides.
+ */
+function docGlobDir(taskFolder: string, glob: string): string {
+  const lit = glob.slice(0, glob.search(/[*?]/) === -1 ? glob.length : glob.search(/[*?]/));
+  const cut = lit.lastIndexOf("/");
+  return join(taskFolder, cut === -1 ? "." : lit.slice(0, cut));
+}
+
+/** Collect the files under `dir` whose task-folder-relative path matches `re`; dot-dirs are never entered. */
+async function collectDocFiles(dir: string, taskFolder: string, re: RegExp, out: string[]): Promise<void> {
+  for (const e of await readdir(dir, { withFileTypes: true })) {
+    if (e.name.startsWith(".")) continue;
+    const p = join(dir, e.name);
+    if (e.isDirectory()) await collectDocFiles(p, taskFolder, re, out);
+    else if (e.isFile() && re.test(relative(taskFolder, p).split(sep).join("/"))) out.push(p);
+  }
+}
+
+/**
+ * The node id a document file carries when its frontmatter omits `id`
+ * (TE-0325 / K-e): the basename minus the glob's file suffix —
+ * `apps/de_comm.app.md` under `apps/*.app.md` is `de_comm`.
+ */
+function docFileId(fileName: string, glob: string): string {
+  const suffix = basename(glob).replace(/^[*?]+/, "");
+  if (suffix && fileName.endsWith(suffix)) return fileName.slice(0, -suffix.length);
+  return fileName.replace(/\.md$/i, "");
 }
 
 async function* walk(dir: string, ext: string): AsyncGenerator<string> {

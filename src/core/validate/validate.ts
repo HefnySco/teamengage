@@ -194,15 +194,19 @@ export function cardinalityFindings(pack: Pack, index: Index): Finding[] {
  * Per-type field sets in the loaded graph (TE-0308 / K2): a type's
  * declared `fields` bounds what a node of it may carry — a stored field
  * outside the set is a finding, and so is a declared `required` field
- * the node lacks. A field holding only its pack default does not count
+ * the node lacks. Each node answers against its own pack (TE-0325 /
+ * K-e: a document node's fields come from the pack its `files:` type
+ * lives in). A field holding only its pack default does not count
  * as carried — an empty depends_on on an idea is the parser's fill, not
  * stored data — and an undeclared (passthrough) key counts against the
  * set too, so a mistyped field name surfaces. Report-only: nothing is
  * refused, nothing is rewritten — the stored file keeps every key.
  */
-export function typeFieldFindings(pack: Pack, index: Index): Finding[] {
+export function typeFieldFindings(index: Index): Finding[] {
   const out: Finding[] = [];
   for (const it of index.items.values()) {
+    const pack = index.packOf(it);
+    if (!pack) continue;
     const { fields: set, required } = typeFieldSpec(pack, it.meta.type);
     const stored = it.meta as unknown as Record<string, unknown>;
     for (const fn of required) {
@@ -217,7 +221,12 @@ export function typeFieldFindings(pack: Pack, index: Index): Finding[] {
       }
     }
     if (!set) continue;
-    for (const [fn, v] of Object.entries(stored)) {
+    // a glob-loaded document node is checked against the fields its file
+    // stores (TE-0325 / K-e) — the kernel-filled plumbing (`type`, a
+    // derived `id`, the empty list fields) never counts against the set
+    const keys = it.stored_fields ?? Object.keys(stored);
+    for (const fn of keys) {
+      const v = stored[fn];
       if (v === undefined) continue;
       const spec = pack.fields[fn];
       if (spec?.default !== undefined && JSON.stringify(v) === JSON.stringify(spec.default)) continue;
@@ -400,7 +409,7 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
 
   // TE-0308 / K2: a stored field outside its type's declared set, or a
   // required field the item lacks — the same report-only pattern
-  for (const v of typeFieldFindings(PACK, index)) f(v);
+  for (const v of typeFieldFindings(index)) f(v);
 
   // TE-0327 / K-b: a resolve-relation string naming no node, or several —
   // a finding, never a silent pick, never a stored rewrite

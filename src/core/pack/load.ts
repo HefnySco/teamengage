@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 import {
@@ -506,6 +506,11 @@ export function validatePack(raw: unknown, path: string): Pack {
         fail(path, `type '${ty.id}' key '${kn}' is outside its declared field set`);
       }
     }
+    // TE-0325 / K-e: the document glob resolves inside the task folder —
+    // an absolute or climbing pattern would read outside the workspace
+    if (ty.files !== undefined && (isAbsolute(ty.files) || ty.files.split("/").includes(".."))) {
+      fail(path, `type '${ty.id}' files glob '${ty.files}' escapes the task folder`);
+    }
   }
 
   const turnSets = [pack.turn.human, pack.turn.agent];
@@ -748,4 +753,29 @@ export function loadWorkspacePacks(plansDir: string): { primary: string; packs: 
   const names = workspacePackNames(plansDir);
   const loaded = names.map((name) => loadPack(resolveWorkspacePackPath(plansDir, name), name));
   return { primary: names[0], packs: validateRegistry(loaded) };
+}
+
+/**
+ * The task folder a pack type's `files:` glob resolves against (TE-0325 /
+ * K-e): the workspace root — the plans dir walked up by the `plans:` path
+ * depth workspace.yaml records (`.teamengage` → the parent dir, `.` → the
+ * plans dir is the root). When workspace.yaml is missing or unreadable
+ * (the PackError workspacePackNames raises, or none at all) the
+ * `.teamengage` name convention is the fallback.
+ */
+export function taskFolderOf(plansDir: string): string {
+  let rel: string | undefined;
+  try {
+    const wsYaml = join(plansDir, "workspace.yaml");
+    if (existsSync(wsYaml)) {
+      const raw = YAML.parse(readFileSync(wsYaml, "utf8")) as Record<string, unknown> | null;
+      if (typeof raw?.plans === "string" && raw.plans) rel = raw.plans;
+    }
+  } catch {
+    /* an unreadable workspace.yaml is workspacePackNames' error, not ours */
+  }
+  if (rel === undefined) rel = basename(plansDir) === ".teamengage" ? ".teamengage" : ".";
+  let root = plansDir;
+  for (const seg of rel.split("/")) if (seg !== "" && seg !== ".") root = dirname(root);
+  return root;
 }

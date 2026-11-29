@@ -273,6 +273,12 @@ const TypeSpec = z.object({
    *  alias are names it answers to). Names pack fields; when the type
    *  declares a field set, inside it. */
   keys: z.array(z.string().min(1)).min(1).optional(),
+  /** TE-0325 / K-e: the glob, relative to the task folder, whose files the
+   *  index loads as nodes of this type — frontmatter for the fields, the
+   *  body for the text (`apps/*.app.md` → one app node per file). The glob
+   *  supplies the node's `type` and, when the frontmatter omits it, its
+   *  `id` (the file's basename minus the glob's file suffix). */
+  files: z.string().min(1).optional(),
   note: z.string().optional(),
 });
 

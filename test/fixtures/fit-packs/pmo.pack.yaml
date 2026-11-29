@@ -27,7 +27,7 @@ actors: [agent, human, daemon]
 types:
   - id: asset                       # a product or a system
     claimable: false
-    files: 'assets/*.asset.md'            # GAP: K-e — per-type document files
+    files: 'assets/*.asset.md'            # per-type document files (K-e, landed TE-0325)
     keys: [id, code, aliases]             # GAP: K-b — key-resolved refs
     statuses: [planned, in_flight, gate_review, done, cancelled]
     initial: planned
@@ -35,7 +35,7 @@ types:
     required: [id, title, kind]
   - id: site                        # a business unit or a site
     claimable: false
-    files: 'sites/*.site.md'              # GAP: K-e
+    files: 'sites/*.site.md'              # per-type document files (K-e, landed TE-0325)
     keys: [id, name]                      # GAP: K-b
     fields: [id, title, status, region, deployments]
     required: [id]
@@ -45,7 +45,7 @@ types:
     required: [id, title, status]
   - id: guideline                   # a PMO policy — the phase-gate checklist
     claimable: false
-    files: 'guidelines/*.guideline.md'    # GAP: K-e
+    files: 'guidelines/*.guideline.md'    # per-type document files (K-e, landed TE-0325)
     statuses: [proposed, active, superseded]
     initial: proposed
     fields: [id, title, status, version, applies_to, derived_from, check, review_question]

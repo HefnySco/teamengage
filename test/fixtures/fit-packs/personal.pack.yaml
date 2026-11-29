@@ -26,13 +26,13 @@ actors: [agent, human, daemon]
 types:
   - id: asset                       # car, house, policy, device, passport
     claimable: false
-    files: 'assets/*.asset.md'            # GAP: K-e — per-type document files
+    files: 'assets/*.asset.md'            # per-type document files (K-e, landed TE-0325)
     keys: [id, name, aliases]             # GAP: K-b — key-resolved refs
     fields: [id, title, status, kind, name, aliases, located_at, warranty_until, expires, private]
     required: [id, title, kind]
   - id: place                       # home or office
     claimable: false
-    files: 'places/*.place.md'            # GAP: K-e
+    files: 'places/*.place.md'            # per-type document files (K-e, landed TE-0325)
     fields: [id, title, status, kind]
     required: [id]
   - id: trip                        # the work item a routine hooks onto
@@ -41,7 +41,7 @@ types:
     required: [id, title, status]
   - id: guideline                   # a routine — a standing personal rule
     claimable: false
-    files: 'routines/*.guideline.md'      # GAP: K-e
+    files: 'routines/*.guideline.md'      # per-type document files (K-e, landed TE-0325)
     statuses: [proposed, active, superseded]
     initial: proposed
     fields: [id, title, status, version, applies_to, derived_from, check, review_question]

@@ -2,7 +2,7 @@ import YAML from "yaml";
 import { ParseError, ConflictMarkersError } from "../model/errors.js";
 import { ItemMeta, Check, type Artifact, type Section } from "../model/index.js";
 import { normalizeDomains } from "../domains/domains.js";
-import type { z, ZodTypeAny } from "zod";
+import { z, type ZodTypeAny } from "zod";
 
 export interface ParsedFile<T> {
   meta: T;
@@ -106,6 +106,24 @@ export interface ParsedItemFile extends ParsedFile<ItemMeta> {
   /** `## Checks` entries parsed at index time (GL-0348; overlay items carry [] — their checks live in the task file). */
   checks: Check[];
 }
+
+/**
+ * A document node's frontmatter (TE-0325 / K-e): an open record — the
+ * pack's field set is the vocabulary, the kernel keeps every key it
+ * stores. Item/decision files keep their own stricter schemas.
+ */
+export const DocMeta = z.record(z.unknown());
+export type DocMeta = z.infer<typeof DocMeta>;
+
+/**
+ * Parse a document file a pack type's `files:` glob names (TE-0325 / K-e)
+ * — frontmatter for the fields, the body for the sections. The same
+ * frontmatter/conflict-marker rules item files follow apply here; a file
+ * that fails them throws and lands in the index's invalidFiles as a
+ * finding, never a load refusal.
+ */
+export const parseDocFile = (text: string, path?: string): ParsedFile<DocMeta> =>
+  parseMarkdown(text, DocMeta, path);
 
 const ARTIFACT_LINE = /^-\s+(\S+)\s+[—–]\s+(.+?)\s*$/;
 

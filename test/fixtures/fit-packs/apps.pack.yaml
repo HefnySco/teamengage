@@ -32,7 +32,7 @@ actors: [agent, human, daemon]
 types:
   - id: app
     claimable: false                     # a document node — never worked
-    files: 'apps/*.app.md'               # GAP: K-e — per-type document files
+    files: 'apps/*.app.md'               # per-type document files (K-e, landed TE-0325)
     keys: [id, repo, aliases]            # GAP: K-b — the strings that resolve to this node
     statuses: [active]
     initial: active
@@ -41,7 +41,7 @@ types:
     note: "a module, server, tool, script or common lib — where the code is and how to build/run it"
   - id: guideline
     claimable: false
-    files: 'guidelines/*.guideline.md'   # GAP: K-e
+    files: 'guidelines/*.guideline.md'   # per-type document files (K-e, landed TE-0325)
     statuses: [proposed, active, superseded]
     initial: proposed
     fields: [id, title, status, version, applies_to, derived_from, decision, check, review_question]
