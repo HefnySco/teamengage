@@ -89,7 +89,11 @@ async function measure(client, opts) {
   replies.overview = await call(client, "overview", {});
   let briefId = opts.brief;
   if (!briefId) briefId = /^([A-Z]+-\d+)/m.exec(replies.query)?.[1];
-  if (briefId) replies[`brief ${briefId}`] = await call(client, "brief", { id: briefId });
+  if (briefId) {
+    replies[`brief ${briefId}`] = await call(client, "brief", { id: briefId });
+    // TE-0356: a session's second read of the unchanged item is the one-liner
+    replies[`brief ${briefId} repeat`] = await call(client, "brief", { id: briefId });
+  }
   if (opts.writes) await measureWrites(client, replies);
 
   return {

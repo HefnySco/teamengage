@@ -37,13 +37,17 @@ import { BRIEF_BUDGET } from "./format.js";
  */
 const BUDGET = {
   // TE-0352: 31 visible tools (9 names kept as hidden one-version aliases) —
-  // measured 2026-11-29: 15,932 chars; the cap itself is the task's ceiling
-  tools_list: 16000,
+  // measured 2026-11-29: 15,932 chars; the cap itself is the task's ceiling.
+  // TE-0356: brief's repeat-read/full:true words pushed it to 16,069
+  tools_list: 16100,
   tools_list_core: 4200, // TE-0353: the default (no-profile) tools/list payload — measured 3,981
   tool_descriptions: 4800, // descriptions total, chars — measured 4,554
   instructions: 1065, // MCP_INSTRUCTIONS, chars — measured 1,034
   hello: 830, // TE-0351: fixture hello reply for role coder, chars — measured 787 (+ alias note)
   brief: 1992, // fixture brief of FA-0003 (in_review task), chars — measured 1,893
+  // TE-0356: the repeat-brief one-liner 'ID unchanged since v<N> — brief
+  // full:true resends all' — ~57 chars on the fixture ids
+  brief_repeat: 90,
   // TE-0317: write-tool replies, chars each — the meter's probe sequence
   // (scripts/mcp-meter.mjs measureWrites) on this fixture, measured
   // 2026-11-29 + ~15% headroom for tmpdir path lengths; TE-0352 raised the
@@ -355,8 +359,33 @@ describe("brief body budget (TE-0316)", () => {
       headers: { "x-te-session": token! },
     });
     const httpText = (await res.text()).trimEnd();
-    const mcp = await client.callTool({ name: "brief", arguments: { id: "FA-0090" } });
+    // TE-0356: `client` already briefed FA-0090 above — full:true resends all
+    const mcp = await client.callTool({
+      name: "brief",
+      arguments: { id: "FA-0090", full: true },
+    });
     expect(httpText).toBe(text(mcp as never));
+  });
+
+  it("a repeat brief of an unchanged item is the one-liner (TE-0356)", async () => {
+    // a fresh session — its first send is the full brief, the second the
+    // 'unchanged since v<N>' line the brief_repeat budget covers
+    const c = new Client({ name: "budget-repeat", version: "0.0.1" });
+    await c.connect(
+      new StreamableHTTPClientTransport(new URL(`${daemon.url}/mcp?profile=full`), {
+        requestInit: { headers: { authorization: `Bearer ${daemon.token}` } },
+      }),
+    );
+    try {
+      await c.callTool({ name: "hello", arguments: { agent: "budget-repeat" } });
+      await c.callTool({ name: "brief", arguments: { id: "FA-0004" } });
+      const r = await c.callTool({ name: "brief", arguments: { id: "FA-0004" } });
+      const t = text(r as never);
+      expect(t).toContain("FA-0004 unchanged since v");
+      expect(budgetViolations([{ name: "brief_repeat", chars: t.length }])).toEqual([]);
+    } finally {
+      await c.close();
+    }
   });
 
   it("a relation context block folds under the budget — 110 linked nodes (TE-0328 / K-c)", async () => {
@@ -387,7 +416,11 @@ describe("brief body budget (TE-0316)", () => {
       headers: { "x-te-session": token! },
     });
     const httpText = (await res.text()).trimEnd();
-    const mcp = await client.callTool({ name: "brief", arguments: { id: "FA-0092" } });
+    // TE-0356: `client` already briefed FA-0092 above — full:true resends all
+    const mcp = await client.callTool({
+      name: "brief",
+      arguments: { id: "FA-0092", full: true },
+    });
     expect(httpText).toBe(text(mcp as never));
     expect(httpText).toContain("context — brief FA-0092 more=context");
   });

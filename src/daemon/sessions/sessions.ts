@@ -35,6 +35,13 @@ export class SessionRegistry {
    */
   private protocolMeters = new Map<string, ProtocolMeter>();
   /**
+   * Per-session brief snapshots (TE-0356): the item version and per-section
+   * digests each session's last brief send showed — a repeat read answers
+   * "unchanged" or only the changed sections. In memory only: nothing lands
+   * in the plans folder, and a new session always gets the full brief.
+   */
+  private briefSends = new Map<string, Map<string, BriefSend>>();
+  /**
    * Idle limit (TE-0165): a session with no pid whose last_seen is older than
    * this many ms is not live. A session with a pid keeps the pid rule only.
    * The default is the pack's declared holder_liveness max_age (TE-0311);
@@ -110,6 +117,7 @@ export class SessionRegistry {
         this.sessions.delete(id);
         this.mintedByDispatch.delete(id);
         this.protocolMeters.delete(id);
+        this.briefSends.delete(id);
       }
       return observe(alive, this.clock.iso(), id);
     }
@@ -118,6 +126,7 @@ export class SessionRegistry {
       this.sessions.delete(id);
       this.mintedByDispatch.delete(id);
       this.protocolMeters.delete(id);
+      this.briefSends.delete(id);
       this.onChange?.("end", s);
       return observe(false, s.last_seen, id);
     }
@@ -141,7 +150,31 @@ export class SessionRegistry {
     this.sessions.delete(id);
     this.mintedByDispatch.delete(id);
     this.protocolMeters.delete(id);
+    this.briefSends.delete(id);
     if (s) this.onChange?.("end", s);
+  }
+
+  /* --- Repeat-brief snapshots (TE-0356) ----------------------------------- */
+
+  /** What a session's last brief of an item showed — undefined on a first read. */
+  briefSent(sessionId: string, itemId: string): BriefSend | undefined {
+    return this.briefSends.get(sessionId)?.get(itemId);
+  }
+
+  /** Record the version and section digests a brief send just showed. */
+  recordBriefSend(
+    sessionId: string | undefined,
+    itemId: string,
+    version: number,
+    digests: Map<string, string>,
+  ): void {
+    if (!sessionId || !this.sessions.has(sessionId)) return;
+    let sends = this.briefSends.get(sessionId);
+    if (!sends) {
+      sends = new Map();
+      this.briefSends.set(sessionId, sends);
+    }
+    sends.set(itemId, { version, digests });
   }
 
   /* --- Protocol metering (TE-0358) --------------------------------------- */
@@ -254,6 +287,15 @@ export class SessionRegistry {
   markClaimTouched(item: string, ts: number): void {
     this.lastClaimWrite.set(item, ts);
   }
+}
+
+/**
+ * What one brief send showed a session (TE-0356): the item's version then,
+ * and a digest per rendered section (digest key → hash).
+ */
+export interface BriefSend {
+  version: number;
+  digests: Map<string, string>;
 }
 
 /** Does a local process exist? (signal 0 probes without sending anything) */

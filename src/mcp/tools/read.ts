@@ -11,11 +11,13 @@ import {
   errFrom,
   itemLine,
   briefBudget,
-  foldBodySections,
+  foldBodySectionsSplit,
   foldRecordBlock,
   sectionSlug,
   splitBodySections,
+  sectionDigest,
   type BriefBlock,
+  type BriefSection,
   type ToolResult,
 } from "../format.js";
 import { handoffStatus, handoffLines } from "../../daemon/sync/sync.js";
@@ -114,23 +116,43 @@ export const ROLE_HELLO_RULES: Record<"planner" | "coder" | "reviewer" | "ops", 
 export const RULES_POINTER = `the full rules: rules {topic} — ${RULES_TOPICS.join(", ")}`;
 
 /**
- * The brief reply body (TE-0350): the item line, findings, submission
- * blocks, source and acceptance, then the context blocks folded under
- * BRIEF_BUDGET — shared by the brief tool and start's inlined brief.
+ * The brief reply (TE-0350, sectioned for TE-0356): the item line, findings,
+ * submission blocks, source and acceptance, then the context blocks folded
+ * under BRIEF_BUDGET — shared by the brief tool and start's inlined brief.
+ * `sections` carries every named slice with a digest of its canonical
+ * content — a repeat brief compares them and re-prints only what changed.
  * `more` widens the bugs/history rows the same way the tool does.
  */
-export async function briefReplyLines(
+export async function briefReply(
   ops: WorkspaceOps,
   ctx: DaemonCtx,
   b: Awaited<ReturnType<WorkspaceOps["brief"]>>,
   more?: string,
-): Promise<string[]> {
+): Promise<{ sections: BriefSection[]; lines: string[] }> {
   const it = b.item;
   const sec = (n: string) =>
     it.sections.find((s) => s.heading.toLowerCase() === n.toLowerCase())?.body.trim() ?? "";
-  const lines: string[] = [
-    `${it.meta.id} ${it.meta.status}${it.meta.archived ? " [archived]" : ""} "${it.meta.title}" v${it.meta.version}`,
-  ];
+  const headSecs: BriefSection[] = [];
+  const push = (
+    name: string,
+    lines: string[],
+    opts: { heading?: string; canonical?: string[] } = {},
+  ) => {
+    if (!lines.length) return;
+    headSecs.push({
+      name,
+      heading: opts.heading === undefined ? `## ${name}` : opts.heading,
+      lines,
+      digest: sectionDigest(opts.canonical ?? lines),
+    });
+  };
+  push(
+    "header",
+    [
+      `${it.meta.id} ${it.meta.status}${it.meta.archived ? " [archived]" : ""} "${it.meta.title}" v${it.meta.version}`,
+    ],
+    { heading: "" },
+  );
   if (it.meta.ai_review) {
     const r = it.meta.ai_review;
     const detail = r.summary
@@ -138,19 +160,23 @@ export async function briefReplyLines(
       : r.note
         ? ` — ${r.note}`
         : "";
-    lines.push(`ai_review: ${r.verdict} by ${r.reviewed_by}${r.needs_human ? " (needs the human's call)" : ""}${detail}`);
+    push("ai-review", [
+      `ai_review: ${r.verdict} by ${r.reviewed_by}${r.needs_human ? " (needs the human's call)" : ""}${detail}`,
+    ]);
   }
   if (it.meta.findings?.length) {
-    lines.push("findings (answer each on submit with finding_states):");
+    const flines = ["findings (answer each on submit with finding_states):"];
     for (const [i, f] of it.meta.findings.entries()) {
-      lines.push(
+      flines.push(
         `  ${i + 1}. [${f.severity}] ${f.text}${f.where ? ` (${f.where})` : ""}${f.state ? ` → ${f.state}${f.reason ? ` — ${f.reason}` : ""}` : ""}`,
       );
     }
+    push("findings", flines);
   }
+  const qLines: string[] = [];
   if (it.meta.question) {
     const q = it.meta.question;
-    lines.push(
+    qLines.push(
       q.to === "peer"
         ? `open peer question (asked ${q.asked_at}): ${q.text} — waiting for a peer; answer lands in ## Notes`
         : `open question for the human: ${q.text}`,
@@ -158,103 +184,118 @@ export async function briefReplyLines(
   }
   if (it.meta.peer_answer) {
     const a = it.meta.peer_answer;
-    lines.push(`peer answer by ${a.by} at ${a.at}: ${a.text}`);
+    qLines.push(`peer answer by ${a.by} at ${a.at}: ${a.text}`);
   }
+  push("question", qLines);
   // TE-0179: the item's own submission record — a reviewer reads it
   // here, not from the .teamengage item file on disk
   if (b.submission) {
     if (b.submission.evidence)
-      lines.push(
+      push("evidence", [
         `evidence:\n${foldRecordBlock(b.submission.evidence, "evidence", it.meta.id).join("\n")}`,
-      );
+      ]);
     if (b.submission.for_human)
-      lines.push(
+      push("for-human", [
         `for the human:\n${foldRecordBlock(b.submission.for_human, "for-the-human", it.meta.id).join("\n")}`,
-      );
+      ]);
     if (b.submission.walkthrough)
-      lines.push(
+      push("walkthrough", [
         `walkthrough:\n${foldRecordBlock(b.submission.walkthrough, "walkthrough", it.meta.id).join("\n")}`,
-      );
+      ]);
     if (b.submission.latest_review)
-      lines.push(
+      push("review", [
         `latest review:\n${foldRecordBlock(b.submission.latest_review, "review", it.meta.id).join("\n")}`,
-      );
+      ]);
   }
   if (it.meta.type === "epic" && it.plan_state) {
-    lines.push(
+    push("plan", [
       `plan: ${it.plan_state} ${it.plan_progress?.done ?? 0}/${it.plan_progress?.total ?? 0} — epics are plans; work their children, not this item`,
-    );
+    ]);
   }
   // TE-0316: an epic's children by id, status and title — not their text
   if (it.meta.type === "epic" && it.children.length) {
-    lines.push("children:");
+    const clines = ["children:"];
     for (const cid of [...it.children].sort()) {
       const c = ops.index.items.get(cid);
-      lines.push(`  ${cid} ${c?.meta.status ?? "?"} "${c?.meta.title ?? cid}"`);
+      clines.push(`  ${cid} ${c?.meta.status ?? "?"} "${c?.meta.title ?? cid}"`);
     }
+    push("children", clines);
   }
   if (it.meta.type === "idea") {
-    lines.push(
+    push("idea", [
       `idea: a source document — plan from it (propose items with relates: ["${it.meta.id}"]); it is never claimed`,
-    );
+    ]);
   }
   if (it.meta.type === "discussion") {
-    lines.push(
+    const dlines = [
       `discussion: a saved chat — a source document; plan from it (propose items with relates: ["${it.meta.id}"]); discussions are never claimed`,
-    );
+    ];
     try {
       const t = ops.discussionTranscript(it.meta.id, 1);
-      lines.push(
+      dlines.push(
         `transcript: ${t.path} — ${t.total} lines, ${t.pages} page(s) (brief ${it.meta.id} more=transcript page=N)`,
       );
     } catch {
-      lines.push("transcript: none saved yet");
+      dlines.push("transcript: none saved yet");
     }
+    push("discussion", dlines);
   }
+  const tierLines: string[] = [];
   if (it.meta.tier || it.meta.attempts) {
-    lines.push(`tier: ${it.meta.tier ?? "any"}${it.meta.attempts ? ` · ${it.meta.attempts} failed attempt(s) — read ## Handoff / ## Review first` : ""}`);
+    tierLines.push(`tier: ${it.meta.tier ?? "any"}${it.meta.attempts ? ` · ${it.meta.attempts} failed attempt(s) — read ## Handoff / ## Review first` : ""}`);
   }
-  if (it.meta.authored_tier) lines.push(`authored by a ${it.meta.authored_tier}-tier session${it.meta.vetted_by ? ` · vetted by ${it.meta.vetted_by}` : " · not vetted yet"}`);
+  if (it.meta.authored_tier) tierLines.push(`authored by a ${it.meta.authored_tier}-tier session${it.meta.vetted_by ? ` · vetted by ${it.meta.vetted_by}` : " · not vetted yet"}`);
+  push("tier", tierLines);
   const handoff = sec("Handoff");
   if (handoff)
-    lines.push(
+    push("handoff", [
       `handoff notes:\n${foldRecordBlock(handoff, "handoff", it.meta.id).join("\n")}`,
-    );
-  if (it.meta.domains.length) lines.push(`domains: ${it.meta.domains.map((d) => `#${d}`).join(" ")}`);
-  if (b.plan_goal) lines.push(`plan goal: ${b.plan_goal}`);
+    ]);
+  if (it.meta.domains.length)
+    push("domains", [`domains: ${it.meta.domains.map((d) => `#${d}`).join(" ")}`]);
+  const planLines: string[] = [];
+  if (b.plan_goal) planLines.push(`plan goal: ${b.plan_goal}`);
   // TE-0179: the full parent-plan context, not only the goal line
   if (b.plan) {
-    if (b.plan.summary) lines.push(`plan summary:\n${b.plan.summary}`);
+    if (b.plan.summary) planLines.push(`plan summary:\n${b.plan.summary}`);
     if (b.plan.architecture)
-      lines.push(`plan architecture:\n${b.plan.architecture}`);
+      planLines.push(`plan architecture:\n${b.plan.architecture}`);
     for (const d of b.plan.decisions)
-      lines.push(`plan decision ${d.id}: ${d.title}`);
+      planLines.push(`plan decision ${d.id}: ${d.title}`);
   }
+  push("plan-context", planLines);
   const lessons = await ops.lessonsFor(it.meta.domains);
-  if (!b.source) lines.push(`summary: ${sec("Summary")}`);
-  else if ("missing" in b.source) lines.push(`source: ${b.source.path} (MISSING — ask the human)`);
-  else
-    lines.push(
-      `source: ${b.source.path}${b.source.moved ? " (moved)" : ""}`,
-      // TE-0316: the body fits the budget — long sections fold with a more= call
-      ...foldBodySections(b.source.text.trim(), it.meta.id),
-    );
+  if (!b.source) push("summary", [`summary: ${sec("Summary")}`]);
+  else if ("missing" in b.source)
+    push("source", [`source: ${b.source.path} (MISSING — ask the human)`]);
+  else {
+    // TE-0316: the body fits the budget — long sections fold with a more= call
+    const body = foldBodySectionsSplit(b.source.text.trim(), it.meta.id);
+    push("source", [`source: ${b.source.path}${b.source.moved ? " (moved)" : ""}`, ...body.head]);
+    // each `## ` section digests on its own — a new note re-prints only ## Notes
+    for (const s of body.sections) {
+      push(`body:${s.slug}`, s.rendered, { heading: "", canonical: s.canonical });
+    }
+  }
   const acc = sec("Acceptance");
-  if (acc) lines.push(`acceptance:\n${acc}`);
+  if (acc) push("acceptance", [`acceptance:\n${acc}`]);
   if (b.checks.length) {
-    lines.push("checks (te verify runs them):");
+    const clines = ["checks (te verify runs them):"];
     for (const c of b.checks) {
-      lines.push(
+      clines.push(
         `  - ${c.name}: ${c.run ?? "(no run)"}${c.repo ? ` [${c.repo}]` : ""}${c.timeout ? ` (timeout ${c.timeout}s)` : ""}${c.expect_exit !== undefined ? ` (expect exit ${c.expect_exit})` : ""}`,
       );
     }
+    push("checks", clines);
   }
+  const depLines: string[] = [];
   for (const d of b.deps) {
-    lines.push(
+    depLines.push(
       `dep ${d.ref} ${d.status}${d.key && !["done", "dropped"].includes(d.status) ? " [key task — wait for its acceptance]" : ""}${d.pending ? " (not accepted yet — build on it, but it may still change)" : ""}${d.archived ? " [archived]" : ""}${d.outcome ? ` — ${d.outcome}` : ""}`,
     );
-    for (const p of d.provides ?? []) lines.push(`  provides: ${p}`);
+    for (const p of d.provides ?? []) depLines.push(`  provides: ${p}`);
   }
+  push("deps", depLines);
   // GL-0356: context blocks live under a 120-line budget — a block
   // that does not fit shows its entry count and `brief <id> more=`.
   // TE-0316: the reference rows are blocks too — a big item shows its
@@ -355,7 +396,35 @@ export async function briefReplyLines(
       ...c.text.trim().split("\n").map((l) => `  ${l}`),
     ]),
   });
-  return briefBudget(lines, blocks, more, it.meta.id);
+  // blocks join the section list too — a changed one re-prints under its
+  // `## ` heading, folded like a record block so a huge block stays small
+  const blockSecs: BriefSection[] = blocks
+    .filter((bl) => bl.lines.length)
+    .map((bl) => ({
+      name: bl.name,
+      heading: `## ${bl.name}`,
+      lines: bl.lines,
+      digest: sectionDigest(bl.lines),
+      diffLines: foldRecordBlock(bl.lines.join("\n"), bl.name, it.meta.id),
+    }));
+  return {
+    sections: [...headSecs, ...blockSecs],
+    lines: briefBudget(
+      headSecs.flatMap((s) => s.lines),
+      blocks,
+      more,
+      it.meta.id,
+    ),
+  };
+}
+
+export async function briefReplyLines(
+  ops: WorkspaceOps,
+  ctx: DaemonCtx,
+  b: Awaited<ReturnType<WorkspaceOps["brief"]>>,
+  more?: string,
+): Promise<string[]> {
+  return (await briefReply(ops, ctx, b, more)).lines;
 }
 
 export function registerReadTools(server: McpServer, binding: AgentBinding, ctx: DaemonCtx): void {
@@ -460,10 +529,16 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
       description:
         "An item's working context: summary, acceptance, dep outcomes, decisions, resolved " +
         "targets; submissions show evidence + latest review. more=<name> fetches a folded " +
-        "block; page=N pages.",
-      inputSchema: { id: z.string(), more: z.string().optional(), page: z.number().int().min(1).optional() },
+        "block; page=N pages. A repeat read returns only what changed since your session's " +
+        "last brief; full:true sends the whole text again.",
+      inputSchema: {
+        id: z.string(),
+        more: z.string().optional(),
+        page: z.number().int().min(1).optional(),
+        full: z.boolean().optional(),
+      },
     },
-    async ({ id, more, page }) => {
+    async ({ id, more, page, full }) => {
       try {
         const ops = opsFor(binding, ctx);
         if ("content" in ops) return ops;
@@ -503,7 +578,31 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
             );
           }
         }
-        const out = await briefReplyLines(ops, ctx, b, more);
+        const { sections, lines } = await briefReply(ops, ctx, b, more);
+        // a more= call fetches one folded slice — not a re-read; no diff,
+        // and it does not count as the session's last send
+        if (more) return okText(lines.join("\n"));
+        const sessionId = binding.session?.id;
+        const digests = new Map(sections.map((s) => [s.name, s.digest]));
+        // TE-0356: full:true always resends; the first send of a session too
+        const prev = sessionId && !full ? ctx.sessions.briefSent(sessionId, it.meta.id) : undefined;
+        ctx.sessions.recordBriefSend(sessionId, it.meta.id, it.meta.version, digests);
+        if (!prev) return okText(lines.join("\n"));
+        // a repeat read — re-send only the sections that changed. The item
+        // line carries the version, so a version bump alone is a change.
+        const changed = sections.filter(
+          (s) => s.name !== "header" && prev.digests.get(s.name) !== s.digest,
+        );
+        if (prev.version === it.meta.version && !changed.length) {
+          return okText(`${it.meta.id} unchanged since v${it.meta.version} — brief full:true resends all`);
+        }
+        const out = [
+          `${it.meta.id} ${it.meta.status} "${it.meta.title}" v${it.meta.version} — changed since your last brief (brief full:true for all)`,
+        ];
+        for (const s of changed) {
+          if (s.heading) out.push(s.heading);
+          out.push(...(s.diffLines ?? s.lines));
+        }
         return okText(out.join("\n"));
       } catch (e) {
         return errFrom(e);

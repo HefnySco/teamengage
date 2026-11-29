@@ -1400,3 +1400,120 @@ describe("merged twin calls — old names alias, new forms give the same change 
     }
   });
 });
+
+describe("repeat brief sends only the changes (TE-0356)", () => {
+  const mk = async (name: string) => {
+    const c = new Client({ name, version: "0.0.1" });
+    await c.connect(
+      new StreamableHTTPClientTransport(new URL(`${daemon.url}/mcp?profile=full`), {
+        requestInit: { headers: { authorization: `Bearer ${daemon.token}` } },
+      }),
+    );
+    return c;
+  };
+  const mkItem = async (id: string, extra = "", status = "ready") => {
+    const p = join(plans, "items", "WS", `${id}.md`);
+    writeFileSync(p, item(id, status, extra));
+    await ctx.workspaces.get("ws")!.store.idx.upsertFile(p);
+  };
+  const tool = async (c: Client, name: string, args: Record<string, unknown> = {}) =>
+    text((await c.callTool({ name, arguments: args })) as never);
+
+  it("a second brief of an unchanged item returns one line of 80 characters or less", async () => {
+    await mkItem("WS-0130");
+    const c = await mk("rb-one");
+    try {
+      await tool(c, "hello", { agent: "rb-one" });
+      const first = await tool(c, "brief", { id: "WS-0130" });
+      expect(first).toContain("summary:");
+      const second = await tool(c, "brief", { id: "WS-0130" });
+      expect(second.split("\n")).toHaveLength(1);
+      expect(second.length).toBeLessThanOrEqual(80);
+      expect(second).toContain("unchanged since v1");
+      // the short reply names the input that resends the whole text
+      expect(second).toContain("full");
+    } finally {
+      await c.close();
+    }
+  });
+
+  it("after a human answer a repeat brief returns the header and the decisions section only", async () => {
+    await mkItem("WS-0131");
+    const c = await mk("rb-two");
+    try {
+      await tool(c, "hello", { agent: "rb-two" });
+      await tool(c, "claim", { id: "WS-0131" });
+      await tool(c, "ask", { id: "WS-0131", question: "A or B?" });
+      const first = await tool(c, "brief", { id: "WS-0131" });
+      expect(first).toContain("open question for the human");
+      const ans = await fetch(`${daemon.url}/api/items/WS-0131/answer`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${daemon.token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ text: "take A" }),
+      });
+      expect(ans.status).toBe(200);
+      const second = await tool(c, "brief", { id: "WS-0131" });
+      const ls = second.split("\n");
+      expect(ls[0]).toMatch(/^WS-0131 in_progress "WS-0131" v\d+ — changed since your last brief/);
+      expect(ls).toContain("## decisions");
+      expect(second).toMatch(/decision D-\d+: take A/);
+      // only the changed section — the summary, targets and question are not resent
+      expect(second).not.toContain("summary:");
+      expect(second).not.toContain("## warnings");
+      expect(second).not.toContain("open question");
+    } finally {
+      await c.close();
+    }
+  });
+
+  it("brief with full:true returns the full text and resets the last send", async () => {
+    await mkItem("WS-0132");
+    const c = await mk("rb-three");
+    try {
+      await tool(c, "hello", { agent: "rb-three" });
+      await tool(c, "brief", { id: "WS-0132" });
+      const full = await tool(c, "brief", { id: "WS-0132", full: true });
+      expect(full.split("\n").length).toBeGreaterThan(1);
+      expect(full).toContain("summary:");
+      expect(full).toMatch(/^WS-0132 ready "WS-0132" v1/m);
+      // the full send counts as the last send — the next repeat is the one-liner
+      const third = await tool(c, "brief", { id: "WS-0132" });
+      expect(third).toContain("unchanged since v1");
+    } finally {
+      await c.close();
+    }
+  });
+
+  it("a new session gets the full brief even right after another session's read", async () => {
+    await mkItem("WS-0133");
+    const a = await mk("rb-a");
+    const b = await mk("rb-b");
+    try {
+      await tool(a, "hello", { agent: "rb-a" });
+      await tool(b, "hello", { agent: "rb-b" });
+      await tool(a, "brief", { id: "WS-0133" });
+      expect(await tool(a, "brief", { id: "WS-0133" })).toContain("unchanged since v1");
+      const first = await tool(b, "brief", { id: "WS-0133" });
+      expect(first).toContain("summary:");
+      expect(first).not.toContain("unchanged");
+    } finally {
+      await a.close();
+      await b.close();
+    }
+  });
+
+  it("start's inlined brief counts as the send — a brief right after is the one-liner", async () => {
+    await mkItem("WS-0134", 'targets: ["@self:src/rb134.ts"]\n');
+    const c = await mk("rb-start");
+    try {
+      await tool(c, "start", { agent: "rb-start", item: "WS-0134" });
+      const t = await tool(c, "brief", { id: "WS-0134" });
+      expect(t).toMatch(/^WS-0134 unchanged since v\d+/);
+    } finally {
+      await c.close();
+    }
+  });
+});

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { TeError } from "../core/model/errors.js";
 
 /**
@@ -69,6 +70,30 @@ export interface BriefBlock {
 
 /** The default brief stays under this many lines. */
 export const BRIEF_BUDGET = 120;
+
+/**
+ * One named slice of a brief reply (TE-0356): a repeat brief digests each
+ * section and re-prints only the ones that changed.
+ * `lines` are what the full brief renders for the section; `digest`
+ * covers the canonical content, so a folded section still detects a change.
+ */
+export interface BriefSection {
+  /** digest key — unique in a brief */
+  name: string;
+  /** the `## ` heading a repeat-brief diff puts over the section, if any */
+  heading?: string;
+  /** the section's lines as the full brief renders them */
+  lines: string[];
+  /** hash of the canonical content — compared on a repeat read */
+  digest: string;
+  /** lines the diff reply prints — defaults to `lines` */
+  diffLines?: string[];
+}
+
+/** A short hash of a section's canonical lines — compared for equality only. */
+export function sectionDigest(lines: string[]): string {
+  return createHash("sha1").update(lines.join("\n")).digest("hex").slice(0, 12);
+}
 
 /**
  * Append the brief's context blocks under the line budget: a block that
@@ -179,30 +204,47 @@ const BODY_KEEP_FULL = new Set(["acceptance", "simple"]);
  * lines, its line count and `brief <id> more=<slug> page=N`.
  */
 export function foldBodySections(text: string, id: string): string[] {
+  const { head, sections } = foldBodySectionsSplit(text, id);
+  return [...head, ...sections.flatMap((s) => s.rendered)];
+}
+
+/**
+ * foldBodySections split per `## ` section (TE-0356): the repeat-brief diff
+ * digests and re-prints single sections. `rendered` is what the full brief
+ * shows (heading plus fold); `canonical` is the raw body lines.
+ */
+export function foldBodySectionsSplit(
+  text: string,
+  id: string,
+): {
+  head: string[];
+  sections: { heading: string; slug: string; rendered: string[]; canonical: string[] }[];
+} {
   const { head, sections } = splitBodySections(text);
-  const out = [...head];
+  const out = [];
   for (const s of sections) {
-    out.push(`## ${s.heading}`);
+    const rendered = [`## ${s.heading}`];
     const full =
       BODY_KEEP_FULL.has(s.slug) ||
       (s.slug === "summary"
         ? s.lines.length <= BRIEF_SUMMARY_LINES
         : s.lines.length <= BRIEF_SECTION_LINES);
     if (full) {
-      out.push(...s.lines);
+      rendered.push(...s.lines);
     } else if (s.slug === "summary") {
-      out.push(
+      rendered.push(
         ...s.lines.slice(0, BRIEF_SUMMARY_LINES),
         `  … (${s.lines.length - BRIEF_SUMMARY_LINES} more lines — brief ${id} more=summary page=N)`,
       );
     } else {
-      out.push(
+      rendered.push(
         `  (${s.lines.length} lines — brief ${id} more=${s.slug} page=N)`,
         ...s.lines.slice(-BRIEF_SECTION_TAIL),
       );
     }
+    out.push({ heading: s.heading, slug: s.slug, rendered, canonical: s.lines });
   }
-  return out;
+  return { head, sections: out };
 }
 
 /**

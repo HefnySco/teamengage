@@ -4,7 +4,7 @@ import type { DaemonCtx } from "../../daemon/server/context.js";
 import type { AgentBinding } from "../server/mcp.js";
 import type { WorkspaceOps } from "../../daemon/api/ops.js";
 import { okText, errText, errFrom, foldRecordBlock, type ToolResult } from "../format.js";
-import { opsFor, needSession, isToolResult, sessionLine, briefReplyLines } from "./read.js";
+import { opsFor, needSession, isToolResult, sessionLine, briefReply } from "./read.js";
 import { SubmitCost } from "../../core/model/item.js";
 import { relationContextLines, contextEnvFor } from "../../core/pack/context.js";
 
@@ -216,7 +216,16 @@ export function registerWriteTools(
             if (body) lines.push(`${slug}:\n${foldRecordBlock(body, slug, id).join("\n")}`);
           }
         }
-        lines.push(...(await briefReplyLines(o, ctx, b)));
+        const reply = await briefReply(o, ctx, b);
+        lines.push(...reply.lines);
+        // TE-0356: start's inlined brief is this session's first send — a
+        // later brief diffs against it
+        ctx.sessions.recordBriefSend(
+          s.id,
+          b.item.meta.id,
+          b.item.meta.version,
+          new Map(reply.sections.map((sec) => [sec.name, sec.digest])),
+        );
         return okText(lines.join("\n"));
       } catch (e) {
         return errFrom(e);
