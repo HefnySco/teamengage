@@ -406,43 +406,47 @@ export class Index {
     if (existsSync(itemsDir)) {
       const files: string[] = [];
       for await (const f of walk(itemsDir, ".md")) files.push(f);
-      await Promise.all(
-        files.map(async (file) => {
-          const text = await readFile(file, "utf8");
-          try {
-            const doc = parseItemFile(text, file);
-            const existing = idx.items.get(doc.meta.id);
-            if (
-              existing &&
-              existing.path !== relative(plansDir, file) &&
-              !idx.duplicates.includes(doc.meta.id)
-            ) {
-              idx.duplicates.push(doc.meta.id);
-            }
-            const flag = lifecycleFlag(doc.meta);
-            idx.items.set(doc.meta.id, {
-              meta: doc.meta,
-              pack: idx.pack,
-              sections: doc.sections,
-              artifacts: doc.artifacts,
-              checks: doc.checks,
-              path: relative(plansDir, file),
-              blocked: false,
-              paused: false,
-              blocks: [],
-              children: [],
-              allocations: [],
-              found_here: [],
-              ready: false,
-              turn: "agent",
-              invalid: flag,
-            });
-            if (flag) idx.invalidFiles.set(file, flag);
-          } catch (e) {
-            idx.invalidFiles.set(file, (e as Error).message);
+      // reads run in parallel, but items must enter the Map in a fixed
+      // order — insertion order feeds findCycles and every derived list,
+      // so it cannot depend on which read finishes first
+      files.sort();
+      const texts = await Promise.all(files.map((file) => readFile(file, "utf8")));
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        const text = texts[i];
+        try {
+          const doc = parseItemFile(text, file);
+          const existing = idx.items.get(doc.meta.id);
+          if (
+            existing &&
+            existing.path !== relative(plansDir, file) &&
+            !idx.duplicates.includes(doc.meta.id)
+          ) {
+            idx.duplicates.push(doc.meta.id);
           }
-        }),
-      );
+          const flag = lifecycleFlag(doc.meta);
+          idx.items.set(doc.meta.id, {
+            meta: doc.meta,
+            pack: idx.pack,
+            sections: doc.sections,
+            artifacts: doc.artifacts,
+            checks: doc.checks,
+            path: relative(plansDir, file),
+            blocked: false,
+            paused: false,
+            blocks: [],
+            children: [],
+            allocations: [],
+            found_here: [],
+            ready: false,
+            turn: "agent",
+            invalid: flag,
+          });
+          if (flag) idx.invalidFiles.set(file, flag);
+        } catch (e) {
+          idx.invalidFiles.set(file, (e as Error).message);
+        }
+      }
     }
     const claimsDir = join(plansDir, "claims");
     if (existsSync(claimsDir)) {
@@ -1095,7 +1099,14 @@ async function* walk(dir: string, ext: string): AsyncGenerator<string> {
 }
 
 function findCycles(edges: Array<[string, string[]]>): string[][] {
-  const graph = new Map(edges);
+  // canonical order: the input order is the items Map's insertion order,
+  // which tracks file-read completion — sort nodes and edges so the same
+  // graph always reports the same cycles in the same rotation
+  const graph = new Map(
+    edges
+      .map(([id, deps]) => [id, [...deps].sort(compareIds)] as [string, string[]])
+      .sort((a, b) => compareIds(a[0], b[0])),
+  );
   const cycles: string[][] = [];
   const state = new Map<string, "visiting" | "done">();
   const stack: string[] = [];
