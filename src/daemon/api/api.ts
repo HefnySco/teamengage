@@ -1355,11 +1355,13 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
             .filter((x): x is string => Boolean(x)),
         );
       }
+      const { primary, packs } = loadWorkspacePacks(ops.wsr.ws.plansDir);
       const plan = planImport(files, {
         prefix,
         existingIds: ops.index.items.keys(),
         existingSources,
         type: forceType,
+        pack: packs.get(primary),
       });
       plan.ambiguities.push(...tagged);
       if (!b.apply) {

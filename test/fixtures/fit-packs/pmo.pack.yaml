@@ -136,3 +136,11 @@ fields:
   # the review question every in-scope submission answers — projects the
   # same way
   review_question: {kind: string, optional: true}
+
+# the importer's vocabulary (TE-0393 / K6, gap 3 landed): a filename's
+# CAPS prefix names the item type, a folder word the status it lands on
+import:
+  prefix_type: {PROJ: project, ASSET: asset, POLICY: guideline}
+  status_word: {gated: gate_review, cancelled: cancelled, backlog: proposed}
+  default_type: project
+  default_status: planned

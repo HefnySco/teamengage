@@ -5,6 +5,7 @@ import { daemonApi, ensureDaemon } from "../client.js";
 import { loadMachineConfig, teHome } from "../../core/config/config.js";
 import { RunConfig } from "../../core/model/workspace.js";
 import { agentName } from "../../core/dispatch/selector.js";
+import { DRAFT_STATUS, REVIEW_STATUS } from "../pack.js";
 
 /**
  * `te advise` (TE-0364) — the human's daily advice. With no flag it prints
@@ -74,9 +75,9 @@ const groupLabel = (action: string): string =>
 /** The item ids that wait for the human — the inbox entries an advisor advises on. */
 export function inboxItemIds(inbox: Inbox): Map<string, string> {
   const ids = new Map<string, string>();
-  for (const id of inbox.drafts ?? []) ids.set(id, "draft");
+  for (const id of inbox.drafts ?? []) ids.set(id, DRAFT_STATUS);
   for (const q of inbox.questions ?? []) ids.set(q.id, "question");
-  for (const id of inbox.reviews ?? []) ids.set(id, "in_review");
+  for (const id of inbox.reviews ?? []) ids.set(id, REVIEW_STATUS);
   for (const c of inbox.claims ?? []) ids.set(c.item, "claim conflict");
   for (const d of inbox.drop_flags ?? []) ids.set(d.id, d.status ?? "drop flagged");
   for (const d of inbox.dispatch_blocks ?? []) ids.set(d.id, d.status ?? "dispatch blocked");

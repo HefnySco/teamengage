@@ -676,6 +676,27 @@ const PackUiSpec = z
   })
   .strict();
 
+/**
+ * TE-0393 / K6 (gap 3 in docs/KERNEL-SURFACES.md): the importer's
+ * vocabulary — pack data instead of code-held maps. `prefix_type` maps a
+ * filename's CAPS prefix to a declared type id (`MEGAPLAN` → epic),
+ * `status_word` maps a folder word to a declared status id
+ * (`on_hold` → the pauses status). `default_type`/`default_status` name
+ * the type and status a file lands on when no key matches.
+ */
+const ImportSpec = z
+  .object({
+    /** filename CAPS prefix → a declared type id */
+    prefix_type: z.record(z.string().min(1)).optional(),
+    /** folder word (lowercase) → a declared status id */
+    status_word: z.record(z.string().min(1)).optional(),
+    /** type id for a file whose prefix names none */
+    default_type: z.string().optional(),
+    /** status id for a path with no matching folder word */
+    default_status: z.string().optional(),
+  })
+  .strict();
+
 export const PackSpec = z.object({
   name: z.string().min(1),
   version: z.string().min(1),
@@ -708,6 +729,8 @@ export const PackSpec = z.object({
   glossary: z.array(GlossaryEntry).optional(),
   /** TE-0394 / K6: UI presentation data — the action bar's group order */
   ui: PackUiSpec.optional(),
+  /** TE-0393 / K6: the importer's filename-prefix/folder-word maps */
+  import: ImportSpec.optional(),
 });
 export type PackSpec = z.infer<typeof PackSpec>;
 export type PackTransition = PackSpec["transitions"][number];

@@ -37,7 +37,8 @@ import { dispatchCmd } from "./commands/dispatch.js";
 import { discoverCmd } from "./commands/discover.js";
 import { digestCmd } from "./commands/digest.js";
 import { adviseCmd } from "./commands/advise.js";
-import { machinesCmd, envCmd } from "./commands/machines.js";
+import { machinesCmd, envCmd, ENV_COMMAND } from "./commands/machines.js";
+import { HOLD_ACTION, DRAFT_STATUS, DONE_STATUS, FEATURE_TYPE } from "./pack.js";
 import {
   approveCmd,
   acceptCmd,
@@ -315,7 +316,7 @@ async function main(argv: string[]): Promise<number> {
       return verifyCmd(rest, home);
     case "machines":
       return machinesCmd(rest, home);
-    case "env":
+    case ENV_COMMAND:
       // `te env test` / `te env live` select which daemon the CLI and the MCP
       // shim talk to; the deployment envs (machines registry) keep `use`.
       if (rest[0] === "test" || rest[0] === "live") return envSwitchCmd(rest[0]);
@@ -344,7 +345,7 @@ async function main(argv: string[]): Promise<number> {
       return foundByCmd(rest, home);
     case "relate":
       return relateCmd(rest, home);
-    case "hold":
+    case HOLD_ACTION:
       return holdCmd(rest, home);
     case "archive":
       return archiveCmd(rest, home);
@@ -362,9 +363,9 @@ async function main(argv: string[]): Promise<number> {
       return unholdCmd(rest, home);
     case "tier":
       return tierCmd(rest, home);
-    case "draft":
+    case DRAFT_STATUS:
       return draftCmd(rest, home);
-    case "done":
+    case DONE_STATUS:
       return doneCmd(rest, home);
     case "claim":
       return humanClaimCmd(rest, home);
@@ -376,7 +377,7 @@ async function main(argv: string[]): Promise<number> {
       return renumberCmd(rest, home);
     case "reparent":
       return reparentCmd(rest, home);
-    case "feature":
+    case FEATURE_TYPE:
       return featureCmd(rest, home);
     case "attach":
       return attachCmd(rest, home);

@@ -1,6 +1,7 @@
 import { daemonApi } from "../client.js";
 import { historyLine, type HistoryRow } from "../../core/index/history.js";
 import { heldDetailLines } from "../../daemon/sync/sync.js";
+import { READY_STATUS, DONE_STATUS } from "../pack.js";
 
 /** Read commands (CL-0001): ls, show, graph, validate, status, inbox. */
 
@@ -25,7 +26,7 @@ interface ItemRow {
 }
 
 const row = (i: ItemRow) => {
-  const flags = [i.claim ? `held:${i.claim.holder}` : "", i.blocked ? "blocked" : i.ready ? "ready" : ""]
+  const flags = [i.claim ? `held:${i.claim.holder}` : "", i.blocked ? "blocked" : i.ready ? READY_STATUS : ""]
     .filter(Boolean)
     .join(" ");
   return `${i.id} ${i.status} "${i.title}"${flags ? `  ${flags}` : ""}`;
@@ -55,7 +56,7 @@ export async function ideasCmd(args: string[], home?: string): Promise<number> {
     String(i.idea_progress?.done ?? 0),
     String(i.idea_progress?.total ?? 0),
   ]);
-  const head = ["id", "title", "state", "done", "total"];
+  const head = ["id", "title", "state", DONE_STATUS, "total"];
   const w = head.map((h, c) => Math.max(h.length, ...rows.map((r) => r[c].length)));
   const fmt = (r: string[]) => r.map((v, c) => v.padEnd(w[c])).join("  ").trimEnd();
   process.stdout.write(fmt(head) + "\n");

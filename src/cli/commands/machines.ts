@@ -37,6 +37,9 @@ async function root(home?: string): Promise<string> {
 
 export { currentEnv, wifiName };
 
+/** The `te env` command word — the ops pack's env type's spelling (K9 scope). */
+export const ENV_COMMAND = "env";
+
 function transLine(e: TransEntry): string {
   return `  ${e.ts}  ${e.kind === "job" ? `job ${e.job}` : "adhoc"}  ${e.actor}  ${e.text.split("\n")[0]}`;
 }

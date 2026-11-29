@@ -10,6 +10,7 @@ import {
   parseDispatchFilter,
   pickNext,
   promptFor,
+  REVIEW_MODE,
   type AdmissionContext,
   type DispatchFilter,
   type Mode,
@@ -17,6 +18,7 @@ import {
   type RunItem,
   type RunState,
 } from "../../core/dispatch/selector.js";
+import { DRAFT_STATUS, READY_STATUS, PROGRESS_STATUS, REVIEW_STATUS, AWAIT_STATUS } from "../pack.js";
 
 export {
   agentName,
@@ -223,8 +225,8 @@ export async function runCmd(args: string[], home?: string): Promise<number> {
     }).catch(() => {});
 
   const start = async (p: Pick, items: RunItem[]) => {
-    const role: "coder" | "reviewer" = p.mode === "review" ? "reviewer" : "coder";
-    const cmd = p.mode === "review" ? cfg.reviewer! : cfg.coder!;
+    const role: "coder" | "reviewer" = p.mode === REVIEW_MODE ? "reviewer" : "coder";
+    const cmd = p.mode === REVIEW_MODE ? cfg.reviewer! : cfg.coder!;
     const name = agentName(cmd);
     const title = items.find((i) => i.id === p.id)?.title ?? "";
     if (dry) {
@@ -233,7 +235,7 @@ export async function runCmd(args: string[], home?: string): Promise<number> {
       if (p.mode === "work") st.started++;
       return;
     }
-    const s = await hello(p.mode === "review" ? `${name}-review` : name, p.id, p.mode === "resume", role);
+    const s = await hello(p.mode === REVIEW_MODE ? `${name}-review` : name, p.id, p.mode === "resume", role);
     if (p.mode === "resume" && !s.resume.includes(p.id)) {
       // its holder is still live (an interactive session of the same name?) — not ours to resume
       await bye(s.token);
@@ -290,8 +292,8 @@ export async function runCmd(args: string[], home?: string): Promise<number> {
     for (const d of done.splice(0)) {
       const now = byId.get(d.id);
       const line = lastLine(d.log);
-      say(`■ ${d.mode} ${d.id} → ${now?.status ?? "?"}${now?.ai_review && d.mode === "review" ? ` (${now.ai_review.verdict})` : ""}${d.code ? ` · exit ${d.code}, log ${d.log}` : ""}${line ? ` · ${line}` : ""}`);
-      if (d.mode !== "review" && (now?.status === "ready" || now?.status === "in_progress")) st.tried.add(d.id);
+      say(`■ ${d.mode} ${d.id} → ${now?.status ?? "?"}${now?.ai_review && d.mode === REVIEW_MODE ? ` (${now.ai_review.verdict})` : ""}${d.code ? ` · exit ${d.code}, log ${d.log}` : ""}${line ? ` · ${line}` : ""}`);
+      if (d.mode !== REVIEW_MODE && (now?.status === READY_STATUS || now?.status === PROGRESS_STATUS)) st.tried.add(d.id);
     }
     // TE-0228: the same admission gates the dispatcher enforces — rebuilt
     // per tick so attempts, blocks, liveness and minted sessions stay fresh
@@ -330,7 +332,7 @@ export async function runCmd(args: string[], home?: string): Promise<number> {
 
   // what's left is the human's
   const { items } = await board(args, home);
-  const needs = items.filter((i) => i.status === "waiting" || i.status === "in_review" || i.status === "draft");
+  const needs = items.filter((i) => i.status === AWAIT_STATUS || i.status === REVIEW_STATUS || i.status === DRAFT_STATUS);
   if (!needs.length) {
     say("nothing needs you — board is clear");
     return 0;
@@ -338,9 +340,9 @@ export async function runCmd(args: string[], home?: string): Promise<number> {
   say("needs you:");
   for (const i of needs) {
     const why =
-      i.status === "waiting"
+      i.status === AWAIT_STATUS
         ? `question: ${i.question?.text ?? ""}  → te answer ${i.id} "…"`
-        : i.status === "draft"
+        : i.status === DRAFT_STATUS
           ? "draft  → te approve"
           : i.ai_review?.verdict === "ok"
             ? i.ai_review.needs_human

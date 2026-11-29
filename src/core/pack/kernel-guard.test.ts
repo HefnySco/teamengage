@@ -20,15 +20,23 @@ import YAML from "yaml";
  * web/*.js (web/dist is generated, never scanned). The web reads its pack
  * vocabulary from GET /api/pack; the only ALLOW entry under web/ is
  * ops-floor.js (K9 — the ops pack's own surface).
+ *
+ * TE-0393 (K6): the CLI surface joined the scan — src/cli reads its
+ * vocabulary through cli/pack.ts; the only ALLOW entries under src/cli
+ * are the ops command files (K9 — the ops pack's own surface).
  */
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const WEB_ROOT = join(ROOT, "..", "web");
 
-// every src/core folder — the ops pack's own surface (core/ops) stays out
-const SCAN_DIRS = readdirSync(join(ROOT, "core"), { withFileTypes: true })
-  .filter((e) => e.isDirectory() && e.name !== "ops")
-  .map((e) => join("core", e.name));
+// every src/core folder (the ops pack's own surface, core/ops, stays
+// out) plus the CLI surface, src/cli (TE-0393)
+const SCAN_DIRS = [
+  ...readdirSync(join(ROOT, "core"), { withFileTypes: true })
+    .filter((e) => e.isDirectory() && e.name !== "ops")
+    .map((e) => join("core", e.name)),
+  "cli",
+];
 
 // the loose .ts files at the core root (core/index.ts)
 const SCAN_FILES = readdirSync(join(ROOT, "core"), { withFileTypes: true })
@@ -83,6 +91,12 @@ const ALLOW: Record<string, Set<string>> = {
   // "review" marks read the dispatch wire's reviewer mode, a wire value
   // ops-floor owns, not the teamengage pack's type
   "web/ops-floor.js": new Set(["review"]),
+  // K9 (TE-0393): the machines/env command is the ops pack's own
+  // surface — "job" is a trans-entry kind, "env" the te env command word
+  "src/cli/commands/machines.ts": new Set(["job", "env"]),
+  // K9 (TE-0393): the ops command is the ops pack's own surface — the
+  // job exec states are ops-pack status spellings
+  "src/cli/commands/ops.ts": new Set(["waiting", "paused", "refused", "succeeded", "stopped", "failed"]),
 };
 
 /** `.ts` files, tests excluded. */

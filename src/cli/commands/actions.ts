@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import { daemonApi } from "../client.js";
+import { HOLD_ACTION, DRAFT_STATUS, UNBLOCK_REVIEW, UNBLOCK_DONE } from "../pack.js";
 
 /**
  * Human action commands (CL-0002): approve, answer, accept, reject, drop,
@@ -193,7 +194,7 @@ export async function holdCmd(args: string[], home?: string): Promise<number> {
     process.stderr.write("usage: te hold <ID> [reason]\n");
     return 2;
   }
-  return act("hold", [id, ...args.filter((a) => a.startsWith("--"))], { reason: rest.join(" ") }, home);
+  return act(HOLD_ACTION, [id, ...args.filter((a) => a.startsWith("--"))], { reason: rest.join(" ") }, home);
 }
 
 /** `te archive <ID> [reason]` — hide an item (status kept); `te unarchive <ID>`. */
@@ -242,7 +243,7 @@ export async function keyCmd(args: string[], home?: string): Promise<number> {
     process.stderr.write("usage: te key <ID> [--review|--off]\n");
     return 2;
   }
-  const on = args.includes("--off") ? "default" : args.includes("--review") ? "review" : "done";
+  const on = args.includes("--off") ? "default" : args.includes("--review") ? UNBLOCK_REVIEW : UNBLOCK_DONE;
   const r = (await daemonApi(
     "POST",
     `/api/items/${encodeURIComponent(id.toUpperCase())}/unblocks${wsQ(args)}`,
@@ -250,7 +251,7 @@ export async function keyCmd(args: string[], home?: string): Promise<number> {
     home,
   )) as { unblocks_on?: string };
   process.stdout.write(
-    `${id.toUpperCase()}: ${r.unblocks_on === "done" ? "key task — dependents wait for acceptance" : r.unblocks_on === "review" ? "dependents may start at review" : "workspace default"}\n`,
+    `${id.toUpperCase()}: ${r.unblocks_on === UNBLOCK_DONE ? "key task — dependents wait for acceptance" : r.unblocks_on === UNBLOCK_REVIEW ? "dependents may start at review" : "workspace default"}\n`,
   );
   return 0;
 }
@@ -278,7 +279,7 @@ export async function draftCmd(args: string[], home?: string): Promise<number> {
     process.stderr.write("usage: te draft <ID> [reason]\n");
     return 2;
   }
-  return act("draft", [id, ...args.filter((a) => a.startsWith("--"))], { reason: rest.join(" ") }, home);
+  return act(DRAFT_STATUS, [id, ...args.filter((a) => a.startsWith("--"))], { reason: rest.join(" ") }, home);
 }
 
 /** `te done <ID> [note]` — mark done from any status (no review, no merge). */

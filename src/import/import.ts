@@ -1,6 +1,8 @@
 import type { Status, ItemType } from "../core/model/item.js";
+import { PACK } from "../core/model/item.js";
 import { allocateId } from "../core/address/refs.js";
 import { SIMPLE_SUFFIX, TRANSCRIPT_SUFFIX } from "../core/files/source.js";
+import { KERNEL_PHASES, phaseStatus, type Pack } from "../core/pack/index.js";
 
 /**
  * Markdown-folder importer (DESIGN §9, IM-0001). Pure planning: takes file
@@ -44,57 +46,46 @@ export interface ImportPlan {
   preview: string;
 }
 
-const FOLDER_STATUS: Record<string, Status> = {
-  done: "done",
-  "partially-done": "in_progress",
-  "in-progress": "in_progress",
-  in_progress: "in_progress",
-  todo: "ready",
-  ready: "ready",
-  hold: "hold",
-  "on-hold": "hold",
-  on_hold: "hold",
-  draft: "draft",
-  backlog: "draft",
-  review: "in_review",
-  "in-review": "in_review",
-  dropped: "dropped",
-  archive: "dropped",
-};
+/**
+ * The importer's vocabulary is pack data (TE-0393 / K6): the pack's
+ * `import:` block holds the filename CAPS prefix → type map and the
+ * folder word → status map the maps here used to hard-code. A pack that
+ * declares no `import:` falls back to its first claimable type and its
+ * draft-phase status.
+ */
 
-const PREFIX_TYPE: Record<string, ItemType> = {
-  TASK: "task",
-  PLAN: "epic",
-  PHASE: "epic",
-  MEGAPLAN: "epic",
-  REVIEW: "review",
-  BUG: "bug",
-  WISH: "wish",
-  SPIKE: "spike",
-  IDEA: "idea",
-  DISC: "discussion",
-};
+/** The type a file lands on when no prefix matches — the pack's default, else its first claimable type. */
+function defaultType(pack: Pack): ItemType {
+  return (pack.import?.default_type ?? pack.types.find((t) => t.claimable)?.id ?? "") as ItemType;
+}
 
-function typeFor(basename: string): ItemType {
+function typeFor(basename: string, pack: Pack): ItemType {
   const m = /^([A-Za-z]+)[-_]/.exec(basename);
-  return m ? (PREFIX_TYPE[m[1].toUpperCase()] ?? "task") : "task";
+  const t = m ? pack.import?.prefix_type?.[m[1].toUpperCase()] : undefined;
+  return (t ?? defaultType(pack)) as ItemType;
+}
+
+/** The status a path with no status word lands on — the pack's default, else the draft-phase status. */
+function defaultStatus(pack: Pack): Status {
+  return (pack.import?.default_status ?? phaseStatus(pack, KERNEL_PHASES[0])) as Status;
 }
 
 /**
  * Status from ANY path segment — `Phase-1-Fixes/DONE/x.md` and `done/x.md`
  * both mean done. Deepest match wins (closest to the file).
  */
-function statusFor(dirSegments: string[], file: string, amb: Ambiguity[]): Status {
+function statusFor(dirSegments: string[], file: string, amb: Ambiguity[], pack: Pack): Status {
   for (let i = dirSegments.length - 1; i >= 0; i--) {
-    const s = FOLDER_STATUS[dirSegments[i].toLowerCase()];
-    if (s) return s;
+    const s = pack.import?.status_word?.[dirSegments[i].toLowerCase()];
+    if (s) return s as Status;
   }
+  const fallback = defaultStatus(pack);
   amb.push({
     kind: "unknown_status",
-    message: `no status folder in path → draft`,
+    message: `no status folder in path → ${fallback}`,
     file,
   });
-  return "draft";
+  return fallback;
 }
 
 /**
@@ -151,8 +142,11 @@ export function planImport(
     existingSources?: Set<string>;
     /** force every imported file to this type (e.g. --type idea) */
     type?: ItemType;
+    /** the pack holding the importer's maps — the shipped pack by default */
+    pack?: Pack;
   },
 ): ImportPlan {
+  const pack = opts.pack ?? PACK;
   const amb: Ambiguity[] = [];
   const seenLegacy = new Map<string, string>(); // legacy → file
 
@@ -320,8 +314,8 @@ export function planImport(
     items.push({
       legacy_id: legacy,
       title,
-      type: opts.type ?? (g.main ? typeFor(legacy) : "task"),
-      status: statusFor(g.dirSegments, g.main?.path ?? key, amb),
+      type: opts.type ?? (g.main ? typeFor(legacy, pack) : defaultType(pack)),
+      status: statusFor(g.dirSegments, g.main?.path ?? key, amb, pack),
       depends_on,
       relates,
       summary: body.split("\n\n")[0] || title,

@@ -1,4 +1,5 @@
 import { daemonApi } from "../client.js";
+import { DONE_STATUS } from "../pack.js";
 
 /**
  * `te metrics` — derived scorecards from the event log (GL-0317): agent
@@ -141,7 +142,7 @@ const hasCost = (gs: { tokens_in?: number; tokens_out?: number; usd?: number }[]
 // cost columns appear only when some row actually reported cost (GL-0318)
 const groupTable = (label: string, gs: Group[]) => {
   const cost = hasCost(gs);
-  const head = [label, "items", "done", "claim→accept", "bounce%"];
+  const head = [label, "items", DONE_STATUS, "claim→accept", "bounce%"];
   if (cost) head.push("tok in/out", "usd");
   const rows = gs.map((g) => {
     const r = [

@@ -512,6 +512,21 @@ export function validatePack(raw: unknown, path: string): Pack {
     }
   }
 
+  // TE-0393 / K6 (gap 3): the importer's maps name declared types and
+  // statuses — a key spelling out a name the pack does not declare fails
+  for (const [prefix, t] of Object.entries(pack.import?.prefix_type ?? {})) {
+    if (!typeSet.has(t)) fail(path, `import prefix '${prefix}' names undeclared type '${t}'`);
+  }
+  for (const [word, s] of Object.entries(pack.import?.status_word ?? {})) {
+    if (!statusSet.has(s)) fail(path, `import status word '${word}' names undeclared status '${s}'`);
+  }
+  if (pack.import?.default_type !== undefined && !typeSet.has(pack.import.default_type)) {
+    fail(path, `import default_type names undeclared type '${pack.import.default_type}'`);
+  }
+  if (pack.import?.default_status !== undefined && !statusSet.has(pack.import.default_status)) {
+    fail(path, `import default_status names undeclared status '${pack.import.default_status}'`);
+  }
+
   // TE-0299: a type's declared `statuses` bound the lifecycle it may hold —
   // every declared status names a pack status, `initial` is one of them,
   // and no transition row the type can fire lands it outside the set
