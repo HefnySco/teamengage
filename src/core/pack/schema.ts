@@ -382,6 +382,29 @@ const ResolveSpec = z.union([
 ]);
 
 /**
+ * The surfaces a relation's context projection may print on (TE-0328 /
+ * K-c) — kernel vocabulary, like gates and conditions. `brief` prints the
+ * lines in the item's brief; `claim` prints them in the claim reply.
+ */
+export const CONTEXT_SURFACES = ["brief", "claim"] as const;
+export type ContextSurface = (typeof CONTEXT_SURFACES)[number];
+
+/**
+ * A relation's context projection (TE-0328 / K-c): `show` names what one
+ * printed line per linked node carries, `on` the surfaces the lines print
+ * on. A `show` entry resolves in this order — a relation id (the target's
+ * incoming edges on it, rendered with their instance fields), an instance
+ * field of the relation (the edge's own value, or the observation +
+ * freshness when `observed`), an `observed:` name (the target's
+ * observation + freshness), then a pack field (the target node's stored
+ * value).
+ */
+const RelationContextSpec = z.object({
+  show: z.array(z.string().min(1)).min(1),
+  on: z.array(z.enum(CONTEXT_SURFACES)).min(1),
+});
+
+/**
  * A declared relation (TE-0271 / B4, SE-0073 Relation primitive): `field`
  * names the ItemMeta field storing the ref (scalar or list). The kernel
  * picks relations by these properties — never by id. A child edge rolls
@@ -499,6 +522,9 @@ const RelationSpec = z.object({
   /** TE-0327 / K-b: the field stores plain strings — the index resolves
    *  each against the `to` types' declared `keys`. See ResolveSpec. */
   resolve: ResolveSpec.optional(),
+  /** TE-0328 / K-c: the context projection — brief/claim print one line
+   *  per linked node carrying the `show` entries. See RelationContextSpec. */
+  context: RelationContextSpec.optional(),
 });
 
 const RecordSpec = z.object({

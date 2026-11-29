@@ -6,6 +6,7 @@ import type { WorkspaceOps } from "../../daemon/api/ops.js";
 import { okText, errFrom, type ToolResult } from "../format.js";
 import { opsFor, needSession, isToolResult } from "./read.js";
 import { SubmitCost } from "../../core/model/item.js";
+import { relationContextLines, contextEnvFor } from "../../core/pack/context.js";
 
 /**
  * Write tools (DESIGN §7): claim, release, withdraw, log, ask, submit, review, bounce,
@@ -72,6 +73,19 @@ export function registerWriteTools(
           lines.push(`paths: ${paths.map(([r, p]) => `${r}=${p}`).join(", ")}`);
         }
         for (const r of resumed) lines.push(`resumed ${r.resource} on branch ${r.branch}`);
+        // TE-0328 / K-c: a relation's `context: {show, on: [claim]}` prints
+        // one line per linked node — the same projection brief shows
+        const claimed = o.index.get(claim.item);
+        if (claimed) {
+          lines.push(
+            ...relationContextLines(
+              contextEnvFor(o.wsr, ctx.home),
+              o.index.items,
+              claimed,
+              "claim",
+            ),
+          );
+        }
         lines.push(`brief ${id}`);
         const warns = [
           ...overlap.map((o) => `${o.id} touches ${o.paths.join(", ")}`),

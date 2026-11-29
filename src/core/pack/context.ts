@@ -1,0 +1,391 @@
+import { parseItemRef } from "../address/refs.js";
+import type { Clock } from "../clock/clock.js";
+import type { LoadedWorkspace } from "../config/config.js";
+import type { IndexedItem } from "../index/index.js";
+import type { ItemMeta } from "../model/item.js";
+import { parseDuration } from "../model/workspace.js";
+import {
+  freshness,
+  ObservedStore,
+  type Freshness,
+  type ObservedValue,
+} from "../observed/observed.js";
+import { edgeObservedSpec, loadWorkspacePacks, type Pack } from "./load.js";
+import type { ContextSurface, PackRelation } from "./schema.js";
+
+/**
+ * The relation context projection (TE-0328 / K-c): a relation declaring
+ * `context: {show, on}` makes brief/claim print one line per linked node,
+ * each `show` entry rendered in declaration precedence — a relation id
+ * (the node's incoming edges on it with their instance fields), an
+ * instance field of the relation (the edge's own value, or the
+ * observation + freshness when `observed`), an `observed:` name (the
+ * node's observation + freshness), then a pack field (the node's stored
+ * value).
+ * validateRegistry refuses a show entry resolving to none of these.
+ */
+
+/** What the projection needs that the item's own pack does not carry. */
+export interface ContextEnv {
+  /** the workspace's loaded packs (loadWorkspacePacks result) */
+  packs: Map<string, Pack>;
+  /** the workspace's own pack — an unstamped node's pack */
+  primary: string;
+  plansDir: string;
+  /** the workspace name — scopes local observed entries */
+  workspace: string;
+  home?: string;
+  /** this machine's name — the synced edge-observation writer key (SC-16) */
+  machine?: string;
+  clock?: Clock;
+}
+
+/**
+ * The env a daemon WorkspaceOps hands the projection — the runtime's
+ * plans dir, workspace name and machine, plus the ~/.teamengage home.
+ */
+export function contextEnvFor(
+  rt: {
+    ws: Pick<LoadedWorkspace, "plansDir" | "name">;
+    store: { machine: string };
+  },
+  home?: string,
+  clock?: Clock,
+): ContextEnv {
+  const reg = loadWorkspacePacks(rt.ws.plansDir);
+  return {
+    packs: reg.packs,
+    primary: reg.primary,
+    plansDir: rt.ws.plansDir,
+    workspace: rt.ws.name,
+    home,
+    machine: rt.store.machine,
+    clock,
+  };
+}
+
+/** One stored edge entry on the context relation, with its link targets. */
+interface ContextEdge {
+  /** the edge object of an object-list entry — where instance fields live */
+  obj?: Record<string, unknown>;
+  /** the observed-edge key (K-a) — the stored ref or the raw member string */
+  edgeKey: string;
+  /** the nodes the edge lands on — an unresolved candidate or a
+   *  foreign/dangling ref renders by its stored name with no node */
+  targets: { id: string; node?: IndexedItem }[];
+}
+
+const metaField = (meta: ItemMeta, field: string): unknown =>
+  (meta as unknown as Record<string, unknown>)[field];
+
+const edgeObject = (e: unknown): Record<string, unknown> | undefined =>
+  e !== null && typeof e === "object" ? (e as Record<string, unknown>) : undefined;
+
+/** Does an object-list entry belong to a `match` relation (refs.ts edgeMatch). */
+const edgeMatch = (e: unknown, match?: Record<string, unknown>): boolean => {
+  if (match === undefined) return true;
+  const obj = edgeObject(e);
+  return obj !== undefined && Object.entries(match).every(([k, v]) => obj[k] === v);
+};
+
+/** The ref an edge entry carries — an edge object resolves `to` (refs.ts edgeRef). */
+const edgeRef = (e: unknown): unknown => {
+  const to = edgeObject(e)?.to;
+  return typeof to === "string" ? to : e;
+};
+
+/** A value on a context line — JSON-quoted, `?` for the unreadable. */
+const fmt = (v: unknown): string => JSON.stringify(v) ?? "?";
+
+/**
+ * One stored entry's resolve candidate (refs.ts resolveStrings): the
+ * member string (or `to`, or the bare entry), then `extract.before` —
+ * `key` is the candidate the index resolved, `edgeKey` the member string
+ * an edge observation is keyed by.
+ */
+function resolveCandidate(
+  e: unknown,
+  rel: PackRelation,
+): { key: string; edgeKey: string } | undefined {
+  const rs = typeof rel.resolve === "object" ? rel.resolve : undefined;
+  const obj = edgeObject(e);
+  let raw: unknown = e;
+  if (obj) raw = obj[rs?.member ?? "to"];
+  else if (rs?.member !== undefined) return undefined;
+  if (typeof raw !== "string") return undefined;
+  const edgeKey = raw.trim();
+  let key = edgeKey;
+  const before = rs?.extract?.before;
+  if (before !== undefined) {
+    const i = key.indexOf(before);
+    if (i < 0) return undefined;
+    key = key.slice(0, i).trim();
+  }
+  return key ? { key, edgeKey } : undefined;
+}
+
+/** The stored edges `rel` sees on `it`, each paired with its link targets. */
+function contextEdges(
+  it: IndexedItem,
+  rel: PackRelation,
+  items: Map<string, IndexedItem>,
+): ContextEdge[] {
+  const v = metaField(it.meta, rel.field);
+  if (v === undefined || v === null) return [];
+  const entries = Array.isArray(v) ? v : [v];
+  const out: ContextEdge[] = [];
+  if (rel.resolve !== undefined) {
+    // K-b: the field stores key strings — the index's resolved map carries
+    // each candidate's nodes; an unresolved one renders by its own key
+    const resolved = new Map((it.resolved?.[rel.id] ?? []).map((r) => [r.key, r.nodes]));
+    for (const e of entries) {
+      const c = resolveCandidate(e, rel);
+      if (!c) continue;
+      const nodes = (resolved.get(c.key) ?? []).map((id) => ({ id, node: items.get(id) }));
+      out.push({
+        obj: edgeObject(e),
+        edgeKey: c.edgeKey,
+        targets: nodes.length ? nodes : [{ id: c.key }],
+      });
+    }
+    return out;
+  }
+  for (const e of entries) {
+    if (!edgeMatch(e, rel.match)) continue;
+    const ref = edgeRef(e);
+    if (typeof ref !== "string") continue;
+    const obj = edgeObject(e);
+    let id = ref;
+    const parsed = parseItemRef(ref);
+    if (parsed.workspace !== undefined) {
+      // a foreign-workspace ref — no local node to read fields from
+      out.push({ obj, edgeKey: ref, targets: [{ id: ref }] });
+      continue;
+    }
+    id = parsed.id;
+    out.push({ obj, edgeKey: ref, targets: [{ id, node: items.get(id) }] });
+  }
+  return out;
+}
+
+/** One stored edge on `rel` landing on `targetId`, found across the index. */
+interface IncomingEdge {
+  src: IndexedItem;
+  obj?: Record<string, unknown>;
+  edgeKey: string;
+}
+
+function incomingEdges(
+  env: ContextEnv,
+  items: Map<string, IndexedItem>,
+  pack: Pack,
+  rel: PackRelation,
+  targetId: string,
+): IncomingEdge[] {
+  const out: IncomingEdge[] = [];
+  for (const s of items.values()) {
+    if ((s.pack ?? env.primary) !== pack.name) continue;
+    const v = metaField(s.meta, rel.field);
+    if (v === undefined || v === null) continue;
+    for (const e of Array.isArray(v) ? v : [v]) {
+      if (!edgeMatch(e, rel.match)) continue;
+      if (rel.resolve !== undefined) {
+        const c = resolveCandidate(e, rel);
+        if (!c) continue;
+        const hit = (s.resolved?.[rel.id] ?? []).some(
+          (r) => r.key === c.key && r.nodes.includes(targetId),
+        );
+        if (hit) out.push({ src: s, obj: edgeObject(e), edgeKey: c.edgeKey });
+      } else {
+        const ref = edgeRef(e);
+        if (typeof ref !== "string") continue;
+        const parsed = parseItemRef(ref);
+        if (parsed.workspace === undefined && parsed.id === targetId) {
+          out.push({ src: s, obj: edgeObject(e), edgeKey: ref });
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * The observation on one edge + its freshness (K-a): a synced field names
+ * the writer machine — `writer` (the edge's source node id, often the
+ * machine itself) is tried first, then a whole-store scan finds the edge
+ * under whichever machine wrote it.
+ */
+function edgeObservation(
+  env: ContextEnv,
+  store: ObservedStore,
+  relation: string,
+  field: string,
+  edgeKey: string,
+  writer?: string,
+): { obs?: ObservedValue; fresh: Freshness } {
+  const spec = edgeObservedSpec(storePack(store), relation, field);
+  if (!spec) return { fresh: "unknown" };
+  const maxAge = parseDuration(spec.max_age);
+  let obs: ObservedValue | undefined;
+  if (spec?.local) {
+    obs = store.getEdge(relation, field, edgeKey);
+  } else {
+    if (writer) obs = store.getEdge(relation, field, edgeKey, writer);
+    if (!obs) {
+      for (const [k, v] of store.listEdge(relation, field)) {
+        if (k === edgeKey || k.endsWith(`/${edgeKey}`)) {
+          obs = v;
+          break;
+        }
+      }
+    }
+  }
+  return { obs, fresh: freshness(obs, maxAge, env.clock) };
+}
+
+/** The pack a store was built for — kept beside it so callers need not track it. */
+const storePacks = new WeakMap<ObservedStore, Pack>();
+function storePack(store: ObservedStore): Pack {
+  return storePacks.get(store)!;
+}
+
+/**
+ * One show entry rendered for one linked node, in declaration precedence:
+ * relation id → instance field → observed name → pack field. The relation
+ * id wins the collision a same-named relation field causes (a `served_by`
+ * relation on a `served_by` field) — the edge render is what the entry
+ * means; the node's stored field remains reachable under a relation id
+ * that is not a field.
+ */
+function renderShow(
+  env: ContextEnv,
+  pack: Pack,
+  rel: PackRelation,
+  items: Map<string, IndexedItem>,
+  storeFor: (p: Pack) => ObservedStore,
+  edge: ContextEdge,
+  t: { id: string; node?: IndexedItem },
+  name: string,
+): string | undefined {
+  // a relation id — the node's incoming edges on it, each rendered with
+  // its declared instance fields: `desk(path="/opt", version="1.2" fresh)`
+  const found = findRelation(env, pack, name);
+  if (found) {
+    const incoming = incomingEdges(env, items, found.pack, found.rel, t.id);
+    if (!incoming.length) return undefined;
+    const rendered = incoming
+      .map((ie) => {
+        const parts: string[] = [];
+        for (const [f, fspec] of Object.entries(found.rel.instance_fields ?? {})) {
+          if (fspec.observed) {
+            const { obs, fresh } = edgeObservation(
+              env,
+              storeFor(found.pack),
+              found.rel.id,
+              f,
+              ie.edgeKey,
+              ie.src.meta.id,
+            );
+            parts.push(`${f}=${obs ? fmt(obs.value) : "?"} ${fresh}`);
+          } else {
+            const v = ie.obj?.[f];
+            if (v !== undefined) parts.push(`${f}=${fmt(v)}`);
+          }
+        }
+        return `${ie.src.meta.id}${parts.length ? `(${parts.join(", ")})` : ""}`;
+      })
+      .join(", ");
+    return `${name}=${rendered}`;
+  }
+  // an instance field of the context relation — the edge's stored value,
+  // or its observation + freshness when declared observed (K-a)
+  const ispec = rel.instance_fields?.[name];
+  if (ispec !== undefined) {
+    if (ispec.observed) {
+      const { obs, fresh } = edgeObservation(
+        env,
+        storeFor(pack),
+        rel.id,
+        name,
+        edge.edgeKey,
+        env.machine,
+      );
+      return `${name}=${obs ? fmt(obs.value) : "?"} ${fresh}`;
+    }
+    const v = edge.obj?.[name];
+    return v === undefined ? undefined : `${name}=${fmt(v)}`;
+  }
+  // an observed: name — the node's own observation keyed by its id + freshness
+  const ospec = pack.observed?.[name];
+  if (ospec !== undefined) {
+    const obs = storeFor(pack).get(name, t.id);
+    const fresh = freshness(obs, parseDuration(ospec.max_age), env.clock);
+    return `${name}=${obs ? fmt(obs.value) : "?"} ${fresh}`;
+  }
+  // a pack field — the node's stored value
+  if (pack.fields[name] !== undefined) {
+    const v = t.node ? metaField(t.node.meta, name) : undefined;
+    return v === undefined ? undefined : `${name}=${fmt(v)}`;
+  }
+  return undefined;
+}
+
+/** The relation `name` declares — the item's pack first, then the registry. */
+function findRelation(
+  env: ContextEnv,
+  pack: Pack,
+  name: string,
+): { pack: Pack; rel: PackRelation } | undefined {
+  for (const p of [pack, ...[...env.packs.values()].filter((q) => q !== pack)]) {
+    const rel = (p.relations ?? []).find((r) => r.id === name);
+    if (rel) return { pack: p, rel };
+  }
+  return undefined;
+}
+
+/**
+ * The context lines one item prints on `surface` (TE-0328 / K-c): for
+ * every relation declaring `context` with the surface in `on`, one line
+ * per linked node — `<relation> <node> <name=value>…`. An item on a pack
+ * with no context relations yields no lines.
+ */
+export function relationContextLines(
+  env: ContextEnv,
+  items: Map<string, IndexedItem>,
+  it: IndexedItem,
+  surface: ContextSurface,
+): string[] {
+  const pack = env.packs.get(it.pack ?? env.primary);
+  if (!pack) return [];
+  const cache = new Map<string, ObservedStore>();
+  const storeFor = (p: Pack): ObservedStore => {
+    let s = cache.get(p.name);
+    if (!s) {
+      s = new ObservedStore({
+        pack: p,
+        workspace: env.workspace,
+        plansDir: env.plansDir,
+        home: env.home,
+        machine: env.machine,
+        clock: env.clock,
+      });
+      storePacks.set(s, p);
+      cache.set(p.name, s);
+    }
+    return s;
+  };
+  const lines: string[] = [];
+  for (const rel of pack.relations ?? []) {
+    const ctx = rel.context;
+    if (!ctx || !ctx.on.includes(surface)) continue;
+    for (const edge of contextEdges(it, rel, items)) {
+      for (const t of edge.targets) {
+        const parts = ctx.show
+          .map((s) => renderShow(env, pack, rel, items, storeFor, edge, t, s))
+          .filter((x): x is string => x !== undefined);
+        lines.push(`${rel.id} ${t.id}${parts.length ? " " + parts.join(" ") : ""}`);
+      }
+    }
+  }
+  return lines;
+}

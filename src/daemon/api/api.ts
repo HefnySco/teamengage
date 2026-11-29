@@ -11,6 +11,7 @@ import { readTeTag, toSourcePath, globToRegExp } from "../../core/files/source.j
 import { compareIds } from "../../core/address/refs.js";
 import { featureQuality } from "../../core/index/feature.js";
 import { ItemType } from "../../core/model/item.js";
+import { relationContextLines, contextEnvFor } from "../../core/pack/context.js";
 import type { Message } from "../store/mail.js";
 import type { ItemKind } from "../../core/mermaid/mermaid.js";
 import type { Ambiguity } from "../../import/import.js";
@@ -175,7 +176,18 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
     try {
       const { id } = IdParam.parse(req.params);
       const ops = opsFor(ctx, wsOf(req.query));
-      return ops.brief(id.toUpperCase());
+      const b = await ops.brief(id.toUpperCase());
+      // TE-0328 / K-c: the same context lines the brief's context block
+      // prints — the UI renders them on the item card
+      return {
+        ...b,
+        relation_context: relationContextLines(
+          contextEnvFor(ops.wsr, ctx.home),
+          ops.index.items,
+          b.item,
+          "brief",
+        ),
+      };
     } catch (e) {
       return sendErr(reply, e);
     }

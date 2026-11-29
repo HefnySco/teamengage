@@ -1,7 +1,9 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import YAML from "yaml";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { generate } from "../../scripts/fake-workspace.js";
@@ -107,6 +109,45 @@ beforeAll(async () => {
   generated.set(
     join(".teamengage", "items", "FA", "FA-0091.md"),
     `---\nid: FA-0091\ntype: task\ntitle: claim paths probe\nstatus: ready\nproject: alpha\ndomains: [flux]\ntargets: ["@fake_repo:probe/**"]\npriority: 2\nversion: 1\ncreated: 2026-01-05T08:00:00.000Z\nupdated: 2026-01-05T08:00:00.000Z\nlegacy_id: TASK-91-claim-paths-probe\nsource: alpha/TASK-91-claim-paths-probe.md\n---\n## Log\n- 2026-01-05T08:00:00.000Z daemon approved plan\n`,
+  );
+  // TE-0328 / K-c: the workspace's own teamengage pack — the shipped one
+  // plus a fixture relation whose context prints one line per linked node;
+  // FA-0092 carries 110 of them so the context block folds under the budget
+  const wsYaml = YAML.parse(generated.get(join(".teamengage", "workspace.yaml"))!);
+  wsYaml.packs = ["teamengage", "ops"];
+  generated.set(join(".teamengage", "workspace.yaml"), YAML.stringify(wsYaml));
+  const packYaml = YAML.parse(
+    readFileSync(
+      fileURLToPath(new URL("../packs/teamengage/pack.yaml", import.meta.url)),
+      "utf8",
+    ),
+  );
+  packYaml.fields = {
+    ...packYaml.fields,
+    path: { kind: "string", optional: true },
+    ctx_links: { kind: "array", items: "ref", optional: true },
+  };
+  packYaml.relations = [
+    ...(packYaml.relations ?? []),
+    {
+      id: "ctx_link",
+      field: "ctx_links",
+      effect: "none",
+      context: { show: ["title", "path"], on: ["brief"] },
+    },
+  ];
+  generated.set(join("packs", "teamengage", "pack.yaml"), YAML.stringify(packYaml));
+  const ctxLinks = Array.from(
+    { length: 110 },
+    (_, i) => `FA-${String((i % 4) + 1).padStart(4, "0")}`,
+  ).join(", ");
+  generated.set(
+    "alpha/TASK-92-context-fold.md",
+    `---\nte: FA-0092\n---\n# context fold fixture\n\n**Depends on:** nothing\n**Touches:** fake_repo: probe/**\n\n## Summary\nA fixture item whose ctx_link relation lands on 110 nodes — the context block folds.\n\n## Acceptance\n- [ ] the context block folds under BRIEF_BUDGET\n`,
+  );
+  generated.set(
+    join(".teamengage", "items", "FA", "FA-0092.md"),
+    `---\nid: FA-0092\ntype: task\ntitle: context fold fixture\nstatus: ready\nproject: alpha\ndomains: [flux]\nctx_links: [${ctxLinks}]\npriority: 2\nversion: 1\ncreated: 2026-01-05T08:00:00.000Z\nupdated: 2026-01-05T08:00:00.000Z\nlegacy_id: TASK-92-context-fold\nsource: alpha/TASK-92-context-fold.md\n---\n## Log\n- 2026-01-05T08:00:00.000Z daemon approved plan\n`,
   );
   for (const [rel, content] of generated) {
     const abs = join(root, rel);
@@ -272,6 +313,39 @@ describe("brief body budget (TE-0316)", () => {
     const httpText = (await res.text()).trimEnd();
     const mcp = await client.callTool({ name: "brief", arguments: { id: "FA-0090" } });
     expect(httpText).toBe(text(mcp as never));
+  });
+
+  it("a relation context block folds under the budget — 110 linked nodes (TE-0328 / K-c)", async () => {
+    const r = await client.callTool({ name: "brief", arguments: { id: "FA-0092" } });
+    const t = text(r as never);
+    expect(t.split("\n").length).toBeLessThanOrEqual(BRIEF_BUDGET);
+    // the block folds to one line naming its count and the call for the rest
+    expect(t).toContain("context — brief FA-0092 more=context");
+    expect(t).not.toContain("ctx_link FA-0001");
+    // more=context prints the block in full — one line per linked node
+    const full = await client.callTool({
+      name: "brief",
+      arguments: { id: "FA-0092", more: "context" },
+    });
+    const ft = text(full as never);
+    expect(ft.split("\n").filter((l) => l.startsWith("ctx_link ")).length).toBe(110);
+    expect(ft).toContain('ctx_link FA-0001 title="');
+  });
+
+  it("/agent/brief and the MCP brief print the same context lines (TE-0328 / K-c)", async () => {
+    const hello = await fetch(`${daemon.url}/agent/hello`, {
+      method: "POST",
+      body: JSON.stringify({ agent: "budget-http-ctx" }),
+    });
+    const token = /^token (\S+)/m.exec(await hello.text())?.[1];
+    expect(token).toBeTruthy();
+    const res = await fetch(`${daemon.url}/agent/brief/FA-0092`, {
+      headers: { "x-te-session": token! },
+    });
+    const httpText = (await res.text()).trimEnd();
+    const mcp = await client.callTool({ name: "brief", arguments: { id: "FA-0092" } });
+    expect(httpText).toBe(text(mcp as never));
+    expect(httpText).toContain("context — brief FA-0092 more=context");
   });
 });
 

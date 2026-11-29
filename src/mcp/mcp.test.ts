@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { z } from "zod";
+import YAML from "yaml";
 import {
   mkdtempSync,
   rmSync,
@@ -54,18 +55,46 @@ beforeAll(async () => {
   mkdirSync(join(plans, "items", "WS"), { recursive: true });
   writeFileSync(
     join(plans, "workspace.yaml"),
-    "name: ws\nprefix: WS\nresources:\n  self: { kind: git, path: . }\n",
+    "name: ws\nprefix: WS\nresources:\n  self: { kind: git, path: . }\npacks: [teamengage, ops]\n",
+  );
+  // TE-0328 / K-c: the workspace's own teamengage pack — the shipped one
+  // plus a fixture relation whose context names node fields on both
+  // surfaces
+  const packYaml = YAML.parse(
+    readFileSync(
+      fileURLToPath(new URL("../packs/teamengage/pack.yaml", import.meta.url)),
+      "utf8",
+    ),
+  );
+  packYaml.fields = {
+    ...packYaml.fields,
+    path: { kind: "string", optional: true },
+    ctx_links: { kind: "array", items: "ref", optional: true },
+  };
+  packYaml.relations = [
+    ...(packYaml.relations ?? []),
+    {
+      id: "ctx_link",
+      field: "ctx_links",
+      effect: "none",
+      context: { show: ["title", "path"], on: ["brief", "claim"] },
+    },
+  ];
+  mkdirSync(join(root, "packs", "teamengage"), { recursive: true });
+  writeFileSync(
+    join(root, "packs", "teamengage", "pack.yaml"),
+    YAML.stringify(packYaml),
   );
   execFileSync("git", ["init", "-b", "main"], { cwd: plans });
   execFileSync("git", ["config", "user.email", "t@t"], { cwd: plans });
   execFileSync("git", ["config", "user.name", "t"], { cwd: plans });
   writeFileSync(
     join(plans, "items", "WS", "WS-0001.md"),
-    item("WS-0001", "ready", 'targets: ["@self:src/a.ts"]\n'),
+    item("WS-0001", "ready", 'targets: ["@self:src/a.ts"]\npath: src/a.ts\n'),
   );
   writeFileSync(
     join(plans, "items", "WS", "WS-0002.md"),
-    item("WS-0002", "ready", 'targets: ["@self:src/b.ts"]\n'),
+    item("WS-0002", "ready", 'targets: ["@self:src/b.ts"]\npath: src/b.ts\n'),
   );
   writeFileSync(
     join(plans, "items", "WS", "WS-0003.md"),
@@ -335,6 +364,38 @@ describe("archived dependencies stay visible to agents", () => {
       const cur = store.idx.get("WS-0001")!;
       await store.perform("WS-0001", cur.meta.version, human, { type: "unarchive" });
     }
+  });
+});
+
+describe("relation context projection (TE-0328 / K-c)", () => {
+  beforeAll(async () => {
+    // fixture items join mid-run so the id allocation above is untouched
+    const store = ctx.workspaces.get("ws")!.store;
+    for (const [id, extra] of [
+      ["WS-0090", "ctx_links: [WS-0001]\n"],
+      ["WS-0091", "ctx_links: [WS-0001, WS-0002]\n"],
+    ] as const) {
+      const p = join(plans, "items", "WS", `${id}.md`);
+      writeFileSync(p, item(id, "ready", extra));
+      await store.idx.upsertFile(p);
+    }
+  });
+
+  it("brief prints one line per linked node with the show fields", async () => {
+    const r = await client.callTool({ name: "brief", arguments: { id: "WS-0091" } });
+    const t = text(r as never);
+    expect(t).toContain('ctx_link WS-0001 title="WS-0001" path="src/a.ts"');
+    expect(t).toContain('ctx_link WS-0002 title="WS-0002" path="src/b.ts"');
+  });
+
+  it("claim prints the same context lines — the relation declares on: [brief, claim]", async () => {
+    const r = await client.callTool({ name: "claim", arguments: { id: "WS-0090" } });
+    const t = text(r as never);
+    expect(t).toMatch(/^claimed WS-0090 v2/);
+    expect(t).toContain('ctx_link WS-0001 title="WS-0001" path="src/a.ts"');
+    expect(t).toContain("brief WS-0090");
+    // claimed for the reply — hand it back so later runs find it ready
+    await client.callTool({ name: "release", arguments: { id: "WS-0090" } });
   });
 });
 

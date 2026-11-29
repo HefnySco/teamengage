@@ -18,6 +18,8 @@ export {
   type PackFrom,
   type PackRelation,
   type ObservedSpec,
+  CONTEXT_SURFACES,
+  type ContextSurface,
 } from "./schema.js";
 export {
   PackError,
@@ -47,3 +49,7 @@ export {
   phaseStatus,
   type Pack,
 } from "./load.js";
+// NOTE: context.ts is not re-exported here — it imports the model, and the
+// model's item.ts loads this barrel at module init; exporting it would
+// close an import cycle (pack/index → context → model/workspace → item →
+// pack/index). Callers import core/pack/context.js directly.

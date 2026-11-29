@@ -592,6 +592,26 @@ export function validateRegistry(packs: Iterable<Pack>): Map<string, Pack> {
           throw new PackError(`pack ${p.name}: relation '${r.id}' resolves against '${entry}' which declares no keys`);
         }
       }
+      // TE-0328 / K-c: each context show entry must resolve — a relation
+      // id anywhere in the registry, an instance field of the relation,
+      // an observed name, or a pack field (context.ts renders in the
+      // same order)
+      for (const entry of r.context?.show ?? []) {
+        const local =
+          p.fields[entry] !== undefined ||
+          r.instance_fields?.[entry] !== undefined ||
+          p.observed?.[entry] !== undefined ||
+          (p.relations ?? []).some((x) => x.id === entry);
+        if (local) continue;
+        const elsewhere = [...registry.values()].some(
+          (q) => q !== p && (q.relations ?? []).some((x) => x.id === entry),
+        );
+        if (!elsewhere) {
+          throw new PackError(
+            `pack ${p.name}: relation '${r.id}' context shows '${entry}' — not a field, an instance field, an observed name or a relation id`,
+          );
+        }
+      }
     }
   }
   return registry;

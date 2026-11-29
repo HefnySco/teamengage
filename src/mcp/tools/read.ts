@@ -22,6 +22,7 @@ import { handoffStatus, handoffLines } from "../../daemon/sync/sync.js";
 import { historyLine } from "../../core/index/history.js";
 import { agentGuideSections } from "../../agent/http.js";
 import { readDaemonInfo } from "../../daemon/server/server.js";
+import { relationContextLines, contextEnvFor } from "../../core/pack/context.js";
 
 /**
  * Read tools (DESIGN §7): hello, next, brief, query, graph.
@@ -177,7 +178,7 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
         "What an agent needs on an item: summary, acceptance, dep outcomes, decisions, resolved " +
         "targets; on a submitted item, its evidence and latest review. Fits ~120 lines — folded " +
         "body sections and big blocks show a count: more=<name> fetches a block (lessons, " +
-        "decisions, bugs, history, repo_context) or transcript; more=<slug> page=N pages a section.",
+        "decisions, bugs, history, context, repo_context) or transcript; more=<slug> page=N pages a section.",
       inputSchema: { id: z.string(), more: z.string().optional(), page: z.number().int().min(1).optional() },
     },
     async ({ id, more, page }) => {
@@ -389,6 +390,15 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
               `target ${t.ref} → ${t.kind}${t.host ? ` ${t.host}` : ""}${t.path ? ` ${t.path}` : ""}`,
           ),
         });
+        // TE-0328 / K-c: a relation's `context: {show, on: [brief]}` — one
+        // line per linked node, its own block so a wide edge list folds
+        const ctxLines = relationContextLines(
+          contextEnvFor(ops.wsr, ctx.home),
+          ops.index.items,
+          it,
+          "brief",
+        );
+        blocks.push({ name: "context", count: ctxLines.length, lines: ctxLines });
         blocks.push({
           name: "lessons",
           count: lessons.length,
