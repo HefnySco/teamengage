@@ -3060,10 +3060,17 @@ export class WorkspaceOps {
         if (only) project = only;
       }
       // TE-0342: the same four ## Checks rules findings() reports — a bad
-      // check is refused before the item exists, not after. Only the types
-      // whose file renders ## Checks are checked; a feature's work-order
-      // fields (checks included) are refused by the store with its own error.
-      if (!["idea", "discussion", "feature"].includes(d.type ?? "task")) {
+      // check is refused before the item exists, not after. Overlay mode
+      // only: the task file's **Touches:** line is what the check repos are
+      // judged against, and standard-mode item files carry no Touches
+      // (createItems drops the field), so there is nothing faithful to
+      // check against there. Only the types whose file renders ## Checks
+      // are checked; a feature's work-order fields (checks included) are
+      // refused by the store with its own error.
+      if (
+        this.wsr.ws.config.mode === "overlay" &&
+        !["idea", "discussion", "feature"].includes(d.type ?? "task")
+      ) {
         const touches = parseTouches(`touches: ${(d.touches ?? []).join("; ")}`);
         for (const fault of checkFaults(d.checks ?? [], touches)) {
           throw new ValidationError(`propose item ${i} '${d.title}': ${fault}`);
