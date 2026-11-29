@@ -237,6 +237,96 @@ describe("REST API (DM-0005)", () => {
     expect(Array.isArray(data.findings)).toBe(true);
   });
 
+  it("TE-0363: /api/inbox returns one decision card per draft, question, review and drop flag", async () => {
+    const wsr = ctx.workspaces.get("ws")!;
+    const ops = new WorkspaceOps(wsr, ctx.sessions);
+    const store = wsr.store;
+    const human = { kind: "human" as const, session: "human", machine: "test" };
+    const { ids } = await store.createItems(
+      [
+        { type: "task", title: "card draft" },
+        { type: "task", title: "card question" },
+        { type: "task", title: "card review" },
+        { type: "task", title: "card flag" },
+      ],
+      human,
+    );
+    const [draftId, questionId, reviewId, flagId] = ids;
+    // a question and a submission both need a live claim on a ready item
+    await ops.approve(questionId);
+    const asker = ctx.sessions.hello("card-asker");
+    await ops.claim(questionId, asker);
+    await ops.ask(questionId, asker, "keep the flag?", ["yes", "no"]);
+    await ops.approve(reviewId);
+    const coder = ctx.sessions.hello("card-coder");
+    await ops.claim(reviewId, coder);
+    await ops.submit(reviewId, coder, { summary: "the work is done and tested" });
+    const flagger = ctx.sessions.hello("card-flagger");
+    await ops.flagDrop(flagId, flagger, "superseded");
+
+    const data = (await (await api("/api/inbox")).json()) as {
+      drafts: string[];
+      questions: Array<{ id: string }>;
+      reviews: string[];
+      drop_flags: Array<{ id: string }>;
+      cards: Array<{
+        id: string;
+        kind: string;
+        plain: string;
+        recommendation: string;
+        source: string;
+        action?: string;
+      }>;
+    };
+    // one card per entry of the four decide lists — each with a plain line
+    const want = [
+      ...data.drafts.map((id) => `draft:${id}`),
+      ...data.questions.map((q) => `question:${q.id}`),
+      ...data.reviews.map((id) => `review:${id}`),
+      ...data.drop_flags.map((f) => `drop_flag:${f.id}`),
+    ].sort();
+    expect(data.cards.map((c) => `${c.kind}:${c.id}`).sort()).toEqual(want);
+    for (const c of data.cards) expect(c.plain.trim().length).toBeGreaterThan(0);
+    // the fresh entries: title as plain, 'no advice yet', no action button
+    const card = (id: string, kind: string) =>
+      data.cards.find((c) => c.id === id && c.kind === kind)!;
+    expect(card(draftId, "draft")).toMatchObject({ plain: "card draft", source: "none" });
+    expect(card(draftId, "draft").action).toBeUndefined();
+    expect(card(questionId, "question").recommendation).toBe("no advice yet");
+    // the submitted item's card reads its For-the-human summary line
+    expect(card(reviewId, "review").plain).toBe("the work is done and tested");
+    expect(card(flagId, "drop_flag").source).toBe("none");
+
+    // a current advice record feeds the card: plain line, action, risk, source
+    const meta = store.idx.get(draftId)!.meta;
+    mkdirSync(join(plans, "advice", "test"), { recursive: true });
+    writeFileSync(
+      join(plans, "advice", "test", `${draftId}.json`),
+      JSON.stringify({
+        item: draftId,
+        action: "approve_plan",
+        plain: "approve it — the scope is small",
+        reason: "low risk change",
+        risk: "low",
+        by: "card-asker@test",
+        machine: "test",
+        at: "2026-10-10T00:00:00Z",
+        status: meta.status,
+        version: meta.version,
+      }),
+    );
+    const advised = (await (await api("/api/inbox")).json()) as {
+      cards: Array<{ id: string; kind: string; plain: string; source: string; action?: string; risk?: string }>;
+    };
+    const ac = advised.cards.find((c) => c.id === draftId && c.kind === "draft")!;
+    expect(ac).toMatchObject({
+      source: "advice",
+      action: "approve_plan",
+      risk: "low",
+      plain: "approve it — the scope is small",
+    });
+  });
+
   it("404 for unknown items, 409 on CAS-ish conflicts", async () => {
     const res = await api("/api/items/WS-9999/approve", { method: "POST" });
     expect(res.status).toBe(404);

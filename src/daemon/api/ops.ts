@@ -2376,6 +2376,20 @@ export class WorkspaceOps {
   }
 
   /**
+   * TE-0363: every current advice keyed by item id — adviceLatest minus the
+   * records the item's status or version moved past. One scan for the whole
+   * inbox; adviceFor() is the single-item form of the same staleness pin.
+   */
+  async adviceCurrent(): Promise<Map<string, AdviceRecord>> {
+    const out = new Map<string, AdviceRecord>();
+    for (const [id, rec] of await this.adviceLatest()) {
+      const it = this.index.get(id);
+      if (it && rec.status === it.meta.status && rec.version === it.meta.version) out.set(id, rec);
+    }
+    return out;
+  }
+
+  /**
    * Store the session's recommendation for an item. The action must be one
    * the state machine admits for the human right now — the call reads
    * `actions(id, "human")` and holds no list of its own; a non-admitted

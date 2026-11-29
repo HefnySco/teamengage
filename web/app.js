@@ -766,6 +766,52 @@ const QuestionRow = ({ q, item, onOpen, onAnswer }) => {
     </div>`;
 };
 
+// TE-0363 — kernel action name → the word the card's button shows
+const CARD_ACTION_LABEL = { approve_plan: "approve", send_back: "send back", change_answer: "answer" };
+
+// TE-0363 — one decision card row: the plain line, the recommendation with
+// its risk and the one recommended action; the details control folds the
+// agent text and the other actions open in place. The button calls the
+// existing human route of card.action — one click applies to this item only
+const CardRow = ({ card, item, status, detail, acts, onOpen, act }) => {
+  const [open, setOpen] = useState(false);
+  const label = CARD_ACTION_LABEL[card.action] ?? (card.action ?? "").replaceAll("_", " ");
+  const fire = () => {
+    const body =
+      card.action === "answer"
+        ? { text: card.option ?? "" }
+        : card.reason
+          ? { reason: card.reason }
+          : undefined;
+    act(card.id, card.action, body);
+  };
+  return html`
+    <div class="triage-li">
+      <span class="id-cell d-flex align-items-center gap-1">
+        ${item && html`<${ItemKindIcon} i=${item} />`}<a class="item id" onClick=${() => onOpen(card.id)}>${card.id}</a>
+        ${item?.star_color && html`<span class="${STAR_TEXT[item.star_color]}" title="starred ${item.star_color}"><${StarIcon} filled /></span>`}
+      </span>
+      ${status}
+      <span class="t" title=${card.plain}>
+        ${card.plain}
+        <span class=${card.source === "none" ? "text-secondary" : ""} title=${`recommendation — source: ${card.source}`}> · ${card.recommendation}</span>
+        ${card.risk && html`<span class="dc-risk dc-risk-${card.risk}" title="risk">${card.risk}</span>`}
+        ${card.reason && html`<span class="text-secondary"> — ${card.reason}</span>`}
+      </span>
+      <${DomainTags} ds=${item?.domains} />
+      ${ageCell(item)}
+      <span class="acts dc-acts">
+        ${card.action && html`<button class="btn btn-sm py-0 btn-primary" title=${`${label} ${card.id} — the card's recommendation`} onClick=${fire}>${label}</button>`}
+        <button class="btn btn-sm py-0 ${open ? "btn-outline-secondary" : "btn-outline-primary"}" onClick=${() => setOpen(!open)}>${open ? "close" : "details"}</button>
+      </span>
+      ${open && html`
+        <div class="triage-detail">
+          ${detail}
+          ${acts && html`<div class="d-flex gap-2 mt-1 flex-wrap">${acts}</div>`}
+        </div>`}
+    </div>`;
+};
+
 // TE-0214 — ops floor for the team page (replaces the TE-0188 top-down
 // office): a developers room and a reviewers room, a centre column with the
 // dispatch front desk and the human's desk. Placement — which item sits on
@@ -2207,6 +2253,10 @@ const Inbox = ({ onOpen }) => {
   if (!data) return html`<p class="text-secondary">loading…</p>`;
   const byId = Object.fromEntries((all ?? []).map((i) => [i.id, i]));
   const title = (id) => byId[id]?.title ?? "";
+  // TE-0363: the daemon's decision cards, keyed kind:id — a missing card
+  // (an older daemon) falls back to the plain row
+  const cards = new Map((data.cards ?? []).map((c) => [`${c.kind}:${c.id}`, c]));
+  const cardOf = (kind, id) => cards.get(`${kind}:${id}`);
   // trailing "held by …" note for rows of claimed items
   const claimNote = (id) => {
     const c = byId[id]?.claim;
@@ -2358,10 +2408,19 @@ const Inbox = ({ onOpen }) => {
     {
       key: "questions",
       label: "Questions",
-      rows: view.questions.map(
-        (x) => html`<${QuestionRow} key=${x.id} q=${x} item=${byId[x.id]} onOpen=${onOpen}
-          onAnswer=${(text) => act(x.id, "answer", { text })} />`,
-      ),
+      rows: view.questions.map((x) => {
+        const card = cardOf("question", x.id);
+        if (!card)
+          return html`<${QuestionRow} key=${x.id} q=${x} item=${byId[x.id]} onOpen=${onOpen}
+            onAnswer=${(text) => act(x.id, "answer", { text })} />`;
+        return html`<${CardRow} key=${x.id} card=${card} item=${byId[x.id]} onOpen=${onOpen} act=${act}
+          status=${html`<${InboxStatus} s="waiting" />`}
+          detail=${html`
+            ${byId[x.id]?.title && html`<div class="small text-secondary mb-1">${byId[x.id].title}</div>`}
+            <div class="my-2 md-view" dangerouslySetInnerHTML=${{ __html: markdownToHtml(x.question?.text ?? "") }} />
+            <${AnswerBox} id=${x.id} opts=${x.question?.options} onAnswer=${(text) => act(x.id, "answer", { text })} />`}
+        />`;
+      }),
     },
     {
       key: "peer_questions",
@@ -2397,33 +2456,55 @@ const Inbox = ({ onOpen }) => {
     {
       key: "reviews",
       label: "Review",
-      rows: view.reviews.map((id) =>
-        itemRow(
-          id,
-          html`<span class="d-inline-flex align-items-center gap-2"><${InboxStatus} s="in_review" />${aiMark(id)}</span>`,
-          claimNote(id),
-          html`<button class="btn btn-sm py-0 btn-primary" onClick=${async () => {
+      rows: view.reviews.map((id) => {
+        const acts = html`<button class="btn btn-sm py-0 btn-primary" onClick=${async () => {
             if (await confirmDialog(`accept ${id}?`, "the claim's worktrees merge into the task repo(s) and the item becomes done — the merges cannot be undone from here.", { ok: "accept" })) act(id, "accept");
           }}>accept</button>
-            <button class="btn btn-sm py-0 text-danger" onClick=${() => askThen(id, "reject", "reject reason")}>reject</button>
-            <button class="btn btn-sm py-0 text-danger" title="reject & release — frees the claim → ready for another agent (the branch is kept)" onClick=${() => askThen(id, "reject", "reject reason", { release: true })}>reject+release</button>`,
-        ),
-      ),
+          <button class="btn btn-sm py-0 text-danger" onClick=${() => askThen(id, "reject", "reject reason")}>reject</button>
+          <button class="btn btn-sm py-0 text-danger" title="reject & release — frees the claim → ready for another agent (the branch is kept)" onClick=${() => askThen(id, "reject", "reject reason", { release: true })}>reject+release</button>`;
+        const card = cardOf("review", id);
+        if (!card)
+          return itemRow(
+            id,
+            html`<span class="d-inline-flex align-items-center gap-2"><${InboxStatus} s="in_review" />${aiMark(id)}</span>`,
+            claimNote(id),
+            acts,
+          );
+        const r = byId[id]?.ai_review;
+        return html`<${CardRow} key=${id} card=${card} item=${byId[id]} onOpen=${onOpen} act=${act}
+          status=${html`<span class="d-inline-flex align-items-center gap-2"><${InboxStatus} s="in_review" />${aiMark(id)}</span>`}
+          detail=${html`
+            <div class="small text-secondary mb-1">${title(id) || "—"}${claimNote(id)}</div>
+            ${r && html`<div class="small">AI review: <b>${r.verdict}</b> — <b class=${whoCls(r.reviewed_by)}>${r.reviewed_by}</b>${r.needs_human ? " — needs your call" : ""}${r.summary ? html` · ${r.summary}` : ""}${r.note ? html` · ${r.note}` : ""}</div>`}`}
+          acts=${acts}
+        />`;
+      }),
     },
     {
       key: "drop_flags",
       label: "Drop flags",
-      rows: view.drop_flags.map((x) =>
-        itemRow(
-          x.id,
-          html`<${InboxStatus} s=${x.status} />`,
-          html` <span class="text-secondary">· flagged by <b class=${whoCls(x.by)}>${x.by}</b> ${ago(x.at)} ago${x.reason ? ` — ${x.reason}` : ""}</span>${claimNote(x.id)}`,
-          html`<button class="btn btn-sm py-0 text-danger" title="drop it — the flag's reason is used" onClick=${async () => {
+      rows: view.drop_flags.map((x) => {
+        const acts = html`<button class="btn btn-sm py-0 text-danger" title="drop it — the flag's reason is used" onClick=${async () => {
             if (await confirmDialog(`drop ${x.id}?`, `flagged by ${x.by}${x.reason ? `: ${x.reason}` : ""} — dependents treat a dropped task as done and the flag's claim (if any) is released.`, { ok: "drop", danger: true })) act(x.id, "drop", { reason: x.reason });
           }}>drop</button>
-            <button class="btn btn-sm py-0 text-secondary" title="keep it — dismiss the flag" onClick=${() => act(x.id, "unflag")}>keep</button>`,
-        ),
-      ),
+          <button class="btn btn-sm py-0 text-secondary" title="keep it — dismiss the flag" onClick=${() => act(x.id, "unflag")}>keep</button>`;
+        const flagLine = html`flagged by <b class=${whoCls(x.by)}>${x.by}</b> ${ago(x.at)} ago${x.reason ? ` — ${x.reason}` : ""}${claimNote(x.id)}`;
+        const card = cardOf("drop_flag", x.id);
+        if (!card)
+          return itemRow(
+            x.id,
+            html`<${InboxStatus} s=${x.status} />`,
+            html` <span class="text-secondary">· ${flagLine}</span>`,
+            acts,
+          );
+        return html`<${CardRow} key=${x.id} card=${card} item=${byId[x.id]} onOpen=${onOpen} act=${act}
+          status=${html`<${InboxStatus} s=${x.status} />`}
+          detail=${html`
+            ${title(x.id) && html`<div class="small text-secondary mb-1">${title(x.id)}</div>`}
+            <div class="small text-secondary">${flagLine}</div>`}
+          acts=${acts}
+        />`;
+      }),
     },
     {
       key: "promotions",
@@ -2512,16 +2593,19 @@ const Inbox = ({ onOpen }) => {
     {
       key: "drafts",
       label: "Drafts",
-      rows: view.drafts.map((id) =>
-        itemRow(
-          id,
-          html`<${InboxStatus} s="draft" />`,
-          claimNote(id),
-          html`<button class="btn btn-sm py-0 btn-primary" onClick=${() => act(id, "approve")}>approve</button>
-            <button class="btn btn-sm py-0 text-secondary" onClick=${() => act(id, "complete", { note: "already done" })}>done</button>
-            <button class="btn btn-sm py-0 text-danger" onClick=${() => askThen(id, "drop", "drop reason")}>drop</button>`,
-        ),
-      ),
+      rows: view.drafts.map((id) => {
+        const acts = html`<button class="btn btn-sm py-0 btn-primary" onClick=${() => act(id, "approve")}>approve</button>
+          <button class="btn btn-sm py-0 text-secondary" onClick=${() => act(id, "complete", { note: "already done" })}>done</button>
+          <button class="btn btn-sm py-0 text-danger" onClick=${() => askThen(id, "drop", "drop reason")}>drop</button>`;
+        const card = cardOf("draft", id);
+        if (!card)
+          return itemRow(id, html`<${InboxStatus} s="draft" />`, claimNote(id), acts);
+        return html`<${CardRow} key=${id} card=${card} item=${byId[id]} onOpen=${onOpen} act=${act}
+          status=${html`<${InboxStatus} s="draft" />`}
+          detail=${html`<div class="small text-secondary mb-1">${title(id) || "—"}${claimNote(id)}</div>`}
+          acts=${acts}
+        />`;
+      }),
     },
     // DE-0164 — the digest lists live inside the table as sections; each row
     // shows the item's what line and why it is in the list (the plan, or the

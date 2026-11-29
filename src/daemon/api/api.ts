@@ -7,9 +7,13 @@ import type { DaemonCtx, WorkspaceRuntime } from "../server/context.js";
 import { WorkspaceOps } from "./ops.js";
 import { registerOpsApiRoutes } from "./opsapi.js";
 import { TeError, NotFoundError, ForbiddenError, ValidationError } from "../../core/model/errors.js";
-import { readTeTag, toSourcePath, globToRegExp, sectionBody } from "../../core/files/source.js";
+import { readTeTag, toSourcePath, globToRegExp, sectionBody, stripFrontmatter } from "../../core/files/source.js";
 import { compareIds } from "../../core/address/refs.js";
 import { featureQuality } from "../../core/index/feature.js";
+import type { IndexedItem } from "../../core/index/index.js";
+// @ts-expect-error plain ES module shared with the web bundle — vitest and
+// the compiled daemon both resolve it (src/daemon/api → repo root → web)
+import { decisionCard } from "../../../web/decision-card.js";
 import { ItemType } from "../../core/model/item.js";
 import { relationContextLines, contextEnvFor } from "../../core/pack/context.js";
 import { loadWorkspacePacks } from "../../core/pack/index.js";
@@ -74,6 +78,52 @@ function sendErr(reply: FastifyReply, e: unknown) {
 }
 
 const wsOf = (q: unknown) => (q as { ws?: string }).ws;
+
+/**
+ * TE-0363: the item's simple text for an inbox card — the companion
+ * .simple.md first (body after its title line), then a ## Simple section
+ * on the record, then the task file's ## Simple in overlay mode — the
+ * same three places TE-0366's has_simple checks.
+ */
+const cardSimple = (ops: WorkspaceOps, it: IndexedItem): string | undefined => {
+  const wsRoot = ops.wsr.ws.root;
+  const read = (rel?: string) => {
+    if (!rel) return undefined;
+    try {
+      const abs = join(wsRoot, rel);
+      return existsSync(abs) ? readFileSync(abs, "utf8") : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const companion = read(it.meta.simple_source);
+  if (companion) {
+    const text = stripFrontmatter(companion)
+      .split("\n")
+      .filter((l) => l.trim() && !/^#\s/.test(l))
+      .join("\n")
+      .trim();
+    if (text) return text;
+  }
+  const inline = it.sections.find((s) => s.heading.toLowerCase() === "simple")?.body.trim();
+  if (inline) return inline;
+  if (ops.wsr.ws.config.mode === "overlay") {
+    const src = read(it.meta.source);
+    const sec = src ? sectionBody(src, "Simple")?.trim() : undefined;
+    if (sec) return sec;
+  }
+  return undefined;
+};
+
+/** TE-0363: the ## For the human summary line — `- summary:` on new records, `- what:` on old ones. */
+const cardSummary = (it: IndexedItem): string | undefined => {
+  const body = it.sections.find((s) => s.heading.toLowerCase() === "for the human")?.body ?? "";
+  for (const key of ["summary", "what"]) {
+    const hits = [...body.matchAll(new RegExp(`^- ${key}:\\s*(.+)$`, "gm"))].map((m) => m[1].trim());
+    if (hits.length) return hits.at(-1);
+  }
+  return undefined;
+};
 
 export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
   // ---- reads --------------------------------------------------------------
@@ -547,29 +597,50 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       const items = [...ops.index.items.values()]
         .filter((i) => !i.meta.archived)
         .sort((a, b) => compareIds(a.meta.id, b.meta.id));
+      // idea and discussion drafts are triaged on their own pages, not here
+      const drafts = items.filter(
+        (i) => i.meta.status === "draft" && i.meta.type !== "idea" && i.meta.type !== "discussion",
+      );
+      // TE-0259: any open non-peer question is the human's — a released
+      // claim (waiting → ready) must not hide it from the inbox
+      const questions = items.filter(
+        (i) =>
+          i.meta.question &&
+          i.meta.question.to !== "peer" &&
+          i.meta.status !== "done" &&
+          i.meta.status !== "dropped",
+      );
+      const reviews = items.filter((i) => i.meta.status === "in_review");
+      const dropFlags = items.filter((i) => i.meta.drop_request);
+      // TE-0363: one decision card per entry of the four decide lists —
+      // decisionCard() is the same pure function the web inbox draws from
+      const advice = await ops.adviceCurrent();
+      const cardOf = (
+        i: IndexedItem,
+        kind: "draft" | "question" | "review" | "drop_flag",
+      ): Record<string, unknown> =>
+        decisionCard({
+          id: i.meta.id,
+          kind,
+          title: i.meta.title,
+          advice: advice.get(i.meta.id),
+          simple: cardSimple(ops, i),
+          summary: cardSummary(i),
+          review: i.meta.ai_review,
+        });
       return {
-        // idea and discussion drafts are triaged on their own pages, not here
-        drafts: items
-          .filter(
-            (i) =>
-              i.meta.status === "draft" && i.meta.type !== "idea" && i.meta.type !== "discussion",
-          )
-          .map((i) => i.meta.id),
-        // TE-0259: any open non-peer question is the human's — a released
-        // claim (waiting → ready) must not hide it from the inbox
-        questions: items
-          .filter(
-            (i) =>
-              i.meta.question &&
-              i.meta.question.to !== "peer" &&
-              i.meta.status !== "done" &&
-              i.meta.status !== "dropped",
-          )
-          .map((i) => ({ id: i.meta.id, question: i.meta.question })),
+        drafts: drafts.map((i) => i.meta.id),
+        questions: questions.map((i) => ({ id: i.meta.id, question: i.meta.question })),
         peer_questions: items
           .filter((i) => i.meta.question?.to === "peer")
           .map((i) => ({ id: i.meta.id, question: i.meta.question })),
-        reviews: items.filter((i) => i.meta.status === "in_review").map((i) => i.meta.id),
+        reviews: reviews.map((i) => i.meta.id),
+        cards: [
+          ...drafts.map((i) => cardOf(i, "draft")),
+          ...questions.map((i) => cardOf(i, "question")),
+          ...reviews.map((i) => cardOf(i, "review")),
+          ...dropFlags.map((i) => cardOf(i, "drop_flag")),
+        ],
         // TE-0194: an in_review item whose dependencies are not done yet
         // refuses accept (unless --force); auto-accept skips it until they land
         accept_waiting: items
@@ -577,8 +648,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
           .map((i) => ({ id: i.meta.id, deps: ops.acceptBlockedDeps(i) }))
           .filter((x) => x.deps.length),
         claims: [...ops.index.claims.values()].filter((c) => c.conflicted),
-        drop_flags: items
-          .filter((i) => i.meta.drop_request)
+        drop_flags: dropFlags
           .map((i) => ({
             id: i.meta.id,
             status: i.meta.status,

@@ -930,6 +930,32 @@ details.sec > .sec-bd {
 .triage-li:focus-within .acts {
   opacity: 1;
 }
+/* TE-0363: a decision card's action row is always visible — the one
+   recommended button is the point of the row, not a hover extra */
+.triage-li .dc-acts {
+  opacity: 1;
+}
+.dc-risk {
+  display: inline-block;
+  padding: 0 0.35em;
+  margin-left: 0.35em;
+  border-radius: 0.6em;
+  font-size: 0.85em;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+.dc-risk-low {
+  color: var(--bs-success);
+  background: var(--bs-success-bg-subtle);
+}
+.dc-risk-medium {
+  color: var(--bs-warning);
+  background: var(--bs-warning-bg-subtle);
+}
+.dc-risk-high {
+  color: var(--bs-danger);
+  background: var(--bs-danger-bg-subtle);
+}
 /* plans rows reuse the same reveal-on-hover pattern for their "graph" action */
 .plan-li .acts {
   display: flex;

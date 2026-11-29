@@ -118,7 +118,7 @@ routes in `src/agent` + `src/daemon/api`, tools in `src/mcp/tools` +
 | `GET /api/sessions` | daemon/api/api.test.ts › "/api/sessions lists live sessions with their role" · "sessions list each live session's held items (GL-0329)" |
 | `GET /api/claims` | daemon/api/api.test.ts › "GET /api/claims serves the live claim records (TE-0266)" |
 | `GET /api/advice` — current agent recommendations grouped by the advised action, stale ones dropped | daemon/api/advice.test.ts › "stores a recommendation, refuses the submitter, and drops the record once the item moves" · "advise answer needs the picked option; word-limit overflow warns" |
-| `GET /api/inbox` | daemon/api/api.test.ts › "findings + inbox endpoints work" |
+| `GET /api/inbox` (incl. `cards` — one decision card per draft, question, review and drop flag: plain line, recommendation, risk, action, source — TE-0363) | daemon/api/api.test.ts › "findings + inbox endpoints work" · "TE-0363: /api/inbox returns one decision card per draft, question, review and drop flag" · test/decision-card.test.ts › "the plain line" · "the recommendation chain" |
 | `GET /api/metrics` · `GET /api/metrics/drill` | core/metrics/metrics.test.ts › "model scorecard + reviewer table (GL-0365" · "keeps the item ids behind each count for drill-down" |
 | `GET /api/digest` | core/metrics/digest.test.ts › "starts at the last human event, falls back when there is none" |
 | `GET /api/vision` | cli/commands/vision.test.ts › "--json writes machine-readable feature rows and gap rows" |
@@ -338,7 +338,7 @@ MANUAL check for the human to run once with `te ui`.
 
 | view | test |
 |---|---|
-| `#/inbox` | parity tests above · MANUAL: `te ui` → #/inbox — drafts, questions, reviews, conflicts and drop flags each render as a row |
+| `#/inbox` — each draft, question, review and drop flag renders as a decision card: plain line, recommendation with risk, one action button; the agent text and the other actions sit behind the details control (TE-0363) | test/decision-card.test.ts › "the plain line" · "the recommendation chain" · MANUAL: `te ui` → #/inbox — drafts, questions, reviews, conflicts and drop flags each render as a row |
 | `#/board` | parity tests above · MANUAL: `te ui` → #/board — items render in their status lanes and a card opens #/item/<id> |
 | `#/item/<id>` — item page: the plain block leads (## Simple text or 'no simple text yet', then the For-the-human lines and the review recommendation); agent detail sits behind one control whose open state is remembered (TE-0366) | parity tests above (#/item/<id> resolves through the `routes[name] ?? (itemId ? ItemView : Inbox)` fallback) · MANUAL: `te ui` → open an item — title, body, Evidence and History render |
 | `#/team` — floor plan, dispatch desk, desks | test/ops-floor.test.ts › "seats a card for each item in a session's holding" · daemon/api/ui.test.ts › "the team page carries the dispatch levers and the pause reason on the dot (TE-0209)" · "the team page uses the in-app dialogs — no native browser prompts (TE-0226)" |
