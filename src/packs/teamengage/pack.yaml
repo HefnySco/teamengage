@@ -64,33 +64,40 @@ capabilities: [planner, coder, reviewer, ops]
 # base set.
 types:
   - id: epic
+    display: {kind: plan}
     claimable: false
     container: true
     note: "epics are plans — claim their tasks"
     fields: [id, type, title, status, project, domains, targets, depends_on, parent, feature, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, unblocks_on, archived, archived_at, finished_at, tier, dispatch_blocked, dispatch_push, authored_tier, vetted_by, drop_request, star_color, starred, starred_at]
     required: [id, type, title, status, version, created]
   - id: task
+    display: {kind: task}
     claimable: true
     fields: [id, type, title, status, project, domains, targets, depends_on, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, uses]
     required: [id, type, title, status, version, created]
   - id: bug
+    display: {kind: bug}
     claimable: true
     problem: true
     fields: [id, type, title, status, project, domains, targets, depends_on, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, uses]
     required: [id, type, title, status, version, created]
   - id: wish
+    display: {kind: task}
     claimable: true
     fields: [id, type, title, status, project, domains, targets, depends_on, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, uses]
     required: [id, type, title, status, version, created]
   - id: spike
+    display: {kind: task}
     claimable: true
     fields: [id, type, title, status, project, domains, targets, depends_on, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, uses]
     required: [id, type, title, status, version, created]
   - id: review
+    display: {kind: task}
     claimable: true
     fields: [id, type, title, status, project, domains, targets, depends_on, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, uses]
     required: [id, type, title, status, version, created]
   - id: idea
+    display: {kind: idea}
     claimable: false
     source: true
     statuses: [ready, done, dropped]
@@ -99,11 +106,13 @@ types:
     fields: [id, type, title, status, project, domains, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, unblocks_on, archived, archived_at, finished_at, tier, dispatch_blocked, dispatch_push, authored_tier, drop_request, star_color, starred, starred_at]
     required: [id, type, title, status, version, created]
   - id: feature
+    display: {kind: feature}
     claimable: false
     note: "features are deliveries — claim their plans' tasks"
     fields: [id, type, title, status, project, domains, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, unblocks_on, archived, archived_at, finished_at, tier, dispatch_blocked, dispatch_push, authored_tier, vetted_by, drop_request, star_color, starred, starred_at]
     required: [id, type, title, status, version, created]
   - id: discussion
+    display: {kind: discuss}
     claimable: false
     source: true
     statuses: [ready, done, dropped]
@@ -112,6 +121,7 @@ types:
     fields: [id, type, title, status, project, domains, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, unblocks_on, archived, archived_at, finished_at, tier, dispatch_blocked, dispatch_push, authored_tier, drop_request, star_color, starred, starred_at]
     required: [id, type, title, status, version, created]
   - id: resource
+    display: {kind: task}
     claimable: false
     reusable: true
     note: "a shared resource node — never claimed itself; a claim on work that names it through uses consumes capacity on it"

@@ -549,9 +549,8 @@ name pack vocabulary by design and join the scan as the cut widens. The
 full file-by-file list with classes lives in `docs/KERNEL-SURFACES.md`
 (TE-0389; regenerate with `node scripts/kernel-surface-report.mjs`):
 
-- the rest of `src/core/` (`claims`, `events`, `files`, `address`,
-  `domains`, `mermaid`, `config`, `guard`, `dispatch`, `metrics`, `ops`,
-  `origin`, `verify`),
+- `src/core/ops/` — the ops pack's own surface (K9): the only core
+  folder outside the scan since TE-0390 widened the guard to the rest,
 - `src/daemon/`, `src/cli/`, `src/agent/`, `src/mcp/` — routes, command
   tables and dispatch still name statuses, types and actions directly,
 - `web/app.js` — the UI still labels itself from pack vocabulary

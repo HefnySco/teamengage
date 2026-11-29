@@ -1,10 +1,24 @@
 import { normalizeDomain } from "../domains/domains.js";
 import { ValidationError } from "../model/errors.js";
-import { tierRank, type Tier } from "../model/item.js";
+import { PACK, tierRank, type Tier } from "../model/item.js";
+import { KERNEL_PHASES } from "../pack/schema.js";
+import { phaseStatus, deliveryType } from "../pack/load.js";
 import { normalizeAgentName, sessionIdMatches } from "../model/session.js";
 import type { RunConfig } from "../model/workspace.js";
 
-export type Mode = "work" | "fix" | "resume" | "review" | "takeover" | "mail";
+/**
+ * The review pick's mode name — the pack action that records a review
+ * verdict (the peer_reviewer gate's action). It is pack data now, so the
+ * union member is a runtime string, not a literal.
+ */
+export const REVIEW_MODE = PACK.transitions.find((t) => t.by === "peer_reviewer")?.action ?? "";
+
+export type Mode = "work" | "fix" | "resume" | "takeover" | "mail" | typeof REVIEW_MODE;
+
+/** The stored status on each dispatch-relevant phase — the pack's own ids. */
+const READY_STATUS = phaseStatus(PACK, KERNEL_PHASES[1]);
+const PROGRESS_STATUS = phaseStatus(PACK, KERNEL_PHASES[2]);
+const REVIEW_STATUS = phaseStatus(PACK, KERNEL_PHASES[3]);
 
 export interface RunItem {
   id: string;
@@ -56,7 +70,8 @@ export interface Pick {
   reasons?: string[];
 }
 
-export type DispatchStatusFilter = "ready" | "in_review" | "in_progress";
+/** The three stored statuses the dispatch filter names — validated in parseStatusSuffix. */
+export type DispatchStatusFilter = string;
 
 export type DispatchTarget =
   | { kind: "id"; rawPattern: string; regex: RegExp }
@@ -181,7 +196,7 @@ export function admit(item: RunItem, mode: Mode, ctx: AdmissionContext): Admissi
   }
   switch (mode) {
     case "work": {
-      if (item.status !== "ready") failed.push(`status ${item.status}, expected ready`);
+      if (item.status !== READY_STATUS) failed.push(`status ${item.status}, expected ready`);
       else if (item.claim) failed.push(`claimed by ${item.claim.holder}`);
       // TE-0344 touch_overlap: hold — the reason names the item holding the paths
       else if (item.touch_held_by)
@@ -230,7 +245,7 @@ export function admit(item: RunItem, mode: Mode, ctx: AdmissionContext): Admissi
       }
       break;
     }
-    case "review": {
+    case REVIEW_MODE: {
       // TE-0225: the pick spawns the first qualifying configured reviewer —
       // refuse when none differs from submitted_model or satisfies review_models
       const candidates = ctx.reviewerModels ?? [];
@@ -263,7 +278,7 @@ export function admit(item: RunItem, mode: Mode, ctx: AdmissionContext): Admissi
 }
 
 const ALL_MODES: ReadonlySet<Mode> = new Set<Mode>([
-  "review",
+  REVIEW_MODE,
   "fix",
   "resume",
   "takeover",
@@ -271,12 +286,17 @@ const ALL_MODES: ReadonlySet<Mode> = new Set<Mode>([
 ]);
 
 const STATUS_MODES: Record<DispatchStatusFilter, ReadonlySet<Mode>> = {
-  ready: new Set<Mode>(["work"]),
-  in_review: new Set<Mode>(["review", "fix"]),
-  in_progress: new Set<Mode>(["resume", "takeover"]),
+  [READY_STATUS]: new Set<Mode>(["work"]),
+  [REVIEW_STATUS]: new Set<Mode>([REVIEW_MODE, "fix"]),
+  [PROGRESS_STATUS]: new Set<Mode>(["resume", "takeover"]),
 };
 
-const NON_TASK_TYPES = new Set(["epic", "idea", "discussion", "feature"]);
+const DELIVERY_TYPE = deliveryType(PACK);
+
+/** Types a dispatch pick never takes — plans, source documents, the delivery record. */
+const NON_TASK_TYPES = new Set(
+  PACK.types.filter((t) => t.container || t.source || t.id === DELIVERY_TYPE).map((t) => t.id),
+);
 
 function escapeRegexChar(ch: string): string {
   return ch.replace(/[.+^${}()|[\]\\]/g, "\\$&");
@@ -316,14 +336,14 @@ function parseStatusSuffix(rawStatus: string | undefined): {
     throw new ValidationError("empty status in dispatch filter");
   }
   const normalized = rawStatus.trim().toLowerCase().replace(/-/g, "_");
-  if (normalized === "ready") {
-    return { status: "ready", allowedModes: STATUS_MODES.ready };
+  if (normalized === READY_STATUS) {
+    return { status: READY_STATUS, allowedModes: STATUS_MODES[READY_STATUS] };
   }
-  if (normalized === "inreview" || normalized === "in_review") {
-    return { status: "in_review", allowedModes: STATUS_MODES.in_review };
+  if (normalized === "inreview" || normalized === REVIEW_STATUS) {
+    return { status: REVIEW_STATUS, allowedModes: STATUS_MODES[REVIEW_STATUS] };
   }
-  if (normalized === "inprogress" || normalized === "in_progress") {
-    return { status: "in_progress", allowedModes: STATUS_MODES.in_progress };
+  if (normalized === "inprogress" || normalized === PROGRESS_STATUS) {
+    return { status: PROGRESS_STATUS, allowedModes: STATUS_MODES[PROGRESS_STATUS] };
   }
   throw new ValidationError(
     `unknown dispatch status '${rawStatus}' (expected ready, inreview, or inprogress)`,
@@ -491,7 +511,7 @@ export function matchesDispatchFilter(
   // machine only ever sets the flag there while it is unreviewed.
   if (
     item.dispatch_push &&
-    (mode === "work" || (mode === "review" && item.status === "in_review"))
+    (mode === "work" || (mode === REVIEW_MODE && item.status === REVIEW_STATUS))
   )
     return true;
   // no filter object at all is the legacy match-all (bare `te run`); a
@@ -540,11 +560,11 @@ export function promptFor(mode: Mode, id: string, name: string, base: string, to
     : "";
   const start = token
     ? `Call start {"item":"${id}"} — the one setup call: it claims the item for your session and returns its brief.`
-    : `Call start {"agent":"${name}${mode === "review" ? "-review" : ""}"${mode === "review" ? `,"role":"reviewer"` : ""},"item":"${id}"} — the one setup call: it registers you, claims the item and returns the session line, the claim paths and the brief.`;
+    : `Call start {"agent":"${name}${mode === REVIEW_MODE ? `-${REVIEW_MODE}` : ""}"${mode === REVIEW_MODE ? `,"role":"reviewer"` : ""},"item":"${id}"} — the one setup call: it registers you, claims the item and returns the session line, the claim paths and the brief.`;
   const common =
     `The TeamEngage daemon is at ${base}/agent (plain HTTP). ` +
     `Never edit .teamengage/ files or te: lines, never git push, never approve or accept — the human does.`;
-  if (mode === "review") {
+  if (mode === REVIEW_MODE) {
     return (
       `Use the te-review skill to review ${id}. ${session} ${start} It does not claim — the brief carries the evidence and the latest review. You did not write this code. ` +
       `Check every acceptance item of ${id} against its branch diff and run its tests. ` +
@@ -599,8 +619,8 @@ export function listDispatchCandidates(
 
   if (cfg.reviewer) {
     for (const entry of items) {
-      if (entry.status === "in_review" && !entry.ai_review && here(entry)) {
-        pushCandidate(entry, "review");
+      if (entry.status === REVIEW_STATUS && !entry.ai_review && here(entry)) {
+        pushCandidate(entry, REVIEW_MODE);
       }
     }
   }
@@ -608,7 +628,7 @@ export function listDispatchCandidates(
 
   for (const entry of items) {
     if (
-      entry.status === "in_review" &&
+      entry.status === REVIEW_STATUS &&
       entry.ai_review?.verdict === "issues" &&
       !entry.ai_review.needs_human &&
       here(entry) &&
@@ -630,13 +650,13 @@ export function listDispatchCandidates(
     entry.claim?.dead === true &&
     (!admission || admission.mintedSessions.has(entry.claim!.holder));
   for (const entry of items) {
-    if (entry.status === "in_progress" && canResume(entry) && !st.tried.has(entry.id)) {
+    if (entry.status === PROGRESS_STATUS && canResume(entry) && !st.tried.has(entry.id)) {
       pushCandidate(entry, "resume");
     }
   }
   for (const entry of items) {
     if (
-      entry.status === "in_progress" &&
+      entry.status === PROGRESS_STATUS &&
       entry.claim?.dead === true &&
       here(entry) &&
       !canResume(entry) &&
@@ -647,7 +667,7 @@ export function listDispatchCandidates(
   }
   for (const id of ready) {
     if (st.tried.has(id)) continue;
-    const entry = itemsById.get(id.toUpperCase()) ?? { id, status: "ready", title: id };
+    const entry = itemsById.get(id.toUpperCase()) ?? { id, status: READY_STATUS, title: id };
     pushCandidate(entry, "work");
   }
   return candidates;
@@ -680,23 +700,23 @@ export function pickNext(
   if (cfg.reviewer) {
     for (const entry of items) {
       if (
-        entry.status !== "in_review" ||
+        entry.status !== REVIEW_STATUS ||
         entry.ai_review ||
         !here(entry) ||
         !free(entry.id) ||
-        !allowed(entry, "review")
+        !allowed(entry, REVIEW_MODE)
       ) {
         continue;
       }
-      const a = admitted(entry, "review");
-      if (a) return { id: entry.id, mode: "review", ...(admission ? { reasons: a.reasons } : {}) };
+      const a = admitted(entry, REVIEW_MODE);
+      if (a) return { id: entry.id, mode: REVIEW_MODE, ...(admission ? { reasons: a.reasons } : {}) };
     }
   }
   if (!cfg.coder) return undefined;
 
   for (const entry of items) {
     if (
-      entry.status !== "in_review" ||
+      entry.status !== REVIEW_STATUS ||
       entry.ai_review?.verdict !== "issues" ||
       entry.ai_review.needs_human ||
       !here(entry) ||
@@ -723,7 +743,7 @@ export function pickNext(
     (!admission || admission.mintedSessions.has(entry.claim!.holder));
   for (const entry of items) {
     if (
-      entry.status !== "in_progress" ||
+      entry.status !== PROGRESS_STATUS ||
       !canResume(entry) ||
       !free(entry.id) ||
       st.tried.has(entry.id) ||
@@ -737,7 +757,7 @@ export function pickNext(
 
   for (const entry of items) {
     if (
-      entry.status !== "in_progress" ||
+      entry.status !== PROGRESS_STATUS ||
       entry.claim?.dead !== true ||
       !here(entry) ||
       canResume(entry) ||
@@ -754,7 +774,7 @@ export function pickNext(
   if (st.pendingClaim || st.started >= maxTasks) return undefined;
   for (const id of ready) {
     if (!free(id) || st.tried.has(id)) continue;
-    const entry = itemsById.get(id.toUpperCase()) ?? { id, status: "ready", title: id };
+    const entry = itemsById.get(id.toUpperCase()) ?? { id, status: READY_STATUS, title: id };
     if (!allowed(entry, "work")) continue;
     const a = admitted(entry, "work");
     if (a) return { id, mode: "work", ...(admission ? { reasons: a.reasons } : {}) };

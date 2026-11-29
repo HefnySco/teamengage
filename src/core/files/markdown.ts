@@ -1,6 +1,6 @@
 import YAML from "yaml";
 import { ParseError, ConflictMarkersError } from "../model/errors.js";
-import { ItemMeta, Check, type Artifact, type Section } from "../model/index.js";
+import { ItemMeta, Check, type Artifact, type Section, PACK, relationFields } from "../model/index.js";
 import { normalizeDomains } from "../domains/domains.js";
 import { z, type ZodTypeAny } from "zod";
 
@@ -22,10 +22,8 @@ const META_KEY_ORDER = [
   "project",
   "domains",
   "targets",
-  "depends_on",
-  "parent",
-  "relates",
-  "found_by",
+  // the relation fields follow in pack order (depends_on, parent, relates, …)
+  ...relationFields(PACK, () => true),
   "priority",
   "version",
   "created",

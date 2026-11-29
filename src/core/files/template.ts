@@ -3,6 +3,8 @@ import { join } from "node:path";
 import { withTeTag } from "./source.js";
 import { renderChecks } from "./markdown.js";
 import type { Check } from "../model/index.js";
+import { PACK } from "../model/item.js";
+import { typeSpec, deliveryType } from "../pack/load.js";
 
 /**
  * The task-file standard (docs/TASK-FORMAT.md). `propose` renders new task
@@ -49,15 +51,31 @@ export const DISCUSSION_SECTIONS = [
   "Actions",
 ] as const;
 
+/**
+ * The pack's default work-order type — the first claimable type that is
+ * neither a roll-up container nor a problem. Its display.kind is the
+ * default UI kind bucket.
+ */
+const WORK_TYPE = PACK.types.find((t) => t.claimable && !t.container && !t.problem) ?? PACK.types[0];
+const DEFAULT_KIND = WORK_TYPE?.display?.kind ?? "work";
+
+/**
+ * The UI kind bucket a type renders as — the pack's display.kind, the
+ * work-order default when a type carries none (TE-0390 / gap 1).
+ */
+export function kindOf(type: string): string {
+  return typeSpec(PACK, type)?.display?.kind ?? DEFAULT_KIND;
+}
+
+/** The type the pack's delivery relation targets — a delivery record, never a work order. */
+const DELIVERY_TYPE = deliveryType(PACK);
+
 /** Body of a task file (without the `te:` frontmatter). */
 export function renderTaskBody(d: TaskDraft): string {
-  const idea = d.type === "idea";
-  const discussion = d.type === "discussion";
-  // a feature is a delivery record (DESIGN §15): Summary + Simple, never a work order
-  const feature = d.type === "feature";
-  // ideas and discussions are source documents, a feature is a delivery
-  // record — none of them carries deps/touches/acceptance/checks
-  const record = idea || discussion || feature;
+  const discussion = kindOf(d.type) === "discuss";
+  // source documents and the delivery record carry no
+  // deps/touches/acceptance/checks — they are not work orders
+  const record = typeSpec(PACK, d.type)?.source === true || d.type === DELIVERY_TYPE;
   const block: string[] = [];
   if (!record) {
     const deps = d.depends_on?.length ? d.depends_on.join(", ") : "nothing";
@@ -110,24 +128,24 @@ export function slugify(title: string): string {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
-  if (s.length <= 48) return s || "task";
+  if (s.length <= 48) return s || WORK_TYPE.id;
   const cut = s.slice(0, 48);
   // the cut ended exactly between two words → keep it; mid-word → drop the stub
   if (s[48] === "-") return cut;
   return cut.replace(/-[^-]*$/, "") || cut;
 }
 
-/** `TASK` for work items, `PHASE` for epics, `IDEA`/`DISC` for source documents. */
+/** File prefix per UI kind — work-order kinds share TASK. */
+const KIND_PREFIX: Record<string, "TASK" | "PHASE" | "IDEA" | "FE" | "DISC"> = {
+  plan: "PHASE",
+  idea: "IDEA",
+  feature: "FE",
+  discuss: "DISC",
+};
+
+/** `TASK` for work items, `PHASE` for plans, `IDEA`/`DISC`/`FE` for record kinds. */
 export function filePrefix(type: string): "TASK" | "PHASE" | "IDEA" | "FE" | "DISC" {
-  return type === "epic"
-    ? "PHASE"
-    : type === "idea"
-      ? "IDEA"
-      : type === "feature"
-        ? "FE"
-        : type === "discussion"
-          ? "DISC"
-          : "TASK";
+  return KIND_PREFIX[kindOf(type)] ?? "TASK";
 }
 
 /**
@@ -184,10 +202,10 @@ export const AUTHORING_RULES = `Writing plans and tasks (overlay mode — the ta
   is a ## Simple section in the task file.
 - Ideas are IDEA-*.md — source documents (thoughts, specs, brainstorms) an
   agent can be asked to plan from. They are never claimed; tasks generated
-  from one name it in "relates".
+  from one name it in \`relates\`.
 - Discussions are DISC-*.md — saved chats: a distilled summary plus the
   raw transcript in DISC-*.transcript.md. They are sources like ideas —
-  never claimed; tasks name them in "relates". Save a chat with capture,
+  never claimed; tasks name them in \`relates\`. Save a chat with capture,
   read one with brief, and promote a guideline or decision line with
   promote — the human settles the result in the inbox.
 - Every task file has: a "# Title", a "**Depends on:**" line (ids, or
@@ -195,7 +213,7 @@ export const AUTHORING_RULES = `Writing plans and tasks (overlay mode — the ta
   checklist an agent can verify. Format: \`te template\`.
 - Create tasks with propose (it writes the file from the template and
   tracks it) — never by hand. Work generated from an idea names it in
-  "relates" (reference only — no ordering, no gate). Plain-English version
+  \`relates\` (reference only — no ordering, no gate). Plain-English version
   for the human, in STE: simple <id> {text} (writes the task file's
   ## Simple section) — never by hand.
 - Every task carries at least one domain (#tag). Give domains in propose,
@@ -314,7 +332,7 @@ export function agentsMdStatus(content: string, expected?: string): AgentsMdStat
 export const TEMPLATE_EXAMPLE = `<!-- <project>/TASK-<NN>-<slug>.md — written by propose; the te: line is added for you -->
 ${renderTaskBody({
   id: "XX-0000",
-  type: "task",
+  type: WORK_TYPE?.id ?? "",
   title: "TASK-14 — Clear latched events when a mission restarts",
   depends_on: ["GL-0019"],
   parent: "GL-0003",

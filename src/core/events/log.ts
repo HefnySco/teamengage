@@ -44,6 +44,14 @@ export function parseJsonl(text: string, source: string, warnings: string[]): Ev
   return events;
 }
 
+/**
+ * What a caller may append — the log stamps seq and machine itself. An
+ * Event minus the two stamped fields (Omit on the passthrough schema's
+ * inferred type collapses to an index signature; this spells the same
+ * shape without naming the stamped keys).
+ */
+export type EventDraft = Record<string, unknown> & { ts?: string };
+
 export class EventLog {
   private nextSeq = new Map<string, number>();
 
@@ -54,7 +62,7 @@ export class EventLog {
   ) {}
 
   /** Append one event; assigns seq and ts (ISO), fsyncs before returning. */
-  async append(ev: Omit<Event, "seq" | "machine"> & { ts?: string }): Promise<Event> {
+  async append(ev: EventDraft): Promise<Event> {
     const ts = ev.ts ?? this.clock.iso();
     const path = eventFilePath(this.eventsDir, this.machine, ts);
     await mkdir(join(this.eventsDir, this.machine), { recursive: true });

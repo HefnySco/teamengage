@@ -1,9 +1,13 @@
 import type { Event } from "../model/event.js";
+import { PACK } from "../model/item.js";
 import {
   protocolTokens,
   type ProtocolToolUsage,
   type SessionProtocolUsage,
 } from "./protocol.js";
+
+/** The pack action that records a review verdict — the peer_reviewer gate's action. */
+const REVIEW_ACTION = PACK.transitions.find((t) => t.by === "peer_reviewer")?.action ?? "";
 
 /**
  * Derived metrics from the merged event log (GL-0317). Nothing is stored —
@@ -156,7 +160,7 @@ export function deriveMetrics(events: Event[], agentModels?: Record<string, stri
       case "bounce":
         m.bounces++;
         break;
-      case "review":
+      case REVIEW_ACTION:
         // TE-0175: an issues verdict is the send-back now — it counts as a bounce
         if ((e.note ?? "").startsWith("issues")) m.bounces++;
         break;
@@ -184,7 +188,7 @@ export function deriveLessonNudges(events: Event[]): { hard_submits: number; les
   for (const e of events) {
     if (!e.ts) continue;
     switch (e.action) {
-      case "review":
+      case REVIEW_ACTION:
         if (e.item && (e.note ?? "").startsWith("issues")) {
           attempts.set(e.item, (attempts.get(e.item) ?? 0) + 1);
         }
@@ -535,7 +539,7 @@ export function deriveReviewers(events: Event[], agentModels?: Record<string, st
     if (!e.item || !e.ts) continue;
     const model = eventModel(e, agentModels);
     switch (e.action) {
-      case "review": {
+      case REVIEW_ACTION: {
         const ok = (e.note ?? "").split(":")[0].trim() === "ok";
         lastReview.set(e.item, { ok, model, actor: e.actor });
         const r = row(model);

@@ -1,6 +1,9 @@
 import type { Event } from "../model/event.js";
 import type { IndexedItem } from "../index/index.js";
 import { isStale } from "../model/claim.js";
+import { PACK } from "../model/item.js";
+import { KERNEL_PHASES } from "../pack/schema.js";
+import { typeSpec, flagOf, phaseStatus, expandTo } from "../pack/load.js";
 
 /**
  * Daily digest for the human (GL-0320). Reads only the event log and the
@@ -31,7 +34,16 @@ export interface Digest {
   warnings: string[];
 }
 
-const OPEN = new Set(["draft", "ready", "in_progress", "in_review", "waiting", "hold"]);
+/** Live statuses — everything the pack does not mark terminal. */
+const OPEN = new Set(PACK.statusIds.filter((s) => !PACK.terminal.has(s)));
+
+/** The status a peer review sits at — the peer_reviewer gate's target. */
+const REVIEW_STATUS = PACK.transitions
+  .filter((t) => t.by === "peer_reviewer")
+  .flatMap((t) => [...(expandTo(t) ?? [])])[0];
+
+/** The status on the draft phase — drafts wait for the human's approval. */
+const DRAFT_STATUS = phaseStatus(PACK, KERNEL_PHASES[0]);
 
 /** ts the digest covers — the last human event, or fallback when none. */
 export function digestSince(events: Event[], fallback: string): string {
@@ -69,7 +81,7 @@ export function buildDigest(
       seen.add(p);
       const a = items.get(p);
       if (!a) return undefined;
-      if (a.meta.type === "epic") return p;
+      if (typeSpec(PACK, a.meta.type)?.container === true) return p;
       p = a.meta.parent;
     }
     return undefined;
@@ -98,14 +110,14 @@ export function buildDigest(
     if (m.archived) continue;
     if (!OPEN.has(m.status)) continue;
     const why: string[] = [];
-    if (m.status === "hold") why.push("on hold");
+    if (flagOf(PACK, m.status) === "pauses") why.push("on hold");
     if ((m.attempts ?? 0) >= opts.maxAttempts) why.push(`at max attempts (${opts.maxAttempts})`);
     if (it.claim && isStale(it.claim, opts.staleAfterMs, now)) why.push("stale claim");
-    if (m.status === "waiting") why.push("question open");
+    if (flagOf(PACK, m.status) === "awaiting") why.push("question open");
     if (why.length) stuck.push(line(m.id, why.join(", ")));
-    if (m.status === "in_review" && (m.ai_review?.needs_human || m.ai_review?.verdict === "issues")) {
+    if (m.status === REVIEW_STATUS && (m.ai_review?.needs_human || m.ai_review?.verdict === "issues")) {
       waits.push(line(m.id, m.ai_review.needs_human ? "review ok, needs your call" : "review flagged issues"));
-    } else if (m.status === "draft") {
+    } else if (m.status === DRAFT_STATUS) {
       waits.push(line(m.id, "draft to approve"));
     }
   }

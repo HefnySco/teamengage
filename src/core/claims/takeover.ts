@@ -20,8 +20,8 @@ import type { Claim } from "../model/claim.js";
  *   ends it.
  */
 export function mayTakeClaim(
-  taker: Pick<Actor, "kind" | "machine">,
-  claim: Pick<Claim, "actor" | "machine">,
+  taker: { kind: Actor["kind"]; machine: string },
+  claim: { actor: Claim["actor"]; machine: string },
   holder: Liveness,
   opts: { flagged?: boolean } = {},
 ): boolean {

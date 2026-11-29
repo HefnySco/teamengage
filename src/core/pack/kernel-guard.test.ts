@@ -12,17 +12,23 @@ import YAML from "yaml";
  * too — only generic code may live in the kernel; everything domain rides
  * the pack seam.
  *
- * The kernel folders are the modules the pack cut owns: state (the
- * transition machine), model (the node shape), validate (the file rules),
- * index (the derived graph) and pack (the loader). The rest of src/core —
- * claims, events, files, … — is still pack-flavoured by design; it joins
- * the scan as the cut widens. web/app.js still labels itself from the
- * pack's vocabulary — it is listed in docs/KERNEL.md, not scanned here.
+ * TE-0390 (K6): the whole core now scans — every src/core folder except
+ * ops (the ops pack's own surface, K9) plus the loose .ts files at the
+ * core root. web/app.js still labels itself from the pack's vocabulary —
+ * it is listed in docs/KERNEL.md, not scanned here.
  */
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
-const SCAN_DIRS = ["core/state", "core/model", "core/validate", "core/index", "core/pack"];
+// every src/core folder — the ops pack's own surface (core/ops) stays out
+const SCAN_DIRS = readdirSync(join(ROOT, "core"), { withFileTypes: true })
+  .filter((e) => e.isDirectory() && e.name !== "ops")
+  .map((e) => join("core", e.name));
+
+// the loose .ts files at the core root (core/index.ts)
+const SCAN_FILES = readdirSync(join(ROOT, "core"), { withFileTypes: true })
+  .filter((e) => e.isFile() && e.name.endsWith(".ts") && !e.name.endsWith(".test.ts"))
+  .map((e) => join("core", e.name));
 
 /**
  * Known residual surfaces — each entry is documented in docs/KERNEL.md
@@ -75,6 +81,7 @@ function sources(): string[] {
     }
   };
   for (const d of SCAN_DIRS) walk(join(ROOT, d));
+  for (const f of SCAN_FILES) out.push(join(ROOT, f));
   return out;
 }
 

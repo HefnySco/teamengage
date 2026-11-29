@@ -71,6 +71,9 @@ fit-packs):
    status and type. `web/app.js` badge maps, `DG_PART_LAB`,
    `OPS_JOB_BADGE` and mermaid's `CLASS_FOR`/glyph map all hard-code it;
    `glossary` gives prose only. (TE-0394 step 2 assumes this exists.)
+   TE-0390 landed the first slice: `types[].display.kind` — the render
+   kind template.ts and mermaid's glyph map were built on. `label`,
+   `color` and `icon` per status/type are still open.
 2. **An ordered action-bar group list** — transition `ui` hints name
    `group` ids but nothing declares the groups or their order;
    `web/item-actions.js` `ACTION_GROUPS` does.
@@ -90,30 +93,34 @@ fit-packs):
    declare the modes in pack data, or keep them kernel and rename — the
    surface task decides.
 
-## rest of `src/core/` — → TE-0390
+## rest of `src/core/` — → TE-0390 (done)
 
 Non-guarded core folders (`address`, `claims`, `dispatch`, `events`,
-`files`, `mermaid`, `metrics`, `observed`, `origin`). Folders with zero
-hits: `clock`, `config`, `domains`, `guard`, `verify`, `src/core/index.ts`.
-`src/core/ops/` is listed but flagged — it is the ops runtime and moves
-in K9, not in TE-0390.
+`files`, `mermaid`, `metrics`, `observed`, `origin`) — every quoted
+pack literal is cleared and the kernel guard now scans them all (the
+scan is every `src/core/` folder except `ops`). `src/core/ops/` stays
+flagged — it is the ops runtime and moves in K9.
+
+What the report still lists below is what the guard does not scan:
+`field` hits are genuine member access (`claim.machine`,
+`meta.depends_on`, `clauses[0].target`) — TS field names, not pack
+literals; `action` hits are kernel dispatch-mode words (`"resume"`,
+`"work"` — gap 6) and the `"log"` record-stream id.
 
 | File | Hits | Classes |
 |---|---|---|
-| `src/core/address/renumber.ts` | 3 | relation-field |
-| `src/core/claims/claims.ts` | 3 | wire (`.machine` on claims) |
-| `src/core/claims/takeover.ts` | 4 | wire |
-| `src/core/dispatch/selector.ts` | 65 | status-test, type-test (`NON_TASK_TYPES`), action (pick modes `review`/`resume` — gap 6), relation-field (`.parent`), wire (`.target`, `.machine`) |
-| `src/core/events/log.ts` | 8 | wire (`Event.machine`) |
-| `src/core/files/lessons.ts` | 6 | wire (lesson `state: "pending"`) |
-| `src/core/files/markdown.ts` | 5 | relation-field (doc field names), wire (`"log"` heading = `records` id) |
-| `src/core/files/source.ts` | 4 | wire (record names `review`/`handoff`/`log` — `records:` covers them) |
-| `src/core/files/template.ts` | 22 | type-test (template pick + `type: "task"` default), relation-field (doc line names) |
-| `src/core/mermaid/mermaid.ts` | 35 | label (status→class, type→glyph maps), type-test, status-test, relation-field, wire (`.edges` local) |
-| `src/core/metrics/digest.ts` | 17 | status-test (`OPEN` set + compares), action (`e.action ===`), type-test, relation-field |
-| `src/core/metrics/metrics.ts` | 18 | action (event `case` names) |
-| `src/core/observed/observed.ts` | 2 | wire (`.machine` option) |
-| `src/core/origin/backfill.ts` | 4 | relation-field |
+| `src/core/claims/claims.ts` | 3 | field (`.machine` on claims) |
+| `src/core/claims/takeover.ts` | 2 | field (`.machine`) |
+| `src/core/dispatch/selector.ts` | 16 | action (pick modes — gap 6), field (`.target`, `.parent`, `.machine`) |
+| `src/core/events/log.ts` | 7 | field (`Event.machine`) |
+| `src/core/files/lessons.ts` | 2 | field (`.machine` on actor) |
+| `src/core/files/markdown.ts` | 1 | action (`"log"` record-stream id) |
+| `src/core/files/records.ts` | 9 | field (`.machine` on actor) |
+| `src/core/files/template.ts` | 10 | field (`.depends_on`/`.parent`/`.relates`/`.found_by`/`.touches` on the doc object) |
+| `src/core/mermaid/mermaid.ts` | 9 | field (`.parent`/`.depends_on`/`edges` locals) |
+| `src/core/metrics/digest.ts` | 4 | action (`e.action ===`), field (`.machine`) |
+| `src/core/metrics/metrics.ts` | 12 | action (event `case` names — pack `transitions[].name` covers the spelling; `case` labels are not literals the guard scans) |
+| `src/core/observed/observed.ts` | 2 | field (`.machine` option) |
 | `src/core/ops/` (14 files: `apps`, `deployed`, `env`, `job`, `lock`, `machine`, `notes`, `playbook`, `probe`, `rename`, `runner`, `trans`, `version`, `watch`) | 324 | **ops pack — K9 scope**: status-test, action, type-test, relation-field throughout |
 
 ## `src/daemon/` — → TE-0391

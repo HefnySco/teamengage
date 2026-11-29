@@ -126,7 +126,9 @@ export interface PendingLesson {
   at: string;
   /** the item the lesson was learned on — the inbox row links to it */
   source?: string;
-  state: "pending" | "approved" | "rejected";
+  /** open = waits on the human's OK (the stored spelling was renamed in
+   *  TE-0390 — a pack status shares the old one) */
+  state: "open" | "approved" | "rejected";
 }
 
 const PENDING_FILE = ".pending.json";
@@ -134,7 +136,12 @@ const PENDING_FILE = ".pending.json";
 async function readAllPending(plansDir: string): Promise<PendingLesson[]> {
   try {
     const list = JSON.parse(await fs.readFile(join(plansDir, "lessons", PENDING_FILE), "utf8"));
-    return Array.isArray(list) ? (list as PendingLesson[]) : [];
+    if (!Array.isArray(list)) return [];
+    // legacy spelling upgrade: anything unsettled reads as open
+    return (list as PendingLesson[]).map((p) => ({
+      ...p,
+      state: p.state === "approved" || p.state === "rejected" ? p.state : "open",
+    }));
   } catch {
     return [];
   }
@@ -147,7 +154,7 @@ async function writeAllPending(plansDir: string, list: PendingLesson[]): Promise
 
 /** Pending lesson candidates, newest first — the inbox view. */
 export async function pendingLessons(plansDir: string): Promise<PendingLesson[]> {
-  return (await readAllPending(plansDir)).filter((p) => p.state === "pending");
+  return (await readAllPending(plansDir)).filter((p) => p.state === "open");
 }
 
 /** Add a candidate; returns its n (1-based across all recorded entries). */
@@ -157,7 +164,7 @@ export async function recordPendingLesson(
 ): Promise<number> {
   const all = await readAllPending(plansDir);
   const n = all.length ? Math.max(...all.map((x) => x.n)) + 1 : 1;
-  all.push({ ...p, n, state: "pending" });
+  all.push({ ...p, n, state: "open" });
   await writeAllPending(plansDir, all);
   return n;
 }
@@ -170,7 +177,7 @@ export async function settlePendingLesson(
 ): Promise<PendingLesson | null> {
   const all = await readAllPending(plansDir);
   const p = all.find((x) => x.n === n);
-  if (!p || p.state !== "pending") return null;
+  if (!p || p.state !== "open") return null;
   p.state = state;
   await writeAllPending(plansDir, all);
   return p;
@@ -178,13 +185,13 @@ export async function settlePendingLesson(
 
 /** One pending candidate by n, or undefined. */
 export async function pendingLesson(plansDir: string, n: number): Promise<PendingLesson | undefined> {
-  return (await readAllPending(plansDir)).find((x) => x.n === n && x.state === "pending");
+  return (await readAllPending(plansDir)).find((x) => x.n === n && x.state === "open");
 }
 
 /** Refresh one pending candidate's `at` in place (TE-0186). */
 export async function touchPendingLesson(plansDir: string, n: number, at: string): Promise<void> {
   const all = await readAllPending(plansDir);
-  const p = all.find((x) => x.n === n && x.state === "pending");
+  const p = all.find((x) => x.n === n && x.state === "open");
   if (!p) return;
   p.at = at;
   await writeAllPending(plansDir, all);

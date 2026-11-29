@@ -246,6 +246,20 @@ const TransitionSpec = z.object({
   ui: z.union([TransitionUi, z.array(TransitionUi)]).optional(),
 });
 
+/**
+ * TE-0390 / K6 (gap 1 in docs/KERNEL-SURFACES.md): display data a UI
+ * surface reads instead of hard-coding a label, colour or kind bucket
+ * per type/status. The kernel resolves it through typeSpec()/statusSpec()
+ * like every other spec; a type without it falls back to the surface's
+ * own default. `kind` is the first slice the consumers need — the UI
+ * kind bucket an item renders as (plan, task, idea, discuss, feature,
+ * bug); label/colour/icon land as their surfaces need them.
+ */
+const TypeDisplaySpec = z.object({
+  /** the UI kind bucket the type renders as — icon set, graph label, file prefix */
+  kind: z.string().optional(),
+});
+
 const TypeSpec = z.object({
   id: z.string().min(1),
   /** an actor may take it — claim leads to in_progress */
@@ -286,6 +300,8 @@ const TypeSpec = z.object({
    *  supplies the node's `type` and, when the frontmatter omits it, its
    *  `id` (the file's basename minus the glob's file suffix). */
   files: z.string().min(1).optional(),
+  /** TE-0390 / K6: UI display data — the kind bucket surfaces render the type as */
+  display: TypeDisplaySpec.optional(),
   note: z.string().optional(),
 });
 

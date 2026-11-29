@@ -60,7 +60,7 @@ describe("renderMermaid", () => {
     expect(out).toContain("TE_0001 -.-> GL_0002");
     expect(out).toContain("classDef done");
     expect(out).toContain(":::done");
-    expect(out).toContain(":::active");
+    expect(out).toContain(":::in_progress");
   });
 
   it("badges plans: stacked-docs shape, n/m parts finished", () => {

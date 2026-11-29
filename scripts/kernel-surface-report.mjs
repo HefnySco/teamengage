@@ -17,6 +17,8 @@
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, dirname, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import console from "node:console";
+import process from "node:process";
 import YAML from "yaml";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -109,7 +111,7 @@ function scan(words) {
     for (const [kind, entries] of Object.entries(literalRe)) {
       for (const { lit, re } of entries) {
         lines.forEach((line, i) => {
-          for (const m of line.matchAll(re)) {
+          for (const _ of line.matchAll(re)) {
             hits.push({ file: rel, line: i + 1, kind, lit, text: line.trim().slice(0, 140) });
           }
         });
@@ -117,7 +119,7 @@ function scan(words) {
     }
     for (const { lit, re } of fieldRes) {
       lines.forEach((line, i) => {
-        for (const m of line.matchAll(re)) {
+        for (const _ of line.matchAll(re)) {
           hits.push({ file: rel, line: i + 1, kind: "field", lit, text: line.trim().slice(0, 140) });
         }
       });

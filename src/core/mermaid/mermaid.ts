@@ -1,5 +1,8 @@
 import { matchesSearch, type Index, type IndexedItem, type QueryFilter } from "../index/index.js";
 import { parseItemRef } from "../address/refs.js";
+import { PACK } from "../model/item.js";
+import { typeSpec, phaseOf, flagOf, initialStatusOf } from "../pack/load.js";
+import { kindOf } from "../files/template.js";
 
 /**
  * Mermaid renderer (DESIGN §7 graph tool, §8 Graph view). Deterministic —
@@ -21,20 +24,21 @@ export interface MermaidOpts {
   kinds?: Record<string, ItemKind>;
 }
 
-// the kind an item shows as — the web ItemKindIcon vocabulary
-// (web/app.js itemKind/KIND_ICON/KIND_TITLE): plan (epic), idea,
-// discussion, feature, bug (type bug or a task tagged #bug), task.
-// Same rules — keep both sides in sync.
-export type ItemKind = "task" | "plan" | "idea" | "discuss" | "feature" | "bug";
+// the kind an item shows as — the pack's display.kind vocabulary
+// (TE-0390 / gap 1): the web ItemKindIcon reads the same buckets
+// (web/app.js itemKind/KIND_ICON/KIND_TITLE): plan, idea, discuss,
+// feature, bug, task.
+export type ItemKind = string;
+
+/** The pack's problem type — its domain tag also marks a problem item. */
+const PROBLEM_TYPE = PACK.types.find((t) => t.problem)?.id ?? "";
 
 export function itemKind(it: IndexedItem): ItemKind {
-  const t = it.meta.type;
-  if (t === "epic") return "plan";
-  if (t === "discussion") return "discuss";
-  if (t === "idea") return "idea";
-  if (t === "feature") return "feature";
-  if (t === "bug" || it.meta.domains.includes("bug")) return "bug";
-  return "task";
+  const spec = typeSpec(PACK, it.meta.type);
+  if (spec?.problem === true || it.meta.domains.includes(PROBLEM_TYPE)) {
+    return kindOf(PROBLEM_TYPE);
+  }
+  return kindOf(it.meta.type);
 }
 
 // the compact marker each node's label opens with — matches the
@@ -49,27 +53,40 @@ export const KIND_MARK: Record<ItemKind, string> = {
   bug: "🐞",
 };
 
-const CLASS_FOR: Record<string, string> = {
-  draft: "draft",
-  ready: "ready",
-  hold: "hold",
-  in_progress: "active",
-  in_review: "review",
-  waiting: "waiting",
-  done: "done",
-  dropped: "dropped",
-};
+// the class a node wears — the status id itself, so every pack status
+// gets a classDef below (TE-0390); a status the pack does not know falls
+// back to the pack's initial one
+const STATUS_IDS = new Set(PACK.statusIds);
+const FALLBACK_STATUS = initialStatusOf(PACK, "");
 
-// same palette as the web UI status colours (web/teamengage.css --te-st-* / ST_BADGE)
-const CLASS_DEFS = `  classDef draft fill:#6c757d,color:#fff
-  classDef ready fill:#0d6efd,color:#fff
-  classDef hold fill:#6d4c41,color:#fff
-  classDef active fill:#ffc107,color:#000
-  classDef review fill:#6f42c1,color:#fff
-  classDef waiting fill:#0dcaf0,color:#000
-  classDef done fill:#198754,color:#fff
-  classDef dropped fill:#dc3545,color:#fff
-  classDef blocked stroke:#dc3545,stroke-width:2px`;
+function statusClass(status: string): string {
+  return STATUS_IDS.has(status) ? status : FALLBACK_STATUS;
+}
+
+// the graph palette follows the lifecycle — one fill per kernel phase,
+// the flagged statuses shade theirs; same colours as the web UI's
+// --te-st-* vars (web/teamengage.css / ST_BADGE)
+const PHASE_FILL: Record<string, string> = {
+  draft: "#6c757d",
+  ready: "#0d6efd",
+  in_progress: "#ffc107",
+  in_review: "#6f42c1",
+  done: "#198754",
+  closed: "#dc3545",
+};
+const FLAG_FILL: Record<string, string> = {
+  pauses: "#6d4c41",
+  awaiting: "#0dcaf0",
+};
+const DARK_TEXT = new Set(["#ffc107", "#0dcaf0"]);
+
+const CLASS_DEFS =
+  PACK.statuses
+    .map((s) => {
+      const fill = FLAG_FILL[flagOf(PACK, s.id) ?? ""] ?? PHASE_FILL[phaseOf(PACK, s.id) ?? ""];
+      return `  classDef ${s.id} fill:${fill},color:${DARK_TEXT.has(fill) ? "#000" : "#fff"}`;
+    })
+    .join("\n") + `\n  classDef blocked stroke:#dc3545,stroke-width:2px`;
 
 function nodeId(id: string): string {
   return id.replace(/-/g, "_");
@@ -165,10 +182,10 @@ export function renderMermaid(index: Index, opts: MermaidOpts = {}): string {
   const epicClasses: string[] = [];
   for (const id of shown) {
     const it = index.items.get(id)!;
-    const cls = CLASS_FOR[it.meta.status] ?? "draft";
+    const cls = statusClass(it.meta.status);
     const kind = itemKind(it);
     if (opts.kinds) opts.kinds[id] = kind;
-    if (it.meta.type === "epic") {
+    if (typeSpec(PACK, it.meta.type)?.container === true) {
       // plans wear a badge: a stacked-documents shape (folder / book-cover
       // silhouette) + the board's plan-chip fraction — instantly distinct
       // from plain task boxes. @{ } can't take :::class, so the status
@@ -178,10 +195,10 @@ export function renderMermaid(index: Index, opts: MermaidOpts = {}): string {
       lines.push(`  ${nodeId(id)}@{ shape: docs, label: "${escLabel(label)}" }`);
       epicClasses.push(`  class ${nodeId(id)} ${cls}`);
     } else {
-      lines.push(`  ${nodeId(id)}["${escLabel(`${KIND_MARK[kind]} ${id} ${it.meta.title}${reviewMark(it, opts)}`)}"]:::${cls}`);
+      lines.push(`  ${nodeId(id)}["${escLabel(`${KIND_MARK[kind] ?? KIND_MARK.task} ${id} ${it.meta.title}${reviewMark(it, opts)}`)}"]:::${cls}`);
     }
   }
-  if (hidden > 0) lines.push(`  more["+${hidden} more"]:::draft`);
+  if (hidden > 0) lines.push(`  more["+${hidden} more"]:::${FALLBACK_STATUS}`);
 
   const edges: string[] = [];
   for (const id of shown) {

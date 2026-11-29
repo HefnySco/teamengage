@@ -2,6 +2,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { existsSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import YAML from "yaml";
+import { PACK } from "../model/index.js";
 
 /**
  * Overlay-mode task files (DESIGN §9): the human's own Markdown files, tagged
@@ -275,16 +276,19 @@ export function setFoundByLine(text: string, foundBy: string[]): string {
   return lines.join(eol);
 }
 
-/** Headings the item/task files manage — draft edits may not rewrite these. */
+/**
+ * Headings the item/task files manage — draft edits may not rewrite
+ * these. The kernel-owned headings plus every record-stream id the pack
+ * declares (`## Review`, `## Handoff`, `## Log`, …) — the stream names
+ * are pack data, so the set is derived, not spelled.
+ */
 export const PROTECTED_SECTIONS = new Set([
   "artifacts",
   "notes",
-  "review",
   "evidence",
   "walkthrough",
-  "handoff",
-  "log",
   "history",
+  ...(PACK.records ?? []).map((r) => r.id),
 ]);
 
 /**

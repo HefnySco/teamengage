@@ -2,7 +2,8 @@ import { readdir, readFile, writeFile, rename, mkdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join, dirname } from "node:path";
 import YAML from "yaml";
-import { ID_RE } from "../model/refs.js";
+import { ID_RE, relationFields } from "../model/refs.js";
+import { PACK } from "../model/item.js";
 import { ValidationError } from "../model/errors.js";
 import { idPrefix } from "./refs.js";
 
@@ -13,8 +14,13 @@ import { idPrefix } from "./refs.js";
  * offline (DESIGN CR-0005).
  */
 
-const REF_ARRAY_FIELDS = ["depends_on", "relates"] as const;
-const REF_SCALAR_FIELDS = ["id", "parent", "item"] as const;
+/**
+ * The meta fields that hold item refs: the kernel's own (`id` on the
+ * item itself, `item` on a claim/decision file) plus every field the
+ * pack's relations store their refs in. Scalar or array is decided per
+ * stored value, not per field.
+ */
+const REF_FIELDS = new Set(["id", "item", ...relationFields(PACK, () => true)]);
 
 function wordRe(id: string): RegExp {
   return new RegExp(`\\b${id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "g");
@@ -42,24 +48,21 @@ export function rewriteText(text: string, oldId: string, newId: string): string 
       meta = {};
     }
     let metaChanged = false;
-    for (const f of REF_SCALAR_FIELDS) {
-      if (meta[f] === oldId) {
+    for (const f of REF_FIELDS) {
+      const v = meta[f];
+      if (v === oldId) {
         meta[f] = newId;
         metaChanged = true;
-      }
-    }
-    for (const f of REF_ARRAY_FIELDS) {
-      const arr = meta[f];
-      if (Array.isArray(arr)) {
-        meta[f] = arr.map((v) => (v === oldId ? newId : v));
-        if ((meta[f] as unknown[]).some((v, i) => v !== arr[i])) metaChanged = true;
+      } else if (Array.isArray(v)) {
+        meta[f] = v.map((x) => (x === oldId ? newId : x));
+        if ((meta[f] as unknown[]).some((x, i) => x !== v[i])) metaChanged = true;
       }
     }
     // textual mentions in scalar fields (title, notes, question text, …)
     const re = wordRe(oldId);
     for (const [k, v] of Object.entries(meta)) {
       if (typeof v !== "string") continue;
-      if ((REF_SCALAR_FIELDS as readonly string[]).includes(k)) continue;
+      if (REF_FIELDS.has(k)) continue;
       if (k === "targets") continue;
       const nv = v.replace(re, newId);
       if (nv !== v) {

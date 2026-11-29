@@ -183,14 +183,15 @@ describe("meta changes", () => {
     const fm = out.slice(0, out.indexOf("\n## "));
     const keys = [...fm.matchAll(/^([a-z_]+):/gm)].map((m) => m[1]);
     expect(keys).toEqual([
+      // the relation fields emit in pack order (TE-0390): parent before depends_on
       "id",
       "type",
       "title",
       "status",
       "project",
       "targets",
-      "depends_on",
       "parent",
+      "depends_on",
       "priority",
       "version",
       "created",

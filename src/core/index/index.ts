@@ -20,12 +20,12 @@ import type { Claim } from "../model/claim.js";
  * feed — the source-document state, the problem-origin set and the
  * delivery roll-up.
  */
-const DEP_EDGE = soleRelation(PACK, "blocking", (r) => r.blocks !== undefined);
+export const DEP_EDGE = soleRelation(PACK, "blocking", (r) => r.blocks !== undefined);
 const DEP_EARLY_FIELD = DEP_EDGE.blocks?.early?.field;
 const PAUSE_EDGE = soleRelation(PACK, "pausing", (r) => r.pauses === true);
 const CHILD_FIELDS = relationFields(PACK, (r) => r.child !== undefined);
 const SOURCE_EDGE = soleRelation(PACK, "source-state", (r) => r.derives === "idea_state");
-const ORIGIN_EDGE = soleRelation(PACK, "problem-origin", (r) => r.derives === "found_here");
+export const ORIGIN_EDGE = soleRelation(PACK, "problem-origin", (r) => r.derives === "found_here");
 const DELIVERY_EDGE = soleRelation(PACK, "delivery", (r) => r.derives === "feature_plans");
 // the ItemMeta fields named by the pack's allocating relations (TE-0273 /
 // B6) — a live claim on a node naming a resource through one of these

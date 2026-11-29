@@ -188,6 +188,16 @@ export function parseToType(entry: string): { pack?: string; type: string } {
   return { pack: entry.slice(0, i), type: entry.slice(i + 1) };
 }
 
+/**
+ * The type the pack's delivery relation targets (TE-0390) — the node a
+ * plan delivers; a delivery record, never a work order. "" when the pack
+ * declares no delivery relation.
+ */
+export function deliveryType(pack: Pack): string {
+  const rel = (pack.relations ?? []).find((r) => r.derives === "feature_plans");
+  return parseToType(rel?.to?.[0] ?? "").type;
+}
+
 function fail(path: string, msg: string): never {
   throw new PackError(`pack ${path}: ${msg}`);
 }
