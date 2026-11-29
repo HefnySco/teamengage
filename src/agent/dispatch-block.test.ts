@@ -114,7 +114,7 @@ afterAll(async () => {
 
 describe("agent dispatch_block (TE-0237)", () => {
   it("the verb sits beside flag_drop/handoff in the /agent protocol text", async () => {
-    const guide = await call("GET", "/agent");
+    const guide = await call("GET", "/agent?role=coder");
     expect(guide.status).toBe(200);
     expect(guide.text).toMatch(/^ {2}dispatch_block\s/m);
     // no unblock verb for agents — the human's 'te dispatch unblock' is the only way back

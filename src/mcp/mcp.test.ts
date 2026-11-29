@@ -762,7 +762,16 @@ describe("rules tool topics (TE-0319)", () => {
 
   it("each guide topic returns the matching GET /agent section — from the same source", async () => {
     const sections = agentGuideSections(daemon.url);
-    for (const topic of ["rules", "authoring", "writing", "session", "examples"] as const) {
+    for (const topic of [
+      "rules",
+      "authoring",
+      "writing",
+      "session",
+      "ops",
+      "mail",
+      "reviewing",
+      "examples",
+    ] as const) {
       const r = await client.callTool({ name: "rules", arguments: { topic } });
       const t = text(r as never);
       expect(t).toBe(sections[topic]);

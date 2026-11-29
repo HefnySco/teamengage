@@ -366,8 +366,10 @@ te discover                             # re-attach agents still running after a
 
 Add a short section to the global rules (`~/.codeium/windsurf/memories/global_rules.md`)
 telling Devin that tasks in `<task-folder>` are tracked by TeamEngage, to read
-`<task-folder>/AGENTS.md` first, to use `curl http://127.0.0.1:4747/agent`, and
-to use the skills above. Show the human the text before saving it.
+`<task-folder>/AGENTS.md` first, and to use the skills above — `te agents-md
+--global` prints the three-line pointer to paste; never copy the protocol
+text itself into a global file (`te agents-md --check` finds stale copies).
+Show the human the text before saving it.
 
 Devin agents also need write scope to the repos. A `devin -p` session spawned
 in the task folder may write only inside it; a claim that hands it a checkout

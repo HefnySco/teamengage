@@ -12,7 +12,7 @@ import {
 import { registerReadTools } from "../mcp/tools/read.js";
 import { registerWriteTools } from "../mcp/tools/write.js";
 import { registerOpsTools } from "./ops-tools.js";
-import { AUTHORING_RULES, WRITING_RULES } from "../core/files/template.js";
+import { AUTHORING_RULES, WRITING_RULES, agentsMdText } from "../core/files/template.js";
 import type { ToolResult } from "../mcp/format.js";
 
 /**
@@ -147,6 +147,7 @@ export const AGENT_GUIDE_TOPICS = [
   "session",
   "ops",
   "mail",
+  "reviewing",
   "examples",
 ] as const;
 export type AgentGuideTopic = (typeof AGENT_GUIDE_TOPICS)[number];
@@ -175,8 +176,9 @@ export function agentGuideSections(base: string): Record<AgentGuideTopic, string
      dependent task.
      A field over its word limit is accepted — the reply carries a warn:
      line; a missing required field still fails.
-     Never mark work done. Never git push. The human approves, answers,
-     and accepts.
+     Never mark work done. You may NOT set ready/done and must never git
+     push — the human decides. The human approves, answers, and accepts.
+     Ask, don't guess.
   5. A session that is NOT the holder may review submissions (query
      status=in_review): review records your verdict — ok is advisory for
      the human, issues sends broken work back. Never review your own
@@ -214,17 +216,38 @@ export function agentGuideSections(base: string): Record<AgentGuideTopic, string
      progress — STOP and call handoff (problem, tried, state, next): the
      claim is released and a fresh session continues from your note. Issues
      verdicts and handoffs count as attempts; the tier goes up after escalate_after
-     of them, and at max_attempts the item waits for the human.`,
+     of them, and at max_attempts the item waits for the human.
+  8. A wrong "## Evidence" line is never rewritten — supersede <id> {line,
+     correct, reason} appends a correction naming the old line; it stays
+     visible.`,
     authoring: `AUTHORING\n${guideIndent(AUTHORING_RULES)}`,
     writing: `WRITING\n${guideIndent(WRITING_RULES)}`,
     session: `SESSION
+  This workspace is coordinated by TeamEngage (tracking state lives in
+  .teamengage/). Read everything freely, but change state ONLY through
+  TeamEngage — never edit files under .teamengage/.
+  Plain HTTP (any agent with a shell): curl ${base}/agent prints the full
+  protocol with copy-paste curl examples. Or use the MCP server
+  "teamengage" if your IDE has it configured — same tools, same rules.
   curl -s -X POST ${base}/agent/hello -d '{"agent":"<your-name>"}'
     → first line: "token <TOKEN>"; send it on every later call:
   -H "X-TE-Session: <TOKEN>"
   Keep the token for the whole task. After a daemon restart, call hello again
   with "label":"<task id>": only that task's claim is rebound to your new
   session. Your other dead claims show as "resumable: …" — claim one only if
-  it is yours to continue (the claim takes it over).`,
+  it is yours to continue (the claim takes it over).
+  The long form, when start is not the entry point:
+  1. hello {agent: "<your-name>"}             — once per session (keep the token)
+  2. next                                      — pick from the returned ids
+  3. brief <id>                                — read targets, deps, decisions
+  4. claim <id>                                — then work only in returned paths
+  5. log <id> {note} / ask <id> {question}     — progress / blockers
+  6. submit <id> {commits, summary, tests?, walkthrough?, provides?} — hand
+     to the human (summary: one STE line; tests auto-fills from te verify;
+     walkthrough required on heavy tasks; what+how+notes fold into summary
+     for one release)
+  You may NOT set ready/done and must never git push — the human decides.
+  Ask, don't guess.`,
     ops: `OPS — playbooks and jobs (repeatable deploys; the daemon never runs the commands)
   A job runs the steps of a playbook in order. A cursor points at the
   current step. Only the step at the cursor takes a start, a result or a
@@ -238,16 +261,30 @@ export function agentGuideSections(base: string): Record<AgentGuideTopic, string
   A task "Apply note to machine/playbook ..." turns a human note into YAML —
   follow the te-ops skill, section 7 "Apply a machine or playbook note".`,
     mail: `MAIL — the human's messages to you (TE-0285, TE-0286)
-  The human sends a message to an item you hold (te tell <id>, the Tell box).
-  GET /agent/mail returns your queued messages (M-NN each) and marks them
-  delivered — with via=reply when you poll it yourself. Waiting mail also
+  Mail — the human can send you a message on an item you hold. The human
+  sends it with te tell <id> (the Tell box). GET /agent/mail returns your
+  queued messages (M-NN each) and marks them delivered; answer EVERY
+  message with ack <M-NN> {reply}: POST /agent/ack/<M-NN> {"reply":"..."} —
+  only the session a message was delivered to may ack it. Waiting mail also
   rides on top of your next reply (and every MCP tool result), marked
   delivered via=reply — a reply whose first line is a token or a status line
-  keeps that line first and carries the block under it. Answer EVERY message:
-  POST /agent/ack/<M-NN> {"reply":"..."} — only the session a message was
-  delivered to may ack it. tell <id> {text, relay} exists only to relay the
-  human's words — called without relay it is refused; an agent never tells
-  another agent on its own behalf.`,
+  keeps that line first and carries the block under it. tell <id>
+  {text, relay} exists only to relay the human's words — called without
+  relay it is refused; an agent never tells another agent on its own
+  behalf.`,
+    reviewing: `REVIEWING — a second session, never the holder
+  Reviewing (a second session, never the holder): query status=in_review lists
+  submissions; review <id> {verdict: ok|issues, summary, findings?, needs_human?}
+  records your verdict for the human — summary in STE saying
+  what you verified and why; findings is the numbered fix list; note and
+  report are accepted for one release and render inside it. needs_human marks
+  "ok, but the human should
+  decide" (never auto-accepted). issues is the one send-back path: a holder
+  live on this machine keeps the claim and fixes; a dead holder's claim goes
+  to ready (branch kept); a holder on another machine keeps its claim and the
+  item stays in_review for it. After 2 issues verdicts in a row the item
+  stays in review for the human. The holder pulls its own submission back
+  with withdraw <id> (claim kept). Accept/reject stay human-only.`,
     examples: `EXAMPLES
   T=$(curl -s -X POST ${base}/agent/hello -d '{"agent":"gemini-cli"}' | sed -n 's/^token //p')
   curl -s ${base}/agent/next -H "X-TE-Session: $T"
@@ -287,6 +324,8 @@ ${rows.join("\n")}
 ${s.ops}
 
 ${s.mail}
+
+${s.reviewing}
 
 ${s.examples}
 
@@ -350,6 +389,10 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: DaemonCtx): void 
     };
 
     scope.get("/agent", async (req, reply) => {
+      // TE-0354: no role → the one short text; ?role=<role> and the rules
+      // topics carry the detail
+      const q = req.query as { role?: unknown };
+      if (q.role === undefined) return send(reply, 200, agentsMdText(base(req)));
       // a throwaway binding just to list the tools for the guide
       const tools = collectTools({}, ctx);
       return send(reply, 200, agentGuide(base(req), tools));

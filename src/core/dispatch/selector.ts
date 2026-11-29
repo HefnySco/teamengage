@@ -534,7 +534,7 @@ export function promptFor(mode: Mode, id: string, name: string, base: string, to
     ? `Call start {"item":"${id}"} — the one setup call: it claims the item for your session and returns its brief.`
     : `Call start {"agent":"${name}${mode === "review" ? "-review" : ""}"${mode === "review" ? `,"role":"reviewer"` : ""},"item":"${id}"} — the one setup call: it registers you, claims the item and returns the session line, the claim paths and the brief.`;
   const common =
-    `The TeamEngage daemon is at ${base}/agent (plain HTTP; GET it once for the protocol). ` +
+    `The TeamEngage daemon is at ${base}/agent (plain HTTP). ` +
     `Never edit .teamengage/ files or te: lines, never git push, never approve or accept — the human does.`;
   if (mode === "review") {
     return (

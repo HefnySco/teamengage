@@ -94,16 +94,24 @@ Run `te agents-md` and paste the output into whichever file your agent reads:
 - `GEMINI.md` — Gemini CLI
 - `.cursor/rules` or `.windsurfrules` — Cursor / Windsurf
 
-The snippet tells agents: `hello` once per session → `next` → `brief` →
-`claim` → `log`/`ask` → `submit`. Agents may not set `ready`/`done` — the
-human decides. A second session may peer-review a submission
-(`query status=in_review` → `review` — `ok` is advisory, `issues` sends
-broken work back to its holder, max 2 in a row); accept/reject stay human-only.
+The snippet is deliberately short: where the daemon is, the one `start`
+call, the five rules an agent must never break, and the pointer to
+`rules <topic>` for the detail (authoring, writing, session, reviewing…).
+For an IDE's *global* rule file use `te agents-md --global` instead — a
+three-line pointer that sends the agent to the task folder's `AGENTS.md`,
+never a copy of the protocol itself.
+
+`te agents-md --check` reads the rule files the tool knows (each task
+folder's `AGENTS.md`/`CLAUDE.md`, `~/.claude/CLAUDE.md`,
+`~/.codeium/windsurf/memories/global_rules.md`, `~/.config/devin`) and
+reports each file that holds a stale or a full copy of the protocol text,
+with the command that replaces it. It changes no file. `te validate`
+reports a stale task-folder `AGENTS.md` as a finding.
 
 The MCP tool descriptions and server instructions stay deliberately short —
-every-session rules only. The how-to lives in the `te-*` skills below and in
-`GET /agent` (the same protocol text `te agents-md` prints), not in the tool
-metadata.
+every-session rules only. The how-to lives in the `te-*` skills below, in
+the `rules` tool's topics, and in `GET /agent?role=<role>` (the full
+protocol guide), not in the tool metadata.
 
 Agent output has two layers. `submit` takes `what` and `how` (the human's
 short lines, 40 and 60 words, no code names) plus an optional `walkthrough`

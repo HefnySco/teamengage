@@ -224,6 +224,86 @@ export const AUTHORING_RULES = `Writing plans and tasks (overlay mode — the ta
   {reason}. The human drops it or keeps it — agents never drop themselves.
 `;
 
+/**
+ * TE-0354: the one short protocol text. `te agents-md` prints it and
+ * GET /agent with no role returns it: where the daemon is, the one start
+ * call, the five rules an agent must never break, and the pointer to the
+ * rules topics that carry the detail. AGENTS_MD_LIMIT caps its length so
+ * a pasted copy stays cheap in every session prompt.
+ */
+export const AGENTS_MD_LIMIT = 1200;
+
+/** The line only the current short text carries — a file holding it is fresh. */
+export const AGENTS_MD_CURRENT_MARK = "rules <topic> for the detail";
+
+/** `base` is the daemon's http URL — the text names `${base}/agent`. */
+export function agentsMdText(base: string): string {
+  return `# TeamEngage agent protocol
+This workspace is coordinated by TeamEngage. Read everything freely;
+change state ONLY through it — never edit files under .teamengage/.
+
+The daemon answers at ${base}/agent (plain HTTP, or the MCP server
+"teamengage"). One call to start:
+
+  curl -s -X POST ${base}/agent/start -d '{"agent":"<your-name>","item":"<task id>"}'
+
+It registers you, claims the item and returns the token, the claim paths
+and the brief — send the token as X-TE-Session on every later call.
+
+The five rules you must never break:
+1. Never edit .teamengage/ files or a task's te: line.
+2. Never move files into done/ — status lives in TeamEngage.
+3. Never git push — the human pushes, answers and accepts.
+4. Never mark work done — submit hands it to the human.
+5. Never widen a task's Touches or acceptance — ask, or propose instead.
+
+Call rules <topic> for the detail — rules, authoring, writing, session,
+ops, mail, reviewing, examples, tiers, roles, autonomy, layers. The full
+text: curl ${base}/agent?role=coder
+`;
+}
+
+/**
+ * `te agents-md --global`: a three-line pointer for an IDE's global rule
+ * file — it names the task folder and sends the agent to that folder's
+ * AGENTS.md instead of embedding the protocol.
+ */
+export function agentsMdGlobalText(taskRoot: string): string {
+  return `# TeamEngage
+The task specs in ${taskRoot} are tracked by TeamEngage.
+Before picking up, executing, creating or editing any task there, read ${taskRoot}/AGENTS.md and follow it.
+`;
+}
+
+/**
+ * TE-0354: how a rule file relates to the current agents-md text.
+ * "full-copy" holds a section of the old long protocol, "stale" holds a
+ * protocol block that matches neither, "current" carries the current
+ * text's mark, "none" has no protocol content at all.
+ */
+export type AgentsMdStatus = "none" | "current" | "stale" | "full-copy";
+
+/** Sentences only the old long text had — one hit marks a full copy. */
+const AGENTS_MD_FULL_COPY_MARKS = [
+  "Writing plans and tasks (overlay mode",
+  "Reviewing (a second session, never the holder)",
+  'A wrong "## Evidence" line is never rewritten',
+  "Writing — ASD-STE100 Simplified Technical English",
+];
+
+export function agentsMdStatus(content: string): AgentsMdStatus {
+  if (!/teamengage/i.test(content)) return "none";
+  if (AGENTS_MD_FULL_COPY_MARKS.some((m) => content.includes(m))) return "full-copy";
+  if (content.includes(AGENTS_MD_CURRENT_MARK)) return "current";
+  if (
+    content.includes("TeamEngage agent protocol") ||
+    /127\.0\.0\.1:\d+\/agent/.test(content) ||
+    content.includes("X-TE-Session")
+  )
+    return "stale";
+  return "none";
+}
+
 /** What `te template` prints: the standard, as a filled-in example. */
 export const TEMPLATE_EXAMPLE = `<!-- <project>/TASK-<NN>-<slug>.md — written by propose; the te: line is added for you -->
 ${renderTaskBody({

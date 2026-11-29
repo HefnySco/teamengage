@@ -416,9 +416,11 @@ async function main(): Promise<number> {
         a.out.includes(`curl http://127.0.0.1:${daemon!.port}/agent`),
         `agents-md names the wrong port: ${a.out.slice(0, 400)}`,
       );
+      // TE-0354: the snippet is the short text — the start call and the
+      // rules pointer, not the old step list
       expect(
-        a.out.includes("hello {agent:") && a.out.includes("supersede"),
-        "agents-md misses protocol steps",
+        a.out.includes("agent/start") && a.out.includes("rules <topic> for the detail"),
+        "agents-md misses the start call or the rules pointer",
       );
 
       const h = te(home, ["help", "all"]);

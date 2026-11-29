@@ -237,8 +237,18 @@ afterAll(async () => {
 });
 
 describe("plain-HTTP agent API", () => {
-  it("GET /agent describes the protocol without any token", async () => {
+  it("GET /agent returns the short protocol text without any token", async () => {
     const r = await call("GET", "/agent");
+    expect(r.status).toBe(200);
+    // TE-0354: no role → the short text; the detail lives in the rules topics
+    expect(r.text.length).toBeLessThanOrEqual(2000);
+    expect(r.text).toContain("TeamEngage agent protocol");
+    expect(r.text).toContain(`${daemon.url}/agent`);
+    expect(r.text).toContain("rules <topic> for the detail");
+  });
+
+  it("GET /agent?role=<role> returns the full protocol guide", async () => {
+    const r = await call("GET", "/agent?role=coder");
     expect(r.status).toBe(200);
     expect(r.text).toContain("RULES");
     expect(r.text).toContain(`${daemon.url}/agent/hello`);
@@ -373,8 +383,8 @@ describe("plain-HTTP agent API", () => {
   });
 
   it("AI peer review: a second session reviews a submission, issues sends broken work back, capped at 2 in a row", async () => {
-    // the guide knows the tools
-    const guide = await call("GET", "/agent");
+    // the guide knows the tools (TE-0354: ?role= returns the full guide)
+    const guide = await call("GET", "/agent?role=reviewer");
     for (const tool of ["review", "bounce", "withdraw", "supersede"]) {
       expect(guide.text).toMatch(new RegExp(`^  ${tool}\\s`, "m"));
     }

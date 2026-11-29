@@ -107,7 +107,7 @@ afterAll(async () => {
 
 describe("ops agent protocol", () => {
   it("the served protocol text lists the ops calls", async () => {
-    const r = await call("GET", "/agent");
+    const r = await call("GET", "/agent?role=ops");
     expect(r.status).toBe(200);
     for (const t of ["ops_playbooks", "ops_targets", "ops_start", "ops_jobs", "ops_job", "ops_step", "ops_skip", "ops_approve", "ops_abort", "ops_resume"]) {
       expect(r.text).toContain(t);

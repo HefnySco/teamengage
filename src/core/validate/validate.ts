@@ -9,7 +9,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CONTEXT_MAX_LINES } from "../files/repo-context.js";
 import { missingGitattributesLines } from "../files/gitattributes.js";
-import { KERNEL_PHASES, phaseOf, typeFieldSpec, type Pack } from "../pack/index.js";
+import { KERNEL_PHASES, phaseOf, taskFolderOf, typeFieldSpec, type Pack } from "../pack/index.js";
+import { agentsMdStatus } from "../files/template.js";
 
 /** Plan-graph health check (DESIGN CR-0009). Feeds the human inbox + `te validate`. */
 
@@ -67,7 +68,8 @@ export type FindingKind =
   | "untracked_task_file"
   | "missing_source"
   | "duplicate_tag"
-  | "unknown_tag";
+  | "unknown_tag"
+  | "agents_md";
 
 export interface Finding {
   severity: Severity;
@@ -489,6 +491,22 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
         kind: "gitattributes",
         path: join(opts.plansRepoRoot, ".gitattributes"),
         message: `.gitattributes is missing '${line}' — run te init again to add it`,
+      });
+    }
+  }
+
+  // TE-0354: a task-folder AGENTS.md that drifted from te agents-md's
+  // output — a stale or full copy of the protocol teaches every session an
+  // outdated flow
+  const agentsMdPath = join(taskFolderOf(index.plansDir), "AGENTS.md");
+  if (existsSync(agentsMdPath)) {
+    const st = agentsMdStatus(readFileSync(agentsMdPath, "utf8"));
+    if (st === "stale" || st === "full-copy") {
+      f({
+        severity: "warning",
+        kind: "agents_md",
+        path: agentsMdPath,
+        message: `AGENTS.md holds a ${st === "full-copy" ? "full" : "stale"} copy of the protocol text — regenerate with te agents-md`,
       });
     }
   }

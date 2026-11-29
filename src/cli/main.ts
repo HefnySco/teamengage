@@ -9,7 +9,8 @@ import { guardCmd, hooksCmd } from "./commands/guard.js";
 import { skillsCmd } from "./commands/skills.js";
 import { devinScopeCmd } from "./commands/devin-scope.js";
 import { domainsCmd, domainCmd, tagCmd } from "./commands/domains.js";
-import { AUTHORING_RULES, TEMPLATE_EXAMPLE, WRITING_RULES } from "../core/files/template.js";
+import { agentsMdText, TEMPLATE_EXAMPLE } from "../core/files/template.js";
+import { agentsMdCheckCmd, agentsMdGlobalCmd } from "./commands/agents-md.js";
 import {
   lsCmd,
   ideasCmd,
@@ -191,7 +192,9 @@ const USAGE_ALL = `te — every command
              save a chat as a discussion (JSONL → Markdown; secret-scanned)
   mcp        stdio MCP shim (auto-starts the daemon)
              mcp --print-config <profile>   print the IDE mcpServers block for a profile
-  agents-md  print the agent protocol snippet
+  agents-md [--global|--check] [--ws <name>]
+             print the short agent protocol snippet; --global = the IDE
+             global-rules pointer, --check = report stale protocol copies
   template   print the standard task-file template
   domains [suggest [--apply] | untagged]   list domains / keyword suggestions / untagged items
   domain add|rename|rm …           manage the domain list (rename onto an existing one merges)
@@ -219,54 +222,6 @@ options:
   --json       machine-readable output
   --version    print version
 `;
-
-const agentsSnippet = (port: number) => `# TeamEngage agent protocol
-This workspace is coordinated by TeamEngage (tracking state lives in
-.teamengage/). Read everything freely, but change state ONLY through
-TeamEngage — never edit files under .teamengage/.
-
-Plain HTTP (any agent with a shell): curl http://127.0.0.1:${port}/agent
-prints the full protocol with copy-paste curl examples. Or use the MCP
-server "teamengage" if your IDE has it configured — same tools, same rules.
-
-1. hello {agent: "<your-name>"}             — once per session (keep the token)
-2. next                                      — pick from the returned ids
-3. brief <id>                                — read targets, deps, decisions
-4. claim <id>                                — then work only in returned paths
-5. log <id> {note} / ask <id> {question}     — progress / blockers
-6. submit <id> {commits, summary, tests?, walkthrough?, provides?} — hand
-   to the human (summary: one STE line; tests auto-fills from te verify;
-   walkthrough required on heavy tasks; what+how+notes fold into summary
-   for one release)
-You may NOT set ready/done and must never git push — the human decides.
-Ask, don't guess.
-
-Mail — the human can send you a message on an item you hold. GET
-/agent/mail returns your queued messages (M-NN each) and marks them
-delivered; answer EVERY message with ack <M-NN> {reply}. tell <id>
-{text, relay} exists only to relay the human's words — called without
-relay it is refused.
-
-Reviewing (a second session, never the holder): query status=in_review lists
-submissions; review <id> {verdict: ok|issues, summary, findings?, needs_human?}
-records your verdict for the human — summary in STE saying
-what you verified and why; findings is the numbered fix list; note and
-report are accepted for one release and render inside it. needs_human marks
-"ok, but the human should
-decide" (never auto-accepted). issues is the one send-back path: a holder
-live on this machine keeps the claim and fixes; a dead holder's claim goes
-to ready (branch kept); a holder on another machine keeps its claim and the
-item stays in_review for it. After 2 issues verdicts in a row the item
-stays in review for the human. The holder pulls its own submission back
-with withdraw <id> (claim kept). Accept/reject stay human-only.
-
-A wrong "## Evidence" line is never rewritten — supersede <id> {line,
-correct, reason} appends a correction naming the old line; it stays visible.
-
-## Writing — ASD-STE100 Simplified Technical English
-${WRITING_RULES}
-
-## ${AUTHORING_RULES}`;
 
 /**
  * `te env test` / `te env live` — print the shell exports that point the CLI
@@ -462,11 +417,13 @@ async function main(argv: string[]): Promise<number> {
       process.stdout.write(TEMPLATE_EXAMPLE);
       return 0;
     case "agents-md": {
+      if (rest.includes("--global")) return agentsMdGlobalCmd(rest, home);
+      if (rest.includes("--check")) return agentsMdCheckCmd(rest, home);
       // the snippet names the daemon's real port — the bound port when a
       // daemon answers, else the port the auto-started daemon binds
       const { ensureDaemon } = await import("./client.js");
       const { port } = await ensureDaemon(home);
-      process.stdout.write(agentsSnippet(port));
+      process.stdout.write(agentsMdText(`http://127.0.0.1:${port}`));
       return 0;
     }
     case "ui": {
