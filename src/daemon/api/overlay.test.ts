@@ -326,6 +326,84 @@ describe("overlay propose writes real task files", () => {
       delete ws.config.projects.escape;
     }
   });
+
+  it("follow-up hints carry the source item's project; the follow-up lands in it", async () => {
+    const human = { kind: "human" as const, session: "human", machine: "test" };
+    const { ids } = await store().createItems(
+      [{ type: "task", title: "Project-scoped source", project: "global", domains: ["meta"] }],
+      human,
+    );
+    const src = ids[0];
+    expect(store().idx.get(src)!.meta.project).toBe("global");
+
+    const res = await api(`/api/items/${src}/followup-hints`);
+    expect(res.status).toBe(200);
+    const hints = (await res.json()) as { title: string; project: string | null; domains: string[] };
+    expect(hints.project).toBe("global");
+
+    // what the form sends back — the follow-up keeps the GL prefix and the
+    // global/ folder instead of falling back to the workspace default
+    const r = await api("/api/propose", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        items: [{
+          type: "task",
+          title: hints.title,
+          project: hints.project ?? undefined,
+          found_by: [src],
+          domains: hints.domains,
+        }],
+      }),
+    });
+    expect(r.status).toBe(200);
+    const { ids: newIds } = (await r.json()) as { ids: string[] };
+    const followUp = store().idx.get(newIds[0])!;
+    expect(followUp.meta.id).toMatch(/^GL-/);
+    expect(followUp.meta.project).toBe("global");
+    expect(followUp.meta.source).toMatch(/^global\/TASK-\d+-/);
+    expect(existsSync(join(root, followUp.meta.source!))).toBe(true);
+  });
+
+  it("an agent propose without project inherits the found_by item's project", async () => {
+    const human = { kind: "human" as const, session: "human", machine: "test" };
+    const { ids: gl } = await store().createItems(
+      [{ type: "task", title: "GL origin", project: "global", domains: ["meta"] }],
+      human,
+    );
+    const { ids: rootIds } = await store().createItems(
+      [{ type: "task", title: "Root origin", domains: ["meta"] }],
+      human,
+    );
+
+    // no project given — the follow-up inherits global from its origin
+    const inherit = await post("/api/propose", {
+      items: [{ type: "bug", title: "Inherited project fix", domains: ["meta"], found_by: gl }],
+    });
+    expect(inherit.ids).toHaveLength(1);
+    const inh = store().idx.get((inherit.ids as string[])[0])!;
+    expect(inh.meta.project).toBe("global");
+    expect(inh.meta.id).toMatch(/^GL-/);
+
+    // an explicit project wins over inheritance — root work pulled into
+    // global on purpose lands in global
+    const explicit = await post("/api/propose", {
+      items: [{ type: "bug", title: "Explicit project fix", project: "global", domains: ["meta"], found_by: rootIds }],
+    });
+    expect(store().idx.get((explicit.ids as string[])[0])!.meta.project).toBe("global");
+
+    // mixed origins (global + root) are ambiguous — the default applies
+    const mixed = await post("/api/propose", {
+      items: [{ type: "bug", title: "Mixed origins fix", domains: ["meta"], found_by: [...gl, ...rootIds] }],
+    });
+    expect(store().idx.get((mixed.ids as string[])[0])!.meta.project).toBeUndefined();
+
+    // a follow-up of root work stays in the default project
+    const plain = await post("/api/propose", {
+      items: [{ type: "bug", title: "Root follow-up fix", domains: ["meta"], found_by: rootIds }],
+    });
+    expect(store().idx.get((plain.ids as string[])[0])!.meta.project).toBeUndefined();
+  });
 });
 
 describe("propose: #N batch-local refs", () => {

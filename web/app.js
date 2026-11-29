@@ -4610,12 +4610,14 @@ const HumanCard = ({ it, onAccept, onSendBack, onFollowUp, onHold }) => {
 
 // TE-0176: the review card's follow-up — a draft task that names this item
 // in found_by (reference only — no ordering, no gate).
-// TE-0250: the form opens with a default title naming the item and editable
-// domain suggestions (the item's own plus text-inferred ones); an empty
-// domain list is refused here and again at /api/propose.
+// TE-0250: the form opens with a default title naming the item, the source
+// item's project, and editable domain suggestions (the item's own plus
+// text-inferred ones); an empty domain list is refused here and again at
+// /api/propose.
 const FollowUp = ({ id, onClose }) => {
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
+  const [project, setProject] = useState(null);
   const [domains, setDomains] = useState([]);
   const [domainText, setDomainText] = useState("");
   const [err, setErr] = useState(null);
@@ -4626,6 +4628,7 @@ const FollowUp = ({ id, onClose }) => {
     api(`/api/items/${id}/followup-hints`)
       .then((h) => {
         setTitle((t) => t || h.title);
+        setProject(h.project ?? null);
         setDomains(h.domains ?? []);
       })
       .catch((e) => toast(e.message));
@@ -4654,6 +4657,7 @@ const FollowUp = ({ id, onClose }) => {
           type: "task",
           title: title.trim(),
           summary: body.trim() || undefined,
+          project: project ?? undefined,
           found_by: [id],
           domains,
         }],

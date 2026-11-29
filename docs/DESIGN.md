@@ -398,9 +398,13 @@ done     = terminal, but ──to_draft──▶ draft reopens it (done-by-mista
   goes to `ready` with the branch kept, a holder on another machine is
   untouched, never capped and never `needs_human`), **Create follow-up
   task** (propose with `found_by` set; the form opens with a default
-  title naming the item and editable domain suggestions — the item's
-  own plus text-inferred ones from `GET /api/items/:id/followup-hints`;
-  an empty domain list is refused, TE-0250) and **Hold**. Picks are no longer
+  title naming the item, the item's project and editable domain
+  suggestions — the item's own plus text-inferred ones from
+  `GET /api/items/:id/followup-hints`; an empty domain list is refused,
+  TE-0250) and **Hold**. A propose without `project` inherits the
+  `found_by` item's project, so a follow-up stays in the project of the
+  work it was found in; an explicit `project` wins, mixed or root-only
+  origins keep the workspace default. Picks are no longer
   recorded as D-records — decisions come only from `answer` (an agent
   `ask`) and from promoted decision lines on discussions. Existing
   review-card picks list at `GET /api/decisions/review-card-picks`

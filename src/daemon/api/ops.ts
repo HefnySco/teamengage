@@ -664,19 +664,24 @@ export class WorkspaceOps {
 
   /**
    * TE-0250: the follow-up form's opening values — a default title naming
-   * the source item, and the first domain suggestions: the source item's
-   * own domains, then what the inference vocabulary finds in the default
-   * title and the source's summary. Editable in the form; propose still
-   * validates at the end.
+   * the source item, its project (a follow-up stays in the source's
+   * project, not the workspace default), and the first domain suggestions:
+   * the source item's own domains, then what the inference vocabulary finds
+   * in the default title and the source's summary. Editable in the form;
+   * propose still validates at the end.
    */
-  async followupHints(id: string): Promise<{ title: string; domains: string[] }> {
+  async followupHints(id: string): Promise<{ title: string; project: string | null; domains: string[] }> {
     const it = this.item(id);
     const title = `follow-up on ${it.meta.id}: ${it.meta.title}`;
     const lead =
       it.sections.find((s) => s.heading.toLowerCase() === "summary")?.body ?? "";
     const defs = await this.store.currentDomains();
     const inferred = rankDomains({ strong: title, lead, body: "" }, defs);
-    return { title, domains: normalizeDomains([...it.meta.domains, ...inferred]) };
+    return {
+      title,
+      project: it.meta.project ?? null,
+      domains: normalizeDomains([...it.meta.domains, ...inferred]),
+    };
   }
 
   item(id: string): IndexedItem {
@@ -2893,7 +2898,33 @@ export class WorkspaceOps {
           `propose item ${i} '${d.title}': no domain given and none inferred — a task needs at least one domain`,
         );
       }
-      return { ...d, domains };
+      // a follow-up stays in the project of the work it was found in — a
+      // fix of a teamengage item is teamengage work, not default-project
+      // work. Only one unambiguous project inherits; mixed or unknown
+      // projects keep the workspace default.
+      let project = d.project;
+      if (!project) {
+        // a root-project origin counts too ("" below): global+root is
+        // ambiguous and keeps the default, like two different projects
+        const srcProjects = new Set<string>();
+        for (const ref of d.found_by ?? []) {
+          if (/^#\d+$/.test(ref.trim())) continue;
+          // a malformed ref throws in assertFoundBy below with the proper
+          // message — inheritance just ignores it here
+          let parsed;
+          try {
+            parsed = parseItemRef(ref);
+          } catch {
+            continue;
+          }
+          if (parsed.workspace) continue;
+          const src = this.index.get(parsed.id);
+          if (src) srcProjects.add(src.meta.project ?? "");
+        }
+        const only = srcProjects.size === 1 ? [...srcProjects][0] : "";
+        if (only) project = only;
+      }
+      return { ...d, project, domains };
     });
     void this.actorFor(actor);
     // DE-0299: id allocation reads the plans upstream too. Auto mode pulls
