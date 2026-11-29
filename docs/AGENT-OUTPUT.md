@@ -46,7 +46,7 @@ recorded fixture numbers.
 | tools/list — core (no profile) | — | 9 tools · 4,118 chars |
 | tool descriptions | 15,556 chars* | 4,665 chars |
 | server instructions | 3,385 chars* | 1,034 chars |
-| `hello` reply (role coder) | 1,847 chars | 511 chars |
+| `hello` reply (role coder) | 1,847 chars | 787 chars (an in-flight held-count shrink drops it to ~511) |
 | `brief` reply (fixture FA-0003) | 1,893 chars | 1,893 chars |
 | `brief` repeat, unchanged item | — | 56 chars |
 | calls to start work | 4 (hello, next, brief, claim) | 1 (`start`) |

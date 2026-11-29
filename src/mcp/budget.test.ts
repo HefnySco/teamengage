@@ -44,7 +44,7 @@ const BUDGET = {
   tools_list_core: 4324, // TE-0353: the default (no-profile) tools/list payload — measured 4,118
   tool_descriptions: 4899, // descriptions total, chars — measured 4,665
   instructions: 1086, // MCP_INSTRUCTIONS, chars — measured 1,034
-  hello: 537, // TE-0351: fixture hello reply for role coder, chars — measured 511
+  hello: 826, // TE-0351: fixture hello reply for role coder, chars — measured 787 at clean HEAD; TE-0346's in-flight held-count line drops it to ~511
   brief: 1988, // fixture brief of FA-0003 (in_review task), chars — measured 1,893
   // TE-0356: the repeat-brief one-liner 'ID unchanged since v<N> — brief
   // full:true resends all' — measured 56
