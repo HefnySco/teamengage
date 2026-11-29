@@ -1949,6 +1949,58 @@ describe("discover trusts only real agent processes, stop kills the marked tree 
       }
     }
   });
+
+  it("stop kills the run's own tree and untagged strays but spares a foreign TE_RUN on the same item (DE-0336)", async () => {
+    // the TE-0383 review gap: killMarkedTree kills by run tag and no test
+    // proved it. One item id, three marked procs: this dispatcher's spawned
+    // child (its own TE_RUN), a foreign run's tree member (a second daemon
+    // or a parallel test run sharing the item id) and an untagged stray —
+    // the marker shape every proc carried before TE_RUN existed.
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
+      [{ id: zz("0002"), status: "ready" }],
+    );
+    const foreign = await markedHelper({ TE_ITEM: zz("0002"), TE_RUN: "run-foreign-1" });
+    // the untagged stray must carry no TE_RUN — a dispatched test run would
+    // otherwise stamp its own tag in through process.env
+    const strayEnv = { ...process.env, TE_ITEM: zz("0002") };
+    delete strayEnv.TE_RUN;
+    const stray = spawn("bash", ["-c", "sleep 30"], { env: strayEnv });
+    await waitProcArgv(stray.pid!);
+    const d = dispatcher(wsr);
+    try {
+      d.tick();
+      await untilEvent("dispatch_start", 1);
+      const rootPid = d.status().running[0].pid;
+      // exec landed — the child's environ carries this dispatcher's tag
+      await waitProcArgv(rootPid);
+      expect(scanProcesses().find((p) => p.pid === rootPid)?.run).toMatch(/^run-\d+-\d+$/);
+      // and the sweep sees the foreign tree member before it spares it
+      expect(scanProcesses().find((p) => p.pid === foreign.pid)).toMatchObject({
+        item: zz("0002"),
+        run: "run-foreign-1",
+      });
+
+      await d.stopItem(zz("0002"));
+
+      // own tag and the untagged stray die — only the foreign run survives
+      await waitUntil(
+        () => markedPids(zz("0002")).length === 1 && markedPids(zz("0002"))[0] === foreign.pid,
+      );
+      expect(markedPids(zz("0002"))).toEqual([foreign.pid]);
+      expect(alive(foreign.pid!)).toBe(true);
+    } finally {
+      foreign.kill();
+      stray.kill();
+      for (const pid of markedPids(zz("0002"))) {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {
+          // already gone
+        }
+      }
+    }
+  });
 });
 
 describe("dispatch state persists across a restart (TE-0223)", () => {
