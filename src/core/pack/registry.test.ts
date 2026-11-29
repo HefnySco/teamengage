@@ -147,16 +147,32 @@ describe("runtime pack registry (TE-0324 / K-d)", () => {
     expect(idx.packNames).toEqual(["teamengage"]);
   });
 
-  it("a name with no workspace pack file falls back to the tool's src/packs", async () => {
-    const { plansDir } = makeWorkspace("packs: [teamengage, ops]\n");
+  it("the default keeps loading when the shipped pack's relations aim at packs the workspace never declared (TE-0329)", () => {
+    // the shipped teamengage pack's `touches` relation targets
+    // apps:app and shows ops's installed_on — a workspace with no
+    // packs: line has no registry to check them against, so the
+    // relation stays dormant instead of refusing the load
+    const { plansDir } = makeWorkspace(); // no packs: line
     const reg = loadWorkspacePacks(plansDir);
-    expect([...reg.packs.keys()]).toEqual(["teamengage", "ops"]);
+    const te = reg.packs.get("teamengage")!;
+    const touches = te.relations!.find((r) => r.id === "touches")!;
+    expect(touches.to).toEqual(["apps:app"]);
+    expect(touches.context).toEqual({
+      show: ["repo", "build", "installed_on"],
+      on: ["brief", "claim"],
+    });
+  });
+
+  it("a name with no workspace pack file falls back to the tool's src/packs", async () => {
+    const { plansDir } = makeWorkspace("packs: [teamengage, ops, apps]\n");
+    const reg = loadWorkspacePacks(plansDir);
+    expect([...reg.packs.keys()]).toEqual(["teamengage", "ops", "apps"]);
     expect(reg.packs.get("ops")!.name).toBe("ops");
     // a multi-pack list through Index.load binds the registry too —
     // teamengage stays the workspace's own pack
     const idx = await Index.load(plansDir);
     expect(idx.pack).toBe("teamengage");
-    expect(idx.packNames).toEqual(["teamengage", "ops"]);
+    expect(idx.packNames).toEqual(["teamengage", "ops", "apps"]);
   });
 
   it("a workspace pack file wins over the tool's pack of the same name", async () => {

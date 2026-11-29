@@ -327,6 +327,21 @@ const ITEM_META_OBJECT = z
     /** the resource node's admission limit — max concurrent allocations;
      * absent = 1 (exclusive) */
     capacity: z.number().int().min(1).optional(),
+    /**
+     * The item's `**Touches:**` entries as stored strings (TE-0329 App
+     * layer): the `touches` relation resolves each entry's repo prefix
+     * against the App type's keys at index time. Today only the body line
+     * carries them — nothing writes this field yet.
+     */
+    touches: z.array(z.string()).optional(),
+    /**
+     * App-context vocabulary (TE-0329 / K-c): the teamengage `touches`
+     * relation's context `show` names `repo`/`build` — pack-field entries
+     * read off the resolved App node. Declared here so the names sit in
+     * the pack's field map; items never store them.
+     */
+    repo: z.string().optional(),
+    build: z.string().optional(),
   });
 
 /**

@@ -751,6 +751,15 @@ export function resolveWorkspacePackPath(plansDir: string, name: string): string
  */
 export function loadWorkspacePacks(plansDir: string): { primary: string; packs: Map<string, Pack> } {
   const names = workspacePackNames(plansDir);
+  // TE-0329: the [teamengage] default names no registry — the workspace's
+  // own pack file (or the tool's shipped one) loads locally validated
+  // only, so a shipped relation aiming at packs the workspace never
+  // declared stays dormant instead of refusing the load. The same skip
+  // Index.load keeps for the common case.
+  if (names.length === 1 && names[0] === "teamengage") {
+    const pack = loadPack(resolveWorkspacePackPath(plansDir, names[0]), names[0]);
+    return { primary: names[0], packs: new Map([[pack.name, pack]]) };
+  }
   const loaded = names.map((name) => loadPack(resolveWorkspacePackPath(plansDir, name), name));
   return { primary: names[0], packs: validateRegistry(loaded) };
 }

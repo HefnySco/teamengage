@@ -55,7 +55,7 @@ beforeAll(async () => {
   mkdirSync(join(plans, "items", "WS"), { recursive: true });
   writeFileSync(
     join(plans, "workspace.yaml"),
-    "name: ws\nprefix: WS\nresources:\n  self: { kind: git, path: . }\npacks: [teamengage, ops]\n",
+    "name: ws\nprefix: WS\nresources:\n  self: { kind: git, path: . }\npacks: [teamengage, ops, apps]\n",
   );
   // TE-0328 / K-c: the workspace's own teamengage pack — the shipped one
   // plus a fixture relation whose context names node fields on both

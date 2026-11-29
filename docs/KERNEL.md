@@ -315,6 +315,16 @@ is pack data only** — every mechanic it needs is a generic kernel
 feature with its own build task; no code under `src/` names an App
 literal (kernel-guard.test.ts proves it).
 
+Landed (TE-0329): `src/packs/apps/pack.yaml` declares the `app` and
+`guideline` types below; the ops pack carries `installed_on`,
+`target_app` and the `hooks` relations (`prebuild`/`postbuild`), and the
+teamengage pack carries the `touches` relation with its `context`
+projection. A workspace that names no `packs:` list keeps loading the
+single teamengage pack with no registry pass — the App edges stay
+dormant there until the workspace declares `apps`/`ops`
+(`loadWorkspacePacks`). `governed_by`/`waives` wait for the
+guideline-inheritance work (K-f).
+
 ### Where the App type lives
 
 A new pack — `src/packs/apps/pack.yaml` — not the ops pack:

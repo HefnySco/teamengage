@@ -1,6 +1,6 @@
 # The planned apps pack (TE-0323) — the App-layer design in pack form, as
 # KERNEL.md 'The App layer' specifies it. Only fit-packs.test.ts loads this
-# file; TE-0329 turns it into the real src/packs/apps/pack.yaml.
+# file; TE-0329 turned it into the real src/packs/apps/pack.yaml.
 #
 # Convention: where the schema has no construct the pack carries a
 # '# GAP: <id>' marker — a real key on one line whose syntax is the
@@ -8,9 +8,6 @@
 # strips every GAP line before validatePack; docs/APP-PACK-FIT.md lists
 # every gap id.
 #
-# GAP: K-d — nothing loads this pack at runtime today: only the
-# teamengage pack loads (loadPack in src/daemon/main.ts); the runtime
-# registry lands with K-d.
 name: apps
 version: "0.1.0"
 
@@ -33,7 +30,7 @@ types:
   - id: app
     claimable: false                     # a document node — never worked
     files: 'apps/*.app.md'               # per-type document files (K-e, landed TE-0325)
-    keys: [id, repo, aliases]            # GAP: K-b — the strings that resolve to this node
+    keys: [id, repo, aliases]            # the strings that resolve to this node (K-b, landed TE-0327)
     statuses: [active]
     initial: active
     fields: [id, title, status, kind, repo, build, run, cwd, args, aliases, domains, uses, version]
@@ -61,8 +58,8 @@ relations:
     field: applies_to
     to: [app]
     effect: none
-    # GAP: K-b — `paths` narrows the edge to a path glob: the guideline
-    # applies where a resolved Touches path intersects it (path scope).
+    # `paths` narrows the edge to a path glob: the guideline applies where
+    # a resolved Touches path intersects it (K-b path scope, landed TE-0327)
     instance_fields:
       paths: {kind: string}
   - id: derived_from               # the DISC or D-record the rule came from

@@ -63,6 +63,8 @@ const ACTORS: Record<ActorKind, Actor> = {
 };
 
 const pack: Pack = loadPack();
+const appsPack: Pack = loadPack(resolvePackPath("apps"));
+const opsPack: Pack = loadPack(resolvePackPath("ops"));
 
 function claimOf(holder: string, machine = "desktop"): Claim {
   return {
@@ -1230,7 +1232,7 @@ const STRATEGY_RAW = {
 };
 
 const strategyPack: Pack = validatePack(STRATEGY_RAW, "strategy/pack.yaml");
-const REGISTRY = validateRegistry([pack, strategyPack]);
+const REGISTRY = validateRegistry([pack, appsPack, opsPack, strategyPack]);
 
 describe("cross-pack relations (TE-0298)", () => {
   const rel = strategyPack.relations![0];
@@ -1270,11 +1272,11 @@ describe("cross-pack relations (TE-0298)", () => {
     expect(REGISTRY.get("teamengage")).toBe(pack);
     const unknownPack = { ...STRATEGY_RAW, relations: [{ ...STRATEGY_RAW.relations[0], to: ["nowhere:epic"] }] };
     const up = validatePack(unknownPack, "strategy/pack.yaml"); // local pass stays clean
-    expect(() => validateRegistry([pack, up])).toThrow(/targets unknown pack 'nowhere'/);
+    expect(() => validateRegistry([pack, appsPack, opsPack, up])).toThrow(/targets unknown pack 'nowhere'/);
     const unknownType = { ...STRATEGY_RAW, relations: [{ ...STRATEGY_RAW.relations[0], to: ["teamengage:goblin"] }] };
     const ut = validatePack(unknownType, "strategy/pack.yaml");
-    expect(() => validateRegistry([pack, ut])).toThrow(/targets undeclared type 'teamengage:goblin'/);
-    expect(() => validateRegistry([pack, up, pack])).toThrow(/loaded twice/);
+    expect(() => validateRegistry([pack, appsPack, opsPack, ut])).toThrow(/targets undeclared type 'teamengage:goblin'/);
+    expect(() => validateRegistry([pack, appsPack, opsPack, up, pack])).toThrow(/loaded twice/);
   });
 
   it("a ref resolves to a node in the shared index and a pack:type target checks its pack and type", () => {

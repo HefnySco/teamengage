@@ -66,7 +66,7 @@ types:
   - id: playbook
     claimable: false
     note: "an ops/*.playbook.yaml document — the ordered step list a job runs"
-    fields: [id, name, title, description, target, start, min_tier, cwd, params, secret_env, repos, version_from, step_specs, steps, sha256]
+    fields: [id, name, title, description, target, start, min_tier, cwd, params, secret_env, repos, version_from, step_specs, steps, sha256, hooks]
     required: [id, name, step_specs]
   - id: job
     claimable: false
@@ -186,6 +186,53 @@ relations:
       kind: {kind: enum, values: [deploy, sync, shadow_of, talks_to]}
       repo: {kind: string}
       note: {kind: string}
+  # the App-layer edges (TE-0323 design; the apps pack declares the app
+  # type and its keys) — each lives on the ops node that owns its field
+  # a machine's `apps:` entries name installed apps — `resolve.member`
+  # reads each {name, …} entry's name against the App's keys (K-b), so the
+  # stored strings never change; the per-machine facts stay edge data and
+  # `version` is an observed instance field (K-a): sightings land in the
+  # observed store under the machine's writer key (SC-16), freshness
+  # derives off the Clock — never stored on the edge object
+  - id: installed_on
+    field: apps
+    to: [apps:app]
+    effect: none
+    resolve: {member: name}
+    instance_fields:
+      name: {kind: string}
+      path: {kind: string}
+      paths: {kind: array, items: string}
+      port: {kind: int}
+      env: {kind: enum, values: [prod, shadow]}
+      version: {kind: string, observed: {max_age: 30d}}
+  # a target's `app:` names the app it deploys — the stored strings
+  # (de_auth_node) resolve through the App's keys unchanged (K-b)
+  - id: target_app
+    field: app
+    to: [apps:app]
+    effect: none
+    resolve: keys
+  # a playbook hooks a tool App before/after its steps — two ordered,
+  # match-discriminated relations over one `hooks` object list of
+  # {to, phase} edge objects; the job expands each to a step at start
+  # (TE-0332)
+  - id: prebuild
+    field: hooks
+    to: [apps:app]
+    effect: none
+    ordered: true
+    match: {phase: prebuild}
+    instance_fields:
+      phase: {kind: enum, values: [prebuild, postbuild]}
+  - id: postbuild
+    field: hooks
+    to: [apps:app]
+    effect: none
+    ordered: true
+    match: {phase: postbuild}
+    instance_fields:
+      phase: {kind: enum, values: [prebuild, postbuild]}
 
 # The action table — the moves JobStore implements today. No `when`
 # conditions: none of the kernel's code conditions is an ops rule, and the
@@ -327,6 +374,10 @@ fields:
   # onto the job's playbook edge at write time (the job-side copy the
   # runtime stores today is playbook_sha256)
   sha256:           {kind: string, optional: true}
+  # the playbook's tool-App hooks — an object list of {to, phase} edge
+  # objects; the prebuild and postbuild relations read it, each matching
+  # its edge objects by the phase instance field
+  hooks:            {kind: array, items: object, optional: true}
 
 # Append-only record streams the ops nodes carry.
 records:

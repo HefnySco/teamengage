@@ -114,7 +114,7 @@ beforeAll(async () => {
   // plus a fixture relation whose context prints one line per linked node;
   // FA-0092 carries 110 of them so the context block folds under the budget
   const wsYaml = YAML.parse(generated.get(join(".teamengage", "workspace.yaml"))!);
-  wsYaml.packs = ["teamengage", "ops"];
+  wsYaml.packs = ["teamengage", "ops", "apps"];
   generated.set(join(".teamengage", "workspace.yaml"), YAML.stringify(wsYaml));
   const packYaml = YAML.parse(
     readFileSync(
