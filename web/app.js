@@ -1915,6 +1915,9 @@ const Team = () => {
   const { sessions, dispatch, inbox, reload: reloadFloor } = useFloorSnapshot();
   const reloadDispatch = reloadFloor;
   const { data: items } = useApi("/api/items");
+  // TE-0410 — the soft restart's eligibility: the restart button shows why
+  // it is off when the daemon does not run under the teamengaged unit
+  const { data: daemonInfo } = useApi("/api/daemon");
   // TE-0240 — each coder seat's load mood reads its held items' tiers off
   // one lookup; an id the list does not know reads standard in seatLoad
   const itemTiers = useMemo(() => new Map((items ?? []).map((i) => [i.id, i.tier])), [items]);
@@ -2071,6 +2074,20 @@ const Team = () => {
     toast(`discover: ${r.reattached?.length ?? 0} reattached, ${r.skipped?.length ?? 0} skipped`, "success");
     reloadDispatch();
   };
+  // TE-0410 — the keep-agents restart: the daemon dies and systemd brings
+  // it back on the new dist; the page reloads when /health answers again
+  const restartDaemon = async () => {
+    if (!(await confirmDialog("restart the daemon?", "restarts the daemon; running agents keep working", { ok: "restart" }))) return;
+    const r = await post("/api/daemon/restart", {}).catch((e) => (toast(e.message), null));
+    if (!r) return;
+    toast("the daemon is restarting — the page reloads when it answers", "success");
+    for (let i = 0; i < 60; i++) {
+      await new Promise((done) => setTimeout(done, 1000));
+      const back = await fetch("/health").then((res) => res.ok, () => false);
+      if (back) return location.reload();
+    }
+    toast("the daemon did not come back — reload the page by hand", "warning");
+  };
 
   const ss = sessions ?? [];
   const ev = dispatch?.events ?? [];
@@ -2162,6 +2179,14 @@ const Team = () => {
             ? html`<button class="btn btn-sm btn-outline-warning dispatch-resume" title="lift the pause" onClick=${resumeDispatch}>resume</button><span class="of-paused">paused${dispatch.paused ? `: ${dispatch.paused}` : ""}</span>`
             : html`<button class="btn btn-sm btn-outline-secondary dispatch-pause" title="stop new starts now" onClick=${pauseDispatch}>pause</button>`}
           <button class="btn btn-sm btn-outline-secondary dispatch-discover" title="reattach orphaned agent processes" onClick=${discover}>discover</button>
+          <button
+            class="btn btn-sm btn-outline-secondary daemon-restart"
+            disabled=${!daemonInfo?.restartable}
+            title=${daemonInfo?.restartable
+              ? `restart ${daemonInfo.unit} — running agents keep working`
+              : (daemonInfo?.reason ?? "checking the daemon's service…")}
+            onClick=${restartDaemon}
+          >restart</button>
           <span class="of-lbl">max issues</span>
           <span class="of-step">
             <button type="button" title="one issue less" aria-label="decrease max issues" onClick=${() => stepMaxIssues(-1)}>−</button>

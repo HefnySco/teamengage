@@ -1,4 +1,5 @@
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from "vitest";
+import Fastify from "fastify";
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,7 +11,7 @@ import type { DaemonCtx } from "../server/context.js";
 import { WorkspaceOps } from "./ops.js";
 import { SessionRegistry } from "../sessions/sessions.js";
 import { EventBus, registerEventRoutes, eventId } from "./events.js";
-import { registerApiRoutes } from "./api.js";
+import { registerApiRoutes, daemonRestartDeps, softKillLine } from "./api.js";
 import { registerAgentRoutes } from "../../agent/http.js";
 import type { Event } from "../../core/model/event.js";
 import { NotFoundError } from "../../core/model/errors.js";
@@ -4048,5 +4049,72 @@ describe("touch_overlap: hold — a ready item on paths an in-flight claim holds
     await opsH.submit("WS-0001", holder, { what: "task done", how: "ran the steps" });
     expect((await opsH.next(50)).map((i) => i.meta.id)).toContain("WS-0002");
     await expect(opsH.claim("WS-0002", asker)).resolves.toBeDefined();
+  });
+});
+
+describe("POST /api/daemon/restart — soft restart keeps agents (TE-0410)", () => {
+  const realDeps = { ...daemonRestartDeps };
+  afterEach(() => {
+    Object.assign(daemonRestartDeps, realDeps);
+    vi.restoreAllMocks();
+  });
+
+  const restartPost = (headers: Record<string, string> = {}) =>
+    api("/api/daemon/restart", {
+      method: "POST",
+      headers: { "content-type": "application/json", ...headers },
+      body: "{}",
+    });
+
+  it("is human-only — an agent session is refused", async () => {
+    const res = await restartPost({ "x-te-session": "tok-an-agent" });
+    expect(res.status).toBe(403);
+  });
+
+  it("soft restart: 403 for agents, 409 with the reason outside the unit, schedules the main-pid kill under it", async () => {
+    // outside systemd — GET reports not restartable and POST refuses
+    daemonRestartDeps.invocationId = () => undefined;
+    const state = (await (await api("/api/daemon")).json()) as { restartable: boolean; reason?: string };
+    expect(state.restartable).toBe(false);
+    expect(state.reason).toMatch(/systemd/);
+    const refused = await restartPost();
+    expect(refused.status).toBe(409);
+    expect(((await refused.json()) as { message: string }).message).toMatch(/teamengaged service/);
+
+    // under systemd but not the unit's main process — refuses and says why
+    daemonRestartDeps.invocationId = () => "inv-test";
+    daemonRestartDeps.mainPid = async () => 424242;
+    const foreign = await restartPost();
+    expect(foreign.status).toBe(409);
+    expect(((await foreign.json()) as { message: string }).message).toMatch(/not the teamengaged service's main process/);
+
+    // the unit's main pid — answers ok and schedules the detached kill
+    daemonRestartDeps.mainPid = async () => process.pid;
+    const kill = vi.fn();
+    daemonRestartDeps.scheduleKill = kill;
+    const res = await restartPost();
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { ok: boolean; unit: string };
+    expect(body).toMatchObject({ ok: true, unit: "teamengaged" });
+    expect(kill).toHaveBeenCalledWith("teamengaged");
+    // the scheduled line signals only the unit's main pid — the agents'
+    // pids in the same cgroup survive it
+    expect(softKillLine("teamengaged")).toContain("kill --kill-whom=main -s KILL teamengaged");
+  });
+
+  it("the boot scan runs discoverOrphans on every dispatcher at start", async () => {
+    const app2 = Fastify();
+    const d = ctx.dispatchers!.get("ws")!;
+    const spy = vi.spyOn(d, "discoverOrphans");
+    try {
+      registerApiRoutes(app2, ctx);
+      // the scan is deferred past route registration — two ticks sees it
+      await new Promise((r) => setImmediate(r));
+      await new Promise((r) => setImmediate(r));
+      expect(spy).toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+      await app2.close();
+    }
   });
 });

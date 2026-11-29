@@ -1,12 +1,14 @@
 import { readFileSync, realpathSync, existsSync } from "node:fs";
-import { extname, join, relative, sep } from "node:path";
+import { basename, extname, join, relative, sep } from "node:path";
+import { execFile, spawn } from "node:child_process";
+import { promisify } from "node:util";
 import { MIME } from "./ui.js";
 import { z } from "zod";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import type { DaemonCtx, WorkspaceRuntime } from "../server/context.js";
 import { WorkspaceOps } from "./ops.js";
 import { registerOpsApiRoutes } from "./opsapi.js";
-import { TeError, NotFoundError, ForbiddenError, ValidationError } from "../../core/model/errors.js";
+import { TeError, NotFoundError, ForbiddenError, ValidationError, ConflictError } from "../../core/model/errors.js";
 import { readTeTag, toSourcePath, globToRegExp, sectionBody, stripFrontmatter } from "../../core/files/source.js";
 import { compareIds } from "../../core/address/refs.js";
 import { featureQuality } from "../../core/index/feature.js";
@@ -145,6 +147,76 @@ const cardSummary = (it: IndexedItem): string | undefined => {
   }
   return undefined;
 };
+
+const execFileAsync = promisify(execFile);
+
+/**
+ * TE-0410 — the soft restart. `te restart` / `systemctl --user restart`
+ * stops the whole teamengaged cgroup (KillMode=control-group), so every
+ * agent session dies with the daemon. `systemctl --user kill
+ * --kill-whom=main -s KILL` signals only the unit's main pid: systemd
+ * restarts the daemon on the new dist, the agents' pids in the same
+ * cgroup keep running, and the boot discover scan below reattaches them.
+ */
+
+/** the detached kill the restart route schedules — the sleep lets the ok
+ * answer reach the caller before systemd delivers SIGKILL (exported for tests) */
+export const softKillLine = (unit: string): string =>
+  `sleep 1; exec systemctl --user kill --kill-whom=main -s KILL ${unit}`;
+
+/** seams over process and systemd state so tests can fake the unit */
+export const daemonRestartDeps = {
+  invocationId: () => process.env.INVOCATION_ID,
+  selfPid: () => process.pid,
+  /** the unit's MainPID — null when systemctl or the unit does not answer */
+  mainPid: async (unit: string): Promise<number | null> => {
+    try {
+      const { stdout } = await execFileAsync("systemctl", ["--user", "show", "-p", "MainPID", "--value", unit]);
+      const pid = Number(stdout.trim());
+      return Number.isInteger(pid) && pid > 0 ? pid : null;
+    } catch {
+      return null;
+    }
+  },
+  scheduleKill: (unit: string): void => {
+    spawn("sh", ["-c", softKillLine(unit)], { detached: true, stdio: "ignore", windowsHide: true }).unref();
+  },
+};
+
+/** the systemd user unit this deployment's daemon runs under — the same
+ * env rule main.ts's daemonEnv uses: TE_ENV wins, a *.teamengage-test
+ * home is the test deployment */
+const restartUnitName = (ctx: DaemonCtx): string =>
+  (process.env.TE_ENV ?? (basename(ctx.home).endsWith("-test") ? "test" : "live")) === "test"
+    ? "teamengaged-test"
+    : "teamengaged";
+
+export interface DaemonRestartState {
+  restartable: boolean;
+  unit?: string;
+  reason?: string;
+}
+
+/**
+ * restartable only when this process is the unit's main pid: systemd sets
+ * INVOCATION_ID on everything it launches (and agent children inherit it),
+ * so the unit's MainPID must also match — a hand-spawned daemon, a `te`
+ * subprocess or a second bind refuses.
+ */
+export async function daemonRestartState(ctx: DaemonCtx): Promise<DaemonRestartState> {
+  const unit = restartUnitName(ctx);
+  if (!daemonRestartDeps.invocationId()) {
+    return { restartable: false, reason: `the daemon does not run under systemd — a soft restart needs the ${unit} service` };
+  }
+  const pid = await daemonRestartDeps.mainPid(unit);
+  if (pid == null) {
+    return { restartable: false, unit, reason: `the ${unit} service did not answer — is it installed and active?` };
+  }
+  if (pid !== daemonRestartDeps.selfPid()) {
+    return { restartable: false, unit, reason: `this daemon is not the ${unit} service's main process — restart it by hand` };
+  }
+  return { restartable: true, unit };
+}
 
 export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
   // ---- reads --------------------------------------------------------------
@@ -966,6 +1038,36 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
           message: `discover scan failed: ${err.message}`,
         }),
       );
+    }
+  });
+
+  // TE-0410: the soft restart's eligibility — the team page's restart
+  // button reads it to show why the lever is off
+  app.get("/api/daemon", async (_req, reply) => {
+    try {
+      return await daemonRestartState(ctx);
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+
+  // TE-0410: the keep-agents restart — answers ok, then the detached kill
+  // drops only the unit's main pid; systemd restarts the daemon on the new
+  // dist and the boot scan above reattaches the surviving agents. The full
+  // cgroup kill stays a manual `te restart`. Human-only.
+  app.post("/api/daemon/restart", async (req, reply) => {
+    try {
+      if (req.headers["x-te-session"]) {
+        throw new ForbiddenError("daemon restart is human-only");
+      }
+      const st = await daemonRestartState(ctx);
+      if (!st.restartable || !st.unit) {
+        throw new ConflictError(st.reason ?? "the daemon does not run under the teamengaged service");
+      }
+      daemonRestartDeps.scheduleKill(st.unit);
+      return { ok: true, unit: st.unit, message: `restarting ${st.unit} — running agents keep working` };
+    } catch (e) {
+      return sendErr(reply, e);
     }
   });
 
