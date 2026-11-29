@@ -86,6 +86,7 @@ routes in `src/agent` + `src/daemon/api`, tools in `src/mcp/tools` +
 |---|---|
 | `GET /agent` — the protocol guide | agent/http.test.ts › "GET /agent describes the protocol without any token" |
 | `POST /agent/hello` — mint a session token | agent/http.test.ts › "full loop: hello → next → brief → claim → log → ask; errors map to HTTP codes" |
+| `POST /agent/start` — one setup call: hello + claim + brief in one reply (mints the token when the caller has no session) | agent/http.test.ts › "start with an item id mints the token, claims and returns the brief — the path form works too" · "a refused claim returns the token, the session line and the claim refusal — no brief" |
 | `GET\|POST /agent/:tool` · `GET\|POST /agent/:tool/:id` — every MCP tool over HTTP (arg coercion, error→status mapping) | agent/http.test.ts › "works with plain curl (form content-type body, path id" |
 | `/agent/bye` — end the session | agent/http.test.ts › "bye ends the session; hello again resumes the claim" |
 | `/agent/pid` — attach a process id | agent/http.test.ts › "pid attaches a process id to the caller's session; a bad pid is USAGE" |
@@ -250,6 +251,7 @@ Write tools:
 | tool | test |
 |---|---|
 | `claim` | daemon/effects/effects.test.ts › "claim creates a worktree on te/<id>-<holder> and records the path" · daemon/api/claim-race.test.ts › "two concurrent claims on overlapping targets: exactly one wins" |
+| `start` — hello + claim + brief in one reply; `pick` takes the first id next hands the role; reviewer sessions do not claim | mcp/mcp.test.ts › "with an item id returns the session line, the claim paths and the brief — the item is in progress and held" · "a refused claim returns the session line and the claim refusal — no brief" · "pick takes the first item next returns for the role" · "a reviewer session does not claim — pick returns the brief with the submission evidence" · "a takeover puts the Handoff section first" · "a fix pickup puts the Review section first" · core/dispatch/selector.test.ts › "promptFor names start as the one setup call (TE-0350)" |
 | `release` | mcp/mcp.test.ts › "release returns the item to ready" |
 | `withdraw` | core/state/machine.test.ts › "another session is refused, as is a withdraw outside in_review" |
 | `log` | agent/http.test.ts › "full loop: hello → next → brief → claim → log → ask; errors map to HTTP codes" |

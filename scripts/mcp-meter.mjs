@@ -128,6 +128,10 @@ async function measureWrites(client, replies) {
     summary: "meter review issues",
     ask_human: { problem: "meter problem", recommendation: "meter fix", options: ["a", "b"] },
   });
+  // TE-0350: the one-call setup — session + claim + brief in one reply;
+  // released right after so the claim probe still measures a claim
+  await w("start", { item: "FB-0008" });
+  await w("release", { id: "FB-0008" });
   await w("claim", { id: "FB-0008" });
   await w("log", { id: "FB-0008", note: "meter probe" });
   await w("note", { id: "FB-0008", text: "meter probe note" });

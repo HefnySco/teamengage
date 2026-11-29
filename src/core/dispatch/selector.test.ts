@@ -7,6 +7,7 @@ import {
   matchesDispatchFilter,
   parseDispatchFilter,
   pickNext,
+  promptFor,
   type AdmissionContext,
   type Mode,
   type RunItem,
@@ -896,5 +897,30 @@ describe("exclude_domains — the per-machine admission gate (TE-0248)", () => {
     const a = admit(item, "work", ctx);
     expect(a.ok).toBe(false);
     expect(a.reasons.join(" ")).toContain("android");
+  });
+});
+
+describe("promptFor names start as the one setup call (TE-0350)", () => {
+  it("work, fix, takeover and resume name start with the item and no hello", () => {
+    for (const mode of ["work", "fix", "takeover", "resume"] as Mode[]) {
+      const p = promptFor(mode, "TE-0350", "devin", "http://x");
+      expect(p).toContain(`Call start {"agent":"devin","item":"TE-0350"}`);
+      expect(p).not.toContain("hello");
+    }
+  });
+
+  it("review names start with the reviewer role — it does not claim", () => {
+    const p = promptFor("review", "TE-0350", "claude", "http://x");
+    expect(p).toContain(`Call start {"agent":"claude-review","role":"reviewer","item":"TE-0350"}`);
+    expect(p).toContain("does not claim");
+    expect(p).not.toContain("hello");
+  });
+
+  it("a minted session sends the item only, under its token", () => {
+    const p = promptFor("work", "TE-0350", "devin", "http://x", "TOK123");
+    expect(p).toContain('X-TE-Session: TOK123');
+    expect(p).toContain(`Call start {"item":"TE-0350"}`);
+    expect(p).not.toContain('"agent"');
+    expect(p).not.toContain("claim <id>");
   });
 });

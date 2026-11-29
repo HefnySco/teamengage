@@ -524,15 +524,21 @@ export function agentName(cmd: string): string {
 }
 
 export function promptFor(mode: Mode, id: string, name: string, base: string, token?: string): string {
+  // TE-0350: start is the one setup call — hello, claim and brief in a
+  // single reply. A minted session only sends the item; a fresh agent
+  // also sends its name (and the reviewer role for a review pick).
   const session = token
     ? `You are already registered — do NOT call hello; send the header "X-TE-Session: ${token}" on every call.`
-    : `Say hello as {"agent":"${name}${mode === "review" ? "-review" : ""}"}.`;
+    : "";
+  const start = token
+    ? `Call start {"item":"${id}"} — the one setup call: it claims the item for your session and returns its brief.`
+    : `Call start {"agent":"${name}${mode === "review" ? "-review" : ""}"${mode === "review" ? `,"role":"reviewer"` : ""},"item":"${id}"} — the one setup call: it registers you, claims the item and returns the session line, the claim paths and the brief.`;
   const common =
     `The TeamEngage daemon is at ${base}/agent (plain HTTP; GET it once for the protocol). ` +
     `Never edit .teamengage/ files or te: lines, never git push, never approve or accept — the human does.`;
   if (mode === "review") {
     return (
-      `Use the te-review skill to review ${id}. ${session} You did not write this code. ` +
+      `Use the te-review skill to review ${id}. ${session} ${start} It does not claim — the brief carries the evidence and the latest review. You did not write this code. ` +
       `Check every acceptance item of ${id} against its branch diff and run its tests. ` +
       `Record review ok, or review issues with one sentence naming the failed acceptance item and a note a coder can act on. ` +
       `Also give report, the decision report for the human that the te-review skill describes. ` +
@@ -542,14 +548,14 @@ export function promptFor(mode: Mode, id: string, name: string, base: string, to
   }
   const how =
     mode === "fix"
-      ? `${id} is in review with an issues verdict: claim it (takeover), read ## Review, fix exactly that, and submit again. `
+      ? `${id} is in review with an issues verdict: start claims it (takeover) and puts ## Review first — fix exactly that, and submit again. `
       : mode === "takeover"
-        ? `${id} is in progress but its holder's session ended: claim it — the claim, worktree and branch become yours — read brief ${id} (## Handoff / ## Review say where it stopped), continue the work already there, then submit. `
+        ? `${id} is in progress but its holder's session ended: start takes the claim, worktree and branch over and puts ## Handoff / ## Review first — continue the work already there, then submit. `
         : mode === "resume"
-          ? `You already hold ${id} (do not claim it again). Read brief ${id} — the human may have answered your question (decisions) — and continue from the work already on its branch in the worktree, then submit. `
-          : `If brief shows a ## Review or ## Handoff from an earlier attempt, read it first — that is what to fix. `;
+          ? `You already hold ${id}: start skips the claim and puts ## Handoff / ## Review first — the human may have answered your question (decisions) — continue from the work already on its branch in the worktree, then submit. `
+          : `If the reply shows a ## Review or ## Handoff from an earlier attempt, read it first — that is what to fix. `;
   return (
-    `Use the te-work skill to implement ${id}. ${session} ${how}` +
+    `Use the te-work skill to implement ${id}. ${session} ${start} ${how}` +
     `Do only this task, within its Touches and acceptance. If the task is unclear, ask instead of guessing, then stop. ` +
     `When stuck (same error twice, no progress) call handoff with problem/tried/state/next and stop. ${common}\n` +
     `Final reply: exactly one line — "${id} in_review", "${id} waiting: <question>" or "${id} handed off: <problem>".`

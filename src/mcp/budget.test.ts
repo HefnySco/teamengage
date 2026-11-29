@@ -44,6 +44,7 @@ const BUDGET = {
   // TE-0317: write-tool replies, chars each — the meter's probe sequence
   // (scripts/mcp-meter.mjs measureWrites) on this fixture, measured
   // 2026-11-29 + ~15% headroom for tmpdir path lengths
+  write_start: 900, // TE-0350: session + claim + the inlined brief in one reply — measured 783
   write_claim: 180,
   write_log: 66,
   write_note: 78,
@@ -375,12 +376,12 @@ describe("write-tool replies (TE-0317)", () => {
   // measure.
   it("each write reply stays under its budget and echoes no payload", async () => {
     const sizes = new Map<keyof typeof BUDGET, number>();
-    const replies: string[] = [];
+    const replies: { name: string; text: string }[] = [];
     const probe = async (name: string, args: Record<string, unknown>) => {
       const t = text((await client.callTool({ name, arguments: args })) as never);
       const key = `write_${name}` as keyof typeof BUDGET;
       sizes.set(key, Math.max(sizes.get(key) ?? 0, t.length));
-      replies.push(t);
+      replies.push({ name, text: t });
       return t;
     };
     // FA-0003 (in_review, another machine's claim): the review pair
@@ -391,6 +392,10 @@ describe("write-tool replies (TE-0317)", () => {
       summary: "budget review issues",
       ask_human: { problem: "budget problem", recommendation: "budget fix", options: ["a", "b"] },
     });
+    // TE-0350: start does hello + claim + brief in one reply — FA-0091 is
+    // released right after so the claim probe below still measures a claim
+    await probe("start", { item: "FA-0091" });
+    await probe("release", { id: "FA-0091" });
     // FA-0091 (ready, free targets): claim returns the worktree paths
     const firstClaim = await probe("claim", { id: "FA-0091" });
     await probe("log", { id: "FA-0091", note: "budget probe" });
@@ -433,14 +438,16 @@ describe("write-tool replies (TE-0317)", () => {
     expect(firstClaim).toContain("paths:");
     expect(firstClaim).toContain("brief FA-0091");
     // every probe succeeded — an ERROR reply would measure the wrong thing
-    for (const t of replies) expect(t.startsWith("ERROR")).toBe(false);
-    // no reply repeats the item body or the payload the agent sent
-    for (const t of replies) {
-      expect(t).not.toContain("## Acceptance");
-      expect(t).not.toContain("budget probe note");
-      expect(t).not.toContain("budget probe — pick one?");
-      expect(t).not.toContain("budget fixture submit");
-      expect(t).not.toContain("budget problem");
+    for (const r of replies) expect(r.text.startsWith("ERROR")).toBe(false);
+    // no reply repeats the item body or the payload the agent sent —
+    // start is exempt: its reply IS the item's brief
+    for (const r of replies) {
+      if (r.name === "start") continue;
+      expect(r.text).not.toContain("## Acceptance");
+      expect(r.text).not.toContain("budget probe note");
+      expect(r.text).not.toContain("budget probe — pick one?");
+      expect(r.text).not.toContain("budget fixture submit");
+      expect(r.text).not.toContain("budget problem");
     }
   });
 });

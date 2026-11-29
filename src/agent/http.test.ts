@@ -892,6 +892,55 @@ describe("lesson nudge (TE-0198)", () => {
   });
 });
 
+describe("start — one setup call (TE-0350)", () => {
+  const mkItem = async (id: string, extra = "") => {
+    const p = join(plans, "items", "WS", `${id}.md`);
+    writeFileSync(
+      p,
+      `---\nid: ${id}\ntype: task\ntitle: ${id}\nstatus: ready\nversion: 1\ntargets: ["@self:src/${id.toLowerCase()}.ts"]\n${extra}---\n\n## Summary\nx\n`,
+    );
+    await ctx.workspaces.get("ws")!.store.idx.upsertFile(p);
+  };
+
+  it("start with an item id mints the token, claims and returns the brief — the path form works too", async () => {
+    await mkItem("WS-0060");
+    const r = await call("POST", "/agent/start", {
+      body: { agent: "http-start", item: "WS-0060" },
+    });
+    expect(r.status).toBe(200);
+    const lines = r.text.split("\n");
+    expect(lines[0]).toMatch(/^token \S+/);
+    expect(lines[1]).toMatch(/^session http-start@test#\w{4} on test/);
+    expect(r.text).toMatch(/^claimed WS-0060 v\d+ holder=http-start@test#/m);
+    expect(r.text).toMatch(/^paths: self=/m);
+    expect(r.text).toMatch(/^WS-0060 in_progress /m);
+    const token = lines[0].slice("token ".length);
+    // the minted token answers later calls
+    expect((await call("GET", "/agent/next?limit=1", { token })).status).toBe(200);
+    // WS-0060 is in progress and held by the caller's session
+    const held = ctx.workspaces.get("ws")!.store.idx.get("WS-0060")!.claim!;
+    expect(held.holder).toMatch(/^http-start@test#/);
+
+    // a sessioned start claims through the same handler — the id in the path
+    await mkItem("WS-0061");
+    const again = await call("POST", "/agent/start/WS-0061", { token });
+    expect(again.status).toBe(200);
+    expect(again.text).not.toMatch(/^token /m);
+    expect(again.text).toMatch(/^claimed WS-0061 /m);
+    expect(again.text).toMatch(/^WS-0061 in_progress /m);
+  });
+
+  it("a refused claim returns the token, the session line and the claim refusal — no brief", async () => {
+    // WS-0060 is held by the live http-start session
+    const r = await call("POST", "/agent/start/WS-0060", { body: { agent: "http-late" } });
+    expect(r.status).toBe(409);
+    expect(r.text).toMatch(
+      /^token \S+\nsession http-late@test#\w{4} on test label WS-0060\nERROR CLAIM_REFUSED: already claimed by http-start@/,
+    );
+    expect(r.text).not.toContain("summary:");
+  });
+});
+
 describe("fixed port", () => {
   it("falls back to a random port when the preferred one is taken", async () => {
     const blocker: Server = createServer();

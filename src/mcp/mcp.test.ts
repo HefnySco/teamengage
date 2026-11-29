@@ -182,6 +182,7 @@ describe("MCP tools (MC-0001/2/3)", () => {
         "rules",
         "search",
         "simple",
+        "start",
         "submit",
         "supersede",
         "tell",
@@ -795,5 +796,193 @@ describe("pending mail rides every tool result (TE-0286)", () => {
     const bl = text(bad as never).split("\n");
     expect(bl[0]).toMatch(/^ERROR [A-Z_]+:/);
     expect(bl[1]).toMatch(/^MESSAGE FROM THE HUMAN \(M-\d+, urgent\): stop the flux run/);
+  });
+});
+
+describe("start — hello, claim and brief in one reply (TE-0350)", () => {
+  const mk = async (name: string) => {
+    const c = new Client({ name, version: "0.0.1" });
+    await c.connect(
+      new StreamableHTTPClientTransport(new URL(`${daemon.url}/mcp`), {
+        requestInit: { headers: { authorization: `Bearer ${daemon.token}` } },
+      }),
+    );
+    return c;
+  };
+  const mkItem = async (id: string, extra = "") => {
+    const p = join(plans, "items", "WS", `${id}.md`);
+    writeFileSync(p, item(id, "ready", extra));
+    await ctx.workspaces.get("ws")!.store.idx.upsertFile(p);
+  };
+
+  it("with an item id returns the session line, the claim paths and the brief — the item is in progress and held", async () => {
+    await mkItem("WS-0050", 'targets: ["@self:src/s50.ts"]\n');
+    const c = await mk("st-one");
+    try {
+      const t = text(
+        (await c.callTool({ name: "start", arguments: { agent: "st-one", item: "WS-0050" } })) as never,
+      );
+      const ls = t.split("\n");
+      expect(ls[0]).toMatch(/^session st-one@test#\w{4} on test/);
+      expect(t).toMatch(/^claimed WS-0050 v\d+ holder=st-one@test#\w{4}/m);
+      expect(t).toMatch(/^paths: self=/m);
+      expect(t).toMatch(/^WS-0050 in_progress /m);
+      const store = ctx.workspaces.get("ws")!.store;
+      expect(store.idx.get("WS-0050")!.meta.status).toBe("in_progress");
+      expect(store.idx.get("WS-0050")!.claim!.holder).toBe(ls[0].split(" ")[1]);
+      expect(existsSync(join(plans, "claims", "WS-0050.yaml"))).toBe(true);
+    } finally {
+      await c.close();
+    }
+  });
+
+  it("a refused claim returns the session line and the claim refusal — no brief", async () => {
+    const c = await mk("st-two");
+    try {
+      const r = await c.callTool({ name: "start", arguments: { agent: "st-two", item: "WS-0050" } });
+      const t = text(r as never);
+      expect(r.isError).toBe(true);
+      expect(t).toMatch(
+        /^session st-two@test#\w{4} on test label WS-0050\nERROR CLAIM_REFUSED: already claimed by st-one@test#/,
+      );
+      expect(t).not.toContain("summary:");
+      // the refused session still exists — later calls on it work
+      const n = await c.callTool({ name: "next", arguments: {} });
+      expect(n.isError).toBeUndefined();
+    } finally {
+      await c.close();
+    }
+  });
+
+  it("pick takes the first item next returns for the role", async () => {
+    const first = /^([A-Z]+-\d+)/m.exec(
+      text((await client.callTool({ name: "next", arguments: { limit: 1 } })) as never),
+    )?.[1];
+    expect(first).toBeTruthy();
+    const c = await mk("st-pick");
+    try {
+      const t = text(
+        (await c.callTool({ name: "start", arguments: { agent: "st-pick", pick: true } })) as never,
+      );
+      expect(t).toMatch(new RegExp(`^claimed ${first} `, "m"));
+      expect(t).toMatch(new RegExp(`^${first} in_progress `, "m"));
+      // give the item back — the pool keeps its order for later tests
+      await c.callTool({ name: "release", arguments: { id: first! } });
+    } finally {
+      await c.close();
+    }
+  });
+
+  it("a reviewer session does not claim — pick returns the brief with the submission evidence", async () => {
+    await mkItem("WS-0052", 'targets: ["@self:src/s52.ts"]\n');
+    const sub = await mk("st-sub");
+    const rev = await mk("st-rev");
+    try {
+      await sub.callTool({ name: "start", arguments: { agent: "st-sub", item: "WS-0052" } });
+      const s = await sub.callTool({
+        name: "submit",
+        arguments: { id: "WS-0052", commits: ["abc123"], tests: "n/a", summary: "made the change" },
+      });
+      expect(text(s as never)).toMatch(/^in_review WS-0052/);
+      const t = text(
+        (await rev.callTool({
+          name: "start",
+          arguments: { agent: "st-rev", role: "reviewer", pick: true },
+        })) as never,
+      );
+      expect(t).toMatch(/^session st-rev@test#\w{4} on test role reviewer/);
+      expect(t).not.toMatch(/^claimed WS-0052/m);
+      expect(t).toMatch(/^WS-0052 in_review /m);
+      expect(t).toMatch(/^evidence:/m);
+      // the claim stays with the submitter
+      const store = ctx.workspaces.get("ws")!.store;
+      expect(store.idx.get("WS-0052")!.claim!.holder).toMatch(/^st-sub@/);
+    } finally {
+      await sub.close();
+      await rev.close();
+    }
+  });
+
+  it("a takeover puts the Handoff section first", async () => {
+    // WS-0054 gets a Handoff section from a failed attempt, then a dead claim
+    await mkItem("WS-0054", 'targets: ["@self:src/s54.ts"]\n');
+    const a = await mk("st-a");
+    const b = await mk("st-b");
+    const c = await mk("st-c");
+    try {
+      await a.callTool({ name: "hello", arguments: { agent: "st-a" } });
+      await a.callTool({ name: "claim", arguments: { id: "WS-0054" } });
+      await a.callTool({
+        name: "handoff",
+        arguments: { id: "WS-0054", problem: "stuck on X", tried: "approach Y", next: "try Z" },
+      });
+      const h2 = text(
+        (await b.callTool({ name: "hello", arguments: { agent: "st-b" } })) as never,
+      );
+      const deadSid = /^session (\S+)/.exec(h2)![1];
+      await b.callTool({ name: "claim", arguments: { id: "WS-0054" } });
+      // the holder goes away — the claim is dead and the next claim takes it over
+      ctx.sessions.disconnect(deadSid);
+      const t = text(
+        (await c.callTool({ name: "start", arguments: { agent: "st-c", item: "WS-0054" } })) as never,
+      );
+      expect(t).toMatch(/^claimed WS-0054 /m);
+      const ls = t.split("\n");
+      const handoffLine = ls.findIndex((l) => l === "handoff:");
+      const briefLine = ls.findIndex((l) => l.startsWith("WS-0054 in_progress"));
+      expect(handoffLine).toBeGreaterThan(-1);
+      expect(briefLine).toBeGreaterThan(handoffLine);
+    } finally {
+      await a.close();
+      await b.close();
+      await c.close();
+    }
+  });
+
+  it("a fix pickup puts the Review section first", async () => {
+    await mkItem("WS-0053", 'targets: ["@self:src/s53.ts"]\n');
+    const holder = await mk("st-holder");
+    const rev = await mk("st-rev2");
+    const fixer = await mk("st-fix");
+    try {
+      const hs = text(
+        (await holder.callTool({ name: "start", arguments: { agent: "st-holder", item: "WS-0053" } })) as never,
+      );
+      const deadSid = /^session (\S+)/.exec(hs)![1];
+      await holder.callTool({
+        name: "submit",
+        arguments: { id: "WS-0053", commits: ["abc"], tests: "n/a", summary: "made it" },
+      });
+      await rev.callTool({ name: "hello", arguments: { agent: "st-rev2" } });
+      const rw = await rev.callTool({
+        name: "review",
+        arguments: {
+          id: "WS-0053",
+          verdict: "issues",
+          summary: "The change misses the check.",
+          findings: [{ text: "run the checks", severity: "must" }],
+          ask_human: {
+            problem: "the work misses the checks",
+            recommendation: "fix and resubmit",
+            options: ["send it back", "I will check"],
+          },
+        },
+      });
+      expect(text(rw as never)).toContain("sent back");
+      // the holder's session dies mid-fix — the fixer's claim takes it over
+      ctx.sessions.disconnect(deadSid);
+      const t = text(
+        (await fixer.callTool({ name: "start", arguments: { agent: "st-fix", item: "WS-0053" } })) as never,
+      );
+      expect(t).toMatch(/^claimed WS-0053 /m);
+      const ls = t.split("\n");
+      const reviewLine = ls.findIndex((l) => l === "review:");
+      expect(reviewLine).toBeGreaterThan(-1);
+      expect(ls.findIndex((l) => l.startsWith("WS-0053 in_progress"))).toBeGreaterThan(reviewLine);
+    } finally {
+      await holder.close();
+      await rev.close();
+      await fixer.close();
+    }
   });
 });

@@ -3,8 +3,8 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { DaemonCtx } from "../../daemon/server/context.js";
 import type { AgentBinding } from "../server/mcp.js";
 import type { WorkspaceOps } from "../../daemon/api/ops.js";
-import { okText, errFrom, type ToolResult } from "../format.js";
-import { opsFor, needSession, isToolResult } from "./read.js";
+import { okText, errText, errFrom, foldRecordBlock, type ToolResult } from "../format.js";
+import { opsFor, needSession, isToolResult, sessionLine, briefReplyLines } from "./read.js";
 import { SubmitCost } from "../../core/model/item.js";
 import { relationContextLines, contextEnvFor } from "../../core/pack/context.js";
 
@@ -41,6 +41,51 @@ const checkInput = z.object({
   expect_exit: z.number().int().optional(),
 });
 
+type ClaimOutcome = Awaited<ReturnType<WorkspaceOps["claim"]>>;
+
+/**
+ * The claim reply lines (TE-0350): `claimed … holder=`, the work paths,
+ * resumed branches, relation context and the overlap/sync warnings —
+ * shared by the claim tool and start. `briefTrailer` adds the `brief <id>`
+ * pointer the bare claim reply ends with (start inlines the brief instead).
+ */
+function claimReplyLines(
+  o: WorkspaceOps,
+  ctx: DaemonCtx,
+  r: ClaimOutcome,
+  id: string,
+  briefTrailer = true,
+): string[] {
+  const lines = [`claimed ${id} v${r.version} holder=${r.claim.holder}`];
+  // TE-0317: the paths the agent must work in (resource → worktree,
+  // ssh or folder path) and the pointer to the item's brief
+  const paths = Object.entries(r.claim.paths ?? {});
+  if (paths.length) {
+    lines.push(`paths: ${paths.map(([res, p]) => `${res}=${p}`).join(", ")}`);
+  }
+  for (const res of r.resumed) lines.push(`resumed ${res.resource} on branch ${res.branch}`);
+  // TE-0328 / K-c: a relation's `context: {show, on: [claim]}` prints
+  // one line per linked node — the same projection brief shows
+  const claimed = o.index.get(r.claim.item);
+  if (claimed) {
+    lines.push(
+      ...relationContextLines(
+        contextEnvFor(o.wsr, ctx.home),
+        o.index.items,
+        claimed,
+        "claim",
+      ),
+    );
+  }
+  if (briefTrailer) lines.push(`brief ${id}`);
+  const warns = [
+    ...r.overlap.map((w) => `${w.id} touches ${w.paths.join(", ")}`),
+    ...(r.warn ? [r.warn] : []),
+  ];
+  if (warns.length) lines.push(`warn: ${warns.join("; ")}`);
+  return lines;
+}
+
 export function registerWriteTools(
   server: McpServer,
   binding: AgentBinding,
@@ -64,34 +109,98 @@ export function registerWriteTools(
         if (isToolResult(s)) return s;
         const o = ops();
         if (isToolResult(o)) return o;
-        const { claim, version, resumed, overlap, warn: syncWarn } = await o.claim(id, s);
-        const lines = [`claimed ${id} v${version} holder=${claim.holder}`];
-        // TE-0317: the paths the agent must work in (resource → worktree,
-        // ssh or folder path) and the pointer to the item's brief
-        const paths = Object.entries(claim.paths ?? {});
-        if (paths.length) {
-          lines.push(`paths: ${paths.map(([r, p]) => `${r}=${p}`).join(", ")}`);
-        }
-        for (const r of resumed) lines.push(`resumed ${r.resource} on branch ${r.branch}`);
-        // TE-0328 / K-c: a relation's `context: {show, on: [claim]}` prints
-        // one line per linked node — the same projection brief shows
-        const claimed = o.index.get(claim.item);
-        if (claimed) {
-          lines.push(
-            ...relationContextLines(
-              contextEnvFor(o.wsr, ctx.home),
-              o.index.items,
-              claimed,
-              "claim",
-            ),
+        const r = await o.claim(id, s);
+        return okText(claimReplyLines(o, ctx, r, id).join("\n"));
+      } catch (e) {
+        return errFrom(e);
+      }
+    },
+  );
+
+  server.registerTool(
+    "start",
+    {
+      description:
+        "One setup call: hello (only with no session), claim, brief — one reply. item = " +
+        "an id, or pick = next's first for your role. A reviewer session does not claim. " +
+        "Resume and takeover put Handoff and Review first.",
+      inputSchema: {
+        agent: z.string().optional(),
+        workspace: z.string().optional(),
+        tier: z.enum(["light", "standard", "heavy"]).optional(),
+        role: z.enum(["planner", "coder", "reviewer", "ops"]).optional(),
+        model: z.string().optional(),
+        label: z.string().optional(),
+        dispatch: z.boolean().optional(),
+        adopt: z.boolean().optional(),
+        item: z.string().optional(),
+        pick: z.boolean().optional(),
+      },
+    },
+    async ({ agent, workspace, tier, role, model, label, dispatch, adopt, item, pick }) => {
+      try {
+        const o = opsFor(binding, ctx, workspace);
+        if (isToolResult(o)) return o;
+        if (item && pick) return errText("USAGE", "start needs item or pick, not both");
+        let adopted: string[] = [];
+        if (!binding.session) {
+          // the hello call of the trio — every gate stays the same (TE-0350)
+          if (!agent) return errText("USAGE", 'start needs "agent" when there is no session');
+          const h = await o.hello(
+            agent, binding.clientPid, tier, role, model, label ?? item, dispatch, undefined, adopt,
           );
+          binding.session = h.session;
+          adopted = h.resume.map((c) => c.item);
         }
-        lines.push(`brief ${id}`);
-        const warns = [
-          ...overlap.map((o) => `${o.id} touches ${o.paths.join(", ")}`),
-          ...(syncWarn ? [syncWarn] : []),
-        ];
-        if (warns.length) lines.push(`warn: ${warns.join("; ")}`);
+        const s = binding.session;
+        const lines = [sessionLine(s, binding)];
+        let id = item;
+        if (!id) {
+          if (!pick) return errText("USAGE", "start needs item or pick");
+          const first = o.next(1, undefined, s)[0];
+          if (!first) return okText([...lines, "nothing ready"].join("\n"));
+          id = first.meta.id;
+        }
+        const before = o.index.get(id);
+        const held = before?.claim?.holder === s.id;
+        // resume (hello adopted the claim or it is already this session's)
+        // and takeover (the claim moves an in_review/in_progress item here)
+        // put the Handoff and Review sections first
+        const lead =
+          adopted.includes(id) ||
+          held ||
+          before?.meta.status === "in_review" ||
+          before?.meta.status === "in_progress";
+        if (s.role !== "reviewer") {
+          try {
+            if (held) {
+              lines.push(
+                ...claimReplyLines(
+                  o, ctx,
+                  { claim: before!.claim!, version: before!.meta.version, resumed: [], overlap: [] },
+                  id, false,
+                ),
+              );
+            } else {
+              lines.push(...claimReplyLines(o, ctx, await o.claim(id, s), id, false));
+            }
+          } catch (e) {
+            // a refused claim still answers with the session line — no brief
+            const err = errFrom(e);
+            err.content[0].text = `${lines.join("\n")}\n${err.content[0].text}`;
+            return err;
+          }
+        }
+        const b = await o.brief(id);
+        if (lead) {
+          for (const section of b.item.sections) {
+            const slug = section.heading.trim().toLowerCase();
+            if (slug !== "handoff" && slug !== "review") continue;
+            const body = section.body.trim();
+            if (body) lines.push(`${slug}:\n${foldRecordBlock(body, slug, id).join("\n")}`);
+          }
+        }
+        lines.push(...(await briefReplyLines(o, ctx, b)));
         return okText(lines.join("\n"));
       } catch (e) {
         return errFrom(e);

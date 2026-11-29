@@ -66,6 +66,7 @@ export interface AgentBinding {
 export const TOOL_PROFILES = {
   coder: [
     "hello",
+    "start",
     "next",
     "brief",
     "rules",
@@ -84,6 +85,7 @@ export const TOOL_PROFILES = {
   ],
   reviewer: [
     "hello",
+    "start",
     "next",
     "brief",
     "query",
@@ -129,6 +131,7 @@ export const TOOL_PROFILES = {
   ],
   ops: [
     "hello",
+    "start",
     "next",
     "brief",
     "overview",

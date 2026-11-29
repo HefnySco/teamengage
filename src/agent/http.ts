@@ -91,10 +91,18 @@ const STATUS: Record<string, number> = {
   INVALID: 400,
 };
 
-/** `ERROR CODE: msg` → HTTP status; plain text otherwise → 200. */
+/** `ERROR CODE: msg` → HTTP status; plain text otherwise → 200. The code
+ * line need not be first — start puts the session line above the refusal. */
 function statusOf(r: ToolResult): number {
   if (!r.isError) return 200;
-  const code = /^ERROR ([A-Z_]+):/.exec(r.content[0]?.text ?? "")?.[1] ?? "";
+  let code = "";
+  for (const c of r.content) {
+    const m = /^ERROR ([A-Z_]+):/m.exec(c.text ?? "");
+    if (m) {
+      code = m[1];
+      break;
+    }
+  }
   return STATUS[code] ?? (code === "INTERNAL" ? 500 : 400);
 }
 
@@ -363,11 +371,55 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: DaemonCtx): void 
       return send(reply, 200, `token ${token}\n${r.content.map((c) => c.text).join("\n")}`);
     });
 
+    /** Query args coerced, then the JSON body on top; a path <id> feeds both id and start's item. */
+    const mergeArgs = (req: FastifyRequest, id?: string): Record<string, unknown> => {
+      const raw: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries((req.query ?? {}) as Record<string, unknown>))
+        raw[k] = coerce(v);
+      Object.assign(raw, (req.body ?? {}) as Record<string, unknown>);
+      if (id !== undefined) {
+        raw.id = id;
+        // TE-0350: /agent/start/<id> — the item goes in the path like every tool's id
+        if (raw.item === undefined) raw.item = id;
+      }
+      return raw;
+    };
+
     const call = async (req: FastifyRequest, reply: FastifyReply) => {
       const { tool, id } = req.params as { tool: string; id?: string };
       const token = req.headers[SESSION_HEADER];
       const s = typeof token === "string" ? sessions.get(token) : undefined;
       if (!s) {
+        // TE-0350: start is the first call too — it hellos on a fresh
+        // binding, then the reply opens with the minted token like /agent/hello
+        if (tool === "start") {
+          const binding: AgentBinding = {};
+          const tools = collectTools(binding, ctx);
+          const t = tools.get("start")!;
+          const parsed = z.object(t.shape).safeParse(mergeArgs(req, id));
+          if (!parsed.success) {
+            const why = parsed.error.issues
+              .map((i) => `${i.path.join(".") || "body"}: ${i.message}`)
+              .join("; ");
+            return send(
+              reply,
+              400,
+              `ERROR USAGE: start — ${why} (args: ${describeArgs(t.shape)})`,
+            );
+          }
+          const r = await t.handler(parsed.data, {});
+          if (!binding.session) {
+            return send(reply, statusOf(r), r.content.map((c) => c.text).join("\n"));
+          }
+          const fresh = randomBytes(18).toString("base64url");
+          sessions.set(fresh, { binding, tools });
+          return send(
+            reply,
+            statusOf(r),
+            `token ${fresh}\n${r.content.map((c) => c.text).join("\n")}`,
+            binding,
+          );
+        }
         return send(
           reply,
           401,
@@ -402,12 +454,7 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: DaemonCtx): void 
           `ERROR NOT_FOUND: no tool '${tool}' (see GET /agent)`,
           s.binding,
         );
-      const raw: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries((req.query ?? {}) as Record<string, unknown>))
-        raw[k] = coerce(v);
-      Object.assign(raw, (req.body ?? {}) as Record<string, unknown>);
-      if (id !== undefined) raw.id = id;
-      const parsed = z.object(t.shape).safeParse(raw);
+      const parsed = z.object(t.shape).safeParse(mergeArgs(req, id));
       if (!parsed.success) {
         const why = parsed.error.issues
           .map((i) => `${i.path.join(".") || "body"}: ${i.message}`)

@@ -102,6 +102,251 @@ export const ROLE_HELLO_RULES: Record<"planner" | "coder" | "reviewer" | "ops", 
 /** TE-0351: hello ends with this pointer — the topics the `rules` tool serves. */
 export const RULES_POINTER = `the full rules: rules {topic} — ${RULES_TOPICS.join(", ")}`;
 
+/**
+ * The brief reply body (TE-0350): the item line, findings, submission
+ * blocks, source and acceptance, then the context blocks folded under
+ * BRIEF_BUDGET — shared by the brief tool and start's inlined brief.
+ * `more` widens the bugs/history rows the same way the tool does.
+ */
+export async function briefReplyLines(
+  ops: WorkspaceOps,
+  ctx: DaemonCtx,
+  b: Awaited<ReturnType<WorkspaceOps["brief"]>>,
+  more?: string,
+): Promise<string[]> {
+  const it = b.item;
+  const sec = (n: string) =>
+    it.sections.find((s) => s.heading.toLowerCase() === n.toLowerCase())?.body.trim() ?? "";
+  const lines: string[] = [
+    `${it.meta.id} ${it.meta.status}${it.meta.archived ? " [archived]" : ""} "${it.meta.title}" v${it.meta.version}`,
+  ];
+  if (it.meta.ai_review) {
+    const r = it.meta.ai_review;
+    const detail = r.summary
+      ? ` — ${r.summary}${r.note ? ` | ${r.note}` : ""}`
+      : r.note
+        ? ` — ${r.note}`
+        : "";
+    lines.push(`ai_review: ${r.verdict} by ${r.reviewed_by}${r.needs_human ? " (needs the human's call)" : ""}${detail}`);
+  }
+  if (it.meta.findings?.length) {
+    lines.push("findings (answer each on submit with finding_states):");
+    for (const [i, f] of it.meta.findings.entries()) {
+      lines.push(
+        `  ${i + 1}. [${f.severity}] ${f.text}${f.where ? ` (${f.where})` : ""}${f.state ? ` → ${f.state}${f.reason ? ` — ${f.reason}` : ""}` : ""}`,
+      );
+    }
+  }
+  if (it.meta.question) {
+    const q = it.meta.question;
+    lines.push(
+      q.to === "peer"
+        ? `open peer question (asked ${q.asked_at}): ${q.text} — waiting for a peer; answer lands in ## Notes`
+        : `open question for the human: ${q.text}`,
+    );
+  }
+  if (it.meta.peer_answer) {
+    const a = it.meta.peer_answer;
+    lines.push(`peer answer by ${a.by} at ${a.at}: ${a.text}`);
+  }
+  // TE-0179: the item's own submission record — a reviewer reads it
+  // here, not from the .teamengage item file on disk
+  if (b.submission) {
+    if (b.submission.evidence)
+      lines.push(
+        `evidence:\n${foldRecordBlock(b.submission.evidence, "evidence", it.meta.id).join("\n")}`,
+      );
+    if (b.submission.for_human)
+      lines.push(
+        `for the human:\n${foldRecordBlock(b.submission.for_human, "for-the-human", it.meta.id).join("\n")}`,
+      );
+    if (b.submission.walkthrough)
+      lines.push(
+        `walkthrough:\n${foldRecordBlock(b.submission.walkthrough, "walkthrough", it.meta.id).join("\n")}`,
+      );
+    if (b.submission.latest_review)
+      lines.push(
+        `latest review:\n${foldRecordBlock(b.submission.latest_review, "review", it.meta.id).join("\n")}`,
+      );
+  }
+  if (it.meta.type === "epic" && it.plan_state) {
+    lines.push(
+      `plan: ${it.plan_state} ${it.plan_progress?.done ?? 0}/${it.plan_progress?.total ?? 0} — epics are plans; work their children, not this item`,
+    );
+  }
+  // TE-0316: an epic's children by id, status and title — not their text
+  if (it.meta.type === "epic" && it.children.length) {
+    lines.push("children:");
+    for (const cid of [...it.children].sort()) {
+      const c = ops.index.items.get(cid);
+      lines.push(`  ${cid} ${c?.meta.status ?? "?"} "${c?.meta.title ?? cid}"`);
+    }
+  }
+  if (it.meta.type === "idea") {
+    lines.push(
+      `idea: a source document — plan from it (propose items with relates: ["${it.meta.id}"]); it is never claimed`,
+    );
+  }
+  if (it.meta.type === "discussion") {
+    lines.push(
+      `discussion: a saved chat — a source document; plan from it (propose items with relates: ["${it.meta.id}"]); discussions are never claimed`,
+    );
+    try {
+      const t = ops.discussionTranscript(it.meta.id, 1);
+      lines.push(
+        `transcript: ${t.path} — ${t.total} lines, ${t.pages} page(s) (brief ${it.meta.id} more=transcript page=N)`,
+      );
+    } catch {
+      lines.push("transcript: none saved yet");
+    }
+  }
+  if (it.meta.tier || it.meta.attempts) {
+    lines.push(`tier: ${it.meta.tier ?? "any"}${it.meta.attempts ? ` · ${it.meta.attempts} failed attempt(s) — read ## Handoff / ## Review first` : ""}`);
+  }
+  if (it.meta.authored_tier) lines.push(`authored by a ${it.meta.authored_tier}-tier session${it.meta.vetted_by ? ` · vetted by ${it.meta.vetted_by}` : " · not vetted yet"}`);
+  const handoff = sec("Handoff");
+  if (handoff)
+    lines.push(
+      `handoff notes:\n${foldRecordBlock(handoff, "handoff", it.meta.id).join("\n")}`,
+    );
+  if (it.meta.domains.length) lines.push(`domains: ${it.meta.domains.map((d) => `#${d}`).join(" ")}`);
+  if (b.plan_goal) lines.push(`plan goal: ${b.plan_goal}`);
+  // TE-0179: the full parent-plan context, not only the goal line
+  if (b.plan) {
+    if (b.plan.summary) lines.push(`plan summary:\n${b.plan.summary}`);
+    if (b.plan.architecture)
+      lines.push(`plan architecture:\n${b.plan.architecture}`);
+    for (const d of b.plan.decisions)
+      lines.push(`plan decision ${d.id}: ${d.title}`);
+  }
+  const lessons = await ops.lessonsFor(it.meta.domains);
+  if (!b.source) lines.push(`summary: ${sec("Summary")}`);
+  else if ("missing" in b.source) lines.push(`source: ${b.source.path} (MISSING — ask the human)`);
+  else
+    lines.push(
+      `source: ${b.source.path}${b.source.moved ? " (moved)" : ""}`,
+      // TE-0316: the body fits the budget — long sections fold with a more= call
+      ...foldBodySections(b.source.text.trim(), it.meta.id),
+    );
+  const acc = sec("Acceptance");
+  if (acc) lines.push(`acceptance:\n${acc}`);
+  if (b.checks.length) {
+    lines.push("checks (te verify runs them):");
+    for (const c of b.checks) {
+      lines.push(
+        `  - ${c.name}: ${c.run ?? "(no run)"}${c.repo ? ` [${c.repo}]` : ""}${c.timeout ? ` (timeout ${c.timeout}s)` : ""}${c.expect_exit !== undefined ? ` (expect exit ${c.expect_exit})` : ""}`,
+      );
+    }
+  }
+  for (const d of b.deps) {
+    lines.push(
+      `dep ${d.ref} ${d.status}${d.key && !["done", "dropped"].includes(d.status) ? " [key task — wait for its acceptance]" : ""}${d.pending ? " (not accepted yet — build on it, but it may still change)" : ""}${d.archived ? " [archived]" : ""}${d.outcome ? ` — ${d.outcome}` : ""}`,
+    );
+    for (const p of d.provides ?? []) lines.push(`  provides: ${p}`);
+  }
+  // GL-0356: context blocks live under a 120-line budget — a block
+  // that does not fit shows its entry count and `brief <id> more=`.
+  // TE-0316: the reference rows are blocks too — a big item shows its
+  // dep/answer lines in full and folds the lookup lists behind more=
+  const blocks: BriefBlock[] = [];
+  blocks.push({
+    name: "warnings",
+    count: b.overlap.length,
+    lines: b.overlap.map(
+      (o) => `warn: ${o.id} touches ${o.paths.join(", ")}`,
+    ),
+  });
+  blocks.push({
+    name: "relates",
+    count: b.relates.length,
+    lines: b.relates.flatMap((r) => [
+      `relates ${r.ref} ${r.status}`,
+      // TE-0179: a source's digest (summary, key points, decisions
+      // reached) indents under its line
+      ...(r.digest ? r.digest.split("\n").map((l) => `  ${l}`) : []),
+    ]),
+  });
+  blocks.push({
+    name: "found_by",
+    count: b.found_by.length,
+    lines: b.found_by.map((r) => `found by ${r.ref} ${r.status}`),
+  });
+  blocks.push({
+    name: "referenced_by",
+    count: b.referenced_by.length,
+    lines: b.referenced_by.map((r) => `referenced by ${r.ref} ${r.status}`),
+  });
+  blocks.push({
+    name: "targets",
+    count: b.targets.length,
+    lines: b.targets.map(
+      (t) =>
+        `target ${t.ref} → ${t.kind}${t.host ? ` ${t.host}` : ""}${t.path ? ` ${t.path}` : ""}`,
+    ),
+  });
+  // TE-0328 / K-c: a relation's `context: {show, on: [brief]}` — one
+  // line per linked node, its own block so a wide edge list folds
+  const ctxLines = relationContextLines(
+    contextEnvFor(ops.wsr, ctx.home),
+    ops.index.items,
+    it,
+    "brief",
+  );
+  blocks.push({ name: "context", count: ctxLines.length, lines: ctxLines });
+  blocks.push({
+    name: "lessons",
+    count: lessons.length,
+    lines: lessons.length
+      ? ["lessons (shared by earlier agents — newest first):", ...lessons.map((l) => `  - ${l}`)]
+      : [],
+  });
+  blocks.push({
+    name: "decisions",
+    count: b.decisions.length,
+    lines: b.decisions.map((d) => `decision ${d.meta.id}: ${d.meta.title}`),
+  });
+  blocks.push({
+    name: "domain_decisions",
+    count: (b.domain_decisions ?? []).length,
+    lines: (b.domain_decisions ?? []).map((d) => `domain decision ${d.id}: ${d.title}`),
+  });
+  // TE-0197: open bugs and past work on this item's paths — 5 lines
+  // each in the default brief, the full lists behind more=bugs/history
+  const bugRows = b.open_bugs ?? [];
+  const bugShown = more === "bugs" ? bugRows : bugRows.slice(0, 5);
+  blocks.push({
+    name: "bugs",
+    count: bugRows.length,
+    lines: bugRows.length
+      ? [
+          `open bugs on these paths${more !== "bugs" && bugRows.length > 5 ? ` (${bugRows.length} — brief ${it.meta.id} more=bugs)` : ""}:`,
+          ...bugShown.map((x) => `  ${x.id} ${x.status} "${x.title}"`),
+        ]
+      : [],
+  });
+  const histRows = b.history ?? [];
+  const histShown = more === "history" ? histRows : histRows.slice(0, 5);
+  blocks.push({
+    name: "history",
+    count: b.history_total ?? 0,
+    lines: histRows.length
+      ? [
+          `history (done items on the same paths — \`history <path>\` for all ${b.history_total}):`,
+          ...histShown.map((r) => `  ${historyLine(r)}`),
+        ]
+      : [],
+  });
+  blocks.push({
+    name: "repo_context",
+    count: (b.repo_context ?? []).length,
+    lines: (b.repo_context ?? []).flatMap((c) => [
+      `context ${c.repo}:`,
+      ...c.text.trim().split("\n").map((l) => `  ${l}`),
+    ]),
+  });
+  return briefBudget(lines, blocks, more, it.meta.id);
+}
+
 export function registerReadTools(server: McpServer, binding: AgentBinding, ctx: DaemonCtx): void {
   server.registerTool(
     "hello",
@@ -138,9 +383,7 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
         // TE-0351: a repeat hello on one connection gets only the session line
         // and what changed — workspace, held-on, rule and pointer lines come once
         const firstHello = replaced === undefined;
-        const lines = [
-          `session ${session.id} on ${session.machine}${session.tier ? ` tier ${session.tier}` : ""}${session.role ? ` role ${session.role}` : ""}${session.model ? ` model ${session.model}` : ""}${session.label ? ` label ${session.label}` : ""}${binding.profile ? ` profile ${binding.profile}` : ""}`,
-        ];
+        const lines = [sessionLine(session, binding)];
         if (firstHello) {
           const counts = { ready: ops.index.readyItems().length, items: ops.index.items.size };
           lines.push(`workspace ${ws.name} items:${counts.items} ready:${counts.ready}`);
@@ -248,236 +491,7 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
             );
           }
         }
-        const sec = (n: string) =>
-          it.sections.find((s) => s.heading.toLowerCase() === n.toLowerCase())?.body.trim() ?? "";
-        const lines: string[] = [
-          `${it.meta.id} ${it.meta.status}${it.meta.archived ? " [archived]" : ""} "${it.meta.title}" v${it.meta.version}`,
-        ];
-        if (it.meta.ai_review) {
-          const r = it.meta.ai_review;
-          const detail = r.summary
-            ? ` — ${r.summary}${r.note ? ` | ${r.note}` : ""}`
-            : r.note
-              ? ` — ${r.note}`
-              : "";
-          lines.push(`ai_review: ${r.verdict} by ${r.reviewed_by}${r.needs_human ? " (needs the human's call)" : ""}${detail}`);
-        }
-        if (it.meta.findings?.length) {
-          lines.push("findings (answer each on submit with finding_states):");
-          for (const [i, f] of it.meta.findings.entries()) {
-            lines.push(
-              `  ${i + 1}. [${f.severity}] ${f.text}${f.where ? ` (${f.where})` : ""}${f.state ? ` → ${f.state}${f.reason ? ` — ${f.reason}` : ""}` : ""}`,
-            );
-          }
-        }
-        if (it.meta.question) {
-          const q = it.meta.question;
-          lines.push(
-            q.to === "peer"
-              ? `open peer question (asked ${q.asked_at}): ${q.text} — waiting for a peer; answer lands in ## Notes`
-              : `open question for the human: ${q.text}`,
-          );
-        }
-        if (it.meta.peer_answer) {
-          const a = it.meta.peer_answer;
-          lines.push(`peer answer by ${a.by} at ${a.at}: ${a.text}`);
-        }
-        // TE-0179: the item's own submission record — a reviewer reads it
-        // here, not from the .teamengage item file on disk
-        if (b.submission) {
-          if (b.submission.evidence)
-            lines.push(
-              `evidence:\n${foldRecordBlock(b.submission.evidence, "evidence", it.meta.id).join("\n")}`,
-            );
-          if (b.submission.for_human)
-            lines.push(
-              `for the human:\n${foldRecordBlock(b.submission.for_human, "for-the-human", it.meta.id).join("\n")}`,
-            );
-          if (b.submission.walkthrough)
-            lines.push(
-              `walkthrough:\n${foldRecordBlock(b.submission.walkthrough, "walkthrough", it.meta.id).join("\n")}`,
-            );
-          if (b.submission.latest_review)
-            lines.push(
-              `latest review:\n${foldRecordBlock(b.submission.latest_review, "review", it.meta.id).join("\n")}`,
-            );
-        }
-        if (it.meta.type === "epic" && it.plan_state) {
-          lines.push(
-            `plan: ${it.plan_state} ${it.plan_progress?.done ?? 0}/${it.plan_progress?.total ?? 0} — epics are plans; work their children, not this item`,
-          );
-        }
-        // TE-0316: an epic's children by id, status and title — not their text
-        if (it.meta.type === "epic" && it.children.length) {
-          lines.push("children:");
-          for (const cid of [...it.children].sort()) {
-            const c = ops.index.items.get(cid);
-            lines.push(`  ${cid} ${c?.meta.status ?? "?"} "${c?.meta.title ?? cid}"`);
-          }
-        }
-        if (it.meta.type === "idea") {
-          lines.push(
-            `idea: a source document — plan from it (propose items with relates: ["${it.meta.id}"]); it is never claimed`,
-          );
-        }
-        if (it.meta.type === "discussion") {
-          lines.push(
-            `discussion: a saved chat — a source document; plan from it (propose items with relates: ["${it.meta.id}"]); discussions are never claimed`,
-          );
-          try {
-            const t = ops.discussionTranscript(it.meta.id, 1);
-            lines.push(
-              `transcript: ${t.path} — ${t.total} lines, ${t.pages} page(s) (brief ${it.meta.id} more=transcript page=N)`,
-            );
-          } catch {
-            lines.push("transcript: none saved yet");
-          }
-        }
-        if (it.meta.tier || it.meta.attempts) {
-          lines.push(`tier: ${it.meta.tier ?? "any"}${it.meta.attempts ? ` · ${it.meta.attempts} failed attempt(s) — read ## Handoff / ## Review first` : ""}`);
-        }
-        if (it.meta.authored_tier) lines.push(`authored by a ${it.meta.authored_tier}-tier session${it.meta.vetted_by ? ` · vetted by ${it.meta.vetted_by}` : " · not vetted yet"}`);
-        const handoff = sec("Handoff");
-        if (handoff)
-          lines.push(
-            `handoff notes:\n${foldRecordBlock(handoff, "handoff", it.meta.id).join("\n")}`,
-          );
-        if (it.meta.domains.length) lines.push(`domains: ${it.meta.domains.map((d) => `#${d}`).join(" ")}`);
-        if (b.plan_goal) lines.push(`plan goal: ${b.plan_goal}`);
-        // TE-0179: the full parent-plan context, not only the goal line
-        if (b.plan) {
-          if (b.plan.summary) lines.push(`plan summary:\n${b.plan.summary}`);
-          if (b.plan.architecture)
-            lines.push(`plan architecture:\n${b.plan.architecture}`);
-          for (const d of b.plan.decisions)
-            lines.push(`plan decision ${d.id}: ${d.title}`);
-        }
-        const lessons = await ops.lessonsFor(it.meta.domains);
-        if (!b.source) lines.push(`summary: ${sec("Summary")}`);
-        else if ("missing" in b.source) lines.push(`source: ${b.source.path} (MISSING — ask the human)`);
-        else
-          lines.push(
-            `source: ${b.source.path}${b.source.moved ? " (moved)" : ""}`,
-            // TE-0316: the body fits the budget — long sections fold with a more= call
-            ...foldBodySections(b.source.text.trim(), it.meta.id),
-          );
-        const acc = sec("Acceptance");
-        if (acc) lines.push(`acceptance:\n${acc}`);
-        if (b.checks.length) {
-          lines.push("checks (te verify runs them):");
-          for (const c of b.checks) {
-            lines.push(
-              `  - ${c.name}: ${c.run ?? "(no run)"}${c.repo ? ` [${c.repo}]` : ""}${c.timeout ? ` (timeout ${c.timeout}s)` : ""}${c.expect_exit !== undefined ? ` (expect exit ${c.expect_exit})` : ""}`,
-            );
-          }
-        }
-        for (const d of b.deps) {
-          lines.push(
-            `dep ${d.ref} ${d.status}${d.key && !["done", "dropped"].includes(d.status) ? " [key task — wait for its acceptance]" : ""}${d.pending ? " (not accepted yet — build on it, but it may still change)" : ""}${d.archived ? " [archived]" : ""}${d.outcome ? ` — ${d.outcome}` : ""}`,
-          );
-          for (const p of d.provides ?? []) lines.push(`  provides: ${p}`);
-        }
-        // GL-0356: context blocks live under a 120-line budget — a block
-        // that does not fit shows its entry count and `brief <id> more=`.
-        // TE-0316: the reference rows are blocks too — a big item shows its
-        // dep/answer lines in full and folds the lookup lists behind more=
-        const blocks: BriefBlock[] = [];
-        blocks.push({
-          name: "warnings",
-          count: b.overlap.length,
-          lines: b.overlap.map(
-            (o) => `warn: ${o.id} touches ${o.paths.join(", ")}`,
-          ),
-        });
-        blocks.push({
-          name: "relates",
-          count: b.relates.length,
-          lines: b.relates.flatMap((r) => [
-            `relates ${r.ref} ${r.status}`,
-            // TE-0179: a source's digest (summary, key points, decisions
-            // reached) indents under its line
-            ...(r.digest ? r.digest.split("\n").map((l) => `  ${l}`) : []),
-          ]),
-        });
-        blocks.push({
-          name: "found_by",
-          count: b.found_by.length,
-          lines: b.found_by.map((r) => `found by ${r.ref} ${r.status}`),
-        });
-        blocks.push({
-          name: "referenced_by",
-          count: b.referenced_by.length,
-          lines: b.referenced_by.map((r) => `referenced by ${r.ref} ${r.status}`),
-        });
-        blocks.push({
-          name: "targets",
-          count: b.targets.length,
-          lines: b.targets.map(
-            (t) =>
-              `target ${t.ref} → ${t.kind}${t.host ? ` ${t.host}` : ""}${t.path ? ` ${t.path}` : ""}`,
-          ),
-        });
-        // TE-0328 / K-c: a relation's `context: {show, on: [brief]}` — one
-        // line per linked node, its own block so a wide edge list folds
-        const ctxLines = relationContextLines(
-          contextEnvFor(ops.wsr, ctx.home),
-          ops.index.items,
-          it,
-          "brief",
-        );
-        blocks.push({ name: "context", count: ctxLines.length, lines: ctxLines });
-        blocks.push({
-          name: "lessons",
-          count: lessons.length,
-          lines: lessons.length
-            ? ["lessons (shared by earlier agents — newest first):", ...lessons.map((l) => `  - ${l}`)]
-            : [],
-        });
-        blocks.push({
-          name: "decisions",
-          count: b.decisions.length,
-          lines: b.decisions.map((d) => `decision ${d.meta.id}: ${d.meta.title}`),
-        });
-        blocks.push({
-          name: "domain_decisions",
-          count: (b.domain_decisions ?? []).length,
-          lines: (b.domain_decisions ?? []).map((d) => `domain decision ${d.id}: ${d.title}`),
-        });
-        // TE-0197: open bugs and past work on this item's paths — 5 lines
-        // each in the default brief, the full lists behind more=bugs/history
-        const bugRows = b.open_bugs ?? [];
-        const bugShown = more === "bugs" ? bugRows : bugRows.slice(0, 5);
-        blocks.push({
-          name: "bugs",
-          count: bugRows.length,
-          lines: bugRows.length
-            ? [
-                `open bugs on these paths${more !== "bugs" && bugRows.length > 5 ? ` (${bugRows.length} — brief ${it.meta.id} more=bugs)` : ""}:`,
-                ...bugShown.map((x) => `  ${x.id} ${x.status} "${x.title}"`),
-              ]
-            : [],
-        });
-        const histRows = b.history ?? [];
-        const histShown = more === "history" ? histRows : histRows.slice(0, 5);
-        blocks.push({
-          name: "history",
-          count: b.history_total ?? 0,
-          lines: histRows.length
-            ? [
-                `history (done items on the same paths — \`history <path>\` for all ${b.history_total}):`,
-                ...histShown.map((r) => `  ${historyLine(r)}`),
-              ]
-            : [],
-        });
-        blocks.push({
-          name: "repo_context",
-          count: (b.repo_context ?? []).length,
-          lines: (b.repo_context ?? []).flatMap((c) => [
-            `context ${c.repo}:`,
-            ...c.text.trim().split("\n").map((l) => `  ${l}`),
-          ]),
-        });
-        const out = briefBudget(lines, blocks, more, it.meta.id);
+        const out = await briefReplyLines(ops, ctx, b, more);
         return okText(out.join("\n"));
       } catch (e) {
         return errFrom(e);
