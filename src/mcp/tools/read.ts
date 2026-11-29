@@ -352,10 +352,9 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
     "hello",
     {
       description:
-        "Register a session: returns session id, machine, workspace counts and the claims your " +
-        "label resumes. agent = stable name; label = the task id for this run; model = your model " +
-        "id; tier = light|standard|heavy; role = planner|coder|reviewer|ops; workspace when " +
-        "several; dispatch = dispatcher-set; adopt = take dead claims over.",
+        "Register a session — returns session id, machine, workspace counts and resumed claims. " +
+        "agent = stable name; label = the task id for this run; model = your model id; workspace " +
+        "when several; dispatch = dispatcher-set; adopt = take dead claims over.",
       inputSchema: {
         agent: z.string(),
         workspace: z.string().optional(),
@@ -446,9 +445,9 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
     {
       description:
         "What an agent needs on an item: summary, acceptance, dep outcomes, decisions, resolved " +
-        "targets; on a submitted item, its evidence and latest review. Fits ~120 lines — folded " +
-        "body sections and big blocks show a count: more=<name> fetches a block (lessons, " +
-        "decisions, bugs, history, context, repo_context) or transcript; more=<slug> page=N pages a section.",
+        "targets; on a submitted item, its evidence and latest review. Folded sections show a " +
+        "count — more=<name> fetches a block (lessons, decisions, bugs, history, context, " +
+        "repo_context) or transcript; more=<slug> page=N pages a section.",
       inputSchema: { id: z.string(), more: z.string().optional(), page: z.number().int().min(1).optional() },
     },
     async ({ id, more, page }) => {

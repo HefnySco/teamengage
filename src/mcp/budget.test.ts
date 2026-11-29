@@ -36,8 +36,9 @@ import { BRIEF_BUDGET } from "./format.js";
  * chars. Later tasks of the epic lower them further.
  */
 const BUDGET = {
-  tools_list: 25056, // fixture tools/list payload, chars — measured 23,863
-  tool_descriptions: 8020, // descriptions total, chars — measured 7,639
+  tools_list: 25056, // fixture tools/list payload, chars — measured 25,010 (39 tools + `tools`)
+  tools_list_core: 6000, // TE-0353: the default (no-profile) tools/list payload — measured 5,920
+  tool_descriptions: 8020, // descriptions total, chars — measured 7,923
   instructions: 1065, // MCP_INSTRUCTIONS, chars — measured 1,015
   hello: 700, // TE-0351: fixture hello reply for role coder, chars — measured 639
   brief: 1992, // fixture brief of FA-0003 (in_review task), chars — measured 1,897
@@ -180,8 +181,10 @@ beforeAll(async () => {
     },
   });
   client = new Client({ name: "budget-test", version: "0.0.1" });
+  // TE-0353: a bare connect serves `core` — this client measures the full
+  // payload and drives write tools, so it asks for `full` explicitly.
   await client.connect(
-    new StreamableHTTPClientTransport(new URL(`${daemon.url}/mcp`), {
+    new StreamableHTTPClientTransport(new URL(`${daemon.url}/mcp?profile=full`), {
       requestInit: { headers: { authorization: `Bearer ${daemon.token}` } },
     }),
   );
@@ -238,6 +241,24 @@ describe("MCP context budget (TE-0313)", () => {
     const r = await client.callTool({ name: "brief", arguments: { id: "FA-0003" } });
     const chars = text(r as never).length;
     expect(budgetViolations([{ name: "brief", chars }])).toEqual([]);
+  });
+
+  it("the default (no-profile) core tools/list stays under 6,000 chars (TE-0353)", async () => {
+    const bare = new Client({ name: "budget-bare", version: "0.0.1" });
+    await bare.connect(
+      new StreamableHTTPClientTransport(new URL(`${daemon.url}/mcp`), {
+        requestInit: { headers: { authorization: `Bearer ${daemon.token}` } },
+      }),
+    );
+    try {
+      const { tools } = await bare.listTools();
+      expect(
+        budgetViolations([{ name: "tools_list_core", chars: JSON.stringify(tools).length }]),
+        `core tools/list: ${JSON.stringify(tools).length} chars`,
+      ).toEqual([]);
+    } finally {
+      await bare.close();
+    }
   });
 
   it("the coder profile's tools/list is at least 55% smaller than full (TE-0315)", async () => {

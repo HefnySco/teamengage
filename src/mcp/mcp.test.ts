@@ -131,7 +131,9 @@ beforeAll(async () => {
   });
 
   client = new Client({ name: "test-agent", version: "0.0.1" });
-  const transport = new StreamableHTTPClientTransport(new URL(`${daemon.url}/mcp`), {
+  // TE-0353: a bare connect serves `core` — the shared client drives write
+  // tools, so it asks for `full` explicitly.
+  const transport = new StreamableHTTPClientTransport(new URL(`${daemon.url}/mcp?profile=full`), {
     requestInit: { headers: { authorization: `Bearer ${daemon.token}` } },
   });
   await client.connect(transport);
@@ -186,6 +188,7 @@ describe("MCP tools (MC-0001/2/3)", () => {
         "submit",
         "supersede",
         "tell",
+        "tools",
         "vet",
         "withdraw",
       ].sort(),
@@ -316,7 +319,8 @@ describe("MCP tools (MC-0001/2/3)", () => {
 
   it("write tools require hello first (new binding)", async () => {
     const c2 = new Client({ name: "other", version: "0.0.1" });
-    const tr = new StreamableHTTPClientTransport(new URL(`${daemon.url}/mcp`), {
+    // TE-0353: core hides write tools — ask for full so the call reaches the tool
+    const tr = new StreamableHTTPClientTransport(new URL(`${daemon.url}/mcp?profile=full`), {
       requestInit: { headers: { authorization: `Bearer ${daemon.token}` } },
     });
     await c2.connect(tr);
@@ -353,7 +357,7 @@ describe("MCP tools (MC-0001/2/3)", () => {
 
     // overlapping target — second agent's claim is refused
     const c2 = new Client({ name: "agent2", version: "0.0.1" });
-    const tr = new StreamableHTTPClientTransport(new URL(`${daemon.url}/mcp`), {
+    const tr = new StreamableHTTPClientTransport(new URL(`${daemon.url}/mcp?profile=full`), {
       requestInit: { headers: { authorization: `Bearer ${daemon.token}` } },
     });
     await c2.connect(tr);
@@ -627,8 +631,8 @@ describe("MCP tool profiles (TE-0315)", () => {
     return c;
   };
 
-  it("each profile serves exactly its table, every table name is a real tool, and no profile means full", async () => {
-    // the shared client connected with no ?profile= — it must see every tool
+  it("each profile serves exactly its table, every table name is a real tool, and ?profile=full lists all tools", async () => {
+    // the shared client connected with ?profile=full — it must see every tool
     const { tools: all } = await client.listTools();
     const allNames = new Set(all.map((t) => t.name));
     for (const [profile, list] of Object.entries(TOOL_PROFILES)) {
@@ -660,6 +664,9 @@ describe("MCP tool profiles (TE-0315)", () => {
       expect(t).toContain("NOT_IN_PROFILE");
       expect(t).toContain("reviewer");
       expect(t).toContain("full");
+      // TE-0353: the reply carries the IDE config line that selects a
+      // profile having the tool — 'reviewer' is the first that has review
+      expect(t).toContain('"args": ["mcp", "--profile", "reviewer"]');
       // a name that is no tool at all still gets the plain not-found error
       const bad = await c.callTool({ name: "no_such_tool", arguments: {} });
       expect(text(bad as never)).toMatch(/not found/i);
@@ -674,6 +681,75 @@ describe("MCP tool profiles (TE-0315)", () => {
       requestInit: { headers: { authorization: `Bearer ${daemon.token}` } },
     });
     await expect(c.connect(tr)).rejects.toThrow();
+  });
+});
+
+describe("lean default profile (TE-0353)", () => {
+  const bareClient = async (name: string): Promise<Client> => {
+    const c = new Client({ name, version: "0.0.1" });
+    await c.connect(
+      new StreamableHTTPClientTransport(new URL(`${daemon.url}/mcp`), {
+        requestInit: { headers: { authorization: `Bearer ${daemon.token}` } },
+      }),
+    );
+    return c;
+  };
+
+  it("a connection with no profile lists the core tools only", async () => {
+    const c = await bareClient("bare");
+    try {
+      const { tools } = await c.listTools();
+      expect(tools.map((t) => t.name).sort()).toEqual([...TOOL_PROFILES.core].sort());
+      const hello = await c.callTool({ name: "hello", arguments: { agent: "bare" } });
+      expect(text(hello as never)).toContain("profile core");
+    } finally {
+      await c.close();
+    }
+  });
+
+  it("the tools reply names every profile and the config that selects one", async () => {
+    const c = await bareClient("bare-tools");
+    try {
+      const r = await c.callTool({ name: "tools", arguments: {} });
+      const t = text(r as never);
+      for (const p of ["coder", "reviewer", "planner", "ops", "full"]) {
+        expect(t).toContain(`profile ${p}`);
+      }
+      expect(t).toContain("profile core (11) (this connection)");
+      expect(t).toContain('"args": ["mcp", "--profile", "<name>"]');
+    } finally {
+      await c.close();
+    }
+  });
+
+  it("a tool outside the profile answers NOT_IN_PROFILE with the selecting config line", async () => {
+    const c = await bareClient("bare-claim");
+    try {
+      const r = await c.callTool({ name: "claim", arguments: { id: "WS-0001" } });
+      const t = text(r as never);
+      expect(t).toContain("NOT_IN_PROFILE");
+      // 'coder' is the first profile that has claim — the config line names it
+      expect(t).toContain('"args": ["mcp", "--profile", "coder"]');
+    } finally {
+      await c.close();
+    }
+  });
+
+  it("mcp_default_profile: full serves every tool to a connection with no profile", async () => {
+    const config = ctx.workspaces.get("ws")!.ws.config;
+    config.mcp_default_profile = "full";
+    try {
+      const c = await bareClient("bare-full");
+      try {
+        const { tools } = await c.listTools();
+        const { tools: all } = await client.listTools();
+        expect(tools.map((t) => t.name).sort()).toEqual(all.map((t) => t.name).sort());
+      } finally {
+        await c.close();
+      }
+    } finally {
+      config.mcp_default_profile = "core";
+    }
   });
 });
 
@@ -802,8 +878,9 @@ describe("pending mail rides every tool result (TE-0286)", () => {
 describe("start — hello, claim and brief in one reply (TE-0350)", () => {
   const mk = async (name: string) => {
     const c = new Client({ name, version: "0.0.1" });
+    // TE-0353: core hides claim/submit/review — start tests need full
     await c.connect(
-      new StreamableHTTPClientTransport(new URL(`${daemon.url}/mcp`), {
+      new StreamableHTTPClientTransport(new URL(`${daemon.url}/mcp?profile=full`), {
         requestInit: { headers: { authorization: `Bearer ${daemon.token}` } },
       }),
     );

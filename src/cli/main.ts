@@ -190,6 +190,7 @@ const USAGE_ALL = `te — every command
   discuss save <file> --title <t> [--project p] [--summary s] [--redact|--sensitive]
              save a chat as a discussion (JSONL → Markdown; secret-scanned)
   mcp        stdio MCP shim (auto-starts the daemon)
+             mcp --print-config <profile>   print the IDE mcpServers block for a profile
   agents-md  print the agent protocol snippet
   template   print the standard task-file template
   domains [suggest [--apply] | untagged]   list domains / keyword suggestions / untagged items

@@ -130,4 +130,17 @@ describe("shim proxy (MC-0004)", () => {
       await client.close();
     }
   });
+
+  it("te mcp --print-config coder prints the IDE config block with the coder profile (TE-0353)", async () => {
+    const { resolve } = await import("node:path");
+    const out = execFileSync("node", [resolve("dist/cli/main.js"), "mcp", "--print-config", "coder"], {
+      env: { ...(process.env as Record<string, string>), TEAMENGAGE_HOME: home },
+      encoding: "utf8",
+    });
+    const block = JSON.parse(out) as {
+      mcpServers: { teamengage: { command: string; args: string[] } };
+    };
+    expect(block.mcpServers.teamengage.command).toBe("te");
+    expect(block.mcpServers.teamengage.args).toEqual(["mcp", "--profile", "coder"]);
+  });
 });

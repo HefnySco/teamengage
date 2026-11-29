@@ -311,6 +311,12 @@ export const WorkspaceConfig = z
      * duration is not live; its claims become dead claims. Default 2h.
      */
     session_idle_after: z.string().default("2h"),
+    /**
+     * The tool profile a `?profile=`-less MCP connection serves (TE-0353):
+     * `core` — the lean start/read set plus `tools` — or `full`, which keeps
+     * the old every-tool behaviour. An explicit `?profile=` always wins.
+     */
+    mcp_default_profile: z.enum(["core", "full"]).default("core"),
     projects: z.record(z.string(), ProjectConfig).default({}),
     resources: z.record(z.string(), ResourceConfig).default({}),
     /**

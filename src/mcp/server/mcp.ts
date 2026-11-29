@@ -11,7 +11,7 @@ import type { DaemonCtx, WorkspaceRuntime } from "../../daemon/server/context.js
 import type { Session } from "../../core/model/session.js";
 import { WorkspaceOps } from "../../daemon/api/ops.js";
 import type { Message } from "../../daemon/store/mail.js";
-import { errText, CLIENT_PID_HEADER, type ToolResult } from "../format.js";
+import { errText, okText, CLIENT_PID_HEADER, type ToolResult } from "../format.js";
 import { repoSkillsDir } from "../../cli/commands/skills.js";
 import { SERVER_INFO } from "../server-info.js";
 
@@ -150,6 +150,25 @@ export const TOOL_PROFILES = {
     "flag_drop",
     "dispatch_block",
   ],
+  /**
+   * TE-0353: the default for a connection that names no profile — the tools
+   * each role needs to start and to read, plus `tools` (lists the profiles a
+   * reconnect may select). Declared last so a NOT_IN_PROFILE hint never
+   * points at it when a role profile would do.
+   */
+  core: [
+    "hello",
+    "start",
+    "next",
+    "brief",
+    "query",
+    "search",
+    "rules",
+    "actions",
+    "ask",
+    "mail",
+    "tools",
+  ],
 } as const;
 
 export type McpRole = keyof typeof TOOL_PROFILES;
@@ -170,6 +189,39 @@ export function profilesHaving(name: string): string[] {
   );
   out.push("full");
   return out;
+}
+
+/**
+ * The IDE config line that selects the first profile serving `name`
+ * (TE-0353): `profilesHaving` lists roles first, `full` last — the first
+ * entry is the narrowest working profile.
+ */
+export function profileConfigLine(name: string): string {
+  return `"args": ["mcp", "--profile", "${profilesHaving(name)[0]}"]`;
+}
+
+/** The `tools` tool reply — every profile and what it serves (TE-0353). */
+function profilesText(current?: McpRole): string {
+  const lines = (Object.keys(TOOL_PROFILES) as McpRole[]).map((p) => {
+    const mark = p === current ? " (this connection)" : "";
+    return `profile ${p} (${TOOL_PROFILES[p].length})${mark}: ${TOOL_PROFILES[p].join(", ")}`;
+  });
+  lines.push(`profile full${current === undefined ? " (this connection)" : ""}: every registered tool`);
+  lines.push(`widen: reconnect with "args": ["mcp", "--profile", "<name>"] — or /mcp?profile=<name>`);
+  return lines.join("\n");
+}
+
+/**
+ * The profile a `?profile=`-less connection serves (TE-0353): `full` only
+ * when every registered workspace sets `mcp_default_profile: full` — one
+ * workspace opting out must not slim another's connections; `core`
+ * otherwise (and with no workspace registered).
+ */
+function defaultProfile(ctx: DaemonCtx): "core" | "full" {
+  const all = [...ctx.workspaces.values()];
+  return all.length > 0 && all.every((w) => w.ws.config.mcp_default_profile === "full")
+    ? "full"
+    : "core";
 }
 
 function clientPidOf(req: FastifyRequest): number | undefined {
@@ -399,6 +451,17 @@ export function createMcpServer(
     return tool;
   }) as unknown as McpServer["registerTool"];
   deps.tools(server, binding, deps.ctx);
+  // TE-0353: `tools` lists the profiles a reconnect may select — a meta
+  // tool on the profiles themselves, registered here so the `core`
+  // profile's discovery path works on every connection that has it.
+  server.registerTool(
+    "tools",
+    {
+      description: "The tool profiles a connection may serve — widen at connect time.",
+      inputSchema: {},
+    },
+    () => okText(profilesText(binding.profile)),
+  );
   registerSkills(server);
   return { server, binding, hiddenTools };
 }
@@ -506,7 +569,7 @@ export function registerMcpRoutes(app: FastifyInstance, deps: McpDeps): void {
               id: rpc.id ?? null,
               result: errText(
                 "NOT_IN_PROFILE",
-                `tool '${name}' is not in profile '${entry.profile}' — profiles that have it: ${profilesHaving(name).join(", ")}`,
+                `tool '${name}' is not in profile '${entry.profile}' — profiles that have it: ${profilesHaving(name).join(", ")} — set one in the IDE's mcpServers config: ${profileConfigLine(name)}`,
               ),
             }),
           );
@@ -517,13 +580,16 @@ export function registerMcpRoutes(app: FastifyInstance, deps: McpDeps): void {
       if (!entry) {
         // new connection: only an initialize request may open a session
         const raw = (req.query as { profile?: unknown }).profile;
-        const wanted = typeof raw === "string" ? raw.toLowerCase() : undefined;
+        let wanted = typeof raw === "string" ? raw.toLowerCase() : undefined;
         if (wanted !== undefined && !isMcpProfile(wanted)) {
           return reply.code(400).type("application/json").send({
             error: `ERROR USAGE: unknown profile '${raw}' — have: ${MCP_PROFILE_NAMES.join(", ")}`,
           });
         }
-        const profile = wanted && wanted !== "full" ? (wanted as McpRole) : undefined;
+        // TE-0353: no ?profile= — the workspace's mcp_default_profile picks
+        // the set (core unless every workspace opts out to full).
+        wanted ??= defaultProfile(deps.ctx);
+        const profile = wanted !== "full" ? (wanted as McpRole) : undefined;
         const { server, binding, hiddenTools } = createMcpServer(deps, profile);
         binding.clientPid = clientPidOf(req);
         const transport = new StreamableHTTPServerTransport({

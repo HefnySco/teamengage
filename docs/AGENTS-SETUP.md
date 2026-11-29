@@ -45,22 +45,45 @@ If `te` is not on PATH, use the absolute path to the binary or
 
 ## Tool profiles
 
-An MCP connection serves one tool profile: `coder`, `reviewer`, `planner`,
-`ops` or `full`. With no profile the server sends `full` — every tool —
-so existing setups change nothing. The profile is chosen when the client
+An MCP connection serves one tool profile: `core`, `coder`, `reviewer`,
+`planner`, `ops` or `full`. The profile is chosen when the client
 connects and never changes inside the session (clients cache `tools/list`;
 `notifications/tools/list_changed` is not reliable across them).
 
+With no profile the server sends `core` — the small start/read set
+(`hello`, `start`, `next`, `brief`, `query`, `search`, `rules`,
+`actions`, `ask`, `mail`) plus `tools`, which lists the other profiles
+and how to select one. A workspace keeps the old every-tool default with
+`mcp_default_profile: full` in `.teamengage/workspace.yaml`.
+
+`te mcp --print-config <profile>` prints the `mcpServers` block for an
+IDE. One block per role:
+
+```jsonc
+// coder
+"mcpServers": { "teamengage": { "command": "te", "args": ["mcp", "--profile", "coder"] } }
+
+// reviewer
+"mcpServers": { "teamengage": { "command": "te", "args": ["mcp", "--profile", "reviewer"] } }
+
+// planner
+"mcpServers": { "teamengage": { "command": "te", "args": ["mcp", "--profile", "planner"] } }
+
+// ops
+"mcpServers": { "teamengage": { "command": "te", "args": ["mcp", "--profile", "ops"] } }
+```
+
 | Client | How to pick a profile |
 | --- | --- |
-| Claude Code (`.mcp.json`) | `"mcpServers": { "teamengage": { "command": "te", "args": ["mcp", "--profile", "coder"] } }` |
+| Claude Code (`.mcp.json`) | the `mcpServers` block above |
 | Devin (`.devin/config.json`) | same server entry, or `"env": { "TE_MCP_PROFILE": "coder" }` |
 | Direct streamable HTTP | `http://127.0.0.1:4747/mcp?profile=coder` |
 
-A call to a tool outside the profile returns `ERROR NOT_IN_PROFILE` and
-names the profiles that have it — connect again with that profile (or no
-profile for `full`) to use it. `hello` keeps its `role` argument: the
-role picks the pool `next` draws from; the profile picks the tool set.
+A call to a tool outside the profile returns `ERROR NOT_IN_PROFILE`,
+names the profiles that have it and shows the `args` line that selects
+one — connect again with that profile (or `full` for every tool) to use
+it. `hello` keeps its `role` argument: the role picks the pool `next`
+draws from; the profile picks the tool set.
 
 ## Instructions snippet
 

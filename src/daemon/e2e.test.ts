@@ -42,7 +42,8 @@ async function mcpClient(name: string): Promise<{
   transport: StreamableHTTPClientTransport;
 }> {
   const c = new Client({ name, version: "0.0.1" });
-  const tr = new StreamableHTTPClientTransport(new URL(`${daemon.url}/mcp`), {
+  // TE-0353: a bare connect serves `core` — these tests drive write tools
+  const tr = new StreamableHTTPClientTransport(new URL(`${daemon.url}/mcp?profile=full`), {
     requestInit: { headers: { authorization: `Bearer ${daemon.token}` } },
   });
   await c.connect(tr);

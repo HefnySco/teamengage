@@ -12,7 +12,7 @@ import type { JSONRPCRequest, Notification } from "@modelcontextprotocol/sdk/typ
 import { runningDaemon } from "../../daemon/server/server.js";
 import { CLIENT_PID_HEADER } from "../format.js";
 import { SERVER_INFO } from "../server-info.js";
-import { MCP_PROFILE_NAMES, isMcpProfile } from "../server/mcp.js";
+import { MCP_PROFILE_NAMES, isMcpProfile, type McpProfile } from "../server/mcp.js";
 
 /**
  * `teamengage mcp` — stdio MCP shim for IDEs that only spawn local commands
@@ -153,7 +153,9 @@ class Shim {
 /**
  * The tool profile this stdio session serves (TE-0315): `--profile <name>`
  * on `te mcp`, or `TE_MCP_PROFILE` in the environment — the value is passed
- * to the daemon as `?profile=` on the upstream /mcp URL.
+ * to the daemon as `?profile=` on the upstream /mcp URL. TE-0353: `full`
+ * stays explicit — a bare connect now serves the workspace's default
+ * (core), not every tool.
  */
 function profileOf(args: string[]): string | undefined {
   let raw = process.env.TE_MCP_PROFILE;
@@ -171,10 +173,49 @@ function profileOf(args: string[]): string | undefined {
   if (!isMcpProfile(p)) {
     throw new Error(`unknown profile '${raw}' — have: ${MCP_PROFILE_NAMES.join(", ")}`);
   }
-  return p === "full" ? undefined : p;
+  return p;
+}
+
+/**
+ * `te mcp --print-config <profile>` (TE-0353): the IDE `mcpServers` block
+ * with the profile set — paste-ready JSON, the same block
+ * docs/AGENTS-SETUP.md shows for each role.
+ */
+export function mcpConfigBlock(profile: McpProfile): string {
+  return JSON.stringify(
+    { mcpServers: { teamengage: { command: "te", args: ["mcp", "--profile", profile] } } },
+    null,
+    2,
+  );
+}
+
+/** The `--print-config` profile in the args, or undefined — validates like profileOf. */
+function printConfigOf(args: string[]): McpProfile | undefined {
+  let raw: string | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--print-config") {
+      raw = args[i + 1];
+      if (raw === undefined) {
+        throw new Error(`--print-config needs a profile — have: ${MCP_PROFILE_NAMES.join(", ")}`);
+      }
+    } else if (a.startsWith("--print-config=")) raw = a.slice("--print-config=".length);
+  }
+  if (raw === undefined) return undefined;
+  const p = raw.toLowerCase();
+  if (!isMcpProfile(p)) {
+    throw new Error(`unknown profile '${raw}' — have: ${MCP_PROFILE_NAMES.join(", ")}`);
+  }
+  return p;
 }
 
 export async function runShim(home?: string, args: string[] = process.argv.slice(2)): Promise<void> {
+  const print = printConfigOf(args);
+  if (print) {
+    // --print-config answers on stdout and exits — no daemon needed
+    process.stdout.write(`${mcpConfigBlock(print)}\n`);
+    return;
+  }
   const { port, token } = await ensureDaemon(home);
   const url = new URL(`http://127.0.0.1:${port}/mcp`);
   const profile = profileOf(args);

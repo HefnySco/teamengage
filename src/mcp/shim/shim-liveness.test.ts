@@ -48,6 +48,8 @@ async function spawnAgent(): Promise<Agent> {
     env: {
       ...(process.env as Record<string, string>),
       TEAMENGAGE_HOME: home,
+      // TE-0353: a bare connect serves `core` — these tests drive write tools
+      TE_MCP_PROFILE: "full",
       // the bundle sits outside src/, so the pack's relative candidates miss — point at it directly
       TE_PACK_PATH: join(repo, "src", "packs", "teamengage", "pack.yaml"),
     },

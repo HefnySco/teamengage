@@ -62,7 +62,7 @@ routes in `src/agent` + `src/daemon/api`, tools in `src/mcp/tools` +
 | `te attach` / `te detach` — item artifacts | daemon/api/api.test.ts › "attach copies the file, writes the line and logs; detach removes only the line" |
 | `te artifacts import` — attach loose .artifacts files | daemon/api/api.test.ts › "dry-run plans; --apply attaches and moves; reruns are no-ops" |
 | `te discuss save` — save a chat as a discussion | daemon/api/overlay.test.ts › "te discuss save reads a JSONL file and captures it as Markdown turns" |
-| `te mcp` — stdio MCP shim | mcp/shim/shim.test.ts › "the built stdio shim (as Devin / IDEs launch it" · mcp/shim/shim-liveness.test.ts › "IDE crash (SIGKILL, no goodbye" |
+| `te mcp` — stdio MCP shim · `--print-config <profile>` | mcp/shim/shim.test.ts › "the built stdio shim (as Devin / IDEs launch it" · "te mcp --print-config coder prints the IDE config block with the coder profile (TE-0353)" · mcp/shim/shim-liveness.test.ts › "IDE crash (SIGKILL, no goodbye" |
 | `te agents-md` — print the agent protocol snippet | test/e2e/run.ts › step 20-meta-cli (prints the protocol header, the live daemon's port and the hello/supersede steps) |
 | `te template` — print the task-file template | core/files/template.test.ts › "te template example uses the same renderer" |
 | `te domains` (list, suggest, untagged) / `te domain add\|rename\|rm` / `te tag` | daemon/api/overlay.test.ts › "describe, rename, merge (keywords unioned), delete — every item follows" · "suggestions come from keywords; apply only adds" · "tagging auto-adds to the vocabulary; filters work for board, next and query" |
@@ -245,6 +245,7 @@ Read tools:
 | `graph` | mcp/mcp.test.ts › "query + graph + propose work" |
 | `overview` | agent/http.test.ts › "overview?role= gives the role's pool, counts and top ids — compact, filtered like next" |
 | `rules` | agent/http.test.ts › "overview?role= gives the role's pool, counts and top ids — compact, filtered like next" (the /agent/rules call sits inside this test) |
+| `tools` — lists the tool profiles and how to select one | mcp/mcp.test.ts › "the tools reply names every profile and the config that selects one" |
 
 Write tools:
 
@@ -297,6 +298,7 @@ MCP server features:
 | resources — SKILL.md files per skill | mcp/mcp.test.ts › "resources/list serves SKILL.md plus supporting files per skills/<name" · "resources/read returns the SKILL.md text and supporting files" |
 | skills extension — `skills/list` · `skills/get` | mcp/mcp.test.ts › "skills/list returns frontmatter and a sha256 manifest per skill" · "skills/get returns one skill's entry by uri" |
 | initialize — instructions + capabilities | mcp/mcp.test.ts › "server instructions carry the protocol and authoring rules" · "initialize advertises the resources capability and the skills extension" |
+| tool profiles — `core` default, `?profile=`, NOT_IN_PROFILE + config line, `mcp_default_profile` | mcp/mcp.test.ts › "a connection with no profile lists the core tools only" · "a tool outside the profile answers NOT_IN_PROFILE with the selecting config line" · "mcp_default_profile: full serves every tool to a connection with no profile" · mcp/budget.test.ts › "the default (no-profile) core tools/list stays under 6,000 chars (TE-0353)" |
 | stdio shim (`te mcp`) — daemon auto-start, liveness | mcp/shim/shim.test.ts › "runningDaemon reports the live instance so two shims start only one daemon" · mcp/shim/shim-liveness.test.ts › "a second live window of the same agent cannot take the first window's claim" |
 
 ## web — UI views (web/*.js, hash routes)
