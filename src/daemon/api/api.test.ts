@@ -3702,3 +3702,61 @@ describe("mail — the human tells a running agent, the agent acks (TE-0285)", (
     expect((await acall("POST", `/ack/${m2.id}`, t2, { reply: "done" })).status).toBe(200);
   });
 });
+
+describe("touch_overlap: hold — a ready item on paths an in-flight claim holds (TE-0344)", () => {
+  it("next holds it, an agent claim is refused with the holder id, the human claim passes, and it frees when the holder leaves in progress", async () => {
+    // a second workspace with the setting — the shared fixture keeps warn
+    const root = join(home, "ws-hold");
+    const plansH = join(root, ".teamengage");
+    mkdirSync(join(plansH, "items", "WS"), { recursive: true });
+    writeFileSync(
+      join(plansH, "workspace.yaml"),
+      "name: ws-hold\nprefix: WS\ntouch_overlap: hold\nresources:\n  self: { kind: git, path: . }\n",
+    );
+    writeFileSync(
+      join(plansH, "items", "WS", "WS-0001.md"),
+      item("WS-0001", "ready", "", "**Touches:** self: src/a.ts\n"),
+    );
+    writeFileSync(
+      join(plansH, "items", "WS", "WS-0002.md"),
+      item("WS-0002", "ready", "", "**Touches:** self: src/a.ts\n"),
+    );
+    writeFileSync(
+      join(plansH, "items", "WS", "WS-0003.md"),
+      item("WS-0003", "ready", "", "**Touches:** self: src/b.ts\n"),
+    );
+    execFileSync("git", ["init", "-b", "main"], { cwd: plansH });
+    execFileSync("git", ["config", "user.email", "t@t"], { cwd: plansH });
+    execFileSync("git", ["config", "user.name", "t"], { cwd: plansH });
+    execFileSync("git", ["add", "-A"], { cwd: plansH });
+    execFileSync("git", ["commit", "-m", "init"], { cwd: plansH });
+    const wsH = resolveWorkspace(root, { home });
+    const storeH = new PlansStore(wsH, "test");
+    await storeH.init();
+    const opsH = new WorkspaceOps({ ws: wsH, store: storeH }, ctx.sessions, undefined, home);
+
+    const holder = ctx.sessions.hello("holder");
+    const asker = ctx.sessions.hello("asker");
+    // before any claim both items are offered — the warning is the only effect
+    expect((await opsH.next(50)).map((i) => i.meta.id)).toContain("WS-0002");
+    await opsH.claim("WS-0001", holder);
+
+    // WS-0002 sits on the same paths — next holds it; WS-0003's paths are free
+    const ids = (await opsH.next(50)).map((i) => i.meta.id);
+    expect(ids).not.toContain("WS-0002");
+    expect(ids).toContain("WS-0003");
+    // an agent claim of the held item is refused and names the holder
+    await expect(opsH.claim("WS-0002", asker)).rejects.toThrow(/WS-0001/);
+    await expect(opsH.claim("WS-0002", asker)).rejects.toThrow(/holder@test/);
+    // the human may still claim it
+    await opsH.humanClaim("WS-0002");
+    await opsH.release("WS-0002", "human");
+
+    // the hold stands while the in-flight claim lives
+    expect((await opsH.next(50)).map((i) => i.meta.id)).not.toContain("WS-0002");
+    // the holder submits → WS-0001 leaves in progress and WS-0002 frees
+    await opsH.submit("WS-0001", holder, { what: "task done", how: "ran the steps" });
+    expect((await opsH.next(50)).map((i) => i.meta.id)).toContain("WS-0002");
+    await expect(opsH.claim("WS-0002", asker)).resolves.toBeDefined();
+  });
+});

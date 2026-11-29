@@ -924,3 +924,92 @@ describe("promptFor names start as the one setup call (TE-0350)", () => {
     expect(p).not.toContain("claim <id>");
   });
 });
+
+describe("touch_overlap hold — paths held by an in-flight claim (TE-0344)", () => {
+  const makeAdmission = (overrides: Partial<AdmissionContext> = {}): AdmissionContext => ({
+    machine: "box",
+    now: Date.now(),
+    maxAttempts: 5,
+    fixRounds: 3,
+    fixes: new Map(),
+    coderNames: ["devin"],
+    mintedSessions: new Set(["devin@box#aaaa"]),
+    isLive: () => false,
+    takeoverGraceMs: 15 * 60_000,
+    ...overrides,
+  });
+
+  it("refuses a work pick on a ready item whose paths a claimed in-flight item holds — the reason names the holding item", () => {
+    const ctx = makeAdmission();
+    const held = makeItem("WS-0001", "ready", {
+      touch_held_by: { id: "WS-0007", paths: ["self: src/a.ts"] },
+    });
+    const a = admit(held, "work", ctx);
+    expect(a.ok).toBe(false);
+    expect(a.reasons.join(" ")).toContain("touch_overlap hold");
+    expect(a.reasons.join(" ")).toContain("WS-0007");
+    expect(a.reasons.join(" ")).toContain("src/a.ts");
+    // the holder leaves in progress → the same item admits again
+    expect(admit(makeItem("WS-0001", "ready"), "work", ctx).ok).toBe(true);
+  });
+
+  it("other modes are not refused — only a fresh work pick grabs new paths", () => {
+    const ctx = makeAdmission();
+    const held = (status: string, extra: Partial<RunItem> = {}) =>
+      makeItem("WS-0001", status, {
+        touch_held_by: { id: "WS-0007", paths: ["self: src/a.ts"] },
+        ...extra,
+      });
+    // fix on an in_review item whose review carries a note stays admitted
+    expect(
+      admit(
+        held("in_review", { ai_review: { verdict: "issues", note: "x.ts:1" } }),
+        "fix",
+        ctx,
+      ).ok,
+    ).toBe(true);
+    // a review pick is not the work pool
+    expect(
+      admit(
+        held("in_review", { ai_review: { verdict: "ok" } }),
+        "review",
+        { ...ctx, reviewerModels: [undefined] },
+      ).ok,
+    ).toBe(true);
+  });
+
+  it("pickNext skips the held item and takes the next clean one", () => {
+    const ctx = makeAdmission();
+    const items = [
+      makeItem("WS-0001", "ready", {
+        touch_held_by: { id: "WS-0007", paths: ["self: src/a.ts"] },
+      }),
+      makeItem("WS-0002", "ready"),
+    ];
+    const pick = pickNext(
+      makeConfig(),
+      makeState(),
+      items,
+      ["WS-0001", "WS-0002"],
+      "box",
+      Infinity,
+      "devin",
+      undefined,
+      ctx,
+    );
+    expect(pick).toEqual({ id: "WS-0002", mode: "work", reasons: expect.any(Array) });
+    const candidates = listDispatchCandidates(
+      makeConfig(),
+      makeState(),
+      items,
+      ["WS-0001", "WS-0002"],
+      "box",
+      "devin",
+      undefined,
+      ctx,
+    );
+    const refused = candidates.find((c) => c.id === "WS-0001");
+    expect(refused?.admission?.ok).toBe(false);
+    expect(refused?.admission?.reasons.join(" ")).toContain("WS-0007");
+  });
+});

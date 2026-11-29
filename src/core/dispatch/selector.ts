@@ -22,6 +22,9 @@ export interface RunItem {
   dispatch_push?: { at: string; by?: string };
   /** agent flag_drop waiting on the human (TE-0246) — work/fix picks refuse */
   drop_request?: { by: string; reason?: string; at: string };
+  /** TE-0344 touch_overlap: hold — set by the daemon when the item's
+   *  Touches overlap a claimed in-flight item's; names the holding item */
+  touch_held_by?: { id: string; paths: string[] };
   /** structured findings the latest issues review carries (TE-0208 fix check) */
   findings?: number;
   claim?: {
@@ -180,6 +183,11 @@ export function admit(item: RunItem, mode: Mode, ctx: AdmissionContext): Admissi
     case "work": {
       if (item.status !== "ready") failed.push(`status ${item.status}, expected ready`);
       else if (item.claim) failed.push(`claimed by ${item.claim.holder}`);
+      // TE-0344 touch_overlap: hold — the reason names the item holding the paths
+      else if (item.touch_held_by)
+        failed.push(
+          `touch_overlap hold: ${item.touch_held_by.paths.join(", ")} held by ${item.touch_held_by.id}`,
+        );
       else if (item.dispatch_push) passed.push("ready and unclaimed · dispatch_push");
       else passed.push("ready and unclaimed");
       break;

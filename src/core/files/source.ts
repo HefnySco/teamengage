@@ -1,5 +1,5 @@
 import { readdir, readFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import YAML from "yaml";
 
@@ -529,6 +529,25 @@ export async function resolveSource(
   if (existsSync(root)) await walk(root);
   const isSimple = (h: ResolvedSource) => SIMPLE_SUFFIX.test(h.path);
   return hits.find((h) => isSimple(h) === Boolean(opts.simple)) ?? (opts.simple ? undefined : hits[0]);
+}
+
+/**
+ * The sync sibling of resolveSource's first step — the recorded path
+ * only. A file that moved shows nothing; callers that need the
+ * moved-file walk use the async resolveSource (TE-0344).
+ */
+export function resolveSourceSync(
+  root: string,
+  id: string,
+  recorded: string | undefined,
+): ResolvedSource | undefined {
+  if (!recorded) return undefined;
+  const abs = join(root, recorded);
+  if (!existsSync(abs)) return undefined;
+  const text = readFileSync(abs, "utf8");
+  const tag = readTeTag(text);
+  if (tag !== undefined && tag !== id) return undefined;
+  return { path: recorded, text, moved: false };
 }
 
 /** `*` (no `/`), `**` (any depth) and `?` glob → anchored RegExp. */

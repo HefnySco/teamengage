@@ -5,7 +5,7 @@ import { readFileSync, statSync, existsSync, readdirSync, mkdirSync, writeFileSy
 import { gzipSync } from "node:zlib";
 import { homedir } from "node:os";
 import { join, resolve, sep, isAbsolute, relative } from "node:path";
-import { resolveSource, stripFrontmatter, sectionBody } from "../../core/files/source.js";
+import { resolveSource, resolveSourceSync, stripFrontmatter, sectionBody } from "../../core/files/source.js";
 import { parseArtifacts, parseChecks } from "../../core/files/markdown.js";
 import { scanSecrets, redactSecrets } from "../../core/files/secrets.js";
 import { normalizeSpeakerLines, transcriptToMarkdown } from "../../core/files/transcript.js";
@@ -40,7 +40,7 @@ import {
   observedMaxAgeMs,
   type Freshness,
 } from "../../core/observed/observed.js";
-import { loadPack, observedSpec } from "../../core/pack/index.js";
+import { loadPack, observedSpec, phaseOf } from "../../core/pack/index.js";
 import { JobStore } from "../../core/ops/job.js";
 import { renderMermaid, type MermaidOpts } from "../../core/mermaid/mermaid.js";
 import { MAX_AI_BOUNCES, availableActions, type Actor } from "../../core/state/machine.js";
@@ -423,6 +423,9 @@ export class WorkspaceOps {
     const claimedTargets = [...this.index.claims.values()]
       .filter((c) => !c.conflicted)
       .flatMap((c) => c.targets);
+    // TE-0344 touch_overlap: hold — a ready item whose Touches overlap an
+    // in-flight claim's is held, not offered
+    const held = this.touchHeldIds();
     return this.index
       .readyItems()
       .filter((i) => i.meta.type !== "epic" && i.meta.type !== "idea" && i.meta.type !== "discussion") // plans and sources — agents claim tasks
@@ -430,6 +433,7 @@ export class WorkspaceOps {
       .filter(
         (i) => !targetsOverlap(i.meta.targets, claimedTargets, resourceRoots(this.wsr.ws)).overlap,
       )
+      .filter((i) => !held.has(i.meta.id))
       .filter((i) => !tier || !i.meta.tier || tierRank(i.meta.tier) <= tierRank(tier))
       .map((i, n) => ({ i, n, k: tier && i.meta.tier === tier ? 0 : 1 }))
       .sort((a, b) => a.k - b.k || a.n - b.n)
@@ -1621,6 +1625,87 @@ export class WorkspaceOps {
     return out;
   }
 
+  /**
+   * The item's Touches entries read synchronously — the recorded source
+   * path only (TE-0344). The next()/dispatch held filter runs per call,
+   * so it cannot await resolveSource's moved-file walk; the claim gate
+   * uses the full async touchesOf.
+   */
+  private touchesOfSync(it: IndexedItem): Touch[] {
+    let text = "";
+    if (this.wsr.ws.config.mode === "overlay") {
+      text = it.meta.source
+        ? (resolveSourceSync(this.wsr.ws.root, it.meta.id, it.meta.source)?.text ?? "")
+        : "";
+    } else {
+      try {
+        text = readFileSync(join(this.wsr.ws.plansDir, it.path), "utf8");
+      } catch {
+        text = "";
+      }
+    }
+    return parseTouches(text);
+  }
+
+  /**
+   * TE-0344 touch_overlap: hold — ready-id → the in-flight item whose
+   * claim holds its paths. "In flight" is the pack's in_progress phase
+   * (in_progress plus the awaiting flag), not a status literal; a claim
+   * on it locks the paths while it lives, live holder or not. Empty
+   * unless the workspace sets touch_overlap: hold.
+   */
+  touchHeldIds(): Map<string, { id: string; paths: string[] }> {
+    const held = new Map<string, { id: string; paths: string[] }>();
+    if (this.wsr.ws.config.touch_overlap !== "hold") return held;
+    const holders: { id: string; touches: Touch[] }[] = [];
+    for (const c of this.index.claims.values()) {
+      const it = this.index.items.get(c.item);
+      if (!it || phaseOf(PACK, it.meta.status) !== "in_progress") continue;
+      const touches = this.touchesOfSync(it);
+      if (touches.length) holders.push({ id: c.item, touches });
+    }
+    if (!holders.length) return held;
+    for (const i of this.index.readyItems()) {
+      if (i.meta.type === "epic" || i.meta.type === "idea" || i.meta.type === "discussion")
+        continue;
+      const mine = this.touchesOfSync(i);
+      if (!mine.length) continue;
+      for (const h of holders) {
+        const paths = touchesOverlap(mine, h.touches);
+        if (paths.length) {
+          held.set(i.meta.id, { id: h.id, paths });
+          break;
+        }
+      }
+    }
+    return held;
+  }
+
+  /**
+   * TE-0344 touch_overlap: hold — an agent claim on an item whose
+   * Touches overlap an in-flight claimed item's is refused with the
+   * holder id. Runs inside the store's serialized guard — the claim set
+   * it reads is the committed one. The human's humanClaim never runs it.
+   */
+  private async touchHoldGuard(it: IndexedItem): Promise<void> {
+    if (this.wsr.ws.config.touch_overlap !== "hold") return;
+    const mine = await this.touchesOf(it);
+    if (!mine.length) return;
+    for (const c of this.index.claims.values()) {
+      if (c.item === it.meta.id) continue;
+      const other = this.index.items.get(c.item);
+      if (!other || phaseOf(PACK, other.meta.status) !== "in_progress") continue;
+      const paths = touchesOverlap(mine, await this.touchesOf(other));
+      if (paths.length) {
+        throw new ClaimRefusedError(
+          `touch_overlap hold: ${c.item} is in progress — its claim by ${c.holder} on ${c.machine} holds ${paths.join(", ")} — frees when ${c.item} leaves in progress`,
+          c.holder,
+          c.machine,
+        ).withNext('query {status:"ready"}');
+      }
+    }
+  }
+
   /** All pairwise Touches overlaps among open leaf items — for the board chip. */
   async overlapMap(): Promise<Map<string, { id: string; paths: string[] }[]>> {
     const open = [...this.index.items.values()].filter(
@@ -1907,9 +1992,10 @@ export class WorkspaceOps {
       { type: "claim", claim },
       {
         depsDone: this.depsDone(it),
-        guard: () => {
+        guard: async () => {
           this.dispatchCapGuard(session);
           overlapCheck();
+          await this.touchHoldGuard(it);
         },
         holderAway: () => this.holderAway(this.item(id)),
         planHold: () => this.index.get(id)?.paused_by,

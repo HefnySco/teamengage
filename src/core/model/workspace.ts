@@ -239,6 +239,15 @@ export const WorkspaceConfig = z
      */
     peer_answer_after: z.string().default("30m"),
     /**
+     * TE-0344: what a Touches overlap between a ready item and a claimed
+     * item on a work phase does. `warn` (default): the overlap shows as a
+     * warning on brief/claim/board only. `hold`: next does not offer the
+     * item, the dispatch selector refuses it, and an agent claim of it is
+     * refused with the holder's id — the human's claim still works, and
+     * the item frees when the other item leaves in progress.
+     */
+    touch_overlap: z.enum(["warn", "hold"]).default("warn"),
+    /**
      * TE-0289: a normal message to a dispatched agent left undelivered this
      * long is delivered by stop+resume — the dispatcher stops the child and
      * restarts it on the role's resume_command with the message as the

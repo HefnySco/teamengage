@@ -43,6 +43,9 @@ const ALLOW: Record<string, Set<string>> = {
   // found_here roll-up still compares stored statuses — hard-coded,
   // should read pack.terminal (see docs/KERNEL.md)
   "src/core/index/history.ts": new Set(["done", "dropped"]),
+  // the touch_overlap setting's value names a refusal mode, not a status
+  // (TE-0344): warn | hold on whether a Touches overlap holds an item
+  "src/core/model/workspace.ts": new Set(["hold"]),
   // phaseStatus()/FLIGHT_PHASES name kernel phases; PlanState and
   // IdeaState are derived-state unions reusing the spellings; "done" in
   // the DFS visit marker is not a status

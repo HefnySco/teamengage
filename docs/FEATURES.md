@@ -139,7 +139,7 @@ routes in `src/agent` + `src/daemon/api`, tools in `src/mcp/tools` +
 | `archive` · `unarchive` | daemon/api/api.test.ts › "archived items leave items/next/inbox/graph, show on archived=true, and come back" |
 | `star` · `unstar` | daemon/api/api.test.ts › "starred items keep their place; colour flips; ?starred=true lists only them; unstar clears" |
 | `stop-auto-accept` | daemon/api/api.test.ts › "follow-ups land ready, ok reviews auto-accept after the delay; strict is unchanged" |
-| `rescope` | daemon/api/overlay.test.ts › "a draft's Touches is replaced and acceptance appended; anything but draft is refused" |
+| `rescope` — alias of `edit` (touches / add_acceptance) | daemon/api/overlay.test.ts › "a draft's Touches is replaced and acceptance appended; anything but draft is refused" |
 | `tier` | daemon/api/api.test.ts › "gates reviews by declared model and item tier; next hides what a model may not review" |
 | `delete` | daemon/api/overlay.test.ts › "removes tracking, untags the task file, ignores its path; refusals name the reason" |
 | `simple` | daemon/api/overlay.test.ts › "an agent writes the plain-English version: created, tagged, linked; replaced on a second call" |
@@ -195,6 +195,7 @@ routes in `src/agent` + `src/daemon/api`, tools in `src/mcp/tools` +
 | `GET /api/dispatch` · `POST /api/dispatch` | daemon/api/api.test.ts › "dispatch: status is open, on/off/max_issues/filter are human-only and validated (GL-0328, TE-0203)" · "dispatch forced levers: pause/block/unblock/reset work for the human, 403 for agents (TE-0209)" |
 | `GET /api/dispatch/log` | daemon/api/api.test.ts › "dispatch log tail: human-only, tails the newest run log, 404 on none (TE-0229)" |
 | `POST /api/dispatch/discover` | daemon/api/api.test.ts › "reattaches an orphan over a real /proc scan — session live, claim adopted, old token answers again" |
+| `touch_overlap: hold` workspace setting — a ready item on paths an in-flight claim holds leaves `next`, the dispatch selector refuses it naming the holder, an agent claim is refused with the holder id | daemon/api/api.test.ts › "next holds it, an agent claim is refused with the holder id, the human claim passes, and it frees when the holder leaves in progress" · core/dispatch/selector.test.ts › "refuses a work pick on a ready item whose paths a claimed in-flight item holds — the reason names the holding item" |
 
 ### ops routes (opsapi.ts)
 
@@ -233,12 +234,22 @@ routes in `src/agent` + `src/daemon/api`, tools in `src/mcp/tools` +
 
 ## mcp — MCP tools (src/mcp/tools) and ops tools (src/agent/ops-tools)
 
+TE-0352: tools/list shows 31 tools under a 16,000-char cap (budget.test.ts
+holds the number; `npm run mcp:meter` measures). Nine twin tools merged into
+one name each — the old names stay callable as hidden one-version aliases,
+are filtered out of tools/list, never disable under a profile, and their
+replies name the replacement: hello→`start`, next→`start {pick:true}`,
+claim→`start {item:"<id>"}`, withdraw→`release` (in_review picks the
+withdraw path), detach→`attach {remove:true}`, tell→`mail {action:"send"}`,
+ack→`mail {action:"ack"}`, rescope→`edit` (add_acceptance rides it),
+bounce→`review {verdict:"issues"}`.
+
 Read tools:
 
 | tool | test |
 |---|---|
-| `hello` | mcp/mcp.test.ts › "hello returns session + resume hint" |
-| `next` | mcp/mcp.test.ts › "next lists ready items with free targets only" |
+| `hello` — alias of `start` | mcp/mcp.test.ts › "hello returns session + resume hint" |
+| `next` — alias of `start {pick:true}` | mcp/mcp.test.ts › "next lists ready items with free targets only" |
 | `brief` | mcp/mcp.test.ts › "brief shows summary, target resolution, dep status" · daemon/api/brief-context.test.ts › "history rows for the item's Touches, newest first + total" |
 | `query` | mcp/mcp.test.ts › "query + graph + propose work" |
 | `search` | daemon/api/search.test.ts › "two words return the done items that hold both, with a snippet; open items excluded" |
@@ -246,26 +257,27 @@ Read tools:
 | `graph` | mcp/mcp.test.ts › "query + graph + propose work" |
 | `overview` | agent/http.test.ts › "overview?role= gives the role's pool, counts and top ids — compact, filtered like next" |
 | `rules` | agent/http.test.ts › "overview?role= gives the role's pool, counts and top ids — compact, filtered like next" (the /agent/rules call sits inside this test) |
-| `tools` — lists the tool profiles and how to select one | mcp/mcp.test.ts › "the tools reply names every profile and the config that selects one" |
+| `tools` — lists the tool profiles, the alias map and how to select one | mcp/mcp.test.ts › "the tools reply names every profile and the config that selects one" |
 
 Write tools:
 
 | tool | test |
 |---|---|
-| `claim` | daemon/effects/effects.test.ts › "claim creates a worktree on te/<id>-<holder> and records the path" · daemon/api/claim-race.test.ts › "two concurrent claims on overlapping targets: exactly one wins" |
+| `claim` — alias of `start {item:"<id>"}` | daemon/effects/effects.test.ts › "claim creates a worktree on te/<id>-<holder> and records the path" · daemon/api/claim-race.test.ts › "two concurrent claims on overlapping targets: exactly one wins" |
 | `start` — hello + claim + brief in one reply; `pick` takes the first id next hands the role; reviewer sessions do not claim | mcp/mcp.test.ts › "with an item id returns the session line, the claim paths and the brief — the item is in progress and held" · "a refused claim returns the session line and the claim refusal — no brief" · "pick takes the first item next returns for the role" · "a reviewer session does not claim — pick returns the brief with the submission evidence" · "a takeover puts the Handoff section first" · "a fix pickup puts the Review section first" · core/dispatch/selector.test.ts › "promptFor names start as the one setup call (TE-0350)" |
-| `release` | mcp/mcp.test.ts › "release returns the item to ready" |
-| `withdraw` | core/state/machine.test.ts › "another session is refused, as is a withdraw outside in_review" |
+| `release` — in_review pulls the submission back (the withdraw path) | mcp/mcp.test.ts › "release returns the item to ready" |
+| `withdraw` — alias of `release` | core/state/machine.test.ts › "another session is refused, as is a withdraw outside in_review" |
 | `log` | agent/http.test.ts › "full loop: hello → next → brief → claim → log → ask; errors map to HTTP codes" |
 | `note` | daemon/api/overlay.test.ts › "a multi-line note lands in the task file's ## Notes; History gets a short line" |
 | `simple` | daemon/api/overlay.test.ts › "an agent writes the plain-English version: created, tagged, linked; replaced on a second call" |
 | `supersede` — correct a wrong ## Evidence line | mcp/mcp.test.ts › "supersede appends a correction under ## Evidence and logs it — no claim needed (TE-0266)" |
-| `attach` · `detach` | daemon/api/api.test.ts › "attach copies the file, writes the line and logs; detach removes only the line" · daemon/api/overlay.test.ts › describe "attach in overlay mode" |
+| `attach` (`remove:true` drops the line) · `detach` — alias | daemon/api/api.test.ts › "attach copies the file, writes the line and logs; detach removes only the line" · daemon/api/overlay.test.ts › describe "attach in overlay mode" |
 | `ask` | agent/http.test.ts › "full loop: hello → next → brief → claim → log → ask; errors map to HTTP codes" · daemon/api/api.test.ts › "ask with context stores it apart from the question" |
+| `mail` — queued mail pickup; `action:"send"` relays the human's words (tell), `action:"ack"` answers · `tell`/`ack` — aliases | agent/http.test.ts › "a log call by a session with a queued message returns the block, marks it delivered via=reply, then stops" |
 | `answer_peer` | agent/http.test.ts › "a peer answers before the human: question stays with the holder, answer lands in brief" · "with no answer after peer_answer_after the item goes to waiting (fake clock)" |
 | `submit` | mcp/mcp.test.ts › "submit → human accept via REST completes lifecycle" · daemon/api/verify-gate.test.ts › "a check with no result refuses the submit and names the check" |
-| `review` | agent/http.test.ts › "AI peer review: a second session reviews a submission, issues sends broken work back, capped at 2 in a row" · daemon/api/api.test.ts › "a repeated identical verdict writes no second event; a differing verdict records as a correction" |
-| `bounce` | daemon/api/api.test.ts › "a bounce without ask_human refuses like a review issues; with it the verdict records" |
+| `review` (`verdict:"issues"` is the send-back) | agent/http.test.ts › "AI peer review: a second session reviews a submission, issues sends broken work back, capped at 2 in a row" · daemon/api/api.test.ts › "a repeated identical verdict writes no second event; a differing verdict records as a correction" |
+| `bounce` — alias of `review {verdict:"issues"}` | daemon/api/api.test.ts › "a bounce without ask_human refuses like a review issues; with it the verdict records" |
 | `handoff` | agent/http.test.ts › "tiers: hidden/refused below tier; a stuck holder hands off and a fresh session reads the note" |
 | `rescope` | daemon/api/overlay.test.ts › "a draft's Touches is replaced and acceptance appended; anything but draft is refused" |
 | `flag_drop` | daemon/api/api.test.ts › "flag → inbox → unflag keeps it; flag → drop drops it and clears the flag" |

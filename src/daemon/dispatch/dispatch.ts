@@ -814,6 +814,9 @@ export class Dispatcher {
     if (this.pendingClaim) onlineIds.add(this.pendingClaim);
     const tried = new Set<string>();
     const items: RunItem[] = [];
+    // TE-0344 touch_overlap: hold — ready-id → the in-flight claim holding
+    // its paths; empty unless the workspace sets the setting
+    const touchHeld = ops.touchHeldIds();
 
     for (const indexed of ops.index.items.values()) {
       if (indexed.meta.archived) continue;
@@ -855,6 +858,7 @@ export class Dispatcher {
         dispatch_push: indexed.meta.dispatch_push,
         drop_request: indexed.meta.drop_request,
         findings: indexed.meta.findings?.length,
+        touch_held_by: touchHeld.get(indexed.meta.id),
         claim: indexed.claim ? { ...indexed.claim, dead } : null,
         ai_review: indexed.meta.ai_review,
         submitted_model: indexed.meta.submitted_model,
