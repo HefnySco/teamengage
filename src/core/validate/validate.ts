@@ -89,6 +89,9 @@ export type FindingKind =
   // lessons_stale_after, and two live decisions marked conflicts_with
   | "stale_lesson"
   | "conflicting_decisions"
+  // lesson use (TE-0429): a lesson no brief showed inside
+  // lesson_unused_after — info, the fix is drop or app-bind
+  | "unused_lesson"
   // overlay mode (item-file tracking)
   | "untracked_task_file"
   | "missing_source"
@@ -135,6 +138,14 @@ export interface ValidateOpts {
   lessons?: { ref: string; at: number; text: string; path?: string }[];
   /** TE-0406: workspace lessons_stale_after as ms — absent disables the check */
   lessonsStaleAfterMs?: number;
+  /** TE-0429: use per lesson ref — `at` is the last shown ms; a ref with
+   *  no entry was never shown. A lesson whose last show (or, never shown,
+   *  its confirm date) is older than lessonUnusedAfterMs reports
+   *  unused_lesson as info */
+  lessonUse?: Map<string, { shown: number; at?: number }>;
+  /** TE-0429: workspace lesson_unused_after as ms — absent defaults to
+   *  60d, 0 disables the check */
+  lessonUnusedAfterMs?: number;
 }
 
 /** The text `te agents-md` prints for this machine's daemon — null while no
@@ -817,6 +828,28 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
         owner: "human",
         fix: `confirm ${l.ref} through a submit's lessons_used, or supersede it`,
         message: `lesson ${l.ref} '${l.text}' is ${Math.floor(age / 86_400_000)}d stale — confirm it or supersede it`,
+      });
+    }
+  }
+
+  // TE-0429: a lesson no brief showed inside lesson_unused_after — info,
+  // not a warning: it may still be right, only unseen. The fix is to
+  // drop it or bind it to an app (the same remedy the message names).
+  // A never-shown lesson counts from its confirm date; a shown one from
+  // its last show. This adds to stale_lesson, it does not replace it.
+  const lessonUnusedAfterMs = opts.lessonUnusedAfterMs ?? 60 * 86_400_000;
+  if (opts.lessons && lessonUnusedAfterMs > 0) {
+    for (const l of opts.lessons) {
+      const lastShown = opts.lessonUse?.get(l.ref)?.at;
+      const age = now - (lastShown ?? l.at);
+      if (!Number.isFinite(age) || age <= lessonUnusedAfterMs) continue;
+      f({
+        severity: "info",
+        kind: "unused_lesson",
+        path: l.path,
+        owner: "human",
+        fix: `drop ${l.ref} or bind it to an app`,
+        message: `lesson ${l.ref} '${l.text}' — no brief showed it in ${Math.floor(age / 86_400_000)}d — drop it or bind it to an app`,
       });
     }
   }

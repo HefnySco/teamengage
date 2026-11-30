@@ -40,6 +40,12 @@ import {
   observedMaxAgeMs,
   type Freshness,
 } from "../../core/observed/observed.js";
+import {
+  LessonShownStore,
+  lessonRefsShown,
+  lessonShownKey,
+  lessonShownRef,
+} from "../../core/observed/lesson_shown.js";
 import { loadPack, observedSpec, phaseOf, type Pack } from "../../core/pack/index.js";
 import { KERNEL_PHASES } from "../../core/pack/schema.js";
 import {
@@ -1269,6 +1275,79 @@ export class WorkspaceOps {
     }
   }
 
+  /**
+   * The workspace's lesson_unused_after as ms (TE-0429) — the config key
+   * rides the .passthrough() schema: 0 (or a 0-length duration) disables
+   * the unused_lesson finding, an absent key defaults to 60d.
+   */
+  private lessonUnusedAfterMs(): number {
+    const raw = (this.wsr.ws.config as Record<string, unknown>).lesson_unused_after;
+    if (raw === 0 || raw === "0") return 0;
+    try {
+      const ms = parseDuration(String(raw ?? "60d"));
+      return ms > 0 ? ms : 0;
+    } catch {
+      return 60 * 86_400_000;
+    }
+  }
+
+  /** The machine-local lesson-shown counters (TE-0429). */
+  private lessonShownStore(): LessonShownStore {
+    return new LessonShownStore({
+      workspace: this.wsr.ws.name,
+      home: this.home,
+      clock: this.clock,
+    });
+  }
+
+  /**
+   * Count the lessons a brief reply showed to a session (TE-0429):
+   * `entries` is the brief's ranked context_lessons, `replyText` what the
+   * session received — only the lines that printed count, and a session
+   * counts each lesson once. A bad write must never break a brief.
+   */
+  noteLessonsShown(
+    entries: { ref: string; line: string }[] | undefined,
+    replyText: string,
+    session: string | undefined,
+    item: string,
+  ): void {
+    if (!session || !entries?.length) return;
+    try {
+      const store = this.lessonShownStore();
+      for (const ref of lessonRefsShown(entries, replyText)) {
+        store.record(lessonShownKey(ref), session, item);
+      }
+    } catch {
+      /* a counter write never breaks a brief */
+    }
+  }
+
+  /**
+   * Every live lesson's `#domain:n` ref with its confirm date and text —
+   * the same rows the stale_lesson and unused_lesson findings and the
+   * te metrics lessons table read (TE-0429).
+   */
+  private async liveLessons(): Promise<{ ref: string; at: number; text: string; path: string }[]> {
+    const lessons: { ref: string; at: number; text: string; path: string }[] = [];
+    for (const f of await readdir(join(this.wsr.ws.plansDir, "lessons")).catch(() => [] as string[])) {
+      if (!f.endsWith(".md")) continue;
+      const domain = f.slice(0, -3);
+      for (const { n, rec } of await liveLessonEntries(this.wsr.ws.plansDir, domain)) {
+        const at = Date.parse(rec.at);
+        if (!Number.isFinite(at)) continue;
+        const body = liveBody(rec).replace(/^-\s+/, "");
+        lessons.push({
+          ref: `#${domain}:${n}`,
+          at,
+          text: (body.includes(" — ") ? body.slice(body.lastIndexOf(" — ") + 3) : body).slice(0, 120),
+          path: join("lessons", f),
+        });
+      }
+    }
+    return lessons;
+  }
+
   async brief(id: string) {
     const it = this.item(id);
     const source = await this.source(it);
@@ -1618,7 +1697,7 @@ export class WorkspaceOps {
     // a lesson that ranks on age alone is noise for this item
     const context_lessons = rankContext(ctx_item, lesson_candidates)
       .filter((r) => r.reason !== "recent")
-      .map((r) => ({ line: r.candidate.line, reason: r.reason }));
+      .map((r) => ({ ref: lessonShownRef(r.candidate.id), line: r.candidate.line, reason: r.reason }));
     const done_items = [...this.index.items.values()].filter(
       (d) => d.meta.id !== it.meta.id && d.meta.status === DONE_STATUS,
     );
@@ -2680,24 +2759,21 @@ export class WorkspaceOps {
       .then((t) => t.trim())
       .catch(() => null);
     // TE-0406: a live lesson older than lessons_stale_after is stale — the
-    // finding names the confirm (lessons_used on a submit) or supersede fix
+    // finding names the confirm (lessons_used on a submit) or supersede fix.
+    // TE-0429: a lesson no brief showed inside lesson_unused_after reports
+    // unused_lesson — the use map comes from the machine-local counters
     const lessonsStaleAfterMs = this.lessonsStaleAfterMs();
-    const lessons: { ref: string; at: number; text: string; path: string }[] = [];
-    if (lessonsStaleAfterMs !== undefined) {
-      for (const f of await readdir(join(this.wsr.ws.plansDir, "lessons")).catch(() => [] as string[])) {
-        if (!f.endsWith(".md")) continue;
-        const domain = f.slice(0, -3);
-        for (const { n, rec } of await liveLessonEntries(this.wsr.ws.plansDir, domain)) {
-          const at = Date.parse(rec.at);
-          if (!Number.isFinite(at)) continue;
-          const body = liveBody(rec).replace(/^-\s+/, "");
-          lessons.push({
-            ref: `#${domain}:${n}`,
-            at,
-            text: (body.includes(" — ") ? body.slice(body.lastIndexOf(" — ") + 3) : body).slice(0, 120),
-            path: join("lessons", f),
-          });
-        }
+    const lessonUnusedAfterMs = this.lessonUnusedAfterMs();
+    const lessons =
+      lessonsStaleAfterMs !== undefined || lessonUnusedAfterMs > 0 ? await this.liveLessons() : [];
+    const lessonUse = new Map<string, { shown: number; at?: number }>();
+    if (lessonUnusedAfterMs > 0) {
+      for (const [key, obs] of this.lessonShownStore().list()) {
+        const at = Date.parse(obs.observed_at);
+        lessonUse.set(lessonShownRef(key), {
+          shown: obs.value.shown,
+          ...(Number.isFinite(at) ? { at } : {}),
+        });
       }
     }
     return [
@@ -2708,7 +2784,12 @@ export class WorkspaceOps {
         contextDir: join(this.wsr.ws.root, "repos"),
         reviewModels: this.wsr.ws.config.review_models,
         plansRepoRoot,
-        ...(lessonsStaleAfterMs !== undefined ? { lessons, lessonsStaleAfterMs } : {}),
+        // TE-0429: lessons serves the stale and the unused checks alike
+        lessons,
+        ...(lessonsStaleAfterMs !== undefined ? { lessonsStaleAfterMs } : {}),
+        // ops resolves the knob itself — 0 reaches validate as off
+        lessonUse,
+        lessonUnusedAfterMs,
       }),
       ...dead,
       ...ops,
@@ -4094,6 +4175,7 @@ export class WorkspaceOps {
   async metrics(plan?: string, since?: string) {
     const { readAllEvents } = await import("../../core/events/log.js");
     const { deriveMetrics, rollUp, agentKind, deriveReviewers, deriveLessonNudges, deriveProtocol, deriveAdviceTrust } = await import("../../core/metrics/metrics.js");
+    const { deriveLessonUse } = await import("../../core/metrics/lesson_use.js");
     const r = await readAllEvents(join(this.wsr.ws.plansDir, "events"));
     let sinceMs: number | undefined;
     if (since !== undefined) {
@@ -4117,6 +4199,14 @@ export class WorkspaceOps {
     // TE-0404: the candidate lifecycle — every recorded lesson, how many
     // the human accepted, how many dropped
     const lessons = await lessonCandidateCounts(this.wsr.ws.plansDir);
+    // TE-0429: per-lesson use — the machine-local shown counters joined
+    // with the items' bounce stats; a file scan like `lessons`, it stays
+    // unwindowed too
+    const lesson_use = deriveLessonUse(
+      (await this.liveLessons()).map((l) => l.ref),
+      this.lessonShownStore().list(),
+      stats,
+    );
     // TE-0358: the protocol's own bill — calls, chars and ≈tokens per item,
     // rolled up by session role and agent kind
     const protocol = deriveProtocol(events, this.wsr.ws.config.agent_kinds);
@@ -4232,6 +4322,7 @@ export class WorkspaceOps {
       protocol: protocolJson(),
       lessons_after_hard,
       lessons,
+      lesson_use,
       warnings: r.warnings,
       ...window,
     };

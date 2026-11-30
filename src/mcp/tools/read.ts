@@ -782,22 +782,28 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
           }
         }
         const { sections, lines } = await briefReply(ops, ctx, b, more);
+        const sessionId = binding.session?.id;
+        // TE-0429: count the lessons the reply actually printed — once
+        // per session, so a repeat brief of the same lines does not recount
+        const note = (text: string) => {
+          ops.noteLessonsShown(b.context_lessons, text, sessionId, it.meta.id);
+          return okText(text);
+        };
         // a more= call fetches one folded slice — not a re-read; no diff,
         // and it does not count as the session's last send
-        if (more) return okText(lines.join("\n"));
-        const sessionId = binding.session?.id;
+        if (more) return note(lines.join("\n"));
         const digests = new Map(sections.map((s) => [s.name, s.digest]));
         // TE-0356: full:true always resends; the first send of a session too
         const prev = sessionId && !full ? ctx.sessions.briefSent(sessionId, it.meta.id) : undefined;
         ctx.sessions.recordBriefSend(sessionId, it.meta.id, it.meta.version, digests);
-        if (!prev) return okText(lines.join("\n"));
+        if (!prev) return note(lines.join("\n"));
         // a repeat read — re-send only the sections that changed. The item
         // line carries the version, so a version bump alone is a change.
         const changed = sections.filter(
           (s) => s.name !== "header" && prev.digests.get(s.name) !== s.digest,
         );
         if (prev.version === it.meta.version && !changed.length) {
-          return okText(`${it.meta.id} unchanged since v${it.meta.version} — brief full:true resends all`);
+          return note(`${it.meta.id} unchanged since v${it.meta.version} — brief full:true resends all`);
         }
         const out = [
           `${it.meta.id} ${it.meta.status} "${it.meta.title}" v${it.meta.version} — changed since your last brief (brief full:true for all)`,
@@ -806,7 +812,7 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
           if (s.heading) out.push(s.heading);
           out.push(...(s.diffLines ?? s.lines));
         }
-        return okText(out.join("\n"));
+        return note(out.join("\n"));
       } catch (e) {
         return errFrom(e);
       }

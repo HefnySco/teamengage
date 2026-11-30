@@ -98,6 +98,15 @@ interface MetricsResponse {
   totals: Rollup;
   lessons_after_hard?: { hard_submits: number; lessons_left: number };
   lessons?: { harvested: number; accepted: number; dropped: number };
+  /** TE-0429: one row per live lesson — shown count, last shown, the
+   *  bounce rate of the items the showing briefs were for */
+  lesson_use?: {
+    ref: string;
+    shown: number;
+    last_shown?: string;
+    items: number;
+    bounce_rate?: number;
+  }[];
   agents?: Group[];
   tiers?: Group[];
   models?: Group[];
@@ -253,6 +262,23 @@ export async function metricsCmd(args: string[], home?: string): Promise<number>
     );
   }
   process.stdout.write("\n");
+  // TE-0429: per-lesson use — shown count, last shown, bounce rate of the
+  // items the showing briefs were for (unused lessons sort first)
+  const lessonUse = data.lesson_use ?? [];
+  if (lessonUse.length) {
+    process.stdout.write("lessons\n");
+    table(
+      ["lesson", "shown", "last shown", "items", "bounce%"],
+      lessonUse.map((r) => [
+        r.ref,
+        String(r.shown),
+        r.last_shown ?? "-",
+        String(r.items),
+        pct(r.bounce_rate),
+      ]),
+    );
+    process.stdout.write("\n");
+  }
   const agents = data.agents ?? [];
   if (agents.length) {
     process.stdout.write("agents\n");
