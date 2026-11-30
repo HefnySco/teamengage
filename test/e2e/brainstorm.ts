@@ -1,0 +1,191 @@
+#!/usr/bin/env node
+/**
+ * test/e2e/brainstorm.ts — the K10 third-pack e2e (TE-0400).
+ *
+ * A fixture workspace whose `packs:` names only `brainstorm` boots its own
+ * daemon on the pack (TE_PACK_PATH picks the module pack) and drives one
+ * spark through the lifecycle on the pack's own vocabulary — sparked →
+ * floated → weighing → on_the_table → kept — with no kernel code added.
+ * run.ts spawns this file as a step; standalone:
+ *   TEAMENGAGE_HOME=$(mktemp -d)/bs node --experimental-strip-types test/e2e/brainstorm.ts
+ */
+
+import { existsSync as _existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  Agent,
+  fail as _fail,
+  guardHome,
+  REPO_ROOT,
+  startDaemon,
+  te,
+} from "./harness.ts";
+
+// the module pack is brainstorm for everything this file spawns — the
+// daemon via startDaemon's env spread, the `te` CLI the same way
+process.env.TE_PACK_PATH = join(REPO_ROOT, "src", "packs", "brainstorm", "pack.yaml");
+
+const home = guardHome();
+const teDir = join(home, ".teamengage");
+const ws = join(home, "ws");
+
+const out = (s: string) => process.stdout.write(`[bs] ${s}\n`);
+
+function expect(cond: unknown, why: string): void {
+  if (!cond) throw new Error(why);
+}
+
+async function main(): Promise<number> {
+  // ---- the fixture workspace: one workspace.yaml names the pack ----
+  mkdirSync(join(ws, ".teamengage"), { recursive: true });
+  mkdirSync(teDir, { recursive: true });
+  writeFileSync(
+    join(ws, ".teamengage", "workspace.yaml"),
+    [
+      "name: bs_ws",
+      "prefix: BS",
+      "packs: [brainstorm]",
+      "# keep the timed sweeps still — the run must not depend on a timer",
+      'auto_accept_after: "9999h"',
+      'auto_release_after: "0"',
+      'peer_answer_after: "9999h"',
+      "",
+    ].join("\n"),
+  );
+  writeFileSync(join(teDir, "machine.yaml"), "name: bs-e2e\n");
+  writeFileSync(join(teDir, "workspaces.yaml"), `workspaces:\n  bs_ws:\n    root: ${ws}\n`);
+
+  const daemon = await startDaemon(home);
+  try {
+    // ---- sessions ----
+    const h1 = await Agent.hello(daemon.url, {
+      agent: "bs-coder",
+      tier: "standard",
+      model: "bs-coder-model",
+    });
+    const coder = h1.agent;
+    out(`hello → ${h1.text.split("\n")[1]}`);
+
+    // ---- propose a spark: it lands at `sparked`, the pack's draft ----
+    const p = await coder.call("propose", undefined, {
+      items: [
+        {
+          type: "spark",
+          title: "Weigh a fake idea",
+          summary: "An invented spark for the third-pack e2e — no real system.",
+          acceptance: ["the spark lands kept"],
+          domains: ["weigh"],
+          tier: "standard",
+          touches: ["bs_app: src/**"],
+        },
+      ],
+    });
+    expect(p.status === 200, `propose refused (HTTP ${p.status}): ${p.text}`);
+    const id = /^proposed (BS-\d+)/m.exec(p.text)?.[1];
+    expect(id, `propose returned no id: ${p.text}`);
+    out(`propose → ${p.text.trim()}`);
+
+    // ---- the CLI speaks the pack's words ----
+    const ls1 = te(home, ["ls", "--ws", "bs_ws"]);
+    expect(ls1.code === 0, `te ls exited ${ls1.code}: ${ls1.out}`);
+    expect(ls1.out.includes(`${id} sparked`), `te ls misses 'sparked': ${ls1.out}`);
+    out(`te ls → ${ls1.out.trim()}`);
+
+    const ap = te(home, ["approve", id!, "--ws", "bs_ws"]);
+    expect(ap.code === 0, `te approve exited ${ap.code}: ${ap.out}`);
+    expect(ap.out.includes(`${id} → floated`), `approve output: ${ap.out}`);
+    out(`te approve → ${ap.out.trim()}`);
+
+    // ---- the work loop: floated → weighing → on_the_table ----
+    const c = await coder.call("claim", id);
+    expect(c.status === 200, `claim refused (HTTP ${c.status}): ${c.text}`);
+    out(`claim → ${c.text.split("\n")[0]}`);
+
+    const l = await coder.call("log", id, { note: "weighing the fake idea" });
+    expect(l.status === 200, `log refused (HTTP ${l.status}): ${l.text}`);
+    out(`log → ${l.text.trim()}`);
+
+    const s = await coder.call("submit", id, {
+      summary: "the spark was weighed — the third-pack e2e ran the loop",
+      tests: "e2e asserts",
+    });
+    expect(s.status === 200, `submit refused (HTTP ${s.status}): ${s.text}`);
+    expect(s.text.includes("on_the_table"), `submit output: ${s.text}`);
+    out(`submit → ${s.text.split("\n")[0]}`);
+
+    // ---- a peer's verdict, then the human accepts → kept ----
+    const h2 = await Agent.hello(daemon.url, {
+      agent: "bs-rev",
+      role: "reviewer",
+      model: "bs-rev-model",
+    });
+    const rv = await h2.agent.call("review", id, {
+      verdict: "ok",
+      summary: "The third-pack e2e loop works — keep it.",
+    });
+    expect(rv.status === 200, `review refused (HTTP ${rv.status}): ${rv.text}`);
+    out(`review → ${rv.text.trim()}`);
+
+    const ac = te(home, ["accept", id!, "--ws", "bs_ws"]);
+    expect(ac.code === 0, `te accept exited ${ac.code}: ${ac.out}`);
+    expect(ac.out.includes(`${id} → kept`), `accept output: ${ac.out}`);
+    out(`te accept → ${ac.out.trim()}`);
+
+    // ---- the surfaces carry the pack's types, statuses and labels ----
+    const ls2 = te(home, ["ls", "--ws", "bs_ws"]);
+    expect(ls2.out.includes(`${id} kept`), `te ls misses 'kept': ${ls2.out}`);
+    out(`te ls → ${ls2.out.trim()}`);
+
+    // `te glossary [word]` takes its first non-flag arg as the word — a
+    // `--ws bs_ws` pair would feed 'bs_ws' as the word, so the one-workspace
+    // default carries the call instead (gap filed: the word eats --ws's value)
+    const gl = te(home, ["glossary"]);
+    expect(gl.code === 0, `te glossary exited ${gl.code}: ${gl.out}`);
+    for (const w of ["spark", "floated", "weighing", "on_the_table", "kept", "killed", "forum", "became"])
+      expect(gl.out.includes(w), `te glossary misses '${w}': ${gl.out}`);
+    out("te glossary → the pack's words print");
+
+    const tok = JSON.parse(readFileSync(join(teDir, "daemon.json"), "utf8")).token as string;
+    const pk = (await (
+      await fetch(`${daemon.url}/api/pack?ws=bs_ws&token=${tok}`)
+    ).json()) as {
+      primary?: string;
+      packs?: Record<
+        string,
+        { types?: { id: string }[]; statuses?: { id: string; display?: { label?: string } }[] }
+      >;
+    };
+    expect(pk.primary === "brainstorm", `/api/pack primary: ${pk.primary}`);
+    const bp = pk.packs?.brainstorm;
+    expect(bp, "/api/pack misses packs.brainstorm");
+    const types = (bp!.types ?? []).map((t) => t.id);
+    for (const t of ["forum", "spark", "seed", "harvest"])
+      expect(types.includes(t), `/api/pack types miss '${t}'`);
+    const labels = Object.fromEntries(
+      (bp!.statuses ?? []).map((s) => [s.id, s.display?.label]),
+    );
+    for (const [st, lb] of [
+      ["sparked", "raw idea"],
+      ["floated", "on the floor"],
+      ["on_the_table", "on the table"],
+      ["kept", "kept"],
+      ["killed", "killed"],
+    ]) expect(labels[st] === lb, `/api/pack status '${st}' label: ${labels[st]}`);
+    out("/api/pack → primary brainstorm — types, statuses and labels asserted");
+
+    out(`done — ${id} went sparked → floated → weighing → on_the_table → kept`);
+    return 0;
+  } finally {
+    if (process.env.E2E_DEBUG) writeFileSync("/tmp/te-bs-daemon.log", daemon.output());
+    await daemon.stop();
+    out("daemon stopped");
+  }
+}
+
+main().then(
+  (code) => process.exit(code),
+  (e) => {
+    process.stderr.write(`brainstorm e2e: ${(e as Error).stack ?? e}\n`);
+    process.exit(1);
+  },
+);

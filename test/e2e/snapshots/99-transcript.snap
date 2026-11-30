@@ -155,4 +155,20 @@ te — every command
                    create a workspace (.teamengage plans repo)
   run [--watch] [--max n] [--dry-run]   start this machine's agents on ready tasks
   wait [--notify] [--any] [--timeout 
+$ brainstorm e2e — own daemon on packs:[brainstorm]
+[bs] hello → session bs-coder@bs-e2e#xxxx on bs-e2e tier standard model bs-coder-model
+[bs] propose → proposed BS-0001
+[bs] te ls → BS-0001 sparked "Weigh a fake idea"
+[bs] te approve → BS-0001 → floated
+[bs] claim → claimed BS-0001 v3 holder=bs-coder@bs-e2e#xxxx
+[bs] log → logged BS-0001
+[bs] submit → on_the_table BS-0001
+[bs] review → reviewed BS-0001: ok
+[bs] te accept → BS-0001 → kept
+[bs] te ls → BS-0001 kept "Weigh a fake idea"
+[bs] te glossary → the pack's words print
+[bs] /api/pack → primary brainstorm — types, statuses and labels asserted
+[bs] done — BS-0001 went sparked → floated → weighing → on_the_table → kept
+[bs] daemon stopped
+
 daemon stopped

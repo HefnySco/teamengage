@@ -104,6 +104,37 @@ kernel would need. The ops model is not part of the kernel — the pack is
 a description of it, so `src/core/ops/` stays pack-flavoured code outside
 the guarded folders for now.
 
+## A third pack: brainstorm (TE-0400 / K10)
+
+`src/packs/brainstorm/pack.yaml` is the proof that the kernel is generic:
+a work pack with its own types (`forum`, `spark`, `seed`, `harvest`), its
+own status words on the six kernel phases (`sparked` → `floated` →
+`weighing` → `on_the_table` → `kept`/`killed`), a cross-pack edge
+(`became` → `teamengage:task`), its own record stream (`voice`), a
+`drives` date flag (`cold` on `updated`) and a pack-level observed value
+(`heat`). A workspace adopts it with one data line — `packs: [brainstorm]`
+in `workspace.yaml` — and `test/e2e/brainstorm.ts` walks a spark through
+the whole agent/CLI/`/api/pack` surface on a second daemon bound to the
+pack by `TE_PACK_PATH`; `run.ts` runs it as the `21-brainstorm-pack`
+step. Where the schema or the kernel still needed code for a pack to
+live, the pack keeps a `# GAP:` line instead — each names its proposed
+task:
+
+- `gap-node-fields` (TE-0419) — a node pack cannot declare its own
+  frontmatter fields: `ItemMeta` pins the field set, so the pack carries
+  the full kernel field map and a forum `prompt` or a spark `option`
+  list has no declared home.
+- `gap-module-pack` (TE-0420) — the daemon binds its module pack through
+  `TE_PACK_PATH` or the tool dir, not through the workspace's `packs:`
+  list; a brainstorm-only workspace still boots the kernel on the
+  teamengage pack unless the env var points here.
+- `gap-action-names` (TE-0421) — transition `action` ids are the agent
+  HTTP surface's contract: statuses and types rename, but the verbs
+  (claim, submit, review, accept) stay kernel-named.
+- `gap-node-sections` (TE-0422) — a node document's sections (Summary,
+  Checks, Evidence…) are daemon constants; a pack cannot declare an
+  `## Options` or `## Weighing` template section.
+
 ## The Actor contract (TE-0385 / K4)
 
 One kernel description of who acts on the task bank, in

@@ -432,6 +432,23 @@ async function main(): Promise<number> {
         expect(h.out.includes(c), `te help all misses '${c}'`);
       }
     });
+
+    // ---- TE-0400: a third pack proves the kernel generic — the brainstorm
+    // e2e boots its own daemon on packs:[brainstorm] under its own scratch
+    // home and walks a spark through the whole work loop
+    await step("21-brainstorm-pack", () => {
+      const r = spawnSync(
+        process.execPath,
+        ["--experimental-strip-types", join(REPO_ROOT, "test", "e2e", "brainstorm.ts")],
+        {
+          env: { ...process.env, TEAMENGAGE_HOME: join(home, "bs-home") },
+          encoding: "utf8",
+          windowsHide: true,
+        },
+      );
+      rec(`$ brainstorm e2e — own daemon on packs:[brainstorm]\n${r.stdout}${r.stderr}`);
+      expect(r.status === 0, `brainstorm e2e exited ${r.status}:\n${r.stdout}${r.stderr}`);
+    });
   } finally {
     // ---- stop the daemon, always ----
     if (daemon) {

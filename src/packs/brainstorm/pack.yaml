@@ -1,0 +1,307 @@
+# TeamEngage pack — "brainstorm" (K10 / TE-0400)
+#
+# A work pack for running brainstorms: a `forum` holds a question, `spark`
+# nodes are the candidate answers agents develop and hand to the floor,
+# and a `harvest` node is the decided output a kept spark lands in. It
+# exists to prove the kernel is generic — same phases, same claim/review
+# lifecycle, same record streams, no kernel code.
+#
+# GAP: gap-node-fields — a node pack cannot declare its own frontmatter
+# fields: the kernel's ItemMeta pins the field set, so this pack carries
+# the full kernel field map and cannot add pack-owned ones (a forum
+# `prompt`, a spark `option` list). → proposed task: TE-0419 lets a pack
+# declare extra node fields that flow to ItemMeta without kernel edits.
+# GAP: gap-module-pack — the daemon binds its module pack through
+# TE_PACK_PATH / the tool dir, not through the workspace's `packs:` list;
+# a brainstorm-only workspace still boots the kernel on the teamengage
+# module pack unless TE_PACK_PATH points here. → proposed task: TE-0420
+# derives the module pack from the workspace's primary pack.
+# GAP: gap-action-names — transition `action` ids are the agent HTTP
+# surface's contract: a pack renames statuses and types but the verbs
+# (claim, submit, review, accept) stay kernel-named. → proposed task:
+# TE-0421 lets a pack label actions for the agent surface the way `ui:`
+# labels them for the web.
+# GAP: gap-node-sections — a node document's sections (Summary, For the
+# human, Checks, Evidence…) are daemon constants; a pack cannot declare
+# an `## Options` or `## Weighing` template section. → proposed task:
+# TE-0422 moves the suggested node-section set into the pack.
+
+name: brainstorm
+version: "0.1.0"
+
+phases: [draft, ready, in_progress, in_review, done, closed]
+
+statuses:
+  - {id: sparked,       phase: draft,       display: {color: secondary, label: "raw idea"}}
+  - {id: floated,       phase: ready,       display: {color: primary,   label: "on the floor"}}
+  - {id: parked,        phase: ready,       flag: pauses,   display: {color: hold,      label: "parked"}}
+  - {id: weighing,      phase: in_progress, display: {color: warning,   label: "being weighed"}}
+  - {id: asked,         phase: in_progress, flag: awaiting, display: {color: info,      label: "question on the floor"}}
+  - {id: on_the_table,  phase: in_review,   display: {color: review,    label: "on the table"}}
+  - {id: kept,          phase: done,        terminal: true,             display: {color: success,   label: "kept"}}
+  - {id: killed,        phase: closed,      terminal: true, closed_as: dropped, display: {color: danger, label: "killed"}}
+
+# Whose move it is — derived from the status.
+turn:
+  human: [sparked, parked, asked, on_the_table]
+  agent: [floated, weighing, kept, killed]
+
+actors: [agent, human, daemon]
+capabilities: [planner, coder, reviewer, ops]
+
+types:
+  - id: forum
+    display: {kind: plan, label: forum, color: primary}
+    claimable: false
+    container: true
+    note: "a brainstorm session — sparks nest under it; the session itself is never claimed"
+    fields: [id, type, title, status, project, domains, targets, depends_on, parent, feature, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, unblocks_on, archived, archived_at, finished_at, tier, dispatch_blocked, dispatch_push, authored_tier, vetted_by, drop_request, star_color, starred, starred_at]
+    required: [id, type, title, status, version, created]
+  - id: spark
+    display: {kind: task, label: spark}
+    claimable: true
+    fields: [id, type, title, status, project, domains, targets, depends_on, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, uses]
+    required: [id, type, title, status, version, created]
+    note: "one idea the forum weighs — the claimable work node"
+  - id: seed
+    display: {kind: idea, color: warning}
+    claimable: false
+    source: true
+    statuses: [floated, kept, killed]
+    initial: floated
+    note: "a captured seed feeding the brainstorm — a document, never claimed; plan from it"
+    fields: [id, type, title, status, project, domains, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, unblocks_on, archived, archived_at, finished_at, tier, dispatch_blocked, dispatch_push, authored_tier, drop_request, star_color, starred, starred_at]
+    required: [id, type, title, status, version, created]
+  - id: harvest
+    display: {kind: feature, label: harvest, color: success}
+    claimable: false
+    note: "the decided output — kept sparks roll into it, and it yields real work"
+    fields: [id, type, title, status, project, domains, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, unblocks_on, archived, archived_at, finished_at, tier, dispatch_blocked, dispatch_push, authored_tier, drop_request, star_color, starred, starred_at]
+    required: [id, type, title, status, version, created]
+
+relations:
+  - id: sprouts
+    field: parent
+    child: same_type
+    acyclic: true
+    rolls_up: true
+    pauses: true
+    note: "a spark sprouted under another spark's question"
+  - id: hosts
+    field: parent
+    child: container
+    acyclic: true
+    rolls_up: true
+    note: "a spark's `parent` naming a `forum` — the session it belongs to"
+  - id: needs
+    field: depends_on
+    acyclic: true
+    blocks: {satisfied_by: [kept, killed], early: {phase: in_review, field: unblocks_on, value: on_the_table}}
+    note: "kept or killed satisfies the need; on_the_table can satisfy early when the edge carries it"
+  - id: feeds
+    field: relates
+    effect: none
+    derives: idea_state
+  - id: found_in
+    field: found_by
+    effect: none
+    derives: found_here
+  - id: yields
+    field: feature
+    to: [harvest]
+    effect: none
+    derives: feature_plans
+    note: "the forum's decided output — kept sparks roll into a harvest"
+  # the cross-pack edge the task asks for — a kept spark landed as real work
+  - id: became
+    field: uses
+    to: [teamengage:task]
+    effect: none
+    note: "the kept spark landed as a teamengage task — cross-pack reference only, no gate"
+  # the app-touch edge — a spark's `**Touches:**` prefix names the App it
+  # talks about ('APP-01: src/**'), resolved like teamengage's touches
+  - id: grounded_in
+    field: touches
+    to: [apps:app]
+    effect: none
+    resolve: {extract: {before: ':'}}
+    context: {show: [repo, build], on: [brief, claim]}
+    note: "the code the spark talks about — resolves the apps pack's app; dormant without the apps pack"
+
+conditions:
+  open_question:       {field: question, present: true}
+  open_peer_question:  {field: question.to, equals: peer}
+  tiered_draft:        {field: authored_tier, present: true}
+  drop_flagged:        {field: drop_request, present: true}
+  not_archived:        {field: archived, absent: true}
+  archived:            {field: archived, equals: true}
+  starred:             {any: [{field: star_color, present: true}, {field: starred, equals: true}]}
+  dispatch_blocked:    {field: dispatch_blocked, present: true}
+  dispatch_pushed:     {field: dispatch_push, present: true}
+  unreviewed:          {field: ai_review, absent: true}
+
+# The transition table — the action ids are the kernel/agent surface's
+# contract (gap-action-names); the status and type ids are this pack's.
+transitions:
+  - {action: propose,           from: [sparked],              by: any}
+  - {action: approve_plan,      from: [sparked], to: floated, by: human_or_daemon, types: [spark, forum, harvest], ui:
+      {label: "float — put the raw idea on the floor", icon: check, group: triage, variant: primary}}
+  - {action: claim,             from: [floated], to: weighing, by: agent_or_human, when: [deps_done, unclaimed], types: [spark]}
+  - {action: claim,             from: [on_the_table], to: weighing, by: agent, when: [deps_done, takeover_flagged, attempts_left], types: [spark]}
+  - {action: claim,             from: [weighing], to: weighing, by: agent, when: [deps_done, takeover_dead_holder, attempts_left], types: [spark]}
+  - {action: release,           from: [weighing, asked], to: floated, by: holder_or_daemon, ui:
+      {claimed: true, refused: true, label: "release — the spark goes back on the floor", icon: unlock, group: claim, variant: outline-primary}}
+  - {action: log,               from: [weighing],             by: holder}
+  - {action: ask,               from: [weighing], to: asked,   by: holder}
+  - {action: ask,               from: [weighing], to: weighing, by: holder, when: [peer_question]}
+  - {action: answer_peer,       from: any,                    by: any, when: [open_peer_question]}
+  - {action: peer_timeout,      from: any,       to: asked,   by: human_or_daemon, when: [open_peer_question], types: [spark, forum, harvest]}
+  - {action: answer,            from: [asked],   to: weighing, by: human}
+  - {action: answer,            from: {not: [asked, kept, killed]}, by: human, when: [open_question]}
+  - {action: record_decision,   from: non_terminal,           by: human}
+  - {action: change_answer,     from: non_terminal,           by: human}
+  - {action: process_decision,  from: any,                    by: human}
+  - {action: submit,            from: [weighing], to: on_the_table, by: holder}
+  - {action: review,            from: [on_the_table], to: [on_the_table], by: peer_reviewer, when: [verdict_ok]}
+  - {action: review,            from: [on_the_table], to: [weighing, floated, parked, on_the_table], by: reviewer_or_human, when: [verdict_issues]}
+  - {action: withdraw,          from: [on_the_table], to: weighing, by: holder}
+  - {action: handoff,           from: [weighing], to: [floated, parked], by: holder_agent}
+  - {action: vet,               from: [sparked],              by: agent, when: [tiered_draft], types: [spark, forum, harvest]}
+  - {action: set_tier,          from: non_terminal,           by: human}
+  - {action: accept,            from: [on_the_table], to: kept, by: human_or_daemon, ui:
+      {label: "keep — the verdict lands; the spark is kept", icon: checkcircle, group: review, variant: success}}
+  - {action: reject,            from: [on_the_table], to: [weighing, floated], by: human, ui:
+      {label: "send back — more weighing needed, say why", icon: xcircle, group: review, variant: outline-danger, prompt: "reason"}}
+  - {action: reject,            from: [floated], to: sparked,  by: human, types: [spark, forum, harvest]}
+  - {action: merge_conflict,    from: [on_the_table], to: weighing, by: human_or_daemon}
+  - {action: flag_drop,         from: non_terminal,           by: agent}
+  - {action: unflag_drop,       from: any,                    by: human, when: [drop_flagged]}
+  - {action: drop,              from: non_terminal, to: killed, by: human, ui:
+      {label: "kill — the idea dies with a reason", icon: x, group: danger, variant: outline-danger, prompt: "kill reason"}}
+  - {action: complete,          from: {not: [kept]}, to: kept, by: human, ui:
+      {label: "keep — close it now, optional note", icon: checksquare, group: life, variant: outline-success}}
+  - {action: hold,              from: [sparked, floated, on_the_table], to: parked, by: human, types: [spark, forum, harvest], ui:
+      {statuses: [sparked, floated], label: "park — put it aside, optional reason", icon: pause, group: triage, variant: outline-secondary}}
+  - {action: unhold,            from: [parked],  to: floated,  by: human, ui:
+      {label: "back on the floor", icon: play, group: triage, variant: primary}}
+  - {action: to_draft,          from: [floated, parked, kept], to: sparked, by: human, types: [spark, forum, harvest], ui:
+      {label: "back to raw — the premise broke", icon: pencil, group: triage, variant: outline-secondary}}
+  - {action: archive,           from: any,                    by: human_or_daemon, when: [unclaimed, not_archived], ui:
+      {archived: false, refused: true, label: "archive — out of the lists", icon: archive, group: file, variant: outline-secondary}}
+  - {action: unarchive,         from: any,                    by: human, when: [archived], ui:
+      {archived: true, label: "unarchive", icon: undo, group: file, variant: primary}}
+  - {action: star,              from: any,                    by: human, when: [not_same_star_color]}
+  - {action: unstar,            from: any,                    by: human, when: [starred]}
+  - {action: dispatch_block,    from: non_terminal,           by: agent_holder_or_human_daemon}
+  - {action: dispatch_unblock,  from: any,                    by: human_or_daemon, when: [dispatch_blocked]}
+  - {action: dispatch_push,     from: [on_the_table],         by: human_or_daemon, when: [unreviewed]}
+  - {action: dispatch_push,     from: non_terminal,           by: human_or_daemon}
+  - {action: dispatch_unpush,   from: any,                    by: human_or_daemon, when: [dispatch_pushed]}
+  - {action: dispatch_reset,    from: non_terminal,           by: human_or_daemon}
+  - {action: plan_auto_done,    from: non_terminal, to: kept, by: daemon, types: [forum]}
+  - {action: source_auto_done,  from: non_terminal, to: kept, by: daemon, types: [seed]}
+  - {action: source_ready,      from: [sparked, floated], to: floated, by: any, types: [seed]}
+  - {action: undrop,            from: [killed, kept], to: floated, by: human, types: [seed]}
+  - {action: undrop,            from: [killed], to: sparked,   by: human, types: [spark, forum, harvest]}
+  - {action: drop_orphan_claim, from: terminal,               by: daemon, when: [claimed]}
+
+# The item frontmatter — pinned to the kernel's ItemMeta (gap-node-fields).
+fields:
+  id:               {kind: string}
+  type:             {kind: enum, values_ref: types}
+  title:            {kind: string}
+  status:           {kind: enum, values_ref: statuses, default: sparked}
+  project:          {kind: string, optional: true}
+  domains:          {kind: array, items: string, default: []}
+  targets:          {kind: array, items: ref, default: []}
+  depends_on:       {kind: array, items: ref, default: []}
+  parent:           {kind: ref, optional: true}
+  feature:          {kind: ref, optional: true}
+  relates:          {kind: array, items: ref, default: []}
+  found_by:         {kind: array, items: ref, optional: true}
+  priority:         {kind: int, min: 1, max: 5, default: 2}
+  version:          {kind: int, min: 1, default: 1}
+  created:          {kind: date, optional: true}
+  updated:
+    kind: date
+    optional: true
+    # a spark untouched for a week flags `cold` — the floor sees it went quiet (G1)
+    drives: {flags: {cold: "+7d"}}
+  legacy_id:        {kind: string, optional: true}
+  imported_from:    {kind: string, optional: true}
+  source:           {kind: string, optional: true}
+  simple_source:    {kind: string, optional: true}
+  question:         {kind: object, optional: true}
+  peer_answer:      {kind: object, optional: true}
+  ai_review:        {kind: object, optional: true}
+  findings:         {kind: array, items: object, optional: true}
+  unblocks_on:      {kind: enum, values: [on_the_table, kept], optional: true}
+  archived:         {kind: boolean, optional: true}
+  archived_at:      {kind: string, optional: true}
+  finished_at:      {kind: string, optional: true}
+  tier:             {kind: enum, values: [light, standard, heavy], optional: true}
+  attempts:         {kind: int, min: 0, optional: true}
+  dispatch_blocked: {kind: object, optional: true}
+  dispatch_push:    {kind: object, optional: true}
+  submitted_model:  {kind: string, optional: true}
+  authored_tier:    {kind: enum, values: [light, standard, heavy], optional: true}
+  vetted_by:        {kind: string, optional: true}
+  drop_request:     {kind: object, optional: true}
+  star_color:       {kind: enum, values: [yellow, red, green, blue], optional: true}
+  starred:          {kind: boolean, optional: true}
+  auto_accept_off:  {kind: boolean, optional: true}
+  unverified_reason: {kind: string, optional: true}
+  starred_at:       {kind: string, optional: true}
+  uses:             {kind: array, items: ref, optional: true}
+  capacity:         {kind: int, min: 1, optional: true}
+  touches:          {kind: array, items: string, optional: true}
+  waivers:          {kind: array, items: ref, optional: true}
+  governed_by:      {kind: array, items: ref, optional: true}
+  repo:             {kind: string, optional: true}
+  build:            {kind: string, optional: true}
+fields_passthrough: true
+
+records:
+  - {id: event,    correctable: false, storage: {kind: file, path: "events/{machine}/{month}.jsonl"}, fields: [action, from, to, note], note: "transition facts"}
+  - {id: log,      storage: {kind: section, section: Log}, note: "note lines on the spark body"}
+  - {id: review,   storage: {kind: section, section: Review}, fields: [verdict, findings], note: "peer verdicts on the weighing"}
+  - {id: handoff,  storage: {kind: section, section: Handoff}, fields: [problem, tried, state, next], note: "a holder's stuck report"}
+  - {id: evidence, storage: {kind: section, section: Evidence}, fields: [check, passed, commits], note: "the submission's proof lines"}
+  - {id: verify,   correctable: false, storage: {kind: file, path: "verify/{node}.yaml"}, fields: [check, passed, commit], note: "te verify results"}
+  - {id: decision, storage: {kind: file, path: "decisions/{id}.md"}, fields: [title, question, processed], note: "the human's answers"}
+  - {id: lesson,   storage: {kind: file, path: "lessons/{domain}.md"}, fields: [domain, source], note: "shared per-domain lessons"}
+  - {id: thought,  storage: {kind: section, section: Thoughts}, fields: [verdict, option, reason], note: "the options an agent weighed"}
+  - {id: message,  correctable: false, storage: {kind: file, path: "messages/{machine}.jsonl"}, fields: [item, session, priority, state], note: "human → holder mail"}
+  - {id: verify_log, local: true, correctable: false, storage: {kind: file, path: "verify-logs/{node}.log"}, note: "full check output, machine-local"}
+  - {id: transcript, local: true, correctable: false, storage: {kind: file, path: "transcripts/{ws}/{id}.jsonl.gz"}, note: "raw saved-chat exports, machine-local"}
+  # the brainstorm pack's own stream — each actor's weigh-in on a spark
+  - {id: voice,    storage: {kind: section, section: Voices}, fields: [stance], note: "one line per actor on a spark — for, against, park it"}
+
+observed:
+  verify: {max_age: "24h", note: "te verify check results — verify/<ID>.yaml (synced record)"}
+  holder_liveness: {max_age: "2h", local: true, note: "claim holder heartbeat — session last_seen (daemon memory)"}
+  # the brainstorm pack's own value — how alive the forum feels (K3)
+  heat: {max_age: "72h", local: true, note: "last spark activity the daemon saw; staler than 72 h reads cold"}
+
+glossary:
+  - {word: forum,         text: "a brainstorm session — the container the sparks nest under"}
+  - {word: spark,         text: "one idea the forum weighs — the claimable work node"}
+  - {word: seed,          text: "a captured seed feeding the brainstorm — a document, never claimed"}
+  - {word: harvest,       text: "the decided output of the forum — what kept sparks roll into"}
+  - {word: sparked,       text: "a raw idea — the draft status, nobody has weighed it yet"}
+  - {word: floated,       text: "on the floor — the ready status"}
+  - {word: parked,        text: "set aside — the ready phase's hold"}
+  - {word: weighing,      text: "an agent holds the spark and develops it"}
+  - {word: asked,         text: "the holder asked — the spark waits on an answer"}
+  - {word: on_the_table,  text: "weighed and submitted — the floor gives its verdict"}
+  - {word: kept,          text: "the verdict kept the idea — the terminal done status"}
+  - {word: killed,        text: "the floor killed the idea — the terminal closed status"}
+  - {word: sprouts,       text: "a spark sprouted under another spark — the same-type child edge"}
+  - {word: became,        text: "the kept spark landed as a teamengage task — real work now"}
+  - {word: grounded_in,   text: "the code the spark talks about — names an apps pack app"}
+  - {word: cold,          text: "a spark untouched for a week — the flag `updated` drives"}
+  - {word: heat,          text: "how alive the forum feels — the last spark activity the daemon saw"}
+  - {word: voice,         text: "one actor's weigh-in on a spark — for, against, park it"}
+
+ui:
+  action_groups: [triage, claim, work, review, life, file, danger, restore, dispatch]
