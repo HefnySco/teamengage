@@ -134,6 +134,14 @@ count. The same call reaches the human as `te supersede <id> --line …
 --correct …`. A stream the pack marks `correctable: false` (an event, a
 check result, mail) refuses — its records are append-only facts.
 
+## Module locations (App documents)
+
+A task's Touches names Apps, and the `touches` lines in `brief` and `claim`
+show each App's repo, build command and `installed_on` machines with their
+install paths. The full record is the App document `apps/<id>.app.md`
+(repo, build, run, cwd, args, aliases) plus the machine's own
+`machines/<id>.machine.md` entry.
+
 ## Multiple machines
 
 The MCP server talks only to the local daemon (`127.0.0.1`). Each machine runs
