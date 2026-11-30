@@ -1128,6 +1128,8 @@ describe("start — hello, claim and brief in one reply (TE-0350)", () => {
       const briefLine = ls.findIndex((l) => l.startsWith("WS-0054 in_progress"));
       expect(handoffLine).toBeGreaterThan(-1);
       expect(briefLine).toBeGreaterThan(handoffLine);
+      // TE-0413: the stamped handoff record shows no raw trailer
+      expect(t).not.toContain("<!--");
     } finally {
       await a.close();
       await b.close();
@@ -1176,6 +1178,8 @@ describe("start — hello, claim and brief in one reply (TE-0350)", () => {
       const reviewLine = ls.findIndex((l) => l === "review:");
       expect(reviewLine).toBeGreaterThan(-1);
       expect(ls.findIndex((l) => l.startsWith("WS-0053 in_progress"))).toBeGreaterThan(reviewLine);
+      // TE-0413: the stamped review record shows no raw trailer
+      expect(t).not.toContain("<!--");
     } finally {
       await holder.close();
       await rev.close();
