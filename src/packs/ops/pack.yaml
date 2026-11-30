@@ -40,6 +40,9 @@ statuses:
   - {id: skipped,   phase: closed, terminal: true, closed_as: dropped, display: {color: secondary, icon: "—"}}
   # a live job killed by an actor (job)
   - {id: aborted,   phase: closed, terminal: true, closed_as: dropped, display: {color: dark}}
+  # a permanent document node in force — machine docs carry it so the
+  # index can stamp a status without faking a lifecycle (machine)
+  - {id: active,    phase: ready,       display: {color: secondary}}
 
 # Whose move it is. waiting sits with the human only as the common case —
 # at an agent step it is the agent's move (the gate reads the cursor
@@ -47,15 +50,17 @@ statuses:
 # because nothing acts on a finished node.
 turn:
   human: [draft, waiting, failed]
-  agent: [pending, running, passed, succeeded, stopped, skipped, aborted]
+  agent: [pending, running, passed, succeeded, stopped, skipped, aborted, active]
 
 actors: [agent, human, daemon]
 
 # Ops node types. None is claimable in the kernel sense — a job is not
 # taken by a claim, it is started, and its target is held by the locks
 # relation instead. playbook/machine/env are permanent documents: they
-# carry no status and no lifecycle moves (the `source` flag does not fit —
-# they never derive done from referrers).
+# never move through a lifecycle (the `source` flag does not fit — they
+# never derive done from referrers). The index still stamps a status on
+# a document node, so machine declares the pack's `active` — a standing
+# state, never a transition target.
 # fields+required (TE-0308 / K2): the pack `fields:` names a node of the
 # type may hold — a stored field outside the set is a te validate
 # finding, never a rewrite. required names the entries a node must
@@ -81,6 +86,9 @@ types:
   - id: machine
     claimable: false
     note: "a machines/*.machine.md document — where ops work lands"
+    files: 'machines/*.machine.md'       # per-type document files (K-e, landed TE-0325)
+    statuses: [active]
+    initial: active
     fields: [id, title, host, mount, hostnames, ip, tier, kind, sys, runner, ssh, roles, apps, listeners, hardware, folders, databases, handled_by, rules, edges]
     required: [id]
   - id: target
