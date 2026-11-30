@@ -55,6 +55,7 @@ interface Inbox {
   claims?: Array<{ item: string }>;
   drop_flags?: Array<{ id: string; status?: string }>;
   dispatch_blocks?: Array<{ id: string; status?: string }>;
+  pending_lessons?: Array<{ n: number }>;
 }
 
 /**
@@ -69,6 +70,7 @@ const GROUP_ORDER: Array<[string, string]> = [
   ["drop", "drop"],
   ["answer", "answer"],
   ["unflag_drop", "keep"],
+  ["lessons", "lessons"],
 ];
 
 const groupLabel = (action: string): string =>
@@ -83,6 +85,7 @@ export function inboxItemIds(inbox: Inbox): Map<string, string> {
   for (const c of inbox.claims ?? []) ids.set(c.item, "claim conflict");
   for (const d of inbox.drop_flags ?? []) ids.set(d.id, d.status ?? "drop flagged");
   for (const d of inbox.dispatch_blocks ?? []) ids.set(d.id, d.status ?? "dispatch blocked");
+  for (const l of inbox.pending_lessons ?? []) ids.set(`lesson:${l.n}`, "pending lesson");
   return ids;
 }
 
@@ -233,6 +236,7 @@ export function advisorPrompt(base: string, token: string): string {
     `You are already registered — do NOT call hello; send the header "X-TE-Session: ${token}" on every call. ` +
     `Read GET /api/inbox, read the brief of each entry, verify the item's claim against its evidence, ` +
     `then call advise for each entry. Write a ## Simple text with the simple call for an item that has none. ` +
+    `Advise on each pending lesson too — advise lesson:<n> with action accept, merge (option names the existing line, e.g. "#domain:3") or drop. ` +
     `You only advise — never accept, approve, answer or drop; the human decides. ` +
     `The TeamEngage daemon is at ${base}/agent (plain HTTP). ` +
     `Never edit .teamengage/ files or te: lines, never git push, never approve or accept — the human does.\n` +

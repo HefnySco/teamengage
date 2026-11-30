@@ -1705,11 +1705,14 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         b.op !== "archive" &&
         b.op !== "reject" &&
         b.op !== "drop" &&
-        b.op !== "answer"
+        b.op !== "answer" &&
+        b.op !== "lesson_accept" &&
+        b.op !== "lesson_merge" &&
+        b.op !== "lesson_drop"
       ) {
         throw new TeError(
           "USAGE",
-          `batch op must be accept|approve|archive|reject|drop|answer, got '${b.op}'`,
+          `batch op must be accept|approve|archive|reject|drop|answer|lesson_accept|lesson_merge|lesson_drop, got '${b.op}'`,
         );
       }
       // TE-0365: the answer op takes {id, option} pairs — each needs both
@@ -1721,16 +1724,29 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
           if (typeof p?.id !== "string" || !p.id.trim()) {
             throw new TeError("USAGE", "batch answer pair needs a non-empty id");
           }
-          if (typeof p?.option !== "string" || !p.option.trim()) {
+          // TE-0427: a lesson_merge pair may name no target — the ops layer
+          // skips it with a reason instead of failing the whole batch
+          if (b.op !== "lesson_merge" && (typeof p?.option !== "string" || !p.option.trim())) {
             throw new TeError("USAGE", `batch answer pair for ${p?.id} needs a non-empty option`);
           }
-          return { id: p.id, option: p.option };
+          return { id: p.id, option: typeof p?.option === "string" ? p.option : "" };
         },
       );
       if (b.op === "answer" && !pairs?.length) {
         throw new TeError("USAGE", "batch answer needs at least one {id, option} pair");
       }
+      // TE-0427: lesson_merge takes {id, option} pairs — option names the
+      // target lesson line the candidate folds into
+      if (b.op === "lesson_merge" && !pairs?.length) {
+        throw new TeError("USAGE", "batch lesson_merge needs at least one {id, option} pair");
+      }
       const ops = opsFor(ctx, wsOf(req.query));
+      if (b.op === "lesson_accept" || b.op === "lesson_merge" || b.op === "lesson_drop") {
+        return await ops.batchLesson(b.op, {
+          ids: Array.isArray(b.ids) ? b.ids.map(String) : [],
+          pairs,
+        });
+      }
       return await ops.batch(b.op, {
         ids: Array.isArray(b.ids) ? b.ids.map(String) : [],
         plan: typeof b.plan === "string" ? b.plan : undefined,

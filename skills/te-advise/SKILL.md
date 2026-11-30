@@ -77,10 +77,34 @@ curl -s -X POST $B/advise/<id> -H "$H" \
 - You cannot advise on an item you submitted — the daemon refuses it.
   Skip it and say so in your reply.
 
-## 4. Never decide
+## 4. Advise on each pending lesson
+
+The inbox's `pending_lessons` list holds the lesson candidates that wait
+for the human's OK — each has `n`, `domain`, `text`, `by`, `at` and maybe
+`source`. Advise on every one of them:
+
+```bash
+curl -s -X POST $B/advise/lesson:<n> -H "$H" \
+  -d '{"action":"accept|merge|drop","plain":"<30 words max>","reason":"<30 words max>","risk":"low|medium|high","option":"<merge target>"}'
+```
+
+- `accept` — the lesson is worth its own line in `lessons/<domain>.md`.
+- `merge` — an existing line already says it. `option` names the line:
+  `#<domain>:<line>` or just the line number in the candidate's domain.
+  Read `GET /api/lessons` for the lines each domain holds (the list order
+  is the line number).
+- `drop` — stale, wrong, or noise. Nothing is written.
+- You cannot advise on a lesson your own model offered — the daemon
+  refuses it. Skip it and say so in your reply.
+
+A merge leaves one line, not two: the named line keeps its text and takes
+the new date. Nothing you advise writes a lesson — the human applies a
+batch button on the advice page.
+
+## 5. Never decide
 
 You never accept, approve, answer or drop. You never call a human
-action — one advise call per item only. A second call on the same item
-replaces your earlier record.
+action — one advise call per item or lesson only. A second call on the
+same one replaces your earlier record.
 
 Final reply: exactly one line — `advice written: <n> item(s)`.

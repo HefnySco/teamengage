@@ -7272,15 +7272,16 @@ const Advice = ({ onOpen }) => {
   const lastRun = lastRunAt(data);
   const advised = new Set(groups.flatMap((g) => g.records.map((r) => r.item)));
   const unadvised = (inbox?.cards ?? []).filter((c) => !advised.has(c.id));
-  const apply = async (g) => {
-    const body = batchBody(g, checked);
+  const apply = async (g, op) => {
+    const body = batchBody(g, checked, op);
     const r = await post("/api/batch", body).catch((e) => (toast(e.message), null));
     if (!r) return;
-    setApplied({ label: g.label, ...r });
+    const label = op ? `${g.label} ${op.replace("lesson_", "")}` : g.label;
+    setApplied({ label, ...r });
     toast(
       r.skipped?.length
-        ? `${g.label}: applied ${r.done.length}, skipped ${r.skipped.length}`
-        : `${g.label}: applied to ${r.done.length} item(s)`,
+        ? `${label}: applied ${r.done.length}, skipped ${r.skipped.length}`
+        : `${label}: applied to ${r.done.length} item(s)`,
       r.skipped?.length ? "danger" : "success",
     );
     await reload();
@@ -7309,11 +7310,19 @@ const Advice = ({ onOpen }) => {
           <div class="adv-head">
             <h3 class="h6 mb-0">${g.label}</h3>
             <span class="text-secondary small">${g.records.length} item(s)</span>
-            <button
+            ${g.ops
+              ? g.ops.map(
+                  (o) => html`<button
+                    class="btn btn-sm btn-primary ${o === g.ops[0] ? "ms-auto" : ""}"
+                    disabled=${n === 0}
+                    title=${`apply '${o.label}' to the ${n} checked lesson(s)`}
+                    onClick=${() => apply(g, o.op)}>${o.label} ${n}</button>`,
+                )
+              : html`<button
               class="btn btn-sm btn-primary ms-auto"
               disabled=${!g.op || n === 0}
               title=${g.op ? `apply '${g.op}' to the ${n} checked item(s)` : `no batch action for '${g.action}' — act on the item page`}
-              onClick=${() => apply(g)}>apply ${n}</button>
+              onClick=${() => apply(g)}>apply ${n}</button>`}
           </div>
           ${g.records.map(
             (rec) => html`
@@ -7323,9 +7332,13 @@ const Advice = ({ onOpen }) => {
                   checked=${checked(rec)}
                   title=${`risk ${rec.risk} — ${defaultChecked(rec) ? "checked by default" : "unchecked by default"}`}
                   onChange=${(e) => setOver((o) => ({ ...o, [rec.item]: e.target.checked }))} />
-                <a class="item id" onClick=${() => onOpen(rec.item)}>${rec.item}</a>
-                <span class="adv-plain" title=${rec.plain}>${rec.plain}</span>
-                ${rec.action === "answer" && rec.option ? html`<code class="adv-opt" title="the advised answer">${rec.option}</code>` : ""}
+                ${rec.n !== undefined
+                  ? html`<span class="item id text-secondary" title=${`pending lesson #${rec.n} for #${rec.domain}`}>lesson:${rec.n}</span>
+                    <span class="adv-plain" title=${rec.text}>${rec.text}</span>
+                    <span class="badge text-bg-info" title=${`the advised action${rec.option ? ` — into ${rec.option}` : ""}`}>${rec.action}${rec.option ? ` → ${rec.option}` : ""}</span>`
+                  : html`<a class="item id" onClick=${() => onOpen(rec.item)}>${rec.item}</a>
+                    <span class="adv-plain" title=${rec.plain}>${rec.plain}</span>
+                    ${rec.action === "answer" && rec.option ? html`<code class="adv-opt" title="the advised answer">${rec.option}</code>` : ""}`}
                 <span class="badge ${riskCls[rec.risk] ?? "text-bg-secondary"}" title="the advisor's risk read">${rec.risk}</span>
                 <span class="adv-reason text-secondary" title=${rec.reason}>${rec.reason}</span>
                 <span class="text-secondary small text-nowrap" title=${`advised by ${rec.by}`}>${rec.by.split("@")[0]} · ${ago(rec.at)}</span>

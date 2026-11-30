@@ -99,7 +99,8 @@ async function adviseCall(
     const id = a.id.toUpperCase();
     const r = await ops.advise(binding.session, id, a);
     const warns = r.warnings.length ? `\n${r.warnings.map((w) => `warn: ${w}`).join("\n")}` : "";
-    return okText(`advised ${id}: ${r.advice.action}${warns}`);
+    // the record's canonical item — `lesson:<n>` stays lowercase
+    return okText(`advised ${r.advice.item}: ${r.advice.action}${warns}`);
   } catch (e) {
     return errFrom(e);
   }
@@ -382,8 +383,9 @@ CALLS  (POST with a JSON body, or GET with query args; <id> may go in the path)
 ${rows.join("\n")}
   bye      —                                  end this session (claims stay; hello with the task as label to resume)
   pid      pid                                attach your process id — liveness follows it, not the idle limit
-  advise   id, action, plain, reason, risk,   store a recommendation for an item that waits for the human
-           option?                            (HTTP only — no MCP tool)
+  advise   id, action, plain, reason, risk,   store a recommendation for an item that waits for the human;
+           option?                            id lesson:<n> advises on a pending lesson (accept|merge|drop,
+                                               merge needs option '#domain:<line>') — HTTP only, no MCP tool
 
 ${s.ops}
 

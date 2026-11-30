@@ -9,8 +9,8 @@
  * unflag_drop → "keep"); `op` is the POST /api/batch op that applies the
  * group, or null when no batch action exists for it.
  */
-const GROUP_ORDER = ["accept", "approve_plan", "drop", "answer", "unflag_drop"];
-const GROUP_LABEL = { approve_plan: "approve", unflag_drop: "keep" };
+const GROUP_ORDER = ["accept", "approve_plan", "drop", "answer", "unflag_drop", "lessons"];
+const GROUP_LABEL = { approve_plan: "approve", unflag_drop: "keep", lessons: "lessons" };
 const GROUP_OP = {
   accept: "accept",
   approve_plan: "approve",
@@ -19,6 +19,18 @@ const GROUP_OP = {
   reject: "reject",
   archive: "archive",
 };
+
+/**
+ * TE-0427: the lessons group gets one batch button per action — accept
+ * writes the candidate to lessons/<domain>.md, merge folds it into the
+ * named existing line (the record's option), drop rejects it. Each button
+ * applies to the checked lines.
+ */
+export const LESSON_OPS = [
+  { op: "lesson_accept", label: "accept" },
+  { op: "lesson_merge", label: "merge" },
+  { op: "lesson_drop", label: "drop" },
+];
 
 /**
  * The groups GET /api/advice returns, ordered like `te advise`: known
@@ -32,6 +44,8 @@ export const adviceGroups = (api) =>
       action,
       label: GROUP_LABEL[action] ?? action,
       op: GROUP_OP[action] ?? null,
+      // the lessons group carries one button per action instead of a single op
+      ops: action === "lessons" ? LESSON_OPS : undefined,
       records: records ?? [],
     }))
     .filter((g) => g.records.length > 0)
@@ -50,15 +64,18 @@ export const defaultChecked = (rec) => rec?.risk === "low";
 /**
  * The POST /api/batch body for one group's apply: `{op, ids}` for the
  * id-only ops; `{op: "answer", pairs: [{id, option}]}` for answer — the
- * record's option becomes the answer text. `checked(rec)` decides a line.
+ * record's option becomes the answer text. TE-0427: a lessons button
+ * passes its op — lesson_merge sends pairs whose option names the target
+ * lesson line (an unchecked target-less record still goes, the server
+ * skips it with a reason). `checked(rec)` decides a line.
  */
-export const batchBody = (group, checked) =>
-  group.op === "answer"
+export const batchBody = (group, checked, op = group.op) =>
+  op === "answer" || op === "lesson_merge"
     ? {
-        op: "answer",
+        op,
         pairs: group.records.filter(checked).map((r) => ({ id: r.item, option: r.option ?? "" })),
       }
-    : { op: group.op, ids: group.records.filter(checked).map((r) => r.item) };
+    : { op, ids: group.records.filter(checked).map((r) => r.item) };
 
 /** The newest record's write time — the page's "last advice run" line. */
 export const lastRunAt = (api) => {

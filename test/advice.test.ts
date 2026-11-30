@@ -9,6 +9,7 @@ import {
   defaultChecked,
   lastRunAt,
   staleRun,
+  LESSON_OPS,
 } from "../web/advice.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -102,6 +103,62 @@ describe("advice module", () => {
     expect(batchBody(answer, checked)).toEqual({
       op: "answer",
       pairs: [{ id: "A-3", option: "yes" }],
+    });
+  });
+
+  it("the lessons group carries one batch op per action (TE-0427)", () => {
+    const groups = adviceGroups({
+      accept: [rec("A-1", "accept", "low")],
+      lessons: [
+        rec("lesson:1", "merge", "low", { option: "#test:1", n: 1, domain: "test", text: "t1" }),
+        rec("lesson:2", "accept", "low", { n: 2, domain: "test", text: "t2" }),
+        rec("lesson:3", "drop", "medium", { n: 3, domain: "test", text: "t3" }),
+      ],
+    });
+    const lessons = groups.find((g) => g.action === "lessons")!;
+    expect(lessons.label).toBe("lessons");
+    expect(lessons.op).toBeNull();
+    expect(lessons.ops).toEqual(LESSON_OPS);
+    expect(lessons.ops.map((o) => o.op)).toEqual(["lesson_accept", "lesson_merge", "lesson_drop"]);
+    // the group orders after the known item actions
+    expect(groups.map((g) => g.action)).toEqual(["accept", "lessons"]);
+  });
+
+  it("batchBody sends lesson_merge pairs with the named target line", () => {
+    const checked = (r: { risk: string }) => r.risk === "low";
+    const lessons = {
+      action: "lessons",
+      label: "lessons",
+      op: null,
+      ops: LESSON_OPS,
+      records: [
+        rec("lesson:1", "merge", "low", { option: "#test:1" }),
+        rec("lesson:2", "accept", "low"),
+        rec("lesson:3", "drop", "medium"),
+      ],
+    };
+    // an action button applies its op to the checked lines
+    expect(batchBody(lessons, checked, "lesson_accept")).toEqual({
+      op: "lesson_accept",
+      ids: ["lesson:1", "lesson:2"],
+    });
+    expect(batchBody(lessons, checked, "lesson_drop")).toEqual({
+      op: "lesson_drop",
+      ids: ["lesson:1", "lesson:2"],
+    });
+    // merge sends pairs — a checked record without a target goes with ""
+    // and the server skips it with a reason
+    expect(batchBody(lessons, checked, "lesson_merge")).toEqual({
+      op: "lesson_merge",
+      pairs: [
+        { id: "lesson:1", option: "#test:1" },
+        { id: "lesson:2", option: "" },
+      ],
+    });
+    // a group without ops keeps the single-op shape
+    expect(batchBody({ ...lessons, op: "lesson_accept" }, checked)).toEqual({
+      op: "lesson_accept",
+      ids: ["lesson:1", "lesson:2"],
     });
   });
 

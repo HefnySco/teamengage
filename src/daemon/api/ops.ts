@@ -308,6 +308,15 @@ export interface AdviceRecord {
   /** the item's status and version at write time — the staleness pin */
   status: string;
   version: number;
+  /**
+   * TE-0427: pending-lesson fields — never stored; adviceAll() fills them
+   * from the open candidate when the record serves a `lesson:<n>` advice,
+   * so the page shows the lesson text and links its source item.
+   */
+  n?: number;
+  domain?: string;
+  text?: string;
+  source?: string;
 }
 
 /** The advice record's plans-relative path — the machine dir makes it single-writer. */
@@ -363,6 +372,36 @@ interface TrustTypeState {
   snoozedRun?: number;
   /** the newest overridden outcome's ts */
   lastOverride?: string;
+}
+
+/**
+ * TE-0427: the actions a pending lesson admits — accept keeps it as its own
+ * line, merge folds it into a named existing line, drop rejects it. Kept as
+ * a const so the admitted-list error and the check share one source.
+ */
+const LESSON_ADVICE_ACTIONS = ["accept", "merge", "drop"] as const;
+
+/**
+ * A lesson advice pseudo-id `lesson:<n>` (any case, `:` or `-` separator)
+ * → the pending candidate number, or undefined for a plain item id.
+ */
+export function parseLessonRef(id: string): number | undefined {
+  const m = /^lesson[:-](\d+)$/i.exec(id.trim());
+  return m ? Number(m[1]) : undefined;
+}
+
+/**
+ * A merge target `#<domain>:<line>` or bare `<line>` — the domain defaults to
+ * the pending candidate's own. Returns {domain, line} or undefined.
+ */
+export function parseLessonLineRef(
+  option: string | undefined,
+  defaultDomain: string,
+): { domain: string; line: number } | undefined {
+  const m = /^(?:#?([a-z0-9_-]+)\s*[:#]\s*)?(\d+)$/i.exec((option ?? "").trim());
+  if (!m) return undefined;
+  const domain = normalizeDomain(m[1] ?? defaultDomain);
+  return domain ? { domain, line: Number(m[2]) } : undefined;
 }
 
 /** A stored record must at least carry item, action and its write time — anything else is skipped. */
@@ -3275,15 +3314,34 @@ export class WorkspaceOps {
   /**
    * GET /api/advice: every current advice in the workspace, grouped by the
    * action it recommends — the human reads one list per decision kind.
+   * TE-0427: pending-lesson recommendations fold into one `lessons` group
+   * (each record keeps its own accept/merge/drop action); a settled
+   * candidate's record is stale and drops out.
    */
   async adviceAll(): Promise<Record<string, AdviceRecord[]>> {
     const out: Record<string, AdviceRecord[]> = {};
     const latest = await this.adviceLatest();
+    const pending = await pendingLessons(this.wsr.ws.plansDir);
+    const open = new Map(pending.map((p) => [`lesson:${p.n}`, p]));
+    const lessons: AdviceRecord[] = [];
     for (const id of [...latest.keys()].sort(compareIds)) {
       const rec = latest.get(id)!;
+      if (parseLessonRef(rec.item) !== undefined) {
+        // the served record carries the candidate's fields — the advice
+        // page shows the lesson text and links its source item
+        const p = open.get(rec.item);
+        if (p) lessons.push({ ...rec, n: p.n, domain: p.domain, text: p.text, source: p.source });
+        continue;
+      }
       const it = this.index.get(id);
       if (!it || rec.status !== it.meta.status || rec.version !== it.meta.version) continue;
       (out[rec.action] ??= []).push(rec);
+    }
+    if (lessons.length) {
+      lessons.sort(
+        (a, b) => (parseLessonRef(a.item) ?? 0) - (parseLessonRef(b.item) ?? 0),
+      );
+      out["lessons"] = lessons;
     }
     return out;
   }
@@ -3334,6 +3392,9 @@ export class WorkspaceOps {
       option?: string;
     },
   ): Promise<{ advice: AdviceRecord; warnings: string[] }> {
+    // TE-0427: `lesson:<n>` advises on a pending lesson candidate, not an item
+    const lessonN = parseLessonRef(id);
+    if (lessonN !== undefined) return this.adviseLesson(session, lessonN, a);
     const it = this.item(id.toUpperCase());
     const warnings = [
       wordLimitWarn("advise.plain", a.plain, true),
@@ -3392,6 +3453,105 @@ export class WorkspaceOps {
       await this.store.commitPlanFiles(
         [rel, join("events", machine, eventFileName(ev.ts))],
         `te: advise ${it.meta.id} ${rec.action} by ${session.id}`,
+      );
+    });
+    return { advice: rec, warnings };
+  }
+
+  /**
+   * TE-0427: the session's recommendation for one pending lesson candidate —
+   * `lesson:<n>` where n is the candidate's number in the inbox list. The
+   * action is `accept` (keep it as its own line), `merge` (fold it into an
+   * existing line — `option` names the target `#domain:<line>` or just the
+   * line number inside the candidate's domain) or `drop`. The record lands
+   * beside the item advice at advice/<machine>/lesson-<n>.json and stays
+   * current while the candidate is open; a settle drops it from the fold.
+   * The human stays the gate — the recommendation changes nothing by itself.
+   */
+  async adviseLesson(
+    session: Session,
+    n: number,
+    a: {
+      action: string;
+      plain: string;
+      reason: string;
+      risk: "low" | "medium" | "high";
+      option?: string;
+    },
+  ): Promise<{ advice: AdviceRecord; warnings: string[] }> {
+    const plansDir = this.wsr.ws.plansDir;
+    const p = await pendingLesson(plansDir, n);
+    if (!p) throw new NotFoundError(`no pending lesson #${n}`);
+    const warnings = [
+      wordLimitWarn("advise.plain", a.plain, true),
+      wordLimitWarn("advise.reason", a.reason, true),
+    ].filter((w): w is string => !!w);
+    // the candidate's author may not advise on it — the same model-keyed
+    // rule as for submissions: the offering session's model when the daemon
+    // still knows it, its agent name otherwise
+    const nameOf = (s: string) => s.split("@")[0];
+    const offerer = this.sessions.get(p.by)?.model ?? nameOf(p.by);
+    const advisor = session.model ?? nameOf(session.id);
+    if (offerer === advisor) {
+      throw new ForbiddenError(
+        `advise: the advisor must be a different model — ${advisor} offered this lesson`,
+      );
+    }
+    if (!LESSON_ADVICE_ACTIONS.includes(a.action as (typeof LESSON_ADVICE_ACTIONS)[number])) {
+      throw new ForbiddenError(
+        `advise: '${a.action}' is not admitted on lesson:${n} — admitted: ${LESSON_ADVICE_ACTIONS.join(", ")}`,
+      );
+    }
+    // a merge names the existing lesson line it folds into — resolve it now
+    // so a bad target never reaches the human's batch click
+    let option: string | undefined;
+    if (a.action === "merge") {
+      const target = parseLessonLineRef(a.option, p.domain);
+      if (!target) {
+        throw new TeError(
+          "USAGE",
+          "advise: action 'merge' needs the target line — option '#<domain>:<line>' or '<line>'",
+        );
+      }
+      if (target.line > (await readLessons(plansDir, target.domain)).length) {
+        throw new ValidationError(
+          `advise: merge target #${target.domain}:${target.line} — no such lesson line`,
+        );
+      }
+      option = `#${target.domain}:${target.line}`;
+    }
+    const machine = this.wsr.store.machine;
+    const rec: AdviceRecord = {
+      item: `lesson:${n}`,
+      action: a.action,
+      plain: a.plain.trim(),
+      reason: a.reason.trim(),
+      risk: a.risk,
+      ...(option ? { option } : {}),
+      by: session.id,
+      ...(session.model ? { model: session.model } : {}),
+      machine,
+      at: this.clock.iso(),
+      status: "open",
+      version: 0,
+    };
+    const rel = adviceRelPath(machine, `lesson-${n}`);
+    await this.store.enqueue(async () => {
+      const abs = join(this.wsr.ws.plansDir, rel);
+      await mkdir(dirname(abs), { recursive: true });
+      await writeFileAtomic(abs, `${JSON.stringify(rec, null, 2)}\n`);
+      const ev = await this.store.logEvent({
+        ts: rec.at,
+        actor: session.id,
+        session: session.id,
+        ...(p.source ? { item: p.source } : {}),
+        action: "advise",
+        note: `lesson:${n} ${rec.action} (${rec.risk}) — ${rec.plain.slice(0, 120)}`,
+      });
+      this.store.onEvent?.(ev);
+      await this.store.commitPlanFiles(
+        [rel, join("events", machine, eventFileName(ev.ts))],
+        `te: advise lesson:${n} ${rec.action} by ${session.id}`,
       );
     });
     return { advice: rec, warnings };
@@ -4683,10 +4843,19 @@ export class WorkspaceOps {
   // until the run doubles. Every state replays from the event log, so a
   // daemon restart changes nothing.
 
-  /** The two advice actions a rule can automate — reject, drop and answer never get one. */
-  private trustRuleList(action: string): "auto_accept_rules" | "auto_approve_rules" | undefined {
-    if (action === "accept") return "auto_accept_rules";
-    if (action === "approve_plan") return "auto_approve_rules";
+  /**
+   * The two advice actions a rule can automate — reject, drop and answer
+   * never get one. TE-0427: a lesson advice type accrues trust outcomes and
+   * shows in the fold, but no automation settles lessons — a rule it
+   * spawned would apply to items, so lesson types get no suggestion.
+   */
+  private trustRuleList(t: {
+    action: string;
+    item_type?: string;
+  }): "auto_accept_rules" | "auto_approve_rules" | undefined {
+    if (t.item_type === "lesson") return undefined;
+    if (t.action === "accept") return "auto_accept_rules";
+    if (t.action === "approve_plan") return "auto_approve_rules";
     return undefined;
   }
 
@@ -4855,7 +5024,7 @@ export class WorkspaceOps {
     const state = await this.trustState();
     const out: TrustSuggestion[] = [];
     for (const row of state.rows) {
-      const list = this.trustRuleList(row.action);
+      const list = this.trustRuleList(row);
       if (!list || row.risk !== "low" || row.run < cfg.trust_suggest_after) continue;
       const s = state.byType.get(this.adviceTypeKey(row));
       if (this.ruledIndex(s)) continue;
@@ -4923,7 +5092,7 @@ export class WorkspaceOps {
     kind: "on" | "snooze" | "keep" | "off",
     advice: { action: string; item_type: string; tier: string; project: string; risk: string },
   ): Promise<Record<string, unknown>> {
-    const list = this.trustRuleList(advice.action);
+    const list = this.trustRuleList(advice);
     if (!list) {
       throw new ValidationError(
         `trust: action '${advice.action}' never gets a rule — only accept and approve do`,
@@ -5558,6 +5727,125 @@ export class WorkspaceOps {
       }
     }
     return { done, skipped };
+  }
+
+  /**
+   * TE-0427: the lesson batch ops — one advice-page button per action on the
+   * lessons group. `lesson_accept` writes each candidate into
+   * lessons/<domain>.md (its source item becomes the basis), `lesson_drop`
+   * rejects it, `lesson_merge` folds it into the named existing line — the
+   * target comes from the pair's option (`#<domain>:<line>` or `<line>`),
+   * which the merge advice record already carries. One line per op, one
+   * lesson_settle event per candidate — plus an advice_outcome event when a
+   * current lesson advice stands, so the type feeds the trust fold.
+   */
+  async batchLesson(
+    op: "lesson_accept" | "lesson_merge" | "lesson_drop",
+    body: { ids?: string[]; pairs?: { id: string; option: string }[] },
+  ): Promise<{ done: string[]; skipped: { id: string; reason: string }[] }> {
+    const work =
+      op === "lesson_merge"
+        ? (body.pairs ?? []).map((p) => ({ ref: String(p.id), option: p.option }))
+        : (body.ids ?? []).map((s) => ({ ref: String(s), option: undefined as string | undefined }));
+    const advice = await this.adviceLatest();
+    const done: string[] = [];
+    const skipped: { id: string; reason: string }[] = [];
+    for (const { ref, option } of work) {
+      const n = parseLessonRef(ref) ?? (/^\d+$/.test(ref.trim()) ? Number(ref) : undefined);
+      if (n === undefined) {
+        skipped.push({ id: ref, reason: `not a lesson ref — use lesson:<n> or <n>` });
+        continue;
+      }
+      const id = `lesson:${n}`;
+      try {
+        const rec = advice.get(id);
+        const applied = op.slice("lesson_".length) as "accept" | "merge" | "drop";
+        if (op === "lesson_accept") await this.settleLesson(n, "approved");
+        else if (op === "lesson_drop") await this.settleLesson(n, "rejected");
+        else await this.mergeLesson(n, option);
+        if (rec) await this.recordLessonOutcome(n, rec, applied);
+        done.push(id);
+      } catch (e) {
+        skipped.push({ id, reason: (e as Error).message });
+      }
+    }
+    return { done, skipped };
+  }
+
+  /**
+   * TE-0427: one `advice_outcome` event for a settled lesson that held a
+   * current recommendation — the same fold item advice feeds, with
+   * item_type "lesson" so the type shows in te metrics' advice table and
+   * never collides with item types a rule can automate.
+   */
+  private async recordLessonOutcome(
+    n: number,
+    rec: AdviceRecord,
+    applied: "accept" | "merge" | "drop",
+  ): Promise<void> {
+    const outcome = applied === rec.action ? "followed" : "overridden";
+    await this.store.logEvent({
+      ts: this.clock.iso(),
+      actor: "human",
+      action: "advice_outcome",
+      note: `${outcome} — advised ${rec.action} on lesson:${n}, did ${applied}`,
+      data: {
+        advice: {
+          action: rec.action,
+          applied,
+          outcome,
+          risk: rec.risk,
+          item_type: "lesson",
+          tier: "unset",
+          project: "",
+        },
+      },
+    });
+  }
+
+  /**
+   * TE-0427: the human approves a merge — the candidate folds into the named
+   * existing line. updateLesson refreshes that line's date and provenance
+   * (one line, not two); the candidate settles as approved because its
+   * content landed inside it. Nothing is appended.
+   */
+  async mergeLesson(n: number, option?: string): Promise<Record<string, unknown>> {
+    const plansDir = this.wsr.ws.plansDir;
+    const p = await pendingLesson(plansDir, n);
+    if (!p) throw new NotFoundError(`no pending lesson #${n}`);
+    const target = parseLessonLineRef(option, p.domain);
+    if (!target) {
+      throw new TeError(
+        "USAGE",
+        `lesson #${n}: merge needs the target line — '#<domain>:<line>' or '<line>'`,
+      );
+    }
+    if (target.line > (await readLessons(plansDir, target.domain)).length) {
+      throw new NotFoundError(`no lesson ${target.line} for #${target.domain}`);
+    }
+    await updateLesson(plansDir, target.domain, target.line, p.by, this.clock.iso(), {
+      machine: this.wsr.store.machine,
+      basis: p.source
+        ? { kind: "item", ref: p.source }
+        : { kind: "record", ref: `pending-lesson:${n}` },
+    });
+    await settlePendingLesson(plansDir, n, "approved");
+    await this.store.logEvent({
+      ts: this.clock.iso(),
+      actor: "human",
+      ...(p.source ? { item: p.source } : {}),
+      action: "lesson_settle",
+      note: `#${p.domain} lesson candidate #${n} merged into #${target.domain}:${target.line}`,
+      data: {
+        n,
+        domain: p.domain,
+        verdict: "merged",
+        into: `${target.domain}:${target.line}`,
+        by: p.by,
+        at: p.at,
+      },
+    });
+    return { pending: n, verdict: "merged", domain: p.domain, into: `${target.domain}:${target.line}` };
   }
 
   /**
