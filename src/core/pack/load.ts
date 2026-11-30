@@ -232,6 +232,17 @@ export function validatePack(raw: unknown, path: string): Pack {
   }
   const pack = parsed.data;
 
+  // TE-0419: pack-owned node fields — a name a `fields:` entry already
+  // owns collides with the kernel's field map and is refused; then the
+  // two maps merge so every check below (relation fields, conditions,
+  // type field sets, drives, enum values) reads them alike
+  for (const name of Object.keys(pack.node_fields ?? {})) {
+    if (pack.fields[name] !== undefined) {
+      fail(path, `node field '${name}' collides with a kernel field`);
+    }
+  }
+  pack.fields = { ...pack.fields, ...(pack.node_fields ?? {}) };
+
   // the phases are the kernel's fixed lifecycle — a phase outside it is unknown
   for (const p of pack.phases) {
     if (!(KERNEL_PHASES as readonly string[]).includes(p)) {

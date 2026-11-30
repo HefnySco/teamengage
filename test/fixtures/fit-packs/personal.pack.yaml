@@ -28,7 +28,7 @@ types:
     claimable: false
     files: 'assets/*.asset.md'            # per-type document files (K-e, landed TE-0325)
     keys: [id, name, aliases]             # GAP: K-b — key-resolved refs
-    fields: [id, title, status, kind, name, aliases, located_at, warranty_until, expires, private]
+    fields: [id, title, status, kind, name, aliases, nickname, located_at, warranty_until, expires, private]
     required: [id, title, kind]
   - id: place                       # home or office
     claimable: false
@@ -123,6 +123,12 @@ fields:
   # the review question every in-scope submission answers — projects the
   # same way
   review_question: {kind: string, optional: true}
+
+# pack-owned node fields (TE-0419, landed): the household name for the
+# asset — declared on the node with no kernel field map edit; a name
+# colliding with a `fields:` entry is refused
+node_fields:
+  nickname: {kind: string, optional: true}
 
 # mileage and warranty state are OBSERVED state on the node (K3 landed):
 # a value with a timestamp and a max age, freshness derived off the

@@ -124,6 +124,14 @@ describe("the fit packs (TE-0323)", () => {
     expect(personal.observed?.warranty_state?.history).toEqual({ keep_for: "365d" });
   });
 
+  it("the landed TE-0419 construct: personal declares a pack-owned node field", () => {
+    const personal = loadFixture("personal.pack.yaml").pack;
+    expect(personal.node_fields?.nickname).toEqual({ kind: "string", optional: true });
+    // merged into the field map — the asset's field set may name it
+    expect(personal.fields.nickname).toBeDefined();
+    expect(personal.types.find((t) => t.id === "asset")?.fields).toContain("nickname");
+  });
+
   it("the apps pack's cross-pack edges resolve in the registry with teamengage and ops", () => {
     const apps = loadFixture("apps.pack.yaml").pack;
     const teamengage = loadPack(

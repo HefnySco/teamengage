@@ -6,11 +6,10 @@
 # exists to prove the kernel is generic — same phases, same claim/review
 # lifecycle, same record streams, no kernel code.
 #
-# GAP: gap-node-fields — a node pack cannot declare its own frontmatter
-# fields: the kernel's ItemMeta pins the field set, so this pack carries
-# the full kernel field map and cannot add pack-owned ones (a forum
-# `prompt`, a spark `option` list). → proposed task: TE-0419 lets a pack
-# declare extra node fields that flow to ItemMeta without kernel edits.
+# LANDED (TE-0419): gap-node-fields — the pack declares its own
+# frontmatter fields under `node_fields:` below (the forum `prompt`, the
+# spark `options` list); they flow to ItemMeta beside the kernel map the
+# `fields:` block mirrors, with no kernel edit.
 # GAP: gap-module-pack — the daemon binds its module pack through
 # TE_PACK_PATH / the tool dir, not through the workspace's `packs:` list;
 # a brainstorm-only workspace still boots the kernel on the teamengage
@@ -55,12 +54,12 @@ types:
     claimable: false
     container: true
     note: "a brainstorm session — sparks nest under it; the session itself is never claimed"
-    fields: [id, type, title, status, project, domains, targets, depends_on, parent, feature, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, unblocks_on, archived, archived_at, finished_at, tier, dispatch_blocked, dispatch_push, authored_tier, vetted_by, drop_request, star_color, starred, starred_at]
+    fields: [id, type, title, status, project, domains, targets, depends_on, parent, feature, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, unblocks_on, archived, archived_at, finished_at, tier, dispatch_blocked, dispatch_push, authored_tier, vetted_by, drop_request, star_color, starred, starred_at, prompt]
     required: [id, type, title, status, version, created]
   - id: spark
     display: {kind: task, label: spark}
     claimable: true
-    fields: [id, type, title, status, project, domains, targets, depends_on, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, uses]
+    fields: [id, type, title, status, project, domains, targets, depends_on, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, uses, options]
     required: [id, type, title, status, version, created]
     note: "one idea the forum weighs — the claimable work node"
   - id: seed
@@ -70,7 +69,7 @@ types:
     statuses: [floated, kept, killed]
     initial: floated
     note: "a captured seed feeding the brainstorm — a document, never claimed; plan from it"
-    fields: [id, type, title, status, project, domains, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, unblocks_on, archived, archived_at, finished_at, tier, dispatch_blocked, dispatch_push, authored_tier, drop_request, star_color, starred, starred_at]
+    fields: [id, type, title, status, project, domains, relates, found_by, supersedes, priority, version, created, updated, legacy_id, imported_from, source, simple_source, unblocks_on, archived, archived_at, finished_at, tier, dispatch_blocked, dispatch_push, authored_tier, drop_request, star_color, starred, starred_at]
     required: [id, type, title, status, version, created]
   - id: harvest
     display: {kind: feature, label: harvest, color: success}
@@ -205,7 +204,9 @@ transitions:
   - {action: undrop,            from: [killed], to: sparked,   by: human, types: [spark, forum, harvest]}
   - {action: drop_orphan_claim, from: terminal,               by: daemon, when: [claimed]}
 
-# The item frontmatter — pinned to the kernel's ItemMeta (gap-node-fields).
+# The item frontmatter — `fields:` mirrors the kernel's ItemMeta (the
+# kernel check refuses drift); the pack-owned extras live under
+# `node_fields:` at the end.
 fields:
   id:               {kind: string}
   type:             {kind: enum, values_ref: types}
@@ -219,6 +220,8 @@ fields:
   feature:          {kind: ref, optional: true}
   relates:          {kind: array, items: ref, default: []}
   found_by:         {kind: array, items: ref, optional: true}
+  # the kernel mirror keeps pace — a newer seed names the one it replaces
+  supersedes:       {kind: array, items: ref, optional: true}
   priority:         {kind: int, min: 1, max: 5, default: 2}
   version:          {kind: int, min: 1, default: 1}
   created:          {kind: date, optional: true}
@@ -260,6 +263,16 @@ fields:
   repo:             {kind: string, optional: true}
   build:            {kind: string, optional: true}
 fields_passthrough: true
+
+# The pack-owned node fields (TE-0419 — gap-node-fields landed): extra
+# frontmatter fields this pack owns, flowing to ItemMeta beside the
+# kernel map above with no kernel edit. A name colliding with a `fields:`
+# entry is refused. The type `fields:` lists admit them the same way.
+node_fields:
+  # the forum's question — what the floor gathers to weigh
+  prompt:  {kind: string, optional: true}
+  # a spark's candidate answers — the options the weighing picks from
+  options: {kind: array, items: string, optional: true}
 
 records:
   - {id: event,    correctable: false, storage: {kind: file, path: "events/{machine}/{month}.jsonl"}, fields: [action, from, to, note], note: "transition facts"}

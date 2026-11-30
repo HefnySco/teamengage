@@ -120,10 +120,11 @@ step. Where the schema or the kernel still needed code for a pack to
 live, the pack keeps a `# GAP:` line instead — each names its proposed
 task:
 
-- `gap-node-fields` (TE-0419) — a node pack cannot declare its own
-  frontmatter fields: `ItemMeta` pins the field set, so the pack carries
-  the full kernel field map and a forum `prompt` or a spark `option`
-  list has no declared home.
+- `gap-node-fields` (TE-0419, landed) — a node pack declares its own
+  frontmatter fields under `node_fields:` (the forum `prompt`, the
+  spark `options` list): they flow to `ItemMeta` beside the kernel
+  `fields:` map, and `validatePack` refuses a name colliding with a
+  kernel field.
 - `gap-module-pack` (TE-0420) — the daemon binds its module pack through
   `TE_PACK_PATH` or the tool dir, not through the workspace's `packs:`
   list; a brainstorm-only workspace still boots the kernel on the

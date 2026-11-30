@@ -325,6 +325,12 @@ const TypeSpec = z.object({
    *  supplies the node's `type` and, when the frontmatter omits it, its
    *  `id` (the file's basename minus the glob's file suffix). */
   files: z.string().min(1).optional(),
+  /** TE-0422: the extra `## ` sections a node document of this type
+   *  carries — propose/import render each as a `## <name>` heading, filled
+   *  from the draft's `sections` map. A type with no list keeps the
+   *  kernel's own section set. A name a kernel section or a record
+   *  stream's section already owns is refused by validatePack. */
+  sections: z.array(z.string().min(1)).min(1).optional(),
   /** TE-0390 / K6: UI display data — the kind bucket surfaces render the type as */
   display: TypeDisplaySpec.optional(),
   note: z.string().optional(),
@@ -793,6 +799,15 @@ export const PackSpec = z.object({
   conditions: z.record(FieldConditionSpec).optional(),
   transitions: z.array(TransitionSpec).min(1),
   fields: z.record(FieldSpec),
+  /**
+   * Pack-owned node fields (TE-0419): extra frontmatter fields the pack
+   * declares — they flow to ItemMeta beside the kernel `fields:` entries
+   * with no kernel edit. A name a `fields:` entry already owns is a
+   * kernel collision validatePack refuses; after that check the two maps
+   * merge, so every field-name lookup (type field sets, relations,
+   * conditions, context show, drives) treats them alike.
+   */
+  node_fields: z.record(FieldSpec).optional(),
   /** unknown frontmatter keys are preserved — never rejected, never lost */
   fields_passthrough: z.boolean().optional(),
   records: z.array(RecordSpec).optional(),
@@ -806,6 +821,7 @@ export const PackSpec = z.object({
   import: ImportSpec.optional(),
 });
 export type PackSpec = z.infer<typeof PackSpec>;
+export type FieldSpec = PackSpec["fields"][string];
 export type PackTransition = PackSpec["transitions"][number];
 export type PackFrom = PackTransition["from"];
 export type PackRelation = NonNullable<PackSpec["relations"]>[number];

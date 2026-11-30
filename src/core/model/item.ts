@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { ItemId, ItemRef, TargetRef, Name, DateStr } from "./refs.js";
-import { loadPack } from "../pack/index.js";
+import { loadPack, type FieldSpec } from "../pack/index.js";
 
 /**
  * The kernel's vocabulary lives in the pack (TE-0270 / B3): type ids,
@@ -370,14 +370,97 @@ const ITEM_META_OBJECT = z
   });
 
 /**
+ * TE-0419: the zod schema a pack-owned `node_fields` entry gets on
+ * ItemMeta — the FieldSpec kinds mapped onto the kernel's stored shapes
+ * and the same presence rule the kernel check reads (`optional` →
+ * ZodOptional, `default` → ZodDefault, else required). The exported
+ * ItemMeta type keeps the kernel field set; the generated entries ride
+ * the passthrough index signature like every unknown key.
+ */
+function nodeFieldSchema(name: string, spec: FieldSpec): z.ZodTypeAny {
+  let s: z.ZodTypeAny;
+  switch (spec.kind) {
+    case "int": {
+      let n = z.number().int();
+      if (spec.min !== undefined) n = n.min(spec.min);
+      if (spec.max !== undefined) n = n.max(spec.max);
+      s = n;
+      break;
+    }
+    case "number": {
+      let n = z.number();
+      if (spec.min !== undefined) n = n.min(spec.min);
+      if (spec.max !== undefined) n = n.max(spec.max);
+      s = n;
+      break;
+    }
+    case "boolean":
+      s = z.boolean();
+      break;
+    case "enum":
+      s = z.enum(packEnumValues(name));
+      break;
+    case "array":
+      s = z.array(
+        spec.items === "ref"
+          ? ItemRef
+          : spec.items === "object"
+            ? z.record(z.string(), z.unknown())
+            : z.string(),
+      );
+      break;
+    case "object":
+      s = z.record(z.string(), z.unknown());
+      break;
+    case "ref":
+      s = ItemRef;
+      break;
+    case "date":
+      s = DateStr;
+      break;
+    default:
+      s = z.string();
+  }
+  if (spec.optional === true) return s.optional();
+  if (spec.default !== undefined) return s.default(spec.default);
+  return s;
+}
+
+/** The pack's declared node fields — empty for a pack that adds none. */
+const NODE_FIELDS = PACK.node_fields ?? {};
+
+/**
+ * The kernel shape plus the pack's node fields (TE-0419): every entry
+ * gets the schema its FieldSpec declares, so a stored node meta carries
+ * a pack-owned field the way it carries a kernel one — typed, defaulted
+ * and checked at parse, emitted by the same frontmatter writer. The
+ * declared type stays the kernel shape — a pack-owned name is read
+ * through the passthrough index signature, like every unknown key.
+ */
+const ITEM_META_EXTENDED = ITEM_META_OBJECT.extend(
+  Object.fromEntries(
+    Object.entries(NODE_FIELDS).map(([name, spec]) => [name, nodeFieldSchema(name, spec)]),
+  ),
+) as unknown as typeof ITEM_META_OBJECT;
+
+/**
  * The pack is the source of truth for the field set and for each field's
  * presence rule: `optional: true` maps to ZodOptional, a `default:` maps to
  * ZodDefault, anything else is required. `kind: enum` fields must carry the
  * pack's values. A drift between this shape and `fields:` throws at load.
+ * `node_fields` entries are exempt — their schemas are generated above,
+ * never mirrored; a node-field name the kernel shape owns is the collision
+ * validatePack refuses one step earlier.
  */
 function checkItemFieldsAgainstPack(): void {
   const shape = ITEM_META_OBJECT.shape as Record<string, z.ZodTypeAny>;
+  for (const name of Object.keys(NODE_FIELDS)) {
+    if (name in shape) {
+      throw new Error(`node field '${name}' collides with a kernel field`);
+    }
+  }
   for (const [name, spec] of Object.entries(PACK.fields)) {
+    if (name in NODE_FIELDS) continue;
     const s = shape[name];
     if (!s) throw new Error(`pack declares field '${name}' but ItemMeta has no such entry`);
     const got = s instanceof z.ZodOptional ? "optional" : s instanceof z.ZodDefault ? "default" : "required";
@@ -417,9 +500,9 @@ checkItemFieldsAgainstPack();
  *  declare are preserved (never rejected, never lost on rewrite) unless it
  *  says otherwise. Typed as the passthrough variant so the inferred meta
  *  shape is stable either way. */
-const PASSTHROUGH_META = ITEM_META_OBJECT.passthrough();
+const PASSTHROUGH_META = ITEM_META_EXTENDED.passthrough();
 const ITEM_META_WITH_UNKNOWN = (
-  PACK.fields_passthrough === false ? ITEM_META_OBJECT.strict() : PASSTHROUGH_META
+  PACK.fields_passthrough === false ? ITEM_META_EXTENDED.strict() : PASSTHROUGH_META
 ) as typeof PASSTHROUGH_META;
 
 export const ItemMeta =

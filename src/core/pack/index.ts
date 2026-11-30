@@ -17,6 +17,7 @@ export {
   type PackTransition,
   type PackFrom,
   type PackRelation,
+  type FieldSpec,
   type ObservedSpec,
   type DateDrivesSpec,
   CONTEXT_SURFACES,
