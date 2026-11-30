@@ -34,6 +34,8 @@ import {
   terminalStatuses,
   MAX_AI_BOUNCES,
   PATH_WHEN,
+  REVIEW_ACTION,
+  HOLD_ACTION,
   type Action,
   type Actor,
   type ActorKind,
@@ -703,7 +705,14 @@ describe("the teamengage pack matches the hard-coded tables", () => {
 
   it("actions are exactly the machine's switch cases", () => {
     const src = readFileSync(new URL("../state/machine.ts", import.meta.url), "utf8");
-    const cases = [...new Set([...src.matchAll(/case "(\w+)":/g)].map((m) => m[1]))];
+    // TE-0395: two labels spell as pack-derived consts, not literals —
+    // resolve identifier labels through the machine's exports.
+    const named: Record<string, string> = { REVIEW_ACTION, HOLD_ACTION };
+    const cases = [
+      ...new Set(
+        [...src.matchAll(/case (?:"(\w+)"|(\w+)):/g)].map((m) => m[1] ?? named[m[2]!]),
+      ),
+    ];
     const actions = [...new Set(pack.transitions.map((t) => t.action))];
     expect(actions.sort()).toEqual(cases.sort());
   });

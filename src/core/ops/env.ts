@@ -82,7 +82,7 @@ export function loadEnvs(root: string): LoadedEnv[] {
  */
 export function envFindings(loaded: LoadedEnv[], machineIds: ReadonlySet<string>): Finding[] {
   const out: Finding[] = [];
-  const f = (file: string, message: string) => out.push({ severity: "error", kind: "env", path: file, message });
+  const f = (file: string, message: string) => out.push({ severity: "error", kind: "ops_env", path: file, message });
   const seen = new Map<string, string>();
   for (const l of loaded) {
     if (!l.env) {

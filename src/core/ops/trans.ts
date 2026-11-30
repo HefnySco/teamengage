@@ -113,7 +113,7 @@ export function transFindings(root: string, machineIds: ReadonlySet<string>): Fi
     if (!machineIds.has(id)) {
       out.push({
         severity: "warning",
-        kind: "machine",
+        kind: "ops_machine",
         path: `machines/${name}`,
         message: `trans file for unknown machine '${id}' — no machines/${id}.machine.md`,
       });

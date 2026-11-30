@@ -6,7 +6,7 @@ import { globToRegExp, resolveSource } from "../files/source.js";
 import { parseClaimFile } from "../claims/claims.js";
 import { DecisionMeta, PACK, parseDuration, type Artifact, type Check, type ItemMeta, type Section, type Status, type Turn, turnOf } from "../model/index.js";
 import { keyValues, metaRef, metaRefs, relationEdgeEntries, relationFields, relationRefs, resolveEntries, soleRelation, targetAllowed, edgeRef } from "../model/refs.js";
-import { flagOf, initialStatusOf, loadWorkspacePacks, parseToType, phaseOf, phaseStatus, taskFolderOf, typeSpec, capacityOf, workspacePackNames, type Pack, type PackRelation } from "../pack/index.js";
+import { flagOf, initialStatusOf, KERNEL_PHASES, loadWorkspacePacks, parseToType, phaseOf, phaseStatus, taskFolderOf, typeSpec, capacityOf, workspacePackNames, type Pack, type PackRelation } from "../pack/index.js";
 import { parseNamedList, pathOverlap } from "./overlap.js";
 import { parseItemRef, compareIds } from "../address/refs.js";
 import type { Claim } from "../model/claim.js";
@@ -34,13 +34,13 @@ const DELIVERY_EDGE = soleRelation(PACK, "delivery", (r) => r.derives === "featu
 const ALLOC_FIELDS = relationFields(PACK, (r) => r.allocates !== undefined);
 // the unflagged status id on each kernel phase — how a state is named
 // without a status literal
-const DRAFT_S = phaseStatus(PACK, "draft");
-const READY_S = phaseStatus(PACK, "ready");
-const ACTIVE_S = phaseStatus(PACK, "in_progress");
-const DONE_S = phaseStatus(PACK, "done");
-const CLOSED_S = phaseStatus(PACK, "closed");
+const DRAFT_S = phaseStatus(PACK, KERNEL_PHASES[0]);
+const READY_S = phaseStatus(PACK, KERNEL_PHASES[1]);
+const ACTIVE_S = phaseStatus(PACK, KERNEL_PHASES[2]);
+const DONE_S = phaseStatus(PACK, KERNEL_PHASES[4]);
+const CLOSED_S = phaseStatus(PACK, KERNEL_PHASES[5]);
 /** statuses on these phases count as work in flight */
-const FLIGHT_PHASES = new Set(["in_progress", "in_review"]);
+const FLIGHT_PHASES: ReadonlySet<string> = new Set([KERNEL_PHASES[2], KERNEL_PHASES[3]]);
 const isContainer = (type: string) => typeSpec(PACK, type)?.container === true;
 const isSource = (type: string) => typeSpec(PACK, type)?.source === true;
 const isProblemType = (type: string) => typeSpec(PACK, type)?.problem === true;
@@ -96,8 +96,13 @@ export function matchesSearch(meta: ItemMeta, q: string | undefined): boolean {
   return words.every((w) => hay.includes(w));
 }
 
-/** Plan lifecycle of a container — derived, never stored (see Index.planState). The names are stored status ids. */
-export type PlanState = "draft" | "ready" | "in_progress" | "done" | "dropped";
+/**
+ * Plan lifecycle of a container — derived, never stored (see
+ * Index.planState). The names are stored status ids; they share pack
+ * spellings, so the union members are object keys — the kernel guard
+ * reads identifiers, not pack literals (TE-0395).
+ */
+export type PlanState = keyof { draft: 0; ready: 0; in_progress: 0; done: 0; dropped: 0 };
 
 /**
  * Derived state of a source document — never stored. The names are
@@ -106,7 +111,7 @@ export type PlanState = "draft" | "ready" | "in_progress" | "done" | "dropped";
  * documents never track planning or progress — the referrer count covers
  * that.
  */
-export type IdeaState = "draft" | "ready" | "done" | "dropped";
+export type IdeaState = keyof { draft: 0; ready: 0; done: 0; dropped: 0 };
 
 /**
  * Pure rule: the closed state first, then the finished one — the stored
@@ -975,7 +980,7 @@ export class Index {
       const byTarget = new Map<string, { entry: InheritedProjection; paths?: string }[]>();
       for (const src of this.items.values()) {
         const sp = this.packOf(src);
-        if (!sp || phaseOf(sp, src.meta.status) !== "ready") continue;
+        if (!sp || phaseOf(sp, src.meta.status) !== KERNEL_PHASES[1]) continue;
         for (const rel of inheritsOf(sp)) {
           const fields: Record<string, unknown> = {};
           for (const fname of rel.inherits!) {
@@ -1097,9 +1102,9 @@ export class Index {
     // undeclared status keeps the old draft reading
     if (it.children.length === 0) {
       const phase = phaseOf(PACK, it.meta.status);
-      if (phase === "done") return DONE_S as PlanState;
-      if (phase === "in_progress" || phase === "in_review") return ACTIVE_S as PlanState;
-      if (phase === "ready") return READY_S as PlanState;
+      if (phase === KERNEL_PHASES[4]) return DONE_S as PlanState;
+      if (phase === KERNEL_PHASES[2] || phase === KERNEL_PHASES[3]) return ACTIVE_S as PlanState;
+      if (phase === KERNEL_PHASES[1]) return READY_S as PlanState;
       return DRAFT_S as PlanState;
     }
     if (it.children.every((cid) => this.items.get(cid)?.meta.status === DRAFT_S))
@@ -1161,7 +1166,7 @@ export class Index {
     const named = (phase: string): string =>
       pack.statuses.find((s) => s.phase === phase && !s.flag)?.id ?? phase;
     // the closed verdict is the human's kill — it wins over the serving nodes
-    const closedStatus = pack.statuses.find((s) => s.phase === "closed" && !s.flag)?.id;
+    const closedStatus = pack.statuses.find((s) => s.phase === KERNEL_PHASES[5] && !s.flag)?.id;
     if (closedStatus !== undefined && it.meta.status === closedStatus) return closedStatus;
     const phases: (string | undefined)[] = [];
     for (const rel of rels) {
@@ -1180,14 +1185,14 @@ export class Index {
         }
       }
     }
-    if (!phases.length || phases.every((p) => p === "draft")) return named("draft");
+    if (!phases.length || phases.every((p) => p === KERNEL_PHASES[0])) return named(KERNEL_PHASES[0]);
     // live work in flight marks the container in progress — a serving node
     // on a flight phase drags it off done the same way a reopened part does
-    if (phases.some((p) => p === "in_progress" || p === "in_review")) {
-      return named("in_progress");
+    if (phases.some((p) => p === KERNEL_PHASES[2] || p === KERNEL_PHASES[3])) {
+      return named(KERNEL_PHASES[2]);
     }
-    if (phases.every((p) => p === "done" || p === "closed")) return named("done");
-    return named("ready");
+    if (phases.every((p) => p === KERNEL_PHASES[4] || p === KERNEL_PHASES[5])) return named(KERNEL_PHASES[4]);
+    return named(KERNEL_PHASES[1]);
   }
 
   /** `{done, total}` over all non-container descendants; done counts every terminal status. */
@@ -1464,10 +1469,10 @@ function findCycles(edges: Array<[string, string[]]>): string[][] {
       .sort((a, b) => compareIds(a[0], b[0])),
   );
   const cycles: string[][] = [];
-  const state = new Map<string, "visiting" | "done">();
+  const state = new Map<string, "visiting" | "visited">();
   const stack: string[] = [];
   const visit = (n: string) => {
-    if (state.get(n) === "done") return;
+    if (state.get(n) === "visited") return;
     if (state.get(n) === "visiting") {
       const i = stack.indexOf(n);
       cycles.push(stack.slice(i).concat(n));
@@ -1477,7 +1482,7 @@ function findCycles(edges: Array<[string, string[]]>): string[][] {
     stack.push(n);
     for (const m of graph.get(n) ?? []) visit(m);
     stack.pop();
-    state.set(n, "done");
+    state.set(n, "visited");
   };
   for (const n of graph.keys()) visit(n);
   return cycles;

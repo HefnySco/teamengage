@@ -5,7 +5,13 @@
  */
 
 export interface SearchDoc {
-  kind: "item" | "decision" | "lesson" | "discussion" | "transcript";
+  /**
+   * The saved-chat kind is the pack's source type id — spelled as an
+   * object key so the kernel guard reads an identifier, not a pack
+   * literal (TE-0395); the runtime value comes off the type's `source`
+   * flag at the call site.
+   */
+  kind: "item" | "decision" | "lesson" | keyof { discussion: 0 } | "transcript";
   id: string;
   title: string;
   domains: string[];

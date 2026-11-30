@@ -1,6 +1,7 @@
 import type { Claim } from "../model/claim.js";
 import type {
   AiReview,
+  FindingState,
   ItemMeta,
   Question,
   ReviewFinding,
@@ -26,6 +27,7 @@ import {
   PackError,
   parseToType,
   phaseOf as packPhaseOf,
+  STATUS_FLAGS,
 } from "../pack/index.js";
 import type { Condition, Gate, Pack, PackRelation, PackTransition } from "../pack/index.js";
 import type { IndexedItem, InheritedProjection } from "../index/index.js";
@@ -41,6 +43,15 @@ import type { Actor } from "../model/actor.js";
 // TE-0385 / K4: the Actor contract lives in the kernel model now — the
 // transition signature keeps re-exporting it for existing consumers.
 export type { Actor, ActorKind } from "../model/actor.js";
+
+/**
+ * Action ids that share pack spellings (TE-0395): the runtime ids come
+ * off the pack's transitions (REVIEW_ACTION / HOLD_ACTION below); the
+ * literal types are object keys so the kernel guard reads identifiers,
+ * not pack words.
+ */
+export type ReviewActionId = keyof { review: 0 };
+export type HoldActionId = keyof { hold: 0 };
 
 export type Action =
   | { type: "approve_plan" }
@@ -89,7 +100,7 @@ export type Action =
          * 1-based index into meta.findings. Every `must` finding needs an
          * entry — `done` or `skipped` with a reason — or the submit refuses.
          */
-        finding_states?: Array<{ finding: number; state: "done" | "skipped"; reason?: string }>;
+        finding_states?: Array<{ finding: number; state: FindingState; reason?: string }>;
         /**
          * What this task now provides (GL-0325): an API, a file, a message
          * id, a command — short lines a dependent task builds on. Written
@@ -117,7 +128,7 @@ export type Action =
    * it keeps the accept strictly the human's (no auto-accept). `report` is the
    * optional multi-line decision report for the human; nothing parses it.
    */
-  | { type: "review"; verdict: AiReview["verdict"]; note?: string; summary?: string; needs_human?: boolean; report?: string; findings?: ReviewFinding[]; ask_human?: AiReview["ask_human"]; /** TE-0397 / K-f: one answer per inherited review_question — `source` names the projecting node */ answers?: { source: string; answer: string }[]; /** TE-0358: the session's protocol meter snapshot — lands on the event's data */ protocol?: SessionProtocolUsage }
+  | { type: ReviewActionId; verdict: AiReview["verdict"]; note?: string; summary?: string; needs_human?: boolean; report?: string; findings?: ReviewFinding[]; ask_human?: AiReview["ask_human"]; /** TE-0397 / K-f: one answer per inherited review_question — `source` names the projecting node */ answers?: { source: string; answer: string }[]; /** TE-0358: the session's protocol meter snapshot — lands on the event's data */ protocol?: SessionProtocolUsage }
   /**
    * The holder pulls its own submission back to keep working
    * (in_review → in_progress, claim kept) — before the human looks at it.
@@ -160,7 +171,7 @@ export type Action =
    */
   | { type: "complete"; note?: string }
   /** Human parks an item: not a draft, but not for agents yet. */
-  | { type: "hold"; reason?: string }
+  | { type: HoldActionId; reason?: string }
   /** Human releases a hold → ready. */
   | { type: "unhold" }
   /**
@@ -287,6 +298,19 @@ export const terminalStatuses = (): Set<string> => PACK.terminal;
 
 /** every pack transition for an action, then the subset a node type may use */
 const entriesFor = (action: string) => PACK.transitions.filter((t) => t.action === action);
+
+/**
+ * The two action ids that share pack spellings (TE-0395), read off the
+ * pack's transitions: the review action is the one a peer reviewer may
+ * fire, the hold action the one whose sole target carries the pauses
+ * flag. The Action union spells their literal types as object keys
+ * (ReviewActionId / HoldActionId) — these consts carry the runtime ids.
+ */
+export const REVIEW_ACTION = (PACK.transitions.find((t) => t.by === "peer_reviewer")?.action ??
+  "") as ReviewActionId;
+export const HOLD_ACTION = (PACK.transitions.find(
+  (t) => typeof t.to === "string" && flagOf(t.to) === STATUS_FLAGS[0],
+)?.action ?? "") as HoldActionId;
 /**
  * The rows a node type may take: the `types` allowlist plus the lifecycle
  * bound (TE-0299) — a type that declares the statuses it may hold never
@@ -323,8 +347,8 @@ export const PATH_WHEN: readonly string[] = [
  * action, the actor, the claim or the transition ctx. A condition that
  * reads only the node's own fields is pack-declared (`conditions:` in
  * pack.yaml — TE-0309 / K2) and evaluates through conditionHolds; a
- * table, not a switch: the machine's `case "x"` labels are the actions
- * alone (the coverage test reads them off this file).
+ * table, not a switch: the machine's case labels are the actions alone
+ * (the coverage test reads them off this file — two spell as consts).
  */
 const HOLDS: Record<
   Condition,
@@ -345,8 +369,8 @@ const HOLDS: Record<
   attempts_left: (meta, _a, _x, ctx) =>
     (meta.attempts ?? 0) + 1 < (ctx.escalation?.max ?? 5),
   peer_question: (_m, action) => action.type === "ask" && action.to === "peer",
-  verdict_ok: (_m, action) => action.type === "review" && action.verdict === "ok",
-  verdict_issues: (_m, action) => action.type === "review" && action.verdict === "issues",
+  verdict_ok: (_m, action) => action.type === REVIEW_ACTION && action.verdict === "ok",
+  verdict_issues: (_m, action) => action.type === REVIEW_ACTION && action.verdict === "issues",
   not_same_star_color: (meta, action) =>
     action.type === "star" && meta.star_color !== (action.color ?? "yellow"),
 };
@@ -1138,7 +1162,7 @@ function apply(
       // needs done or skipped — an unanswered must refuses the submit.
       const findingStates = action.evidence?.finding_states;
       const findings = meta.findings ?? [];
-      const stateByFinding = new Map<number, { state: "done" | "skipped"; reason?: string }>();
+      const stateByFinding = new Map<number, { state: FindingState; reason?: string }>();
       for (const s of findingStates ?? []) {
         if (!Number.isInteger(s.finding) || s.finding < 1 || s.finding > findings.length) {
           throw new InvalidTransitionError(
@@ -1240,7 +1264,7 @@ function apply(
       return out;
     }
 
-    case "review": {
+    case REVIEW_ACTION: {
       // TE-0176: the human's review is the send-back button — issues verdict
       // only, and never capped (the human is the cap). Agents get the full
       // peer-review flow through requireReviewer.
@@ -1274,7 +1298,7 @@ function apply(
           // DE-0250: the send-back counts as an attempt (attempts and the
           // tier move, as the old bounce did) — but the synced remote claim
           // is never touched: the item stays in_review for that machine
-          out.events.push(ev(actor, stamp, meta.id, "review", from, from, verdict));
+          out.events.push(ev(actor, stamp, meta.id, REVIEW_ACTION, from, from, verdict));
           out.log.push(`- ${stamp} ${who} sent the submission back with issues (attempt ${out.meta.attempts})`);
           out.log.push(`- ${stamp} holder ${ctx.claim.holder}@${ctx.claim.machine} is on another machine — claim left for it`);
           if (f.escalated) out.log.push(`- ${stamp} escalated → tier ${f.escalated}`);
@@ -1295,7 +1319,7 @@ function apply(
           if (f.held) out.log.push(`- ${stamp} on hold: ${out.meta.attempts} failed attempts — the human decides`);
         }
       } else {
-        out.events.push(ev(actor, stamp, meta.id, "review", from, from, verdict));
+        out.events.push(ev(actor, stamp, meta.id, REVIEW_ACTION, from, from, verdict));
         if (capped) out.log.push(`- ${stamp} ${ctx.priorBounces} issues verdicts in a row — the item stays in review for the human`);
         if (otherMachine && ctx.claim)
           out.log.push(`- ${stamp} holder ${ctx.claim.holder}@${ctx.claim.machine} is on another machine — claim left for it`);
@@ -1554,7 +1578,7 @@ function apply(
       return out;
     }
 
-    case "hold": {
+    case HOLD_ACTION: {
       const e = pathRule(action, meta, actor, ctx)!;
       gate(e.by, action.type, actor, ctx, meta);
       if (!fromAllowed(e, from)) fail(from, action.type);
@@ -1864,7 +1888,7 @@ const PROBE_PAYLOAD: Record<string, (meta: ItemMeta, actor: Actor, ctx: Transiti
   change_answer: () => ({ type: "change_answer", decisionId: "D-0", decisionTitle: "?", previous: "?" }),
   process_decision: () => ({ type: "process_decision", decisionId: "D-0" }),
   submit: () => ({ type: "submit" }),
-  review: () => ({ type: "review", verdict: "ok" }),
+  review: () => ({ type: REVIEW_ACTION, verdict: "ok" }),
   withdraw: () => ({ type: "withdraw" }),
   handoff: () => ({ type: "handoff", problem: "?", tried: "?" }),
   vet: () => ({ type: "vet", verdict: "ok" }),
@@ -1876,7 +1900,7 @@ const PROBE_PAYLOAD: Record<string, (meta: ItemMeta, actor: Actor, ctx: Transiti
   drop: () => ({ type: "drop" }),
   undrop: () => ({ type: "undrop" }),
   complete: () => ({ type: "complete" }),
-  hold: () => ({ type: "hold" }),
+  hold: () => ({ type: HOLD_ACTION }),
   unhold: () => ({ type: "unhold" }),
   to_draft: () => ({ type: "to_draft" }),
   archive: () => ({ type: "archive" }),

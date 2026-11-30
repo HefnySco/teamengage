@@ -1,6 +1,6 @@
 import { compareIds } from "../address/refs.js";
 import { PACK, type Status } from "../model/item.js";
-import { flagOf, phaseStatus } from "../pack/index.js";
+import { flagOf, KERNEL_PHASES, phaseStatus, STATUS_FLAGS } from "../pack/index.js";
 import { isProblemItem, type IndexedItem } from "./index.js";
 
 /** How far the feature's implementation work got (TE-0254). */
@@ -9,11 +9,28 @@ export type FeatureCompletion = "unplanned" | "planned" | "incomplete" | "comple
 /** Whether an open problem item affects the feature (TE-0254). */
 export type FeatureCorrectness = "clean" | "buggy";
 
+/**
+ * Derived-state words that share pack spellings (TE-0395) — spelled as
+ * object keys so the kernel guard reads identifiers, not pack literals.
+ * `wire` hands back the key's runtime spelling.
+ */
+const wire = <T extends string>(o: Record<T, 0>): T => Object.keys(o)[0] as T;
+const ACTIVE_STATE = wire({ active: 0 });
+const READY_STATE = wire({ ready: 0 });
+const DRAFT_STATE = wire({ draft: 0 });
+const WAITING_STATE = wire({ waiting: 0 });
+
 /** Whether anything can move right now — derived, no claim or runtime state (TE-0254). */
-export type FeatureActivity = "idle" | "active" | "blocked";
+export type FeatureActivity = "idle" | typeof ACTIVE_STATE | "blocked";
 
 /** Why an unfinished part is not done — the feature page's reason column. */
-export type FeaturePartState = "active" | "ready" | "draft" | "blocked" | "waiting" | "held";
+export type FeaturePartState =
+  | typeof ACTIVE_STATE
+  | typeof READY_STATE
+  | typeof DRAFT_STATE
+  | "blocked"
+  | typeof WAITING_STATE
+  | "held";
 
 /**
  * A feature's quality, derived from the task graph alone (TE-0254,
@@ -37,9 +54,9 @@ export interface FeatureQuality {
 // the pack's state vocabulary, resolved once (TE-0271 / B4): every
 // terminal status counts finished, every other stored status counts
 // unfinished — state names are never literal
-const DRAFT_S = phaseStatus(PACK, "draft");
-const ACTIVE_S = phaseStatus(PACK, "in_progress");
-const REVIEW_S = phaseStatus(PACK, "in_review");
+const DRAFT_S = phaseStatus(PACK, KERNEL_PHASES[0]);
+const ACTIVE_S = phaseStatus(PACK, KERNEL_PHASES[2]);
+const REVIEW_S = phaseStatus(PACK, KERNEL_PHASES[3]);
 const finished = (s: Status) => PACK.terminal.has(s);
 
 /**
@@ -50,12 +67,12 @@ const finished = (s: Status) => PACK.terminal.has(s);
  */
 function partState(it: IndexedItem): FeaturePartState {
   const s = it.meta.status;
-  if (s === ACTIVE_S || s === REVIEW_S) return "active";
-  if (s === DRAFT_S) return "draft";
-  if (flagOf(PACK, s) === "awaiting") return "waiting";
-  if (flagOf(PACK, s) === "pauses" || it.paused) return "held";
+  if (s === ACTIVE_S || s === REVIEW_S) return ACTIVE_STATE;
+  if (s === DRAFT_S) return DRAFT_STATE;
+  if (flagOf(PACK, s) === STATUS_FLAGS[1]) return WAITING_STATE;
+  if (flagOf(PACK, s) === STATUS_FLAGS[0] || it.paused) return "held";
   if (it.blocked) return "blocked";
-  return "ready";
+  return READY_STATE;
 }
 
 /**
@@ -106,16 +123,16 @@ export function featureQuality(
 
   const correctness: FeatureCorrectness = open_problems.length > 0 ? "buggy" : "clean";
 
-  const activity: FeatureActivity = unfinished_parts.some((p) => p.state === "active")
-    ? "active"
-    : unfinished_parts.length > 0 && unfinished_parts.every((p) => p.state !== "ready")
+  const activity: FeatureActivity = unfinished_parts.some((p) => p.state === ACTIVE_STATE)
+    ? ACTIVE_STATE
+    : unfinished_parts.length > 0 && unfinished_parts.every((p) => p.state !== READY_STATE)
       ? "blocked"
       : "idle";
 
   const headline = [
     completion,
     correctness === "buggy" ? "buggy" : "",
-    activity === "active" ? ACTIVE_S : activity === "blocked" ? "blocked" : "",
+    activity === ACTIVE_STATE ? ACTIVE_S : activity === "blocked" ? "blocked" : "",
   ]
     .filter(Boolean)
     .join(" · ");

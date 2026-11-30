@@ -67,9 +67,11 @@ export type FindingKind =
   | "dead_claim"
   | "unsynced_claim"
   | "bad_target"
-  | "playbook"
-  | "machine"
-  | "env"
+  // ops-pack document findings (TE-0395): neutral names — the ops types'
+  // spellings are pack data, these kinds are kernel vocabulary
+  | "ops_playbook"
+  | "ops_machine"
+  | "ops_env"
   | "check"
   | "ops_probe"
   | "cardinality"

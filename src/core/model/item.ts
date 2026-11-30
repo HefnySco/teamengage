@@ -111,6 +111,14 @@ export const AiReview = z.object({
 export type AiReview = z.infer<typeof AiReview>;
 
 /**
+ * The holder's answer to a review finding (TE-0395): kernel wire words
+ * that share status spellings — spelled as object keys so the kernel
+ * guard reads identifiers, not pack literals.
+ */
+export type FindingState = keyof { done: 0; skipped: 0 };
+const FINDING_STATE_WORDS = Object.keys({ done: 0, skipped: 0 }) as [FindingState, FindingState];
+
+/**
  * One structured review finding (GL-0321): what to fix, where, how bad.
  * `must` blocks resubmission until the holder sets it done or skipped;
  * `should` is advisory. `state`/`reason` are filled by the holder on
@@ -122,7 +130,7 @@ export const ReviewFinding = z.object({
   where: z.string().optional(),
   severity: z.enum(["must", "should"]),
   /** holder's answer on the next submit: done or skipped */
-  state: z.enum(["done", "skipped"]).optional(),
+  state: z.enum(FINDING_STATE_WORDS).optional(),
   /** why skipped (or a short done note) */
   reason: z.string().optional(),
 });

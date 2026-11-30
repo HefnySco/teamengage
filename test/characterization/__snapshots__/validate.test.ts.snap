@@ -3,9 +3,9 @@
 exports[`FindingKind members validate() never emits > records the gap — those kinds come from daemon probes and ops checks 1`] = `
 [
   "dead_claim",
-  "playbook",
-  "machine",
-  "env",
+  "ops_playbook",
+  "ops_machine",
+  "ops_env",
   "check",
   "ops_probe",
   "untracked_task_file",

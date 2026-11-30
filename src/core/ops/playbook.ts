@@ -114,7 +114,7 @@ export function playbookFindings(
   targets: Readonly<Record<string, unknown>>,
 ): Finding[] {
   const out: Finding[] = [];
-  const f = (file: string, message: string) => out.push({ severity: "error", kind: "playbook", path: file, message });
+  const f = (file: string, message: string) => out.push({ severity: "error", kind: "ops_playbook", path: file, message });
   for (const l of loaded) {
     if (!l.playbook) {
       f(l.file, `playbook ${l.file} does not parse: ${l.error}`);

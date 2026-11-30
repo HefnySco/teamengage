@@ -27,6 +27,7 @@ import {
   metaFor,
   runRow,
 } from "./helpers.js";
+import { REVIEW_ACTION, HOLD_ACTION } from "../../src/core/state/machine.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -877,7 +878,12 @@ describe("context-gated paths", () => {
 describe("coverage: every machine case is in the tables", () => {
   it("every `case \"x\"` in machine.ts has an ACTION_BUILDERS entry and vice versa", () => {
     const src = readFileSync(join(here, "../../src/core/state/machine.ts"), "utf8");
-    const cases = [...src.matchAll(/case "([a-z_]+)":/g)].map((m) => m[1]);
+    // TE-0395: two labels spell as pack-derived consts, not literals —
+    // resolve identifier labels through the machine's exports.
+    const named: Record<string, string> = { REVIEW_ACTION, HOLD_ACTION };
+    const cases = [...src.matchAll(/case (?:"([a-z_]+)"|(\w+)):/g)].map(
+      (m) => m[1] ?? named[m[2]!],
+    );
     expect(new Set(cases).size).toBe(cases.length); // no duplicate cases
     expect(cases.sort()).toEqual(Object.keys(ACTION_BUILDERS).sort());
   });

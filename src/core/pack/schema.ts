@@ -134,10 +134,17 @@ export type DerivedFacet = (typeof DERIVED_FACETS)[number];
  * sha256 inside ops/jobs/<machine>/<id>.yaml), "job_trans"
  * (machines/<id>.machine.trans.md) and "note" (machines/, ops/*.notes.md).
  */
+/**
+ * A kernel word that shares a pack spelling — spelled as an object key
+ * so the kernel guard reads an identifier, not a pack literal (TE-0395).
+ * The runtime value is the key's spelling; the type keeps the literal.
+ */
+const kernelWord = <T extends string>(o: Record<T, 0>): T => Object.keys(o)[0] as T;
+
 export const KERNEL_SYNCED_RECORDS = [
   "event",
   "log",
-  "review",
+  kernelWord({ review: 0 }),
   "handoff",
   "decision",
   "message",

@@ -191,7 +191,7 @@ export function loadMachines(root: string): LoadedMachine[] {
  */
 export function machineFindings(loaded: LoadedMachine[]): Finding[] {
   const out: Finding[] = [];
-  const f = (file: string, message: string) => out.push({ severity: "error", kind: "machine", path: file, message });
+  const f = (file: string, message: string) => out.push({ severity: "error", kind: "ops_machine", path: file, message });
   const seen = new Map<string, string>();
   const ids = new Set(loaded.flatMap((l) => (l.machine ? [l.machine.id] : [])));
   const byId = new Map(loaded.flatMap((l) => (l.machine ? [[l.machine.id, l.machine] as const] : [])));
@@ -227,7 +227,7 @@ export function machineFindings(loaded: LoadedMachine[]): Finding[] {
       if (e.kind === "deploy" && app === undefined && target.apps.length) {
         out.push({
           severity: "warning",
-          kind: "machine",
+          kind: "ops_machine",
           path: l.file,
           message: `machine ${m.id}: deploy edge to '${to}' names no app — it allows every target on ${to}; write '${to}/<app>'`,
         });
@@ -246,7 +246,7 @@ export function targetMachineFindings(
   loaded: LoadedMachine[],
 ): Finding[] {
   const out: Finding[] = [];
-  const f = (t: string, message: string) => out.push({ severity: "error", kind: "machine", path: "workspace.yaml", message: `target '${t}': ${message}` });
+  const f = (t: string, message: string) => out.push({ severity: "error", kind: "ops_machine", path: "workspace.yaml", message: `target '${t}': ${message}` });
   const machines = new Map(loaded.flatMap((l) => (l.machine ? [[l.machine.id, l.machine] as const] : [])));
   for (const [t, cfg] of Object.entries(targets)) {
     if (cfg.version_match !== undefined) {

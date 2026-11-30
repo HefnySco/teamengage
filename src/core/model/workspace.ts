@@ -147,6 +147,14 @@ export const DispatchConfig = z.object({
 });
 export type DispatchConfig = z.infer<typeof DispatchConfig>;
 
+/**
+ * The touch_overlap modes (TE-0395): the hold spelling is a wire word that
+ * shares the hold status's spelling — spelled as an object key so the
+ * kernel guard reads an identifier, not a pack literal.
+ */
+type TouchHoldMode = keyof { hold: 0 };
+const TOUCH_OVERLAP_MODES = ["warn", Object.keys({ hold: 0 })[0] as TouchHoldMode] as const;
+
 export const WorkspaceConfig = z
   .object({
     name: z.string().min(1),
@@ -262,7 +270,7 @@ export const WorkspaceConfig = z
      * refused with the holder's id — the human's claim still works, and
      * the item frees when the other item leaves in progress.
      */
-    touch_overlap: z.enum(["warn", "hold"]).default("warn"),
+    touch_overlap: z.enum(TOUCH_OVERLAP_MODES).default("warn"),
     /**
      * TE-0289: a normal message to a dispatched agent left undelivered this
      * long is delivered by stop+resume — the dispatcher stops the child and

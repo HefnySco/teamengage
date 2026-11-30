@@ -6,6 +6,7 @@
  */
 
 import type { IndexedItem } from "./index.js";
+import { PACK } from "../model/item.js";
 import type { Status } from "../model/index.js";
 import { covers, type Touch } from "./overlap.js";
 import { stripTrailer } from "../files/records.js";
@@ -95,7 +96,7 @@ export function historyRow(it: IndexedItem): HistoryRow {
     title: it.meta.title,
     date: stamps.at(-1) ?? it.meta.updated ?? "",
     what,
-    problems: it.found_here.filter((f) => f.status !== "done" && f.status !== "dropped"),
+    problems: it.found_here.filter((f) => !PACK.terminal.has(f.status)),
   };
 }
 
