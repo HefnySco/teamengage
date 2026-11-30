@@ -103,6 +103,9 @@ relations:
       reason: {kind: string}
       approved_by: {kind: string}
 
+ui:
+  actions: {start: launch, gate: weigh, pass_gate: pass}
+
 transitions:
   - {action: start,      from: [planned],     to: in_flight,   by: agent_or_human, types: [project]}
   - {action: gate,       from: [in_flight],   to: gate_review, by: agent_or_human, types: [project]}

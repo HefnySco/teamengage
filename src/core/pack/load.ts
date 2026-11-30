@@ -46,6 +46,15 @@ export function typeSpec(pack: Pack, id: string) {
 }
 
 /**
+ * The display label a pack declares for a transition action id (TE-0421).
+ * The action id stays the wire contract; without a label the agent
+ * surface keeps the kernel verb.
+ */
+export function actionLabel(pack: Pack | undefined, action: string): string {
+  return pack?.ui?.actions?.[action] ?? action;
+}
+
+/**
  * Whether a declared record stream is machine-local (TE-0305 / K1, SC-13)
  * — the one lookup later phases use instead of reading pack.yaml. An
  * undeclared or unmarked id answers false (synced side).
@@ -540,6 +549,13 @@ export function validatePack(raw: unknown, path: string): Pack {
       }
       dateFlags.add(flag);
     }
+  }
+
+  // TE-0421: an action label names a declared transition action — a typo
+  // here would silently never render
+  const actionIds = new Set(pack.transitions.map((t) => t.action));
+  for (const action of Object.keys(pack.ui?.actions ?? {})) {
+    if (!actionIds.has(action)) fail(path, `ui.actions names undeclared transition action '${action}'`);
   }
 
   for (const t of pack.transitions) {

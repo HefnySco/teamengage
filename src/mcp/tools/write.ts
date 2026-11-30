@@ -7,6 +7,7 @@ import { okText, errText, errFrom, foldRecordBlock, type ToolResult } from "../f
 import { opsFor, needSession, isToolResult, sessionLine, briefReply } from "./read.js";
 import { SubmitCost, ReviewFinding } from "../../core/model/item.js";
 import { relationContextLines, contextEnvFor } from "../../core/pack/context.js";
+import { actionLabel } from "../../core/pack/load.js";
 import {
   DRAFT_STATUS,
   READY_STATUS,
@@ -119,6 +120,12 @@ const checkInput = z.object({
 
 type ClaimOutcome = Awaited<ReturnType<WorkspaceOps["claim"]>>;
 
+/** The item pack's display label for an action id — the action id itself when the pack declares none. */
+function surfaceAction(o: WorkspaceOps, id: string, action: string): string {
+  const it = o.index.get(id);
+  return actionLabel(it ? o.index.packOf(it) : undefined, action);
+}
+
 /**
  * The claim reply lines (TE-0350): `claimed … holder=`, the work paths,
  * resumed branches, relation context and the overlap/sync warnings —
@@ -132,7 +139,9 @@ function claimReplyLines(
   id: string,
   briefTrailer = true,
 ): string[] {
-  const lines = [`claimed ${id} v${r.version} holder=${r.claim.holder}`];
+  const claimVerb = surfaceAction(o, id, "claim");
+  const claimLead = claimVerb === "claim" ? "claimed" : claimVerb;
+  const lines = [`${claimLead} ${id} v${r.version} holder=${r.claim.holder}`];
   // TE-0317: the paths the agent must work in (resource → worktree,
   // ssh or folder path) and the pointer to the item's brief
   const paths = Object.entries(r.claim.paths ?? {});
@@ -176,7 +185,7 @@ export function registerWriteTools(
     "claim",
     {
       description:
-        `Alias for start {item:"<id>"} (one version): take an item — writes the claim file, ` +
+        `Alias for start {item:"<id>"} (one version): ${values.actions["claim"] ?? "claim"} an item — writes the claim file, ` +
         `locks targets, sets up worktrees/snapshots. Also takes over an ${REVIEW_STATUS} item with ` +
         `an 'issues' verdict, or an ${PROGRESS_STATUS} item with a dead holder — same machine only.`,
       inputSchema: { id: z.string() },
@@ -199,8 +208,8 @@ export function registerWriteTools(
     "start",
     {
       description:
-        "One setup call: hello (only with no session), claim, brief — one reply. item = an id, " +
-        "or pick = the pool's first for your role (a reviewer does not claim).",
+        `One setup call: hello (only with no session), ${values.actions["claim"] ?? "claim"}, brief — one reply. item = an id, ` +
+        `or pick = the pool's first for your role (a reviewer does not ${values.actions["claim"] ?? "claim"}).`,
       inputSchema: {
         agent: z.string().optional(),
         workspace: z.string().optional(),
@@ -298,7 +307,7 @@ export function registerWriteTools(
     "release",
     {
       description:
-        `Give back an item you hold — ${REVIEW_STATUS} pulls your submission back to ${PROGRESS_STATUS}, ` +
+        `${values.actions["release"] ?? "release"} an item you hold — ${REVIEW_STATUS} pulls your submission back to ${PROGRESS_STATUS}, ` +
         `else the claim releases → ${READY_STATUS}. Work kept.`,
       inputSchema: { id: z.string(), note: z.string().optional() },
     },
@@ -314,7 +323,8 @@ export function registerWriteTools(
           return okText(`withdrew ${id} → ${PROGRESS_STATUS}`);
         }
         await o.release(id, s, note);
-        return okText(`released ${id} → ${READY_STATUS}`);
+        const verb = surfaceAction(o, id, "release");
+        return okText(verb === "release" ? `released ${id} → ${READY_STATUS}` : `${verb} ${id} → ${READY_STATUS}`);
       } catch (e) {
         return errFrom(e);
       }
@@ -696,7 +706,7 @@ export function registerWriteTools(
     "submit",
     {
       description:
-        `Hand work to the human with evidence → ${REVIEW_STATUS}. summary = a short plain line. ` +
+        `${values.actions["submit"] ?? "submit"} work to the human with evidence → ${REVIEW_STATUS}. summary = a short plain line. ` +
         "finding_states answers each review finding — an unanswered `must` refuses. " +
         "extra_touches (+reason) = ≤2 files outside Touches. lesson {text, domain?} answers " +
         `'${LESSON_QUESTION}' — required on a retried task ('none' is legal).`,
@@ -737,7 +747,9 @@ export function registerWriteTools(
         const g = await gateLesson(o, id, lesson, await o.hardItem(id), "submit");
         if (g.refusal) return g.refusal;
         const r = await o.submit(id, s, { commits, tests, summary, notes, what, how, walkthrough, cost, provides, extra_touches, extra_touches_reason, unverified_reason, finding_states });
-        const lines = [`${REVIEW_STATUS} ${id}` + warnLines(r)];
+        const verb = surfaceAction(o, id, "submit");
+        const first = verb === "submit" ? `${REVIEW_STATUS} ${id}` : `${verb} ${id} → ${REVIEW_STATUS}`;
+        const lines = [first + warnLines(r)];
         if (g.domain) lines.push(await recordLessonAnswer(o, s, id, g.domain, lesson!.text));
         return okText(lines.join("\n"));
       } catch (e) {
@@ -750,7 +762,7 @@ export function registerWriteTools(
     REVIEW_ACTION,
     {
       description:
-        "Peer-review another session's submission — never your own. " +
+        `${values.actions[REVIEW_ACTION] ?? REVIEW_ACTION} another session's submission — never your own. ` +
         "verdict ok|issues + summary (STE). findings = {text, where?, must|should}; `must` " +
         "blocks resubmit. issues|needs_human needs ask_human {problem, recommendation, " +
         `options}; issues answers '${LESSON_QUESTION}' via lesson {text, domain?} ('none' ` +
@@ -787,8 +799,10 @@ export function registerWriteTools(
               : r.meta.status === HOLD_STATUS
                 ? ` — out of attempts, on ${HOLD_STATUS} for the human`
                 : "";
+        const verb = surfaceAction(o, id, REVIEW_ACTION);
+        const lead = verb === REVIEW_ACTION ? `reviewed ${id}` : `${verb} ${id}`;
         const lines = [
-          `reviewed ${id}: ${verdict}${needs_human ? " (needs the human's call — never auto-accepted)" : ""}${where}` +
+          `${lead}: ${verdict}${needs_human ? " (needs the human's call — never auto-accepted)" : ""}${where}` +
             warnLines(r),
         ];
         if (g.domain) lines.push(await recordLessonAnswer(o, s, id, g.domain, lesson!.text));
@@ -867,8 +881,10 @@ export function registerWriteTools(
         if (isToolResult(o)) return o;
         const r = await o.handoff(id, s, { problem, tried, state, next });
         const m = r.meta;
+        const verb = surfaceAction(o, id, HANDOFF_ACTION);
+        const lead = verb === HANDOFF_ACTION ? `handed off ${id}` : `${verb} ${id}`;
         return okText(
-          `handed off ${id} → ${m.status} (attempt ${m.attempts ?? 0}${m.tier ? `, tier ${m.tier}` : ""}) — end this task now`,
+          `${lead} → ${m.status} (attempt ${m.attempts ?? 0}${m.tier ? `, tier ${m.tier}` : ""}) — end this task now`,
         );
       } catch (e) {
         return errFrom(e);

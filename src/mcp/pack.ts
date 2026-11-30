@@ -96,7 +96,12 @@ export const FINDING_STATE = ReviewFinding.shape.state.unwrap();
  * workspace whose pack will not load keeps the others' lists; nothing
  * registered answers the module pack's lists.
  */
-export function packValues(ctx: DaemonCtx): { roles: string[]; tiers: string[]; types: string[] } {
+export function packValues(ctx: DaemonCtx): {
+  roles: string[];
+  tiers: string[];
+  types: string[];
+  actions: Record<string, string>;
+} {
   const packs: Pack[] = [];
   for (const rt of ctx.workspaces.values()) {
     try {
@@ -111,10 +116,19 @@ export function packValues(ctx: DaemonCtx): { roles: string[]; tiers: string[]; 
   const union = (pick: (p: Pack) => string[] | undefined): string[] => [
     ...new Set(packs.flatMap((p) => pick(p) ?? [])),
   ];
+  // First-seen wins: the primary pack of a single-pack workspace owns its
+  // labels; a mixed workspace set keeps the first registry's wording.
+  const actions: Record<string, string> = {};
+  for (const p of packs) {
+    for (const [action, label] of Object.entries(p.ui?.actions ?? {})) {
+      if (actions[action] === undefined) actions[action] = label;
+    }
+  }
   return {
     roles: union((p) => p.capabilities),
     tiers: union((p) => p.fields["tier"]?.values),
     types: union((p) => p.types.map((t) => t.id)),
+    actions,
   };
 }
 

@@ -783,10 +783,15 @@ export type GlossaryEntry = z.infer<typeof GlossaryEntry>;
  * pack owns for its UI surfaces. `action_groups` declares the action
  * bar's clusters in bar order — a transition's `ui.group` names one, and
  * validatePack refuses a hint that names no declared group.
+ *
+ * TE-0421: `actions` maps a transition action id to the display label the
+ * agent surface prints for it. The wire action id stays the contract; a
+ * pack without a label keeps the kernel verb.
  */
 const PackUiSpec = z
   .object({
     action_groups: z.array(z.string().min(1)).min(1).optional(),
+    actions: z.record(z.string().min(1)).optional(),
   })
   .strict();
 

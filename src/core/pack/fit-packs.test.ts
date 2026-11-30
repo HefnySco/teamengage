@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { describe, it, expect } from "vitest";
 import YAML from "yaml";
 import {
+  actionLabel,
   edgeObservedSpec,
   loadPack,
   packCandidates,
@@ -130,6 +131,13 @@ describe("the fit packs (TE-0323)", () => {
     // merged into the field map — the asset's field set may name it
     expect(personal.fields.nickname).toBeDefined();
     expect(personal.types.find((t) => t.id === "asset")?.fields).toContain("nickname");
+  });
+
+  it("the landed TE-0421 construct: pmo declares agent action labels", () => {
+    const pmo = loadFixture("pmo.pack.yaml").pack;
+    expect(pmo.ui?.actions).toEqual({ start: "launch", gate: "weigh", pass_gate: "pass" });
+    expect(actionLabel(pmo, "start")).toBe("launch");
+    expect(actionLabel(pmo, "cancel")).toBe("cancel");
   });
 
   it("the landed TE-0422 construct: pmo's project declares its node sections", () => {

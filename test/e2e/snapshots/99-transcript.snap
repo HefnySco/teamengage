@@ -161,14 +161,14 @@ $ brainstorm e2e — own daemon on packs:[brainstorm]
 [bs] node file carries the pack's sections
 [bs] te ls → BS-0001 sparked "Weigh a fake idea"
 [bs] te approve → BS-0001 → floated
-[bs] claim → claimed BS-0001 v3 holder=bs-coder@bs-e2e#xxxx
+[bs] claim → weigh BS-0001 v3 holder=bs-coder@bs-e2e#xxxx
 [bs] log → logged BS-0001
-[bs] submit → on_the_table BS-0001
-[bs] review → reviewed BS-0001: ok
+[bs] submit → table BS-0001 → on_the_table
+[bs] review → judge BS-0001: ok
 [bs] te accept → BS-0001 → kept
 [bs] te ls → BS-0001 kept "Weigh a fake idea"
 [bs] te glossary → the pack's words print
-[bs] /api/pack → primary brainstorm — types, statuses and labels asserted
+[bs] /api/pack → primary brainstorm — types, statuses, labels and action labels asserted
 [bs] done — BS-0001 went sparked → floated → weighing → on_the_table → kept
 [bs] daemon stopped
 

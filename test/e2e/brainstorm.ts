@@ -13,6 +13,7 @@
 
 import { existsSync as _existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   Agent,
   fail as _fail,
@@ -54,6 +55,18 @@ async function main(): Promise<number> {
   );
   writeFileSync(join(teDir, "machine.yaml"), "name: bs-e2e\n");
   writeFileSync(join(teDir, "workspaces.yaml"), `workspaces:\n  bs_ws:\n    root: ${ws}\n`);
+
+  // TE-0421: the workspace's own copy declares display labels for the
+  // kernel action ids. The wire action names stay claim/submit/review.
+  const shipped = fileURLToPath(new URL("../../src/packs/brainstorm/pack.yaml", import.meta.url));
+  const packText = readFileSync(shipped, "utf8");
+  const withLabels = packText.replace(
+    "ui:\n  action_groups:",
+    "ui:\n  actions: {claim: weigh, submit: table, review: judge, accept: keep}\n  action_groups:",
+  );
+  expect(withLabels !== packText, "brainstorm pack ui block did not take the action labels");
+  mkdirSync(join(ws, "packs", "brainstorm"), { recursive: true });
+  writeFileSync(join(ws, "packs", "brainstorm", "pack.yaml"), withLabels);
 
   const daemon = await startDaemon(home);
   try {
@@ -108,6 +121,7 @@ async function main(): Promise<number> {
     // ---- the work loop: floated → weighing → on_the_table ----
     const c = await coder.call("claim", id);
     expect(c.status === 200, `claim refused (HTTP ${c.status}): ${c.text}`);
+    expect(c.text.split("\n")[0].startsWith(`weigh ${id} `), `claim reply misses the pack label: ${c.text}`);
     out(`claim → ${c.text.split("\n")[0]}`);
 
     const l = await coder.call("log", id, { note: "weighing the fake idea" });
@@ -119,7 +133,7 @@ async function main(): Promise<number> {
       tests: "e2e asserts",
     });
     expect(s.status === 200, `submit refused (HTTP ${s.status}): ${s.text}`);
-    expect(s.text.includes("on_the_table"), `submit output: ${s.text}`);
+    expect(s.text.includes(`table ${id} → on_the_table`), `submit output misses the pack label: ${s.text}`);
     out(`submit → ${s.text.split("\n")[0]}`);
 
     // ---- a peer's verdict, then the human accepts → kept ----
@@ -133,6 +147,7 @@ async function main(): Promise<number> {
       summary: "The third-pack e2e loop works — keep it.",
     });
     expect(rv.status === 200, `review refused (HTTP ${rv.status}): ${rv.text}`);
+    expect(rv.text.startsWith(`judge ${id}: ok`), `review reply misses the pack label: ${rv.text}`);
     out(`review → ${rv.text.trim()}`);
 
     const ac = te(home, ["accept", id!, "--ws", "bs_ws"]);
@@ -161,7 +176,11 @@ async function main(): Promise<number> {
       primary?: string;
       packs?: Record<
         string,
-        { types?: { id: string }[]; statuses?: { id: string; display?: { label?: string } }[] }
+        {
+          types?: { id: string }[];
+          statuses?: { id: string; display?: { label?: string } }[];
+          ui?: { actions?: Record<string, string> };
+        }
       >;
     };
     expect(pk.primary === "brainstorm", `/api/pack primary: ${pk.primary}`);
@@ -180,7 +199,12 @@ async function main(): Promise<number> {
       ["kept", "kept"],
       ["killed", "killed"],
     ]) expect(labels[st] === lb, `/api/pack status '${st}' label: ${labels[st]}`);
-    out("/api/pack → primary brainstorm — types, statuses and labels asserted");
+    expect(bp!.ui?.actions?.claim === "weigh", `/api/pack action label claim: ${bp!.ui?.actions?.claim}`);
+    expect(bp!.ui?.actions?.accept === "keep", `/api/pack action label accept: ${bp!.ui?.actions?.accept}`);
+    const guide = await (await fetch(`${daemon.url}/agent?role=coder`)).text();
+    expect(guide.includes("weigh an item"), "GET /agent claim description misses the pack label");
+    expect(guide.includes("table work"), "GET /agent submit description misses the pack label");
+    out("/api/pack → primary brainstorm — types, statuses, labels and action labels asserted");
 
     out(`done — ${id} went sparked → floated → weighing → on_the_table → kept`);
     return 0;

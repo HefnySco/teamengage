@@ -3,6 +3,7 @@ import { describe, it, expect } from "vitest";
 import YAML from "yaml";
 import {
   accessRelations,
+  actionLabel,
   cardinalityRelations,
   conditionHolds,
   edgeObservedSpec,
@@ -911,6 +912,22 @@ describe("validatePack", () => {
     )!;
     delete dropped.closed_as;
     expect(() => validatePack(r, "test.yaml")).toThrow(/closed_as/);
+  });
+
+  it("accepts action labels and falls back to the kernel verb without one (TE-0421)", () => {
+    const r = raw();
+    r.ui = { ...(r.ui as Record<string, unknown>), actions: { claim: "weigh", submit: "table" } };
+    const p = validatePack(r, "test.yaml");
+    expect(actionLabel(p, "claim")).toBe("weigh");
+    expect(actionLabel(p, "submit")).toBe("table");
+    expect(actionLabel(p, "review")).toBe("review");
+    expect(p.ui?.actions).toEqual({ claim: "weigh", submit: "table" });
+  });
+
+  it("rejects an action label for an undeclared transition action (TE-0421)", () => {
+    const r = raw();
+    r.ui = { ...(r.ui as Record<string, unknown>), actions: { weigh: "weigh" } };
+    expect(() => validatePack(r, "test.yaml")).toThrow(/ui\.actions names undeclared transition action 'weigh'/);
   });
 
   it("rejects a ui hint key the schema does not know (TE-0278)", () => {

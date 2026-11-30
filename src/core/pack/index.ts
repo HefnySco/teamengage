@@ -25,6 +25,7 @@ export {
 } from "./schema.js";
 export {
   PackError,
+  actionLabel,
   allocatingRelations,
   capacityOf,
   conditionHolds,

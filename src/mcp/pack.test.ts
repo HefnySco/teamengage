@@ -44,6 +44,7 @@ beforeAll(async () => {
     readFileSync(fileURLToPath(new URL("../packs/teamengage/pack.yaml", import.meta.url)), "utf8"),
   );
   packYaml.types.push({ id: "thought", display: { kind: "idea" }, source: true });
+  packYaml.ui = { ...(packYaml.ui ?? {}), actions: { claim: "weigh", submit: "table", review: "judge" } };
   packYaml.capabilities.push("auditor");
   packYaml.fields.tier.values.push("ultra");
   mkdirSync(join(root, "packs", "teamengage"), { recursive: true });
@@ -77,6 +78,13 @@ describe("TE-0392 / K6 — the tool enums read the loaded pack", () => {
     const { tools } = await client.listTools();
     const propose = tools.find((t) => t.name === "propose");
     expect(enumOf(propose, ["items", "type"])).toContain("thought");
+  });
+
+  it("action descriptions carry the pack's action labels (TE-0421)", async () => {
+    const { tools } = await client.listTools();
+    expect(tools.find((t) => t.name === "claim")?.description).toContain("weigh an item");
+    expect(tools.find((t) => t.name === "submit")?.description).toContain("table work");
+    expect(tools.find((t) => t.name === "review")?.description).toContain("judge another session");
   });
 
   it("the role and tier enums carry the pack's capabilities and tier values", async () => {

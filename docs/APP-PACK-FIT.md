@@ -52,7 +52,10 @@ edit; a name colliding with a kernel `fields:` entry is refused), and
 the per-type `sections:` list (pmo's `project` — landed TE-0422 — the
 node document template carries the declared `## ` heads, filled from
 the draft's `sections` map; a name a kernel section or a record
-stream's section owns is refused).
+stream's section owns is refused), and the agent action labels
+(pmo's `ui.actions` — landed TE-0421 — a transition action id keeps its
+wire name while the agent surface prints the pack's display label; a
+label naming no declared action is refused).
 
 ## The real strategy pack (read-only findings)
 
