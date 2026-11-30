@@ -1,0 +1,177 @@
+import { touchesOverlap, type Touch } from "./overlap.js";
+
+/**
+ * TE-0405 — context assembly. The brief picks the decisions, lessons and
+ * done items that apply to an item instead of listing a domain's newest —
+ * a fixed block of "answers with no question and no link" is noise. Pure
+ * ranking, no model call (src/daemon/no-model-api.test.ts stays green).
+ *
+ * Rank signals, in order: same parent or dependency, Touches path overlap
+ * (or a path word in the candidate's text, for records that carry none),
+ * same domain, title-word overlap, then age as the tiebreak. The first
+ * signal that matches is the entry's reason — the tag its line shows.
+ */
+
+/** Why a candidate placed where it did — the tag its brief line shows. */
+export type ContextReason =
+  | "dependency"
+  | "same plan"
+  | "same path"
+  | "same domain"
+  | "title words"
+  | "recent";
+
+/** The tier order the task fixes — lower ranks first. */
+export const CONTEXT_TIER: Record<ContextReason, number> = {
+  dependency: 0,
+  "same plan": 1,
+  "same path": 2,
+  "same domain": 3,
+  "title words": 4,
+  recent: 5,
+};
+
+/** The item the context is assembled for — ids already parsed to bare form. */
+export interface ContextItem {
+  id: string;
+  title: string;
+  domains: string[];
+  touches: Touch[];
+  /** bare ids of `**Depends on:**` */
+  depends_on: string[];
+  /** the direct parent's bare id, when set */
+  parent?: string;
+  /** the parent chain's bare ids, nearest first */
+  ancestors: string[];
+}
+
+/** One record the ranker can place — a decision, a done item, a lesson line. */
+export interface ContextCandidate {
+  /** the candidate's own id — a D-NNNN, an item id, a `domain#line` key */
+  id: string;
+  /** the item it belongs to — a decision's `item`, a done item's own id;
+   *  unset for item-less records (a lesson line) */
+  item?: string;
+  /** the words the title-overlap signal reads (the owner's title for a decision) */
+  title?: string;
+  domains?: string[];
+  touches?: Touch[];
+  /** the owning item's parent — a sibling of the item ranks 'same plan' */
+  parent?: string;
+  /** ISO stamp for the age tiebreak — bigger sorts first */
+  date?: string;
+  /** extra free text the path-word probe also reads (a lesson line's body) */
+  text?: string;
+}
+
+export interface RankedCandidate<C extends ContextCandidate> {
+  candidate: C;
+  /** the top signal that placed it */
+  reason: ContextReason;
+  /** CONTEXT_TIER[reason] — the primary sort key */
+  tier: number;
+}
+
+/** Words too common to relate two records — the title-word signal skips
+ *  them. Joined, not listed: the kernel guard reads quoted pack words. */
+const WORD_STOP = new Set(
+  ("the and for with without this that these those from into over under its are was were been " +
+    "being not then than when while what which who how all each every any some one two can may " +
+    "must shall should would could will does did done make makes made keep keeps show shows " +
+    "use uses used get set new old only also still just now out off too very more most " +
+    "less least same other own first last next per via them they their there here where why " +
+    "because but about between before after again never always task tasks item items work works " +
+    "call calls read line lines").split(" "),
+);
+
+/** Significant words of a text — lowercase, ≥4 chars, no stop words. */
+export function contextWords(text: string): Set<string> {
+  return new Set(
+    (text.toLowerCase().match(/[a-z][a-z0-9_-]{3,}/g) ?? []).filter(
+      (w) => !WORD_STOP.has(w),
+    ),
+  );
+}
+
+/** Path segments too generic to relate a record — `src/daemon/**` keeps `daemon`. */
+const PATH_WORD_STOP = new Set(
+  "src test tests docs doc web dist lib app apps node main index out bin share core ts js md yaml yml json".split(
+    " ",
+  ),
+);
+
+/** The distinctive words of a Touches list — `repo: src/daemon/**` → {daemon}. */
+export function touchPathWords(touches: Touch[]): Set<string> {
+  const out = new Set<string>();
+  for (const t of touches) {
+    for (const w of t.path.toLowerCase().split(/[\\/*._-]+/)) {
+      if (w.length >= 3 && !PATH_WORD_STOP.has(w)) out.add(w);
+    }
+  }
+  return out;
+}
+
+/** Count of significant words two texts share. */
+function sharedWords(a: Set<string>, b: Set<string>): number {
+  let n = 0;
+  for (const w of a) if (b.has(w)) n++;
+  return n;
+}
+
+/**
+ * Rank candidates for an item — sorted by tier, then newest first, then id.
+ * A candidate's `item` is what the parent/dependency signals compare; the
+ * path-word probe reads `title` and `text` so records with no Touches (a
+ * lesson line) can still place 'same path'. One shared significant word is
+ * a coincidence — 'title words' needs two.
+ */
+export function rankContext<C extends ContextCandidate>(
+  item: ContextItem,
+  candidates: C[],
+): RankedCandidate<C>[] {
+  const dep_ids = new Set(item.depends_on);
+  const plan_ids = new Set(
+    [item.parent, ...item.ancestors].filter((x): x is string => Boolean(x)),
+  );
+  const item_domains = new Set(item.domains);
+  const item_words = contextWords(item.title);
+  const path_words = touchPathWords(item.touches);
+  // whole-word match — 'ops' must not hit inside 'drops'
+  const pathWordRe =
+    path_words.size > 0
+      ? new RegExp(
+          `\\b(${[...path_words].map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})\\b`,
+        )
+      : undefined;
+  const pathWordHit = (c: C) =>
+    pathWordRe !== undefined &&
+    pathWordRe.test(`${c.title ?? ""}\n${c.text ?? ""}`.toLowerCase());
+  const out = candidates.map((candidate) => {
+    const owner = candidate.item;
+    let reason: ContextReason;
+    if (owner !== undefined && dep_ids.has(owner)) reason = "dependency";
+    else if (
+      owner !== undefined &&
+      (plan_ids.has(owner) ||
+        (candidate.parent !== undefined &&
+          item.parent !== undefined &&
+          candidate.parent === item.parent))
+    )
+      reason = "same plan";
+    else if (touchesOverlap(item.touches, candidate.touches ?? []).length > 0 || pathWordHit(candidate))
+      reason = "same path";
+    else if ((candidate.domains ?? []).some((d) => item_domains.has(d)))
+      reason = "same domain";
+    else if (sharedWords(item_words, contextWords(candidate.title ?? "")) >= 2)
+      reason = "title words";
+    else reason = "recent";
+    return { candidate, reason, tier: CONTEXT_TIER[reason] };
+  });
+  out.sort(
+    (a, b) =>
+      a.tier - b.tier ||
+      (b.candidate.date ?? "").localeCompare(a.candidate.date ?? "") ||
+      a.candidate.id.localeCompare(b.candidate.id),
+  );
+  return out;
+}

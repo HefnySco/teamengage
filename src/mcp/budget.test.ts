@@ -45,7 +45,7 @@ const BUDGET = {
   tool_descriptions: 5800, // descriptions total, chars — measured 5,534 (TE-0407's why description)
   instructions: 1086, // MCP_INSTRUCTIONS, chars — measured 1,034
   hello: 826, // TE-0351: fixture hello reply for role coder, chars — measured 787 at clean HEAD; TE-0346's in-flight held-count line drops it to ~511
-  brief: 1988, // fixture brief of FA-0003 (in_review task), chars — measured 1,893
+  brief: 2370, // fixture brief of FA-0003 (in_review task), chars — measured 2,257 (TE-0405: ranked context blocks in, domain/history folds out)
   // TE-0356: the repeat-brief one-liner 'ID unchanged since v<N> — brief
   // full:true resends all' — measured 56
   brief_repeat: 59,
@@ -54,7 +54,7 @@ const BUDGET = {
   // DE-0337: claim and start carry the fixture's worktree paths, which embed
   // the TMPDIR-dependent home — the probe folds home to a fixed token before
   // measuring, so the budgets do not move with the machine's TMPDIR length
-  write_start: 783, // TE-0350: session + claim + the inlined brief in one reply — measured 745 with home folded
+  write_start: 1100, // TE-0350: session + claim + the inlined brief in one reply — measured 1,047 with home folded (TE-0405: the inlined brief carries the ranked context blocks)
   write_claim: 230, // measured 226 with home folded (alias note + worktree paths + the K-c `touches <app>` context line TE-0396's Touches lift activates)
   write_log: 15, // measured 14
   write_note: 53, // measured 50

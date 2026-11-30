@@ -73,6 +73,34 @@ export interface BriefBlock {
 export const BRIEF_BUDGET = 120;
 
 /**
+ * TE-0405: each ranked context block's fixed share of BRIEF_BUDGET — the
+ * block keeps its top lines and folds the rest behind `more=<name>`, the
+ * same call a budget-folded block names.
+ */
+export const BRIEF_BLOCK_LINES = {
+  decisions: 14,
+  lessons: 12,
+  similar: 16,
+} as const;
+
+/**
+ * Cap a block's lines at its share: over the share keeps the first
+ * share-1 lines plus a `… (N more — brief <id> more=<name>)` tail.
+ */
+export function shareLines(
+  lines: string[],
+  share: number,
+  name: string,
+  id: string,
+): string[] {
+  if (lines.length <= share) return lines;
+  return [
+    ...lines.slice(0, share - 1),
+    `  … (${lines.length - share + 1} more — brief ${id} more=${name})`,
+  ];
+}
+
+/**
  * One named slice of a brief reply (TE-0356): a repeat brief digests each
  * section and re-prints only the ones that changed.
  * `lines` are what the full brief renders for the section; `digest`

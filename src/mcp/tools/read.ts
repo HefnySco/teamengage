@@ -12,6 +12,8 @@ import {
   errFrom,
   itemLine,
   briefBudget,
+  BRIEF_BLOCK_LINES,
+  shareLines,
   foldBodySectionsSplit,
   foldRecordBlock,
   sectionSlug,
@@ -342,7 +344,6 @@ export async function briefReply(
       planLines.push(`plan decision ${d.id}: ${d.title}`);
   }
   push("plan-context", planLines);
-  const lessons = await ops.lessonsFor(it.meta.domains);
   if (!b.source) push("summary", [`summary: ${sec("Summary")}`]);
   else if ("missing" in b.source)
     push("source", [`source: ${b.source.path} (MISSING — ask the human)`]);
@@ -438,24 +439,89 @@ export async function briefReply(
     "brief",
   );
   blocks.push({ name: "context", count: ctxLines.length, lines: ctxLines });
+  // TE-0405: the ranked picks — each line carries the reason it is there
+  // ('same path', 'dependency', 'same plan', …) and each block keeps a
+  // fixed line share of the budget; the rest folds behind more=<name>
+  const lessonEntries = b.context_lessons ?? [];
+  const lessonLines = lessonEntries.length
+    ? [
+        "lessons (ranked for this item — each line names why):",
+        ...lessonEntries.map((l) => `  - ${l.line} (${l.reason})`),
+      ]
+    : [];
   blocks.push({
     name: "lessons",
-    count: lessons.length,
-    lines: lessons.length
-      ? ["lessons (shared by earlier agents — newest first):", ...lessons.map((l) => `  - ${l}`)]
-      : [],
+    count: lessonEntries.length,
+    lines:
+      more === "lessons"
+        ? lessonLines
+        : shareLines(lessonLines, BRIEF_BLOCK_LINES.lessons, "lessons", it.meta.id),
   });
+  const oneLine = (s: string, n = 120) =>
+    s.replace(/\s+/g, " ").trim().slice(0, n);
+  const decisionLines = [
+    ...b.decisions.map(
+      (d) => `decision ${d.meta.id} [${d.relation}]: ${d.meta.title}${d.provenance ?? ""}`,
+    ),
+    // the ranked decisions of other items come with their question —
+    // an answer with no question is noise (TE-0405)
+    ...(b.context_decisions ?? []).map(
+      (d) =>
+        `decision ${d.id} [${d.reason}]: ${d.title}${d.provenance ?? ""}${d.question ? ` — re: ${oneLine(d.question)}` : ""}`,
+    ),
+  ];
   blocks.push({
     name: "decisions",
-    count: b.decisions.length,
-    lines: b.decisions.map((d) => `decision ${d.meta.id}: ${d.meta.title}${d.provenance ?? ""}`),
+    count: decisionLines.length,
+    lines:
+      more === "decisions"
+        ? decisionLines
+        : shareLines(decisionLines, BRIEF_BLOCK_LINES.decisions, "decisions", it.meta.id),
   });
+  // the plain domain list drops out of the default brief — it stays
+  // behind more=domain_decisions as one marker line
+  const domain_decisions = b.domain_decisions ?? [];
   blocks.push({
     name: "domain_decisions",
-    count: (b.domain_decisions ?? []).length,
-    lines: (b.domain_decisions ?? []).map(
-      (d) => `domain decision ${d.id}: ${d.title}${d.provenance ?? ""}`,
-    ),
+    count: domain_decisions.length,
+    lines:
+      more === "domain_decisions"
+        ? domain_decisions.map(
+            (d) => `domain decision ${d.id}: ${d.title}${d.provenance ?? ""}`,
+          )
+        : domain_decisions.length
+          ? [
+              `  (${domain_decisions.length} domain_decisions — brief ${it.meta.id} more=domain_decisions)`,
+            ]
+          : [],
+  });
+  // the top 3 similar done items — outcome, open problems and the
+  // rejected options each one kept; the flat per-path list folds behind
+  // more=history
+  const similar = b.similar ?? [];
+  const similarTop = similar.slice(0, 3);
+  const similarLines = similarTop.length
+    ? [
+        `similar done items (top ${similarTop.length}${similar.length > 3 ? ` of ${similar.length}` : ""} — each line names why it ranks):`,
+        ...similarTop.flatMap((s) => [
+          `  ${historyLine(s)} (${s.reason})`,
+          ...(s.rejected ?? []).map((r) => `    rejected: ${r}`),
+        ]),
+      ]
+    : [];
+  const similarFull = similar.length
+    ? [
+        `similar done items (${similar.length} ranked — each line names why it ranks):`,
+        ...similar.map((s) => `  ${historyLine(s)} (${s.reason})`),
+      ]
+    : [];
+  blocks.push({
+    name: "similar",
+    count: similar.length,
+    lines:
+      more === "similar"
+        ? similarFull
+        : shareLines(similarLines, BRIEF_BLOCK_LINES.similar, "similar", it.meta.id),
   });
   // TE-0403: the rejected options a think recorded — newest first, so the
   // next agent and the reviewers see why each was dropped
@@ -496,17 +562,21 @@ export async function briefReply(
         ]
       : [],
   });
+  // the flat per-path list stays behind more=history — the ranked
+  // `similar` block above is what the default brief shows (TE-0405)
   const histRows = b.history ?? [];
-  const histShown = more === "history" ? histRows : histRows.slice(0, 5);
   blocks.push({
     name: "history",
     count: b.history_total ?? 0,
-    lines: histRows.length
-      ? [
-          `history (${DONE_STATUS} items on the same paths — \`history <path>\` for all ${b.history_total}):`,
-          ...histShown.map((r) => `  ${historyLine(r)}`),
-        ]
-      : [],
+    lines:
+      more === "history" && histRows.length
+        ? [
+            `history (${DONE_STATUS} items on the same paths — \`history <path>\` for all ${b.history_total}):`,
+            ...histRows.map((r) => `  ${historyLine(r)}`),
+          ]
+        : histRows.length
+          ? [`  (${b.history_total} history — brief ${it.meta.id} more=history)`]
+          : [],
   });
   blocks.push({
     name: "repo_context",

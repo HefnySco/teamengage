@@ -857,20 +857,24 @@ describe("role overview (TE-0196)", () => {
 });
 
 describe("brief context (TE-0197)", () => {
-  it("brief shows open bugs on the item's paths, history capped at 5, more= expands", async () => {
+  it("brief shows open bugs on the item's paths, similar items ranked, history behind more=", async () => {
     const t = await hello("brief-ctx");
 
     const b = await call("GET", "/agent/brief/WS-0010", { token: t });
     expect(b.status).toBe(200);
     expect(b.text).toContain("open bugs on these paths");
     expect(b.text).toContain('WS-0030 ready "shared path is broken"');
-    // history: 7 done items share the path — the default brief caps at 5
+    // TE-0405: 7 done items share the path — the default brief shows the
+    // top 3 ranked similar rows; the flat list folds behind more=history
     const histRows = (text: string) =>
       text.split("\n").filter((l) => /^ {2}WS-\d{4} /.test(l) && !l.startsWith("  WS-0030 "));
-    expect(histRows(b.text).length).toBe(5);
+    expect(histRows(b.text).length).toBe(3);
+    expect(b.text).toContain("(7 history — brief WS-0010 more=history)");
 
     const full = await call("GET", "/agent/brief/WS-0010?more=history", { token: t });
-    expect(histRows(full.text).length).toBe(7);
+    // the 7 history rows print over the same page — the 3 similar rows
+    // still show, so 10 `  WS-…` lines in all
+    expect(histRows(full.text).length).toBe(10);
     const fullBugs = await call("GET", "/agent/brief/WS-0010?more=bugs", { token: t });
     expect(fullBugs.text).toContain("WS-0030");
 

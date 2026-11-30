@@ -144,14 +144,21 @@ import {
   appendCorrectionToDoc,
   correctionBody,
   liveDecisionTitle,
+  liveRecords,
   provenanceParts,
   recordOfDecision,
   recordTrailer,
   recordView,
   sectionRecords,
+  streamOfSection,
   streamSpec,
   stripTrailer,
 } from "../../core/files/records.js";
+import {
+  rankContext,
+  CONTEXT_TIER,
+  type ContextCandidate,
+} from "../../core/index/context.js";
 import { whyLines, type WhyView } from "../../core/index/why.js";
 import type { Record as KernelRecord } from "../../core/model/record.js";
 import { readRepoContext, writeRepoContext } from "../../core/files/repo-context.js";
@@ -471,6 +478,27 @@ const decisionProvenance = (d: DecisionDoc): string => {
   const parts = provenanceParts(recordOfDecision(d), false);
   return parts.length ? ` (${parts.join(", ")})` : "";
 };
+
+/**
+ * The question a decision answered, one line (TE-0405): the frontmatter
+ * `question` or the `## Question` section's text without its Options list.
+ */
+const decisionQuestion = (d: DecisionDoc): string => {
+  const q = d.meta.question;
+  if (typeof q === "string" && q.trim()) return q.replace(/\s+/g, " ").trim();
+  const body = d.sections.find((s) => s.heading.toLowerCase() === "question")?.body ?? "";
+  return body
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l && !/^options?:/i.test(l) && !/^\d+\./.test(l))
+    .join(" ");
+};
+
+/**
+ * Display order for a decision's relation tag in brief (TE-0405): the
+ * item's own first, its dependencies', then the parent chain's.
+ */
+const RELATION_ORDER = { "this item": 0, dependency: 1, "same plan": 2 } as const;
 
 /**
  * TE-0404: the one-line harvest question — the submit/review tool
@@ -989,6 +1017,26 @@ export class WorkspaceOps {
       .map((x) => x.line);
   }
 
+  /**
+   * An item's rejected `## Thoughts` records — the options it weighed and
+   * dropped, `option — reason` (TE-0405: a similar done item's rejected
+   * options are context for the next agent). Reads the overlay task file
+   * when the item file holds no section.
+   */
+  private async rejectedOptionsOf(it: IndexedItem): Promise<string[]> {
+    const stream = streamOfSection("Thoughts");
+    if (!stream) return [];
+    let body = it.sections.find((s) => s.heading.toLowerCase() === "thoughts")?.body ?? "";
+    if (!body.trim() && this.wsr.ws.config.mode === "overlay" && it.meta.source) {
+      const src = await resolveSource(this.wsr.ws.root, it.meta.id, it.meta.source);
+      body = src ? (sectionBody(src.text, "Thoughts") ?? "") : "";
+    }
+    if (!body.trim()) return [];
+    return liveRecords(stream.id, body, it.meta.id)
+      .filter((r) => r.fields.verdict === "rejected")
+      .map((r) => `${r.fields.option} — ${r.fields.reason}`);
+  }
+
   /** Every lessons file, for the domains page: domain → its lines. */
   async allLessons(): Promise<Record<string, string[]>> {
     const out: Record<string, string[]> = {};
@@ -1128,22 +1176,70 @@ export class WorkspaceOps {
           : [],
       };
     });
+    // TE-0405: the item's relation signals — what the ranked context blocks
+    // place each candidate against (deps, the parent chain, Touches, domains)
+    const myTouches = await this.touchesOf(it);
+    const idOfRef = (ref: string | undefined): string | undefined => {
+      if (!ref) return undefined;
+      try {
+        return parseItemRef(ref).id;
+      } catch {
+        return undefined;
+      }
+    };
+    const parentIdOf = (x: IndexedItem): string | undefined => idOfRef(x.meta.parent);
+    const dep_ids = new Set(
+      it.meta.depends_on.map((r) => idOfRef(r)).filter((x): x is string => Boolean(x)),
+    );
+    const parent_id = parentIdOf(it);
+    const ancestors: string[] = [];
+    for (let cur = parent_id; cur !== undefined && !ancestors.includes(cur); ) {
+      ancestors.push(cur);
+      const p = this.index.get(cur);
+      cur = p ? parentIdOf(p) : undefined;
+    }
+    const ctx_item = {
+      id: it.meta.id,
+      title: it.meta.title,
+      domains: it.meta.domains,
+      touches: myTouches,
+      depends_on: [...dep_ids],
+      parent: parent_id,
+      ancestors,
+    };
+    // every item's Touches once — the overlap checks and the context
+    // ranking share the map instead of re-reading each file per use
+    const touchById = new Map<string, Touch[]>([[it.meta.id, myTouches]]);
+    for (const d of this.index.items.values()) {
+      if (!touchById.has(d.meta.id)) touchById.set(d.meta.id, await this.touchesOf(d));
+    }
+    // decisions of the item, its parent chain and its dependencies apply
+    // directly — the ranked rest lands in context_decisions (TE-0405)
+    const decision_ids = new Set([id, ...dep_ids, ...ancestors]);
     const decisions = [...this.index.decisions.values()]
       .filter((d) => {
         try {
-          const depIds = new Set(it.meta.depends_on.map((r) => parseItemRef(r).id));
-          return depIds.has(parseItemRef(d.meta.item).id) || parseItemRef(d.meta.item).id === id;
+          return decision_ids.has(parseItemRef(d.meta.item).id);
         } catch {
           return false;
         }
       })
       // brief shows the live value: a corrected decision renders its
       // corrected title (TE-0388) — the stored meta stays untouched
-      .map((d) => ({
-        ...d,
-        meta: { ...d.meta, title: liveDecisionTitle(d) },
-        provenance: decisionProvenance(d),
-      }));
+      .map((d) => {
+        const owner = idOfRef(d.meta.item);
+        return {
+          ...d,
+          meta: { ...d.meta, title: liveDecisionTitle(d) },
+          provenance: decisionProvenance(d),
+          relation:
+            owner === id ? ("this item" as const) : dep_ids.has(owner!) ? ("dependency" as const) : ("same plan" as const),
+        };
+      })
+      .sort(
+        (a, b) =>
+          RELATION_ORDER[a.relation] - RELATION_ORDER[b.relation] || a.meta.id.localeCompare(b.meta.id),
+      );
     const targets = it.meta.targets.map((t) => {
       const parsed = parseTargetRef(t);
       const res = this.wsr.ws.resources.get(parsed.resource);
@@ -1264,29 +1360,22 @@ export class WorkspaceOps {
     // TE-0176: a pick made on a review card is context for its item only —
     // it must not leak into other briefs as a domain rule
     const reviewCardPicks = this.reviewCardDecisionIds();
-    const domain_decisions = [...this.index.decisions.values()]
-      .filter((d) => {
-        if (listed.has(d.meta.id) || reviewCardPicks.has(d.meta.id)) return false;
-        try {
-          const src = this.index.get(parseItemRef(d.meta.item).id);
-          return src !== undefined && src.meta.domains.some((x) => it.meta.domains.includes(x));
-        } catch {
-          return false;
-        }
-      })
-      .map((d) => ({
-        id: d.meta.id,
-        title: liveDecisionTitle(d),
-        provenance: decisionProvenance(d),
-      }));
-    const myTouches = await this.touchesOf(it);
+    const domainMatches = (d: DecisionDoc) => {
+      if (listed.has(d.meta.id) || reviewCardPicks.has(d.meta.id)) return false;
+      try {
+        const src = this.index.get(parseItemRef(d.meta.item).id);
+        return src !== undefined && src.meta.domains.some((x) => it.meta.domains.includes(x));
+      } catch {
+        return false;
+      }
+    };
     const histAll: HistoryRow[] = [];
     // TE-0197: open bugs on the same paths — a coder must see them before it
     // repeats a known failure or undoes a fix.
     const open_bugs: { id: string; title: string; status: string }[] = [];
     for (const d of this.index.items.values()) {
       if (d.meta.id === it.meta.id) continue;
-      const overlapping = touchesOverlap(myTouches, await this.touchesOf(d)).length > 0;
+      const overlapping = touchesOverlap(myTouches, touchById.get(d.meta.id) ?? []).length > 0;
       if (!overlapping) continue;
       if (d.meta.status === DONE_STATUS) {
         histAll.push(historyRow(d));
@@ -1302,6 +1391,105 @@ export class WorkspaceOps {
     }
     histAll.sort((a, b) => b.date.localeCompare(a.date) || compareIds(b.id, a.id));
     open_bugs.sort((a, b) => compareIds(b.id, a.id));
+    // TE-0405: the ranked context — decisions of other items that apply
+    // (a dep-less link stronger than the bare domain), the lessons that
+    // rank for the item's domains and paths, and the most similar done
+    // items. Each entry carries its reason — the brief line shows it.
+    const decision_candidates: (ContextCandidate & {
+      title_live: string;
+      question: string;
+      provenance: string;
+    })[] = [];
+    for (const d of this.index.decisions.values()) {
+      if (listed.has(d.meta.id) || reviewCardPicks.has(d.meta.id)) continue;
+      const owner_id = idOfRef(d.meta.item);
+      if (owner_id === undefined) continue;
+      const owner = this.index.get(owner_id);
+      decision_candidates.push({
+        id: d.meta.id,
+        item: owner_id,
+        title: owner?.meta.title ?? liveDecisionTitle(d),
+        domains: owner?.meta.domains ?? [],
+        touches: touchById.get(owner_id) ?? [],
+        parent: owner ? parentIdOf(owner) : undefined,
+        date: d.meta.created ?? "",
+        title_live: liveDecisionTitle(d),
+        question: decisionQuestion(d),
+        provenance: decisionProvenance(d),
+      });
+    }
+    // a decision whose only link is the domain stays out — it waits
+    // behind more=domain_decisions
+    const context_decisions = rankContext(ctx_item, decision_candidates)
+      .filter((r) => r.tier < CONTEXT_TIER["same domain"])
+      .map((r) => ({
+        id: r.candidate.id,
+        title: r.candidate.title_live,
+        item: r.candidate.item!,
+        question: r.candidate.question,
+        provenance: r.candidate.provenance,
+        reason: r.reason,
+      }));
+    // the folded domain list holds only what the ranked block did not
+    // already show — a decision printed once does not count twice
+    const context_shown = new Set(context_decisions.map((d) => d.id));
+    const domain_decisions = [...this.index.decisions.values()]
+      .filter((d) => !context_shown.has(d.meta.id) && domainMatches(d))
+      .map((d) => ({
+        id: d.meta.id,
+        title: liveDecisionTitle(d),
+        provenance: decisionProvenance(d),
+      }));
+    const lesson_candidates: (ContextCandidate & { line: string })[] = [];
+    for (const f of await readdir(join(this.wsr.ws.plansDir, "lessons")).catch(() => [] as string[])) {
+      if (!f.endsWith(".md")) continue;
+      const domain = f.slice(0, -3);
+      for (const [n, line] of (await liveLessons(this.wsr.ws.plansDir, domain)).entries()) {
+        lesson_candidates.push({
+          id: `${domain}#${n + 1}`,
+          title: line,
+          domains: [domain],
+          date: /^(\d{4}-\d{2}-\d{2})\s/.exec(line)?.[1] ?? "",
+          text: line,
+          line: `[#${domain}] ${line}`,
+        });
+      }
+    }
+    // a lesson that ranks on age alone is noise for this item
+    const context_lessons = rankContext(ctx_item, lesson_candidates)
+      .filter((r) => r.reason !== "recent")
+      .map((r) => ({ line: r.candidate.line, reason: r.reason }));
+    const done_items = [...this.index.items.values()].filter(
+      (d) => d.meta.id !== it.meta.id && d.meta.status === DONE_STATUS,
+    );
+    const ranked_done = rankContext(
+      ctx_item,
+      done_items.map(
+        (d): ContextCandidate => ({
+          id: d.meta.id,
+          item: d.meta.id,
+          title: d.meta.title,
+          domains: d.meta.domains,
+          touches: touchById.get(d.meta.id) ?? [],
+          parent: parentIdOf(d),
+          date: historyRow(d).date,
+        }),
+      ),
+    );
+    // a done item that ranks on age alone is not similar — it stays out
+    const similar = await Promise.all(
+      ranked_done
+        .filter((r) => r.reason !== "recent")
+        .map(async (r, i) => {
+          const d = this.index.get(r.candidate.item!)!;
+          return {
+            ...historyRow(d),
+            reason: r.reason,
+            // only the shown top 3 pay the rejected-options file reads
+            ...(i < 3 ? { rejected: (await this.rejectedOptionsOf(d)).slice(0, 3) } : {}),
+          };
+        }),
+    );
     // TE-0311 / K3: the stored results decorated with derived freshness —
     // the item page marks a stale result stale and shows its age
     const verify = await this.verifyView(it);
@@ -1338,6 +1526,9 @@ export class WorkspaceOps {
       plan,
       submission,
       domain_decisions,
+      context_decisions,
+      context_lessons,
+      similar,
       open_bugs,
       history: histAll,
       history_total: histAll.length,

@@ -13,6 +13,12 @@ the daemon does the condensing, not the agent.
   (flags only when they apply).
 - `brief` is the only verbose tool: summary, acceptance, dep outcomes,
   decisions, resolved targets — the minimum needed to do the work.
+  Its context blocks are ranked, not dumped (TE-0405): `decision <id>
+  [<relation>]` names why it applies (this item, a dependency, the parent
+  plan, a shared path), lessons rank across all domains, `similar done
+  items` shows the top 3 with the rejected options each one kept, and the
+  flat `domain_decisions`/`history` lists stay behind `more=` — one marker
+  line each in the default reply.
 - `graph` returns a fenced-free Mermaid `flowchart LR` document. Plans
   (epics) wear a badge: `@{ shape: docs, label: "ID title · done/total" }`
   — a stacked-documents silhouette plus the finished-parts fraction; tasks
@@ -47,7 +53,7 @@ recorded fixture numbers.
 | tool descriptions | 15,556 chars* | 4,665 chars |
 | server instructions | 3,385 chars* | 1,034 chars |
 | `hello` reply (role coder) | 1,847 chars | 787 chars (an in-flight held-count shrink drops it to ~511) |
-| `brief` reply (fixture FA-0003) | 1,893 chars | 1,893 chars |
+| `brief` reply (fixture FA-0003) | 1,893 chars | 2,256 chars (TE-0405: ranked context blocks in, domain/history folds out) |
 | `brief` repeat, unchanged item | — | 56 chars |
 | calls to start work | 4 (hello, next, brief, claim) | 1 (`start`) |
 | `te agents-md` text | 4,686 chars | 1,065 chars |

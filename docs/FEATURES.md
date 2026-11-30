@@ -271,7 +271,7 @@ Read tools:
 |---|---|
 | `hello` — alias of `start` | mcp/mcp.test.ts › "hello returns session + resume hint" |
 | `next` — alias of `start {pick:true}` | mcp/mcp.test.ts › "next lists ready items with free targets only" |
-| `brief` | mcp/mcp.test.ts › "brief shows summary, target resolution, dep status" · daemon/api/brief-context.test.ts › "history rows for the item's Touches, newest first + total" |
+| `brief` — item + deps + resolved targets, then the ranked context (TE-0405): decisions of the item/dep chain/parent plan tagged `[this item\|dependency\|same plan]`, ranked decisions of other items with their question, ranked lessons across all domains, top 3 similar done items with their rejected `## Thoughts` options — each line naming why it ranks; `domain_decisions`/`history` fold behind `more=` | mcp/mcp.test.ts › "brief shows summary, target resolution, dep status" · daemon/api/brief-context.test.ts › "brief: ranked context (TE-0405)" · "brief render (TE-0405): the reply contract" · core/index/context.test.ts › "rankContext — the signal order" |
 | `query` | mcp/mcp.test.ts › "query + graph + propose work" |
 | `search` | daemon/api/search.test.ts › "two words return the done items that hold both, with a snippet; open items excluded" |
 | `history` | daemon/api/history.test.ts › "returns done items that touched the path, with the what line; open items excluded" |

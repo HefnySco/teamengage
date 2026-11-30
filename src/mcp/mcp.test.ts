@@ -1537,7 +1537,7 @@ describe("repeat brief sends only the changes (TE-0356)", () => {
       const ls = second.split("\n");
       expect(ls[0]).toMatch(/^WS-0131 in_progress "WS-0131" v\d+ — changed since your last brief/);
       expect(ls).toContain("## decisions");
-      expect(second).toMatch(/decision D-\d+: take A/);
+      expect(second).toMatch(/decision D-\d+ \[this item\]: take A/);
       // only the changed section — the summary, targets and question are not resent
       expect(second).not.toContain("summary:");
       expect(second).not.toContain("## warnings");
