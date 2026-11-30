@@ -8,6 +8,7 @@ import * as pack from "./pack.js";
 import { adviceGroups, batchBody, defaultChecked, lastRunAt, staleRun } from "./advice.js";
 import { trustSuggestionCard, trustRuleCheckCard } from "./decision-card.js";
 import { confirmDialog, promptDialog, toast, DialogHost } from "./dialogs.js";
+import { glyph, RefreshBtn, SearchBox, PageToolbar, matchQuery } from "./page-tools.js";
 import { h, render } from "preact";
 import { useState, useEffect, useLayoutEffect, useRef, useMemo, useId } from "preact/hooks";
 import htm from "htm";
@@ -466,11 +467,6 @@ const DispatchFilterBtn = ({ i, dispatch, reload }) => {
     }}><${FunnelIcon} filled=${on} /></button>`;
 };
 
-// one <path> (or several) per glyph — same inline convention as the icons above
-const glyph = (paths) => html`
-  <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true" style="vertical-align:-.125em">
-    ${paths.map((d) => html`<path d=${d} />`)}
-  </svg>`;
 const CheckIcon = () => glyph(["M12.736 3.97a.733.733 0 0 1 1.047 0c.286.289.29.756.01 1.05L7.88 12.01a.733.733 0 0 1-1.065.02L3.217 8.384a.757.757 0 0 1 0-1.06.733.733 0 0 1 1.047 0l3.052 3.093 5.4-6.425z"]);
 const CheckCircleIcon = () => glyph([
   "M8 15A7 7 0 1 1 8 1a7 7 0 0 1 0 14m0 1A8 8 0 1 0 8 0a8 8 0 0 0 0 16",
@@ -492,24 +488,6 @@ const UndoIcon = () => glyph([
   "M8 3a5 5 0 1 1-4.546 2.914.5.5 0 0 0-.908-.417A6 6 0 0 0 8 2z",
   "M8 4.466V.534a.25.25 0 0 0-.41-.192L5.23 2.308a.25.25 0 0 0 0 .384l2.36 1.966A.25.25 0 0 0 8 4.466",
 ]);
-const RefreshIcon = () => glyph([
-  "M8 3a5 5 0 1 0 4.546 2.914.5.5 0 0 1 .908-.417A6 6 0 1 1 8 2z",
-  "M8 4.466V.534a.25.25 0 0 1 .41.192l2.36-1.966a.25.25 0 0 1 0 .384l-2.36 1.966A.25.25 0 0 1 8 4.466",
-]);
-// manual reload for a page — spins while the fetch is in flight; refresh() may
-// bundle several useApi reloads
-const RefreshBtn = ({ refresh }) => {
-  const [busy, setBusy] = useState(false);
-  return html`<button class="icon-btn ${busy ? "spinning" : ""}" title="reload this page's data" disabled=${busy}
-    onClick=${async () => {
-      setBusy(true);
-      try {
-        await refresh();
-      } finally {
-        setBusy(false);
-      }
-    }}><${RefreshIcon} /></button>`;
-};
 const CheckSquareIcon = () => glyph([
   "M3 14.5A1.5 1.5 0 0 1 1.5 13V3A1.5 1.5 0 0 1 3 1.5h8a.5.5 0 0 1 0 1H3a.5.5 0 0 0-.5.5v10a.5.5 0 0 0 .5.5h10a.5.5 0 0 0 .5-.5V8a.5.5 0 0 1 1 0v5a1.5 1.5 0 0 1-1.5 1.5z",
   "m8.354 10.354 7-7a.5.5 0 0 0-.708-.708L8 9.293 5.354 6.646a.5.5 0 1 0-.708.708l3 3a.5.5 0 0 0 .708 0",
@@ -594,21 +572,6 @@ export const ItemKindIcon = ({ i }) => {
   ].filter(Boolean).join("\n");
   return html`<span class="kind-ico flex-shrink-0 ${pack.typeTint(pack.typeForKind(k))}" title=${tip}><${Ico} /></span>`;
 };
-// search field with a × clear button inside (the native type=search one is webkit-only)
-// onEscape may return true to keep the query (e.g. it dismissed a dropdown instead)
-const SearchBox = ({ value, onChange, onKeyDown, onEscape, ...props }) => html`
-  <span class="search-box position-relative d-inline-flex align-items-center">
-    <input type="search" class="form-control form-control-sm" ...${props} value=${value}
-      onInput=${(e) => onChange(e.target.value)}
-      onKeyDown=${(e) => {
-        if (e.key === "Escape" && !onEscape?.()) onChange("");
-        onKeyDown?.(e);
-      }} />
-    ${value && html`<button type="button" class="icon-btn position-absolute end-0 me-1" title="clear search" tabIndex=${-1}
-      onMouseDown=${(e) => e.preventDefault()}
-      onClick=${(e) => { onChange(""); e.currentTarget.previousElementSibling.focus(); }}>×</button>`}
-  </span>`;
-
 // suggestion dropdown under a search box — @agents, #domains, is:flags.
 // mousedown+preventDefault keeps the input focused while a pick is applied
 const SearchSug = ({ sug, sel, onPick }) => html`
@@ -2385,10 +2348,11 @@ const Team = () => {
   return html`
     <div class="d-flex align-items-center gap-3 mb-3 flex-wrap">
       <h2 class="h4 mb-0">Team</h2>
-      <${RefreshBtn} refresh=${reloadFloor} />
-      <span class="small text-secondary">
-        ${ss.length} session(s) · ${dispatch ? `${onlineIssues}/${serverMax} online issue(s)` : "…"} · dispatch ${dispatch?.enabled ? html`<b class="text-success">on</b>` : "off"}${serverFilter ? html` · <code class="small">${serverFilter}</code>` : ""}${(dispatch?.pushed ?? []).length ? html` · pushed: ${dispatch.pushed.join(", ")}` : ""}
-      </span>
+      <${PageToolbar} refresh=${reloadFloor}>
+        <span class="small text-secondary">
+          ${ss.length} session(s) · ${dispatch ? `${onlineIssues}/${serverMax} online issue(s)` : "…"} · dispatch ${dispatch?.enabled ? html`<b class="text-success">on</b>` : "off"}${serverFilter ? html` · <code class="small">${serverFilter}</code>` : ""}${(dispatch?.pushed ?? []).length ? html` · pushed: ${dispatch.pushed.join(", ")}` : ""}
+        </span>
+      </${PageToolbar}>
     </div>
     <${OpsFloor}
       sessions=${ss}
@@ -2949,42 +2913,40 @@ const Inbox = ({ onOpen }) => {
   return html`
     <div class="d-flex align-items-center gap-3 mb-3 flex-wrap">
       <h2 class="h4 mb-0">Inbox</h2>
-      <${RefreshBtn} refresh=${() => Promise.all([reload(), reloadAll(), refreshDomains()])} />
-      ${acceptables.length > 0 && html`<button class="btn btn-sm btn-success" title="accept every ok-reviewed submission in view — issues, needs_human and unreviewed stay" onClick=${acceptAll}>accept all ${acceptables.length}</button>`}
-      <span class="position-relative">
-        <${SearchBox}
-          style=${{ maxWidth: "24rem" }}
-          placeholder="search id, title, text… · @agent #domain is:flag"
-          value=${q}
-          onChange=${setSearch}
-          onKeyDown=${(e) => {
-            if (sug) {
-              if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-                e.preventDefault();
-                setSugSel((s) => (s + (e.key === "ArrowDown" ? 1 : -1) + sug.items.length) % sug.items.length);
-                return;
-              }
-              if (e.key === "Enter" || e.key === "Tab") {
-                e.preventDefault();
-                applySug(sug.items[sel].insert);
-                return;
-              }
+      <${PageToolbar}
+        refresh=${() => Promise.all([reload(), reloadAll(), refreshDomains()])}
+        query=${q}
+        onQuery=${setSearch}
+        style=${{ maxWidth: "24rem" }}
+        placeholder="search id, title, text… · @agent #domain is:flag"
+        onKeyDown=${(e) => {
+          if (sug) {
+            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+              e.preventDefault();
+              setSugSel((s) => (s + (e.key === "ArrowDown" ? 1 : -1) + sug.items.length) % sug.items.length);
+              return;
             }
-            if (e.key === "Enter" && updatedItems.length === 1) onOpen(updatedItems[0].id);
-          }}
-          onEscape=${() => {
-            if (!sug) return false;
-            setSugOff(true); // first Esc closes the dropdown; a second clears the query
-            return true;
-          }}
-          onFocus=${() => setSugFocus(true)}
-          onBlur=${() => setSugFocus(false)}
-        />
-        ${sug && html`<${SearchSug} sug=${sug} sel=${sel} onPick=${applySug} />`}
-      </span>
-      ${words.length > 0 && html`<span class="text-secondary small">${shown} of ${total + digestTotal}${updatedItems.length === 1 ? " — Enter opens it" : ""}</span>`}
-      <${SortSeg} eff=${effSort} onSort=${setSort} title="order rows inside each group" />
-      ${(!empty || digestTotal > 0) && html`
+            if (e.key === "Enter" || e.key === "Tab") {
+              e.preventDefault();
+              applySug(sug.items[sel].insert);
+              return;
+            }
+          }
+          if (e.key === "Enter" && updatedItems.length === 1) onOpen(updatedItems[0].id);
+        }}
+        onEscape=${() => {
+          if (!sug) return false;
+          setSugOff(true); // first Esc closes the dropdown; a second clears the query
+          return true;
+        }}
+        onFocus=${() => setSugFocus(true)}
+        onBlur=${() => setSugFocus(false)}
+        suggestions=${sug && html`<${SearchSug} sug=${sug} sel=${sel} onPick=${applySug} />`}
+      >
+        ${acceptables.length > 0 && html`<button class="btn btn-sm btn-success" title="accept every ok-reviewed submission in view — issues, needs_human and unreviewed stay" onClick=${acceptAll}>accept all ${acceptables.length}</button>`}
+        ${words.length > 0 && html`<span class="text-secondary small">${shown} of ${total + digestTotal}${updatedItems.length === 1 ? " — Enter opens it" : ""}</span>`}
+        <${SortSeg} eff=${effSort} onSort=${setSort} title="order rows inside each group" />
+        ${(!empty || digestTotal > 0) && html`
         <span class="btn-group btn-group-sm ms-auto" role="group">
           <button class="btn btn-outline-secondary${effKind === "all" ? " active" : ""}" onClick=${() => setKind("all")}>All ${shown}</button>
           ${groups.map(
@@ -2992,6 +2954,7 @@ const Inbox = ({ onOpen }) => {
           )}
           ${updatedItems.length > 0 && html`<button class="btn btn-outline-secondary${effKind === "updated" ? " active" : ""}" title="every inbox item, stalest first — how long since it was last touched" onClick=${() => setKind("updated")}>Updated ${updatedItems.length}</button>`}
         </span>`}
+      </${PageToolbar}>
     </div>
     <div class="inbox-line small text-secondary mb-2">
       <a href="#/inbox" title="every decision that waits on you">${decisionsN} decision${decisionsN === 1 ? "" : "s"} ${decisionsN === 1 ? "waits" : "wait"}</a><span class="inbox-sep">·</span><a href="#/advice" title="the advisor's recommendations, one group per action">${adviceGroupsN} advice group${adviceGroupsN === 1 ? "" : "s"} ready</a><span class="inbox-sep">·</span><a href="#/plans" title="plans with work in flight">${plansN} plan${plansN === 1 ? "" : "s"} in progress</a>
@@ -6885,12 +6848,10 @@ const Artifacts = () => {
   const [project, setProject] = useState("");
   const [viewing, setViewing] = useState(null);
   if (!arts) return html`<p class="text-secondary">loading…</p>`;
-  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
   const list = arts.filter((a) => {
     if (domain && !(a.domains ?? []).includes(domain)) return false;
     if (project && a.project !== project) return false;
-    const hay = `${a.caption} ${a.path}`.toLowerCase();
-    return words.every((w) => hay.includes(w));
+    return matchQuery(`${a.caption} ${a.path}`, q);
   });
   const domains = [...new Set(arts.flatMap((a) => a.domains ?? []))].sort();
   const projects = [...new Set(arts.map((a) => a.project).filter(Boolean))].sort();
@@ -7215,9 +7176,8 @@ const Glossary = ({ id }) => {
   useEffect(() => {
     if (id) setQ(id);
   }, [id]);
-  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
   const list = rows
-    .filter((e) => !words.length || words.every((w) => `${e.word} ${e.text} ${e.see_also ?? ""}`.toLowerCase().includes(w)))
+    .filter((e) => matchQuery(`${e.word} ${e.text} ${e.see_also ?? ""}`, q))
     .sort((a, b) => a.word.localeCompare(b.word));
   const packs = [...new Set(list.map((e) => e.pack))];
   return html`

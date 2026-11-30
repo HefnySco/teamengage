@@ -8,6 +8,10 @@ The browser UI the daemon serves at `/` (UI-0001). A dependency-light SPA:
 - `app.js` — the whole app: auth (`?token=`/`#t=` → port-specific
   `te_token_<port>` cookie), board/inbox/graph views, SSE live updates via
   `/events`, calls the JSON API.
+- `page-tools.js` — the shared page toolbar: `RefreshBtn`, `SearchBox` and
+  the `PageToolbar` that mounts them in one order (refresh, search, the
+  page's own controls), plus `matchQuery` for pages with no richer query
+  grammar. Kept free of `app.js` imports so vitest can run it.
 - `markdown.js` — renders task-file Markdown in the UI (sections, checklists,
   refs, notes).
 - `teamengage.css` — the app styles on top of Bootstrap: every meaningful
