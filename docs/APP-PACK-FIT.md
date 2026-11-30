@@ -107,6 +107,28 @@ and both file references:
 | 11 | Loader — parses with `{merge: true}` (the pack uses `<<: *container_lifecycle` merge keys) vs plain `YAML.parse` | `src/core/pack/pack.ts` `loadPack` (~L401) | `src/core/pack/load.ts` `loadPack` (~L603) |
 | 12 | Actor vocabulary — 5 actors (`any|human|agent|daemon|human_or_daemon`) vs the 12-member `GATES` (`holder*`, `peer_reviewer`, `reviewer_or_human`, …) | `src/core/pack/pack.ts` `PackActor` (~L15) | `src/core/pack/schema.ts` `GATES` |
 
+## The build/install/result rows (TE-0439)
+
+The TE-0438 machine records tested against the same constructs — the
+design lives in `docs/KERNEL.md` 'Build, install and result'. One row
+per need; a landed construct has no gap, an open one names its task.
+
+|| Pack | Construct | Gap | The kernel need |
+|---|---|---|---|---|
+|| apps | `build` record stream `builds/{node}.jsonl` | — | file record streams on a `{node}` path — landed (K4, TE-0387); `correctable: false` on a fact stream — landed (TE-0388) |
+|| apps | `result` record stream `results/{node}.jsonl` | — | as the build row; `supersede` corrections — landed (SC-22, TE-0388); provenance on the trailer — landed (SC-21) |
+|| apps | `build`/`result` streams on app nodes | gap-record-pack-scope | record specs resolve on the bound module pack (`files/records.ts` reads `PACK`); append, section read and supersede must resolve the node's own pack through the registry — task TE-0452 |
+|| apps | `result` refuses a missing `proof` | gap-record-required | deferred — the result call enforces it writer-side; a declared `required:` on record fields waits for a second stream that needs it |
+|| ops | `role` enum + stored edge fields on `installed_on` | — | instance fields on an object-list edge — landed (C5, TE-0292) |
+|| ops | `artifact_hash`, `libs`, `config`, `state` observed on `installed_on` | — | observed instance fields `{value, observed_at, source}` beside the edge (K-a, TE-0326), `history` series (G3, SC-17, TE-0399) |
+|| ops | two writers on one edge value | gap-observed-multi-writer | read rule only — the synced path carries the writer machine (SC-16) and the read folds newest `observed_at`; lands with the probe (TE-0442) |
+|| ops | `facts` system map on a machine | — | node-level `observed:` values (K3, TE-0311) |
+|| ops | config snapshot synced, secrets removed | — | `local` marks for a sealed workspace (SC-13, TE-0305); the secret scan is `src/core/files/secrets.ts` (TE-0157) — no kernel change, the probe gates the write |
+
+One open kernel gap: `gap-record-pack-scope` (task TE-0452). The two
+deferred rows are design decisions in `docs/KERNEL.md`, not missing
+constructs.
+
 ## Verdict
 
 Verdict: the App layer fits the pack form the same way the relation

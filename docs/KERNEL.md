@@ -670,6 +670,184 @@ New gaps the fit packs found — each with its decision:
   the observed store — machine-side single-writer paths under the
   storage contract — not in the machine document.
 
+### Build, install and result — the App on a machine (TE-0438)
+
+The App node is an identity with a location; it does not say which
+binary a machine runs, with which configuration, or whether it works
+there (the DISC-08 decision: an App carries four records — identity,
+build, install on a machine, result on a machine). The identity is the
+`.app.md` document; this section designs the other three. The epic's
+rule still holds — every record is pack data: `installed_on` gains
+instance fields, the apps pack declares two record streams, and the
+kernel gaps get their own tasks.
+
+#### The build record
+
+A build is an append-only fact on the App node — a record stream the
+apps pack declares:
+
+```yaml
+records:
+  - {id: build, correctable: false,
+     storage: {kind: file, path: "builds/{node}.jsonl"},
+     fields: [artifact_hash, commit, machine, toolchain, flags],
+     note: "one line per build of this App — the artifact hash is the key"}
+```
+
+| Field | Holds |
+|---|---|
+| `artifact_hash` | sha256 of the produced binary — the build's identity; install sightings and results name it |
+| `commit` | the source commit of the App's `repo` the binary came from |
+| `machine` | the machine node id that built it |
+| `toolchain` | the compiler/toolchain identity — `gcc 12.2 / cmake 3.25`, `node 22 / npm 10` |
+| `flags` | the build variant — `CMAKE_BUILD_TYPE=Release`, feature defines; absent means the default build |
+
+- Synced, `correctable: false`: a build is a shared fact (the laptop
+  compares what rpi5 built), and a mis-entry is answered by a corrected
+  line — the fold keys on `artifact_hash` and takes the newest `at`.
+- Writers: the postbuild `hooks` step of a build playbook (TE-0332),
+  the facts probe on the build machine, or a manual record call — all
+  write the same declared stream, so provenance (SC-21) rides the
+  trailer.
+
+#### The install record — `installed_on` instance fields
+
+The edge already carries the stored deploy facts (`name`, `path`,
+`paths`, `port`, `env`) and the observed `version`. Five fields join
+it — one stored, four observed:
+
+| Field | Shape | Holds |
+|---|---|---|
+| `role` | `enum [build, test, run]`, stored | the deploy intent the human/playbook declared — a machine lists the same App twice when it serves two roles |
+| `artifact_hash` | `string`, observed `{max_age: 30d, history: {keep: 5}}` | sha256 of the installed binary — links the install to a build record |
+| `libs` | `object`, observed `{max_age: 30d}` | the linked library versions as a `{name: version}` map |
+| `config` | `object`, observed `{max_age: 30d, history: {keep: 5}}` | the sanitized config snapshot — the next section |
+| `state` | `enum [ok, not_reachable]`, observed `{max_age: 7d}` | the probe's last reach of this install — a `not_reachable` sighting keeps the older facts readable |
+| `version` | `string`, observed (already declared) | the version the binary reports |
+
+System facts are machine-level, not edge-level: the ops pack declares
+`observed: {facts: {max_age: 90d}}` — one `{os, kernel, arch, model,
+cpu, cores, mem}` map per machine, written by the same probe. The
+stored `sys` field stays the human's curated summary until consumers
+move to the observed value (open decision 3 below).
+
+#### The config snapshot
+
+The snapshot is the `config` observed value on the edge — the machine
+that read the file writes it, so it lands at
+`observed/edges/<writer>/installed_on.config/<edge>.json`, on the
+synced side by default: two machines' configs must diff on a third.
+
+The raw file never leaves the machine. Before the write the probe runs
+the capture secret scan (`src/core/files/secrets.ts`, TE-0157) over
+the config text; the stored value is a map, never the file:
+
+```yaml
+config: {state: ok, path: /etc/de_capture/config.json, format: json,
+         entries: {video.device: /dev/video0, auth.token: "<redacted:credential>"},
+         removed: 1}
+```
+
+- Redactable hits — a `key=value` detector whose group isolates the
+  value — land as `"<redacted:kind>"`; the key stays so diffs still
+  compare shape.
+- A hit the scan cannot isolate (a private-key block, a bare token
+  line) stops the snapshot: the record stores `{state: refused, hits:
+  [private_key]}` and no entries — no secret enters the plans repo,
+  even mis-redacted.
+- `local: true` on the declaration keeps even the sanitized map
+  machine-side (SC-13) — the mark a sealed workspace flips.
+- Full probe output (raw text, command tails) stays in the ops `probe`
+  record — already `local` under `~/.teamengage/ops-probes/`.
+
+#### The result record
+
+The verdict for an (App, machine, build) triple — a second record
+stream the apps pack declares:
+
+```yaml
+  - {id: result,
+     storage: {kind: file, path: "results/{node}.jsonl"},
+     fields: [verdict, machine, artifact_hash, proof],
+     note: "works|fails per machine and build; the proof names the evidence"}
+```
+
+| Field | Holds |
+|---|---|
+| `verdict` | `works` or `fails` |
+| `machine` | the tested machine node id |
+| `artifact_hash` | the build the verdict is about |
+| `proof` | the evidence ref — `verify:<ID>`, a job id, or an artifact name |
+
+- The **last good build** for an App on a machine is a fold, never a
+  stored field: the newest `works` line for that machine — the matrix
+  reads it straight off the stream.
+- A result carries provenance on its trailer (SC-21 — the item that
+  made the test rides `basis`), takes `supersede` corrections (SC-22),
+  and the write refuses a missing `proof` — the writer checks it; a
+  declared `required:` on record fields waits for a second stream that
+  needs it (gap table below).
+- Writers: the `result` call (an agent stores a verdict in one call)
+  and `te verify` on a task whose check names a machine.
+
+#### The observed / stored split
+
+| Value | Kind | Side |
+|---|---|---|
+| `role`, `name`, `path`, `port`, `env` on the edge | stored | synced — the machine document |
+| `build`, `result` records | stored | synced — `builds/`, `results/` under `.teamengage/` |
+| `version`, `artifact_hash`, `libs`, `config`, `state` on the edge | observed | synced — `observed/edges/<writer>/installed_on.<field>/` |
+| `facts` system map | observed | synced — `observed/facts/<machine>.json` |
+| raw config text, probe command output | never stored / local | the local `probe` record, `~/.teamengage/ops-probes/` |
+| secrets | never stored | the machine that owns the file, only |
+
+Two writers may observe the same edge value (a runner probing over ssh
+and the machine's own daemon): each lands under its own writer key and
+the read folds to the newest `observed_at` — the SC-02 rule, so any
+two machines agree on the answer.
+
+#### The kernel gaps
+
+Each construct the design needs and where it stands — the TE-0323
+pattern; `docs/APP-PACK-FIT.md` carries the same rows:
+
+| Need | State | Task |
+|---|---|---|
+| `role` enum + stored edge fields | landed (C5 instance fields) | — |
+| observed instance fields + history | landed (K-a TE-0326, G3 TE-0399) | — |
+| file record streams, `{node}` path | landed (K4 TE-0387) | — |
+| record provenance + supersedes | landed (SC-21/22, TE-0388) | — |
+| node-level `observed:` values | landed (K3 TE-0311) | — |
+| `local` records + the secret scan | landed (SC-13 TE-0305, TE-0157) | — |
+| `gap-record-pack-scope` — record stream specs resolve on the bound module pack (`files/records.ts` reads `PACK`); `build`/`result` are apps-pack streams on app nodes — append, section-read and supersede must resolve the node's own pack through the registry | open — its own task | TE-0452 |
+| `gap-record-required` — a record spec cannot mark a field required; the result call enforces `proof` writer-side | deferred — promote when a second stream needs it | — |
+| `gap-observed-multi-writer` — two writer keys on one edge value fold by newest `observed_at` | read rule only — lands with the probe | TE-0442 |
+
+#### Open decisions for the human
+
+1. **Config snapshot form** — the observed map on the edge: the diff
+   compares config keys for free and `history` shows drift. The
+   alternative — a stored file `configs/{machine}/{node}` — keeps file
+   fidelity (comments, order) but doubles the secret surface and gives
+   no key-level diff. *Recommendation: the observed map; `local: true`
+   is the escape hatch.*
+2. **Result stream home** — `results/{node}.jsonl` on the App node:
+   the matrix is an App-side read, and append-only union merge
+   tolerates many writers. The alternatives — a machine-side stream
+   (the App matrix then gathers one file per machine) or a section on
+   the `.app.md` document (visible, but merges through the document's
+   own git path) — cost more for the same answer. *Recommendation: the
+   App-node file stream.*
+3. **`sys` field vs observed `facts`** — add the observed `facts` map
+   and leave the stored `sys` untouched: consumers prefer the fresh
+   observation and fall back to the stored field; folding the two is a
+   later cleanup. *Recommendation: observed `facts`, no migration.*
+4. **Result proof as a pack rule** — the writer-side check (the
+   `result` call refuses a missing `proof`): the pack still declares
+   the field; only the refusal lives in the writer. *Recommendation:
+   writer-side now — a declared `required:` on record fields when a
+   second stream needs it.*
+
 ## Design rules
 
 - **The fit-pack rule** — a change to the pack schema or to a kernel
