@@ -10,7 +10,8 @@
 # The App edges this pack does NOT own — each lives on the pack that owns
 # the field, per docs/KERNEL.md 'The edges':
 #   installed_on   ops:machine → apps:app     (field apps, resolve member name;
-#                  version an observed instance field)
+#                  the install record — role stored; version, artifact_hash,
+#                  libs, config and state observed instance fields)
 #   target_app     ops:target  → apps:app     (field app, resolve keys)
 #   prebuild/postbuild  ops:playbook → apps:app (field hooks — ordered +
 #                  match phase over one object list of {to, phase})
@@ -114,3 +115,25 @@ fields:
   check:           {kind: object, optional: true}
   # the review question every in-scope submission answers (K-f)
   review_question: {kind: string, optional: true}
+
+# The App on a machine (TE-0439 design, SC-21): two append-only fact
+# streams on the App node — a build is a shared fact the artifact hash
+# keys (install sightings and results name it), a result is the
+# works|fails verdict for an (App, machine, build) triple. `build` is
+# correctable: false — a mis-entry is answered by a corrected line; the
+# fold keys on artifact_hash and takes the newest `at`. `result` takes
+# supersede corrections and its writers refuse a missing proof (the
+# check is writer-side until gap-record-required lands). The last good
+# build for an App on a machine is a fold — the newest works line per
+# machine — never a stored field. gap-record-pack-scope (TE-0452): the
+# kernel's record paths still resolve on the bound module pack — these
+# streams are declared for the probe/result writers that land with it.
+records:
+  - {id: build, correctable: false,
+     storage: {kind: file, path: "builds/{node}.jsonl"},
+     fields: [artifact_hash, commit, machine, toolchain, flags],
+     note: "one line per build of this App — the artifact hash is the key"}
+  - {id: result,
+     storage: {kind: file, path: "results/{node}.jsonl"},
+     fields: [verdict, machine, artifact_hash, proof],
+     note: "works|fails per machine and build; the proof names the evidence"}

@@ -190,11 +190,16 @@ relations:
   # type and its keys) — each lives on the ops node that owns its field
   # a machine's `apps:` entries name installed apps — `resolve.member`
   # reads each {name, …} entry's name against the App's keys (K-b), so the
-  # stored strings never change; the per-machine facts stay edge data and
-  # `version` is an observed instance field (K-a): sightings land in the
+  # stored strings never change; the per-machine facts stay edge data.
+  # TE-0439/TE-0441 — the install record: `role` is the stored deploy
+  # intent (a machine may list the same App twice under two roles), the
+  # rest are observed instance fields (K-a): sightings land in the
   # observed store under the machine's writer key (SC-16), freshness
-  # derives off the Clock — never stored on the edge object; the store
-  # keeps the last five sightings (G3, SC-17), so a version change is visible
+  # derives off the Clock — never stored on the edge object; `version`,
+  # `artifact_hash` and `config` keep the last five sightings (G3,
+  # SC-17), so a change is visible. `config` is the sanitized snapshot —
+  # the probe redacts secrets before the write and stores {state:
+  # refused} when a hit cannot be isolated; `state` marks the last reach.
   - id: installed_on
     field: apps
     to: [apps:app]
@@ -206,6 +211,11 @@ relations:
       paths: {kind: array, items: string}
       port: {kind: int}
       env: {kind: enum, values: [prod, shadow]}
+      role: {kind: enum, values: [build, test, run]}
+      artifact_hash: {kind: string, observed: {max_age: 30d, history: {keep: 5}}}
+      libs: {kind: object, observed: {max_age: 30d}}
+      config: {kind: object, observed: {max_age: 30d, history: {keep: 5}}}
+      state: {kind: enum, values: [ok, not_reachable], observed: {max_age: 7d}}
       version: {kind: string, observed: {max_age: 30d, history: {keep: 5}}}
   # a target's `app:` names the app it deploys — the stored strings
   # (de_auth_node) resolve through the App's keys unchanged (K-b)
@@ -389,3 +399,14 @@ records:
   - {id: probe,       local: true, note: "stored probe results + history — machine-local under ~/.teamengage/ops-probes, never synced"}
   - {id: reach_probe, local: true, note: "per-env reach results — observed, machine-local"}
   - {id: note,        note: "human notes — machines/<id>.machine.md ## Human notes and ops/<name>.notes.md"}
+
+# Observed node values (TE-0311 / K3) — things a probe saw at a time:
+# freshness (fresh|stale|unknown) derives from the Clock against max_age,
+# never stored.
+observed:
+  # the machine's system facts (TE-0439): one {os, kernel, arch, model,
+  # cpu, cores, mem} map per machine, written by the same probe that
+  # sights the installed_on edge fields — synced, so two machines' facts
+  # compare on a third. The stored `sys` field stays the human's curated
+  # summary until consumers move to the observed value.
+  facts: {max_age: "90d", note: "the machine's system facts map — one synced map per machine"}

@@ -105,9 +105,10 @@ describe("the App line on the claim render path (TE-0414)", () => {
     expect(c.status).toBe(200);
     expect(c.text).toMatch(/^claimed WS-0300/);
     // the declared version renders as its own entry, so the installed_on
-    // edge drops its `version=?` mark — the value is already on the line
+    // edge still drops its `version=?` mark — the value is already on the
+    // line; the other install-record sightings print `?` (TE-0441)
     expect(c.text).toContain(
-      `touches selfapp repo="self" path="${root}" build="./build.sh" version=3 installed_on=m1(name="selfapp", path="/opt/app")`,
+      `touches selfapp repo="self" path="${root}" build="./build.sh" version=3 installed_on=m1(name="selfapp", path="/opt/app", artifact_hash=? unknown, libs=? unknown, config=? unknown, state=? unknown)`,
     );
   });
 });

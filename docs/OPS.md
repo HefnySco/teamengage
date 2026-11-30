@@ -135,6 +135,13 @@ hook to an App with no `run` is refused at job start, with an error that
 names the App. An App is never a second playbook: it has no steps,
 gates or rollback.
 
+Two append-only record streams sit on the App node (TE-0439): a build
+writes one `builds/<app>.jsonl` line per build — `artifact_hash` (the
+key), `commit`, `machine`, `toolchain` and `flags`; a run on a machine
+writes a `results/<app>.jsonl` line — `verdict` (`works` or `fails`),
+`machine`, `artifact_hash` and `proof`. The last good build for an App
+on a machine is the newest `works` line — a fold, never a stored field.
+
 ## Running a job
 
 ```bash
@@ -261,8 +268,8 @@ sys: { os: "Ubuntu 24.04", kernel: "6.8.0-142-generic", arch: x86_64, model: "VP
 ssh: { user: root, key: ~/.ssh/ardupilot_cloud_key }   # references only — never secrets
 roles: [auth-server]
 apps:
-  - { name: de_auth_2026, port: 19408, env: prod, path: /home/ap_cloud/de_server/droneengage_authenticator }
-  - { name: de_auth_shadow, port: 19409, env: shadow, path: /home/ap_cloud/de_server_shadow/droneengage_authenticator }
+  - { name: de_auth_2026, port: 19408, env: prod, role: run, path: /home/ap_cloud/de_server/droneengage_authenticator }
+  - { name: de_auth_shadow, port: 19409, env: shadow, role: test, path: /home/ap_cloud/de_server_shadow/droneengage_authenticator }
 folders:
   - { path: /home/ap_cloud/de_server, purpose: production app root }
 rules:
@@ -280,6 +287,18 @@ shadow. See the de-cloud-deploy skill for the full path map.
 `<id>.machine.local` next to the file is git-ignored (`*.local`) — put
 per-runner paths and key paths there; its values replace the shared
 file's.
+
+An `apps:` entry is the install record of an App on the machine
+(TE-0439). `role` is a stored field — `build`, `test` or `run` — the
+deploy intent the human or a playbook declared; a machine may list the
+same App twice under two roles. The live facts are observed values a
+probe writes, never fields in the file: `version`, `artifact_hash`
+(the sha256 of the installed binary), `libs` (the linked library
+versions), `config` (the sanitized config snapshot — the probe redacts
+secrets before the write) and `state` (`ok` or `not_reachable`). The
+store keeps a short history of sightings, so a version or config change
+is visible. The machine's own system facts land in the `facts` observed
+value beside the stored `sys` field.
 
 An env file is `envs/<id>.env.md` — one diagram: the expected network,
 the machines with their positions, and the reach edges true there:
