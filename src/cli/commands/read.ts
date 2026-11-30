@@ -252,7 +252,7 @@ interface GlossaryEntry {
 
 /** `te glossary [word]` — one sentence per tool word the UI shows (TE-0367). */
 export async function glossaryCmd(args: string[], home?: string): Promise<number> {
-  const word = args.find((a) => !a.startsWith("-"));
+  const word = args.find((a, i) => !a.startsWith("-") && args[i - 1] !== "--ws");
   const r = (await daemonApi("GET", `/api/glossary?${wsQ(args)}`, undefined, home)) as {
     packs: Record<string, GlossaryEntry[]>;
   };

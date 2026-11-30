@@ -160,10 +160,8 @@ async function main(): Promise<number> {
     expect(ls2.out.includes(`${id} kept`), `te ls misses 'kept': ${ls2.out}`);
     out(`te ls → ${ls2.out.trim()}`);
 
-    // `te glossary [word]` takes its first non-flag arg as the word — a
-    // `--ws bs_ws` pair would feed 'bs_ws' as the word, so the one-workspace
-    // default carries the call instead (gap filed: the word eats --ws's value)
-    const gl = te(home, ["glossary"]);
+    // `te glossary [word]` skips the --ws value when it picks its word arg
+    const gl = te(home, ["glossary", "--ws", "bs_ws"]);
     expect(gl.code === 0, `te glossary exited ${gl.code}: ${gl.out}`);
     for (const w of ["spark", "floated", "weighing", "on_the_table", "kept", "killed", "forum", "became"])
       expect(gl.out.includes(w), `te glossary misses '${w}': ${gl.out}`);
