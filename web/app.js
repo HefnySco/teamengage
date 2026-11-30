@@ -2300,16 +2300,25 @@ const Team = () => {
     reloadDispatch();
   };
   // TE-0410 — the keep-agents restart: the daemon dies and systemd brings
-  // it back on the new dist; the page reloads when /health answers again
+  // it back on the new dist. The first poll can still hit the old daemon,
+  // so the page reloads only when /health answers with a different pid —
+  // or, when no baseline exists, once it has seen the daemon go down first
   const restartDaemon = async () => {
     if (!(await confirmDialog("restart the daemon?", "restarts the daemon; running agents keep working", { ok: "restart" }))) return;
     const r = await post("/api/daemon/restart", {}).catch((e) => (toast(e.message), null));
     if (!r) return;
     toast("the daemon is restarting — the page reloads when it answers", "success");
-    for (let i = 0; i < 60; i++) {
+    const oldPid = r.pid;
+    let sawDown = false;
+    for (let i = 0; i < 90; i++) {
       await new Promise((done) => setTimeout(done, 1000));
-      const back = await fetch("/health").then((res) => res.ok, () => false);
-      if (back) return location.reload();
+      const h = await fetch("/health").then((res) => (res.ok ? res.json() : null), () => null);
+      if (!h) {
+        sawDown = true;
+        continue;
+      }
+      if (typeof h.pid === "number" && h.pid !== oldPid) return location.reload();
+      if (oldPid == null && sawDown && h.ok) return location.reload();
     }
     toast("the daemon did not come back — reload the page by hand", "warning");
   };

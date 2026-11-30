@@ -11,7 +11,7 @@ import type { DaemonCtx } from "../server/context.js";
 import { WorkspaceOps } from "./ops.js";
 import { SessionRegistry } from "../sessions/sessions.js";
 import { EventBus, registerEventRoutes, eventId } from "./events.js";
-import { registerApiRoutes, daemonRestartDeps, softKillLine } from "./api.js";
+import { registerApiRoutes, daemonRestartDeps, softKillLine, softKillScopeArgs } from "./api.js";
 import { registerAgentRoutes } from "../../agent/http.js";
 import type { Event } from "../../core/model/event.js";
 import { NotFoundError } from "../../core/model/errors.js";
@@ -4094,12 +4094,42 @@ describe("POST /api/daemon/restart — soft restart keeps agents (TE-0410)", () 
     daemonRestartDeps.scheduleKill = kill;
     const res = await restartPost();
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { ok: boolean; unit: string };
-    expect(body).toMatchObject({ ok: true, unit: "teamengaged" });
+    const body = (await res.json()) as { ok: boolean; unit: string; pid: number };
+    expect(body).toMatchObject({ ok: true, unit: "teamengaged", pid: process.pid });
     expect(kill).toHaveBeenCalledWith("teamengaged");
-    // the scheduled line signals only the unit's main pid — the agents'
-    // pids in the same cgroup survive it
+    // the scheduled line signals only the unit's main pid — the agents
+    // survive because the move below carried them out of the cgroup
     expect(softKillLine("teamengaged")).toContain("kill --kill-whom=main -s KILL teamengaged");
+  });
+
+  it("the agent cohort leaves the unit's cgroup before the kill fires", async () => {
+    // a main-pid kill alone does not save the agents: KillMode=control-group
+    // empties the cgroup on the unit stop. StartTransientUnit PIDs moves
+    // them into a fresh scope first — pin the busctl call that does it
+    const args = softKillScopeArgs("te-agents-1.scope", [111, 222]);
+    expect(args).toContain("StartTransientUnit");
+    expect(args).toEqual(expect.arrayContaining(["PIDs", "au", "2", "111", "222"]));
+    expect(args).toContain("te-agents-1.scope");
+    // the cohort scan is the daemon's own cgroup minus its main pid —
+    // real /proc reads (the vitest daemon lives in a cgroup like any process)
+    const pids = await daemonRestartDeps.cohortPids();
+    expect(pids).not.toContain(process.pid);
+    expect(pids.every((p) => Number.isInteger(p) && p > 0)).toBe(true);
+  });
+
+  it("refuses the restart when the cohort cannot move out of the cgroup", async () => {
+    // the agents' survival is the whole contract: no move, no restart —
+    // scheduleKill arms the detached killer only after the cohort is out
+    daemonRestartDeps.invocationId = () => "inv-test";
+    daemonRestartDeps.mainPid = async () => process.pid;
+    daemonRestartDeps.scheduleKill = async () => {
+      throw new Error("busctl: StartTransientUnit failed");
+    };
+    const res = await restartPost();
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { message: string }).message).toMatch(
+      /could not move the agent processes out of the teamengaged cgroup/,
+    );
   });
 
   it("the boot scan runs discoverOrphans on every dispatcher at start", async () => {

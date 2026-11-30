@@ -310,6 +310,9 @@ async function main(): Promise<number | undefined> {
     health: () => ({
       machine,
       env,
+      // TE-0410: the restart button's baseline — a different pid proves
+      // the answering daemon is the restarted one, not the old process
+      pid: process.pid,
       workspaces: [...ctx.workspaces.keys()],
       ...(ctx.loadErrors?.size
         ? { load_errors: Object.fromEntries(ctx.loadErrors) }

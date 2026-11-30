@@ -1,5 +1,6 @@
 import { readFileSync, realpathSync, existsSync } from "node:fs";
-import { basename, extname, join, relative, sep } from "node:path";
+import { readFile, writeFile } from "node:fs/promises";
+import { basename, dirname, extname, join, relative, sep } from "node:path";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { MIME } from "./ui.js";
@@ -102,6 +103,8 @@ function sendErr(reply: FastifyReply, e: unknown) {
 
 const wsOf = (q: unknown) => (q as { ws?: string }).ws;
 
+const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
 /**
  * TE-0363: the item's simple text for an inbox card — the companion
  * .simple.md first (body after its title line), then a ## Simple section
@@ -153,16 +156,47 @@ const execFileAsync = promisify(execFile);
 /**
  * TE-0410 — the soft restart. `te restart` / `systemctl --user restart`
  * stops the whole teamengaged cgroup (KillMode=control-group), so every
- * agent session dies with the daemon. `systemctl --user kill
- * --kill-whom=main -s KILL` signals only the unit's main pid: systemd
- * restarts the daemon on the new dist, the agents' pids in the same
- * cgroup keep running, and the boot discover scan below reattaches them.
+ * agent session dies with the daemon — and a main-pid kill alone does
+ * not help: --kill-whom=main only picks who gets the signal, then
+ * systemd still stops the unit and empties the cgroup before the
+ * restart. The keep-agents path therefore moves every other pid in the
+ * daemon's own cgroup into a transient `te-agents-*` scope first, then
+ * a detached helper — itself carried out by the same move — signals
+ * only the unit's main pid. systemd restarts the daemon on the new
+ * dist, the moved agents keep their pids, and the boot discover scan
+ * below reattaches them.
  */
 
 /** the detached kill the restart route schedules — the sleep lets the ok
  * answer reach the caller before systemd delivers SIGKILL (exported for tests) */
 export const softKillLine = (unit: string): string =>
   `sleep 1; exec systemctl --user kill --kill-whom=main -s KILL ${unit}`;
+
+/** the busctl argv that creates a transient scope seeded with one pid —
+ * StartTransientUnit(name, fail-mode, props, aux): PIDs au lists the
+ * processes to move, CollectMode drops the empty scope afterwards */
+export const softKillScopeArgs = (scope: string, pids: number[]): string[] => [
+  "--user",
+  "call",
+  "org.freedesktop.systemd1",
+  "/org/freedesktop/systemd1",
+  "org.freedesktop.systemd1.Manager",
+  "StartTransientUnit",
+  "ssa(sv)a(sa(sv))",
+  scope,
+  "fail",
+  "2",
+  "PIDs",
+  "au",
+  String(pids.length),
+  ...pids.map(String),
+  "CollectMode",
+  "s",
+  "inactive-or-failed",
+  "0",
+];
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** seams over process and systemd state so tests can fake the unit */
 export const daemonRestartDeps = {
@@ -178,7 +212,99 @@ export const daemonRestartDeps = {
       return null;
     }
   },
-  scheduleKill: (unit: string): void => {
+  /** this process's cgroup v2 path under /sys/fs/cgroup */
+  selfCgroup: async (): Promise<string> => {
+    const selfCg = (await readFile("/proc/self/cgroup", "utf8"))
+      .split("\n")
+      .find((l) => l.startsWith("0::"))
+      ?.slice(3);
+    if (!selfCg) throw new Error("no cgroup v2 entry in /proc/self/cgroup");
+    return selfCg;
+  },
+  /** still a real process — zombies and the just-gone stay in the unit's
+   * cgroup and exit with it, so they never block the move */
+  livePid: async (pid: number): Promise<boolean> => {
+    try {
+      const stat = await readFile(`/proc/${pid}/stat`, "utf8");
+      const state = stat[stat.lastIndexOf(")") + 2];
+      return state !== "Z" && state !== "X";
+    } catch {
+      return false;
+    }
+  },
+  /** every live pid sharing this daemon's cgroup except itself — the
+   * cohort systemd would kill on the unit stop: agent sessions, their
+   * helpers, and the detached killer itself */
+  cohortPids: async (): Promise<number[]> => {
+    const self = daemonRestartDeps.selfPid();
+    const raw = await readFile(
+      join("/sys/fs/cgroup", await daemonRestartDeps.selfCgroup(), "cgroup.procs"),
+      "utf8",
+    );
+    const out: number[] = [];
+    for (const line of raw.split("\n")) {
+      const pid = Number(line.trim());
+      if (Number.isInteger(pid) && pid > 0 && pid !== self && (await daemonRestartDeps.livePid(pid))) {
+        out.push(pid);
+      }
+    }
+    return out;
+  },
+  /** move pids out of the unit's cgroup into a fresh scope. The scope is
+   * seeded with the first pid through StartTransientUnit — a batched PIDs
+   * list fails validation on any dead member, and this cohort churns —
+   * then every other pid moves by its own cgroup.procs write so one dead
+   * member cannot sink the rest */
+  moveToScope: async (scope: string, pids: number[]): Promise<void> => {
+    if (!pids.length) return;
+    const [anchor, ...rest] = pids;
+    await execFileAsync("busctl", softKillScopeArgs(scope, [anchor]));
+    const scopeDir = join("/sys/fs/cgroup", dirname(await daemonRestartDeps.selfCgroup()), scope);
+    const deadline = Date.now() + 3000;
+    while (!existsSync(scopeDir)) {
+      if (Date.now() >= deadline) throw new Error(`${scope} never appeared`);
+      await sleep(50);
+    }
+    for (const pid of rest) {
+      try {
+        await writeFile(join(scopeDir, "cgroup.procs"), String(pid));
+      } catch {
+        /* a member that died meanwhile stays and exits with the unit stop */
+      }
+    }
+  },
+  /** the move is queued asynchronously — the restart is only safe once
+   * the unit's cgroup really holds no live member besides the daemon */
+  awaitCohortOut: async (timeoutMs = 5000): Promise<void> => {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const left = await daemonRestartDeps.cohortPids();
+      if (!left.length) return;
+      if (Date.now() >= deadline) {
+        throw new Error(
+          `${left.length} process(es) still in the unit cgroup (${left.slice(0, 5).join(", ")}…)`,
+        );
+      }
+      await sleep(100);
+    }
+  },
+  /** carry the agent cohort out of the unit's cgroup, verify it is really
+   * gone, and only then arm the detached killer — a killer spawned first
+   * could fire mid-move and take the unmoved half of the cohort down with
+   * the unit. A failed move aborts with nothing armed, so the daemon
+   * never restarts on top of unprotected agents */
+  scheduleKill: async (unit: string): Promise<void> => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const pids = await daemonRestartDeps.cohortPids();
+      if (!pids.length) break;
+      try {
+        await daemonRestartDeps.moveToScope(`te-agents-${Date.now()}.scope`, pids);
+        await daemonRestartDeps.awaitCohortOut();
+        break;
+      } catch (e) {
+        if (attempt === 2) throw e;
+      }
+    }
     spawn("sh", ["-c", softKillLine(unit)], { detached: true, stdio: "ignore", windowsHide: true }).unref();
   },
 };
@@ -1065,10 +1191,11 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
     }
   });
 
-  // TE-0410: the keep-agents restart — answers ok, then the detached kill
-  // drops only the unit's main pid; systemd restarts the daemon on the new
-  // dist and the boot scan above reattaches the surviving agents. The full
-  // cgroup kill stays a manual `te restart`. Human-only.
+  // TE-0410: the keep-agents restart — the agent cohort moves out of the
+  // unit's cgroup, then the detached kill drops only the unit's main pid;
+  // systemd restarts the daemon on the new dist and the boot scan above
+  // reattaches the surviving agents. The full cgroup kill stays a manual
+  // `te restart`. Human-only.
   app.post("/api/daemon/restart", async (req, reply) => {
     try {
       if (req.headers["x-te-session"]) {
@@ -1078,8 +1205,21 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       if (!st.restartable || !st.unit) {
         throw new ConflictError(st.reason ?? "the daemon does not run under the teamengaged service");
       }
-      daemonRestartDeps.scheduleKill(st.unit);
-      return { ok: true, unit: st.unit, message: `restarting ${st.unit} — running agents keep working` };
+      try {
+        await daemonRestartDeps.scheduleKill(st.unit);
+      } catch (e) {
+        throw new ConflictError(
+          `the restart was aborted — could not move the agent processes out of the ${st.unit} cgroup: ${errText(e)}`,
+        );
+      }
+      // the answer's pid is the page's baseline — it reloads only once
+      // /health answers with a different one, never on the old daemon
+      return {
+        ok: true,
+        unit: st.unit,
+        pid: daemonRestartDeps.selfPid(),
+        message: `restarting ${st.unit} — running agents keep working`,
+      };
     } catch (e) {
       return sendErr(reply, e);
     }
