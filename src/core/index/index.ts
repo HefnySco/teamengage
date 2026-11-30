@@ -577,57 +577,7 @@ export class Index {
         await collectDocFiles(root, taskFolder, re, files);
         files.sort();
         for (const file of files) {
-          const rel = relative(plansDir, file);
-          try {
-            const doc = parseDocFile(await readFile(file, "utf8"), file);
-            const meta = { ...doc.meta } as Record<string, unknown>;
-            const storedFields = new Set(Object.keys(meta));
-            if (meta.id === undefined || meta.id === null) meta.id = docFileId(basename(file), ty.files!);
-            if (typeof meta.id !== "string" || !meta.id) {
-              idx.invalidFiles.set(file, `document node has no usable 'id'`);
-              continue;
-            }
-            meta.type = ty.id;
-            // an absent status lands where a new node of the type does —
-            // the type's `initial`, or the status field's pack default
-            meta.status ??= initialStatusOf(p, ty.id);
-            for (const [fn, spec] of Object.entries(p.fields)) {
-              if (meta[fn] === undefined && spec.default !== undefined) meta[fn] = structuredClone(spec.default);
-            }
-            // the empty lists every consumer reads on an item — a document
-            // node is never worked but shares the same surfaces
-            meta.depends_on ??= [];
-            meta.relates ??= [];
-            meta.targets ??= [];
-            meta.domains ??= [];
-            const flag = lifecycleFlag(meta as ItemMeta, p);
-            if (idx.items.has(meta.id) && idx.items.get(meta.id)!.path !== rel && !idx.duplicates.includes(meta.id)) {
-              idx.duplicates.push(meta.id);
-            }
-            idx.items.set(meta.id, {
-              meta: meta as ItemMeta,
-              pack: packName,
-              sections: doc.sections,
-              artifacts: [],
-              checks: [],
-              preamble: doc.preamble,
-              path: rel,
-              blocked: false,
-              paused: false,
-              blocks: [],
-              children: [],
-              allocations: [],
-              found_here: [],
-              ready: false,
-              turn: "agent",
-              date_flags: [],
-              stored_fields: storedFields,
-              invalid: flag,
-            });
-            if (flag) idx.invalidFiles.set(file, flag);
-          } catch (e) {
-            idx.invalidFiles.set(file, (e as Error).message);
-          }
+          await idx.indexDocFile(file, packName, p, ty);
         }
       }
     }
@@ -638,6 +588,73 @@ export class Index {
   /** The pack object of this index's primary pack name. */
   private primaryPack(): Pack {
     return this.packs === undefined ? PACK : (this.packs.get(this.pack ?? "") ?? PACK);
+  }
+
+  /**
+   * One document file → its node entry (TE-0325 / K-e), shared by the
+   * initial scan and upsertFile (TE-0452 — a write on a second-pack node
+   * re-parses through the doc codec, never the item schema, and keeps the
+   * node's own pack stamp). A file that fails to parse is an
+   * invalidFiles entry — a finding, never a load refusal.
+   */
+  private async indexDocFile(
+    file: string,
+    packName: string | undefined,
+    p: Pack,
+    ty: Pack["types"][number],
+  ): Promise<void> {
+    const rel = relative(this.plansDir, file);
+    this.invalidFiles.delete(file);
+    try {
+      const doc = parseDocFile(await readFile(file, "utf8"), file);
+      const meta = { ...doc.meta } as Record<string, unknown>;
+      const storedFields = new Set(Object.keys(meta));
+      if (meta.id === undefined || meta.id === null) meta.id = docFileId(basename(file), ty.files!);
+      if (typeof meta.id !== "string" || !meta.id) {
+        this.invalidFiles.set(file, `document node has no usable 'id'`);
+        return;
+      }
+      meta.type = ty.id;
+      // an absent status lands where a new node of the type does —
+      // the type's `initial`, or the status field's pack default
+      meta.status ??= initialStatusOf(p, ty.id);
+      for (const [fn, spec] of Object.entries(p.fields)) {
+        if (meta[fn] === undefined && spec.default !== undefined) meta[fn] = structuredClone(spec.default);
+      }
+      // the empty lists every consumer reads on an item — a document
+      // node is never worked but shares the same surfaces
+      meta.depends_on ??= [];
+      meta.relates ??= [];
+      meta.targets ??= [];
+      meta.domains ??= [];
+      const flag = lifecycleFlag(meta as ItemMeta, p);
+      if (this.items.has(meta.id) && this.items.get(meta.id)!.path !== rel && !this.duplicates.includes(meta.id)) {
+        this.duplicates.push(meta.id);
+      }
+      this.items.set(meta.id, {
+        meta: meta as ItemMeta,
+        pack: packName,
+        sections: doc.sections,
+        artifacts: [],
+        checks: [],
+        preamble: doc.preamble,
+        path: rel,
+        blocked: false,
+        paused: false,
+        blocks: [],
+        children: [],
+        allocations: [],
+        found_here: [],
+        ready: false,
+        turn: "agent",
+        date_flags: [],
+        stored_fields: storedFields,
+        invalid: flag,
+      });
+      if (flag) this.invalidFiles.set(file, flag);
+    } catch (e) {
+      this.invalidFiles.set(file, (e as Error).message);
+    }
   }
 
   /**
@@ -667,6 +684,26 @@ export class Index {
     // callers pass absolute or relative paths; entries always store rel
     const abs = isAbsolute(path) ? path : join(this.plansDir, path);
     const rel = relative(this.plansDir, abs);
+    // TE-0452: a path a loaded pack's document type claims is not an item
+    // file — re-parse it through the doc codec on the node's own pack,
+    // else the write reads as an invalid item and the node's live
+    // sections stay stale
+    const tfRel = relative(taskFolderOf(this.plansDir), abs).split(sep).join("/");
+    const docPacks: [string | undefined, Pack][] =
+      this.packs === undefined ? [[this.pack, PACK]] : [...this.packs.entries()];
+    let docType: { packName: string | undefined; pack: Pack; type: Pack["types"][number] } | undefined;
+    for (const [packName, p] of docPacks) {
+      for (const ty of p.types) {
+        if (ty.files !== undefined && globToRegExp(ty.files).test(tfRel)) {
+          docType = { packName, pack: p, type: ty };
+        }
+      }
+    }
+    if (docType) {
+      await this.indexDocFile(abs, docType.packName, docType.pack, docType.type);
+      if (!deferDerive) this.derive();
+      return;
+    }
     const text = await readFile(abs, "utf8");
     this.invalidFiles.delete(abs);
     let doc;

@@ -40,7 +40,7 @@ import {
   observedMaxAgeMs,
   type Freshness,
 } from "../../core/observed/observed.js";
-import { loadPack, observedSpec, phaseOf } from "../../core/pack/index.js";
+import { loadPack, observedSpec, phaseOf, type Pack } from "../../core/pack/index.js";
 import { KERNEL_PHASES } from "../../core/pack/schema.js";
 import {
   AWAIT_STATUS,
@@ -1031,7 +1031,7 @@ export class WorkspaceOps {
    * when the item file holds no section.
    */
   private async rejectedOptionsOf(it: IndexedItem): Promise<string[]> {
-    const stream = streamOfSection("Thoughts");
+    const stream = streamOfSection("Thoughts", this.index.packOf(it));
     if (!stream) return [];
     let body = it.sections.find((s) => s.heading.toLowerCase() === "thoughts")?.body ?? "";
     if (!body.trim() && this.wsr.ws.config.mode === "overlay" && it.meta.source) {
@@ -1039,7 +1039,7 @@ export class WorkspaceOps {
       body = src ? (sectionBody(src.text, "Thoughts") ?? "") : "";
     }
     if (!body.trim()) return [];
-    return liveRecords(stream.id, body, it.meta.id)
+    return liveRecords(stream.id, body, it.meta.id, this.index.packOf(it))
       .filter((r) => r.fields.verdict === "rejected")
       .map((r) => `${r.fields.option} — ${r.fields.reason}`);
   }
@@ -1141,6 +1141,17 @@ export class WorkspaceOps {
     return it;
   }
 
+  /**
+   * The pack a node's record streams resolve on (TE-0452): the indexed
+   * node's own pack — a node of a second pack carries the streams its
+   * pack declares. An id the index does not carry (a #domain, a D-NNNN)
+   * answers undefined — the record codec falls back to the bound pack.
+   */
+  private recordPackOf(id: string): Pack | undefined {
+    const it = this.index.get(id);
+    return it === undefined ? undefined : this.index.packOf(it);
+  }
+
   async brief(id: string) {
     const it = this.item(id);
     const source = await this.source(it);
@@ -1148,7 +1159,7 @@ export class WorkspaceOps {
       dep.sections.find((s) => s.heading.toLowerCase() === name.toLowerCase())?.body ?? "";
     // archiving/starring is bookkeeping, not an outcome — skip those lines;
     // the record trailer renders as "(by s@m, of ref)" (TE-0387 / K4)
-    const lastLine = (s: string, streamId: string) =>
+    const lastLine = (s: string, streamId: string, pack?: Pack) =>
       recordView(
         streamId,
         s
@@ -1156,6 +1167,8 @@ export class WorkspaceOps {
           .split("\n")
           .filter((l) => l && !/ (un)?(archived|starred)( \w+)? \(status /.test(l))
           .at(-1) ?? "",
+        undefined,
+        pack,
       );
     const deps = it.meta.depends_on.map((ref) => {
       const parsed = parseItemRef(ref);
@@ -1172,8 +1185,8 @@ export class WorkspaceOps {
         key:
           (dep?.meta.unblocks_on ?? (this.wsr.ws.config.review_unblocks ? UNBLOCK_EARLY : UNBLOCK_DONE)) ===
           UNBLOCK_DONE,
-        outcome: dep ? lastLine(sectionBody(dep, "Log"), "log") : "",
-        evidence: dep ? lastLine(sectionBody(dep, "Evidence"), "evidence") : "",
+        outcome: dep ? lastLine(sectionBody(dep, "Log"), "log", this.index.packOf(dep)) : "",
+        evidence: dep ? lastLine(sectionBody(dep, "Evidence"), "evidence", this.index.packOf(dep)) : "",
         /** provides: lines from all of the dep's ## Evidence (GL-0325) */
         provides: dep
           ? sectionBody(dep, "Evidence")
@@ -1354,13 +1367,18 @@ export class WorkspaceOps {
     const submission =
       it.meta.status === REVIEW_STATUS || (it.meta.attempts ?? 0) > 0
         ? {
-            evidence: recordView("evidence", sectionBody(it, "Evidence").trim(), id),
+            evidence: recordView("evidence", sectionBody(it, "Evidence").trim(), id, this.index.packOf(it)),
             for_human: sectionBody(it, "For the human").trim(),
             walkthrough: sectionBody(it, "Walkthrough").trim(),
             latest_review:
               lastReview < 0
                 ? ""
-                : recordView(REVIEW_RECORD, reviewLines.slice(lastReview).join("\n"), id),
+                : recordView(
+                    REVIEW_RECORD,
+                    reviewLines.slice(lastReview).join("\n"),
+                    id,
+                    this.index.packOf(it),
+                  ),
           }
         : undefined;
     const listed = new Set(decisions.map((d) => d.meta.id));
@@ -1837,9 +1855,9 @@ export class WorkspaceOps {
       for (const rec of await lessonRecords(plansDir, d)) lessons.push({ domain: d, rec });
     }
     const view: WhyView = {
-      ...(it ? { item: it } : {}),
+      ...(it ? { item: it, pack: this.index.packOf(it) } : {}),
       events,
-      records: it ? sectionRecords(it.sections, it.meta.id) : [],
+      records: it ? sectionRecords(it.sections, it.meta.id, this.index.packOf(it)) : [],
       decisions: decision,
       lessons,
       verifyOf,
@@ -5848,7 +5866,7 @@ export class WorkspaceOps {
     const now = this.clock.iso();
     const body = correctionBody(line, correct, s.reason, who, now);
     const streamId = (s.stream?.trim() || "evidence").toLowerCase();
-    const spec = streamSpec(streamId);
+    const spec = streamSpec(streamId, this.recordPackOf(id));
     if (!spec) throw new ValidationError(`unknown record stream '${streamId}'`);
     if (spec.correctable === false)
       throw new ValidationError(`stream '${streamId}' takes no corrections — it is append-only`);

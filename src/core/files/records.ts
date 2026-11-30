@@ -1,5 +1,5 @@
 import { PACK } from "../model/item.js";
-import { recordStream, recordStreamOfSection } from "../pack/load.js";
+import { recordStream, recordStreamOfSection, type Pack } from "../pack/load.js";
 import type { Section } from "../model/item.js";
 import type { DecisionDoc } from "../model/decision.js";
 import {
@@ -76,13 +76,31 @@ export function sessionMachine(session: string): string | undefined {
   return m?.[1];
 }
 
+/**
+ * The pack a record stream's spec resolves from (TE-0452): the node's own
+ * pack first — a node of a second pack carries the streams its pack
+ * declares — then the bound pack as fallback, so a kernel stream the
+ * node's pack does not declare still resolves on its node.
+ */
+function packOfStream(id: string, pack?: Pack): Pack {
+  return pack !== undefined && recordStream(pack, id) !== undefined ? pack : PACK;
+}
+
 /** The declared record stream a `## ` heading stores — undefined for a non-stream section. */
-export function streamOfSection(heading: string) {
+export function streamOfSection(heading: string, pack?: Pack) {
+  if (pack !== undefined) {
+    const own = recordStreamOfSection(pack, heading);
+    if (own !== undefined) return own;
+  }
   return recordStreamOfSection(PACK, heading);
 }
 
 /** The declared spec of a record stream id — undefined for an undeclared id. */
-export function streamSpec(id: string) {
+export function streamSpec(id: string, pack?: Pack) {
+  if (pack !== undefined) {
+    const own = recordStream(pack, id);
+    if (own !== undefined) return own;
+  }
   return recordStream(PACK, id);
 }
 
@@ -225,8 +243,8 @@ export function liveBody(rec: KernelRecord): string {
  * correction that named a stored record — those fold into their target's
  * live value. An unmatched correction stays visible on its own.
  */
-export function liveRecords(streamId: string, text: string, node?: string): KernelRecord[] {
-  return readRecords(streamId, text, node).filter(
+export function liveRecords(streamId: string, text: string, node?: string, pack?: Pack): KernelRecord[] {
+  return readRecords(streamId, text, node, pack).filter(
     (r) => !(r.fields.correction === true && r.fields.supersedes_id !== undefined),
   );
 }
@@ -250,23 +268,16 @@ export function liveDecisionTitle(d: DecisionDoc): string {
 }
 
 /** The stream whose records carry a review verdict — the pack `fields` list names it. */
-const VERDICT_STREAM = (PACK.records ?? []).find(
-  (r) => r.fields?.includes("verdict") && r.fields?.includes("findings"),
-)?.id;
+const verdictStream = (p: Pack) =>
+  (p.records ?? []).find((r) => r.fields?.includes("verdict") && r.fields?.includes("findings"))?.id;
 
 /** The stream whose records carry a weighed option — the pack `fields` list names it. */
-const THOUGHT_STREAM = (PACK.records ?? []).find(
-  (r) => r.fields?.includes("option") && r.fields?.includes("reason"),
-)?.id;
+const thoughtStream = (p: Pack) =>
+  (p.records ?? []).find((r) => r.fields?.includes("option") && r.fields?.includes("reason"))?.id;
 
-/**
- * The evidence stream's result word — the field that is neither the
- * check name nor the commit list (`verified: <check> — <word>` spells
- * the field's own name).
- */
-const PASSED_WORD = (PACK.records ?? [])
-  .find((r) => r.fields?.includes("check") && r.fields?.includes("commits"))
-  ?.fields?.find((f) => f !== "check" && f !== "commits");
+/** The stream whose records carry a check result — the pack `fields` list names it. */
+const checkStream = (p: Pack) =>
+  (p.records ?? []).find((r) => r.fields?.includes("check") && r.fields?.includes("commits"));
 
 interface DocLike {
   sections: Section[];
@@ -301,12 +312,15 @@ function prefixOf(line: string): Provenance {
  * written on, the write time, the writing actor and the record's basis.
  * A section-stream record's basis defaults to the node itself (a log
  * line, a verdict and an evidence line all come from their item).
+ * `pack` is the node's own pack (TE-0452): the stream spec resolves on
+ * it first, the bound pack as fallback.
  */
 export interface RecordCtx {
   node?: string;
   at?: string;
   actor?: { session: string; machine: string };
   basis?: { kind: RecordBasisKind; ref?: string };
+  pack?: Pack;
 }
 
 /**
@@ -325,7 +339,7 @@ export function appendRecord(
   storedText: string,
   ctx: RecordCtx = {},
 ): void {
-  const spec = streamSpec(streamId);
+  const spec = streamSpec(streamId, ctx.pack);
   const heading = spec?.storage?.kind === "section" ? spec.storage.section! : streamId;
   const lines = storedText.split("\n");
   // stamp every record the write starts — a write that packs several
@@ -444,7 +458,14 @@ function recordStart(line: string): boolean {
  * them. Provenance comes from the trailer first, then the line's own
  * `- <at> <actor>` prefix — a record with neither loads `unknown`.
  */
-export function readRecords(streamId: string, text: string, node?: string): KernelRecord[] {
+export function readRecords(streamId: string, text: string, node?: string, pack?: Pack): KernelRecord[] {
+  // TE-0452: the stream's own pack vocabulary — the node's pack when it
+  // declares the stream, the bound pack otherwise
+  const streamPack = packOfStream(streamId, pack);
+  const verdictId = verdictStream(streamPack);
+  const thoughtId = thoughtStream(streamPack);
+  const checkSpec = checkStream(streamPack);
+  const passedWord = checkSpec?.fields?.find((f) => f !== "check" && f !== "commits");
   const blocks: string[][] = [];
   for (const line of text.split("\n")) {
     if (recordStart(line)) blocks.push([line]);
@@ -463,22 +484,22 @@ export function readRecords(streamId: string, text: string, node?: string): Kern
     const session = p.session ?? "unknown";
     const fields: { [k: string]: unknown } = {};
     // a review's verdict is the word after `- <at> <actor>`
-    if (streamId === VERDICT_STREAM) {
+    if (streamId === verdictId) {
       const v = /^-\s+\S+\s+\S+\s+(\S+)/.exec(first)?.[1];
       if (v && /^(ok|issues|vet)\b/.test(v)) fields.verdict = v;
     }
     // an evidence `verified:` line names its check and result
-    if (streamId === "evidence") {
+    if (streamId === checkSpec?.id) {
       const v = /^-\s+verified:\s+(\S+)\s+—\s+(\w+)/.exec(first);
-      if (v && PASSED_WORD) {
+      if (v && passedWord) {
         fields.check = v[1];
-        fields[PASSED_WORD] = v[2] === PASSED_WORD;
+        fields[passedWord] = v[2] === passedWord;
       }
       const c = /^-\s+commit\s+(\S+)@([0-9a-f]{7,40})/.exec(first);
       if (c) fields.commits = [c[2]];
     }
     // a thought line names its verdict, the option and the reason
-    if (streamId === THOUGHT_STREAM) {
+    if (streamId === thoughtId) {
       const v = /^-\s+\S+\s+\S+\s+(rejected|chosen):\s*(.+?)\s+—\s+(.+)$/.exec(first);
       if (v) {
         fields.verdict = v[1];
@@ -512,12 +533,12 @@ export function readRecords(streamId: string, text: string, node?: string): Kern
  * parsed `## ` list; only streams the pack declares as section storage
  * are read.
  */
-export function sectionRecords(sections: Section[], node?: string): KernelRecord[] {
+export function sectionRecords(sections: Section[], node?: string, pack?: Pack): KernelRecord[] {
   const out: KernelRecord[] = [];
   for (const s of sections) {
-    const stream = streamOfSection(s.heading);
+    const stream = streamOfSection(s.heading, pack);
     if (!stream) continue;
-    out.push(...readRecords(stream.id, s.body, node));
+    out.push(...readRecords(stream.id, s.body, node, pack));
   }
   return out;
 }
@@ -553,10 +574,10 @@ export function provenanceParts(rec: KernelRecord, showsActor: boolean): string[
  * of records sharing one provenance (a single multi-record write) shows
  * the suffix on the first — a bare line reads as "same as above".
  */
-export function recordView(streamId: string, text: string, node?: string): string {
+export function recordView(streamId: string, text: string, node?: string, pack?: Pack): string {
   const out: string[] = [];
   let prevProv: string | undefined;
-  for (const rec of liveRecords(streamId, text, node)) {
+  for (const rec of liveRecords(streamId, text, node, pack)) {
     const body = liveBody(rec);
     // a `- <iso> <who>` / `### <iso> <who>` line already shows its actor
     const showsActor = /^-?\s*#{0,3}\s*\d{4}-\d{2}-\d{2}/.test(body);

@@ -4,6 +4,7 @@ import type { DaemonCtx } from "../../daemon/server/context.js";
 import type { AgentBinding } from "../server/mcp.js";
 import { LESSON_QUESTION, type WorkspaceOps } from "../../daemon/api/ops.js";
 import { okText, errText, errFrom, foldRecordBlock, type ToolResult } from "../format.js";
+import { recordView, streamOfSection } from "../../core/files/records.js";
 import { opsFor, needSession, isToolResult, sessionLine, briefReply } from "./read.js";
 import { SubmitCost, ReviewFinding } from "../../core/model/item.js";
 import { relationContextLines, contextEnvFor } from "../../core/pack/context.js";
@@ -282,7 +283,9 @@ export function registerWriteTools(
           for (const section of b.item.sections) {
             const slug = section.heading.trim().toLowerCase();
             if (slug !== HANDOFF_SECTION && slug !== REVIEW_SECTION) continue;
-            const body = section.body.trim();
+            let body = section.body.trim();
+            const stream = streamOfSection(section.heading.trim(), o.index.packOf(b.item));
+            if (stream && body) body = recordView(stream.id, body, id, o.index.packOf(b.item)).trim();
             if (body) lines.push(`${slug}:\n${foldRecordBlock(body, slug, id).join("\n")}`);
           }
         }

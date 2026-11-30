@@ -325,8 +325,10 @@ export async function briefReply(
   // the handoff block is a record stream — the readable view shows who
   // wrote each record and never a raw trailer (TE-0387)
   const handoffRaw = sec(HANDOFF_HEADING);
-  const handoffStream = streamOfSection(HANDOFF_HEADING);
-  const handoff = handoffStream ? recordView(handoffStream.id, handoffRaw, it.meta.id) : handoffRaw;
+  const handoffStream = streamOfSection(HANDOFF_HEADING, ops.index.packOf(it));
+  const handoff = handoffStream
+    ? recordView(handoffStream.id, handoffRaw, it.meta.id, ops.index.packOf(it))
+    : handoffRaw;
   if (handoff)
     push(HANDOFF_SECTION, [
       `handoff notes:\n${foldRecordBlock(handoff, HANDOFF_SECTION, it.meta.id).join("\n")}`,
@@ -525,7 +527,7 @@ export async function briefReply(
   });
   // TE-0403: the rejected options a think recorded — newest first, so the
   // next agent and the reviewers see why each was dropped
-  const thoughtStream = streamOfSection(THOUGHT_HEADING);
+  const thoughtStream = streamOfSection(THOUGHT_HEADING, ops.index.packOf(it));
   const thoughtsRaw =
     it.sections.find((s) => s.heading.toLowerCase() === THOUGHT_SECTION)?.body ??
     (b.source && !("missing" in b.source)
@@ -534,7 +536,7 @@ export async function briefReply(
       : "");
   const rejected =
     thoughtStream && thoughtsRaw.trim()
-      ? liveRecords(thoughtStream.id, thoughtsRaw, it.meta.id)
+      ? liveRecords(thoughtStream.id, thoughtsRaw, it.meta.id, ops.index.packOf(it))
           .filter((r) => r.fields.verdict === "rejected")
           .reverse()
       : [];

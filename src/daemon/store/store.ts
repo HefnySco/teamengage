@@ -2,12 +2,13 @@ import { copyFile, mkdir, readFile, stat } from "node:fs/promises";
 import type { Document as YamlDocument } from "yaml";
 import { existsSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { Index } from "../../core/index/index.js";
+import { Index, type IndexedItem } from "../../core/index/index.js";
 import { EventLog, eventFileName } from "../../core/events/log.js";
 import { SYSTEM_CLOCK, type Clock } from "../../core/clock/clock.js";
 import { MailStore, type MailVia, type Message } from "./mail.js";
 import {
   parseItemFile,
+  parseDocFile,
   parseMarkdown,
   serializeMarkdown,
   appendLog,
@@ -374,6 +375,16 @@ export class PlansStore {
   }
 
   /**
+   * Is this node a pack document file (TE-0452)? — its own pack's type
+   * declares the `files:` glob that named it. A document node's open
+   * frontmatter parses through parseDocFile, never the item schema.
+   */
+  private isDocNode(it: IndexedItem): boolean {
+    const pack = this.index.packOf(it) ?? PACK;
+    return typeSpec(pack, it.meta.type)?.files !== undefined;
+  }
+
+  /**
    * Write one item file atomically; bumps version and `updated`. `recCtx`
    * carries the write's provenance: every log line and every section write
    * whose heading is a declared record stream lands through the kernel
@@ -388,12 +399,19 @@ export class PlansStore {
     sectionWrites: Array<{ heading: string; text: string }> = [],
     recCtx: RecordCtx = {},
   ): Promise<string> {
-    const doc = parseItemFile(text, path);
+    const it = this.index.get(meta.id);
+    // TE-0452: a pack document node's open frontmatter never parses through
+    // the item schema — the doc codec keeps every stored key
+    const doc = it !== undefined && this.isDocNode(it) ? parseDocFile(text, path) : parseItemFile(text, path);
     doc.meta = meta;
-    for (const l of logLines) appendLog(doc, l, recCtx);
+    // TE-0452: record streams resolve on the node's own pack — a node of a
+    // second pack carries the streams its pack declares, the bound pack
+    // stays the fallback
+    const ctx = { ...recCtx, pack: recCtx.pack ?? (it === undefined ? undefined : this.index.packOf(it)) };
+    for (const l of logLines) appendLog(doc, l, ctx);
     for (const s of sectionWrites) {
-      const stream = streamOfSection(s.heading);
-      if (stream) appendRecord(doc, stream.id, s.text, recCtx);
+      const stream = streamOfSection(s.heading, ctx.pack);
+      if (stream) appendRecord(doc, stream.id, s.text, ctx);
       else appendToSection(doc, s.heading, s.text);
     }
     const out = serializeMarkdown(doc);
@@ -1172,12 +1190,16 @@ export class PlansStore {
       const it = this.index.get(id);
       if (!it) throw new NotFoundError(`item ${id} not found`);
       const absPath = join(this.ws.plansDir, it.path);
-      const doc = parseItemFile(await readFile(absPath, "utf8"), absPath);
+      const isDoc = this.isDocNode(it);
+      const doc = isDoc
+        ? parseDocFile(await readFile(absPath, "utf8"), absPath)
+        : parseItemFile(await readFile(absPath, "utf8"), absPath);
       const meta = {
         ...doc.meta,
         ...(opts.metaPatch ?? {}),
-        version: doc.meta.version + 1,
-        updated: this.clock.iso(),
+        ...(isDoc
+          ? {}
+          : { version: (doc.meta as ItemMeta).version + 1, updated: this.clock.iso() }),
       } as ItemMeta;
       const a = opts.actor;
       await this.writeItemDoc(
@@ -1789,7 +1811,7 @@ export class PlansStore {
       await this.plansRepoHealthy();
       const it = this.index.get(id);
       if (!it) throw new NotFoundError(`item ${id} not found`);
-      const stream = streamSpec("thought");
+      const stream = streamSpec("thought", this.index.packOf(it));
       if (!stream || stream.storage?.kind !== "section") {
         throw new ValidationError("think: the pack declares no thought section stream");
       }

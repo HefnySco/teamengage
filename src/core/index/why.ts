@@ -3,6 +3,7 @@ import type { Record as KernelRecord } from "../model/record.js";
 import type { IndexedItem } from "./index.js";
 import { PACK, type VerifyResult } from "../model/item.js";
 import { streamSpec } from "../files/records.js";
+import type { Pack } from "../pack/load.js";
 import { normalizeDomain } from "../domains/domains.js";
 import { REVIEW_MODE } from "../dispatch/selector.js";
 
@@ -18,6 +19,8 @@ import { REVIEW_MODE } from "../dispatch/selector.js";
 export interface WhyView {
   /** the item `id` names — absent for a `#domain` or bare `D-NNNN` ref */
   item?: IndexedItem;
+  /** the item's own pack (TE-0452) — its record streams resolve on it first, the bound pack as fallback */
+  pack?: Pack;
   /** every workspace event, oldest first (all machines merged) */
   events: Event[];
   /** the item's section-stream records (log, review, evidence, handoff, …) */
@@ -40,8 +43,8 @@ const PASSED_WORD = wireWord({ passed: 0 });
 const SUPERSEDED_WORD = wireWord({ superseded: 0 });
 
 /** The section stream a review verdict lands on — verdict+findings (thought's verdict has no findings). */
-const VERDICT_STREAM =
-  (PACK.records ?? []).find(
+const verdictStream = (pack?: Pack) =>
+  ((pack ?? PACK).records ?? []).find(
     (r) =>
       r.storage?.kind === "section" &&
       r.fields?.includes("verdict") &&
@@ -175,7 +178,7 @@ function statusLines(view: WhyView, it: IndexedItem): string[] {
   // handoff — that record is the basis; any other action is its own
   // basis ("the call that caused it")
   if (ev.action === REVIEW_MODE || ev.action === "vet") {
-    const rec = view.records.filter((r) => r.stream === VERDICT_STREAM).at(-1);
+    const rec = view.records.filter((r) => r.stream === verdictStream(view.pack)).at(-1);
     if (rec) {
       lines.push(`basis: ${recordLine(rec)}`);
       const b = basisLine(view, rec);
@@ -251,7 +254,7 @@ function fieldLines(view: WhyView, it: IndexedItem, field: string): string[] {
 /** `why <id> <stream>[:<n>]` — one section record, its supersede chain and its basis. */
 function recordLines(view: WhyView, recs: KernelRecord[], spec: string): string[] | undefined {
   const m = /^([a-z_-]+)(?::(\d+))?$/.exec(spec);
-  if (!m || streamSpec(m[1])?.storage?.kind !== "section") return undefined;
+  if (!m || streamSpec(m[1], view.pack)?.storage?.kind !== "section") return undefined;
   const mine = recs.filter((r) => r.stream === m[1]);
   const rec = m[2] ? mine[Number(m[2]) - 1] : mine.at(-1);
   if (!rec) return [`${m[1]} — no records on this item`];
