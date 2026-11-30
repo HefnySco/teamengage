@@ -2,6 +2,7 @@
 // so vitest can exercise it without a browser. The page draws the groups
 // GET /api/advice returns — the same groups `te advise` prints — and fires
 // one POST /api/batch per group for the checked lines.
+import { matchQuery } from "./page-tools.js";
 
 /**
  * The advice actions the page knows, in the order `te advise` shows them.
@@ -60,6 +61,14 @@ export const adviceGroups = (api) =>
 
 /** A line starts checked only when its risk is low — medium and high stay off. */
 export const defaultChecked = (rec) => rec?.risk === "low";
+
+/**
+ * The page search (TE-0451): a record shows when the query hits its id
+ * (item id, or lesson:<n> for a pending-lesson record), its text — plain
+ * for an item recommendation, text for a lesson candidate — or its reason.
+ */
+export const adviceRecHit = (rec, q) =>
+  matchQuery(`${rec?.n !== undefined ? `lesson:${rec.n}` : (rec?.item ?? "")} ${rec?.plain ?? rec?.text ?? ""} ${rec?.reason ?? ""}`, q);
 
 /**
  * The POST /api/batch body for one group's apply: `{op, ids}` for the

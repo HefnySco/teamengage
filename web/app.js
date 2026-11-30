@@ -5,7 +5,7 @@ import { Discussions } from "./discussions.js";
 import { derive, dispatchMood, feed, isReviewerSession, sessionKind, seatMood, seatReviewing, verdictMarks } from "./ops-floor.js";
 import { actionControls } from "./item-actions.js";
 import * as pack from "./pack.js";
-import { adviceGroups, batchBody, defaultChecked, lastRunAt, staleRun } from "./advice.js";
+import { adviceGroups, adviceRecHit, batchBody, defaultChecked, lastRunAt, staleRun } from "./advice.js";
 import { trustSuggestionCard, trustRuleCheckCard } from "./decision-card.js";
 import { confirmDialog, promptDialog, toast, DialogHost } from "./dialogs.js";
 import { glyph, RefreshBtn, SearchBox, PageToolbar, matchQuery } from "./page-tools.js";
@@ -2291,6 +2291,32 @@ const Team = () => {
   };
 
   const ss = sessions ?? [];
+  // page search: a seat stays when the agent matches or it still holds a
+  // matching card; a card matches by item id or title (the dispatch
+  // console's own selector filter is server state, not a row filter)
+  const [q, setQ] = useState("");
+  const itemHit = (id) => matchQuery(`${id} ${(items ?? []).find((i) => i.id === id)?.title ?? ""}`, q);
+  const agentHit = (s) => matchQuery(`${s.agent ?? ""}@${s.machine ?? ""} ${s.label ?? ""} ${s.role ?? ""}`, q);
+  const fSessions = q
+    ? ss.map((s) => ({ ...s, holding: (s.holding ?? []).filter(itemHit) }))
+        .filter((s) => agentHit(s) || s.holding.length > 0 || (s.label && itemHit(s.label)))
+    : ss;
+  const fDispatch = !q || !dispatch
+    ? dispatch
+    : {
+        ...dispatch,
+        running: (dispatch.running ?? []).filter((r) => itemHit(r.id)),
+        matched: (dispatch.matched ?? []).filter((m) => itemHit(m.id) || matchQuery(m.title ?? "", q)),
+      };
+  const fInbox = !q || !inbox
+    ? inbox
+    : {
+        ...inbox,
+        questions: (inbox.questions ?? []).filter((x) => itemHit(x.id) || matchQuery(x.question?.text ?? "", q)),
+        reviews: (inbox.reviews ?? []).filter(itemHit),
+        accept_waiting: (inbox.accept_waiting ?? []).filter((x) => itemHit(x.id)),
+      };
+  const floorEmpty = q && !fSessions.length && !(fDispatch?.matched?.length ?? 0) && !(fDispatch?.running?.length ?? 0);
   const onlineIssues = dispatch?.online_issues ?? 0;
   const agentsReady = Boolean(dispatch?.agents_ready ?? dispatch?.agents?.length);
   const draftDirty =
@@ -2352,16 +2378,17 @@ const Team = () => {
   return html`
     <div class="d-flex align-items-center gap-3 mb-3 flex-wrap">
       <h2 class="h4 mb-0">Team</h2>
-      <${PageToolbar} refresh=${() => Promise.all([reloadFloor(), reloadItems(), reloadDaemon()])}>
+      <${PageToolbar} refresh=${() => Promise.all([reloadFloor(), reloadItems(), reloadDaemon()])} query=${q} onQuery=${setQ} placeholder="filter agent / item / title…">
         <span class="small text-secondary">
           ${ss.length} session(s) · ${dispatch ? `${onlineIssues}/${serverMax} online issue(s)` : "…"} · dispatch ${dispatch?.enabled ? html`<b class="text-success">on</b>` : "off"}${serverFilter ? html` · <code class="small">${serverFilter}</code>` : ""}${(dispatch?.pushed ?? []).length ? html` · pushed: ${dispatch.pushed.join(", ")}` : ""}
         </span>
       </${PageToolbar}>
     </div>
+    ${floorEmpty && html`<p class="text-secondary small">no agent or item matches “${q}”</p>`}
     <${OpsFloor}
-      sessions=${ss}
-      dispatch=${dispatch}
-      inbox=${inbox}
+      sessions=${fSessions}
+      dispatch=${fDispatch}
+      inbox=${fInbox}
       tiers=${itemTiers}
       onDispatch=${({ enabled }) => toggleEnabled(enabled)}
       onDone=${reloadFloor}
@@ -2433,8 +2460,8 @@ const Team = () => {
         </div>`
       : html`<div class="small text-secondary mt-1">loading…</div>`}
     <${TeamSummary}
-      sessions=${ss}
-      dispatch=${dispatch}
+      sessions=${fSessions}
+      dispatch=${fDispatch}
       items=${items}
       onTold=${reloadFloor}
       acts=${{ excludeItem, blockItem, unblockItem, resetItem, unpushItem }}
@@ -3979,7 +4006,12 @@ const Metrics = ({ onOpen }) => {
   const [openRow, setOpenRow] = useState(null);
   // the number being drilled into: which section / row / field + its items
   const [drill, setDrill] = useState(null);
+  const [q, setQ] = useState("");
   if (!m) return html`<p class="text-secondary">loading…</p>`;
+  // page search: a table row stays when the query hits its key (or a member
+  // name inside a group row — the expanded member list keeps it visible)
+  const rowHit = (key) => matchQuery(key ?? "", q);
+  const groupHit = (g) => rowHit(g.key) || (g.members ?? []).some((mm) => rowHit(mm.name));
   const pct = (x) => (x === undefined ? "-" : `${Math.round(x * 100)}%`);
   const sameDrill = (d, sec, key, field, member) =>
     d && d.sec === sec && d.key === key && d.field === field && d.member === member;
@@ -4003,6 +4035,7 @@ const Metrics = ({ onOpen }) => {
       ? html`<tr key=${`${key}-drill`}><td colspan=${cols} class="met-drill-cell"><${MetDrill} items=${drill.items} onOpen=${onOpen} sec=${sec} /></td></tr>`
       : null;
   const groupTable = (sec, label, gs) => {
+    gs = gs.filter(groupHit);
     const cost = gs.some((g) => (g.tokens_in ?? 0) + (g.tokens_out ?? 0) + (g.usd ?? 0) > 0);
     const cols = cost ? 8 : 6;
     return html`<div class="table-responsive"><table class="table table-sm align-middle">
@@ -4021,7 +4054,7 @@ const Metrics = ({ onOpen }) => {
             ${cost && html`<td class="text-end">${num((g.tokens_in ?? 0) + (g.tokens_out ?? 0) + (g.usd ?? 0), sec, g.key, "cost", `${metTok(g.tokens_in)}/${metTok(g.tokens_out)}`)}</td><td class="text-end">${num(g.usd, sec, g.key, "cost", metUsd(g.usd))}</td>`}
           </tr>
           ${openRow === g.key && html`<tr key=${`${g.key}-members`}><td colspan=${cols} class="small text-secondary">
-            ${(g.members ?? []).map((mm) => html`<div>
+            ${(g.members ?? []).filter((mm) => rowHit(g.key) || rowHit(mm.name)).map((mm) => html`<div>
               ${num(mm.items, sec, g.key, "items", mm.name, mm.name)} — ${num(mm.items, sec, g.key, "items", undefined, mm.name)} item(s), ${num(mm.done, sec, g.key, pack.statusLabel(S.done), undefined, mm.name)} done
               ${drill && drill.sec === sec && drill.key === g.key && drill.member === mm.name && html`<${MetDrill} items=${drill.items} onOpen=${onOpen} sec=${sec} />`}
             </div>`)}
@@ -4033,10 +4066,12 @@ const Metrics = ({ onOpen }) => {
     <span class="met-chip-k">${k}</span><span class="met-chip-v">${v}</span></span>`;
   // TE-0358: the protocol's own bill — one table per grouping (role, agent
   // kind); the calls number drills to the items behind it
+  // a protocol row hits on its key or a top-tool name
+  const protoHit = (r) => rowHit(`${r.key} ${(r.top_tools ?? []).map((t) => t.tool).join(" ")}`);
   const protoTable = (field, label, rows) => html`<div class="table-responsive"><table class="table table-sm align-middle">
     <thead><tr><th>${label}</th><th class="text-end">calls</th><th class="text-end">chars</th><th class="text-end">~tokens</th><th>top tools</th></tr></thead>
     <tbody>
-      ${rows.map((r) => html`
+      ${rows.filter(protoHit).map((r) => html`
         <tr key=${r.key}>
           <td>${r.key}</td>
           <td class="text-end">${num(r.calls, "protocol", r.key, field)}</td>
@@ -4048,10 +4083,18 @@ const Metrics = ({ onOpen }) => {
     </tbody></table></div>`;
   const proto = m.protocol;
   const bouncePerItem = m.totals.items ? m.totals.bounces / m.totals.items : undefined;
+  // one flag for the no-hit line: any row still visible in any table
+  const rowsShown =
+    (m.agents ?? []).filter(groupHit).length +
+    (m.tiers ?? []).filter(groupHit).length +
+    (m.models ?? []).filter(groupHit).length +
+    (m.reviewers ?? []).filter((r) => rowHit(r.model)).length +
+    (proto?.roles ?? []).filter(protoHit).length +
+    (proto?.kinds ?? []).filter(protoHit).length;
   return html`
     <div class="d-flex align-items-center gap-3 mb-3 flex-wrap">
       <h2 class="h4 mb-0">Metrics</h2>
-      <${PageToolbar} refresh=${reload} />
+      <${PageToolbar} refresh=${reload} query=${q} onQuery=${setQ} placeholder="filter table rows…" />
       <span class="d-inline-flex gap-2">
         ${chip("met-chip-items", "total items", num(m.totals.items, "all", "all", "items"), "items with events")}
         ${chip("met-chip-done", "total done", num(m.totals.done, "all", "all", pack.statusLabel(S.done)), "accepted items")}
@@ -4059,6 +4102,7 @@ const Metrics = ({ onOpen }) => {
       </span>
       <span class="text-secondary small">${num(m.totals.review_rounds, "all", "all", "rounds", `${m.totals.review_rounds} review rounds`)}</span>
     </div>
+    ${q && !rowsShown && html`<p class="text-secondary small">no metric row matches “${q}”</p>`}
     ${drill && drill.sec === "all" && html`<div class="card card-body py-1 px-2 mb-3"><${MetDrill} items=${drill.items} onOpen=${onOpen} sec="all" /></div>`}
     <h3 class="h6 text-secondary">scorecard — per agent</h3>
     ${(m.agents ?? []).length
@@ -4076,7 +4120,7 @@ const Metrics = ({ onOpen }) => {
     ${(m.reviewers ?? []).length ? html`<div class="met-split"><div class="met-split-tbl"><div class="table-responsive"><table class="table table-sm align-middle">
       <thead><tr><th>model</th><th class="text-end">ok</th><th class="text-end">issues</th><th class="text-end">wrong ok</th></tr></thead>
       <tbody>
-        ${m.reviewers.map((r) => html`<tr key=${r.model}>
+        ${m.reviewers.filter((r) => rowHit(r.model)).map((r) => html`<tr key=${r.model}>
           <td>${r.model}</td>
           <td class="text-end">${num(r.ok, "reviewers", r.model, "ok")}</td>
           <td class="text-end">${num(r.issues, "reviewers", r.model, "issues")}</td>
@@ -4144,6 +4188,7 @@ const Domains = () => {
   const [pick, setPick] = useState({});
   const [lessons, setLessons] = useState(null);
   const [openLessons, setOpenLessons] = useState(null);
+  const [q, setQ] = useState("");
   const loadLessons = async () => {
     try {
       setLessons(await api("/api/lessons"));
@@ -4201,10 +4246,13 @@ const Domains = () => {
     setSugg(null);
   };
   if (!rows) return html`<p class="text-secondary">loading…</p>`;
+  // page search: a domain row stays when the query hits its name,
+  // description or keywords
+  const rowsShown = rows.filter((r) => matchQuery(`${r.name} ${r.description ?? ""} ${(r.keywords ?? []).join(" ")}`, q));
   return html`
     <div class="d-flex align-items-center gap-2 mb-3 flex-wrap">
       <h2 class="h4 mb-0 me-2">Domains</h2>
-      <${PageToolbar} refresh=${() => Promise.all([refreshDomains(), loadLessons()])} />
+      <${PageToolbar} refresh=${() => Promise.all([refreshDomains(), loadLessons()])} query=${q} onQuery=${setQ} placeholder="filter domains…" />
       <input class="form-control form-control-sm" style=${{ maxWidth: "14rem" }} placeholder="new domain" value=${name}
         onInput=${(e) => setName(e.target.value)}
         onKeyDown=${async (e) => {
@@ -4219,11 +4267,13 @@ const Domains = () => {
       }}>add</button>
       <button class="btn btn-sm btn-outline-secondary ms-auto" onClick=${loadSuggest}>suggest tags from keywords</button>
     </div>
-    ${rows.length === 0 && html`<p class="text-secondary">no domains yet — add one, or type one on an item page</p>`}
+    ${rowsShown.length === 0 && (q
+      ? html`<p class="text-secondary">no domain matches “${q}”</p>`
+      : html`<p class="text-secondary">no domains yet — add one, or type one on an item page</p>`)}
     <div class="table-responsive"><table class="table table-sm align-middle">
       <thead><tr><th>domain</th><th>description</th><th>keywords (for suggestions)</th><th class="text-end">items</th><th class="text-end">open</th><th class="text-end">lessons</th><th></th></tr></thead>
       <tbody>
-        ${rows.map((r) => [html`<tr key=${r.name}>
+        ${rowsShown.map((r) => [html`<tr key=${r.name}>
           <td><a href=${`#/board`} onClick=${() => saveSearch("te.board.domain", r.name)}><${DomainChip} d=${r.name} /></a></td>
           <td class="small"><span class="editable" onClick=${() => edit(r, "description", "Description")}>${r.description || html`<span class="text-secondary">add…</span>`}</span></td>
           <td class="small"><span class="editable" onClick=${() => edit(r, "keywords", "Keywords (comma separated)")}>${(r.keywords ?? []).join(", ") || html`<span class="text-secondary">add…</span>`}</span></td>
@@ -5645,8 +5695,7 @@ const Activity = () => {
     return () => src.close();
   }, [tick]);
   useEffect(() => { listRef.current?.scrollTo(0, listRef.current.scrollHeight); }, [events]);
-  const f = filter.toLowerCase();
-  const shown = f ? events.filter((e) => [e.machine, e.actor, e.item, e.action, e.note ?? ""].join(" ").toLowerCase().includes(f)) : events;
+  const shown = filter ? events.filter((e) => matchQuery([e.machine, e.actor, e.item, e.action, e.note ?? ""].join(" "), filter)) : events;
   return html`
     <div class="d-flex align-items-center gap-2 mb-3 flex-wrap">
       <h2 class="h4 mb-0 me-2">Activity</h2>
@@ -5660,7 +5709,7 @@ const Activity = () => {
           ${e.note && html` — <i>${e.note}</i>`}
         </div>
       `)}
-      ${!shown.length && html`<p class="text-secondary mb-0">waiting for events…</p>`}
+      ${!shown.length && html`<p class="text-secondary mb-0">${filter ? `no event matches “${filter}”` : "waiting for events…"}</p>`}
     </div>
   `;
 };
@@ -6021,16 +6070,22 @@ const Sync = () => {
   const { data: s, reload } = useApi("/api/sync");
   // the plans-git card fetches on its own — a tick re-runs its load on refresh
   const [tick, setTick] = useState(0);
+  const [q, setQ] = useState("");
   const refresh = () => {
     setTick((t) => t + 1);
     return reload();
   };
   if (!s) return html`<p class="text-secondary">loading…</p>`;
+  // page search: a row stays when the query hits the item id, the repo or a remote
+  const repoHit = (d) => matchQuery(`${d.item} ${d.resource} ${(d.remotes ?? []).join(" ")}`, q);
+  const notPushed = s.notPushed.filter(repoHit);
+  const pushed = s.pushed.filter(repoHit);
   return html`
     <div class="d-flex align-items-center gap-2 mb-3 flex-wrap">
       <h2 class="h4 mb-0 me-2">Sync</h2>
-      <${PageToolbar} refresh=${refresh} />
+      <${PageToolbar} refresh=${refresh} query=${q} onQuery=${setQ} placeholder="filter repos…" />
     </div>
+    ${q && !notPushed.length && !pushed.length && html`<p class="text-secondary small">no repo matches “${q}”</p>`}
     <${PlansGit} tick=${tick} />
     <div class="card card-body mb-2">
       plans repo: ${s.repo.remote ? html`${s.repo.ahead} ahead / ${s.repo.behind} behind <span class="text-secondary">${s.repo.upstream ?? ""}</span>` : "no remote"}
@@ -6038,13 +6093,13 @@ const Sync = () => {
     ${s.unsyncedClaims.length > 0 && html`<div class="alert alert-warning py-2">unsynced claims: ${s.unsyncedClaims.join(", ")}</div>`}
     <h3 class="h6 mt-3">Merged, not pushed</h3>
     <div class="list-group overflow-y-auto" style=${{ maxHeight: "46vh" }}>
-      ${s.notPushed.map((d) => html`<div class="list-group-item"><span class="id">${d.item}</span> ${d.resource} <span class="text-secondary">${d.merge_commit.slice(0, 12)}</span></div>`)}
-      ${!s.notPushed.length && html`<div class="list-group-item text-secondary">nothing pending</div>`}
+      ${notPushed.map((d) => html`<div class="list-group-item"><span class="id">${d.item}</span> ${d.resource} <span class="text-secondary">${d.merge_commit.slice(0, 12)}</span></div>`)}
+      ${!notPushed.length && html`<div class="list-group-item text-secondary">${q ? `no repo matches “${q}”` : "nothing pending"}</div>`}
     </div>
     <h3 class="h6 mt-3">Detected pushes</h3>
     <div class="list-group overflow-y-auto" style=${{ maxHeight: "46vh" }}>
-      ${s.pushed.map((d) => html`<div class="list-group-item"><span class="id">${d.item}</span> ${d.resource} → ${d.remotes.join(", ")}</div>`)}
-      ${!s.pushed.length && html`<div class="list-group-item text-secondary">none seen yet</div>`}
+      ${pushed.map((d) => html`<div class="list-group-item"><span class="id">${d.item}</span> ${d.resource} → ${d.remotes.join(", ")}</div>`)}
+      ${!pushed.length && html`<div class="list-group-item text-secondary">${q ? `no repo matches “${q}”` : "none seen yet"}</div>`}
     </div>
   `;
 };
@@ -6064,7 +6119,7 @@ const Ops = () => {
   return sub ? html`<${OpsJob} id=${sub} />` : html`<${OpsMatrix} />`;
 };
 
-const OpsTabs = ({ view, refresh }) => {
+const OpsTabs = ({ view, refresh, query, onQuery, placeholder }) => {
   const { data: jobs, reload: reloadJobs } = useApi("/api/ops/jobs");
   const live = (jobs ?? []).filter((j) => opsLive().includes(j.status)).length;
   const tabs = [
@@ -6076,7 +6131,7 @@ const OpsTabs = ({ view, refresh }) => {
   return html`
     <div class="d-flex align-items-center gap-3 mb-3 flex-wrap">
       <h2 class="h4 mb-0">Ops</h2>
-      <${PageToolbar} refresh=${() => Promise.all([reloadJobs(), refresh?.()])}>
+      <${PageToolbar} refresh=${() => Promise.all([reloadJobs(), refresh?.()])} query=${query} onQuery=${onQuery} placeholder=${placeholder}>
         <span class="ops-subnav">
           ${tabs.map(([v, href, label]) => html`<a key=${v} href=${href} class=${`ops-tab-${v}${view === v ? " on" : ""}`}>${OPS_NAV_ICON[v]()}${label}${v === "jobs" && live ? html`<span class="ops-subnav-cnt">${live}</span>` : ""}</a>`)}
         </span>
@@ -6091,8 +6146,10 @@ const OpsMatrix = () => {
   const { data: jobs, reload: reloadJobs } = useApi("/api/ops/jobs");
   const { data: probes, reload } = useApi("/api/ops/probes");
   const [busy, setBusy] = useState("");
+  const [q, setQ] = useState("");
   if (!targets || !jobs || !probes) return html`<p class="text-secondary">loading…</p>`;
-  const ids = Object.keys(targets).sort();
+  // page search: a target stays when the query hits its id, title, service or env
+  const ids = Object.keys(targets).sort().filter((t) => matchQuery(`${t} ${targets[t].title ?? ""} ${targets[t].service ?? ""} ${targets[t].env ?? ""}`, q));
   const lastOk = {};
   for (const j of jobs) if (j.status === OS.succeeded && j.target && (!lastOk[j.target] || j.started.ts > lastOk[j.target].started.ts)) lastOk[j.target] = j;
   const services = [...new Set(ids.map((t) => targets[t].service ?? "—"))].sort();
@@ -6108,8 +6165,10 @@ const OpsMatrix = () => {
     finally { setBusy(""); }
   };
   return html`
-    <${OpsTabs} view="matrix" refresh=${() => Promise.all([reloadTargets(), reloadJobs(), reload()])} />
-    ${!ids.length && html`<p class="text-secondary">no targets — declare <code>targets:</code> in workspace.yaml</p>`}
+    <${OpsTabs} view="matrix" refresh=${() => Promise.all([reloadTargets(), reloadJobs(), reload()])} query=${q} onQuery=${setQ} placeholder="filter targets…" />
+    ${!ids.length && (q
+      ? html`<p class="text-secondary">no target matches “${q}”</p>`
+      : html`<p class="text-secondary">no targets — declare <code>targets:</code> in workspace.yaml</p>`)}
     <table class="table table-sm ops-matrix">
       <thead>
         <tr><th></th>${envs.map((e) => html`<th key=${e}>${e}</th>`)}</tr>
@@ -6413,6 +6472,7 @@ const OpsMachines = ({ envId }) => {
   const { data: envsData, reload: reloadEnvs } = useApi("/api/ops/envs");
   // the env diagram fetches on its own — a stamp re-runs its loads on refresh
   const [stamp, setStamp] = useState(0);
+  const [q, setQ] = useState("");
   const refresh = () => {
     setStamp((s) => s + 1);
     return reloadEnvs();
@@ -6422,23 +6482,26 @@ const OpsMachines = ({ envId }) => {
   const [picked, setPicked] = useState(null);
   if (!envsData) return html`<p class="text-secondary">loading…</p>`;
   if (!envs.length) return html`<${OpsTabs} view="machines" refresh=${refresh} /><p class="text-secondary">no envs yet — write envs/&lt;id&gt;.env.md files (GL-0286)</p>`;
-  const ordered = [...envs].sort((a, b) => (b.active ? 1 : 0) - (a.active ? 1 : 0));
+  const ordered = [...envs].sort((a, b) => (b.active ? 1 : 0) - (a.active ? 1 : 0)).filter((e) => matchQuery(e.id, q));
   return html`
-    <${OpsTabs} view="machines" refresh=${refresh} />
+    <${OpsTabs} view="machines" refresh=${refresh} query=${q} onQuery=${setQ} placeholder="filter env / machine…" />
     <div class="d-flex gap-2 flex-wrap mb-2 small">
       ${ordered.map((e) => html`<a key=${e.id} href=${`#/ops/machines/${encodeURIComponent(e.id)}`} class=${e.id === sel ? "fw-bold text-decoration-none" : "text-secondary text-decoration-none"}>${e.id}${e.active ? " (active)" : ""}</a>`)}
     </div>
-    ${sel ? html`<${OpsEnvDiagram} envId=${sel} picked=${picked} setPicked=${setPicked} stamp=${stamp} key=${sel} />` : ""}
+    ${sel ? html`<${OpsEnvDiagram} envId=${sel} picked=${picked} setPicked=${setPicked} stamp=${stamp} q=${q} key=${sel} />` : ""}
   `;
 };
 
-const OpsEnvDiagram = ({ envId, picked, setPicked, stamp = 0 }) => {
+const OpsEnvDiagram = ({ envId, picked, setPicked, stamp = 0, q = "" }) => {
   const { data: env, err, reload } = useApi(`/api/ops/envs/${encodeURIComponent(envId)}`, [envId, stamp]);
   const { data: targets } = useApi("/api/ops/targets", [stamp]);
   const { data: jobs } = useApi("/api/ops/jobs", [stamp]);
   const [busy, setBusy] = useState(false);
   if (err) return html`<p class="text-danger">${String(err)}</p>`;
   if (!env) return html`<p class="text-secondary">loading…</p>`;
+  // page search: a machine node stays when the query hits its id, host or
+  // roles — a hidden node's box, grid cell and edges go with it
+  const machines = (env.machines ?? []).filter((p) => matchQuery(`${p.id} ${p.machine?.host ?? ""} ${(p.machine?.roles ?? []).join(" ")}`, q));
   const NW = 210, GX = 265, PAD = 30, ROWGAP = 53, TX = 40;
   const TXTW = NW - TX - 10;
   // the signal icon sits at x NW-23..NW-9 — line 1 of the title must end left
@@ -6448,7 +6511,7 @@ const OpsEnvDiagram = ({ envId, picked, setPicked, stamp = 0 }) => {
   // Every box takes the tallest node's height so the grid stays uniform.
   const nodeRows = new Map();
   let NH = 62;
-  for (const p of env.machines ?? []) {
+  for (const p of machines ?? []) {
     const tier = p.machine?.tier ?? "dev";
     const rows = [
       { ...fitSvgWord(p.id, "600", 12.8, TXTW - SIGW, "ui-monospace, monospace"), cls: "ops-node-title", lh: 15 },
@@ -6459,9 +6522,9 @@ const OpsEnvDiagram = ({ envId, picked, setPicked, stamp = 0 }) => {
     NH = Math.max(NH, Math.ceil(20 + rows.slice(1).reduce((s, r) => s + r.lh, 0) + 11));
   }
   const GY = NH + ROWGAP;
-  const pos = new Map(env.machines.map((p) => [p.id, { x: PAD + p.col * GX, y: PAD + p.row * GY, p }]));
-  const cols = Math.max(0, ...env.machines.map((p) => p.col)) + 1;
-  const rows = Math.max(0, ...env.machines.map((p) => p.row)) + 1;
+  const pos = new Map(machines.map((p) => [p.id, { x: PAD + p.col * GX, y: PAD + p.row * GY, p }]));
+  const cols = Math.max(0, ...machines.map((p) => p.col)) + 1;
+  const rows = Math.max(0, ...machines.map((p) => p.row)) + 1;
   const W = PAD * 2 + (cols - 1) * GX + NW;
   const H = PAD * 2 + (rows - 1) * GY + NH;
   const probes = new Map((env.probes ?? []).map((r) => [`${r.from}>${r.to}>${r.via}`, r]));
@@ -6472,7 +6535,7 @@ const OpsEnvDiagram = ({ envId, picked, setPicked, stamp = 0 }) => {
     return p.status === "fail" || p.status === "not_expected" ? "reach_bad" : "reach_none"; // not_probed draws like unprobed
   };
   const edges = [
-    ...(env.machines ?? []).flatMap((p) => (p.machine?.edges ?? []).filter((e) => pos.has(e.to.split("/")[0])).map((e) => ({ from: p.id, to: e.to.split("/")[0], kind: e.kind, cls: OPS_EDGE_CLASS[e.kind] ?? "ops-edge-talks", label: e.kind }))),
+    ...(machines ?? []).flatMap((p) => (p.machine?.edges ?? []).filter((e) => pos.has(e.to.split("/")[0])).map((e) => ({ from: p.id, to: e.to.split("/")[0], kind: e.kind, cls: OPS_EDGE_CLASS[e.kind] ?? "ops-edge-talks", label: e.kind }))),
     ...(env.reach ?? []).filter((r) => pos.has(r.from) && pos.has(r.to)).map((r) => ({ from: r.from, to: r.to, kind: r.via, cls: OPS_EDGE_CLASS[reachState(r)], label: r.via, probe: probes.get(`${r.from}>${r.to}>${r.via}`), note: r.note })),
   ];
   const probeAll = async () => {
@@ -6522,7 +6585,7 @@ const OpsEnvDiagram = ({ envId, picked, setPicked, stamp = 0 }) => {
     if (ps.some((r) => r.status === "fail")) return "bad";
     return "none";
   };
-  const m = picked ? env.machines.find((p) => p.id === picked)?.machine : null;
+  const m = picked ? machines.find((p) => p.id === picked)?.machine : null;
   // node focus: the picked node's neighbours stay lit with it — edges are
   // directional, so a node is linked when an edge touches it either way
   const neighbours = new Map();
@@ -6534,9 +6597,9 @@ const OpsEnvDiagram = ({ envId, picked, setPicked, stamp = 0 }) => {
   // ---- edge routing (GL-0302): boxes sit on a row/col grid; the bands between
   // rows and columns are box-free channels. An edge exits and enters box edges,
   // travels inside those channels, and never crosses a box that is not its end.
-  const grid = new Map(env.machines.map((p) => [p.id, { col: p.col, row: p.row }]));
+  const grid = new Map(machines.map((p) => [p.id, { col: p.col, row: p.row }]));
   const boxOf = (id) => { const a = pos.get(id); return { x: a.x, y: a.y, w: NW, h: NH }; };
-  const boxes = new Map(env.machines.map((p) => [p.id, boxOf(p.id)]));
+  const boxes = new Map(machines.map((p) => [p.id, boxOf(p.id)]));
   const SIDE = {
     right: (b) => [b.x + b.w, b.y + b.h / 2], left: (b) => [b.x, b.y + b.h / 2],
     top: (b) => [b.x + b.w / 2, b.y], bottom: (b) => [b.x + b.w / 2, b.y + b.h],
@@ -6604,6 +6667,7 @@ const OpsEnvDiagram = ({ envId, picked, setPicked, stamp = 0 }) => {
   return html`
     <div class="ops-machines">
       <div class="ops-diagram">
+        ${q && !machines.length && html`<p class="text-secondary small">no machine matches “${q}”</p>`}
         ${(env.reach ?? []).length ? html`<button class="btn btn-sm btn-outline-secondary mb-2" disabled=${busy} onClick=${probeAll}>${busy ? "probing…" : "probe reach"}</button>` : ""}
         <svg viewBox=${`0 0 ${W} ${H}`} class=${`ops-svg${picked ? " ops-focus" : ""}`} role="img"
           onClick=${(e) => {
@@ -6625,7 +6689,7 @@ const OpsEnvDiagram = ({ envId, picked, setPicked, stamp = 0 }) => {
               <title>${e.from} → ${e.to} (${e.label})${e.probe?.reason ? ` — ${e.probe.reason}` : ""}${e.note ? ` — ${e.note}` : ""}</title>
             </path>`;
           })}
-          ${env.machines.map((p) => {
+          ${machines.map((p) => {
             const a = pos.get(p.id);
             const tier = p.machine?.tier ?? "dev";
             const sel2 = picked === p.id;
@@ -6655,6 +6719,7 @@ const OpsEnvDiagram = ({ envId, picked, setPicked, stamp = 0 }) => {
 };
 
 const OpsList = () => {
+  const [q, setQ] = useState("");
   const [f, setF] = useState({ playbook: "", target: "", status: "", machine: "" });
   const qs = Object.entries(f).filter(([, v]) => v).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&");
   const { data: jobs, reload: reloadJobs } = useApi(`/api/ops/jobs${qs ? "?" + qs : ""}`, [qs]);
@@ -6671,18 +6736,23 @@ const OpsList = () => {
       <option value="">${label}</option>
       ${values.map((v) => html`<option key=${v} value=${v}>${v}</option>`)}
     </select>`;
+  // page search: a job stays when the query hits its id, playbook, target,
+  // machine, status or version — on top of the server-side column selects
+  const shown = jobs.filter((j) => matchQuery(`${j.id} ${j.playbook} ${j.target ?? ""} ${j.machine} ${j.status} ${j.version ?? ""}`, q));
   return html`
-    <${OpsTabs} view="jobs" refresh=${() => Promise.all([reloadJobs(), reloadPbs(), reloadTargets(), reloadAllJobs()])} />
+    <${OpsTabs} view="jobs" refresh=${() => Promise.all([reloadJobs(), reloadPbs(), reloadTargets(), reloadAllJobs()])} query=${q} onQuery=${setQ} placeholder="filter jobs…" />
     <div class="d-flex align-items-center gap-2 flex-wrap mb-2">
       ${sel(OT.playbook, "all playbooks", playbooks)}
       ${sel(OT.target, "all targets", targetIds)}
       ${sel("status", "all statuses", opsStatuses())}
       ${sel(OT.machine, "all machines", machines)}
-      <span class="text-secondary small ms-auto">${jobs.length} job(s)</span>
+      <span class="text-secondary small ms-auto">${q ? `${shown.length} of ` : ""}${jobs.length} job(s)</span>
     </div>
-    ${!jobs.length && html`<p class="text-secondary">no ops jobs yet — start one with <code>te ops start &lt;playbook&gt;</code></p>`}
+    ${!shown.length && (q
+      ? html`<p class="text-secondary">no job matches “${q}”</p>`
+      : html`<p class="text-secondary">no ops jobs yet — start one with <code>te ops start &lt;playbook&gt;</code></p>`)}
     <div class="list-group">
-      ${jobs.map((j) => html`
+      ${shown.map((j) => html`
         <a class="list-group-item list-group-item-action d-flex align-items-center gap-2" href=${`#/ops/${encodeURIComponent(j.id)}`}>
           <span class="id">${j.id}</span>
           <b>${j.playbook}</b>
@@ -6787,14 +6857,19 @@ const OpsJob = ({ id }) => {
 const OpsPlaybooks = () => {
   const { data: pbs, reload: reloadPbs } = useApi("/api/ops/playbooks");
   const { data: jobs, reload: reloadJobs } = useApi("/api/ops/jobs");
+  const [q, setQ] = useState("");
   if (!pbs) return html`<p class="text-secondary">loading…</p>`;
   const last = {};
   for (const j of jobs ?? []) if (!last[j.playbook] || j.started.ts > last[j.playbook].started.ts) last[j.playbook] = j;
+  // page search: a playbook stays when the query hits its name, title, target or file
+  const shown = pbs.filter((l) => matchQuery(`${l.file} ${l.playbook?.name ?? ""} ${l.playbook?.title ?? ""} ${l.playbook?.target ?? ""}`, q));
   return html`
-    <${OpsTabs} view="playbooks" refresh=${() => Promise.all([reloadPbs(), reloadJobs()])} />
-    ${!pbs.length && html`<p class="text-secondary">no playbooks — write <code>ops/&lt;name&gt;.playbook.yaml</code> in the task folder</p>`}
+    <${OpsTabs} view="playbooks" refresh=${() => Promise.all([reloadPbs(), reloadJobs()])} query=${q} onQuery=${setQ} placeholder="filter playbooks…" />
+    ${!shown.length && (q
+      ? html`<p class="text-secondary">no playbook matches “${q}”</p>`
+      : html`<p class="text-secondary">no playbooks — write <code>ops/&lt;name&gt;.playbook.yaml</code> in the task folder</p>`)}
     <div class="list-group">
-      ${pbs.map((l) => {
+      ${shown.map((l) => {
         const pb = l.playbook;
         if (!pb)
           return html`<div class="list-group-item" key=${l.file}>
@@ -7099,6 +7174,7 @@ const Diagrams = () => {
   useDomains(); // keeps domainColors warm for the node fills
   const [minW, setMinW] = useState(1);
   const [hideIso, setHideIso] = useState(false);
+  const [q, setQ] = useState("");
   const [hover, setHover] = useState(null); // domain under the pointer
 
   // nodes + weighted undirected edges between domains
@@ -7174,8 +7250,13 @@ const Diagrams = () => {
   }, [items]);
 
   if (!items) return html`<p class="text-secondary">loading…</p>`;
-  const ids = hideIso ? view.ids.filter((id) => view.edges.some((e) => e.a === id || e.b === id)) : view.ids;
-  const nbOf = (id) => view.edges.filter((e) => e.a === id || e.b === id);
+  // page search: a domain node stays when the query hits its name; an edge
+  // shows only between two visible nodes, same for the heat rows
+  const shownIds = new Set(view.ids.filter((id) => matchQuery(id, q)));
+  const ids = (hideIso ? view.ids.filter((id) => view.edges.some((e) => e.a === id || e.b === id)) : view.ids).filter((id) => shownIds.has(id));
+  const edges = view.edges.filter((e) => shownIds.has(e.a) && shownIds.has(e.b));
+  const heatShown = heat.filter((r) => matchQuery(r.d, q));
+  const nbOf = (id) => edges.filter((e) => e.a === id || e.b === id);
   const openDomain = (d) => {
     saveSearch("te.board.domain", d);
     nav("board");
@@ -7188,8 +7269,9 @@ const Diagrams = () => {
   return html`
     <div class="d-flex align-items-center gap-2 mb-3 flex-wrap">
       <h2 class="h4 mb-0 me-2">Diagrams</h2>
-      <${PageToolbar} refresh=${() => Promise.all([reload(), refreshDomains()])} />
+      <${PageToolbar} refresh=${() => Promise.all([reload(), refreshDomains()])} query=${q} onQuery=${setQ} placeholder="filter domains…" />
     </div>
+    ${q && !ids.length && !heatShown.length && html`<p class="text-secondary small">no domain matches “${q}”</p>`}
     <div class="card mb-3">
       <div class="card-header py-2 d-flex align-items-center gap-2 flex-wrap">
         <b>domain coherence</b>
@@ -7200,10 +7282,10 @@ const Diagrams = () => {
           </select></label>
         <label class="small text-secondary d-flex align-items-center gap-1"><input type="checkbox" checked=${hideIso} onChange=${(e) => setHideIso(e.target.checked)} /> hide unlinked</label>
       </div>
-      ${!view.ids.length
-        ? html`<div class="card-body text-secondary small">no domains on any item yet — tag items with #domain first</div>`
+      ${!ids.length
+        ? html`<div class="card-body text-secondary small">${q ? `no domain matches “${q}”` : "no domains on any item yet — tag items with #domain first"}</div>`
         : html`<svg viewBox=${`0 0 ${DG_W} ${DG_H}`} class="dg-svg">
-            ${view.edges.map((e) => {
+            ${edges.map((e) => {
               const a = view.pos.get(e.a);
               const b = view.pos.get(e.b);
               const dim = hover && e.a !== hover && e.b !== hover;
@@ -7229,7 +7311,7 @@ const Diagrams = () => {
             })}
           </svg>`}
       <div class="card-footer small text-secondary py-1">
-        ${view.edges.length} link(s) between ${ids.length} domain(s) · finished items count toward coherence · click a node to filter the board
+        ${edges.length} link(s) between ${ids.length} domain(s) · finished items count toward coherence · click a node to filter the board
       </div>
     </div>
 
@@ -7239,12 +7321,12 @@ const Diagrams = () => {
         <span class="text-secondary small">live items only — waiting on you is hottest, then active work, blocks and failed attempts</span>
         <span class="dg-heat-scale ms-auto">cold <i class="dg-grad"></i> hot</span>
       </div>
-      ${!heat.length
-        ? html`<div class="card-body text-secondary small">nothing live — no open item carries a domain</div>`
+      ${!heatShown.length
+        ? html`<div class="card-body text-secondary small">${q ? `no domain matches “${q}”` : "nothing live — no open item carries a domain"}</div>`
         : html`<div class="table-responsive"><table class="table table-sm align-middle mb-0">
             <thead><tr><th class="text-secondary" style=${{ width: "2rem" }}>#</th><th>domain</th><th>heat</th><th class="text-end" style=${{ width: "4rem" }}>score</th><th class="text-secondary">what is hot</th></tr></thead>
             <tbody>
-              ${heat.map(
+              ${heatShown.map(
                 (r, i) => html`<tr key=${r.d} class=${r.heat ? "" : "dg-cold"}>
                 <td class="text-secondary">${i + 1}</td>
                 <td><a href="#/board" onClick=${() => saveSearch("te.board.domain", r.d)}><${DomainChip} d=${r.d} /></a></td>
@@ -7307,12 +7389,17 @@ const Advice = ({ onOpen }) => {
   const [over, setOver] = useState({});
   // the last apply reply — its skipped items stay on the page until the next
   const [applied, setApplied] = useState(null);
+  const [q, setQ] = useState("");
   if (!data) return html`<p class="text-secondary">loading…</p>`;
   const groups = adviceGroups(data);
   const checked = (rec) => over[rec.item] ?? defaultChecked(rec);
   const lastRun = lastRunAt(data);
   const advised = new Set(groups.flatMap((g) => g.records.map((r) => r.item)));
-  const unadvised = (inbox?.cards ?? []).filter((c) => !advised.has(c.id));
+  const unadvised = (inbox?.cards ?? []).filter((c) => !advised.has(c.id) && matchQuery(`${c.id} ${c.plain ?? ""}`, q));
+  // the page search keeps a record when the query hits its id, text or
+  // reason; a group's records shrink to the visible rows, so a batch
+  // button counts and acts on them only
+  const shown = groups.map((g) => ({ ...g, records: g.records.filter((r) => adviceRecHit(r, q)) })).filter((g) => g.records.length);
   const apply = async (g, op) => {
     const body = batchBody(g, checked, op);
     const r = await post("/api/batch", body).catch((e) => (toast(e.message), null));
@@ -7331,7 +7418,7 @@ const Advice = ({ onOpen }) => {
   return html`
     <div class="d-flex align-items-center gap-3 mb-2 flex-wrap">
       <h2 class="h4 mb-0">Advice</h2>
-      <${PageToolbar} refresh=${() => Promise.all([reload(), reloadInbox()])} />
+      <${PageToolbar} refresh=${() => Promise.all([reload(), reloadInbox()])} query=${q} onQuery=${setQ} placeholder="filter id / title / reason…" />
       <span class="text-secondary small">
         ${lastRun ? html`last run ${ago(lastRun)} ago — ${new Date(lastRun).toLocaleString()}` : "no advice run yet"}
       </span>
@@ -7343,8 +7430,10 @@ const Advice = ({ onOpen }) => {
           skipped: ${applied.skipped.map((s) => `${s.id} (${s.reason})`).join(" · ")}
         </div>`
       : ""}
-    ${groups.length === 0 && html`<p class="text-secondary">no advice yet — run <code>te advise --run</code> and this page lists what it recommends</p>`}
-    ${groups.map((g) => {
+    ${shown.length === 0 && !unadvised.length && (q
+      ? html`<p class="text-secondary">no recommendation matches “${q}”</p>`
+      : html`<p class="text-secondary">no advice yet — run <code>te advise --run</code> and this page lists what it recommends</p>`)}
+    ${shown.map((g) => {
       const n = g.records.filter(checked).length;
       return html`
         <div class="adv-group" key=${g.action}>

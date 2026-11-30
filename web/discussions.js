@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo } from "preact/hooks";
 import { html, api, post, useApi, nav, ItemActions, ItemKindIcon, StarBtn, TrashIcon, PageToolbar } from "./app.js";
+import { matchQuery } from "./page-tools.js";
 import { toast, confirmDialog, promptDialog } from "./dialogs.js";
 import { markdownToHtml } from "./markdown.js";
 
@@ -325,9 +326,8 @@ const DiscussionsList = ({ onSaved }) => {
     };
   }, [items]);
   if (!data) return html`<p class="text-secondary">loading…</p>`;
-  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
   const rows = items
-    .filter((i) => words.every((w) => `${i.id} ${i.title}`.toLowerCase().includes(w)))
+    .filter((i) => matchQuery(`${i.id} ${i.title}`, q))
     .sort((a, b) => (b.updated ?? b.created ?? "").localeCompare(a.updated ?? a.created ?? ""));
   const projects = (ws?.projects ?? []).map((p) => p.name);
   // same flow as the detail bar's delete slot, minus the file path the
@@ -354,7 +354,9 @@ const DiscussionsList = ({ onSaved }) => {
         <span class="ms-auto small text-secondary">${rows.length} of ${items.length}</span>
       </div>
       ${capturing && html`<${CaptureForm} projects=${projects} onSaved=${(id) => { setCapturing(false); onSaved(id); }} />`}
-      ${rows.length === 0 && html`<p class="text-secondary">no discussions — save a chat above, or an agent can call <code>capture</code></p>`}
+      ${rows.length === 0 && (q
+        ? html`<p class="text-secondary">no discussion matches “${q}”</p>`
+        : html`<p class="text-secondary">no discussions — save a chat above, or an agent can call <code>capture</code></p>`)}
       <div class="card card-body py-1 dense">
       ${rows.map((i) => html`
         <div key=${i.id} class="d-flex align-items-center gap-2 py-1 border-bottom flex-wrap disc-row"
