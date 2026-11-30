@@ -29,6 +29,10 @@ import { agentGuideSections } from "../../agent/http.js";
 import { readDaemonInfo } from "../../daemon/server/server.js";
 import { relationContextLines, contextEnvFor } from "../../core/pack/context.js";
 import { liveRecords, recordView, streamOfSection } from "../../core/files/records.js";
+import { liveLessonLine, scopedLessonEntries } from "../../core/files/lessons.js";
+import { lessonScopeReason } from "../../core/index/context.js";
+import { kebab } from "../../core/ops/machine.js";
+import { parseDuration } from "../../core/model/workspace.js";
 import { PACK } from "../../core/model/item.js";
 import {
   DRAFT_STATUS,
@@ -444,7 +448,51 @@ export async function briefReply(
   // TE-0405: the ranked picks — each line carries the reason it is there
   // ('same path', 'dependency', 'same plan', …) and each block keeps a
   // fixed line share of the budget; the rest folds behind more=<name>
-  const lessonEntries = b.context_lessons ?? [];
+  // TE-0428: a lesson bound to an app the item's Touches resolve, or a
+  // machine its targets name, ranks above the domain lessons — the same
+  // stale window drops one that aged out
+  const scopedLessons = await (async (): Promise<{ line: string; reason: string }[]> => {
+    const entries = await scopedLessonEntries(ops.wsr.ws.plansDir);
+    if (!entries.length) return [];
+    const itemScope = {
+      apps: (it.resolved?.touches ?? []).flatMap((r) => r.nodes),
+      machines: (b.targets ?? [])
+        .map((t) => ops.wsr.ws.config.targets[t.resource]?.machine)
+        .filter((x): x is string => Boolean(x))
+        .map(kebab),
+    };
+    let staleAfter: number | undefined;
+    try {
+      staleAfter = parseDuration(ops.wsr.ws.config.lessons_stale_after);
+    } catch {
+      /* a bad duration turns the stale filter off — the ops path does the same */
+    }
+    const now = ops.wsr.store.clock.now();
+    return entries
+      .map((e) => {
+        const at = Date.parse(e.rec.at);
+        if (staleAfter !== undefined && Number.isFinite(at) && now - at > staleAfter) {
+          return undefined;
+        }
+        const line = liveLessonLine(e.rec);
+        const reason = lessonScopeReason(itemScope, e.scope);
+        return reason === undefined
+          ? undefined
+          : {
+              line: `[#${e.domain}] ${line}`,
+              reason,
+              date: /^(\d{4}-\d{2}-\d{2})\s/.exec(line)?.[1] ?? "",
+            };
+      })
+      .filter((x): x is { line: string; reason: string; date: string } => x !== undefined)
+      .sort((a, b) => b.date.localeCompare(a.date) || a.line.localeCompare(b.line))
+      .map(({ line, reason }) => ({ line, reason }));
+  })();
+  const scopedLines = new Set(scopedLessons.map((l) => l.line));
+  const lessonEntries = [
+    ...scopedLessons,
+    ...(b.context_lessons ?? []).filter((l) => !scopedLines.has(l.line)),
+  ];
   const lessonLines = lessonEntries.length
     ? [
         "lessons (ranked for this item — each line names why):",

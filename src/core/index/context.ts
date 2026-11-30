@@ -111,6 +111,37 @@ export function touchPathWords(touches: Touch[]): Set<string> {
   return out;
 }
 
+/**
+ * TE-0428: the entities an item names — the apps its Touches resolve to
+ * and the machines its targets declare — the two keys a scoped lesson
+ * binds on. Ids compare case-insensitively.
+ */
+export interface ContextScope {
+  apps: string[];
+  machines: string[];
+}
+
+/**
+ * TE-0428: does a lesson's scope name an entity the item carries — and
+ * why. Returns the brief reason tag ('for app <id>' / 'for machine <id>'
+ * — both when both match), undefined when the lesson does not apply.
+ * A scoped lesson outranks a domain-only one by construction: the caller
+ * lists the scope matches first.
+ */
+export function lessonScopeReason(
+  item: ContextScope,
+  scope: { apps?: string[]; machines?: string[] },
+): string | undefined {
+  const apps = new Set(item.apps.map((x) => x.toLowerCase()));
+  const machines = new Set(item.machines.map((x) => x.toLowerCase()));
+  const app = scope.apps?.find((a) => apps.has(a.toLowerCase()));
+  const machine = scope.machines?.find((m) => machines.has(m.toLowerCase()));
+  if (!app && !machine) return undefined;
+  return [app && `for app ${app}`, machine && `for machine ${machine}`]
+    .filter(Boolean)
+    .join(", ");
+}
+
 /** Count of significant words two texts share. */
 function sharedWords(a: Set<string>, b: Set<string>): number {
   let n = 0;

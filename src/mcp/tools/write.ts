@@ -5,6 +5,10 @@ import type { AgentBinding } from "../server/mcp.js";
 import { LESSON_QUESTION, type WorkspaceOps } from "../../daemon/api/ops.js";
 import { okText, errText, errFrom, foldRecordBlock, type ToolResult } from "../format.js";
 import { recordView, streamOfSection } from "../../core/files/records.js";
+import { appendLessonScope, type LessonScope } from "../../core/files/lessons.js";
+import { loadApps } from "../../core/ops/apps.js";
+import { kebab, loadMachines, sameApp } from "../../core/ops/machine.js";
+import { ValidationError } from "../../core/model/errors.js";
 import { opsFor, needSession, isToolResult, sessionLine, briefReply } from "./read.js";
 import { SubmitCost, ReviewFinding } from "../../core/model/item.js";
 import { relationContextLines, contextEnvFor } from "../../core/pack/context.js";
@@ -62,30 +66,78 @@ const warnLines = (r: { warnings?: string[] }) =>
   r.warnings?.length ? "\n" + r.warnings.map((w) => `warn: ${w}`).join("\n") : "";
 
 /** TE-0404: the lesson answer submit and review may carry — 'none' is a legal answer. */
-const lessonAnswerSchema = z.object({ text: z.string(), domain: z.string().optional() });
+const lessonAnswerSchema = z.object({
+  text: z.string(),
+  domain: z.string().optional(),
+  /** TE-0428: bind the lesson to app/machine ids (comma-separated) — it ranks first in brief for work that touches them */
+  apps: z.string().optional(),
+  machines: z.string().optional(),
+});
+
+/**
+ * TE-0428: validate a lesson's app/machine scope against the workspace's
+ * apps/*.app.md and machines/*.machine.md ids — an unknown id refuses with
+ * the call that lists the known ids. Machine ids kebab-convert like the
+ * files do; ids read as comma-separated lists.
+ */
+const lessonScopeOf = (
+  o: WorkspaceOps,
+  raw: { apps?: string | string[]; machines?: string | string[] },
+): LessonScope | undefined => {
+  const ids = (v: string | string[] | undefined) =>
+    (Array.isArray(v) ? v.join(",") : (v ?? ""))
+      .split(",")
+      .map((x) => x.trim())
+      .filter(Boolean);
+  const apps = ids(raw.apps);
+  const machines = ids(raw.machines).map(kebab);
+  if (!apps.length && !machines.length) return undefined;
+  const root = o.wsr.ws.root;
+  const knownApps = loadApps(root);
+  for (const a of apps) {
+    if (!knownApps.some((x) => sameApp(x.id, a))) {
+      throw new ValidationError(
+        `lesson: unknown app '${a}' — the apps/*.app.md files name the app ids`,
+      );
+    }
+  }
+  const knownMachines = loadMachines(root);
+  for (const m of machines) {
+    if (!knownMachines.some((x) => x.machine?.id === m)) {
+      throw new ValidationError(
+        `lesson: unknown machine '${m}' — 'te machines' lists the known machines`,
+      );
+    }
+  }
+  return {
+    ...(apps.length ? { apps } : {}),
+    ...(machines.length ? { machines } : {}),
+  };
+};
 
 /**
  * TE-0404: the harvest question a hard submit or an issues verdict must
  * answer — returns the refusal when due, else the domain to record the
- * answer under (undefined for 'none'/absent). Domain faults refuse early,
- * before the action runs.
+ * answer under (undefined for 'none'/absent). Domain and scope faults
+ * refuse early, before the action runs.
  */
 const gateLesson = async (
   o: WorkspaceOps,
   id: string,
-  lesson: { text: string; domain?: string } | undefined,
+  lesson: { text: string; domain?: string; apps?: string; machines?: string } | undefined,
   gate: boolean,
   what: string,
-): Promise<{ refusal?: ToolResult; domain?: string }> => {
+): Promise<{ refusal?: ToolResult; domain?: string; scope?: LessonScope }> => {
   if (!lesson?.text?.trim() && gate) {
     return {
       refusal: errText(
         "INVALID_TRANSITION",
-        `${what} ${id}: this work needed retries — answer first: ${LESSON_QUESTION} (lesson {text, domain?}; 'none' is a legal answer)`,
+        `${what} ${id}: this work needed retries — answer first: ${LESSON_QUESTION} (lesson {text, domain?, apps?, machines?}; 'none' is a legal answer)`,
       ),
     };
   }
-  return { domain: await o.lessonAnswerDomain(id, lesson) };
+  const domain = await o.lessonAnswerDomain(id, lesson);
+  return { domain, scope: domain ? lessonScopeOf(o, lesson ?? {}) : undefined };
 };
 
 /** TE-0404: record an answered lesson through the same path the `lesson` tool uses. */
@@ -95,8 +147,9 @@ const recordLessonAnswer = async (
   id: string,
   domain: string,
   text: string,
+  scope?: LessonScope,
 ): Promise<string> => {
-  const r = await o.lesson(s, domain, text.trim(), id);
+  const r = await o.lesson(s, domain, appendLessonScope(text.trim(), scope), id);
   return r.merged
     ? `lesson for #${r.domain} already there — refreshed line ${r.merged}`
     : `lesson #${r.pending} for #${r.domain} waits in the inbox for the human`;
@@ -781,7 +834,7 @@ export function registerWriteTools(
         const verb = surfaceAction(o, id, "submit");
         const first = verb === "submit" ? `${REVIEW_STATUS} ${id}` : `${verb} ${id} → ${REVIEW_STATUS}`;
         const lines = [first + warnLines(r)];
-        if (g.domain) lines.push(await recordLessonAnswer(o, s, id, g.domain, lesson!.text));
+        if (g.domain) lines.push(await recordLessonAnswer(o, s, id, g.domain, lesson!.text, g.scope));
         return okText(lines.join("\n"));
       } catch (e) {
         return errFrom(e);
@@ -836,7 +889,7 @@ export function registerWriteTools(
           `${lead}: ${verdict}${needs_human ? " (needs the human's call — never auto-accepted)" : ""}${where}` +
             warnLines(r),
         ];
-        if (g.domain) lines.push(await recordLessonAnswer(o, s, id, g.domain, lesson!.text));
+        if (g.domain) lines.push(await recordLessonAnswer(o, s, id, g.domain, lesson!.text, g.scope));
         return okText(lines.join("\n"));
       } catch (e) {
         return errFrom(e);
@@ -881,7 +934,7 @@ export function registerWriteTools(
               ? `${READY_STATUS} — claim released${m.tier ? ` (tier ${m.tier})` : ""}`
               : `${m.status} — out of attempts, the human decides`;
         const lines = [`bounced ${id} → ${where} (attempt ${m.attempts ?? 0})`];
-        if (g.domain) lines.push(await recordLessonAnswer(o, s, id, g.domain, lesson!.text));
+        if (g.domain) lines.push(await recordLessonAnswer(o, s, id, g.domain, lesson!.text, g.scope));
         return okText(lines.join("\n"));
       } catch (e) {
         return errFrom(e);
@@ -1135,17 +1188,23 @@ export function registerWriteTools(
     "lesson",
     {
       description:
-        "Share a hard-won lesson — {domain, text, source?}: a candidate goes to the inbox; " +
-        "accepted lands in lessons/<domain>.md, shows in brief.",
-      inputSchema: { domain: z.string(), text: z.string(), source: z.string().optional() },
+        "Share a hard-won lesson — {domain, text, source?, apps?, machines?}: a candidate waits in the inbox; " +
+        "accepted shows in brief.",
+      inputSchema: {
+        domain: z.string(),
+        text: z.string(),
+        source: z.string().optional(),
+        apps: z.string().optional(),
+        machines: z.string().optional(),
+      },
     },
-    async ({ domain, text, source }) => {
+    async ({ domain, text, source, apps, machines }) => {
       try {
         const s = session();
         if (isToolResult(s)) return s;
         const o = ops();
         if (isToolResult(o)) return o;
-        const r = await o.lesson(s, domain, text, source);
+        const r = await o.lesson(s, domain, appendLessonScope(text, lessonScopeOf(o, { apps, machines })), source);
         return okText(
           r.merged
             ? `lesson for #${r.domain} already there — refreshed line ${r.merged}`

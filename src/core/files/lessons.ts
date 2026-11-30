@@ -252,9 +252,100 @@ export async function updateLesson(
  * normalize equal are the same lesson.
  */
 export function lessonKey(line: string): string {
-  const body = stripTrailer(line).trim().replace(/^[-*]\s*/, "");
+  const body = stripLessonScope(stripTrailer(line).trim().replace(/^[-*]\s*/, ""));
   const text = body.includes(" — ") ? body.slice(body.lastIndexOf(" — ") + 3) : body;
   return text.trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+/**
+ * A lesson's optional scope (TE-0428): app ids and machine ids the lesson
+ * is bound to. The scope lands inside the lesson text as a
+ * ` (for apps:a,b; machines:m)` suffix — the file, the record trailer and
+ * the pending queue carry no new shape; unscoped lessons read as before.
+ */
+export interface LessonScope {
+  apps?: string[];
+  machines?: string[];
+}
+
+/**
+ * Parse a text's ` (for apps:…; machines:…)` scope — the first ` (for …)`
+ * group whose every `;` segment is a `kind:csv` list of bare ids. A
+ * ` (for …)` that is plain prose (a lesson literally saying "for example")
+ * does not qualify and stays text.
+ */
+export function parseLessonScope(text: string): LessonScope | undefined {
+  return lessonScopeMatch(text)?.scope;
+}
+
+/** The first ` (for …)` span that parses as a scope. */
+function lessonScopeMatch(
+  text: string,
+): { index: number; length: number; scope: LessonScope } | undefined {
+  for (const m of text.matchAll(/\s*\(for\s+([^()]*)\)/g)) {
+    const scope: LessonScope = {};
+    let ok = true;
+    for (const seg of m[1].split(";")) {
+      const kv = /^(apps|machines)\s*:\s*(.+)$/i.exec(seg.trim());
+      const ids = kv?.[2]
+        .split(",")
+        .map((x) => x.trim())
+        .filter(Boolean);
+      if (!kv || !ids?.length || ids.some((x) => !/^[a-zA-Z0-9_.-]+$/.test(x))) {
+        ok = false;
+        break;
+      }
+      scope[kv[1].toLowerCase() as "apps" | "machines"] = ids;
+    }
+    if (ok && (scope.apps?.length || scope.machines?.length)) {
+      return { index: m.index, length: m[0].length, scope };
+    }
+  }
+  return undefined;
+}
+
+/** The text without its scope suffix — unchanged when it carries none. */
+export function stripLessonScope(text: string): string {
+  const m = lessonScopeMatch(text);
+  if (!m) return text;
+  return (text.slice(0, m.index) + text.slice(m.index + m.length)).trimEnd();
+}
+
+/** ` (for apps:a,b; machines:m)` — "" on an empty scope. */
+export function lessonScopeSuffix(scope: LessonScope | undefined): string {
+  const parts: string[] = [];
+  if (scope?.apps?.length) parts.push(`apps:${scope.apps.join(",")}`);
+  if (scope?.machines?.length) parts.push(`machines:${scope.machines.join(",")}`);
+  return parts.length ? ` (for ${parts.join("; ")})` : "";
+}
+
+/** The lesson text with its scope suffix applied — a suffix already there is replaced. */
+export function appendLessonScope(text: string, scope: LessonScope | undefined): string {
+  return stripLessonScope(text) + lessonScopeSuffix(scope);
+}
+
+/**
+ * Every live lesson bound to an app or a machine, across all domain files
+ * (TE-0428) — brief selects the ones the item's Touches/targets name.
+ */
+export async function scopedLessonEntries(
+  plansDir: string,
+): Promise<{ domain: string; n: number; rec: KernelRecord; scope: LessonScope }[]> {
+  const out: { domain: string; n: number; rec: KernelRecord; scope: LessonScope }[] = [];
+  let files: string[] = [];
+  try {
+    files = await fs.readdir(join(plansDir, "lessons"));
+  } catch {
+    return out;
+  }
+  for (const f of files.filter((x) => x.endsWith(".md"))) {
+    const domain = f.slice(0, -3);
+    for (const { n, rec } of await liveLessonEntries(plansDir, domain)) {
+      const scope = parseLessonScope(liveBody(rec));
+      if (scope) out.push({ domain, n, rec, scope });
+    }
+  }
+  return out;
 }
 
 /** A pending agent lesson waiting for the human's OK (TE-0182). */

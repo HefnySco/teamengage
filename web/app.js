@@ -225,7 +225,7 @@ onEvent((m) => {
 // the id maps call sites destructure — S.done, T.epic, OS.failed —
 // rebuilt with each pack load so member access stays unquoted and the
 // kernel guard finds no quoted pack literal in web/*.js
-let S = {}, T = {}, A = {}, PH = {}, FS = {}, OS = {}, OT = {}, OR = {}, UB = {};
+let S = {}, T = {}, A = {}, PH = {}, FS = {}, OS = {}, OT = {}, OR = {}, UB = {}, APPT = {};
 const refreshPackIds = () => {
   S = pack.primaryIds("statuses");
   T = pack.primaryIds("types");
@@ -236,6 +236,7 @@ const refreshPackIds = () => {
   OT = pack.idsOf("ops", "types");
   OR = pack.idsOf("ops", "relations");
   UB = pack.fieldIds("unblocks_on");
+  APPT = pack.idsOf("apps", "types");
 };
 pack.onPack(refreshPackIds);
 refreshPackIds();
@@ -4842,6 +4843,39 @@ const Thoughts = ({ text }) => {
     : html`<p class="text-secondary small mb-0">no weighed options recorded yet — an agent calls think to record one</p>`;
 };
 
+// TE-0428: a lesson binds to an app or a machine with a ` (for apps:…;
+// machines:…)` suffix inside its text — the App page and the machine page
+// list the lines that name their id
+const lessonScopeIds = (line, kind) => {
+  const m = /\s*\(for\s+([^()]*)\)/.exec(line);
+  if (!m) return [];
+  const out = [];
+  for (const seg of m[1].split(";")) {
+    const kv = new RegExp(`^\\s*${kind}\\s*:\\s*(.+)$`, "i").exec(seg.trim());
+    if (kv) out.push(...kv[1].split(",").map((x) => x.trim()).filter(Boolean));
+  }
+  return out;
+};
+const scopedLessonRows = (lessonMap, kind, id) => {
+  const want = String(id).toLowerCase();
+  const out = [];
+  for (const [domain, lines] of Object.entries(lessonMap ?? {})) {
+    for (const l of lines) {
+      if (lessonScopeIds(l, kind).some((x) => x.toLowerCase() === want)) {
+        out.push({ domain, line: l.replace(/\s*<!--\s*te:rec\s[^>]*-->\s*$/, "").trimEnd() });
+      }
+    }
+  }
+  return out;
+};
+const ScopedLessons = ({ kind, id }) => {
+  const { data } = useApi("/api/lessons");
+  const rows = scopedLessonRows(data, kind, id);
+  return rows.length
+    ? html`<ul class="mb-0 ps-3 small">${rows.map((r, i) => html`<li key=${i}><span class="id text-secondary">#${r.domain}</span> ${r.line}</li>`)}</ul>`
+    : html`<p class="text-secondary small mb-0">no lessons bound to ${id} — an agent binds one with lesson {domain, text, ${kind}: ["${id}"]}</p>`;
+};
+
 // domains on an item: chips with × and an input (datalist of known domains)
 const DomainEditor = ({ id, ds, onChanged }) => {
   const rows = useDomains();
@@ -5517,6 +5551,9 @@ const ItemView = ({ id }) => {
       onClose=${() => setViewing(null)} onNav=${(d) => setViewing(Math.max(0, Math.min(arts.length - 1, viewing + d)))} />` : ""}
       `;
   const tail = html`
+${APPT.app && pack.kindIs(it.meta.type, APPT.app) && html`
+      <details class="sec" open><summary><span class="caret"></span><b>Lessons</b><span class="text-secondary small">bound to this app — brief of work that touches it shows them first</span></summary>
+        <div class="sec-bd"><${ScopedLessons} kind="apps" id=${it.meta.id} /></div></details>`}
 ${b.deps.length > 0 && html`
       <details class="sec"><summary><span class="caret"></span><b>Dependencies</b><span class="text-secondary small">${b.deps.length} — what this task waits on</span></summary>
         <div class="sec-bd"><${Deps} deps=${b.deps} /></div></details>`}
@@ -6276,6 +6313,8 @@ const ProbeStrip = ({ id }) => {
 const OpsMachineCard = ({ m, targets, jobs, reload, onClose, onProbe, onRename }) => {
   const tier = m.tier ?? "dev";
   const kind = machineKind(m);
+  const { data: lessonsMap } = useApi("/api/lessons");
+  const machineLessons = scopedLessonRows(lessonsMap, "machines", m.id);
   const machineTargets = Object.entries(targets ?? {}).filter(([, t]) => t.machine === m.id);
   const lastOk = {};
   for (const j of (jobs ?? []).filter((x) => x.status === OS.succeeded && x.version)) if (!lastOk[j.target]) lastOk[j.target] = j;
@@ -6288,9 +6327,10 @@ const OpsMachineCard = ({ m, targets, jobs, reload, onClose, onProbe, onRename }
     storage: (m.folders?.length ?? 0) + (m.databases?.length ?? 0),
     targets: machineTargets.length,
     log: m.trans?.length ?? 0,
+    lessons: machineLessons.length,
     notes: m.human_notes?.length ?? 0,
   };
-  const order = [OT.machine, "apps", "rules", "storage", "targets", "log"].filter((k) => counts[k]).concat("notes");
+  const order = [OT.machine, "apps", "rules", "storage", "targets", "log"].filter((k) => counts[k]).concat("lessons", "notes");
   const [tab, setTab] = useState(order[0]);
   const cur = order.includes(tab) ? tab : order[0];
   const appRow = (a) => {
@@ -6332,6 +6372,7 @@ const OpsMachineCard = ({ m, targets, jobs, reload, onClose, onProbe, onRename }
       <span class="text-secondary"> ${e.actor} · ${ago(e.ts)} ago</span>
       <div class="ops-mc-log-t">${e.text}</div>
     </div>`)}</div>`,
+    lessons: html`<${ScopedLessons} kind="machines" id=${m.id} />`,
     notes: html`${m.notes ? html`<div class="md-view ops-note-body" dangerouslySetInnerHTML=${{ __html: markdownToHtml(m.notes) }} />` : ""}<${OpsNotes} bare kind=${OT.machine} id=${m.id} notes=${m.human_notes} reload=${reload} key=${m.id} />`,
   };
   return html`<div class="ops-panel">

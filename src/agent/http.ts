@@ -218,7 +218,7 @@ export function agentGuideSections(base: string): Record<AgentGuideTopic, string
      A field over its word limit is accepted — the reply carries a warn:
      line; a missing required field still fails.
      A retried task (an issues verdict or a handoff behind it) answers
-     the harvest question at submit: lesson {text, domain?} — 'none' is
+     the harvest question at submit: lesson {text, domain?, apps?, machines?} — 'none' is
      a legal answer; the rest becomes a pending lesson for the human.
      Never mark work done. You may NOT set ready/done and must never git
      push — the human decides. The human approves, answers, and accepts.
@@ -235,7 +235,7 @@ export function agentGuideSections(base: string): Record<AgentGuideTopic, string
      ask_human: {problem (max 40 words), recommendation (max 30 words),
      options (2–3 labels, max 4 words each)} — the human's decision card.
      An issues verdict also answers the harvest question — lesson
-     {text, domain?}; 'none' is legal.
+     {text, domain?, apps?, machines?}; 'none' is legal.
      "ok, but the human should decide" → set
      needs_human so the accept is never automatic. The holder pulls its
      own submission back to keep working with withdraw.
@@ -302,7 +302,7 @@ export function agentGuideSections(base: string): Record<AgentGuideTopic, string
      for one release)
   You may NOT set ready/done and must never git push — the human decides.
   A retried task also answers the harvest question — lesson
-  {text, domain?}; 'none' is legal.
+  {text, domain?, apps?, machines?}; 'none' is legal.
   Ask, don't guess.
   An option you weighed: think <id> {option, verdict, reason} — a record in
   the managed ## Thoughts section, no claim needed.`,
@@ -344,7 +344,7 @@ export function agentGuideSections(base: string): Record<AgentGuideTopic, string
   live on this machine keeps the claim and fixes; a dead holder's claim goes
   to ready (branch kept); a holder on another machine keeps its claim and the
   item stays in_review for it. An issues verdict answers 'What cost you
-  time, or what surprised you?' — lesson {text, domain?}; 'none' is legal.
+  time, or what surprised you?' — lesson {text, domain?, apps?, machines?}; 'none' is legal.
   After 2 issues verdicts in a row the item
   stays in review for the human. The holder pulls its own submission back
   with withdraw <id> (claim kept). Accept/reject stay human-only.`,
