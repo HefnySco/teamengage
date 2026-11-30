@@ -6,7 +6,7 @@ import { gzipSync } from "node:zlib";
 import { homedir } from "node:os";
 import { join, resolve, sep, isAbsolute, relative, dirname } from "node:path";
 import { resolveSource, resolveSourceSync, stripFrontmatter, sectionBody } from "../../core/files/source.js";
-import { parseArtifacts, parseChecks, parseMarkdown } from "../../core/files/markdown.js";
+import { parseArtifacts, parseChecks, parseMarkdown, serializeMarkdown } from "../../core/files/markdown.js";
 import { scanSecrets, redactSecrets } from "../../core/files/secrets.js";
 import { normalizeSpeakerLines, transcriptToMarkdown } from "../../core/files/transcript.js";
 import {
@@ -130,6 +130,8 @@ import {
   lessonCandidateCounts,
   lessonKey,
   lessonRecords,
+  liveLessonEntries,
+  liveLessonLine,
   liveLessons,
   pendingLesson,
   pendingLessons,
@@ -143,6 +145,7 @@ import {
 import {
   appendCorrectionToDoc,
   correctionBody,
+  liveBody,
   liveDecisionTitle,
   liveRecords,
   provenanceParts,
@@ -163,7 +166,7 @@ import { whyLines, type WhyView } from "../../core/index/why.js";
 import type { Record as KernelRecord } from "../../core/model/record.js";
 import { readRepoContext, writeRepoContext } from "../../core/files/repo-context.js";
 import { git, isRepo, revParse, commitFiles as gitCommitFiles } from "../../resources/git/git.js";
-import { validate, type Finding } from "../../core/validate/validate.js";
+import { validate, conflictingDecisionIds, type Finding } from "../../core/validate/validate.js";
 import { loadPlaybooks, playbookFindings } from "../../core/ops/playbook.js";
 import { loadMachines, machineFindings, targetMachineFindings } from "../../core/ops/machine.js";
 import { envFindings, loadEnvs } from "../../core/ops/env.js";
@@ -973,6 +976,67 @@ export class WorkspaceOps {
   }
 
   /**
+   * A submit's lessons_used (TE-0406): each entry names a lesson that
+   * helped — `#domain:n` for the `- ` line, or the lesson text (a brief
+   * line's `[#domain] <date> <session> — <text> (prov)` paste works too,
+   * the provenance tail is ignored). A use moves the line's confirm date
+   * to now through updateLesson — the same write the harvest merge does.
+   * Returns the entries that matched nothing.
+   */
+  private async confirmLessonsUsed(
+    session: Session,
+    id: string,
+    entries: string[],
+  ): Promise<string[]> {
+    const plansDir = this.wsr.ws.plansDir;
+    const now = this.clock.iso();
+    const prov = { machine: session.machine, basis: { kind: "item" as const, ref: id } };
+    const domains = (await readdir(join(plansDir, "lessons")).catch(() => [] as string[]))
+      .filter((f) => f.endsWith(".md"))
+      .map((f) => f.slice(0, -3));
+    const confirmed: string[] = [];
+    const unresolved: string[] = [];
+    for (const raw of entries) {
+      const entry = raw.trim();
+      if (!entry) continue;
+      const m = /^#?([a-z0-9_-]+)[#:](\d+)$/i.exec(entry);
+      let hit = false;
+      if (m) {
+        const dom = normalizeDomain(m[1]);
+        hit = dom !== "" && (await updateLesson(plansDir, dom, Number(m[2]), session.id, now, prov));
+        if (hit) confirmed.push(`#${dom}:${m[2]}`);
+      } else {
+        // a text entry may carry the brief provenance tail — retry without it
+        const bare = entry.replace(/\s+\([^()]*\)\s*$/, "");
+        outer: for (const dom of domains) {
+          const lines = await readLessons(plansDir, dom);
+          for (const [i, l] of lines.entries()) {
+            if (lessonKey(l) === lessonKey(entry) || lessonKey(l) === lessonKey(bare)) {
+              await updateLesson(plansDir, dom, i + 1, session.id, now, prov);
+              confirmed.push(`#${dom}:${i + 1}`);
+              hit = true;
+              break outer;
+            }
+          }
+        }
+      }
+      if (!hit) unresolved.push(entry);
+    }
+    if (confirmed.length) {
+      const ev = await this.store.logEvent({
+        ts: now,
+        actor: session.id,
+        session: session.id,
+        item: id,
+        action: "lesson_used",
+        note: confirmed.join(", "),
+      });
+      this.store.onEvent?.(ev);
+    }
+    return unresolved;
+  }
+
+  /**
    * An agent updates one section of a repo's context card
    * (repos/<repo>.context.md, GL-0355) — e.g. a build command that
    * turned out wrong. The daemon writes it and logs the event.
@@ -1152,6 +1216,20 @@ export class WorkspaceOps {
     return it === undefined ? undefined : this.index.packOf(it);
   }
 
+  /**
+   * The workspace's lessons_stale_after as ms (TE-0406) — undefined when
+   * the value does not parse or is not positive; the stale check is off
+   * then (brief keeps every lesson, findings reports none).
+   */
+  private lessonsStaleAfterMs(): number | undefined {
+    try {
+      const ms = parseDuration(this.wsr.ws.config.lessons_stale_after);
+      return ms > 0 ? ms : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   async brief(id: string) {
     const it = this.item(id);
     const source = await this.source(it);
@@ -1236,6 +1314,9 @@ export class WorkspaceOps {
     // decisions of the item, its parent chain and its dependencies apply
     // directly — the ranked rest lands in context_decisions (TE-0405)
     const decision_ids = new Set([id, ...dep_ids, ...ancestors]);
+    // TE-0406: live decisions the record data marks as opposing — each
+    // brief decision line that names one carries the conflict mark
+    const conflicts = conflictingDecisionIds(this.index);
     const decisions = [...this.index.decisions.values()]
       .filter((d) => {
         try {
@@ -1254,6 +1335,7 @@ export class WorkspaceOps {
           provenance: decisionProvenance(d),
           relation:
             owner === id ? ("this item" as const) : dep_ids.has(owner!) ? ("dependency" as const) : ("same plan" as const),
+          conflicts: conflicts.get(d.meta.id),
         };
       })
       .sort(
@@ -1454,6 +1536,7 @@ export class WorkspaceOps {
         question: r.candidate.question,
         provenance: r.candidate.provenance,
         reason: r.reason,
+        conflicts: conflicts.get(r.candidate.id),
       }));
     // the folded domain list holds only what the ranked block did not
     // already show — a decision printed once does not count twice
@@ -1464,14 +1547,27 @@ export class WorkspaceOps {
         id: d.meta.id,
         title: liveDecisionTitle(d),
         provenance: decisionProvenance(d),
+        conflicts: conflicts.get(d.meta.id),
       }));
+    // TE-0406: a lesson with no confirm inside lessons_stale_after drops
+    // out of brief — the finding names it for a human to fix
+    const lessonsStaleAfterMs = this.lessonsStaleAfterMs();
     const lesson_candidates: (ContextCandidate & { line: string })[] = [];
     for (const f of await readdir(join(this.wsr.ws.plansDir, "lessons")).catch(() => [] as string[])) {
       if (!f.endsWith(".md")) continue;
       const domain = f.slice(0, -3);
-      for (const [n, line] of (await liveLessons(this.wsr.ws.plansDir, domain)).entries()) {
+      for (const { n, rec } of await liveLessonEntries(this.wsr.ws.plansDir, domain)) {
+        const at = Date.parse(rec.at);
+        if (
+          lessonsStaleAfterMs !== undefined &&
+          Number.isFinite(at) &&
+          this.clock.now() - at > lessonsStaleAfterMs
+        ) {
+          continue;
+        }
+        const line = liveLessonLine(rec);
         lesson_candidates.push({
-          id: `${domain}#${n + 1}`,
+          id: `${domain}#${n}`,
           title: line,
           domains: [domain],
           date: /^(\d{4}-\d{2}-\d{2})\s/.exec(line)?.[1] ?? "",
@@ -2544,6 +2640,27 @@ export class WorkspaceOps {
     const plansRepoRoot = await git(this.wsr.ws.plansDir, ["rev-parse", "--show-toplevel"])
       .then((t) => t.trim())
       .catch(() => null);
+    // TE-0406: a live lesson older than lessons_stale_after is stale — the
+    // finding names the confirm (lessons_used on a submit) or supersede fix
+    const lessonsStaleAfterMs = this.lessonsStaleAfterMs();
+    const lessons: { ref: string; at: number; text: string; path: string }[] = [];
+    if (lessonsStaleAfterMs !== undefined) {
+      for (const f of await readdir(join(this.wsr.ws.plansDir, "lessons")).catch(() => [] as string[])) {
+        if (!f.endsWith(".md")) continue;
+        const domain = f.slice(0, -3);
+        for (const { n, rec } of await liveLessonEntries(this.wsr.ws.plansDir, domain)) {
+          const at = Date.parse(rec.at);
+          if (!Number.isFinite(at)) continue;
+          const body = liveBody(rec).replace(/^-\s+/, "");
+          lessons.push({
+            ref: `#${domain}:${n}`,
+            at,
+            text: (body.includes(" — ") ? body.slice(body.lastIndexOf(" — ") + 3) : body).slice(0, 120),
+            path: join("lessons", f),
+          });
+        }
+      }
+    }
     return [
       ...validate(this.index, {
         now: this.clock.now(),
@@ -2552,6 +2669,7 @@ export class WorkspaceOps {
         contextDir: join(this.wsr.ws.root, "repos"),
         reviewModels: this.wsr.ws.config.review_models,
         plansRepoRoot,
+        ...(lessonsStaleAfterMs !== undefined ? { lessons, lessonsStaleAfterMs } : {}),
       }),
       ...dead,
       ...ops,
@@ -3349,6 +3467,12 @@ export class WorkspaceOps {
       /** GL-0349: skip the checks gate — the reason is stored and the
        * ok review on this submission becomes needs_human */
       unverified_reason?: string;
+      /**
+       * TE-0406: the lessons that helped — `#domain:n` for the `- ` line
+       * or the lesson text. Each use moves the lesson's confirm date; an
+       * entry that matches nothing lands in warnings, never a refusal.
+       */
+      lessons_used?: string[];
     },
   ) {
     const it = this.item(id);
@@ -3491,8 +3615,11 @@ export class WorkspaceOps {
     // compat fields fold into the summary — what/how always, notes only
     // when it was folded (an explicit summary leaves notes in Evidence)
     const notesFolded = !evidence?.summary?.trim() && !!evidence?.notes?.trim();
+    // TE-0406: lessons_used is a side effect of the submit, not evidence
+    // data — it moves confirm dates after the transition lands
+    const { lessons_used, ...evidenceForAction } = evidence ?? {};
     const base = {
-      ...evidence,
+      ...evidenceForAction,
       summary,
       tests,
       what: undefined,
@@ -3511,7 +3638,14 @@ export class WorkspaceOps {
         evidence: ev,
         ...(usage ? { protocol: usage } : {}),
       });
-      return { ...r, warnings };
+      // TE-0406: the transition landed — the named lessons' confirm dates
+      // move to now; an entry that matched nothing is a warning
+      const lessonWarnings = (lessons_used ?? []).length
+        ? (await this.confirmLessonsUsed(session, id, lessons_used!)).map(
+            (e) => `lessons_used: no lesson matches '${e.slice(0, 60)}'`,
+          )
+        : [];
+      return { ...r, warnings: [...warnings, ...lessonWarnings] };
     } catch (err) {
       if (usage) this.sessions.restoreProtocolUsage(session.id, usage);
       throw err;
@@ -5970,6 +6104,59 @@ export class WorkspaceOps {
         `te: supersede decision ${did} by ${who}`,
       );
       return { decision: did };
+    });
+  }
+
+  /**
+   * Mark two decisions as opposing (TE-0406): each one's stored
+   * `conflicts_with` names the other — the daemon makes no language
+   * judgement, the record data declares the pair. `te validate` flags the
+   * pair until a supersede of either side clears it. Any session may
+   * mark, no claim — like supersede, the spotter is rarely the holder.
+   */
+  async conflictDecisions(aId: string, bId: string, actor: Session | "human") {
+    const a = aId.trim().toUpperCase();
+    const b = bId.trim().toUpperCase();
+    if (a === b) throw new ValidationError("conflict needs two different decision ids");
+    for (const did of [a, b]) {
+      if (!this.index.decisions.has(did)) throw new NotFoundError(`no decision ${did}`);
+    }
+    const who = actor === "human" ? "human" : actor.id;
+    const machine = this.wsr.store.machine;
+    const now = this.clock.iso();
+    return this.store.enqueue(async () => {
+      const touched: string[] = [];
+      for (const [did, other] of [
+        [a, b],
+        [b, a],
+      ] as const) {
+        const rel = join("decisions", `${did}.md`);
+        const abs = join(this.wsr.ws.plansDir, rel);
+        const doc = parseMarkdown(await readFile(abs, "utf8"), DecisionMeta, abs);
+        const cur = (doc.meta.conflicts_with ?? []).map((x) => x.toUpperCase());
+        if (cur.includes(other)) continue;
+        doc.meta.conflicts_with = [...cur, other];
+        await writeFileAtomic(abs, serializeMarkdown(doc));
+        this.index.decisions.set(did, {
+          meta: doc.meta,
+          sections: doc.sections,
+          path: abs,
+        });
+        touched.push(rel);
+      }
+      const ev = await this.store.logEvent({
+        ts: now,
+        actor: who,
+        session: actor === "human" ? undefined : actor.id,
+        action: "conflict",
+        note: `decisions ${a} + ${b}`,
+      });
+      this.store.onEvent?.(ev);
+      await this.store.commitPlanFiles(
+        [...touched, join("events", machine, eventFileName(ev.ts))],
+        `te: conflict ${a} + ${b} by ${who}`,
+      );
+      return { decisions: [a, b] };
     });
   }
 

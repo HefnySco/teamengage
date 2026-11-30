@@ -2659,6 +2659,9 @@ function decisionFile(
     ...(question ? { question } : {}),
     ...(options?.length ? { options } : {}),
     ...(done ? { processed: done } : {}),
+    // TE-0406: the conflict mark survives a rewrite — only a supersede
+    // (a ## Corrections record, not this codec) clears the pair
+    ...(prev?.conflicts_with?.length ? { conflicts_with: prev.conflicts_with } : {}),
   };
   const asked = question
     ? question + (options?.length ? "\n\nOptions:\n" + options.map((o, i) => `${i + 1}. ${o}`).join("\n") : "")

@@ -419,7 +419,12 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
             }
           : {}),
         ...(isSourceType(i.meta.type)
-          ? { idea_state: i.idea_state, idea_progress: i.idea_progress, idea_refs: i.idea_refs }
+          ? {
+              idea_state: i.idea_state,
+              idea_progress: i.idea_progress,
+              idea_refs: i.idea_refs,
+              idea_superseded: i.idea_superseded,
+            }
           : {}),
         ...(i.meta.type === FEATURE_TYPE
           ? {

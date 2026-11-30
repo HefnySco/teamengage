@@ -350,6 +350,12 @@ export const WorkspaceConfig = z
      */
     lessons_max: z.number().int().min(1).default(25),
     /**
+     * lessons: a lesson with no confirm for this long is stale (TE-0406) —
+     * a `te validate` finding names it, brief drops it. A submit's
+     * lessons_used entry or a harvest merge moves the confirm date.
+     */
+    lessons_stale_after: z.string().default("90d"),
+    /**
      * submit: the most files outside the task's Touches a submit may
      * declare (TE-0183). Each needs extra_touches_reason and must not sit
      * inside another live claim; the human judges them at acceptance.

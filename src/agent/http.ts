@@ -265,7 +265,14 @@ export function agentGuideSections(base: string): Record<AgentGuideTopic, string
   8. A wrong record is never rewritten — supersede <id> {line, correct,
      reason, stream?} appends a correction naming the old text; it stays
      visible, marked superseded. stream defaults to evidence; a decision
-     takes its D-NNNN, a lesson the #domain.`,
+     takes its D-NNNN, a lesson the #domain.
+     Two decisions that oppose each other: conflict {a, b} marks the pair
+     (each one's conflicts_with names the other) — te validate flags it
+     until a supersede of either side clears it. Any session may mark, no
+     claim — the spotter is rarely the holder.
+     Lessons that helped: submit's lessons_used (['#dom:n'] or the lesson
+     text) moves each one's confirm date — stale lessons drop out of
+     brief and surface in te validate.`,
     authoring: `AUTHORING\n${guideIndent(AUTHORING_RULES)}`,
     writing: `WRITING\n${guideIndent(WRITING_RULES)}`,
     session: `SESSION

@@ -461,15 +461,20 @@ export async function briefReply(
   });
   const oneLine = (s: string, n = 120) =>
     s.replace(/\s+/g, " ").trim().slice(0, n);
+  // TE-0406: a decision the record marks as opposing another carries
+  // the conflict mark — the agent sees the pair, not just one side
+  const conflictMark = (c?: string[]) =>
+    c?.length ? ` (conflicts with ${c.join(", ")})` : "";
   const decisionLines = [
     ...b.decisions.map(
-      (d) => `decision ${d.meta.id} [${d.relation}]: ${d.meta.title}${d.provenance ?? ""}`,
+      (d) =>
+        `decision ${d.meta.id} [${d.relation}]: ${d.meta.title}${d.provenance ?? ""}${conflictMark(d.conflicts)}`,
     ),
     // the ranked decisions of other items come with their question —
     // an answer with no question is noise (TE-0405)
     ...(b.context_decisions ?? []).map(
       (d) =>
-        `decision ${d.id} [${d.reason}]: ${d.title}${d.provenance ?? ""}${d.question ? ` — re: ${oneLine(d.question)}` : ""}`,
+        `decision ${d.id} [${d.reason}]: ${d.title}${d.provenance ?? ""}${d.question ? ` — re: ${oneLine(d.question)}` : ""}${conflictMark(d.conflicts)}`,
     ),
   ];
   blocks.push({
@@ -489,7 +494,7 @@ export async function briefReply(
     lines:
       more === "domain_decisions"
         ? domain_decisions.map(
-            (d) => `domain decision ${d.id}: ${d.title}${d.provenance ?? ""}`,
+            (d) => `domain decision ${d.id}: ${d.title}${d.provenance ?? ""}${conflictMark(d.conflicts)}`,
           )
         : domain_decisions.length
           ? [

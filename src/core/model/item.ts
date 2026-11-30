@@ -241,6 +241,12 @@ const ITEM_META_OBJECT = z
     relates: z.array(ItemRef).default([]),
     /** items where the problem this item fixes was found — reference only, no ordering, no gate; omitted when empty */
     found_by: z.array(ItemRef).optional(),
+    /**
+     * TE-0406: source documents this one replaces — a newer idea names the
+     * idea it supersedes. Reference only; the named idea derives the
+     * `superseded` mark the ideas page shows.
+     */
+    supersedes: z.array(ItemRef).optional(),
     priority: z.number().int().min(1).max(5).default(2),
     version: z.number().int().min(1).default(1),
     created: DateStr.optional(),

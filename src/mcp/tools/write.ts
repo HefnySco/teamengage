@@ -477,6 +477,32 @@ export function registerWriteTools(
   );
 
   server.registerTool(
+    "conflict",
+    {
+      description:
+        "Mark two decisions as opposing — each one's stored conflicts_with names the other; " +
+        "te validate flags the pair until a supersede of either side clears it. " +
+        "a and b = D-NNNN ids. No claim — the spotter is rarely the holder.",
+      inputSchema: {
+        a: z.string(),
+        b: z.string(),
+      },
+    },
+    async ({ a, b }) => {
+      try {
+        const s = session();
+        if (isToolResult(s)) return s;
+        const o = ops();
+        if (isToolResult(o)) return o;
+        const r = await o.conflictDecisions(a, b, s);
+        return okText(`conflict ${r.decisions[0]} + ${r.decisions[1]}`);
+      } catch (e) {
+        return errFrom(e);
+      }
+    },
+  );
+
+  server.registerTool(
     "attach",
     {
       description:
@@ -711,8 +737,9 @@ export function registerWriteTools(
       description:
         `${values.actions["submit"] ?? "submit"} work to the human with evidence → ${REVIEW_STATUS}. summary = a short plain line. ` +
         "finding_states answers each review finding — an unanswered `must` refuses. " +
-        "extra_touches (+reason) = ≤2 files outside Touches. lesson {text, domain?} answers " +
-        `'${LESSON_QUESTION}' — required on a retried task ('none' is legal).`,
+        "extra_touches (+reason) = ≤2 outside Touches. lesson {text, domain?} answers " +
+        `'${LESSON_QUESTION}' — required on a retried task ('none' is legal). ` +
+        "lessons_used = ['#dom:n'] or texts — moves the confirm date.",
       inputSchema: {
         id: z.string(),
         commits: z.array(z.string()).optional(),
@@ -727,6 +754,7 @@ export function registerWriteTools(
         extra_touches: z.array(z.string()).optional(),
         extra_touches_reason: z.string().optional(),
         unverified_reason: z.string().optional(),
+        lessons_used: z.array(z.string()).optional(),
         finding_states: z
           .array(
             z.object({
@@ -739,7 +767,7 @@ export function registerWriteTools(
         lesson: lessonAnswerSchema.optional(),
       },
     },
-    async ({ id, commits, tests, summary, notes, what, how, walkthrough, cost, provides, extra_touches, extra_touches_reason, unverified_reason, finding_states, lesson }) => {
+    async ({ id, commits, tests, summary, notes, what, how, walkthrough, cost, provides, extra_touches, extra_touches_reason, unverified_reason, lessons_used, finding_states, lesson }) => {
       try {
         const s = session();
         if (isToolResult(s)) return s;
@@ -749,7 +777,7 @@ export function registerWriteTools(
         // 'none' is legal; the answer becomes a pending lesson candidate.
         const g = await gateLesson(o, id, lesson, await o.hardItem(id), "submit");
         if (g.refusal) return g.refusal;
-        const r = await o.submit(id, s, { commits, tests, summary, notes, what, how, walkthrough, cost, provides, extra_touches, extra_touches_reason, unverified_reason, finding_states });
+        const r = await o.submit(id, s, { commits, tests, summary, notes, what, how, walkthrough, cost, provides, extra_touches, extra_touches_reason, unverified_reason, lessons_used, finding_states });
         const verb = surfaceAction(o, id, "submit");
         const first = verb === "submit" ? `${REVIEW_STATUS} ${id}` : `${verb} ${id} → ${REVIEW_STATUS}`;
         const lines = [first + warnLines(r)];

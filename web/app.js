@@ -3708,6 +3708,7 @@ const IdeaNode = ({ i, depth, tree }) => {
         <${ItemKindIcon} i=${i} /><span class="id text-nowrap">${i.id}</span>
         <${StarBtn} i=${i} reload=${tree.reload} />
         <${IdeaChip} st=${tree.stateOf(i)} />
+        ${i.idea_superseded && html`<span class="plan-chip ps-dropped" title="a newer idea's supersedes names it, or every item made from it is closed">superseded</span>`}
         <span class="fw-semibold">${i.title}</span>
         <span class="ms-auto d-flex align-items-center gap-2"><${DomainTags} ds=${i.domains} /><${Badge} s=${i.status} /><${PlanBar} p=${i.idea_progress} /></span>
         <span class="acts">
@@ -5414,6 +5415,7 @@ const ItemView = ({ id }) => {
       return html`<div class="idea-progress d-flex align-items-center gap-2 mb-2 small">
         <span class="text-secondary">idea</span>
         <span class="plan-chip ${IDEA_STATE_CLS[ist.state]}">${ist.state.replace("_", " ")}</span>
+        ${it.idea_superseded && html`<span class="plan-chip ps-dropped" title="a newer idea's supersedes names it, or every item made from it is closed">superseded</span>`}
         <div class="progress flex-grow-1" style="max-width:16rem;height:.5rem" role="progressbar" aria-valuenow=${pct} aria-valuemin="0" aria-valuemax="100">
           <div class="progress-bar bg-success" style=${`width:${pct}%`}></div>
         </div>

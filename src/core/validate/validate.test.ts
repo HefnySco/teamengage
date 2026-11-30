@@ -336,6 +336,58 @@ describe("validate", () => {
     rmSync(d, { recursive: true, force: true });
   });
 
+  it("TE-0406: conflicting_decisions — a live conflicts_with pair on one plan reports once; a superseded side clears it", async () => {
+    const d = mkdtempSync(join(tmpdir(), "te-conf-"));
+    const p = join(d, ".teamengage");
+    mkdirSync(join(p, "items", "GL"), { recursive: true });
+    mkdirSync(join(p, "decisions"), { recursive: true });
+    const mk = (id: string, extra = "") =>
+      writeFileSync(
+        join(p, "items", "GL", `${id}.md`),
+        `---\nid: ${id}\ntype: task\ntitle: x\nstatus: ready\nversion: 1\n${extra}---\n`,
+      );
+    // a plan root + a child — the pair shares the root; a third item on its
+    // own root must never join the pair
+    mk("GL-0001");
+    mk("GL-0002", "parent: GL-0001\n");
+    mk("GL-0003");
+    mk("GL-0004");
+    const decision = (id: string, item: string, extra = "", body = "") =>
+      writeFileSync(
+        join(p, "decisions", `${id}.md`),
+        `---\nid: ${id}\ntitle: ${id} answer\nitem: ${item}\ndecided_by: human\nmachine: m\ncreated: '2026-01-01'\nversion: 1\n${extra}---\n\n## Question\nSee ${item}.\n\n## Answer\n${id} answer\n${body}`,
+      );
+    decision("D-0001", "GL-0001", "conflicts_with: [D-0002]\n");
+    decision("D-0002", "GL-0002", "conflicts_with: [D-0001]\n");
+    // one direction is enough — D-0003 names D-0004, D-0004 names nothing,
+    // but they sit on different plan roots: no finding
+    decision("D-0003", "GL-0003", "conflicts_with: [D-0004]\n");
+    decision("D-0004", "GL-0004");
+    const pairsOf = (idx: Index) =>
+      validate(idx, { webDir: null }).filter((f) => f.kind === "conflicting_decisions");
+
+    let idx = await Index.load(p);
+    let pairs = pairsOf(idx);
+    expect(pairs).toHaveLength(1);
+    expect(pairs[0].severity).toBe("warning");
+    expect(pairs[0].owner).toBe("human");
+    expect(pairs[0].fix).toBe("supersede D-0001 or D-0002");
+    expect(pairs[0].message).toContain("D-0001");
+    expect(pairs[0].message).toContain("D-0002");
+
+    // a supersede record on either side clears the pair
+    decision(
+      "D-0002",
+      "GL-0002",
+      "conflicts_with: [D-0001]\n",
+      '\n## Corrections\n- 2026-01-02 human — supersedes "D-0002 answer" → new answer because wrong\n',
+    );
+    idx = await Index.load(p);
+    pairs = pairsOf(idx);
+    expect(pairs).toHaveLength(0);
+    rmSync(d, { recursive: true, force: true });
+  });
+
   it("runs on 500 items in < 200ms", async () => {
     const big = mkdtempSync(join(tmpdir(), "te-bigv-"));
     const bp = join(big, ".teamengage", "items", "GL");

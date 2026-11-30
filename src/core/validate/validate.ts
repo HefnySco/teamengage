@@ -8,6 +8,7 @@ import { readdirSync, readFileSync, existsSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CONTEXT_MAX_LINES } from "../files/repo-context.js";
+import { recordOfDecision } from "../files/records.js";
 import { missingGitattributesLines } from "../files/gitattributes.js";
 import { sectionBody } from "../files/source.js";
 import { KERNEL_PHASES, phaseOf, taskFolderOf, typeFieldSpec, type Pack } from "../pack/index.js";
@@ -84,6 +85,10 @@ export type FindingKind =
   | "web_bundle"
   | "gitattributes"
   | "simple_missing"
+  // memory hygiene (TE-0406): a lesson no submit confirmed in
+  // lessons_stale_after, and two live decisions marked conflicts_with
+  | "stale_lesson"
+  | "conflicting_decisions"
   // overlay mode (item-file tracking)
   | "untracked_task_file"
   | "missing_source"
@@ -125,6 +130,11 @@ export interface ValidateOpts {
   /** TE-0354: the machine home daemon.json lives under — tests pass a temp
    *  dir so the read stays hermetic. */
   daemonHome?: string;
+  /** TE-0406: live lesson records (ref = `#domain:n`, at = confirm ms) —
+   *  each one older than lessonsStaleAfterMs reports stale_lesson */
+  lessons?: { ref: string; at: number; text: string; path?: string }[];
+  /** TE-0406: workspace lessons_stale_after as ms — absent disables the check */
+  lessonsStaleAfterMs?: number;
 }
 
 /** The text `te agents-md` prints for this machine's daemon — null while no
@@ -455,6 +465,64 @@ export function twinItemFindings(index: Index): Finding[] {
   return out;
 }
 
+/** The topmost ancestor of an item (itself when it has no live parent chain). */
+function planRootOf(index: Index, itemId: string): string {
+  let cur = index.items.get(itemId);
+  const seen = new Set<string>([itemId]);
+  while (cur?.meta.parent) {
+    let pid: string;
+    try {
+      pid = parseItemRef(cur.meta.parent).id;
+    } catch {
+      break;
+    }
+    if (seen.has(pid)) break;
+    seen.add(pid);
+    const p = index.items.get(pid);
+    if (!p) break;
+    cur = p;
+  }
+  return cur?.meta.id ?? itemId;
+}
+
+/**
+ * TE-0406: the live decision-conflict pairs — `conflicts_with` on either
+ * side's frontmatter joins two live decisions on the same item, or on
+ * items sharing a plan root. A decision whose record is superseded is
+ * never live, so a supersede of either side clears the pair. Returns
+ * decision id → sorted live opposing ids; validate() turns each pair into
+ * a finding and brief marks the decision lines with it.
+ */
+export function conflictingDecisionIds(index: Index): Map<string, string[]> {
+  const itemOf = new Map<string, string>(); // live decision id → its item id
+  for (const [id, doc] of index.decisions) {
+    if (recordOfDecision(doc).fields.superseded) continue;
+    try {
+      itemOf.set(id, parseItemRef(doc.meta.item).id);
+    } catch {
+      itemOf.set(id, doc.meta.item);
+    }
+  }
+  const out = new Map<string, Set<string>>();
+  const seen = new Set<string>();
+  for (const [id, doc] of index.decisions) {
+    const aItem = itemOf.get(id);
+    if (aItem === undefined) continue;
+    for (const other of doc.meta.conflicts_with ?? []) {
+      const b = other.toUpperCase();
+      const bItem = itemOf.get(b);
+      if (bItem === undefined || b === id) continue;
+      const key = [id, b].sort().join("|");
+      if (seen.has(key)) continue;
+      if (aItem !== bItem && planRootOf(index, aItem) !== planRootOf(index, bItem)) continue;
+      seen.add(key);
+      (out.get(id) ?? out.set(id, new Set()).get(id)!).add(b);
+      (out.get(b) ?? out.set(b, new Set()).get(b)!).add(id);
+    }
+  }
+  return new Map([...out].map(([id, s]) => [id, [...s].sort()]));
+}
+
 export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
   const findings: Finding[] = [];
   const now = opts.now ?? Date.now();
@@ -735,5 +803,56 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
     }
   }
 
+  // TE-0406: memory hygiene — a lesson no submit confirmed inside
+  // lessons_stale_after is stale; the finding names the fix (confirm it
+  // through a submit's lessons_used, or supersede it)
+  if (opts.lessons && opts.lessonsStaleAfterMs) {
+    for (const l of opts.lessons) {
+      const age = now - l.at;
+      if (!Number.isFinite(age) || age <= opts.lessonsStaleAfterMs) continue;
+      f({
+        severity: "warning",
+        kind: "stale_lesson",
+        path: l.path,
+        owner: "human",
+        fix: `confirm ${l.ref} through a submit's lessons_used, or supersede it`,
+        message: `lesson ${l.ref} '${l.text}' is ${Math.floor(age / 86_400_000)}d stale — confirm it or supersede it`,
+      });
+    }
+  }
+
+  // TE-0406: two live decisions on items of one plan marked
+  // conflicts_with — flagged until a supersede of either side clears it;
+  // the finding lists both ids
+  {
+    const pairs = conflictingDecisionIds(index);
+    const seen = new Set<string>();
+    for (const [a, others] of pairs) {
+      for (const b of others) {
+        const key = [a, b].sort().join("|");
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const doc = index.decisions.get(a);
+        f({
+          severity: "warning",
+          kind: "conflicting_decisions",
+          item: doc ? itemOfDecision(doc.meta.item) : a,
+          path: doc?.path,
+          owner: "human",
+          fix: `supersede ${a} or ${b}`,
+          message: `decisions ${a} and ${b} conflict — supersede one`,
+        });
+      }
+    }
+  }
+
   return findings;
+}
+
+function itemOfDecision(item: string): string {
+  try {
+    return parseItemRef(item).id;
+  } catch {
+    return item;
+  }
 }

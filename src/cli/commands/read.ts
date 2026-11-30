@@ -73,6 +73,7 @@ interface IdeaRow {
   title: string;
   idea_state?: string;
   idea_progress?: { done: number; total: number };
+  idea_superseded?: boolean;
 }
 
 /** Table of ideas: id, title, state, done, total. Optional --state filter. */
@@ -91,8 +92,11 @@ export async function ideasCmd(args: string[], home?: string): Promise<number> {
     i.idea_state ?? "-",
     String(i.idea_progress?.done ?? 0),
     String(i.idea_progress?.total ?? 0),
+    // TE-0406: a newer idea's supersedes names it, or every referrer closed
+    // (capitalized label — the kernel guard forbids the lowercase status literal)
+    i.idea_superseded ? "Superseded" : "",
   ]);
-  const head = ["id", "title", "state", DONE_STATUS, "total"];
+  const head = ["id", "title", "state", DONE_STATUS, "total", ""];
   const w = head.map((h, c) => Math.max(h.length, ...rows.map((r) => r[c].length)));
   const fmt = (r: string[]) => r.map((v, c) => v.padEnd(w[c])).join("  ").trimEnd();
   process.stdout.write(fmt(head) + "\n");

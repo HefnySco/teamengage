@@ -103,7 +103,7 @@ types:
     statuses: [ready, done, dropped]
     initial: ready
     note: "ideas are sources — plan from them"
-    fields: [id, type, title, status, project, domains, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, unblocks_on, archived, archived_at, finished_at, tier, dispatch_blocked, dispatch_push, authored_tier, drop_request, star_color, starred, starred_at]
+    fields: [id, type, title, status, project, domains, relates, found_by, supersedes, priority, version, created, updated, legacy_id, imported_from, source, simple_source, unblocks_on, archived, archived_at, finished_at, tier, dispatch_blocked, dispatch_push, authored_tier, drop_request, star_color, starred, starred_at]
     required: [id, type, title, status, version, created]
   - id: feature
     display: {kind: feature, color: success}
@@ -375,6 +375,9 @@ fields:
   feature:          {kind: ref, optional: true}
   relates:          {kind: array, items: ref, default: []}
   found_by:         {kind: array, items: ref, optional: true}
+  # TE-0406: the source documents an idea replaces — the named idea
+  # derives the 'superseded' mark (all-dropped referrers mark it too)
+  supersedes:       {kind: array, items: ref, optional: true}
   priority:         {kind: int, min: 1, max: 5, default: 2}
   version:          {kind: int, min: 1, default: 1}
   created:          {kind: date, optional: true}
@@ -441,7 +444,7 @@ records:
   - {id: handoff,  storage: {kind: section, section: Handoff}, fields: [problem, tried, state, next], note: "a holder's stuck report in ## Handoff"}
   - {id: evidence, storage: {kind: section, section: Evidence}, fields: [check, passed, commits], note: "the submission's proof lines in ## Evidence"}
   - {id: verify,   correctable: false, storage: {kind: file, path: "verify/{node}.yaml"}, fields: [check, passed, commit], note: "te verify results — verify/<ID>.yaml"}
-  - {id: decision, storage: {kind: file, path: "decisions/{id}.md"}, fields: [title, question, processed], note: "the human's answers — decisions/*.md"}
+  - {id: decision, storage: {kind: file, path: "decisions/{id}.md"}, fields: [title, question, processed, conflicts_with], note: "the human's answers — decisions/*.md"}
   - {id: lesson,   storage: {kind: file, path: "lessons/{domain}.md"}, fields: [domain, source], note: "shared per-domain lessons — lessons/<domain>.md"}
   - {id: thought,  storage: {kind: section, section: Thoughts}, fields: [verdict, option, reason], note: "the options an agent weighed on the item — rejected ones keep their reason"}
   # TE-0285 (T1): a message the human sends an item's holder — M-NN, the

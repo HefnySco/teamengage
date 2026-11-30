@@ -16,6 +16,13 @@ export const DecisionMeta = z
     created: DateStr.optional(),
     /** TE-0164: ISO time the human marked the decision processed — it leaves the inbox list. */
     processed: z.string().optional(),
+    /**
+     * TE-0406: the ids of live decisions this one opposes — the record
+     * data that marks a pair as conflicting (the daemon makes no language
+     * judgement). `te validate` flags the pair; a supersede of either
+     * side clears the finding.
+     */
+    conflicts_with: z.array(DecisionId).optional(),
     version: z.number().int().min(1).default(1),
   })
   .passthrough();

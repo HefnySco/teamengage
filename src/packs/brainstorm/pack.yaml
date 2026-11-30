@@ -224,6 +224,7 @@ fields:
   feature:          {kind: ref, optional: true}
   relates:          {kind: array, items: ref, default: []}
   found_by:         {kind: array, items: ref, optional: true}
+  supersedes:       {kind: array, items: ref, optional: true}
   priority:         {kind: int, min: 1, max: 5, default: 2}
   version:          {kind: int, min: 1, default: 1}
   created:          {kind: date, optional: true}

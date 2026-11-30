@@ -5,7 +5,6 @@ import {
   appendRecordFile,
   correctionsMark,
   liveBody,
-  liveRecords,
   provenanceParts,
   readRecords,
   stripTrailer,
@@ -51,6 +50,40 @@ export async function lessonRecords(plansDir: string, domain: string): Promise<K
 }
 
 /**
+ * The domain's live lesson records with their line number (TE-0406):
+ * `n` is the 1-based `- ` line index — the same `n` updateLesson,
+ * removeLesson and the `drop:<line>` argument take, so a `#domain:n`
+ * reference resolves on it. A matched correction folds into its target
+ * and keeps no `n` of its own; an unmatched one keeps its own line.
+ */
+export async function liveLessonEntries(
+  plansDir: string,
+  domain: string,
+): Promise<{ n: number; rec: KernelRecord }[]> {
+  return readRecords("lesson", await storedLessons(plansDir, domain))
+    .map((rec, i) => ({ n: i + 1, rec }))
+    .filter(({ rec }) => !(rec.fields.correction === true && rec.fields.supersedes_id !== undefined));
+}
+
+/**
+ * The domain's live lesson records (TE-0406): correction records folded
+ * into their targets — `at` is the line's confirm date.
+ */
+export async function liveLessonRecords(plansDir: string, domain: string): Promise<KernelRecord[]> {
+  return (await liveLessonEntries(plansDir, domain)).map((e) => e.rec);
+}
+
+/** One live lesson record as a brief line: `<date> <session> — <text> (prov) (N corrections)`. */
+export function liveLessonLine(rec: KernelRecord): string {
+  const prov = provenanceParts(rec, true);
+  return (
+    liveBody(rec).replace(/^-\s+/, "") +
+    (prov.length ? ` (${prov.join(", ")})` : "") +
+    correctionsMark(rec)
+  );
+}
+
+/**
  * A domain's live lesson lines for brief (TE-0388 / K4): every stored
  * record except a matched correction, each superseded lesson showing its
  * corrected value and a ` (N corrections)` mark. `<date> <session> —
@@ -60,14 +93,7 @@ export async function lessonRecords(plansDir: string, domain: string): Promise<K
  * actor and basis).
  */
 export async function liveLessons(plansDir: string, domain: string): Promise<string[]> {
-  return liveRecords("lesson", await storedLessons(plansDir, domain)).map((r) => {
-    const prov = provenanceParts(r, true);
-    return (
-      liveBody(r).replace(/^-\s+/, "") +
-      (prov.length ? ` (${prov.join(", ")})` : "") +
-      correctionsMark(r)
-    );
-  });
+  return (await liveLessonEntries(plansDir, domain)).map((e) => liveLessonLine(e.rec));
 }
 
 /** The raw text of a domain's lessons file — "" when missing. */

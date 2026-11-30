@@ -370,6 +370,10 @@ export interface IndexedItem {
   idea_progress?: { done: number; total: number };
   /** source types only: ids of those items */
   idea_refs?: string[];
+  /** source types only (TE-0406): the derived 'superseded' mark — a
+   *  newer idea names it in `supersedes`, or every item made from it
+   *  (its referrers) is dropped. `te ideas` and the ideas page show it. */
+  idea_superseded?: boolean;
   /** derived: problem items whose origin edge names this item */
   found_here: { id: string; status: Status }[];
   /** derived (TE-0327 / K-b): per `resolve` relation id, each stored
@@ -934,6 +938,7 @@ export class Index {
     // only — archived referrers count as hidden, the same way they drop
     // out of every list
     const named = new Map<string, { id: string; status: Status }[]>();
+    const supersededBy = new Set<string>();
     for (const it of this.items.values()) {
       if (it.meta.archived) continue;
       for (const ref of metaRefs(it.meta, SOURCE_EDGE.field)) {
@@ -947,12 +952,24 @@ export class Index {
           /* bad ref → validator finding */
         }
       }
+      // TE-0406: a newer source names the one it replaces — the named
+      // idea derives the 'superseded' mark
+      for (const ref of metaRefs(it.meta, "supersedes")) {
+        try {
+          const p = parseItemRef(ref);
+          if (p.workspace || p.id === it.meta.id) continue;
+          supersededBy.add(p.id);
+        } catch {
+          /* bad ref → validator finding */
+        }
+      }
     }
     for (const it of this.items.values()) {
       if (!isSource(it.meta.type)) {
         it.idea_state = undefined;
         it.idea_progress = undefined;
         it.idea_refs = undefined;
+        it.idea_superseded = undefined;
         continue;
       }
       const refs = named.get(it.meta.id) ?? [];
@@ -971,6 +988,12 @@ export class Index {
       const live = statuses.filter((s) => s !== CLOSED_S);
       it.idea_progress = { done: live.filter((s) => s === DONE_S).length, total: live.length };
       it.idea_refs = refs.map((r) => r.id).sort(compareIds);
+      // TE-0406: the 'superseded' mark — a newer source names it in
+      // `supersedes`, or every item made from it is dropped
+      it.idea_superseded =
+        supersededBy.has(it.meta.id) ||
+        (refs.length > 0 && refs.every((r) => r.status === CLOSED_S)) ||
+        undefined;
     }
     // key-resolved refs (TE-0327 / K-b): every string a `resolve` relation
     // field carries resolves against the key-carrying nodes' declared
