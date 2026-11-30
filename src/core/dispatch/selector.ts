@@ -131,6 +131,12 @@ export interface AdmissionContext {
    *  runs, injected by the daemon (the kernel selector stays pack-free). A
    *  refusal names the resource, its holder and the capacity rule. */
   resourceCheck?: (id: string) => { ok: boolean; reason?: string };
+  /** The dispatcher's own breakers — attempts, dispatch_blocked, fix
+   *  rounds and takeover grace answer "the auto-dispatcher must not
+   *  pick", never "no agent may take the item". The claim gate sets this
+   *  false so a human-led session still claims an item the dispatcher
+   *  gave up on or was told to skip (TE-0386 review fix). */
+  dispatchGates?: boolean;
 }
 
 export interface Admission {
@@ -203,7 +209,10 @@ export function reviewerModelAllowed(
  * reasons the board shows. Actor data only: domain access, tier and model
  * ride the Actor, the rest comes from the caller's view. The dispatcher
  * (via admitAny over the configured pool) and the claim gate both call it
- * — the same item and actor get the same answer.
+ * — the same item and actor get the same answer. The dispatcher's own
+ * breakers (attempts, dispatch_blocked, fix rounds, takeover grace) run
+ * only when the context opts in (`dispatchGates`, default on) — the
+ * claim gate skips them, they are not a bound on a human-led claim.
  */
 export function admit(item: RunItem, actor: Actor, mode: Mode, ctx: AdmissionContext): Admission {
   const failed: string[] = [];
@@ -228,13 +237,17 @@ export function admit(item: RunItem, actor: Actor, mode: Mode, ctx: AdmissionCon
   ) {
     failed.push(`needs a ${item.tier}-tier agent (you are ${actor.tier})`);
   }
+  // the dispatcher's own breakers are dispatch-only — a manual claim
+  // skips them (the human's retry path after the dispatcher gives up or
+  // a session self-ejects the item from auto-dispatch)
+  const dispatchGates = ctx.dispatchGates !== false;
   const attempts = item.attempts ?? 0;
-  if (attempts >= ctx.maxAttempts) {
+  if (dispatchGates && attempts >= ctx.maxAttempts) {
     failed.push(`attempts ${attempts} ≥ max_attempts ${ctx.maxAttempts}`);
-  } else {
+  } else if (dispatchGates) {
     passed.push(`attempts ${attempts} < max_attempts ${ctx.maxAttempts}`);
   }
-  if (item.dispatch_blocked) {
+  if (dispatchGates && item.dispatch_blocked) {
     failed.push(`dispatch_blocked: ${item.dispatch_blocked.reason}`);
   }
   // TE-0246: a drop flag or an open question waits on the human — every
@@ -265,7 +278,7 @@ export function admit(item: RunItem, actor: Actor, mode: Mode, ctx: AdmissionCon
     }
     case "fix": {
       const fixes = ctx.fixes.get(item.id) ?? 0;
-      if (fixes >= ctx.fixRounds) {
+      if (dispatchGates && fixes >= ctx.fixRounds) {
         failed.push(`fix rounds used up (${fixes}/${ctx.fixRounds})`);
       } else if (!item.ai_review?.note && !(item.findings ?? 0)) {
         failed.push("the issues review carries no note or findings");
@@ -290,14 +303,18 @@ export function admit(item: RunItem, actor: Actor, mode: Mode, ctx: AdmissionCon
       break;
     }
     case "takeover": {
-      const deadSince = Date.parse(item.claim?.dead_since ?? item.claim?.last_seen ?? "");
-      const deadForMs = Number.isFinite(deadSince) ? ctx.clock.now() - deadSince : Infinity;
-      if (deadForMs < ctx.takeoverGraceMs) {
-        failed.push(
-          `claim dead ${Math.max(0, Math.round(deadForMs / 60_000))}m < takeover_grace_after ${Math.round(ctx.takeoverGraceMs / 60_000)}m`,
-        );
-      } else {
-        passed.push(`claim dead ${Math.round(deadForMs / 60_000)}m ≥ grace`);
+      // the grace is the dispatcher's courtesy delay before it spawns a
+      // takeover agent — never a bound on a claim (TE-0386 review fix)
+      if (dispatchGates) {
+        const deadSince = Date.parse(item.claim?.dead_since ?? item.claim?.last_seen ?? "");
+        const deadForMs = Number.isFinite(deadSince) ? ctx.clock.now() - deadSince : Infinity;
+        if (deadForMs < ctx.takeoverGraceMs) {
+          failed.push(
+            `claim dead ${Math.max(0, Math.round(deadForMs / 60_000))}m < takeover_grace_after ${Math.round(ctx.takeoverGraceMs / 60_000)}m`,
+          );
+        } else {
+          passed.push(`claim dead ${Math.round(deadForMs / 60_000)}m ≥ grace`);
+        }
       }
       break;
     }

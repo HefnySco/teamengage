@@ -9,13 +9,6 @@ import { PlansStore } from "../store/store.js";
 import { SessionRegistry, pidAlive } from "../sessions/sessions.js";
 import { WorkspaceOps } from "../api/ops.js";
 import type { WorkspaceRuntime } from "../server/context.js";
-import { SYSTEM_CLOCK } from "../../core/clock/clock.js";
-import { actorOfSession } from "../../core/model/actor.js";
-import {
-  admit,
-  type AdmissionContext,
-  type RunItem,
-} from "../../core/dispatch/selector.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -58,6 +51,7 @@ interface SeedItem {
   parent?: string;
   domains?: string[];
   tier?: string;
+  attempts?: number;
   submittedModel?: string;
   uses?: string[];
   capacity?: number;
@@ -91,6 +85,7 @@ async function makeWs(
     const parentYaml = item.parent ? `parent: ${item.parent}\n` : "";
     const domainsYaml = item.domains?.length ? `domains: [${item.domains.join(", ")}]\n` : "";
     const tierYaml = item.tier ? `tier: ${item.tier}\n` : "";
+    const attemptsYaml = item.attempts !== undefined ? `attempts: ${item.attempts}\n` : "";
     const modelYaml = item.submittedModel ? `submitted_model: ${item.submittedModel}\n` : "";
     const usesYaml = item.uses?.length ? `uses: [${item.uses.join(", ")}]\n` : "";
     const capacityYaml = item.capacity ? `capacity: ${item.capacity}\n` : "";
@@ -99,7 +94,7 @@ async function makeWs(
       : "";
     writeFileSync(
       join(plans, "items", prefix, `${item.id}.md`),
-      `---\nid: ${item.id}\ntype: ${item.type ?? "task"}\ntitle: ${item.id}\nstatus: ${item.status ?? "ready"}\n${parentYaml}${domainsYaml}${tierYaml}${modelYaml}${usesYaml}${capacityYaml}${reviewYaml}version: 1\n---\n\n## Summary\nx\n`,
+      `---\nid: ${item.id}\ntype: ${item.type ?? "task"}\ntitle: ${item.id}\nstatus: ${item.status ?? "ready"}\n${parentYaml}${domainsYaml}${tierYaml}${attemptsYaml}${modelYaml}${usesYaml}${capacityYaml}${reviewYaml}version: 1\n---\n\n## Summary\nx\n`,
     );
   }
   execFileSync("git", ["init", "-b", "main"], { cwd: plans });
@@ -945,10 +940,10 @@ describe("the claim gate gives the dispatch answer (TE-0386 / K4)", () => {
     mkdirSync(join(home, ".teamengage"), { recursive: true });
     writeFileSync(
       join(home, ".teamengage", "machine.yaml"),
-      `name: test\nrun:\n  coder: 'true #'\n  exclude_domains: [android]\n`,
+      `name: test\nrun:\n  exclude_domains: [android]\n`,
     );
     const wsr = await makeWs(
-      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 2\n`,
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 2\n  agents:\n    - { role: coder, command: "true", tier: standard }\n`,
       [
         { id: "WS-0001", status: "ready", domains: ["android"] },
         { id: "WS-0002", status: "ready" },
@@ -957,66 +952,71 @@ describe("the claim gate gives the dispatch answer (TE-0386 / K4)", () => {
     );
     const ops = new WorkspaceOps(wsr, sessions, undefined, home);
     // the claiming session is the actor the gate asks admit() about — a
-    // declared standard tier, like a configured coder command's
+    // declared standard tier like the configured coder command's; the
+    // machine's exclude_domains ride it as domain access
     const hello = await ops.hello("devin", undefined, "standard");
-    const actor = actorOfSession(hello.session);
-    actor.exclude_domains = ["android"]; // the machine's domain access
-    // the dispatch-side view over the same actor — the caller's half of
-    // the pure function, built the way the dispatcher builds it
-    const ctx: AdmissionContext = {
-      machine: wsr.store.machine,
-      actors: [actor],
-      clock: SYSTEM_CLOCK,
-      maxAttempts: wsr.ws.config.max_attempts,
-      fixRounds: 3,
-      fixes: new Map(),
-      mintedSessions: new Set(),
-      isLive: (id) => sessions.isLive(id),
-      takeoverGraceMs: 0,
-      reviewModels: wsr.ws.config.review_models,
-      resourceCheck: (id) => {
-        const indexed = ops.index.get(id);
-        return indexed ? ops.index.resourceAdmission(indexed.meta, id) : { ok: true };
-      },
-    };
-    const runItem = (id: string): RunItem => {
-      const indexed = ops.index.get(id)!;
-      return {
-        id: indexed.meta.id,
-        status: indexed.meta.status,
-        title: indexed.meta.title,
-        type: indexed.meta.type,
-        domains: indexed.meta.domains,
-        tier: indexed.meta.tier,
-        attempts: indexed.meta.attempts,
-        dispatch_blocked: indexed.meta.dispatch_blocked,
-        claim: indexed.claim ? { ...indexed.claim, dead: ops.claimDead(indexed.claim) } : null,
-        ai_review: indexed.meta.ai_review,
-        submitted_model: indexed.meta.submitted_model,
-        question: indexed.meta.question,
-      };
-    };
+    // the real dispatch path — status() runs resolveCommands (each command
+    // an Actor off machine.yaml + the agents list), builds the admission
+    // view and folds the pool with admitAny, so the answer below is the
+    // one a pick would use
+    const d = dispatcher(wsr);
+    const dispatchAdmission = (id: string) =>
+      d.status().matched.find((c) => c.id === id)?.admission;
 
     // an excluded domain — dispatch admission refuses, and the claim gate
     // refuses with the same reason the pick would show
-    const excluded = admit(runItem("WS-0001"), actor, "work", ctx);
-    expect(excluded.ok).toBe(false);
+    const excluded = dispatchAdmission("WS-0001");
+    expect(excluded?.ok).toBe(false);
     await expect(ops.claim("WS-0001", hello.session)).rejects.toThrow(
-      excluded.reasons.join("; "),
+      excluded!.reasons.join("; "),
     );
 
     // an under-tier actor on a heavy item — same refusal both ways
-    const underTier = admit(runItem("WS-0003"), actor, "work", ctx);
-    expect(underTier.ok).toBe(false);
-    expect(underTier.reasons.join(" ")).toContain("heavy");
+    const underTier = dispatchAdmission("WS-0003");
+    expect(underTier?.ok).toBe(false);
+    expect(underTier!.reasons.join(" ")).toContain("heavy");
     await expect(ops.claim("WS-0003", hello.session)).rejects.toThrow(
-      underTier.reasons.join("; "),
+      underTier!.reasons.join("; "),
     );
 
     // a clean item — both admit
-    const clean = admit(runItem("WS-0002"), actor, "work", ctx);
-    expect(clean.ok).toBe(true);
+    expect(dispatchAdmission("WS-0002")?.ok).toBe(true);
     await expect(ops.claim("WS-0002", hello.session)).resolves.toBeTruthy();
+  });
+
+  it("a dispatch-blocked or out-of-attempts item stays claimable by hand — the breakers are dispatch-only", async () => {
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 2\n  agents:\n    - { role: coder, command: "true" }\n`,
+      [
+        { id: "WS-0001", status: "ready" },
+        // max_attempts defaults to 5 — the dispatcher's failure memory
+        // says this item is done failing on its own
+        { id: "WS-0002", status: "ready", attempts: 5 },
+      ],
+    );
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const d = dispatcher(wsr);
+    // session A claims, self-ejects from auto-dispatch (TE-0237), releases
+    const a = await ops.hello("agent-a");
+    await ops.claim("WS-0001", a.session);
+    await ops.dispatchBlock("WS-0001", a.session, "cannot do this");
+    await ops.release("WS-0001", a.session);
+    expect(ops.index.get("WS-0001")!.meta.dispatch_blocked).toBeTruthy();
+
+    // the dispatcher's breakers still refuse the picks …
+    const matched = d.status().matched;
+    const blocked = matched.find((c) => c.id === "WS-0001")?.admission;
+    expect(blocked?.ok).toBe(false);
+    expect(blocked!.reasons.join(" ")).toContain("dispatch_blocked");
+    const outOfAttempts = matched.find((c) => c.id === "WS-0002")?.admission;
+    expect(outOfAttempts?.ok).toBe(false);
+    expect(outOfAttempts!.reasons.join(" ")).toContain("max_attempts");
+
+    // … but a human-led session claims both — the breakers say "the
+    // auto-dispatcher must not pick", never "no agent may take the item"
+    const b = await ops.hello("devin-b");
+    await expect(ops.claim("WS-0001", b.session)).resolves.toBeTruthy();
+    await expect(ops.claim("WS-0002", b.session)).resolves.toBeTruthy();
   });
 });
 

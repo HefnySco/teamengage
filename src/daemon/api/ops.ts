@@ -2426,12 +2426,12 @@ export class WorkspaceOps {
 
   /**
    * TE-0386 / K4: the ops-side admission view — the claiming session is
-   * the only actor in the pool. Two dispatcher-state answers map to gate
-   * facts: minted sessions come from the sessions registry, and takeover
-   * grace is 0 — the grace is the dispatcher's courtesy delay before it
-   * spawns a takeover agent, never a bound on a claim. The gate counts no
-   * fix rounds, so fixRounds is unbounded; the rounds refusal stays the
-   * dispatcher's.
+   * the only actor in the pool. Minted sessions come from the sessions
+   * registry. dispatchGates is false: attempts, dispatch_blocked, fix
+   * rounds and takeover grace are the dispatcher's own breakers — "the
+   * auto-dispatcher must not pick", never "no agent may claim" — so a
+   * human-led session still takes an item the dispatcher gave up on or
+   * was told to skip.
    */
   private claimAdmissionView(
     it: IndexedItem,
@@ -2441,8 +2441,8 @@ export class WorkspaceOps {
     // the machine's run.exclude_domains is the actor's domain access on
     // this machine — the same access dispatch stamps on each run-command
     // actor, so a refused pick stays refused for a claim
-    const excluded = RunConfig.parse(loadMachineConfig(this.home).run ?? {}).exclude_domains;
-    if (excluded?.length) actor.exclude_domains = excluded;
+    const runCfg = RunConfig.parse(loadMachineConfig(this.home).run ?? {});
+    if (runCfg.exclude_domains?.length) actor.exclude_domains = runCfg.exclude_domains;
     return {
       actor,
       ctx: {
@@ -2450,11 +2450,15 @@ export class WorkspaceOps {
         actors: [actor],
         clock: this.clock,
         maxAttempts: this.wsr.ws.config.max_attempts,
-        fixRounds: Number.MAX_SAFE_INTEGER,
+        fixRounds: runCfg.fix_rounds,
         fixes: new Map(),
         mintedSessions: { has: (id) => this.sessions.isDispatchMinted(id) },
         isLive: (id) => this.sessions.isLive(id),
         takeoverGraceMs: 0,
+        // dispatch-only breakers stay the dispatcher's — the claim gate
+        // shares the actor checks (domain access, tier, reviewer model,
+        // resource) only
+        dispatchGates: false,
         reviewModels: this.wsr.ws.config.review_models,
         // TE-0273 / B6: the same shared-resource admission, the item's own
         // allocation excluded — identical to the dispatcher's resourceCheck

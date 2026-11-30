@@ -144,10 +144,13 @@ machine.yaml fields or a command string, which are read exactly once, at
   the session actor as domain access — so the same item and actor get
   the same answer from claim and from dispatch. The gate maps the claim
   to the pick mode it stands for (ready → work, flagged submission →
-  fix, stranded in-progress → takeover); dispatcher-only bounds it never
-  had stay the dispatcher's (takeover grace is the launcher's courtesy
-  delay, fix-round counts are its own counter). A refusal surfaces as a
-  `ClaimRefusedError` carrying the reason the board shows.
+  fix, stranded in-progress → takeover) and runs the view with
+  `dispatchGates: false` — the dispatcher's own breakers stay the
+  dispatcher's (attempts, `dispatch_blocked`, fix rounds, takeover
+  grace): they answer "the auto-dispatcher must not pick", never "no
+  agent may claim", so a human-led session still takes an item the
+  dispatcher gave up on. A refusal surfaces as a `ClaimRefusedError`
+  carrying the reason the board shows.
 
 ## The Record contract (TE-0387 / K4)
 
