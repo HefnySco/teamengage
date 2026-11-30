@@ -105,6 +105,9 @@ curl -s -X POST $B/review/GL-0019 -H "$H" \
 - `ask_human` — required on `issues` and `ok` + `needs_human`. Plain
   words, no code names: `problem` ≤40 words, `recommendation` ≤30,
   `options` 2–3 labels ≤4 words each — the human's decision card.
+- `lesson` — required on `issues`: `{"text": "…", "domain": "…"}`
+  answers "What cost you time, or what surprised you?" — `"none"` is a
+  legal answer; a real one waits for the human as a pending lesson.
 - `ok` — verified, ready for the human. Under `autonomy: solo` an `ok`
   **auto-accepts** after `auto_accept_after` — give it only when you
   traced every acceptance item (and every implied requirement) to code

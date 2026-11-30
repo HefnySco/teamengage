@@ -302,6 +302,21 @@ export async function pendingLesson(plansDir: string, n: number): Promise<Pendin
   return (await readAllPending(plansDir)).find((x) => x.n === n && x.state === "open");
 }
 
+/**
+ * TE-0404: the candidate lifecycle in counts — every recorded entry
+ * (harvested), the ones the human accepted, the ones dropped. For metrics.
+ */
+export async function lessonCandidateCounts(
+  plansDir: string,
+): Promise<{ harvested: number; accepted: number; dropped: number }> {
+  const all = await readAllPending(plansDir);
+  return {
+    harvested: all.length,
+    accepted: all.filter((p) => p.state === "approved").length,
+    dropped: all.filter((p) => p.state === "rejected").length,
+  };
+}
+
 /** Refresh one pending candidate's `at` in place (TE-0186). */
 export async function touchPendingLesson(plansDir: string, n: number, at: string): Promise<void> {
   const all = await readAllPending(plansDir);

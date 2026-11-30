@@ -446,13 +446,13 @@ describe("plain-HTTP agent API", () => {
                   problem: "tests are red after the change",
                   recommendation: "revert or fix the failing path, then resubmit",
                   options: ["send it back", "I will check"],
-                } },
+                }, lesson: { text: "none" } },
       });
       expect(back.status).toBe(200);
       expect(back.text).toContain("sent back to the holder");
       const resubmit = await call("POST", "/agent/submit/WS-0005", {
         token: holder,
-        body: { notes: "fixed", walkthrough: "Fixed the red tests.", what: "task done", how: "ran the steps" },
+        body: { notes: "fixed", walkthrough: "Fixed the red tests.", what: "task done", how: "ran the steps", lesson: { text: "none" } },
       });
       expect(resubmit.text).toMatch(/^in_review/);
     }
@@ -464,7 +464,7 @@ describe("plain-HTTP agent API", () => {
                 problem: "tests are red after the change",
                 recommendation: "revert or fix the failing path, then resubmit",
                 options: ["send it back", "I will check"],
-              } },
+              }, lesson: { text: "none" } },
     });
     expect(capped.status).toBe(200);
     expect(capped.text).toContain("WS-0005");
@@ -484,7 +484,7 @@ describe("plain-HTTP agent API", () => {
       (
         await call("POST", "/agent/submit/WS-0005", {
           token: holder,
-          body: { notes: "resubmitted after withdraw", walkthrough: "Same work.", what: "task done", how: "ran the steps" },
+          body: { notes: "resubmitted after withdraw", walkthrough: "Same work.", what: "task done", how: "ran the steps", lesson: { text: "none" } },
         })
       ).text,
     ).toMatch(/^in_review/);
@@ -497,7 +497,7 @@ describe("plain-HTTP agent API", () => {
                 problem: "tests are red after the change",
                 recommendation: "revert or fix the failing path, then resubmit",
                 options: ["send it back", "I will check"],
-              } },
+              }, lesson: { text: "none" } },
     });
     expect(afterWithdraw.status).toBe(200);
     expect(afterWithdraw.text).not.toContain("sent back to the holder");
@@ -847,8 +847,8 @@ describe("brief context (TE-0197)", () => {
   });
 });
 
-describe("lesson nudge (TE-0198)", () => {
-  it("no nudge on a first-try submit; nudge after a failed attempt; metrics counts lessons", async () => {
+describe("lesson harvest question (TE-0404)", () => {
+  it("an easy submit needs no answer; a retried one is refused until it answers; metrics counts lessons", async () => {
     const wsr = ctx.workspaces.get("ws")!;
     const human = { kind: "human" as const, session: "human", machine: "test" };
     const { ids } = await wsr.store.createItems(
@@ -871,7 +871,7 @@ describe("lesson nudge (TE-0198)", () => {
       body: { summary: "first try" },
     });
     expect(s1.status).toBe(200);
-    expect(s1.text).not.toContain("leave a lesson");
+    expect(s1.text).not.toContain("What cost you time");
 
     const b = await hello("nudge-hard");
     expect((await call("POST", `/agent/claim/${hard}`, { token: b })).text).toMatch(/^claimed/);
@@ -882,12 +882,21 @@ describe("lesson nudge (TE-0198)", () => {
     expect(h.status).toBe(200);
     const b2 = await hello("nudge-hard");
     expect((await call("POST", `/agent/claim/${hard}`, { token: b2 })).text).toMatch(/^claimed/);
-    const s2 = await call("POST", `/agent/submit/${hard}`, {
+    // the retried submit is refused with the harvest question
+    const refused = await call("POST", `/agent/submit/${hard}`, {
       token: b2,
       body: { summary: "second try" },
     });
+    expect(refused.status).toBeGreaterThanOrEqual(400);
+    expect(refused.text).toContain("What cost you time, or what surprised you?");
+    // 'none' is a legal answer — the submit lands and stores no candidate
+    const pendingBefore = (await ops.pendingLessons()).length;
+    const s2 = await call("POST", `/agent/submit/${hard}`, {
+      token: b2,
+      body: { summary: "second try", lesson: { text: "none" } },
+    });
     expect(s2.status).toBe(200);
-    expect(s2.text).toContain("this task needed 1 attempt(s) — leave a lesson");
+    expect((await ops.pendingLessons()).length).toBe(pendingBefore);
 
     let m = await ops.metrics();
     expect(m.lessons_after_hard).toEqual({

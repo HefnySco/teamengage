@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { DaemonCtx } from "../../daemon/server/context.js";
 import type { AgentBinding } from "../server/mcp.js";
-import type { WorkspaceOps } from "../../daemon/api/ops.js";
+import { LESSON_QUESTION, type WorkspaceOps } from "../../daemon/api/ops.js";
 import { okText, errText, errFrom, foldRecordBlock, type ToolResult } from "../format.js";
 import { opsFor, needSession, isToolResult, sessionLine, briefReply } from "./read.js";
 import { SubmitCost, ReviewFinding } from "../../core/model/item.js";
@@ -58,6 +58,47 @@ const itemFields = {
 /** TE-0177: an over-limit human-facing field warns in the reply — the action stands. */
 const warnLines = (r: { warnings?: string[] }) =>
   r.warnings?.length ? "\n" + r.warnings.map((w) => `warn: ${w}`).join("\n") : "";
+
+/** TE-0404: the lesson answer submit and review may carry — 'none' is a legal answer. */
+const lessonAnswerSchema = z.object({ text: z.string(), domain: z.string().optional() });
+
+/**
+ * TE-0404: the harvest question a hard submit or an issues verdict must
+ * answer — returns the refusal when due, else the domain to record the
+ * answer under (undefined for 'none'/absent). Domain faults refuse early,
+ * before the action runs.
+ */
+const gateLesson = async (
+  o: WorkspaceOps,
+  id: string,
+  lesson: { text: string; domain?: string } | undefined,
+  gate: boolean,
+  what: string,
+): Promise<{ refusal?: ToolResult; domain?: string }> => {
+  if (!lesson?.text?.trim() && gate) {
+    return {
+      refusal: errText(
+        "INVALID_TRANSITION",
+        `${what} ${id}: this work needed retries — answer first: ${LESSON_QUESTION} (lesson {text, domain?}; 'none' is a legal answer)`,
+      ),
+    };
+  }
+  return { domain: await o.lessonAnswerDomain(id, lesson) };
+};
+
+/** TE-0404: record an answered lesson through the same path the `lesson` tool uses. */
+const recordLessonAnswer = async (
+  o: WorkspaceOps,
+  s: Parameters<WorkspaceOps["lesson"]>[0],
+  id: string,
+  domain: string,
+  text: string,
+): Promise<string> => {
+  const r = await o.lesson(s, domain, text.trim(), id);
+  return r.merged
+    ? `lesson for #${r.domain} already there — refreshed line ${r.merged}`
+    : `lesson #${r.pending} for #${r.domain} waits in the inbox for the human`;
+};
 
 const askHuman = z.object({
   problem: z.string(),
@@ -629,7 +670,8 @@ export function registerWriteTools(
       description:
         `Hand work to the human with evidence → ${REVIEW_STATUS}. summary = a short plain line. ` +
         "finding_states answers each review finding — an unanswered `must` refuses. " +
-        "extra_touches (+reason) = ≤2 files outside Touches.",
+        "extra_touches (+reason) = ≤2 files outside Touches. lesson {text, domain?} answers " +
+        `'${LESSON_QUESTION}' — required on a retried task ('none' is legal).`,
       inputSchema: {
         id: z.string(),
         commits: z.array(z.string()).optional(),
@@ -653,24 +695,22 @@ export function registerWriteTools(
             }),
           )
           .optional(),
+        lesson: lessonAnswerSchema.optional(),
       },
     },
-    async ({ id, commits, tests, summary, notes, what, how, walkthrough, cost, provides, extra_touches, extra_touches_reason, unverified_reason, finding_states }) => {
+    async ({ id, commits, tests, summary, notes, what, how, walkthrough, cost, provides, extra_touches, extra_touches_reason, unverified_reason, finding_states, lesson }) => {
       try {
         const s = session();
         if (isToolResult(s)) return s;
         const o = ops();
         if (isToolResult(o)) return o;
+        // TE-0404: a retried task answers the harvest question first —
+        // 'none' is legal; the answer becomes a pending lesson candidate.
+        const g = await gateLesson(o, id, lesson, await o.hardItem(id), "submit");
+        if (g.refusal) return g.refusal;
         const r = await o.submit(id, s, { commits, tests, summary, notes, what, how, walkthrough, cost, provides, extra_touches, extra_touches_reason, unverified_reason, finding_states });
         const lines = [`${REVIEW_STATUS} ${id}` + warnLines(r)];
-        // TE-0198: a task that needed retries taught something — ask the
-        // agent to leave it behind. Advisory only, the submit stands.
-        const attempts = o.index.get(id)?.meta.attempts ?? 0;
-        if (attempts > 0) {
-          lines.push(
-            `this task needed ${attempts} attempt(s) — leave a lesson for the next agent: lesson {domain, text} or repo_context {repo, section, text}`,
-          );
-        }
+        if (g.domain) lines.push(await recordLessonAnswer(o, s, id, g.domain, lesson!.text));
         return okText(lines.join("\n"));
       } catch (e) {
         return errFrom(e);
@@ -682,10 +722,11 @@ export function registerWriteTools(
     REVIEW_ACTION,
     {
       description:
-        `Peer-review another session's submission — never your own (query status=${REVIEW_STATUS}). ` +
+        "Peer-review another session's submission — never your own. " +
         "verdict ok|issues + summary (STE). findings = {text, where?, must|should}; `must` " +
         "blocks resubmit. issues|needs_human needs ask_human {problem, recommendation, " +
-        "options}. answers: [{source,answer}] per inherited review_question.",
+        `options}; issues answers '${LESSON_QUESTION}' via lesson {text, domain?} ('none' ` +
+        "is legal). answers: [{source,answer}] per inherited review_question.",
       inputSchema: {
         id: z.string(),
         verdict: z.enum(["ok", "issues"]),
@@ -696,14 +737,19 @@ export function registerWriteTools(
         findings: z.array(reviewFinding).optional(),
         ask_human: askHuman.optional(),
         answers: z.array(z.object({ source: z.string(), answer: z.string() })).optional(),
+        lesson: lessonAnswerSchema.optional(),
       },
     },
-    async ({ id, verdict, summary, note, needs_human, report, findings, ask_human, answers }) => {
+    async ({ id, verdict, summary, note, needs_human, report, findings, ask_human, answers, lesson }) => {
       try {
         const s = session();
         if (isToolResult(s)) return s;
         const o = ops();
         if (isToolResult(o)) return o;
+        // TE-0404: an issues verdict answers the same harvest question —
+        // 'none' is legal; the answer becomes a pending lesson candidate.
+        const g = await gateLesson(o, id, lesson, verdict === "issues", REVIEW_ACTION);
+        if (g.refusal) return g.refusal;
         const r = await o.review(id, s, verdict, note, summary, needs_human, report, findings, ask_human, answers);
         const where =
           r.meta.status === PROGRESS_STATUS
@@ -713,10 +759,12 @@ export function registerWriteTools(
               : r.meta.status === HOLD_STATUS
                 ? ` — out of attempts, on ${HOLD_STATUS} for the human`
                 : "";
-        return okText(
+        const lines = [
           `reviewed ${id}: ${verdict}${needs_human ? " (needs the human's call — never auto-accepted)" : ""}${where}` +
             warnLines(r),
-        );
+        ];
+        if (g.domain) lines.push(await recordLessonAnswer(o, s, id, g.domain, lesson!.text));
+        return okText(lines.join("\n"));
       } catch (e) {
         return errFrom(e);
       }
@@ -728,7 +776,9 @@ export function registerWriteTools(
     {
       description:
         "Alias for review {verdict:\"issues\"} (one version): a bounce is review with verdict " +
-        "\"issues\" — use review(id, \"issues\", summary, findings, ask_human). Same send-back rules.",
+        "\"issues\" — use review(id, \"issues\", summary, findings, ask_human). Same send-back " +
+        `rules; the issues verdict answers '${LESSON_QUESTION}' via lesson {text, domain?} ` +
+        "('none' is legal).",
       inputSchema: {
         id: z.string(),
         reason: z.string(),
@@ -736,14 +786,19 @@ export function registerWriteTools(
         findings: z.array(reviewFinding).optional(),
         ask_human: askHuman,
         answers: z.array(z.object({ source: z.string(), answer: z.string() })).optional(),
+        lesson: lessonAnswerSchema.optional(),
       },
     },
-    async ({ id, reason, summary, findings, ask_human, answers }) => {
+    async ({ id, reason, summary, findings, ask_human, answers, lesson }) => {
       try {
         const s = session();
         if (isToolResult(s)) return s;
         const o = ops();
         if (isToolResult(o)) return o;
+        // TE-0404: a bounce is an issues verdict — it answers the harvest
+        // question like review does ('none' is legal).
+        const g = await gateLesson(o, id, lesson, true, "bounce");
+        if (g.refusal) return g.refusal;
         const r = await o.bounce(id, s, reason, summary, findings, ask_human, answers);
         const m = r.meta;
         const where =
@@ -752,7 +807,9 @@ export function registerWriteTools(
             : m.status === READY_STATUS
               ? `${READY_STATUS} — claim released${m.tier ? ` (tier ${m.tier})` : ""}`
               : `${m.status} — out of attempts, the human decides`;
-        return okText(`bounced ${id} → ${where} (attempt ${m.attempts ?? 0})`);
+        const lines = [`bounced ${id} → ${where} (attempt ${m.attempts ?? 0})`];
+        if (g.domain) lines.push(await recordLessonAnswer(o, s, id, g.domain, lesson!.text));
+        return okText(lines.join("\n"));
       } catch (e) {
         return errFrom(e);
       }

@@ -281,6 +281,7 @@ async function main(): Promise<number> {
           recommendation: "let the holder fix it and submit again",
           options: ["fix and resubmit", "accept anyway"],
         },
+        lesson: { text: "none" },
       });
       rec(`$ POST /agent/review/${ids[0]} verdict=issues\n${r.text}`);
       expect(r.status === 200, `review refused (HTTP ${r.status}): ${r.text}`);
@@ -293,6 +294,7 @@ async function main(): Promise<number> {
         summary: "the fake relay probe ran — now with the drain assertion the review asked for",
         tests: "e2e step asserts",
         finding_states: [{ finding: 1, state: "done", reason: "assertion added" }],
+        lesson: { text: "none" },
       });
       rec(`$ POST /agent/submit/${ids[0]} (resubmit)\n${r.text}`);
       expect(r.status === 200, `resubmit refused (HTTP ${r.status}): ${r.text}`);

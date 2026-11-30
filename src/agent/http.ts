@@ -216,6 +216,9 @@ export function agentGuideSections(base: string): Record<AgentGuideTopic, string
      dependent task.
      A field over its word limit is accepted — the reply carries a warn:
      line; a missing required field still fails.
+     A retried task (an issues verdict or a handoff behind it) answers
+     the harvest question at submit: lesson {text, domain?} — 'none' is
+     a legal answer; the rest becomes a pending lesson for the human.
      Never mark work done. You may NOT set ready/done and must never git
      push — the human decides. The human approves, answers, and accepts.
      Ask, don't guess.
@@ -230,6 +233,8 @@ export function agentGuideSections(base: string): Record<AgentGuideTopic, string
      Anything the human must decide on — needs_human, issues — also needs
      ask_human: {problem (max 40 words), recommendation (max 30 words),
      options (2–3 labels, max 4 words each)} — the human's decision card.
+     An issues verdict also answers the harvest question — lesson
+     {text, domain?}; 'none' is legal.
      "ok, but the human should decide" → set
      needs_human so the accept is never automatic. The holder pulls its
      own submission back to keep working with withdraw.
@@ -288,6 +293,8 @@ export function agentGuideSections(base: string): Record<AgentGuideTopic, string
      walkthrough required on heavy tasks; what+how+notes fold into summary
      for one release)
   You may NOT set ready/done and must never git push — the human decides.
+  A retried task also answers the harvest question — lesson
+  {text, domain?}; 'none' is legal.
   Ask, don't guess.`,
     ops: `OPS — playbooks and jobs (repeatable deploys; the daemon never runs the commands)
   A job runs the steps of a playbook in order. A cursor points at the
@@ -326,7 +333,9 @@ export function agentGuideSections(base: string): Record<AgentGuideTopic, string
   decide" (never auto-accepted). issues is the one send-back path: a holder
   live on this machine keeps the claim and fixes; a dead holder's claim goes
   to ready (branch kept); a holder on another machine keeps its claim and the
-  item stays in_review for it. After 2 issues verdicts in a row the item
+  item stays in_review for it. An issues verdict answers 'What cost you
+  time, or what surprised you?' — lesson {text, domain?}; 'none' is legal.
+  After 2 issues verdicts in a row the item
   stays in review for the human. The holder pulls its own submission back
   with withdraw <id> (claim kept). Accept/reject stay human-only.`,
     examples: `EXAMPLES

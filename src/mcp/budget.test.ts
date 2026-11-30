@@ -40,9 +40,9 @@ import { BRIEF_BUDGET } from "./format.js";
 const BUDGET = {
   // TE-0352: 31 visible tools (9 names kept as hidden one-version aliases) —
   // measured 2026-11-29: 16,069 chars (TE-0356's repeat-read words included)
-  tools_list: 16873,
+  tools_list: 17863, // TE-0404: the lesson field on submit/review/bounce — measured 17,012
   tools_list_core: 4324, // TE-0353: the default (no-profile) tools/list payload — measured 4,118
-  tool_descriptions: 4899, // descriptions total, chars — measured 4,665
+  tool_descriptions: 5361, // descriptions total, chars — measured 5,106 (TE-0404's lesson field lines)
   instructions: 1086, // MCP_INSTRUCTIONS, chars — measured 1,034
   hello: 826, // TE-0351: fixture hello reply for role coder, chars — measured 787 at clean HEAD; TE-0346's in-flight held-count line drops it to ~511
   brief: 1988, // fixture brief of FA-0003 (in_review task), chars — measured 1,893
@@ -454,6 +454,8 @@ describe("write-tool replies (TE-0317)", () => {
       reason: "budget probe",
       summary: "budget review issues",
       ask_human: { problem: "budget problem", recommendation: "budget fix", options: ["a", "b"] },
+      // TE-0404: an issues verdict answers the harvest question — 'none' is legal
+      lesson: { text: "none" },
     });
     // TE-0350: start does hello + claim + brief in one reply — FA-0091 is
     // released right after so the claim probe below still measures a claim

@@ -127,6 +127,7 @@ import {
 import {
   appendLesson,
   appendLessonCorrection,
+  lessonCandidateCounts,
   lessonKey,
   liveLessons,
   pendingLesson,
@@ -467,6 +468,18 @@ const decisionProvenance = (d: DecisionDoc): string => {
   return parts.length ? ` (${parts.join(", ")})` : "";
 };
 
+/**
+ * TE-0404: the one-line harvest question — the submit/review tool
+ * descriptions and their refusal texts all quote it.
+ */
+export const LESSON_QUESTION = "What cost you time, or what surprised you?";
+
+/** The lesson answer a submit or a review may carry — 'none' records nothing. */
+export interface LessonAnswer {
+  text: string;
+  domain?: string;
+}
+
 export class WorkspaceOps {
   /** the process clock — sweeps, gates and record stamps read it (TE-0310); defaults to the store's */
   private clock: Clock;
@@ -753,6 +766,52 @@ export class WorkspaceOps {
   }
 
   // ---- shared lessons per domain (GL-0322) ----------------------------------
+
+  /**
+   * TE-0404: "hard" work — the item needed a retry: an issues verdict, a
+   * bounce or a handoff in its history, or a submission before this one
+   * (the same signals deriveLessonNudges counts; a dead-claim takeover
+   * alone does not qualify). The submit and review tools ask the lesson
+   * question on these (`LESSON_QUESTION`).
+   */
+  async hardItem(id: string): Promise<boolean> {
+    const it = this.index.get(id);
+    if (!it) return false;
+    const { readAllEvents } = await import("../../core/events/log.js");
+    const r = await readAllEvents(join(this.wsr.ws.plansDir, "events"));
+    return r.events.some(
+      (e) =>
+        e.item === it.meta.id &&
+        (e.action === "submit" ||
+          e.action === "handoff" ||
+          e.action === "bounce" ||
+          (e.action === REVIEW_ACTION && (e.note ?? "").startsWith("issues"))),
+    );
+  }
+
+  /**
+   * TE-0404: resolve the lesson answer's domain before the action runs —
+   * 'none' (or an empty answer) gives undefined and records nothing; the
+   * default is the item's first domain; an unknown or unresolvable domain
+   * refuses early, so a bad answer never surfaces after the work landed.
+   */
+  async lessonAnswerDomain(
+    id: string,
+    lesson: LessonAnswer | undefined,
+  ): Promise<string | undefined> {
+    const text = lesson?.text?.trim();
+    if (!text || text.toLowerCase() === "none") return undefined;
+    const d = normalizeDomain(lesson?.domain ?? this.item(id).meta.domains[0] ?? "");
+    if (!d) {
+      throw new ValidationError(`lesson needs a domain — ${id} has none to default to`);
+    }
+    if (!(await this.knownDomains()).has(d)) {
+      throw new InvalidTransitionError(
+        `lesson: unknown domain '${d}' — define it first (domains page or a domains: tag on an item)`,
+      );
+    }
+    return d;
+  }
 
   /** Domains a lesson may name: the vocabulary plus every name items use. */
   private async knownDomains(): Promise<Set<string>> {
@@ -3446,6 +3505,9 @@ export class WorkspaceOps {
     const r = await readAllEvents(join(this.wsr.ws.plansDir, "events"));
     const stats = deriveMetrics(r.events, this.wsr.ws.config.agent_models);
     const lessons_after_hard = deriveLessonNudges(r.events);
+    // TE-0404: the candidate lifecycle — every recorded lesson, how many
+    // the human accepted, how many dropped
+    const lessons = await lessonCandidateCounts(this.wsr.ws.plansDir);
     // TE-0358: the protocol's own bill — calls, chars and ≈tokens per item,
     // rolled up by session role and agent kind
     const protocol = deriveProtocol(r.events, this.wsr.ws.config.agent_kinds);
@@ -3480,6 +3542,7 @@ export class WorkspaceOps {
         ),
         parts,
         lessons_after_hard,
+        lessons,
         warnings: r.warnings,
       };
     }
@@ -3558,6 +3621,7 @@ export class WorkspaceOps {
       }),
       protocol: protocolJson(),
       lessons_after_hard,
+      lessons,
       warnings: r.warnings,
     };
   }

@@ -118,7 +118,10 @@ short lines, 40 and 60 words, no code names) plus an optional `walkthrough`
 (the agent layer, no limit). `review` takes `summary` and —
 when the human must decide — `ask_human`: `problem`, `recommendation` and
 `options` for the decision card. The detail stays in `note`, `report` and
-`findings`.
+`findings`. Both also take an optional `lesson {text, domain?}` — the
+harvest question a retried submit and an `issues` verdict must answer
+('none' is legal); a real answer waits in the inbox as a pending lesson
+the human accepts or drops.
 
 A wrong record is corrected with `supersede` — never rewritten. The call
 takes `{line, correct, reason}` and an optional `stream`: the record

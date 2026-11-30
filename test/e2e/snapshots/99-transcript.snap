@@ -65,7 +65,6 @@ reviewed FA-0010: issues — sent back to the holder, claim kept
 $ POST /agent/submit/FA-0010 (resubmit)
 in_review FA-0010
 warn: no commits listed — name the commit(s) the work made
-this task needed 1 attempt(s) — leave a lesson for the next agent: lesson {domain, text} or repo_context {repo, section, text}
 
 $ POST /agent/review/FA-0010 verdict=ok
 reviewed FA-0010: ok

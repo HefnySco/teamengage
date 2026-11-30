@@ -97,6 +97,7 @@ interface ProtocolSection {
 interface MetricsResponse {
   totals: Rollup;
   lessons_after_hard?: { hard_submits: number; lessons_left: number };
+  lessons?: { harvested: number; accepted: number; dropped: number };
   agents?: Group[];
   tiers?: Group[];
   models?: Group[];
@@ -243,6 +244,12 @@ export async function metricsCmd(args: string[], home?: string): Promise<number>
     // TE-0198: submits after a failed attempt that left a lesson behind
     process.stdout.write(
       `lessons after hard tasks: ${data.lessons_after_hard.lessons_left} of ${data.lessons_after_hard.hard_submits}\n`,
+    );
+  }
+  if (data.lessons) {
+    // TE-0404: the harvest pipeline — candidates recorded, human's calls
+    process.stdout.write(
+      `lesson candidates: ${data.lessons.harvested} harvested, ${data.lessons.accepted} accepted, ${data.lessons.dropped} dropped\n`,
     );
   }
   process.stdout.write("\n");

@@ -1158,6 +1158,7 @@ describe("start — hello, claim and brief in one reply (TE-0350)", () => {
             recommendation: "fix and resubmit",
             options: ["send it back", "I will check"],
           },
+          lesson: { text: "none" },
         },
       });
       expect(text(rw as never)).toContain("sent back");
@@ -1358,10 +1359,12 @@ describe("merged twin calls — old names alias, new forms give the same change 
       expect(wd).toContain(aliasNoteLine("withdraw"));
       expect(store().idx.get("WS-0120")!.meta.status).toBe("in_progress");
 
-      // bounce: a second session sends the next submission back
-      await tool(holder, "submit", { id: "WS-0120", ...SUBMIT });
+      // bounce: a second session sends the next submission back — the
+      // resubmit is a retried task, so it answers the lesson question too
+      await tool(holder, "submit", { id: "WS-0120", ...SUBMIT, lesson: { text: "none" } });
       const bo = await tool(other, "bounce", {
         id: "WS-0120", reason: "tests are red", summary: "broken work", ask_human: AH,
+        lesson: { text: "none" },
       });
       expect(bo).toContain("bounced WS-0120");
       expect(bo).toContain(aliasNoteLine("bounce"));
@@ -1424,10 +1427,11 @@ describe("merged twin calls — old names alias, new forms give the same change 
       expect(store().idx.get("WS-0124")!.claim!.holder).toMatch(/^mg-hold@/);
 
       // review verdict issues = bounce — sent back to the holder
-      await tool(holder, "submit", { id: "WS-0124", ...SUBMIT });
+      await tool(holder, "submit", { id: "WS-0124", ...SUBMIT, lesson: { text: "none" } });
       const rv = await tool(other, "review", {
         id: "WS-0124", verdict: "issues", summary: "broken work",
         findings: [{ text: "fix it", severity: "must" }], ask_human: AH,
+        lesson: { text: "none" },
       });
       expect(rv).toContain("reviewed WS-0124: issues");
       expect(rv).toContain("sent back");

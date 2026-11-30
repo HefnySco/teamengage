@@ -107,8 +107,10 @@ curl -s -X POST $B/submit/GL-0019 -H "$H" -d '{
 - Every cited commit must exist where you claim it is — `git cat-file -e
   <sha>` in each repo. You never push: a reviewer on another machine
   needs a patch path (`git format-patch`/`git bundle`) in `notes`.
-- Needed retries (an `issues` verdict or a handoff)? The reply asks for
-  a lesson — write it while it is fresh (MORE.md).
+- Needed retries (an `issues` verdict or a handoff)? Submit must answer
+  the harvest question first: `lesson {"text": "…", "domain": "…"}` —
+  what cost you time, or what surprised you. `"none"` is a legal
+  answer; a real one waits for the human as a pending lesson (MORE.md).
 
 Then tell the human it is in review. An acceptance item you could not
 verify → say so in `notes` (and why); never claim it passed.
