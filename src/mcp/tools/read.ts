@@ -26,6 +26,7 @@ import { historyLine } from "../../core/index/history.js";
 import { agentGuideSections } from "../../agent/http.js";
 import { readDaemonInfo } from "../../daemon/server/server.js";
 import { relationContextLines, contextEnvFor } from "../../core/pack/context.js";
+import { recordView, streamOfSection } from "../../core/files/records.js";
 import { PACK } from "../../core/model/item.js";
 import {
   DRAFT_STATUS,
@@ -317,7 +318,11 @@ export async function briefReply(
   }
   if (it.meta.authored_tier) tierLines.push(`authored by a ${it.meta.authored_tier}-tier session${it.meta.vetted_by ? ` · vetted by ${it.meta.vetted_by}` : " · not vetted yet"}`);
   push("tier", tierLines);
-  const handoff = sec(HANDOFF_HEADING);
+  // the handoff block is a record stream — the readable view shows who
+  // wrote each record and never a raw trailer (TE-0387)
+  const handoffRaw = sec(HANDOFF_HEADING);
+  const handoffStream = streamOfSection(HANDOFF_HEADING);
+  const handoff = handoffStream ? recordView(handoffStream.id, handoffRaw, it.meta.id) : handoffRaw;
   if (handoff)
     push(HANDOFF_SECTION, [
       `handoff notes:\n${foldRecordBlock(handoff, HANDOFF_SECTION, it.meta.id).join("\n")}`,
@@ -438,12 +443,14 @@ export async function briefReply(
   blocks.push({
     name: "decisions",
     count: b.decisions.length,
-    lines: b.decisions.map((d) => `decision ${d.meta.id}: ${d.meta.title}`),
+    lines: b.decisions.map((d) => `decision ${d.meta.id}: ${d.meta.title}${d.provenance ?? ""}`),
   });
   blocks.push({
     name: "domain_decisions",
     count: (b.domain_decisions ?? []).length,
-    lines: (b.domain_decisions ?? []).map((d) => `domain decision ${d.id}: ${d.title}`),
+    lines: (b.domain_decisions ?? []).map(
+      (d) => `domain decision ${d.id}: ${d.title}${d.provenance ?? ""}`,
+    ),
   });
   // TE-0197: open bugs and past work on this item's paths — 5 lines
   // each in the default brief, the full lists behind more=bugs/history

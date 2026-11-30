@@ -184,7 +184,77 @@ describe("decisions — the file record", () => {
   });
 });
 
+describe("continuation writes — the two-write review shape", () => {
+  it("a `  findings:` write is never stamped — it belongs to the verdict record above", () => {
+    const d = doc();
+    const ctx = { node: "GL-0001", at: NOW, actor: desk };
+    // the real machine.ts shape: one verdict write, then the findings block
+    appendRecord(
+      d,
+      "review",
+      `- ${NOW} claude@lap#bb02 issues — needs your call — the summary`,
+      ctx,
+    );
+    appendRecord(d, "review", `  findings:\n  1. [must] fix it (file.ts)\n`, ctx);
+    const body = d.sections[0].body;
+    expect(body).not.toContain("findings: <!--");
+    const recs = readRecords("review", body, "GL-0001");
+    expect(recs).toHaveLength(1);
+    expect(recs[0].body).toContain("findings:");
+    expect(recs[0].body).not.toContain("te:rec");
+    expect(recs[0].fields.verdict).toBe("issues");
+    const view = recordView("review", body, "GL-0001");
+    expect(view).not.toContain("<!--");
+    expect(view).toContain("findings:");
+    expect(view).toContain("of GL-0001");
+  });
+
+  it("a stored stray trailer on a continuation line never reaches the view", () => {
+    // a write stamped before the record-start rule left a trailer inside
+    // the record body — the read path strips it like the record's own
+    const stored =
+      `- ${NOW} claude@lap#bb02 issues — the summary <!-- te:rec ${NOW} claude@lap#bb02 lap item:GL-0001 -->\n` +
+      `  findings: <!-- te:rec ${NOW} claude@lap#bb02 lap item:GL-0001 -->\n` +
+      `  1. [must] fix it\n`;
+    const recs = readRecords("review", stored, "GL-0001");
+    expect(recs[0].body).not.toContain("te:rec");
+    const view = recordView("review", stored, "GL-0001");
+    expect(view).not.toContain("<!--");
+    expect(view).toContain("findings:");
+  });
+
+  it("a write packing several records stamps each record-start line", () => {
+    const d = doc();
+    appendRecord(
+      d,
+      "evidence",
+      `- commit repo@abc1234 the change\n- provides: a helper\n- tests: all green`,
+      { node: "GL-0001", at: NOW, actor: desk },
+    );
+    const recs = readRecords("evidence", d.sections[0].body, "GL-0001");
+    expect(recs).toHaveLength(3);
+    for (const r of recs) {
+      expect(r.actor).toEqual(desk);
+      expect(r.basis).toEqual({ kind: "item", ref: "GL-0001" });
+    }
+    // a run sharing one provenance shows the suffix once — a bare line
+    // reads as "same as above"
+    const view = recordView("evidence", d.sections[0].body, "GL-0001");
+    expect(view.match(/\(by /g)).toHaveLength(1);
+  });
+});
+
 describe("recordView — the readable form", () => {
+  it("shows the machine a bare-session line does not spell", () => {
+    const view = recordView(
+      "log",
+      `- ${NOW} human reset dispatch state <!-- te:rec ${NOW} human desk item:GL-0001 -->\n`,
+    );
+    expect(view).toContain("on desk");
+    expect(view).toContain("of GL-0001");
+    expect(view).not.toContain("<!--");
+  });
+
   it("shows the basis a stored line does not, and never the trailer", () => {
     const d = doc();
     appendRecord(d, "evidence", `- commit repo@abc1234 the change`, {

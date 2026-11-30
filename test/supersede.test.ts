@@ -326,3 +326,32 @@ describe("supersede — the declared streams", () => {
     ).rejects.toThrow(/no decision/);
   });
 });
+
+describe("brief shows a record's actor and basis (TE-0387)", () => {
+  it("a lesson line gains the machine and basis its text does not spell", async () => {
+    await appendLesson(
+      plans,
+      "teamengage",
+      "human",
+      "write the assertion before the fix",
+      "2026-11-04T00:00:00Z",
+      { machine: "test", basis: { kind: "item", ref: "WS-0005" } },
+    );
+    const live = await liveLessons(plans, "teamengage");
+    const line = live.find((l) => l.includes("write the assertion before the fix"))!;
+    // the line already shows <date> <session>; the trailer adds the rest
+    expect(line).toContain("on test");
+    expect(line).toContain("of WS-0005");
+    expect(line).not.toContain("<!--");
+  });
+
+  it("a brief decision line carries its provenance on the item and the domain lists", async () => {
+    const b = await ops.brief("WS-0004");
+    const d = b.decisions.find((x) => x.meta.id === "D-0400")!;
+    expect(d.provenance).toContain("by human@test");
+    expect(d.provenance).toContain("of WS-0004");
+    const b5 = await ops.brief("WS-0005");
+    const dd = b5.domain_decisions.find((x) => x.id === "D-0400")!;
+    expect(dd.provenance).toContain("of WS-0004");
+  });
+});

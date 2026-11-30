@@ -2539,7 +2539,12 @@ function decisionFile(
   const options = q?.options ?? (prev?.options as string[] | undefined);
   const done = processed ?? (prev?.processed as string | undefined);
   // a decision is a frontmatter record (TE-0387 / K4): actor, machine and
-  // basis (its item) store in the meta keys, never a trailer
+  // basis (its item) store in the meta keys, never a trailer. Its stream
+  // is file-per-key (`decisions/{id}.md`): a write re-renders the whole
+  // document (the kept id + created, version +1 — an upsert, not an
+  // append), so it cannot share appendRecord/appendRecordFile; its codec
+  // is provenanceFields on write and recordOfDecision on read — the same
+  // Record shape, the same provenance fields.
   const meta = {
     id,
     title,

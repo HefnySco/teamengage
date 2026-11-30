@@ -6,6 +6,7 @@ import {
   correctionsMark,
   liveBody,
   liveRecords,
+  provenanceParts,
   readRecords,
   stripTrailer,
   trailerOf,
@@ -53,12 +54,20 @@ export async function lessonRecords(plansDir: string, domain: string): Promise<K
  * A domain's live lesson lines for brief (TE-0388 / K4): every stored
  * record except a matched correction, each superseded lesson showing its
  * corrected value and a ` (N corrections)` mark. `<date> <session> —
- * <text>` shape, missing file → [].
+ * <text>` shape, missing file → []. The line already shows the date and
+ * the session; the trailer's machine and basis add a ` (on <machine>,
+ * of <ref>)` suffix when they say more (TE-0387 — brief shows a record's
+ * actor and basis).
  */
 export async function liveLessons(plansDir: string, domain: string): Promise<string[]> {
-  return liveRecords("lesson", await storedLessons(plansDir, domain)).map(
-    (r) => liveBody(r).replace(/^-\s+/, "") + correctionsMark(r),
-  );
+  return liveRecords("lesson", await storedLessons(plansDir, domain)).map((r) => {
+    const prov = provenanceParts(r, true);
+    return (
+      liveBody(r).replace(/^-\s+/, "") +
+      (prov.length ? ` (${prov.join(", ")})` : "") +
+      correctionsMark(r)
+    );
+  });
 }
 
 /** The raw text of a domain's lessons file — "" when missing. */

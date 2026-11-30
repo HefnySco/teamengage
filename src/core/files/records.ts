@@ -304,9 +304,12 @@ export interface RecordCtx {
 /**
  * The one kernel append for section-stream records (SC-19): a log line, a
  * review verdict, an evidence line or a handoff block lands in its
- * declared `## ` section with a `te:rec` trailer on its first line. The
- * stored text keeps the caller's layout; provenance already in the text
- * (the `- <at> <actor>` prefix) is kept, the ctx fills the rest.
+ * declared `## ` section with a `te:rec` trailer on each record-start
+ * line (`- ` or `### `). The stored text keeps the caller's layout;
+ * provenance already in the text (the `- <at> <actor>` prefix) is kept,
+ * the ctx fills the rest. A write that opens with a continuation line
+ * (a review's `  findings:` block) is part of the record above it and is
+ * stamped nowhere.
  */
 export function appendRecord(
   doc: DocLike,
@@ -317,25 +320,33 @@ export function appendRecord(
   const spec = streamSpec(streamId);
   const heading = spec?.storage?.kind === "section" ? spec.storage.section! : streamId;
   const lines = storedText.split("\n");
-  const t = trailerOf(lines[0]);
-  // stamp only real provenance — a caller with no ctx writes the line as
-  // it is, and the read path still loads it with basis unknown (SC-18);
-  // a fabricated `- - - -` trailer would only be noise
-  const hasProv =
-    t !== undefined ||
-    ctx.at !== undefined ||
-    ctx.actor !== undefined ||
-    ctx.basis !== undefined ||
-    ctx.node !== undefined;
-  if (hasProv) {
-    const p = { ...prefixOf(stripTrailer(lines[0])), ...t };
+  // stamp every record the write starts — a write that packs several
+  // records (a submit's evidence lines) marks each; a continuation write
+  // (a review's `  findings:` or `  answered:` block) carries no record
+  // start and is never stamped — its lines belong to the record above and
+  // a trailer there would sit inside that record's body where the read
+  // path could only show it raw
+  for (const [i, line] of lines.entries()) {
+    if (!recordStart(line)) continue;
+    const t = trailerOf(line);
+    // stamp only real provenance — a caller with no ctx writes the line as
+    // it is, and the read path still loads it with basis unknown (SC-18);
+    // a fabricated `- - - -` trailer would only be noise
+    const hasProv =
+      t !== undefined ||
+      ctx.at !== undefined ||
+      ctx.actor !== undefined ||
+      ctx.basis !== undefined ||
+      ctx.node !== undefined;
+    if (!hasProv) continue;
+    const p = { ...prefixOf(stripTrailer(line)), ...t };
     const at = ctx.at ?? p.at ?? "unknown";
     const session = ctx.actor?.session ?? p.session ?? "unknown";
     const machine = ctx.actor?.machine ?? p.machine ?? sessionMachine(session) ?? "unknown";
     const basis: RecordBasis =
       ctx.basis ?? p.basis ?? (ctx.node ? { kind: "item", ref: ctx.node } : { kind: "unknown" });
-    lines[0] =
-      stripTrailer(lines[0]).trimEnd() +
+    lines[i] =
+      stripTrailer(line).trimEnd() +
       recordTrailer({ at, actor: { session, machine }, basis });
   }
   appendSectionText(doc, heading, lines.join("\n"));
@@ -436,7 +447,10 @@ export function readRecords(streamId: string, text: string, node?: string): Kern
     const t = trailerOf(block[0]);
     const first = stripTrailer(block[0]);
     const p = { ...prefixOf(first), ...t };
-    const body = [first, ...block.slice(1)].join("\n").trimEnd();
+    // trailers are stripped on every line, not only the record's first —
+    // a stray trailer on a continuation line (a write stamped before the
+    // record-start rule) never reaches the record's body or the views
+    const body = [first, ...block.slice(1).map((l) => stripTrailer(l))].join("\n").trimEnd();
     if (!body) continue;
     const session = p.session ?? "unknown";
     const fields: { [k: string]: unknown } = {};
@@ -492,26 +506,53 @@ export function sectionRecords(sections: Section[], node?: string): KernelRecord
 }
 
 /**
+ * The `by …` / `on …` / `of …` fragments a record's stored provenance
+ * adds beyond what its own line shows (SC-20). `showsActor` says the
+ * line already names its writer (a `- <iso> <who>` or
+ * `### <iso> <who>` prefix): then a machine the session id does not
+ * spell still adds `on <machine>`, and a known basis adds `of <ref>`.
+ */
+export function provenanceParts(rec: KernelRecord, showsActor: boolean): string[] {
+  const parts: string[] = [];
+  if (rec.actor.session !== "unknown") {
+    if (!showsActor) {
+      parts.push(
+        `by ${rec.actor.session}${rec.actor.machine !== "unknown" && !rec.actor.session.includes("@") ? `@${rec.actor.machine}` : ""}`,
+      );
+    } else if (rec.actor.machine !== "unknown" && !rec.actor.session.includes("@")) {
+      parts.push(`on ${rec.actor.machine}`);
+    }
+  }
+  if (rec.basis.kind !== "unknown" && rec.basis.ref) {
+    parts.push(`of ${rec.basis.ref}`);
+  }
+  return parts;
+}
+
+/**
  * A stored stream's readable form for brief (SC-20): each record's own
  * text — the trailer never shown — plus a ` (by <session> … of <ref>)`
- * suffix when the stored provenance says more than the line does.
+ * suffix when the stored provenance says more than the line does. A run
+ * of records sharing one provenance (a single multi-record write) shows
+ * the suffix on the first — a bare line reads as "same as above".
  */
 export function recordView(streamId: string, text: string, node?: string): string {
   const out: string[] = [];
+  let prevProv: string | undefined;
   for (const rec of liveRecords(streamId, text, node)) {
-    const parts: string[] = [];
     const body = liveBody(rec);
     // a `- <iso> <who>` / `### <iso> <who>` line already shows its actor
     const showsActor = /^-?\s*#{0,3}\s*\d{4}-\d{2}-\d{2}/.test(body);
-    if (rec.actor.session !== "unknown" && !showsActor) {
-      parts.push(`by ${rec.actor.session}${rec.actor.machine !== "unknown" && !rec.actor.session.includes("@") ? `@${rec.actor.machine}` : ""}`);
-    }
-    if (rec.basis.kind !== "unknown" && rec.basis.ref) {
-      parts.push(`of ${rec.basis.ref}`);
-    }
-    if (typeof rec.fields.corrections === "number" && rec.fields.corrections > 0) {
-      parts.push(`${rec.fields.corrections} correction${rec.fields.corrections === 1 ? "" : "s"}`);
-    }
+    const prov = provenanceParts(rec, showsActor);
+    const corr =
+      typeof rec.fields.corrections === "number" && rec.fields.corrections > 0
+        ? `${rec.fields.corrections} correction${rec.fields.corrections === 1 ? "" : "s"}`
+        : undefined;
+    const key = `${rec.actor.session}|${rec.actor.machine}|${rec.basis.kind}:${rec.basis.ref ?? ""}`;
+    const sameProv = key === prevProv;
+    prevProv = key;
+    const parts = sameProv ? [] : prov;
+    if (corr !== undefined) parts.push(corr);
     const suffix = parts.length ? ` (${parts.join(", ")})` : "";
     const lines = body.split("\n");
     lines[0] += suffix;

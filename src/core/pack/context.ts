@@ -25,6 +25,22 @@ import type { ContextSurface, PackRelation } from "./schema.js";
  * validateRegistry refuses a show entry resolving to none of these.
  */
 
+/**
+ * parseItemRef that never throws: a relation edge's `to` is a node id in
+ * the target's pack, and a pack may name its nodes freely (an apps-pack
+ * guideline is `fit-pack-rule`, not `GD-0001`). A ref the ITEM_REF shape
+ * cannot read is the bare id of a local node — `ws:xx` stays a foreign
+ * ref.
+ */
+const nodeRef = (ref: string): { workspace?: string; id: string } => {
+  try {
+    return parseItemRef(ref);
+  } catch {
+    const i = ref.indexOf(":");
+    return i === -1 ? { id: ref } : { workspace: ref.slice(0, i), id: ref.slice(i + 1) };
+  }
+};
+
 /** What the projection needs that the item's own pack does not carry. */
 export interface ContextEnv {
   /** the workspace's loaded packs (loadWorkspacePacks result) */
@@ -167,7 +183,7 @@ function contextEdges(
     if (typeof ref !== "string") continue;
     const obj = edgeObject(e);
     let id = ref;
-    const parsed = parseItemRef(ref);
+    const parsed = nodeRef(ref);
     if (parsed.workspace !== undefined) {
       // a foreign-workspace ref — no local node to read fields from
       out.push({ obj, edgeKey: ref, targets: [{ id: ref }] });
@@ -210,7 +226,7 @@ function incomingEdges(
       } else {
         const ref = edgeRef(e);
         if (typeof ref !== "string") continue;
-        const parsed = parseItemRef(ref);
+        const parsed = nodeRef(ref);
         if (parsed.workspace === undefined && parsed.id === targetId) {
           out.push({ src: s, obj: edgeObject(e), edgeKey: ref });
         }

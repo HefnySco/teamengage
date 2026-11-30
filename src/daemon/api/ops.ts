@@ -142,6 +142,8 @@ import {
   appendCorrectionToDoc,
   correctionBody,
   liveDecisionTitle,
+  provenanceParts,
+  recordOfDecision,
   recordTrailer,
   recordView,
   streamSpec,
@@ -156,7 +158,7 @@ import { envFindings, loadEnvs } from "../../core/ops/env.js";
 import { transFindings } from "../../core/ops/trans.js";
 import { probeHistory, probeStats } from "../../core/ops/probe.js";
 import type { AskHuman, Question } from "../../core/model/item.js";
-import { DecisionMeta } from "../../core/model/decision.js";
+import { DecisionMeta, type DecisionDoc } from "../../core/model/decision.js";
 import { renumber as doRenumber } from "../../core/address/renumber.js";
 import {
   plannedPaths,
@@ -454,6 +456,16 @@ const titleKey = (title: string): string =>
     .replace(/^\s*task-\d+[\s\-—–:]*/, "")
     .replace(/^\s*bug\s*:/, "")
     .replace(/[\s\p{P}\p{S}]+/gu, "");
+
+/**
+ * A decision's ` (by <session>@<machine>, of <item>)` for brief — the
+ * record's provenance the title line does not show (TE-0387 — a brief
+ * decision line names its writer and its item like every other stream).
+ */
+const decisionProvenance = (d: DecisionDoc): string => {
+  const parts = provenanceParts(recordOfDecision(d), false);
+  return parts.length ? ` (${parts.join(", ")})` : "";
+};
 
 export class WorkspaceOps {
   /** the process clock — sweeps, gates and record stamps read it (TE-0310); defaults to the store's */
@@ -1054,7 +1066,11 @@ export class WorkspaceOps {
       })
       // brief shows the live value: a corrected decision renders its
       // corrected title (TE-0388) — the stored meta stays untouched
-      .map((d) => ({ ...d, meta: { ...d.meta, title: liveDecisionTitle(d) } }));
+      .map((d) => ({
+        ...d,
+        meta: { ...d.meta, title: liveDecisionTitle(d) },
+        provenance: decisionProvenance(d),
+      }));
     const targets = it.meta.targets.map((t) => {
       const parsed = parseTargetRef(t);
       const res = this.wsr.ws.resources.get(parsed.resource);
@@ -1185,7 +1201,11 @@ export class WorkspaceOps {
           return false;
         }
       })
-      .map((d) => ({ id: d.meta.id, title: liveDecisionTitle(d) }));
+      .map((d) => ({
+        id: d.meta.id,
+        title: liveDecisionTitle(d),
+        provenance: decisionProvenance(d),
+      }));
     const myTouches = await this.touchesOf(it);
     const histAll: HistoryRow[] = [];
     // TE-0197: open bugs on the same paths — a coder must see them before it
