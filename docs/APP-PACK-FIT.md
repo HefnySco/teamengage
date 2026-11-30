@@ -19,6 +19,7 @@ by reading, never rebuilt.
 | apps | `keys: [id, repo, aliases]` on app | K-b | key-resolved refs — declared key fields identify a node for string resolution |
 | apps | `applies_to` instance field `paths` | K-b | path scope — the edge applies where a resolved Touches path intersects the glob |
 | apps | `check` / `review_question` on guideline | K-f | inherited checks — `inherits` projects the named fields onto in-scope nodes (`te verify` runs the check, review answers the question); `waives` declares `exempts` (landed TE-0396) |
+| apps | `repo_dir` flag on a `show` field | K-c | the field's value names a workspace repo — the context line renders the machine-local checkout dir beside it (`path=<dir>`); declared on the teamengage pack's touches show vocabulary (`repo`), landed TE-0414 |
 | apps | `governed_by` `writes: {at: in_progress, from_inherits: applies_to}` | K-f | kernel-written edge set at a phase entry — a relation's `writes` emits one edge object per `from_inherits`-projected source when a `write_claim` transition lands on `at`; each `pin` instance field copies its named pack field off the target — the claim pins the guideline `version` (landed TE-0397) |
 | pmo | `files:`/`keys:` on asset, site, guideline | K-e / K-b | same as the apps rows |
 | pmo | `deployed_at` observed instance fields `{rag, kpi}` | K-a | observed instance fields — `{value, observed_at, source}` on an edge, freshness derived off the Clock |

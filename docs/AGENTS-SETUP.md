@@ -156,10 +156,11 @@ the web item page beside the status.
 ## Module locations (App documents)
 
 A task's Touches names Apps, and the `touches` lines in `brief` and `claim`
-show each App's repo, build command and `installed_on` machines with their
-install paths. The full record is the App document `apps/<id>.app.md`
-(repo, build, run, cwd, args, aliases) plus the machine's own
-`machines/<id>.machine.md` entry.
+show each App's repo with its machine-local checkout dir (`path=`), build
+command, declared `version=` when the record holds one, and `installed_on`
+machines with their install paths. The full record is the App document
+`apps/<id>.app.md` (repo, build, run, cwd, args, aliases) plus the machine's
+own `machines/<id>.machine.md` entry.
 
 ## Multiple machines
 

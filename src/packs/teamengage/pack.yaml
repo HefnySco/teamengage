@@ -183,8 +183,10 @@ relations:
   # TE-0329 (App layer): the task-to-App resolution — a `**Touches:**`
   # prefix names the App the work lands in; 'droneengage_mavlink: src/**'
   # resolves on the part before ':' against the App's keys (K-b). The
-  # context (K-c) prints the App's repo, build and its installed_on edges
-  # (machine + path + observed version) in brief and claim. A `packs:`
+  # context (K-c) prints the App's repo (with the machine-local checkout
+  # dir the repo_dir field resolves — TE-0414), build, its declared
+  # version and its installed_on edges (machine + path + observed
+  # version) in brief and claim. A `packs:`
   # list that does not name `apps` or `ops` keeps the matching `to`/`show`
   # entries dormant — loadWorkspacePacks still type-checks them against
   # the resolvable pack files — and the no-`packs:` default keeps the
@@ -194,7 +196,7 @@ relations:
     to: [apps:app]
     effect: none
     resolve: {extract: {before: ':'}}
-    context: {show: [repo, build, installed_on], on: [brief, claim]}
+    context: {show: [repo, build, version, installed_on], on: [brief, claim]}
   # TE-0396 (App layer / K-f): the human's exemption — a plan names the
   # standing rule its parts are exempt from; `exempts` names the
   # inherits relation the edge waives. The exempted part keeps the
@@ -422,7 +424,7 @@ fields:
   # App-context vocabulary (K-c): `show` entries on the touches relation
   # name these — each renders the resolved App node's stored value; items
   # never store them
-  repo:             {kind: string, optional: true}
+  repo:             {kind: string, optional: true, repo_dir: true}
   build:            {kind: string, optional: true}
 fields_passthrough: true
 

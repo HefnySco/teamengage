@@ -325,6 +325,67 @@ describe("relation context projection (TE-0328 / K-c)", () => {
     );
   });
 
+  it("a repo_dir field renders the machine-local checkout dir beside the repo name (TE-0414)", () => {
+    const { env } = makeEnv();
+    const p = loadPackFrom(
+      PACK_YAML.replace(
+        "context: {show: [title, path, served_by], on: [brief, claim]}",
+        "context: {show: [title, repo], on: [brief, claim]}",
+      ).replace(
+        "path: {kind: string, optional: true}",
+        "path: {kind: string, optional: true}\n  repo: {kind: string, optional: true, repo_dir: true}",
+      ),
+    );
+    env.packs.set("alpha", p);
+    env.repoDirs = new Map([["myrepo", "/opt/checkout"]]);
+    const a = node({ id: "AL-0001", type: "thing", title: "src", status: "open", touches: ["TH-0001", "TH-0002", "TH-0003"] });
+    const t1 = node({ id: "TH-0001", type: "thing", title: "first", status: "active", repo: "myrepo" });
+    // a name the repo dirs do not know keeps the bare value
+    const t2 = node({ id: "TH-0002", type: "thing", title: "second", status: "active", repo: "ghost" });
+    // no repo stored — the entry prints nothing
+    const t3 = node({ id: "TH-0003", type: "thing", title: "third", status: "active" });
+    const index = items(a, t1, t2, t3);
+
+    expect(relationContextLines(env, index, a, "claim")).toEqual([
+      'touches TH-0001 title="first" repo="myrepo" path="/opt/checkout"',
+      'touches TH-0002 title="second" repo="ghost"',
+      'touches TH-0003 title="third"',
+    ]);
+  });
+
+  it("an observed `?` drops when the node carries the same-named field — the value shows once (TE-0414)", () => {
+    const { env } = makeEnv();
+    const p = loadPackFrom(
+      PACK_YAML.replace(
+        "context: {show: [title, path, served_by], on: [brief, claim]}",
+        "context: {show: [title, ver, served_by], on: [brief]}",
+      ).replace(
+        "path: {kind: string, optional: true}",
+        "path: {kind: string, optional: true}\n  ver: {kind: string, optional: true}",
+      ),
+    );
+    env.packs.set("alpha", p);
+    const a = node({ id: "AL-0001", type: "thing", title: "src", status: "open", touches: ["TH-0001", "TH-0002"] });
+    // TH-0001 stores ver — the observed mark on its incoming edge stays silent
+    const t1 = node({ id: "TH-0001", type: "thing", title: "first", status: "active", ver: "1.0" });
+    // TH-0002 stores nothing — the `?` still reports the missing sighting
+    const t2 = node({ id: "TH-0002", type: "thing", title: "second", status: "active" });
+    const srv = node({
+      id: "SRV-0001",
+      type: "thing",
+      title: "server",
+      status: "active",
+      served_by: [
+        { to: "TH-0001", path: "/opt/app" },
+        { to: "TH-0002", path: "/opt/b" },
+      ],
+    });
+    expect(relationContextLines(env, items(a, t1, t2, srv), a, "brief")).toEqual([
+      'touches TH-0001 title="first" ver="1.0" served_by=SRV-0001(path="/opt/app")',
+      'touches TH-0002 title="second" served_by=SRV-0001(path="/opt/b", ver=? unknown)',
+    ]);
+  });
+
   it("an observed: show entry reads the node's own observation keyed by id", () => {
     const { env, plansDir, wsRoot } = makeEnv();
     const p = loadPackFrom(

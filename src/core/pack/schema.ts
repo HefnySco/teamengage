@@ -390,6 +390,10 @@ const FieldSpec = z.object({
    *  split field storage yet (local field storage lands with the
    *  observed-state work) */
   local: z.boolean().optional(),
+  /** TE-0414: the value names a workspace repo — a K-c context render
+   *  appends the machine-local checkout dir it resolves to (`path=<dir>`);
+   *  a name the workspace's repo dirs do not know renders the name alone */
+  repo_dir: z.boolean().optional(),
   /** TE-0398 / G1: the flags this date drives — `date` fields, or an
    *  `array items: object` field whose members carry a `member` date */
   drives: DateDrivesSpec.optional(),

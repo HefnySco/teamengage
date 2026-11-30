@@ -1,6 +1,6 @@
 import { parseItemRef } from "../address/refs.js";
 import type { Clock } from "../clock/clock.js";
-import type { LoadedWorkspace } from "../config/config.js";
+import { resolveRepoDirs, type LoadedWorkspace } from "../config/config.js";
 import type { IndexedItem } from "../index/index.js";
 import type { ItemMeta } from "../model/item.js";
 import { parseDuration } from "../model/workspace.js";
@@ -54,6 +54,9 @@ export interface ContextEnv {
   /** this machine's name — the synced edge-observation writer key (SC-16) */
   machine?: string;
   clock?: Clock;
+  /** repo name → machine-local checkout dir (resolveRepoDirs) — a field
+   *  declared `repo_dir` renders the dir beside the name (TE-0414) */
+  repoDirs?: Map<string, string>;
 }
 
 /**
@@ -62,21 +65,29 @@ export interface ContextEnv {
  */
 export function contextEnvFor(
   rt: {
-    ws: Pick<LoadedWorkspace, "plansDir" | "name">;
+    ws: LoadedWorkspace | Pick<LoadedWorkspace, "plansDir" | "name">;
     store: { machine: string };
   },
   home?: string,
   clock?: Clock,
 ): ContextEnv {
   const reg = loadWorkspacePacks(rt.ws.plansDir);
+  const ws = rt.ws;
+  // a repo_dir render resolves through the workspace's repo dirs — only a
+  // fully loaded workspace carries them (a hand-built env passes the Pick)
+  const repoDirs =
+    "config" in ws && "resources" in ws && "root" in ws
+      ? resolveRepoDirs(ws, home)
+      : undefined;
   return {
     packs: reg.packs,
     primary: reg.primary,
-    plansDir: rt.ws.plansDir,
-    workspace: rt.ws.name,
+    plansDir: ws.plansDir,
+    workspace: ws.name,
     home,
     machine: rt.store.machine,
     clock,
+    repoDirs,
   };
 }
 
@@ -313,6 +324,16 @@ function renderShow(
               ie.edgeKey,
               ie.src.meta.id,
             );
+            // TE-0414: a `?` means no value is known — when the field is
+            // also a show entry and the node stores it, the line carries
+            // the value already and the mark is noise
+            if (
+              obs === undefined &&
+              rel.context?.show.includes(f) === true &&
+              t.node !== undefined &&
+              metaField(t.node.meta, f) !== undefined
+            )
+              continue;
             parts.push(`${f}=${obs ? fmt(obs.value) : "?"} ${fresh}${seriesSuffix(obs)}`);
           } else {
             const v = ie.obj?.[f];
@@ -361,7 +382,15 @@ function renderShow(
   // a pack field — the node's stored value
   if (pack.fields[name] !== undefined) {
     const v = t.node ? metaField(t.node.meta, name) : undefined;
-    return v === undefined ? undefined : `${name}=${fmt(v)}`;
+    if (v === undefined) return undefined;
+    // TE-0414: a `repo_dir` field names a workspace repo — append the
+    // machine-local checkout dir it resolves to; an unknown name keeps
+    // the bare value
+    if (pack.fields[name].repo_dir === true && typeof v === "string") {
+      const dir = env.repoDirs?.get(v);
+      if (dir !== undefined) return `${name}=${fmt(v)} path=${fmt(dir)}`;
+    }
+    return `${name}=${fmt(v)}`;
   }
   return undefined;
 }

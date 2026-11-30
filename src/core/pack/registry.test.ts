@@ -158,7 +158,7 @@ describe("runtime pack registry (TE-0324 / K-d)", () => {
     const touches = te.relations!.find((r) => r.id === "touches")!;
     expect(touches.to).toEqual(["apps:app"]);
     expect(touches.context).toEqual({
-      show: ["repo", "build", "installed_on"],
+      show: ["repo", "build", "version", "installed_on"],
       on: ["brief", "claim"],
     });
   });
