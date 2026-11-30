@@ -13,6 +13,9 @@ import { h, render } from "preact";
 import { useState, useEffect, useLayoutEffect, useRef, useMemo, useId } from "preact/hooks";
 import htm from "htm";
 
+// every page mounts them through PageToolbar now — re-exported for the
+// sibling web modules (discussions.js) like the rest of the shared surface
+export { RefreshBtn, SearchBox, PageToolbar };
 export const html = htm.bind(h);
 
 // ---- auth: `?token=` / `#t=<token>` from `te ui` → cookie, then strip ------
@@ -2110,10 +2113,10 @@ const Team = () => {
   // one snapshot for the floor and the controls — see useFloorSnapshot
   const { sessions, dispatch, inbox, reload: reloadFloor } = useFloorSnapshot();
   const reloadDispatch = reloadFloor;
-  const { data: items } = useApi("/api/items");
+  const { data: items, reload: reloadItems } = useApi("/api/items");
   // TE-0410 — the soft restart's eligibility: the restart button shows why
   // it is off when the daemon does not run under the teamengaged unit
-  const { data: daemonInfo } = useApi("/api/daemon");
+  const { data: daemonInfo, reload: reloadDaemon } = useApi("/api/daemon");
   // TE-0240 — each coder seat's load mood reads its held items' tiers off
   // one lookup; an id the list does not know reads standard in seatLoad
   const itemTiers = useMemo(() => new Map((items ?? []).map((i) => [i.id, i.tier])), [items]);
@@ -2348,7 +2351,7 @@ const Team = () => {
   return html`
     <div class="d-flex align-items-center gap-3 mb-3 flex-wrap">
       <h2 class="h4 mb-0">Team</h2>
-      <${PageToolbar} refresh=${reloadFloor}>
+      <${PageToolbar} refresh=${() => Promise.all([reloadFloor(), reloadItems(), reloadDaemon()])}>
         <span class="small text-secondary">
           ${ss.length} session(s) · ${dispatch ? `${onlineIssues}/${serverMax} online issue(s)` : "…"} · dispatch ${dispatch?.enabled ? html`<b class="text-success">on</b>` : "off"}${serverFilter ? html` · <code class="small">${serverFilter}</code>` : ""}${(dispatch?.pushed ?? []).length ? html` · pushed: ${dispatch.pushed.join(", ")}` : ""}
         </span>
@@ -2439,8 +2442,8 @@ const Team = () => {
 
 const Inbox = ({ onOpen }) => {
   const { data, reload } = useApi("/api/inbox");
-  const { data: digest } = useApi("/api/digest");
-  const { data: adviceData } = useApi("/api/advice");
+  const { data: digest, reload: reloadDigest } = useApi("/api/digest");
+  const { data: adviceData, reload: reloadAdvice } = useApi("/api/advice");
   // the inbox lists ids; the item list supplies titles, projects and files to search
   const { data: all, reload: reloadAll } = useApi("/api/items?archived=all");
   const [q, setQ] = useState(() => loadSearch("te.inbox.q"));
@@ -2914,7 +2917,7 @@ const Inbox = ({ onOpen }) => {
     <div class="d-flex align-items-center gap-3 mb-3 flex-wrap">
       <h2 class="h4 mb-0">Inbox</h2>
       <${PageToolbar}
-        refresh=${() => Promise.all([reload(), reloadAll(), refreshDomains()])}
+        refresh=${() => Promise.all([reload(), reloadDigest(), reloadAdvice(), reloadAll(), refreshDomains()])}
         query=${q}
         onQuery=${setSearch}
         style=${{ maxWidth: "24rem" }}
@@ -3227,7 +3230,7 @@ const NewIdea = ({ projects, onClose, onCreated }) => {
 const Board = ({ onOpen }) => {
   const { data, reload } = useApi("/api/items");
   const { data: ws, reload: reloadWs } = useApi("/api/workspace");
-  const { data: sessions } = useApi("/api/sessions");
+  const { data: sessions, reload: reloadSessions } = useApi("/api/sessions");
   // the dispatch filter string — the funnel toggle on ready/in_review cards
   const { data: dispatch, reload: reloadDispatch } = useApi("/api/dispatch");
   const [ideaOpen, setIdeaOpen] = useState(false);
@@ -3366,39 +3369,37 @@ const Board = ({ onOpen }) => {
   return html`
     <div class="d-flex align-items-center gap-3 mb-3 flex-wrap">
       <h2 class="h4 mb-0">Board</h2>
-      <${RefreshBtn} refresh=${() => Promise.all([reload(), reloadWs(), refreshDomains()])} />
-      <span class="position-relative">
-        <${SearchBox}
-          style=${{ maxWidth: "24rem" }}
-          placeholder="search id, title, file… · @agent #domain is:flag"
-          value=${q}
-          onChange=${setSearch}
-          onKeyDown=${(e) => {
-            if (sug) {
-              if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-                e.preventDefault();
-                setSugSel((s) => (s + (e.key === "ArrowDown" ? 1 : -1) + sug.items.length) % sug.items.length);
-                return;
-              }
-              if (e.key === "Enter" || e.key === "Tab") {
-                e.preventDefault();
-                applySug(sug.items[sel].insert);
-                return;
-              }
+      <${PageToolbar}
+        refresh=${() => Promise.all([reload(), reloadWs(), reloadSessions(), reloadDispatch(), refreshDomains()])}
+        query=${q}
+        onQuery=${setSearch}
+        style=${{ maxWidth: "24rem" }}
+        placeholder="search id, title, file… · @agent #domain is:flag"
+        onKeyDown=${(e) => {
+          if (sug) {
+            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+              e.preventDefault();
+              setSugSel((s) => (s + (e.key === "ArrowDown" ? 1 : -1) + sug.items.length) % sug.items.length);
+              return;
             }
-            if (e.key === "Enter" && hits.length === 1) onOpen(hits[0].id);
-          }}
-          onEscape=${() => {
-            if (!sug) return false;
-            setSugOff(true); // first Esc closes the dropdown; a second clears the query
-            return true;
-          }}
-          onFocus=${() => setSugFocus(true)}
-          onBlur=${() => setSugFocus(false)}
-          autofocus
-        />
-        ${sug && html`<${SearchSug} sug=${sug} sel=${sel} onPick=${applySug} />`}
-      </span>
+            if (e.key === "Enter" || e.key === "Tab") {
+              e.preventDefault();
+              applySug(sug.items[sel].insert);
+              return;
+            }
+          }
+          if (e.key === "Enter" && hits.length === 1) onOpen(hits[0].id);
+        }}
+        onEscape=${() => {
+          if (!sug) return false;
+          setSugOff(true); // first Esc closes the dropdown; a second clears the query
+          return true;
+        }}
+        onFocus=${() => setSugFocus(true)}
+        onBlur=${() => setSugFocus(false)}
+        autofocus
+        suggestions=${sug && html`<${SearchSug} sug=${sug} sel=${sel} onPick=${applySug} />`}
+      />
       <button class="btn btn-sm ${deep ? "btn-primary" : "btn-outline-secondary"}" title="deep search — match words inside finished items, decisions and lessons (searches the whole bank, not just these cards)" onClick=${() => setDeep(!deep)}>deep</button>
       <button class="btn btn-sm btn-outline-warning" title="capture a thought as an idea — a source document an agent can plan from; lands as a draft" onClick=${() => setIdeaOpen(true)}><${BulbIcon} /></button>
       <${SortSeg} eff=${eff} onSort=${setSort} title="order cards inside each column" />
@@ -3666,15 +3667,15 @@ const Plans = ({ onOpen }) => {
   return html`
     <div class="d-flex align-items-center gap-3 mb-3 flex-wrap">
       <h2 class="h4 mb-0">Plans</h2>
-      <${RefreshBtn} refresh=${() => Promise.all([reload(), refreshDomains()])} />
-      ${finished.length > 0 && html`<button class="btn btn-sm btn-outline-secondary" title="archive every done or dropped item in view" onClick=${archiveFinished}>archive finished ${finished.length}</button>`}
-      <${SearchBox}
+      <${PageToolbar}
+        refresh=${() => Promise.all([reload(), refreshDomains()])}
+        query=${q}
+        onQuery=${setSearch}
         style=${{ maxWidth: "24rem" }}
         placeholder="search plans and their tasks…"
-        value=${q}
-        onChange=${setSearch}
         autofocus
       />
+      ${finished.length > 0 && html`<button class="btn btn-sm btn-outline-secondary" title="archive every done or dropped item in view" onClick=${archiveFinished}>archive finished ${finished.length}</button>`}
       <button class="btn btn-sm ${showDone ? "btn-primary" : "btn-outline-secondary"}" title="also show finished plans" onClick=${() => setShowDone(!showDone)}>done plans</button>
       <${SortSeg} eff=${effSort} onSort=${setSort} title="order plans — roots and sub-plans" fields=${[["created", "created"], ["completion", "done %"], ["size", "size"]]} />
       <span class="btn-group btn-group-sm" role="group"><button class="btn btn-outline-secondary" onClick=${() => setAll(true)}>expand all</button><button class="btn btn-outline-secondary" onClick=${() => setAll(false)}>collapse all</button></span>
@@ -3724,7 +3725,7 @@ const IdeaNode = ({ i, depth, tree }) => {
 };
 const Ideas = ({ onOpen }) => {
   const { data, reload } = useApi("/api/items");
-  const { data: ws } = useApi("/api/workspace");
+  const { data: ws, reload: reloadWs } = useApi("/api/workspace");
   const [ideaOpen, setIdeaOpen] = useState(false);
   const [q, setQ] = useState(() => loadSearch("te.ideas.q"));
   const [showDone, setShowDoneState] = useState(() => loadSearch("te.ideas.done") === "1");
@@ -3819,16 +3820,16 @@ const Ideas = ({ onOpen }) => {
   return html`
     <div class="d-flex align-items-center gap-3 mb-3 flex-wrap">
       <h2 class="h4 mb-0">Ideas</h2>
-      <${RefreshBtn} refresh=${() => Promise.all([reload(), refreshDomains()])} />
-      <button class="btn btn-sm btn-outline-warning" title="capture a thought as an idea — a source document an agent can plan from; lands as a draft" onClick=${() => setIdeaOpen(true)}><${BulbIcon} /> new idea</button>
-      ${finishedIds.length > 0 && html`<button class="btn btn-sm btn-outline-secondary" title="archive every done or dropped item in view" onClick=${archiveFinished}>archive finished ${finishedIds.length}</button>`}
-      <${SearchBox}
+      <${PageToolbar}
+        refresh=${() => Promise.all([reload(), reloadWs(), refreshDomains()])}
+        query=${q}
+        onQuery=${setSearch}
         style=${{ maxWidth: "24rem" }}
         placeholder="search ideas and their items…"
-        value=${q}
-        onChange=${setSearch}
         autofocus
       />
+      <button class="btn btn-sm btn-outline-warning" title="capture a thought as an idea — a source document an agent can plan from; lands as a draft" onClick=${() => setIdeaOpen(true)}><${BulbIcon} /> new idea</button>
+      ${finishedIds.length > 0 && html`<button class="btn btn-sm btn-outline-secondary" title="archive every done or dropped item in view" onClick=${archiveFinished}>archive finished ${finishedIds.length}</button>`}
       <button class="btn btn-sm ${showDone ? "btn-primary" : "btn-outline-secondary"}" title="also show finished ideas" onClick=${() => setShowDone(!showDone)}>done ideas</button>
       <${SortSeg} eff=${effSort} onSort=${setSort} title="order ideas" fields=${[["created", "created"], ["completion", "done %"], ["size", "size"]]} />
       <span class="btn-group btn-group-sm" role="group"><button class="btn btn-outline-secondary" onClick=${() => setAll(true)}>expand all</button><button class="btn btn-outline-secondary" onClick=${() => setAll(false)}>collapse all</button></span>
@@ -4049,7 +4050,7 @@ const Metrics = ({ onOpen }) => {
   return html`
     <div class="d-flex align-items-center gap-3 mb-3 flex-wrap">
       <h2 class="h4 mb-0">Metrics</h2>
-      <${RefreshBtn} refresh=${() => Promise.all([reload()])} />
+      <${PageToolbar} refresh=${reload} />
       <span class="d-inline-flex gap-2">
         ${chip("met-chip-items", "total items", num(m.totals.items, "all", "all", "items"), "items with events")}
         ${chip("met-chip-done", "total done", num(m.totals.done, "all", "all", pack.statusLabel(S.done)), "accepted items")}
@@ -4112,8 +4113,8 @@ const Archive = ({ onOpen }) => {
   return html`
     <div class="d-flex align-items-center gap-3 mb-3 flex-wrap">
       <h2 class="h4 mb-0">Archive</h2>
-      <${SearchBox} style=${{ maxWidth: "24rem" }} value=${q} onChange=${setQ}
-        placeholder="search id, title, project, file…" />
+      <${PageToolbar} refresh=${reload} query=${q} onQuery=${setQ}
+        style=${{ maxWidth: "24rem" }} placeholder="search id, title, project, file…" />
       <span class="text-secondary small">${hits.length} of ${data.length} archived</span>
     </div>
     ${data.length === 0 && html`<p class="text-secondary">nothing archived — use "archive" on an item page</p>`}
@@ -4202,6 +4203,7 @@ const Domains = () => {
   return html`
     <div class="d-flex align-items-center gap-2 mb-3 flex-wrap">
       <h2 class="h4 mb-0 me-2">Domains</h2>
+      <${PageToolbar} refresh=${() => Promise.all([refreshDomains(), loadLessons()])} />
       <input class="form-control form-control-sm" style=${{ maxWidth: "14rem" }} placeholder="new domain" value=${name}
         onInput=${(e) => setName(e.target.value)}
         onKeyDown=${async (e) => {
@@ -4354,6 +4356,12 @@ const Graph = ({ onOpen, id }) => {
   // depth hops over deps (both directions) and parent/children. Set by
   // Ctrl/middle-click on a node; × on the scope chip returns to the wide view
   const [focus, setFocus] = useState(null);
+  // a manual refresh bumps tick so the load effect below re-fetches; the
+  // resolver parked here lets the toolbar button spin until the draw lands
+  const [tick, setTick] = useState(0);
+  const refreshDone = useRef(null);
+  const refresh = () =>
+    Promise.all([new Promise((res) => ((refreshDone.current = res), setTick((t) => t + 1))), refreshDomains()]);
   // same component stays mounted between #/graph and #/graph/<id> — reset the
   // filters on scope switch (scoped edits never overwrite the saved ones)
   useEffect(() => {
@@ -4412,11 +4420,14 @@ const Graph = ({ onOpen, id }) => {
       mermaid.initialize({ startOnLoad: false, theme: document.documentElement.dataset.theme === "dark" ? "dark" : "default" });
       const { svg } = await mermaid.render("g" + Date.now(), r.mermaid);
       if (live) setSvg(svg);
-    });
+    }).then(
+      () => (refreshDone.current?.(), (refreshDone.current = null)),
+      () => (refreshDone.current?.(), (refreshDone.current = null)),
+    );
     return () => {
       live = false;
     };
-  }, [applied, id, focus]);
+  }, [applied, id, focus, tick]);
   // drafts currently on screen → approve buttons in the corner panel;
   // node ids in the mermaid source look like GL_0013
   useEffect(() => {
@@ -4544,6 +4555,8 @@ const Graph = ({ onOpen, id }) => {
   return html`
     <div class="d-flex align-items-center gap-2 mb-3 flex-wrap">
       <h2 class="h4 mb-0 me-2" title="click a node to open it — Ctrl+click or middle-click focuses the graph around it">Graph</h2>
+      <${PageToolbar} refresh=${refresh} query=${f.q} onQuery=${(v) => update({ q: v })}
+        style=${{ maxWidth: "22rem" }} placeholder="search id, title, project, file, #domain…" />
       ${id && html`<span class="badge text-bg-secondary" title="graph scoped to this plan and its parts">
         plan ${id} <a href="#/graph" class="text-reset ms-1 text-decoration-none" title="back to the full graph">×</a></span>`}
       ${focus && html`
@@ -4557,8 +4570,6 @@ const Graph = ({ onOpen, id }) => {
           <button class="btn btn-outline-secondary" title="widen — one hop deeper into dependencies" disabled=${focus.depth >= 6}
             onClick=${() => setFocus({ ...focus, depth: focus.depth + 1 })}>+</button>
         </span>`}
-      <${SearchBox} style=${{ maxWidth: "22rem" }} value=${f.q} onChange=${(v) => update({ q: v })}
-        placeholder="search id, title, project, file, #domain…" />
       <select class="form-select form-select-sm w-auto" value=${f.status} onChange=${(e) => update({ status: e.target.value })}>
         <option value="">all statuses</option>
         ${pack.statuses().map((st) => html`<option value=${st}>${pack.statusLabel(st)}</option>`)}
@@ -5214,10 +5225,10 @@ const FollowUp = ({ id, onClose }) => {
 
 const ItemView = ({ id }) => {
   const { data: b, err, reload } = useApi(`/api/items/${id}`, [id]);
-  const { data: arts } = useApi(`/api/items/${id}/artifacts`, [id]);
+  const { data: arts, reload: reloadArts } = useApi(`/api/items/${id}/artifacts`, [id]);
   // TE-0277: the dispatcher reports running review picks — one live for
   // this item hides the Dispatch review button
-  const { data: dispatch } = useApi("/api/dispatch");
+  const { data: dispatch, reload: reloadDispatch } = useApi("/api/dispatch");
   const [viewing, setViewing] = useState(null); // artifact index being viewed
   const [picked, setTab] = useState(null);
   const [followUp, setFollowUp] = useState(false);
@@ -5522,6 +5533,7 @@ ${b.deps.length > 0 && html`
 
     <div class="sticky-top bg-body border-bottom py-1 d-flex align-items-center gap-2 flex-wrap" style=${{ top: "2.75rem", zIndex: 1010 }}>
       <${ItemKindIcon} i=${it} /><span class="id flex-shrink-0">${it.meta.id}</span>
+      <${PageToolbar} refresh=${() => Promise.all([reload(), reloadArts(), reloadDispatch()])} />
       ${pack.typeFlag(it.meta.type, "container")
         ? html`<span class="plan-chip ${PLAN_CHIP[it.plan_state] ?? "ps-draft"}" title=${`plan ${it.plan_state} — derived from its parts`}>${(it.plan_state ?? "").replace("_", " ")}</span>`
         : html`<${Badge} s=${st} />`}
@@ -5566,10 +5578,26 @@ const Activity = () => {
   const [events, setEvents] = useState([]);
   const [filter, setFilter] = useState("");
   const listRef = useRef(null);
+  // a manual refresh bumps tick so the stream reconnects and replays; the
+  // resolver parked here lets the toolbar button spin until the socket answers
+  const [tick, setTick] = useState(0);
+  const streamDone = useRef(null);
+  const refresh = () =>
+    new Promise((res) => {
+      streamDone.current = res;
+      setEvents([]);
+      setTick((t) => t + 1);
+    });
   useEffect(() => {
+    const settle = () => {
+      streamDone.current?.();
+      streamDone.current = null;
+    };
     // dedicated stream: ?replay back-fills the daemon's event buffer so the
     // page never opens empty (the shared stream stays live-only)
     const src = new EventSource("/events?replay=200");
+    src.onopen = settle;
+    src.onerror = settle; // a refused connect still ends the spin — EventSource retries on its own
     src.onmessage = (e) => setEvents((ev) => [...ev.slice(-499), JSON.parse(e.data)]);
     for (const kind of ["watch", "reconcile"]) {
       src.addEventListener(kind, (e) => {
@@ -5578,14 +5606,14 @@ const Activity = () => {
       });
     }
     return () => src.close();
-  }, []);
+  }, [tick]);
   useEffect(() => { listRef.current?.scrollTo(0, listRef.current.scrollHeight); }, [events]);
   const f = filter.toLowerCase();
   const shown = f ? events.filter((e) => [e.machine, e.actor, e.item, e.action, e.note ?? ""].join(" ").toLowerCase().includes(f)) : events;
   return html`
-    <h2 class="h4 mb-3">Activity</h2>
-    <div class="mb-2">
-      <input class="form-control form-control-sm w-auto" placeholder="filter machine / agent / item / action" value=${filter} onInput=${(e) => setFilter(e.target.value)} />
+    <div class="d-flex align-items-center gap-2 mb-3 flex-wrap">
+      <h2 class="h4 mb-0 me-2">Activity</h2>
+      <${PageToolbar} refresh=${refresh} query=${filter} onQuery=${setFilter} style=${{ maxWidth: "22rem" }} placeholder="filter machine / agent / item / action" />
     </div>
     <div class="card card-body overflow-y-auto" ref=${listRef} style=${{ maxHeight: "70vh" }}>
       ${shown.map((e, i) => html`
@@ -5604,7 +5632,7 @@ const Activity = () => {
 // the task folder's own git: what the other machines see after a pull
 const p2 = (n) => String(n).padStart(2, "0");
 const stamp = (d) => `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}`;
-const PlansGit = () => {
+const PlansGit = ({ tick = 0 }) => {
   const [g, setG] = useState(null);
   const [busy, setBusy] = useState("");
   const [msg, setMsg] = useState("");
@@ -5636,7 +5664,7 @@ const PlansGit = () => {
       .catch((e) => setNote({ kind: "danger", text: e.message }));
   useEffect(() => {
     load(true);
-  }, []);
+  }, [tick]);
   // pre-fill the suggested message once the status knows the machine name — never overwrite typing;
   // after a commit, msg resets to "" and the box refills with a fresh timestamp
   useEffect(() => {
@@ -5953,11 +5981,20 @@ onEvent(() => {
 });
 
 const Sync = () => {
-  const { data: s } = useApi("/api/sync");
+  const { data: s, reload } = useApi("/api/sync");
+  // the plans-git card fetches on its own — a tick re-runs its load on refresh
+  const [tick, setTick] = useState(0);
+  const refresh = () => {
+    setTick((t) => t + 1);
+    return reload();
+  };
   if (!s) return html`<p class="text-secondary">loading…</p>`;
   return html`
-    <h2 class="h4 mb-3">Sync</h2>
-    <${PlansGit} />
+    <div class="d-flex align-items-center gap-2 mb-3 flex-wrap">
+      <h2 class="h4 mb-0 me-2">Sync</h2>
+      <${PageToolbar} refresh=${refresh} />
+    </div>
+    <${PlansGit} tick=${tick} />
     <div class="card card-body mb-2">
       plans repo: ${s.repo.remote ? html`${s.repo.ahead} ahead / ${s.repo.behind} behind <span class="text-secondary">${s.repo.upstream ?? ""}</span>` : "no remote"}
     </div>
@@ -5990,8 +6027,8 @@ const Ops = () => {
   return sub ? html`<${OpsJob} id=${sub} />` : html`<${OpsMatrix} />`;
 };
 
-const OpsTabs = ({ view }) => {
-  const { data: jobs } = useApi("/api/ops/jobs");
+const OpsTabs = ({ view, refresh }) => {
+  const { data: jobs, reload: reloadJobs } = useApi("/api/ops/jobs");
   const live = (jobs ?? []).filter((j) => opsLive().includes(j.status)).length;
   const tabs = [
     ["matrix", "#/ops", "matrix"],
@@ -6000,19 +6037,21 @@ const OpsTabs = ({ view }) => {
     ["machines", "#/ops/machines", "machines"],
   ];
   return html`
-    <div class="d-flex align-items-center gap-3 mb-3">
+    <div class="d-flex align-items-center gap-3 mb-3 flex-wrap">
       <h2 class="h4 mb-0">Ops</h2>
-      <span class="ops-subnav">
-        ${tabs.map(([v, href, label]) => html`<a key=${v} href=${href} class=${`ops-tab-${v}${view === v ? " on" : ""}`}>${OPS_NAV_ICON[v]()}${label}${v === "jobs" && live ? html`<span class="ops-subnav-cnt">${live}</span>` : ""}</a>`)}
-      </span>
+      <${PageToolbar} refresh=${() => Promise.all([reloadJobs(), refresh?.()])}>
+        <span class="ops-subnav">
+          ${tabs.map(([v, href, label]) => html`<a key=${v} href=${href} class=${`ops-tab-${v}${view === v ? " on" : ""}`}>${OPS_NAV_ICON[v]()}${label}${v === "jobs" && live ? html`<span class="ops-subnav-cnt">${live}</span>` : ""}</a>`)}
+        </span>
+      </${PageToolbar}>
     </div>`;
 };
 
 // ---- Ops matrix (GL-0278): service rows × env columns; a cell holds the
 // last succeeded job (the ledger) and the stored probe — drift when they differ
 const OpsMatrix = () => {
-  const { data: targets } = useApi("/api/ops/targets");
-  const { data: jobs } = useApi("/api/ops/jobs");
+  const { data: targets, reload: reloadTargets } = useApi("/api/ops/targets");
+  const { data: jobs, reload: reloadJobs } = useApi("/api/ops/jobs");
   const { data: probes, reload } = useApi("/api/ops/probes");
   const [busy, setBusy] = useState("");
   if (!targets || !jobs || !probes) return html`<p class="text-secondary">loading…</p>`;
@@ -6032,7 +6071,7 @@ const OpsMatrix = () => {
     finally { setBusy(""); }
   };
   return html`
-    <${OpsTabs} view="matrix" />
+    <${OpsTabs} view="matrix" refresh=${() => Promise.all([reloadTargets(), reloadJobs(), reload()])} />
     ${!ids.length && html`<p class="text-secondary">no targets — declare <code>targets:</code> in workspace.yaml</p>`}
     <table class="table table-sm ops-matrix">
       <thead>
@@ -6330,26 +6369,32 @@ const OpsMachineCard = ({ m, targets, jobs, reload, onClose, onProbe, onRename }
 };
 
 const OpsMachines = ({ envId }) => {
-  const { data: envsData } = useApi("/api/ops/envs");
+  const { data: envsData, reload: reloadEnvs } = useApi("/api/ops/envs");
+  // the env diagram fetches on its own — a stamp re-runs its loads on refresh
+  const [stamp, setStamp] = useState(0);
+  const refresh = () => {
+    setStamp((s) => s + 1);
+    return reloadEnvs();
+  };
   const envs = envsData?.envs ?? [];
   const sel = envId || envsData?.active || envs[0]?.id;
   const [picked, setPicked] = useState(null);
   if (!envsData) return html`<p class="text-secondary">loading…</p>`;
-  if (!envs.length) return html`<${OpsTabs} view="machines" /><p class="text-secondary">no envs yet — write envs/&lt;id&gt;.env.md files (GL-0286)</p>`;
+  if (!envs.length) return html`<${OpsTabs} view="machines" refresh=${refresh} /><p class="text-secondary">no envs yet — write envs/&lt;id&gt;.env.md files (GL-0286)</p>`;
   const ordered = [...envs].sort((a, b) => (b.active ? 1 : 0) - (a.active ? 1 : 0));
   return html`
-    <${OpsTabs} view="machines" />
+    <${OpsTabs} view="machines" refresh=${refresh} />
     <div class="d-flex gap-2 flex-wrap mb-2 small">
       ${ordered.map((e) => html`<a key=${e.id} href=${`#/ops/machines/${encodeURIComponent(e.id)}`} class=${e.id === sel ? "fw-bold text-decoration-none" : "text-secondary text-decoration-none"}>${e.id}${e.active ? " (active)" : ""}</a>`)}
     </div>
-    ${sel ? html`<${OpsEnvDiagram} envId=${sel} picked=${picked} setPicked=${setPicked} key=${sel} />` : ""}
+    ${sel ? html`<${OpsEnvDiagram} envId=${sel} picked=${picked} setPicked=${setPicked} stamp=${stamp} key=${sel} />` : ""}
   `;
 };
 
-const OpsEnvDiagram = ({ envId, picked, setPicked }) => {
-  const { data: env, err, reload } = useApi(`/api/ops/envs/${encodeURIComponent(envId)}`, [envId]);
-  const { data: targets } = useApi("/api/ops/targets");
-  const { data: jobs } = useApi("/api/ops/jobs");
+const OpsEnvDiagram = ({ envId, picked, setPicked, stamp = 0 }) => {
+  const { data: env, err, reload } = useApi(`/api/ops/envs/${encodeURIComponent(envId)}`, [envId, stamp]);
+  const { data: targets } = useApi("/api/ops/targets", [stamp]);
+  const { data: jobs } = useApi("/api/ops/jobs", [stamp]);
   const [busy, setBusy] = useState(false);
   if (err) return html`<p class="text-danger">${String(err)}</p>`;
   if (!env) return html`<p class="text-secondary">loading…</p>`;
@@ -6571,11 +6616,11 @@ const OpsEnvDiagram = ({ envId, picked, setPicked }) => {
 const OpsList = () => {
   const [f, setF] = useState({ playbook: "", target: "", status: "", machine: "" });
   const qs = Object.entries(f).filter(([, v]) => v).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&");
-  const { data: jobs } = useApi(`/api/ops/jobs${qs ? "?" + qs : ""}`, [qs]);
-  const { data: pbs } = useApi("/api/ops/playbooks");
-  const { data: targets } = useApi("/api/ops/targets");
+  const { data: jobs, reload: reloadJobs } = useApi(`/api/ops/jobs${qs ? "?" + qs : ""}`, [qs]);
+  const { data: pbs, reload: reloadPbs } = useApi("/api/ops/playbooks");
+  const { data: targets, reload: reloadTargets } = useApi("/api/ops/targets");
   // the machine dropdown comes from the full job list — a set filter must not shrink it (DE-0153)
-  const { data: allJobs } = useApi("/api/ops/jobs");
+  const { data: allJobs, reload: reloadAllJobs } = useApi("/api/ops/jobs");
   if (!jobs) return html`<p class="text-secondary">loading…</p>`;
   const playbooks = (pbs ?? []).map((l) => l.playbook?.name).filter(Boolean).sort();
   const targetIds = Object.keys(targets ?? {}).sort();
@@ -6586,7 +6631,7 @@ const OpsList = () => {
       ${values.map((v) => html`<option key=${v} value=${v}>${v}</option>`)}
     </select>`;
   return html`
-    <${OpsTabs} view="jobs" />
+    <${OpsTabs} view="jobs" refresh=${() => Promise.all([reloadJobs(), reloadPbs(), reloadTargets(), reloadAllJobs()])} />
     <div class="d-flex align-items-center gap-2 flex-wrap mb-2">
       ${sel(OT.playbook, "all playbooks", playbooks)}
       ${sel(OT.target, "all targets", targetIds)}
@@ -6612,8 +6657,8 @@ const OpsList = () => {
 
 const OpsJob = ({ id }) => {
   const { data: job, err, reload } = useApi(`/api/ops/job/${encodeURIComponent(id)}`, [id]);
-  const { data: pbs } = useApi("/api/ops/playbooks");
-  const { data: ws } = useApi("/api/workspace");
+  const { data: pbs, reload: reloadPbs } = useApi("/api/ops/playbooks");
+  const { data: ws, reload: reloadWs } = useApi("/api/workspace");
   const [busy, setBusy] = useState(false);
   if (err) return html`<p class="text-danger">${String(err)}</p>`;
   if (!job) return html`<p class="text-secondary">loading…</p>`;
@@ -6650,6 +6695,7 @@ const OpsJob = ({ id }) => {
       <span class=${`badge ${pack.statusBadge(job.status)}`}>${job.status}</span>
       ${job.kind === "rollback" && html`<span class="badge text-bg-secondary">rollback of <a href=${`#/ops/${encodeURIComponent(job.rollback_of)}`}>${job.rollback_of}</a></span>`}
       ${job.rollback_job && html`<span class="badge text-bg-secondary">rollback: <a href=${`#/ops/${encodeURIComponent(job.rollback_job)}`}>${job.rollback_job}</a></span>`}
+      <${PageToolbar} refresh=${() => Promise.all([reload(), reloadPbs(), reloadWs()])} />
       <span class="ms-auto d-flex gap-1">
         ${atGate && html`<button class="btn btn-sm btn-success" disabled=${busy}
           onClick=${async () => (await confirmDialog(`approve step '${job.steps[job.cursor]?.id}'?`, spec.instruction ?? "", { ok: "approve" })) && act(`/api/ops/approve/${id}`, { step: job.steps[job.cursor].id })}>Approve</button>`}
@@ -6698,13 +6744,13 @@ const OpsJob = ({ id }) => {
 
 // ---- Ops playbooks (GL-0277): the ops/*.playbook.yaml files, read-only steps, start form
 const OpsPlaybooks = () => {
-  const { data: pbs } = useApi("/api/ops/playbooks");
-  const { data: jobs } = useApi("/api/ops/jobs");
+  const { data: pbs, reload: reloadPbs } = useApi("/api/ops/playbooks");
+  const { data: jobs, reload: reloadJobs } = useApi("/api/ops/jobs");
   if (!pbs) return html`<p class="text-secondary">loading…</p>`;
   const last = {};
   for (const j of jobs ?? []) if (!last[j.playbook] || j.started.ts > last[j.playbook].started.ts) last[j.playbook] = j;
   return html`
-    <${OpsTabs} view="playbooks" />
+    <${OpsTabs} view="playbooks" refresh=${() => Promise.all([reloadPbs(), reloadJobs()])} />
     ${!pbs.length && html`<p class="text-secondary">no playbooks — write <code>ops/&lt;name&gt;.playbook.yaml</code> in the task folder</p>`}
     <div class="list-group">
       ${pbs.map((l) => {
@@ -6750,9 +6796,9 @@ const Pick = ({ value, options, none, onPick, title }) => {
 };
 
 const OpsPlaybook = ({ name }) => {
-  const { data: pbs } = useApi("/api/ops/playbooks");
-  const { data: targets } = useApi("/api/ops/targets");
-  const { data: jobs } = useApi(`/api/ops/jobs?playbook=${encodeURIComponent(name)}`, [name]);
+  const { data: pbs, reload: reloadPbs } = useApi("/api/ops/playbooks");
+  const { data: targets, reload: reloadTargets } = useApi("/api/ops/targets");
+  const { data: jobs, reload: reloadJobs } = useApi(`/api/ops/jobs?playbook=${encodeURIComponent(name)}`, [name]);
   const { data: pbNotes, reload: reloadNotes } = useApi(`/api/ops/playbooks/${encodeURIComponent(name)}/notes`, [name]);
   const [form, setForm] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -6785,6 +6831,7 @@ const OpsPlaybook = ({ name }) => {
       <a href="#/ops/playbooks" class="text-decoration-none small">‹ playbooks</a>
       <h2 class="h4 mb-0 id">${pb.name}</h2>
       <span class="small text-secondary">start: ${pb.start}${pb.min_tier ? ` · ${pb.min_tier}+ tier` : ""}</span>
+      <${PageToolbar} refresh=${() => Promise.all([reloadPbs(), reloadTargets(), reloadJobs(), reloadNotes()])} />
       <span class="ms-auto"><button class="btn btn-sm btn-primary" disabled=${busy} onClick=${openForm}>Start</button></span>
     </div>
     ${pb.title ? html`<div class="small mb-1">${pb.title}</div>` : ""}
@@ -6844,7 +6891,7 @@ const OpsPlaybook = ({ name }) => {
 // ---- shell ------------------------------------------------------------------------
 // ---- artifacts gallery: every attached file in the workspace (GL-0120) -----
 const Artifacts = () => {
-  const { data: arts } = useApi("/api/artifacts", []);
+  const { data: arts, reload } = useApi("/api/artifacts", []);
   const [q, setQ] = useState("");
   const [domain, setDomain] = useState("");
   const [project, setProject] = useState("");
@@ -6859,7 +6906,8 @@ const Artifacts = () => {
   const projects = [...new Set(arts.map((a) => a.project).filter(Boolean))].sort();
   return html`
     <div class="d-flex align-items-center gap-2 flex-wrap mb-2">
-      <${SearchBox} value=${q} onChange=${setQ} placeholder="search caption / file name" />
+      <h2 class="h4 mb-0 me-2">Artifacts</h2>
+      <${PageToolbar} refresh=${() => Promise.all([reload(), refreshDomains()])} query=${q} onQuery=${setQ} placeholder="search caption / file name" />
       <select class="form-select form-select-sm w-auto" value=${project} onChange=${(e) => setProject(e.target.value)}>
         <option value="">all projects</option>
         ${projects.map((p) => html`<option key=${p} value=${p}>${p}</option>`)}
@@ -7006,7 +7054,7 @@ const DG_PART_EXTRA = { blocked: "blocked", attempts: "failed attempts" };
 const dgPartLabel = (k) => (pack.statusOf(k) ? pack.statusLabel(k).replaceAll("_", " ") : DG_PART_EXTRA[k] ?? k);
 
 const Diagrams = () => {
-  const { data: items } = useApi("/api/items");
+  const { data: items, reload } = useApi("/api/items");
   useDomains(); // keeps domainColors warm for the node fills
   const [minW, setMinW] = useState(1);
   const [hideIso, setHideIso] = useState(false);
@@ -7097,6 +7145,10 @@ const Diagrams = () => {
       .map(([k, n]) => `${n} ${dgPartLabel(k) ?? k}`)
       .join(" · ");
   return html`
+    <div class="d-flex align-items-center gap-2 mb-3 flex-wrap">
+      <h2 class="h4 mb-0 me-2">Diagrams</h2>
+      <${PageToolbar} refresh=${() => Promise.all([reload(), refreshDomains()])} />
+    </div>
     <div class="card mb-3">
       <div class="card-header py-2 d-flex align-items-center gap-2 flex-wrap">
         <b>domain coherence</b>
@@ -7185,7 +7237,7 @@ const Glossary = ({ id }) => {
   return html`
     <div class="d-flex align-items-center gap-2 mb-3 flex-wrap">
       <h2 class="h4 mb-0 me-2">Glossary</h2>
-      <${SearchBox} value=${q} onChange=${setQ} placeholder="filter words" />
+      <${PageToolbar} refresh=${refreshGlossary} query=${q} onQuery=${setQ} placeholder="filter words" />
       <span class="text-secondary small ms-auto">${list.length} / ${rows.length}</span>
     </div>
     ${!rows.length && html`<p class="text-secondary">loading…</p>`}
@@ -7209,7 +7261,7 @@ const Glossary = ({ id }) => {
 // risk is low; 'apply N' fires one POST /api/batch for the checked lines.
 const Advice = ({ onOpen }) => {
   const { data, reload } = useApi("/api/advice");
-  const { data: inbox } = useApi("/api/inbox");
+  const { data: inbox, reload: reloadInbox } = useApi("/api/inbox");
   // the human's checkbox overrides; a line not in it uses its risk default
   const [over, setOver] = useState({});
   // the last apply reply — its skipped items stay on the page until the next
@@ -7237,7 +7289,7 @@ const Advice = ({ onOpen }) => {
   return html`
     <div class="d-flex align-items-center gap-3 mb-2 flex-wrap">
       <h2 class="h4 mb-0">Advice</h2>
-      <${RefreshBtn} refresh=${reload} />
+      <${PageToolbar} refresh=${() => Promise.all([reload(), reloadInbox()])} />
       <span class="text-secondary small">
         ${lastRun ? html`last run ${ago(lastRun)} ago — ${new Date(lastRun).toLocaleString()}` : "no advice run yet"}
       </span>

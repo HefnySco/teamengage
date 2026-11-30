@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from "preact/hooks";
-import { html, api, post, useApi, nav, ItemActions, ItemKindIcon, StarBtn, TrashIcon } from "./app.js";
+import { html, api, post, useApi, nav, ItemActions, ItemKindIcon, StarBtn, TrashIcon, PageToolbar } from "./app.js";
 import { toast, confirmDialog, promptDialog } from "./dialogs.js";
 import { markdownToHtml } from "./markdown.js";
 
@@ -84,11 +84,11 @@ const transcriptBlocks = (text) => {
   return blocks.map((b) => ({ ...b, body: b.body.join("\n").trim() }));
 };
 
-const TranscriptReader = ({ id }) => {
+const TranscriptReader = ({ id, stamp = 0 }) => {
   const [page, setPage] = useState(1);
   const [pending, setPending] = useState(null); // file line to scroll to once its page loads
   const [active, setActive] = useState(null); // the selected turn's file line
-  const { data: t, err } = useApi(`/api/discussions/${id}/transcript?page=${page}`, [id, page]);
+  const { data: t, err } = useApi(`/api/discussions/${id}/transcript?page=${page}`, [id, page, stamp]);
   useEffect(() => {
     if (pending === null || !t) return;
     const el = document.getElementById(`disc-t-${pending}`);
@@ -154,6 +154,12 @@ const TranscriptReader = ({ id }) => {
 // ---- one discussion: distilled cards, referenced-by, transcript -------------
 const DiscussionView = ({ id }) => {
   const { data: b, err, reload } = useApi(`/api/items/${id}`, [id]);
+  // the transcript fetches on its own — a stamp re-runs its load on refresh
+  const [stamp, setStamp] = useState(0);
+  const refresh = () => {
+    setStamp((s) => s + 1);
+    return reload();
+  };
   if (err) return html`<p class="text-danger">${String(err.message ?? err)}</p>`;
   if (!b) return html`<p class="text-secondary">loading…</p>`;
   const it = b.item;
@@ -174,6 +180,7 @@ const DiscussionView = ({ id }) => {
         ${it.meta.archived && html`<span class="badge text-bg-secondary">archived</span>`}
         <h2 class="h5 mb-0">${it.meta.title}</h2>
         ${(it.meta.domains ?? []).map((d) => html`<span key=${d} class="badge text-bg-light">#${d}</span>`)}
+        <${PageToolbar} refresh=${refresh} />
         <${ItemActions} mode="discuss" it=${it} act=${act} actions=${b.actions}
           filePath=${b.source && !("missing" in b.source) ? b.source.path : undefined}
           onDeleted="discussions" />
@@ -204,7 +211,7 @@ const DiscussionView = ({ id }) => {
           </div>`);
         })()}
       </div>
-      <${TranscriptReader} id=${id} />
+      <${TranscriptReader} id=${id} stamp=${stamp} />
     </div>`;
 };
 
@@ -298,7 +305,7 @@ const CaptureForm = ({ projects, onSaved }) => {
 // ---- the list ----------------------------------------------------------------
 const DiscussionsList = ({ onSaved }) => {
   const { data, reload } = useApi("/api/items?type=discussion");
-  const { data: ws } = useApi("/api/workspace");
+  const { data: ws, reload: reloadWs } = useApi("/api/workspace");
   const [q, setQ] = useState("");
   const [capturing, setCapturing] = useState(false);
   const [parts, setParts] = useState({}); // id → participants[]
@@ -340,10 +347,10 @@ const DiscussionsList = ({ onSaved }) => {
     <div>
       <div class="d-flex align-items-center gap-3 mb-3 flex-wrap">
         <h2 class="h4 mb-0">Discussions</h2>
+        <${PageToolbar} refresh=${() => Promise.all([reload(), reloadWs()])} query=${q} onQuery=${setQ}
+          style=${{ maxWidth: "22rem" }} placeholder="filter by title words…" />
         <button class="btn btn-sm btn-outline-warning" title="paste or upload a chat — secret-scanned, then saved as a source document"
           onClick=${() => setCapturing(!capturing)}>save a chat</button>
-        <input class="form-control form-control-sm" style=${{ maxWidth: "22rem" }}
-          placeholder="filter by title words…" value=${q} onInput=${(e) => setQ(e.target.value)} />
         <span class="ms-auto small text-secondary">${rows.length} of ${items.length}</span>
       </div>
       ${capturing && html`<${CaptureForm} projects=${projects} onSaved=${(id) => { setCapturing(false); onSaved(id); }} />`}
