@@ -1,6 +1,6 @@
 import "bootstrap/dist/css/bootstrap.min.css";
 import "./teamengage.css";
-import { markdownToHtml, inlineMarkdown, notesSection } from "./markdown.js";
+import { markdownToHtml, inlineMarkdown, notesSection, sectionBody } from "./markdown.js";
 import { Discussions } from "./discussions.js";
 import { derive, dispatchMood, feed, isReviewerSession, sessionKind, seatMood, seatReviewing, verdictMarks } from "./ops-floor.js";
 import { actionControls } from "./item-actions.js";
@@ -4643,6 +4643,19 @@ const Notes = ({ id, text, onAdded }) => {
   `;
 };
 
+// thoughts: the managed ## Thoughts section — the options agents weighed
+// on the item (TE-0403), newest first; trailers never show
+const Thoughts = ({ text }) => {
+  const lines = (text ?? "")
+    .split("\n")
+    .map((l) => l.replace(/\s*<!--\s*te:rec\s[^>]*-->\s*$/, "").trimEnd())
+    .filter((l) => /^-\s/.test(l))
+    .reverse();
+  return lines.length
+    ? html`<ul class="mb-0 ps-3 small">${lines.map((l, i) => html`<li key=${i}>${inlineMarkdown(l.replace(/^-\s+/, ""))}</li>`)}</ul>`
+    : html`<p class="text-secondary small mb-0">no weighed options recorded yet — an agent calls think to record one</p>`;
+};
+
 // domains on an item: chips with × and an input (datalist of known domains)
 const DomainEditor = ({ id, ds, onChanged }) => {
   const rows = useDomains();
@@ -5310,6 +5323,8 @@ ${b.deps.length > 0 && html`
         <div class="sec-bd"><${Deps} deps=${b.deps} /></div></details>`}
     <details class="sec"><summary><span class="caret"></span><b>Notes</b><span class="text-secondary small">${parseNotes(b.source ? notesSection(b.source.text ?? "") : sec("notes")).length} — kept in the task file's ## Notes, agents see them too</span></summary>
       <div class="sec-bd"><${Notes} id=${id} text=${b.source ? notesSection(b.source.text ?? "") : sec("notes")} onAdded=${reload} /></div></details>
+    <details class="sec"><summary><span class="caret"></span><b>Thoughts</b><span class="text-secondary small">${(b.source ? sectionBody(b.source.text ?? "", "thoughts") : sec("thoughts")).split("\n").filter((l) => /^-\s/.test(l)).length} — options the agents weighed; rejected ones keep their reason</span></summary>
+      <div class="sec-bd"><${Thoughts} text=${b.source ? sectionBody(b.source.text ?? "", "thoughts") : sec("thoughts")} /></div></details>
     <details class="sec"><summary><span class="caret"></span><b>History</b><span class="text-secondary small">${history.length} — newest first, notes and reasons</span></summary>
       <div class="sec-bd"><${History} entries=${history} /></div></details>  `;
   // GL-0345: simple folds the agent layer into one block under the card;

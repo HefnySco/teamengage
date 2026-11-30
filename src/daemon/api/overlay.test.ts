@@ -295,6 +295,8 @@ describe("overlay propose writes real task files", () => {
         "",
         "## Notes",
         "",
+        "## Thoughts",
+        "",
       ].join("\n"),
     );
     expect(existsSync(join(root, "global", "TASK-17-clear-latched-events-on-restart.simple.md"))).toBe(false);
@@ -1312,7 +1314,7 @@ describe("notes", () => {
 
     const file = readFileSync(join(root, files[0]), "utf8");
     const notes = file.slice(file.indexOf("## Notes"));
-    expect(notes).toMatch(/## Notes\n\n\*\*\d{4}-\d\d-\d\d \d\d:\d\d · human\*\*\n\nfirst line with `code`\nsecond line\n\n- a list\n\n\*\*.* · human\*\*\n\nanother one\n$/);
+    expect(notes).toMatch(/## Notes\n\n\*\*\d{4}-\d\d-\d\d \d\d:\d\d · human\*\*\n\nfirst line with `code`\nsecond line\n\n- a list\n\n\*\*.* · human\*\*\n\nanother one\n\n## Thoughts\n$/);
     // everything above Notes is untouched (template body)
     expect(file.startsWith(`---\nte: ${id}\n---\n# Noted task\n`)).toBe(true);
     const log = store().idx.get(id)!.sections.find((s) => s.heading === "Log")!.body;

@@ -288,6 +288,7 @@ Write tools:
 | `withdraw` — alias of `release` | core/state/machine.test.ts › "another session is refused, as is a withdraw outside in_review" |
 | `log` | agent/http.test.ts › "full loop: hello → next → brief → claim → log → ask; errors map to HTTP codes" |
 | `note` | daemon/api/overlay.test.ts › "a multi-line note lands in the task file's ## Notes; History gets a short line" |
+| `think` — record an option the agent weighed ({option, verdict: rejected\|chosen, reason}, ≤40 words each, no claim) → a record in the managed `## Thoughts` section; brief shows the rejected ones newest-first | test/thought.test.ts › describe "think — the thought log" |
 | `simple` | daemon/api/overlay.test.ts › "an agent writes the plain-English version: created, tagged, linked; replaced on a second call" |
 | `supersede` — correct a record on any correctable stream (stream=evidence|log|review|handoff|decision|lesson; a decision takes D-NNNN, a lesson the #domain) · `te supersede` — the CLI form | mcp/mcp.test.ts › "supersede appends a correction under ## Evidence and logs it — no claim needed (TE-0266)" · test/supersede.test.ts › describe "supersede — the declared streams" |
 | `attach` (`remove:true` drops the line) · `detach` — alias | daemon/api/api.test.ts › "attach copies the file, writes the line and logs; detach removes only the line" · daemon/api/overlay.test.ts › describe "attach in overlay mode" |

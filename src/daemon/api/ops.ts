@@ -1588,7 +1588,7 @@ export class WorkspaceOps {
         .filter((s) =>
           it.meta.type === DISCUSSION_TYPE
             ? true
-            : /^(summary|notes|for the human|walkthrough|evidence|review|simple)$/i.test(s.heading),
+            : /^(summary|notes|thoughts|for the human|walkthrough|evidence|review|simple)$/i.test(s.heading),
         )
         .map((s) => s.body.split("\n").map(stripTrailer).join("\n")),
     ];
@@ -5423,6 +5423,37 @@ export class WorkspaceOps {
   async note(id: string, actor: Session | "human", text: string) {
     this.item(id);
     return this.store.addNote(id, text, this.actorFor(actor));
+  }
+
+  /**
+   * Record one option the agent weighed on the item (TE-0403) — a
+   * rejected option keeps its reason so the next agent and the reviewers
+   * see why it was dropped. Lands as a record in the managed
+   * `## Thoughts` section (task file in overlay mode, item file in
+   * standard). A claim is not necessary; option and reason take 40 words
+   * at most each — over is refused.
+   */
+  async think(
+    id: string,
+    actor: Session | "human",
+    t: { option: string; verdict: string; reason: string },
+  ) {
+    const option = (t.option ?? "").trim();
+    const reason = (t.reason ?? "").trim();
+    const verdict = (t.verdict ?? "").trim().toLowerCase();
+    if (!option || !reason) throw new ValidationError("think needs {option, verdict, reason}");
+    if (verdict !== "rejected" && verdict !== "chosen") {
+      throw new ValidationError("think verdict must be rejected|chosen");
+    }
+    const words = (s: string) => s.split(/\s+/).filter(Boolean).length;
+    if (words(option) > 40) throw new ValidationError("think: the option is over 40 words");
+    if (words(reason) > 40) throw new ValidationError("think: the reason is over 40 words");
+    this.item(id);
+    return this.store.addThought(
+      id,
+      { option, verdict: verdict as "rejected" | "chosen", reason },
+      this.actorFor(actor),
+    );
   }
 
   /**

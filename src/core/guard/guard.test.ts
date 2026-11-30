@@ -65,6 +65,42 @@ describe("file writes", () => {
     ).toBeNull();
   });
 
+  it("a managed ## section is written by the calls — a hand edit is refused (TE-0403)", () => {
+    const f = "/r/Tasks/global/TASK-13-rerun.md";
+    const withThoughts =
+      TASK + "\n## Thoughts\n- 2026-12-01T10:00:00Z a@test#1 rejected: a shared ledger — conflicts\n";
+    try {
+      files[f] = withThoughts;
+      // appending inside an existing managed section is additive — still refused
+      expect(
+        run("Edit", {
+          file_path: f,
+          old_string: "## Thoughts\n",
+          new_string: "## Thoughts\n- mine\n",
+        }),
+      ).toMatch(/managed section/);
+      // rewriting a managed line is refused
+      expect(
+        run("Edit", {
+          file_path: f,
+          old_string: "rejected: a shared ledger — conflicts",
+          new_string: "rejected: a shared ledger — it was fine actually",
+        }),
+      ).toMatch(/managed section/);
+      // creating the managed section by hand is refused too
+      files[f] = TASK;
+      expect(
+        run("Write", { file_path: f, content: TASK + "\n## Thoughts\n- mine\n" }),
+      ).toMatch(/managed section/);
+      // ## Notes stays appendable by hand
+      expect(
+        run("Edit", { file_path: f, old_string: "## Notes\n", new_string: "## Notes\n- ok\n" }),
+      ).toBeNull();
+    } finally {
+      files[f] = TASK;
+    }
+  });
+
   it("the te: line can't change or go", () => {
     const f = "/r/Tasks/global/TASK-13-rerun.md";
     expect(run("Edit", { file_path: f, old_string: "te: GL-0019", new_string: "te: GL-0020" })).toMatch(/never change or remove the "te: GL-0019"/);

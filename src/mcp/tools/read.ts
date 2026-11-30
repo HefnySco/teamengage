@@ -26,7 +26,7 @@ import { historyLine } from "../../core/index/history.js";
 import { agentGuideSections } from "../../agent/http.js";
 import { readDaemonInfo } from "../../daemon/server/server.js";
 import { relationContextLines, contextEnvFor } from "../../core/pack/context.js";
-import { recordView, streamOfSection } from "../../core/files/records.js";
+import { liveRecords, recordView, streamOfSection } from "../../core/files/records.js";
 import { PACK } from "../../core/model/item.js";
 import {
   DRAFT_STATUS,
@@ -44,6 +44,8 @@ import {
   HANDOFF_SECTION,
   REVIEW_ACTION,
   REVIEW_SECTION,
+  THOUGHT_HEADING,
+  THOUGHT_SECTION,
   isSourceType,
   isTerminal,
   isContainerType,
@@ -350,6 +352,9 @@ export async function briefReply(
     push("source", [`source: ${b.source.path}${b.source.moved ? " (moved)" : ""}`, ...body.head]);
     // each `## ` section digests on its own — a new note re-prints only ## Notes
     for (const s of body.sections) {
+      // TE-0403: a managed record section shows through its own block,
+      // not as raw body text with trailers
+      if (s.slug === THOUGHT_SECTION) continue;
       push(`body:${s.slug}`, s.rendered, { heading: "", canonical: s.canonical });
     }
   }
@@ -451,6 +456,31 @@ export async function briefReply(
     lines: (b.domain_decisions ?? []).map(
       (d) => `domain decision ${d.id}: ${d.title}${d.provenance ?? ""}`,
     ),
+  });
+  // TE-0403: the rejected options a think recorded — newest first, so the
+  // next agent and the reviewers see why each was dropped
+  const thoughtStream = streamOfSection(THOUGHT_HEADING);
+  const thoughtsRaw =
+    it.sections.find((s) => s.heading.toLowerCase() === THOUGHT_SECTION)?.body ??
+    (b.source && !("missing" in b.source)
+      ? (splitBodySections(b.source.text).sections.find((s) => s.slug === THOUGHT_SECTION)
+          ?.lines.join("\n") ?? "")
+      : "");
+  const rejected =
+    thoughtStream && thoughtsRaw.trim()
+      ? liveRecords(thoughtStream.id, thoughtsRaw, it.meta.id)
+          .filter((r) => r.fields.verdict === "rejected")
+          .reverse()
+      : [];
+  blocks.push({
+    name: THOUGHT_SECTION,
+    count: rejected.length,
+    lines: rejected.length
+      ? [
+          "rejected options (newest first):",
+          ...rejected.map((r) => `  - ${r.fields.option} — ${r.fields.reason}`),
+        ]
+      : [],
   });
   // TE-0197: open bugs and past work on this item's paths — 5 lines
   // each in the default brief, the full lists behind more=bugs/history

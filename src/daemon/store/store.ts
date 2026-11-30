@@ -19,7 +19,9 @@ import {
 import {
   appendRecord,
   provenanceFields,
+  renderRecordLine,
   streamOfSection,
+  streamSpec,
   type RecordCtx,
 } from "../../core/files/records.js";
 import {
@@ -1753,6 +1755,71 @@ export class PlansStore {
       const summary = first.length > 80 ? `${first.slice(0, 80)}…` : first;
       await this.writeItemDoc(absItem, doc.raw.text, meta, [`- ${now} ${who} added a note: ${summary}`], sectionWrites);
       await this.commitPaths([it.path], `te: ${id} note by ${who}`);
+      if (path !== it.path) await this.stageTaskFiles([path]);
+      await this.index.upsertFile(absItem);
+      return { path };
+    });
+  }
+
+  /**
+   * Record one option the agent weighed on the item (TE-0403): overlay →
+   * appended to the task file's managed `## Thoughts` (found by its te:
+   * tag if it moved); standard → the item's `## Thoughts` section. The
+   * line is a record — `- <at> <actor> <verdict>: <option> — <reason>`
+   * with the te:rec trailer. A short History line records who thought.
+   * No claim and no state change.
+   */
+  addThought(
+    id: string,
+    t: { option: string; verdict: "rejected" | "chosen"; reason: string },
+    actor: Actor,
+  ): Promise<{ path: string }> {
+    return this.enqueue(async () => {
+      await this.assertReady();
+      await this.plansRepoHealthy();
+      const it = this.index.get(id);
+      if (!it) throw new NotFoundError(`item ${id} not found`);
+      const stream = streamSpec("thought");
+      if (!stream || stream.storage?.kind !== "section") {
+        throw new ValidationError("think: the pack declares no thought section stream");
+      }
+      const heading = stream.storage.section!;
+      const now = this.clock.iso();
+      const who = actor.kind === "human" ? "human" : actor.session;
+      const body = `${t.verdict}: ${t.option} — ${t.reason}`;
+      const absItem = join(this.ws.plansDir, it.path);
+      const doc = parseItemFile(await readFile(absItem, "utf8"), absItem);
+      const meta = { ...doc.meta, version: doc.meta.version + 1, updated: now } as ItemMeta;
+      let path = it.path;
+      const sectionWrites: Array<{ heading: string; text: string }> = [];
+      if (this.ws.config.mode === "overlay" && doc.meta.source) {
+        const found = await resolveSource(this.ws.root, id, doc.meta.source);
+        if (!found) throw new NotFoundError(`${id}: task file ${doc.meta.source} not found`);
+        const abs = join(this.ws.root, found.path);
+        const line = renderRecordLine(stream.id, {
+          stream: stream.id,
+          node: id,
+          at: now,
+          actor: { session: who, machine: actor.machine },
+          basis: { kind: "item", ref: id },
+          body,
+        });
+        const out = appendSection(found.text, heading, line);
+        await writeFileAtomic(abs, out);
+        this.onFileWrite?.(abs, out);
+        path = found.path;
+      } else {
+        sectionWrites.push({ heading, text: `- ${now} ${who} ${body}\n` });
+      }
+      await this.writeItemDoc(
+        absItem,
+        doc.raw.text,
+        meta,
+        [`- ${now} ${who} weighed an option: ${t.verdict} ${t.option}`],
+        sectionWrites,
+        { node: id, at: now, actor: { session: who, machine: actor.machine } },
+      );
+      await this.commitPaths([it.path], `te: ${id} thought by ${who}`);
       if (path !== it.path) await this.stageTaskFiles([path]);
       await this.index.upsertFile(absItem);
       return { path };

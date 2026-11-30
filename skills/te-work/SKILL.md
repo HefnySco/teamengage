@@ -63,7 +63,9 @@ Read the repo's own AGENTS.md for every repo the task touches.
   curl -s -X POST $B/log/GL-0019 -H "$H" -d '{"note":"restart detection in; unit test green"}'
   ```
 
-- A finding the task file should keep → `note`; a mockup → `attach`;
+- A finding the task file should keep → `note`; an option you weighed
+  and dropped → `think <id> {option, verdict, reason}` (lands in
+  `## Thoughts`, brief shows the rejected ones); a mockup → `attach`;
   messages from the human → `mail`/`ack`. All in MORE.md.
 
 ## 3. Unsure? Ask — don't guess

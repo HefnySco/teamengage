@@ -248,8 +248,15 @@ export function liveDecisionTitle(d: DecisionDoc): string {
     : d.meta.title;
 }
 
-/** The stream whose records carry a verdict — the pack `fields` list names it. */
-const VERDICT_STREAM = (PACK.records ?? []).find((r) => r.fields?.includes("verdict"))?.id;
+/** The stream whose records carry a review verdict — the pack `fields` list names it. */
+const VERDICT_STREAM = (PACK.records ?? []).find(
+  (r) => r.fields?.includes("verdict") && r.fields?.includes("findings"),
+)?.id;
+
+/** The stream whose records carry a weighed option — the pack `fields` list names it. */
+const THOUGHT_STREAM = (PACK.records ?? []).find(
+  (r) => r.fields?.includes("option") && r.fields?.includes("reason"),
+)?.id;
 
 /**
  * The evidence stream's result word — the field that is neither the
@@ -468,6 +475,15 @@ export function readRecords(streamId: string, text: string, node?: string): Kern
       }
       const c = /^-\s+commit\s+(\S+)@([0-9a-f]{7,40})/.exec(first);
       if (c) fields.commits = [c[2]];
+    }
+    // a thought line names its verdict, the option and the reason
+    if (streamId === THOUGHT_STREAM) {
+      const v = /^-\s+\S+\s+\S+\s+(rejected|chosen):\s*(.+?)\s+—\s+(.+)$/.exec(first);
+      if (v) {
+        fields.verdict = v[1];
+        fields.option = v[2];
+        fields.reason = v[3];
+      }
     }
     out.push(
       KernelRecord.parse({

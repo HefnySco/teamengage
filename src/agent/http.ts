@@ -295,7 +295,9 @@ export function agentGuideSections(base: string): Record<AgentGuideTopic, string
   You may NOT set ready/done and must never git push — the human decides.
   A retried task also answers the harvest question — lesson
   {text, domain?}; 'none' is legal.
-  Ask, don't guess.`,
+  Ask, don't guess.
+  An option you weighed: think <id> {option, verdict, reason} — a record in
+  the managed ## Thoughts section, no claim needed.`,
     ops: `OPS — playbooks and jobs (repeatable deploys; the daemon never runs the commands)
   A job runs the steps of a playbook in order. A cursor points at the
   current step. Only the step at the cursor takes a start, a result or a

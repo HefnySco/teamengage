@@ -107,6 +107,9 @@ export function renderTaskBody(d: TaskDraft): string {
     "",
     "## Notes",
     "",
+    // the managed thought log (TE-0403) — think appends the weighed
+    // options here; a record kind is never worked, so it carries none
+    ...(record ? [] : ["## Thoughts", ""]),
   ].join("\n");
 }
 
@@ -223,6 +226,8 @@ export const AUTHORING_RULES = `Writing plans and tasks (overlay mode — the ta
 - Never edit or remove the "te:" frontmatter line; never move files into
   done/ — status lives in TeamEngage, the human moves files.
 - Notes worth keeping in a task: note <id> {text} (appends to its "## Notes").
+  An option you weighed: think <id> {option, verdict, reason} — it lands
+  in the managed "## Thoughts" section; never write there by hand.
   Other edits to existing task files: additive only (e.g. new "## Acceptance"
   items), each recorded with log.
 - Scope is the human's. Never widen a task's "**Touches:**" or rewrite its

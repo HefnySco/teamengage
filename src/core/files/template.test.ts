@@ -35,6 +35,8 @@ describe("task template", () => {
         "",
         "## Notes",
         "",
+        "## Thoughts",
+        "",
       ].join("\n"),
     );
   });
@@ -79,6 +81,8 @@ describe("task template", () => {
     expect(bare).not.toContain("**Relates:**");
     expect(bare).not.toContain("**Touches:**");
     expect(bare).not.toContain("## Acceptance");
+    // a record is never worked — no managed thought log (TE-0403)
+    expect(bare).not.toContain("## Thoughts");
     // work items keep their header and gain **Relates:** only when set
     const task = renderTaskBody({ id: "GL-0005", type: "task", title: "T", relates: ["GL-0003", "GL-0004"] });
     expect(task).toContain("**Depends on:** nothing\n**Relates:** GL-0003, GL-0004\n**Touches:** TBD\n");

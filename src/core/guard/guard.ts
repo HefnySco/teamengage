@@ -1,6 +1,7 @@
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { readFileSync } from "node:fs";
 import { readTeTag, globToRegExp, SIMPLE_SUFFIX } from "../files/source.js";
+import { PACK } from "../model/index.js";
 import { teHome } from "../config/config.js";
 
 /**
@@ -72,6 +73,54 @@ const PLANS_MSG =
   "files under .teamengage/ belong to TeamEngage — change state with the te tools " +
   "(claim, log, ask, submit, propose), never by editing tracking files";
 
+/**
+ * The `## ` headings whose bodies only the daemon writes — every
+ * section-kind record stream the pack declares (`## Thoughts`, `## Log`,
+ * `## Evidence` …). Hand edits inside one are refused even when additive.
+ */
+const MANAGED_SECTION_HEADS = new Set(
+  (PACK.records ?? [])
+    .map((r) => r.storage)
+    .filter((s) => s?.kind === "section" && s.section)
+    .map((s) => s!.section!.toLowerCase()),
+);
+
+/** Heading → body map of the `## ` sections in a task-file text (outside code fences). */
+function sectionBodies(text: string): Map<string, string> {
+  const out = new Map<string, string>();
+  let fence = false;
+  let head: string | undefined;
+  let buf: string[] = [];
+  const flush = () => {
+    if (head !== undefined) out.set(head, buf.join("\n"));
+    buf = [];
+  };
+  for (const line of text.split(/\r?\n/)) {
+    if (/^\s*(```|~~~)/.test(line)) fence = !fence;
+    const h = !fence ? /^##\s+(.+?)\s*$/.exec(line)?.[1]?.toLowerCase() : undefined;
+    if (h !== undefined) {
+      flush();
+      head = h;
+    } else buf.push(line);
+  }
+  flush();
+  return out;
+}
+
+/**
+ * The managed `## ` heading a task-file write creates or changes, or null.
+ * A body's content difference counts; a managed heading `after` gained
+ * (`before` had none) counts too.
+ */
+function managedSectionEdit(before: string, after: string): string | null {
+  const b = sectionBodies(before);
+  const a = sectionBodies(after);
+  for (const [h, body] of a) {
+    if (MANAGED_SECTION_HEADS.has(h) && (!b.has(h) || b.get(h) !== body)) return h;
+  }
+  return null;
+}
+
 /** Decide one file write. Returns a deny reason, or null to allow. */
 function checkWrite(
   abs: string,
@@ -103,6 +152,13 @@ function checkWrite(
   if (after === null) return null;
   if (readTeTag(after) !== tag) {
     return `${r}: never change or remove the "te: ${tag}" frontmatter line — it is how TeamEngage tracks this task.`;
+  }
+  const managed = managedSectionEdit(before, after);
+  if (managed !== null) {
+    return (
+      `${r}: "## ${managed}" is a managed section — its lines are written by the agent calls ` +
+      `(think ${tag} {option, verdict, reason} for a thought), never a hand edit.`
+    );
   }
   if (!isAdditive(before, after)) {
     return (

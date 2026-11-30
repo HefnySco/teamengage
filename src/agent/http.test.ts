@@ -338,6 +338,40 @@ describe("plain-HTTP agent API", () => {
     expect(dirty()).toBe("");
   });
 
+  it("think records a weighed option in ## Thoughts — no claim needed (TE-0403)", async () => {
+    const t = await hello("thinker");
+    const r = await call("POST", "/agent/think/WS-0003", {
+      token: t,
+      body: {
+        option: "a second daemon",
+        verdict: "rejected",
+        reason: "two daemons race the store queue",
+      },
+    });
+    expect(r.status).toBe(200);
+    expect(r.text).toContain("recorded on WS-0003");
+    const item = readFileSync(join(plans, "items", "WS", "WS-0003.md"), "utf8");
+    expect(item).toMatch(
+      /## Thoughts\n+- \S+ thinker@test#\S+ rejected: a second daemon — two daemons race the store queue/,
+    );
+    // the record carries its provenance in the trailer
+    expect(item).toMatch(/<!-- te:rec \S+ thinker@test#\S+ \S+ item:WS-0003 -->/);
+    // over-40-word fields refuse with a reason
+    const bad = await call("POST", "/agent/think/WS-0003", {
+      token: t,
+      body: { option: "x", verdict: "rejected", reason: "w ".repeat(41).trim() },
+    });
+    expect(bad.status).toBe(400);
+    expect(bad.text).toContain("40 words");
+    // brief lists it under the rejected-options block — no claim needed either
+    const brief = (await call("GET", "/agent/brief/WS-0003", { token: t })).text;
+    expect(brief).toContain("rejected options (newest first):");
+    expect(brief).toContain("a second daemon — two daemons race the store queue");
+    // more=thoughts pages the stored section
+    const more = await call("GET", "/agent/brief/WS-0003?more=thoughts", { token: t });
+    expect(more.text).toContain("a second daemon");
+  });
+
   it("works with plain curl (form content-type body, path id)", async () => {
     // async: the daemon under test runs in this process — a sync spawn would
     // block the event loop it needs to answer curl

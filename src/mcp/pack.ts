@@ -73,14 +73,17 @@ export const HANDOFF_ACTION = PACK.transitions.find((t) => t.by === "holder_agen
  * The record sections a resumed claim leads with — a verdict or a stuck
  * report. The stream declares the heading; the block slug is it lowercased.
  */
-const sectionHeading = (field: string): string =>
+const sectionHeading = (...fields: string[]): string =>
   (PACK.records ?? []).find(
-    (r) => r.storage?.kind === "section" && r.fields?.includes(field),
+    (r) => r.storage?.kind === "section" && fields.every((f) => r.fields?.includes(f)),
   )?.storage?.section ?? "";
-export const REVIEW_HEADING = sectionHeading("verdict");
+export const REVIEW_HEADING = sectionHeading("verdict", "findings");
 export const HANDOFF_HEADING = sectionHeading("problem");
 export const REVIEW_SECTION = REVIEW_HEADING.toLowerCase();
 export const HANDOFF_SECTION = HANDOFF_HEADING.toLowerCase();
+/** the managed section that stores an agent's weighed options (TE-0403) */
+export const THOUGHT_HEADING = sectionHeading("verdict", "option");
+export const THOUGHT_SECTION = THOUGHT_HEADING.toLowerCase();
 
 /** the finding-state enum a holder answers with — the kernel model's own list */
 export const FINDING_STATE = ReviewFinding.shape.state.unwrap();

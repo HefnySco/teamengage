@@ -738,6 +738,8 @@ Drive the e2e loop on the fake workspace — invented test content, no real syst
 ## Artifacts
 
 ## Notes
+
+## Thoughts
 === alpha/TASK-08-check-the-quanta-buffer-drain.md
 ---
 te: FA-0011
@@ -756,6 +758,8 @@ The reject path item — invented test content, no real system.
 ## Artifacts
 
 ## Notes
+
+## Thoughts
 === alpha/done/TASK-01-mirror-the-halo-index-after-a-retry.md
 ---
 te: FA-0002

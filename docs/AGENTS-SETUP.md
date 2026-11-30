@@ -134,6 +134,14 @@ count. The same call reaches the human as `te supersede <id> --line …
 --correct …`. A stream the pack marks `correctable: false` (an event, a
 check result, mail) refuses — its records are append-only facts.
 
+An option an agent weighed is recorded with `think` —
+`think <id> {option, verdict, reason}` (`rejected` or `chosen`, each
+text at most 40 words, no claim needed). It lands as a record in the
+managed `## Thoughts` section of the task file (the item file in a
+standard workspace); `brief` shows the rejected options as one block,
+newest first, and the web item page lists them under the notes. Hand
+edits of `## Thoughts` are refused by the guard hook.
+
 ## Module locations (App documents)
 
 A task's Touches names Apps, and the `touches` lines in `brief` and `claim`

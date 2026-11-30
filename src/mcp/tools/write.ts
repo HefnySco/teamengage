@@ -386,6 +386,34 @@ export function registerWriteTools(
   );
 
   server.registerTool(
+    "think",
+    {
+      description:
+        "Record an option you weighed on the item — {option, verdict, reason}, verdict = " +
+        "rejected|chosen. Lands in the managed ## Thoughts section; brief shows the rejected " +
+        "ones so the next agent skips re-weighing. No claim. ≤40 words each.",
+      inputSchema: {
+        id: z.string(),
+        option: z.string(),
+        verdict: z.string(),
+        reason: z.string(),
+      },
+    },
+    async ({ id, option, verdict, reason }) => {
+      try {
+        const s = session();
+        if (isToolResult(s)) return s;
+        const o = ops();
+        if (isToolResult(o)) return o;
+        const r = await o.think(id, s, { option, verdict, reason });
+        return okText(`recorded on ${id} — ${verdict.trim().toLowerCase()} (→ ${r.path})`);
+      } catch (e) {
+        return errFrom(e);
+      }
+    },
+  );
+
+  server.registerTool(
     "simple",
     {
       description:

@@ -42,10 +42,11 @@ export function inlineMarkdown(text) {
 }
 
 /**
- * The `## Notes` section of a markdown file (last one, outside code
- * fences), up to the next `## ` heading. Empty string when there is none.
+ * The body of the last `## <heading>` section of a markdown file (outside
+ * code fences), up to the next `## ` heading. Empty string when there is none.
  */
-export function notesSection(md) {
+export function sectionBody(md, heading) {
+  const re = new RegExp(`^##\\s+${heading}\\s*$`, "i");
   const lines = String(md ?? "").replace(/\r\n/g, "\n").split("\n");
   let fence = false;
   let start = -1;
@@ -54,11 +55,19 @@ export function notesSection(md) {
     if (/^\s*(```|~~~)/.test(l)) fence = !fence;
     if (fence) return;
     if (/^##\s/.test(l)) heads.push(i);
-    if (/^##\s+notes\s*$/i.test(l)) start = i;
+    if (re.test(l)) start = i;
   });
   if (start === -1) return "";
   const end = heads.find((h) => h > start) ?? lines.length;
   return lines.slice(start + 1, end).join("\n").trim();
+}
+
+/**
+ * The `## Notes` section of a markdown file (last one, outside code
+ * fences), up to the next `## ` heading. Empty string when there is none.
+ */
+export function notesSection(md) {
+  return sectionBody(md, "notes");
 }
 
 const splitRow = (line) =>
