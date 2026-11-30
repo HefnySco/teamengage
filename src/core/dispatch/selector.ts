@@ -125,6 +125,10 @@ export interface AdmissionContext {
   mintedSessions: { has(id: string): boolean };
   isLive: (sessionId: string) => boolean;
   takeoverGraceMs: number;
+  /** TE-0423: item → earliest pick time (clock ms) — the claim sweep sets
+   *  it when it releases a dead holder's claim, so a
+   *  spawn→die→release loop on a flaky link cannot churn. */
+  retryUntil?: ReadonlyMap<string, number>;
   /** GL-0361 rule — the picked reviewer's model must satisfy it */
   reviewModels?: { deep?: string; quick?: string; deep_from_tier: Tier };
   /** TE-0273 / B6: shared-resource admission — the same rule the claim gate
@@ -249,6 +253,17 @@ export function admit(item: RunItem, actor: Actor, mode: Mode, ctx: AdmissionCon
   }
   if (dispatchGates && item.dispatch_blocked) {
     failed.push(`dispatch_blocked: ${item.dispatch_blocked.reason}`);
+  }
+  // TE-0423: a claim the sweep freed for a dead dispatch session holds the
+  // item's next pick for dispatch_retry_after — churn protection
+  if (dispatchGates) {
+    const retryAt = ctx.retryUntil?.get(item.id);
+    const waitMs = retryAt !== undefined ? retryAt - ctx.clock.now() : 0;
+    if (waitMs > 0) {
+      failed.push(
+        `retry backoff after a dead-session release — free in ${Math.ceil(waitMs / 60_000)}m`,
+      );
+    }
   }
   // TE-0246: a drop flag or an open question waits on the human — every
   // work/fix pick is wasted until the human drops, unflags or answers.

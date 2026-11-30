@@ -393,17 +393,28 @@ async function main(): Promise<number | undefined> {
           if (ids.length) ctx.bus.notify("auto_archive", { workspace: name, message: `auto-archived ${ids.join(", ")}` });
         })
         .catch((err: Error) => ctx.bus.notify("auto_archive", { workspace: name, message: `auto-archive failed: ${err.message}` }));
-      // TE-0207: sweep claims nobody handles — dispatcher-held items are
-      // passed so a running child's claim is never released under it
-      ops.autoRelease(SYSTEM_CLOCK.now(), ctx.dispatchers?.get(name)?.heldItemIds())
+      // TE-0207 + TE-0423: sweep claims nobody handles — dispatcher-held
+      // items are passed so a running child's claim is never released under
+      // it; the minted-session predicate lets the sweep release a dead
+      // dispatch session's claim early, and each released item's next pick
+      // waits dispatch_retry_after so a flaky link cannot churn
+      const dispatcher = ctx.dispatchers?.get(name);
+      ops.autoRelease(
+        SYSTEM_CLOCK.now(),
+        dispatcher?.heldItemIds(),
+        (holder) => ctx.sessions.isDispatchMinted(holder) || (dispatcher?.isMintedSession(holder) ?? false),
+      )
         .then((swept) => {
           for (const s of swept) {
             ctx.bus.notify("claim_swept", {
               workspace: name,
               id: s.id,
-              message: `swept ${s.id} — ${s.why} holder ${s.holder}, last touch ${s.ageMin}m ago`,
+              message: `swept ${s.id} — ${s.why} holder ${s.holder}${s.cause ? ` (${s.cause})` : ""}, last touch ${s.ageMin}m ago`,
             });
           }
+          // only a dead-session release sets the retry backoff — an
+          // auto_release_after sweep keeps its old re-pick timing
+          dispatcher?.noteSwept(swept.filter((s) => s.cause).map((s) => s.id));
         })
         .catch((err: Error) => ctx.bus.notify("auto_release", { workspace: name, message: `auto-release failed: ${err.message}` }));
       // TE-0192: claim files on finished items are orphaned locks — drop them

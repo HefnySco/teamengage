@@ -43,6 +43,15 @@ export class SessionRegistry {
    */
   private briefSends = new Map<string, Map<string, BriefSend>>();
   /**
+   * TE-0423: the records of sessions that already ended — pruned or
+   * disconnected. A dead holder's claim outlives its session, and the
+   * claim sweep still needs to say how the holder died: a tombstone with
+   * a pid means the process went away, without one the session just went
+   * silent. Bounded — sessions churn on every hello.
+   */
+  private ended = new Map<string, Session>();
+  private static ENDED_MAX = 256;
+  /**
    * Idle limit (TE-0165): a session with no pid whose last_seen is older than
    * this many ms is not live. A session with a pid keeps the pid rule only.
    * The default is the pack's declared holder_liveness max_age (TE-0311);
@@ -91,6 +100,28 @@ export class SessionRegistry {
     return this.sessions.get(id);
   }
 
+  /** The record of a session that already ended, if this daemon saw it (TE-0423). */
+  endedSession(id: string): Session | undefined {
+    return this.ended.get(id);
+  }
+
+  /** Remove a session — the record stays as a tombstone so the claim sweep can still say how it died. */
+  private end(id: string): Session | undefined {
+    const s = this.sessions.get(id);
+    this.sessions.delete(id);
+    this.mintedByDispatch.delete(id);
+    this.protocolMeters.delete(id);
+    this.briefSends.delete(id);
+    if (s) {
+      this.ended.delete(id);
+      this.ended.set(id, s);
+      if (this.ended.size > SessionRegistry.ENDED_MAX) {
+        this.ended.delete(this.ended.keys().next().value!);
+      }
+    }
+    return s;
+  }
+
   /** Every live session (prunes dead pid-probed ones on the way out). */
   list(): Session[] {
     return [...this.sessions.keys()]
@@ -115,19 +146,13 @@ export class SessionRegistry {
     if (s.pid !== undefined) {
       const alive = pidAlive(s.pid);
       if (!alive) {
-        this.sessions.delete(id);
-        this.mintedByDispatch.delete(id);
-        this.protocolMeters.delete(id);
-        this.briefSends.delete(id);
+        this.end(id);
       }
       return observe(alive, this.clock.iso(), id);
     }
     if (now - Date.parse(s.last_seen) > this.idleAfterMs) {
       // TE-0165: a curl session that never said bye is gone after the idle limit
-      this.sessions.delete(id);
-      this.mintedByDispatch.delete(id);
-      this.protocolMeters.delete(id);
-      this.briefSends.delete(id);
+      this.end(id);
       this.onChange?.("end", s);
       return observe(false, s.last_seen, id);
     }
@@ -156,11 +181,7 @@ export class SessionRegistry {
 
   /** Mark a session dead — its transport closed (or it was replaced). */
   disconnect(id: string): void {
-    const s = this.sessions.get(id);
-    this.sessions.delete(id);
-    this.mintedByDispatch.delete(id);
-    this.protocolMeters.delete(id);
-    this.briefSends.delete(id);
+    const s = this.end(id);
     if (s) this.onChange?.("end", s);
   }
 

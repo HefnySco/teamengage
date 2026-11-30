@@ -237,6 +237,22 @@ export const WorkspaceConfig = z
      */
     auto_release_after: z.string().default("2h"),
     /**
+     * Dead session holders (TE-0423): a claim whose holder the daemon can
+     * prove dead — a gone process, an ended session's tombstone, or a
+     * minted session id with nothing left — is released once the claim's
+     * last_seen is older than this. "0" disables the early sweep; claims
+     * with no session info (never seen here, never minted), human claims
+     * and other machines' claims keep auto_release_after as their only
+     * bound.
+     */
+    dead_session_release_after: z.string().default("5m"),
+    /**
+     * TE-0423: after the claim sweep releases an item, the dispatcher
+     * waits this long before a pick may take it — a dead-session release
+     * followed by an instant respawn would churn a flaky link.
+     */
+    dispatch_retry_after: z.string().default("10m"),
+    /**
      * Dispatch capacity window (TE-0206): an in_progress claim on this
      * machine counts as live capacity only while its holder session is live
      * AND its last_seen is fresher than this window. Claim touches are

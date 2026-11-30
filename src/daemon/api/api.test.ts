@@ -1510,7 +1510,9 @@ describe("auto_release_after", () => {
     const [stuck, live, reviewId, other] = ids;
     for (const id of ids) await ops.approve(id);
     const deadAgent = ctx.sessions.hello("dead-agent");
-    const liveAgent = ctx.sessions.hello("live-agent");
+    // a real pid keeps this session live at any clock reading — TE-0423's
+    // early sweep reads holder death, not only claim staleness
+    const liveAgent = ctx.sessions.hello("live-agent", { pid: process.pid });
     await ops.claim(stuck, deadAgent);
     await ops.claim(live, liveAgent);
     await ops.claim(reviewId, deadAgent);

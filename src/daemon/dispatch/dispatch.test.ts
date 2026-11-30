@@ -2263,6 +2263,62 @@ describe("dispatch state persists across a restart (TE-0223)", () => {
   });
 });
 
+describe("a swept release holds the item's next pick (TE-0423)", () => {
+  it("admission refuses the released item until dispatch_retry_after passes", async () => {
+    const wsr = await makeWs(
+      `dispatch_retry_after: "300ms"\ndispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
+    );
+    const d = dispatcher(wsr);
+    d.noteSwept(["WS-0001"]);
+    d.tick();
+    await sleep(150);
+    expect(events.filter((e) => e.kind === "dispatch_start")).toHaveLength(0);
+    // the board shows why the pick is held
+    const matched = d.status().matched.find((c) => c.id === "WS-0001");
+    expect(matched?.admission?.ok).toBe(false);
+    expect(matched?.admission?.reasons.join(" ")).toContain("retry backoff");
+    // past the backoff the normal pick runs
+    await sleep(300);
+    d.tick();
+    await untilEvent("dispatch_start", 1);
+    expect(events.filter((e) => e.kind === "dispatch_start")).toHaveLength(1);
+  });
+
+  it("the retry backoff survives a restart and resetItem clears it", async () => {
+    const wsr = await makeWs(
+      `dispatch_retry_after: "1h"\ndispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
+    );
+    const d = dispatcher(wsr);
+    d.noteSwept(["WS-0001"]);
+    // persisted — a restarted dispatcher still holds the pick
+    const saved = JSON.parse(readFileSync(join(home, "dispatch", "ws.json"), "utf8"));
+    expect(saved.retry_until["WS-0001"]).toBeGreaterThan(Date.now());
+    const d2 = dispatcher(wsr);
+    const matched = d2.status().matched.find((c) => c.id === "WS-0001");
+    expect(matched?.admission?.ok).toBe(false);
+    // reset clears it in memory and on disk — a pick may retry
+    await d2.resetItem("WS-0001");
+    const cleared = JSON.parse(readFileSync(join(home, "dispatch", "ws.json"), "utf8"));
+    expect(cleared.retry_until["WS-0001"]).toBeUndefined();
+    const after = d2.status().matched.find((c) => c.id === "WS-0001");
+    expect(after?.admission?.ok).toBe(true);
+  });
+
+  it("isMintedSession answers from the persisted minted ids — still true after a restart", async () => {
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
+    );
+    mkdirSync(join(home, "dispatch"), { recursive: true });
+    writeFileSync(
+      join(home, "dispatch", "ws.json"),
+      JSON.stringify({ enabled: true, max_issues: 1, filter: "*", minted_ids: ["coder@test#aa11"] }),
+    );
+    const d = dispatcher(wsr);
+    expect(d.isMintedSession("coder@test#aa11")).toBe(true);
+    expect(d.isMintedSession("coder@test#zz99")).toBe(false);
+  });
+});
+
 describe("coder and reviewer commands picked per item (TE-0225)", () => {
   it("a light item spawns the light coder and a heavy item the heavy coder", async () => {
     const wsr = await makeWs(

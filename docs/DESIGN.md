@@ -119,6 +119,8 @@ auto_approve_rules: # ordered rules; a matching draft + low-risk approve advice 
 trust_suggest_after: 10 # followed advice outcomes in a row on one type → inbox suggests the rule (§5)
 auto_archive_after: 7d # unset = off: daemon archives items done/dropped longer than this (§5)
 auto_release_after: 24h # default 2h; 0 = off: daemon sweeps claims stale longer than this (§5)
+dead_session_release_after: 5m # default 5m; 0 = off: a dead dispatch-minted claim releases this early (§5)
+dispatch_retry_after: 10m # default 10m: an item freed by the dead-session sweep waits this long for a re-pick (§5)
 peer_answer_after: 30m # a peer question unanswered this long becomes the human's (§5)
 brief_inherit_lines: 60 # brief: per-block cap on inherited text — parent plan, relates sources (§4)
 lessons_max: 25 # cap on the bullet lines in each lessons/<domain>.md — over it the inbox asks which to drop
@@ -574,6 +576,16 @@ done     = terminal, but ──to_draft──▶ draft reopens it (done-by-mista
   running dispatcher child is never swept.
   `in_review` items and claims held on other machines are never released;
   each release lands in the event log and the item log with actor `daemon`.
+  Any claim whose holder is provably dead releases earlier, at
+  `dead_session_release_after` (default 5m; `0` = off): the pid probe
+  fails, or the session ended and its tombstone (or a dispatcher-minted
+  session id, which persists in `minted_ids` past a restart) is all that
+  is left. The release note and the `claim_swept` event name the cause
+  (`pid gone` / `last_seen stale`), and the item's next pick waits
+  `dispatch_retry_after` (default 10m) so a spawn→die→release loop cannot
+  churn; `te dispatch reset` clears the hold. A claim whose holder the
+  daemon never saw — no session, no tombstone, no minted id — keeps
+  `auto_release_after` as its only bound.
 - `dispatch` (workspace.yaml, unset = off) makes the daemon the foreman:
   while `enabled`, each 10s sweep picks matched items with `pickNext`
   (`review` -> `fix` -> `resume` -> `takeover` -> `work`) and starts one
@@ -601,7 +613,9 @@ done     = terminal, but ──to_draft──▶ draft reopens it (done-by-mista
   `takeover` any other local claim dead longer than `takeover_grace_after`
   regardless of holder name — `hello` skips adoption outside `resume` so the
   child's `claim` takes it over, and live claims are never touched — `review` a
-  reviewer command whose declared model satisfies `review_models`). The
+  reviewer command whose declared model satisfies `review_models`, and every
+  mode waits out the `dispatch_retry_after` hold the claim sweep sets on an
+  item it freed for a dead session). The
   matched preview and `dispatch_start` carry these admission reasons. Two
   failed runs on one item write `dispatch_blocked` with the reason in its
   Log — the human's `unblock` clears it. A `dispatch.agents` entry filtered
@@ -639,8 +653,9 @@ done     = terminal, but ──to_draft──▶ draft reopens it (done-by-mista
   pushed-but-unclaimed ids plus pushed items whose only claim is a live
   `in_review` submission.
   `te dispatch reset <id>`
-  clears the in-memory tried/fix/failure counters so a repaired item retries
-  clean. The team page puts pause/resume beside the toggle and
+  clears the in-memory tried/fix/failure counters and the dead-session
+  retry hold so a repaired item retries clean. The team page puts
+  pause/resume beside the toggle and
   block/unblock/reset on matched candidates.
   Each child's agent-CLI conversation id is recorded on the running entry,
   in `te dispatch status` and in its run log — devin ids come from

@@ -512,6 +512,13 @@ export interface LessonAnswer {
   domain?: string;
 }
 
+/**
+ * What proved a swept claim due (TE-0423): "pid gone" / "last_seen stale"
+ * mark the early dead-holder release — a death, not a timeout;
+ * "idle" / "dead" mark the auto_release_after paths as before.
+ */
+export type SweepCause = "idle" | "dead" | "pid gone" | "last_seen stale";
+
 export class WorkspaceOps {
   /** the process clock — sweeps, gates and record stamps read it (TE-0310); defaults to the store's */
   private clock: Clock;
@@ -5115,38 +5122,104 @@ export class WorkspaceOps {
    * model differs from meta.submitted_model, the same submitter key
    * machine.ts derives. `auto_release_after` defaults to 2h; "0" (or 0ms)
    * disables the sweep.
+   *
+   * TE-0423: a claim with a dead holder releases on the shorter
+   * dead_session_release_after — any dead-holder claim, not only
+   * dispatch-spawned ones — once the daemon can say how the holder died:
+   * the session (or its tombstone) exists and is not live, or the holder
+   * id survived in the dispatcher's persisted minted ids (`dispatchMinted`
+   * — that still tells after a restart emptied the registry and the
+   * tombstones with it). The release note names the cause ("pid gone" /
+   * "last_seen stale"). A claim the daemon knows nothing about — the
+   * holder was never seen here and dispatch never minted it — keeps
+   * auto_release_after as its only bound.
    */
-  autoReleaseDue(now = this.clock.now(), heldIds?: ReadonlySet<string>): string[] {
-    const cfg = this.wsr.ws.config;
-    if (!cfg.auto_release_after || cfg.auto_release_after === "0") return [];
-    const ms = parseDuration(cfg.auto_release_after);
-    if (ms <= 0) return [];
-    return [...this.index.claims.values()]
-      .filter((c) => {
-        if (heldIds?.has(c.item)) return false;
-        if (c.actor !== "agent" || c.machine !== this.wsr.store.machine) return false;
-        if (now - Date.parse(c.last_seen) <= ms) return false;
-        const it = this.index.items.get(c.item);
-        if (it?.meta.status === REVIEW_STATUS) {
-          // the holder's key is its declared model — stored on the claim at
-          // claim time so a dead session still tells; unknown model means
-          // the claim is assumed the submitter's and stays
-          const holderModel =
-            typeof c.model === "string" ? c.model : this.sessions.get(c.holder)?.model;
-          return (
-            !this.sessions.isLive(c.holder, now) &&
-            holderModel !== undefined &&
-            holderModel !== (it.meta.submitted_model ?? c.holder.split("@")[0])
-          );
-        }
-        return it?.meta.status === PROGRESS_STATUS || it?.meta.status === AWAIT_STATUS;
-      })
-      .map((c) => c.item);
+  autoReleaseDue(
+    now = this.clock.now(),
+    heldIds?: ReadonlySet<string>,
+    dispatchMinted?: (holder: string) => boolean,
+  ): string[] {
+    return this.releaseDueDetail(now, heldIds, dispatchMinted).map((d) => d.claim.item);
   }
 
-  async autoRelease(now = this.clock.now(), heldIds?: ReadonlySet<string>) {
-    const done: Array<{ id: string; holder: string; why: string; ageMin: number }> = [];
-    for (const id of this.autoReleaseDue(now, heldIds)) {
+  private releaseDueDetail(
+    now: number,
+    heldIds?: ReadonlySet<string>,
+    dispatchMinted?: (holder: string) => boolean,
+  ): Array<{ claim: Claim; cause: SweepCause }> {
+    const cfg = this.wsr.ws.config;
+    // auto_release_after "0" switches the whole sweep off — the early
+    // dead-holder bound rides inside it
+    const autoMs =
+      cfg.auto_release_after && cfg.auto_release_after !== "0"
+        ? parseDuration(cfg.auto_release_after)
+        : 0;
+    if (autoMs <= 0) return [];
+    const deadMs =
+      cfg.dead_session_release_after && cfg.dead_session_release_after !== "0"
+        ? parseDuration(cfg.dead_session_release_after)
+        : 0;
+    const out: Array<{ claim: Claim; cause: SweepCause }> = [];
+    for (const c of this.index.claims.values()) {
+      if (heldIds?.has(c.item)) continue;
+      if (c.actor !== "agent" || c.machine !== this.wsr.store.machine) continue;
+      const it = this.index.items.get(c.item);
+      const ageMs = now - Date.parse(c.last_seen);
+      // probe liveness first — the probe prunes a dead session — then read
+      // the live record or its tombstone: either one is "session info",
+      // and a pid on it tells the death was the process, not silence
+      const live = this.sessions.isLive(c.holder, now);
+      const sess = this.sessions.get(c.holder) ?? this.sessions.endedSession(c.holder);
+      const deadEarly =
+        deadMs > 0 &&
+        ageMs > deadMs &&
+        !live &&
+        (sess !== undefined || (dispatchMinted?.(c.holder) ?? false));
+      const staleAuto = autoMs > 0 && ageMs > autoMs;
+      if (!deadEarly && !staleAuto) continue;
+      if (it?.meta.status === REVIEW_STATUS) {
+        // the holder's key is its declared model — stored on the claim at
+        // claim time so a dead session still tells; unknown model means
+        // the claim is assumed the submitter's and stays
+        const holderModel = typeof c.model === "string" ? c.model : sess?.model;
+        if (
+          live ||
+          holderModel === undefined ||
+          holderModel === (it.meta.submitted_model ?? c.holder.split("@")[0])
+        ) {
+          continue;
+        }
+      } else if (it?.meta.status !== PROGRESS_STATUS && it?.meta.status !== AWAIT_STATUS) {
+        continue;
+      }
+      out.push({
+        claim: c,
+        cause: deadEarly
+          ? sess?.pid !== undefined
+            ? "pid gone"
+            : "last_seen stale"
+          : live
+            ? "idle"
+            : "dead",
+      });
+    }
+    return out;
+  }
+
+  async autoRelease(
+    now = this.clock.now(),
+    heldIds?: ReadonlySet<string>,
+    dispatchMinted?: (holder: string) => boolean,
+  ) {
+    const done: Array<{
+      id: string;
+      holder: string;
+      why: string;
+      ageMin: number;
+      cause?: SweepCause;
+    }> = [];
+    for (const due of this.releaseDueDetail(now, heldIds, dispatchMinted)) {
+      const id = due.claim.item;
       try {
         const it = this.item(id);
         const claim = it.claim;
@@ -5155,6 +5228,8 @@ export class WorkspaceOps {
         const ageMin = claim
           ? Math.max(0, Math.round((now - Date.parse(claim.last_seen)) / 60_000))
           : 0;
+        const early = due.cause === "pid gone" || due.cause === "last_seen stale";
+        const causeText = early ? ` (${due.cause})` : "";
         if (it.meta.status === REVIEW_STATUS) {
           // TE-0346: no pack row covers releasing a claim on an in-review
           // item — the sweep drops the claim file directly and never runs
@@ -5162,14 +5237,14 @@ export class WorkspaceOps {
           // submission's own worktree
           await this.store.dropClaim(
             id,
-            `te: ${id} claim swept — dead non-submitter holder ${holder}, last touch ${ageMin}m ago`,
+            `te: ${id} claim swept — dead non-submitter holder ${holder}${causeText}, last touch ${ageMin}m ago`,
           );
         } else {
           // perform alone — unlike ops.release there is no cleanup_work: the
           // worktree and the branch stay for whoever claims the item next
           await this.store.perform(id, it.meta.version, this.daemonActor(), {
             type: "release",
-            note: `claim swept — ${live ? "idle" : "dead"} holder ${holder}, last touch ${ageMin}m ago`,
+            note: `claim swept — ${live ? "idle" : "dead"} holder ${holder}${causeText}, last touch ${ageMin}m ago`,
           });
         }
         await this.store.logEvent({
@@ -5177,9 +5252,15 @@ export class WorkspaceOps {
           actor: "daemon",
           item: id,
           action: "claim_swept",
-          note: `${live ? "idle" : "dead"} holder ${holder}, last touch ${ageMin}m ago`,
+          note: `${live ? "idle" : "dead"} holder ${holder}${causeText}, last touch ${ageMin}m ago`,
         });
-        done.push({ id, holder, why: live ? "idle" : "dead", ageMin });
+        done.push({
+          id,
+          holder,
+          why: live ? "idle" : "dead",
+          ageMin,
+          ...(early ? { cause: due.cause } : {}),
+        });
       } catch {
         // one failing release must not stall the sweep
       }

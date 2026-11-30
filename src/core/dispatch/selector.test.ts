@@ -351,6 +351,27 @@ describe("admit — admission checks before a pick (TE-0208)", () => {
     expect(admitAny(cleared, "work", ctx).ok).toBe(true);
   });
 
+  it("a claim swept for a dead session holds the pick for dispatch_retry_after (TE-0423)", () => {
+    const ready = makeItem("WS-0001", "ready");
+    const actor = makeActor();
+    // inside the backoff the pick is refused and the reason names why
+    const held = makeAdmission({
+      retryUntil: new Map([["WS-0001", Date.now() + 60_000]]),
+    });
+    const a = admit(ready, actor, "work", held);
+    expect(a.ok).toBe(false);
+    expect(a.reasons.join(" ")).toContain("retry backoff after a dead-session release");
+    // past the deadline the pick is free again
+    const free = makeAdmission({ retryUntil: new Map([["WS-0001", Date.now() - 1]]) });
+    expect(admit(ready, actor, "work", free).ok).toBe(true);
+    // a human-led claim is never held — the backoff is a dispatch breaker
+    const claimGate = makeAdmission({
+      dispatchGates: false,
+      retryUntil: new Map([["WS-0001", Date.now() + 60_000]]),
+    });
+    expect(admit(ready, actor, "work", claimGate).ok).toBe(true);
+  });
+
   it("fix needs fix_rounds left and an issues note or findings", () => {
     const ctx = makeAdmission();
     const bare = makeItem("WS-0001", "in_review", {

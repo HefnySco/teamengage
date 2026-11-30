@@ -86,6 +86,8 @@ interface DispatchPersistedState {
   tried_versions?: Record<string, number>;
   item_failures?: Record<string, number>;
   minted_ids?: string[];
+  /** TE-0423: item → earliest re-pick ms after a swept claim release */
+  retry_until?: Record<string, number>;
 }
 
 interface ActiveChild extends RunningDispatch {
@@ -310,6 +312,8 @@ export class Dispatcher {
   private itemFailures = new Map<string, number>();
   /** session ids this dispatcher opened — resume trusts only these (TE-0208) */
   private mintedIds = new Set<string>();
+  /** TE-0423: item → earliest re-pick ms (this clock) — a swept claim's release sets it */
+  private retryUntil = new Map<string, number>();
   /** dispatch.agents entries filtered as legacy te run commands (TE-0208) */
   private configWarnings: string[] = [];
   private pendingClaim?: string;
@@ -370,6 +374,7 @@ export class Dispatcher {
         [this.fixes, saved.fixes],
         [this.triedVersions, saved.tried_versions],
         [this.itemFailures, saved.item_failures],
+        [this.retryUntil, saved.retry_until],
       ] as const) {
         for (const [id, count] of Object.entries(savedCounts ?? {})) {
           if (typeof count === "number" && Number.isFinite(count)) map.set(id, count);
@@ -424,6 +429,7 @@ export class Dispatcher {
       tried_versions: Object.fromEntries(this.triedVersions),
       item_failures: Object.fromEntries(this.itemFailures),
       minted_ids: [...this.mintedIds],
+      retry_until: Object.fromEntries(this.retryUntil),
     };
     try {
       writeFileAtomicSync(this.stateFile(), `${JSON.stringify(state, null, 2)}\n`);
@@ -649,6 +655,7 @@ export class Dispatcher {
     this.triedVersions.delete(id);
     this.fixes.delete(id);
     this.itemFailures.delete(id);
+    this.retryUntil.delete(id);
     this.persist();
     const ops = new WorkspaceOps(this.wsr, this.sessions, this.wsr.links, this.home);
     const it = ops.index.get(id);
@@ -891,6 +898,7 @@ export class Dispatcher {
       mintedSessions: this.mintedIds,
       isLive: (id) => this.sessions.isLive(id),
       takeoverGraceMs: parseDuration(this.wsr.ws.config.takeover_grace_after),
+      retryUntil: this.retryUntil,
       reviewModels: this.wsr.ws.config.review_models,
       // TE-0273 / B6: the same admission the claim gate runs — the item's
       // own allocation never counts against it (except_item)
@@ -1489,6 +1497,27 @@ export class Dispatcher {
     const ids = new Set<string>(this.children.keys());
     if (this.pendingClaim) ids.add(this.pendingClaim);
     return ids;
+  }
+
+  /**
+   * TE-0423: did this dispatcher mint the session id? mintedIds persists,
+   * so the answer still holds after a restart emptied the session
+   * registry — that is what the dead-session sweep needs.
+   */
+  isMintedSession(id: string): boolean {
+    return this.mintedIds.has(id);
+  }
+
+  /**
+   * TE-0423: the claim sweep released these items — hold each one's next
+   * pick for dispatch_retry_after so a spawn→die→release loop on a flaky
+   * link cannot churn.
+   */
+  noteSwept(ids: string[]): void {
+    if (!ids.length) return;
+    const until = this.clock.now() + parseDuration(this.wsr.ws.config.dispatch_retry_after);
+    for (const id of ids) this.retryUntil.set(id, until);
+    this.persist();
   }
 
   /**

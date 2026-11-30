@@ -759,9 +759,13 @@ describe("auto-sweep claims nobody handles (TE-0207)", () => {
   beforeEach(() => {
     clock.set("2026-11-24T00:00:00Z");
     wsr.ws.config.auto_release_after = "2h";
+    // TE-0423's early dead-holder bound is covered in sweeps-clock — these
+    // tests pin the auto_release_after window itself
+    wsr.ws.config.dead_session_release_after = "0";
   });
   afterEach(() => {
     clock.resume();
+    wsr.ws.config.dead_session_release_after = "5m";
   });
 
   it("a dead-holder claim sweeps past the window — claim_swept event, Log line, item back to ready", async () => {

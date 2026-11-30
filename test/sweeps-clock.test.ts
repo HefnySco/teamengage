@@ -116,6 +116,10 @@ describe("auto-archive under one clock", () => {
 
 describe("auto-release under one clock", () => {
   it("a dead-holder claim is due strictly past last_seen + auto_release_after", async () => {
+    // the early dead-holder bound (TE-0423) is covered below — this pins
+    // the auto_release_after boundary itself
+    wsr.ws.config.dead_session_release_after = "0";
+    try {
     clock.set(T0);
     const holder = sessions.hello("rl-worker");
     const { ids } = await wsr.store.createItems([{ type: "task", title: "release edge" }], {
@@ -136,6 +140,138 @@ describe("auto-release under one clock", () => {
     const swept = await ops.autoRelease();
     expect(swept.map((s) => s.id)).toContain(id);
     expect(ops.index.get(id)!.meta.status).toBe("ready");
+    } finally {
+      wsr.ws.config.dead_session_release_after = "5m";
+    }
+  });
+});
+
+describe("dead-holder claims release early under one clock (TE-0423)", () => {
+  const human = { kind: "human" as const, session: "human", machine: "test" };
+
+  const claimedItem = async (title: string) => {
+    const { ids } = await wsr.store.createItems([{ type: "task", title }], human);
+    const id = ids[0];
+    await ops.approve(id);
+    return id;
+  };
+
+  it("an ended holder's claim sweeps at dead_session_release_after — any dead holder, cause last_seen stale", async () => {
+    clock.set(T0);
+    const holder = sessions.hello("ds-stale");
+    const id = await claimedItem("dead session edge");
+    await ops.claim(id, holder);
+    sessions.disconnect(holder.id); // ended — the tombstone still says how it died
+    const neverMinted = () => false;
+
+    clock.advance(parseDuration("5m")); // exactly at — kept
+    expect(ops.autoReleaseDue(clock.now(), undefined, neverMinted)).not.toContain(id);
+    clock.advance(1); // strictly past — due early, long before auto_release_after
+    expect(ops.autoReleaseDue(clock.now(), undefined, neverMinted)).toContain(id);
+
+    const swept = await ops.autoRelease(clock.now(), undefined, neverMinted);
+    const hit = swept.find((s) => s.id === id);
+    expect(hit?.cause).toBe("last_seen stale");
+    expect(ops.index.get(id)!.meta.status).toBe("ready");
+    const logSec =
+      ops.index.get(id)!.sections.find((s) => s.heading.toLowerCase() === "log")?.body ?? "";
+    expect(logSec).toContain("last_seen stale");
+  });
+
+  it("a minted id with no session at all still sweeps early — the daemon-restart case", async () => {
+    clock.set(T0);
+    const id = await claimedItem("restart edge");
+    // a restart emptied the registry and the tombstones — the claim and the
+    // persisted minted ids are all that is left
+    const v = ops.index.get(id)!.meta.version;
+    await wsr.store.perform(id, v, { kind: "agent", session: "coder@test#dead", machine: "test" }, {
+      type: "claim",
+      claim: {
+        item: id,
+        holder: "coder@test#dead",
+        actor: "agent",
+        machine: "test",
+        targets: [],
+        claimed_at: clock.iso(),
+        last_seen: clock.iso(),
+      },
+    });
+    const minted = new Set(["coder@test#dead"]);
+    clock.advance(parseDuration("5m") + 1);
+    expect(ops.autoReleaseDue(clock.now(), undefined, (h) => minted.has(h))).toContain(id);
+    const swept = await ops.autoRelease(clock.now(), undefined, (h) => minted.has(h));
+    expect(swept.find((s) => s.id === id)?.cause).toBe("last_seen stale");
+  });
+
+  it("a holder whose pid is gone sweeps early — cause pid gone", async () => {
+    clock.set(T0);
+    const holder = sessions.hello("ds-pid", { pid: 4_194_301 }); // a pid that cannot exist
+    const id = await claimedItem("dead pid edge");
+    await ops.claim(id, holder);
+
+    clock.advance(parseDuration("5m") + 1);
+    // autoRelease probes the pid itself — the probe prunes the session to a tombstone
+    const swept = await ops.autoRelease(clock.now(), undefined, () => false);
+    const hit = swept.find((s) => s.id === id);
+    expect(hit?.cause).toBe("pid gone");
+    const logSec =
+      ops.index.get(id)!.sections.find((s) => s.heading.toLowerCase() === "log")?.body ?? "";
+    expect(logSec).toContain("pid gone");
+  });
+
+  it("a holder with no session info keeps auto_release_after as its only bound", async () => {
+    clock.set(T0);
+    const id = await claimedItem("unknown holder edge");
+    // claimed outside dispatch and never seen by this daemon — no session,
+    // no tombstone, no minted id
+    const v = ops.index.get(id)!.meta.version;
+    await wsr.store.perform(id, v, { kind: "agent", session: "outside@test#zz99", machine: "test" }, {
+      type: "claim",
+      claim: {
+        item: id,
+        holder: "outside@test#zz99",
+        actor: "agent",
+        machine: "test",
+        targets: [],
+        claimed_at: clock.iso(),
+        last_seen: clock.iso(),
+      },
+    });
+
+    clock.advance(parseDuration("5m") + 1); // past the early bound — nothing proves it died
+    expect(ops.autoReleaseDue(clock.now(), undefined, () => false)).not.toContain(id);
+    clock.advance(parseDuration("2h") - parseDuration("5m") - 1); // exactly at the 2h bound — kept
+    expect(ops.autoReleaseDue(clock.now(), undefined, () => false)).not.toContain(id);
+    clock.advance(1);
+    expect(ops.autoReleaseDue(clock.now(), undefined, () => false)).toContain(id);
+  });
+
+  it("a live holder's stale claim is not swept early", async () => {
+    clock.set(T0);
+    const holder = sessions.hello("ds-live");
+    const id = await claimedItem("live holder edge");
+    await ops.claim(id, holder);
+
+    clock.advance(parseDuration("5m") + 1);
+    expect(ops.autoReleaseDue(clock.now(), undefined, () => true)).not.toContain(id);
+  });
+
+  it("dead_session_release_after \"0\" keeps a dead holder's claim on auto_release_after", async () => {
+    clock.set(T0);
+    wsr.ws.config.dead_session_release_after = "0";
+    try {
+      const holder = sessions.hello("ds-off");
+      const id = await claimedItem("early sweep off");
+      await ops.claim(id, holder);
+      sessions.disconnect(holder.id);
+
+      clock.advance(parseDuration("5m") + 1);
+      expect(ops.autoReleaseDue(clock.now(), undefined, () => true)).not.toContain(id);
+      clock.advance(parseDuration("2h") - parseDuration("5m"));
+      expect(ops.autoReleaseDue(clock.now(), undefined, () => true)).toContain(id);
+    } finally {
+      wsr.ws.config.dead_session_release_after = "5m";
+    }
   });
 });
 
