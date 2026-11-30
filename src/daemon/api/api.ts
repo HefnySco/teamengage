@@ -335,6 +335,20 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
     }
   });
 
+  // TE-0407: why a value is what it is — actor, time, basis. id is an
+  // item id, a #domain (lesson stream) or a D-NNNN (decision); what is a
+  // field name or a record ref (status|verify|log[:n]|evidence[:n]|…)
+  app.get("/api/why", async (req, reply) => {
+    try {
+      const q = req.query as { ws?: string; id?: string; what?: string };
+      if (!q.id) return reply.code(400).send({ error: "USAGE", message: "id is required" });
+      const ops = opsFor(ctx, q.ws);
+      return await ops.why(q.id, q.what);
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+
   // TE-0367: the glossary blocks of the workspace's loaded packs — the
   // tool words the UI shows, each explained in one sentence
   app.get("/api/glossary", async (req, reply) => {

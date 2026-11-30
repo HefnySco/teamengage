@@ -338,6 +338,28 @@ export async function historyCmd(args: string[], home?: string): Promise<number>
   return 0;
 }
 
+/**
+ * `te why <ID> [field|record]` (TE-0407) — who wrote a stored value, when
+ * and on what basis; the same lines the agent `why` call prints.
+ */
+export async function whyCmd(args: string[], home?: string): Promise<number> {
+  const ids = args.filter((a, i) => !a.startsWith("-") && args[i - 1] !== "--ws");
+  if (!ids.length) {
+    process.stderr.write("usage: te why <ID> [field|record] [--ws <name>]\n");
+    return 2;
+  }
+  const q = [`id=${encodeURIComponent(ids[0])}`, wsQ(args), ids[1] ? `what=${encodeURIComponent(ids[1])}` : ""]
+    .filter(Boolean)
+    .join("&");
+  const r = (await daemonApi("GET", `/api/why?${q}`, undefined, home)) as { lines: string[] };
+  if (flag(args, "--json")) {
+    process.stdout.write(JSON.stringify(r, null, 2) + "\n");
+    return 0;
+  }
+  for (const l of r.lines) process.stdout.write(l + "\n");
+  return 0;
+}
+
 export async function graphCmd(args: string[], home?: string): Promise<number> {
   const q = [
     wsQ(args),

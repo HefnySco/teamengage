@@ -149,7 +149,8 @@ describe("MCP tools (MC-0001/2/3)", () => {
   it("lists all tools — merged twins only, the old names are hidden aliases (TE-0352)", async () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
-    // TE-0352: the alias names stay callable but leave the list — 32 tools
+    // TE-0352: the alias names stay callable but leave the list — 33 tools
+    // (TE-0403 added `think`, TE-0407 `why`)
     expect(names).toEqual(
       [
         "actions",
@@ -184,6 +185,7 @@ describe("MCP tools (MC-0001/2/3)", () => {
         "think",
         "tools",
         "vet",
+        "why",
       ].sort(),
     );
     for (const alias of Object.keys(TOOL_ALIASES)) {

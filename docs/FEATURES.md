@@ -28,6 +28,7 @@ routes in `src/agent` + `src/daemon/api`, tools in `src/mcp/tools` +
 | `te show` — one item | daemon/api/api.test.ts › "brief resolves dep outcomes and target resources" |
 | `te graph` — dep tree / mermaid | daemon/api/api.test.ts › "q matches like the board; linked adds one step of neighbours" · core/mermaid/mermaid.test.ts › "output parses as a real mermaid flowchart" |
 | `te history` — done items that touched a path | daemon/api/history.test.ts › "returns done items that touched the path, with the what line; open items excluded" |
+| `te why` — who wrote a stored value, when, on what basis (same lines as the agent call) | test/why.test.ts › "the surfaces agree (TE-0407)" |
 | `te search` — deep search | daemon/api/search.test.ts › "two words return the done items that hold both, with a snippet; open items excluded" |
 | `te glossary` — one sentence per tool word | core/pack/glossary.test.ts › "every status, type, tier, verdict, human action and page has an entry" |
 | `te validate` — workspace findings (incl. `simple_missing` info for a draft or in_review item with no simple text) | core/validate/validate.test.ts › "reports every finding kind" · "TE-0366: simple_missing — info for a draft or in_review item with no simple text, naming the simple call" |
@@ -114,6 +115,7 @@ routes in `src/agent` + `src/daemon/api`, tools in `src/mcp/tools` +
 | `POST /api/artifacts/import` | daemon/api/api.test.ts › "dry-run plans; --apply attaches and moves; reruns are no-ops" |
 | `GET /api/search` | daemon/api/search.test.ts › "two words return the done items that hold both, with a snippet; open items excluded" |
 | `GET /api/history` | daemon/api/history.test.ts › "returns done items that touched the path, with the what line; open items excluded" |
+| `GET /api/why` | test/why.test.ts › "the surfaces agree (TE-0407)" |
 | `GET /api/glossary` | core/pack/glossary.test.ts › "every status, type, tier, verdict, human action and page has an entry" |
 | `GET /api/next` | daemon/api/api.test.ts › "role picks next's pool: reviewer sees others' submissions, no role sees ready items" |
 | `GET /api/graph` | daemon/api/api.test.ts › "under=<epic> scopes the graph to the plan subtree — no ancestors or outside dependents" |
@@ -273,6 +275,7 @@ Read tools:
 | `query` | mcp/mcp.test.ts › "query + graph + propose work" |
 | `search` | daemon/api/search.test.ts › "two words return the done items that hold both, with a snippet; open items excluded" |
 | `history` | daemon/api/history.test.ts › "returns done items that touched the path, with the what line; open items excluded" |
+| `why` — provenance of a stored value: `why <id>` the event that set the status + its basis, `why <id> <field|record>` the write or record with its supersede chain, `why #domain`/`why D-NNNN` for lessons/decisions — at most three lines, `basis unknown` for pre-contract records | test/why.test.ts › "why <id> — the status (TE-0407)" |
 | `graph` | mcp/mcp.test.ts › "query + graph + propose work" |
 | `overview` | agent/http.test.ts › "overview?role= gives the role's pool, counts and top ids — compact, filtered like next" |
 | `rules` | agent/http.test.ts › "overview?role= gives the role's pool, counts and top ids — compact, filtered like next" (the /agent/rules call sits inside this test) |
@@ -347,7 +350,7 @@ MANUAL check for the human to run once with `te ui`.
 |---|---|
 | `#/inbox` — each draft, question, review and drop flag renders as a decision card: plain line, recommendation with risk, one action button; the agent text and the other actions sit behind the details control (TE-0363); the Trust rules group carries the rule suggestions (turn on / not now) and the post-override keep-or-off cards (TE-0369) | test/decision-card.test.ts › "the plain line" · "the recommendation chain" · "trust cards (TE-0369)" · MANUAL: `te ui` → #/inbox — drafts, questions, reviews, conflicts and drop flags each render as a row |
 | `#/board` | parity tests above · MANUAL: `te ui` → #/board — items render in their status lanes and a card opens #/item/<id> |
-| `#/item/<id>` — item page: the plain block leads (## Simple text or 'no simple text yet', then the For-the-human lines and the review recommendation); agent detail sits behind one control whose open state is remembered (TE-0366) | parity tests above (#/item/<id> resolves through the `routes[name] ?? (itemId ? ItemView : Inbox)` fallback) · MANUAL: `te ui` → open an item — title, body, Evidence and History render |
+| `#/item/<id>` — item page: the plain block leads (## Simple text or 'no simple text yet', then the For-the-human lines and the review recommendation); agent detail sits behind one control whose open state is remembered (TE-0366); a `why` link beside the status prints the provenance lines (TE-0407) | parity tests above (#/item/<id> resolves through the `routes[name] ?? (itemId ? ItemView : Inbox)` fallback) · MANUAL: `te ui` → open an item — title, body, Evidence and History render |
 | `#/team` — floor plan, dispatch desk, desks | test/ops-floor.test.ts › "seats a card for each item in a session's holding" · daemon/api/ui.test.ts › "the team page carries the dispatch levers and the pause reason on the dot (TE-0209)" · "the team page uses the in-app dialogs — no native browser prompts (TE-0226)" |
 | `#/plans` | parity tests above · MANUAL: `te ui` → #/plans — each plan renders with its progress and children |
 | `#/ideas` | parity tests above · MANUAL: `te ui` → #/ideas — the idea table renders with state and progress |

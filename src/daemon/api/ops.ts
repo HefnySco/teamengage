@@ -129,6 +129,7 @@ import {
   appendLessonCorrection,
   lessonCandidateCounts,
   lessonKey,
+  lessonRecords,
   liveLessons,
   pendingLesson,
   pendingLessons,
@@ -147,9 +148,12 @@ import {
   recordOfDecision,
   recordTrailer,
   recordView,
+  sectionRecords,
   streamSpec,
   stripTrailer,
 } from "../../core/files/records.js";
+import { whyLines, type WhyView } from "../../core/index/why.js";
+import type { Record as KernelRecord } from "../../core/model/record.js";
 import { readRepoContext, writeRepoContext } from "../../core/files/repo-context.js";
 import { git, isRepo, revParse, commitFiles as gitCommitFiles } from "../../resources/git/git.js";
 import { validate, type Finding } from "../../core/validate/validate.js";
@@ -920,6 +924,16 @@ export class WorkspaceOps {
       });
     }
     const settled = await settlePendingLesson(plansDir, n, verdict);
+    // TE-0407: the settle is a stored value's basis — `why` on the lesson
+    // resolves `record:pending-lesson:<n>` to this human decision
+    await this.store.logEvent({
+      ts: this.clock.iso(),
+      actor: "human",
+      ...(p.source ? { item: p.source } : {}),
+      action: "lesson_settle",
+      note: `#${p.domain} lesson candidate #${n} ${verdict}`,
+      data: { n, domain: p.domain, verdict, by: p.by, at: p.at },
+    });
     return { pending: n, verdict, domain: p.domain, line: settled?.text };
   }
 
@@ -1573,6 +1587,67 @@ export class WorkspaceOps {
     }
     rows.sort((a, b) => b.date.localeCompare(a.date) || compareIds(b.id, a.id));
     return rows.slice(0, q.limit ?? 5);
+  }
+
+  /**
+   * `why <id> [field|record]` (TE-0407): who wrote a stored value, when
+   * and on what basis. The answer joins the event log and the Record
+   * contract — a status shows the last event that set it, a record shows
+   * its actor/at/basis and its supersede chain (newest first, oldest
+   * last); the basis chain runs at most three steps. `id` is an item id,
+   * a `#domain` (the lesson stream) or a `D-NNNN` (a decision); `what` is
+   * `status` (default), a field name, or a record ref
+   * (`log[:n]`, `evidence[:n]`, `review[:n]`, `handoff[:n]`, `decision[:x]`,
+   * `lesson[:dom][:n]`, `verify`). Pre-contract values answer
+   * `basis unknown` — never a refusal.
+   */
+  async why(id: string, what?: string): Promise<{ lines: string[] }> {
+    const ref = id.trim();
+    const plansDir = this.wsr.ws.plansDir;
+    const { readAllEvents } = await import("../../core/events/log.js");
+    const events = (await readAllEvents(join(plansDir, "events"))).events;
+    const itemById = (x: string) => this.index.get(x);
+    const verifyOf = (x: string) => {
+      const i = this.index.get(x);
+      return i ? this.verifyOf(i) : [];
+    };
+    // the item's own decisions — or the one a `D-NNNN` id names
+    let it: IndexedItem | undefined;
+    let decision: KernelRecord[] = [];
+    if (ref.startsWith("#") || /^d-\d+$/i.test(ref)) {
+      if (/^d-\d+$/i.test(ref)) {
+        const d = this.index.decisions.get(ref.toUpperCase());
+        if (!d) throw new NotFoundError(`no decision ${ref.toUpperCase()}`);
+        decision = [recordOfDecision(d)];
+      }
+    } else {
+      it = this.item(ref.toUpperCase());
+      decision = [...this.index.decisions.values()]
+        .filter((d) => {
+          try {
+            return parseItemRef(d.meta.item).id === it!.meta.id;
+          } catch {
+            return false;
+          }
+        })
+        .map((d) => recordOfDecision(d));
+    }
+    // every known domain's lesson stream, tagged — `why #dom lesson` and
+    // `why <id> lesson` read them; a lesson's `item:` basis resolves too
+    const lessons: { domain: string; rec: KernelRecord }[] = [];
+    for (const d of await this.knownDomains()) {
+      for (const rec of await lessonRecords(plansDir, d)) lessons.push({ domain: d, rec });
+    }
+    const view: WhyView = {
+      ...(it ? { item: it } : {}),
+      events,
+      records: it ? sectionRecords(it.sections, it.meta.id) : [],
+      decisions: decision,
+      lessons,
+      verifyOf,
+      itemById,
+    };
+    return { lines: whyLines(view, ref.startsWith("#") ? ref : ref.toUpperCase(), what) };
   }
 
   /** mtime-cached source text per file — deep search re-reads only what changed (GL-0354). */

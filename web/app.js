@@ -5049,13 +5049,25 @@ const ItemView = ({ id }) => {
   const [mdView, setMdView] = useState(loadMdView);
   const [viewMode, setViewMode] = useState(loadItemView);
   const [detailOpen, setDetailOpen] = useState(loadDetailOpen);
+  // TE-0407: the 'why' link beside the status — who set it, when, on what basis
+  const [why, setWhy] = useState(null); // null | "loading" | string[]
+  const toggleWhy = async () => {
+    if (why !== null) return setWhy(null);
+    setWhy("loading");
+    try {
+      const r = await api(`/api/why?id=${encodeURIComponent(id)}`);
+      setWhy(r.lines);
+    } catch (e) {
+      setWhy([`why: ${e.message}`]);
+    }
+  };
   const setItemView = (v) => { setViewMode(v); saveItemView(v); };
   const toggleMd = () => {
     const v = mdView === "formatted" ? "markdown" : "formatted";
     setMdView(v);
     saveMdView(v);
   };
-  useEffect(() => { setTab(null); setViewing(null); setFollowUp(false); }, [id]);
+  useEffect(() => { setTab(null); setViewing(null); setFollowUp(false); setWhy(null); }, [id]);
   // a discussion opens in its own view — #/item/<id> links (relates chips,
   // markdown ids, lists) land there; replace the hash so Back still works
   useEffect(() => {
@@ -5338,6 +5350,7 @@ ${b.deps.length > 0 && html`
         ? html`<span class="plan-chip ${PLAN_CHIP[it.plan_state] ?? "ps-draft"}" title=${`plan ${it.plan_state} — derived from its parts`}>${(it.plan_state ?? "").replace("_", " ")}</span>`
         : html`<${Badge} s=${st} />`}
       ${pack.typeFlag(it.meta.type, "container") && html`<${PlanBadge} i=${it} /><${PlanProblems} id=${it.meta.id} p=${it.plan_problems} onOpen=${(pid) => nav(`item/${pid}`)} />`}
+      <a class="small text-nowrap" onClick=${toggleWhy} title="who set this value, when, and on what basis">why</a>
       ${pack.kindIs(it.meta.type, T.idea) && html`<span class="badge badge-idea" title=${pack.typeOf(T.idea)?.note}>${pack.typeLabel(it.meta.type)}</span>`}
       ${it.meta.archived && html`<span class="badge text-bg-secondary">archived</span>`}
       ${it.meta.dispatch_push && html`<span class="badge text-bg-info" title=${`queued for dispatch${it.meta.dispatch_push.by ? ` by ${it.meta.dispatch_push.by}` : ""}${it.meta.dispatch_push.at ? ` · pushed ${ago(it.meta.dispatch_push.at)} ago` : ""} — ${pack.phaseIs(st, PH.in_review) ? "a one-shot review pick admits it past the filter; the spawned review clears the flag" : "a work pick admits it past the filter until a claim clears it"}`}>queued</span>`}
@@ -5349,6 +5362,7 @@ ${b.deps.length > 0 && html`
       </span>
       <${ItemActions} mode=${pack.typeFlag(it.meta.type, "container") ? "plan" : pack.kindIs(it.meta.type, T.idea) ? pack.typeKind(T.idea) : pack.typeKind(T.task)} it=${it} act=${act} actions=${b.actions} filePath=${b.source?.path} reviewRunning=${Boolean(dispatch?.running?.some((r) => r.id === id && r.mode === T.review))} />
     </div>
+    ${why !== null && html`<pre class="small border rounded p-2 mb-2" style=${{ whiteSpace: "pre-wrap" }}>${why === "loading" ? "…" : why.join("\n")}</pre>`}
     <${HumanCard} it=${it} simpleText=${(b.source?.simple?.text || sec("simple")).trim()}
       onAccept=${async () => { if (await confirmDialog(`accept ${id}?`, "the claim's worktrees merge into the task repo(s) and the item becomes done — the merges cannot be undone from here.", { ok: "accept" })) act("accept"); }}
       onSendBack=${async () => { const reason = await promptDialog("send back — what must the coder fix?", { label: "note for the coder (optional)" }); if (reason !== null) act("send_back", { reason }); }}

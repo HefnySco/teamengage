@@ -895,6 +895,27 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
   );
 
   server.registerTool(
+    "why",
+    {
+      description:
+        "Who wrote a stored value, when, and on what basis — at most three lines. " +
+        "id = item | #domain | D-NNNN; what = status (default) | field | record ref " +
+        "(log|evidence|review|handoff[:n], decision[:x], lesson[:dom][:n], verify).",
+      inputSchema: { id: z.string(), what: z.string().optional() },
+    },
+    async ({ id, what }) => {
+      try {
+        const ops = opsFor(binding, ctx);
+        if ("content" in ops) return ops;
+        const { lines } = await ops.why(id, what);
+        return okText(lines.join("\n"));
+      } catch (e) {
+        return errFrom(e);
+      }
+    },
+  );
+
+  server.registerTool(
     "graph",
     {
       description: "Mermaid flowchart of a scoped subgraph.",

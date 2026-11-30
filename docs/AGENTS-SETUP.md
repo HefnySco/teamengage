@@ -142,6 +142,17 @@ standard workspace); `brief` shows the rejected options as one block,
 newest first, and the web item page lists them under the notes. Hand
 edits of `## Thoughts` are refused by the guard hook.
 
+A stored value's origin is read with `why` — `why <id>` names the event
+that set the status plus the call or record behind it (the review
+verdict, the decision); `why <id> <field>` names the write that set the
+field; `why <id> <record>` (`log`/`evidence`/`review`/`handoff`[:n],
+`decision[:x]`, `lesson[:dom][:n]`, `verify`) shows the record — its
+actor, time and basis, and its supersede chain newest correction first,
+the oldest record last. The answer runs at most three lines and makes no
+model call; a record older than the Record contract answers `basis
+unknown`. The same answer reaches the human as `te why <id>` and sits on
+the web item page beside the status.
+
 ## Module locations (App documents)
 
 A task's Touches names Apps, and the `touches` lines in `brief` and `claim`

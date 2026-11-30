@@ -99,6 +99,7 @@ export const TOOL_PROFILES = {
     REVIEW_ACTION,
     "ask",
     "mail",
+    "why",
   ],
   planner: [
     "brief",
@@ -125,6 +126,7 @@ export const TOOL_PROFILES = {
     "flag_drop",
     "lesson",
     "repo_context",
+    "why",
   ],
   ops: [
     "start",
@@ -142,6 +144,7 @@ export const TOOL_PROFILES = {
     "mail",
     "flag_drop",
     "dispatch_block",
+    "why",
   ],
   /**
    * TE-0353: the default for a connection that names no profile — the tools

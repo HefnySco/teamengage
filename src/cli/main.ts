@@ -17,6 +17,7 @@ import {
   showCmd,
   graphCmd,
   historyCmd,
+  whyCmd,
   searchCmd,
   glossaryCmd,
   validateCmd,
@@ -155,6 +156,7 @@ const USAGE_ALL = `te — every command
   show <ID> [--json]
   graph [--root <ID>] [--depth n]
   history <path> [--repo <name>] [--limit N] [--json]   the finished items that changed a path
+  why <ID|#domain|D-NNNN> [field|record] [--json]   who wrote a value, when, on what basis
   search <words…> [--domain d] [--limit N] [--json]   deep search over finished work, decisions, lessons
   glossary [word] [--json]   one sentence per tool word the UI shows
   validate [--json]
@@ -291,6 +293,8 @@ async function main(argv: string[]): Promise<number> {
       return graphCmd(rest, home);
     case "history":
       return historyCmd(rest, home);
+    case "why":
+      return whyCmd(rest, home);
     case "search":
       return searchCmd(rest, home);
     case "glossary":
