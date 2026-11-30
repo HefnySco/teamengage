@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 import {
@@ -930,9 +931,13 @@ export function resolvePackPath(name = "teamengage"): string {
   throw new PackError(`pack '${name}' not found — tried: ${candidates.join(", ")}`);
 }
 
-/** Read, parse and validate a pack. `path` defaults to the resolved location. */
-export function loadPack(path?: string, name = "teamengage"): Pack {
-  const p = path ?? resolvePackPath(name);
+/**
+ * Read, parse and validate a pack. `path` defaults to the resolved
+ * location — a call naming no pack resolves the module pack (TE-0420):
+ * the workspace primary pack, TE_PACK_PATH still the override.
+ */
+export function loadPack(path?: string, name?: string): Pack {
+  const p = path ?? (name === undefined ? resolveModulePackPath() : resolvePackPath(name));
   let raw: unknown;
   try {
     raw = YAML.parse(readFileSync(p, "utf8"));
@@ -985,6 +990,96 @@ export function resolveWorkspacePackPath(plansDir: string, name: string): string
     if (existsSync(p)) return p;
   }
   return resolvePackPath(name); // throws PackError when nothing matches
+}
+
+/**
+ * A workspace root's plans dir — `.teamengage/` first, the root itself,
+ * then the single child dir holding workspace.yaml. Mirrors findPlansDir
+ * in core/config (unimportable here: config.ts loads the model, the
+ * model loads this file — a cycle). Unresolvable roots answer undefined,
+ * never throw.
+ */
+function plansDirOf(absRoot: string): string | undefined {
+  const def = join(absRoot, ".teamengage");
+  if (existsSync(join(def, "workspace.yaml"))) return def;
+  if (existsSync(join(absRoot, "workspace.yaml"))) return absRoot;
+  try {
+    for (const d of readdirSync(absRoot, { withFileTypes: true })) {
+      if (d.isDirectory() && existsSync(join(absRoot, d.name, "workspace.yaml"))) {
+        return join(absRoot, d.name);
+      }
+    }
+  } catch {
+    /* an unreadable root lists no plans dir */
+  }
+  return undefined;
+}
+
+/**
+ * The plans dirs of the machine's registered workspaces (TE-0420) —
+ * every `root` the registry names, resolved the way resolveWorkspace
+ * resolves it. The registry is `<home>/.teamengage/workspaces.yaml`,
+ * `home` the TEAMENGAGE_HOME env or the OS home. A missing or unreadable
+ * registry lists none; a broken registry raises the loader's own error
+ * upstream, so it lists none here too.
+ */
+function registryPlansDirs(home?: string): string[] {
+  const base = home ?? process.env.TEAMENGAGE_HOME ?? homedir();
+  const regPath = join(base, ".teamengage", "workspaces.yaml");
+  if (!existsSync(regPath)) return [];
+  let raw: unknown;
+  try {
+    raw = YAML.parse(readFileSync(regPath, "utf8"));
+  } catch {
+    return [];
+  }
+  const workspaces = (raw as Record<string, unknown> | null)?.workspaces;
+  if (!workspaces || typeof workspaces !== "object") return [];
+  const out: string[] = [];
+  for (const entry of Object.values(workspaces)) {
+    const root = (entry as { root?: unknown })?.root;
+    if (typeof root !== "string" || !root) continue;
+    const expanded = root === "~" || root.startsWith("~/") ? join(base, root.slice(1)) : root;
+    const plansDir = plansDirOf(resolve(expanded));
+    if (plansDir) out.push(plansDir);
+  }
+  return out;
+}
+
+/**
+ * The workspace primary pack the module pack derives from (TE-0420): the
+ * first `packs:` name of every registered workspace. One agreed primary
+ * binds the kernel to it — a brainstorm-only workspace boots on
+ * brainstorm with no TE_PACK_PATH. No registry, no `packs:` line or
+ * mixed primaries keep the shipped default.
+ */
+export function modulePackName(home?: string): string {
+  const primaries = new Set<string>();
+  for (const plansDir of registryPlansDirs(home)) {
+    try {
+      primaries.add(workspacePackNames(plansDir)[0]!);
+    } catch {
+      /* an unreadable workspace.yaml names no primary */
+    }
+  }
+  return primaries.size === 1 ? [...primaries][0]! : "teamengage";
+}
+
+/**
+ * Where the module pack resolves (TE-0420): TE_PACK_PATH first — the
+ * test/fixture override; then the workspace primary pack under each
+ * registered workspace's packs/ dirs; then the tool's shipped packs.
+ */
+export function resolveModulePackPath(home?: string): string {
+  const name = modulePackName(home);
+  const candidates: string[] = [];
+  if (process.env.TE_PACK_PATH) candidates.push(process.env.TE_PACK_PATH);
+  for (const plansDir of registryPlansDirs(home)) {
+    for (const dir of workspacePackDirs(plansDir)) candidates.push(join(dir, name, "pack.yaml"));
+  }
+  for (const dir of toolPackDirs()) candidates.push(join(dir, name, "pack.yaml"));
+  for (const p of candidates) if (existsSync(p)) return p;
+  throw new PackError(`pack '${name}' not found — tried: ${candidates.join(", ")}`);
 }
 
 /**

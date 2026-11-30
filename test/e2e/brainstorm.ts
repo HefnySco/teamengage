@@ -3,9 +3,10 @@
  * test/e2e/brainstorm.ts — the K10 third-pack e2e (TE-0400).
  *
  * A fixture workspace whose `packs:` names only `brainstorm` boots its own
- * daemon on the pack (TE_PACK_PATH picks the module pack) and drives one
- * spark through the lifecycle on the pack's own vocabulary — sparked →
- * floated → weighing → on_the_table → kept — with no kernel code added.
+ * daemon on the pack (the workspace's packs: line picks the module pack —
+ * TE-0420, no TE_PACK_PATH) and drives one spark through the lifecycle on
+ * the pack's own vocabulary — sparked → floated → weighing → on_the_table
+ * → kept — with no kernel code added.
  * run.ts spawns this file as a step; standalone:
  *   TEAMENGAGE_HOME=$(mktemp -d)/bs node --experimental-strip-types test/e2e/brainstorm.ts
  */
@@ -16,14 +17,13 @@ import {
   Agent,
   fail as _fail,
   guardHome,
-  REPO_ROOT,
   startDaemon,
   te,
 } from "./harness.ts";
 
-// the module pack is brainstorm for everything this file spawns — the
-// daemon via startDaemon's env spread, the `te` CLI the same way
-process.env.TE_PACK_PATH = join(REPO_ROOT, "src", "packs", "brainstorm", "pack.yaml");
+// TE-0420: no TE_PACK_PATH — the daemon and the `te` CLI derive the
+// module pack from the workspace's packs: line through the scratch
+// home's workspace registry
 
 const home = guardHome();
 const teDir = join(home, ".teamengage");
