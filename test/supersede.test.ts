@@ -12,6 +12,7 @@ import { FakeClock } from "../src/core/clock/clock.js";
 import {
   appendCorrectionToDoc,
   correctionOf,
+  liveDecisionTitle,
   liveBody,
   liveRecords,
   readRecords,
@@ -177,6 +178,30 @@ describe("recordOfDecision — a corrected decision loads marked", () => {
     expect(rec.fields.superseded).toBe(true);
     expect(rec.fields.live).toBe("drop the cache");
     expect(rec.fields.corrections).toBe(1);
+  });
+});
+
+describe("liveDecisionTitle — a correction splices into the title", () => {
+  const mk = (title: string, quote: string, fix: string) =>
+    parseMarkdown(
+      appendCorrectionToDoc(
+        `---\nid: D-9\ntitle: "${title}"\nitem: WS-1\ndecided_by: human\ncreated: 2026-11-01\n---\n\n## Answer\nyes\n`,
+        `- supersedes "${quote}" → ${fix} — fix (a@test#0001, 2026-12-01 10:00) <!-- te:rec 2026-12-01T10:00:00Z a@test#0001 test record:decision:D-9 -->`,
+      ),
+      DecisionMeta,
+      "x",
+    ) as DecisionDoc;
+
+  it("a quote inside the title replaces only that part", () => {
+    expect(liveDecisionTitle(mk("Widen Touches (4 files)", "4 files", "5 files"))).toBe(
+      "Widen Touches (5 files)",
+    );
+  });
+
+  it("a quote that is not in the title leaves the title as stored", () => {
+    expect(liveDecisionTitle(mk("Widen Touches (4 files)", "nothing here", "5 files"))).toBe(
+      "Widen Touches (4 files)",
+    );
   });
 });
 

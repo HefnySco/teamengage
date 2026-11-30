@@ -243,9 +243,10 @@ export function correctionsMark(rec: KernelRecord): string {
  */
 export function liveDecisionTitle(d: DecisionDoc): string {
   const rec = recordOfDecision(d);
-  return rec.fields.superseded === true && typeof rec.fields.live === "string"
-    ? rec.fields.live
-    : d.meta.title;
+  if (rec.fields.superseded !== true || typeof rec.fields.live !== "string") return d.meta.title;
+  // splice the fix into the title; a quote that is not in the title leaves it as stored
+  const of = typeof rec.fields.of === "string" ? rec.fields.of : "";
+  return of && d.meta.title.includes(of) ? d.meta.title.replace(of, rec.fields.live) : d.meta.title;
 }
 
 /** The stream whose records carry a review verdict — the pack `fields` list names it. */
