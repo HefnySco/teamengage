@@ -4118,3 +4118,59 @@ describe("POST /api/daemon/restart — soft restart keeps agents (TE-0410)", () 
     }
   });
 });
+
+describe("GET /api/metrics?since= — the scorecard window (TE-0291)", () => {
+  it("windows the event-derived totals and echoes the window", async () => {
+    const wsEntry = ctx.workspaces.get("ws")!;
+    const old = "2020-01-15T00:00:00.000Z";
+    // two claims plus a submit/accept far outside any window, one fresh
+    // claim inside — distinct item ids keep the counts unambiguous next to
+    // the events other suites leave in the shared log
+    await wsEntry.store.logEvent({ ts: old, actor: "oldtimer@m#1", item: "WS-9900", action: "claim" });
+    await wsEntry.store.logEvent({ ts: old, actor: "oldtimer@m#1", item: "WS-9900", action: "claim" });
+    await wsEntry.store.logEvent({ ts: old, actor: "oldtimer@m#1", item: "WS-9900", action: "submit" });
+    await wsEntry.store.logEvent({ ts: old, actor: "human", item: "WS-9900", action: "accept" });
+    await wsEntry.store.logEvent({ actor: "fresh@m#1", item: "WS-9901", action: "claim" });
+
+    const { readAllEvents } = await import("../../core/events/log.js");
+    const all = (await readAllEvents(join(wsEntry.ws.plansDir, "events"))).events;
+    const weekMs = 7 * 24 * 3600 * 1000;
+    const count = (events: typeof all, actions: string[]) =>
+      events.filter((e) => actions.includes(e.action)).length;
+    const countRecent = (events: typeof all, actions: string[]) =>
+      events.filter((e) => actions.includes(e.action) && Date.parse(e.ts) >= Date.now() - weekMs).length;
+
+    const full = (await (await api("/api/metrics")).json()) as {
+      totals: { claims: number; done: number };
+      since?: string;
+    };
+    expect(full.totals.claims).toBe(count(all, ["claim"]));
+    expect(full.totals.done).toBe(count(all, ["accept", "complete"]));
+    expect(full.since).toBeUndefined();
+
+    const week = (await (await api("/api/metrics?since=7d")).json()) as {
+      totals: { claims: number; done: number };
+      since?: string;
+    };
+    expect(week.totals.claims).toBe(countRecent(all, ["claim"]));
+    expect(week.totals.done).toBe(countRecent(all, ["accept", "complete"]));
+    // the injected old events really sit outside the window
+    expect(week.totals.claims).toBeLessThan(full.totals.claims);
+    expect(week.totals.done).toBeLessThan(full.totals.done);
+    // the echoed window lands about 7 days back
+    expect(Math.abs(Date.parse(week.since!) - (Date.now() - weekMs))).toBeLessThan(60_000);
+  });
+
+  it("accepts an ISO timestamp and refuses a bad value", async () => {
+    const iso = (await (await api("/api/metrics?since=2020-01-01T00:00:00Z")).json()) as {
+      totals: { claims: number };
+      since?: string;
+    };
+    const full = (await (await api("/api/metrics")).json()) as { totals: { claims: number } };
+    expect(iso.since).toBe("2020-01-01T00:00:00.000Z");
+    expect(iso.totals.claims).toBe(full.totals.claims);
+
+    const bad = await api("/api/metrics?since=banana");
+    expect(bad.status).toBe(400);
+  });
+});

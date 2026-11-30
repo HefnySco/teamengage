@@ -3768,19 +3768,39 @@ export class WorkspaceOps {
    * Metrics derived from the merged event log — nothing is stored (GL-0317).
    * No `plan` → per-agent scorecard plus tier and domain roll-ups over the
    * whole workspace. `plan` → roll-up of that plan and its parts.
+   * TE-0291: `since` windows every event-derived section — an ISO timestamp
+   * or a duration like "7d" (the team page's health tiles read `since=7d`).
+   * `lessons` is a file scan, not an event derivation — it stays unwindowed.
    */
-  async metrics(plan?: string) {
+  async metrics(plan?: string, since?: string) {
     const { readAllEvents } = await import("../../core/events/log.js");
     const { deriveMetrics, rollUp, agentKind, deriveReviewers, deriveLessonNudges, deriveProtocol, deriveAdviceTrust } = await import("../../core/metrics/metrics.js");
     const r = await readAllEvents(join(this.wsr.ws.plansDir, "events"));
-    const stats = deriveMetrics(r.events, this.wsr.ws.config.agent_models);
-    const lessons_after_hard = deriveLessonNudges(r.events);
+    let sinceMs: number | undefined;
+    if (since !== undefined) {
+      const iso = Date.parse(since);
+      if (!Number.isNaN(iso)) {
+        sinceMs = iso;
+      } else {
+        // parseDuration throws on a bad value — that and an unparsable
+        // string are the same answer to the caller
+        try {
+          sinceMs = this.clock.now() - parseDuration(since);
+        } catch {
+          throw new ValidationError(`bad since '${since}' — an ISO timestamp or a duration like '7d'`);
+        }
+      }
+    }
+    const events = sinceMs === undefined ? r.events : r.events.filter((e) => Date.parse(e.ts) >= sinceMs!);
+    const window = sinceMs === undefined ? {} : { since: new Date(sinceMs).toISOString() };
+    const stats = deriveMetrics(events, this.wsr.ws.config.agent_models);
+    const lessons_after_hard = deriveLessonNudges(events);
     // TE-0404: the candidate lifecycle — every recorded lesson, how many
     // the human accepted, how many dropped
     const lessons = await lessonCandidateCounts(this.wsr.ws.plansDir);
     // TE-0358: the protocol's own bill — calls, chars and ≈tokens per item,
     // rolled up by session role and agent kind
-    const protocol = deriveProtocol(r.events, this.wsr.ws.config.agent_kinds);
+    const protocol = deriveProtocol(events, this.wsr.ws.config.agent_kinds);
     const protocolJson = () => ({
       totals: protocol.totals,
       roles: protocol.roles,
@@ -3814,6 +3834,7 @@ export class WorkspaceOps {
         lessons_after_hard,
         lessons,
         warnings: r.warnings,
+        ...window,
       };
     }
 
@@ -3881,10 +3902,10 @@ export class WorkspaceOps {
           .map(([key, list]) => ({ key, ...rollUp(list) }))
           .sort((a, b) => b.done - a.done || a.key.localeCompare(b.key));
       })(),
-      reviewers: deriveReviewers(r.events, this.wsr.ws.config.agent_models),
+      reviewers: deriveReviewers(events, this.wsr.ws.config.agent_models),
       // TE-0368: the human's follow record per advice type — the same rows
       // GET /api/advice/trust serves
-      advice: deriveAdviceTrust(r.events),
+      advice: deriveAdviceTrust(events),
       domains: by((id) => {
         const d = this.index.items.get(id)?.meta.domains;
         return d && d.length ? d : "untagged";
@@ -3893,6 +3914,7 @@ export class WorkspaceOps {
       lessons_after_hard,
       lessons,
       warnings: r.warnings,
+      ...window,
     };
   }
 

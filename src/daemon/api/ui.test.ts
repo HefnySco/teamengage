@@ -113,13 +113,13 @@ describe("UI serving (UI-0001)", () => {
     }
   });
 
-  it("the front desk carries the queue levers and the diagnostics drawer (TE-0232)", async () => {
+  it("the front desk carries the queue levers and the summary panel (TE-0232/TE-0291)", async () => {
     const res = await fetch(`${daemon.url}/assets/app.js`, {
       headers: { cookie: `te_token=${daemon.token}` },
     });
     expect(res.status).toBe(200);
     const js = await res.text();
-    for (const marker of ["of-qlev", "of-qv", "of-qpop", "of-diag", "te.team.diag"]) {
+    for (const marker of ["of-qlev", "of-qv", "of-qpop", "of-sum", "te.team.summary"]) {
       expect(js).toContain(marker);
     }
   });

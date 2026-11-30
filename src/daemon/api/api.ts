@@ -1090,7 +1090,9 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
     try {
       const q = req.query as Record<string, string>;
       const ops = opsFor(ctx, q.ws);
-      return await ops.metrics(q.plan ? q.plan.toUpperCase() : undefined);
+      // TE-0291: ?since= windows the scorecard — an ISO timestamp or a
+      // duration like "7d" (the team page's health tiles use it)
+      return await ops.metrics(q.plan ? q.plan.toUpperCase() : undefined, q.since || undefined);
     } catch (e) {
       return sendErr(reply, e);
     }

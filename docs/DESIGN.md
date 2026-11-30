@@ -852,6 +852,15 @@ submissions; accept stays with the human."
   selector `filter` inputs, clickable active runs, live matched preview, and
   the last 10 dispatch events). Session and dispatch notifications stream over
   SSE, so the panel updates without a reload.
+  Under the ops floor the summary panel (TE-0291) opens by default: pipeline
+  tiles (ready / in progress / in review / done in the last 7 days — a click
+  opens the board filtered to that status), a 'refused' line naming each
+  matched item the dispatch admission refuses with its reasons, four health
+  tiles from `GET /api/metrics?since=7d` (accept rate, attempts per task,
+  review issues rate, median submit-to-accept) each linking to the metrics
+  page, one compact row per live session with its mail badge and Tell
+  control, and an activity feed of the last 20 events. The legacy sessions /
+  dispatch / events text lists stay inside the closed 'raw' fold under it.
 - **Item** — Simple/technical tabs, log, evidence, decisions, push state per resource.
 - **Metrics** — the `/api/metrics` scorecard as tables (per agent, per tier,
   with token/usd columns once cost is reported) plus plan health per open
@@ -869,6 +878,9 @@ reported run `cost` (`{model, tokens_in, tokens_out, usd}`) in its `data` —
 the roll-up sums the token and dollar figures. `GET /api/metrics` rolls the
 per-item stats up per agent name, per tier and per domain;
 `GET /api/metrics?plan=<ID>` rolls up a plan and its parts.
+`GET /api/metrics?since=<iso|duration>` windows every event-derived section
+— an ISO timestamp or a duration like `7d`; the answer echoes the resolved
+window as `since`. The team page's health tiles read `since=7d`.
 `GET /api/metrics/drill?by=<section>&key=<row>&field=<column>` lists the
 rows behind one number — every count on the metrics page links to it:
 scorecard numbers list items with their worker/model stats, reviewer

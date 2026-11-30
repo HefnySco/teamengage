@@ -1907,6 +1907,239 @@ const SessionRow = ({ s, onTold }) => {
     </div>`;
 };
 
+// TE-0291 — the summary panel that replaced the diagnostics drawer: pipeline
+// counts into the board, the dispatch refusals, 7-day health tiles into the
+// metrics page, compact session rows (SessionRow with its mail badge and
+// Tell control) and the last 20 events. The old text lists stay inside the
+// closed 'raw' fold under it.
+const SUM_FEED_N = 20;
+
+// the board's status filter, written by the pipeline tiles: "<status>" or
+// "<status>:<days>d" (the done tile windows the finish date)
+const parseBoardStatus = (raw) => {
+  const m = /^([a-z_]+)(?::(\d+)d)?$/i.exec((raw ?? "").trim());
+  if (!m) return null;
+  return { status: m[1].toLowerCase(), days: m[2] ? Number(m[2]) : undefined };
+};
+
+// a ms duration as a short string — "42s", "3h", "2d" (ago()'s scale)
+const durText = (ms) => {
+  if (ms == null || !Number.isFinite(ms)) return "—";
+  const s = Math.max(0, ms / 1000);
+  if (s < 60) return `${s | 0}s`;
+  if (s < 3600) return `${(s / 60) | 0}m`;
+  if (s < 86400) return `${(s / 3600) | 0}h`;
+  return `${(s / 86400) | 0}d`;
+};
+
+// one glyph per event kind for the activity feed
+const EV_GLYPH = {
+  claim: "▸",
+  submit: "⇧",
+  accept: "✓",
+  complete: "✓",
+  review: "⚐",
+  bounce: "↩",
+  handoff: "⇄",
+  reject: "✕",
+  drop: "✕",
+  release: "↩",
+  question: "?",
+  answer: "⤶",
+  lesson: "✎",
+};
+const evGlyph = (action) => EV_GLYPH[action] ?? "·";
+
+const TeamSummary = ({ sessions, dispatch, items, onTold, acts }) => {
+  const { data: metrics } = useApi("/api/metrics?since=7d");
+  // the activity feed: a replay stream back-fills the daemon's buffer, the
+  // shared socket keeps it live — same source the OpsFloor's ticker reads
+  const [events, setEvents] = useState([]);
+  const seenEv = useRef(new Set());
+  useEffect(() => {
+    const push = (e) => {
+      const k = feedEventId(e);
+      if (seenEv.current.has(k)) return;
+      seenEv.current.add(k);
+      setEvents((f) => [...f.slice(1 - SUM_FEED_N), e]);
+    };
+    const src = new EventSource("/events?replay=20");
+    src.onmessage = (m) => push(JSON.parse(m.data));
+    const off = onEvent((m) => m.kind === "event" && push(m.data));
+    return () => {
+      src.close();
+      off();
+    };
+  }, []);
+
+  // the panel opens by default; the raw fold stays closed — both remembered
+  const [sumOpen, setSumOpen] = useState(() => loadSearch("te.team.summary") !== "0");
+  const toggleSum = (e) => {
+    setSumOpen(e.currentTarget.open);
+    saveSearch("te.team.summary", e.currentTarget.open ? "1" : "0");
+  };
+  const [rawOpen, setRawOpen] = useState(() => loadSearch("te.team.raw") === "1");
+  const toggleRaw = (e) => {
+    setRawOpen(e.currentTarget.open);
+    saveSearch("te.team.raw", e.currentTarget.open ? "1" : "");
+  };
+
+  const ss = sessions ?? [];
+  const ev = dispatch?.events ?? [];
+  const runningItems = (dispatch?.running ?? []).map((entry) =>
+    typeof entry === "string" ? { id: entry, mode: "" } : entry,
+  );
+  const matchedItems = dispatch?.matched ?? [];
+  // the tiles count exactly what the board's columns do: claimable and
+  // reusable items (the board's work-card set), one column per status
+  const work = (items ?? []).filter(
+    (i) => pack.typeFlag(i.type, "claimable") || pack.typeFlag(i.type, "reusable"),
+  );
+  const recent = (i, ms) => {
+    const t = Date.parse(i.finished_at ?? i.updated ?? "");
+    return !Number.isNaN(t) && t >= Date.now() - ms;
+  };
+  const tiles = [
+    { status: S.ready, label: "ready" },
+    { status: S.in_progress, label: "in progress" },
+    { status: S.in_review, label: "in review" },
+    { status: S.done, label: "done · 7d", days: 7 },
+  ];
+  const countOf = (t) =>
+    work.filter((i) => i.status === t.status && (!t.days || recent(i, t.days * 864e5))).length;
+  const openBoard = (t) => {
+    saveSearch("te.board.status", t.days ? `${t.status}:${t.days}d` : t.status);
+    nav("board");
+  };
+  // the only place that says why a matched item does not start — it must stay
+  const refused = matchedItems.filter((m) => m.admission?.ok === false);
+  const t = metrics?.totals;
+  const pct = (x) => (x == null ? "—" : `${Math.round(x * 100)}%`);
+  const health = [
+    {
+      label: "accept rate",
+      v: t && t.done + t.rejects > 0 ? pct(t.done / (t.done + t.rejects)) : "—",
+      title: "done / (done + rejects), last 7 days",
+    },
+    {
+      label: "attempts / task",
+      v: t && t.items > 0 ? (t.claims / t.items).toFixed(1) : "—",
+      title: "claims / items, last 7 days",
+    },
+    { label: "review issues", v: pct(t?.bounce_rate), title: "bounces / review rounds, last 7 days" },
+    {
+      label: "submit → accept",
+      v: durText(t?.median_submit_to_accept_ms),
+      title: "median submit-to-accept, last 7 days",
+    },
+  ];
+  const shown = [...events].reverse();
+  return html`
+    <details class="sec of-sum" open=${sumOpen} onToggle=${toggleSum}>
+      <summary><span class="caret"></span>summary — pipeline, health, sessions and activity</summary>
+      <div class="sec-bd">
+        <div class="sum-tiles">
+          ${tiles.map(
+            (tl) => html`<a
+              key=${tl.label}
+              class="sum-tile sum-pipe-${tl.status}"
+              href="#/board"
+              title=${`open the board filtered to ${tl.label}`}
+              onClick=${(e) => {
+                e.preventDefault();
+                openBoard(tl);
+              }}
+              ><span class="sum-v">${countOf(tl)}</span><span class="sum-l">${tl.label}</span></a>`,
+          )}
+        </div>
+        ${refused.length > 0 &&
+        html`<div class="sum-refused small mb-2">
+          ${refused.map(
+            (m) => html`<div class="sum-refused-li" key=${m.id}>
+              <a class="item id" href=${"#/item/" + m.id} target="_blank" rel="noopener">${m.id}</a>
+              <span class="triage-tag dispatch-refused-tag">refused</span>
+              <span class="text-secondary">${(m.admission?.reasons ?? []).join("; ")}</span>
+            </div>`,
+          )}
+        </div>`}
+        <div class="sum-tiles sum-health">
+          ${health.map(
+            (h) => html`<a key=${h.label} class="sum-tile" href="#/metrics" title=${h.title}
+              ><span class="sum-v">${h.v}</span><span class="sum-l">${h.label}</span></a>`,
+          )}
+        </div>
+        <div class="triage-group">sessions <span class="n">${ss.length}</span></div>
+        <div class="d-flex flex-column gap-1 mt-1 mb-2">
+          ${ss.length === 0 &&
+          html`<div class="small text-secondary">no live sessions — agents appear here when they say hello</div>`}
+          ${ss.map((s) => html`<${SessionRow} key=${s.id} s=${s} onTold=${onTold} />`)}
+        </div>
+        <div class="triage-group">activity <span class="n">${shown.length}</span></div>
+        <div class="sum-feed small mt-1 mb-2">
+          ${shown.length === 0 && html`<div class="text-secondary">waiting for events…</div>`}
+          ${shown.map(
+            (e) => html`<div class="sum-ev" key=${feedEventId(e)}>
+              <span class="sum-ev-ic" title=${e.action}>${evGlyph(e.action)}</span>
+              <b class=${whoCls(e.actor)}>${e.actor}</b>
+              <span>${e.action}</span>
+              ${e.item
+                ? html`<a class="item id" href=${"#/item/" + e.item} target="_blank" rel="noopener">${e.item}</a>`
+                : ""}
+              ${e.note ? html`<span class="text-secondary"> — ${e.note}</span>` : ""}
+              <span class="sum-ev-t text-secondary">${ago(e.ts)} ago</span>
+            </div>`,
+          )}
+        </div>
+        <details class="sec sum-raw" open=${rawOpen} onToggle=${toggleRaw}>
+          <summary><span class="caret"></span>raw — sessions, dispatch and events</summary>
+          <div class="sec-bd">
+            <div class="triage-group">sessions <span class="n">${ss.length}</span></div>
+            <div class="d-flex flex-column gap-1 mt-1 mb-3">
+              ${ss.length === 0 &&
+              html`<div class="small text-secondary">no live sessions — agents appear here when they say hello</div>`}
+              ${ss.map((s) => html`<${SessionRow} key=${s.id} s=${s} onTold=${onTold} />`)}
+            </div>
+            <div class="triage-group">dispatch <span class="n">${dispatch?.online_issues ?? 0}/${dispatch?.max_issues ?? dispatch?.max_sessions ?? 0}</span></div>
+            ${dispatch &&
+            html`
+              ${runningItems.length > 0 &&
+              html`
+                <div class="dispatch-strip small mb-1">
+                  <span class="text-secondary">active:</span>
+                  ${runningItems.map((r) =>
+                    r.mode
+                      ? html`<span class="dispatch-chip" key=${r.id}><a class="item id" href=${"#/item/" + r.id} target="_blank" rel="noopener">${r.id}</a> <span class="triage-tag">${r.mode}</span></span>`
+                      : html`<span class="id" key=${r.id}>${r.id}</span>`,
+                  )}
+                </div>`}
+              <div class="dispatch-strip small mb-2">
+                ${matchedItems.length > 0
+                  ? html`
+                      <span class="text-secondary">matched ${matchedItems.length}:</span>
+                      ${matchedItems.slice(0, 20).map(
+                        (m) =>
+                          html`<span class="dispatch-chip" key=${`${m.id}:${m.mode}`} title=${m.blocked ? `blocked: ${m.title ?? m.id}` : m.admission?.ok === false ? `refused: ${m.admission.reasons.join("; ")} — ${m.title ?? m.id}` : (m.title ?? m.id)}><a class="item id" href=${"#/item/" + m.id} target="_blank" rel="noopener">${m.id}</a> <span class="triage-tag">${m.mode}</span>${m.blocked
+                            ? html`<span class="triage-tag dispatch-blocked-tag">blocked</span><button class="btn btn-link btn-sm p-0 dispatch-unblock" title="unblock — let dispatch start it again" onClick=${() => acts.unblockItem(m.id)}>unblock</button><button class="btn btn-link btn-sm p-0 dispatch-reset" title="reset — clear tried/fix/failure memory" onClick=${() => acts.resetItem(m.id)}>reset</button>`
+                            : html`${m.admission?.ok === false ? html`<span class="triage-tag dispatch-refused-tag">refused</span>` : ""}${m.pushed ? html`<span class="triage-tag dispatch-pushed-tag">pushed</span><button class="btn btn-link btn-sm p-0 dispatch-unpush" title="unpush — take it off the dispatch queue" onClick=${() => acts.unpushItem(m.id)}>unpush</button>` : ""}<button class="btn btn-link btn-sm p-0 dispatch-exclude" title=${`exclude — add -${m.id} to the filter`} onClick=${() => acts.excludeItem(m.id)}>×</button><button class="btn btn-link btn-sm p-0 dispatch-block" title="block — keep it out of dispatch" onClick=${() => acts.blockItem(m.id)}>block</button>`}</span>`,
+                      )}
+                      ${matchedItems.length > 20 && html`<span class="text-secondary">+${matchedItems.length - 20} more</span>`}`
+                  : html`<span class="text-secondary">${dispatch.enabled ? "0 matched — standby" : "0 matched"}</span>`}
+              </div>
+              ${ev.length > 0
+                ? html`
+                  <div class="small text-secondary mt-1">
+                    ${[...ev].reverse().map(
+                      (e, i) =>
+                        html`<div key=${i}>${ago(e.at)} ago — ${e.kind}${e.data.id ? html` · <a class="item id" href=${"#/item/" + e.data.id} target="_blank" rel="noopener">${e.data.id}</a>` : ""}${e.data.mode ? ` (${e.data.mode})` : ""}${e.data.role ? ` · ${e.data.role}` : ""}${e.data.command ? ` · ${e.data.command}` : ""}${e.data.error ? ` · ${e.data.error}` : ""}${e.data.reason ? ` · ${e.data.reason}` : ""}</div>`,
+                    )}
+                  </div>`
+                : html`<div class="small text-secondary">no dispatch events yet</div>`}`}
+          </div>
+        </details>
+      </div>
+    </details>`;
+};
+
 // GL-0329 / TE-0204 — the live team page: sessions with what they hold, plus
 // per-item dispatch controls (on/off, max online issues, wildcard selector,
 // matched preview, and last 10 events). Refreshes over SSE.
@@ -2047,14 +2280,6 @@ const Team = () => {
   const queueAct = (action, id) =>
     ({ exclude: excludeItem, block: blockItem, unblock: unblockItem, reset: resetItem, push: pushItem, unpush: unpushItem })[action]?.(id);
 
-  // TE-0232 — the legacy text lists fold into a diagnostics drawer, closed
-  // by default; the open state lives in sessionStorage like the inbox folds
-  const [diagOpen, setDiagOpen] = useState(() => loadSearch("te.team.diag") === "1");
-  const toggleDiag = (e) => {
-    setDiagOpen(e.currentTarget.open);
-    saveSearch("te.team.diag", e.currentTarget.open ? "1" : "");
-  };
-
   // TE-0230: a confirmed stop kills one running child - the other children
   // keep running; discover scans /proc and reattaches orphaned agents
   const stopItem = async (id) => {
@@ -2090,12 +2315,7 @@ const Team = () => {
   };
 
   const ss = sessions ?? [];
-  const ev = dispatch?.events ?? [];
   const onlineIssues = dispatch?.online_issues ?? 0;
-  const runningItems = (dispatch?.running ?? []).map((entry) =>
-    typeof entry === "string" ? { id: entry, mode: "" } : entry,
-  );
-  const matchedItems = dispatch?.matched ?? [];
   const agentsReady = Boolean(dispatch?.agents_ready ?? dispatch?.agents?.length);
   const draftDirty =
     dispatch != null &&
@@ -2235,51 +2455,13 @@ const Team = () => {
           <span class="of-why">${onlineIssues}/${serverMax} active${dispatch.why_idle ? html` · <b>idle: ${dispatch.why_idle}</b>` : ""}</span>
         </div>`
       : html`<div class="small text-secondary mt-1">loading…</div>`}
-    <details class="sec of-diag" open=${diagOpen} onToggle=${toggleDiag}>
-      <summary><span class="caret"></span>diagnostics — sessions, dispatch and events</summary>
-      <div class="sec-bd">
-    <div class="triage-group">sessions <span class="n">${ss.length}</span></div>
-    <div class="d-flex flex-column gap-1 mt-1 mb-3">
-      ${ss.length === 0 && html`<div class="small text-secondary">no live sessions — agents appear here when they say hello</div>`}
-      ${ss.map((s) => html`<${SessionRow} key=${s.id} s=${s} onTold=${reloadFloor} />`)}
-    </div>
-    <div class="triage-group">dispatch <span class="n">${onlineIssues}/${serverMax}</span></div>
-    ${dispatch &&
-    html`
-        ${runningItems.length > 0 &&
-        html`
-          <div class="dispatch-strip small mb-1">
-            <span class="text-secondary">active:</span>
-            ${runningItems.map((r) =>
-              r.mode
-                ? html`<span class="dispatch-chip" key=${r.id}><a class="item id" href=${"#/item/" + r.id} target="_blank" rel="noopener">${r.id}</a> <span class="triage-tag">${r.mode}</span></span>`
-                : html`<span class="id" key=${r.id}>${r.id}</span>`,
-            )}
-          </div>`}
-        <div class="dispatch-strip small mb-2">
-          ${matchedItems.length > 0
-            ? html`
-                <span class="text-secondary">matched ${matchedItems.length}:</span>
-                ${matchedItems.slice(0, 20).map(
-                  (m) =>
-                    html`<span class="dispatch-chip" key=${`${m.id}:${m.mode}`} title=${m.blocked ? `blocked: ${m.title ?? m.id}` : m.admission?.ok === false ? `refused: ${m.admission.reasons.join("; ")} — ${m.title ?? m.id}` : (m.title ?? m.id)}><a class="item id" href=${"#/item/" + m.id} target="_blank" rel="noopener">${m.id}</a> <span class="triage-tag">${m.mode}</span>${m.blocked
-                      ? html`<span class="triage-tag dispatch-blocked-tag">blocked</span><button class="btn btn-link btn-sm p-0 dispatch-unblock" title="unblock — let dispatch start it again" onClick=${() => unblockItem(m.id)}>unblock</button><button class="btn btn-link btn-sm p-0 dispatch-reset" title="reset — clear tried/fix/failure memory" onClick=${() => resetItem(m.id)}>reset</button>`
-                      : html`${m.admission?.ok === false ? html`<span class="triage-tag dispatch-refused-tag">refused</span>` : ""}${m.pushed ? html`<span class="triage-tag dispatch-pushed-tag">pushed</span><button class="btn btn-link btn-sm p-0 dispatch-unpush" title="unpush — take it off the dispatch queue" onClick=${() => unpushItem(m.id)}>unpush</button>` : ""}<button class="btn btn-link btn-sm p-0 dispatch-exclude" title=${`exclude — add -${m.id} to the filter`} onClick=${() => excludeItem(m.id)}>×</button><button class="btn btn-link btn-sm p-0 dispatch-block" title="block — keep it out of dispatch" onClick=${() => blockItem(m.id)}>block</button>`}</span>`,
-                )}
-                ${matchedItems.length > 20 && html`<span class="text-secondary">+${matchedItems.length - 20} more</span>`}`
-            : html`<span class="text-secondary">${dispatch.enabled ? "0 matched — standby" : "0 matched"}</span>`}
-        </div>
-        ${ev.length > 0
-          ? html`
-            <div class="small text-secondary mt-1">
-              ${[...ev].reverse().map(
-                (e, i) =>
-                  html`<div key=${i}>${ago(e.at)} ago — ${e.kind}${e.data.id ? html` · <a class="item id" href=${"#/item/" + e.data.id} target="_blank" rel="noopener">${e.data.id}</a>` : ""}${e.data.mode ? ` (${e.data.mode})` : ""}${e.data.role ? ` · ${e.data.role}` : ""}${e.data.command ? ` · ${e.data.command}` : ""}${e.data.error ? ` · ${e.data.error}` : ""}${e.data.reason ? ` · ${e.data.reason}` : ""}</div>`,
-              )}
-            </div>`
-          : html`<div class="small text-secondary">no dispatch events yet</div>`}`}
-      </div>
-    </details>`;
+    <${TeamSummary}
+      sessions=${ss}
+      dispatch=${dispatch}
+      items=${items}
+      onTold=${reloadFloor}
+      acts=${{ excludeItem, blockItem, unblockItem, resetItem, unpushItem }}
+    />`;
 };
 
 const Inbox = ({ onOpen }) => {
@@ -3089,6 +3271,13 @@ const Board = ({ onOpen }) => {
     setFoundOnlyState(v);
     saveSearch("te.board.found", v ? "1" : "");
   };
+  // TE-0291: status filter the team page's pipeline tiles set — "<status>"
+  // or "<status>:<days>d"; a chip under the header clears it
+  const [statusF, setStatusFState] = useState(() => parseBoardStatus(loadSearch("te.board.status")));
+  const setStatusF = (v) => {
+    setStatusFState(v);
+    saveSearch("te.board.status", v ? (v.days ? `${v.status}:${v.days}d` : v.status) : "");
+  };
   // GL-0354: deep search — server-side word match over finished items,
   // decisions and lessons; replaces the columns while it has a query
   const [deep, setDeepState] = useState(() => loadSearch("te.board.deep") === "1");
@@ -3154,8 +3343,18 @@ const Board = ({ onOpen }) => {
   const isPlanProblem = (i) => isProblemMeta(i.type, i.domains) && hasEpicAbove(i);
   const foundMatch = (i) => hasFound(i) || isPlanProblem(i);
   const inFound = foundOnly ? noIdeas.filter(foundMatch) : noIdeas;
+  // the pipeline tiles' status filter — a ":Nd" suffix windows the finish
+  // date (finished_at, with updated as the fallback the archive sweep uses)
+  const inStatus = statusF
+    ? inFound.filter(
+        (i) =>
+          i.status === statusF.status &&
+          (!statusF.days ||
+            Date.parse(i.finished_at ?? i.updated ?? "") >= Date.now() - statusF.days * 864e5),
+      )
+    : inFound;
   const mctx = { byId: byIdMap, maxAttempts: ws?.max_attempts, staleMs: parseDurMs(ws?.stale_after) ?? STALE_MS };
-  const hits = words.length ? inFound.filter((i) => matches(i, words, mctx)) : inFound;
+  const hits = words.length ? inStatus.filter((i) => matches(i, words, mctx)) : inStatus;
   const foundCount = data.filter(foundMatch).length;
 
   const domainCounts = {};
@@ -3238,7 +3437,10 @@ const Board = ({ onOpen }) => {
       <button class="btn btn-sm ${foundOnly ? "btn-warning" : "btn-outline-secondary"}"
         title=${foundOnly ? "showing only found problems — click to clear" : "show only found problems: items linked by found_by/found_here and bug tasks inside plans"}
         onClick=${() => setFoundOnly(!foundOnly)}>Found problems <span class="n">${foundCount}</span></button>
-      ${(words.length > 0 || domain || starredOnly || aiFilter || foundOnly) && html`<span class="text-secondary small ms-auto">${hits.length} of ${data.length}${hits.length === 1 ? " — Enter opens it" : ""}</span>`}
+      ${statusF && html`<button class="btn btn-sm btn-primary"
+        title=${`status filter${statusF.days ? ` — finished in the last ${statusF.days} day(s)` : ""} — click to clear`}
+        onClick=${() => setStatusF(null)}>${pack.statusLabel(statusF.status)}${statusF.days ? ` · ${statusF.days}d` : ""} ×</button>`}
+      ${(words.length > 0 || domain || starredOnly || aiFilter || foundOnly || statusF) && html`<span class="text-secondary small ms-auto">${hits.length} of ${data.length}${hits.length === 1 ? " — Enter opens it" : ""}</span>`}
       ${ideaOpen && html`<${NewIdea} projects=${ws?.projects ?? []}
         onClose=${() => setIdeaOpen(false)}
         onCreated=${(id) => { setIdeaOpen(false); reload(); onOpen(id); }} />`}
