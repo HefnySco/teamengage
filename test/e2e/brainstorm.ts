@@ -74,6 +74,8 @@ async function main(): Promise<number> {
           title: "Weigh a fake idea",
           summary: "An invented spark for the third-pack e2e — no real system.",
           acceptance: ["the spark lands kept"],
+          // TE-0422: the pack's declared node sections fill from the draft
+          sections: { Options: "- fake alpha\n- fake beta" },
           domains: ["weigh"],
           tier: "standard",
           touches: ["bs_app: src/**"],
@@ -84,6 +86,13 @@ async function main(): Promise<number> {
     const id = /^proposed (BS-\d+)/m.exec(p.text)?.[1];
     expect(id, `propose returned no id: ${p.text}`);
     out(`propose → ${p.text.trim()}`);
+
+    // TE-0422: the stored node document carries the declared sections —
+    // ## Options filled from the draft, ## Weighing as an empty head
+    const nodeFile = readFileSync(join(ws, ".teamengage", "items", "BS", `${id}.md`), "utf8");
+    expect(nodeFile.includes("## Options\n- fake alpha\n- fake beta\n"), `node file misses the filled ## Options: ${nodeFile}`);
+    expect(nodeFile.includes("## Weighing\n"), `node file misses ## Weighing: ${nodeFile}`);
+    out(`node file carries the pack's sections`);
 
     // ---- the CLI speaks the pack's words ----
     const ls1 = te(home, ["ls", "--ws", "bs_ws"]);

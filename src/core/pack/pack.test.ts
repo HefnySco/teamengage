@@ -1046,6 +1046,23 @@ describe("validatePack", () => {
     );
   });
 
+  it("accepts a type's declared node sections; rejects a kernel-owned or record-owned name (TE-0422)", () => {
+    const r = raw();
+    const task = (r.types as Array<Record<string, unknown>>).find((t) => t.id === "task")!;
+    task.sections = ["Options", "Weighing"];
+    expect(() => validatePack(r, "test.yaml")).not.toThrow();
+    task.sections = ["Options", "options"];
+    expect(() => validatePack(r, "test.yaml")).toThrow(/declares node section 'options' twice/);
+    task.sections = ["walkthrough"]; // the machine writes it at submit
+    expect(() => validatePack(r, "test.yaml")).toThrow(
+      /node section 'walkthrough' collides with a kernel-owned heading/,
+    );
+    task.sections = ["Evidence"]; // the evidence record stream's section
+    expect(() => validatePack(r, "test.yaml")).toThrow(
+      /node section 'Evidence' collides with a kernel-owned heading/,
+    );
+  });
+
   it("accepts a local mark on a record and a field (SC-13 / TE-0305)", () => {
     const r = raw();
     (r.records as Array<Record<string, unknown>>).push({ id: "run_log", local: true });

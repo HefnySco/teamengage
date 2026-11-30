@@ -132,6 +132,13 @@ describe("the fit packs (TE-0323)", () => {
     expect(personal.types.find((t) => t.id === "asset")?.fields).toContain("nickname");
   });
 
+  it("the landed TE-0422 construct: pmo's project declares its node sections", () => {
+    const pmo = loadFixture("pmo.pack.yaml").pack;
+    expect(pmo.types.find((t) => t.id === "project")?.sections).toEqual(["Charter", "Risks"]);
+    // a type with no list keeps the kernel's own section set
+    expect(pmo.types.find((t) => t.id === "site")?.sections).toBeUndefined();
+  });
+
   it("the apps pack's cross-pack edges resolve in the registry with teamengage and ops", () => {
     const apps = loadFixture("apps.pack.yaml").pack;
     const teamengage = loadPack(

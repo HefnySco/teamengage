@@ -30,4 +30,21 @@ describe("brainstorm pack", () => {
     raw.node_fields = { ...raw.node_fields, title: { kind: "string", optional: true } };
     expect(() => validatePack(raw, PACK_PATH)).toThrow(/node field 'title' collides with a kernel field/);
   });
+
+  it("the spark declares its node sections; the other types keep the kernel set (TE-0422)", () => {
+    const p = loadPack(PACK_PATH);
+    expect(p.types.find((t) => t.id === "spark")?.sections).toEqual(["Options", "Weighing"]);
+    expect(p.types.find((t) => t.id === "seed")?.sections).toBeUndefined();
+  });
+
+  it("validatePack refuses a node section a kernel heading or a record stream owns (TE-0422)", () => {
+    const raw = rawPack();
+    const spark = (raw.types as Array<Record<string, unknown>>).find((t) => t.id === "spark")!;
+    spark.sections = ["Pros", "pros"]; // a case-insensitive duplicate
+    expect(() => validatePack(raw, PACK_PATH)).toThrow(/declares node section 'pros' twice/);
+    spark.sections = ["Notes"]; // a kernel-owned heading
+    expect(() => validatePack(raw, PACK_PATH)).toThrow(/node section 'Notes' collides with a kernel-owned heading/);
+    spark.sections = ["voices"]; // the voice record stream's section
+    expect(() => validatePack(raw, PACK_PATH)).toThrow(/node section 'voices' collides with a kernel-owned heading/);
+  });
 });

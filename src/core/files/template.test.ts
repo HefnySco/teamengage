@@ -14,6 +14,7 @@ import {
 import { readTeTag } from "./source.js";
 import { parseChecks } from "./markdown.js";
 import { planImport } from "../../import/import.js";
+import type { Pack } from "../pack/load.js";
 
 describe("task template", () => {
   it("renders every required part, with honest defaults", () => {
@@ -247,6 +248,46 @@ describe("checks section (GL-0348)", () => {
     const body = renderTaskBody({ id: "GL-0004", type: "task", title: "T", checks });
     const section = body.slice(body.indexOf("## Checks") + 10, body.indexOf("## Artifacts"));
     expect(parseChecks(section)).toEqual(checks);
+  });
+});
+
+describe("pack-declared node sections (TE-0422)", () => {
+  // a fabricated pack — the brainstorm shape: a claimable type carrying
+  // its own ## sections; everything else stays the kernel's set
+  const bsPack = {
+    types: [
+      { id: "spark", display: { kind: "task" }, sections: ["Options", "Weighing"] },
+      { id: "seed", source: true },
+    ],
+  } as unknown as Pack;
+
+  it("a declared type's file carries its sections between Summary and Acceptance", () => {
+    const body = renderTaskBody(
+      {
+        id: "BS-0001",
+        type: "spark",
+        title: "weigh a fake idea",
+        sections: { Options: "- alpha\n- beta", Weighing: "beta wins on cost" },
+      },
+      bsPack,
+    );
+    expect(body.indexOf("## Options")).toBeGreaterThan(body.indexOf("## Summary"));
+    expect(body.indexOf("## Options")).toBeLessThan(body.indexOf("## Acceptance"));
+    expect(body).toContain("## Options\n- alpha\n- beta\n");
+    expect(body).toContain("## Weighing\nbeta wins on cost\n");
+  });
+
+  it("a declared section with no fill renders as an empty heading", () => {
+    const body = renderTaskBody({ id: "BS-0002", type: "spark", title: "T" }, bsPack);
+    expect(body).toContain("## Options\n\n\n## Weighing\n");
+  });
+
+  it("a type with no list keeps the kernel's own section set", () => {
+    const body = renderTaskBody({ id: "BS-0003", type: "seed", title: "a captured seed" }, bsPack);
+    expect(body).toContain("## Summary");
+    expect(body).not.toContain("## Options");
+    expect(body).not.toContain("## Weighing");
+    expect(body).toContain("## Notes");
   });
 });
 

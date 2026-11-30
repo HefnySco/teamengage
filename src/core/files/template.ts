@@ -4,7 +4,8 @@ import { withTeTag } from "./source.js";
 import { renderChecks } from "./markdown.js";
 import type { Check } from "../model/index.js";
 import { PACK } from "../model/item.js";
-import { typeSpec, deliveryType } from "../pack/load.js";
+import { typeSpec, deliveryType, type Pack } from "../pack/load.js";
+import { DISCUSSION_SECTIONS } from "../pack/schema.js";
 
 /**
  * The task-file standard (docs/TASK-FORMAT.md). `propose` renders new task
@@ -30,7 +31,8 @@ export interface TaskDraft {
   acceptance?: string[];
   /** machine checks — `te verify` runs them in their repo (GL-0348) */
   checks?: Check[];
-  /** discussion files only: body text for the fixed ## sections, keyed by heading */
+  /** body text for the node's ## sections, keyed by heading — the discuss
+   *  kind's fixed set and the type's declared pack sections (TE-0422) */
   sections?: Record<string, string>;
   /** plain-English version for the human (STE) — a ## Simple section in the task file (TE-0178) */
   simple?: string;
@@ -38,18 +40,11 @@ export interface TaskDraft {
 
 /**
  * A discussion file's distilled layer — fixed sections in this order
- * (TE-0156). `## Summary`, `## Artifacts` and `## Notes` join them in
- * renderTaskBody; the rest can be filled through TaskDraft.sections.
+ * (TE-0156), declared in the pack schema beside the other kernel section
+ * names (TE-0422). `## Summary`, `## Artifacts` and `## Notes` join them
+ * in renderTaskBody; the rest can be filled through TaskDraft.sections.
  */
-export const DISCUSSION_SECTIONS = [
-  "Participants",
-  "Context",
-  "Key points",
-  "Decisions reached",
-  "Open questions",
-  "Guidelines",
-  "Actions",
-] as const;
+export { DISCUSSION_SECTIONS };
 
 /**
  * The pack's default work-order type — the first claimable type that is
@@ -63,19 +58,17 @@ const DEFAULT_KIND = WORK_TYPE?.display?.kind ?? "work";
  * The UI kind bucket a type renders as — the pack's display.kind, the
  * work-order default when a type carries none (TE-0390 / gap 1).
  */
-export function kindOf(type: string): string {
-  return typeSpec(PACK, type)?.display?.kind ?? DEFAULT_KIND;
+export function kindOf(type: string, pack: Pack = PACK): string {
+  return typeSpec(pack, type)?.display?.kind ?? DEFAULT_KIND;
 }
 
-/** The type the pack's delivery relation targets — a delivery record, never a work order. */
-const DELIVERY_TYPE = deliveryType(PACK);
-
 /** Body of a task file (without the `te:` frontmatter). */
-export function renderTaskBody(d: TaskDraft): string {
-  const discussion = kindOf(d.type) === "discuss";
+export function renderTaskBody(d: TaskDraft, pack: Pack = PACK): string {
+  const discussion = kindOf(d.type, pack) === "discuss";
   // source documents and the delivery record carry no
   // deps/touches/acceptance/checks — they are not work orders
-  const record = typeSpec(PACK, d.type)?.source === true || d.type === DELIVERY_TYPE;
+  const tspec = typeSpec(pack, d.type);
+  const record = tspec?.source === true || d.type === deliveryType(pack);
   const block: string[] = [];
   if (!record) {
     const deps = d.depends_on?.length ? d.depends_on.join(", ") : "nothing";
@@ -97,6 +90,9 @@ export function renderTaskBody(d: TaskDraft): string {
     (d.summary ?? d.title).trim(),
     "",
     ...(d.simple?.trim() ? ["## Simple", d.simple.trim(), ""] : []),
+    // the pack's declared node sections (TE-0422) — the type's own
+    // template layer between the summary and the work-order tail
+    ...(tspec?.sections ?? []).flatMap((h) => [`## ${h}`, (d.sections?.[h] ?? "").trim(), ""]),
     ...(discussion
       ? DISCUSSION_SECTIONS.flatMap((h) => [`## ${h}`, (d.sections?.[h] ?? "").trim(), ""])
       : []),
@@ -114,8 +110,8 @@ export function renderTaskBody(d: TaskDraft): string {
 }
 
 /** Full task file: `te:` frontmatter + body. */
-export function renderTaskFile(d: TaskDraft): string {
-  return withTeTag(renderTaskBody(d), d.id);
+export function renderTaskFile(d: TaskDraft, pack: Pack = PACK): string {
+  return withTeTag(renderTaskBody(d, pack), d.id);
 }
 
 /** Plain-English companion (`X.simple.md`). */
@@ -147,8 +143,8 @@ const KIND_PREFIX: Record<string, "TASK" | "PHASE" | "IDEA" | "FE" | "DISC"> = {
 };
 
 /** `TASK` for work items, `PHASE` for plans, `IDEA`/`DISC`/`FE` for record kinds. */
-export function filePrefix(type: string): "TASK" | "PHASE" | "IDEA" | "FE" | "DISC" {
-  return KIND_PREFIX[kindOf(type)] ?? "TASK";
+export function filePrefix(type: string, pack: Pack = PACK): "TASK" | "PHASE" | "IDEA" | "FE" | "DISC" {
+  return KIND_PREFIX[kindOf(type, pack)] ?? "TASK";
 }
 
 /**

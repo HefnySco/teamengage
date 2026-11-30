@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 import {
   CONDITIONS,
+  KERNEL_NODE_SECTIONS,
   KERNEL_PHASES,
   KERNEL_SYNCED_RECORDS,
   PackSpec,
@@ -623,6 +624,29 @@ export function validatePack(raw: unknown, path: string): Pack {
         if (!set.has(s)) {
           fail(path, `transition '${tr.action}' lands type '${ty.id}' on '${s}' — outside its declared statuses`);
         }
+      }
+    }
+  }
+
+  // TE-0422: a type's declared node sections name free headings only —
+  // one the kernel's own template or a record stream's section already
+  // owns collides: the renderer would emit the head twice, or a managed
+  // section would read as a fillable one
+  const ownedHeads = new Set<string>([
+    ...KERNEL_NODE_SECTIONS.map((h) => h.toLowerCase()),
+    ...(pack.records ?? [])
+      .map((r) => r.storage)
+      .filter((s) => s?.kind === "section" && s.section)
+      .map((s) => s!.section!.toLowerCase()),
+  ]);
+  for (const ty of pack.types) {
+    const seenHeads = new Set<string>();
+    for (const h of ty.sections ?? []) {
+      const key = h.toLowerCase();
+      if (seenHeads.has(key)) fail(path, `type '${ty.id}' declares node section '${h}' twice`);
+      seenHeads.add(key);
+      if (ownedHeads.has(key)) {
+        fail(path, `type '${ty.id}' node section '${h}' collides with a kernel-owned heading`);
       }
     }
   }

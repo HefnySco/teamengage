@@ -34,4 +34,18 @@ describe("brainstorm as module pack", () => {
     meta.options = ["alpha", "beta", "gamma"];
     expect(serializeMarkdown(doc)).toContain("options: [alpha, beta, gamma]");
   });
+
+  it("a proposed spark file carries the pack-declared node sections (TE-0422)", async () => {
+    const { renderTaskFile } = await import("../src/core/files/template.js");
+    const file = renderTaskFile({
+      id: "BS-0001",
+      type: "spark",
+      title: "weigh a fake idea",
+      sections: { Options: "- alpha\n- beta", Weighing: "beta wins on cost" },
+    });
+    expect(file).toContain("## Options\n- alpha\n- beta\n");
+    expect(file).toContain("## Weighing\nbeta wins on cost\n");
+    // the kernel's own set stays — a work node still carries its checklist
+    expect(file).toContain("## Acceptance");
+  });
 });

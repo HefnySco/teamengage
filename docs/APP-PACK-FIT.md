@@ -45,10 +45,14 @@ transitions), the ordered+match hook relations (`checks_before`/
 the ops `hooks` edges use), the `instance_of` + `pin` version pin
 (lawyer's `amends`), the `access:
 {write: human}` waiver edge, `cardinality` on `client_of`, the
-node-level `observed:` block (personal's mileage/warranty_state), and
-the pack-owned `node_fields:` map (personal's `nickname`, landed
+node-level `observed:` block (personal's mileage/warranty_state), the
+pack-owned `node_fields:` map (personal's `nickname`, landed
 TE-0419 — extra node fields flow to ItemMeta with no kernel field map
-edit; a name colliding with a kernel `fields:` entry is refused).
+edit; a name colliding with a kernel `fields:` entry is refused), and
+the per-type `sections:` list (pmo's `project` — landed TE-0422 — the
+node document template carries the declared `## ` heads, filled from
+the draft's `sections` map; a name a kernel section or a record
+stream's section owns is refused).
 
 ## The real strategy pack (read-only findings)
 

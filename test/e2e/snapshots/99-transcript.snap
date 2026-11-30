@@ -158,6 +158,7 @@ te — every command
 $ brainstorm e2e — own daemon on packs:[brainstorm]
 [bs] hello → session bs-coder@bs-e2e#xxxx on bs-e2e tier standard model bs-coder-model
 [bs] propose → proposed BS-0001
+[bs] node file carries the pack's sections
 [bs] te ls → BS-0001 sparked "Weigh a fake idea"
 [bs] te approve → BS-0001 → floated
 [bs] claim → claimed BS-0001 v3 holder=bs-coder@bs-e2e#xxxx

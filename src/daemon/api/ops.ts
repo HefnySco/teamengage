@@ -4136,7 +4136,8 @@ export class WorkspaceOps {
       acceptance?: string[];
       touches?: string[];
       checks?: Check[];
-      /** discussion items: body text of the fixed ## sections, keyed by heading */
+      /** body text of the node's ## sections, keyed by heading — the
+       *  discuss kind's fixed set and the type's pack-declared ones (TE-0422) */
       sections?: Record<string, string>;
       simple?: string;
       domains?: string[];

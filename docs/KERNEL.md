@@ -132,9 +132,12 @@ task:
 - `gap-action-names` (TE-0421) — transition `action` ids are the agent
   HTTP surface's contract: statuses and types rename, but the verbs
   (claim, submit, review, accept) stay kernel-named.
-- `gap-node-sections` (TE-0422) — a node document's sections (Summary,
-  Checks, Evidence…) are daemon constants; a pack cannot declare an
-  `## Options` or `## Weighing` template section.
+- `gap-node-sections` (TE-0422, landed) — a type's declared `sections:`
+  list is the node document's own template layer: propose/import render
+  each `## <name>` head into the node file, filled from the draft's
+  `sections` map (the spark's `## Options`, `## Weighing`). A type with
+  no list keeps the kernel's own section set, and `validatePack` refuses
+  a name a kernel section or a record stream's section already owns.
 
 ## The Actor contract (TE-0385 / K4)
 

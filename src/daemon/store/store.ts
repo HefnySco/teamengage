@@ -737,6 +737,11 @@ export class PlansStore {
         let body = "";
         if (!overlay) {
           body = `\n## Summary\n${d.summary ?? d.title}\n`;
+          // TE-0422: the type's declared node sections — same template
+          // layer the overlay's renderTaskBody emits after the summary
+          for (const h of typeSpec(PACK, d.type)?.sections ?? []) {
+            body += `\n## ${h}\n${d.sections?.[h]?.trim() ?? ""}\n`;
+          }
           // a discussion's distilled layer lives in the item file here —
           // the overlay writes it to the DISC-*.md source instead
           if (d.type === DISCUSSION_TYPE) {
@@ -860,6 +865,11 @@ export class PlansStore {
         });
         // overlay: the task file is the content — never copy it
         let body = overlay ? "" : `\n## Summary\n${d.summary}\n`;
+        // TE-0422: the type's declared node sections — the same document
+        // template a proposed node carries
+        if (!overlay) {
+          for (const h of typeSpec(PACK, d.type)?.sections ?? []) body += `\n## ${h}\n\n`;
+        }
         if (d.simple && !overlay) body += `\n## Simple\n${d.simple}\n`;
         const { idPrefix } = await import("../../core/address/refs.js");
         writes.push({

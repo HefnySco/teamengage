@@ -160,6 +160,41 @@ export const KERNEL_SYNCED_RECORDS = [
 export const CHILD_KINDS = ["same_type", "container"] as const;
 export type ChildKind = (typeof CHILD_KINDS)[number];
 
+/**
+ * A discussion document's distilled layer — the fixed `## ` sections, in
+ * template order (TE-0156). The kernel owns the names: the renderer
+ * emits them for a discuss kind and the record/brief readers find them.
+ */
+export const DISCUSSION_SECTIONS = [
+  "Participants",
+  "Context",
+  "Key points",
+  "Decisions reached",
+  "Open questions",
+  "Guidelines",
+  "Actions",
+] as const;
+
+/**
+ * TE-0422: every `## ` head the kernel's document template or the state
+ * machine owns — the template's fixed heads plus the distilled
+ * discussion layer and the submit-time `For the human`/`Walkthrough`/
+ * `Actions` writes. A type's declared `sections:` naming one (any case)
+ * is refused: the kernel already writes it, or a record stream owns it.
+ */
+export const KERNEL_NODE_SECTIONS = [
+  "Summary",
+  "Simple",
+  "Acceptance",
+  "Checks",
+  "Artifacts",
+  "Notes",
+  "Thoughts",
+  "For the human",
+  "Walkthrough",
+  ...DISCUSSION_SECTIONS,
+] as const;
+
 const StatusName = z.string().min(1);
 
 /**

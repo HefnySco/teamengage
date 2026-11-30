@@ -41,6 +41,7 @@ types:
     required: [id]
   - id: project
     claimable: true
+    sections: [Charter, Risks]      # declared node sections (TE-0422) — the project doc carries them
     fields: [id, title, status, deadline, milestones, gates, waivers]
     required: [id, title, status]
   - id: guideline                   # a PMO policy — the phase-gate checklist

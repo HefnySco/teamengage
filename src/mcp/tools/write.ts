@@ -38,7 +38,7 @@ import {
 
 /**
  * TE-0352: the item fields propose and edit share — one shape, short field
- * names kept. propose adds type/project/simple/checks; edit adds
+ * names kept. propose adds type/project/simple/sections/checks; edit adds
  * feature/targets/sections/tier(+"any")/checks.
  */
 const itemFields = {
@@ -1057,6 +1057,8 @@ export function registerWriteTools(
             feature: z.string().optional(),
             checks: z.array(checkInput).optional(),
             simple: z.string().optional(),
+            /** fill for the node's ## sections — the type's pack-declared ones (TE-0422) */
+            sections: z.record(z.string(), z.string()).optional(),
             /** minimum model tier to claim it — the pack's tier values */
             tier: enumOf(values.tiers).optional(),
           }),
