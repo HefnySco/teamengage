@@ -20,10 +20,11 @@
 # (claim, submit, review, accept) stay kernel-named. → proposed task:
 # TE-0421 lets a pack label actions for the agent surface the way `ui:`
 # labels them for the web.
-# GAP: gap-node-sections — a node document's sections (Summary, For the
-# human, Checks, Evidence…) are daemon constants; a pack cannot declare
-# an `## Options` or `## Weighing` template section. → proposed task:
-# TE-0422 moves the suggested node-section set into the pack.
+# LANDED (TE-0422): gap-node-sections — the spark declares its node
+# document's own sections under `sections:` (`## Options`, `## Weighing`);
+# propose/import render each declared `## ` head into the node file. A
+# pack with no declaration keeps the kernel's own section set, and a name
+# a kernel section or a record stream's section owns is refused.
 
 name: brainstorm
 version: "0.1.0"
@@ -59,6 +60,9 @@ types:
   - id: spark
     display: {kind: task, label: spark}
     claimable: true
+    # TE-0422 — the spark's own document sections: the candidate answers
+    # it gathers and the weighing that decides between them
+    sections: [Options, Weighing]
     fields: [id, type, title, status, project, domains, targets, depends_on, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, uses, options]
     required: [id, type, title, status, version, created]
     note: "one idea the forum weighs — the claimable work node"
@@ -69,7 +73,7 @@ types:
     statuses: [floated, kept, killed]
     initial: floated
     note: "a captured seed feeding the brainstorm — a document, never claimed; plan from it"
-    fields: [id, type, title, status, project, domains, relates, found_by, supersedes, priority, version, created, updated, legacy_id, imported_from, source, simple_source, unblocks_on, archived, archived_at, finished_at, tier, dispatch_blocked, dispatch_push, authored_tier, drop_request, star_color, starred, starred_at]
+    fields: [id, type, title, status, project, domains, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, unblocks_on, archived, archived_at, finished_at, tier, dispatch_blocked, dispatch_push, authored_tier, drop_request, star_color, starred, starred_at]
     required: [id, type, title, status, version, created]
   - id: harvest
     display: {kind: feature, label: harvest, color: success}
@@ -220,8 +224,6 @@ fields:
   feature:          {kind: ref, optional: true}
   relates:          {kind: array, items: ref, default: []}
   found_by:         {kind: array, items: ref, optional: true}
-  # the kernel mirror keeps pace — a newer seed names the one it replaces
-  supersedes:       {kind: array, items: ref, optional: true}
   priority:         {kind: int, min: 1, max: 5, default: 2}
   version:          {kind: int, min: 1, default: 1}
   created:          {kind: date, optional: true}
