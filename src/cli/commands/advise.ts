@@ -1,11 +1,13 @@
 import { spawn } from "node:child_process";
-import { createWriteStream, mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { accessSync, constants, createWriteStream, existsSync, mkdirSync } from "node:fs";
+import { homedir } from "node:os";
+import { delimiter, join } from "node:path";
 import { daemonApi, ensureDaemon } from "../client.js";
-import { loadMachineConfig, teHome } from "../../core/config/config.js";
+import { expandTilde, loadMachineConfig, teHome } from "../../core/config/config.js";
 import { RunConfig } from "../../core/model/workspace.js";
 import { agentName } from "../../core/dispatch/selector.js";
 import { DRAFT_STATUS, REVIEW_STATUS } from "../pack.js";
+import { repoSkillsDir, survey } from "./skills.js";
 
 /**
  * `te advise` (TE-0364) — the human's daily advice. With no flag it prints
@@ -149,6 +151,81 @@ async function printAdvice(args: string[], home?: string): Promise<number> {
 const commandModel = (cmd: string): string | undefined =>
   /(?:^|\s)--?model(?:=|\s+)(\S+)/.exec(cmd)?.[1];
 
+/**
+ * TE-0411 — the preflight `te advise --run` runs before it mints the
+ * advisor's session. The first run on a fresh machine fails silently
+ * otherwise: the session is minted, the agent CLI is missing or the
+ * te-advise skill was never linked into its skills dir, and the run only
+ * shows as dead in the log. Every gap is collected and reported in one
+ * message; an empty list means the setup is complete.
+ */
+
+/** The skills dir an agent CLI reads — the same dirs `te skills` manages. */
+export function agentSkillsDir(agent: string, home: string): string | undefined {
+  switch (agent.toLowerCase()) {
+    case "claude":
+      return join(home, ".claude", "skills");
+    case "devin":
+      return join(home, ".config", "devin", "skills");
+    case "windsurf":
+      return join(home, ".codeium", "windsurf", "skills");
+    default:
+      return undefined;
+  }
+}
+
+const executable = (p: string): boolean => {
+  try {
+    accessSync(p, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** The command's first word resolves on PATH or as an executable path. */
+export function binaryOnPath(cmd: string, home: string): boolean {
+  const bin = expandTilde(cmd.trim().split(/\s+/)[0] ?? "", home);
+  if (!bin) return false;
+  if (bin.includes("/")) return executable(bin);
+  return (process.env.PATH ?? "")
+    .split(delimiter)
+    .some((dir) => dir !== "" && executable(join(dir, bin)));
+}
+
+/** `te skills --check` scoped to one agent dir: any skill not a live link is drift. */
+function skillsDrift(agentDir: string): boolean {
+  if (!existsSync(agentDir)) return true;
+  try {
+    return survey([agentDir], repoSkillsDir()).some((r) => r.state !== "linked");
+  } catch {
+    return false; // the repo's skills dir is unreadable — nothing to compare against
+  }
+}
+
+/** One line per setup gap the advisor run needs fixed; empty means clean. */
+export function advisorPreflight(cfg: RunConfig, home: string): string[] {
+  if (!cfg.advisor) {
+    return [
+      "1. set run.advisor in ~/.teamengage/machine.yaml — the agent CLI that writes the advice, e.g.\n\n" +
+        '     run:\n       advisor: claude -p "$TE_PROMPT" --model sonnet\n\n' +
+        "   the advisor's model must differ from the model that submitted an item — a same-model advise is refused\n" +
+        "2. run 'te skills --install' so the advisor's agent finds the te-advise skill",
+    ];
+  }
+  const gaps: string[] = [];
+  if (!binaryOnPath(cfg.advisor, home)) {
+    gaps.push(
+      `advisor binary '${cfg.advisor.trim().split(/\s+/)[0]}' is not on PATH — install it or fix run.advisor in ~/.teamengage/machine.yaml`,
+    );
+  }
+  const skillsDir = agentSkillsDir(agentName(cfg.advisor), home);
+  if (skillsDir !== undefined && skillsDrift(skillsDir)) {
+    gaps.push(`the te-* skills are not linked into ${skillsDir} — run 'te skills --install'`);
+  }
+  return gaps;
+}
+
 /** The advisor's prompt: names the te-advise skill, carries the minted session. */
 export function advisorPrompt(base: string, token: string): string {
   return (
@@ -165,12 +242,10 @@ export function advisorPrompt(base: string, token: string): string {
 
 async function runAdvisor(args: string[], home?: string): Promise<number> {
   const cfg = RunConfig.parse(loadMachineConfig(home).run ?? {});
-  if (!cfg.advisor) {
-    process.stderr.write("te advise --run: no advisor configured for this machine\n\n");
-    console.log(
-      "set run.advisor in ~/.teamengage/machine.yaml — the agent CLI that writes the advice, e.g.\n\n" +
-        '  run:\n    advisor: claude -p "$TE_PROMPT" --model sonnet\n\n' +
-        "the advisor's model must differ from the model that submitted an item — a same-model advise is refused",
+  const gaps = advisorPreflight(cfg, home ?? homedir());
+  if (!cfg.advisor || gaps.length) {
+    process.stderr.write(
+      `te advise --run: setup needed before the first run\n\n${gaps.map((g) => `  ${g}`).join("\n")}\n`,
     );
     return 1;
   }

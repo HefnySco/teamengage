@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync, chmodSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -205,13 +205,81 @@ describe("te advise", () => {
     expect(text).toContain("--run");
   });
 
-  it("--run with no run.advisor prints how to set it and exits 1", async () => {
+  it("--run with no run.advisor prints the setup steps and exits 1 before minting a session", async () => {
     writeFileSync(join(teHome(home), "machine.yaml"), "name: test\n");
+    const started: string[] = [];
+    ctx.sessions.onChange = (kind, s) => {
+      if (kind === "start") started.push(s.agent);
+    };
+    try {
+      const { code, text } = await capture(() => adviseCmd(["--run"], home));
+      expect(code).toBe(1);
+      expect(text).toContain("run.advisor");
+      expect(text).toContain("machine.yaml");
+      expect(text).toContain("te skills --install");
+      expect(started.some((a) => a.endsWith("-advise"))).toBe(false);
+    } finally {
+      ctx.sessions.onChange = undefined;
+    }
+  });
+
+  it("--run reports an advisor binary that is not on PATH by name", async () => {
+    writeFileSync(
+      join(teHome(home), "machine.yaml"),
+      "name: test\nrun:\n  advisor: nosuch-te-cli -p\n",
+    );
+    const started: string[] = [];
+    ctx.sessions.onChange = (kind, s) => {
+      if (kind === "start") started.push(s.agent);
+    };
+    try {
+      const { code, text } = await capture(() => adviseCmd(["--run"], home));
+      expect(code).toBe(1);
+      expect(text).toContain("nosuch-te-cli");
+      expect(text).toContain("PATH");
+      expect(started.some((a) => a.endsWith("-advise"))).toBe(false);
+    } finally {
+      ctx.sessions.onChange = undefined;
+    }
+  });
+
+  it("--run reports skills drift for the advisor agent's skills dir", async () => {
+    writeFileSync(
+      join(teHome(home), "machine.yaml"),
+      "name: test\nrun:\n  advisor: claude -p\n",
+    );
+    // no ~/.claude/skills under the test home — the te-* skills are not linked
     const { code, text } = await capture(() => adviseCmd(["--run"], home));
     expect(code).toBe(1);
-    expect(text).toContain("run.advisor");
-    expect(text).toContain("machine.yaml");
+    expect(text).toContain(join(home, ".claude", "skills"));
+    expect(text).toContain("te skills --install");
   });
+
+  it("--run proceeds once the advisor binary is on PATH and its skills are linked", async () => {
+    const binDir = join(home, "bin");
+    mkdirSync(binDir, { recursive: true });
+    const stub = join(binDir, "claude");
+    writeFileSync(stub, '#!/bin/sh\nprintf %s "$TE_PROMPT" > "$TE_OUTFILE"\n');
+    chmodSync(stub, 0o755);
+    const agentSkills = join(home, ".claude", "skills");
+    mkdirSync(agentSkills, { recursive: true });
+    for (const s of repoSkills(repoSkillsDir())) {
+      symlinkSync(join(repoSkillsDir(), s), join(agentSkills, s));
+    }
+    writeFileSync(join(teHome(home), "machine.yaml"), "name: test\nrun:\n  advisor: claude\n");
+    const outfile = join(home, "prompt3.txt");
+    const oldPath = process.env.PATH;
+    process.env.TE_OUTFILE = outfile;
+    process.env.PATH = `${binDir}:${oldPath}`;
+    try {
+      const { code } = await capture(() => adviseCmd(["--run"], home));
+      expect(code).toBe(0);
+      expect(readFileSync(outfile, "utf8")).toContain("te-advise");
+    } finally {
+      process.env.PATH = oldPath;
+      delete process.env.TE_OUTFILE;
+    }
+  }, 15_000);
 
   it("--run starts run.advisor with a prompt that names the te-advise skill", async () => {
     const outfile = join(home, "prompt.txt");
