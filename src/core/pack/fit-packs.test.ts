@@ -103,6 +103,19 @@ describe("the fit packs (TE-0323)", () => {
     expect(edgeObservedSpec(lawyer, "filed_in", "filing_status")?.max_age).toBe("14d");
   });
 
+  it("the landed G1 constructs: date fields declare a drives block (TE-0398)", () => {
+    const pmo = loadFixture("pmo.pack.yaml").pack;
+    expect(pmo.fields.deadline?.drives?.flags).toEqual({ due_soon: "-7d", overdue: "0d" });
+    expect(pmo.fields.milestones?.drives?.member).toBe("due");
+    const lawyer = loadFixture("lawyer.pack.yaml").pack;
+    expect(lawyer.fields.limitation_date?.drives?.flags).toEqual({
+      limitation_near: "-60d",
+      limitation_passed: "0d",
+    });
+    const personal = loadFixture("personal.pack.yaml").pack;
+    expect(personal.fields.expires?.drives?.recur).toBe("365d");
+  });
+
   it("the landed G3 constructs: pmo's kpi and personal's observed declare a bounded history (TE-0399)", () => {
     const pmo = loadFixture("pmo.pack.yaml").pack;
     expect(edgeObservedSpec(pmo, "deployed_at", "kpi")?.history).toEqual({ keep: 12 });

@@ -330,6 +330,42 @@ const TypeSpec = z.object({
   note: z.string().optional(),
 });
 
+/**
+ * TE-0398 / G1: the derived flags a date drives — `flags` maps each flag
+ * name to a signed offset from the stored date (a negative offset arms
+ * the flag before the date: `due_soon: -7d`; `0d` fires at the date:
+ * `overdue: 0d`). `recur` is the optional recurrence period — once the
+ * date has passed, the effective date moves forward by it until the
+ * next occurrence is ahead, and the flags re-arm. On an
+ * `array items: object` field `member` names the object member holding
+ * each entry's date (a milestone list's `due`); it is required there
+ * and refused on a plain `date` field. The flags derive from the Clock
+ * at read time — nothing is stored; a flag name is a legal `when`
+ * condition (it reads the node field and the Clock — Markov).
+ */
+const DateDrivesSpec = z
+  .object({
+    /** the object member holding each entry's date — array-of-object fields only */
+    member: z.string().min(1).optional(),
+    /** flag name → signed offset from the date (negative = before) */
+    flags: z
+      .record(
+        z
+          .string()
+          .regex(/^[-+]?\d+(?:\.\d+)?(ms|s|m|h|d)$/, "bad offset (expected e.g. -7d, 0d, +12h)"),
+      )
+      .refine((f) => Object.keys(f).length >= 1, {
+        message: "drives.flags needs at least one flag",
+      }),
+    /** the period the next date moves forward by after the date passes */
+    recur: z
+      .string()
+      .regex(/^\d+(?:\.\d+)?(ms|s|m|h|d)$/, "bad duration (expected e.g. 24h, 30m, 7d)")
+      .optional(),
+  })
+  .strict();
+export type DateDrivesSpec = z.infer<typeof DateDrivesSpec>;
+
 const FieldSpec = z.object({
   kind: z.enum([
     "string",
@@ -354,6 +390,9 @@ const FieldSpec = z.object({
    *  split field storage yet (local field storage lands with the
    *  observed-state work) */
   local: z.boolean().optional(),
+  /** TE-0398 / G1: the flags this date drives — `date` fields, or an
+   *  `array items: object` field whose members carry a `member` date */
+  drives: DateDrivesSpec.optional(),
   note: z.string().optional(),
 });
 

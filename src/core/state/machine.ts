@@ -31,6 +31,7 @@ import {
 } from "../pack/index.js";
 import type { Condition, Gate, Pack, PackRelation, PackTransition } from "../pack/index.js";
 import type { IndexedItem, InheritedProjection } from "../index/index.js";
+import { dateFlags, dateFlagNames } from "../clock/dates.js";
 import { relationRefs } from "../model/refs.js";
 import { mayTakeClaim } from "../claims/takeover.js";
 import type { Actor } from "../model/actor.js";
@@ -285,19 +286,19 @@ export interface TransitionResult {
 const PACK = loadPack();
 
 /** the pack status spec of a stored status — its phase and flag */
-const statusSpec = (id: string) => PACK.statuses.find((s) => s.id === id);
+const statusSpec = (pack: Pack, id: string) => pack.statuses.find((s) => s.id === id);
 /** the phase a stored status sits on */
-const phaseOf = (id: string) => statusSpec(id)?.phase;
+const phaseOf = (pack: Pack, id: string) => statusSpec(pack, id)?.phase;
 /** the flag a stored status carries (pauses, awaiting) */
-const flagOf = (id: string) => statusSpec(id)?.flag;
-const typeSpec = (id: string) => PACK.types.find((t) => t.id === id);
-const isTerminal = (id: string) => PACK.terminal.has(id);
+const flagOf = (pack: Pack, id: string) => statusSpec(pack, id)?.flag;
+const typeSpec = (pack: Pack, id: string) => pack.types.find((t) => t.id === id);
+const isTerminal = (pack: Pack, id: string) => pack.terminal.has(id);
 
 /** the pack's terminal statuses — for the pack parity test */
 export const terminalStatuses = (): Set<string> => PACK.terminal;
 
 /** every pack transition for an action, then the subset a node type may use */
-const entriesFor = (action: string) => PACK.transitions.filter((t) => t.action === action);
+const entriesFor = (pack: Pack, action: string) => pack.transitions.filter((t) => t.action === action);
 
 /**
  * The two action ids that share pack spellings (TE-0395), read off the
@@ -309,23 +310,23 @@ const entriesFor = (action: string) => PACK.transitions.filter((t) => t.action =
 export const REVIEW_ACTION = (PACK.transitions.find((t) => t.by === "peer_reviewer")?.action ??
   "") as ReviewActionId;
 export const HOLD_ACTION = (PACK.transitions.find(
-  (t) => typeof t.to === "string" && flagOf(t.to) === STATUS_FLAGS[0],
+  (t) => typeof t.to === "string" && flagOf(PACK, t.to) === STATUS_FLAGS[0],
 )?.action ?? "") as HoldActionId;
 /**
  * The rows a node type may take: the `types` allowlist plus the lifecycle
  * bound (TE-0299) — a type that declares the statuses it may hold never
  * takes a row whose targets land it outside the set.
  */
-const forType = (entries: PackTransition[], type: string) => {
-  const lifecycle = typeSpec(type)?.statuses;
+const forType = (pack: Pack, entries: PackTransition[], type: string) => {
+  const lifecycle = typeSpec(pack, type)?.statuses;
   return entries.filter(
     (t) =>
       (!t.types || t.types.includes(type)) &&
       (!lifecycle || [...(expandTo(t) ?? [])].every((s) => lifecycle.includes(s))),
   );
 };
-const fromAllowed = (e: PackTransition, from: Status) =>
-  expandFrom(e.from, PACK.statusIds, PACK.terminal).has(from);
+const fromAllowed = (pack: Pack, e: PackTransition, from: Status) =>
+  expandFrom(e.from, pack.statusIds, pack.terminal).has(from);
 const needs = (e: PackTransition, c: string) => (e.when ?? []).includes(c);
 
 /**
@@ -381,35 +382,51 @@ const HOLDS: Record<
  * reading the action's context.
  */
 const holds = (
+  pack: Pack,
   c: string,
   meta: ItemMeta,
   action: Action,
   actor: Actor,
   ctx: TransitionCtx,
 ): boolean => {
-  const declared = PACK.conditions?.[c];
+  const declared = pack.conditions?.[c];
   if (declared !== undefined) return conditionHolds(declared, meta);
   const impl = HOLDS[c as Condition];
-  if (!impl) throw new PackError(`pack: unknown when condition '${c}'`);
-  return impl(meta, action, actor, ctx);
+  if (impl !== undefined) return impl(meta, action, actor, ctx);
+  // TE-0398 / G1: a date flag reads the node field plus the Clock
+  // (ctx.now) — Markov, like a pack-declared condition
+  if (dateFlagNames(pack).has(c)) {
+    const now = Date.parse(ctx.now);
+    if (Number.isNaN(now)) throw new PackError(`pack: date flag '${c}' needs a valid ctx.now`);
+    return dateFlags(pack, meta, now).includes(c);
+  }
+  throw new PackError(`pack: unknown when condition '${c}'`);
 };
 
 /** the entry's path conditions hold — this selects a pack row, never refuses */
 const pathOk = (
+  pack: Pack,
   e: PackTransition,
   meta: ItemMeta,
   action: Action,
   actor: Actor,
   ctx: TransitionCtx,
-) => (e.when ?? []).every((c) => !PATH_WHEN.includes(c) || holds(c, meta, action, actor, ctx));
+) =>
+  (e.when ?? []).every(
+    // TE-0398 / G1: a date flag is a path condition too — it picks WHICH
+    // row governs the move; failing it means the row does not govern
+    (c) =>
+      !(PATH_WHEN.includes(c) || dateFlagNames(pack).has(c)) ||
+      holds(pack, c, meta, action, actor, ctx),
+  );
 
 /**
  * TE-0299: no row admits this type. A `types` allowlist refuses with "is a
  * X, not a Y"; a lifecycle-bound type refuses with the statuses it may
  * never hold — the target the rows name is outside its declared set.
  */
-const refuseNoRow = (action: Action, meta: ItemMeta, rows: PackTransition[], from: Status): never => {
-  const lifecycle = typeSpec(meta.type)?.statuses;
+const refuseNoRow = (pack: Pack, action: Action, meta: ItemMeta, rows: PackTransition[], from: Status): never => {
+  const lifecycle = typeSpec(pack, meta.type)?.statuses;
   const bound =
     lifecycle &&
     rows.some(
@@ -425,6 +442,7 @@ const refuseNoRow = (action: Action, meta: ItemMeta, rows: PackTransition[], fro
           ),
         ].join(" or ")}`
       : `cannot ${action.type}: ${meta.id} is a ${meta.type}, not ${typeNoun(
+          pack,
           rows.find((r) => r.types?.length) ?? rows[0],
         )}`,
     from,
@@ -433,20 +451,23 @@ const refuseNoRow = (action: Action, meta: ItemMeta, rows: PackTransition[], fro
 };
 
 /** the pack entry for this move: action + node type + path conditions */
-const pathRule = (action: Action, meta: ItemMeta, actor: Actor, ctx: TransitionCtx) => {
-  const rows = entriesFor(action.type);
-  const typed = forType(rows, meta.type);
-  const e = typed.find((x) => pathOk(x, meta, action, actor, ctx));
+const pathRule = (pack: Pack, action: Action, meta: ItemMeta, actor: Actor, ctx: TransitionCtx) => {
+  const rows = entriesFor(pack, action.type);
+  const typed = forType(pack, rows, meta.type);
+  const e = typed.find((x) => pathOk(pack, x, meta, action, actor, ctx));
   // TE-0299: no row admits this type (allowlist or lifecycle bound) —
   // refuse like a type-restricted row does, never crash on the `!`
-  if (!e && !typed.length) refuseNoRow(action, meta, rows, meta.status);
+  if (!e && !typed.length) refuseNoRow(pack, action, meta, rows, meta.status);
+  // TE-0398 / G1: rows exist but no path condition governs — a date flag
+  // `when` not yet due — a clean refusal, never a crash on `!`
+  if (!e) fail(meta.status, action.type);
   return e;
 };
 
 /** pathRule plus the from-status — the entry that admits the move */
-const ruleFor = (action: Action, meta: ItemMeta, actor: Actor, ctx: TransitionCtx) =>
-  forType(entriesFor(action.type), meta.type).find(
-    (e) => fromAllowed(e, meta.status) && pathOk(e, meta, action, actor, ctx),
+const ruleFor = (pack: Pack, action: Action, meta: ItemMeta, actor: Actor, ctx: TransitionCtx) =>
+  forType(pack, entriesFor(pack, action.type), meta.type).find(
+    (e) => fromAllowed(pack, e, meta.status) && pathOk(pack, e, meta, action, actor, ctx),
   );
 
 /** the single status an entry's `to` names */
@@ -459,23 +480,23 @@ function soleTarget(e: PackTransition): Status {
 }
 
 /** the status an action's pack entry lands on — a name-free anchor ("the status submit targets") */
-function targetOf(action: string): Status {
-  return soleTarget(entriesFor(action)[0]);
+function targetOf(pack: Pack, action: string): Status {
+  return soleTarget(entriesFor(pack, action)[0]);
 }
 
 /**
  * The noun a type-restricted entry's refusal names: "a source" when the
  * pack marks every allowed type a source, else "an <type>" (or a list).
  */
-function typeNoun(e: PackTransition): string {
+function typeNoun(pack: Pack, e: PackTransition): string {
   const ts = e.types ?? [];
-  if (ts.length && ts.every((t) => typeSpec(t)?.source)) return "a source";
+  if (ts.length && ts.every((t) => typeSpec(pack, t)?.source)) return "a source";
   return ts.map((t) => `an ${t}`).join(" or ");
 }
 
 /** the target carrying a flag (pauses → the held status, awaiting → the waiting status) */
-function flagTarget(e: PackTransition, flag: string): Status {
-  const s = [...(expandTo(e) ?? [])].find((id) => flagOf(id) === flag);
+function flagTarget(pack: Pack, e: PackTransition, flag: string): Status {
+  const s = [...(expandTo(e) ?? [])].find((id) => flagOf(pack, id) === flag);
   if (!s) throw new PackError(`pack: ${e.action} has no ${flag} target`);
   return s as Status;
 }
@@ -485,9 +506,9 @@ function flagTarget(e: PackTransition, flag: string): Status {
  * the phase, so `pauses` gives the plain ready status, `awaiting` the plain
  * working status).
  */
-function baseOfFlagTarget(e: PackTransition, flag: string): Status {
-  const phase = PACK.statuses.find((s) => s.flag === flag)?.phase;
-  const s = [...(expandTo(e) ?? [])].find((id) => phaseOf(id) === phase && !flagOf(id));
+function baseOfFlagTarget(pack: Pack, e: PackTransition, flag: string): Status {
+  const phase = pack.statuses.find((s) => s.flag === flag)?.phase;
+  const s = [...(expandTo(e) ?? [])].find((id) => phaseOf(pack, id) === phase && !flagOf(pack, id));
   if (!s) throw new PackError(`pack: ${e.action} has no plain target on the ${flag} phase`);
   return s as Status;
 }
@@ -760,15 +781,15 @@ let probeDepth = 0;
  * admits for the item now, in pack-table order, not from hand-written text.
  * Nothing admitted → the pool query, the call that finds free work.
  */
-function admittedNext(meta: ItemMeta, actor: Actor, ctx: TransitionCtx): string {
+function admittedNext(pack: Pack, meta: ItemMeta, actor: Actor, ctx: TransitionCtx): string {
   probeDepth++;
   try {
-    const ok = availableActions(meta, actor, ctx).filter((a) => a.ok);
+    const ok = availableActions(meta, actor, ctx, pack).filter((a) => a.ok);
     if (!ok.length) {
       // the pool query names the status the plain claim row draws from —
       // pack-supplied, so no status literal sits in the kernel
-      const row = entriesFor("claim").find((e) => needs(e, "unclaimed"));
-      const pool = row ? [...expandFrom(row.from, PACK.statusIds, PACK.terminal)] : [];
+      const row = entriesFor(pack, "claim").find((e) => needs(e, "unclaimed"));
+      const pool = row ? [...expandFrom(row.from, pack.statusIds, pack.terminal)] : [];
       const call = pool.length === 1 ? `query {status:"${pool[0]}"}` : "query";
       return `${call} — ${meta.id} admits no action for you now`;
     }
@@ -790,15 +811,18 @@ export function transition(
   action: Action,
   actor: Actor,
   ctx: TransitionCtx,
+  /** TE-0398 / G1: the rules pack — a pack other than the module's own
+   *  may drive a transition (a fabricated pack in a kernel test) */
+  pack: Pack = PACK,
 ): TransitionResult {
   let out: TransitionResult;
   try {
-    out = apply(meta, action, actor, ctx);
+    out = apply(pack, meta, action, actor, ctx);
   } catch (e) {
     // a refusal names the calls the item admits for this actor now
     if (e instanceof TeError && !e.next && probeDepth === 0) {
       try {
-        e.next = admittedNext(meta, actor, ctx);
+        e.next = admittedNext(pack, meta, actor, ctx);
       } catch {
         /* the hint is best-effort — the refusal itself stands */
       }
@@ -823,14 +847,14 @@ export function transition(
   // revisits the phase keeps the pin (the version in force at claim is
   // what a review checks).
   if (ctx.phaseScope !== undefined) {
-    const { pack, inherited, nodes } = ctx.phaseScope;
-    const landing = packPhaseOf(pack, out.meta.status);
-    for (const r of pack.relations ?? []) {
+    const { pack: scopePack, inherited, nodes } = ctx.phaseScope;
+    const landing = packPhaseOf(scopePack, out.meta.status);
+    for (const r of scopePack.relations ?? []) {
       const w = r.writes;
       if (w === undefined || w.at !== landing) continue;
       if (!out.effects.some((e) => e.type === "write_claim")) continue;
       const q = parseToType(w.from_inherits);
-      const relPack = q.pack ?? pack.name;
+      const relPack = q.pack ?? scopePack.name;
       const edges = inherited
         .filter((p) => p.pack === relPack && p.relation === q.type)
         .map((p) => {
@@ -855,7 +879,7 @@ export function transition(
   // leaves a lock that keeps paths busy and makes the bank lie — drop it
   // here, keep the branches.
   if (
-    isTerminal(out.meta.status) &&
+    isTerminal(pack, out.meta.status) &&
     ctx.claim &&
     !out.effects.some((e) => e.type === "delete_claim")
   ) {
@@ -867,6 +891,7 @@ export function transition(
 }
 
 function apply(
+  pack: Pack,
   meta: ItemMeta,
   action: Action,
   actor: Actor,
@@ -885,7 +910,7 @@ function apply(
 
   const set = (to: Status, note?: string) => {
     out.meta.status = to;
-    if (isTerminal(to)) out.meta.finished_at = ctx.now;
+    if (isTerminal(pack, to)) out.meta.finished_at = ctx.now;
     else delete out.meta.finished_at;
     out.events.push(ev(actor, stamp, meta.id, action.type, from, to, note));
   };
@@ -893,15 +918,15 @@ function apply(
   switch (action.type) {
     case "propose": {
       // Agents and humans may create items, but only as draft (DESIGN §5).
-      if (!ruleFor(action, meta, actor, ctx)) fail(from, action.type);
+      if (!ruleFor(pack, action, meta, actor, ctx)) fail(from, action.type);
       out.events.push(ev(actor, stamp, meta.id, "propose", from, from));
       return out;
     }
 
     case "approve_plan": {
-      const e = pathRule(action, meta, actor, ctx)!;
+      const e = pathRule(pack, action, meta, actor, ctx)!;
       gate(e.by, action.type, actor, ctx, meta);
-      if (!fromAllowed(e, from)) fail(from, action.type);
+      if (!fromAllowed(pack, e, from)) fail(from, action.type);
       set(soleTarget(e));
       out.log.push(`- ${stamp} ${who} approved plan`);
       return out;
@@ -919,18 +944,20 @@ function apply(
       // the pack splits claim into a normal row (ready → in_progress) and
       // takeover rows whose `when` names the takeover paths — a flagged
       // submission or a dead holder on the claim's machine
-      const all = entriesFor(action.type);
+      const all = entriesFor(pack, action.type);
       const takeoverRow = (e: PackTransition) =>
         needs(e, "takeover_flagged") || needs(e, "takeover_dead_holder");
       const takeoverEntry = all.find(
-        (e) => takeoverRow(e) && fromAllowed(e, from) && pathOk(e, meta, action, actor, ctx),
+        (e) => takeoverRow(e) && fromAllowed(pack, e, from) && pathOk(pack, e, meta, action, actor, ctx),
       );
-      const normalEntry = all.find((e) => !takeoverRow(e) && fromAllowed(e, from));
+      const normalEntry = all.find(
+        (e) => !takeoverRow(e) && fromAllowed(pack, e, from) && pathOk(pack, e, meta, action, actor, ctx),
+      );
       const takeover = !!takeoverEntry;
       if (!normalEntry && !takeoverEntry) fail(from, action.type);
       // the pack's `claimable` flag marks the types an actor may not take;
       // their `note` is the refusal line
-      const ts = typeSpec(meta.type);
+      const ts = typeSpec(pack, meta.type);
       if (ts?.claimable === false) {
         throw new ClaimRefusedError(ts.note ?? `${meta.type} cannot be claimed`);
       }
@@ -944,7 +971,7 @@ function apply(
         );
       }
       const e = takeoverEntry ?? normalEntry!;
-      if (needs(e, "deps_done") && !holds("deps_done", meta, action, actor, ctx)) {
+      if (needs(e, "deps_done") && !holds(pack, "deps_done", meta, action, actor, ctx)) {
         throw new InvalidTransitionError("cannot claim: dependencies not done", from, "claim");
       }
       // a takeover fixes a flagged submission: one more failed attempt
@@ -964,7 +991,7 @@ function apply(
         );
       }
       // the normal row's `unclaimed` condition — takeover rows expect a claim
-      if (needs(e, "unclaimed") && !holds("unclaimed", meta, action, actor, ctx)) {
+      if (needs(e, "unclaimed") && !holds(pack, "unclaimed", meta, action, actor, ctx)) {
         throw new ClaimRefusedError(
           `already claimed by ${ctx.claim!.holder} on ${ctx.claim!.machine} — release on ${ctx.claim!.machine} or by the human here`,
           ctx.claim!.holder,
@@ -989,9 +1016,9 @@ function apply(
     case "release": {
       // the daemon sweeps a stale claim under auto_release_after (dead or
       // idle holder) — ops decides when; here it only needs an existing claim
-      const e = pathRule(action, meta, actor, ctx)!;
+      const e = pathRule(pack, action, meta, actor, ctx)!;
       const claim = gate(e.by, action.type, actor, ctx, meta)!;
-      if (!fromAllowed(e, from)) fail(from, action.type);
+      if (!fromAllowed(pack, e, from)) fail(from, action.type);
       set(soleTarget(e), action.note);
       out.log.push(
         `- ${stamp} ${who} released${claim.holder !== who ? ` (was ${claim.holder})` : ""}${action.note ? `: ${action.note}` : ""}`,
@@ -1002,23 +1029,23 @@ function apply(
     }
 
     case "log": {
-      const e = pathRule(action, meta, actor, ctx)!;
+      const e = pathRule(pack, action, meta, actor, ctx)!;
       gate(e.by, action.type, actor, ctx, meta);
-      if (!fromAllowed(e, from)) fail(from, action.type);
+      if (!fromAllowed(pack, e, from)) fail(from, action.type);
       out.log.push(`- ${stamp} ${who} ${action.note}`);
       out.events.push(ev(actor, stamp, meta.id, "log", from, from, action.note));
       return out;
     }
 
     case "ask": {
-      const rows = entriesFor(action.type);
-      const entries = forType(rows, meta.type);
-      if (!entries.length) refuseNoRow(action, meta, rows, from);
+      const rows = entriesFor(pack, action.type);
+      const entries = forType(pack, rows, meta.type);
+      if (!entries.length) refuseNoRow(pack, action, meta, rows, from);
       gate(rows[0].by, action.type, actor, ctx, meta);
       // the pack rows split a human question (→ waiting) from a peer one
       // (→ stays in_progress) on the peer_question condition
       const e = entries.find(
-        (x) => fromAllowed(x, from) && needs(x, "peer_question") === (action.to === "peer"),
+        (x) => fromAllowed(pack, x, from) && needs(x, "peer_question") === (action.to === "peer"),
       );
       if (!e) fail(from, action.type);
       if (meta.question) {
@@ -1043,10 +1070,10 @@ function apply(
     }
 
     case "answer_peer": {
-      const e = pathRule(action, meta, actor, ctx)!;
+      const e = pathRule(pack, action, meta, actor, ctx)!;
       gate(e.by, action.type, actor, ctx, meta);
       const q = meta.question;
-      if (!q || (needs(e, "open_peer_question") && !holds("open_peer_question", meta, action, actor, ctx))) {
+      if (!q || (needs(e, "open_peer_question") && !holds(pack, "open_peer_question", meta, action, actor, ctx))) {
         throw new InvalidTransitionError("no open peer question", from, action.type);
       }
       if (actor.session === q.asked_by) {
@@ -1069,10 +1096,10 @@ function apply(
     }
 
     case "peer_timeout": {
-      const e = pathRule(action, meta, actor, ctx)!;
+      const e = pathRule(pack, action, meta, actor, ctx)!;
       gate(e.by, action.type, actor, ctx, meta);
       const q = meta.question;
-      if (!q || (needs(e, "open_peer_question") && !holds("open_peer_question", meta, action, actor, ctx))) {
+      if (!q || (needs(e, "open_peer_question") && !holds(pack, "open_peer_question", meta, action, actor, ctx))) {
         throw new InvalidTransitionError("no open peer question", from, action.type);
       }
       // strip the peer marker — it is a normal human question now
@@ -1084,8 +1111,8 @@ function apply(
     }
 
     case "answer": {
-      const rows = entriesFor(action.type);
-      if (!forType(rows, meta.type).length) refuseNoRow(action, meta, rows, from);
+      const rows = entriesFor(pack, action.type);
+      if (!forType(pack, rows, meta.type).length) refuseNoRow(pack, action, meta, rows, from);
       gate(rows[0].by, action.type, actor, ctx, meta);
       // TE-0259: the question belongs to the item, not to the holder — a
       // released claim (waiting → ready) must not strand it. Any non-terminal
@@ -1093,7 +1120,7 @@ function apply(
       // holder continues in_progress as before, every other status is
       // untouched (a ready item stays ready for dispatch). The pack rows
       // split the two paths on the open_question condition.
-      const e = ruleFor(action, meta, actor, ctx);
+      const e = ruleFor(pack, action, meta, actor, ctx);
       if (!e) fail(from, action.type);
       delete out.meta.question;
       if (expandTo(e)) set(soleTarget(e));
@@ -1109,11 +1136,11 @@ function apply(
     }
 
     case "record_decision": {
-      const e = pathRule(action, meta, actor, ctx)!;
+      const e = pathRule(pack, action, meta, actor, ctx)!;
       gate(e.by, action.type, actor, ctx, meta);
       // the human's pick on a review's option buttons — a note for the
       // record, never a status move (answer still owns waiting)
-      if (!fromAllowed(e, from)) fail(from, action.type);
+      if (!fromAllowed(pack, e, from)) fail(from, action.type);
       out.log.push(`- ${stamp} ${who} picked "${action.decisionTitle}" → ${action.decisionId}`);
       out.effects.push({
         type: "create_decision",
@@ -1125,11 +1152,11 @@ function apply(
     }
 
     case "change_answer": {
-      const e = pathRule(action, meta, actor, ctx)!;
+      const e = pathRule(pack, action, meta, actor, ctx)!;
       gate(e.by, action.type, actor, ctx, meta);
       // the human may revise an answer until the item is closed; a closed
       // item's answer is part of the record
-      if (!fromAllowed(e, from)) fail(from, action.type);
+      if (!fromAllowed(pack, e, from)) fail(from, action.type);
       out.log.push(
         `- ${stamp} ${who} changed answer ${action.decisionId}: "${action.previous}" → "${action.decisionTitle}"`,
       );
@@ -1143,7 +1170,7 @@ function apply(
     }
 
     case "process_decision": {
-      const e = pathRule(action, meta, actor, ctx)!;
+      const e = pathRule(pack, action, meta, actor, ctx)!;
       gate(e.by, action.type, actor, ctx, meta);
       // TE-0164: a D-record outlives its item — no status gate. The decision
       // file gets `processed:` so the inbox stops listing it; the item's
@@ -1155,9 +1182,9 @@ function apply(
     }
 
     case "submit": {
-      const e = pathRule(action, meta, actor, ctx)!;
+      const e = pathRule(pack, action, meta, actor, ctx)!;
       gate(e.by, action.type, actor, ctx, meta);
-      if (!fromAllowed(e, from)) fail(from, action.type);
+      if (!fromAllowed(pack, e, from)) fail(from, action.type);
       // GL-0321: the holder answers the last review's findings. Every `must`
       // needs done or skipped — an unanswered must refuses the submit.
       const findingStates = action.evidence?.finding_states;
@@ -1270,16 +1297,16 @@ function apply(
       // peer-review flow through requireReviewer.
       const humanBack = actor.kind === "human";
       if (humanBack) {
-        if (!holds("verdict_issues", meta, action, actor, ctx))
+        if (!holds(pack, "verdict_issues", meta, action, actor, ctx))
           throw new ForbiddenError(
             "ok reviews are agent-only — the human's review is the send-back (verdict issues; accept/reject cover the rest)",
           );
       }
       // the verdict picks the pack row — ok by a peer_reviewer, issues by
       // reviewer_or_human — and its `by` names the gate to run
-      const e = pathRule(action, meta, actor, ctx)!;
+      const e = pathRule(pack, action, meta, actor, ctx)!;
       gate(e.by, action.type, actor, ctx, meta);
-      if (!fromAllowed(e, from)) fail(from, action.type);
+      if (!fromAllowed(pack, e, from)) fail(from, action.type);
       const verdict = `${action.verdict}${action.note ? `: ${action.note}` : ""}`;
       // TE-0175: issues is the one send-back path — a live holder on this
       // machine keeps the claim and fixes; a dead or outgrown holder loses
@@ -1287,7 +1314,7 @@ function apply(
       // on another machine is a synced copy that may be stale, so the item
       // stays in_review and the claim is never touched from here. Past
       // MAX_AI_BOUNCES in a row the same applies: in_review for the human.
-      const issues = holds("verdict_issues", meta, action, actor, ctx);
+      const issues = holds(pack, "verdict_issues", meta, action, actor, ctx);
       const capped = issues && !humanBack && (ctx.priorBounces ?? 0) >= MAX_AI_BOUNCES;
       const otherMachine = issues && !!ctx.claim && ctx.claim.machine !== actor.machine;
       if (issues && !capped && ctx.claim) {
@@ -1304,9 +1331,9 @@ function apply(
           if (f.escalated) out.log.push(`- ${stamp} escalated → tier ${f.escalated}`);
           if (f.held) out.log.push(`- ${stamp} ${out.meta.attempts} failed attempts — the item stays in review for the human`);
         } else {
-          if (f.held) set(flagTarget(e, "pauses"), `stuck after ${out.meta.attempts} attempts: ${action.note ?? "issues"}`);
-          else if (outgrown || ctx.holderAway === true) set(baseOfFlagTarget(e, "pauses"), verdict);
-          else set(baseOfFlagTarget(e, "awaiting"), verdict);
+          if (f.held) set(flagTarget(pack, e, "pauses"), `stuck after ${out.meta.attempts} attempts: ${action.note ?? "issues"}`);
+          else if (outgrown || ctx.holderAway === true) set(baseOfFlagTarget(pack, e, "pauses"), verdict);
+          else set(baseOfFlagTarget(pack, e, "awaiting"), verdict);
           if (f.held || outgrown || ctx.holderAway === true) {
             out.effects.push({ type: "delete_claim" });
             out.effects.push({ type: "cleanup_work", keepBranches: true });
@@ -1408,9 +1435,9 @@ function apply(
     case "withdraw": {
       // holder only: pulls the submission back to keep working before the
       // human looks at it — the claim and the worktree stay
-      const e = pathRule(action, meta, actor, ctx)!;
+      const e = pathRule(pack, action, meta, actor, ctx)!;
       gate(e.by, action.type, actor, ctx, meta);
-      if (!fromAllowed(e, from)) fail(from, action.type);
+      if (!fromAllowed(pack, e, from)) fail(from, action.type);
       set(soleTarget(e));
       out.log.push(`- ${stamp} ${who} withdrew the submission to keep working`);
       return out;
@@ -1419,13 +1446,13 @@ function apply(
     case "handoff": {
       // by: holder_agent — the claim must exist (and an agent must hold it);
       // the agent half lands after the status check, like the human's release
-      const e = pathRule(action, meta, actor, ctx)!;
+      const e = pathRule(pack, action, meta, actor, ctx)!;
       requireHolder(actor, ctx, action.type);
-      if (!fromAllowed(e, from)) fail(from, action.type);
+      if (!fromAllowed(pack, e, from)) fail(from, action.type);
       if (actor.kind !== "agent") throw new ForbiddenError("handoff is for agent sessions (the human has release)");
       const f = recordFailure(meta, out, ctx);
-      if (f.held) set(flagTarget(e, "pauses"), `stuck after ${out.meta.attempts} attempts: ${action.problem}`);
-      else set(baseOfFlagTarget(e, "pauses"), action.problem);
+      if (f.held) set(flagTarget(pack, e, "pauses"), `stuck after ${out.meta.attempts} attempts: ${action.problem}`);
+      else set(baseOfFlagTarget(pack, e, "pauses"), action.problem);
       out.effects.push({ type: "delete_claim" });
       out.effects.push({ type: "cleanup_work", keepBranches: true });
       const lines = [
@@ -1443,10 +1470,10 @@ function apply(
     }
 
     case "vet": {
-      const e = pathRule(action, meta, actor, ctx)!;
+      const e = pathRule(pack, action, meta, actor, ctx)!;
       gate(e.by, action.type, actor, ctx, meta, "vet is an agent-only action (the human approves)");
-      if (!fromAllowed(e, from)) fail(from, action.type);
-      if (needs(e, "tiered_draft") && !holds("tiered_draft", meta, action, actor, ctx)) {
+      if (!fromAllowed(pack, e, from)) fail(from, action.type);
+      if (needs(e, "tiered_draft") && !holds(pack, "tiered_draft", meta, action, actor, ctx)) {
         throw new InvalidTransitionError("vet: only drafts proposed by a tiered (light) session need vetting", from, action.type);
       }
       if (tierRank(actor.tier) <= tierRank(meta.authored_tier)) {
@@ -1461,9 +1488,9 @@ function apply(
     }
 
     case "set_tier": {
-      const e = pathRule(action, meta, actor, ctx)!;
+      const e = pathRule(pack, action, meta, actor, ctx)!;
       gate(e.by, action.type, actor, ctx, meta);
-      if (!fromAllowed(e, from)) fail(from, action.type);
+      if (!fromAllowed(pack, e, from)) fail(from, action.type);
       if (action.tier) out.meta.tier = action.tier;
       else delete out.meta.tier;
       if (action.reset) delete out.meta.attempts;
@@ -1474,9 +1501,9 @@ function apply(
     }
 
     case "accept": {
-      const e = pathRule(action, meta, actor, ctx)!;
+      const e = pathRule(pack, action, meta, actor, ctx)!;
       gate(e.by, action.type, actor, ctx, meta);
-      if (!fromAllowed(e, from)) fail(from, action.type);
+      if (!fromAllowed(pack, e, from)) fail(from, action.type);
       set(soleTarget(e));
       out.log.push(`- ${stamp} ${who} accepted`);
       out.effects.push({ type: "merge_required" });
@@ -1486,15 +1513,15 @@ function apply(
     }
 
     case "reject": {
-      const rows = entriesFor(action.type);
-      const [sendBack, unapprove] = forType(rows, meta.type);
-      if (!sendBack && !unapprove) refuseNoRow(action, meta, rows, from);
+      const rows = entriesFor(pack, action.type);
+      const [sendBack, unapprove] = forType(pack, rows, meta.type);
+      if (!sendBack && !unapprove) refuseNoRow(pack, action, meta, rows, from);
       gate(rows[0].by, action.type, actor, ctx, meta);
-      const e = [sendBack, unapprove].find((x) => x && fromAllowed(x, from));
+      const e = [sendBack, unapprove].find((x) => x && fromAllowed(pack, x, from));
       if (!e) fail(from, action.type);
       if (e === sendBack) {
         if (action.release) {
-          set(baseOfFlagTarget(e, "pauses"), action.reason);
+          set(baseOfFlagTarget(pack, e, "pauses"), action.reason);
           out.log.push(
             `- ${stamp} ${who} rejected submission and released the claim${action.reason ? `: ${action.reason}` : ""}`,
           );
@@ -1504,7 +1531,7 @@ function apply(
           }
           return out;
         }
-        set(baseOfFlagTarget(e, "awaiting"), action.reason);
+        set(baseOfFlagTarget(pack, e, "awaiting"), action.reason);
         out.log.push(`- ${stamp} ${who} rejected submission${action.reason ? `: ${action.reason}` : ""}`);
         return out;
       }
@@ -1514,9 +1541,9 @@ function apply(
     }
 
     case "merge_conflict": {
-      const e = pathRule(action, meta, actor, ctx)!;
+      const e = pathRule(pack, action, meta, actor, ctx)!;
       gate(e.by, action.type, actor, ctx, meta);
-      if (!fromAllowed(e, from)) fail(from, action.type);
+      if (!fromAllowed(pack, e, from)) fail(from, action.type);
       set(soleTarget(e), action.conflicts.join(", "));
       out.log.push(
         `- ${stamp} merge conflict on accept → back to agent: ${action.conflicts.join(", ")}`,
@@ -1525,9 +1552,9 @@ function apply(
     }
 
     case "flag_drop": {
-      const e = pathRule(action, meta, actor, ctx)!;
+      const e = pathRule(pack, action, meta, actor, ctx)!;
       gate(e.by, action.type, actor, ctx, meta, "flag_drop is an agent-only action (the human has drop)");
-      if (!fromAllowed(e, from)) fail(from, action.type);
+      if (!fromAllowed(pack, e, from)) fail(from, action.type);
       out.meta.drop_request = {
         by: actor.session,
         ...(action.reason ? { reason: action.reason } : {}),
@@ -1539,9 +1566,9 @@ function apply(
     }
 
     case "unflag_drop": {
-      const e = pathRule(action, meta, actor, ctx)!;
+      const e = pathRule(pack, action, meta, actor, ctx)!;
       gate(e.by, action.type, actor, ctx, meta);
-      if (needs(e, "drop_flagged") && !holds("drop_flagged", meta, action, actor, ctx)) {
+      if (needs(e, "drop_flagged") && !holds(pack, "drop_flagged", meta, action, actor, ctx)) {
         throw new InvalidTransitionError("cannot unflag_drop: not flagged for drop", from, action.type);
       }
       delete out.meta.drop_request;
@@ -1551,9 +1578,9 @@ function apply(
     }
 
     case "drop": {
-      const e = pathRule(action, meta, actor, ctx)!;
+      const e = pathRule(pack, action, meta, actor, ctx)!;
       gate(e.by, action.type, actor, ctx, meta);
-      if (!fromAllowed(e, from)) fail(from, action.type);
+      if (!fromAllowed(pack, e, from)) fail(from, action.type);
       delete out.meta.drop_request;
       set(soleTarget(e), action.reason);
       out.log.push(`- ${stamp} ${who} dropped${action.reason ? `: ${action.reason}` : ""}`);
@@ -1565,9 +1592,9 @@ function apply(
     }
 
     case "complete": {
-      const e = pathRule(action, meta, actor, ctx)!;
+      const e = pathRule(pack, action, meta, actor, ctx)!;
       gate(e.by, action.type, actor, ctx, meta);
-      if (!fromAllowed(e, from)) fail(from, action.type);
+      if (!fromAllowed(pack, e, from)) fail(from, action.type);
       delete out.meta.question;
       set(soleTarget(e), action.note);
       out.log.push(`- ${stamp} ${who} marked done (from ${from})${action.note ? `: ${action.note}` : ""}`);
@@ -1579,12 +1606,12 @@ function apply(
     }
 
     case HOLD_ACTION: {
-      const e = pathRule(action, meta, actor, ctx)!;
+      const e = pathRule(pack, action, meta, actor, ctx)!;
       gate(e.by, action.type, actor, ctx, meta);
-      if (!fromAllowed(e, from)) fail(from, action.type);
+      if (!fromAllowed(pack, e, from)) fail(from, action.type);
       set(soleTarget(e), action.reason);
       out.log.push(`- ${stamp} ${who} put on hold (from ${from})${action.reason ? `: ${action.reason}` : ""}`);
-      if (from === targetOf("submit") && ctx.claim) {
+      if (from === targetOf(pack, "submit") && ctx.claim) {
         // a parked review frees the claim; the submission's branches stay
         out.effects.push({ type: "delete_claim" });
         out.effects.push({ type: "cleanup_work", keepBranches: true });
@@ -1593,18 +1620,18 @@ function apply(
     }
 
     case "unhold": {
-      const e = pathRule(action, meta, actor, ctx)!;
+      const e = pathRule(pack, action, meta, actor, ctx)!;
       gate(e.by, action.type, actor, ctx, meta);
-      if (!fromAllowed(e, from)) fail(from, action.type);
+      if (!fromAllowed(pack, e, from)) fail(from, action.type);
       set(soleTarget(e));
       out.log.push(`- ${stamp} ${who} resumed from hold → ready`);
       return out;
     }
 
     case "to_draft": {
-      const e = pathRule(action, meta, actor, ctx)!;
+      const e = pathRule(pack, action, meta, actor, ctx)!;
       gate(e.by, action.type, actor, ctx, meta);
-      if (!fromAllowed(e, from)) fail(from, action.type);
+      if (!fromAllowed(pack, e, from)) fail(from, action.type);
       set(soleTarget(e), action.reason);
       out.log.push(`- ${stamp} ${who} moved back to draft (from ${from})${action.reason ? `: ${action.reason}` : ""}`);
       // a done item shouldn't hold a claim, but don't let a stale one
@@ -1617,9 +1644,9 @@ function apply(
     }
 
     case "archive": {
-      const e = pathRule(action, meta, actor, ctx)!;
+      const e = pathRule(pack, action, meta, actor, ctx)!;
       gate(e.by, action.type, actor, ctx, meta);
-      if (needs(e, "not_archived") && !holds("not_archived", meta, action, actor, ctx)) {
+      if (needs(e, "not_archived") && !holds(pack, "not_archived", meta, action, actor, ctx)) {
         throw new InvalidTransitionError("already archived", from, action.type);
       }
       if (needs(e, "unclaimed") && ctx.claim) {
@@ -1633,9 +1660,9 @@ function apply(
     }
 
     case "unarchive": {
-      const e = pathRule(action, meta, actor, ctx)!;
+      const e = pathRule(pack, action, meta, actor, ctx)!;
       gate(e.by, action.type, actor, ctx, meta);
-      if (needs(e, "archived") && !holds("archived", meta, action, actor, ctx)) {
+      if (needs(e, "archived") && !holds(pack, "archived", meta, action, actor, ctx)) {
         throw new InvalidTransitionError("not archived", from, action.type);
       }
       delete out.meta.archived;
@@ -1646,7 +1673,7 @@ function apply(
     }
 
     case "star": {
-      const e = pathRule(action, meta, actor, ctx)!;
+      const e = pathRule(pack, action, meta, actor, ctx)!;
       gate(e.by, action.type, actor, ctx, meta);
       const color = action.color ?? "yellow";
       if (needs(e, "not_same_star_color") && meta.star_color === color) {
@@ -1662,9 +1689,9 @@ function apply(
     }
 
     case "unstar": {
-      const e = pathRule(action, meta, actor, ctx)!;
+      const e = pathRule(pack, action, meta, actor, ctx)!;
       gate(e.by, action.type, actor, ctx, meta);
-      if (needs(e, "starred") && !holds("starred", meta, action, actor, ctx)) {
+      if (needs(e, "starred") && !holds(pack, "starred", meta, action, actor, ctx)) {
         throw new InvalidTransitionError("not starred", from, action.type);
       }
       delete out.meta.star_color;
@@ -1681,9 +1708,9 @@ function apply(
       // human blocks an item from dispatch — status untouched.
       // TE-0237: an agent may self-eject — holder only, so a session can
       // never block another agent's work; the human's unblock lifts it.
-      const e = pathRule(action, meta, actor, ctx)!;
+      const e = pathRule(pack, action, meta, actor, ctx)!;
       gate(e.by, action.type, actor, ctx, meta);
-      if (!fromAllowed(e, from)) fail(from, action.type);
+      if (!fromAllowed(pack, e, from)) fail(from, action.type);
       out.meta.dispatch_blocked = {
         reason: action.reason,
         at: stamp,
@@ -1696,9 +1723,9 @@ function apply(
     }
 
     case "dispatch_unblock": {
-      const e = pathRule(action, meta, actor, ctx)!;
+      const e = pathRule(pack, action, meta, actor, ctx)!;
       gate(e.by, action.type, actor, ctx, meta, `${action.type} is a daemon/human action`);
-      if (needs(e, "dispatch_blocked") && !holds("dispatch_blocked", meta, action, actor, ctx))
+      if (needs(e, "dispatch_blocked") && !holds(pack, "dispatch_blocked", meta, action, actor, ctx))
         throw new InvalidTransitionError("not dispatch_blocked", from, action.type);
       delete out.meta.dispatch_blocked;
       out.events.push(ev(actor, stamp, meta.id, "dispatch_unblock", from, from));
@@ -1713,10 +1740,10 @@ function apply(
       // TE-0277: a narrower row also guards items in the review status —
       // it carries `unreviewed` as a refusal `when`, so the entry is picked
       // by the from-status too (ruleFor), not by path conditions alone.
-      const e = ruleFor(action, meta, actor, ctx) ?? pathRule(action, meta, actor, ctx)!;
+      const e = ruleFor(pack, action, meta, actor, ctx) ?? pathRule(pack, action, meta, actor, ctx)!;
       gate(e.by, action.type, actor, ctx, meta, `${action.type} is a daemon/human action`);
-      if (!fromAllowed(e, from)) fail(from, action.type);
-      if (needs(e, "unreviewed") && !holds("unreviewed", meta, action, actor, ctx)) {
+      if (!fromAllowed(pack, e, from)) fail(from, action.type);
+      if (needs(e, "unreviewed") && !holds(pack, "unreviewed", meta, action, actor, ctx)) {
         throw new InvalidTransitionError("cannot dispatch_push: already reviewed", from, action.type);
       }
       out.meta.dispatch_push = { at: stamp, by: actor.session };
@@ -1726,9 +1753,9 @@ function apply(
     }
 
     case "dispatch_unpush": {
-      const e = pathRule(action, meta, actor, ctx)!;
+      const e = pathRule(pack, action, meta, actor, ctx)!;
       gate(e.by, action.type, actor, ctx, meta, `${action.type} is a daemon/human action`);
-      if (needs(e, "dispatch_pushed") && !holds("dispatch_pushed", meta, action, actor, ctx))
+      if (needs(e, "dispatch_pushed") && !holds(pack, "dispatch_pushed", meta, action, actor, ctx))
         throw new InvalidTransitionError("not dispatch_push", from, action.type);
       delete out.meta.dispatch_push;
       out.events.push(ev(actor, stamp, meta.id, "dispatch_unpush", from, from));
@@ -1739,33 +1766,33 @@ function apply(
     case "dispatch_reset": {
       // TE-0209: the human cleared the dispatcher's in-memory state for the
       // item (tried versions, fix count, failure count) — Log line only
-      const e = pathRule(action, meta, actor, ctx)!;
+      const e = pathRule(pack, action, meta, actor, ctx)!;
       gate(e.by, action.type, actor, ctx, meta, `${action.type} is a daemon/human action`);
-      if (!fromAllowed(e, from)) fail(from, action.type);
+      if (!fromAllowed(pack, e, from)) fail(from, action.type);
       out.events.push(ev(actor, stamp, meta.id, "dispatch_reset", from, from));
       out.log.push(`- ${stamp} ${who} reset dispatch state`);
       return out;
     }
 
     case "plan_auto_done": {
-      const rows = entriesFor(action.type);
+      const rows = entriesFor(pack, action.type);
       gate(rows[0].by, action.type, actor, ctx, meta);
       const e =
-        forType(rows, meta.type).find((r) => pathOk(r, meta, action, actor, ctx)) ??
-        refuseNoRow(action, meta, rows, from);
-      if (!fromAllowed(e, from)) fail(from, action.type);
+        forType(pack, rows, meta.type).find((r) => pathOk(pack, r, meta, action, actor, ctx)) ??
+        refuseNoRow(pack, action, meta, rows, from);
+      if (!fromAllowed(pack, e, from)) fail(from, action.type);
       set(soleTarget(e));
       out.log.push(`- ${stamp} auto-completed: every part and problem finished`);
       return out;
     }
 
     case "source_auto_done": {
-      const rows = entriesFor(action.type);
+      const rows = entriesFor(pack, action.type);
       gate(rows[0].by, action.type, actor, ctx, meta);
       const e =
-        forType(rows, meta.type).find((r) => pathOk(r, meta, action, actor, ctx)) ??
-        refuseNoRow(action, meta, rows, from);
-      if (!fromAllowed(e, from)) fail(from, action.type);
+        forType(pack, rows, meta.type).find((r) => pathOk(pack, r, meta, action, actor, ctx)) ??
+        refuseNoRow(pack, action, meta, rows, from);
+      if (!fromAllowed(pack, e, from)) fail(from, action.type);
       set(soleTarget(e));
       out.log.push(`- ${stamp} auto-completed: every referrer finished`);
       return out;
@@ -1774,33 +1801,33 @@ function apply(
     case "source_ready": {
       // TE-0180: a captured source lands ready under its capturer's name —
       // saving the record is the gate, so any actor kind may do it
-      const rows = entriesFor(action.type);
+      const rows = entriesFor(pack, action.type);
       gate(rows[0].by, action.type, actor, ctx, meta);
       const e =
-        forType(rows, meta.type).find((r) => pathOk(r, meta, action, actor, ctx)) ??
-        refuseNoRow(action, meta, rows, from);
-      if (!fromAllowed(e, from)) fail(from, action.type);
+        forType(pack, rows, meta.type).find((r) => pathOk(pack, r, meta, action, actor, ctx)) ??
+        refuseNoRow(pack, action, meta, rows, from);
+      if (!fromAllowed(pack, e, from)) fail(from, action.type);
       set(soleTarget(e));
       out.log.push(`- ${stamp} ${who} saved the ${meta.type}`);
       return out;
     }
 
     case "undrop": {
-      const e = pathRule(action, meta, actor, ctx)!;
+      const e = pathRule(pack, action, meta, actor, ctx)!;
       gate(e.by, action.type, actor, ctx, meta);
       // back to the type's start: drop already deleted the claim and tore
       // the work down, so a work type needs a fresh approve_plan before it
       // can be claimed; a source's declared lifecycle lands it on ready
-      if (!fromAllowed(e, from)) fail(from, action.type);
+      if (!fromAllowed(pack, e, from)) fail(from, action.type);
       set(soleTarget(e));
       out.log.push(`- ${stamp} ${who} restored from ${from}`);
       return out;
     }
 
     case "drop_orphan_claim": {
-      const e = pathRule(action, meta, actor, ctx)!;
+      const e = pathRule(pack, action, meta, actor, ctx)!;
       gate(e.by, action.type, actor, ctx, meta);
-      if (!fromAllowed(e, from)) fail(from, action.type);
+      if (!fromAllowed(pack, e, from)) fail(from, action.type);
       if (needs(e, "claimed") && !ctx.claim) {
         throw new InvalidTransitionError(`cannot drop_orphan_claim: ${meta.id} has no claim`, from, action.type);
       }
@@ -1970,10 +1997,11 @@ export function availableActions(
   meta: ItemMeta,
   actor: Actor,
   ctx: TransitionCtx,
+  pack: Pack = PACK,
 ): ActionAvailability[] {
   const out: ActionAvailability[] = [];
   const seen = new Set<string>();
-  for (const row of forType(PACK.transitions, meta.type)) {
+  for (const row of forType(pack, pack.transitions, meta.type)) {
     if (!PROBE_PAYLOAD[row.action]) continue;
     const probe = probeFor(row, meta, actor, ctx);
     const key = `${row.action} ${JSON.stringify(probe.params ?? null)}`;
@@ -1987,7 +2015,7 @@ export function availableActions(
     };
     try {
       probeDepth++;
-      transition(meta, probe.action, actor, ctx);
+      transition(meta, probe.action, actor, ctx, pack);
     } catch (e) {
       entry.ok = false;
       entry.reason = e instanceof Error ? e.message : String(e);
@@ -1998,7 +2026,7 @@ export function availableActions(
     // `when`s, first in pack order — the way dispatch_push picks the narrow
     // in_review row); a refused entry reports its originating row's hints —
     // but only the ones marked `refused`, drawn disabled by the UI
-    const governing = entry.ok ? ruleFor(probe.action, meta, actor, ctx) : undefined;
+    const governing = entry.ok ? ruleFor(pack, probe.action, meta, actor, ctx) : undefined;
     const ui = (governing ?? row).ui;
     const hints = (Array.isArray(ui) ? ui : ui ? [ui] : []).filter(
       (u) => uiCovers(u, meta, ctx) && (entry.ok || u.refused === true),

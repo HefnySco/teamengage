@@ -125,10 +125,13 @@ fields:
   waivers:       {kind: array, items: ref, optional: true}
   applies_to:    {kind: array, items: ref, optional: true}
   derived_from:  {kind: ref, optional: true}
-  # GAP: G1 — deadline and milestone `due` are dates that drive state:
-  # a missed gate date must flag the project, not just sit as data.
-  deadline:      {kind: date, optional: true}
-  milestones:    {kind: array, items: object, optional: true}
+  # dates that drive state (G1 landed): deadline flags the project as it
+  # nears and once it has passed; each milestone entry's `due` member
+  # flags the list the same way
+  deadline:      {kind: date, optional: true,
+                  drives: {flags: {due_soon: -7d, overdue: 0d}}}
+  milestones:    {kind: array, items: object, optional: true,
+                  drives: {member: due, flags: {milestone_due: -14d, milestone_late: 0d}}}
   # an inherited check (K-f landed): applies_to's inherits projects it —
   # every task in the guideline's scope gets it, te verify runs it with
   # the item's ## Checks

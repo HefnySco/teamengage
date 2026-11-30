@@ -498,11 +498,47 @@ export function validatePack(raw: unknown, path: string): Pack {
     }
   }
 
+  // TE-0398 / G1: a date field's drives — the flags the Clock derives at
+  // read time. `drives` belongs on a `date` field, or on an
+  // `array items: object` field whose `member` names each entry's date;
+  // a flag name that collides with a `when` condition would never reach
+  // the flag (the condition resolves first), so it is refused.
+  const dateFlags = new Set<string>();
+  for (const [fname, spec] of Object.entries(pack.fields)) {
+    const d = spec.drives;
+    if (d === undefined) continue;
+    if (spec.kind === "date") {
+      if (d.member !== undefined) {
+        fail(path, `field '${fname}' drives names member — member is for array-of-object fields`);
+      }
+    } else if (spec.kind === "array" && spec.items === "object") {
+      if (d.member === undefined) {
+        fail(path, `field '${fname}' drives needs member — the object member holding each entry's date`);
+      }
+    } else {
+      fail(path, `field '${fname}' is ${spec.kind} — drives belongs on a date field or an array of dated objects`);
+    }
+    if (d.recur !== undefined && /^0+(?:\.0+)?(?:ms|s|m|h|d)$/.test(d.recur)) {
+      fail(path, `field '${fname}' drives.recur must be a positive period`);
+    }
+    for (const flag of Object.keys(d.flags)) {
+      if ((CONDITIONS as readonly string[]).includes(flag) || pack.conditions?.[flag] !== undefined) {
+        fail(path, `field '${fname}' drives flag '${flag}' — the name is already a when condition`);
+      }
+      dateFlags.add(flag);
+    }
+  }
+
   for (const t of pack.transitions) {
-    // a `when` name resolves to the code vocabulary or a declared
-    // condition — anything else is a typo the pack refuses at load
+    // a `when` name resolves to the code vocabulary, a declared
+    // condition or a date-driven flag — anything else is a typo the
+    // pack refuses at load
     for (const w of t.when ?? []) {
-      if (!(CONDITIONS as readonly string[]).includes(w) && pack.conditions?.[w] === undefined) {
+      if (
+        !(CONDITIONS as readonly string[]).includes(w) &&
+        pack.conditions?.[w] === undefined &&
+        !dateFlags.has(w)
+      ) {
         fail(path, `transition '${t.action}' names unknown condition '${w}' — declare it under conditions: or use a kernel condition`);
       }
     }
@@ -816,6 +852,13 @@ export function capacityOf(pack: Pack, meta: object): number {
     if (typeof v === "number" && Number.isInteger(v) && v > 0) return v;
   }
   return 1;
+}
+
+/** TE-0398 / G1: the flag names the pack's date fields drive — names a `when` clause may use */
+export function dateFlagNames(pack: Pack): Set<string> {
+  return new Set(
+    Object.values(pack.fields).flatMap((f) => Object.keys(f.drives?.flags ?? {})),
+  );
 }
 
 /** The relations declared access-gated — relation plus its access spec (TE-0297 / C10). */

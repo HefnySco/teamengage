@@ -18,6 +18,7 @@ export {
   type PackFrom,
   type PackRelation,
   type ObservedSpec,
+  type DateDrivesSpec,
   CONTEXT_SURFACES,
   type ContextSurface,
 } from "./schema.js";
@@ -26,6 +27,7 @@ export {
   allocatingRelations,
   capacityOf,
   conditionHolds,
+  dateFlagNames,
   initialStatusOf,
   isLocalField,
   isLocalObserved,

@@ -107,10 +107,13 @@ fields:
   routines:      {kind: array, items: object, optional: true}
   applies_to:    {kind: array, items: ref, optional: true}
   derived_from:  {kind: ref, optional: true}
-  # GAP: G1 — warranty_until and expires are dates that drive state: an
-  # expiring passport or a lapsed policy must flag the asset.
-  warranty_until: {kind: date, optional: true}
-  expires:       {kind: date, optional: true}
+  # dates that drive state (G1 landed): an expiring warranty or a lapsed
+  # policy flags the asset — `expires` recurs, so a renewed policy
+  # re-arms its flags for the next year
+  warranty_until: {kind: date, optional: true,
+                   drives: {flags: {warranty_ending: -30d, warranty_lapsed: 0d}}}
+  expires:       {kind: date, optional: true,
+                  drives: {flags: {expiring_soon: -90d, expired: 0d}, recur: 365d}}
   # GAP: G2 — the passport scan is private: read access, not a write gate.
   private:       {kind: boolean, optional: true}
   # an inherited check (K-f landed): applies_to's inherits projects it —

@@ -77,6 +77,7 @@ export type FindingKind =
   | "cardinality"
   | "type_field"
   | "required_field"
+  | "date_value"
   | "unresolved_ref"
   | "context_file"
   | "review_models"
@@ -283,6 +284,71 @@ export function typeFieldFindings(index: Index): Finding[] {
           path: it.path,
           message: `${it.meta.id} carries '${fn}' — outside type '${it.meta.type}' field set`,
         });
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * TE-0398 / G1: a `kind: date` field (or the `drives.member` date on an
+ * array-of-object field) holding a value that does not parse is a
+ * warning — the item loads, the date simply drives no flag. Report-only;
+ * the stored value is never rewritten and nothing is refused.
+ */
+export function dateFieldFindings(index: Index): Finding[] {
+  const out: Finding[] = [];
+  const bad = (it: { meta: { id: string }; path: string }, field: string, v: unknown) =>
+    out.push({
+      severity: "warning",
+      kind: "date_value",
+      item: it.meta.id,
+      path: it.path,
+      message: `${it.meta.id} '${field}' value '${String(v)}' is not a parseable date`,
+    });
+  // the date-bearing fields, once per pack — a pack with none costs a
+  // map lookup per item
+  const dateFields = new Map<Pack, [string, NonNullable<Pack["fields"][string]>][]>();
+  const fieldsOf = (pack: Pack) => {
+    let list = dateFields.get(pack);
+    if (!list) {
+      list = Object.entries(pack.fields).filter(
+        ([, s]) =>
+          s.kind === "date" ||
+          (s.kind === "array" && s.items === "object" && s.drives !== undefined),
+      );
+      dateFields.set(pack, list);
+    }
+    return list;
+  };
+  for (const it of index.items.values()) {
+    const pack = index.packOf(it);
+    if (!pack) continue;
+    const stored = it.meta as unknown as Record<string, unknown>;
+    for (const [fn, spec] of fieldsOf(pack)) {
+      if (spec.kind === "date") {
+        const v = stored[fn];
+        if (v === undefined) continue;
+        if (v instanceof Date) continue;
+        if (typeof v !== "string" && typeof v !== "number") {
+          bad(it, fn, v);
+        } else if (typeof v === "string" && Number.isNaN(Date.parse(v))) {
+          bad(it, fn, v);
+        }
+      } else if (spec.kind === "array" && spec.items === "object" && spec.drives !== undefined) {
+        const list = stored[fn];
+        if (!Array.isArray(list)) continue;
+        for (const entry of list) {
+          if (typeof entry !== "object" || entry === null) continue;
+          const v = (entry as Record<string, unknown>)[spec.drives.member!];
+          if (v === undefined) continue;
+          if (v instanceof Date) continue;
+          if (typeof v !== "string" && typeof v !== "number") {
+            bad(it, `${fn}.${spec.drives.member}`, v);
+          } else if (typeof v === "string" && Number.isNaN(Date.parse(v))) {
+            bad(it, `${fn}.${spec.drives.member}`, v);
+          }
+        }
       }
     }
   }
@@ -526,6 +592,10 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
   // TE-0308 / K2: a stored field outside its type's declared set, or a
   // required field the item lacks — the same report-only pattern
   for (const v of typeFieldFindings(index)) f(v);
+
+  // TE-0398 / G1: a date value that does not parse — a finding; the item
+  // loads and the date simply drives no flag
+  for (const v of dateFieldFindings(index)) f(v);
 
   // TE-0327 / K-b: a resolve-relation string naming no node, or several —
   // a finding, never a silent pick, never a stored rewrite

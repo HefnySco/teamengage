@@ -145,9 +145,10 @@ fields:
   applies_to:    {kind: array, items: ref, optional: true}
   derived_from:  {kind: ref, optional: true}
   waivers:       {kind: array, items: ref, optional: true}
-  # GAP: G1 — the limitation period is a date that drives state: its
-  # approach must flag the matter, its passing must close it.
-  limitation_date: {kind: date, optional: true}
+  # a date that drives state (G1 landed): the limitation period flags the
+  # matter as it nears and once it has passed — a transition may gate on it
+  limitation_date: {kind: date, optional: true,
+                    drives: {flags: {limitation_near: -60d, limitation_passed: 0d}}}
   # GAP: G2 — attorney-client privilege is read access, not a write
   # gate: a privileged asset must not reach actors who may not see it.
   privileged:    {kind: boolean, optional: true}

@@ -10,6 +10,8 @@ import { flagOf, initialStatusOf, KERNEL_PHASES, loadWorkspacePacks, parseToType
 import { parseNamedList, pathOverlap } from "./overlap.js";
 import { parseItemRef, compareIds } from "../address/refs.js";
 import type { Claim } from "../model/claim.js";
+import { SYSTEM_CLOCK, type Clock } from "../clock/clock.js";
+import { dateFlags } from "../clock/dates.js";
 
 /**
  * The pack's declared edges and lifecycle states, resolved once at module
@@ -382,6 +384,10 @@ export interface IndexedItem {
    *  or a child-edge ancestor kept off — `edge` is the stored edge
    *  object the waiver's reason rides on */
   exempted?: (InheritedProjection & { edge: unknown })[];
+  /** derived (TE-0398 / G1): the flags the node's date fields drive off
+   *  the Clock — computed at read time, nothing is stored; a flag name
+   *  is a legal `when` clause on a transition */
+  date_flags: string[];
   /** containers only: problem items found under this node or its parts, open vs finished */
   plan_problems?: { open: number; done: number };
   /** delivery types only: ids of the containers naming this node through the delivery edge */
@@ -448,6 +454,8 @@ export class Index {
      *  (TE-0298 / C11); `packs` is the workspace's pack registry */
     readonly pack?: string,
     private packs?: Map<string, Pack>,
+    /** TE-0398 / G1: the Clock date-driven flags derive from */
+    private clock: Clock = SYSTEM_CLOCK,
   ) {}
 
   /** The pack names this index resolves nodes against — registry order. */
@@ -462,6 +470,8 @@ export class Index {
     depStatus?: (ref: string) => Status | undefined,
     pack?: string,
     packs?: Map<string, Pack>,
+    /** TE-0398 / G1: the Clock date-driven flags derive from */
+    clock: Clock = SYSTEM_CLOCK,
   ): Promise<Index> {
     // TE-0324 / K-d: no explicit binding → the workspace's own pack list
     // (workspace.yaml `packs:`) builds and validates the registry once;
@@ -475,7 +485,7 @@ export class Index {
         packs = reg.packs;
       }
     }
-    const idx = new Index(plansDir, depStatus, pack, packs);
+    const idx = new Index(plansDir, depStatus, pack, packs, clock);
     const itemsDir = join(plansDir, "items");
     if (existsSync(itemsDir)) {
       const files: string[] = [];
@@ -516,6 +526,7 @@ export class Index {
             found_here: [],
             ready: false,
             turn: "agent",
+            date_flags: [],
             invalid: flag,
           });
           if (flag) idx.invalidFiles.set(file, flag);
@@ -609,6 +620,7 @@ export class Index {
               found_here: [],
               ready: false,
               turn: "agent",
+              date_flags: [],
               stored_fields: storedFields,
               invalid: flag,
             });
@@ -691,6 +703,7 @@ export class Index {
       found_here: [],
       ready: false,
       turn: "agent",
+      date_flags: [],
       invalid: flag,
     });
     if (flag) this.invalidFiles.set(abs, flag);
@@ -721,6 +734,12 @@ export class Index {
   private derive(): void {
     // attach claims
     for (const it of this.items.values()) it.claim = this.claims.get(it.meta.id);
+    // TE-0398 / G1: date-driven flags — derived off the Clock at read
+    // time through each node's own pack; nothing is stored
+    const nowMs = this.clock.now();
+    for (const it of this.items.values()) {
+      it.date_flags = dateFlags(this.packOf(it) ?? this.primaryPack(), it.meta, nowMs);
+    }
     // allocations (TE-0273 / B6): a live claim on a node naming a reusable
     // resource through an allocating edge consumes one capacity slot on it
     for (const it of this.items.values()) it.allocations = [];
