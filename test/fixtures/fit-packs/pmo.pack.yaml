@@ -133,7 +133,7 @@ fields:
   # nears and once it has passed; each milestone entry's `due` member
   # flags the list the same way
   deadline:      {kind: date, optional: true,
-                  drives: {flags: {due_soon: -7d, overdue: 0d}}}
+                  drives: {flags: {due_soon: {offset: -7d, attention: true}, overdue: 0d}}}
   milestones:    {kind: array, items: object, optional: true,
                   drives: {member: due, flags: {milestone_due: -14d, milestone_late: 0d}}}
   # an inherited check (K-f landed): applies_to's inherits projects it —
