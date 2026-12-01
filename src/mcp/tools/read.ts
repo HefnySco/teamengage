@@ -208,7 +208,14 @@ export async function briefReply(
   ctx: DaemonCtx,
   b: Awaited<ReturnType<WorkspaceOps["brief"]>>,
   more?: string,
-): Promise<{ sections: BriefSection[]; lines: string[] }> {
+): Promise<{
+  sections: BriefSection[];
+  lines: string[];
+  /** TE-0429: every lesson the reply may print — scoped picks first, then
+   *  the ranked context lessons — each with its `#domain:n` ref. Callers
+   *  hand this to ops.noteLessonsShown so whatever actually printed counts. */
+  lessons: { ref: string; line: string; reason: string }[];
+}> {
   const it = b.item;
   const sec = (n: string) =>
     it.sections.find((s) => s.heading.toLowerCase() === n.toLowerCase())?.body.trim() ?? "";
@@ -451,7 +458,11 @@ export async function briefReply(
   // TE-0428: a lesson bound to an app the item's Touches resolve, or a
   // machine its targets name, ranks above the domain lessons — the same
   // stale window drops one that aged out
-  const scopedLessons = await (async (): Promise<{ line: string; reason: string }[]> => {
+  // TE-0429: the entries carry their `#domain:n` ref — the shown counter
+  // keys on it the same way the ranked context lessons do
+  const scopedLessons = await (async (): Promise<
+    { ref: string; line: string; reason: string }[]
+  > => {
     const entries = await scopedLessonEntries(ops.wsr.ws.plansDir);
     if (!entries.length) return [];
     const itemScope = {
@@ -479,14 +490,17 @@ export async function briefReply(
         return reason === undefined
           ? undefined
           : {
+              ref: `#${e.domain}:${e.n}`,
               line: `[#${e.domain}] ${line}`,
               reason,
               date: /^(\d{4}-\d{2}-\d{2})\s/.exec(line)?.[1] ?? "",
             };
       })
-      .filter((x): x is { line: string; reason: string; date: string } => x !== undefined)
+      .filter(
+        (x): x is { ref: string; line: string; reason: string; date: string } => x !== undefined,
+      )
       .sort((a, b) => b.date.localeCompare(a.date) || a.line.localeCompare(b.line))
-      .map(({ line, reason }) => ({ line, reason }));
+      .map(({ ref, line, reason }) => ({ ref, line, reason }));
   })();
   const scopedLines = new Set(scopedLessons.map((l) => l.line));
   const lessonEntries = [
@@ -660,6 +674,7 @@ export async function briefReply(
       more,
       it.meta.id,
     ),
+    lessons: lessonEntries,
   };
 }
 
@@ -829,12 +844,12 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
             );
           }
         }
-        const { sections, lines } = await briefReply(ops, ctx, b, more);
+        const { sections, lines, lessons } = await briefReply(ops, ctx, b, more);
         const sessionId = binding.session?.id;
         // TE-0429: count the lessons the reply actually printed — once
         // per session, so a repeat brief of the same lines does not recount
         const note = (text: string) => {
-          ops.noteLessonsShown(b.context_lessons, text, sessionId, it.meta.id);
+          ops.noteLessonsShown(lessons, text, sessionId, it.meta.id);
           return okText(text);
         };
         // a more= call fetches one folded slice — not a re-read; no diff,

@@ -344,6 +344,9 @@ export function registerWriteTools(
         }
         const reply = await briefReply(o, ctx, b);
         lines.push(...reply.lines);
+        // TE-0429: start's inlined brief is a send like any other — the
+        // lessons it printed count once for this session
+        o.noteLessonsShown(reply.lessons, lines.join("\n"), s.id, b.item.meta.id);
         // TE-0356: start's inlined brief is this session's first send — a
         // later brief diffs against it
         ctx.sessions.recordBriefSend(

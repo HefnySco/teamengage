@@ -143,20 +143,22 @@ describe("brief counts a shown lesson (TE-0429)", () => {
     // the brief ranks the lesson for the item's domain and names its ref
     const b = await ops.brief("WS-0001");
     expect(b.context_lessons.map((l) => l.ref)).toEqual(["#test-domain:1"]);
-    const { lines } = await briefReply(ops, { home } as DaemonCtx, b);
-    const text = lines.join("\n");
+    const reply = await briefReply(ops, { home } as DaemonCtx, b);
+    const text = reply.lines.join("\n");
     expect(text).toContain("kill the stale daemon");
+    // the reply hands the handler the merged entries — context lessons here
+    expect(reply.lessons.map((l) => l.ref)).toEqual(["#test-domain:1"]);
 
     // the same brief for the same session counts once — a second session adds one
-    ops.noteLessonsShown(b.context_lessons, text, "devin@m#aaa", "WS-0001");
-    ops.noteLessonsShown(b.context_lessons, text, "devin@m#aaa", "WS-0001");
-    ops.noteLessonsShown(b.context_lessons, text, "claude@m#bbb", "WS-0001");
+    ops.noteLessonsShown(reply.lessons, text, "devin@m#aaa", "WS-0001");
+    ops.noteLessonsShown(reply.lessons, text, "devin@m#aaa", "WS-0001");
+    ops.noteLessonsShown(reply.lessons, text, "claude@m#bbb", "WS-0001");
     const shown = new LessonShownStore({ workspace: "ws", home }).get("test-domain#1")!;
     expect(shown.value.shown).toBe(2);
     expect(shown.value.items).toEqual(["WS-0001"]);
 
     // a session-less caller (the UI path) records nothing
-    ops.noteLessonsShown(b.context_lessons, text, undefined, "WS-0001");
+    ops.noteLessonsShown(reply.lessons, text, undefined, "WS-0001");
     expect(new LessonShownStore({ workspace: "ws", home }).get("test-domain#1")!.value.shown).toBe(2);
   });
 });
