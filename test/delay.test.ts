@@ -124,6 +124,9 @@ describe("te delay (TE-0458)", () => {
       process.stderr.write = orig;
     }
     expect(text).toContain("use an ISO datetime or +<period>");
+    await expect(
+      daemonApi("POST", "/api/items/WS-0001/delay", { ready_at: "March 3 2026" }, fx.home),
+    ).rejects.toThrow();
   });
 
   it("the daemon sweep unholds only after ready_at, keeps the field, and a plain hold never auto-releases", async () => {

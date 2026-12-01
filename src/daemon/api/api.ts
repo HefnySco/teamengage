@@ -1852,7 +1852,8 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
   act("complete", (ops, id, b) => ops.complete(id, b.note ? String(b.note) : undefined));
   const delayItem = async (ops: WorkspaceOps, id: string, readyAt: string) => {
     const text = readyAt.trim();
-    const ms = Date.parse(text);
+    const isoInput = /^\d{4}-\d{2}-\d{2}([T ].*)?$/.test(text);
+    const ms = isoInput ? Date.parse(text) : Number.NaN;
     if (!text || Number.isNaN(ms)) {
       throw new ValidationError(`delay needs an ISO datetime — got '${readyAt}'`);
     }
