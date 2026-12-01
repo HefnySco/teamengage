@@ -908,9 +908,12 @@ Parity proof:
 6. Delete the compatibility reader and the old runtime files only after
    the full parity matrix is green on both stores.
 
-The draft build tasks under TE-0339 follow this order. Each task names
-the `OPS_PENDING` files it removes. No task deletes the old path before
-its parity proof is green.
+The draft build tasks under TE-0339 follow this order: TE-0474,
+TE-0475, TE-0476, TE-0477 and TE-0478. Each task names the
+`OPS_PENDING` files it removes. No task deletes the old path before
+its parity proof is green. TE-0468 through TE-0472 are superseded
+proposals: autonomy solo auto-approved them, while this spike requires
+human-reviewed drafts.
 
 ## Where the records live
 
