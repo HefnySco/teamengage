@@ -74,6 +74,10 @@ beforeAll(async () => {
     join(plans, "decisions", "D-0400.md"),
     `---\nid: D-0400\ntitle: "use the cache"\nitem: WS-0004\ndecided_by: human\nmachine: test\ncreated: 2026-11-01\nversion: 1\n---\n\n## Question\nSee WS-0004.\n\n## Answer\nuse the cache\n`,
   );
+  writeFileSync(
+    join(plans, "decisions", "D-0401.md"),
+    `---\nid: D-0401\ntitle: "Widen Touches (4 files)"\nitem: WS-0004\ndecided_by: human\nmachine: test\ncreated: 2026-11-01\nversion: 1\n---\n\n## Question\nSee WS-0004.\n\n## Answer\nWiden Touches (4 files)\n`,
+  );
 
   mkdirSync(join(plans, "lessons"), { recursive: true });
   writeFileSync(
@@ -137,6 +141,14 @@ describe("correction records — the derived mark", () => {
     expect(liveRecords("log", text)).toHaveLength(1);
   });
 
+  it("a corrected record value that contains $& splices literally", () => {
+    const text =
+      "- use the cache\n" +
+      '- supersedes "cache" → $& store (a@t, 2026-12-01 10:00)\n';
+    const [orig] = readRecords("log", text);
+    expect(liveBody(orig)).toBe("- use the $& store");
+  });
+
   it("a chain of corrections reports the final live value and the count", () => {
     const text =
       "- did the thing\n" +
@@ -182,15 +194,17 @@ describe("recordOfDecision — a corrected decision loads marked", () => {
 });
 
 describe("liveDecisionTitle — a correction splices into the title", () => {
-  const mk = (title: string, quote: string, fix: string) =>
-    parseMarkdown(
-      appendCorrectionToDoc(
-        `---\nid: D-9\ntitle: "${title}"\nitem: WS-1\ndecided_by: human\ncreated: 2026-11-01\n---\n\n## Answer\nyes\n`,
-        `- supersedes "${quote}" → ${fix} — fix (a@test#0001, 2026-12-01 10:00) <!-- te:rec 2026-12-01T10:00:00Z a@test#0001 test record:decision:D-9 -->`,
-      ),
-      DecisionMeta,
-      "x",
-    ) as DecisionDoc;
+  const mkChain = (title: string, corrections: [string, string][]) => {
+    let text = `---\nid: D-9\ntitle: "${title}"\nitem: WS-1\ndecided_by: human\ncreated: 2026-11-01\n---\n\n## Answer\nyes\n`;
+    for (const [i, [quote, fix]] of corrections.entries()) {
+      text = appendCorrectionToDoc(
+        text,
+        `- supersedes "${quote}" → ${fix} — fix (a@test#0001, 2026-12-01 10:0${i}) <!-- te:rec 2026-12-01T10:0${i}:00Z a@test#0001 test record:decision:D-9 -->`,
+      );
+    }
+    return parseMarkdown(text, DecisionMeta, "x") as DecisionDoc;
+  };
+  const mk = (title: string, quote: string, fix: string) => mkChain(title, [[quote, fix]]);
 
   it("a quote inside the title replaces only that part", () => {
     expect(liveDecisionTitle(mk("Widen Touches (4 files)", "4 files", "5 files"))).toBe(
@@ -201,6 +215,22 @@ describe("liveDecisionTitle — a correction splices into the title", () => {
   it("a quote that is not in the title leaves the title as stored", () => {
     expect(liveDecisionTitle(mk("Widen Touches (4 files)", "nothing here", "5 files"))).toBe(
       "Widen Touches (4 files)",
+    );
+  });
+
+  it("a chain of corrections shows the last corrected value in the title", () => {
+    const doc = mkChain("Widen Touches (4 files)", [
+      ["4 files", "5 files"],
+      ["5 files", "6 files"],
+    ]);
+    expect(recordOfDecision(doc).fields.of).toBe("4 files");
+    expect(recordOfDecision(doc).fields.live).toBe("6 files");
+    expect(liveDecisionTitle(doc)).toBe("Widen Touches (6 files)");
+  });
+
+  it("a corrected value that contains $& stays literal", () => {
+    expect(liveDecisionTitle(mk("Widen Touches (4 files)", "4 files", "5 files $&"))).toBe(
+      "Widen Touches (5 files $&)",
     );
   });
 });
@@ -291,6 +321,24 @@ describe("supersede — the declared streams", () => {
     // domain, not on its own decisions list) — live title there too
     const b5 = await ops.brief("WS-0005");
     expect(b5.domain_decisions.find((x) => x.id === "D-0400")?.title).toBe("drop the cache");
+  });
+
+  it("two chained corrections on a decision title show the last value in brief", async () => {
+    const s = sessions.hello("corr-dec-chain");
+    await ops.supersede("D-0401", s, {
+      stream: "decision",
+      line: "4 files",
+      correct: "5 files",
+    });
+    await ops.supersede("D-0401", s, {
+      stream: "decision",
+      line: "5 files",
+      correct: "6 files",
+    });
+    const b = await ops.brief("WS-0004");
+    expect(b.decisions.find((x) => x.meta.id === "D-0401")?.meta.title).toBe(
+      "Widen Touches (6 files)",
+    );
   });
 
   it("stream lesson → the correction lands in lessons/<domain>.md; live lessons show the value", async () => {

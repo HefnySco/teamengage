@@ -234,7 +234,7 @@ export function liveBody(rec: KernelRecord): string {
   if (rec.fields.superseded !== true) return rec.body;
   const of = typeof rec.fields.of === "string" ? rec.fields.of : "";
   const live = typeof rec.fields.live === "string" ? rec.fields.live : "";
-  if (of && live && rec.body.includes(of)) return rec.body.replace(of, live);
+  if (of && live && rec.body.includes(of)) return rec.body.replace(of, () => live);
   return live || rec.body;
 }
 
@@ -260,11 +260,14 @@ export function correctionsMark(rec: KernelRecord): string {
  * corrected value when a `## Corrections` record superseded it.
  */
 export function liveDecisionTitle(d: DecisionDoc): string {
-  const rec = recordOfDecision(d);
-  if (rec.fields.superseded !== true || typeof rec.fields.live !== "string") return d.meta.title;
-  // splice the fix into the title; a quote that is not in the title leaves it as stored
-  const of = typeof rec.fields.of === "string" ? rec.fields.of : "";
-  return of && d.meta.title.includes(of) ? d.meta.title.replace(of, rec.fields.live) : d.meta.title;
+  let title = d.meta.title;
+  for (const correction of correctionsOfDecision(d)) {
+    // splice each fix into the title; a quote that is not in the title leaves it as stored
+    if (correction.of && title.includes(correction.of)) {
+      title = title.replace(correction.of, () => correction.correct);
+    }
+  }
+  return title;
 }
 
 /** The stream whose records carry a review verdict — the pack `fields` list names it. */
@@ -412,15 +415,20 @@ export function provenanceFields(rec: NewRecord): { [k: string]: unknown } {
   };
 }
 
+function correctionsOfDecision(d: DecisionDoc): Correction[] {
+  return (d.sections.find((s) => /^corrections$/i.test(s.heading))?.body ?? "")
+    .split("\n")
+    .map((l) => correctionOf(stripTrailer(l)))
+    .filter((c): c is Correction => c !== undefined);
+}
+
 /** A decision's typed record (SC-20): provenance reads off its frontmatter. */
 export function recordOfDecision(d: DecisionDoc): KernelRecord {
   const meta = d.meta as DecisionDoc["meta"] & { machine?: string; question?: string; options?: string[] };
   // TE-0388: the supersede records under `## Corrections` mark the
   // decision superseded and carry its live value
-  const corrections = (d.sections.find((s) => /^corrections$/i.test(s.heading))?.body ?? "")
-    .split("\n")
-    .map((l) => correctionOf(stripTrailer(l)))
-    .filter((c): c is Correction => c !== undefined);
+  const corrections = correctionsOfDecision(d);
+  const first = corrections[0];
   const last = corrections.at(-1);
   return KernelRecord.parse({
     id: meta.id,
@@ -437,7 +445,7 @@ export function recordOfDecision(d: DecisionDoc): KernelRecord {
       ...(corrections.length
         ? {
             superseded: true,
-            of: last!.of,
+            of: first!.of,
             live: last!.correct,
             corrections: corrections.length,
           }
