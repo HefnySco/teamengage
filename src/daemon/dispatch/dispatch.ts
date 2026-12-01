@@ -23,7 +23,11 @@ import type { Session } from "../../core/model/session.js";
 import { agentTokens } from "../../agent/http.js";
 import type { Message } from "../store/mail.js";
 import type { WorkspaceRuntime } from "../server/context.js";
-import { WorkspaceOps } from "../api/ops.js";
+import {
+  defaultDispatchConcurrency,
+  effectiveDispatchMaxIssues,
+  WorkspaceOps,
+} from "../api/ops.js";
 import { loadMachineConfig } from "../../core/config/config.js";
 import { ForbiddenError, NotFoundError, ValidationError } from "../../core/model/errors.js";
 import { RunConfig, parseDuration, type DispatchAgent } from "../../core/model/workspace.js";
@@ -346,9 +350,8 @@ export class Dispatcher {
   ) {
     this.clock = wsr.store.clock;
     const cfg = wsr.ws.config.dispatch;
-    const resolved = this.resolveCommands();
     this.enabled = cfg?.enabled ?? false;
-    this.maxIssues = cfg?.max_issues ?? cfg?.max_sessions ?? resolved.defaultConcurrency;
+    this.maxIssues = effectiveDispatchMaxIssues(cfg, home, wsr.ws.name);
     try {
       this.filter = parseDispatchFilter(cfg?.filter ?? "");
     } catch {
@@ -359,9 +362,6 @@ export class Dispatcher {
     const saved = this.loadState();
     if (saved) {
       if (typeof saved.enabled === "boolean") this.enabled = saved.enabled;
-      if (Number.isInteger(saved.max_issues) && saved.max_issues! >= 1) {
-        this.maxIssues = saved.max_issues!;
-      }
       if (typeof saved.filter === "string") {
         try {
           this.filter = parseDispatchFilter(saved.filter);
@@ -672,10 +672,8 @@ export class Dispatcher {
 
   private resolveCommands(): ResolvedCommands {
     let runCfg = RunConfig.parse({});
-    let hasRunBlock = false;
     try {
       const machineCfg = loadMachineConfig(this.home);
-      hasRunBlock = machineCfg.run !== undefined;
       runCfg = RunConfig.parse(machineCfg.run ?? {});
     } catch {
       runCfg = RunConfig.parse({});
@@ -726,7 +724,7 @@ export class Dispatcher {
       coders,
       reviewers,
       fixRounds: runCfg.fix_rounds,
-      defaultConcurrency: hasRunBlock ? runCfg.concurrency : 2,
+      defaultConcurrency: defaultDispatchConcurrency(this.home),
       ...(runCfg.coder_resume_command ? { coderResume: runCfg.coder_resume_command } : {}),
       ...(runCfg.reviewer_resume_command ? { reviewerResume: runCfg.reviewer_resume_command } : {}),
     };

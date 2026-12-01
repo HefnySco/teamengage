@@ -567,6 +567,45 @@ export interface LessonAnswer {
  */
 export type SweepCause = "idle" | "dead" | "pid gone" | "last_seen stale";
 
+/**
+ * TE-0454: the dispatch cap has one resolution path — workspace.yaml first,
+ * the machine run concurrency as the fallback, and a valid persisted
+ * max_issues over both. The dispatcher and the claim guard read this same
+ * value, so a saved runtime cap cannot make one admit what the other refuses.
+ */
+export function defaultDispatchConcurrency(home?: string): number {
+  if (!home) return 2;
+  try {
+    const run = loadMachineConfig(home).run;
+    if (run !== undefined) return RunConfig.parse(run).concurrency;
+  } catch {
+    // machine config problems keep the historical fallback — same as dispatch
+  }
+  return 2;
+}
+
+/** The live dispatch cap: persisted runtime state when valid, else the configured value. */
+export function effectiveDispatchMaxIssues(
+  dispatch: WorkspaceConfig["dispatch"],
+  home: string | undefined,
+  workspace: string,
+): number {
+  const configured =
+    dispatch?.max_issues ?? dispatch?.max_sessions ?? defaultDispatchConcurrency(home);
+  if (!home) return configured;
+  try {
+    const parsed: unknown = JSON.parse(
+      readFileSync(join(home, "dispatch", `${workspace}.json`), "utf8"),
+    );
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return configured;
+    const saved = (parsed as { max_issues?: unknown }).max_issues;
+    if (typeof saved === "number" && Number.isInteger(saved) && saved >= 1) return saved;
+  } catch {
+    // absent or corrupt state keeps the configured cap — same as the dispatcher
+  }
+  return configured;
+}
+
 export class WorkspaceOps {
   /** the process clock — sweeps, gates and record stamps read it (TE-0310); defaults to the store's */
   private clock: Clock;
@@ -3141,8 +3180,11 @@ export class WorkspaceOps {
    */
   private dispatchCapGuard(session: Session): void {
     if (!this.sessions.isDispatchMinted(session.id)) return;
-    const cfg = this.wsr.ws.config.dispatch;
-    const max = cfg?.max_issues ?? cfg?.max_sessions ?? 2;
+    const max = effectiveDispatchMaxIssues(
+      this.wsr.ws.config.dispatch,
+      this.home,
+      this.wsr.ws.name,
+    );
     const live = this.liveInProgressClaims().length;
     if (live >= max) {
       throw new ClaimRefusedError(

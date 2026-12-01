@@ -609,6 +609,45 @@ describe("hard cap on live in-progress claims (TE-0206)", () => {
     await expect(ops.claim("WS-0003", manual)).resolves.toBeDefined();
   });
 
+  it("the claim guard uses the saved max_issues the dispatcher resolved", async () => {
+    const wsr = await makeWs(
+      `dispatch:
+  enabled: false
+  max_issues: 3
+  agents:
+    - { role: coder, command: "sleep 30" }
+`,
+      [
+        { id: "WS-0001", status: "ready" },
+        { id: "WS-0002", status: "ready" },
+        { id: "WS-0003", status: "ready" },
+        { id: "WS-0004", status: "ready" },
+        { id: "WS-0005", status: "ready" },
+      ],
+    );
+    mkdirSync(join(home, "dispatch"), { recursive: true });
+    writeFileSync(join(home, "dispatch", "ws.json"), JSON.stringify({ max_issues: 4 }));
+
+    const d = dispatcher(wsr);
+    expect(d.status().max_issues).toBe(4);
+
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    for (const [n, id] of ["WS-0001", "WS-0002", "WS-0003"].entries()) {
+      await ops.claim(id, sessions.hello(`manual-${n}`));
+    }
+
+    const minted = sessions.hello("sleep");
+    sessions.markDispatchMinted(minted.id);
+    await expect(ops.claim("WS-0004", minted)).resolves.toBeDefined();
+
+    const overCap = sessions.hello("sleep");
+    sessions.markDispatchMinted(overCap.id);
+    await expect(ops.claim("WS-0005", overCap)).rejects.toThrow(/dispatch cap|CLAIM_REFUSED/);
+
+    d.update({ max_issues: 5 });
+    await expect(ops.claim("WS-0005", overCap)).resolves.toBeDefined();
+  });
+
   it("status reports live_issues, cap_over and why_idle", async () => {
     const wsr = await makeWs(
       `dispatch:\n  enabled: false\n  max_issues: 1\n  filter: "*"\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
