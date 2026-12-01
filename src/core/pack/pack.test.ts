@@ -6,6 +6,7 @@ import {
   actionLabel,
   cardinalityRelations,
   conditionHolds,
+  dateFlagNames,
   edgeObservedSpec,
   expandFrom,
   expandTo,
@@ -587,8 +588,8 @@ function predict(
   type: ItemTypeT,
 ): Prediction {
   const allowedTo = new Set<string>();
-  const pathCount = (e: PackTransition) =>
-    (e.when ?? []).filter((w) => PATH_WHEN.includes(w)).length;
+  const isPath = (w: string) => PATH_WHEN.includes(w) || dateFlagNames(pack).has(w);
+  const pathCount = (e: PackTransition) => (e.when ?? []).filter(isPath).length;
   // TE-0299: the machine's forType also drops rows whose targets land a
   // lifecycle-bound type outside its declared statuses
   const lifecycle = typeSpec(pack, type)?.statuses;
@@ -597,14 +598,14 @@ function predict(
       expandFrom(e.from, pack.statusIds, pack.terminal).has(status) &&
       (!e.types || e.types.includes(type)) &&
       (!lifecycle || [...(expandTo(e) ?? [])].every((s) => lifecycle.includes(s))) &&
-      (e.when ?? []).every((w) => !PATH_WHEN.includes(w) || (v.conditions ?? []).includes(w)),
+      (e.when ?? []).every((w) => !isPath(w) || (v.conditions ?? []).includes(w)),
   );
   const e = applicable
     .slice()
     .sort((a, b) => pathCount(b) - pathCount(a))[0];
   if (!e) return { allowed: false, allowedTo };
   if (!gateOk(e.by as Gate, actor, c)) return { allowed: false, allowedTo };
-  if (!(e.when ?? []).every((w) => PATH_WHEN.includes(w) || (v.conditions ?? []).includes(w))) {
+  if (!(e.when ?? []).every((w) => isPath(w) || (v.conditions ?? []).includes(w))) {
     return { allowed: false, allowedTo };
   }
   for (const s of expandTo(e) ?? [status]) allowedTo.add(s);
@@ -750,7 +751,7 @@ describe("the teamengage pack matches the hard-coded tables", () => {
 
   it("every gate and condition the pack uses resolves to code or a declaration", () => {
     const declared = Object.keys(pack.conditions ?? {});
-    const vocabulary = [...(CONDITIONS as readonly string[]), ...declared];
+    const vocabulary = [...(CONDITIONS as readonly string[]), ...declared, ...dateFlagNames(pack)];
     for (const t of pack.transitions) {
       expect(GATES).toContain(t.by);
       for (const w of t.when ?? []) {

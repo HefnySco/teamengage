@@ -3589,6 +3589,7 @@ const Board = ({ onOpen }) => {
                         ${i.blocked && html`<span>blocked</span>`}
                         ${i.dispatch_push && html`<span title=${`queued for dispatch — ${pack.phaseIs(i.status, PH.in_review) ? "a one-shot review pick admits it past the filter; the spawned review clears the flag" : "a work pick admits it past the filter until a claim clears it"}`}>queued</span>`}
                         ${i.paused && html`<span title=${`paused — plan ${i.paused_by} is on hold`}>paused</span>`}
+                        ${i.status === S.hold && i.ready_at && html`<span class="badge text-bg-secondary" title=${`delayed until ${new Date(i.ready_at).toLocaleString()} — the daemon resumes it then`}>until ${new Date(i.ready_at).toLocaleString()}</span>`}
                         ${(i.overlap ?? []).length > 0 && html`<span class="badge text-bg-warning"
                           title=${`Touches overlap — warning only:\n${i.overlap.map((o) => `${o.id}: ${o.paths.join(", ")}`).join("\n")}`}
                           onClick=${(e) => { e.stopPropagation(); onOpen(i.overlap[0].id); }}>overlap</span>`}

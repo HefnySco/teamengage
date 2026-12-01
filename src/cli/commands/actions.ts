@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import { daemonApi } from "../client.js";
 import { HOLD_ACTION, DRAFT_STATUS, UNBLOCK_REVIEW, UNBLOCK_DONE } from "../pack.js";
+import { parseDuration } from "../../core/model/workspace.js";
 
 /**
  * Human action commands (CL-0002): approve, answer, accept, reject, drop,
@@ -195,6 +196,47 @@ export async function holdCmd(args: string[], home?: string): Promise<number> {
     return 2;
   }
   return act(HOLD_ACTION, [id, ...args.filter((a) => a.startsWith("--"))], { reason: rest.join(" ") }, home);
+}
+
+/**
+ * `te delay <ID> <when>|--clear` — hold until an ISO datetime or a relative
+ * period (+2h, +1d); --clear removes the date and resumes the item.
+ */
+export async function delayCmd(args: string[], home?: string): Promise<number> {
+  const clear = args.includes("--clear");
+  const [id, when] = positional(args.filter((a) => a !== "--clear"));
+  if (!id || (!clear && !when)) {
+    process.stderr.write("usage: te delay <ID> <ISO-datetime|+period> | te delay <ID> --clear\n");
+    return 2;
+  }
+  let body: Record<string, unknown> = { clear: true };
+  if (!clear) {
+    try {
+      const isoInput = /^\d{4}-\d{2}-\d{2}([T ].*)?$/.test(when!);
+      const ms = when!.startsWith("+")
+        ? Date.now() + parseDuration(when!.slice(1))
+        : isoInput
+          ? Date.parse(when!)
+          : Number.NaN;
+      if (!Number.isFinite(ms)) throw new Error("bad date");
+      body = { ready_at: new Date(ms).toISOString() };
+    } catch {
+      process.stderr.write(`te delay: bad time '${when}' — use an ISO datetime or +<period> like +2h or +1d\n`);
+      return 2;
+    }
+  }
+  const r = (await daemonApi(
+    "POST",
+    `/api/items/${encodeURIComponent(id.toUpperCase())}/delay${wsQ(args)}`,
+    body,
+    home,
+  )) as { meta?: { status?: string; ready_at?: string } };
+  process.stdout.write(
+    clear
+      ? `${id.toUpperCase()} → ${r.meta?.status ?? "?"} (delay cleared)\n`
+      : `${id.toUpperCase()} → ${r.meta?.status ?? "?"} until ${body.ready_at}\n`,
+  );
+  return 0;
 }
 
 /** `te archive <ID> [reason]` — hide an item (status kept); `te unarchive <ID>`. */
