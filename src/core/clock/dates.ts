@@ -110,11 +110,32 @@ const fieldsOf = (pack: Pack) => {
   return list;
 };
 
+/**
+ * TE-0460: the recurrence period in milliseconds — either the fixed
+ * duration string, or the `{field}` form reading the period off the node
+ * itself (the cadence then lives on the node, not in the pack). An
+ * absent or unparsable node value means no recurrence — the date stands.
+ */
+export function recurMsFor(
+  recur: NonNullable<Pack["fields"][string]["drives"]>["recur"] | undefined,
+  node: Record<string, unknown>,
+): number | undefined {
+  if (recur === undefined) return undefined;
+  if (typeof recur === "string") return parseDuration(recur);
+  const v = node[recur.field];
+  if (typeof v !== "string" || !v.trim()) return undefined;
+  try {
+    return parseDuration(v.trim());
+  } catch {
+    return undefined;
+  }
+}
+
 export function dateFlags(pack: Pack, node: Record<string, unknown>, nowMs: number): string[] {
   const out: string[] = [];
   for (const [name, spec] of fieldsOf(pack)) {
     const d = spec.drives!;
-    const recurMs = d.recur !== undefined ? parseDuration(d.recur) : undefined;
+    const recurMs = recurMsFor(d.recur, node);
     if (spec.kind === "date") {
       const t = dateMs(node[name]);
       if (t !== undefined) out.push(...flagsAt(t, d.flags, nowMs, recurMs));
@@ -129,4 +150,63 @@ export function dateFlags(pack: Pack, node: Record<string, unknown>, nowMs: numb
     }
   }
   return [...new Set(out)];
+}
+
+/**
+ * TE-0460: the trigger times of one flag on `node` at `nowMs` — for each
+ * active occurrence of `flag`, the moment it armed: the window start for
+ * an approach flag (offset < 0), the occurrence itself for a deadline
+ * flag (offset = 0), or the occurrence plus the offset for a post flag.
+ * Under `recur` only the latest occurrence is active, so a clock jump
+ * over several periods yields one trigger — never one per missed period.
+ */
+export function dateFlagTriggers(pack: Pack, node: Record<string, unknown>, nowMs: number, flag: string): number[] {
+  const out: number[] = [];
+  for (const [name, spec] of fieldsOf(pack)) {
+    const d = spec.drives!;
+    if (!(flag in d.flags)) continue;
+    const offMs = parseOffset(d.flags[flag]);
+    const recurMs = recurMsFor(d.recur, node);
+    const dates: number[] = [];
+    if (spec.kind === "date") {
+      const t = dateMs(node[name]);
+      if (t !== undefined) dates.push(t);
+    } else {
+      const list = node[name];
+      if (Array.isArray(list)) {
+        for (const entry of list) {
+          if (typeof entry !== "object" || entry === null) continue;
+          const t = dateMs((entry as Record<string, unknown>)[d.member!]);
+          if (t !== undefined) dates.push(t);
+        }
+      }
+    }
+    for (const t of dates) {
+      if (offMs < 0) {
+        const next = nextDate(t, nowMs, recurMs);
+        if (nowMs >= next + offMs && nowMs < next) out.push(next + offMs);
+      } else {
+        const eff = effectiveDate(t, nowMs, recurMs);
+        if (eff === undefined) continue;
+        if (offMs === 0) out.push(eff);
+        else if (nowMs >= eff + offMs && (!recurMs || nowMs < eff + recurMs)) out.push(eff + offMs);
+      }
+    }
+  }
+  return out.sort((a, b) => a - b);
+}
+
+/**
+ * TE-0460: the date fields driving `flag` and their recur periods, for a
+ * node that must skip missed occurrences without spawning (a paused
+ * schedule). The daemon moves the stored date forward in whole periods —
+ * the cadence phase is preserved, the flag stands down until the next
+ * fresh occurrence. Returns the field names and, for `{field}` recur,
+ * the values needed; a field without recur cannot normalize (it never
+ * re-arms) and is left out.
+ */
+export function drivingDateFields(pack: Pack, flag: string): string[] {
+  return fieldsOf(pack)
+    .filter(([, spec]) => flag in (spec.drives?.flags ?? {}) && spec.drives!.recur !== undefined && spec.kind === "date")
+    .map(([name]) => name);
 }

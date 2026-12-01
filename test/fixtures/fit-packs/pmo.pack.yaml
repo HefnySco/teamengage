@@ -56,6 +56,11 @@ types:
     #   applies_to: [{to: AST-ERP}]
     #   check: {name: gate-checklist, run: scripts/check-gates.sh}
     #   review_question: "did every checklist item pass at the gate?"
+  - id: checkup                     # a recurring audit — the daemon spawns a fresh project each cadence (TE-0460)
+    claimable: false
+    spawns: {on: fire, template: template, memory: last_spawn_at}
+    fields: [id, title, status, next_fire, cadence, template, last_spawn_at]
+    required: [id, title, next_fire, cadence, template]
 
 relations:
   - id: uses                        # system dependencies
@@ -145,6 +150,15 @@ fields:
   # the review question every in-scope submission answers — projects the
   # same way
   review_question: {kind: string, optional: true}
+  # recurrence (TE-0460): a checkup node's next_fire arms `fire` at the
+  # date; recur reads the cadence off the node itself, so one type serves
+  # a monthly audit and a quarterly review alike. template is the item
+  # the daemon spawns; last_spawn_at is the exactly-once witness.
+  next_fire:     {kind: date, optional: true,
+                  drives: {flags: {fire: 0d}, recur: {field: cadence}}}
+  cadence:       {kind: string, optional: true}
+  template:      {kind: object, optional: true}
+  last_spawn_at: {kind: date, optional: true}
 
 # the importer's vocabulary (TE-0393 / K6, gap 3 landed): a filename's
 # CAPS prefix names the item type, a folder word the status it lands on

@@ -377,6 +377,12 @@ async function main(): Promise<number | undefined> {
           if (ids.length) ctx.bus.notify("auto_transition", { workspace: name, message: `auto-transitions fired on ${ids.join(", ")}` });
         })
         .catch((err: Error) => ctx.bus.notify("auto_transition", { workspace: name, message: `auto-transition sweep failed: ${err.message}` }));
+      // TE-0460: schedule nodes — one fresh item per cadence, exactly once
+      ops.autoSpawns()
+        .then((ids) => {
+          if (ids.length) ctx.bus.notify("auto_spawn", { workspace: name, message: `schedules spawned ${ids.join(", ")}` });
+        })
+        .catch((err: Error) => ctx.bus.notify("auto_spawn", { workspace: name, message: `spawn sweep failed: ${err.message}` }));
       // TE-0369: auto_approve_rules — drafts with a current low-risk approve
       // advice past the rule's delay are approved on the same sweep
       ops.autoApprove()

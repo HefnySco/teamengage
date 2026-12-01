@@ -369,6 +369,20 @@ const TypeSpec = z.object({
    *  kernel's own section set. A name a kernel section or a record
    *  stream's section already owns is refused by validatePack. */
   sections: z.array(z.string().min(1)).min(1).optional(),
+  /** TE-0460: the type spawns a fresh item when a date-driven flag arms —
+   *  `on` names the flag, `template` the node field holding the item
+   *  template object, `memory` the date field the daemon writes the Clock
+   *  time into as the exactly-once witness. Nothing here names a pack's
+   *  own words — the kernel reads the three field/flag names off the
+   *  declaration. */
+  spawns: z
+    .object({
+      on: z.string().min(1),
+      template: z.string().min(1),
+      memory: z.string().min(1),
+    })
+    .strict()
+    .optional(),
   /** TE-0390 / K6: UI display data — the kind bucket surfaces render the type as */
   display: TypeDisplaySpec.optional(),
   note: z.string().optional(),
@@ -401,10 +415,17 @@ const DateDrivesSpec = z
       .refine((f) => Object.keys(f).length >= 1, {
         message: "drives.flags needs at least one flag",
       }),
-    /** the period the next date moves forward by after the date passes */
+    /** the period the next date moves forward by after the date passes —
+     *  either a fixed duration, or `{field}` naming a node field whose
+     *  string value is the duration (the cadence then lives on the node,
+     *  TE-0460) */
     recur: z
-      .string()
-      .regex(/^\d+(?:\.\d+)?(ms|s|m|h|d)$/, "bad duration (expected e.g. 24h, 30m, 7d)")
+      .union([
+        z
+          .string()
+          .regex(/^\d+(?:\.\d+)?(ms|s|m|h|d)$/, "bad duration (expected e.g. 24h, 30m, 7d)"),
+        z.object({ field: z.string().min(1) }).strict(),
+      ])
       .optional(),
   })
   .strict();

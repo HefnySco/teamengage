@@ -631,6 +631,12 @@ export class PlansStore {
       simple?: string;
       domains?: string[];
       tier?: "light" | "standard" | "heavy";
+      /** TE-0460: pack-owned node fields (`node_fields:`) the type carries
+       *  beyond the work-order vocabulary — a schedule's next_fire,
+       *  cadence, template, last_spawn_at. Keys outside the pack's
+       *  node_fields map are refused; kernel-owned fields can never be
+       *  written through here. */
+      fields?: Record<string, unknown>;
     }>,
     actor: Actor,
   ): Promise<{ ids: string[]; files: string[] }> {
@@ -700,6 +706,15 @@ export class PlansStore {
             );
           }
         }
+        // TE-0460: `fields` writes pack-owned node fields only — a kernel
+        // field name or an unknown one is refused, never silently stored
+        for (const k of Object.keys(d.fields ?? {})) {
+          if (!(k in (PACK.node_fields ?? {}))) {
+            throw new ValidationError(
+              `item ${at} '${d.title}': field '${k}' is not a pack-owned node field — only node_fields entries may be written at propose`,
+            );
+          }
+        }
         const project = d.project;
         const prefix = project
           ? this.ws.config.projects[project]?.prefix
@@ -753,6 +768,7 @@ export class PlansStore {
           domains: normalizeDomains(d.domains ?? []),
           ...(d.tier ? { tier: d.tier } : {}),
           ...(actor.kind === "agent" && actor.tier ? { authored_tier: actor.tier } : {}),
+          ...(d.fields ?? {}),
           priority: 2,
           version: 1,
           created: now,
@@ -1484,6 +1500,38 @@ export class PlansStore {
     await this.writeItemDoc(abs, doc.raw.text, meta, lines);
     await this.index.upsertFile(abs);
     return true;
+  }
+
+  /**
+   * TE-0460: write pack-owned node fields on an existing item — the spawn
+   * witness (last_spawn_at) and the paused-schedule date normalization
+   * land here. Same discipline as the other setters: version bump, a
+   * History line, one commit. Keys must be pack node_fields entries.
+   */
+  writeNodeFields(id: string, fields: Record<string, unknown>, actor: Actor, what: string): Promise<ItemMeta> {
+    return this.enqueue(async () => {
+      await this.assertReady();
+      await this.plansRepoHealthy();
+      const it = this.index.get(id);
+      if (!it) throw new NotFoundError(`item ${id} not found`);
+      for (const k of Object.keys(fields)) {
+        if (!(k in (PACK.node_fields ?? {}))) {
+          throw new ValidationError(`field '${k}' is not a pack-owned node field`);
+        }
+      }
+      const now = this.clock.iso();
+      const who = actor.kind === "human" ? "human" : actor.session;
+      await this.rewriteItem(
+        id,
+        (m) => {
+          const next = { ...m, ...fields } as ItemMeta;
+          return next;
+        },
+        [`- ${now} ${who} ${what}`],
+      );
+      await this.commitPaths([it.path], `te: ${id} ${what}`);
+      return this.index.get(id)!.meta;
+    });
   }
 
   /** Set when an item's dependents may start (undefined = workspace default). */
