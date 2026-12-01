@@ -1147,7 +1147,7 @@ export function registerWriteTools(
         `Create ${DRAFT_STATUS} items for the human to approve — one per file (TASK-NN-<slug>.md; ${CONTAINER_TYPE}s ` +
         `PHASE-*, ${IDEA_TYPE}s IDEA-*). ≥1 domain each; fixes get #bug. ${DEPENDS_FIELD}/${PARENT_FIELD}/${RELATES_FIELD} may ` +
         `use #N (0-based earlier item). Same-title open item refused — name ${RELATES_FIELD} to create ` +
-        `anyway. tier = least capable model; targets locks; ${FEATURE_FIELD} = the ${CONTAINER_TYPE}'s ${FEATURE_FIELD}.`,
+        `anyway. tier = least capable model; targets locks; ${FEATURE_FIELD} = ${CONTAINER_TYPE}s only.`,
       inputSchema: {
         items: z.array(
           z.object({
