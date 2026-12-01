@@ -1763,14 +1763,15 @@ button.of-more:hover, button.of-more:focus-visible, button.of-more.on { color: v
 }
 .of-docwrap:hover .of-stop { opacity: 1; }
 
-/* TE-0466 — the seat's tell nub mirrors the card-corner controls
-   (.of-act/.of-stop): an envelope on the desk card's bottom-right corner,
-   dim at rest so the icon is discoverable, full on hover/focus/open */
+/* TE-0466 — the seat's tell nub: an envelope inside the desk card, aligned
+   with the bottom meta line on its right end (margin-left auto), dim at
+   rest so the icon is discoverable, full on hover/focus/open. The popover
+   it opens floats under the card, wider than the narrow seat, so the
+   message row reads like the session row's — item id, one long input,
+   the tell button on a single line */
 .of-tell {
-  position: absolute;
-  bottom: -7px;
-  right: -6px;
-  z-index: 3;
+  margin-left: auto;
+  flex: none;
   width: 16px;
   height: 16px;
   padding: 0;
@@ -1786,6 +1787,16 @@ button.of-more:hover, button.of-more:focus-visible, button.of-more.on { color: v
 }
 .of-seat:hover .of-tell, .of-seat:focus-within .of-tell, .of-tell.on { opacity: 1; }
 .of-tell:hover, .of-tell.on { color: var(--bs-info); border-color: var(--bs-info); }
+.of-tellpop {
+  position: absolute;
+  left: 0;
+  top: calc(100% + 4px);
+  z-index: 6;
+  min-width: 330px;
+  max-width: 430px;
+}
+.of-tellpop .of-phead b { margin-right: auto; }
+.of-tellpop .small { width: 100%; }
 
 /* TE-0232 — queue levers on a front-desk card: exclude/block on unblocked
    items, unblock + reset on blocked ones; a dim strip tucked under the

@@ -1173,23 +1173,24 @@ const Seat = ({ e, docs, questionIds, tiers, verdict, onLog, onStop, onTold }) =
         onLog=${onLog}
         onStop=${onStop}
       />
-      <div class="of-meta"><i class="of-st"></i>${s.role || kind} · ${meta}</div>
-      ${canTell &&
-      html`<button
-        class=${"of-tell" + (tellOpen ? " on" : "")}
-        title="tell — send a message to this agent"
-        onClick=${(ev) => {
-          ev.preventDefault();
-          ev.stopPropagation();
-          setTellOpen(!tellOpen);
-        }}
-        >✉</button
-      >`}
+      <div class="of-meta">
+        <i class="of-st"></i><span class="of-mtx">${s.role || kind} · ${meta}</span>
+        ${canTell &&
+        html`<button
+          class=${"of-tell" + (tellOpen ? " on" : "")}
+          title="tell — send a message to this agent; it reads it with GET /agent/mail"
+          onClick=${(ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            setTellOpen(!tellOpen);
+          }}
+          >✉</button
+        >`}
+      </div>
       ${tellOpen &&
       html`<div class="of-pop of-tellpop">
         <div class="of-phead">
           <b>tell ${s.agent}</b>
-          <span class="of-kd">the agent reads it with GET /agent/mail</span>
           <button class="of-popx" title="close" onClick=${() => setTellOpen(false)}>×</button>
         </div>
         ${(s.mail_items ?? []).map(
@@ -1202,9 +1203,9 @@ const Seat = ({ e, docs, questionIds, tiers, verdict, onLog, onStop, onTold }) =
           </div>`,
         )}
         ${tellDocs.map(
-          (d) => html`<div key=${d.id} class="d-flex gap-2 align-items-baseline mt-1">
-            <a class="item id" href=${"#/item/" + d.id} target="_blank" rel="noopener">${d.id}</a>
-            <${TellBox} id=${d.id} compact messages=${[]} onTell=${tell(d.id)} />
+          (d) => html`<div key=${d.id} class="d-flex gap-2 align-items-center mt-1">
+            <a class="item id text-nowrap" href=${"#/item/" + d.id} target="_blank" rel="noopener">${d.id}</a>
+            <div class="flex-grow-1"><${TellBox} id=${d.id} compact messages=${[]} onTell=${tell(d.id)} /></div>
           </div>`,
         )}
       </div>`}
