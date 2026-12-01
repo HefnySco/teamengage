@@ -337,6 +337,39 @@ export class ObservedStore {
   }
 
   /**
+   * The newest sighting of one edge across every writer machine
+   * (gap-observed-multi-writer): synced edge observations are
+   * file-per-writer, so the read folds them by `observed_at`. A corrupt
+   * timestamp never wins over a readable one; equal stamps keep the
+   * lexically later writer key, so every machine folds to the same answer.
+   */
+  getEdgeFolded(relation: string, field: string, key: string): ObservedValue | undefined {
+    let bestKey = "";
+    let best: ObservedValue | undefined;
+    for (const [k, obs] of this.listEdge(relation, field)) {
+      if (k !== key && !k.endsWith(`/${key}`)) continue;
+      if (!best) {
+        bestKey = k;
+        best = obs;
+        continue;
+      }
+      const at = Date.parse(obs.observed_at);
+      const bestAt = Date.parse(best.observed_at);
+      const atValid = !Number.isNaN(at);
+      const bestValid = !Number.isNaN(bestAt);
+      const newer =
+        (atValid && (!bestValid || at > bestAt)) ||
+        (atValid === bestValid && at === bestAt && k > bestKey) ||
+        (!atValid && !bestValid && k > bestKey);
+      if (newer) {
+        bestKey = k;
+        best = obs;
+      }
+    }
+    return best;
+  }
+
+  /**
    * Every stored observation on the edge field — a synced field scans
    * every writer machine's dir and keys the result `<machine>/<edgeKey>`;
    * a local one scans the local dir and keys it `<edgeKey>`.

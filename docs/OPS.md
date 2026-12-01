@@ -300,6 +300,37 @@ store keeps a short history of sightings, so a version or config change
 is visible. The machine's own system facts land in the `facts` observed
 value beside the stored `sys` field.
 
+Run the facts probe with:
+
+```bash
+te ops probe <machine>/<app>
+# or: te ops probe --machine <machine> --app <app>
+```
+
+The probe is read-only. It runs locally when the machine is this runner,
+otherwise over the machine's ssh reference. It reads the binary the App's
+`run` declaration names, hashes it with sha256, asks it for `--version`
+(then `-v`), reads its linked libraries with `ldd`, reads the config file
+named by `-c` or `--config`, and scans the machine's OS, kernel,
+architecture, model, CPU, cores and memory. The sightings land under the
+runner machine's writer key in the observed store; when two runners saw
+the same edge, readers fold to the newest `observed_at`.
+
+The raw config never leaves the machine. The stored `config` value is a
+flat key map: a detected secret value becomes `<redacted:kind>`, and a
+hit with no key=value shape to isolate stores `{state: refused}` with no
+entries. When the machine does not answer, the probe writes only
+`state=not_reachable`; the last artifact, version, library and config
+sightings stay as they are.
+
+A deploy playbook runs the same probe as an ordinary final cmd step:
+
+```yaml
+- id: facts
+  title: record the installed facts
+  run: te ops probe droneengage-local/de_camera
+```
+
 An env file is `envs/<id>.env.md` — one diagram: the expected network,
 the machines with their positions, and the reach edges true there:
 

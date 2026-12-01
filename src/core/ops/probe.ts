@@ -16,6 +16,9 @@ import { parseDuration } from "../model/workspace.js";
  * synced; the synced ledger is the last succeeded job's version.
  */
 
+/** The shell command that prints the environment — one spelling for the ops probes. */
+export const SHELL_ENV_COMMAND = "env";
+
 export const PROBE_TIMEOUT_MS = 30_000;
 const OUTPUT_TAIL = 8_000;
 

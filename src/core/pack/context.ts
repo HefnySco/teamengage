@@ -249,9 +249,9 @@ function incomingEdges(
 
 /**
  * The observation on one edge + its freshness (K-a): a synced field names
- * the writer machine — `writer` (the edge's source node id, often the
- * machine itself) is tried first, then a whole-store scan finds the edge
- * under whichever machine wrote it.
+ * the writer machine — synced sightings fold across every writer machine
+ * to the newest `observed_at` (SC-16); a local field has only the local
+ * store to read.
  */
 function edgeObservation(
   env: ContextEnv,
@@ -268,15 +268,9 @@ function edgeObservation(
   if (spec?.local) {
     obs = store.getEdge(relation, field, edgeKey);
   } else {
-    if (writer) obs = store.getEdge(relation, field, edgeKey, writer);
-    if (!obs) {
-      for (const [k, v] of store.listEdge(relation, field)) {
-        if (k === edgeKey || k.endsWith(`/${edgeKey}`)) {
-          obs = v;
-          break;
-        }
-      }
-    }
+    // two writers may have seen the same edge — the read folds to the
+    // newest observed_at (SC-16/gap-observed-multi-writer)
+    obs = store.getEdgeFolded(relation, field, edgeKey) ?? (writer ? store.getEdge(relation, field, edgeKey, writer) : undefined);
   }
   return { obs, fresh: freshness(obs, maxAge, env.clock) };
 }

@@ -1,13 +1,16 @@
 import { hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { daemonApi, type ApiError } from "../client.js";
-import { teHome } from "../../core/config/config.js";
-import { deployGuard, execJob, jobRepoDirs, type ExecOutcome } from "../../core/ops/runner.js";
+import { resolveWorkspace, teHome } from "../../core/config/config.js";
+import { deployGuard, execJob, jobRepoDirs, runnerMachine, type ExecOutcome } from "../../core/ops/runner.js";
 import { jobPlaybook, type Job } from "../../core/ops/job.js";
 import type { LoadedPlaybook } from "../../core/ops/playbook.js";
 import { runProbe, type ProbeResult } from "../../core/ops/probe.js";
 import { runProbeWatch } from "../../core/ops/watch.js";
 import type { TargetConfig } from "../../core/model/workspace.js";
+import { ObservedStore } from "../../core/observed/observed.js";
+import { loadPack, resolveWorkspacePackPath } from "../../core/pack/index.js";
+import { probeAppFacts, type AppFactsProbeResult } from "../../core/ops/facts.js";
 
 /**
  * `te ops` — the ops runner's human surface. It talks to the daemon's
@@ -35,6 +38,8 @@ const USAGE =
   "  targets  [--ws w] [--json]                      workspace targets\n" +
   "  jobs     [--ws w] [--json]                      ops jobs\n" +
   "  probe [<target>] [--ws w] [--json]              run the target probe now (human)\n" +
+  "  probe <machine>/<app> [--ws w] [--json]         read app install facts into the observed store\n" +
+  "  probe --machine <m> --app <a> [--ws w] [--json] same facts probe, explicit flags\n" +
   "  probe --history <target> [--ws w] [--json]      the stored probe rows of one target\n" +
   "  watch    [--ws w]                                run due probes on probe_every forever\n" +
   "  start <playbook> [--target t] [--param k=v]…                 start a job\n" +
@@ -82,6 +87,53 @@ async function guardDeploy(
   return deployGuard(wsc.root, cfg, hostname(), target, jobRepoDirs(cwd, params));
 }
 
+/** Run the App facts probe and print what landed in the observed store. */
+async function factsProbeCli(
+  machine: string,
+  app: string,
+  ws: string,
+  json: boolean,
+  home?: string,
+): Promise<number> {
+  const wsc = await api<{ root: string }>("GET", `/api/workspace${ws}`, undefined, home);
+  const workspace = resolveWorkspace(wsc.root, { home });
+  const store = new ObservedStore({
+    pack: loadPack(resolveWorkspacePackPath(workspace.plansDir, "ops"), "ops"),
+    workspace: workspace.name,
+    plansDir: workspace.plansDir,
+    home,
+  });
+  const runner = runnerMachine(workspace.root, hostname())?.id ?? hostname();
+  const r: AppFactsProbeResult = await probeAppFacts({
+    root: workspace.root,
+    store,
+    machine,
+    app,
+    runner,
+    edgeRelation: "installed_on",
+  });
+  if (json) {
+    console.log(JSON.stringify(r, null, 2));
+  } else if (r.state === "not_reachable") {
+    console.log(`${r.machine}/${r.app}: not_reachable — last sightings kept`);
+  } else {
+    console.log(`${r.machine}/${r.app}: ok`);
+    if (r.version) console.log(`  version ${r.version}`);
+    if (r.artifact_hash) console.log(`  artifact_hash ${r.artifact_hash}`);
+    if (r.libs) console.log(`  libs ${Object.keys(r.libs).length} entries`);
+    if (r.config) {
+      console.log(
+        r.config.state === "ok"
+          ? `  config ${Object.keys(r.config.entries).length} entries${r.config.removed ? ` — ${r.config.removed} redacted` : ""}`
+          : `  config refused — unredactable secret hit: ${r.config.hits.join(", ")}`,
+      );
+    }
+    if (r.facts) console.log(`  facts ${r.facts.os ?? "?"} · ${r.facts.kernel ?? "?"} · ${r.facts.model ?? r.facts.arch ?? "?"}`);
+  }
+  if (!json) for (const e of r.errors) console.log(`  warning: ${e}`);
+  return r.state === "ok" && !r.errors.length ? 0 : 1;
+}
+
 /** The target a playbook deploys to, when --target did not say. */
 async function playbookTarget(name: string, ws: string, home?: string): Promise<string | undefined> {
   const loaded = await api<LoadedPlaybook[]>("GET", `/api/ops/playbooks${ws}`, undefined, home);
@@ -117,6 +169,16 @@ export async function opsCmd(args: string[], home?: string): Promise<number> {
         return console.log(json ? JSON.stringify(t, null, 2) : formatTargets(t)), 0;
       }
       case "probe": {
+        const machineFlag = opt(args, "--machine");
+        const appFlag = opt(args, "--app");
+        const first = args[1] && !args[1].startsWith("--") ? args[1] : undefined;
+        const slash = first?.includes("/") ? first.split("/", 2) : undefined;
+        if (machineFlag !== undefined || appFlag !== undefined || slash) {
+          const machine = machineFlag ?? slash?.[0];
+          const app = appFlag ?? slash?.[1];
+          if (!machine || !app) return console.log("usage: te ops probe <machine>/<app>  (or --machine <m> --app <a>)"), 4;
+          return await factsProbeCli(machine, app, ws, json, home);
+        }
         const histOf = opt(args, "--history");
         if (histOf) {
           const r = await api<{ history: ProbeResult[]; stats: { ok_ratio: number; last_state_change?: string; last_version_change?: string } }>(

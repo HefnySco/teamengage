@@ -26,6 +26,7 @@ export interface LoadedApp {
   run?: string;
   cwd?: string;
   args?: string[];
+  aliases?: string[];
   /** set when the file does not parse — the App resolves nothing */
   error?: string;
 }
@@ -52,6 +53,9 @@ export function loadApps(root: string): LoadedApp[] {
         cwd: meta.cwd as string | undefined,
         args: Array.isArray(meta.args)
           ? meta.args.filter((a): a is string => typeof a === "string")
+          : undefined,
+        aliases: Array.isArray(meta.aliases)
+          ? meta.aliases.filter((a): a is string => typeof a === "string")
           : undefined,
       });
     } catch (e) {
