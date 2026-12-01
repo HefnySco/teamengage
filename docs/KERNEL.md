@@ -64,7 +64,13 @@ The guarded folders — code that must stay generic:
 - **`transitions`** — the action table: `from`/`to` status specs, actor
   gate (`by`, drawn from `GATES`), named preconditions (`when`, drawn from
   `CONDITIONS` or a date field's `drives` flag), optional `types`
-  restriction.
+  restriction. `auto: true` (TE-0456) marks a daemon-gated row the daemon
+  sweep performs when every `when` holds on the Clock; validation refuses
+  `auto` on any other gate and refuses it without a `when` clause, since
+  an unconditional automatic row would fire on every tick. One automatic
+  row at most fires for an item in one tick — a chain waits for later
+  ticks. Date flags read the sweep's Clock directly, never the index's
+  derived snapshot.
 - **`fields`** / **`fields_passthrough`** — the item frontmatter shape;
   unknown keys are preserved, never rejected. A `kind: date` field may
   carry `drives` (TE-0398 / G1): `flags` maps a flag name to a signed
