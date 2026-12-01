@@ -724,7 +724,7 @@ export function promptFor(mode: Mode, id: string, name: string, base: string, to
     mode === "fix"
       ? `${id} is in review with an issues verdict: start claims it (takeover) and puts ## Review first — fix exactly that, and submit again. `
       : mode === "takeover"
-        ? `${id} is in progress but its holder's session ended: start takes the claim, worktree and branch over and puts ## Handoff / ## Review first — continue the work already there, then submit. `
+        ? `${id} is in progress but its holder's session ended: start takes the claim, worktree and branch over and puts ## Handoff / ## Review first — continue the work already there, then submit. If start refuses the takeover because the holder's session is live again, stop right there — the item is already being worked; do not improvise another claim path, do not release anyone's claim, just end. `
         : mode === "resume"
           ? `You already hold ${id}: start skips the claim and puts ## Handoff / ## Review first — the human may have answered your question (decisions) — continue from the work already on its branch in the worktree, then submit. `
           : `If the reply shows a ## Review or ## Handoff from an earlier attempt, read it first — that is what to fix. `;

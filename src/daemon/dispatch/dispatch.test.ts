@@ -1114,6 +1114,56 @@ describe("a giving-up run counts as failed even when the version moved (TE-0245)
     expect(matched?.admission?.reasons.join(" ")).toContain("dispatch_blocked");
   });
 
+  it("a run refused because another live session holds the item does not count as failed (TE-0467)", async () => {
+    const gate = newGate();
+    gate.close();
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n  takeover_grace_after: "0s"\n  agents:\n    - { role: coder, command: "${gate.cmd}" }\n`,
+      [{ id: "WS-0001", status: "ready" }],
+    );
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const d = dispatcher(wsr);
+    // a coder claims and dies — the dead claim makes the item a takeover pick
+    const manual = await ops.hello("coder");
+    await ops.claim("WS-0001", manual.session);
+    sessions.disconnect(manual.session.id);
+    const oldClaim = ops.index.get("WS-0001")!.claim!;
+    ops.index.setClaim({
+      ...oldClaim,
+      last_seen: new Date(Date.now() - 20 * 60_000).toISOString(),
+    });
+
+    d.tick();
+    await untilEvent("dispatch_start", 1);
+    // the revival race: before the takeover child exits, a live session
+    // holds the claim — the child's unsubmitted exit says nothing about WS-0001
+    const winner = await ops.hello("coder-winner");
+    await ops.claim("WS-0001", winner.session);
+    gate.open();
+    await waitIdle(d);
+    await sleep(200);
+    const saved = readDispatchState();
+    expect(saved?.item_failures?.["WS-0001"] ?? 0).toBe(0);
+    expect(ops.index.get("WS-0001")!.meta.dispatch_blocked).toBeUndefined();
+    // a second identical exit still leaves the item unblocked
+    sessions.disconnect(winner.session.id);
+    const wonClaim = ops.index.get("WS-0001")!.claim!;
+    ops.index.setClaim({
+      ...wonClaim,
+      last_seen: new Date(Date.now() - 20 * 60_000).toISOString(),
+    });
+    gate.close();
+    d.tick();
+    await untilEvent("dispatch_start", 2);
+    const winner2 = await ops.hello("coder-winner2");
+    await ops.claim("WS-0001", winner2.session);
+    gate.open();
+    await waitIdle(d);
+    await sleep(200);
+    expect(ops.index.get("WS-0001")!.meta.dispatch_blocked).toBeUndefined();
+    expect(readDispatchState()?.item_failures?.["WS-0001"] ?? 0).toBe(0);
+  });
+
   it("runs that end in_review, waiting or via handoff do not count as failed", async () => {
     const gate = newGate();
     gate.close();

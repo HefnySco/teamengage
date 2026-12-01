@@ -1801,21 +1801,29 @@ export class Dispatcher {
             this.recordItemFailure(pick.id, errOrCode.message);
             return;
           }
+          const exitOps = new WorkspaceOps(this.wsr, this.sessions, this.wsr.links, this.home);
+          const current = exitOps.index.get(pick.id);
+          // TE-0467: a run that never held the item proves nothing about it —
+          // a takeover whose start was refused because another live session
+          // holds the claim (a revived holder, a takeover winner) exits
+          // unsubmitted through no fault of the item. Neither the clean-exit
+          // nor the nonzero-exit path may feed the per-item breaker then.
+          const heldByLiveOther =
+            current?.claim != null &&
+            current.claim.holder !== activeEntry.sessionId &&
+            !exitOps.claimDead(current.claim);
           if (errOrCode === 0) {
             this.failures.set(role, 0);
-            const current = new WorkspaceOps(
-              this.wsr,
-              this.sessions,
-              this.wsr.links,
-              this.home,
-            ).index.get(pick.id);
             // TE-0245: the outcome decides, not the version — a run that
             // claimed, wrote logs and released bumps the version yet ends
             // ready with no submission, and counts as a failed run. A
             // handoff also ends ready but grew meta.attempts, which already
             // counts toward tier escalation.
             const endedInHandoff = (current?.meta.attempts ?? 0) > startAttempts;
-            if (
+            if (heldByLiveOther) {
+              // TE-0467: leave the breaker untouched — not a failed run, and
+              // not a healthy outcome that resets it either
+            } else if (
               pick.mode !== REVIEW_MODE &&
               // TE-0289: a mail child is one-shot delivery — its clean exit
               // is the message answered, not a run that ended unsubmitted
@@ -1832,7 +1840,7 @@ export class Dispatcher {
             }
           } else {
             this.recordFailure(role, pick.id, `exit ${errOrCode}`);
-            this.recordItemFailure(pick.id, `exit ${errOrCode}`);
+            if (!heldByLiveOther) this.recordItemFailure(pick.id, `exit ${errOrCode}`);
           }
         } finally {
           this.persist();
