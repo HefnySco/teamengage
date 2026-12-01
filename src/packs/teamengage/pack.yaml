@@ -127,20 +127,6 @@ types:
     note: "a shared resource node — never claimed itself; a claim on work that names it through uses consumes capacity on it"
     fields: [id, type, title, status, project, domains, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, unblocks_on, archived, archived_at, finished_at, tier, dispatch_blocked, dispatch_push, authored_tier, vetted_by, drop_request, star_color, starred, starred_at, capacity]
     required: [id, type, title, status, version, created]
-  # TE-0431: a general rule — one document per rule under rules/*.rule.md
-  # (K-e), the single source `te agents-md --global --install` writes into
-  # a marked block of each detected IDE global rule file. The rule's own
-  # standing is its `state` field — proposed until the human activates it;
-  # an agent session may only land one proposed. The item lifecycle stays
-  # flat (the injected draft) — it is a document node, never worked.
-  - id: rule
-    claimable: false
-    files: 'rules/*.rule.md'
-    statuses: [draft]
-    initial: draft
-    fields: [id, title, status, state, applies, version, domains, created, updated]
-    required: [id, title, state, applies]
-    note: "a general rule for every agent — an agent proposes it, only the human activates it"
 
 # SE-0073 relations (TE-0271 / B4) — the declared links between nodes.
 # `field` names the ItemMeta field storing the ref (scalar or list);
@@ -326,9 +312,9 @@ transitions:
   - {action: merge_conflict,    from: [in_review], to: in_progress, by: human_or_daemon}
   - {action: flag_drop,         from: non_terminal,           by: agent}
   - {action: unflag_drop,       from: any,                    by: human, when: [drop_flagged]}
-  - {action: drop,              from: non_terminal, to: dropped, by: human, types: [epic, task, bug, wish, spike, review, idea, feature, discussion, resource], ui:
+  - {action: drop,              from: non_terminal, to: dropped, by: human, ui:
       {label: "drop — abandon it with a reason", icon: x, group: danger, variant: outline-danger, prompt: "drop reason"}}
-  - {action: complete,          from: {not: [done]}, to: done, by: human, types: [epic, task, bug, wish, spike, review, idea, feature, discussion, resource], ui:
+  - {action: complete,          from: {not: [done]}, to: done, by: human, ui:
       [{types: {not: [discussion]}, label: "mark done — complete it now, optional note", icon: checksquare, group: life, variant: outline-success, prompt: {title: "mark done", label: "note (optional)", field: "note"}},
        {types: [discussion], label: "mark done — the discussion is settled, optional note", icon: checksquare, group: life, variant: outline-success, prompt: {title: "mark done", label: "note (optional)", field: "note"}}]}
   # a ui hint's `statuses`/`claimed` scope is display only — the call's rules
@@ -445,14 +431,6 @@ fields:
   build:            {kind: string, optional: true}
 fields_passthrough: true
 
-# TE-0419 pack-owned node fields — TE-0431: the general rule's own words.
-# A rule file's `state` (not `status`) is its standing — proposed until
-# the human activates it, superseded when retired. `applies` names the
-# IDEs the rule writes to ('all' or ids like claude/devin/windsurf).
-node_fields:
-  state:   {kind: enum, values: [proposed, active, superseded], optional: true}
-  applies: {kind: array, items: string, optional: true}
-
 # SE-0073 record streams — the append-only facts a node carries. The
 # event log is one stream per machine merged by its timestamp; the rest
 # live on the item file and beside it. TE-0387 (K4, SC-21): each stream
@@ -522,7 +500,6 @@ glossary:
   - {word: feature,      text: "A feature groups the plans and tasks that deliver one capability.", see_also: epic}
   - {word: discussion,   text: "A discussion is a saved chat kept as a source for later planning.", see_also: idea}
   - {word: resource,     text: "A resource is shared capacity — using it in work consumes a slot.", see_also: claim}
-  - {word: rule,         text: "A rule is a general instruction for agents — the IDE global rule files are generated from the active ones."}
   # model tiers
   - {word: tier,         text: "A tier is the minimum agent level an item needs — light, standard or heavy.", see_also: light}
   - {word: light,        text: "The light tier is the lowest agent level — for simple work.", see_also: tier}

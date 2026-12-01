@@ -662,18 +662,15 @@ describe("the teamengage pack matches the hard-coded tables", () => {
     }
   });
 
-  it("idea and discussion declare the source lifecycle; rule declares its flat document lifecycle (TE-0299/TE-0431)", () => {
+  it("idea and discussion declare the source lifecycle (TE-0299)", () => {
     for (const id of ["idea", "discussion"]) {
       const t = typeSpec(pack, id);
       expect(t?.statuses, `${id} statuses`).toEqual(["ready", "done", "dropped"]);
       expect(t?.initial, `${id} initial`).toBe("ready");
     }
-    const rule = typeSpec(pack, "rule");
-    expect(rule?.statuses, "rule statuses").toEqual(["draft"]);
-    expect(rule?.initial, "rule initial").toBe("draft");
     // a type without a declaration holds the full lifecycle and keeps the field default
     for (const t of pack.types) {
-      if (t.id === "idea" || t.id === "discussion" || t.id === "rule") continue;
+      if (t.id === "idea" || t.id === "discussion") continue;
       expect(t.statuses, `${t.id} declares no lifecycle`).toBeUndefined();
       expect(t.initial).toBeUndefined();
     }
@@ -682,7 +679,6 @@ describe("the teamengage pack matches the hard-coded tables", () => {
   it("initialStatusOf is the type's start (TE-0299)", () => {
     expect(initialStatusOf(pack, "idea")).toBe("ready");
     expect(initialStatusOf(pack, "discussion")).toBe("ready");
-    expect(initialStatusOf(pack, "rule")).toBe("draft");
     expect(initialStatusOf(pack, "task")).toBe(pack.fields.status.default);
   });
 
@@ -1024,10 +1020,7 @@ describe("validatePack", () => {
 
   it("every shipped type declares a field set and required names sit inside it (TE-0308 / K2)", () => {
     const r = raw();
-    const fieldsMap = {
-      ...(r.fields as Record<string, unknown>),
-      ...((r.node_fields as Record<string, unknown> | undefined) ?? {}),
-    };
+    const fieldsMap = r.fields as Record<string, unknown>;
     for (const t of r.types as Array<Record<string, unknown>>) {
       const set = t.fields as string[] | undefined;
       expect(set, `type ${t.id} declares no field set`).toBeDefined();
