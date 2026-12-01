@@ -533,6 +533,385 @@ Env selection order: the manual choice wins; else the env whose
 `network:` list holds the current wifi name; else none. `te env use`
 needs a runner machine — a `.machine.local` with `runner: true`.
 
+
+## K9 migration design — ops on the kernel
+
+This section is the TE-0402 spike design. It is not current behaviour.
+The current runtime is the parallel implementation described above. The
+move is optional. It starts only after the human answers the start
+question on TE-0402.
+
+### Migration rule
+
+Use the strangler pattern. Add the kernel-backed path behind a workspace
+flag, keep the current path as the default, and run the same scenario
+through both paths. A slice becomes the default only when its parity
+suite is green. The old file then leaves `OPS_PENDING` or is deleted.
+No slice may put an ops type, status or relation literal into kernel
+code. The ops pack owns those words.
+
+Three kernel needs are part of the move:
+
+1. **Document forms.** K-e reads markdown frontmatter today. Playbooks,
+   jobs and step records are YAML files. The document loader needs a
+   pack-declared YAML form. A target is different again: it is an entry
+   in `workspace.yaml`, so the pack needs a workspace-collection node
+   declaration. No hand migration of existing playbooks or targets is
+   needed in this design.
+2. **Work-node effects.** The kernel action runner is still shaped by
+   teamengage actions. Ops needs a pack-free executor that can create a
+   node, create its ordered child nodes, write fields, write relation
+   edge objects, append records and fire a pack transition. It must not
+   know jobs or steps by name.
+3. **Condition gates.** `gap-conditions` is still open. The pack needs
+   gate clauses that read actor data, the writer machine, and a field
+   across a declared relation. Gate steps, optional skips, start policy
+   and same-machine mutation depend on this construct.
+
+### Playbooks as template nodes
+
+A playbook stays at `ops/<name>.playbook.yaml`. The file text and its
+sha256 do not change. The ops pack declares the playbook type with this
+file glob and the YAML document form. The index derives `sha256` from
+the file bytes. The value is never written into the file.
+
+A playbook is a template node. It is never claimed and never done. Its
+steps are template data, not live step nodes. `prebuild` and `postbuild`
+stay ordered, matched relations to tool Apps. A job start resolves the
+hook edges, expands each hook into a command step spec, and freezes the
+expanded list in the job's `step_specs`. This keeps the present rule:
+editing a playbook or an App after start never changes a running job.
+
+The job's `playbook` field is an `instance_of` edge object. Its `sha256`
+pin copies the playbook node's derived hash at job creation. Drift is
+the pin compared with the current hash, the same rule as
+`OPS_PLAYBOOK_CHANGED` today.
+
+Parity proof:
+
+- The same valid playbook files load with the same defaults and the same
+  sha256 values.
+- The same invalid files produce the same validation findings: unknown
+  target, duplicate step id, missing `run`, forbidden `run`, bad
+  `version_from`.
+- A hooked playbook expands prebuild hooks, own steps and postbuild
+  hooks in the same order. A hook to an App without `run` is refused
+  with the same message.
+- Editing a playbook after job start makes the next post fail with the
+  same playbook-changed refusal.
+
+### Targets, machines and envs as nodes
+
+A target stays in `workspace.yaml` under `targets:`. The ops pack
+declares it as a reusable target node through the workspace-collection
+form. The entry stays configuration data. Runtime state never writes to
+it. The lease relation, not the target file, carries liveness.
+
+A machine is already a document node through `machines/*.machine.md`.
+The env type gets the same document treatment for `envs/*.env.md`.
+Machine edge kinds stay four `match` relations over one `edges` object
+list. A target's `machine` and `app` strings resolve through the
+declared relations and K-b keys. The stored strings do not change.
+
+The deploy guard becomes a read over relations:
+
+1. Select `deploys_to` edges whose target machine and app match the
+   job target.
+2. Admit only a runner machine holding one of those edges.
+3. When the edge names `repo`, compare it with the job's local repo
+   dirs as today.
+
+Parity proof:
+
+- `te ops targets`, `te machines`, `te machines graph` and `te env`
+  print the same rows for the fixture workspace.
+- Machine and env validation produces the same findings, including a
+  secret in `ssh`, a duplicate id, an unknown machine, a bad edge kind
+  and a bad reach `via`.
+- The deploy-guard fixture matrix gives the same admit/refuse answer for
+  machine-only edges, machine/app edges, missing runner edges and repo
+  mismatches.
+- A machine rename rewrites the same file, env, edge, target, probe and
+  job references as today.
+
+### Jobs as work nodes
+
+A job is a work node of ops-pack type `job`. It is never claimed. A new
+job enters at `running`, or at `waiting` when its first live step is an
+agent or gate step. Its id keeps the `<machine>-<NNNN>` form.
+
+The target layout is one YAML file per job at
+`.teamengage/ops/jobs/<machine>/<job-id>.yaml`. The machine folder keeps
+the single-writer rule. A compatibility reader loads a legacy job file
+with embedded steps during the move. New writes use the node layout.
+The compatibility reader leaves the file unchanged.
+
+The job node carries the stored run facts: writer machine, params,
+start actor and time, target edge, playbook edge, kind, repo states,
+version, rollback links and frozen step specs. `cursor` becomes derived
+state: the first step in the ordered child list whose status is pending
+or running. Rollback pre-skipped steps stay visible but never become the
+cursor, exactly as today.
+
+Job terminal states keep their current meaning. `stopped` and
+`succeeded` sit on done. `aborted` sits on closed. `failed` is live,
+pauses the work and keeps the lease. The machine activity ledger record
+is appended by the same terminal transition.
+
+Parity proof:
+
+- Job ids allocate in the same per-machine sequence.
+- Required params, defaults and unknown or missing values behave as they
+  do today.
+- The job and step files stay the only synced execution evidence; full
+  logs stay in `~/.teamengage/ops-logs/`.
+- A foreign-machine job is read-only on this machine.
+- Terminal jobs append the same machine trans line with playbook, target,
+  status and version.
+- The legacy fixture files load without a rewrite, and their statuses
+  and step results read the same.
+
+### Steps as work nodes
+
+A step is a work node of ops-pack type `step`, child of its job through
+the ordered `has_steps` relation. The target layout is one YAML file per
+step beneath its job, for example
+`.teamengage/ops/jobs/<machine>/<job-id>/<step-id>.step.yaml`. Its node
+id is `<job-id>-<step-id>`, so a step id is unique without a central
+allocator.
+
+The step node carries a copy of the spec it runs: kind, command, cwd,
+expected exit, timeout, failure policy, optional mark, rollback command
+and instruction. It also carries the run state: status, start and end
+times, exit code, output tail, output hash, evidence, skip reason and
+session. The copy is deliberate. It is the frozen audit record.
+
+Only the cursor step may start, take a result or be skipped. A passed
+step moves the cursor forward. A failed command or check either fails
+the job or stops it when the spec says `on_fail: stop`. An agent or
+gate cursor step parks the job as waiting. A skipped optional step needs
+a reason. These rules are pack transitions plus the new condition
+gates. They are not kernel literals.
+
+Parity proof:
+
+- A result for any step other than the cursor is refused with the same
+  order error.
+- Exit-code comparison against `expect_exit` gives the same pass/fail
+  result.
+- Output keeps the same 100-line tail and sha256; secret values are
+  masked before the write.
+- `on_fail: fail` and `on_fail: stop` produce the same job state.
+- An agent step accepts evidence; a gate step refuses an agent session
+  and admits the human approval.
+- A non-optional skip is refused; an optional skip without a reason is
+  refused; an optional skip with a reason advances the cursor.
+- `version_from` reads the same last non-empty line and never applies
+  to a rollback job.
+
+### Target locks as lease relations
+
+The job's `target` field is the declared `locks` relation. Its lease
+record keeps the current shape and path:
+`.teamengage/ops/locks/<target>/<job>.yaml` with target, job, machine,
+session, time, `unsynced` and `conflicted`. The path declared in the
+pack may keep the older `{target}.yaml` template only as a compatibility
+read. New writes stay file-per-job.
+
+The lease is live while the record exists, the holder job is running,
+waiting or failed, and no expiry passed. `exclusive` refuses a second
+job for the same target. A terminal job releases the lease. A failed job
+keeps it. A rollback may take the source job's lease. A double take over
+a sync gap resolves to the earlier timestamp, with machine and job id as
+tie-breakers, as SC-10 says.
+
+Parity proof:
+
+- A second start on a live target is refused with the same busy error.
+- A failed job still blocks a second job; resume refreshes the session
+  on the lease.
+- succeeded, stopped and aborted release the target.
+- Two offline takes merge cleanly, the earlier take wins, and the loser
+  is marked conflicted rather than deleted.
+- An `unsynced` mark survives the same cases as today.
+
+### Probes as observed state
+
+A target's `probe`, `probe_every` and `version_match` stay stored target
+configuration. A probe result is not stored in the target node. It is
+observed state: value, time, source and bounded history. The raw output
+stays machine-local, as today. The probe record never enters the plans
+repo.
+
+The observed declaration needs one refinement: `probe_every` is a field
+on the target, not one pack-wide duration. The observed construct must
+let `max_age` read a duration field of the node, or the ops surface must
+derive probe freshness itself. The design prefers the pack construct:
+`max_age_field: probe_every`. Then freshness stays kernel-derived.
+
+A successful probe writes two facts when the target names an App: the
+probe result on the target node, and the observed `version` on the
+machine-to-App `installed_on` edge. The write keeps the writer machine
+in the observed path. Reach probes are observed values on env reach
+edges. `not_expected` and `not_probed` run no command.
+
+Parity proof:
+
+- `te ops probe` stores the same ok, timeout, exit code, version and
+  output tail fields, with `by` and machine provenance.
+- `te ops watch` chooses the same due targets from `probe_every`, skips
+  the same unreachable targets and never runs inside the daemon.
+- Probe history keeps the bounded series needed for uptime, state flips
+  and version changes.
+- The running-now view gives the same deployed, drift, unknown,
+  no_target and not_reachable states for the fixture matrix.
+- A probe writes the same installed-version observation on the matching
+  `installed_on` edge, and no observation for a target without an App.
+
+### Timeouts as Clock gates
+
+A running step gets a `timeout_at` date when it starts: the Clock time
+plus the step's timeout duration. The ops pack declares that date field
+with a zero-offset `timed_out` flag. A timeout is therefore a Clock
+gate, not a hidden timer comparison.
+
+The executor still kills a live command at the same timeout. That is
+runner mechanics. The Clock gate is the consistency rule: when the time
+passes and no result landed, a daemon auto transition may fail the step
+and the job. That automatic move depends on TE-0456. A late result after
+the timeout refusal is out of order and is refused.
+
+Probe timeouts are configuration durations read by the probe runner.
+`probe_every` is the max-age input for scheduling. Lease expiry uses the
+lease construct's `expires` field when a target declares one. Current
+ops locks have no TTL, so expiry stays undeclared in the first move.
+
+Parity proof:
+
+- A FakeClock test shows no timeout flag before `timeout_at` and the
+  flag after it, with no stored freshness value.
+- A command killed at its timeout posts the same exit result and output
+  note as today.
+- A crashed runner leaves a step that the daemon auto transition fails
+  after the same deadline; a late post is refused.
+- Lease expiry tests keep the existing no-TTL behaviour when no expiry
+  field is declared.
+
+
+### Secrets, logs, notes and machine ledgers as records
+
+`secret_env` stays a list of names. A value never enters a node, a record
+or the plans repo. The runner reads the secret on the machine that runs
+the step. Before it posts output, it replaces each secret value with its
+masked form. The same rule covers machine access: `ssh` fields hold key
+references, never key text.
+
+A step node keeps only the bounded output tail and its sha256. The full
+output stays a machine-local log under `~/.teamengage/ops-logs/`. The
+`step_output`, `job_trans`, `probe`, `reach_probe` and `note` record
+streams stay declared in the ops pack. Machine activity ledger entries
+become `job_trans` records on the machine node. Human notes become
+`note` records on the machine or playbook node; the task proposal that
+applies a note stays ordinary teamengage work.
+
+Parity proof:
+
+- The secret-mask fixture replaces the same values in output and leaves
+  key text out of every synced file.
+- The output tail keeps the same 100-line bound and hash.
+- Full logs stay in the same machine-local directory.
+- A terminal job writes the same readable machine ledger line.
+- A human note opens the same apply-note task draft and marks the note
+  applied only after that work lands.
+
+### Env selection and reachability
+
+The manual env choice still wins. Without one, the wifi network name
+selects the matching env. With no match, no env applies. This selection
+is a small pure function over workspace config and observed network
+state. It is not daemon policy.
+
+Reach edges stay machine configuration. `ssh` means direct reach,
+`not_expected` means no probe, `not_probed` means no probe yet, and
+`via` names the path through another machine. Probe results become
+observed state on those edges. The runner uses the same selection before
+it runs a playbook or a probe. A target that is not reachable is a skip
+or a waiting state, never a hidden command run.
+
+Parity proof:
+
+- The env-selection fixture gives the same manual, wifi-match and none
+  outcomes.
+- A target behind `via` probes through the same machine path.
+- `not_expected` and `not_probed` run no command.
+- An unreachable target gives the same watch skip and the same
+  not_reachable running-now state.
+
+### Rollback and hooks
+
+Rollback is node creation from ordered relation data. The source job's
+passed steps are walked in reverse order. Each step with a rollback
+command becomes a pending command step. Each step without one is stored
+as skipped with the reason `no rollback command`. The rollback job
+freezes these specs, links to the source through `rollback_of`, and the
+source names it through `rollback_job`.
+
+The rollback job names the same playbook through its own `instance_of`
+edge. It uses the current playbook hash, as today. It never sets a
+deployed version. The target lease moves only when the source still
+holds it; a live lease of another job refuses the rollback start.
+
+Parity proof:
+
+- The rollback step order is exactly the reverse of the source's passed
+  steps.
+- Missing rollback commands become skipped steps in the same positions.
+- A second rollback of the same source is refused.
+- The lease transfer and busy cases match the current lock matrix.
+- A rollback job never writes `version`, even when a command prints one.
+
+### Runner, API, CLI, agent tools and the ops floor
+
+The daemon still never runs playbook commands. The runner is the only
+executor. In the target design it is a pack-free process runner: it
+reads the cursor step, runs its declared command, observes the Clock
+deadline, masks declared secret values and posts the result through the
+node transition API.
+
+The daemon API becomes a thin actor boundary. It resolves the actor,
+checks the pack transition and applies the returned effects. It no
+longer implements job order, skip policy or rollback construction. The
+CLI, agent tools and ops floor read node state, relations, observed
+values and record streams. Their visible words come from the ops pack,
+like the rest of the UI reads its own pack.
+
+Parity proof:
+
+- `te ops exec` keeps the same exit codes: 0 done, 1 failed, 2 waiting,
+  3 refused.
+- The REST route shapes and agent tool replies keep their current keys
+  for one release, even when their implementation reads nodes.
+- The ops floor shows the same jobs, waiting gates, machine cards,
+  running-now states and probe buttons.
+- The kernel guard passes with no entry for the migrated file in
+  `OPS_PENDING`.
+
+### Removal order
+
+1. Document nodes and validation: playbooks, targets, machines and envs.
+2. Job and step nodes, the work-node effects runner, condition gates and
+   leases.
+3. Runner execution, rollback, timeouts and records.
+4. Probes and running-now as observed state.
+5. API, CLI, agent tools and the ops floor, including the machine and
+   env commands.
+6. Delete the compatibility reader and the old runtime files only after
+   the full parity matrix is green on both stores.
+
+The draft build tasks under TE-0339 follow this order. Each task names
+the `OPS_PENDING` files it removes. No task deletes the old path before
+its parity proof is green.
+
 ## Where the records live
 
 | What | Path |

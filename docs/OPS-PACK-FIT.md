@@ -6,6 +6,23 @@ per ops rule: the rule, where it lives today (`src/core/ops/`), and the
 pack construct that holds it — or the `# GAP:` id the pack carries with
 the SE-0073 construct the kernel would need.
 
+
+## Gap status after K4, K-f, G1 and G3
+
+This table is the live gap list. The tables below keep the original rule-by-rule
+proof. State means the kernel construct, not the migration of the ops runtime.
+
+| Gap | State | Task and what is still open |
+|---|---|---|
+| `gap-ordered` | closed | TE-0293 added `ordered` relation data. |
+| `gap-instance-of` | closed | TE-0292 added `instance_of` and the pinned instance field. |
+| `gap-lease` | closed | TE-0295 added `lease` with `exclusive`, `held_by`, `expires` and `paths`. |
+| `gap-typed-refs` | closed | TE-0294 added edge objects and the `match` discriminator. |
+| `gap-observed` | closed | TE-0311 added observed node values, TE-0326 added observed instance fields, and TE-0399 added bounded series. The ops probe consumer is not migrated yet; that is K9 work, not a missing kernel construct. |
+| `gap-clock` | open — narrowed | TE-0310 added the Clock and TE-0398 made a date flag a legal `when` input. Open: ops needs a timeout deadline armed by a duration and a daemon transition that fires when the Clock passes it. TE-0456 is the auto-transition half; the K9 design names the ops half. |
+| `gap-conditions` | open — narrowed | TE-0309 added field-only conditions on the same node. TE-0385 added the Actor model, and TE-0396/TE-0397 added inherited data and kernel-written relation edges, but neither closes this gap. Open: a pack cannot yet gate on a field across a relation, on actor tier/capability, or on the writer machine. Gate steps, optional skips, start policy and same-machine mutation need that construct. |
+| `gap-per-type-fields` | open — narrowed | TE-0308 closed type membership and required fields. Open: one field name still has one global shape, so `kind`, `params`, `repos` and `started` cannot have different shapes per type. The migration can avoid most of this with type-specific field names, but the schema gap remains. |
+
 ## Node types
 
 | Ops rule | Source | Pack construct or gap |
@@ -69,28 +86,34 @@ the SE-0073 construct the kernel would need.
 |---|---|---|
 | steps run in declared order; the cursor admits results only at the front; rollback reverses | `job.ts` `cursor`, `guard()`, `startRollback()` | relation `has_steps` `ordered: true` — the `steps` list order is relation data, kept verbatim (never sorted, never deduped); forward is the execution order, reverse is the rollback |
 | a job pins its playbook's sha256 (`OPS_PLAYBOOK_CHANGED` on drift); a rollback job freezes `step_specs` | `job.ts` `playbook_sha256`, `step_specs`, `guard()` | relation `instance_of` — `instance_of: true` plus the `sha256` instance field's `pin: sha256`: the `playbook` field stores an edge object `{to, sha256}`, the pin copied off the playbook at edge write and never rewritten; drift is the pin vs the playbook's current sha256. The `step_specs` freeze is node data, not edge data |
-| probes print observed state: read-only, timestamped, machine-local, never synced; `probe_every` is the max age; the running-now view derives deployed/drift/unknown/not_reachable | `probe.ts` `ProbeResult`, `dueProbes`, `deployed.ts` | fields `probe`/`probe_every` declared — **gap-observed**: the kernel needs SE-0073 observed state (a probe result with a time and a max age), not stored fields |
-| step `timeout`, probe `PROBE_TIMEOUT_MS`, `probe_every` scheduling, lock `ts` — time gates the work | `playbook.ts` `timeout`, `probe.ts`, `lock.ts` `ts` | **gap-clock**: the kernel needs the SE-0073 clock — time as a gate input |
-| gate steps are human-only; skip needs `optional`; agent start needs `start`/`min_tier`; mutations need the job's own writer machine | `opsapi.ts` `stepRefusal`/`startPolicy`, `job.ts` `checkOwn`, `skipStep` | `approve by: human` covers the one unconditional case — **gap-conditions**: the kernel needs named conditions a pack can declare on node fields (SE-0073 Markov gate inputs) |
-| `job.status` and `step.status` share the name with different enums; `kind`, `params`, `repos`, `started` differ per type | `job.ts` `Job`/`JobStepRecord`, `playbook.ts`, `machine.ts` | fields declared once as the union — **gap-per-type-fields**: SE-0073 gives each node type its own typed field set |
+| probes print observed state: read-only, timestamped, machine-local, never synced; `probe_every` is the max age; the running-now view derives deployed/drift/unknown/not_reachable | `probe.ts` `ProbeResult`, `dueProbes`, `deployed.ts` | fields `probe`/`probe_every` declared — **gap-observed — closed as a kernel construct**: TE-0311, TE-0326 and TE-0399 give observed state with time, max age and bounded series; the probe consumer moves in K9 |
+| step `timeout`, probe `PROBE_TIMEOUT_MS`, `probe_every` scheduling, lock `ts` — time gates the work | `playbook.ts` `timeout`, `probe.ts`, `lock.ts` `ts` | **gap-clock — open, narrowed**: TE-0310 and TE-0398 give the Clock and date flags; timeout deadlines and their daemon transition stay open |
+| gate steps are human-only; skip needs `optional`; agent start needs `start`/`min_tier`; mutations need the job's own writer machine | `opsapi.ts` `stepRefusal`/`startPolicy`, `job.ts` `checkOwn`, `skipStep` | `approve by: human` covers the one unconditional case — **gap-conditions — open, narrowed**: TE-0309 covers the node's own fields; gates across a relation, actor data and writer machine stay open |
+| `job.status` and `step.status` share the name with different enums; `kind`, `params`, `repos`, `started` differ per type | `job.ts` `Job`/`JobStepRecord`, `playbook.ts`, `machine.ts` | fields declared once as the union — **gap-per-type-fields — open, narrowed**: TE-0308 gives type membership and required fields; different shapes for one field name stay open |
 | job files write per machine (`ops/jobs/<machine>/`), merged by timestamp | `job.ts` `JobStore` | records `event`/`step_output`/`job_trans`; per-machine single-writer folders are the storage contract, outside the pack schema — noted, not a gap |
 | ssh fields hold references, never secrets; `.machine.local` overrides merge per runner | `machine.ts` `SSH_KEYS`, `deepMerge` | field `ssh` declared `object` with a comment — a validate-time content rule, not a schema construct — noted, not a gap |
 | records: ops events, step output, machine trans ledger, probe stores, notes | `job.ts` `emit`, `trans.ts`, `probe.ts`, `opsapi.ts` `opsAddNote` | `records:` block (`event`, `step_output`, `job_trans`, `probe`, `reach_probe`, `note`) |
 
 ## Verdict
 
-Verdict: the ops model does not fit the pack form with no special code —
-8 gaps in 4 kinds:
+Verdict: five of the eight original gaps are closed. The relation gaps
+(`gap-ordered`, `gap-instance-of`, `gap-lease`, `gap-typed-refs`) are
+closed by TE-0292, TE-0293, TE-0294 and TE-0295. `gap-observed` is
+closed as a kernel construct by TE-0311, TE-0326 and TE-0399.
 
-- **relation properties (3):** `gap-ordered` (ordered), `gap-instance-of`
-  (instance_of with a fixed version), `gap-lease` (lease: exclusive,
-  expires, paths)
-- **node state kinds (1):** `gap-observed` (observed state with a time
-  and a max age)
-- **gate inputs (2):** `gap-clock` (the clock), `gap-conditions`
-  (pack-declared conditions on node fields)
-- **field model (2):** `gap-typed-refs` (kind-tagged refs inside object
-  lists), `gap-per-type-fields` (typed field sets per node type)
+Three gaps stay open in a narrower form:
+
+- `gap-clock` — the Clock and date flags exist; timeout deadlines and
+  their automatic transition do not.
+- `gap-conditions` — same-node field conditions exist; cross-relation,
+  actor-data and writer-machine gates do not.
+- `gap-per-type-fields` — type field membership exists; different shapes
+  for one field name do not.
+
+So the ops model now fits the pack form for storage, relations and
+observed state. The remaining move is not a schema proof. It is the K9
+migration: generic work-node execution, condition gates and clock gates,
+then deletion of the parallel ops runtime.
 
 ## C4 design map (TE-0283)
 

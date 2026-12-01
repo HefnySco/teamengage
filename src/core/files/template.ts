@@ -277,7 +277,7 @@ The five rules you must never break:
 5. Never widen a task's Touches or acceptance — ask, or propose instead.
 
 Call rules <topic> for the detail — rules, authoring, writing, session,
-ops, mail, reviewing, examples, tiers, roles, autonomy, layers. The full
+ops, mail, reviewing, examples, general, tiers, roles, autonomy, layers. The full
 text: curl ${base}/agent?role=coder
 `;
 }
