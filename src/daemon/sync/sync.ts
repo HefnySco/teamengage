@@ -1,4 +1,5 @@
 import { dirname, join, relative } from "node:path";
+import { readdir, readFile } from "node:fs/promises";
 import YAML from "yaml";
 import { writeFileAtomic } from "../store/atomic.js";
 import {
@@ -546,6 +547,66 @@ export async function reconcile(
 
 // ---- human-triggered sync of the plans (task folder) repo -----------------
 
+const CONFLICT_MARKER_RE = /^(<{7}|={7}|>{7})( |$)/m;
+
+/**
+ * Item records under `<plansDir>/items/` that a merge left unreadable
+ * (TE-0461): a failed stash pop leaves `<<<<<<<`/`>>>>>>>` markers, and
+ * `merge=union` keeps both sides' frontmatter lines — duplicate keys the
+ * YAML parser rejects. Detected here, not by the item schema: anything the
+ * parser cannot read counts, whatever field went wrong.
+ */
+async function corruptItemFiles(plansDir: string): Promise<string[]> {
+  const files: string[] = [];
+  const stack = [join(plansDir, "items")];
+  while (stack.length) {
+    const d = stack.pop()!;
+    const entries = await readdir(d, { withFileTypes: true }).catch(() => []);
+    for (const e of entries) {
+      const p = join(d, e.name);
+      if (e.isDirectory()) stack.push(p);
+      else if (e.name.endsWith(".md")) files.push(p);
+    }
+  }
+  const bad: string[] = [];
+  for (const p of files) {
+    const text = await readFile(p, "utf8").catch(() => "");
+    if (!text) continue;
+    if (CONFLICT_MARKER_RE.test(text)) {
+      bad.push(p);
+      continue;
+    }
+    const m = /^---\r?\n/.exec(text);
+    if (!m) continue;
+    const rest = text.slice(m[0].length);
+    const end = /^---[ \t]*\r?\n/m.exec(rest) ?? /^---[ \t]*$/m.exec(rest);
+    if (!end) continue;
+    try {
+      YAML.parse(rest.slice(0, end.index));
+    } catch {
+      bad.push(p);
+    }
+  }
+  return bad;
+}
+
+/**
+ * TE-0461 — upstream wins for item records. A re-applied local edit (stash
+ * pop, rebase autostash) that lands on a newer pulled record must not leave
+ * a corrupt file: the committed copy is clean and the store regenerates
+ * items, so restore it and name the files — the stale edit is dropped
+ * loudly, never silently unioned.
+ */
+async function restoreCorruptItems(wsr: WorkspaceRuntime, repo: string): Promise<string[]> {
+  const restored: string[] = [];
+  for (const p of await corruptItemFiles(wsr.ws.plansDir)) {
+    const rel = relative(repo, p);
+    await git(repo, ["checkout", "HEAD", "--", rel]).catch(() => {});
+    restored.push(rel);
+  }
+  return restored;
+}
+
 export interface PlansRemote {
   name: string;
   fetchUrl: string;
@@ -708,10 +769,22 @@ async function pullIn(
         .then((o) => o.trim().split("\n").filter(Boolean))
         .catch(() => [] as string[]);
       await git(before.repo, ["rebase", "--abort"]).catch(() => {});
+      // an autostash pop that fails after the rebase finished leaves markers
+      // in the tree; --abort does not reach them — restore the pulled copies
+      const restored = await restoreCorruptItems(wsr, before.repo);
       throw new ClaimRefusedError(
         `diverged from ${r.name}: ${r.ahead} local and ${r.behind} remote commit(s) — auto-rebase hit a real conflict` +
           (unmerged.length ? ` in ${unmerged.join(", ")}` : "") +
-          `; resolve in a terminal (git pull --rebase ${r.name} ${before.branch} in ${before.repo}): ${gitErrorSummary(e)}`,
+          `; resolve in a terminal (git pull --rebase ${r.name} ${before.branch} in ${before.repo}): ${gitErrorSummary(e)}` +
+          (restored.length ? `; corrupt item record(s) restored to the pulled copy: ${restored.join(", ")}` : ""),
+      );
+    }
+    // the rebase's autostash pop can union-merge stale local edits over the
+    // newer pulled item records — restore and report, never keep both sides
+    const restored = await restoreCorruptItems(wsr, before.repo);
+    if (restored.length) {
+      throw new ClaimRefusedError(
+        `rebased onto ${r.name} (${r.behind} remote commit(s)), but re-applied local edits corrupt ${restored.length} item record(s) — restored to the pulled copy, the stale local edit was dropped: ${restored.join(", ")}`,
       );
     }
     await wsr.store.reindex();
@@ -734,11 +807,24 @@ async function pullIn(
     );
   }
   if (stashed) {
+    let popFailed = false;
     try {
       await git(before.repo, ["stash", "pop"]);
     } catch {
+      popFailed = true;
+    }
+    // a clean pop can still be corrupt: merge=union keeps both frontmatter
+    // lines. A failed pop leaves markers. Either way the pulled copy wins.
+    const restored = await restoreCorruptItems(wsr, before.repo);
+    if (popFailed || restored.length) {
       throw new ClaimRefusedError(
-        `pulled ${r.behind} commit(s) from ${r.name}, but unstash hit conflicts — resolve in a terminal (git status); the stash is kept (git stash list)`,
+        `pulled ${r.behind} commit(s) from ${r.name}, but ` +
+          (restored.length
+            ? `re-applied local edits corrupt ${restored.length} item record(s) — restored to the pulled copy: ${restored.join(", ")}`
+            : "") +
+          (popFailed
+            ? `${restored.length ? "; " : ""}unstash hit conflicts — resolve in a terminal (git status); the stash is kept (git stash list)`
+            : "; the stale local edit was dropped"),
       );
     }
   }
@@ -766,6 +852,14 @@ export async function pullPlans(
 /** Commit every change inside the task folder (nothing outside it); returns how many. */
 async function commitTaskFolder(wsr: WorkspaceRuntime, st: PlansGitStatus, message: string): Promise<number> {
   if (!st.changes.length) return 0;
+  // TE-0461: never sweep a corrupt item record into a commit — a merge that
+  // left markers or duplicated frontmatter keys must be resolved, not pushed
+  const corrupt = (await corruptItemFiles(wsr.ws.plansDir)).map((p) => relative(st.repo, p));
+  if (corrupt.length) {
+    throw new ClaimRefusedError(
+      `task folder holds corrupt item record(s) — resolve them first (git conflict markers or duplicate frontmatter keys): ${corrupt.join(", ")}`,
+    );
+  }
   await git(st.repo, ["add", "-A", "--", st.scope]);
   // pathspec: never sweep in staged changes from outside the task folder
   const d = new Date();

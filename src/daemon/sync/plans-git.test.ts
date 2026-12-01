@@ -3,10 +3,11 @@ import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
+import YAML from "yaml";
 import { PlansStore } from "../store/store.js";
 import { resolveWorkspace } from "../../core/config/config.js";
 import type { WorkspaceRuntime } from "../server/context.js";
-import { plansGitStatus, pullPlans, commitAndPushPlans, syncNow } from "./sync.js";
+import { plansGitStatus, pullPlans, commitPlans, commitAndPushPlans, syncNow } from "./sync.js";
 
 /**
  * Human-pressed Pull / Commit & Push of the task folder: two clones of one
@@ -202,6 +203,56 @@ describe("stash → pull → unstash and sync now", () => {
     expect(r.pushed).toBe(true);
     expect(g(home, "--git-dir", join(home, "remote.git"), "log", "-1", "--format=%s", "main")).toBe("Tasks: seven + local tail");
     expect(r.status.changes).toEqual([]);
+  });
+
+  it("a stale local edit re-applied over a newer pulled item record cannot corrupt it (TE-0461)", async () => {
+    // an item record both machines share (v4)
+    const itemRel = join("Tasks", ".teamengage", "items", "TK", "TK-0001.md");
+    const v4 = "---\nid: TK-0001\ntype: task\ntitle: one\nstatus: ready\nversion: 4\nupdated: 2026-01-01T00:00:00Z\n---\n## Log\n- created\n";
+    mkdirSync(join(b, "Tasks", ".teamengage", "items", "TK"), { recursive: true });
+    writeFileSync(join(b, itemRel), v4);
+    await commitAndPushPlans(wsB, "Tasks: item v4");
+    // c pulls, writes the newer record (v5), pushes
+    g(c, "pull", "-q", "origin", "main");
+    writeFileSync(
+      join(c, itemRel),
+      "---\nid: TK-0001\ntype: task\ntitle: one\nstatus: done\nversion: 5\nupdated: 2026-01-02T00:00:00Z\n---\n## Log\n- created\n- finished\n",
+    );
+    g(c, "add", itemRel);
+    g(c, "commit", "-qm", "item v5");
+    g(c, "push", "-q", "origin", "main");
+    // laptop: a stale uncommitted edit touches the same frontmatter lines —
+    // merge=union would keep both sides and duplicate the keys
+    writeFileSync(
+      join(b, itemRel),
+      "---\nid: TK-0001\ntype: task\ntitle: one\nstatus: in_progress\nversion: 4\nupdated: 2026-01-01T06:00:00Z\n---\n## Log\n- created\n",
+    );
+    await expect(pullPlans(wsB, undefined, { stash: true })).rejects.toThrow(
+      /corrupt 1 item record\(s\).*items\/TK\/TK-0001\.md/,
+    );
+    // the pulled copy is on disk: parses, single keys, no markers
+    const text = readFileSync(join(b, itemRel), "utf8");
+    expect(text).not.toContain("<<<<<<<");
+    const fm = /^---\n([\s\S]*?)\n---\n/.exec(text)![1];
+    const meta = YAML.parse(fm) as { version: number; status: string };
+    expect(meta.version).toBe(5);
+    expect(meta.status).toBe("done");
+    expect((fm.match(/^version:/gm) ?? []).length).toBe(1);
+    expect(g(b, "status", "--porcelain", "--", itemRel)).toBe("");
+  });
+
+  it("commit refuses to sweep a corrupt item record (TE-0461)", async () => {
+    const itemRel = join("Tasks", ".teamengage", "items", "TK", "TK-0001.md");
+    writeFileSync(
+      join(b, itemRel),
+      "---\nid: TK-0001\n<<<<<<< Updated upstream\nversion: 5\n=======\nversion: 4\n>>>>>>> Stashed changes\n---\n",
+    );
+    writeFileSync(join(b, "Tasks", "TASK-08-w.md"), "# wip\n");
+    await expect(commitPlans(wsB, "Tasks: wip")).rejects.toThrow(/corrupt item record/);
+    // nothing was committed; the corrupt file stays for the human to resolve
+    expect(g(b, "log", "-1", "--format=%s")).not.toBe("Tasks: wip");
+    g(b, "checkout", "HEAD", "--", itemRel);
+    rmSync(join(b, "Tasks", "TASK-08-w.md"));
   });
 });
 
