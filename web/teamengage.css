@@ -1574,10 +1574,11 @@ a.met-num { cursor: pointer; text-decoration: underline dotted; text-underline-o
 }
 .of-seat.of-gone .of-verdict, .of-seat.of-vanish .of-verdict { display: none; }
 
-/* desk card under the projection */
+/* desk card under the projection — TE-0464: it sits a few pixels below
+   the stage so the projector disc ring shows whole instead of behind it */
 .of-deskcard {
   width: 100%;
-  margin-top: -6px;
+  margin-top: 4px;
   border: 1px solid var(--of-line);
   border-radius: 12px;
   padding: 8px 9px 7px;
@@ -1632,6 +1633,11 @@ a.met-num { cursor: pointer; text-decoration: underline dotted; text-underline-o
    popover; .on marks it while the popover is open */
 button.of-more { border: 0; background: none; cursor: pointer; }
 button.of-more:hover, button.of-more:focus-visible, button.of-more.on { color: var(--bs-body-color); text-decoration: underline; }
+/* TE-0464 — a chip fills its tray row: an agent's one held task reads as
+   wide as the desk instead of a small tag in an empty tray. Two or three
+   chips share a row in equal widths; a fan tray (past three) keeps its
+   overlap look, so the grow never applies there */
+.of-tray:not(.of-fan) .of-docwrap { flex: 1 1 0; min-width: 58px; }
 
 /* task card — the left stripe and the tint come from the --te-st-* status
    token that its m-<mode> class picks */

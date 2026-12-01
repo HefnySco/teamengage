@@ -316,6 +316,21 @@ describe("mood styles compose with presence (TE-0240)", () => {
   });
 });
 
+describe("seat card layout (TE-0464)", () => {
+  it("the desk card never overlaps the projector disc", () => {
+    const css = readFileSync(join(here, "../web/teamengage.css"), "utf8");
+    const card = /\.of-deskcard\s*\{[^}]*\}/.exec(css)?.[0] ?? "";
+    expect(card).not.toMatch(/margin-top:\s*-\d/);
+  });
+
+  it("tray chips grow to fill the tray width — fan trays keep the overlap", () => {
+    const css = readFileSync(join(here, "../web/teamengage.css"), "utf8");
+    expect(css).toMatch(/\.of-tray:not\(\.of-fan\) \.of-docwrap\s*\{[^}]*flex:\s*1/);
+    // the fan overlap margins still apply inside fan trays only
+    expect(css).toMatch(/\.of-tray\.of-fan \.of-doc\s*\{\s*margin-left:\s*-\d/);
+  });
+});
+
 describe("seatReviewing (TE-0241)", () => {
   it("is true only for a reviewer seat holding a review-mode card", () => {
     expect(seatReviewing("reviewer", [{ id: "GL-1", mode: "review" }])).toBe(true);
