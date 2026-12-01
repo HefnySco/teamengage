@@ -1116,9 +1116,16 @@ const DocTray = ({ loc, docs, cap = 0, act, onAct, onLog, onStop, onQueue, onMor
 };
 
 // one workstation: hologram on a projector disc over a desk card with the
-// agent name, machine, model tag, its task tray and a status line
-const Seat = ({ e, docs, questionIds, tiers, verdict, onLog, onStop }) => {
+// agent name, machine, model tag, its task tray and a status line.
+// TE-0466 — a live seat that holds at least one task card carries an
+// envelope nub on the desk card's bottom-right corner; it opens a popover
+// with the session's pending mail and one compact TellBox per held card
+// (mail routes to the item's claim holder, so the held cards — s.holding —
+// are the tellable ones; a review-mode card belongs to the coder's parked
+// claim and is not one)
+const Seat = ({ e, docs, questionIds, tiers, verdict, onLog, onStop, onTold }) => {
   const { s, gone } = e;
+  const [tellOpen, setTellOpen] = useState(false);
   // planner and ops sessions sit in the developers room but wear their own
   // accent (of-role-* on the seat swaps --ac); kind resolves role → label →
   // agent in ops-floor.js (TE-0233)
@@ -1141,6 +1148,13 @@ const Seat = ({ e, docs, questionIds, tiers, verdict, onLog, onStop }) => {
       : quiet
         ? `quiet ${ago(s.last_seen)}`
         : `at desk · ${ago(s.last_seen)}`;
+  const heldIds = new Set(s.holding ?? []);
+  const tellDocs = docs.filter((d) => heldIds.has(d.id));
+  const canTell = !gone && !e.fading && tellDocs.length > 0;
+  const tell = (iid) => async (text) => {
+    await post(`/api/items/${iid}/tell`, { text }).catch((err) => toast(err.message));
+    onTold?.();
+  };
   return html`<div
     class=${"of-seat of-role-" + kind + (mood ? " of-mood-" + mood : "") + (e.fading ? " of-vanish" : gone ? " of-gone" : quiet ? " of-quiet" : "")}
     title=${`${s.agent}@${s.machine}${s.role ? " · " + s.role : ""}${s.tier ? " · " + s.tier : ""}${s.model ? " · " + s.model : ""}${s.label ? " · " + s.label : ""}`}
@@ -1160,6 +1174,40 @@ const Seat = ({ e, docs, questionIds, tiers, verdict, onLog, onStop }) => {
         onStop=${onStop}
       />
       <div class="of-meta"><i class="of-st"></i>${s.role || kind} · ${meta}</div>
+      ${canTell &&
+      html`<button
+        class=${"of-tell" + (tellOpen ? " on" : "")}
+        title="tell — send a message to this agent"
+        onClick=${(ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          setTellOpen(!tellOpen);
+        }}
+        >✉</button
+      >`}
+      ${tellOpen &&
+      html`<div class="of-pop of-tellpop">
+        <div class="of-phead">
+          <b>tell ${s.agent}</b>
+          <span class="of-kd">the agent reads it with GET /agent/mail</span>
+          <button class="of-popx" title="close" onClick=${() => setTellOpen(false)}>×</button>
+        </div>
+        ${(s.mail_items ?? []).map(
+          (m) => html`<div key=${m.id} class="small d-flex gap-2 align-items-baseline flex-wrap mt-1">
+            <span class="id">${m.id}</span>
+            <a class="item id" href=${"#/item/" + m.item} target="_blank" rel="noopener">${m.item}</a>
+            <span class="badge text-bg-${m.state === "delivered" ? "info" : "secondary"}">${m.state}</span>
+            ${m.priority === "urgent" && html`<span class="badge text-bg-danger">urgent</span>`}
+            <span>${m.text}</span>
+          </div>`,
+        )}
+        ${tellDocs.map(
+          (d) => html`<div key=${d.id} class="d-flex gap-2 align-items-baseline mt-1">
+            <a class="item id" href=${"#/item/" + d.id} target="_blank" rel="noopener">${d.id}</a>
+            <${TellBox} id=${d.id} compact messages=${[]} onTell=${tell(d.id)} />
+          </div>`,
+        )}
+      </div>`}
     </div>
   </div>`;
 };
@@ -1188,7 +1236,7 @@ const FloorLog = ({ lines }) => html`<div class="of-log">
 
 // one room of the floor: header with live/left counts over the desk grid and
 // the floor log pinned to the bottom
-const FloorRoom = ({ room, entries, seats, questionIds, tiers, logs, verdicts, onLog, onStop }) => {
+const FloorRoom = ({ room, entries, seats, questionIds, tiers, logs, verdicts, onLog, onStop, onTold }) => {
   const live = entries.filter((e) => !e.gone).length;
   // per-role counts of who is at desk — shown only once a planner or an ops
   // session sits in, so a plain coder room keeps the short count (TE-0233)
@@ -1226,6 +1274,7 @@ const FloorRoom = ({ room, entries, seats, questionIds, tiers, logs, verdicts, o
             verdict=${verdicts?.get(e.s.id)}
             onLog=${onLog}
             onStop=${onStop}
+            onTold=${onTold}
           />`,
       )}
     </div>
@@ -1634,6 +1683,7 @@ const OpsFloor = ({ sessions, dispatch, inbox, tiers, onDispatch, onDone, onStop
           logs=${roomLines("dev")}
           onLog=${setLogId}
           onStop=${onStop}
+          onTold=${onDone}
         />
         <div class="of-center">
           ${dsp &&
@@ -1655,6 +1705,7 @@ const OpsFloor = ({ sessions, dispatch, inbox, tiers, onDispatch, onDone, onStop
           verdicts=${verdicts}
           onLog=${setLogId}
           onStop=${onStop}
+          onTold=${onDone}
         />
       </div>
       <div class="of-ticker">
@@ -2544,6 +2595,7 @@ const Inbox = ({ onOpen }) => {
     drop_flags: (x) => byId[x.id] ?? { id: x.id },
     promotions: (x) => byId[x.id] ?? { id: x.id },
     pending_lessons: (x) => ({ id: `#${x.domain}`, title: x.text }),
+    lesson_promotions: (x) => ({ id: x.ref, title: x.text }),
     decisions: (x) => byId[x.item] ?? { id: x.item },
     claims: (c) => byId[c.item] ?? { id: c.item },
     trust: (x) => ({ id: "trust", title: x.text }),
@@ -2574,6 +2626,8 @@ const Inbox = ({ onOpen }) => {
     digest_stuck: sortRows("digest_stuck", digestStuck.filter((x) => hit(x.id, x.title, x.what, x.why))),
     digest_waits: sortRows("digest_waits", digestWaits.filter((x) => hit(x.id, x.title, x.what, x.why))),
     pending_lessons: sortRows("pending_lessons", (data.pending_lessons ?? []).filter((x) => hit(x.domain, x.text, x.by, x.source))),
+    // TE-0430: a repeated lesson's promote suggestion — the ref, text and sources are searchable
+    lesson_promotions: sortRows("lesson_promotions", (data.lesson_promotions ?? []).filter((x) => hit(x.ref, x.text, x.domain, ...(x.sources ?? [])))),
     // TE-0369: trust cards — the suggestion's plain text and rule text are searchable
     trust: sortRows(
       "trust",
@@ -2583,7 +2637,7 @@ const Inbox = ({ onOpen }) => {
       ].filter((x) => hit(x.advice?.action ?? "", x.text, x.rule_text)),
     ),
   };
-  const total = data.questions.length + data.drafts.length + data.reviews.length + (data.drop_flags?.length ?? 0) + data.claims.length + data.findings.length + (data.peer_questions?.length ?? 0) + (data.promotions?.length ?? 0) + (data.pending_lessons?.length ?? 0) + (data.decisions?.length ?? 0) + (data.trust_suggestions?.length ?? 0) + (data.trust_rule_checks?.length ?? 0);
+  const total = data.questions.length + data.drafts.length + data.reviews.length + (data.drop_flags?.length ?? 0) + data.claims.length + data.findings.length + (data.peer_questions?.length ?? 0) + (data.promotions?.length ?? 0) + (data.pending_lessons?.length ?? 0) + (data.lesson_promotions?.length ?? 0) + (data.decisions?.length ?? 0) + (data.trust_suggestions?.length ?? 0) + (data.trust_rule_checks?.length ?? 0);
   // TE-0370: the top line's three counts — decisions that wait (the inbox's
   // decision cards; the plain lists on an older daemon), advice groups
   // ready, and top-level plans with work in flight
@@ -2850,6 +2904,33 @@ const Inbox = ({ onOpen }) => {
                   reload();
                 }
               }}>reject</button>
+            </span>
+          </div>`,
+        ),
+      ).concat(
+        // TE-0430: a lesson repeated enough to suggest a guideline — the OK
+        // writes guidelines/<slug>.guideline.md in state proposed
+        (view.lesson_promotions ?? []).map((x) =>
+          html`<div class="triage-li" key=${"lesson-promote-" + x.ref}>
+            <span class="id-cell d-flex align-items-center gap-1"><span class="item id text-secondary">${x.ref}</span></span>
+            <${InboxStatus} s=${S.ready} />
+            <span class="t" title=${x.text}>${x.text.length > 120 ? `${x.text.slice(0, 120)}…` : x.text}
+              <span class="text-secondary"> · guideline — the same lesson appeared ${x.sightings} times${x.sources?.length ? ` on ${x.sources.join(", ")}` : ""}</span></span>
+            <${DomainTags} ds=${[x.domain]} />
+            <span class="ages"></span>
+            <span class="acts">
+              <button class="btn btn-sm py-0 btn-primary" title="write guidelines/<slug>.guideline.md in state proposed — you activate it as usual" onClick=${async () => {
+                if (!(await confirmDialog(`write a guideline from ${x.ref}?`, `"${x.text}" → a guideline doc in state proposed — you edit and activate it as usual.`, { ok: "write" }))) return;
+                const r = await post(`/api/lessons/promote`, { domain: x.domain, line: x.n, verdict: "approved" }).catch((e) => (toast(e.message), null));
+                if (r) toast(`guideline ${r.guideline} written — state proposed`, "success");
+                reload();
+              }}>write guideline</button>
+              <button class="btn btn-sm py-0 text-danger" title="dismiss — nothing is written and the suggestion does not return" onClick=${async () => {
+                if (await confirmDialog(`dismiss the guideline suggestion for ${x.ref}?`, `"${x.text}" — nothing is written; the suggestion does not return.`, { ok: "dismiss", danger: true })) {
+                  await post(`/api/lessons/promote`, { domain: x.domain, line: x.n, verdict: "rejected" }).catch((e) => toast(e.message));
+                  reload();
+                }
+              }}>dismiss</button>
             </span>
           </div>`,
         ),

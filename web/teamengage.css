@@ -1763,6 +1763,30 @@ button.of-more:hover, button.of-more:focus-visible, button.of-more.on { color: v
 }
 .of-docwrap:hover .of-stop { opacity: 1; }
 
+/* TE-0466 — the seat's tell nub mirrors the card-corner controls
+   (.of-act/.of-stop): an envelope on the desk card's bottom-right corner,
+   dim at rest so the icon is discoverable, full on hover/focus/open */
+.of-tell {
+  position: absolute;
+  bottom: -7px;
+  right: -6px;
+  z-index: 3;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--of-line);
+  background: var(--of-docbg);
+  color: var(--of-dim);
+  font-size: 9px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0.55;
+  transition: opacity 0.12s;
+}
+.of-seat:hover .of-tell, .of-seat:focus-within .of-tell, .of-tell.on { opacity: 1; }
+.of-tell:hover, .of-tell.on { color: var(--bs-info); border-color: var(--bs-info); }
+
 /* TE-0232 — queue levers on a front-desk card: exclude/block on unblocked
    items, unblock + reset on blocked ones; a dim strip tucked under the
    card's bottom edge until hover or keyboard focus */
