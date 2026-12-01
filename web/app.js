@@ -6129,6 +6129,7 @@ const Ops = () => {
   if (sub === "machines") return html`<${OpsMachines} envId=${seg[2] ? decodeURIComponent(seg[2]) : ""} />`;
   if (sub === "playbooks") return html`<${OpsPlaybooks} />`;
   if (sub === OT.playbook) return html`<${OpsPlaybook} name=${decodeURIComponent(seg[2] ?? "")} />`;
+  if (sub === "apps") return seg[2] ? html`<${OpsApp} name=${decodeURIComponent(seg[2])} />` : html`<${OpsApps} />`;
   return sub ? html`<${OpsJob} id=${sub} />` : html`<${OpsMatrix} />`;
 };
 
@@ -6140,6 +6141,7 @@ const OpsTabs = ({ view, refresh, query, onQuery, placeholder }) => {
     ["jobs", "#/ops/jobs", "jobs"],
     ["playbooks", "#/ops/playbooks", "playbooks"],
     ["machines", "#/ops/machines", "machines"],
+    ["apps", "#/ops/apps", "apps"],
   ];
   return html`
     <div class="d-flex align-items-center gap-3 mb-3 flex-wrap">
@@ -6314,6 +6316,7 @@ const OPS_NAV_ICON = {
   jobs: () => sicon(html`<path d="M5.2 4h8.4M5.2 8h8.4M5.2 12h8.4M2.4 4h.4M2.4 8h.4M2.4 12h.4"/>`),
   playbooks: () => sicon(html`<path d="M3 3.2c1.8-.8 3.4-.6 5 .5 1.6-1.1 3.2-1.3 5-.5v9.6c-1.8-.8-3.4-.6-5 .5-1.6-1.1-3.2-1.3-5-.5z"/><path d="M8 3.7v9.6"/>`),
   machines: () => sicon(MKIND_ICON.server()),
+  apps: () => sicon(html`<path d="M8 2.2 13.6 5v6L8 13.8 2.4 11V5z"/><path d="M2.4 5 8 7.8 13.6 5M8 7.8v6"/>`),
 };
 
 // GL-0297: the human's notes on a machine or a playbook — each note keeps
@@ -7013,6 +7016,109 @@ const OpsPlaybook = ({ name }) => {
           ${s.rollback ? html`<div class="small text-secondary mt-1">rollback:</div><pre class="small mb-0 p-2 bg-body-tertiary rounded">${s.rollback}</pre>` : ""}
           ${s.instruction ? html`<div class="small text-secondary mt-1">${s.instruction}</div>` : ""}
         </div>`)}
+    </div>
+  `;
+};
+
+const OPS_APP_STATE_BADGE = { deployed: "text-bg-success", drift: "text-bg-warning", unknown: "text-bg-secondary", no_target: "text-bg-secondary", not_reachable: "text-bg-secondary" };
+
+const OpsApps = () => {
+  const { data: apps, err, reload } = useApi("/api/ops/apps");
+  const [q, setQ] = useState("");
+  if (err) return html`<p class="text-danger">${String(err)}</p>`;
+  if (!apps) return html`<p class="text-secondary">loading…</p>`;
+  const shown = apps.filter((a) => matchQuery(`${a.name} ${a.machines.map((m) => `${m.id} ${m.port ?? ""} ${m.env ?? ""}`).join(" ")} ${a.targets.map((t) => `${t.id} ${t.service ?? ""} ${t.env ?? ""}`).join(" ")} ${a.doc?.file ?? ""}`, q));
+  return html`
+    <${OpsTabs} view="apps" refresh=${reload} query=${q} onQuery=${setQ} placeholder="filter apps / machines / targets…" />
+    ${!shown.length && (q
+      ? html`<p class="text-secondary">no app matches “${q}”</p>`
+      : html`<p class="text-secondary">no apps — declare <code>apps:</code> on a machine file or name <code>app:</code> on a target</p>`)}
+    <div class="ops-apps">
+      ${shown.map((a) => html`
+        <a class="ops-app-card" key=${a.name} href=${`#/ops/apps/${encodeURIComponent(a.name)}`}>
+          <div class="d-flex align-items-center gap-2 flex-wrap">
+            <b class="id">${a.name}</b>
+            ${!a.declared && html`<span class="badge text-bg-warning" title="named by a target or an edge, but no machine's apps list declares it">undeclared</span>`}
+            ${a.doc && html`<span class="badge text-bg-secondary" title=${a.doc.file}>doc</span>`}
+            <span class="ms-auto small text-secondary">${a.jobs.length ? html`last job ${ago(a.jobs[0].started.ts)} ago` : "no jobs"}</span>
+          </div>
+          <div class="ops-app-machines">
+            ${a.machines.length
+              ? a.machines.map((m) => html`<span class="ops-app-mchip" key=${m.id}><b>${m.id}</b>${m.port !== undefined ? ` :${m.port}` : ""}${m.env ? html` <i>${m.env}</i>` : ""}${m.state ? html` <span class=${`badge ${OPS_APP_STATE_BADGE[m.state] ?? "text-bg-secondary"}`}>${m.state}</span>` : ""}</span>`)
+              : html`<span class="text-secondary small">no machine declares it</span>`}
+          </div>
+        </a>`)}
+    </div>
+  `;
+};
+
+const OpsApp = ({ name }) => {
+  const { data: apps, err, reload } = useApi("/api/ops/apps");
+  if (err) return html`<p class="text-danger">${String(err)}</p>`;
+  if (!apps) return html`<p class="text-secondary">loading…</p>`;
+  const a = apps.find((x) => x.name.toLowerCase() === name.toLowerCase());
+  if (!a) return html`
+    <div class="d-flex align-items-center gap-2 flex-wrap mb-2">
+      <a href="#/ops/apps" class="text-decoration-none small">‹ apps</a>
+      <${PageToolbar} refresh=${reload} />
+    </div>
+    <p class="text-secondary">no app named “${name}” — no machine, target or edge knows it</p>`;
+  const lessonId = a.doc?.id ?? a.name;
+  return html`
+    <div class="d-flex align-items-center gap-2 flex-wrap mb-2">
+      <a href="#/ops/apps" class="text-decoration-none small">‹ apps</a>
+      <h2 class="h4 mb-0 id">${a.name}</h2>
+      ${!a.declared && html`<span class="badge text-bg-warning" title="named by a target or an edge, but no machine's apps list declares it">undeclared</span>`}
+      ${a.doc && html`<a class="small" href=${`#/item/${encodeURIComponent(a.doc.id)}`} title="open the app document">${a.doc.file}</a>`}
+      <${PageToolbar} refresh=${reload} />
+    </div>
+    <div class="ops-dense">
+      <div class="ops-envgrp env-other">machines</div>
+      ${a.machines.length ? a.machines.map((m) => html`
+        <div class="ops-app-row" key=${m.id}>
+          <span class="ops-app-name">${m.id}</span>
+          ${m.port !== undefined ? html`<span class="ops-app-port">:${m.port}</span>` : ""}
+          ${m.env ? html`<span class="badge ${m.env === "prod" ? "text-bg-danger" : "text-bg-info"}">${m.env}</span>` : ""}
+          ${m.path ? html`<code class="small text-secondary">${m.path}</code>` : ""}
+          ${Object.entries(m.paths ?? {}).map(([runner, p]) => html`<code class="small text-secondary" key=${runner} title=${`path for runner ${runner}`}>${runner}: ${p}</code>`)}
+          <span class="ops-app-st">${m.state ? html`<span class=${`badge ${OPS_APP_STATE_BADGE[m.state] ?? "text-bg-secondary"}`}>${m.state}</span>` : ""}</span>
+        </div>
+        ${(m.targets ?? []).map((t) => html`
+          <div class="ops-app-row ops-app-subrow" key=${`${m.id}/${t.target}`}>
+            <span class="ops-app-name text-secondary">${t.target}</span>
+            ${t.job ? html`<a class="small" href=${`#/ops/${encodeURIComponent(t.job.id)}`} title=${`job ${t.job.id} on ${t.job.machine}`}>${t.job.version ?? t.job.id}</a>` : ""}
+            ${t.probe ? html`<span class="small text-secondary">probe ${t.probe.version ?? (t.probe.ok ? "ok" : "fail")}</span>` : ""}
+            <span class="ops-app-st">
+              ${t.drift ? html`<span class="badge text-bg-warning">drift</span>` : ""}
+              ${t.not_reachable ? html`<span class="badge text-bg-secondary">not reachable · env ${t.not_reachable}</span>` : ""}
+              ${t.version_unknown ? html`<span class="badge text-bg-secondary">version unknown</span>` : ""}
+            </span>
+          </div>`)}
+      `) : html`<p class="text-secondary small">no machine's apps list declares this app</p>`}
+      <div class="ops-envgrp env-other">targets</div>
+      ${a.targets.length ? a.targets.map((t) => html`
+        <div class="ops-app-row" key=${t.id}>
+          <span class="ops-app-name">${t.id}</span>
+          ${t.machine ? html`<span class="small text-secondary">machine ${t.machine}</span>` : ""}
+          ${t.env ? html`<span class="badge text-bg-secondary">${t.env}</span>` : ""}
+          ${t.service ? html`<span class="small text-secondary">${t.service}</span>` : ""}
+          ${t.title ? html`<span class="ops-app-st small text-secondary">${t.title}</span>` : ""}
+        </div>`) : html`<p class="text-secondary small">no target names this app</p>`}
+      ${a.edges.length ? html`<div class="ops-envgrp env-other">edges</div>
+        ${a.edges.map((e) => html`<div class="ops-app-row" key=${`${e.from}->${e.to}`}><span class="ops-app-name">${e.from}</span><span class="badge text-bg-secondary">${e.kind}</span><span class="small text-secondary">${e.to}</span></div>`)}` : ""}
+      <div class="ops-envgrp env-other">last jobs</div>
+      ${a.jobs.length ? html`<div class="list-group">
+        ${a.jobs.map((j) => html`
+          <a class="list-group-item list-group-item-action d-flex align-items-center gap-2" key=${j.id} href=${`#/ops/${encodeURIComponent(j.id)}`}>
+            <span class="id">${j.id}</span><b>${j.playbook}</b>
+            ${j.target ? html`<span class="text-secondary small">${j.target}</span>` : ""}
+            ${j.version ? html`<span class="small text-secondary">${j.version}</span>` : ""}
+            <span class="ms-auto small text-secondary">${j.machine} · ${ago(j.started.ts)} ago by ${j.started.by}</span>
+            <span class=${`badge ${pack.statusBadge(j.status)}`}>${j.status}</span>
+          </a>`)}
+      </div>` : html`<p class="text-secondary small">no job deployed this app yet</p>`}
+      <div class="ops-envgrp env-other">lessons</div>
+      <${ScopedLessons} kind="apps" id=${lessonId} />
     </div>
   `;
 };

@@ -10,9 +10,10 @@ import type { EventBus } from "./events.js";
 import type { Event } from "../../core/model/event.js";
 import { loadPlaybooks, Playbook, type LoadedPlaybook } from "../../core/ops/playbook.js";
 import { ProbeResult, loadProbes, probeHistory, probeStats, runProbe, saveProbe, loadReachProbes, saveReachProbes, runReachProbe, PROBE_TIMEOUT_MS, type ReachProbeResult } from "../../core/ops/probe.js";
-import { loadMachines, type Machine } from "../../core/ops/machine.js";
+import { edgeTarget, loadMachines, type Machine } from "../../core/ops/machine.js";
 import { observeInstalledVersion } from "../../core/ops/version.js";
-import { deployedForMachine, type DeployedApp } from "../../core/ops/deployed.js";
+import { deployedForMachine, type DeployedApp, type DeployedState, type DeployedTarget } from "../../core/ops/deployed.js";
+import { loadApps } from "../../core/ops/apps.js";
 import { appendNote, bodyWithoutNotes, linkNote, noteFile, noteTaskDraft, parseNotes, readNotes } from "../../core/ops/notes.js";
 import { loadTrans } from "../../core/ops/trans.js";
 import { WorkspaceOps } from "./ops.js";
@@ -178,6 +179,100 @@ export function opsMachines(wsr: WorkspaceRuntime) {
     machines: loaded.flatMap((l) => (l.machine ? [{ ...l.machine, file: l.file }] : [])),
     errors: loaded.flatMap((l) => (l.error ? [{ file: l.file, error: l.error }] : [])),
   };
+}
+
+export interface OpsAppMachine {
+  id: string;
+  port?: number;
+  env?: string;
+  path?: string;
+  paths?: Record<string, string>;
+  state?: DeployedState;
+  targets?: DeployedTarget[];
+}
+
+export interface OpsApp {
+  name: string;
+  declared: boolean;
+  doc?: { file: string; id: string; title?: string };
+  machines: OpsAppMachine[];
+  targets: { id: string; machine?: string; env?: string; service?: string; title?: string }[];
+  edges: { from: string; to: string; kind: string }[];
+  jobs: { id: string; playbook: string; target?: string; machine: string; status: string; version?: string; started: { ts: string; by: string } }[];
+}
+
+export function opsApps(wsr: WorkspaceRuntime, ctx: DaemonCtx): OpsApp[] {
+  const machines = loadMachines(wsr.ws.root).flatMap((l) => (l.machine ? [l.machine] : []));
+  const { targets, jobs, probes, reach } = deployedInputs(wsr, ctx);
+  const byKey = new Map<string, OpsApp>();
+  const rec = (name: string): OpsApp => {
+    const key = name.trim().toLowerCase();
+    let app = byKey.get(key);
+    if (!app) {
+      app = { name, declared: false, machines: [], targets: [], edges: [], jobs: [] };
+      byKey.set(key, app);
+    }
+    return app;
+  };
+
+  for (const m of machines) {
+    const deployed = deployedForMachine(m, targets, jobs, probes, reach);
+    deployed.forEach((d, i) => {
+      const src = m.apps[i];
+      const app = rec(d.name);
+      app.declared = true;
+      app.machines.push({
+        id: m.id,
+        port: src?.port ?? d.port,
+        env: src?.env ?? d.env,
+        path: src?.path,
+        paths: src?.paths,
+        state: d.state,
+        targets: d.targets,
+      });
+    });
+  }
+
+  for (const [id, cfg] of Object.entries(targets)) {
+    if (!cfg.app) continue;
+    rec(cfg.app).targets.push({ id, machine: cfg.machine, env: cfg.env, service: cfg.service, title: cfg.title });
+  }
+  for (const m of machines) {
+    for (const e of m.edges) {
+      const { app } = edgeTarget(e.to);
+      if (app !== undefined) rec(app).edges.push({ from: m.id, to: e.to, kind: e.kind });
+    }
+  }
+  for (const doc of loadApps(wsr.ws.root)) {
+    const app = byKey.get(doc.id.trim().toLowerCase());
+    if (app) app.doc = { file: doc.file, id: doc.id, title: doc.title };
+  }
+
+  const appOfTarget = new Map<string, OpsApp>();
+  for (const [id, cfg] of Object.entries(targets)) {
+    const app = cfg.app ? byKey.get(cfg.app.trim().toLowerCase()) : undefined;
+    if (app) appOfTarget.set(id, app);
+  }
+  for (const job of jobs) {
+    const app = job.target ? appOfTarget.get(job.target) : undefined;
+    if (!app) continue;
+    app.jobs.push({
+      id: job.id,
+      playbook: job.playbook,
+      target: job.target,
+      machine: job.machine,
+      status: job.status,
+      version: job.version,
+      started: job.started,
+    });
+  }
+  for (const app of byKey.values()) {
+    app.machines.sort((a, b) => a.id.localeCompare(b.id));
+    app.targets.sort((a, b) => a.id.localeCompare(b.id));
+    app.jobs.sort((a, b) => b.started.ts.localeCompare(a.started.ts) || b.id.localeCompare(a.id));
+    app.jobs = app.jobs.slice(0, 8);
+  }
+  return [...byKey.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
 /**
@@ -719,6 +814,13 @@ export function registerOpsApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void
     try {
       const { target } = req.params as { target: string };
       return opsProbeResult(opsWsr(ctx, wsOf(req.query)), ctx, target, req.body);
+    } catch (e) {
+      return sendOpsErr(reply, e);
+    }
+  });
+  app.get("/api/ops/apps", async (req, reply) => {
+    try {
+      return opsApps(opsWsr(ctx, wsOf(req.query)), ctx);
     } catch (e) {
       return sendOpsErr(reply, e);
     }
