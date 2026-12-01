@@ -591,9 +591,10 @@ export async function scanTaskTree(root: string, ignore: string[] = []): Promise
         // machines/*.machine.md (+ *.machine.trans.md), envs/*.env.md and
         // the playbook note files ops/*.notes.md (GL-0297) are ops
         // documents (DESIGN §14.6), not task files — never tagged, never
-        // "untracked". apps/*.app.md are apps-pack documents (TE-0329) —
-        // indexed by their pack when it is loaded, never task files.
-        if (/\.(machine|env|app)\.md$/i.test(e.name) || /\.machine\.trans\.md$/i.test(e.name)) continue;
+        // "untracked". apps/*.app.md are apps-pack documents (TE-0329) and
+        // rules/*.rule.md the general-rule documents (TE-0431) — indexed
+        // by their pack when it is loaded, never task files.
+        if (/\.(machine|env|app|rule)\.md$/i.test(e.name) || /\.machine\.trans\.md$/i.test(e.name)) continue;
         // DISC-NN-<slug>.transcript.md — a discussion's raw transcript,
         // part of the item, never a task file of its own
         if (TRANSCRIPT_SUFFIX.test(e.name)) continue;

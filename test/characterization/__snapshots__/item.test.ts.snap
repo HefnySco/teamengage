@@ -449,12 +449,13 @@ exports[`what the file parser refuses > a bad item type 1`] = `
       "idea",
       "feature",
       "discussion",
-      "resource"
+      "resource",
+      "rule"
     ],
     "path": [
       "type"
     ],
-    "message": "Invalid enum value. Expected 'epic' | 'task' | 'bug' | 'wish' | 'spike' | 'review' | 'idea' | 'feature' | 'discussion' | 'resource', received 'chore'"
+    "message": "Invalid enum value. Expected 'epic' | 'task' | 'bug' | 'wish' | 'spike' | 'review' | 'idea' | 'feature' | 'discussion' | 'resource' | 'rule', received 'chore'"
   }
 ]"
 `;

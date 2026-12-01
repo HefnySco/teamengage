@@ -108,6 +108,22 @@ reports each file that holds a stale or a full copy of the protocol text,
 with the command that replaces it. It changes no file. `te validate`
 reports a stale task-folder `AGENTS.md` as a finding.
 
+### General rules (one source)
+
+A workspace keeps its general agent rules once, in `rules/*.rule.md` under
+the task folder. Each document has `state` (`proposed`, `active` or
+`superseded`) and `applies` (`all`, `claude`, `devin`, `windsurf`). An agent
+proposes one with `POST /agent/general-rule`; the file always lands as
+`state: proposed`, and an agent cannot activate it. The human activates or
+supersedes it by editing that one line.
+
+`te agents-md --global --install` renders the active rules into the marked
+block of each detected IDE global rule file. Text outside the block is left
+unchanged, unchanged files are not rewritten, and the block is filtered by
+`applies`. `te agents-md --check` exits non-zero and names a file whose
+block is missing or stale. Agents read the same active source with
+`rules {topic:"general"}` (or `GET /agent/rules?topic=general`).
+
 The MCP tool descriptions and server instructions stay deliberately short —
 every-session rules only. The how-to lives in the `te-*` skills below, in
 the `rules` tool's topics, and in `GET /agent?role=<role>` (the full

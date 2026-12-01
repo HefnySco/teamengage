@@ -1,4 +1,6 @@
 import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import { z, type ZodTypeAny } from "zod";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -16,7 +18,10 @@ import { registerReadTools } from "../mcp/tools/read.js";
 import { registerWriteTools } from "../mcp/tools/write.js";
 import { registerOpsTools } from "./ops-tools.js";
 import { WorkspaceOps } from "../daemon/api/ops.js";
-import { AUTHORING_RULES, WRITING_RULES, agentsMdText } from "../core/files/template.js";
+import { AUTHORING_RULES, WRITING_RULES, agentsMdText, slugify } from "../core/files/template.js";
+import { emitFrontmatter, parseDocFile } from "../core/files/markdown.js";
+import { initialStatusOf, taskFolderOf } from "../core/pack/index.js";
+import { PACK } from "../core/model/item.js";
 import { errFrom, errText, okText, type ToolResult } from "../mcp/format.js";
 
 /**
@@ -72,7 +77,220 @@ interface HttpSession {
   tools: Map<string, Tool>;
 }
 
+/** The standing of a general rule document (TE-0431) — the pack owns the words. */
+export type GeneralRuleState = string;
+
+/** One parsed rules/*.rule.md document. */
+export interface GeneralRule {
+  id: string;
+  title: string;
+  text: string;
+  state: GeneralRuleState;
+  applies: string[];
+  path: string;
+}
+
+export const GENERAL_RULES_START = "<!-- teamengage:general-rules:start -->";
+export const GENERAL_RULES_END = "<!-- teamengage:general-rules:end -->";
+
+/** The pack type whose files are the general-rule documents. */
+function generalRuleType() {
+  const t = PACK.types.find((ty) => ty.files?.endsWith(".rule.md"));
+  if (!t) throw new Error("the loaded pack declares no general-rule document type");
+  return t;
+}
+
+/**
+ * The state words in pack order: proposed first, active second, superseded
+ * third. The kernel reads the positions; the pack owns the spellings.
+ */
+function generalRuleStates(): { proposed: string; active: string; superseded?: string } {
+  const values = PACK.fields.state?.values ?? [];
+  if (values.length < 2) throw new Error("the general-rule state field needs at least two values");
+  return { proposed: values[0], active: values[1], superseded: values[2] };
+}
+
+/** The literal directory part of the document type's files glob. */
+function generalRuleDir(taskRoot: string): string {
+  const files = generalRuleType().files ?? "";
+  const lit = files.slice(0, files.search(/[*?]/) === -1 ? files.length : files.search(/[*?]/));
+  const cut = lit.lastIndexOf("/");
+  return join(taskRoot, cut === -1 ? "." : lit.slice(0, cut));
+}
+
+/** The document file suffix the type's glob declares. */
+function generalRuleSuffix(): string {
+  return basename(generalRuleType().files ?? "").replace(/^[*?]+/, "");
+}
+
+/** The instruction text under an optional leading `# title` line. */
+function generalRuleText(body: string, title: string): string {
+  let text = body.trim();
+  const first = /^#\s+(.+?)\s*(?:\r?\n|$)/.exec(text);
+  if (first && first[1].trim().toLowerCase() === title.trim().toLowerCase()) {
+    text = text.slice(first[0].length).trim();
+  }
+  return text;
+}
+
+/** Normalize the applies list — case is input noise, never a refusal. */
+export function normalizeRuleApplies(value: unknown): string[] {
+  const raw = Array.isArray(value) ? value : typeof value === "string" ? [value] : [];
+  const out = [...new Set(raw.map((x) => String(x).trim().toLowerCase()).filter(Boolean))];
+  return out.length ? out : ["all"];
+}
+
+/**
+ * Read every rules/*.rule.md document in a task folder (TE-0431). A bad
+ * file is skipped here — the index already reports it as a document-node
+ * finding; generation must not write half a rule into the IDE files.
+ */
+export function loadGeneralRules(taskRoot: string): GeneralRule[] {
+  const dir = generalRuleDir(taskRoot);
+  if (!existsSync(dir)) return [];
+  const out: GeneralRule[] = [];
+  const suffix = generalRuleSuffix();
+  const states = generalRuleStates();
+  for (const name of readdirSync(dir).filter((n) => n.endsWith(suffix)).sort()) {
+    const path = join(dir, name);
+    try {
+      const doc = parseDocFile(readFileSync(path, "utf8"), path);
+      const meta = doc.meta as Record<string, unknown>;
+      const title = typeof meta.title === "string" ? meta.title.trim() : "";
+      if (!title) continue;
+      const stateRaw = typeof meta.state === "string" ? meta.state.trim().toLowerCase() : states.proposed;
+      const state: GeneralRuleState =
+        stateRaw === states.active || stateRaw === states.superseded ? stateRaw : states.proposed;
+      out.push({
+        id:
+          typeof meta.id === "string" && meta.id.trim()
+            ? meta.id.trim().toLowerCase()
+            : basename(name, suffix),
+        title,
+        text: generalRuleText(doc.raw.body, title),
+        state,
+        applies: normalizeRuleApplies(meta.applies),
+        path,
+      });
+    } catch {
+      /* invalid rule documents stay index findings */
+    }
+  }
+  return out;
+}
+
+/** Active rules that apply to one IDE kind (or a file shared by several kinds). */
+export function generalRulesForKind(rules: GeneralRule[], kind: string | string[]): GeneralRule[] {
+  const kinds = new Set((Array.isArray(kind) ? kind : [kind]).map((k) => k.toLowerCase()));
+  const byId = new Map<string, GeneralRule>();
+  for (const rule of rules) if (!byId.has(rule.id)) byId.set(rule.id, rule);
+  return [...byId.values()].filter(
+    (rule) =>
+      rule.state === generalRuleStates().active &&
+      (rule.applies.includes("all") || rule.applies.some((a) => kinds.has(a))),
+  );
+}
+
+/** The canonical marked block written into an IDE global rule file. */
+export function renderGeneralRulesBlock(rules: GeneralRule[]): string {
+  if (!rules.length) return "";
+  const lines = [GENERAL_RULES_START, "", "## TeamEngage general rules"];
+  for (const rule of rules) {
+    lines.push("", `### ${rule.title}`, "");
+    lines.push(...(rule.text || "(no instruction text)").split(/\r?\n/));
+  }
+  lines.push("", GENERAL_RULES_END);
+  return lines.join("\n");
+}
+
+/** The marked block inside `content`, without the newline after the end marker. */
+export function generalRulesBlockText(content: string): string | undefined {
+  const start = content.indexOf(GENERAL_RULES_START);
+  if (start < 0) return undefined;
+  const end = content.indexOf(GENERAL_RULES_END, start);
+  return end < 0 ? content.slice(start) : content.slice(start, end + GENERAL_RULES_END.length);
+}
+
+/**
+ * Replace or append the marked block. Text outside the block is byte-for-byte
+ * kept; an unchanged block means the caller need not write the file at all.
+ */
+export function upsertGeneralRulesBlock(content: string, block: string): string {
+  const start = content.indexOf(GENERAL_RULES_START);
+  if (start >= 0) {
+    const endAt = content.indexOf(GENERAL_RULES_END, start);
+    const end = endAt < 0 ? content.length : endAt + GENERAL_RULES_END.length;
+    if (!block) return content.slice(0, start) + content.slice(end);
+    return content.slice(0, start) + block + content.slice(end);
+  }
+  if (!block) return content;
+  if (!content) return `${block}\n`;
+  let out = content.endsWith("\n") ? content : `${content}\n`;
+  if (!out.endsWith("\n\n")) out += "\n";
+  return `${out}${block}\n`;
+}
+
+/** The `rules general` topic — active rule titles and their full instruction texts. */
+export function generalRulesTopic(rules: GeneralRule[]): string {
+  const active = rules.filter((r) => r.state === generalRuleStates().active);
+  if (!active.length) return "GENERAL RULES\nno active general rules";
+  return `GENERAL RULES\n\n${active
+    .map((r) => `## ${r.title}\n${r.text || "(no instruction text)"}`)
+    .join("\n\n")}`;
+}
+
+/** Write one proposed rule document; activation stays a human file edit. */
+async function proposeGeneralRule(
+  wsr: WorkspaceRuntime,
+  session: Session,
+  input: { title: string; text: string; applies: string[] },
+): Promise<{ id: string; file: string }> {
+  const taskRoot = taskFolderOf(wsr.ws.plansDir);
+  const dir = generalRuleDir(taskRoot);
+  const suffix = generalRuleSuffix();
+  const states = generalRuleStates();
+  const base = slugify(input.title) || generalRuleType().id;
+  let id = base;
+  for (let n = 2; existsSync(join(dir, `${id}${suffix}`)); n += 1) id = `${base}-${n}`;
+  const now = new Date().toISOString();
+  const meta = {
+    id,
+    title: input.title,
+    status: initialStatusOf(PACK, generalRuleType().id),
+    state: states.proposed,
+    applies: input.applies,
+    version: 1,
+    created: now,
+    updated: now,
+  };
+  mkdirSync(dir, { recursive: true });
+  const abs = join(dir, `${id}${suffix}`);
+  const text = `${emitFrontmatter(meta)}# ${input.title}\n\n${input.text}\n`;
+  await wsr.store.enqueue(async () => {
+    writeFileSync(abs, text);
+    await wsr.store.logEvent({
+      ts: now,
+      actor: session.id,
+      session: session.id,
+      item: id,
+      action: "rule_propose",
+      note: `proposed general rule ${id}`,
+    });
+    await wsr.store.idx.upsertFile(abs);
+  });
+  return { id, file: join("rules", `${id}${suffix}`) };
+}
+
 export const SESSION_HEADER = "x-te-session";
+
+/** TE-0431: POST /agent/general-rule — a general-rule proposal. */
+const RulePost = z.object({
+  title: z.string().min(1),
+  text: z.string().min(1),
+  applies: z.union([z.string(), z.array(z.string())]).optional(),
+  state: z.string().optional(),
+  ws: z.string().optional(),
+});
 
 /** TE-0362: POST /agent/advise/<id> — a stored recommendation for the human. */
 const AdvisePost = z.object({
@@ -84,6 +302,34 @@ const AdvisePost = z.object({
   option: z.string().min(1).optional(),
   ws: z.string().optional(),
 });
+
+/** The rule proposal call — HTTP only, like advise. */
+async function ruleCall(
+  binding: AgentBinding,
+  ctx: DaemonCtx,
+  a: z.infer<typeof RulePost>,
+): Promise<ToolResult> {
+  if (!binding.session) return errText("NO_SESSION", "call hello first");
+  const state = a.state?.trim().toLowerCase();
+  if (state !== undefined && state !== "" && state !== generalRuleStates().proposed) {
+    return errText("FORBIDDEN", "agents propose rules only in state proposed — the human activates them");
+  }
+  const wsr = pickWorkspace(binding, ctx, a.ws);
+  if ("content" in wsr) return wsr;
+  const title = a.title.trim().replace(/\s+/g, " ");
+  const text = a.text.trim();
+  if (!title || !text) return errText("USAGE", "rule needs non-empty title and text");
+  try {
+    const r = await proposeGeneralRule(wsr, binding.session, {
+      title,
+      text,
+      applies: normalizeRuleApplies(a.applies),
+    });
+    return okText(`rule ${r.id} proposed in ${r.file} — the human activates it`);
+  } catch (e) {
+    return errFrom(e);
+  }
+}
 
 /** The advise call's session/workspace resolution and its reply — same shape a tool gives. */
 async function adviseCall(
@@ -386,6 +632,7 @@ ${rows.join("\n")}
   advise   id, action, plain, reason, risk,   store a recommendation for an item that waits for the human;
            option?                            id lesson:<n> advises on a pending lesson (accept|merge|drop,
                                                merge needs option '#domain:<line>') — HTTP only, no MCP tool
+  general-rule title, text, applies?, state?  propose a general rule in state proposed — the human activates it
 
 ${s.ops}
 
@@ -608,6 +855,33 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: DaemonCtx): void 
         }
         if (s.binding.session) ctx.sessions.attachPid(s.binding.session.id, pid);
         return send(reply, 200, `pid ${pid}`, s.binding, "pid", meterIn(req));
+      }
+      if (tool === "general-rule") {
+        // TE-0431: an agent proposes one general rule. The file lands in
+        // state proposed; the human activates it by editing state: active.
+        const parsed = RulePost.safeParse(mergeArgs(req, id));
+        if (!parsed.success) {
+          const why = parsed.error.issues
+            .map((i) => `${i.path.join(".") || "body"}: ${i.message}`)
+            .join("; ");
+          return send(
+            reply,
+            400,
+            `ERROR USAGE: general-rule — ${why} (args: title, text, applies?, state?, ws?)`,
+            s.binding,
+            tool,
+            meterIn(req),
+          );
+        }
+        const r = await ruleCall(s.binding, ctx, parsed.data);
+        return send(
+          reply,
+          statusOf(r),
+          r.content.map((c) => c.text).join("\n"),
+          s.binding,
+          tool,
+          meterIn(req),
+        );
       }
       if (tool === "advise") {
         // TE-0362: a recommendation the session stores on an item that

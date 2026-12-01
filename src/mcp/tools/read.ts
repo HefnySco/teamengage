@@ -25,7 +25,7 @@ import {
 } from "../format.js";
 import { handoffStatus, handoffLines } from "../../daemon/sync/sync.js";
 import { historyLine } from "../../core/index/history.js";
-import { agentGuideSections } from "../../agent/http.js";
+import { agentGuideSections, generalRulesTopic, loadGeneralRules } from "../../agent/http.js";
 import { readDaemonInfo } from "../../daemon/server/server.js";
 import { relationContextLines, contextEnvFor } from "../../core/pack/context.js";
 import { liveRecords, recordView, streamOfSection } from "../../core/files/records.js";
@@ -34,6 +34,7 @@ import { lessonScopeReason } from "../../core/index/context.js";
 import { kebab } from "../../core/ops/machine.js";
 import { parseDuration } from "../../core/model/workspace.js";
 import { PACK } from "../../core/model/item.js";
+import { taskFolderOf } from "../../core/pack/index.js";
 import {
   DRAFT_STATUS,
   READY_STATUS,
@@ -172,6 +173,7 @@ export const RULES_TOPICS = [
   "mail",
   "reviewing",
   "examples",
+  "general",
   "tiers",
   "roles",
   "autonomy",
@@ -1143,8 +1145,7 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
     "rules",
     {
       description:
-        "The protocol rules — claims, scope, reviews, tiers, roles, autonomy. topic = a " +
-        "GET /agent section.",
+        "Protocol rules. topic = a guide section, or general for active workspace rules.",
       inputSchema: { topic: z.enum(RULES_TOPICS).optional() },
     },
     ({ topic }) => {
@@ -1162,6 +1163,9 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
         if (topic === "roles") return okText(ROLE_RULES);
         if (topic === "autonomy") return okText(SOLO_RULES);
         if (topic === "layers") return okText(LAYER_RULES);
+        if (topic === "general") {
+          return okText(generalRulesTopic(loadGeneralRules(taskFolderOf(ops.wsr.ws.plansDir))));
+        }
         const base = `http://127.0.0.1:${readDaemonInfo(ctx.home)?.port ?? 4747}`;
         return okText(agentGuideSections(base)[topic]);
       } catch (e) {

@@ -9,7 +9,7 @@ session e2e-coder@e2e#xxxx on e2e tier standard model e2e-coder-model
 workspace fake_ws items:17 ready:5
 held on fakebox: 4 claim(s) — te status --held lists the ids
 rules: claim before code · new tasks only via propose · never edit te: lines or .teamengage/, never move files to done/ · task-file edits additive + log · never push · scope is the human's — wider work → propose a dependent task (or edit, once the human moved it to draft) · stale or wrong task → flag_drop, the human decides · ask, don't guess · review only others' submissions, never your own · all text for the human in STE (ASD-STE100)
-the full rules: rules {topic} — rules, authoring, writing, session, ops, mail, reviewing, examples, tiers, roles, autonomy, layers
+the full rules: rules {topic} — rules, authoring, writing, session, ops, mail, reviewing, examples, general, tiers, roles, autonomy, layers
 note: 'hello' is an alias kept for one version — use start — one setup call (hello + claim + brief)
 
 $ POST /agent/hello {agent:e2e-reviewer}
@@ -18,7 +18,7 @@ session e2e-reviewer@e2e#xxxx on e2e role reviewer model e2e-reviewer-model
 workspace fake_ws items:17 ready:5
 held on fakebox: 4 claim(s) — te status --held lists the ids
 role reviewer: review only submissions that are not yours · verdict ok or issues with findings · accept and reject stay the human's
-the full rules: rules {topic} — rules, authoring, writing, session, ops, mail, reviewing, examples, tiers, roles, autonomy, layers
+the full rules: rules {topic} — rules, authoring, writing, session, ops, mail, reviewing, examples, general, tiers, roles, autonomy, layers
 note: 'hello' is an alias kept for one version — use start — one setup call (hello + claim + brief)
 
 $ POST /agent/propose
@@ -145,7 +145,7 @@ The five rules you must never break:
 5. Never widen a task's Touches or acceptance — ask, or propose instead.
 
 Call rules <topic> for the detail — rules, authoring, writing, session,
-ops, mail, reviewing, examples, tiers, roles, autonomy, layers. The full
+ops, mail, reviewing, examples, general, tiers, roles, autonomy, layers. The full
 text: curl http://127.0.0.1:<PORT>/agent?role=coder
 
 $ te help all
