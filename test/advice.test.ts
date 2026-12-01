@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import {
   adviceGroups,
   batchBody,
+  batchRecs,
   defaultChecked,
   lastRunAt,
   rowApply,
@@ -32,7 +33,7 @@ const rec = (item: string, action: string, risk: string, extra: Record<string, u
 
 describe("advice module", () => {
   it("exports pure functions and imports nothing from preact or the DOM", () => {
-    for (const f of [adviceGroups, batchBody, defaultChecked, lastRunAt, rowApply, rowLabel, staleRun]) {
+    for (const f of [adviceGroups, batchBody, batchRecs, defaultChecked, lastRunAt, rowApply, rowLabel, staleRun]) {
       expect(typeof f).toBe("function");
     }
     const source = readFileSync(join(here, "../web/advice.js"), "utf8");
@@ -126,7 +127,7 @@ describe("advice module", () => {
     expect(groups.map((g) => g.action)).toEqual(["accept", "lessons"]);
   });
 
-  it("batchBody sends lesson_merge pairs with the named target line", () => {
+  it("a lessons batch button sends only the checked lines advised its action", () => {
     const checked = (r: { risk: string }) => r.risk === "low";
     const lessons = {
       action: "lessons",
@@ -136,31 +137,30 @@ describe("advice module", () => {
       records: [
         rec("lesson:1", "merge", "low", { option: "#test:1" }),
         rec("lesson:2", "accept", "low"),
-        rec("lesson:3", "drop", "medium"),
+        rec("lesson:3", "drop", "low"),
       ],
     };
-    // an action button applies its op to the checked lines
+    // an action button applies its op to the checked lines it was advised
+    // for — 'accept' never touches a line advised merge or drop
     expect(batchBody(lessons, checked, "lesson_accept")).toEqual({
       op: "lesson_accept",
-      ids: ["lesson:1", "lesson:2"],
+      ids: ["lesson:2"],
     });
     expect(batchBody(lessons, checked, "lesson_drop")).toEqual({
       op: "lesson_drop",
-      ids: ["lesson:1", "lesson:2"],
+      ids: ["lesson:3"],
     });
-    // merge sends pairs — a checked record without a target goes with ""
-    // and the server skips it with a reason
+    // merge sends pairs — the advised target line rides as the option
     expect(batchBody(lessons, checked, "lesson_merge")).toEqual({
       op: "lesson_merge",
-      pairs: [
-        { id: "lesson:1", option: "#test:1" },
-        { id: "lesson:2", option: "" },
-      ],
+      pairs: [{ id: "lesson:1", option: "#test:1" }],
     });
+    // the same filter feeds the button count
+    expect(batchRecs(lessons, checked, "lesson_accept").map((r) => r.item)).toEqual(["lesson:2"]);
     // a group without ops keeps the single-op shape
     expect(batchBody({ ...lessons, op: "lesson_accept" }, checked)).toEqual({
       op: "lesson_accept",
-      ids: ["lesson:1", "lesson:2"],
+      ids: ["lesson:2"],
     });
   });
 
@@ -252,6 +252,11 @@ describe("advice module", () => {
     expect(app).toContain("rowApply");
     expect(app).toContain("rowLabel");
     expect(app).toContain("applyOne");
+  });
+
+  it("the app counts each lessons button on its own action's checked lines", () => {
+    const app = readFileSync(join(here, "../web/app.js"), "utf8");
+    expect(app).toContain("batchRecs(g, checked, o.op)");
   });
 
   it("the app wires the advice route and page", () => {

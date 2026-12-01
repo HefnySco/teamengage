@@ -5,7 +5,7 @@ import { Discussions } from "./discussions.js";
 import { derive, dispatchMood, feed, isReviewerSession, sessionKind, seatMood, seatReviewing, verdictMarks } from "./ops-floor.js";
 import { actionControls } from "./item-actions.js";
 import * as pack from "./pack.js";
-import { adviceGroups, adviceRecHit, batchBody, defaultChecked, lastRunAt, rowApply, rowLabel, staleRun } from "./advice.js";
+import { adviceGroups, adviceRecHit, batchBody, batchRecs, defaultChecked, lastRunAt, rowApply, rowLabel, staleRun } from "./advice.js";
 import { trustSuggestionCard, trustRuleCheckCard } from "./decision-card.js";
 import { confirmDialog, promptDialog, toast, DialogHost } from "./dialogs.js";
 import { glyph, RefreshBtn, SearchBox, PageToolbar, matchQuery } from "./page-tools.js";
@@ -7577,13 +7577,16 @@ const Advice = ({ onOpen }) => {
             <h3 class="h6 mb-0">${g.label}</h3>
             <span class="text-secondary small">${g.records.length} item(s)</span>
             ${g.ops
-              ? g.ops.map(
-                  (o) => html`<button
+              ? g.ops.map((o) => {
+                  // each button counts and sends only the checked lines it
+                  // was advised for — 'accept' never touches merge or drop
+                  const m = batchRecs(g, checked, o.op).length;
+                  return html`<button
                     class="btn btn-sm btn-primary ${o === g.ops[0] ? "ms-auto" : ""}"
-                    disabled=${n === 0}
-                    title=${`apply '${o.label}' to the ${n} checked lesson(s)`}
-                    onClick=${() => apply(g, o.op)}>${o.label} ${n}</button>`,
-                )
+                    disabled=${m === 0}
+                    title=${`apply '${o.label}' to the ${m} checked lesson(s) advised '${o.label}'`}
+                    onClick=${() => apply(g, o.op)}>${o.label} ${m}</button>`;
+                })
               : html`<button
               class="btn btn-sm btn-primary ms-auto"
               disabled=${!g.op || n === 0}

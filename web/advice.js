@@ -33,6 +33,9 @@ export const LESSON_OPS = [
   { op: "lesson_drop", label: "drop" },
 ];
 
+/** A lesson record's advised action → the batch op that applies it. */
+const LESSON_ROW_OP = { accept: "lesson_accept", merge: "lesson_merge", drop: "lesson_drop" };
+
 /**
  * The groups GET /api/advice returns, ordered like `te advise`: known
  * actions first in GROUP_ORDER, then any other advised action by name.
@@ -71,20 +74,31 @@ export const adviceRecHit = (rec, q) =>
   matchQuery(`${rec?.n !== undefined ? `lesson:${rec.n}` : (rec?.item ?? "")} ${rec?.plain ?? rec?.text ?? ""} ${rec?.reason ?? ""}`, q);
 
 /**
+ * The records one batch op acts on: the checked lines — and inside the
+ * lessons group only the lines whose advised action the op names, so the
+ * 'accept' button never sends a line advised merge or drop. `checked(rec)`
+ * decides a line; the button counts these records.
+ */
+export const batchRecs = (group, checked, op = group.op) =>
+  group.records.filter(
+    (r) => checked(r) && (group.action !== "lessons" || LESSON_ROW_OP[r.action] === op),
+  );
+
+/**
  * The POST /api/batch body for one group's apply: `{op, ids}` for the
  * id-only ops; `{op: "answer", pairs: [{id, option}]}` for answer — the
  * record's option becomes the answer text. TE-0427: a lessons button
  * passes its op — lesson_merge sends pairs whose option names the target
- * lesson line (an unchecked target-less record still goes, the server
- * skips it with a reason). `checked(rec)` decides a line.
+ * lesson line (a merge-advised record without a target goes with "" and
+ * the server skips it with a reason).
  */
 export const batchBody = (group, checked, op = group.op) =>
   op === "answer" || op === "lesson_merge"
     ? {
         op,
-        pairs: group.records.filter(checked).map((r) => ({ id: r.item, option: r.option ?? "" })),
+        pairs: batchRecs(group, checked, op).map((r) => ({ id: r.item, option: r.option ?? "" })),
       }
-    : { op, ids: group.records.filter(checked).map((r) => r.item) };
+    : { op, ids: batchRecs(group, checked, op).map((r) => r.item) };
 
 /**
  * TE-0463: one row's apply — the button at the right end of an advised row
@@ -100,8 +114,6 @@ export const batchBody = (group, checked, op = group.op) =>
  * no batch op — its row posts the item's own unflag endpoint, the same
  * call the item page's keep button fires.
  */
-const LESSON_ROW_OP = { accept: "lesson_accept", merge: "lesson_merge", drop: "lesson_drop" };
-
 export const rowApply = (group, rec) => {
   if (!rec?.item) return null;
   if (group.action === "lessons") {
