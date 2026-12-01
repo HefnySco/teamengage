@@ -2950,21 +2950,9 @@ const Inbox = ({ onOpen }) => {
         onQuery=${setSearch}
         style=${{ maxWidth: "24rem" }}
         placeholder="search id, title, text… · @agent #domain is:flag"
-        onKeyDown=${(e) => {
-          if (sug) {
-            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-              e.preventDefault();
-              setSugSel((s) => (s + (e.key === "ArrowDown" ? 1 : -1) + sug.items.length) % sug.items.length);
-              return;
-            }
-            if (e.key === "Enter" || e.key === "Tab") {
-              e.preventDefault();
-              applySug(sug.items[sel].insert);
-              return;
-            }
-          }
-          if (e.key === "Enter" && updatedItems.length === 1) onOpen(updatedItems[0].id);
-        }}
+        onKeyDown=${(e) => searchSugKeyDown(e, sug, sel, applySug, setSugSel, () => {
+          if (updatedItems.length === 1) onOpen(updatedItems[0].id);
+        })}
         onEscape=${() => {
           if (!sug) return false;
           setSugOff(true); // first Esc closes the dropdown; a second clears the query
@@ -3148,6 +3136,21 @@ const searchSug = (q, pool) => {
   }
   if (def && !def.items.length) def = null;
   return { def, tok };
+};
+const searchSugKeyDown = (e, sug, sel, applySug, setSugSel, onEnter) => {
+  if (sug) {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      setSugSel((s) => (s + (e.key === "ArrowDown" ? 1 : -1) + sug.items.length) % sug.items.length);
+      return;
+    }
+    if (e.key === "Enter" || e.key === "Tab") {
+      e.preventDefault();
+      applySug(sug.items[sel].insert);
+      return;
+    }
+  }
+  if (e.key === "Enter") onEnter?.();
 };
 // board card order: created = creation date, updated = last touched (updated, else created), name = title — id breaks ties
 const byId = (a, b) => a.id.localeCompare(b.id, undefined, { numeric: true });
@@ -3403,21 +3406,9 @@ const Board = ({ onOpen }) => {
         onQuery=${setSearch}
         style=${{ maxWidth: "24rem" }}
         placeholder="search id, title, file… · @agent #domain is:flag"
-        onKeyDown=${(e) => {
-          if (sug) {
-            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-              e.preventDefault();
-              setSugSel((s) => (s + (e.key === "ArrowDown" ? 1 : -1) + sug.items.length) % sug.items.length);
-              return;
-            }
-            if (e.key === "Enter" || e.key === "Tab") {
-              e.preventDefault();
-              applySug(sug.items[sel].insert);
-              return;
-            }
-          }
-          if (e.key === "Enter" && hits.length === 1) onOpen(hits[0].id);
-        }}
+        onKeyDown=${(e) => searchSugKeyDown(e, sug, sel, applySug, setSugSel, () => {
+          if (hits.length === 1) onOpen(hits[0].id);
+        })}
         onEscape=${() => {
           if (!sug) return false;
           setSugOff(true); // first Esc closes the dropdown; a second clears the query
@@ -3623,9 +3614,13 @@ const fullyCompleted = (kids, i, seen = new Set()) => {
 };
 const Plans = ({ onOpen }) => {
   const { data, reload } = useApi("/api/items");
+  const { data: ws, reload: reloadWs } = useApi("/api/workspace");
   const [q, setQ] = useState(() => loadSearch("te.plans.q"));
   const [showDone, setShowDoneState] = useState(() => loadSearch("te.plans.done") === "1");
   const [sort, setSortState] = useState(() => loadSearch("te.plans.sort"));
+  const [sugSel, setSugSel] = useState(0); // highlighted suggestion row
+  const [sugOff, setSugOff] = useState(false); // Esc dismisses until the query changes
+  const [sugFocus, setSugFocus] = useState(false); // dropdown only while the input is focused
   const [open, setOpenState] = useState(() => {
     try {
       return JSON.parse(localStorage.getItem("te.plans.open") ?? "{}");
@@ -3654,12 +3649,26 @@ const Plans = ({ onOpen }) => {
   for (const list of kids.values()) list.sort((a, b) => (pack.typeFlag(a.type, "container") - pack.typeFlag(b.type, "container")) || (pack.typeFlag(a.type, "container") ? SORTS[effSort](a, b) : byId(a, b)));
   const roots = data.filter((i) => pack.typeFlag(i.type, "container") && !(i.parent && items.has(i.parent))).sort(SORTS[effSort]);
   const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  const mctx = { byId: items, maxAttempts: ws?.max_attempts, staleMs: parseDurMs(ws?.stale_after) ?? STALE_MS };
   // a plan matches when it or any descendant matches the search
-  const subtreeMatches = (i) => matches(i, words, { byId: items }) || (kids.get(i.id) ?? []).some(subtreeMatches);
+  const subtreeMatches = (i) => matches(i, words, mctx) || (kids.get(i.id) ?? []).some(subtreeMatches);
   const visible = roots.filter((r) => (showDone || !fullyCompleted(kids, r)) && (!words.length || subtreeMatches(r)));
+  const inView = new Set();
+  const collect = (i) => {
+    inView.add(i.id);
+    const children = kids.get(i.id) ?? [];
+    (words.length ? children.filter(subtreeMatches) : children).forEach(collect);
+  };
+  visible.forEach(collect);
+  const directHits = words.length ? data.filter((i) => inView.has(i.id) && matches(i, words, mctx)) : [];
+  const { def: sugDef, tok } = searchSug(q, data);
+  const applySug = (insert) => setSearch(q.slice(0, q.length - tok.length) + insert + " ");
+  const sug = sugFocus && !sugOff ? sugDef : null;
+  const sel = sug ? Math.min(sugSel, sug.items.length - 1) : 0;
   const setSearch = (v) => {
     setQ(v);
     saveSearch("te.plans.q", v);
+    setSugOff(false); // a new token reopens a dismissed dropdown
   };
   const setShowDone = (v) => {
     setShowDoneState(v);
@@ -3676,13 +3685,6 @@ const Plans = ({ onOpen }) => {
     reload();
   };
   // archive-finished: the done/dropped items the page renders right now
-  const inView = new Set();
-  const collect = (i) => {
-    inView.add(i.id);
-    const children = kids.get(i.id) ?? [];
-    (words.length ? children.filter(subtreeMatches) : children).forEach(collect);
-  };
-  visible.forEach(collect);
   const finished = data.filter((i) => inView.has(i.id) && doneish(i.status) && !i.archived).map((i) => i.id);
   const archiveFinished = async () => {
     if (!(await confirmDialog(`archive ${finished.length} finished item(s) in view?`, finished.map((id) => `${id} — ${items.get(id)?.title ?? ""}`).join("\n"), { ok: `archive ${finished.length}` }))) return;
@@ -3696,18 +3698,29 @@ const Plans = ({ onOpen }) => {
     <div class="d-flex align-items-center gap-3 mb-3 flex-wrap">
       <h2 class="h4 mb-0">Plans</h2>
       <${PageToolbar}
-        refresh=${() => Promise.all([reload(), refreshDomains()])}
+        refresh=${() => Promise.all([reload(), reloadWs(), refreshDomains()])}
         query=${q}
         onQuery=${setSearch}
         style=${{ maxWidth: "24rem" }}
-        placeholder="search plans and their tasks…"
+        placeholder="search plans and their tasks… · @agent #domain is:flag"
+        onKeyDown=${(e) => searchSugKeyDown(e, sug, sel, applySug, setSugSel, () => {
+          if (directHits.length === 1) onOpen(directHits[0].id);
+        })}
+        onEscape=${() => {
+          if (!sug) return false;
+          setSugOff(true); // first Esc closes the dropdown; a second clears the query
+          return true;
+        }}
+        onFocus=${() => setSugFocus(true)}
+        onBlur=${() => setSugFocus(false)}
         autofocus
+        suggestions=${sug && html`<${SearchSug} sug=${sug} sel=${sel} onPick=${applySug} />`}
       />
       ${finished.length > 0 && html`<button class="btn btn-sm btn-outline-secondary" title="archive every done or dropped item in view" onClick=${archiveFinished}>archive finished ${finished.length}</button>`}
       <button class="btn btn-sm ${showDone ? "btn-primary" : "btn-outline-secondary"}" title="also show finished plans" onClick=${() => setShowDone(!showDone)}>done plans</button>
       <${SortSeg} eff=${effSort} onSort=${setSort} title="order plans — roots and sub-plans" fields=${[["created", "created"], ["completion", "done %"], ["size", "size"]]} />
       <span class="btn-group btn-group-sm" role="group"><button class="btn btn-outline-secondary" onClick=${() => setAll(true)}>expand all</button><button class="btn btn-outline-secondary" onClick=${() => setAll(false)}>collapse all</button></span>
-      <span class="text-secondary small">${visible.length} of ${roots.length} plan(s)</span>
+      <span class="text-secondary small">${visible.length} of ${roots.length} plan(s)${directHits.length === 1 ? " — Enter opens it" : ""}</span>
     </div>
     <div class="card card-body py-1 dense">
       ${visible.map((r) => html`<${PlanNode} key=${r.id} i=${r} depth=${0} tree=${tree} />`)}

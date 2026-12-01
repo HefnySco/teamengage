@@ -108,3 +108,36 @@ describe("page search (TE-0451): every page mounts the toolbar search", () => {
     expect(block(app, "Activity")).not.toMatch(/<input[^>]*type="text"/);
   });
 });
+
+describe("plans rich search (TE-0462): Plans uses the inbox/board search language", () => {
+  it.each(["Inbox", "Board", "Plans"])("%s handles suggestion keys through the shared handler", (comp) => {
+    expect(block(app, comp), comp).toContain("searchSugKeyDown(e, sug, sel, applySug, setSugSel");
+  });
+
+  it("the Plans placeholder names the rich grammar", () => {
+    expect(block(app, "Plans")).toContain('placeholder="search plans and their tasks… · @agent #domain is:flag"');
+  });
+
+  it("Plans builds and renders the same suggestion menu", () => {
+    const b = block(app, "Plans");
+    expect(b).toContain("searchSug(q, data)");
+    expect(b).toContain("suggestions=${sug && html`<${SearchSug} sug=${sug} sel=${sel} onPick=${applySug} />`}");
+    expect(b).toContain("onFocus=${() => setSugFocus(true)}");
+    expect(b).toContain("onBlur=${() => setSugFocus(false)}");
+    expect(b).toContain("setSugOff(true); // first Esc closes the dropdown; a second clears the query");
+  });
+
+  it("Plans keeps subtree filtering and gives is:stuck the workspace rules", () => {
+    const b = block(app, "Plans");
+    expect(b).toContain("matches(i, words, mctx) || (kids.get(i.id) ?? []).some(subtreeMatches)");
+    expect(b).toContain("maxAttempts: ws?.max_attempts");
+    expect(b).toContain("parseDurMs(ws?.stale_after) ?? STALE_MS");
+  });
+
+  it("Plans opens the only direct hit on Enter, like Inbox and Board", () => {
+    const b = block(app, "Plans");
+    expect(b).toContain("data.filter((i) => inView.has(i.id) && matches(i, words, mctx))");
+    expect(b).toContain("if (directHits.length === 1) onOpen(directHits[0].id);");
+  });
+});
+
