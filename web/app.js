@@ -5,7 +5,7 @@ import { Discussions } from "./discussions.js";
 import { derive, dispatchMood, feed, isReviewerSession, sessionKind, seatMood, seatReviewing, verdictMarks } from "./ops-floor.js";
 import { actionControls } from "./item-actions.js";
 import * as pack from "./pack.js";
-import { adviceGroups, adviceRecHit, batchBody, defaultChecked, lastRunAt, staleRun } from "./advice.js";
+import { adviceGroups, adviceRecHit, batchBody, defaultChecked, lastRunAt, rowApply, rowLabel, staleRun } from "./advice.js";
 import { trustSuggestionCard, trustRuleCheckCard } from "./decision-card.js";
 import { confirmDialog, promptDialog, toast, DialogHost } from "./dialogs.js";
 import { glyph, RefreshBtn, SearchBox, PageToolbar, matchQuery } from "./page-tools.js";
@@ -7414,6 +7414,23 @@ const Advice = ({ onOpen }) => {
     );
     await reload();
   };
+  // TE-0463: the row button applies the advised action to its one row —
+  // the batch reply shape is shared with the group apply, the unflag
+  // endpoint answers plain, so a missing done/skipped reads as applied
+  const applyOne = async (g, rec) => {
+    const a = rowApply(g, rec);
+    if (!a) return;
+    const r = await post(a.path, a.body).catch((e) => (toast(e.message), null));
+    if (!r) return;
+    setApplied({ label: g.label, done: r.done ?? [rec.item], skipped: r.skipped ?? [] });
+    toast(
+      r.skipped?.length
+        ? `${rec.item}: skipped — ${r.skipped[0].reason}`
+        : `${rowLabel(g, rec)} applied to ${rec.item}`,
+      r.skipped?.length ? "danger" : "success",
+    );
+    await reload();
+  };
   const riskCls = { low: "text-bg-success", medium: "text-bg-warning", high: "text-bg-danger" };
   return html`
     <div class="d-flex align-items-center gap-3 mb-2 flex-wrap">
@@ -7454,8 +7471,13 @@ const Advice = ({ onOpen }) => {
               title=${g.op ? `apply '${g.op}' to the ${n} checked item(s)` : `no batch action for '${g.action}' — act on the item page`}
               onClick=${() => apply(g)}>apply ${n}</button>`}
           </div>
-          ${g.records.map(
-            (rec) => html`
+          ${g.records.map((rec) => {
+            const one = rowApply(g, rec);
+            // drop and reject destroy work — the button wears the danger
+            // outline; every other apply keeps the primary one
+            const actName = g.action === "lessons" ? rec.action : g.action;
+            const danger = actName === "drop" || actName === "reject";
+            return html`
               <label class="adv-li" key=${rec.item}>
                 <input
                   type="checkbox"
@@ -7468,12 +7490,25 @@ const Advice = ({ onOpen }) => {
                     <span class="badge text-bg-info" title=${`the advised action${rec.option ? ` — into ${rec.option}` : ""}`}>${rec.action}${rec.option ? ` → ${rec.option}` : ""}</span>`
                   : html`<a class="item id" onClick=${() => onOpen(rec.item)}>${rec.item}</a>
                     <span class="adv-plain" title=${rec.plain}>${rec.plain}</span>
-                    ${rec.action === "answer" && rec.option ? html`<code class="adv-opt" title="the advised answer">${rec.option}</code>` : ""}`}
+                    ${rec.action === "answer" && rec.option ? html`<code class="adv-opt" title="the advised answer">${rec.option}</code>` : html`<span></span>`}`}
                 <span class="badge ${riskCls[rec.risk] ?? "text-bg-secondary"}" title="the advisor's risk read">${rec.risk}</span>
                 <span class="adv-reason text-secondary" title=${rec.reason}>${rec.reason}</span>
                 <span class="text-secondary small text-nowrap" title=${`advised by ${rec.by}`}>${rec.by.split("@")[0]} · ${ago(rec.at)}</span>
-              </label>`,
-          )}
+                ${one
+                  ? html`<button
+                      type="button"
+                      class="btn btn-sm py-0 ${danger ? "btn-outline-danger" : "btn-outline-primary"} adv-row-btn"
+                      title=${`${rowLabel(g, rec)} ${rec.item} — apply the advised action to this row only`}
+                      onClick=${(e) => {
+                        // the row is a <label> — stop the click before it
+                        // reaches the checkbox, then apply the one row
+                        e.preventDefault();
+                        e.stopPropagation();
+                        applyOne(g, rec);
+                      }}>${rowLabel(g, rec)}</button>`
+                  : html`<span></span>`}
+              </label>`;
+          })}
         </div>`;
     })}
     ${unadvised.length > 0 && html`

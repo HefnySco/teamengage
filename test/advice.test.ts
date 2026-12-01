@@ -8,6 +8,8 @@ import {
   batchBody,
   defaultChecked,
   lastRunAt,
+  rowApply,
+  rowLabel,
   staleRun,
   LESSON_OPS,
 } from "../web/advice.js";
@@ -30,7 +32,7 @@ const rec = (item: string, action: string, risk: string, extra: Record<string, u
 
 describe("advice module", () => {
   it("exports pure functions and imports nothing from preact or the DOM", () => {
-    for (const f of [adviceGroups, batchBody, defaultChecked, lastRunAt, staleRun]) {
+    for (const f of [adviceGroups, batchBody, defaultChecked, lastRunAt, rowApply, rowLabel, staleRun]) {
       expect(typeof f).toBe("function");
     }
     const source = readFileSync(join(here, "../web/advice.js"), "utf8");
@@ -176,6 +178,80 @@ describe("advice module", () => {
     expect(staleRun("2026-11-29T10:00:00Z", now)).toBe(true);
     expect(staleRun("2026-11-30T10:30:00Z", now)).toBe(false);
     expect(staleRun(undefined, now)).toBe(false);
+  });
+
+
+  it("rowApply narrows the batch body to the one row (TE-0463)", () => {
+    const accept = { action: "accept", label: "accept", op: "accept", records: [] };
+    expect(rowApply(accept, rec("A-1", "accept", "low"))).toEqual({
+      path: "/api/batch",
+      body: { op: "accept", ids: ["A-1"] },
+    });
+    const approve = { action: "approve_plan", label: "approve", op: "approve", records: [] };
+    expect(rowApply(approve, rec("A-2", "approve_plan", "low"))).toEqual({
+      path: "/api/batch",
+      body: { op: "approve", ids: ["A-2"] },
+    });
+    // a group with no batch op and no item endpoint gives no row apply
+    const hold = { action: "hold", label: "hold", op: null, records: [] };
+    expect(rowApply(hold, rec("A-3", "hold", "low"))).toBeNull();
+    // a record with no item gives nothing either
+    expect(rowApply(accept, { ...rec("A-1", "accept", "low"), item: undefined })).toBeNull();
+  });
+
+  it("rowApply sends the advised option as the answer text (TE-0463)", () => {
+    const answer = { action: "answer", label: "answer", op: "answer", records: [] };
+    expect(rowApply(answer, rec("A-4", "answer", "medium", { option: "yes" }))).toEqual({
+      path: "/api/batch",
+      body: { op: "answer", pairs: [{ id: "A-4", option: "yes" }] },
+    });
+    // no advised option — no button, the server would refuse the pair
+    expect(rowApply(answer, rec("A-5", "answer", "medium"))).toBeNull();
+  });
+
+  it("rowApply maps a lesson row's action onto its lesson op (TE-0463)", () => {
+    const lessons = { action: "lessons", label: "lessons", op: null, ops: LESSON_OPS, records: [] };
+    expect(rowApply(lessons, rec("lesson:1", "accept", "low"))).toEqual({
+      path: "/api/batch",
+      body: { op: "lesson_accept", ids: ["lesson:1"] },
+    });
+    expect(rowApply(lessons, rec("lesson:2", "drop", "low"))).toEqual({
+      path: "/api/batch",
+      body: { op: "lesson_drop", ids: ["lesson:2"] },
+    });
+    // merge carries the row's option as the target line
+    expect(rowApply(lessons, rec("lesson:3", "merge", "low", { option: "#test:4" }))).toEqual({
+      path: "/api/batch",
+      body: { op: "lesson_merge", pairs: [{ id: "lesson:3", option: "#test:4" }] },
+    });
+    // an action the lessons group does not admit gives no apply
+    expect(rowApply(lessons, rec("lesson:4", "hold", "low"))).toBeNull();
+  });
+
+  it("rowApply posts the item unflag endpoint for a keep row (TE-0463)", () => {
+    const keep = { action: "unflag_drop", label: "keep", op: null, records: [] };
+    expect(rowApply(keep, rec("A-6", "unflag_drop", "low"))).toEqual({
+      path: "/api/items/A-6/unflag",
+      body: {},
+    });
+  });
+
+  it("rowLabel names the lesson row's own action, other rows the group label (TE-0463)", () => {
+    const accept = { action: "accept", label: "accept", op: "accept", records: [] };
+    expect(rowLabel(accept, rec("A-1", "accept", "low"))).toBe("accept");
+    const approve = { action: "approve_plan", label: "approve", op: "approve", records: [] };
+    expect(rowLabel(approve, rec("A-2", "approve_plan", "low"))).toBe("approve");
+    const keep = { action: "unflag_drop", label: "keep", op: null, records: [] };
+    expect(rowLabel(keep, rec("A-3", "unflag_drop", "low"))).toBe("keep");
+    const lessons = { action: "lessons", label: "lessons", op: null, records: [] };
+    expect(rowLabel(lessons, rec("lesson:1", "merge", "low"))).toBe("merge");
+  });
+
+  it("the app wires the row apply button (TE-0463)", () => {
+    const app = readFileSync(join(here, "../web/app.js"), "utf8");
+    expect(app).toContain("rowApply");
+    expect(app).toContain("rowLabel");
+    expect(app).toContain("applyOne");
   });
 
   it("the app wires the advice route and page", () => {

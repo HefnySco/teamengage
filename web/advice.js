@@ -86,6 +86,52 @@ export const batchBody = (group, checked, op = group.op) =>
       }
     : { op, ids: group.records.filter(checked).map((r) => r.item) };
 
+/**
+ * TE-0463: one row's apply — the button at the right end of an advised row
+ * acts on that row alone, no need to open the item. Returns the POST
+ * `{path, body}` for the row, or null when the row's action has no apply
+ * (an unknown group with no batch op, an answer row with no option).
+ *
+ * Item rows fire the same POST /api/batch the group apply fires, narrowed
+ * to the one row — the server keeps its staleness pin and names a skip in
+ * the reply. Answer rows carry the advised option as the answer text.
+ * Lesson rows map the row's own action (accept/merge/drop) onto the lesson
+ * op; merge carries the row's option as the target line. unflag_drop has
+ * no batch op — its row posts the item's own unflag endpoint, the same
+ * call the item page's keep button fires.
+ */
+const LESSON_ROW_OP = { accept: "lesson_accept", merge: "lesson_merge", drop: "lesson_drop" };
+
+export const rowApply = (group, rec) => {
+  if (!rec?.item) return null;
+  if (group.action === "lessons") {
+    const op = LESSON_ROW_OP[rec.action];
+    if (!op) return null;
+    return {
+      path: "/api/batch",
+      body:
+        op === "lesson_merge"
+          ? { op, pairs: [{ id: rec.item, option: rec.option ?? "" }] }
+          : { op, ids: [rec.item] },
+    };
+  }
+  if (group.action === "unflag_drop") {
+    return { path: `/api/items/${rec.item}/unflag`, body: {} };
+  }
+  if (!group.op) return null;
+  if (group.op === "answer" && !rec.option) return null;
+  return {
+    path: "/api/batch",
+    body:
+      group.op === "answer"
+        ? { op: "answer", pairs: [{ id: rec.item, option: rec.option }] }
+        : { op: group.op, ids: [rec.item] },
+  };
+};
+
+/** The row button's word — a lesson row names its own action, every other row the group's label. */
+export const rowLabel = (group, rec) => (group.action === "lessons" ? rec?.action : group.label);
+
 /** The newest record's write time — the page's "last advice run" line. */
 export const lastRunAt = (api) => {
   let last;
