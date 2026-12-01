@@ -161,7 +161,7 @@ describe("the lesson call's scope (TE-0428)", () => {
     });
     expect(badApp.status).toBeGreaterThanOrEqual(400);
     expect(badApp.text).toContain("unknown app 'no-such-app'");
-    expect(badApp.text).toContain("apps/*.app.md");
+    expect(badApp.text).toContain("query type=app");
 
     const badMachine = await call("POST", "/agent/lesson", {
       token: t,

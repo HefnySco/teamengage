@@ -97,7 +97,7 @@ const lessonScopeOf = (
   for (const a of apps) {
     if (!knownApps.some((x) => sameApp(x.id, a))) {
       throw new ValidationError(
-        `lesson: unknown app '${a}' — the apps/*.app.md files name the app ids`,
+        `lesson: unknown app '${a}' — 'query type=app' lists the app ids`,
       );
     }
   }
