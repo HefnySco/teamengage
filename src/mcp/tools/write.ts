@@ -623,23 +623,24 @@ export function registerWriteTools(
     "ask",
     {
       description:
-        `Record a question → the item waits for the human. to="peer" asks another agent first ` +
-        `— item stays ${PROGRESS_STATUS}; unanswered reaches the human. ≤40 words.`,
+        `Ask the human. waits_on ids items to wait for; wait_option keeps it.`,
       inputSchema: {
         id: z.string(),
         question: z.string(),
         options: z.array(z.string()).optional(),
         to: z.literal("peer").optional(),
         context: z.string().optional(),
+        waits_on: z.array(z.string()).optional(),
+        wait_option: z.string().optional(),
       },
     },
-    async ({ id, question, options, to, context }) => {
+    async ({ id, question, options, to, context, waits_on, wait_option }) => {
       try {
         const s = session();
         if (isToolResult(s)) return s;
         const o = ops();
         if (isToolResult(o)) return o;
-        const r = await o.ask(id, s, question, options, to, context);
+        const r = await o.ask(id, s, question, options, to, context, waits_on, wait_option);
         return okText(
           (to === "peer" ? `peer question on ${id} — item stays yours` : `waiting ${id}: human's turn`) +
             warnLines(r),

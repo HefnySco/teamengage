@@ -988,6 +988,11 @@ export class Dispatcher {
         ai_review: indexed.meta.ai_review,
         submitted_model: indexed.meta.submitted_model,
         question: indexed.meta.question,
+        waits_on: Array.isArray((indexed.meta as unknown as Record<string, unknown>).waits_on)
+          ? ((indexed.meta as unknown as Record<string, unknown>).waits_on as unknown[]).filter(
+              (x): x is string => typeof x === "string",
+            )
+          : undefined,
       });
     }
 
@@ -1019,6 +1024,7 @@ export class Dispatcher {
         const it = ops.index.get(id);
         return it ? ops.index.resourceAdmission(it.meta, id) : { ok: true };
       },
+      waitState: (ref) => ops.waitState(ref),
     };
   }
 
