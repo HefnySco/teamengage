@@ -14,6 +14,7 @@ import { startDaemon, type DaemonHandle } from "../src/daemon/server/server.js";
 import type { DaemonCtx } from "../src/daemon/server/context.js";
 import { lastGoodBuild, readResultRecords } from "../src/core/verify/results.js";
 import { verifyCmd } from "../src/cli/commands/verify.js";
+import { whyCmd } from "../src/cli/commands/read.js";
 
 /** TE-0443 — the app result record: write, proof refusal, fold, why and the te verify writer. */
 
@@ -179,6 +180,7 @@ describe("the result call (TE-0443)", () => {
     expect(text).toContain("ERROR INVALID: a result needs proof");
     expect(text).toContain("next: result selfapp");
     expect(text).toContain('proof:"verify:<ID>"');
+    expect(resultLines().some((r) => r.artifact_hash === "hash-no-proof")).toBe(false);
   });
 });
 
@@ -240,6 +242,27 @@ describe("why on a result (TE-0443)", () => {
     expect(older.lines[0]).toContain("works on pi4");
     expect(older.lines[0]).toContain("superseded by result:2");
     expect(older.lines[1]).toBe("basis: item WS-0301");
+  });
+
+  it("te why prints the result writer, basis and supersede state", async () => {
+    const chunks: string[] = [];
+    const orig = process.stdout.write;
+    process.stdout.write = ((chunk: unknown) => {
+      chunks.push(String(chunk));
+      return true;
+    }) as typeof process.stdout.write;
+    let code = 0;
+    try {
+      code = await whyCmd(["selfapp", "result:3"], home);
+    } finally {
+      process.stdout.write = orig;
+    }
+    const text = chunks.join("");
+    expect(code).toBe(0);
+    expect(text).toContain("works on pi4");
+    expect(text).toContain("by b@test#2");
+    expect(text).toContain("superseded by result:4");
+    expect(text).toContain("basis: item WS-0301");
   });
 });
 
