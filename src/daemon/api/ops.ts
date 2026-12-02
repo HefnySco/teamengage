@@ -204,6 +204,8 @@ import {
   rollbackWork,
   itemSnapshots,
   cleanupSnapshots,
+  unmergedItemBranches,
+  type MergeRepoSpec,
 } from "../effects/effects.js";
 import {
   checkRemoteClaims,
@@ -2067,6 +2069,95 @@ export class WorkspaceOps {
     return resolveRepoDir(this.wsr.ws, name, this.repoDirs, this.home);
   }
 
+  /** A repo named in Touches as a merge-scan target, when its checkout exists here. */
+  private async mergeRepoSpec(name: string): Promise<MergeRepoSpec | undefined> {
+    const repo = this.repoDir(name);
+    if (!repo || !(await isRepo(repo))) return undefined;
+    const res = this.wsr.ws.resources.get(name);
+    // worktree:false resources are edited on their base checkout by design;
+    // accept must not invent a missing branch requirement for them.
+    if (res?.config.kind === "git" && res.config.worktree === false) return undefined;
+    return {
+      resource: name,
+      repo,
+      ...(res?.config.kind === "git" ? { base: res.config.base ?? "main" } : {}),
+    };
+  }
+
+  /** Repos an item names through Touches or target locks — the scope accept may scan. */
+  private async mergeRepoNames(it: IndexedItem): Promise<string[]> {
+    const names = new Set((await this.touchesOf(it)).map((t) => t.repo).filter(Boolean));
+    for (const target of it.meta.targets ?? []) {
+      try {
+        names.add(parseTargetRef(target).resource);
+      } catch {
+        /* an invalid target is a validation finding, not a merge-scan blocker */
+      }
+    }
+    return [...names];
+  }
+
+  /** The plain repos an item's Touches/targets let accept scan for a `te/<ID>` branch. */
+  private async mergeRepoSpecs(it: IndexedItem): Promise<MergeRepoSpec[]> {
+    const out: MergeRepoSpec[] = [];
+    for (const name of await this.mergeRepoNames(it)) {
+      const spec = await this.mergeRepoSpec(name);
+      if (spec) out.push(spec);
+    }
+    return out;
+  }
+
+  /** True when one Evidence commit is already contained in its repo's base branch. */
+  private async evidenceMergedInBase(
+    it: IndexedItem,
+    scanned: Array<{ resource: string; repo: string; base: string }>,
+  ): Promise<boolean> {
+    for (const c of evidenceCommits(it)) {
+      const spec = scanned.find((s) => s.resource === c.repo);
+      if (!spec) continue;
+      for (const sha of c.shas) {
+        const merged = await git(spec.repo, ["merge-base", "--is-ancestor", sha, spec.base]).then(
+          () => true,
+          () => false,
+        );
+        if (merged) return true;
+      }
+    }
+    return false;
+  }
+
+  /** Done items whose work branches still have commits outside their base branch. */
+  private async doneBranchFindings(): Promise<Finding[]> {
+    const done = [...this.index.items.values()].filter((i) => i.meta.status === DONE_STATUS);
+    if (!done.length) return [];
+    // Scan every known checkout, not only repos named in item text: the branch
+    // name carries the item id, and a missing Touches line must not hide work.
+    if (this.repoDirs === undefined) this.repoDirs = resolveRepoDirs(this.wsr.ws, this.home);
+    const specs: MergeRepoSpec[] = [];
+    for (const [name, repo] of this.repoDirs) {
+      const res = this.wsr.ws.resources.get(name);
+      if (res?.config.kind === "git" && res.config.worktree === false) continue;
+      specs.push({
+        resource: name,
+        repo,
+        ...(res?.config.kind === "git" ? { base: res.config.base ?? "main" } : {}),
+      });
+    }
+    if (!specs.length) return [];
+    const doneIds = new Set(done.map((i) => i.meta.id));
+    const rows = await unmergedItemBranches(specs);
+    return rows
+      .filter((r) => doneIds.has(r.item))
+      .map((r) => ({
+        severity: "error" as const,
+        kind: "claim_on_done" as const,
+        item: r.item,
+        path: this.index.get(r.item)?.path,
+        message: `${r.item}: done, branch not merged — ${r.branch} in ${r.resource} has commits not on ${r.base}`,
+        fix: `merge ${r.branch} into ${r.base}, or reopen ${r.item}`,
+      }));
+  }
+
   private commitFileCache = new Map<string, Promise<string[]>>();
   private commitFiles(repo: string, sha: string): Promise<string[]> {
     const key = `${repo}@${sha}`;
@@ -2886,6 +2977,7 @@ export class WorkspaceOps {
       ...(this.wsr.overlay?.findings() ?? []),
       ...this.checkFindings(),
       ...this.probeFindings(),
+      ...(await this.doneBranchFindings()),
     ];
   }
 
@@ -6479,23 +6571,54 @@ export class WorkspaceOps {
     // a conflict bounces the item back to in_progress while it's still
     // in_review (the state machine's merge_conflict action).
     let merged: Array<{ resource: string; repo: string; mergeCommit: string; branch: string }> = [];
-    if (claim) {
-      const m = await mergeWork(this.wsr.ws, id, claim, this.home);
-      if (m.conflicts.length || m.dirty.length) {
-        const why = [
-          ...m.conflicts.flatMap((c) => c.files.map((f) => `${c.resource}:${f}`)),
-          ...m.dirty.map((d) => `${d} (dirty main checkout)`),
-        ];
-        const cur = this.item(id);
-        await this.store.perform(
-          id,
-          cur.meta.version,
-          { kind: "daemon", session: "daemon", machine: this.wsr.store.machine },
-          { type: "merge_conflict", conflicts: why },
+    // RS-0003 / TE-0481: merge before done whether or not the claim file
+    // survived. Overlay-mode claims often have no git targets, so scan the
+    // item's Touches repos for te/<ID> branches too. Nothing lands silently:
+    // required missing work, conflicts and dirty checkouts refuse or bounce.
+    const mergeSpecs = await this.mergeRepoSpecs(it);
+    const m = await mergeWork(this.wsr.ws, id, claim, this.home, {
+      targets: it.meta.targets,
+      repos: mergeSpecs,
+    });
+    const requiredMissing = m.missing.filter((x) => x.required);
+    if (requiredMissing.length) {
+      throw new InvalidTransitionError(
+        `cannot accept — work not found or not mergeable: ${requiredMissing.map((x) => `${x.resource} (${x.reason})`).join(", ")}`,
+        it.meta.status,
+        "accept",
+      );
+    }
+    if (m.conflicts.length || m.dirty.length) {
+      const why = [
+        ...m.conflicts.flatMap((c) => c.files.map((f) => `${c.resource}:${f}`)),
+        ...m.dirty.map((d) => `${d} (dirty main checkout)`),
+      ];
+      if (!claim) {
+        throw new InvalidTransitionError(
+          `cannot accept — unmerged work cannot be merged: ${why.join(", ")}`,
+          it.meta.status,
+          "accept",
         );
-        return { meta: cur.meta, merged: [], bounced: why };
       }
-      merged = m.merged;
+      const cur = this.item(id);
+      await this.store.perform(
+        id,
+        cur.meta.version,
+        { kind: "daemon", session: "daemon", machine: this.wsr.store.machine },
+        { type: "merge_conflict", conflicts: why },
+      );
+      return { meta: cur.meta, merged: [], bounced: why };
+    }
+    merged = m.merged;
+    if (m.scanned.length && !merged.length && !m.alreadyMerged.length) {
+      const landed = await this.evidenceMergedInBase(it, m.scanned);
+      if (!landed) {
+        throw new InvalidTransitionError(
+          `cannot accept — no merged work found; te/${id} branch is missing or unmerged`,
+          it.meta.status,
+          "accept",
+        );
+      }
     }
     // TE-0368: only the human's accept scores the advice — an auto-accept
     // is the daemon's, not the human's call

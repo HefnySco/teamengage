@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { rm, readdir, readFile, writeFile } from "node:fs/promises";
-import { existsSync, mkdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { parseTargetRef } from "../../core/address/refs.js";
 import { staticBase, normPath } from "../../core/claims/claims.js";
@@ -223,17 +223,7 @@ async function resolveClaimBranch(
     const cur = (await git(wt, ["branch", "--show-current"]).catch(() => "")).trim();
     if (cur) return cur;
   }
-  const prior = (
-    await git(repo, [
-      "for-each-ref",
-      "--sort=-committerdate",
-      "--format=%(refname:short)",
-      `refs/heads/te/${itemId}-*`,
-    ])
-  )
-    .split("\n")
-    .map((s) => s.trim())
-    .filter(Boolean)[0];
+  const prior = await newestItemBranch(repo, itemId);
   return prior || claimBranch(itemId, holder);
 }
 
@@ -287,6 +277,94 @@ export interface MergeOutcome {
   merged: Array<{ resource: string; repo: string; mergeCommit: string; branch: string }>;
   conflicts: Array<{ resource: string; files: string[] }>;
   dirty: string[];
+  /** branch exists and is already contained in its base — nothing to merge */
+  alreadyMerged: Array<{ resource: string; branch: string }>;
+  /** a repo had no usable work branch; required means the claim itself named that repo */
+  missing: Array<{ resource: string; reason: string; required?: boolean }>;
+  /** every repo mergeWork inspected, with the base it used */
+  scanned: Array<{ resource: string; repo: string; base: string }>;
+}
+
+/** A plain `repos:` checkout accept may scan for a `te/<ID>` branch. */
+export interface MergeRepoSpec {
+  resource: string;
+  repo: string;
+  /** undefined = the checkout's current branch, the same base code sync uses */
+  base?: string;
+}
+
+/** The item a `te/<ID>` or `te/<ID>-…` branch belongs to. */
+export function itemOfWorkBranch(branch: string): string | undefined {
+  return /^te\/([A-Za-z][A-Za-z0-9]*-\d+)(?:-|$)/.exec(branch)?.[1];
+}
+
+/** Newest local work branch for an item — exact `te/<ID>` and holder-suffixed branches both count. */
+export async function newestItemBranch(repo: string, itemId: string): Promise<string | undefined> {
+  const out = await git(repo, [
+    "for-each-ref",
+    "--sort=-committerdate",
+    "--format=%(refname:short)",
+    "refs/heads/te/",
+  ]).catch(() => "");
+  return out
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .find((b) => itemOfWorkBranch(b) === itemId);
+}
+
+async function hasBranch(repo: string, branch: string): Promise<boolean> {
+  return git(repo, ["rev-parse", "--verify", "-q", `refs/heads/${branch}`]).then(
+    () => true,
+    () => false,
+  );
+}
+
+async function branchContained(repo: string, branch: string, base: string): Promise<boolean> {
+  return git(repo, ["merge-base", "--is-ancestor", branch, base]).then(
+    () => true,
+    () => false,
+  );
+}
+
+function realPath(p: string): string {
+  try {
+    return realpathSync(p);
+  } catch {
+    return p;
+  }
+}
+
+export interface UnmergedItemBranch {
+  item: string;
+  resource: string;
+  repo: string;
+  base: string;
+  branch: string;
+}
+
+/**
+ * Scan repos for work branches whose tips are not contained in their base.
+ * One `git branch --no-merged` per repo — findings runs this read-only.
+ */
+export async function unmergedItemBranches(specs: MergeRepoSpec[]): Promise<UnmergedItemBranch[]> {
+  const out: UnmergedItemBranch[] = [];
+  const seen = new Set<string>();
+  for (const spec of specs) {
+    if (!(await isRepo(spec.repo))) continue;
+    const real = realPath(spec.repo);
+    if (seen.has(real)) continue;
+    seen.add(real);
+    const base = spec.base ?? (await git(spec.repo, ["branch", "--show-current"]).catch(() => "")).trim();
+    if (!base) continue;
+    const branches = await git(spec.repo, ["branch", "--no-merged", base, "--list", "te/*"]).catch(() => "");
+    for (const raw of branches.split("\n")) {
+      const branch = raw.replace(/^\*?\s+/, "").trim();
+      const item = branch ? itemOfWorkBranch(branch) : undefined;
+      if (item) out.push({ item, resource: spec.resource, repo: spec.repo, base, branch });
+    }
+  }
+  return out;
 }
 
 /** Dry-run merge check via `git merge-tree` — no working-tree changes. */
@@ -315,47 +393,96 @@ async function mergeTreeCheck(
 }
 
 /**
- * `merge_required` (RS-0003): merge each claim branch into its resource's
- * `base` with --no-ff — all-or-nothing. Every repo is preflighted with
- * `git merge-tree` first; a conflict or dirty checkout anywhere merges
- * nothing. The user's current branch is restored after each merge.
+ * `merge_required` (RS-0003): merge each work branch into its resource's
+ * `base` with --no-ff — all-or-nothing. Claimed git resources use the
+ * claim's actual worktree branch; plain `repos:` checkouts use the newest
+ * `te/<ID>` family branch, so a lost claim file does not strand submitted
+ * work. Every repo is preflighted with `git merge-tree` first; a conflict,
+ * a dirty checkout or a missing required branch anywhere merges nothing.
+ * The user's current branch is restored after each merge.
  */
 export async function mergeWork(
   ws: LoadedWorkspace,
   itemId: string,
-  claim: Claim,
+  claim: Claim | undefined,
   home?: string,
+  opts: { targets?: string[]; repos?: MergeRepoSpec[] } = {},
 ): Promise<MergeOutcome> {
-  const out: MergeOutcome = { merged: [], conflicts: [], dirty: [] };
+  const out: MergeOutcome = { merged: [], conflicts: [], dirty: [], alreadyMerged: [], missing: [], scanned: [] };
+  const specs: Array<MergeRepoSpec & { required: boolean; useClaimBranch: boolean }> = [];
   const seen = new Set<string>();
-  const jobs: Array<{ resource: string; repo: string; base: string; prev: string; branch: string }> = [];
-  for (const t of claim.targets) {
+  const targets = [...new Set([...(claim?.targets ?? []), ...(opts.targets ?? [])])];
+  for (const t of targets) {
     const { resource } = parseTargetRef(t);
-    if (seen.has(resource)) continue;
-    seen.add(resource);
     const r = ws.resources.get(resource);
     if (!r || r.config.kind !== "git" || r.config.worktree === false) continue;
     const repo = await repoForResource(ws, resource, home);
     if (!repo || !(await isRepo(repo))) continue;
-    const base = r.config.base ?? "main";
-    if (await isDirty(repo, false)) {
-      out.dirty.push(resource);
+    const real = realPath(repo);
+    if (seen.has(real)) continue;
+    seen.add(real);
+    specs.push({
+      resource,
+      repo,
+      base: r.config.base ?? "main",
+      required: claim !== undefined,
+      useClaimBranch: claim !== undefined,
+    });
+  }
+  for (const spec of opts.repos ?? []) {
+    if (!(await isRepo(spec.repo))) continue;
+    const real = realPath(spec.repo);
+    if (seen.has(real)) continue;
+    seen.add(real);
+    specs.push({ ...spec, required: false, useClaimBranch: false });
+  }
+
+  const jobs: Array<{ resource: string; repo: string; base: string; prev: string; branch: string }> = [];
+  for (const spec of specs) {
+    const base = spec.base ?? (await git(spec.repo, ["branch", "--show-current"]).catch(() => "")).trim();
+    if (!base) {
+      out.missing.push({ resource: spec.resource, reason: "no base branch (detached HEAD)", required: spec.required });
       continue;
     }
-    // merge the branch the work actually landed on — a resumed claim may
-    // be on a previous holder's branch
-    const branch = await resolveClaimBranch(repo, itemId, claim.holder, worktreePath(ws, itemId, resource));
-    const pre = await mergeTreeCheck(repo, base, branch);
+    out.scanned.push({ resource: spec.resource, repo: spec.repo, base });
+    const branch = spec.useClaimBranch
+      ? await resolveClaimBranch(spec.repo, itemId, claim!.holder, worktreePath(ws, itemId, spec.resource))
+      : await newestItemBranch(spec.repo, itemId);
+    if (!branch) {
+      out.missing.push({
+        resource: spec.resource,
+        reason: `no te/${itemId} branch`,
+        required: spec.required,
+      });
+      continue;
+    }
+    if (!(await hasBranch(spec.repo, branch))) {
+      out.missing.push({
+        resource: spec.resource,
+        reason: `branch ${branch} not found`,
+        required: spec.required,
+      });
+      continue;
+    }
+    if (await branchContained(spec.repo, branch, base)) {
+      out.alreadyMerged.push({ resource: spec.resource, branch });
+      continue;
+    }
+    if (await isDirty(spec.repo, false)) {
+      out.dirty.push(spec.resource);
+      continue;
+    }
+    const pre = await mergeTreeCheck(spec.repo, base, branch);
     if (!pre.ok) {
-      out.conflicts.push({ resource, files: pre.files });
+      out.conflicts.push({ resource: spec.resource, files: pre.files });
       continue;
     }
     // current ref: branch name, or the HEAD sha when detached
-    const cur = (await git(repo, ["branch", "--show-current"])).trim();
-    const prev = cur || (await git(repo, ["rev-parse", "HEAD"])).trim();
-    jobs.push({ resource, repo, base, prev, branch });
+    const cur = (await git(spec.repo, ["branch", "--show-current"])).trim();
+    const prev = cur || (await git(spec.repo, ["rev-parse", "HEAD"])).trim();
+    jobs.push({ resource: spec.resource, repo: spec.repo, base, prev, branch });
   }
-  if (out.conflicts.length || out.dirty.length) return out; // atomic: nothing merged
+  if (out.conflicts.length || out.dirty.length || out.missing.some((m) => m.required)) return out; // atomic: nothing merged
   for (const j of jobs) {
     try {
       if (j.prev !== j.base) await git(j.repo, ["checkout", j.base]);
