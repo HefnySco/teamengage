@@ -122,9 +122,46 @@ describe("recur", () => {
     expect(dateFlags(recurring, node, DUE + 10 * DAY)).toEqual(["expired"]);
     // the next occurrence (DUE + 60d) is still outside the -7d window
     expect(dateFlags(recurring, node, DUE + 40 * DAY)).toEqual(["expired"]);
-    // inside its window the approach flag re-arms beside the expiry flag
-    expect(dateFlags(recurring, node, DUE + 54 * DAY)).toEqual(["due_soon", "expired"]);
+    // inside its window the approach flag re-arms — the expiry flag
+    // yields so the two never show together
+    expect(dateFlags(recurring, node, DUE + 54 * DAY)).toEqual(["due_soon"]);
     expect(dateFlags(recurring, node, DUE + 60 * DAY)).toEqual(["expired"]);
+  });
+
+  it("a 0d flag under recur clears for the approach window and re-arms at each occurrence", () => {
+    const node = { due: "2026-11-05" };
+    // occurrence 1 (DUE) passed; occurrence 2 is DUE+30d, its -7d
+    // window opens at DUE+23d — the expiry flag yields there
+    expect(dateFlags(recurring, node, DUE + 20 * DAY)).toEqual(["expired"]);
+    expect(dateFlags(recurring, node, DUE + 23 * DAY)).toEqual(["due_soon"]);
+    // occurrence 2 arrives: the expiry flag re-arms for the next cycle
+    expect(dateFlags(recurring, node, DUE + 30 * DAY)).toEqual(["expired"]);
+    // and the same yield repeats before occurrence 3 (DUE+60d, window
+    // from DUE+53d)
+    expect(dateFlags(recurring, node, DUE + 52 * DAY)).toEqual(["expired"]);
+    expect(dateFlags(recurring, node, DUE + 55 * DAY)).toEqual(["due_soon"]);
+    expect(dateFlags(recurring, node, DUE + 90 * DAY)).toEqual(["expired"]);
+  });
+
+  it("a recur field with only a 0d flag holds it across occurrences", () => {
+    const deadlineOnly = validatePack(
+      {
+        ...packRaw(),
+        transitions: [{ action: "complete", from: ["ready"], to: "done", by: "human" }],
+        fields: {
+          ...(packRaw().fields as object),
+          due: {
+            kind: "date",
+            optional: true,
+            drives: { flags: { expired: "0d" }, recur: "30d" },
+          },
+        },
+      },
+      "test.yaml",
+    );
+    const node = { due: "2026-11-05" };
+    expect(dateFlags(deadlineOnly, node, DUE + 10 * DAY)).toEqual(["expired"]);
+    expect(dateFlags(deadlineOnly, node, DUE + 45 * DAY)).toEqual(["expired"]);
   });
 });
 

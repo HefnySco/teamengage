@@ -9,8 +9,10 @@
  *
  * Flag semantics: offset < 0 arms the flag for the window
  * [date + offset, date); offset = 0 fires once the date has passed
- * (present) — and under `recur` it holds for the whole trailing
- * period; offset > 0 arms the flag only after the date has passed plus
+ * (present) — under `recur` it holds from each occurrence until the
+ * next occurrence's approach window opens (the earliest negative
+ * offset), so an expiry flag and an approach flag never show together;
+ * offset > 0 arms the flag only after the date has passed plus
  * the offset (bounded by the next occurrence under `recur`). `recur`
  * moves the effective date forward in whole periods so the flags
  * re-arm for the next occurrence.
@@ -58,12 +60,26 @@ export function nextDate(dateMs: number, nowMs: number, recurMs?: number): numbe
  * The flags a single date value drives at `nowMs`: a window flag
  * (offset < 0) holds for [next + off, next) — so under `recur` it
  * re-arms before every occurrence; a deadline flag (offset = 0) holds
- * once the latest occurrence has passed; a post flag (offset > 0)
- * holds for [latest + off, latest + recur) — or from latest + off
- * onward without recur.
+ * once the latest occurrence has passed — under `recur` only until the
+ * next occurrence's earliest approach window opens, so it clears while
+ * a `due_soon`-style flag is armed and re-arms at each occurrence; a
+ * post flag (offset > 0) holds for [latest + off, latest + recur) —
+ * or from latest + off onward without recur.
  */
 function flagsAt(dateMs: number, offsets: Record<string, string>, nowMs: number, recurMs?: number): string[] {
   const out: string[] = [];
+  // the moment a 0d flag yields under recur: the next occurrence's
+  // earliest approach window opens there (or the occurrence itself
+  // when the field declares no window flag)
+  let deadlineYieldAt = Number.POSITIVE_INFINITY;
+  if (recurMs !== undefined && recurMs > 0) {
+    let earliestWindow = 0;
+    for (const off of Object.values(offsets)) {
+      const offMs = parseOffset(off);
+      if (offMs < 0 && offMs < earliestWindow) earliestWindow = offMs;
+    }
+    deadlineYieldAt = nextDate(dateMs, nowMs, recurMs) + earliestWindow;
+  }
   for (const [flag, off] of Object.entries(offsets)) {
     const offMs = parseOffset(off);
     if (offMs < 0) {
@@ -73,7 +89,7 @@ function flagsAt(dateMs: number, offsets: Record<string, string>, nowMs: number,
       const eff = effectiveDate(dateMs, nowMs, recurMs);
       if (eff === undefined) continue;
       if (offMs === 0) {
-        out.push(flag);
+        if (nowMs < deadlineYieldAt) out.push(flag);
       } else if (nowMs >= eff + offMs && (!recurMs || nowMs < eff + recurMs)) {
         out.push(flag);
       }
