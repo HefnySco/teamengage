@@ -455,7 +455,11 @@ export async function probeAppFacts(opts: {
   if (!entry) throw new Error(`app '${opts.app}' is not in machine ${machine.id}'s apps list`);
   const appDoc = resolveAppDoc(loadApps(opts.root), entry.name) ?? resolveAppDoc(loadApps(opts.root), opts.app);
   const runner = opts.runner ?? machine.id;
-  const writer = kebab(runner);
+  const runnerKey = kebab(runner);
+  // SC-16: the installed_on edge belongs to the probed machine's node —
+  // its sightings write under that machine's key, never the runner's, so
+  // one runner probing several machines keeps their facts apart
+  const writer = machine.id;
   const local = isLocalMachine(machine, runner);
   const exec = opts.exec ?? ((command: string, timeoutMs?: number) => (local ? runLocal(command, timeoutMs) : runRemote(machine, command, timeoutMs)));
   const at = opts.at ?? new Date().toISOString();
@@ -478,7 +482,7 @@ export async function probeAppFacts(opts: {
   opts.store.put("facts", machine.id, result.facts, source);
   putState("ok");
 
-  const plan = planAppFacts(appDoc, entry, writer);
+  const plan = planAppFacts(appDoc, entry, runnerKey);
   errors.push(...plan.errors);
   if (!plan.binary) return result;
   const binary = shellPath(plan.binary);
