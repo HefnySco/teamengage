@@ -4,9 +4,9 @@ import { readFile, readdir, unlink, mkdir } from "node:fs/promises";
 import { readFileSync, statSync, existsSync, readdirSync, mkdirSync, writeFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { homedir } from "node:os";
-import { join, resolve, sep, isAbsolute, relative, dirname } from "node:path";
+import { join, resolve, sep, isAbsolute, relative, dirname, basename } from "node:path";
 import { resolveSource, resolveSourceSync, stripFrontmatter, sectionBody } from "../../core/files/source.js";
-import { parseArtifacts, parseChecks, parseMarkdown, serializeMarkdown } from "../../core/files/markdown.js";
+import { parseArtifacts, parseChecks, parseMarkdown, serializeMarkdown, emitFrontmatter } from "../../core/files/markdown.js";
 import { scanSecrets, redactSecrets } from "../../core/files/secrets.js";
 import { normalizeSpeakerLines, transcriptToMarkdown } from "../../core/files/transcript.js";
 import {
@@ -46,7 +46,16 @@ import {
   lessonShownKey,
   lessonShownRef,
 } from "../../core/observed/lesson_shown.js";
-import { loadPack, observedSpec, phaseOf, type Pack } from "../../core/pack/index.js";
+import {
+  initialStatusOf,
+  loadPack,
+  loadWorkspacePacks,
+  observedSpec,
+  phaseOf,
+  taskFolderOf,
+  type Pack,
+} from "../../core/pack/index.js";
+import { metaRefs } from "../../core/model/refs.js";
 import { KERNEL_PHASES } from "../../core/pack/schema.js";
 import {
   AWAIT_STATUS,
@@ -133,17 +142,22 @@ import {
 import {
   appendLesson,
   appendLessonCorrection,
+  ensureLessonSighting,
   lessonCandidateCounts,
   lessonKey,
   lessonRecords,
+  lessonTextOf,
   liveLessonEntries,
   liveLessonLine,
   liveLessons,
+  noteLessonSighting,
   pendingLesson,
   pendingLessons,
   readLessons,
+  readLessonSightings,
   recordPendingLesson,
   removeLesson,
+  settleLessonSighting,
   settlePendingLesson,
   touchPendingLesson,
   updateLesson,
@@ -356,6 +370,27 @@ export interface TrustSuggestion {
   text: string;
   /** the rule rendered for the card */
   rule_text: string;
+}
+
+/**
+ * TE-0430: one inbox promote suggestion — an accepted lesson repeated
+ * lesson_promote_after times. `ref` is `#<domain>:<n>` (the live line
+ * number). The human's OK writes `guidelines/<slug>.guideline.md` in
+ * status proposed; a no dismisses the suggestion for good.
+ */
+export interface LessonPromotion {
+  domain: string;
+  /** the lesson's line number — the ref and the settle target */
+  n: number;
+  /** `#<domain>:<n>` — the card's ref and the guideline's first derived_from */
+  ref: string;
+  text: string;
+  /** line (1) plus every repeat that merged into it */
+  sightings: number;
+  /** the items the repeats were learned on — derived_from after the ref */
+  sources: string[];
+  /** the newest sighting's timestamp */
+  at: string;
 }
 
 /** TE-0369: one keep-or-off card — an override landed on a type that has a rule. */
@@ -971,22 +1006,34 @@ export class WorkspaceOps {
     const body = text.trim().replace(/\s*\n\s*/g, " ");
     // TE-0198: every lesson call logs an event — the metrics count how many
     // hard-task submits the session followed with a lesson
-    const logLesson = () =>
+    const logLesson = (data?: Record<string, unknown>) =>
       this.store.logEvent({
         ts: this.clock.iso(),
         actor: session.id,
         session: session.id,
         action: "lesson",
         note: `#${d}`,
+        ...(data ? { data } : {}),
       });
     const existing = await readLessons(plansDir, d);
     const at = existing.findIndex((l) => lessonKey(l) === lessonKey(body));
     if (at >= 0) {
+      // TE-0430: the repeat refreshes the line's basis — keep the first
+      // sighting's source before that overwrite so derived_from names every
+      // item the lesson was learned on, not only the latest repeat.
+      const priorBasis = (await lessonRecords(plansDir, d))[at]?.basis;
+      const priorSource = priorBasis?.kind === "item" ? priorBasis.ref : undefined;
       await updateLesson(plansDir, d, at + 1, session.id, now, {
         machine: session.machine,
         ...(src ? { basis: { kind: "item", ref: src } } : {}),
       });
-      await logLesson();
+      // TE-0430: the accepted line is sighting 1 — every repeat that merges
+      // into it is one more. At lesson_promote_after the inbox suggests a
+      // guideline draft. A lesson already promoted or dismissed keeps its
+      // count but never suggests twice.
+      await ensureLessonSighting(plansDir, d, existing[at], priorSource, now);
+      const sighting = await noteLessonSighting(plansDir, d, existing[at], src, now);
+      await logLesson({ sightings: sighting.repeats + 1, merged: at + 1 });
       return { domain: d, merged: at + 1 };
     }
     // TE-0186: the same text already pending queues nothing new — the
@@ -1038,12 +1085,16 @@ export class WorkspaceOps {
         const removed = await removeLesson(plansDir, p.domain, drop);
         if (removed === null) throw new NotFoundError(`no lesson ${drop} for #${p.domain}`);
       }
-      await appendLesson(plansDir, p.domain, p.by, p.text, this.clock.iso(), {
+      const now = this.clock.iso();
+      await appendLesson(plansDir, p.domain, p.by, p.text, now, {
         machine: this.wsr.store.machine,
         basis: p.source
           ? { kind: "item", ref: p.source }
           : { kind: "record", ref: `pending-lesson:${n}` },
       });
+      // TE-0430: the accepted line is the first sighting — its source item
+      // belongs in the promoted guideline's derivation list too.
+      await ensureLessonSighting(plansDir, p.domain, p.text, p.source, now);
     }
     const settled = await settlePendingLesson(plansDir, n, verdict);
     // TE-0407: the settle is a stored value's basis — `why` on the lesson
@@ -3465,6 +3516,27 @@ export class WorkspaceOps {
         (a, b) => (parseLessonRef(a.item) ?? 0) - (parseLessonRef(b.item) ?? 0),
       );
       out["lessons"] = lessons;
+    }
+    // TE-0430: repeated lessons surface as a read-only `promote` group —
+    // the records are the daemon's own suggestion, never stored advice, so
+    // nothing settles them but the inbox's promote card.
+    const promotes = await this.lessonPromotions();
+    if (promotes.length) {
+      out["promote"] = promotes.map((p) => ({
+        item: p.ref,
+        action: "promote",
+        plain: "make a guideline from this lesson",
+        reason: `the same lesson appeared ${p.sightings} times`,
+        risk: "low" as const,
+        by: "daemon",
+        machine: this.wsr.store.machine,
+        at: p.at,
+        status: "",
+        version: 0,
+        n: p.n,
+        domain: p.domain,
+        text: p.text,
+      }));
     }
     return out;
   }
@@ -5953,15 +6025,23 @@ export class WorkspaceOps {
         `lesson #${n}: merge needs the target line — '#<domain>:<line>' or '<line>'`,
       );
     }
-    if (target.line > (await readLessons(plansDir, target.domain)).length) {
+    const targetLines = await readLessons(plansDir, target.domain);
+    if (target.line > targetLines.length) {
       throw new NotFoundError(`no lesson ${target.line} for #${target.domain}`);
     }
-    await updateLesson(plansDir, target.domain, target.line, p.by, this.clock.iso(), {
+    // TE-0430: a human merge is one more sighting of the target lesson too —
+    // keep the line's earlier source before the refresh overwrites its basis.
+    const priorBasis = (await lessonRecords(plansDir, target.domain))[target.line - 1]?.basis;
+    const priorSource = priorBasis?.kind === "item" ? priorBasis.ref : undefined;
+    const now = this.clock.iso();
+    await updateLesson(plansDir, target.domain, target.line, p.by, now, {
       machine: this.wsr.store.machine,
       basis: p.source
         ? { kind: "item", ref: p.source }
         : { kind: "record", ref: `pending-lesson:${n}` },
     });
+    await ensureLessonSighting(plansDir, target.domain, targetLines[target.line - 1], priorSource, now);
+    await noteLessonSighting(plansDir, target.domain, targetLines[target.line - 1], p.source, now);
     await settlePendingLesson(plansDir, n, "approved");
     await this.store.logEvent({
       ts: this.clock.iso(),
@@ -5979,6 +6059,191 @@ export class WorkspaceOps {
       },
     });
     return { pending: n, verdict: "merged", domain: p.domain, into: `${target.domain}:${target.line}` };
+  }
+
+  /**
+   * The inbox's lesson promote cards (TE-0430): one suggestion per accepted
+   * lesson whose sightings — the line itself plus every duplicate that
+   * merged into it — reached lesson_promote_after. A sighting marked
+   * promoted or dismissed stays off, and a guideline that already names
+   * the lesson's `#<domain>:<n>` ref suppresses the suggestion whether the
+   * human wrote the doc or the tool did.
+   */
+  async lessonPromotions(): Promise<LessonPromotion[]> {
+    const plansDir = this.wsr.ws.plansDir;
+    if (this.guidelineDocType() === undefined) return []; // no pack can express the rule doc
+    const after = this.wsr.ws.config.lesson_promote_after;
+    const sightings = await readLessonSightings(plansDir);
+    const out: LessonPromotion[] = [];
+    for (const s of sightings.values()) {
+      if (s.promoted !== undefined || s.dismissed === true) continue;
+      if (s.repeats + 1 < after) continue;
+      const entries = await liveLessonEntries(plansDir, s.domain);
+      const hit = entries.find(
+        (e) => sightings.get(`${normalizeDomain(s.domain)}\n${lessonKey(e.rec.body)}`) === s,
+      );
+      if (!hit) continue; // the lesson left the file — the stale sighting stays inert
+      const ref = `#${s.domain}:${hit.n}`;
+      if (this.lessonHasGuideline(ref)) continue;
+      out.push({
+        domain: s.domain,
+        n: hit.n,
+        ref,
+        text: lessonTextOf(liveBody(hit.rec)),
+        sightings: s.repeats + 1,
+        sources: s.sources,
+        at: s.at,
+      });
+    }
+    return out;
+  }
+
+  /**
+   * The pack type a promoted lesson writes: the loaded type whose `files:`
+   * glob ends in `.guideline.md` — the pack's rule-document surface, named
+   * by its file convention, never by its id.
+   */
+  private guidelineDocType(): { pack: Pack; type: Pack["types"][number] } | undefined {
+    for (const p of loadWorkspacePacks(this.wsr.ws.plansDir).packs.values()) {
+      const t = p.types.find((ty) => ty.files !== undefined && ty.files.endsWith(".guideline.md"));
+      if (t) return { pack: p, type: t };
+    }
+    return undefined;
+  }
+
+  /** The dir the doc type's `files:` glob names — `guidelines/x.*.md` → `guidelines`. */
+  private docDirOf(files: string): string {
+    const lit = files.slice(0, files.search(/[*?]/) === -1 ? files.length : files.search(/[*?]/));
+    const cut = lit.lastIndexOf("/");
+    return cut === -1 ? "." : lit.slice(0, cut);
+  }
+
+  /** The file suffix the doc type's glob gives a written doc — `*.guideline.md` → `.guideline.md`. */
+  private docSuffixOf(files: string): string {
+    return basename(files).replace(/^[*?]+/, "");
+  }
+
+  /**
+   * The derivation field on the rule-doc type: its one declared ref
+   * relation that names no target type and carries no instance data — the
+   * provenance list (source refs plus the lesson ref), not a scope edge.
+   */
+  private derivationFieldOf(gt: { pack: Pack; type: Pack["types"][number] }): string | undefined {
+    const fields = new Set(gt.type.fields ?? Object.keys(gt.pack.fields));
+    const plain = (gt.pack.relations ?? []).filter(
+      (r) =>
+        fields.has(r.field) &&
+        !(r.to?.length) &&
+        r.instance_fields === undefined &&
+        (r.inherits?.length ?? 0) === 0 &&
+        r.resolve === undefined &&
+        r.match === undefined,
+    );
+    return plain.length === 1 ? plain[0].field : undefined;
+  }
+
+  /** True when an indexed rule doc names the lesson ref in a stored field. */
+  private lessonHasGuideline(ref: string): boolean {
+    for (const it of this.index.items.values()) {
+      if (!it.path.endsWith(".guideline.md")) continue;
+      for (const f of it.stored_fields ?? []) {
+        if (metaRefs(it.meta, f).includes(ref)) return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * The human settles a promote suggestion (TE-0430): approved writes
+   * `guidelines/<slug>.guideline.md` in the task folder — the type's
+   * initial status, the derivation refs the pack names (the lesson's
+   * `#<domain>:<n>` ref plus the sighting's source items) — and marks the
+   * sighting promoted so the suggestion never returns. Rejected only marks
+   * it dismissed. A lesson that already has a guideline refuses instead of
+   * writing a second.
+   */
+  async promoteLesson(domain: string, line: number, verdict: "approved" | "rejected") {
+    const plansDir = this.wsr.ws.plansDir;
+    const d = normalizeDomain(domain);
+    const entries = await liveLessonEntries(plansDir, d);
+    const e = entries.find((x) => x.n === line);
+    if (!e) throw new NotFoundError(`no lesson ${line} for #${d}`);
+    const ref = `#${d}:${line}`;
+    if (verdict === "approved" && this.lessonHasGuideline(ref)) {
+      throw new InvalidError(`lesson ${ref} already has a guideline — nothing written`);
+    }
+    const now = this.clock.iso();
+    if (verdict === "rejected") {
+      await settleLessonSighting(plansDir, d, e.rec.body, { dismissed: true });
+      await this.store.logEvent({
+        ts: now,
+        actor: "human",
+        action: "lesson_promote",
+        note: `dismissed the rule-doc suggestion for ${ref}`,
+        data: { domain: d, line, verdict: "rejected" },
+      });
+      return { ref, verdict: "rejected" };
+    }
+    const gt = this.guidelineDocType();
+    if (gt === undefined) {
+      throw new InvalidError("lesson promote needs a pack type whose files are *.guideline.md");
+    }
+    const derivField = this.derivationFieldOf(gt);
+    return this.store.enqueue(async () => {
+      const sighting = await settleLessonSighting(plansDir, d, e.rec.body, {});
+      const text = lessonTextOf(liveBody(e.rec));
+      const title = text.split(/\s+/).slice(0, 8).join(" ") || `lesson ${d} ${line}`;
+      const taskFolder = taskFolderOf(plansDir);
+      const dirRel = this.docDirOf(gt.type.files!);
+      const suffix = this.docSuffixOf(gt.type.files!);
+      const dir = join(taskFolder, dirRel);
+      const slug = this.nextGuidelineSlug(dir, suffix, title, `${d}-${line}`);
+      const sources = sighting?.sources ?? [];
+      const abs = join(dir, `${slug}${suffix}`);
+      const meta = {
+        id: slug,
+        title,
+        status: initialStatusOf(gt.pack, gt.type.id),
+        version: 1,
+        ...(derivField !== undefined ? { [derivField]: [ref, ...sources] } : {}),
+      };
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(abs, `${emitFrontmatter(meta)}# ${title}\n\n${text}\n`);
+      try {
+        await git(plansDir, ["add", "--", relative(plansDir, abs)]);
+      } catch {
+        /* staging is best-effort — the next task-folder commit sweeps it */
+      }
+      await settleLessonSighting(plansDir, d, e.rec.body, { promoted: slug });
+      await this.store.logEvent({
+        ts: now,
+        actor: "human",
+        action: "lesson_promote",
+        note: `lesson ${ref} → rule doc ${slug} (${meta.status})`,
+        data: { domain: d, line, verdict: "approved", guideline: slug, sightings: (sighting?.repeats ?? 0) + 1 },
+      });
+      await this.index.upsertFile(abs);
+      return { ref, verdict: "approved", guideline: slug, file: relative(taskFolder, abs) };
+    });
+  }
+
+  /**
+   * A unique doc slug for a promoted lesson (TE-0430): the lesson-text
+   * slug, `-2`, `-3`… on a collision, the `d-n` fallback when the text
+   * slugs to nothing.
+   */
+  private nextGuidelineSlug(dir: string, suffix: string, title: string, fallback: string): string {
+    const base =
+      title
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "")
+        .slice(0, 50)
+        .replace(/-+$/g, "") || `lesson-${fallback}`;
+    for (let i = 0; ; i += 1) {
+      const slug = i === 0 ? base : `${base}-${i + 1}`;
+      if (!existsSync(join(dir, `${slug}${suffix}`))) return slug;
+    }
   }
 
   /**

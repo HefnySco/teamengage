@@ -348,6 +348,151 @@ export async function scopedLessonEntries(
   return out;
 }
 
+/** The bare lesson text of a stored line (or live body): `- <date> <session> — ` prefix off. */
+export function lessonTextOf(line: string): string {
+  const body = stripTrailer(line).trim().replace(/^[-*]\s*/, "");
+  return body.includes(" — ") ? body.slice(body.lastIndexOf(" — ") + 3).trim() : body;
+}
+
+/**
+ * A repeated lesson's sighting record (TE-0430): the accepted line is the
+ * first sighting — every later candidate that duplicates it merges into
+ * the line instead of queuing (TE-0186) and counts one more here. At
+ * `lesson_promote_after` sightings the inbox suggests a guideline draft;
+ * `promoted` and `dismissed` keep a settled lesson off that list for good.
+ */
+export interface LessonSighting {
+  domain: string;
+  /** duplicates absorbed into the line — its sightings total is repeats + 1 */
+  repeats: number;
+  /** item refs the lesson was learned on, first sighting first — the guideline's derived_from sources */
+  sources: string[];
+  at: string;
+  /** the guideline slug the promote flow wrote — the lesson never suggests twice */
+  promoted?: string;
+  /** the human declined the suggestion — it never comes back */
+  dismissed?: boolean;
+}
+
+const SIGHTINGS_FILE = ".sightings.json";
+
+/** The sightings key — the domain scopes the normalized text (the stored body, scope off). */
+function sightingKey(domain: string, text: string): string {
+  return `${normalizeDomain(domain)}\n${lessonKey(text)}`;
+}
+
+/** The sightings map, key → record. Missing file → empty map. */
+export async function readLessonSightings(plansDir: string): Promise<Map<string, LessonSighting>> {
+  const out = new Map<string, LessonSighting>();
+  try {
+    const raw = JSON.parse(await fs.readFile(join(plansDir, "lessons", SIGHTINGS_FILE), "utf8"));
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+        if (v && typeof v === "object" && !Array.isArray(v)) {
+          out.set(k, v as LessonSighting);
+        }
+      }
+    }
+  } catch {
+    /* no file or unreadable — an empty map reads the same */
+  }
+  return out;
+}
+
+async function writeLessonSightings(
+  plansDir: string,
+  map: Map<string, LessonSighting>,
+): Promise<void> {
+  await fs.mkdir(join(plansDir, "lessons"), { recursive: true });
+  await fs.writeFile(
+    join(plansDir, "lessons", SIGHTINGS_FILE),
+    `${JSON.stringify(Object.fromEntries(map), null, 1)}\n`,
+  );
+}
+
+/** The sighting record a lesson line's stored body keys, or undefined. */
+export async function lessonSighting(
+  plansDir: string,
+  domain: string,
+  text: string,
+): Promise<LessonSighting | undefined> {
+  return (await readLessonSightings(plansDir)).get(sightingKey(domain, text));
+}
+
+function addSightingSource(cur: LessonSighting, source: string | undefined): void {
+  const src = source?.trim().toUpperCase();
+  if (src && !cur.sources.includes(src)) cur.sources.push(src);
+}
+
+/**
+ * The first sighting of an accepted lesson (TE-0430): the human's approve
+ * calls this so `lesson_promote_after: 1` can suggest at once and so the
+ * lesson's own source item joins the repeats' sources. A pre-existing
+ * record (a lesson accepted before the counter landed) gains only the
+ * source it does not know yet.
+ */
+export async function ensureLessonSighting(
+  plansDir: string,
+  domain: string,
+  text: string,
+  source: string | undefined,
+  at: string,
+): Promise<LessonSighting> {
+  const map = await readLessonSightings(plansDir);
+  const key = sightingKey(domain, text);
+  const cur =
+    map.get(key) ?? { domain: normalizeDomain(domain), repeats: 0, sources: [], at };
+  addSightingSource(cur, source);
+  map.set(key, cur);
+  await writeLessonSightings(plansDir, map);
+  return cur;
+}
+
+/**
+ * One more sighting of an accepted lesson (TE-0430): the harvest merge
+ * path calls this — the line refreshes as before and the repeat adds to
+ * the count the promote suggestion reads. `source` is the item the repeat
+ * was learned on. Returns the updated entry.
+ */
+export async function noteLessonSighting(
+  plansDir: string,
+  domain: string,
+  text: string,
+  source: string | undefined,
+  at: string,
+): Promise<LessonSighting> {
+  const map = await readLessonSightings(plansDir);
+  const key = sightingKey(domain, text);
+  const cur =
+    map.get(key) ?? { domain: normalizeDomain(domain), repeats: 0, sources: [], at };
+  cur.repeats += 1;
+  cur.at = at;
+  addSightingSource(cur, source);
+  map.set(key, cur);
+  await writeLessonSightings(plansDir, map);
+  return cur;
+}
+
+/**
+ * The promote flow's mark on a sighting (TE-0430): `promoted` carries the
+ * written guideline's slug, `dismissed` the human's no — either keeps the
+ * lesson off the suggestion list for good.
+ */
+export async function settleLessonSighting(
+  plansDir: string,
+  domain: string,
+  text: string,
+  mark: { promoted?: string; dismissed?: boolean },
+): Promise<LessonSighting | undefined> {
+  const map = await readLessonSightings(plansDir);
+  const cur = map.get(sightingKey(domain, text));
+  if (!cur) return undefined;
+  if (mark.promoted !== undefined) cur.promoted = mark.promoted;
+  if (mark.dismissed !== undefined) cur.dismissed = mark.dismissed;
+  await writeLessonSightings(plansDir, map);
+  return cur;
+}
+
 /** A pending agent lesson waiting for the human's OK (TE-0182). */
 export interface PendingLesson {
   n: number;

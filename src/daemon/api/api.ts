@@ -987,6 +987,8 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         // and the keep-or-off question after an override on a ruled type
         trust_suggestions: await ops.trustSuggestions(),
         trust_rule_checks: await ops.trustRuleChecks(),
+        // TE-0430: lessons repeated enough to suggest a guideline draft
+        lesson_promotions: await ops.lessonPromotions(),
         findings: await ops.findings(),
         // TE-0164: orphan decisions — picks nothing executed (see
         // WorkspaceOps.orphanDecisions for the settle rules)
@@ -2026,6 +2028,26 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         throw new TeError("USAGE", "lesson settle needs a pending n and {verdict: approved|rejected, drop?}");
       }
       return await opsFor(ctx, wsOf(req.query)).settleLesson(n, verdict, b.drop);
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+  // TE-0430: the human's answer to a lesson promote card — approved writes
+  // guidelines/<slug>.guideline.md in state proposed, rejected dismisses
+  // the suggestion for good. Human-only: the daemon suggests, it never
+  // writes a rule.
+  app.post("/api/lessons/promote", async (req, reply) => {
+    try {
+      if (req.headers["x-te-session"]) {
+        throw new ForbiddenError("settling a promote suggestion is human-only");
+      }
+      const b = (req.body ?? {}) as { domain?: string; line?: number; verdict?: string };
+      const verdict = b.verdict === "approved" ? "approved" : b.verdict === "rejected" ? "rejected" : null;
+      const line = Number(b.line);
+      if (!b.domain?.trim() || !Number.isInteger(line) || line < 1 || !verdict) {
+        throw new TeError("USAGE", "lesson promote needs {domain, line, verdict: approved|rejected}");
+      }
+      return await opsFor(ctx, wsOf(req.query)).promoteLesson(b.domain, line, verdict);
     } catch (e) {
       return sendErr(reply, e);
     }
