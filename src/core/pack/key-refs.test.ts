@@ -205,6 +205,20 @@ describe("key-resolved refs (TE-0327 / K-b)", () => {
     ]);
   });
 
+  it("an object-list entry with no match names the alias fix in the finding", () => {
+    const idx = indexWith(
+      app("APP-0001", { repo: "droneengage_mavlink" }),
+      task("MC-0001", { apps: [{ name: "missing_app", path: "/opt/missing" }] }),
+    );
+    const finding = validate(idx).find((f) => f.kind === "unresolved_ref");
+    expect(finding).toMatchObject({
+      severity: "warning",
+      item: "MC-0001",
+      fix: "add 'missing_app' to the aliases of the right app node",
+    });
+    expect(finding!.message).toContain("add 'missing_app' to the aliases of the right app node");
+  });
+
   it("a string with no match is a warning finding; two matches is an error; the stored value stays", () => {
     const idx = indexWith(
       app("APP-0001", { repo: "shared_repo" }),

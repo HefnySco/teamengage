@@ -328,6 +328,7 @@ for (const [name, dir] of repoDirs()) {
 for (const [id, spec] of Object.entries(extraApps)) {
   if (apps.has(id)) continue;
   const f = typeof spec === "object" && spec !== null ? spec : {};
+  const strings = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string" && x.trim()).map((x) => x.trim()) : []);
   apps.set(id, {
     fields: {
       id,
@@ -337,8 +338,10 @@ for (const [id, spec] of Object.entries(extraApps)) {
       repo: f.repo,
       build: f.build,
       run: f.run,
-      aliases: [],
-      uses: [],
+      cwd: f.cwd,
+      args: strings(f.args),
+      aliases: strings(f.aliases).map((name) => ({ name, s: STRONG })),
+      uses: strings(f.uses),
     },
     machines: [],
     targets: [],
