@@ -3,12 +3,13 @@ import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, statSync }
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
-import { Dispatcher, isLegacyTeRunCommand, scanProcesses } from "./dispatch.js";
+import { Dispatcher, isLegacyTeRunCommand, scanProcesses, type DispatchLifeSignOptions } from "./dispatch.js";
 import { resolveWorkspace, type LoadedWorkspace } from "../../core/config/config.js";
 import { PlansStore } from "../store/store.js";
 import { SessionRegistry, pidAlive } from "../sessions/sessions.js";
 import { WorkspaceOps } from "../api/ops.js";
 import type { WorkspaceRuntime } from "../server/context.js";
+import { FakeClock, type Clock } from "../../core/clock/clock.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -61,6 +62,7 @@ interface SeedItem {
 async function makeWs(
   config: string,
   seedItems: SeedItem[] = [{ id: "WS-0001", status: "ready" }],
+  clock?: Clock,
 ): Promise<WorkspaceRuntime> {
   const root = join(home, `ws-${Math.random().toString(36).slice(2, 7)}`);
   const plans = join(root, ".teamengage");
@@ -103,13 +105,16 @@ async function makeWs(
   execFileSync("git", ["add", "-A"], { cwd: plans });
   execFileSync("git", ["commit", "-m", "init"], { cwd: plans });
   const ws: LoadedWorkspace = resolveWorkspace(root, { home });
-  const store = new PlansStore(ws, "test");
+  const store = new PlansStore(ws, "test", clock);
   await store.init();
   return { ws, store };
 }
 
-const dispatcher = (wsr: WorkspaceRuntime) => {
-  const instance = new Dispatcher(wsr, sessions, home, (kind, data) => events.push({ kind, data }));
+let lifeClockBase = Date.now();
+const newLifeClock = () => new FakeClock((lifeClockBase += 60_000));
+
+const dispatcher = (wsr: WorkspaceRuntime, lifeSign?: DispatchLifeSignOptions) => {
+  const instance = new Dispatcher(wsr, sessions, home, (kind, data) => events.push({ kind, data }), undefined, lifeSign);
   activeDispatchers.push(instance);
   return instance;
 };
@@ -164,6 +169,109 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
     expect(running[0].has_log).toBe(true);
     expect(running[0].last_line).toHaveLength(160);
     expect(running[0].last_line).toMatch(/^L+$/);
+  });
+
+  it("a quiet running child gains heartbeat lines at the configured interval with cpu, io and output age (TE-0473)", async () => {
+    const clock = newLifeClock();
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
+      [{ id: zz("0473"), status: "ready" }],
+      clock,
+    );
+    const d = dispatcher(wsr, { heartbeatMs: 120, stuckAfterMs: 10_000 });
+    d.tick();
+    await untilEvent("dispatch_start", 1);
+    const log = String(events.find((entry) => entry.kind === "dispatch_start")?.data.log);
+
+    const lifeLines = () =>
+      readFileSync(log, "utf8")
+        .split("\n")
+        .filter((line) => line.includes("[teamengage] life "));
+    clock.advance(120);
+    d.tick();
+    let lines: string[] = [];
+    const firstDeadline = Date.now() + 3000;
+    while (lines.length === 0 && Date.now() < firstDeadline) {
+      await sleep(25);
+      lines = lifeLines();
+    }
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(
+      /^\[teamengage\] life \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z · active \d+[smhd] ago · no output yet · cpu \+\d+(?:\.\d+)?s · io \+\d+(?:\.\d+)?(?:B|KiB|MiB)$/,
+    );
+
+    // an immediate tick is inside the interval — no extra line; the next due
+    // tick writes exactly the next heartbeat
+    d.tick();
+    expect(lifeLines()).toHaveLength(1);
+    clock.advance(120);
+    d.tick();
+    const secondDeadline = Date.now() + 3000;
+    while (lifeLines().length < 2 && Date.now() < secondDeadline) await sleep(25);
+    expect(lifeLines()).toHaveLength(2);
+
+    const running = d.status().running[0];
+    expect(running.last_life_sign_at).toBeTruthy();
+    expect(running.last_life_sign_age_ms).toBeGreaterThanOrEqual(0);
+    expect(running.possibly_stuck).toBe(false);
+    expect(running.last_line).toContain("[teamengage] life ");
+    expect(running.last_line).toContain("active ");
+  });
+
+  it("a silent child with no process activity past the threshold reads as possibly stuck (TE-0473)", async () => {
+    const clock = newLifeClock();
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
+      [{ id: zz("0474"), status: "ready" }],
+      clock,
+    );
+    const d = dispatcher(wsr, { heartbeatMs: 60, stuckAfterMs: 160 });
+    d.tick();
+    await untilEvent("dispatch_start", 1);
+    const log = String(events.find((entry) => entry.kind === "dispatch_start")?.data.log);
+
+    let text = "";
+    const deadline = Date.now() + 4000;
+    while (!text.includes("possibly stuck") && Date.now() < deadline) {
+      clock.advance(60);
+      d.tick();
+      await sleep(5);
+      try {
+        text = readFileSync(log, "utf8");
+      } catch {
+        text = "";
+      }
+    }
+    expect(text).toContain("possibly stuck");
+    const running = d.status().running[0];
+    expect(running.possibly_stuck).toBe(true);
+    expect(running.last_line).toContain("possibly stuck");
+    expect(events.some((entry) => entry.kind === "dispatch_life" && entry.data.possibly_stuck === true)).toBe(true);
+  });
+
+  it("cpu activity keeps a silent child reading as working, not stuck (TE-0473)", async () => {
+    const clock = newLifeClock();
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n  agents:\n    - { role: coder, command: "while :; do :; done" }\n`,
+      [{ id: zz("0475"), status: "ready" }],
+      clock,
+    );
+    const d = dispatcher(wsr, { heartbeatMs: 60, stuckAfterMs: 150 });
+    d.tick();
+    await untilEvent("dispatch_start", 1);
+    const log = String(events.find((entry) => entry.kind === "dispatch_start")?.data.log);
+
+    for (let i = 0; i < 6; i++) {
+      await sleep(25);
+      clock.advance(60);
+      d.tick();
+    }
+    const text = readFileSync(log, "utf8");
+    expect(text).toContain("[teamengage] life ");
+    expect(text).not.toContain("possibly stuck");
+    const running = d.status().running[0];
+    expect(running.possibly_stuck).toBe(false);
+    expect(running.last_life_sign_age_ms).toBeLessThan(1000);
   });
 
   it("dispatch on + one ready item starts the coder command once for that item", async () => {
@@ -1970,6 +2078,9 @@ describe("te discover: reattach orphaned agent processes (TE-0219)", () => {
           started_at: expect.any(String),
           has_log: expect.any(Boolean),
           last_line: expect.any(String),
+          last_life_sign_at: expect.any(String),
+          last_life_sign_age_ms: expect.any(Number),
+          possibly_stuck: false,
         },
       ]);
       expect(events.some((e) => e.kind === "dispatch_discover")).toBe(true);
