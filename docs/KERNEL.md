@@ -68,7 +68,13 @@ The guarded folders — code that must stay generic:
   clause reads exactly one subject: the node's own field, Actor data
   (`actor`), the writer machine (`writer_machine`), or a field across a
   declared relation (`across`, with optional `select.first_status_in`)
-  (TE-0475 / K9-2).
+  (TE-0475 / K9-2). `auto: true` (TE-0456) marks a daemon-gated row the
+  daemon sweep performs when every `when` holds on the Clock; validation
+  refuses `auto` on any other gate and refuses it without a `when` clause,
+  since an unconditional automatic row would fire on every tick. One
+  automatic row at most fires for an item in one tick — a chain waits for
+  later ticks. Date flags read the sweep's Clock directly, never the
+  index's derived snapshot.
 - **`fields`** / **`fields_passthrough`** — the item frontmatter shape;
   unknown keys are preserved, never rejected. A `kind: date` field may
   carry `drives` (TE-0398 / G1): `flags` maps a flag name to a signed

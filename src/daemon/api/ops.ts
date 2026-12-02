@@ -92,6 +92,7 @@ import { renderMermaid, type MermaidOpts } from "../../core/mermaid/mermaid.js";
 import {
   MAX_AI_BOUNCES,
   availableActions,
+  dueAutoTransition,
   type Action,
   type Actor,
 } from "../../core/state/machine.js";
@@ -4880,6 +4881,69 @@ export class WorkspaceOps {
 
   private daemonActor(): Actor {
     return { kind: "daemon", session: "daemon", machine: this.wsr.store.machine };
+  }
+
+  /**
+   * TE-0456: the pack-declared automatic transitions due on this sweep.
+   * The probe reads the same context a performed call reads — the item's
+   * own pack, its live claim and dependency view, and this ops instance's
+   * Clock for date-driven flags. The kernel answers at most one row per
+   * item; this list carries no second row for a chain to run away.
+   */
+  autoTransitionsDue(now = this.clock.now()): Array<{ id: string; action: Action }> {
+    const iso = new Date(now).toISOString();
+    const due: Array<{ id: string; action: Action }> = [];
+    for (const it of this.index.items.values()) {
+      const pack = this.index.packOf(it);
+      if (!pack?.transitions.some((t) => t.auto === true)) continue;
+      const hit = dueAutoTransition(
+        it.meta,
+        this.daemonActor(),
+        {
+          now: iso,
+          claim: it.claim ?? null,
+          depsDone: this.depsDone(it),
+          holderAway: this.holderAway(it),
+          planHold: it.paused_by,
+          escalation: {
+            after: this.wsr.ws.config.escalate_after,
+            max: this.wsr.ws.config.max_attempts,
+          },
+          reviewModels: this.wsr.ws.config.review_models,
+          phaseScope: {
+            pack,
+            inherited: it.inherited ?? [],
+            nodes: this.index.items,
+          },
+        },
+        pack,
+      );
+      if (hit) due.push({ id: it.meta.id, action: hit.action });
+    }
+    return due;
+  }
+
+  /**
+   * TE-0456: perform the due automatic rows. One failing item never stalls
+   * the sweep; a version conflict means another write won the race and the
+   * next tick re-evaluates the fresh state.
+   */
+  async autoTransitions(now = this.clock.now()): Promise<string[]> {
+    const done: string[] = [];
+    for (const due of this.autoTransitionsDue(now)) {
+      try {
+        const it = this.item(due.id);
+        await this.store.perform(due.id, it.meta.version, this.daemonActor(), due.action, {
+          depsDone: this.depsDone(it),
+          holderAway: () => this.holderAway(this.item(due.id)),
+          planHold: () => this.index.get(due.id)?.paused_by,
+        });
+        done.push(due.id);
+      } catch {
+        // one failing item must not stall the sweep
+      }
+    }
+    return done;
   }
 
   /**

@@ -156,6 +156,8 @@ transitions:
   - {action: gate,       from: [in_flight],   to: gate_review, by: agent_or_human, types: [project]}
   - {action: pass_gate,  from: [gate_review], to: done,        by: human,          types: [project], when: [actor_is_human, own_writer_machine]}
   - {action: fail_gate,  from: [gate_review], to: in_flight,   by: human,          types: [project]}
+  # GAP: auto-cancel — daemon, when overdue (TE-0456)
+  - {action: cancel,     from: non_terminal,  to: cancelled,   by: daemon,         when: [overdue], auto: true, types: [project]}
   - {action: cancel,     from: non_terminal,  to: cancelled,   by: human,          types: [project]}
   - {action: activate,   from: [proposed],    to: active,      by: human,          types: [guideline]}
   - {action: supersede,  from: [active],      to: superseded,  by: human,          types: [guideline]}

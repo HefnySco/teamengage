@@ -169,6 +169,12 @@ describe("the fit packs (TE-0323)", () => {
     expect(environment?.reusable).toBe(true);
   });
 
+  it("the landed TE-0456 construct: pmo declares an automatic daemon cancel on overdue", () => {
+    const pmo = loadFixture("pmo.pack.yaml").pack;
+    const row = pmo.transitions.find((t) => t.action === "cancel" && t.auto === true);
+    expect(row).toMatchObject({ by: "daemon", when: ["overdue"], auto: true });
+  });
+
   it("the apps pack's cross-pack edges resolve in the registry with teamengage and ops", () => {
     const apps = loadFixture("apps.pack.yaml").pack;
     const teamengage = loadPack(

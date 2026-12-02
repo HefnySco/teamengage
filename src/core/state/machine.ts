@@ -2036,3 +2036,55 @@ export function availableActions(
   }
   return out;
 }
+
+/** The automatic row that is due on a node, with the call and its pure result. */
+export interface DueAutoTransition {
+  /** the pack row whose `auto` mark fired */
+  row: PackTransition;
+  /** the representative call the daemon performs */
+  action: Action;
+  /** the same call's pure transition result — status, log, events, effects */
+  result: TransitionResult;
+}
+
+/**
+ * TE-0456: the first automatic transition due on `meta` now. The scan is
+ * the transition table's own order, narrowed to rows marked `auto` that
+ * the node's type and current status admit; each candidate's representative
+ * call is probed through the SAME transition() a performed call runs, so
+ * every `when` clause — declared field conditions, kernel conditions and
+ * date-driven flags off `ctx.now` — decides exactly as it does for a
+ * human or agent call. One answer only: a second due row waits for the
+ * next sweep tick, so a chain cannot run away inside one scan.
+ */
+export function dueAutoTransition(
+  meta: ItemMeta,
+  actor: Actor,
+  ctx: TransitionCtx,
+  pack: Pack = PACK,
+): DueAutoTransition | undefined {
+  const rows = forType(
+    pack,
+    pack.transitions.filter((t) => t.auto === true),
+    meta.type,
+  );
+  for (const row of rows) {
+    if (!fromAllowed(pack, row, meta.status)) continue;
+    if (!PROBE_PAYLOAD[row.action]) continue;
+    const probe = probeFor(row, meta, actor, ctx);
+    // the sweep contract is stronger than row selection: EVERY declared
+    // `when` on an automatic row must hold now, not only the clauses the
+    // action's own case checks. Date flags read ctx.now through holds().
+    if (!(row.when ?? []).every((c) => holds(pack, c, meta, probe.action, actor, ctx))) continue;
+    try {
+      probeDepth++;
+      const result = transition(meta, probe.action, actor, ctx, pack);
+      return { row, action: probe.action, result };
+    } catch {
+      // a row whose conditions do not hold is not due — the next row decides
+    } finally {
+      probeDepth--;
+    }
+  }
+  return undefined;
+}

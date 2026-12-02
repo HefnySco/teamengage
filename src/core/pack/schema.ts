@@ -337,6 +337,9 @@ const TransitionSpec = z.object({
   /** named preconditions — a kernel CONDITION or a pack-declared
    *  `conditions:` name; validatePack resolves each one */
   when: z.array(z.string().min(1)).optional(),
+  /** the daemon sweep performs this row once its `when` conditions hold —
+   *  daemon-gated rows only, never an unconditional loop (TE-0456) */
+  auto: z.boolean().optional(),
   /** when set, only these node types take this path */
   types: z.array(z.string().min(1)).optional(),
   note: z.string().optional(),
