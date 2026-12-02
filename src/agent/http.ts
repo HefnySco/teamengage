@@ -24,6 +24,7 @@ import { initialStatusOf, taskFolderOf } from "../core/pack/index.js";
 import { PACK } from "../core/model/item.js";
 import { errFrom, errText, okText, type ToolResult } from "../mcp/format.js";
 import { writeResultRecord, type ResultWriteHost } from "../core/verify/results.js";
+import { appDiff, appMatrix } from "../daemon/api/opsapi.js";
 
 /**
  * Plain-HTTP agent interface (DESIGN §7): any local AI that can run `curl`
@@ -304,6 +305,14 @@ const AdvisePost = z.object({
   ws: z.string().optional(),
 });
 
+/** TE-0444: GET/POST /agent/apps/<app> — the stored matrix or a two-machine diff, as JSON. */
+const AppsRead = z.object({
+  mode: z.enum(["matrix", "diff"]).optional(),
+  a: z.string().optional(),
+  b: z.string().optional(),
+  ws: z.string().optional(),
+});
+
 /** TE-0443: POST /agent/result/<app> — one app verdict on a machine and build. */
 const ResultPost = z.object({
   machine: z.string().min(1),
@@ -411,6 +420,28 @@ async function resultCall(
         `proof ${r.record.fields.proof} — source ${r.record.basis.ref}\n` +
         `last good build on ${a.machine}: ${r.last_good ?? "none"}`,
     );
+  } catch (e) {
+    return errFrom(e);
+  }
+}
+
+/** The apps read call — HTTP only, so the MCP tools/list budget stays unchanged. */
+async function appsCall(
+  binding: AgentBinding,
+  ctx: DaemonCtx,
+  appRef: string,
+  a: z.infer<typeof AppsRead>,
+): Promise<ToolResult> {
+  if (!binding.session) return errText("NO_SESSION", "call hello first");
+  const wsr = pickWorkspace(binding, ctx, a.ws);
+  if ("content" in wsr) return wsr;
+  try {
+    const mode = a.mode ?? "matrix";
+    if (mode === "diff") {
+      if (!a.a || !a.b) return errText("USAGE", "apps diff needs a and b");
+      return okText(JSON.stringify(await appDiff(wsr, ctx, appRef, a.a, a.b), null, 2));
+    }
+    return okText(JSON.stringify(await appMatrix(wsr, ctx, appRef), null, 2));
   } catch (e) {
     return errFrom(e);
   }
@@ -699,6 +730,7 @@ ${rows.join("\n")}
   general-rule title, text, applies?, state?  propose a general rule in state proposed — the human activates it
   result   machine, artifact_hash, verdict,  store an app works|fails result on a machine and build;
            proof?, item?                     proof is required — HTTP only, no MCP tool
+  apps     mode?, a?, b?, ws?                read an app matrix or two-machine diff as JSON — HTTP only, no MCP tool
 
 ${s.ops}
 
@@ -940,6 +972,43 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: DaemonCtx): void 
           );
         }
         const r = await ruleCall(s.binding, ctx, parsed.data);
+        return send(
+          reply,
+          statusOf(r),
+          r.content.map((c) => c.text).join("\n"),
+          s.binding,
+          tool,
+          meterIn(req),
+        );
+      }
+      if (tool === "apps") {
+        // TE-0444: read the App matrix or a two-machine diff — HTTP only,
+        // so the MCP tools/list budget does not grow for a niche ops read.
+        if (!id) {
+          return send(
+            reply,
+            400,
+            "ERROR USAGE: apps needs the app in the path — /agent/apps/<app>",
+            s.binding,
+            tool,
+            meterIn(req),
+          );
+        }
+        const parsed = AppsRead.safeParse(mergeArgs(req, id));
+        if (!parsed.success) {
+          const why = parsed.error.issues
+            .map((i) => `${i.path.join(".") || "body"}: ${i.message}`)
+            .join("; ");
+          return send(
+            reply,
+            400,
+            `ERROR USAGE: apps — ${why} (args: mode?, a?, b?, ws?)`,
+            s.binding,
+            tool,
+            meterIn(req),
+          );
+        }
+        const r = await appsCall(s.binding, ctx, id, parsed.data);
         return send(
           reply,
           statusOf(r),

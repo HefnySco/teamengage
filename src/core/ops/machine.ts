@@ -42,6 +42,8 @@ export const MachineApp = z.object({
   name: z.string().min(1),
   port: z.number().int().optional(),
   env: z.enum(["prod", "shadow"]).optional(),
+  /** the deploy intent the install record stores (TE-0441) */
+  role: z.preprocess((v) => (typeof v === "string" ? v.toLowerCase() : v), z.enum(["build", "test", "run"]).optional()),
   path: z.string().optional(),
   /** per-runner path overrides keyed by runner machine id */
   paths: z.record(z.string()).optional(),

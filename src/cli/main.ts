@@ -31,6 +31,7 @@ import { discussCmd } from "./commands/discuss.js";
 import { runCmd, waitCmd } from "./commands/run.js";
 import { restartCmd } from "./commands/restart.js";
 import { opsCmd } from "./commands/ops.js";
+import { appsCmd } from "./commands/apps.js";
 import { verifyCmd } from "./commands/verify.js";
 import { metricsCmd } from "./commands/metrics.js";
 import { visionCmd } from "./commands/vision.js";
@@ -149,6 +150,8 @@ const USAGE_ALL = `te — every command
   sync [--leave] [--dry-run] [-m msg] [--status]   plans + code to/from your other machines
   ops list|targets|jobs|start|exec|status|approve|abort|resume|probe [--ws w] [--json]
                    playbook jobs — exec runs the steps, posts results (exit 0/1/2/3)
+  apps matrix <app> | apps diff <app> <machine-a> <machine-b> [--ws w] [--json]
+                   install facts for one app on every machine, or the differing facts on two
   ideas [--state draft|ready|done|dropped] [--json]  table: id, title, state, done, total
   ls [--status s] [--state s] [--type t] [--project p] [--domain d] [--text t] [--q words]
                    [--claimed|--unclaimed] [--held-by name] [--ready|--blocked] [--starred]
@@ -319,6 +322,8 @@ async function main(argv: string[]): Promise<number> {
       return syncCmd(rest, home);
     case "ops":
       return opsCmd(rest, home);
+    case "apps":
+      return appsCmd(rest, home);
     case "verify":
       return verifyCmd(rest, home);
     case "machines":
