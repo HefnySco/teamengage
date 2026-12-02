@@ -3,6 +3,8 @@ import { dirname, join } from "node:path";
 import YAML from "yaml";
 import { z } from "zod";
 import { resolveEarlierWins, type EarlierWinsKey } from "../claims/claims.js";
+import { leaseRelations, loadPack } from "../pack/index.js";
+import { leasePath, leaseRootPath } from "../index/index.js";
 
 /**
  * Target locks (DESIGN §14.4): `.teamengage/ops/locks/<target>/<job>.yaml`
@@ -35,6 +37,24 @@ export const TargetLock = z.object({
 });
 export type TargetLock = z.infer<typeof TargetLock>;
 
+const OPS_LEASE = leaseRelations(loadPack(undefined, "ops"))[0]?.lease;
+if (OPS_LEASE === undefined) throw new Error("the ops pack declares no lease relation");
+
+/** the ops lease record root, relative to the plans dir — pack data, not a code constant */
+export function lockRootPath(): string {
+  return leaseRootPath(OPS_LEASE.paths);
+}
+
+/** the lease record root under a plans dir */
+export function locksDirOf(plansDir: string): string {
+  return join(plansDir, lockRootPath());
+}
+
+function lockPathSuffix(target: string, job: string): string {
+  const root = lockRootPath();
+  return leasePath(OPS_LEASE, target, job).slice(root.length).replace(/^\//, "");
+}
+
 /** earlier-wins key for a lock: ts, then machine, then the job id (the holder) */
 export function lockOrderKey(lock: TargetLock): EarlierWinsKey {
   return { at: lock.ts, machine: lock.machine, holder: lock.job };
@@ -52,7 +72,7 @@ export function lockFilePath(locksDir: string, target: string): string {
  * Older records may still sit at `<target>/<machine>.yaml`.
  */
 export function jobLockPath(locksDir: string, target: string, job: string): string {
-  return join(locksDir, target, `${job}.yaml`);
+  return join(locksDir, lockPathSuffix(target, job));
 }
 
 /** Parse a lock file's text — undefined when malformed (used for remote reads too). */
@@ -116,7 +136,7 @@ export function listLockFiles(locksDir: string): LockFileEntry[] {
 }
 
 /** job statuses a lock stays live on — SC-09's held_by list for ops locks */
-export const LIVE_LOCK_JOB: ReadonlySet<string> = new Set(["running", "waiting", "failed"]);
+export const LIVE_LOCK_JOB: ReadonlySet<string> = new Set(OPS_LEASE.held_by);
 
 /**
  * The stored status of a lock's holder job — the job stream sits next to

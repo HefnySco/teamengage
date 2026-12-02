@@ -147,6 +147,28 @@ describe("the fit packs (TE-0323)", () => {
     expect(pmo.types.find((t) => t.id === "site")?.sections).toBeUndefined();
   });
 
+  it("the landed TE-0474 constructs: YAML documents, workspace collections and validation rules", () => {
+    const pmo = loadFixture("pmo.pack.yaml").pack;
+    const runbook = pmo.types.find((t) => t.id === "runbook");
+    expect(runbook?.document).toEqual({
+      form: "yaml",
+      id: "name",
+      sha256: "sha256",
+      path: "runbooks/{name}.runbook.yaml",
+    });
+    expect(runbook?.validate?.[0].rule).toBe("required_member");
+    const environment = pmo.types.find((t) => t.id === "environment");
+    expect(environment?.workspace_collection).toEqual({ key: "environments" });
+    // TE-0475 / K9-2: writable document paths, holder-field leases and the
+    // extended condition subjects are pack schema constructs too
+    const reserve = pmo.relations?.find((r) => r.id === "reserves_site");
+    expect(reserve?.lease).toMatchObject({ holder_field: "project", paths: "pmo/locks/{target}/{holder}.yaml" });
+    expect(pmo.conditions?.own_writer_machine).toEqual({ writer_machine: true });
+    expect(pmo.conditions?.actor_is_human?.actor).toMatchObject({ field: "kind", equals: "human" });
+    expect(pmo.conditions?.first_gate_in_force?.across).toMatchObject({ relation: "gates", field: "version" });
+    expect(environment?.reusable).toBe(true);
+  });
+
   it("the apps pack's cross-pack edges resolve in the registry with teamengage and ops", () => {
     const apps = loadFixture("apps.pack.yaml").pack;
     const teamengage = loadPack(

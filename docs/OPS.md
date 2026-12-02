@@ -567,10 +567,18 @@ needs a runner machine — a `.machine.local` with `runner: true`.
 
 ## K9 migration design — ops on the kernel
 
-This section is the TE-0402 spike design. It is not current behaviour.
-The current runtime is the parallel implementation described above. The
-move is optional. It starts only after the human answers the start
-question on TE-0402.
+This section is the TE-0402 spike design. TE-0474 landed its first
+slice: playbooks, targets, machines and envs now load as kernel document
+nodes, playbook hashes derive from file bytes, target entries in
+`workspace.yaml` need no migration, and the static semantic checks are
+pack-declared validation rules. TE-0475 landed the second slice: new
+job writes are work nodes with ordered child step nodes, the cursor is
+derived, target locks read the declared lease template, and the generic
+work-node executor creates nodes and children, writes fields and edges,
+appends records and fires pack transitions. `JobStore` remains the
+compatibility surface: its public zod shapes, job ids, machine paths and
+legacy embedded-step reads do not change. Runner execution, probes and
+the outer ops surfaces remain later slices.
 
 ### Migration rule
 
@@ -583,21 +591,21 @@ code. The ops pack owns those words.
 
 Three kernel needs are part of the move:
 
-1. **Document forms.** K-e reads markdown frontmatter today. Playbooks,
-   jobs and step records are YAML files. The document loader needs a
-   pack-declared YAML form. A target is different again: it is an entry
-   in `workspace.yaml`, so the pack needs a workspace-collection node
-   declaration. No hand migration of existing playbooks or targets is
-   needed in this design.
-2. **Work-node effects.** The kernel action runner is still shaped by
-   teamengage actions. Ops needs a pack-free executor that can create a
-   node, create its ordered child nodes, write fields, write relation
-   edge objects, append records and fire a pack transition. It must not
-   know jobs or steps by name.
-3. **Condition gates.** `gap-conditions` is still open. The pack needs
-   gate clauses that read actor data, the writer machine, and a field
+1. **Document forms.** TE-0474 landed the pack-declared YAML document
+   form and the workspace-collection node form. Playbooks load without a
+   rewrite, and target entries in `workspace.yaml` load as reusable
+   nodes with no migration. Job and step YAML records use the same
+   document form in their later slices.
+2. **Work-node effects.** TE-0475 landed the pack-free executor in
+   `src/core/state/work.ts`. It creates a node, creates ordered child
+   nodes, writes fields, writes relation edge objects, appends records
+   and fires pack transitions. It does not know jobs or steps by name.
+   `src/core/files/worknodes.ts` persists mutable YAML document nodes at
+   the type's declared `document.path`.
+3. **Condition gates.** TE-0475 extended declared conditions. A clause
+   may read a node field, actor data, the writer machine, or a field
    across a declared relation. Gate steps, optional skips, start policy
-   and same-machine mutation depend on this construct.
+   and same-machine mutation use these pack clauses.
 
 ### Playbooks as template nodes
 
@@ -643,6 +651,8 @@ The env type gets the same document treatment for `envs/*.env.md`.
 Machine edge kinds stay four `match` relations over one `edges` object
 list. A target's `machine` and `app` strings resolve through the
 declared relations and K-b keys. The stored strings do not change.
+TE-0474 landed this static-node half; the deploy guard still runs on the
+compatibility surface while later slices move execution.
 
 The deploy guard becomes a read over relations:
 
@@ -745,9 +755,12 @@ Parity proof:
 The job's `target` field is the declared `locks` relation. Its lease
 record keeps the current shape and path:
 `.teamengage/ops/locks/<target>/<job>.yaml` with target, job, machine,
-session, time, `unsynced` and `conflicted`. The path declared in the
-pack may keep the older `{target}.yaml` template only as a compatibility
-read. New writes stay file-per-job.
+session, time, `unsynced` and `conflicted`. The ops pack declares the
+holder field as `job` and the write template as
+`ops/locks/{target}/{holder}.yaml`; the fixed root is the literal prefix
+before the first placeholder. Readers still accept the older
+`ops/locks/<target>.yaml` and `<target>/<machine>.yaml` layouts. New
+writes stay file-per-job.
 
 The lease is live while the record exists, the holder job is running,
 waiting or failed, and no expiry passed. `exclusive` refuses a second
@@ -955,7 +968,7 @@ human-reviewed drafts.
 | Machine activity logs | `<task folder>/machines/*.machine.trans.md` |
 | Envs | `<task folder>/envs/*.env.md` |
 | Job records | `.teamengage/ops/jobs/<machine>/<job-id>.yaml` |
-| Target locks | `.teamengage/ops/locks/<target>.yaml` |
+| Target locks | `.teamengage/ops/locks/<target>/<job>.yaml` |
 | Full step logs (local only) | `~/.teamengage/ops-logs/<job>/<step>.log` |
 
 Job files, locks and events sync through the plans repo like every other

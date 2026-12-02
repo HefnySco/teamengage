@@ -85,17 +85,53 @@ export type Condition = (typeof CONDITIONS)[number];
  * (strict member of the list). A clause reads the node's own fields only
  * — Markov-only: no actor, no claim, no clock, no other node, no history.
  */
+const CONDITION_OPERATORS = {
+  /** the value carries a truthy value */
+  present: z.literal(true).optional(),
+  /** the value carries no truthy value (unset, null, false, 0, "") */
+  absent: z.literal(true).optional(),
+  /** the value is exactly this (strict ===) */
+  equals: z.unknown().optional(),
+  /** the value is one of these (strict ===) */
+  in: z.array(z.unknown()).min(1).optional(),
+};
+
+/** Actor data a condition gate may read (TE-0475 / K9-2). */
+const ActorConditionClause = z
+  .object({
+    /** the Actor field read — kind, machine, tier, role or a passthrough field */
+    field: z.string().min(1),
+    ...CONDITION_OPERATORS,
+  })
+  .strict();
+
+/** A field read across a declared relation (TE-0475 / K9-2). */
+const AcrossConditionClause = z
+  .object({
+    /** the declared relation whose edge target supplies the value */
+    relation: z.string().min(1),
+    /** select the first edge target on one of these statuses; absent = the first edge */
+    select: z
+      .object({ first_status_in: z.array(z.string().min(1)).min(1) })
+      .strict()
+      .optional(),
+    /** the target node's field read — a dotted path walks an object field */
+    field: z.string().min(1),
+    ...CONDITION_OPERATORS,
+  })
+  .strict();
+
 const FieldConditionClause = z
   .object({
-    field: z.string().min(1),
-    /** the field carries a truthy value */
-    present: z.literal(true).optional(),
-    /** the field carries no truthy value (unset, null, false, 0, "") */
-    absent: z.literal(true).optional(),
-    /** the field value is exactly this (strict ===) */
-    equals: z.unknown().optional(),
-    /** the field value is one of these (strict ===) */
-    in: z.array(z.unknown()).min(1).optional(),
+    /** the node's stored field — a dotted path walks an object field */
+    field: z.string().min(1).optional(),
+    /** read actor data instead of a node field */
+    actor: ActorConditionClause.optional(),
+    /** the writer-machine field that must equal the actor's machine; true means the machine field */
+    writer_machine: z.union([z.literal(true), z.string().min(1)]).optional(),
+    /** read a field across a declared relation */
+    across: AcrossConditionClause.optional(),
+    ...CONDITION_OPERATORS,
   })
   .strict();
 
@@ -253,7 +289,9 @@ const TransitionUi = z
     /** the bootstrap button variant (primary, outline-danger, …) */
     variant: z.string().optional(),
     /** only these node types draw the control — a list, or {not: [list]} */
-    types: z.union([z.array(z.string().min(1)), z.object({ not: z.array(z.string().min(1)) })]).optional(),
+    types: z
+      .union([z.array(z.string().min(1)), z.object({ not: z.array(z.string().min(1)) })])
+      .optional(),
     /** only in these statuses — a list, or {not: [list]} (display scope, not a rule) */
     statuses: z
       .union([z.array(z.string().min(1)), z.object({ not: z.array(z.string().min(1)) })])
@@ -320,6 +358,114 @@ const TypeDisplaySpec = StatusDisplaySpec.extend({
   kind: z.string().optional(),
 });
 
+/**
+ * The document form a `files:` glob carries (TE-0474 / K9-1). Absent means
+ * markdown frontmatter plus body sections — the TE-0325 form. `yaml` reads
+ * the whole file as one YAML mapping and no body. `id` names the metadata
+ * field that supplies the node id when `id` itself is absent (a playbook's
+ * `name`); `id_case` converts a derived or stored id; `sha256` names the
+ * node field the index fills from the file bytes. The file text is never
+ * rewritten.
+ */
+const DocumentSpec = z
+  .object({
+    form: z.enum(["markdown", "yaml"]).default("markdown"),
+    /** metadata field used as the node id when `id` is absent */
+    id: z.string().min(1).optional(),
+    /** case conversion applied to the node id — input is converted, never refused */
+    id_case: z.enum(["kebab"]).optional(),
+    /** node field the index derives from the file bytes */
+    sha256: z.string().min(1).optional(),
+    /** write path template for mutable document nodes — {field} expands from node data */
+    path: z.string().min(1).optional(),
+  })
+  .strict();
+export type DocumentSpec = z.infer<typeof DocumentSpec>;
+
+/**
+ * A node collection inside workspace.yaml (TE-0474 / K9-1): `key` names
+ * the top-level mapping whose entries become one node each. The entry key
+ * is the node id and the entry mapping its fields. The workspace file is
+ * configuration data — runtime state never writes there.
+ */
+const WorkspaceCollectionSpec = z
+  .object({
+    key: z.string().min(1),
+  })
+  .strict();
+export type WorkspaceCollectionSpec = z.infer<typeof WorkspaceCollectionSpec>;
+
+/** A member condition a validation rule applies to entries of an object list. */
+const ValidationWhenSpec = z
+  .object({
+    member: z.string().min(1),
+    equals: z.string().optional(),
+    in: z.array(z.string().min(1)).min(1).optional(),
+    /** value an absent member reads as — document defaults stay validation semantics */
+    default: z.string().optional(),
+  })
+  .strict();
+export type ValidationWhenSpec = z.infer<typeof ValidationWhenSpec>;
+
+/**
+ * Pack-driven semantic validation (TE-0474 / K9-1). Each rule is a small
+ * generic graph/shape check; the pack owns the type names, values and
+ * message text. Rules report findings — they never rewrite stored data.
+ */
+const ValidationRuleSpec = z
+  .object({
+    rule: z.enum([
+      "unique_node",
+      "unique_member",
+      "required_member",
+      "forbidden_member",
+      "field_in",
+      "member_in",
+      "field_ref",
+      "member_ref",
+      "field_value_in_members",
+      "object_keys",
+      "object_value_forbidden_pattern",
+      "regex_capture_groups",
+      "ref_member",
+      "edge_member",
+    ]),
+    /** the node field the rule reads */
+    field: z.string().min(1).optional(),
+    /** object-list member the rule reads */
+    member: z.string().min(1).optional(),
+    /** object list whose member values a scalar field must name */
+    list: z.string().min(1).optional(),
+    /** member inside that list */
+    list_member: z.string().min(1).optional(),
+    /** scalar field holding the referenced node */
+    ref_field: z.string().min(1).optional(),
+    /** referenced node type — `type` or `pack:type` */
+    type: z.string().min(1).optional(),
+    values: z.array(z.string().min(1)).min(1).optional(),
+    keys: z.array(z.string().min(1)).min(1).optional(),
+    pattern: z.string().min(1).optional(),
+    capture_groups: z.number().int().min(0).optional(),
+    /** delimiter splitting a compound reference (`machine/app`) */
+    delimiter: z.string().min(1).optional(),
+    /** convert a reference before lookup */
+    convert: z.enum(["kebab"]).optional(),
+    when: ValidationWhenSpec.optional(),
+    severity: z.enum(["error", "warning", "info"]).optional(),
+    /** finding kind; absent = `<pack>_<type>` */
+    kind: z.string().min(1).optional(),
+    message: z.string().min(1),
+    /** edge_member only: message when the machine part names no node */
+    machine_message: z.string().min(1).optional(),
+    /** edge_member only: message when the part after the delimiter names no list member */
+    app_message: z.string().min(1).optional(),
+    /** edge_member only: warn when a matching entry has no delimiter part */
+    required_message: z.string().min(1).optional(),
+    required_severity: z.enum(["error", "warning", "info"]).optional(),
+  })
+  .strict();
+export type ValidationRuleSpec = z.infer<typeof ValidationRuleSpec>;
+
 const TypeSpec = z.object({
   id: z.string().min(1),
   /** an actor may take it — claim leads to in_progress */
@@ -358,8 +504,17 @@ const TypeSpec = z.object({
    *  index loads as nodes of this type — frontmatter for the fields, the
    *  body for the text (`apps/*.app.md` → one app node per file). The glob
    *  supplies the node's `type` and, when the frontmatter omits it, its
-   *  `id` (the file's basename minus the glob's file suffix). */
+   *  `id` (the file's basename minus the glob's file suffix). TE-0474:
+   *  `document` selects the file's document form. */
   files: z.string().min(1).optional(),
+  /** TE-0474 / K9-1: how the `files` documents parse — markdown frontmatter
+   *  by default, or one YAML mapping for the whole file */
+  document: DocumentSpec.optional(),
+  /** TE-0474 / K9-1: entries of a workspace.yaml mapping become nodes of
+   *  this type. Mutually exclusive with `files`. */
+  workspace_collection: WorkspaceCollectionSpec.optional(),
+  /** TE-0474 / K9-1: pack-driven semantic checks over nodes of this type */
+  validate: z.array(ValidationRuleSpec).min(1).optional(),
   /** TE-0422: the extra `## ` sections a node document of this type
    *  carries — propose/import render each as a `## <name>` heading, filled
    *  from the draft's `sections` map. A type with no list keeps the
@@ -408,17 +563,7 @@ const DateDrivesSpec = z
 export type DateDrivesSpec = z.infer<typeof DateDrivesSpec>;
 
 const FieldSpec = z.object({
-  kind: z.enum([
-    "string",
-    "int",
-    "number",
-    "boolean",
-    "enum",
-    "array",
-    "object",
-    "ref",
-    "date",
-  ]),
+  kind: z.enum(["string", "int", "number", "boolean", "enum", "array", "object", "ref", "date"]),
   optional: z.boolean().optional(),
   values: z.array(z.string()).optional(),
   /** enum whose members are the pack's own types or statuses */
@@ -476,7 +621,9 @@ export type HistorySpec = z.infer<typeof HistorySpec>;
 const ObservedSpec = z
   .object({
     /** a parseDuration string — the same shape workspace durations carry */
-    max_age: z.string().regex(/^\d+(?:\.\d+)?(ms|s|m|h|d)$/, "bad duration (expected e.g. 24h, 30m, 7d)"),
+    max_age: z
+      .string()
+      .regex(/^\d+(?:\.\d+)?(ms|s|m|h|d)$/, "bad duration (expected e.g. 24h, 30m, 7d)"),
     /** machine-local observation (SC-13); refused on a KERNEL_SYNCED_RECORDS id */
     local: z.boolean().optional(),
     /** TE-0399 / G3: keep a bounded series of sightings (SC-17); absent
@@ -668,7 +815,9 @@ const RelationSpec = z.object({
       held_by: z.array(z.string().min(1)).min(1),
       /** optional expiry: the holder's field names a TTL — record ts + it ends the lease */
       expires: z.object({ field: z.string().min(1) }).optional(),
-      /** the lease record's path template — {target} expands to the ref id */
+      /** record field carrying the holder id — default `holder` */
+      holder_field: z.string().min(1).optional(),
+      /** the lease record's path template — {target} expands to the ref id, {holder} to the holder id */
       paths: z.string().min(1),
     })
     .optional(),

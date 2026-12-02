@@ -1,12 +1,50 @@
 import { readdir, readFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
-import { basename, join, relative, isAbsolute, sep } from "node:path";
-import { parseDocFile, parseItemFile, parseMarkdown } from "../files/markdown.js";
+import { join, relative, isAbsolute, sep } from "node:path";
+import YAML from "yaml";
+import { parseItemFile, parseMarkdown } from "../files/markdown.js";
+import { documentGlobDir, documentNodeFromText } from "../files/documents.js";
 import { globToRegExp, resolveSource } from "../files/source.js";
 import { parseClaimFile } from "../claims/claims.js";
-import { DecisionMeta, PACK, parseDuration, type Artifact, type Check, type ItemMeta, type Section, type Status, type Turn, turnOf } from "../model/index.js";
-import { keyValues, metaRef, metaRefs, relationEdgeEntries, relationFields, relationRefs, resolveEntries, soleRelation, targetAllowed, edgeRef } from "../model/refs.js";
-import { flagOf, initialStatusOf, KERNEL_PHASES, loadWorkspacePacks, parseToType, phaseOf, phaseStatus, taskFolderOf, typeSpec, capacityOf, workspacePackNames, type Pack, type PackRelation } from "../pack/index.js";
+import {
+  DecisionMeta,
+  PACK,
+  parseDuration,
+  type Artifact,
+  type Check,
+  type ItemMeta,
+  type Section,
+  type Status,
+  type Turn,
+  turnOf,
+} from "../model/index.js";
+import {
+  keyValues,
+  metaRef,
+  metaRefs,
+  relationEdgeEntries,
+  relationFields,
+  relationRefs,
+  resolveEntries,
+  soleRelation,
+  targetAllowed,
+  edgeRef,
+} from "../model/refs.js";
+import {
+  flagOf,
+  initialStatusOf,
+  KERNEL_PHASES,
+  loadWorkspacePacks,
+  parseToType,
+  phaseOf,
+  phaseStatus,
+  taskFolderOf,
+  typeSpec,
+  capacityOf,
+  workspacePackNames,
+  type Pack,
+  type PackRelation,
+} from "../pack/index.js";
 import { parseNamedList, pathOverlap } from "./overlap.js";
 import { parseItemRef, compareIds } from "../address/refs.js";
 import type { Claim } from "../model/claim.js";
@@ -167,9 +205,20 @@ export type LeaseState = "none" | "live" | "released" | "expired";
 
 type LeaseSpec = NonNullable<PackRelation["lease"]>;
 
-/** The record's path — `paths` with {target} expanded to the ref id. */
-export function leasePath(spec: LeaseSpec, target: string): string {
-  return spec.paths.replaceAll("{target}", target);
+/** The fixed root a lease `paths` template writes under — the literal prefix before its first placeholder. */
+export function leaseRootPath(paths: string): string {
+  const cut = paths.search(/\{[^}]+\}/);
+  const prefix = cut === -1 ? paths : paths.slice(0, cut);
+  if (prefix.endsWith("/")) return prefix.slice(0, -1);
+  const slash = prefix.lastIndexOf("/");
+  return slash === -1 ? "" : prefix.slice(0, slash);
+}
+
+/** The record's path — `paths` with {target} and {holder} expanded. */
+export function leasePath(spec: LeaseSpec, target: string, holder?: string): string {
+  return spec.paths
+    .replaceAll("{target}", target)
+    .replaceAll("{holder}", holder ?? spec.holder_field ?? "holder");
 }
 
 /**
@@ -441,6 +490,8 @@ export class Index {
   claims = new Map<string, Claim>();
   /** ids that appeared in more than one file */
   duplicates: string[] = [];
+  /** first nodes overwritten by a same-id document/collection node — validation still sees the collision pair */
+  duplicateNodes: IndexedItem[] = [];
   /** blocking-edge cycles found while deriving */
   cycles: string[][] = [];
   /** files that failed to parse: path → message */
@@ -575,7 +626,7 @@ export class Index {
       const taskFolder = taskFolderOf(plansDir);
       for (const { packName, pack: p, type: ty } of docTypes) {
         const re = globToRegExp(ty.files!);
-        const root = docGlobDir(taskFolder, ty.files!);
+        const root = documentGlobDir(taskFolder, ty.files!);
         if (!existsSync(root)) continue;
         const files: string[] = [];
         await collectDocFiles(root, taskFolder, re, files);
@@ -585,6 +636,17 @@ export class Index {
         }
       }
     }
+    // TE-0474 / K9-1: a pack type's workspace-collection declaration reads
+    // entries of one workspace.yaml mapping as nodes. The file itself keeps
+    // its configuration shape; the collection is indexed, never rewritten.
+    const collectionTypes = loadedPacks.flatMap(([packName, p]) =>
+      p.types
+        .filter((t) => t.workspace_collection !== undefined)
+        .map((t) => ({ packName, pack: p, type: t })),
+    );
+    if (collectionTypes.length) {
+      await idx.indexWorkspaceCollections(collectionTypes);
+    }
     idx.derive();
     return idx;
   }
@@ -592,6 +654,84 @@ export class Index {
   /** The pack object of this index's primary pack name. */
   private primaryPack(): Pack {
     return this.packs === undefined ? PACK : (this.packs.get(this.pack ?? "") ?? PACK);
+  }
+
+  /** Every loaded pack, in registry order — validation reads pack-owned rules through this list. */
+  loadedPacks(): Pack[] {
+    return this.packs === undefined ? [PACK] : [...this.packs.values()];
+  }
+
+  /** Entries of workspace.yaml collection mappings → nodes (TE-0474 / K9-1). */
+  private async indexWorkspaceCollections(
+    collectionTypes: { packName: string | undefined; pack: Pack; type: Pack["types"][number] }[],
+  ): Promise<void> {
+    const file = join(this.plansDir, "workspace.yaml");
+    this.invalidFiles.delete(file);
+    let ws: unknown = {};
+    try {
+      ws = existsSync(file) ? (YAML.parse(await readFile(file, "utf8")) ?? {}) : {};
+    } catch (e) {
+      this.invalidFiles.set(file, (e as Error).message);
+      return;
+    }
+    if (ws === null || typeof ws !== "object" || Array.isArray(ws)) {
+      this.invalidFiles.set(file, "workspace.yaml root must be a mapping");
+      return;
+    }
+    for (const { packName, pack: p, type: ty } of collectionTypes) {
+      const key = ty.workspace_collection!.key;
+      const raw = (ws as Record<string, unknown>)[key];
+      if (raw === undefined) continue;
+      if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+        this.invalidFiles.set(file, `workspace.yaml collection '${key}' must be a mapping`);
+        continue;
+      }
+      for (const [id, value] of Object.entries(raw as Record<string, unknown>)) {
+        const meta: Record<string, unknown> =
+          value !== null && typeof value === "object" && !Array.isArray(value)
+            ? { ...(value as Record<string, unknown>) }
+            : {};
+        const storedFields = new Set(Object.keys(meta));
+        meta.id = id;
+        meta.type = ty.id;
+        meta.status ??= initialStatusOf(p, ty.id);
+        for (const [fn, spec] of Object.entries(p.fields)) {
+          if (meta[fn] === undefined && spec.default !== undefined)
+            meta[fn] = structuredClone(spec.default);
+        }
+        meta.depends_on ??= [];
+        meta.relates ??= [];
+        meta.targets ??= [];
+        meta.domains ??= [];
+        const flag = lifecycleFlag(meta as ItemMeta, p);
+        const rel = `workspace.yaml#${key}/${id}`;
+        const existing = this.items.get(id);
+        if (existing && existing.path !== rel && !this.duplicates.includes(id)) {
+          this.duplicates.push(id);
+          this.duplicateNodes.push(existing);
+        }
+        this.items.set(id, {
+          meta: meta as ItemMeta,
+          pack: packName,
+          sections: [],
+          artifacts: [],
+          checks: [],
+          path: rel,
+          blocked: false,
+          paused: false,
+          blocks: [],
+          children: [],
+          allocations: [],
+          found_here: [],
+          ready: false,
+          turn: "agent",
+          date_flags: [],
+          stored_fields: storedFields,
+          invalid: flag,
+        });
+        if (flag) this.invalidFiles.set(file, flag);
+      }
+    }
   }
 
   /**
@@ -610,32 +750,18 @@ export class Index {
     const rel = relative(this.plansDir, file);
     this.invalidFiles.delete(file);
     try {
-      const doc = parseDocFile(await readFile(file, "utf8"), file);
-      const meta = { ...doc.meta } as Record<string, unknown>;
-      const storedFields = new Set(Object.keys(meta));
-      if (meta.id === undefined || meta.id === null) meta.id = docFileId(basename(file), ty.files!);
-      if (typeof meta.id !== "string" || !meta.id) {
-        this.invalidFiles.set(file, `document node has no usable 'id'`);
-        return;
-      }
-      meta.type = ty.id;
-      // an absent status lands where a new node of the type does —
-      // the type's `initial`, or the status field's pack default
-      meta.status ??= initialStatusOf(p, ty.id);
-      for (const [fn, spec] of Object.entries(p.fields)) {
-        if (meta[fn] === undefined && spec.default !== undefined) meta[fn] = structuredClone(spec.default);
-      }
-      // the empty lists every consumer reads on an item — a document
-      // node is never worked but shares the same surfaces
-      meta.depends_on ??= [];
-      meta.relates ??= [];
-      meta.targets ??= [];
-      meta.domains ??= [];
+      const text = await readFile(file, "utf8");
+      const doc = documentNodeFromText(text, file, p, ty);
+      const meta = doc.meta;
+      const storedFields = doc.storedFields;
       const flag = lifecycleFlag(meta as ItemMeta, p);
-      if (this.items.has(meta.id) && this.items.get(meta.id)!.path !== rel && !this.duplicates.includes(meta.id)) {
-        this.duplicates.push(meta.id);
+      const id = meta.id as string;
+      const existing = this.items.get(id);
+      if (existing && existing.path !== rel && !this.duplicates.includes(id)) {
+        this.duplicates.push(id);
+        this.duplicateNodes.push(existing);
       }
-      this.items.set(meta.id, {
+      this.items.set(id, {
         meta: meta as ItemMeta,
         pack: packName,
         sections: doc.sections,
@@ -695,7 +821,8 @@ export class Index {
     const tfRel = relative(taskFolderOf(this.plansDir), abs).split(sep).join("/");
     const docPacks: [string | undefined, Pack][] =
       this.packs === undefined ? [[this.pack, PACK]] : [...this.packs.entries()];
-    let docType: { packName: string | undefined; pack: Pack; type: Pack["types"][number] } | undefined;
+    let docType:
+      { packName: string | undefined; pack: Pack; type: Pack["types"][number] } | undefined;
     for (const [packName, p] of docPacks) {
       for (const ty of p.types) {
         if (ty.files !== undefined && globToRegExp(ty.files).test(tfRel)) {
@@ -707,6 +834,27 @@ export class Index {
       await this.indexDocFile(abs, docType.packName, docType.pack, docType.type);
       if (!deferDerive) this.derive();
       return;
+    }
+    // TE-0474 / K9-1: workspace.yaml is not a document file, but it can
+    // carry pack-declared node collections. Re-read those collections on
+    // a write; the file's own YAML shape is never rewritten.
+    if (abs === join(this.plansDir, "workspace.yaml")) {
+      const collectionTypes = docPacks.flatMap(([packName, p]) =>
+        p.types
+          .filter((t) => t.workspace_collection !== undefined)
+          .map((t) => ({ packName, pack: p, type: t })),
+      );
+      if (collectionTypes.length) {
+        for (const [id, item] of [...this.items.entries()]) {
+          if (item.path.startsWith("workspace.yaml#")) this.items.delete(id);
+        }
+        this.duplicateNodes = this.duplicateNodes.filter(
+          (item) => !item.path.startsWith("workspace.yaml#"),
+        );
+        await this.indexWorkspaceCollections(collectionTypes);
+        if (!deferDerive) this.derive();
+        return;
+      }
     }
     const text = await readFile(abs, "utf8");
     this.invalidFiles.delete(abs);
@@ -859,7 +1007,7 @@ export class Index {
       // agent to claim
       it.paused = false;
       it.paused_by = undefined;
-      for (let p = metaRef(it.meta, PAUSE_EDGE.field), seen = new Set([it.meta.id]); p; ) {
+      for (let p = metaRef(it.meta, PAUSE_EDGE.field), seen = new Set([it.meta.id]); p;) {
         try {
           const ref = parseItemRef(p);
           if (ref.workspace || seen.has(ref.id)) break; // foreign / cycle — stop
@@ -898,7 +1046,9 @@ export class Index {
       if (!isProblemItem(it.meta)) continue;
       for (const ref of metaRefs(it.meta, ORIGIN_EDGE.field)) {
         try {
-          this.items.get(parseItemRef(ref).id)?.found_here.push({ id: it.meta.id, status: it.meta.status });
+          this.items
+            .get(parseItemRef(ref).id)
+            ?.found_here.push({ id: it.meta.id, status: it.meta.status });
         } catch {
           /* bad ref → validator finding */
         }
@@ -1124,18 +1274,24 @@ export class Index {
                   // a narrowed edge misses only when the resolved string
                   // carries a path part that does not overlap `paths` —
                   // no path part scopes the whole target
-                  if (cand.paths !== undefined && r.path !== undefined && !pathOverlap(r.path, cand.paths)) {
+                  if (
+                    cand.paths !== undefined &&
+                    r.path !== undefined &&
+                    !pathOverlap(r.path, cand.paths)
+                  ) {
                     continue;
                   }
                   const key = `${cand.entry.pack}:${cand.entry.relation}:${cand.entry.source}`;
                   if (seen.has(key)) continue;
                   seen.add(key);
-                  const waiver = marks.get(it.meta.id)?.find(
-                    (m) =>
-                      m.source === cand.entry.source &&
-                      m.relation === cand.entry.relation &&
-                      m.pack === cand.entry.pack,
-                  );
+                  const waiver = marks
+                    .get(it.meta.id)
+                    ?.find(
+                      (m) =>
+                        m.source === cand.entry.source &&
+                        m.relation === cand.entry.relation &&
+                        m.pack === cand.entry.pack,
+                    );
                   if (waiver) (it.exempted ??= []).push({ ...cand.entry, edge: waiver.edge });
                   else (it.inherited ??= []).push(cand.entry);
                 }
@@ -1238,9 +1394,7 @@ export class Index {
     if (pack === undefined || typeSpec(pack, it.meta.type)?.container !== true) {
       return undefined;
     }
-    const rels = (pack.relations ?? []).filter(
-      (r) => r.rolls_up === true && r.child === undefined,
-    );
+    const rels = (pack.relations ?? []).filter((r) => r.rolls_up === true && r.child === undefined);
     if (!rels.length) return undefined;
     const named = (phase: string): string =>
       pack.statuses.find((s) => s.phase === phase && !s.flag)?.id ?? phase;
@@ -1264,13 +1418,15 @@ export class Index {
         }
       }
     }
-    if (!phases.length || phases.every((p) => p === KERNEL_PHASES[0])) return named(KERNEL_PHASES[0]);
+    if (!phases.length || phases.every((p) => p === KERNEL_PHASES[0]))
+      return named(KERNEL_PHASES[0]);
     // live work in flight marks the container in progress — a serving node
     // on a flight phase drags it off done the same way a reopened part does
     if (phases.some((p) => p === KERNEL_PHASES[2] || p === KERNEL_PHASES[3])) {
       return named(KERNEL_PHASES[2]);
     }
-    if (phases.every((p) => p === KERNEL_PHASES[4] || p === KERNEL_PHASES[5])) return named(KERNEL_PHASES[4]);
+    if (phases.every((p) => p === KERNEL_PHASES[4] || p === KERNEL_PHASES[5]))
+      return named(KERNEL_PHASES[4]);
     return named(KERNEL_PHASES[1]);
   }
 
@@ -1355,7 +1511,10 @@ export class Index {
     return [...seen.entries()]
       .filter(([, st]) => st !== CLOSED_S)
       .map(([pid, st]) => ({ id: pid, title: this.items.get(pid)?.meta.title ?? pid, status: st }))
-      .sort((a, b) => Number(a.status === DONE_S) - Number(b.status === DONE_S) || compareIds(a.id, b.id));
+      .sort(
+        (a, b) =>
+          Number(a.status === DONE_S) - Number(b.status === DONE_S) || compareIds(a.id, b.id),
+      );
   }
 
   /** All descendant ids — children recursively; a child-edge cycle just stops, never loops. */
@@ -1422,7 +1581,9 @@ export class Index {
         const capacity = capacityOf(PACK, node.meta);
         const held = node.allocations.filter((a) => a !== except_item);
         if (held.length >= capacity) {
-          const heldBy = held.map((a) => `${a} (${this.claims.get(a)?.holder ?? "unknown holder"})`);
+          const heldBy = held.map(
+            (a) => `${a} (${this.claims.get(a)?.holder ?? "unknown holder"})`,
+          );
           const title = node.meta.title && node.meta.title !== id ? ` "${node.meta.title}"` : "";
           return {
             ok: false,
@@ -1471,63 +1632,49 @@ export class Index {
   }
 
   query(f: QueryFilter): IndexedItem[] {
-    const statuses = f.status === undefined ? undefined : Array.isArray(f.status) ? f.status : [f.status];
+    const statuses =
+      f.status === undefined ? undefined : Array.isArray(f.status) ? f.status : [f.status];
     const text = f.text?.toLowerCase();
     // stable, natural id order — the map's order is file-load order
-    return [...this.items.values()].sort((a, b) => compareIds(a.meta.id, b.meta.id)).filter((i) => {
-      if (f.archived !== "all" && Boolean(i.meta.archived) !== Boolean(f.archived)) return false;
-      if (f.starred !== undefined && Boolean(i.meta.star_color) !== f.starred) return false;
-      if (statuses && !statuses.includes(i.meta.status)) return false;
-      if (f.domain && !i.meta.domains.includes(f.domain)) return false;
-      if (!matchesSearch(i.meta, f.q)) return false;
-      if (f.type && i.meta.type !== f.type) return false;
-      if (f.idea_state && i.idea_state !== f.idea_state) return false;
-      if (f.project && i.meta.project !== f.project) return false;
-      if (f.claimed !== undefined && Boolean(i.claim) !== f.claimed) return false;
-      if (f.resource && !i.meta.targets.some((t) => t.startsWith(`@${f.resource}`))) return false;
-      if (text) {
-        const hay = (
-          i.meta.title +
-          "\n" +
-          i.sections.map((s) => s.body).join("\n")
-        ).toLowerCase();
-        if (!hay.includes(text)) return false;
-      }
-      return true;
-    });
+    return [...this.items.values()]
+      .sort((a, b) => compareIds(a.meta.id, b.meta.id))
+      .filter((i) => {
+        if (f.archived !== "all" && Boolean(i.meta.archived) !== Boolean(f.archived)) return false;
+        if (f.starred !== undefined && Boolean(i.meta.star_color) !== f.starred) return false;
+        if (statuses && !statuses.includes(i.meta.status)) return false;
+        if (f.domain && !i.meta.domains.includes(f.domain)) return false;
+        if (!matchesSearch(i.meta, f.q)) return false;
+        if (f.type && i.meta.type !== f.type) return false;
+        if (f.idea_state && i.idea_state !== f.idea_state) return false;
+        if (f.project && i.meta.project !== f.project) return false;
+        if (f.claimed !== undefined && Boolean(i.claim) !== f.claimed) return false;
+        if (f.resource && !i.meta.targets.some((t) => t.startsWith(`@${f.resource}`))) return false;
+        if (text) {
+          const hay = (
+            i.meta.title +
+            "\n" +
+            i.sections.map((s) => s.body).join("\n")
+          ).toLowerCase();
+          if (!hay.includes(text)) return false;
+        }
+        return true;
+      });
   }
 }
 
-/**
- * TE-0325 / K-e: the dir a document glob is walked from — the glob's
- * literal leading path (`apps/*.app.md` → `apps`, `*` → the task folder
- * itself). Only this subtree is scanned; the full regex still decides.
- */
-function docGlobDir(taskFolder: string, glob: string): string {
-  const lit = glob.slice(0, glob.search(/[*?]/) === -1 ? glob.length : glob.search(/[*?]/));
-  const cut = lit.lastIndexOf("/");
-  return join(taskFolder, cut === -1 ? "." : lit.slice(0, cut));
-}
-
 /** Collect the files under `dir` whose task-folder-relative path matches `re`; dot-dirs are never entered. */
-async function collectDocFiles(dir: string, taskFolder: string, re: RegExp, out: string[]): Promise<void> {
+async function collectDocFiles(
+  dir: string,
+  taskFolder: string,
+  re: RegExp,
+  out: string[],
+): Promise<void> {
   for (const e of await readdir(dir, { withFileTypes: true })) {
     if (e.name.startsWith(".")) continue;
     const p = join(dir, e.name);
     if (e.isDirectory()) await collectDocFiles(p, taskFolder, re, out);
     else if (e.isFile() && re.test(relative(taskFolder, p).split(sep).join("/"))) out.push(p);
   }
-}
-
-/**
- * The node id a document file carries when its frontmatter omits `id`
- * (TE-0325 / K-e): the basename minus the glob's file suffix —
- * `apps/de_comm.app.md` under `apps/*.app.md` is `de_comm`.
- */
-function docFileId(fileName: string, glob: string): string {
-  const suffix = basename(glob).replace(/^[*?]+/, "");
-  if (suffix && fileName.endsWith(suffix)) return fileName.slice(0, -suffix.length);
-  return fileName.replace(/\.md$/i, "");
 }
 
 async function* walk(dir: string, ext: string): AsyncGenerator<string> {

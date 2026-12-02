@@ -1,16 +1,19 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import YAML from "yaml";
 import { z } from "zod";
 import { TeError, ValidationError } from "../model/errors.js";
 import { EventLog } from "../events/log.js";
-import { LIVE_LOCK_JOB, readLockFiles, removeLockFile, writeLockFile } from "./lock.js";
+import { LIVE_LOCK_JOB, locksDirOf, readLockFiles, removeLockFile, writeLockFile } from "./lock.js";
 import { kebab } from "./machine.js";
 import { hookSteps } from "./apps.js";
 import { PlaybookStep, type Playbook } from "./playbook.js";
 import { appendTrans, transFile } from "./trans.js";
 import { loadWorkspaceConfig } from "../config/config.js";
+import { loadPack } from "../pack/index.js";
+import { YamlWorkNodeStore } from "../files/worknodes.js";
+import { WorkNodeEffects, type WorkNode } from "../state/work.js";
 
 /**
  * Jobs (DESIGN §14.3, §14.4): one execution of a playbook against a
@@ -35,15 +38,31 @@ export class OpsError extends TeError {
   }
 }
 
-export const JobState = z.enum(["running", "waiting", "failed", "stopped", "succeeded", "aborted"]);
+const kernelWord = <T extends string>(o: Record<T, 0>): T => Object.keys(o)[0] as T;
+const DRAFT = kernelWord({ draft: 0 });
+const RUNNING = kernelWord({ running: 0 });
+const WAITING = kernelWord({ waiting: 0 });
+const FAILED = kernelWord({ failed: 0 });
+const STOPPED = kernelWord({ stopped: 0 });
+const SUCCEEDED = kernelWord({ succeeded: 0 });
+const ABORTED = kernelWord({ aborted: 0 });
+const PENDING = kernelWord({ pending: 0 });
+const PASSED = kernelWord({ passed: 0 });
+const SKIPPED = kernelWord({ skipped: 0 });
+const JOB_TYPE = kernelWord({ job: 0 });
+const STEP_TYPE = kernelWord({ step: 0 });
+const HAS_STEPS_REL = kernelWord({ has_steps: 0 });
+const INSTANCE_OF_REL = kernelWord({ instance_of: 0 });
+
+export const JobState = z.enum([RUNNING, WAITING, FAILED, STOPPED, SUCCEEDED, ABORTED]);
 export type JobState = z.infer<typeof JobState>;
 
-export const JobStepState = z.enum(["pending", "running", "passed", "failed", "skipped"]);
+export const JobStepState = z.enum([PENDING, RUNNING, PASSED, FAILED, SKIPPED]);
 export type JobStepState = z.infer<typeof JobStepState>;
 
 export const JobStepRecord = z.object({
   id: z.string(),
-  status: JobStepState.default("pending"),
+  status: JobStepState.default(PENDING),
   exit_code: z.number().int().optional(),
   /** last 100 lines, secrets masked by the caller */
   output_tail: z.string().optional(),
@@ -78,7 +97,7 @@ export const Job = z.object({
   playbook_sha256: z.string(),
   target: z.string().optional(),
   kind: z.enum(["run", "rollback"]).default("run"),
-  status: JobState.default("running"),
+  status: JobState.default(RUNNING),
   params: z.record(z.string(), z.string()).default({}),
   started: z.object({ ts: z.string(), by: z.string() }),
   /** index into steps — only the step at the cursor may start or take a result */
@@ -119,6 +138,9 @@ export function sha256Text(text: string): string {
 
 const OUTPUT_TAIL_LINES = 100;
 
+const OPS_PACK = loadPack(undefined, "ops");
+
+
 function outputTail(output: string): string {
   const lines = output.split("\n");
   return lines.length <= OUTPUT_TAIL_LINES ? output : lines.slice(-OUTPUT_TAIL_LINES).join("\n");
@@ -146,10 +168,51 @@ export function versionFromTail(tail: string | undefined): string | undefined {
   return undefined;
 }
 
-function writeYamlAtomic(path: string, text: string): void {
-  const tmp = `${path}.tmp-${process.pid}`;
-  writeFileSync(tmp, text);
-  renameSync(tmp, path);
+function edgeTarget(value: unknown): string | undefined {
+  if (typeof value === "string") return value;
+  if (value !== null && typeof value === "object" && typeof (value as { to?: unknown }).to === "string") {
+    return (value as { to: string }).to;
+  }
+  return undefined;
+}
+
+function edgePin(value: unknown, field: string): string | undefined {
+  if (value !== null && typeof value === "object" && typeof (value as Record<string, unknown>)[field] === "string") {
+    return (value as Record<string, unknown>)[field] as string;
+  }
+  return undefined;
+}
+
+/** the cursor is derived — the first step node still pending or running */
+function cursorOfSteps(steps: JobStepRecord[]): number {
+  const index = steps.findIndex((s) => s.status === PENDING || s.status === RUNNING);
+  return index === -1 ? steps.length : index;
+}
+
+function stepNodeId(jobId: string, stepId: string): string {
+  return `${jobId}-${stepId}`;
+}
+
+const STEP_SPEC_FIELDS = [
+  "title",
+  "kind",
+  "run",
+  "cwd",
+  "expect_exit",
+  "timeout",
+  "on_fail",
+  "optional",
+  "rollback",
+  "instruction",
+] as const;
+
+function stepSpecFields(spec: PlaybookStep | undefined): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (!spec) return out;
+  for (const key of STEP_SPEC_FIELDS) {
+    if (spec[key] !== undefined) out[key] = spec[key];
+  }
+  return out;
 }
 
 /**
@@ -170,7 +233,12 @@ export class JobStore {
   ) {
     this.events = opts.events ?? new EventLog(join(teDir, "events"), machine);
     this.onFileWrite = opts.onFileWrite;
+    this.workNodes = new YamlWorkNodeStore(root, OPS_PACK);
+    this.workEffects = new WorkNodeEffects(OPS_PACK, this.workNodes);
   }
+
+  private readonly workNodes: YamlWorkNodeStore;
+  private readonly workEffects: WorkNodeEffects;
 
   private onFileWrite?: (absPath: string, content: string | null) => void;
 
@@ -179,7 +247,7 @@ export class JobStore {
   }
 
   private locksDir(): string {
-    return join(this.teDir, "ops", "locks");
+    return locksDirOf(this.teDir);
   }
 
   private path(id: string, machine = this.machine): string {
@@ -191,23 +259,190 @@ export class JobStore {
     return sha256Text(existsSync(file) ? readFileSync(file, "utf8") : "");
   }
 
-  private save(job: Job): void {
+  private stepPath(jobId: string, stepId: string, machine = this.machine): string {
+    return join(this.teDir, "ops", "jobs", machine, jobId, `${stepId}.step.yaml`);
+  }
+
+  /** Persist one mutable node through the generic work-node effects executor. */
+  private writeWorkNode(type: string, data: Record<string, unknown>): void {
+    const id = String(data.id);
+    const status = String(data.status);
+    const fields = { ...data };
+    delete fields.id;
+    delete fields.type;
+    delete fields.status;
+    const existing = this.workNodes.read(id);
+    if (existing === undefined) {
+      this.workEffects.createNode({ type, id, status, fields });
+      return;
+    }
+    const base: WorkNode = { ...existing, type, status };
+    this.workEffects.writeFields(base, fields);
+  }
+
+  /** Write the job node and its ordered step child nodes. The compatibility Job
+   *  still carries embedded steps; the stored graph never does. */
+  private save(job: Job, playbook?: Playbook): void {
     mkdirSync(this.dir(), { recursive: true });
+    const refs = job.steps.map((step) => stepNodeId(job.id, step.id));
+    const {
+      cursor: _cursor,
+      playbook_sha256: pin,
+      steps: _steps,
+      playbook: playbookName,
+      ...rest
+    } = job;
+    const node: Record<string, unknown> = {
+      ...rest,
+      playbook: { to: playbookName, sha256: pin },
+      steps: refs,
+    };
+    const effective = playbook === undefined ? undefined : jobPlaybook(job, playbook);
+    const children = job.steps.map((step, index) => {
+      const stepPath = this.stepPath(job.id, step.id);
+      let prior: Record<string, unknown> = {};
+      try {
+        prior = YAML.parse(readFileSync(stepPath, "utf8")) as Record<string, unknown>;
+      } catch {
+        /* a new child node has no prior file */
+      }
+      const spec = effective?.steps[index];
+      const child: Record<string, unknown> = {
+        ...prior,
+        ...stepSpecFields(spec),
+        id: stepNodeId(job.id, step.id),
+        job: job.id,
+        machine: job.machine,
+        step: step.id,
+        status: step.status,
+      };
+      for (const key of [
+        "exit_code",
+        "output_tail",
+        "output_sha256",
+        "evidence",
+        "reason",
+        "session",
+        "started",
+        "ended",
+      ] as const) {
+        if (step[key] !== undefined) child[key] = step[key];
+        else delete child[key];
+      }
+      return child;
+    });
+
+    const existed = this.workNodes.read(job.id) !== undefined;
+    if (!existed) {
+      // creation goes through the generic ordered-child and relation-edge
+      // effects; updates below write fields on the same nodes
+      const { steps: _refs, playbook: _edge, id: _nodeId, status: _nodeStatus, ...base } = node;
+      const entering = job.status === RUNNING || job.status === WAITING;
+      let parent = this.workEffects.createNode({
+        type: JOB_TYPE,
+        id: job.id,
+        status: entering ? DRAFT : job.status,
+        fields: base,
+      });
+      this.workEffects.createOrderedChildren(
+        parent,
+        HAS_STEPS_REL,
+        STEP_TYPE,
+        children.map((child) => {
+          const { id: childId, status: childStatus, ...fields } = child;
+          return { id: String(childId), status: String(childStatus), fields };
+        }),
+      );
+      parent = { ...parent, steps: refs };
+      try {
+        parent = this.workEffects.writeRelationEdge({
+          node: parent,
+          relation: INSTANCE_OF_REL,
+          to: playbookName,
+          instance: { sha256: pin },
+        });
+      } catch {
+        parent = this.workEffects.writeFields(parent, { playbook: { to: playbookName, sha256: pin } });
+      }
+      if (entering) {
+        this.workEffects.fire({
+          node: parent,
+          action: "start",
+          target: job.status,
+          actor: { kind: job.started.by === "human" ? "human" : "agent", session: job.started.by, machine: job.machine },
+        });
+      }
+    } else {
+      this.writeWorkNode(JOB_TYPE, { ...node, type: JOB_TYPE });
+      for (const child of children) this.writeWorkNode(STEP_TYPE, { ...child, type: STEP_TYPE });
+    }
+
     const p = this.path(job.id);
-    const text = YAML.stringify(job);
-    writeYamlAtomic(p, text);
-    this.onFileWrite?.(p, text);
+    this.onFileWrite?.(p, YAML.stringify(node));
+    job.steps.forEach((step, index) => {
+      this.onFileWrite?.(this.stepPath(job.id, step.id), YAML.stringify(children[index]));
+    });
   }
 
   load(id: string): Job | undefined {
     return this.loadFrom(this.machine, id);
   }
 
+  private stepRecordFromNode(raw: Record<string, unknown>, fallbackId: string): JobStepRecord | undefined {
+    const stepId = typeof raw.step === "string" ? raw.step : fallbackId;
+    const parsed = JobStepRecord.safeParse({ ...raw, id: stepId });
+    return parsed.success ? parsed.data : undefined;
+  }
+
+  /** Load both layouts: a legacy job with embedded step records, and a work-node
+   *  job whose ordered refs point at child step files. Old files are never rewritten. */
+  private parseJobNode(raw: unknown, machine: string, id: string): Job | undefined {
+    if (raw === null || typeof raw !== "object") return undefined;
+    const data = { ...(raw as Record<string, unknown>) };
+    const playbookEdge = data.playbook;
+    const playbook = edgeTarget(playbookEdge);
+    if (playbook !== undefined) {
+      data.playbook = playbook;
+      data.playbook_sha256 ??= edgePin(playbookEdge, "sha256");
+    }
+    const target = edgeTarget(data.target);
+    if (target !== undefined) data.target = target;
+    const rawSteps = Array.isArray(data.steps) ? data.steps : [];
+    const embedded = rawSteps.some((s) => s !== null && typeof s === "object");
+    let steps: unknown[] = rawSteps;
+    if (!embedded) {
+      steps = [];
+      for (const ref of rawSteps) {
+        if (typeof ref !== "string") return undefined;
+        const simple = ref.startsWith(`${id}-`) ? ref.slice(id.length + 1) : ref;
+        const stepPath = this.stepPath(id, simple, machine);
+        if (!existsSync(stepPath)) return undefined;
+        const child = YAML.parse(readFileSync(stepPath, "utf8")) as Record<string, unknown>;
+        const record = this.stepRecordFromNode(child, simple);
+        if (!record) return undefined;
+        steps.push(record);
+      }
+    }
+    const stepRecords: JobStepRecord[] = [];
+    for (const entry of steps) {
+      const parsed = JobStepRecord.safeParse(entry);
+      if (!parsed.success) return undefined;
+      stepRecords.push(parsed.data);
+    }
+    data.steps = stepRecords;
+    data.cursor = cursorOfSteps(stepRecords);
+    const parsed = Job.safeParse(data);
+    return parsed.success ? parsed.data : undefined;
+  }
+
   private loadFrom(machine: string, id: string): Job | undefined {
     const p = this.path(id, machine);
     if (!existsSync(p)) return undefined;
-    const parsed = Job.safeParse(YAML.parse(readFileSync(p, "utf8")));
-    return parsed.success ? parsed.data : undefined;
+    try {
+      return this.parseJobNode(YAML.parse(readFileSync(p, "utf8")), machine, id);
+    } catch {
+      return undefined;
+    }
   }
 
   private jobStatus(machine: string, id: string): JobState | undefined {
@@ -236,7 +471,7 @@ export class JobStore {
       const machine = loadWorkspaceConfig(this.teDir).targets[job.target]?.machine;
       if (!machine) return;
       appendTrans(this.root, kebab(machine), {
-        kind: "job",
+        kind: JOB_TYPE,
         actor: job.machine,
         job: job.id,
         text:
@@ -291,9 +526,15 @@ export class JobStore {
   private listDir(dir: string): Job[] {
     if (!existsSync(dir)) return [];
     const out: Job[] = [];
+    const machine = dir.split(/[\\/]/).pop() ?? this.machine;
     for (const f of readdirSync(dir).filter((n) => n.endsWith(".yaml")).sort()) {
-      const parsed = Job.safeParse(YAML.parse(readFileSync(join(dir, f), "utf8")));
-      if (parsed.success) out.push(parsed.data);
+      try {
+        const id = f.replace(/\.yaml$/, "");
+        const job = this.parseJobNode(YAML.parse(readFileSync(join(dir, f), "utf8")), machine, id);
+        if (job) out.push(job);
+      } catch {
+        /* malformed job files never break a listing */
+      }
     }
     return out;
   }
@@ -346,7 +587,7 @@ export class JobStore {
   /** guards shared by every step mutation: live job, unchanged playbook, cursor step */
   private guard(job: Job, step_id: string): { step: JobStepRecord; index: number } {
     this.checkOwn(job);
-    if (job.status !== "running" && job.status !== "waiting") {
+    if (job.status !== RUNNING && job.status !== WAITING) {
       throw new OpsError("OPS_STATE", `job ${job.id} is ${job.status} — no step may change`);
     }
     this.checkLockLost(job);
@@ -367,6 +608,18 @@ export class JobStore {
     return { step, index };
   }
 
+  private mutationActor(job: Job, by: string) {
+    return { kind: by === "human" ? "human" : "agent", session: by, machine: job.machine };
+  }
+
+  /** Fire the pack transition on a stored node when the node exists. Legacy
+   *  embedded-step jobs have no child files yet; save converts them below. */
+  private fireStored(id: string, action: string, actor: { kind: string; session: string; machine: string }, target?: string): void {
+    const node = this.workNodes.read(id);
+    if (node === undefined) return;
+    this.workEffects.fire({ node, action, actor, ...(target === undefined ? {} : { target }) });
+  }
+
   private async emit(action: string, by: string, job: Job, data: Record<string, unknown> = {}): Promise<void> {
     await this.events.append({
       ts: new Date().toISOString(),
@@ -382,13 +635,13 @@ export class JobStore {
     // the record for the audit trail but never take the cursor
     while (
       job.cursor < job.steps.length &&
-      job.steps[job.cursor].status !== "pending" &&
-      job.steps[job.cursor].status !== "running"
+      job.steps[job.cursor].status !== PENDING &&
+      job.steps[job.cursor].status !== RUNNING
     ) {
       job.cursor += 1;
     }
     if (job.cursor >= job.steps.length) {
-      job.status = "succeeded";
+      job.status = SUCCEEDED;
       if (playbook.version_from) {
         const vs = job.steps.find((s) => s.id === playbook.version_from);
         job.version = versionFromTail(vs?.output_tail);
@@ -397,7 +650,7 @@ export class JobStore {
       return;
     }
     const kind = jobPlaybook(job, playbook).steps[job.cursor]?.kind;
-    job.status = kind === "agent" || kind === "gate" ? "waiting" : "running";
+    job.status = kind === "agent" || kind === "gate" ? WAITING : RUNNING;
   }
 
   /**
@@ -437,11 +690,11 @@ export class JobStore {
       playbook: playbook.name,
       playbook_sha256: this.playbookSha(playbook.name),
       target: args.target ?? playbook.target,
-      status: "running",
+      status: RUNNING,
       params,
       started: { ts: new Date().toISOString(), by: args.by },
       cursor: 0,
-      steps: run.map((s) => ({ id: s.id, status: "pending" })),
+      steps: run.map((s) => ({ id: s.id, status: PENDING })),
       ...(specs ? { step_specs: specs } : {}),
       ...(args.repos?.length ? { repos: args.repos } : {}),
     });
@@ -464,7 +717,7 @@ export class JobStore {
       }
       this.sweepDeadLocks(job.target);
     }
-    this.save(job);
+    this.save(job, playbook);
     if (job.target) {
       const lock = {
         target: job.target,
@@ -484,14 +737,17 @@ export class JobStore {
   /** Mark the cursor step running — agent/gate steps park the job as waiting. */
   async startStep(job: Job, playbook: Playbook, step_id: string, by: string): Promise<Job> {
     const { step, index } = this.guard(job, step_id);
-    if (step.status !== "pending") {
+    if (step.status !== PENDING) {
       throw new OpsError("OPS_STATE", `step '${step_id}' of job ${job.id} is ${step.status} — it cannot start`);
     }
-    step.status = "running";
+    const actor = this.mutationActor(job, by);
+    this.fireStored(stepNodeId(job.id, step.id), "run", actor);
+    step.status = RUNNING;
     step.started = new Date().toISOString();
     const kind = jobPlaybook(job, playbook).steps[index]?.kind;
-    job.status = kind === "agent" || kind === "gate" ? "waiting" : "running";
-    this.save(job);
+    job.status = kind === "agent" || kind === "gate" ? WAITING : RUNNING;
+    this.fireStored(job.id, "start_step", actor, job.status);
+    this.save(job, playbook);
     await this.emit("ops.step.start", by, job, { step: step_id });
     return job;
   }
@@ -499,11 +755,11 @@ export class JobStore {
   /** Post a result for the cursor step — exit code, output, evidence. */
   async stepResult(job: Job, playbook: Playbook, step_id: string, result: StepResult, by: string): Promise<Job> {
     const { step, index } = this.guard(job, step_id);
-    if (step.status !== "pending" && step.status !== "running") {
+    if (step.status !== PENDING && step.status !== RUNNING) {
       throw new OpsError("OPS_STATE", `step '${step_id}' of job ${job.id} already ${step.status}`);
     }
     const now = new Date().toISOString();
-    step.status = "running";
+    step.status = RUNNING;
     step.started ??= now;
     step.ended = now;
     if (result.exit_code !== undefined) step.exit_code = result.exit_code;
@@ -520,16 +776,19 @@ export class JobStore {
       : true);
 
     if (ok) {
-      step.status = "passed";
+      step.status = PASSED;
       job.cursor += 1;
       this.settle(job, playbook);
     } else {
-      step.status = "failed";
-      job.status = spec.on_fail === "stop" ? "stopped" : "failed";
+      step.status = FAILED;
+      job.status = spec.on_fail === "stop" ? STOPPED : FAILED;
       this.logJobTrans(job);
     }
-    if (job.status === "succeeded" || job.status === "stopped") this.releaseLock(job);
-    this.save(job);
+    const actor = this.mutationActor(job, by);
+    this.fireStored(stepNodeId(job.id, step.id), "finish", actor, step.status);
+    this.fireStored(job.id, "post_result", actor, job.status);
+    if (job.status === SUCCEEDED || job.status === STOPPED) this.releaseLock(job);
+    this.save(job, playbook);
     await this.emit("ops.step.result", by, job, { step: step_id, step_status: step.status, ok });
     return job;
   }
@@ -542,18 +801,19 @@ export class JobStore {
       throw new OpsError("OPS_NOT_OPTIONAL", `step '${step_id}' of playbook ${playbook.name} is not optional — it cannot be skipped`);
     }
     if (!reason?.trim()) throw new ValidationError(`skip of step '${step_id}' needs a reason`);
-    if (step.status !== "pending" && step.status !== "running") {
+    if (step.status !== PENDING && step.status !== RUNNING) {
       throw new OpsError("OPS_STATE", `step '${step_id}' of job ${job.id} already ${step.status}`);
     }
     const now = new Date().toISOString();
-    step.status = "skipped";
+    this.fireStored(stepNodeId(job.id, step.id), "skip", this.mutationActor(job, by));
+    step.status = SKIPPED;
     step.reason = reason;
     step.started ??= now;
     step.ended = now;
     job.cursor += 1;
     this.settle(job, playbook);
-    if (job.status === "succeeded") this.releaseLock(job);
-    this.save(job);
+    if (job.status === SUCCEEDED) this.releaseLock(job);
+    this.save(job, playbook);
     await this.emit("ops.step.skip", by, job, { step: step_id, reason });
     return job;
   }
@@ -561,11 +821,12 @@ export class JobStore {
   /** Abort a live job — running, waiting or failed. */
   async abort(job: Job, by: string): Promise<Job> {
     this.checkOwn(job);
-    if (job.status !== "running" && job.status !== "waiting" && job.status !== "failed") {
+    if (job.status !== RUNNING && job.status !== WAITING && job.status !== FAILED) {
       throw new OpsError("OPS_STATE", `job ${job.id} is ${job.status} — it cannot abort`);
     }
     const from = job.status;
-    job.status = "aborted";
+    this.fireStored(job.id, "abort", this.mutationActor(job, by), ABORTED);
+    job.status = ABORTED;
     this.logJobTrans(job);
     this.releaseLock(job);
     this.save(job);
@@ -574,7 +835,7 @@ export class JobStore {
       actor: by,
       action: "ops.job.abort",
       from,
-      to: "aborted",
+      to: ABORTED,
       data: { job: job.id, playbook: job.playbook },
     });
     return job;
@@ -587,14 +848,17 @@ export class JobStore {
    */
   async resume(job: Job, by: string): Promise<Job> {
     this.checkOwn(job);
-    if (job.status !== "failed") {
+    if (job.status !== FAILED) {
       throw new OpsError("OPS_STATE", `job ${job.id} is ${job.status} — only a failed job resumes`);
     }
     this.checkLockLost(job);
-    job.status = "running";
+    const actor = this.mutationActor(job, by);
+    this.fireStored(job.id, "resume", actor, RUNNING);
+    job.status = RUNNING;
     const step = job.steps[job.cursor];
-    if (step && step.status === "failed") {
-      job.steps[job.cursor] = { id: step.id, status: "pending" };
+    if (step && step.status === FAILED) {
+      this.fireStored(stepNodeId(job.id, step.id), "reset", actor, PENDING);
+      job.steps[job.cursor] = { id: step.id, status: PENDING };
     }
     // the lock stays with the job — refresh who holds it now; a record at
     // the pre-SC-10 single-file path moves to this machine's own path
@@ -612,8 +876,8 @@ export class JobStore {
       ts: new Date().toISOString(),
       actor: by,
       action: "ops.job.resume",
-      from: "failed",
-      to: "running",
+      from: FAILED,
+      to: RUNNING,
       data: { job: job.id, playbook: job.playbook },
     });
     return job;
@@ -634,10 +898,10 @@ export class JobStore {
   ): Promise<Job> {
     this.checkOwn(sourceJob);
     if (
-      sourceJob.status !== "failed" &&
-      sourceJob.status !== "stopped" &&
-      sourceJob.status !== "succeeded" &&
-      sourceJob.status !== "aborted"
+      sourceJob.status !== FAILED &&
+      sourceJob.status !== STOPPED &&
+      sourceJob.status !== SUCCEEDED &&
+      sourceJob.status !== ABORTED
     ) {
       throw new OpsError(
         "OPS_STATE",
@@ -648,7 +912,7 @@ export class JobStore {
       throw new OpsError("OPS_STATE", `job ${sourceJob.id} already has rollback job ${sourceJob.rollback_job}`);
     }
     const specById = new Map(sourcePlaybook.steps.map((s) => [s.id, s]));
-    const passed = sourceJob.steps.filter((s) => s.status === "passed").reverse();
+    const passed = sourceJob.steps.filter((s) => s.status === PASSED).reverse();
     const step_specs = passed.map((s) => {
       const spec = specById.get(s.id);
       return PlaybookStep.parse({
@@ -666,7 +930,7 @@ export class JobStore {
       playbook_sha256: this.playbookSha(sourceJob.playbook),
       target: sourceJob.target,
       kind: "rollback",
-      status: "running",
+      status: RUNNING,
       params: sourceJob.params,
       started: { ts: new Date().toISOString(), by: args.by },
       cursor: 0,
@@ -675,8 +939,8 @@ export class JobStore {
       steps: passed.map((s) => {
         const spec = specById.get(s.id);
         return spec?.rollback
-          ? { id: s.id, status: "pending" }
-          : { id: s.id, status: "skipped", reason: "no rollback command" };
+          ? { id: s.id, status: PENDING }
+          : { id: s.id, status: SKIPPED, reason: "no rollback command" };
       }),
     });
     this.settle(job, sourcePlaybook);
@@ -697,7 +961,7 @@ export class JobStore {
       }
       this.sweepDeadLocks(job.target);
     }
-    this.save(job);
+    this.save(job, sourcePlaybook);
     if (job.target) {
       const lock = {
         target: job.target,

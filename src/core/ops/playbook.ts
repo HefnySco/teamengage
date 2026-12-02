@@ -1,9 +1,8 @@
-import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import YAML from "yaml";
 import { z } from "zod";
 import type { Finding } from "../validate/validate.js";
+import { scanDocumentFiles } from "../files/documents.js";
+import { workspacePack } from "./machine.js";
+import { validationRuleFindings, type ValidationNode } from "../validate/rules.js";
 
 /**
  * Playbooks (DESIGN §14): permanent ordered step lists for repeatable
@@ -12,6 +11,17 @@ import type { Finding } from "../validate/validate.js";
  * runs the commands — it never executes playbook commands itself.
  */
 
+const hookPhaseValues = (): [string, string, ...string[]] => {
+  const pack = workspacePack(undefined, "ops");
+  const values: string[] = [];
+  for (const relation of pack.relations ?? []) {
+    for (const value of relation.instance_fields?.phase?.values ?? []) {
+      if (!values.includes(value)) values.push(value);
+    }
+  }
+  if (values.length < 2) throw new Error("ops pack declares fewer than two hook phases");
+  return values as [string, string, ...string[]];
+};
 export const StepKind = z.enum(["cmd", "check", "agent", "gate"]);
 export type StepKind = z.infer<typeof StepKind>;
 
@@ -65,7 +75,15 @@ export const Playbook = z.object({
   version_from: z.string().optional(),
   /** tool-App hooks — {to, phase} edge objects; the job expands each to a cmd step at start (TE-0332) */
   hooks: z
-    .array(z.object({ to: z.string().min(1), phase: z.enum(["prebuild", "postbuild"]) }))
+    .array(
+      z.object({
+        to: z.string().min(1),
+        phase: z
+          .string()
+          .min(1)
+          .refine((value) => hookPhaseValues().includes(value), { message: "unknown hook phase" }),
+      }),
+    )
     .default([]),
   steps: z.array(PlaybookStep).min(1),
 });
@@ -75,29 +93,42 @@ export type Playbook = z.infer<typeof Playbook>;
 export interface LoadedPlaybook {
   /** workspace-relative path, e.g. ops/auth-shadow-deploy.playbook.yaml */
   file: string;
+  /** the pack the document seam used — validation stays on the same pack */
+  pack?: ReturnType<typeof workspacePack>;
   /** sha256 of the file text — the value a job pins at start */
   sha256: string;
   playbook?: Playbook;
   error?: string;
 }
 
+const playbookDocumentType = (pack: ReturnType<typeof workspacePack>) => {
+  const type = pack.types.find(
+    (t) => t.document?.sha256 !== undefined && t.files?.endsWith(".playbook.yaml"),
+  );
+  if (!type) throw new Error("ops pack declares no playbook document type");
+  return type;
+};
+
 /** Load every `<root>/ops/*.playbook.yaml`. Missing dir means no playbooks. */
 export function loadPlaybooks(root: string): LoadedPlaybook[] {
-  const dir = join(root, "ops");
-  if (!existsSync(dir)) return [];
+  const pack = workspacePack(root, "ops");
+  const type = playbookDocumentType(pack);
   const out: LoadedPlaybook[] = [];
-  for (const name of readdirSync(dir).filter((n) => n.endsWith(".playbook.yaml")).sort()) {
-    const file = join(dir, name);
-    const rel = `ops/${name}`;
-    let sha256 = "";
+  for (const scanned of scanDocumentFiles(root, pack, type)) {
+    const rel = scanned.file;
+    const sha256 = scanned.sha256 ?? "";
     try {
-      const text = existsSync(file) ? readFileSync(file, "utf8") : "";
-      sha256 = createHash("sha256").update(text).digest("hex");
-      const parsed = Playbook.safeParse(YAML.parse(text));
-      if (parsed.success) out.push({ file: rel, sha256, playbook: parsed.data });
-      else out.push({ file: rel, sha256, error: parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ") });
+      if (!scanned.node) throw new Error(scanned.error ?? "document does not parse");
+      const parsed = Playbook.safeParse(scanned.node.source);
+      if (parsed.success) out.push({ file: rel, pack, sha256, playbook: parsed.data });
+      else
+        out.push({
+          file: rel,
+          sha256,
+          error: parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "),
+        });
     } catch (e) {
-      out.push({ file: rel, sha256, error: (e as Error).message.split("\n")[0] });
+      out.push({ file: rel, pack, sha256, error: (e as Error).message.split("\n")[0] });
     }
   }
   return out;
@@ -107,37 +138,58 @@ export function loadPlaybooks(root: string): LoadedPlaybook[] {
  * The semantic checks `te validate` runs on every playbook (GL-0268): an
  * unknown target, duplicate step ids, a gate/agent step with run, a
  * cmd/check step without run, an unknown version_from. Load errors are
- * findings too — a playbook that does not parse can't produce a job.
+ * findings too — a playbook that does not parse can't produce a job. The
+ * semantic checks are the ops pack's declared validation rules over the
+ * normalized document nodes.
  */
 export function playbookFindings(
   loaded: LoadedPlaybook[],
   targets: Readonly<Record<string, unknown>>,
 ): Finding[] {
-  const out: Finding[] = [];
-  const f = (file: string, message: string) => out.push({ severity: "error", kind: "ops_playbook", path: file, message });
-  for (const l of loaded) {
-    if (!l.playbook) {
-      f(l.file, `playbook ${l.file} does not parse: ${l.error}`);
-      continue;
-    }
-    const pb = l.playbook;
-    if (pb.target && !(pb.target in targets)) {
-      f(l.file, `playbook ${pb.name} names unknown target '${pb.target}' — declare it in workspace.yaml targets:`);
-    }
-    const seen = new Set<string>();
-    for (const s of pb.steps) {
-      if (seen.has(s.id)) f(l.file, `playbook ${pb.name}: duplicate step id '${s.id}'`);
-      seen.add(s.id);
-      if ((s.kind === "gate" || s.kind === "agent") && s.run !== undefined) {
-        f(l.file, `playbook ${pb.name}: ${s.kind} step '${s.id}' has run — ${s.kind} steps take an instruction, not a command`);
-      }
-      if ((s.kind === "cmd" || s.kind === "check") && !s.run?.trim()) {
-        f(l.file, `playbook ${pb.name}: ${s.kind} step '${s.id}' has no run`);
-      }
-    }
-    if (pb.version_from && !seen.has(pb.version_from)) {
-      f(l.file, `playbook ${pb.name}: version_from '${pb.version_from}' names no step`);
-    }
-  }
-  return out;
+  const pack = loaded.find((l) => l.pack)?.pack ?? workspacePack(undefined, "ops");
+  const playbookType = playbookDocumentType(pack);
+  const targetType = pack.types.find((t) => t.workspace_collection !== undefined);
+  if (!targetType) throw new Error("ops pack declares no workspace collection type");
+  const nodes: ValidationNode[] = [
+    ...loaded.flatMap((l) =>
+      l.playbook
+        ? [
+            {
+              id: l.playbook.name,
+              type: playbookType.id,
+              pack: pack.name,
+              path: l.file,
+              fields: l.playbook as unknown as Record<string, unknown>,
+            },
+          ]
+        : [],
+    ),
+    ...Object.entries(targets).map(([id, value]) => ({
+      id,
+      type: targetType!.id,
+      pack: pack.name,
+      path: "workspace.yaml",
+      fields: (value !== null && typeof value === "object" && !Array.isArray(value)
+        ? value
+        : {}) as Record<string, unknown>,
+    })),
+  ];
+  const playbookIds = new Set(loaded.flatMap((l) => (l.playbook ? [l.playbook.name] : [])));
+  return [
+    ...loaded.flatMap((l) =>
+      l.playbook
+        ? []
+        : [
+            {
+              severity: "error" as const,
+              kind: "ops_playbook" as const,
+              path: l.file,
+              message: `playbook ${l.file} does not parse: ${l.error}`,
+            },
+          ],
+    ),
+    ...validationRuleFindings([pack], nodes).filter(
+      (finding) => finding.item !== undefined && playbookIds.has(finding.item),
+    ),
+  ];
 }

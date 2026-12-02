@@ -1,0 +1,401 @@
+import type { Finding } from "./validate.js";
+import type { Pack } from "../pack/load.js";
+import { parseToType } from "../pack/index.js";
+
+/**
+ * Pack-driven semantic validation (TE-0474 / K9-1). The kernel supplies
+ * only the small rule mechanics here; the pack supplies the type names,
+ * values and message text. A rule reports — it never rewrites a node.
+ */
+
+export interface ValidationNode {
+  id: string;
+  type: string;
+  pack?: string;
+  path: string;
+  fields: Record<string, unknown>;
+}
+
+type Rule = NonNullable<Pack["types"][number]["validate"]>[number];
+
+type Ctx = {
+  node: ValidationNode;
+  entry?: Record<string, unknown>;
+  value?: unknown;
+  key?: string;
+  target?: string;
+  detail?: string;
+  first?: string;
+  ref?: string;
+  converted?: string;
+  values?: string[];
+  keys?: string[];
+};
+
+const isObject = (x: unknown): x is Record<string, unknown> =>
+  x !== null && typeof x === "object" && !Array.isArray(x);
+
+const entriesOf = (x: unknown): Record<string, unknown>[] =>
+  Array.isArray(x) ? x.filter(isObject) : [];
+
+const text = (x: unknown): string | undefined => (typeof x === "string" ? x : undefined);
+
+const kebab = (s: string) =>
+  s
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+
+const convert = (s: string, rule: Rule): string => (rule.convert === "kebab" ? kebab(s) : s);
+
+function render(template: string, ctx: Ctx): string {
+  const entryValue = ctx.entry?.id ?? ctx.value;
+  const replacements: Record<string, string> = {
+    node: ctx.node.id,
+    type: ctx.node.type,
+    field: ctx.key ?? "",
+    key: ctx.key ?? "",
+    value: ctx.value === undefined ? "" : String(ctx.value),
+    entry: entryValue === undefined ? "" : String(entryValue),
+    target: ctx.target ?? "",
+    detail: ctx.detail ?? "",
+    first: ctx.first ?? "",
+    ref: ctx.ref ?? (ctx.value === undefined ? "" : String(ctx.value)),
+    converted: ctx.converted ?? "",
+    values: (ctx.values ?? []).join("|"),
+    keys: (ctx.keys ?? []).join(", "),
+  };
+  return template.replace(/\{([a-z_]+)\}/g, (_m, name: string) => replacements[name] ?? "");
+}
+
+function whenHolds(rule: Rule, entry: Record<string, unknown>): boolean {
+  const when = rule.when;
+  if (!when) return true;
+  const value = entry[when.member] ?? when.default;
+  if (when.equals !== undefined) return value === when.equals;
+  if (when.in !== undefined) return typeof value === "string" && when.in.includes(value);
+  return false;
+}
+
+function blank(x: unknown): boolean {
+  return x === undefined || x === null || (typeof x === "string" && x.trim() === "");
+}
+
+/** The capture-group count of a valid regex — the same probe the legacy ops validator used. */
+function captureGroups(source: string): number {
+  const re = new RegExp(`(?:${source})|()`);
+  return (re.exec("")?.length ?? 2) - 2;
+}
+
+interface NodeBook {
+  byType: Map<string, Map<string, ValidationNode>>;
+}
+
+function nodeBook(nodes: Iterable<ValidationNode>): NodeBook {
+  const byType = new Map<string, Map<string, ValidationNode>>();
+  for (const node of nodes) {
+    const key = `${node.pack ?? ""}:${node.type}`;
+    let bucket = byType.get(key);
+    if (!bucket) byType.set(key, (bucket = new Map()));
+    bucket.set(node.id, node);
+  }
+  return { byType };
+}
+
+function typeNodes(
+  book: NodeBook,
+  packName: string | undefined,
+  spec: string,
+): Map<string, ValidationNode> {
+  const parsed = parseToType(spec);
+  const packKey = parsed.pack ?? packName ?? "";
+  return book.byType.get(`${packKey}:${parsed.type}`) ?? new Map();
+}
+
+function emit(
+  out: Finding[],
+  rule: Rule,
+  node: ValidationNode,
+  message: string,
+  severity?: Finding["severity"],
+): void {
+  out.push({
+    severity: severity ?? rule.severity ?? "error",
+    kind: (rule.kind ?? `${node.pack ?? "pack"}_${node.type}`) as Finding["kind"],
+    item: node.id,
+    path: node.path,
+    message,
+  });
+}
+
+function scalarRule(rule: Rule, node: ValidationNode, book: NodeBook, out: Finding[]): void {
+  const value = node.fields[rule.field ?? ""];
+  if (value === undefined || value === null) return;
+  const ctx: Ctx = { node, value, values: rule.values, keys: rule.keys };
+  switch (rule.rule) {
+    case "field_in":
+      if (typeof value === "string" && !(rule.values ?? []).includes(value)) {
+        emit(out, rule, node, render(rule.message, ctx));
+      }
+      return;
+    case "field_ref": {
+      if (typeof value !== "string" || !value.trim()) return;
+      const wanted = convert(value, rule);
+      if (!typeNodes(book, node.pack, rule.type!).has(wanted)) {
+        emit(out, rule, node, render(rule.message, { ...ctx, value, converted: wanted }));
+      }
+      return;
+    }
+    case "field_value_in_members": {
+      if (typeof value !== "string" || !value.trim()) return;
+      const members = new Set(
+        entriesOf(node.fields[rule.list ?? ""])
+          .map((entry) => entry[rule.list_member ?? ""])
+          .filter((x): x is string => typeof x === "string"),
+      );
+      if (!members.has(value)) emit(out, rule, node, render(rule.message, ctx));
+      return;
+    }
+    case "object_keys": {
+      if (!isObject(value)) return;
+      const allowed = new Set(rule.keys ?? []);
+      for (const key of Object.keys(value)) {
+        if (!allowed.has(key)) emit(out, rule, node, render(rule.message, { ...ctx, key }));
+      }
+      return;
+    }
+    case "object_value_forbidden_pattern": {
+      if (!isObject(value)) return;
+      const re = new RegExp(rule.pattern!, "i");
+      for (const [key, entryValue] of Object.entries(value)) {
+        if (typeof entryValue === "string" && re.test(entryValue)) {
+          emit(out, rule, node, render(rule.message, { ...ctx, key, value: entryValue }));
+        }
+      }
+      return;
+    }
+    case "regex_capture_groups": {
+      if (typeof value !== "string") return;
+      try {
+        const groups = captureGroups(value);
+        if (groups !== rule.capture_groups) {
+          emit(
+            out,
+            rule,
+            node,
+            render(rule.message, {
+              ...ctx,
+              detail: `must have exactly ${rule.capture_groups === 1 ? "one" : rule.capture_groups} capture group${rule.capture_groups === 1 ? "" : "s"} (has ${groups})`,
+            }),
+          );
+        }
+      } catch (e) {
+        emit(
+          out,
+          rule,
+          node,
+          render(rule.message, {
+            ...ctx,
+            detail: `is not a valid regular expression: ${(e as Error).message}`,
+          }),
+        );
+      }
+      return;
+    }
+    case "ref_member": {
+      const candidate = text(value);
+      const ref = text(node.fields[rule.ref_field ?? ""]);
+      if (!candidate || !ref) return;
+      const targetNode = typeNodes(book, node.pack, rule.type!).get(convert(ref, rule));
+      if (!targetNode) return; // the reference rule owns the missing-node finding
+      const members = entriesOf(targetNode.fields[rule.list ?? ""])
+        .map((entry) => entry[rule.list_member ?? ""])
+        .filter((x): x is string => typeof x === "string");
+      if (!members.includes(candidate)) {
+        emit(out, rule, node, render(rule.message, { ...ctx, target: convert(ref, rule) }));
+      }
+      return;
+    }
+  }
+}
+
+function listRules(rule: Rule, node: ValidationNode, book: NodeBook, out: Finding[]): void {
+  const list = entriesOf(node.fields[rule.field ?? ""]);
+  if (!list.length) return;
+  const member = rule.member ?? "";
+  switch (rule.rule) {
+    case "unique_member": {
+      const seen = new Set<string>();
+      for (const entry of list) {
+        const value = entry[member];
+        if (typeof value !== "string") continue;
+        if (seen.has(value)) {
+          emit(out, rule, node, render(rule.message, { node, entry, value }));
+        }
+        seen.add(value);
+      }
+      return;
+    }
+    case "required_member":
+      for (const entry of list) {
+        if (!whenHolds(rule, entry)) continue;
+        if (blank(entry[member])) {
+          emit(
+            out,
+            rule,
+            node,
+            render(rule.message, {
+              node,
+              entry,
+              value: entry[rule.when?.member ?? ""] ?? rule.when?.default,
+            }),
+          );
+        }
+      }
+      return;
+    case "forbidden_member":
+      for (const entry of list) {
+        if (!whenHolds(rule, entry)) continue;
+        if (entry[member] !== undefined) {
+          emit(
+            out,
+            rule,
+            node,
+            render(rule.message, {
+              node,
+              entry,
+              value: entry[rule.when?.member ?? ""] ?? rule.when?.default,
+            }),
+          );
+        }
+      }
+      return;
+    case "member_in":
+      for (const entry of list) {
+        const value = entry[member];
+        if (typeof value === "string" && !(rule.values ?? []).includes(value)) {
+          emit(out, rule, node, render(rule.message, { node, entry, value, values: rule.values }));
+        }
+      }
+      return;
+    case "member_ref":
+      for (const entry of list) {
+        const raw = entry[member];
+        if (typeof raw !== "string" || !raw.trim()) continue;
+        let candidate = raw;
+        if (rule.delimiter !== undefined) {
+          const cut = candidate.indexOf(rule.delimiter);
+          if (cut !== -1) candidate = candidate.slice(0, cut);
+        }
+        const wanted = convert(candidate, rule);
+        if (!typeNodes(book, node.pack, rule.type!).has(wanted)) {
+          emit(out, rule, node, render(rule.message, { node, entry, value: wanted, target: raw }));
+        }
+      }
+      return;
+    case "edge_member":
+      for (const entry of list) {
+        const raw = entry[member];
+        if (typeof raw !== "string" || !raw.trim()) continue;
+        const delimiter = rule.delimiter!;
+        const cut = raw.indexOf(delimiter);
+        const machinePart = cut === -1 ? raw : raw.slice(0, cut);
+        const appPart =
+          cut === -1 ? undefined : raw.slice(cut + delimiter.length).trim() || undefined;
+        const machineId = convert(machinePart, rule);
+        const machine = typeNodes(book, node.pack, rule.type!).get(machineId);
+        const base: Ctx = { node, entry, value: raw, target: machineId, ref: raw };
+        if (!machine) {
+          emit(out, rule, node, render(rule.machine_message!, { ...base, value: machineId }));
+          continue;
+        }
+        const members = entriesOf(machine.fields[rule.list ?? ""])
+          .map((x) => x[rule.list_member ?? ""])
+          .filter((x): x is string => typeof x === "string");
+        if (
+          appPart !== undefined &&
+          !members.some((x) => x.trim().toLowerCase() === appPart.trim().toLowerCase())
+        ) {
+          emit(out, rule, node, render(rule.app_message!, { ...base, value: appPart }));
+        }
+        if (
+          appPart === undefined &&
+          members.length > 0 &&
+          whenHolds(rule, entry) &&
+          rule.required_message !== undefined
+        ) {
+          emit(
+            out,
+            rule,
+            node,
+            render(rule.required_message, base),
+            rule.required_severity ?? rule.severity ?? "warning",
+          );
+        }
+      }
+      return;
+  }
+}
+
+/**
+ * Evaluate every type's declared validation rules over one node set.
+ * `nodes` may be indexed kernel nodes or the same fields in a synchronous
+ * document load — both paths run the identical rule mechanics.
+ */
+export function validationRuleFindings(
+  packs: Iterable<Pack>,
+  nodes: Iterable<ValidationNode>,
+): Finding[] {
+  const all = [...nodes];
+  const book = nodeBook(all);
+  const out: Finding[] = [];
+  const specs = new Map<string, { pack: Pack; rules: Rule[] }>();
+  for (const pack of packs) {
+    for (const type of pack.types) {
+      if (type.validate?.length)
+        specs.set(`${pack.name}:${type.id}`, { pack, rules: type.validate });
+    }
+  }
+  for (const node of all) {
+    const spec = specs.get(`${node.pack ?? ""}:${node.type}`);
+    if (!spec) continue;
+    for (const rule of spec.rules) {
+      if (rule.rule === "unique_node") continue; // evaluated once per type below
+      if (rule.field === undefined) continue;
+      if (
+        rule.rule === "field_in" ||
+        rule.rule === "field_ref" ||
+        rule.rule === "field_value_in_members" ||
+        rule.rule === "object_keys" ||
+        rule.rule === "object_value_forbidden_pattern" ||
+        rule.rule === "regex_capture_groups" ||
+        rule.rule === "ref_member"
+      ) {
+        scalarRule(rule, node, book, out);
+      } else {
+        listRules(rule, node, book, out);
+      }
+    }
+  }
+
+  // Node-id uniqueness is type-level rather than field-level: document
+  // files may carry the same id. Report the later node and name the first
+  // path, matching the long-standing ops validation message.
+  const firstSeen = new Map<string, ValidationNode>();
+  const reported = new Set<string>();
+  for (const node of all) {
+    const spec = specs.get(`${node.pack ?? ""}:${node.type}`);
+    const rule = spec?.rules.find((r) => r.rule === "unique_node");
+    if (!rule) continue;
+    const key = `${node.pack ?? ""}:${node.type}:${node.id}`;
+    const first = firstSeen.get(key);
+    if (first && !reported.has(key)) {
+      reported.add(key);
+      emit(out, rule, node, render(rule.message, { node, first: first.path }));
+    } else if (!first) {
+      firstSeen.set(key, node);
+    }
+  }
+  return out;
+}

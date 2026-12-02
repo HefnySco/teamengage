@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { kebab, loadMachines } from "./machine.js";
-import { parseLockText } from "./lock.js";
+import { kebab, loadMachines, machineDocumentType, workspacePack } from "./machine.js";
+import { locksDirOf, parseLockText } from "./lock.js";
 import { teHome } from "../config/config.js";
 import { ValidationError } from "../model/errors.js";
 
@@ -22,6 +22,22 @@ import { ValidationError } from "../model/errors.js";
  * Prose (rules text, file bodies, note blocks) is left alone — mentions
  * in notes are history, not references.
  */
+
+/** The scalar ref field that targets machines, read from the pack's relation data. */
+function machineFieldName(): string {
+  const pack = workspacePack(undefined, "ops");
+  const machineType = machineDocumentType(pack);
+  const relation = (pack.relations ?? []).find(
+    (r) => (r.to ?? []).includes(machineType.id) && pack.fields[r.field]?.kind === "ref",
+  );
+  if (!relation) throw new Error("ops pack declares no scalar machine reference");
+  return relation.field;
+}
+
+/** The directory lease records live in, read from the pack's lease path template. */
+function leaseRecordsDir(packRoot: string): string {
+  return locksDirOf(packRoot);
+}
 
 export interface RenameReport {
   old: string;
@@ -78,7 +94,12 @@ function sweep(text: string, rules: Rule[]): { text: string; refs: number } {
   return { text, refs };
 }
 
-function sweepFile(file: string, rules: Rule[], fmOnly: boolean, out: { file: string; refs: number }[]): void {
+function sweepFile(
+  file: string,
+  rules: Rule[],
+  fmOnly: boolean,
+  out: { file: string; refs: number }[],
+): void {
   const text = readFileSync(file, "utf8");
   let refs = 0;
   let next = text;
@@ -107,12 +128,14 @@ export function renameMachine(
 ): RenameReport {
   const o = kebab(oldId);
   const n = kebab(newId);
+  const machineField = machineFieldName();
   if (!o || !n) throw new ValidationError("machine rename needs two ids");
   if (o === n) throw new ValidationError(`rename ${o} onto itself — nothing to do`);
   const loaded = loadMachines(root);
   const src = loaded.find((l) => l.machine?.id === o);
   if (!src?.machine) throw new ValidationError(`no machine '${o}' under machines/`);
-  if (loaded.some((l) => l.machine?.id === n)) throw new ValidationError(`machine '${n}' already exists`);
+  if (loaded.some((l) => l.machine?.id === n))
+    throw new ValidationError(`machine '${n}' already exists`);
   const srcFile = join(root, src.file);
   const srcStem = src.file.replace(/^machines\//, "").replace(/\.machine\.md$/, "");
   const dstFile = join(root, "machines", `${n}.machine.md`);
@@ -124,7 +147,9 @@ export function renameMachine(
 
   // 1 — every machine file: references first, then the file move
   const mdir = join(root, "machines");
-  for (const name of readdirSync(mdir).filter((x) => x.endsWith(".machine.md") || x.endsWith(".machine.local"))) {
+  for (const name of readdirSync(mdir).filter(
+    (x) => x.endsWith(".machine.md") || x.endsWith(".machine.local"),
+  )) {
     sweepFile(join(mdir, name), mRules, !name.endsWith(".local"), report.edited);
   }
   renameSync(srcFile, dstFile);
@@ -132,7 +157,10 @@ export function renameMachine(
   const localSrc = join(mdir, `${srcStem}.machine.local`);
   if (existsSync(localSrc)) {
     renameSync(localSrc, join(mdir, `${n}.machine.local`));
-    report.renamed.push({ from: `machines/${srcStem}.machine.local`, to: `machines/${n}.machine.local` });
+    report.renamed.push({
+      from: `machines/${srcStem}.machine.local`,
+      to: `machines/${n}.machine.local`,
+    });
   }
 
   // 2 — env files: machines list + reach edges (frontmatter only)
@@ -151,7 +179,10 @@ export function renameMachine(
       sweepFile(
         wsFile,
         [
-          { re: new RegExp(`^([ \\t]*machine:[ \\t]*)${E}([ \\t]*(?:#.*)?)$`, "gm"), rep: `$1${n}$2` },
+          {
+            re: new RegExp(`^([ \\t]*machine:[ \\t]*)${E}([ \\t]*(?:#.*)?)$`, "gm"),
+            rep: `$1${n}$2`,
+          },
           { re: new RegExp(`([{,][ \\t]*machine:[ \\t]*)${E}(?=[\\s,}])`, "g"), rep: `$1${n}` },
         ],
         false,
@@ -170,8 +201,14 @@ export function renameMachine(
         if (!Array.isArray(arr)) continue;
         let refs = 0;
         for (const r of arr) {
-          if (r.from === o) { r.from = n; refs++; }
-          if (r.to === o) { r.to = n; refs++; }
+          if (r.from === o) {
+            r.from = n;
+            refs++;
+          }
+          if (r.to === o) {
+            r.to = n;
+            refs++;
+          }
         }
         if (!refs) continue;
         writeFileSync(file, JSON.stringify(arr, null, 2) + "\n");
@@ -197,17 +234,20 @@ export function renameMachine(
           writeFileSync(file, text);
           report.edited.push({ file, refs });
         }
-        if (name.startsWith(`${o}-`)) renameSync(file, join(jobsDir, `${n}-${name.slice(o.length + 1)}`));
+        if (name.startsWith(`${o}-`))
+          renameSync(file, join(jobsDir, `${n}-${name.slice(o.length + 1)}`));
       }
       renameSync(jobsDir, join(plansDir, "ops", "jobs", n));
       report.renamed.push({ from: `ops/jobs/${o}`, to: `ops/jobs/${n}` });
     }
     const eventsDir = join(plansDir, "events", o);
     if (existsSync(eventsDir)) {
-      const re = new RegExp(`"machine":[ ]?"${E}"`, "g");
+      const re = new RegExp(`"${machineField}":[ ]?"${E}"`, "g");
       for (const name of readdirSync(eventsDir).filter((x) => x.endsWith(".jsonl"))) {
         const file = join(eventsDir, name);
-        const { text, refs } = sweep(readFileSync(file, "utf8"), [{ re, rep: `"machine":"${n}"` }]);
+        const { text, refs } = sweep(readFileSync(file, "utf8"), [
+          { re, rep: `"${machineField}":"${n}"` },
+        ]);
         if (refs) {
           writeFileSync(file, text);
           report.edited.push({ file, refs });
@@ -222,7 +262,7 @@ export function renameMachine(
     // older per-machine <old>.yaml. A record moves — fields and file name
     // alike — only when its own `machine:` field is the old machine: a
     // `dt-extra` job id must not move when `dt` is renamed.
-    const locksDir = join(plansDir, "ops", "locks");
+    const locksDir = leaseRecordsDir(plansDir);
     if (existsSync(locksDir)) {
       const lockRules = [
         { re: new RegExp(`^([ \\t]*machine:[ \\t]*)${E}[ \\t]*$`, "gm"), rep: `$1${n}` },
@@ -241,10 +281,17 @@ export function renameMachine(
           if (parseLockText(readFileSync(file, "utf8"))?.machine !== o) continue;
           sweepFile(file, lockRules, false, report.edited);
           const newName =
-            f === `${o}.yaml` ? `${n}.yaml` : f.startsWith(`${o}-`) ? `${n}-${f.slice(o.length + 1)}` : undefined;
+            f === `${o}.yaml`
+              ? `${n}.yaml`
+              : f.startsWith(`${o}-`)
+                ? `${n}-${f.slice(o.length + 1)}`
+                : undefined;
           if (newName) {
             renameSync(file, join(dir, newName));
-            report.renamed.push({ from: `ops/locks/${ent.name}/${f}`, to: `ops/locks/${ent.name}/${newName}` });
+            report.renamed.push({
+              from: `ops/locks/${ent.name}/${f}`,
+              to: `ops/locks/${ent.name}/${newName}`,
+            });
           }
         }
       }
