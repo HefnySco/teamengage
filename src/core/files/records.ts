@@ -1,9 +1,17 @@
 import { PACK } from "../model/item.js";
 import { recordStream, recordStreamOfSection, type Pack } from "../pack/load.js";
+import type { PackRecord } from "../pack/schema.js";
 import type { Section } from "../model/item.js";
 import type { DecisionDoc } from "../model/decision.js";
+import { ValidationError } from "../model/errors.js";
 import {
+  DIGEST_BODY_CAP,
+  DIGEST_FIELDS,
+  DIGEST_OUTCOME_CAP,
+  DIGEST_SECTION,
+  DIGEST_STREAM,
   Record as KernelRecord,
+  type DigestFields,
   type NewRecord,
   type RecordActor,
   type RecordBasis,
@@ -86,13 +94,27 @@ function packOfStream(id: string, pack?: Pack): Pack {
   return pack !== undefined && recordStream(pack, id) !== undefined ? pack : PACK;
 }
 
+/**
+ * The digest stream's kernel declaration (TE-0435). It lives beside the
+ * Record contract because a compressed memory means the same thing on every
+ * node; a pack may still declare its own `digest` stream, and that pack
+ * declaration wins.
+ */
+export const DIGEST_RECORD_SPEC: PackRecord = {
+  id: DIGEST_STREAM,
+  storage: { kind: "section", section: DIGEST_SECTION },
+  fields: [...DIGEST_FIELDS],
+  note: "the finished item's compressed memory — outcome, decisions, files, traps and proof",
+};
+
 /** The declared record stream a `## ` heading stores — undefined for a non-stream section. */
 export function streamOfSection(heading: string, pack?: Pack) {
   if (pack !== undefined) {
     const own = recordStreamOfSection(pack, heading);
     if (own !== undefined) return own;
   }
-  return recordStreamOfSection(PACK, heading);
+  return recordStreamOfSection(PACK, heading) ??
+    (heading.trim().toLowerCase() === DIGEST_SECTION.toLowerCase() ? DIGEST_RECORD_SPEC : undefined);
 }
 
 /** The declared spec of a record stream id — undefined for an undeclared id. */
@@ -101,7 +123,70 @@ export function streamSpec(id: string, pack?: Pack) {
     const own = recordStream(pack, id);
     if (own !== undefined) return own;
   }
-  return recordStream(PACK, id);
+  return recordStream(PACK, id) ?? (id === DIGEST_STREAM ? DIGEST_RECORD_SPEC : undefined);
+}
+
+const DIGEST_SEPARATORS = [
+  " · decisions: ",
+  " · files: ",
+  " · traps: ",
+  " · proof: ",
+] as const;
+const DIGEST_LINE_RE =
+  /^outcome: (.*?) · decisions: (.*?) · files: (.*?) · traps: (.*?) · proof: (.*)$/;
+
+/**
+ * The canonical one-line digest body and its warnings. Missing fields,
+ * embedded newlines and a field that carries another field's separator are
+ * validation faults. The caps are warnings only: a long but complete digest
+ * is more useful than a refused one (TE-0433).
+ */
+export function digestCanonical(input: DigestFields): { line: string; warnings: string[] } {
+  const values = {} as DigestFields;
+  for (const field of DIGEST_FIELDS) {
+    const value = (input[field] ?? "").trim();
+    if (!value) throw new ValidationError(`digest needs a non-empty ${field}`);
+    if (/[\r\n]/.test(value)) throw new ValidationError(`digest ${field} is one line — remove the newline`);
+    for (const sep of DIGEST_SEPARATORS) {
+      if (value.includes(sep)) {
+        throw new ValidationError(`digest ${field} must not contain the literal '${sep.trim()}' key start`);
+      }
+    }
+    values[field] = value;
+  }
+  const line =
+    `outcome: ${values.outcome} · decisions: ${values.decisions} · files: ${values.files}` +
+    ` · traps: ${values.traps} · proof: ${values.proof}`;
+  const warnings: string[] = [];
+  if (values.outcome.length > DIGEST_OUTCOME_CAP) {
+    warnings.push(`digest outcome is ${values.outcome.length} chars (cap ${DIGEST_OUTCOME_CAP})`);
+  }
+  if (line.length > DIGEST_BODY_CAP) {
+    warnings.push(`digest body is ${line.length} chars (cap ${DIGEST_BODY_CAP})`);
+  }
+  return { line, warnings };
+}
+
+/** The five fields a stored digest line carries — undefined for any other text. */
+export function digestFieldsOf(text: string): DigestFields | undefined {
+  const first = stripTrailer(text.split("\n")[0]).trim().replace(/^-\s+/, "");
+  const m = DIGEST_LINE_RE.exec(first);
+  if (!m) return undefined;
+  return {
+    outcome: m[1].trim(),
+    decisions: m[2].trim(),
+    files: m[3].trim(),
+    traps: m[4].trim(),
+    proof: m[5].trim(),
+  };
+}
+
+/** The canonical digest text of a record — bullet and trailer removed. */
+export function digestCanonicalOf(text: string): string | undefined {
+  const fields = digestFieldsOf(text);
+  return fields
+    ? `outcome: ${fields.outcome} · decisions: ${fields.decisions} · files: ${fields.files} · traps: ${fields.traps} · proof: ${fields.proof}`
+    : undefined;
 }
 
 /**

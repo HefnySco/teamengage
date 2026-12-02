@@ -29,6 +29,7 @@ import { agentGuideSections, generalRulesTopic, loadGeneralRules } from "../../a
 import { readDaemonInfo } from "../../daemon/server/server.js";
 import { relationContextLines, contextEnvFor } from "../../core/pack/context.js";
 import { liveRecords, recordView, streamOfSection } from "../../core/files/records.js";
+import { DIGEST_SECTION, DIGEST_STREAM } from "../../core/model/record.js";
 import { liveLessonLine, scopedLessonEntries } from "../../core/files/lessons.js";
 import { lessonScopeReason } from "../../core/index/context.js";
 import { kebab } from "../../core/ops/machine.js";
@@ -242,6 +243,15 @@ export async function briefReply(
     ],
     { heading: "" },
   );
+  const digestRaw = sec(DIGEST_SECTION);
+  if (digestRaw) {
+    const digestText = recordView(DIGEST_STREAM, digestRaw, it.meta.id, ops.index.packOf(it)).trim();
+    if (digestText) {
+      push("digest", [
+        `digest:\n${foldRecordBlock(digestText, DIGEST_STREAM, it.meta.id).join("\n")}`,
+      ]);
+    }
+  }
   if (it.meta.ai_review) {
     const r = it.meta.ai_review;
     const detail = r.summary
@@ -1048,7 +1058,7 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
       description:
         "Who wrote a stored value, when, and on what basis — at most three lines. " +
         "id = item | #domain | D-NNNN; what = status (default) | field | record ref " +
-        "(log|evidence|review|handoff[:n], decision[:x], lesson[:dom][:n], verify).",
+        "(log|evidence|review|handoff|digest[:n], decision[:x], lesson[:dom][:n], verify).",
       inputSchema: { id: z.string(), what: z.string().optional() },
     },
     async ({ id, what }) => {

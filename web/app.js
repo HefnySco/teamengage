@@ -4904,6 +4904,35 @@ const MdBox = ({ text, view }) =>
     ? html`<pre class="mb-0">${text}</pre>`
     : html`<div class="md-view" dangerouslySetInnerHTML=${{ __html: markdownToHtml(text) }} />`;
 
+// the live line of a digest section: a later supersedes record carries the
+// whole replacement in its corrected value (TE-0435 + TE-0388)
+const digestLiveLine = (body) => {
+  let line = "";
+  const clean = (l) => l.replace(/\s*<!--\s*te:rec\s+\S+\s+\S+\s+\S+\s+\S+\s*-->\s*$/, "").trim();
+  for (const raw of (body ?? "").split("\n")) {
+    const l = clean(raw);
+    if (!l.startsWith("-")) continue;
+    const m = /^-\s*supersedes\s+"(.+?)"\s*→\s*(.*)$/.exec(l);
+    if (!m) {
+      if (!line) line = l.replace(/^-\s*/, "");
+      continue;
+    }
+    let rest = m[2].replace(/\s*\([^,()]+,\s*[^()]*\)\s*$/, "");
+    const dash = rest.lastIndexOf(" — ");
+    line = (dash < 0 ? rest : rest.slice(0, dash)).trim();
+  }
+  return line;
+};
+const parseDigest = (body) => {
+  const line = digestLiveLine(body);
+  const m = /^outcome: (.*?) · decisions: (.*?) · files: (.*?) · traps: (.*?) · proof: (.*)$/.exec(line);
+  return m ? { outcome: m[1], decisions: m[2], files: m[3], traps: m[4], proof: m[5] } : null;
+};
+const DigestCard = ({ digest }) => html`<div class="card hcard mb-2"><div class="card-body py-2 px-3">
+  <div class="hc-line"><span class="hc-k">digest</span> <b>the short memory of the finished work</b></div>
+  ${["outcome", "decisions", "files", "traps", "proof"].map((k) => html`<div class="hc-line" key=${k}><span class="hc-k">${k}</span> ${digest[k]}</div>`)}
+</div></div>`;
+
 // a daemon-written note starts with `**YYYY-MM-DD HH:MM · who**`; text before
 // the first such line is something typed into the file without an author
 const NOTE_HEAD = /^\*\*(\d{4}-\d\d-\d\d \d\d:\d\d) · (\S+)\*\*$/;
@@ -5738,6 +5767,7 @@ ${b.deps.length > 0 && html`
       onSendBack=${async () => { const reason = await promptDialog("send back — what must the coder fix?", { label: "note for the coder (optional)" }); if (reason !== null) act("send_back", { reason }); }}
       onFollowUp=${() => setFollowUp(true)}
       onHold=${async () => { const reason = await promptDialog("hold reason", { label: "reason (optional)" }); if (reason !== null) act(A.hold, { reason }); }} />
+    ${parseDigest(sec("digest")) && html`<${DigestCard} digest=${parseDigest(sec("digest"))} />`}
     ${followUp && html`<${FollowUp} id=${id} onClose=${() => setFollowUp(false)} />`}
     ${viewMode === "full" ? preQ : ""}
 ${it.meta.question && html`<div class="alert alert-info py-2 px-2 small mb-2">

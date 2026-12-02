@@ -57,6 +57,21 @@ export const Record = z.object({
 });
 export type Record = z.infer<typeof Record>;
 
+/** The kernel's compressed-memory stream for a finished node (TE-0435). */
+export const DIGEST_STREAM = "digest";
+/** The body section the digest stream stores in. */
+export const DIGEST_SECTION = "Digest";
+/** The digest fields in their one stored order. */
+export const DIGEST_FIELDS = ["outcome", "decisions", "files", "traps", "proof"] as const;
+export type DigestField = (typeof DIGEST_FIELDS)[number];
+/** The whole digest body cap, excluding the bullet and the provenance trailer. */
+export const DIGEST_BODY_CAP = 1200;
+/** The outcome field's own cap — the one line later readers see first. */
+export const DIGEST_OUTCOME_CAP = 240;
+
+/** The five field values a digest write carries. */
+export type DigestFields = { [K in DigestField]: string };
+
 /** What a writer hands the kernel append path. */
 export interface NewRecord {
   stream: string;

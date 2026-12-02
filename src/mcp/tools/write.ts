@@ -4,11 +4,27 @@ import type { DaemonCtx } from "../../daemon/server/context.js";
 import type { AgentBinding } from "../server/mcp.js";
 import { LESSON_QUESTION, type WorkspaceOps } from "../../daemon/api/ops.js";
 import { okText, errText, errFrom, foldRecordBlock, type ToolResult } from "../format.js";
-import { recordView, streamOfSection } from "../../core/files/records.js";
+import {
+  correctionBody,
+  digestCanonical,
+  digestCanonicalOf,
+  liveBody,
+  liveRecords,
+  recordView,
+  streamOfSection,
+} from "../../core/files/records.js";
+import { DIGEST_SECTION, DIGEST_STREAM, type DigestFields } from "../../core/model/record.js";
+import { actorOfSession } from "../../core/model/actor.js";
+import type { Session } from "../../core/model/session.js";
 import { appendLessonScope, type LessonScope } from "../../core/files/lessons.js";
 import { loadApps } from "../../core/ops/apps.js";
 import { kebab, loadMachines, sameApp } from "../../core/ops/machine.js";
-import { ValidationError } from "../../core/model/errors.js";
+import {
+  ForbiddenError,
+  InvalidTransitionError,
+  NotFoundError,
+  ValidationError,
+} from "../../core/model/errors.js";
 import { opsFor, needSession, isToolResult, sessionLine, briefReply } from "./read.js";
 import { SubmitCost, ReviewFinding } from "../../core/model/item.js";
 import { relationContextLines, contextEnvFor } from "../../core/pack/context.js";
@@ -18,6 +34,7 @@ import {
   READY_STATUS,
   PROGRESS_STATUS,
   REVIEW_STATUS,
+  DONE_STATUS,
   HOLD_STATUS,
   IDEA_TYPE,
   DISCUSSION_TYPE,
@@ -153,6 +170,56 @@ const recordLessonAnswer = async (
   return r.merged
     ? `lesson for #${r.domain} already there — refreshed line ${r.merged}`
     : `lesson #${r.pending} for #${r.domain} waits in the inbox for the human`;
+};
+
+/**
+ * Write or replace one digest record on a finished item (TE-0435). The
+ * digest is item memory, so overlay mode still writes the item record — never
+ * the human's task source. A replacement is a normal TE-0388 correction that
+ * quotes the complete live digest line; its corrected value is the new
+ * canonical line.
+ */
+const writeDigest = async (
+  o: WorkspaceOps,
+  s: Session,
+  id: string,
+  input: DigestFields,
+): Promise<{ warnings: string[]; replaced: boolean }> => {
+  id = id.trim().toUpperCase();
+  const it = o.index.get(id);
+  if (!it) throw new NotFoundError(`item ${id} not found`);
+  if (it.meta.status !== DONE_STATUS) {
+    throw new InvalidTransitionError(
+      `digest ${id}: the item is ${it.meta.status} — only a ${DONE_STATUS} item takes a digest`,
+    ).withNext(`digest ${id} after the human accepts it`);
+  }
+  const nameOf = (session: string) => session.split("@")[0];
+  const submitter =
+    it.meta.submitted_model ?? (it.claim?.holder ? nameOf(it.claim.holder) : undefined);
+  const writer = s.model ?? nameOf(s.id);
+  if (submitter && writer === submitter) {
+    throw new ForbiddenError(
+      `digest: the writer must be a different model — ${writer} submitted this work`,
+    );
+  }
+  const { line, warnings } = digestCanonical(input);
+  const section =
+    it.sections.find((x) => x.heading.toLowerCase() === DIGEST_SECTION.toLowerCase())?.body ?? "";
+  const liveRecord = liveRecords(DIGEST_STREAM, section, id, o.index.packOf(it)).find(
+    (r) => digestCanonicalOf(liveBody(r)) !== undefined,
+  );
+  const current = liveRecord ? digestCanonicalOf(liveBody(liveRecord)) : undefined;
+  const now = o.store.clock.iso();
+  const body = liveRecord
+    ? correctionBody(current ?? "", line, "replacement digest", s.id, now)
+    : line;
+  await o.store.annotate(id, {
+    heading: DIGEST_SECTION,
+    lines: [`- ${body}`],
+    log: [`- ${now} ${s.id} ${liveRecord ? "replaced" : "wrote"} the digest`],
+    actor: actorOfSession(s),
+  });
+  return { warnings, replaced: liveRecord !== undefined };
 };
 
 const askHuman = z.object({
@@ -497,6 +564,40 @@ export function registerWriteTools(
         if (isToolResult(o)) return o;
         const r = await o.simple(id, s, text);
         return okText(`simple ${id} → ${r.path}`);
+      } catch (e) {
+        return errFrom(e);
+      }
+    },
+  );
+
+  server.registerTool(
+    "digest",
+    {
+      description:
+        "Store the finished item's five-line compressed memory — outcome, decisions, files, traps, proof. " +
+        "Only a done item; the writer model must differ from the submitter's. A second digest supersedes the first. No claim.",
+      inputSchema: {
+        id: z.string(),
+        outcome: z.string(),
+        decisions: z.string(),
+        files: z.string(),
+        traps: z.string(),
+        proof: z.string(),
+      },
+    },
+    async ({ id, outcome, decisions, files, traps, proof }) => {
+      try {
+        const s = session();
+        if (isToolResult(s)) return s;
+        const o = ops();
+        if (isToolResult(o)) return o;
+        const r = await writeDigest(o, s, id, { outcome, decisions, files, traps, proof });
+        const warns = r.warnings.length
+          ? `\n${r.warnings.map((w) => `warn: ${w}`).join("\n")}`
+          : "";
+        return okText(
+          `digest ${id} ${r.replaced ? "superseded the first digest" : "stored"}${warns}`,
+        );
       } catch (e) {
         return errFrom(e);
       }
