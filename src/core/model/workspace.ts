@@ -356,6 +356,13 @@ export const WorkspaceConfig = z
      */
     lessons_stale_after: z.string().default("90d"),
     /**
+     * TE-0430: an accepted lesson repeated this many times shows one
+     * promote suggestion in the inbox — the human's OK writes a guideline
+     * draft (status proposed) from it. The accepted line is the first
+     * sighting; every later candidate that merges into it is one more.
+     */
+    lesson_promote_after: z.number().int().min(1).default(3),
+    /**
      * submit: the most files outside the task's Touches a submit may
      * declare (TE-0183). Each needs extra_touches_reason and must not sit
      * inside another live claim; the human judges them at acceptance.

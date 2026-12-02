@@ -64,9 +64,8 @@ relations:
       paths: {kind: string}
     # the named fields project onto every in-scope node (K-f, landed TE-0396)
     inherits: [check, review_question]
-  - id: derived_from               # the DISC or D-record the rule came from
+  - id: derived_from               # the lesson ref and the source items the rule came from
     field: derived_from
-    to: [teamengage:discussion]
     effect: none
 
 # The App edges this pack does NOT own — each lives on the pack that owns
@@ -108,7 +107,7 @@ fields:
   uses:            {kind: array, items: ref, optional: true}
   version:         {kind: int, optional: true}
   applies_to:      {kind: array, items: ref, optional: true}
-  derived_from:    {kind: ref, optional: true}
+  derived_from:    {kind: array, items: ref, optional: true}
   decision:        {kind: string, optional: true}
   # an inherited check (K-f landed): applies_to's inherits projects it —
   # every task in the guideline's scope gets it, te verify runs it with

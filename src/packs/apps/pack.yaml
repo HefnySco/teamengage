@@ -79,9 +79,10 @@ relations:
     # `check` lands on the node's checks for `te verify` and the submit
     # gate; `review_question` is the in-scope reviewer's prompt
     inherits: [check, review_question]
-  - id: derived_from               # the DISC or D-record the rule came from
+  # TE-0430: no `to` — the list names the lesson ref plus whatever items
+  # the lesson was learned on (a task, a bug, a discussion, a D-record)
+  - id: derived_from               # the lesson ref and the source items the rule came from
     field: derived_from
-    to: [teamengage:discussion]
     effect: none
 
 transitions:
@@ -106,7 +107,7 @@ fields:
   uses:            {kind: array, items: ref, optional: true}
   version:         {kind: int, optional: true}
   applies_to:      {kind: array, items: ref, optional: true}
-  derived_from:    {kind: ref, optional: true}
+  derived_from:    {kind: array, items: ref, optional: true}
   decision:        {kind: string, optional: true}
   # the `## Checks` shape {name, run, repo?, expect_exit, timeout?} —
   # the K-f projection lands it on every task in the guideline's
