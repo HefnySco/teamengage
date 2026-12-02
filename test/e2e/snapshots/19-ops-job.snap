@@ -563,40 +563,73 @@ tier: light
 {"id":"M-01","item":"FA-0010","session":"e2e-coder@e2e#xxxx","text":"check the flux relay led","priority":"normal","from":"human","sent_at":"<TS>","machine":"e2e","state":"acked","delivered_via":"reply","delivered_at":"<TS>","delivered_to":"e2e-coder@e2e#xxxx","ack_text":"led is green — continuing","acked_at":"<TS>"}
 === .teamengage/ops/jobs/e2e/e2e-0001.yaml
 id: e2e-0001
+status: succeeded
 machine: e2e
-playbook: fake-update
-playbook_sha256: <HEX>
 target: fake-box
 kind: run
-status: succeeded
 params:
   release: ""
 started:
   ts: <TS>
   by: e2e-coder@e2e#xxxx
-cursor: 3
 steps:
-  - id: version-check
-    status: passed
-    exit_code: 0
-    output_tail: |
-      fake-svc 1.0.0
-    output_sha256: <HEX>
-    started: <TS>
-    ended: <TS>
-  - id: update
-    status: passed
-    exit_code: 0
-    output_tail: |
-      updating fake-svc
-    output_sha256: <HEX>
-    started: <TS>
-    ended: <TS>
-  - id: confirm
-    status: passed
-    started: <TS>
-    ended: <TS>
+  - e2e-0001-version-check
+  - e2e-0001-update
+  - e2e-0001-confirm
+playbook:
+  to: fake-update
+  sha256: <HEX>
 version: fake-svc 1.0.0
+=== .teamengage/ops/jobs/e2e/e2e-0001/confirm.step.yaml
+id: e2e-0001-confirm
+status: passed
+kind: gate
+expect_exit: 0
+timeout: 10m
+on_fail: fail
+optional: false
+instruction: Confirm the fake module shows the new version.
+job: e2e-0001
+machine: e2e
+step: confirm
+started: <TS>
+ended: <TS>
+=== .teamengage/ops/jobs/e2e/e2e-0001/update.step.yaml
+id: e2e-0001-update
+status: passed
+kind: cmd
+run: echo "updating fake-svc"
+expect_exit: 0
+timeout: 5m
+on_fail: fail
+optional: false
+job: e2e-0001
+machine: e2e
+step: update
+exit_code: 0
+output_tail: |
+  updating fake-svc
+output_sha256: <HEX>
+started: <TS>
+ended: <TS>
+=== .teamengage/ops/jobs/e2e/e2e-0001/version-check.step.yaml
+id: e2e-0001-version-check
+status: passed
+kind: check
+run: echo "fake-svc 1.0.0"
+expect_exit: 0
+timeout: 30s
+on_fail: fail
+optional: false
+job: e2e-0001
+machine: e2e
+step: version-check
+exit_code: 0
+output_tail: |
+  fake-svc 1.0.0
+output_sha256: <HEX>
+started: <TS>
+ended: <TS>
 === .teamengage/ops/jobs/fakebox/fakebox-0001.yaml
 id: fakebox-0001
 machine: fakebox

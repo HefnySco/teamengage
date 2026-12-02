@@ -21,7 +21,7 @@ The guarded folders — code that must stay generic:
 |---|---|
 | `src/core/pack/` | The pack loader: `schema.ts` (the zod pack shape + the fixed kernel vocabulary: `KERNEL_PHASES`, `GATES`, `CONDITIONS`, `DERIVED_FACETS`, `CHILD_KINDS`), `load.ts` (`loadPack`, `validatePack`, the accessors `phaseOf`/`flagOf`/`typeSpec`/`phaseStatus`/`expandFrom`/`expandTo`, `PackError`). |
 | `src/core/model/` | The persisted shapes: `ItemMeta`, `Claim`, `DecisionMeta`, `Event`, `Session`, `Actor`, workspace/machine config, ref regexes, the error hierarchy. Field and enum definitions are derived from the pack at module load (TE-0270). |
-| `src/core/state/` | `machine.ts` — the pure transition machine. Every status, phase, transition row, actor gate, `when` condition and type rule is read from the loaded pack (TE-0269). |
+| `src/core/state/` | `machine.ts` — the pure transition machine; `work.ts` — the pack-free work-node effects executor (TE-0475). Every status, phase, transition row, actor gate, `when` condition and type rule is read from the loaded pack. |
 | `src/core/validate/` | `validate.ts` — the plan-graph health findings; started/finished/terminal status sets come from kernel phases and `pack.terminal`. |
 | `src/core/index/` | `index.ts` (the in-memory graph + derived state), `feature.ts`, `history.ts`, `search.ts`, `overlap.ts`. Relations are picked by declared property (`child`, `blocks`, `pauses`, `rolls_up`, `effect: none` + `derives`), never by id (TE-0271). |
 
@@ -63,8 +63,12 @@ The guarded folders — code that must stay generic:
   (config data), never kernel logic.
 - **`transitions`** — the action table: `from`/`to` status specs, actor
   gate (`by`, drawn from `GATES`), named preconditions (`when`, drawn from
-  `CONDITIONS` or a date field's `drives` flag), optional `types`
-  restriction.
+  `CONDITIONS`, a pack-declared `conditions:` entry, or a date field's
+  `drives` flag), optional `types` restriction. A declared condition
+  clause reads exactly one subject: the node's own field, Actor data
+  (`actor`), the writer machine (`writer_machine`), or a field across a
+  declared relation (`across`, with optional `select.first_status_in`)
+  (TE-0475 / K9-2).
 - **`fields`** / **`fields_passthrough`** — the item frontmatter shape;
   unknown keys are preserved, never rejected. A `kind: date` field may
   carry `drives` (TE-0398 / G1): `flags` maps a flag name to a signed
@@ -96,13 +100,14 @@ the actor gates, the named `when` conditions, the derived facets
 ## A second pack: ops (TE-0280)
 
 `src/packs/ops/pack.yaml` describes ops — playbooks, jobs, steps and
-machines — in the same pack form, as the SE-0073 proof step: nothing
-loads it at runtime, and `src/core/pack/ops-pack.test.ts` holds it to the
-loader. Where the schema has no construct the pack keeps a `# GAP:` comment
-instead of a hack; `docs/OPS-PACK-FIT.md` lists every gap and what the
-kernel would need. The ops model is not part of the kernel — the pack is
-a description of it, so `src/core/ops/` stays pack-flavoured code outside
-the guarded folders for now.
+machines — in the same pack form. TE-0474 put the static document
+loaders on it; TE-0475 put job and step node storage, work-node effects
+and lease mechanics on it. `src/core/pack/ops-pack.test.ts` holds it to
+the loader. Where the schema has no construct the pack keeps a `# GAP:`
+comment instead of a hack; `docs/OPS-PACK-FIT.md` lists every gap and
+what the kernel needs. The ops model is not part of the kernel — the
+remaining runner, probe and outer API files stay pack-flavoured code in
+`OPS_PENDING` until their own K9 slices.
 
 ## A third pack: brainstorm (TE-0400 / K10)
 
@@ -325,12 +330,15 @@ it. The kernel gets only the pin mechanic — no run-of-template concept.
     exclusive: true                        # one live lease per target
     held_by: [running, waiting, failed]    # source statuses that keep it
     expires: {field: lease_ttl}            # optional: ts + holder field ends it
-    paths: "ops/locks/{target}.yaml"       # the lease record's path template
+    holder_field: holder                   # record field carrying the holder id
+    paths: "ops/locks/{target}/{holder}.yaml"  # the lease record's path template
 ```
 
 A lease is its own file-per-key record at `paths` (`{target}` expands to
-the ref id), carrying `{target, holder, machine, session, ts, unsynced?}`
-— the record layout belongs to the storage contract, not the pack.
+the ref id, `{holder}` to the holder id), carrying `{target, holder,
+machine, session, ts, unsynced?}` — the record layout belongs to the
+storage contract, not the pack. The literal path prefix before the first
+placeholder is the lease root.
 Kernel rules:
 
 - A lease is **live** while its record exists, the holder node sits on a
@@ -875,7 +883,7 @@ prints the count. Removing one should remove its `OPS_PENDING` entry too.
 
 | File | Residual | Why |
 |---|---|---|
-| `src/core/ops/*.ts` (the runtime files) | ops-pack vocabulary | The ops pack's own kernel-side surface — machine/job/playbook ids, job exec states, ops relation words (K9). TE-0474 removed `playbook.ts`, `apps.ts`, `machine.ts`, `env.ts` and `rename.ts` from this wait set: the static document loaders and validators now ride the pack seam. |
+| `src/core/ops/*.ts` (the runtime files) | ops-pack vocabulary | The ops pack's own kernel-side surface — machine/job/playbook ids, job exec states, ops relation words (K9). TE-0474 removed `playbook.ts`, `apps.ts`, `machine.ts`, `env.ts` and `rename.ts` from this wait set. TE-0475 removed `job.ts` and `lock.ts`: job/step compatibility now rides work nodes and the declared lease. |
 | `web/ops-floor.js` | `"review"` | The ops floor's page still names ops-pack vocabulary — the K9 surface; `web/` joined the guard's scan in TE-0394. |
 | `src/cli/commands/machines.ts` | `"job"`, `"env"` | The machines/env command is the ops pack's own surface — the trans-entry kind and the `te env` command word are ops vocabulary (K9); `src/cli/` joined the guard's scan in TE-0393. |
 | `src/cli/commands/ops.ts` | the job exec states | The ops command is the ops pack's own surface — `"waiting"`, `"paused"`, `"refused"`, `"succeeded"`, `"stopped"`, `"failed"` are job-state spellings (K9). |

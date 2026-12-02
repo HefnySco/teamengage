@@ -1,4 +1,4 @@
-import { dirname, join, relative } from "node:path";
+import { join, relative } from "node:path";
 import { readdir, readFile } from "node:fs/promises";
 import YAML from "yaml";
 import { writeFileAtomic } from "../store/atomic.js";
@@ -18,12 +18,10 @@ import { resourceRoots } from "../../core/config/config.js";
 import { ClaimRefusedError } from "../../core/model/errors.js";
 import type { Claim } from "../../core/model/claim.js";
 import type { WorkspaceRuntime } from "../server/context.js";
-import { leaseRelations, loadPack } from "../../core/pack/index.js";
-import { isLiveLockRecord, listLockFiles, lockOrderKey, parseLockText, type LockFileEntry, type TargetLock } from "../../core/ops/lock.js";
+import { isLiveLockRecord, listLockFiles, lockOrderKey, locksDirOf, parseLockText, type LockFileEntry, type TargetLock } from "../../core/ops/lock.js";
 import { OpsError } from "../../core/ops/job.js";
 import { hasRef, mirrorNotMounted, missingLocalRemotePath, repoMirrors } from "./mirror.js";
 
-const OPS_PACK = loadPack(undefined, "ops");
 
 /**
  * Plans-repo sync (SY-0001/2, RS-0004). TeamEngage pushes nothing on its own (principle
@@ -500,8 +498,7 @@ async function reconcileIn(
     // (SC-08); the other machine resolves the same winner when it pulls.
     const plansDir = wsr.ws.plansDir;
     // the lease records dir comes off the ops pack's locks relation paths template
-    const locksRel = leaseRelations(OPS_PACK)[0];
-    const locksDir = join(plansDir, dirname(locksRel?.lease?.paths ?? "ops/locks/{target}.yaml"));
+    const locksDir = locksDirOf(plansDir);
     const byTarget = new Map<string, LockFileEntry[]>();
     for (const e of listLockFiles(locksDir)) {
       const group = byTarget.get(e.lock.target) ?? [];

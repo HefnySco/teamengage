@@ -20,7 +20,7 @@ proof. State means the kernel construct, not the migration of the ops runtime.
 | `gap-typed-refs` | closed | TE-0294 added edge objects and the `match` discriminator. |
 | `gap-observed` | closed | TE-0311 added observed node values, TE-0326 added observed instance fields, and TE-0399 added bounded series. The ops probe consumer is not migrated yet; that is K9 work, not a missing kernel construct. |
 | `gap-clock` | open — narrowed | TE-0310 added the Clock and TE-0398 made a date flag a legal `when` input. Open: ops needs a timeout deadline armed by a duration and a daemon transition that fires when the Clock passes it. TE-0456 is the auto-transition half; the K9 design names the ops half. |
-| `gap-conditions` | open — narrowed | TE-0309 added field-only conditions on the same node. TE-0385 added the Actor model, and TE-0396/TE-0397 added inherited data and kernel-written relation edges, but neither closes this gap. Open: a pack cannot yet gate on a field across a relation, on actor tier/capability, or on the writer machine. Gate steps, optional skips, start policy and same-machine mutation need that construct. |
+| `gap-conditions` | closed | TE-0309 added field-only conditions on the same node. TE-0475 added gates across a declared relation, actor data and the writer machine. The ops pack uses them for optional skips, start policy and same-machine mutation. |
 | `gap-per-type-fields` | open — narrowed | TE-0308 closed type membership and required fields. Open: one field name still has one global shape, so `kind`, `params`, `repos` and `started` cannot have different shapes per type. The migration can avoid most of this with type-specific field names, but the schema gap remains. |
 
 ## Node types
@@ -61,8 +61,8 @@ proof. State means the kernel construct, not the migration of the ops runtime.
 |---|---|---|
 | `cmd` — a shell step that may change things | `playbook.ts` `StepKind` | field `kind` enum value; executor gate `by: agent_or_human` on `run`/`finish` |
 | `check` — a read-only shell step | `playbook.ts` `StepKind` | field `kind` enum value; the cmd/check split is data, both take the same transitions |
-| `agent` — parks the job for an agent's evidence | `playbook.ts` `StepKind`, `job.ts` `settle()` | field `kind` enum + `waiting` status; the kind-conditional actor rule is **gap-conditions** |
-| `gate` — parks the job for the human | `playbook.ts` `StepKind`, `opsapi.ts` `stepRefusal` | `approve` transition `by: human`; "gate steps refuse agent sessions" is a gate on a node field — **gap-conditions** |
+| `agent` — parks the job for an agent's evidence | `playbook.ts` `StepKind`, `job.ts` `settle()` | field `kind` enum + `waiting` status + the declared actor/kind gate |
+| `gate` — parks the job for the human | `playbook.ts` `StepKind`, `opsapi.ts` `stepRefusal` | `approve` transition `by: human` plus a declared condition on the step `kind` |
 
 ## The target lock and rollback
 
@@ -88,7 +88,7 @@ proof. State means the kernel construct, not the migration of the ops runtime.
 | a job pins its playbook's sha256 (`OPS_PLAYBOOK_CHANGED` on drift); a rollback job freezes `step_specs` | `job.ts` `playbook_sha256`, `step_specs`, `guard()` | relation `instance_of` — `instance_of: true` plus the `sha256` instance field's `pin: sha256`: the `playbook` field stores an edge object `{to, sha256}`, the pin copied off the playbook at edge write and never rewritten; drift is the pin vs the playbook's current sha256. The `step_specs` freeze is node data, not edge data |
 | probes print observed state: read-only, timestamped, machine-local, never synced; `probe_every` is the max age; the running-now view derives deployed/drift/unknown/not_reachable | `probe.ts` `ProbeResult`, `dueProbes`, `deployed.ts` | fields `probe`/`probe_every` declared — **gap-observed — closed as a kernel construct**: TE-0311, TE-0326 and TE-0399 give observed state with time, max age and bounded series; the probe consumer moves in K9 |
 | step `timeout`, probe `PROBE_TIMEOUT_MS`, `probe_every` scheduling, lock `ts` — time gates the work | `playbook.ts` `timeout`, `probe.ts`, `lock.ts` `ts` | **gap-clock — open, narrowed**: TE-0310 and TE-0398 give the Clock and date flags; timeout deadlines and their daemon transition stay open |
-| gate steps are human-only; skip needs `optional`; agent start needs `start`/`min_tier`; mutations need the job's own writer machine | `opsapi.ts` `stepRefusal`/`startPolicy`, `job.ts` `checkOwn`, `skipStep` | `approve by: human` covers the one unconditional case — **gap-conditions — open, narrowed**: TE-0309 covers the node's own fields; gates across a relation, actor data and writer machine stay open |
+| gate steps are human-only; skip needs `optional`; agent start needs `start`/`min_tier`; mutations need the job's own writer machine | `opsapi.ts` `stepRefusal`/`startPolicy`, `job.ts` `checkOwn`, `skipStep` | the ops pack's declared conditions cover them — relation-across reads the current step, actor clauses read kind/tier, and writer_machine covers same-machine mutation |
 | `job.status` and `step.status` share the name with different enums; `kind`, `params`, `repos`, `started` differ per type | `job.ts` `Job`/`JobStepRecord`, `playbook.ts`, `machine.ts` | fields declared once as the union — **gap-per-type-fields — open, narrowed**: TE-0308 gives type membership and required fields; different shapes for one field name stay open |
 | job files write per machine (`ops/jobs/<machine>/`), merged by timestamp | `job.ts` `JobStore` | records `event`/`step_output`/`job_trans`; per-machine single-writer folders are the storage contract, outside the pack schema — noted, not a gap |
 | ssh fields hold references, never secrets; `.machine.local` overrides merge per runner | `machine.ts` `SSH_KEYS`, `deepMerge` | field `ssh` declared `object` with a comment — a validate-time content rule, not a schema construct — noted, not a gap |
@@ -96,17 +96,15 @@ proof. State means the kernel construct, not the migration of the ops runtime.
 
 ## Verdict
 
-Verdict: five of the eight original gaps are closed. The relation gaps
+Verdict: six of the eight original gaps are closed. The relation gaps
 (`gap-ordered`, `gap-instance-of`, `gap-lease`, `gap-typed-refs`) are
 closed by TE-0292, TE-0293, TE-0294 and TE-0295. `gap-observed` is
 closed as a kernel construct by TE-0311, TE-0326 and TE-0399.
 
-Three gaps stay open in a narrower form:
+Two gaps stay open in a narrower form:
 
 - `gap-clock` — the Clock and date flags exist; timeout deadlines and
   their automatic transition do not.
-- `gap-conditions` — same-node field conditions exist; cross-relation,
-  actor-data and writer-machine gates do not.
 - `gap-per-type-fields` — type field membership exists; different shapes
   for one field name do not.
 

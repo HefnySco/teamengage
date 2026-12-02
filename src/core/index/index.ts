@@ -205,9 +205,20 @@ export type LeaseState = "none" | "live" | "released" | "expired";
 
 type LeaseSpec = NonNullable<PackRelation["lease"]>;
 
-/** The record's path — `paths` with {target} expanded to the ref id. */
-export function leasePath(spec: LeaseSpec, target: string): string {
-  return spec.paths.replaceAll("{target}", target);
+/** The fixed root a lease `paths` template writes under — the literal prefix before its first placeholder. */
+export function leaseRootPath(paths: string): string {
+  const cut = paths.search(/\{[^}]+\}/);
+  const prefix = cut === -1 ? paths : paths.slice(0, cut);
+  if (prefix.endsWith("/")) return prefix.slice(0, -1);
+  const slash = prefix.lastIndexOf("/");
+  return slash === -1 ? "" : prefix.slice(0, slash);
+}
+
+/** The record's path — `paths` with {target} and {holder} expanded. */
+export function leasePath(spec: LeaseSpec, target: string, holder?: string): string {
+  return spec.paths
+    .replaceAll("{target}", target)
+    .replaceAll("{holder}", holder ?? spec.holder_field ?? "holder");
 }
 
 /**

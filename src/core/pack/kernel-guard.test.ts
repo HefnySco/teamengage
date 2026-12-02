@@ -31,8 +31,6 @@ const WEB_ROOT = join(ROOT, "..", "web");
  */
 const OPS_PENDING = new Map<string, string>([
   ["src/core/ops/deployed.ts", "K9 — ops pack surface"],
-  ["src/core/ops/job.ts", "K9 — ops pack surface"],
-  ["src/core/ops/lock.ts", "K9 — ops pack surface"],
   ["src/core/ops/notes.ts", "K9 — ops pack surface"],
   ["src/core/ops/probe.ts", "K9 — ops pack surface"],
   ["src/core/ops/runner.ts", "K9 — ops pack surface"],
@@ -104,10 +102,15 @@ function packLiterals(): string[] {
     } catch {
       continue; // not a pack dir or an unreadable file — nothing to scan
     }
-    for (const t of yaml.types ?? []) out.add(t.id);
+      for (const t of yaml.types ?? []) out.add(t.id);
     for (const s of yaml.statuses ?? []) out.add(s.id);
     for (const r of yaml.relations ?? []) out.add(r.id);
   }
+  // `target` and `holder` are the lease schema's own placeholder names.
+  // They are kernel syntax, not pack vocabulary, even when a pack happens
+  // to use the same spelling for a relation of its own.
+  out.delete("target");
+  out.delete("holder");
   return [...out];
 }
 

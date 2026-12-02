@@ -133,22 +133,80 @@ function fieldValue(node: Record<string, unknown>, path: string): unknown {
   return v;
 }
 
+/** Extra inputs an extended condition gate may read (TE-0475 / K9-2). */
+export interface ConditionEvalCtx {
+  /** the acting Actor as a plain record — actor clauses read its fields */
+  actor?: Record<string, unknown>;
+  /** the local machine when no actor carries one */
+  machine?: string;
+  /** resolve a node id across a relation — the executor supplies the node map */
+  node?: (id: string) => object | undefined;
+  /** the pack whose relations the across clauses resolve through */
+  pack?: Pack;
+}
+
+const writerMachineDefault = Object.keys({ machine: 0 } as const)[0];
+
+function operatorHolds(c: { present?: true; absent?: true; equals?: unknown; in?: unknown[] }, v: unknown): boolean {
+  if (c.present === true) return !!v;
+  if (c.absent === true) return !v;
+  if ("equals" in c) return v === c.equals;
+  if ("in" in c) return (c.in ?? []).some((x) => x === v);
+  return false; // validatePack refuses a clause with no operator
+}
+
+/** bare refs and edge objects both resolve their `to` — local to avoid a model import cycle */
+function conditionRef(v: unknown): string | undefined {
+  if (typeof v === "string") return v;
+  if (v !== null && typeof v === "object" && typeof (v as { to?: unknown }).to === "string") {
+    return (v as { to: string }).to;
+  }
+  return undefined;
+}
+
 /**
- * Evaluate a declared field condition (TE-0309 / K2) against a node — the
- * node's stored fields are the ONLY input: no actor, no claim, no action,
- * no clock, no other node (Markov). A clause carries exactly one operator
- * — present (truthy), absent (not truthy), equals or in (strict ===);
- * `{any: [...]}` ORs its clauses.
+ * Evaluate a declared condition (TE-0309 / K2, extended TE-0475 / K9-2).
+ * A plain `field` clause keeps the Markov rule: the node's own stored
+ * fields only. The extension adds three pack-declared subjects — actor
+ * data, the writer machine, and a field across a declared relation —
+ * all supplied by the caller in ctx. `{any: [...]}` ORs its clauses.
  */
-export function conditionHolds(spec: FieldConditionSpec, node: object): boolean {
+export function conditionHolds(
+  spec: FieldConditionSpec,
+  node: object,
+  ctx: ConditionEvalCtx = {},
+): boolean {
   const clauses = "any" in spec ? spec.any : [spec];
+  const data = node as Record<string, unknown>;
   return clauses.some((c) => {
-    const v = fieldValue(node as Record<string, unknown>, c.field);
-    if (c.present === true) return !!v;
-    if (c.absent === true) return !v;
-    if ("equals" in c) return v === c.equals;
-    if ("in" in c) return (c.in ?? []).some((x) => x === v);
-    return false; // validatePack refuses a clause with no operator
+    if (c.actor !== undefined) {
+      if (ctx.actor === undefined) return false;
+      return operatorHolds(c.actor, fieldValue(ctx.actor, c.actor.field));
+    }
+    if (c.writer_machine !== undefined) {
+      const field = c.writer_machine === true ? writerMachineDefault : c.writer_machine;
+      const machine = ctx.actor?.machine ?? ctx.machine;
+      return typeof machine === "string" && data[field] === machine;
+    }
+    if (c.across !== undefined) {
+      const rel = ctx.pack?.relations?.find((r) => r.id === c.across!.relation);
+      if (!rel || ctx.node === undefined) return false;
+      const raw = data[rel.field];
+      const entries = (Array.isArray(raw) ? raw : [raw]).filter((x) => x !== undefined && x !== null);
+      const targets = entries
+        .map(conditionRef)
+        .filter((x): x is string => x !== undefined)
+        .map((id) => ctx.node!(id))
+        .filter((x): x is object => x !== undefined);
+      const wanted = c.across.select?.first_status_in;
+      const target = wanted
+        ? targets.find((n) => wanted.includes(String((n as Record<string, unknown>).status)))
+        : targets[0];
+      if (target === undefined) return false;
+      return operatorHolds(c.across, fieldValue(target as Record<string, unknown>, c.across.field));
+    }
+    if (c.field === undefined) return false;
+    return operatorHolds(c, fieldValue(data, c.field));
   });
 }
 
@@ -486,6 +544,11 @@ export function validatePack(raw: unknown, path: string): Pack {
       if (!r.lease.paths.includes("{target}")) {
         fail(path, `relation '${r.id}' lease paths '${r.lease.paths}' has no {target} placeholder`);
       }
+      for (const ph of r.lease.paths.matchAll(/\{([^}]+)\}/g)) {
+        if (ph[1] !== "target" && ph[1] !== "holder") {
+          fail(path, `relation '${r.id}' lease paths names unknown placeholder '${ph[1]}'`);
+        }
+      }
     }
     // TE-0296 / C9: a cardinality bound whose min sits over its max can
     // never hold — refuse it at load
@@ -566,20 +629,39 @@ export function validatePack(raw: unknown, path: string): Pack {
       fail(path, `condition '${cname}' is implemented in code — it cannot also be declared`);
     }
     for (const c of "any" in spec ? spec.any : [spec]) {
-      const ops = ["present", "absent", "equals", "in"].filter((k) => k in c).length;
-      if (ops !== 1) {
+      const subjects = [c.field !== undefined, c.actor !== undefined, c.writer_machine !== undefined, c.across !== undefined].filter(Boolean).length;
+      if (subjects !== 1) {
+        fail(path, `condition '${cname}' clause needs exactly one subject — field, actor, writer_machine or across`);
+      }
+      const operatorSource = c.actor ?? c.across ?? c;
+      const ops = ["present", "absent", "equals", "in"].filter((k) => k in operatorSource).length;
+      if (c.writer_machine === undefined && ops !== 1) {
         fail(
           path,
           `condition '${cname}' clause needs exactly one of present/absent/equals/in — found ${ops}`,
         );
       }
-      const top = c.field.split(".")[0];
-      const f = pack.fields[top];
-      if (!f) {
-        fail(path, `condition '${cname}' reads undeclared field '${c.field}'`);
+      if (c.writer_machine !== undefined && ops !== 0) {
+        fail(path, `condition '${cname}' writer_machine takes no value operator`);
       }
-      if (c.field.includes(".") && f.kind !== "object") {
-        fail(path, `condition '${cname}' walks '${c.field}' — '${top}' is not an object field`);
+      if (c.field !== undefined) {
+        const top = c.field.split(".")[0];
+        const f = pack.fields[top];
+        if (!f) {
+          fail(path, `condition '${cname}' reads undeclared field '${c.field}'`);
+        } else if (c.field.includes(".") && f.kind !== "object") {
+          fail(path, `condition '${cname}' walks '${c.field}' — '${top}' is not an object field`);
+        }
+      }
+      if (c.writer_machine !== undefined && c.writer_machine !== true && !pack.fields[c.writer_machine]) {
+        fail(path, `condition '${cname}' writer_machine names undeclared field '${c.writer_machine}'`);
+      }
+      if (c.across !== undefined) {
+        const rel = (pack.relations ?? []).find((r) => r.id === c.across!.relation);
+        if (!rel) fail(path, `condition '${cname}' across names undeclared relation '${c.across.relation}'`);
+        for (const st of c.across.select?.first_status_in ?? []) {
+          if (!statusSet.has(st)) fail(path, `condition '${cname}' across selects undeclared status '${st}'`);
+        }
       }
     }
   }
@@ -805,6 +887,21 @@ export function validatePack(raw: unknown, path: string): Pack {
     }
     if (ty.document?.id !== undefined && pack.fields[ty.document.id] === undefined) {
       fail(path, `type '${ty.id}' reads its node id from undeclared field '${ty.document.id}'`);
+    }
+    if (ty.document?.path !== undefined) {
+      const template = ty.document.path;
+      if (isAbsolute(template) || template.split("/").includes("..")) {
+        fail(path, `type '${ty.id}' document path '${template}' escapes the task folder`);
+      }
+      const placeholders = [...template.matchAll(/\{([^}]+)\}/g)].map((m) => m[1]);
+      if (!placeholders.length) fail(path, `type '${ty.id}' document path names no {field} placeholder`);
+      for (const field of placeholders) {
+        if (pack.fields[field] === undefined) {
+          fail(path, `type '${ty.id}' document path reads undeclared field '${field}'`);
+        } else if (ty.fields !== undefined && !ty.fields.includes(field)) {
+          fail(path, `type '${ty.id}' document path reads '${field}' outside its declared field set`);
+        }
+      }
     }
     if (
       ty.workspace_collection !== undefined &&

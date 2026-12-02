@@ -42,12 +42,12 @@ types:
   - id: project
     claimable: true
     sections: [Charter, Risks]      # declared node sections (TE-0422) — the project doc carries them
-    fields: [id, title, status, deadline, milestones, gates, waivers]
+    fields: [id, title, status, machine, deadline, milestones, gates, waivers, site]
     required: [id, title, status]
   - id: runbook                     # a YAML document — no markdown body (TE-0474)
     claimable: false
     files: 'runbooks/*.runbook.yaml'
-    document: {form: yaml, id: name, sha256: sha256}
+    document: {form: yaml, id: name, sha256: sha256, path: "runbooks/{name}.runbook.yaml"}
     statuses: [planned]
     initial: planned
     keys: [id, name]
@@ -124,13 +124,37 @@ relations:
       reason: {kind: string}
       approved_by: {kind: string}
 
+  - id: reserves_site                 # a live project reserves one site
+    field: site
+    to: [site]
+    cardinality: {min: 0, max: 1}
+    lease:
+      exclusive: true
+      held_by: [in_flight]
+      holder_field: project
+      paths: pmo/locks/{target}/{holder}.yaml
+
+# extended condition subjects (K9-2): actor data, writer machine and a
+# field across an ordered relation are pack data here
+conditions:
+  own_writer_machine:
+    writer_machine: true
+  actor_is_human:
+    actor: {field: kind, equals: human}
+  first_gate_in_force:
+    across:
+      relation: gates
+      select: {first_status_in: [active]}
+      field: version
+      present: true
+
 ui:
   actions: {start: launch, gate: weigh, pass_gate: pass}
 
 transitions:
   - {action: start,      from: [planned],     to: in_flight,   by: agent_or_human, types: [project]}
   - {action: gate,       from: [in_flight],   to: gate_review, by: agent_or_human, types: [project]}
-  - {action: pass_gate,  from: [gate_review], to: done,        by: human,          types: [project]}
+  - {action: pass_gate,  from: [gate_review], to: done,        by: human,          types: [project], when: [actor_is_human, own_writer_machine]}
   - {action: fail_gate,  from: [gate_review], to: in_flight,   by: human,          types: [project]}
   - {action: cancel,     from: non_terminal,  to: cancelled,   by: human,          types: [project]}
   - {action: activate,   from: [proposed],    to: active,      by: human,          types: [guideline]}
@@ -143,6 +167,8 @@ fields:
   kind:          {kind: enum, values: [product, system]}
   version:       {kind: string, optional: true}
   owner:         {kind: string, optional: true}
+  machine:       {kind: string, optional: true}
+  site:          {kind: ref, optional: true}
   region:        {kind: string, optional: true}
   deployments:   {kind: array, items: ref, optional: true}
   uses:          {kind: array, items: ref, optional: true}
