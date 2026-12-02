@@ -1,4 +1,6 @@
 import { touchesOverlap, type Touch } from "./overlap.js";
+import { digestFieldsOf, liveBody, liveRecords } from "../files/records.js";
+import { DIGEST_SECTION, DIGEST_STREAM, type DigestFields } from "../model/record.js";
 
 /**
  * TE-0405 — context assembly. The brief picks the decisions, lessons and
@@ -11,6 +13,40 @@ import { touchesOverlap, type Touch } from "./overlap.js";
  * same domain, title-word overlap, then age as the tiebreak. The first
  * signal that matches is the entry's reason — the tag its line shows.
  */
+
+/** The small item shape digest lookup needs — the indexed item satisfies it. */
+export interface DigestItemShape {
+  meta: { id: string };
+  sections: { heading: string; body: string }[];
+}
+
+/**
+ * The live five-field digest of an item (TE-0436). The correction machinery
+ * folds a replacement into the superseded record's live body, so the first
+ * parseable live record is the item's current memory. Returns undefined when
+ * the item has no valid digest.
+ */
+export function digestOfItem(
+  item: DigestItemShape,
+  pack?: Parameters<typeof liveRecords>[3],
+): DigestFields | undefined {
+  const body =
+    item.sections.find((s) => s.heading.toLowerCase() === DIGEST_SECTION.toLowerCase())?.body ?? "";
+  if (!body.trim()) return undefined;
+  for (const rec of liveRecords(DIGEST_STREAM, body, item.meta.id, pack)) {
+    const fields = digestFieldsOf(liveBody(rec));
+    if (fields) return fields;
+  }
+  return undefined;
+}
+
+/** The digest's outcome line — the short text similar-work rows show. */
+export function digestOutcomeOfItem(
+  item: DigestItemShape,
+  pack?: Parameters<typeof liveRecords>[3],
+): string | undefined {
+  return digestOfItem(item, pack)?.outcome;
+}
 
 /** Why a candidate placed where it did — the tag its brief line shows. */
 export type ContextReason =

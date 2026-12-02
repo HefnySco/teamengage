@@ -73,6 +73,13 @@ export interface BriefBlock {
 export const BRIEF_BUDGET = 120;
 
 /**
+ * Character budget for the fixture's compressed done-item brief (TE-0436).
+ * The meter and its test measure one deterministic digest item; this is not
+ * a cap on digest text itself.
+ */
+export const DONE_DIGEST_BRIEF_CHARS_BUDGET = 390;
+
+/**
  * TE-0405: each ranked context block's fixed share of BRIEF_BUDGET — the
  * block keeps its top lines and folds the rest behind `more=<name>`, the
  * same call a budget-folded block names.
