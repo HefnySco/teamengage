@@ -129,7 +129,7 @@ describe("attention in the human inbox (TE-0457)", () => {
         attention?: Array<{ id: string; flag: string; field: string; date: string }>;
       };
     let data = await inbox();
-    expect(data.attention).toEqual([{ id: "WS-0001", flag: "due_now", field: "due", date: past }]);
+    expect(data.attention).toEqual([{ id: "WS-0001", flag: "due_now", field: "due", date: past, type: "task" }]);
 
     const status = await capture(() => statusCmd([], home));
     expect(status.code).toBe(0);
@@ -143,7 +143,7 @@ describe("attention in the human inbox (TE-0457)", () => {
     writeItem("WS-0001", `due: ${past}\n`);
     await store.idx.upsertFile(activePath);
     data = await inbox();
-    expect(data.attention).toEqual([{ id: "WS-0001", flag: "due_now", field: "due", date: past }]);
+    expect(data.attention).toEqual([{ id: "WS-0001", flag: "due_now", field: "due", date: past, type: "task" }]);
 
     writeItem("WS-0001", `due: ${future}\n`);
     await store.idx.upsertFile(activePath);

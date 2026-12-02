@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import { daemonApi } from "../client.js";
 import { HOLD_ACTION, DRAFT_STATUS, UNBLOCK_REVIEW, UNBLOCK_DONE } from "../pack.js";
+import { parseDuration } from "../../core/model/workspace.js";
 
 /**
  * Human action commands (CL-0002): approve, answer, accept, reject, drop,
@@ -195,6 +196,76 @@ export async function holdCmd(args: string[], home?: string): Promise<number> {
     return 2;
   }
   return act(HOLD_ACTION, [id, ...args.filter((a) => a.startsWith("--"))], { reason: rest.join(" ") }, home);
+}
+
+/** ISO date/datetime or a relative +period — the input shape te delay uses. */
+const validWhenInput = (when: string): boolean => {
+  if (when.startsWith("+")) {
+    try {
+      return parseDuration(when.slice(1)) > 0;
+    } catch {
+      return false;
+    }
+  }
+  return /^\d{4}-\d{2}-\d{2}([T ].*)?$/.test(when) && !Number.isNaN(Date.parse(when));
+};
+
+/**
+ * `te remind <ID> [<ID>...] <when> [--note <text>]` — one reminder write per
+ * named item; the final positional word is the date or +period.
+ */
+export async function remindCmd(args: string[], home?: string): Promise<number> {
+  const note = opt(args, "--note");
+  const pos = positional(args);
+  const when = pos.at(-1);
+  const ids = pos.slice(0, -1);
+  if (!ids.length || !when) {
+    process.stderr.write("usage: te remind <ID> [<ID>...] <ISO-datetime|+period> [--note <text>]\n");
+    return 2;
+  }
+  if (!validWhenInput(when)) {
+    process.stderr.write(`te remind: bad time '${when}' — use an ISO datetime or +<period> like +2h or +1d\n`);
+    return 2;
+  }
+  for (const id of ids) {
+    const r = (await daemonApi(
+      "POST",
+      `/api/items/${encodeURIComponent(id.toUpperCase())}/remind${wsQ(args)}`,
+      { when, ...(note !== undefined ? { note } : {}) },
+      home,
+    )) as { meta?: Record<string, unknown> };
+    process.stdout.write(`${id.toUpperCase()} → reminder ${String(r.meta?.remind_at ?? when)}\n`);
+  }
+  return 0;
+}
+
+/** `te snooze <ID> <period>` — move the item's reminder forward from now. */
+export async function snoozeCmd(args: string[], home?: string): Promise<number> {
+  const [id, period] = positional(args);
+  if (!id || !period || !/^\+?\d+(?:\.\d+)?(ms|s|m|h|d)$/.test(period)) {
+    process.stderr.write("usage: te snooze <ID> <period>  (for example 2h, +1d)\n");
+    return 2;
+  }
+  const r = (await daemonApi(
+    "POST",
+    `/api/items/${encodeURIComponent(id.toUpperCase())}/snooze${wsQ(args)}`,
+    { period },
+    home,
+  )) as { meta?: Record<string, unknown> };
+  process.stdout.write(`${id.toUpperCase()} → reminder snoozed until ${String(r.meta?.remind_at ?? "?")}\n`);
+  return 0;
+}
+
+/** `te dismiss <ID>` — clear the item's reminder date and note. */
+export async function dismissCmd(args: string[], home?: string): Promise<number> {
+  const [id] = positional(args);
+  if (!id) {
+    process.stderr.write("usage: te dismiss <ID>\n");
+    return 2;
+  }
+  await daemonApi("POST", `/api/items/${encodeURIComponent(id.toUpperCase())}/dismiss${wsQ(args)}`, {}, home);
+  process.stdout.write(`${id.toUpperCase()} → reminder dismissed\n`);
+  return 0;
 }
 
 /** `te archive <ID> [reason]` — hide an item (status kept); `te unarchive <ID>`. */

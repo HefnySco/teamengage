@@ -2617,7 +2617,7 @@ const Inbox = ({ onOpen }) => {
   const view = {
     questions: sortRows("questions", data.questions.filter((x) => hit(x.id, x.question?.text))),
     peer_questions: sortRows("peer_questions", (data.peer_questions ?? []).filter((x) => hit(x.id, x.question?.text, x.question?.asked_by))),
-    attention: sortRows("attention", (data.attention ?? []).filter((x) => hit(x.id, x.flag, x.field, x.date))),
+    attention: sortRows("attention", (data.attention ?? []).filter((x) => hit(x.id, x.flag, x.field, x.date, x.type, x.note))),
     drafts: sortRows("drafts", data.drafts.filter((id) => hit(id))),
     reviews: sortRows("reviews", data.reviews.filter((id) => hit(id))),
     drop_flags: sortRows("drop_flags", (data.drop_flags ?? []).filter((x) => hit(x.id, x.by, x.reason))),
@@ -2736,15 +2736,26 @@ const Inbox = ({ onOpen }) => {
     {
       key: "attention",
       label: "Attention",
-      rows: view.attention.map((x) =>
-        itemRow(
+      rows: view.attention.map((x) => {
+        const reminder = x.flag === "remind_due";
+        const acts = reminder
+          ? html`<button class="btn btn-sm py-0 btn-outline-secondary" title="clear this reminder" onClick=${() => act(x.id, "dismiss")}>dismiss</button>
+            <button class="btn btn-sm py-0 btn-outline-primary" title="move this reminder forward" onClick=${async () => {
+              const period = await promptDialog(`snooze ${x.id} — period:`, { label: "for example 2h or +1d", value: "+1d" });
+              if (period !== null && period.trim()) act(x.id, "snooze", { period: period.trim() });
+            }}>snooze</button>`
+          : "";
+        const detail = reminder
+          ? html` <span class="text-secondary">· reminder — ${x.type ?? byId[x.id]?.type ?? "item"}${x.note ? ` — ${x.note}` : ""} · <span title=${x.date}>${x.date.slice(0, 16).replace("T", " ")}</span></span>`
+          : html` <span class="text-secondary">· ${x.flag} — ${x.field} · <span title=${x.date}>${x.date.slice(0, 16).replace("T", " ")}</span></span>`;
+        return itemRow(
           x.id,
           html`<${InboxStatus} c="var(--bs-warning)" label="attention" />`,
-          html` <span class="text-secondary">· ${x.flag} — ${x.field} · <span title=${x.date}>${x.date.slice(0, 16).replace("T", " ")}</span></span>`,
-          "",
+          detail,
+          acts,
           `${x.id}-${x.flag}-${x.field}`,
-        ),
-      ),
+        );
+      }),
     },
     {
       key: "questions",

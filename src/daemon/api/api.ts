@@ -20,8 +20,10 @@ import { decisionCard } from "../../../web/decision-card.js";
 import { ItemType } from "../../core/model/item.js";
 import { relationContextLines, contextEnvFor } from "../../core/pack/context.js";
 import { loadWorkspacePacks } from "../../core/pack/index.js";
+import { parseDuration } from "../../core/model/workspace.js";
 import {
   DRAFT_STATUS,
+  DROPPED_STATUS,
   FEATURE_TYPE,
   FINDING_STATES,
   HOLD_STATUS,
@@ -902,9 +904,23 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
           .filter((i) => i.meta.question?.to === "peer")
           .map((i) => ({ id: i.meta.id, question: i.meta.question })),
         reviews: reviews.map((i) => i.meta.id),
-        // TE-0457: one entry per armed attention flag per non-archived item
+        // TE-0457: one entry per armed attention flag per non-archived item.
+        // TE-0459: a reminder stays visible in every live status; dropped is
+        // the one stored status that never surfaces it.
         attention: items.flatMap((i) =>
-          ops.index.attentionFlags(i).map((a) => ({ id: i.meta.id, flag: a.flag, field: a.field, date: a.date })),
+          i.meta.status === DROPPED_STATUS
+            ? []
+            : ops.index.attentionFlags(i).map((a) => {
+                const note = (i.meta as Record<string, unknown>).remind_note;
+                return {
+                  id: i.meta.id,
+                  flag: a.flag,
+                  field: a.field,
+                  date: a.date,
+                  type: i.meta.type,
+                  ...(a.field === "remind_at" && typeof note === "string" && note ? { note } : {}),
+                };
+              }),
         ),
         cards: [
           ...drafts.map((i) => cardOf(i, DRAFT_STATUS as CardKind)),
@@ -1856,6 +1872,72 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
   );
   act("undrop", (ops, id) => ops.undrop(id));
   act("complete", (ops, id, b) => ops.complete(id, b.note ? String(b.note) : undefined));
+
+  // TE-0459: reminders are stored fields, not transitions. Every write goes
+  // through annotate, so the item's status and claim stay exactly as they were.
+  const reminderActor = (ops: WorkspaceOps) => ({ kind: "human" as const, session: "human", machine: ops.store.machine });
+  const reminderWhen = (ops: WorkspaceOps, raw: unknown): string => {
+    const text = String(raw ?? "").trim();
+    try {
+      const ms = text.startsWith("+")
+        ? ops.store.clock.now() + parseDuration(text.slice(1))
+        : /^\d{4}-\d{2}-\d{2}([T ].*)?$/.test(text)
+          ? Date.parse(text)
+          : Number.NaN;
+      if (!Number.isFinite(ms)) throw new Error("bad date");
+      return new Date(ms).toISOString();
+    } catch {
+      throw new ValidationError(`remind needs an ISO datetime or +<period> — got '${text}'`);
+    }
+  };
+  const snoozePeriod = (raw: unknown): number => {
+    const text = String(raw ?? "").trim().replace(/^\+/, "");
+    try {
+      const ms = parseDuration(text);
+      if (ms <= 0) throw new Error("not positive");
+      return ms;
+    } catch {
+      throw new ValidationError(`snooze needs a positive period like 2h or 1d — got '${text}'`);
+    }
+  };
+  const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
+  act("remind", async (ops, id, b) => {
+    const iso = reminderWhen(ops, b.when ?? b.remind_at);
+    const note = b.note === undefined ? "" : oneLine(String(b.note));
+    const meta = await ops.store.annotate(id, {
+      heading: "Log",
+      lines: [`- ${ops.store.clock.iso()} human set a reminder for ${iso}${note ? ` — ${note}` : ""}`],
+      metaPatch: { remind_at: iso, remind_note: note || undefined },
+      actor: reminderActor(ops),
+    });
+    return { meta };
+  });
+  act("snooze", async (ops, id, b) => {
+    const it = ops.item(id);
+    if ((it.meta as Record<string, unknown>).remind_at === undefined) {
+      throw new ValidationError(`${id} has no reminder to snooze`);
+    }
+    const iso = new Date(ops.store.clock.now() + snoozePeriod(b.period)).toISOString();
+    const meta = await ops.store.annotate(id, {
+      heading: "Log",
+      lines: [`- ${ops.store.clock.iso()} human snoozed the reminder until ${iso}`],
+      metaPatch: { remind_at: iso },
+      actor: reminderActor(ops),
+    });
+    return { meta };
+  });
+  act("dismiss", async (ops, id) => {
+    const it = ops.item(id);
+    const cur = it.meta as Record<string, unknown>;
+    if (cur.remind_at === undefined && cur.remind_note === undefined) return { meta: it.meta };
+    const meta = await ops.store.annotate(id, {
+      heading: "Log",
+      lines: [`- ${ops.store.clock.iso()} human dismissed the reminder`],
+      metaPatch: { remind_at: undefined, remind_note: undefined },
+      actor: reminderActor(ops),
+    });
+    return { meta };
+  });
   act(HOLD_STATUS, (ops, id, b) => ops.hold(id, b.reason ? String(b.reason) : undefined));
   act("unhold", (ops, id) => ops.unhold(id));
   act(DRAFT_STATUS, (ops, id, b) => ops.toDraft(id, b.reason ? String(b.reason) : undefined));
