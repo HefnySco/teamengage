@@ -37,6 +37,7 @@ import { visionCmd } from "./commands/vision.js";
 import { dispatchCmd } from "./commands/dispatch.js";
 import { discoverCmd } from "./commands/discover.js";
 import { digestCmd } from "./commands/digest.js";
+import { pruneCmd } from "./commands/prune.js";
 import { adviseCmd } from "./commands/advise.js";
 import { machinesCmd, envCmd, ENV_COMMAND } from "./commands/machines.js";
 import { HOLD_ACTION, DRAFT_STATUS, DONE_STATUS, FEATURE_TYPE } from "./pack.js";
@@ -164,6 +165,8 @@ const USAGE_ALL = `te — every command
   status [--json]
   metrics [--plan <ID>] [--json]  scorecards derived from the event log
   digest [--since 24h]            finished / stuck / waits-for-you since your last action
+  prune [(<ID> | --plan <ID> | --older <dur>)] [--apply] [--json]
+                   move mechanical done-item records to the archive (dry run unless --apply)
   advise [--run] [--ws w]         the daily advice — what to accept, approve, drop, answer; --run starts the advisor agent
   vision [--json]                 every feature's quality + the graph's missing links (read-only)
   dispatch on|off|status          the daemon's agent launcher (GL-0328)
@@ -307,6 +310,8 @@ async function main(argv: string[]): Promise<number> {
       return metricsCmd(rest, home);
     case "digest":
       return digestCmd(rest, home);
+    case "prune":
+      return pruneCmd(rest, home);
     case "advise":
       return adviseCmd(rest, home);
     case "vision":
