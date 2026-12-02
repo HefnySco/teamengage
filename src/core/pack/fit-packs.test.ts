@@ -106,7 +106,10 @@ describe("the fit packs (TE-0323)", () => {
 
   it("the landed G1 constructs: date fields declare a drives block (TE-0398)", () => {
     const pmo = loadFixture("pmo.pack.yaml").pack;
-    expect(pmo.fields.deadline?.drives?.flags).toEqual({ due_soon: "-7d", overdue: "0d" });
+    expect(pmo.fields.deadline?.drives?.flags).toEqual({
+      due_soon: { offset: "-7d", attention: true },
+      overdue: "0d",
+    });
     expect(pmo.fields.milestones?.drives?.member).toBe("due");
     const lawyer = loadFixture("lawyer.pack.yaml").pack;
     expect(lawyer.fields.limitation_date?.drives?.flags).toEqual({

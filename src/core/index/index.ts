@@ -11,7 +11,7 @@ import { parseNamedList, pathOverlap } from "./overlap.js";
 import { parseItemRef, compareIds } from "../address/refs.js";
 import type { Claim } from "../model/claim.js";
 import { SYSTEM_CLOCK, type Clock } from "../clock/clock.js";
-import { dateFlags } from "../clock/dates.js";
+import { attentionFlags as deriveAttentionFlags, dateFlags, type DateAttention } from "../clock/dates.js";
 
 /**
  * The pack's declared edges and lifecycle states, resolved once at module
@@ -1155,6 +1155,11 @@ export class Index {
 
   get(id: string): IndexedItem | undefined {
     return this.items.get(id);
+  }
+
+  /** The item's armed attention flags, derived off the Clock at this read. */
+  attentionFlags(it: IndexedItem): DateAttention[] {
+    return deriveAttentionFlags(this.packOf(it) ?? this.primaryPack(), it.meta, this.clock.now());
   }
 
   /**

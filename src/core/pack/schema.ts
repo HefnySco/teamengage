@@ -384,20 +384,34 @@ const TypeSpec = z.object({
  * at read time — nothing is stored; a flag name is a legal `when`
  * condition (it reads the node field and the Clock — Markov).
  */
+const DateFlagOffset = z
+  .string()
+  .regex(/^[-+]?\d+(?:\.\d+)?(ms|s|m|h|d)$/, "bad offset (expected e.g. -7d, 0d, +12h)");
+
+/**
+ * TE-0457: a flag value is either the plain signed offset (exactly the
+ * TE-0398 form) or an object carrying the offset plus the attention mark.
+ * The attention mark only surfaces the armed flag in the human inbox; it
+ * changes no lifecycle state.
+ */
+const DateFlagSpec = z.union([
+  DateFlagOffset,
+  z
+    .object({
+      offset: DateFlagOffset,
+      attention: z.literal(true),
+    })
+    .strict(),
+]);
+
 const DateDrivesSpec = z
   .object({
     /** the object member holding each entry's date — array-of-object fields only */
     member: z.string().min(1).optional(),
-    /** flag name → signed offset from the date (negative = before) */
-    flags: z
-      .record(
-        z
-          .string()
-          .regex(/^[-+]?\d+(?:\.\d+)?(ms|s|m|h|d)$/, "bad offset (expected e.g. -7d, 0d, +12h)"),
-      )
-      .refine((f) => Object.keys(f).length >= 1, {
-        message: "drives.flags needs at least one flag",
-      }),
+    /** flag name → signed offset from the date (negative = before), or an object form with attention */
+    flags: z.record(DateFlagSpec).refine((f) => Object.keys(f).length >= 1, {
+      message: "drives.flags needs at least one flag",
+    }),
     /** the period the next date moves forward by after the date passes */
     recur: z
       .string()

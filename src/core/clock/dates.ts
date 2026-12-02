@@ -2,7 +2,8 @@
  * TE-0398 / G1 — date-driven flags. A `kind: date` field (or an
  * `array items: object` field whose `drives.member` names each entry's
  * date) declares a `drives` block: flag name → signed offset from the
- * date, plus an optional `recur` period. The flags derive from the
+ * date (or the object form `{offset, attention: true}`), plus an
+ * optional `recur` period. The flags derive from the
  * Clock at read time — nothing is stored on the node — so the same
  * node carries no flag, then the approach flag, then the expiry flag,
  * purely because the Clock moved.
@@ -54,40 +55,57 @@ export function nextDate(dateMs: number, nowMs: number, recurMs?: number): numbe
   return dateMs + k * recurMs;
 }
 
+type DateFlagMap = NonNullable<NonNullable<Pack["fields"][string]["drives"]>["flags"]>;
+type DateFlagValue = DateFlagMap[string];
+
+export interface DateAttention {
+  flag: string;
+  field: string;
+  /** the occurrence the armed flag drives off, as an ISO timestamp */
+  date: string;
+}
+
+interface DateFlagHit {
+  flag: string;
+  field: string;
+  dateMs: number;
+  attention: boolean;
+}
+
+const offsetOf = (v: DateFlagValue): string => (typeof v === "string" ? v : v.offset);
+const markedAttention = (v: DateFlagValue): boolean => typeof v !== "string" && v.attention === true;
+
 /**
  * The flags a single date value drives at `nowMs`: a window flag
  * (offset < 0) holds for [next + off, next) — so under `recur` it
  * re-arms before every occurrence; a deadline flag (offset = 0) holds
  * once the latest occurrence has passed; a post flag (offset > 0)
  * holds for [latest + off, latest + recur) — or from latest + off
- * onward without recur.
+ * onward without recur. The hit's date is the occurrence the flag
+ * drives off: the next occurrence for a window flag, the latest one
+ * for a deadline or post flag.
  */
-function flagsAt(dateMs: number, offsets: Record<string, string>, nowMs: number, recurMs?: number): string[] {
-  const out: string[] = [];
-  for (const [flag, off] of Object.entries(offsets)) {
-    const offMs = parseOffset(off);
+function hitsAt(dateMs: number, offsets: DateFlagMap, nowMs: number, recurMs?: number): Omit<DateFlagHit, "field">[] {
+  const out: Omit<DateFlagHit, "field">[] = [];
+  for (const [flag, spec] of Object.entries(offsets)) {
+    const offMs = parseOffset(offsetOf(spec));
     if (offMs < 0) {
       const next = nextDate(dateMs, nowMs, recurMs);
-      if (nowMs >= next + offMs && nowMs < next) out.push(flag);
+      if (nowMs >= next + offMs && nowMs < next) {
+        out.push({ flag, dateMs: next, attention: markedAttention(spec) });
+      }
     } else {
       const eff = effectiveDate(dateMs, nowMs, recurMs);
       if (eff === undefined) continue;
       if (offMs === 0) {
-        out.push(flag);
+        out.push({ flag, dateMs: eff, attention: markedAttention(spec) });
       } else if (nowMs >= eff + offMs && (!recurMs || nowMs < eff + recurMs)) {
-        out.push(flag);
+        out.push({ flag, dateMs: eff, attention: markedAttention(spec) });
       }
     }
   }
   return out;
 }
-
-/**
- * The flag names the pack's date fields derive for `node` at `nowMs`
- * — the union over every `drives` field of its active flags. `node` is
- * the item's meta/field map (ItemMeta is a Record). Unparseable values
- * and absent fields contribute nothing.
- */
 
 /** a stored date value → epoch ms; undefined when it does not parse */
 const dateMs = (v: unknown): number | undefined => {
@@ -110,23 +128,55 @@ const fieldsOf = (pack: Pack) => {
   return list;
 };
 
-export function dateFlags(pack: Pack, node: Record<string, unknown>, nowMs: number): string[] {
-  const out: string[] = [];
+/** Every active date-driven flag hit on `node` at `nowMs`, before per-flag deduplication. */
+function dateFlagHits(pack: Pack, node: Record<string, unknown>, nowMs: number): DateFlagHit[] {
+  const out: DateFlagHit[] = [];
   for (const [name, spec] of fieldsOf(pack)) {
     const d = spec.drives!;
     const recurMs = d.recur !== undefined ? parseDuration(d.recur) : undefined;
+    const add = (t: number) => {
+      for (const hit of hitsAt(t, d.flags, nowMs, recurMs)) out.push({ ...hit, field: name });
+    };
     if (spec.kind === "date") {
       const t = dateMs(node[name]);
-      if (t !== undefined) out.push(...flagsAt(t, d.flags, nowMs, recurMs));
+      if (t !== undefined) add(t);
     } else {
       const list = node[name];
       if (!Array.isArray(list)) continue;
       for (const entry of list) {
         if (typeof entry !== "object" || entry === null) continue;
         const t = dateMs((entry as Record<string, unknown>)[d.member!]);
-        if (t !== undefined) out.push(...flagsAt(t, d.flags, nowMs, recurMs));
+        if (t !== undefined) add(t);
       }
     }
   }
-  return [...new Set(out)];
+  return out;
+}
+
+/**
+ * The flag names the pack's date fields derive for `node` at `nowMs`
+ * — the union over every `drives` field of its active flags. `node` is
+ * the item's meta/field map (ItemMeta is a Record). Unparseable values
+ * and absent fields contribute nothing.
+ */
+export function dateFlags(pack: Pack, node: Record<string, unknown>, nowMs: number): string[] {
+  return [...new Set(dateFlagHits(pack, node, nowMs).map((h) => h.flag))];
+}
+
+/**
+ * The armed attention flags on one node, one entry per flag. Repeated
+ * hits of the same flag (several dated entries in one array field, or the
+ * same flag declared on two fields) keep the earliest date. The result is
+ * ordered by that date, then by flag name, so surfaces are stable.
+ */
+export function attentionFlags(pack: Pack, node: Record<string, unknown>, nowMs: number): DateAttention[] {
+  const best = new Map<string, DateFlagHit>();
+  for (const hit of dateFlagHits(pack, node, nowMs)) {
+    if (!hit.attention) continue;
+    const cur = best.get(hit.flag);
+    if (!cur || hit.dateMs < cur.dateMs) best.set(hit.flag, hit);
+  }
+  return [...best.values()]
+    .sort((a, b) => a.dateMs - b.dateMs || a.flag.localeCompare(b.flag))
+    .map((h) => ({ flag: h.flag, field: h.field, date: new Date(h.dateMs).toISOString() }));
 }

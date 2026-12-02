@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach } from "vitest";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
@@ -1201,6 +1201,148 @@ describe("a giving-up run counts as failed even when the version moved (TE-0245)
     await sleep(200);
     expect(ops.index.get("WS-0001")!.meta.dispatch_blocked).toBeUndefined();
     expect(readDispatchState()?.item_failures?.["WS-0001"] ?? 0).toBe(0);
+  });
+
+  it("two cap-refused runs leave the breaker untouched; two real unsubmitted runs still block it (TE-0480)", async () => {
+    const { startDaemon } = await import("../server/server.js");
+    const { registerAgentRoutes } = await import("../../agent/http.js");
+    const { EventBus } = await import("../api/events.js");
+
+    const serverHome = mkdtempSync(join(tmpdir(), "te-dispatch-cap-"));
+    const gate = join(serverHome, "gate");
+    const readyFile = join(serverHome, "ready");
+    const modeFile = join(serverHome, "mode");
+    const scriptPath = join(serverHome, "coder.sh");
+    writeFileSync(
+      scriptPath,
+      [
+        "#!/usr/bin/env bash",
+        "set -u",
+        'BASE="$1"',
+        'GATE="$2"',
+        'READY="$3"',
+        'MODE_FILE="$4"',
+        'echo "$TE_ITEM" > "$READY"',
+        'while [ ! -f "$GATE" ]; do sleep 0.05; done',
+        'MODE="$(cat "$MODE_FILE")"',
+        'if [ "$MODE" = "real" ]; then',
+        '  curl -sf -X POST "$BASE/agent/claim/$TE_ITEM" -H "X-TE-Session: $TE_SESSION" >/dev/null || exit 1',
+        '  curl -sf -X POST "$BASE/agent/release/$TE_ITEM" -H "X-TE-Session: $TE_SESSION" >/dev/null || exit 1',
+        "else",
+        '  curl -s -X POST "$BASE/agent/claim/$TE_ITEM" -H "X-TE-Session: $TE_SESSION" >/dev/null 2>&1 || true',
+        "fi",
+        "exit 0",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: false\n  filter: "WS-0001"\n  max_issues: 1\n`,
+      [
+        { id: "WS-0001", status: "ready" },
+        { id: "WS-0002", status: "ready" },
+      ],
+    );
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const ctx = {
+      home: serverHome,
+      machine: "test",
+      workspaces: new Map([["ws", wsr]]),
+      sessions,
+      bus: new EventBus(),
+      dispatchers: new Map(),
+    };
+    const handle = await startDaemon({
+      home: serverHome,
+      port: 0,
+      health: () => ({ machine: "test", workspaces: ["ws"] }),
+      register: async (app) => {
+        registerAgentRoutes(app, ctx);
+      },
+    });
+    wsr.ws.config.dispatch = {
+      enabled: true,
+      max_issues: 1,
+      filter: "WS-0001",
+      agents: [{ role: "coder", command: `${scriptPath} ${handle.url} ${gate} ${readyFile} ${modeFile} #` }],
+    };
+    const d = dispatcher(wsr);
+    d.setBaseUrl(handle.url);
+
+    const statePath = join(home, "dispatch", "ws.json");
+    const stateMtime = () => {
+      try {
+        return statSync(statePath).mtimeMs;
+      } catch {
+        return 0;
+      }
+    };
+    const waitStateWriteAfter = async (mtime: number) => {
+      const deadline = Date.now() + 8000;
+      while (stateMtime() <= mtime && Date.now() < deadline) await sleep(40);
+      expect(stateMtime()).toBeGreaterThan(mtime);
+    };
+    const waitReadyFile = async () => {
+      const deadline = Date.now() + 8000;
+      while (Date.now() < deadline) {
+        try {
+          if (readFileSync(readyFile, "utf8").trim() === "WS-0001") return;
+        } catch {
+          /* not written yet */
+        }
+        await sleep(40);
+      }
+      throw new Error("the child did not reach the claim gate");
+    };
+    const runOnce = async (mode: "cap" | "real", startCount: number, fillCap: boolean) => {
+      rmSync(gate, { force: true });
+      rmSync(readyFile, { force: true });
+      writeFileSync(modeFile, mode);
+      d.tick();
+      await untilEvent("dispatch_start", startCount);
+      await waitReadyFile();
+      const filler = fillCap ? await ops.hello(`manual-filler-${startCount}`) : undefined;
+      if (filler) await ops.claim("WS-0002", filler.session);
+      const writtenBefore = stateMtime();
+      writeFileSync(gate, "go");
+      await waitIdle(d);
+      await waitStateWriteAfter(writtenBefore);
+      if (filler) {
+        await ops.release("WS-0002", filler.session);
+        sessions.disconnect(filler.session.id);
+      }
+    };
+
+    try {
+      await runOnce("real", 1, false);
+      const firstFailure = await waitFailures("WS-0001", 1);
+      expect(firstFailure?.item_failures?.["WS-0001"]).toBe(1);
+      expect(ops.index.get("WS-0001")!.meta.dispatch_blocked).toBeUndefined();
+      await ops.note("WS-0001", "human", "still open");
+
+      await runOnce("cap", 2, true);
+      await runOnce("cap", 3, true);
+      expect(readDispatchState()?.item_failures?.["WS-0001"]).toBe(1);
+      expect(ops.index.get("WS-0001")!.meta.dispatch_blocked).toBeUndefined();
+
+      await runOnce("real", 4, false);
+      const deadline = Date.now() + 8000;
+      while (!ops.index.get("WS-0001")!.meta.dispatch_blocked && Date.now() < deadline) {
+        await sleep(40);
+      }
+      const blocked = ops.index.get("WS-0001")!.meta.dispatch_blocked;
+      expect(blocked?.reason).toContain("two failed dispatch runs");
+      expect(blocked?.reason).toContain("no submission");
+      expect(events.filter((e) => e.kind === "dispatch_fail")).toHaveLength(0);
+      const logSec =
+        ops.index.get("WS-0001")!.sections.find((s) => s.heading.toLowerCase() === "log")?.body ?? "";
+      expect(logSec.match(/\bclaimed\b/g) ?? []).toHaveLength(2);
+      expect(logSec.match(/\breleased\b/g) ?? []).toHaveLength(2);
+    } finally {
+      d.stopAll();
+      await handle.close();
+      rmSync(serverHome, { recursive: true, force: true });
+    }
   });
 
   it("runs that end in_review, waiting or via handoff do not count as failed", async () => {
