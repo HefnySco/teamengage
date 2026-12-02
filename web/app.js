@@ -7150,6 +7150,128 @@ const OpsApps = () => {
   `;
 };
 
+
+const matrixValueText = (v) => {
+  if (v === undefined || v === null || v === "") return "—";
+  if (typeof v === "object") return JSON.stringify(v);
+  return String(v);
+};
+const matrixHash = (v) => (typeof v === "string" && v ? v.slice(0, 12) : "—");
+const MatrixObservedMeta = ({ fact }) => html`
+  ${fact?.freshness && fact.freshness !== "fresh" ? html` <span class=${`badge ${fact.freshness === "stale" ? "text-bg-warning" : "text-bg-secondary"}`}>${fact.freshness}</span>` : ""}
+  ${fact?.observed_at ? html`<div class="small text-secondary">${ago(fact.observed_at)} ago</div>` : ""}
+`;
+const MatrixFact = ({ fact }) => html`
+  <span>${matrixValueText(fact?.value)}</span><${MatrixObservedMeta} fact=${fact} />
+`;
+const matrixBuildText = (build) => {
+  if (!build) return "—";
+  const commit = build.commit ? build.commit.slice(0, 7) : "build";
+  return `${commit}${build.machine ? `@${build.machine}` : ""}`;
+};
+const matrixResultText = (m) => {
+  if (!m.result) return "—";
+  const installed = typeof m.artifact_hash?.value === "string" ? m.artifact_hash.value : undefined;
+  const other = installed && m.result.artifact_hash !== installed;
+  return `${m.result.verdict}${other || !installed ? `@${matrixHash(m.result.artifact_hash)}` : ""}`;
+};
+
+/** The full app matrix: facts as rows, machines as columns, with two-machine compare. */
+const OpsAppMatrix = ({ name }) => {
+  const appPath = `/api/ops/apps/${encodeURIComponent(name)}/matrix`;
+  const { data: matrix, err } = useApi(appPath, [name]);
+  const [selected, setSelected] = useState([]);
+  useEffect(() => {
+    if (!matrix?.machines?.length) return;
+    setSelected((cur) => {
+      const known = new Set(matrix.machines.map((m) => m.machine));
+      const kept = cur.filter((id) => known.has(id));
+      return kept.length ? kept : matrix.machines.slice(0, 2).map((m) => m.machine);
+    });
+  }, [matrix]);
+  if (err) return html`<p class="text-danger">${String(err)}</p>`;
+  if (!matrix) return html`<p class="text-secondary">loading matrix…</p>`;
+  if (!matrix.machines.length) return html`<p class="text-secondary small">no machine installs this app</p>`;
+  const toggle = (id) => setSelected((cur) =>
+    cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id].slice(-2),
+  );
+  const row = (label, render) => html`<tr key=${label}>
+    <th scope="row" class="text-secondary">${label}</th>
+    ${matrix.machines.map((m) => html`<td key=${m.machine}>${render(m)}</td>`)}
+  </tr>`;
+  return html`
+    <div class="ops-envgrp env-other">matrix</div>
+    <div class="table-responsive">
+      <table class="table table-sm ops-matrix ops-app-matrix">
+        <thead><tr>
+          <th>fact</th>
+          ${matrix.machines.map((m) => html`<th key=${m.machine}>
+            <label class="d-flex align-items-center gap-1 fw-normal">
+              <input type="checkbox" checked=${selected.includes(m.machine)} onChange=${() => toggle(m.machine)} />
+              <span class="id">${m.machine}</span>
+            </label>
+          </th>`)}
+        </tr></thead>
+        <tbody>
+          ${row("role", (m) => m.role ?? "—")}
+          ${row("install", (m) => html`<code>${m.install}</code>`)}
+          ${row("version", (m) => html`<${MatrixFact} fact=${m.version} />`)}
+          ${row("artifact", (m) => html`<span title=${m.artifact_hash?.value ?? ""}>${matrixHash(m.artifact_hash?.value)}</span><${MatrixObservedMeta} fact=${m.artifact_hash} />`)}
+          ${row("build", (m) => html`<span title=${m.build ? JSON.stringify(m.build) : ""}>${matrixBuildText(m.build)}</span>`)}
+          ${row("result", (m) => html`
+            ${m.result ? html`<span class=${`badge ${m.result.verdict === "works" ? "text-bg-success" : "text-bg-danger"}`}>${matrixResultText(m)}</span>
+              <div class="small text-secondary" title=${m.result.proof}>${ago(m.result.at)} ago</div>` : "—"}
+          `)}
+          ${row("last good", (m) => matrixHash(m.last_good_build))}
+          ${row("state", (m) => html`<${MatrixFact} fact=${m.state} />`)}
+          ${row("libs", (m) => html`<${MatrixFact} fact=${m.libs} />`)}
+          ${row("config", (m) => html`<${MatrixFact} fact=${m.config} />`)}
+          ${row("system", (m) => html`<${MatrixFact} fact=${m.system} />`)}
+          ${row("stale facts", (m) => m.stale_facts?.length ? m.stale_facts.join(", ") : "—")}
+        </tbody>
+      </table>
+    </div>
+    ${selected.length === 2
+      ? html`<${OpsAppDiff} app=${name} a=${selected[0]} b=${selected[1]} />`
+      : html`<p class="text-secondary small">select two machines to diff</p>`}
+  `;
+};
+
+const diffValueText = (v) => matrixValueText(v);
+
+/** The server-folded diff of the two selected matrix machines — only differing facts arrive. */
+const OpsAppDiff = ({ app, a, b }) => {
+  const q = new URLSearchParams({ a, b });
+  const path = `/api/ops/apps/${encodeURIComponent(app)}/diff?${q}`;
+  const { data: diff, err } = useApi(path, [app, a, b]);
+  if (err) return html`<p class="text-danger">${String(err)}</p>`;
+  if (!diff) return html`<p class="text-secondary">loading diff…</p>`;
+  const groups = ["system", "libs", "config", "binary", "result"];
+  return html`
+    <div class="ops-envgrp env-other">diff ${a} ↔ ${b}</div>
+    ${diff.equal ? html`<p class="text-secondary small">no difference</p>` : html`
+      <div class="table-responsive">
+        <table class="table table-sm ops-matrix ops-app-diff">
+          <thead><tr><th>fact</th><th>${a}</th><th>${b}</th></tr></thead>
+          <tbody>
+            ${groups.flatMap((group) => {
+              const rows = Object.entries(diff.groups?.[group] ?? {});
+              if (!rows.length) return [];
+              return [
+                html`<tr key=${group} class="ops-app-diff-group"><th colspan="3">${group}</th></tr>`,
+                ...rows.map(([key, v]) => html`<tr key=${`${group}/${key}`}>
+                  <th scope="row" class="text-secondary">${key}</th>
+                  <td class=${v.a_stale ? "ops-diff-stale" : ""}>${diffValueText(v.a)}${v.a_stale ? html` <span class="badge text-bg-warning">stale</span>` : ""}</td>
+                  <td class=${v.b_stale ? "ops-diff-stale" : ""}>${diffValueText(v.b)}${v.b_stale ? html` <span class="badge text-bg-warning">stale</span>` : ""}</td>
+                </tr>`),
+              ];
+            })}
+          </tbody>
+        </table>
+      </div>`}
+  `;
+};
+
 const OpsApp = ({ name }) => {
   const { data: apps, err, reload } = useApi("/api/ops/apps");
   if (err) return html`<p class="text-danger">${String(err)}</p>`;
@@ -7171,6 +7293,7 @@ const OpsApp = ({ name }) => {
       <${PageToolbar} refresh=${reload} />
     </div>
     <div class="ops-dense">
+      <${OpsAppMatrix} name=${a.name} />
       <div class="ops-envgrp env-other">machines</div>
       ${a.machines.length ? a.machines.map((m) => html`
         <div class="ops-app-row" key=${m.id}>

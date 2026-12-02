@@ -14,6 +14,7 @@ import type { DaemonCtx } from "../src/daemon/server/context.js";
 import { ObservedStore } from "../src/core/observed/observed.js";
 import { loadPack } from "../src/core/pack/index.js";
 import { appsCmd } from "../src/cli/commands/apps.js";
+import { shortMachineMatrix } from "../src/core/index/context.js";
 import type { AppDiff, AppMatrix } from "../src/daemon/api/opsapi.js";
 
 /** TE-0444 — matrix and diff reads over stored install facts, build lines and result lines. */
@@ -103,7 +104,7 @@ beforeAll(async () => {
   mkdirSync(join(plans, "builds"), { recursive: true });
   writeFileSync(
     join(plans, "workspace.yaml"),
-    "name: ws\nprefix: WS\npacks: [teamengage, ops, apps]\n",
+    "name: ws\nprefix: WS\npacks: [teamengage, ops, apps]\nresources:\n  capture_repo: { kind: folder, path: capture_repo }\n",
   );
   writeFileSync(
     join(root, "apps", "capture.app.md"),
@@ -114,6 +115,11 @@ beforeAll(async () => {
   writeFileSync(join(root, "machines", "pi4.machine.md"), machine("pi4", "test"));
   writeFileSync(join(root, "machines", "pi5.machine.md"), machine("pi5", "run"));
   writeFileSync(join(root, "machines", "pi6.machine.md"), machine("pi6", "test"));
+  mkdirSync(join(root, "capture_repo"), { recursive: true });
+  writeFileSync(
+    join(plans, "items", "WS", "WS-0001.md"),
+    "---\nid: WS-0001\ntype: task\ntitle: matrix brief fixture\nstatus: ready\nversion: 1\n---\n\n## Summary\nwork on the capture app\n\n**Touches:** capture_repo: src/**\n\n## Acceptance\n- [ ] the matrix shows\n",
+  );
   const result = (at: string, verdict: string, machine: string, hash: string) => ({
     at,
     actor: { session: "a@test#1", machine: "test" },
@@ -224,6 +230,49 @@ describe("te apps matrix (TE-0444)", () => {
     });
     expect(agent.status).toBe(200);
     expect(stable(JSON.parse(await agent.text()))).toEqual(stable(apiData));
+  });
+});
+
+describe("the short matrix in brief and claim (TE-0445)", () => {
+  it("one machine has no difference mark", () => {
+    const line = shortMachineMatrix(
+      plans,
+      loadPack("src/packs/apps/pack.yaml", "apps"),
+      "capture",
+      [{ machine: "pi4", role: "test", version: "1.0.0", artifact_hash: "hash-a" }],
+    );
+    expect(line).toBe("matrix=pi4:test/1.0.0/works");
+    expect(line).not.toContain("≠");
+  });
+
+  const helloToken = async () => {
+    const hello = await fetch(`${daemon.url}/agent/hello`, {
+      method: "POST",
+      body: JSON.stringify({ agent: "matrix-brief-test" }),
+    });
+    return (await hello.text()).split("\n")[0].replace(/^token /, "");
+  };
+
+  it("brief and claim on a task that touches the App carry one terse token per machine", async () => {
+    const token = await helloToken();
+    const brief = await fetch(`${daemon.url}/agent/brief/WS-0001`, {
+      headers: { "x-te-session": token },
+    });
+    expect(brief.status).toBe(200);
+    const briefText = await brief.text();
+    expect(briefText).toContain(
+      "matrix=pi4:test/1.0.0/works≠ pi5:run/1.1.0/fails≠ pi6:test/1.0.0/works≠",
+    );
+
+    const claim = await fetch(`${daemon.url}/agent/claim/WS-0001`, {
+      method: "POST",
+      headers: { "x-te-session": token },
+    });
+    expect(claim.status).toBe(200);
+    const claimText = await claim.text();
+    expect(claimText).toContain(
+      "matrix=pi4:test/1.0.0/works≠ pi5:run/1.1.0/fails≠ pi6:test/1.0.0/works≠",
+    );
   });
 });
 

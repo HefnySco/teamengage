@@ -1279,6 +1279,12 @@ a.met-num { cursor: pointer; text-decoration: underline dotted; text-underline-o
 .ops-app-mchip b { color: var(--bs-body-color); font-weight: 600; }
 .ops-app-mchip i { font-style: normal; color: var(--bs-info-text-emphasis); }
 .ops-app-subrow { padding-left: 1rem; }
+
+.ops-app-matrix td, .ops-app-matrix thead th:not(:first-child) { min-width: 9rem; }
+.ops-app-matrix tbody th, .ops-app-diff tbody th { font-weight: 500; }
+.ops-app-matrix input[type="checkbox"] { margin: 0; }
+.ops-app-diff-group th { color: var(--bs-secondary-color); font-size: .72rem; text-transform: uppercase; letter-spacing: .04em; background: var(--bs-tertiary-bg); }
+.ops-diff-stale { background: var(--bs-warning-bg-subtle); }
 @media (max-width: 575.98px) {
   .ops-panel { flex: 1 1 100%; }
   .ops-diagram { flex-basis: 100%; min-width: 0; }

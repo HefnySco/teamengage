@@ -1,4 +1,6 @@
 import { touchesOverlap, type Touch } from "./overlap.js";
+import type { Pack } from "../pack/index.js";
+import { readResultRecordsSync, resultStreamOf } from "../verify/results.js";
 
 /**
  * TE-0405 — context assembly. The brief picks the decisions, lessons and
@@ -205,4 +207,99 @@ export function rankContext<C extends ContextCandidate>(
       a.candidate.id.localeCompare(b.candidate.id),
   );
   return out;
+}
+
+
+/** The few install facts a brief token can carry for one machine. */
+export interface MachineMatrixFact {
+  machine: string;
+  role?: string;
+  version?: string;
+  artifact_hash?: string;
+  result?: string;
+}
+
+const sameMachineName = (a: string, b: string) =>
+  a.trim().toLowerCase() === b.trim().toLowerCase();
+
+/** One machine's repeated install entries merge into one matrix row. */
+function mergeMachineRows(rows: MachineMatrixFact[]): MachineMatrixFact[] {
+  const byMachine = new Map<string, MachineMatrixFact>();
+  for (const row of rows) {
+    const key = row.machine.trim().toLowerCase();
+    const cur = byMachine.get(key);
+    if (!cur) {
+      byMachine.set(key, { ...row });
+      continue;
+    }
+    if (row.role) {
+      const roles = new Set((cur.role ? cur.role.split(",") : []).filter(Boolean));
+      roles.add(row.role);
+      cur.role = [...roles].sort().join(",");
+    }
+    cur.version ??= row.version;
+    cur.artifact_hash ??= row.artifact_hash;
+    cur.result ??= row.result;
+  }
+  return [...byMachine.values()].sort((a, b) => a.machine.localeCompare(b.machine));
+}
+
+const matrixValue = (v: string | undefined) => (v === undefined || v === "" ? null : v);
+
+/** The facts the short matrix compares — its token fields plus the installed binary hash. */
+function machineRowsDiffer(a: MachineMatrixFact, b: MachineMatrixFact): boolean {
+  return (["role", "version", "artifact_hash", "result"] as const).some(
+    (k) => matrixValue(a[k]) !== matrixValue(b[k]),
+  );
+}
+
+const tokenPart = (v: string | undefined, missing: string) =>
+  (v?.trim() ? v.trim() : missing).replace(/[\s/]+/g, "_");
+
+/**
+ * The compact matrix line a brief can afford: one whitespace-free token per
+ * machine, `<machine>:<role>/<version>/<result>`. A token ends in `≠` when
+ * its machine differs from another machine in the compared facts. With one
+ * machine no comparison exists, so no difference mark appears.
+ */
+export function shortMachineMatrix(
+  plansDir: string,
+  pack: Pack | undefined,
+  nodeId: string,
+  rows: MachineMatrixFact[],
+): string {
+  const merged = mergeMachineRows(rows);
+  if (!merged.length || !resultStreamOf(pack)) return "";
+  try {
+    const records = readResultRecordsSync(plansDir, pack, nodeId);
+    for (const row of merged) {
+      const live = records
+        .filter(
+          (r) =>
+            r.fields.superseded !== true &&
+            sameMachineName(String(r.fields.machine ?? ""), row.machine),
+        )
+        .sort(
+          (a, b) =>
+            a.at.localeCompare(b.at) || Number(a.fields.line ?? 0) - Number(b.fields.line ?? 0),
+        )
+        .at(-1);
+      if (typeof live?.fields.verdict === "string") row.result = live.fields.verdict;
+    }
+  } catch {
+    // a malformed result stream must never break a brief — the token keeps result '?'
+  }
+  const differs = new Set<number>();
+  for (let i = 0; i < merged.length; i++) {
+    for (let j = i + 1; j < merged.length; j++) {
+      if (!machineRowsDiffer(merged[i], merged[j])) continue;
+      differs.add(i);
+      differs.add(j);
+    }
+  }
+  const tokens = merged.map(
+    (row, i) =>
+      `${tokenPart(row.machine, "?")}:${tokenPart(row.role, "-")}/${tokenPart(row.version, "?")}/${tokenPart(row.result, "?")}${differs.has(i) ? "≠" : ""}`,
+  );
+  return `matrix=${tokens.join(" ")}`;
 }
