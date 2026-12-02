@@ -162,6 +162,12 @@ export const Check = z.object({
   run: z.string().optional(),
   timeout: z.number().int().positive().optional(),
   expect_exit: z.number().int().optional(),
+  /** TE-0443: when set, a verify result also records the app's result on this machine */
+  machine: z.string().optional(),
+  /** the app the result belongs to — absent means the task must resolve to exactly one result-carrying app */
+  app: z.string().optional(),
+  /** the build the verify result is about */
+  artifact_hash: z.string().optional(),
 });
 export type Check = z.infer<typeof Check>;
 

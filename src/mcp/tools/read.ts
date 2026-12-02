@@ -28,6 +28,7 @@ import { historyLine } from "../../core/index/history.js";
 import { agentGuideSections, generalRulesTopic, loadGeneralRules } from "../../agent/http.js";
 import { readDaemonInfo } from "../../daemon/server/server.js";
 import { relationContextLines, contextEnvFor } from "../../core/pack/context.js";
+import { resultWhyLines } from "../../core/verify/results.js";
 import { liveRecords, recordView, streamOfSection } from "../../core/files/records.js";
 import { liveLessonLine, scopedLessonEntries } from "../../core/files/lessons.js";
 import { lessonScopeReason } from "../../core/index/context.js";
@@ -1055,6 +1056,8 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
       try {
         const ops = opsFor(binding, ctx);
         if ("content" in ops) return ops;
+        const result = await resultWhyLines(ops.wsr.ws.plansDir, ops.index, id, what);
+        if (result) return okText(result.join("\n"));
         const { lines } = await ops.why(id, what);
         return okText(lines.join("\n"));
       } catch (e) {
