@@ -1482,3 +1482,372 @@ a running child takes the stop-and-resume path:
   fixed config still delivers it, and delivery clears the flag.
 - An `urgent` tell on a dispatched item kicks the sweep at once rather
   than waiting for the next tick.
+
+## 17. Prune — digest and cold archive for done items (TE-0433)
+
+A done item must keep its truth, but it must not keep costing agent context.
+Prune separates the **live record** from the **cold archive**. The live record
+keeps identity, graph edges, acceptance, proof in one line and a short digest.
+The archive keeps the long record. Nothing is deleted.
+
+### 17.1 Measurement
+
+Measured on 2026-12-02 on the `de_tasks` workspace with
+`scripts/prune-measure.mjs`. The sample is deterministic: done implementation
+items (`task`, `bug`, `spike`) are sorted by record size and 30 evenly spaced
+items are taken. Record numbers are characters in `.teamengage/items`. The
+`verify` column is the separate `.teamengage/verify/<id>.yaml` file. Brief
+numbers are characters in the daemon's `brief <id> full:true` reply. `brief
+meta` is the header, review card, tier/domain and plan lines. `submission` is
+the evidence, for-the-human, walkthrough and latest-review block. `source` is
+the rendered overlay task file. `context` is the dependency, reference,
+warning, lesson, decision, history and repo-context blocks. The four brief
+columns partition the reply exactly.
+
+Corpus: 1781 done implementation items (task, bug, spike).
+Sample: 30 items, evenly spaced through the size-sorted corpus.
+
+Verify side files: 151 files, 498,098 chars.
+History fallback text: mean 80 chars, median 68, max 276.
+
+Corpus-wide item record totals (chars):
+
+| measure | sum | mean | median | max | share of records |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| item record | 12,654,213 | 7,105 | 6,408 | 59,845 | 100.0% |
+| front-matter | 3,578,803 | 2,009 | 1,850 | 8,589 | 28.3% |
+| ai_review inside front-matter | 2,445,778 | 1,373 | 1,338 | 6,767 | 19.3% |
+| review findings inside front-matter | 269,767 | 151 | 0 | 5,517 | 2.1% |
+| Log | 3,048,959 | 1,712 | 1,299 | 32,472 | 24.1% |
+| routine Log lines | 105,757 | 59 | 0 | 30,240 | 0.8% |
+| Evidence | 1,496,912 | 840 | 688 | 8,195 | 11.8% |
+| For the human | 230,394 | 129 | 0 | 1,287 | 1.8% |
+| Walkthrough | 984,317 | 553 | 492 | 4,854 | 7.8% |
+| Review | 3,258,947 | 1,830 | 1,373 | 24,186 | 25.8% |
+
+| item | record | front-matter | ai_review | Log | Evidence | For the human | Walkthrough | Review | verify | brief | brief meta | brief source | brief context | brief submission |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| AN-0007 | 467 | 307 | 0 | 160 | 0 | 0 | 0 | 0 | 0 | 3,268 | 38 | 3,230 | 0 | 0 |
+| MP-0193 | 703 | 548 | 0 | 155 | 0 | 0 | 0 | 0 | 0 | 3,546 | 129 | 2,518 | 899 | 0 |
+| MP-0100 | 752 | 562 | 0 | 190 | 0 | 0 | 0 | 0 | 0 | 4,487 | 187 | 3,700 | 600 | 0 |
+| AU-0002 | 821 | 539 | 0 | 282 | 0 | 0 | 0 | 0 | 0 | 5,207 | 125 | 4,305 | 777 | 0 |
+| SL-0022 | 1,843 | 508 | 0 | 388 | 947 | 0 | 0 | 0 | 0 | 8,801 | 248 | 2,257 | 6,296 | 0 |
+| MP-0226 | 2,434 | 551 | 0 | 988 | 895 | 0 | 0 | 0 | 0 | 7,714 | 280 | 3,568 | 3,866 | 0 |
+| DE-0080 | 3,155 | 1,013 | 646 | 673 | 448 | 0 | 454 | 567 | 0 | 4,740 | 747 | 764 | 3,229 | 0 |
+| TE-0108 | 3,763 | 1,352 | 947 | 658 | 244 | 0 | 696 | 813 | 0 | 10,360 | 591 | 999 | 7,021 | 1,749 |
+| TE-0110 | 4,138 | 1,413 | 1,039 | 621 | 239 | 0 | 962 | 903 | 0 | 9,142 | 581 | 1,238 | 7,323 | 0 |
+| TE-0102 | 4,497 | 1,297 | 938 | 566 | 1,031 | 0 | 797 | 806 | 0 | 8,969 | 575 | 994 | 7,400 | 0 |
+| TE-0116 | 4,935 | 1,331 | 897 | 522 | 1,285 | 247 | 781 | 769 | 0 | 9,181 | 584 | 1,178 | 7,419 | 0 |
+| DE-0179 | 5,205 | 1,929 | 1,495 | 876 | 568 | 187 | 295 | 1,350 | 0 | 9,392 | 820 | 1,047 | 7,525 | 0 |
+| MP-0344 | 5,536 | 1,722 | 1,137 | 2,159 | 625 | 0 | 0 | 1,030 | 0 | 9,435 | 1,283 | 1,405 | 5,089 | 1,658 |
+| DE-0065 | 5,929 | 1,530 | 1,185 | 1,811 | 552 | 0 | 957 | 1,079 | 0 | 4,076 | 1,251 | 1,493 | 1,332 | 0 |
+| MP-0275 | 6,236 | 567 | 0 | 2,358 | 1,828 | 0 | 0 | 1,483 | 0 | 11,821 | 283 | 2,878 | 8,660 | 0 |
+| SE-0041 | 6,597 | 2,175 | 1,529 | 1,007 | 420 | 527 | 1,105 | 1,363 | 424 | 9,170 | 1,023 | 2,461 | 5,686 | 0 |
+| SE-0071 | 6,880 | 2,728 | 2,122 | 1,071 | 260 | 572 | 602 | 1,647 | 0 | 4,681 | 988 | 2,740 | 953 | 0 |
+| GL-0197 | 7,238 | 2,698 | 2,254 | 1,148 | 582 | 549 | 351 | 1,910 | 0 | 6,686 | 1,225 | 1,206 | 4,255 | 0 |
+| MP-0356 | 7,518 | 2,271 | 1,855 | 2,125 | 858 | 0 | 568 | 1,696 | 0 | 7,259 | 1,871 | 968 | 4,420 | 0 |
+| MP-0313 | 7,832 | 1,825 | 1,281 | 2,420 | 1,728 | 0 | 0 | 1,859 | 0 | 7,742 | 1,388 | 765 | 5,589 | 0 |
+| GL-0249 | 8,173 | 3,198 | 2,743 | 1,053 | 192 | 363 | 1,137 | 2,230 | 0 | 12,766 | 1,124 | 1,662 | 9,980 | 0 |
+| TE-0355 | 8,707 | 3,317 | 2,353 | 531 | 1,025 | 125 | 938 | 2,771 | 0 | 11,486 | 935 | 3,096 | 7,455 | 0 |
+| TE-0085 | 9,201 | 2,170 | 1,721 | 2,045 | 807 | 0 | 698 | 3,481 | 0 | 7,806 | 1,093 | 1,649 | 5,064 | 0 |
+| SL-0068 | 9,813 | 3,359 | 2,889 | 3,167 | 613 | 0 | 0 | 2,674 | 0 | 7,506 | 2,896 | 3,188 | 1,422 | 0 |
+| AN-0034 | 10,826 | 3,079 | 2,477 | 4,274 | 1,169 | 0 | 0 | 2,304 | 0 | 10,690 | 2,604 | 3,955 | 4,131 | 0 |
+| MP-0419 | 11,655 | 4,538 | 4,096 | 2,627 | 156 | 555 | 0 | 3,779 | 0 | 11,788 | 2,556 | 1,582 | 7,650 | 0 |
+| TE-0075 | 13,129 | 3,160 | 2,729 | 3,487 | 1,289 | 0 | 1,546 | 3,647 | 0 | 6,837 | 1,525 | 1,588 | 3,724 | 0 |
+| MP-0457 | 15,213 | 3,161 | 2,224 | 2,896 | 2,253 | 791 | 1,599 | 4,513 | 0 | 16,732 | 1,540 | 1,579 | 6,931 | 6,682 |
+| SE-0008 | 18,973 | 4,791 | 4,126 | 4,937 | 497 | 485 | 935 | 7,328 | 0 | 8,342 | 2,288 | 2,039 | 4,015 | 0 |
+| MP-0218 | 59,845 | 7,422 | 5,236 | 20,322 | 4,213 | 343 | 3,359 | 24,186 | 0 | 20,676 | 3,648 | 4,101 | 5,545 | 7,382 |
+
+Aggregate over the sample (chars):
+
+| measure | sum | mean | median | max |
+| --- | ---: | ---: | ---: | ---: |
+| item record | 252,014 | 8,400 | 6,597 | 59,845 |
+| front-matter | 65,061 | 2,169 | 1,929 | 7,422 |
+| ai_review inside front-matter | 47,919 | 1,597 | 1,495 | 5,236 |
+| Log | 65,517 | 2,184 | 1,071 | 20,322 |
+| Evidence | 24,724 | 824 | 613 | 4,213 |
+| For the human | 4,744 | 158 | 0 | 791 |
+| Walkthrough | 17,780 | 593 | 568 | 3,359 |
+| Review | 74,188 | 2,473 | 1,483 | 24,186 |
+| verify file | 424 | 14 | 0 | 424 |
+| brief | 260,306 | 8,677 | 8,801 | 20,676 |
+| brief meta | 34,426 | 1,148 | 1,023 | 3,648 |
+| brief source | 64,153 | 2,138 | 1,662 | 4,305 |
+| brief context | 144,256 | 4,809 | 5,089 | 9,980 |
+| brief submission | 17,471 | 582 | 0 | 7,382 |
+
+Brief context detail over the sample (chars):
+
+| part | sum | mean | max |
+| --- | ---: | ---: | ---: |
+| decisions | 64,393 | 2,146 | 4,608 |
+| deps + refs | 2,516 | 84 | 785 |
+| warnings + touches | 44,724 | 1,491 | 6,045 |
+| similar + history + open bugs | 21,795 | 727 | 1,409 |
+| lessons | 5,072 | 169 | 356 |
+| repo context | 5,756 | 192 | 661 |
+
+What the measurement says:
+
+1. **The item record cost is the review memory.** Across the corpus, Review is
+   25.8%, Log 24.1%, and front-matter 28.3%. Inside front-matter, `ai_review`
+   alone is 19.3% of all record characters. It repeats the review note, report,
+   findings and decision card that the Review section also stores.
+2. **Routine log noise is not the main problem.** Human-edit, star and archive
+   lines are only 0.8% of the corpus. They matter in outliers (30,240 chars in
+   TE-0366), but deleting only them cannot prune the corpus. The ordinary
+   chronological log itself is the large part.
+3. **Evidence is mostly compact, but has outliers.** Its median is 688 chars
+   and its maximum is 8,195. Verify output is smaller today (151 files,
+   498,098 chars for the measured corpus), yet it is mechanical output and does
+   not need a model decision to move.
+4. **A done item's current brief is not dominated by its submission text.** In
+   the sample, submission blocks are only 17,471 of 260,398 brief chars. The
+   source task file is 64,153 chars, brief metadata is 34,426 chars and the
+   ranked context blocks are 144,348 chars. Decisions (64,393) and
+   overlap/touch lines (44,840) dominate the context. A digest therefore must
+   replace the done-item brief shape, not only shrink the item file.
+5. **Acceptance is cheap.** In the overlay sources of the sample it averages
+   about 409 chars. Keeping acceptance live does not defeat the budget.
+
+### 17.2 The digest record
+
+The digest is a declared section-stream record (`digest`) in `## Digest`,
+written through the Record contract. This is not the existing `te digest`
+command: that command is a since-last-action summary, while this record is the
+item's permanent compressed memory. The stored record is **one physical line**
+with the five keys in fixed order:
+
+```markdown
+## Digest
+- outcome: <what is true now> · decisions: <lasting decisions, or none> · files: <repo and path areas> · traps: <failed approaches and unverified legs, or none> · proof: <commits and checks> <!-- te:rec <at> <session> <machine> item:<ID> -->
+```
+
+The one-line shape is deliberate. TE-0388 corrections match text on the
+record's first line, so a replacement digest can supersede the complete old
+digest: the correction quotes the old canonical line and its corrected value is
+the new canonical line. `te why` then shows the chain and both writers, while a
+reader of the live value sees only the newest digest. A multi-line YAML-like
+layout is easier to read raw, but it cannot replace the whole record through
+the existing correction rule; the item page may render the five fields as rows
+instead. Digest text contains no embedded newlines. The separator is ` · `;
+field text must not contain the literal ` · decisions: `, ` · files: `,
+` · traps: ` or ` · proof: ` key starts.
+
+Field rules:
+
+| field | content |
+| --- | --- |
+| `outcome` | The result a future agent needs first. One line, at most 240 chars. This line is the digest history text; the legacy compatibility rule is in §17.5. |
+| `decisions` | Only decisions that constrain later work. Name decision ids when they exist. Do not copy every review remark. |
+| `files` | Repo and path areas, not necessarily every file. Example: `teamengage:src/mcp/tools/read.ts, teamengage:web/**`. |
+| `traps` | What cost time, what failed, what remains unverified, and what a later agent must not redo. Write `none` when empty. |
+| `proof` | Commit refs and check results. Include important unverified legs. |
+
+The digest body cap is **1,200 chars**, excluding the leading bullet and the
+provenance trailer. The kernel checks the five fields, their fixed order and
+the cap. Text over the cap is a validation warning, not a refusal: a slightly
+long good digest is better than a rejected digest. The measured history-row
+fallback is already small (median 68 chars, mean 80), so 1,200 chars holds the
+outcome plus the four deep fields without becoming another walkthrough.
+
+The digest writer is the configured **pruner** agent (`run.pruner` in
+machine.yaml). Recommendation: standard tier is enough; heavy tier is not the
+default because this is repeated work. Its model must differ from the model
+that submitted the item. The kernel checks that rule, the record shape and the
+cap. Before it writes a replacement digest, the pruner reads the live record
+and the archive as one merged record. A prune run may first harvest a reusable
+lesson through the existing lesson-candidate flow, but the digest itself is not
+lesson storage. Quality control is in §17.7.
+
+### 17.3 What stays live after prune
+
+An item is eligible for a full prune when all of these hold:
+
+- its status is `done` and it has no live claim;
+- it is a work item (`task`, `bug`, `spike` in the first implementation);
+- `finished_at` (or `updated` when absent) is older than the prune age — the
+  design value is 14 days, with 30 days for the first migration run;
+- no open problem item names it in `found_by`;
+- the record is at least 3,000 chars for the semantic pass (a 500-char done
+  item must not grow a digest plus an archive);
+- it has a live digest for the semantic pass.
+
+The fixed mechanical pass may run before a digest exists. It moves only data
+whose meaning is already stored elsewhere: verify `output_tail`, routine
+star/edit/archive log lines, superseded review rounds and temporary-path-only
+lines. The semantic pass moves the redundant memory only after the digest
+exists.
+
+Live after a full prune:
+
+- all identity, status, date, dependency, parent, relates and `found_by`
+  front-matter, plus one small `pruned` block (`at` and the archive path) so a
+  reader need not infer pruning from pointer text;
+- the overlay source file, unchanged, because Summary and Acceptance are plan
+  text and acceptance is small;
+- `ai_review` only as verdict metadata: verdict, reviewer, time, summary and
+  `needs_human`; its note, report, decision card and findings move;
+- `## Digest`;
+- the final lifecycle line in `## Log` (normally the accept line) and one
+  archive pointer line;
+- in `## For the human`, one mechanically copied `- what:` line. The copier
+  uses the existing `- what:` line, or the same first-walkthrough-sentence
+  rule `te history` uses today. This keeps the history row stable without AI;
+- compact proof lines in `## Evidence` (`commit`, `tests`, `verified`,
+  `provides`); long narrative and pasted output move;
+- the first line of the final review verdict. Its report, findings and answer
+  continuations move with the older rounds.
+
+Every affected stream keeps one pointer line, whether the pass emptied it or only part of it moved. For example:
+
+```markdown
+- <ts> daemon archived log records — archive/items/TE/TE-0366.md#log <!-- te:rec … -->
+```
+
+The front-matter marker is:
+
+```yaml
+pruned:
+  at: <iso-time>
+  archive: archive/items/TE/TE-0366.md
+```
+
+### 17.4 Archive layout and sync
+
+The archive is inside the plans repo, never machine-local:
+
+```text
+.teamengage/archive/items/<PREFIX>/<ID>.md
+```
+
+The file uses the same Markdown section grammar as an item record, so the
+existing section parser can read it. Its first pass writes this small header
+plus only the moved memory:
+
+```markdown
+---
+archive_of: <ID>
+created_at: <iso-time>
+positions:
+  log: [2, 5, 6]
+  review: [1]
+---
+
+# Archive <ID>
+```
+
+`positions` is the stability key. Each number is the record's 1-based position
+in its stream before the first prune. The list is sorted, and the archived
+records under that stream's heading appear in the same order. A reader rebuilds
+the original order by placing those records at their positions and filling the
+gaps with the live records in live order. Pointer lines are housekeeping and
+take no position. A record written after a prune takes the next position after
+the rebuilt stream's end, so a later prune can use the same rule again.
+
+It does not copy unchanged live text: git already holds the complete
+pre-prune record in the prune commit's parent, and copying it would double
+the sync cost. Verify output tails live under `## Verify output`. Later prune
+passes append moved records under their original headings, keep each stream in
+its original order and never duplicate a record already archived. Record
+trailers stay byte-for-byte intact, so provenance survives the move.
+
+One file per item is the recommendation. It keeps git and file-watcher cost
+lower than one file per stream, and existing Markdown section parsers can read
+it. The archive directory is not indexed as `items/`; readers open it on
+demand. Because it is inside the plans repo, `te sync` carries it with the
+same fast-forward and commit rules as every other plan change. A prune run is
+one plans-repo commit. Nothing is compressed in v1: compression saves disk but
+makes search, `why` and human inspection harder, and disk size is not the
+problem this epic solves.
+
+### 17.5 How readers use the archive
+
+- **`te why <id> …`** first reads the live record exactly as today. When the
+  asked stream, field or basis record is archived, the reader opens
+  `archive/items/<PREFIX>/<ID>.md` and rebuilds each stream by the archive's
+  `positions` map before it numbers records, resolves supersede chains or
+  follows bases. `evidence:2` therefore names the same record before and after
+  a prune. The printed answer keeps the same shape. Pointer lines are not
+  treated as evidence records.
+- **`te history <path>`** reads the live `- what:` line first. For pruned
+  items this is the mechanically preserved line, so the answer does not depend
+  on the digest writer's wording. Legacy items without that line fall back to
+  the archived `For the human` and `Walkthrough` sections. On a pruned done
+  item, `brief <id> more=history` is the archive drill-down and pages the
+  archived parts with the existing page protocol.
+- **`search`** keeps the live digest, summary, acceptance and compact proof in
+  its normal corpus. For a pruned item it also reads the archive file lazily
+  when building the query corpus, so a word that exists only in an archived
+  review or walkthrough still finds the item. Archive text is cached by file
+  mtime for one query run; it is not loaded into the permanent item index.
+- **`found_by`** never moves. It is graph front-matter, and the `found_here`
+  reverse roll-up derives exactly as before. An open problem found on the item
+  also blocks the full prune, so a path with unresolved defect memory keeps
+  its detail hot.
+- **Context assembly** uses the digest outcome when this item appears as a
+  similar done item or history row in another brief. It does not reopen the
+  log to rank the item.
+
+### 17.6 The two prune passes
+
+| part | pass | live remainder |
+| --- | --- | --- |
+| verify `output_tail` | mechanical | check name, result, commit, actor, hash |
+| repeated and routine log lines (duplicates, edit noise, star flips, archive bookkeeping) | mechanical | newest copy or one archive pointer |
+| superseded review rounds and their answered-findings blocks | mechanical | final round |
+| temporary-path-only lines | mechanical | one archive pointer |
+| `ai_review.note/report/ask_human` and front-matter findings | digest-gated | verdict, reviewer, time, summary, needs_human |
+| Review reports, findings and answer detail | digest-gated | final verdict first line + pointer |
+| Walkthrough and For-the-human detail | digest-gated | digest + mechanical `- what:` line |
+| Evidence narrative and pasted output | digest-gated | digest proof + compact commit/test/verified/provides lines |
+| remaining raw Log chronology | digest-gated | final accept line + pointer |
+
+The mechanical rules stay conservative:
+
+- **Raw check output** is `output_tail` in `verify/<ID>.yaml`. The check's
+  name, verdict, commit, actor and artifact hash stay live.
+- **Repeated log lines** are records whose visible body is identical after the
+  provenance trailer is removed. The newest copy stays live; older copies move.
+  Routine star, human-edit and archive bookkeeping lines are repetitive even
+  when their timestamps differ, so they move under the same rule family.
+- **A temporary-path line** is a record whose whole payload is one or more
+  paths under `/tmp`, `/var/tmp` or a `.te*-work` folder, plus punctuation.
+  A useful line that merely mentions such a path stays live.
+- **A superseded review round** is a Review record written before the final
+  submission cycle. The final cycle starts at the newest submit or resubmit
+  Log/event before acceptance. Its review stays live; earlier rounds move.
+
+### 17.7 Open decisions for the human
+
+1. **Should a done item's default brief suppress ranked work context?**
+   Recommendation: **yes.** For a done item with a digest, `brief` returns
+   header, digest, acceptance and archive pointers only. An item with no digest
+   keeps today's brief. The measurement shows ranked context is the largest
+   brief part (mean 4,812 chars against 2,138 for source), but it serves new
+   work, not archaeology. `more=history` becomes the archive
+   drill-down on a pruned done item; `full:true` keeps its current
+   repeat-read meaning.
+2. **Who checks digest quality?** Recommendation: the kernel checks shape,
+   model mismatch and cap; a reviewer model audits the first 20 digests and any
+   digest an agent flags as wrong, then correction-on-use is enough. Reviewing
+   every digest doubles the recurring cost.
+3. **When is an item old enough?** Recommendation: 14 days after finish for
+   the normal rule, with 30 days for the first migration run. This matches the
+   `--older 14d` acceptance of the fixed-pass task while giving review mistakes
+   time to surface.
+4. **Which types are in v1?** Recommendation: `task`, `bug` and `spike` only.
+   Epics need roll-up rules, ideas/discussions are source documents, and review
+   items are too few to drive the first format.
+5. **Should search scan archives by default?** Recommendation: **yes, lazily.**
+   The prune must not make knowledge unfindable, and search is an explicit
+   deep query. The permanent index stays small; the disk scan cost is paid
+   only when search runs.
+6. **Is one archive file per item enough?** Recommendation: **yes.** It is the
+   simplest syncable shape that existing parsers understand. Per-stream files
+   or compression are later optimizations only if measurement proves a need.
+7. **What size makes a semantic prune worth its cost?** Recommendation: 3,000
+   chars. Below that, the digest plus pointers can cost as much as the record
+   they replace. The mechanical pass still runs because it is cheap and often
+   finds nothing.

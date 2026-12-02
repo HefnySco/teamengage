@@ -72,6 +72,12 @@ export interface RunningDispatch {
   last_line?: string;
   /** TE-0289: the agent CLI conversation id — what resume_command's {conversation} fills */
   conversation?: string;
+  /** TE-0473: the newest output/cpu/io sign the dispatcher saw from this child */
+  last_life_sign_at?: string;
+  /** TE-0473: age of that sign at this status read, in milliseconds */
+  last_life_sign_age_ms?: number;
+  /** TE-0473: no output/cpu/io activity past the dispatcher's stuck threshold */
+  possibly_stuck?: boolean;
 }
 
 export interface DispatchUpdate {
@@ -112,6 +118,19 @@ interface ActiveChild extends RunningDispatch {
   heldAtStart?: boolean;
   /** TE-0383: the run tag this tree was spawned under — the stop sweep kills by it */
   run?: string;
+  /** TE-0473: clock ms of the child's newest stdout/stderr byte */
+  lastOutputAt?: number;
+  /** TE-0473: clock ms of the newest output/cpu/io/process sign */
+  lastActivityAt?: number;
+  /** TE-0473: clock ms of the newest heartbeat write — paces the regular lines */
+  lastHeartbeatAt?: number;
+  /** TE-0473: per-pid cumulative counters at the newest heartbeat sample */
+  activityProcesses?: Map<number, ProcessActivityCounters>;
+  /** TE-0473: counter deltas measured by the newest heartbeat sample */
+  activityCpuDeltaTicks?: number;
+  activityIoDeltaBytes?: number;
+  /** TE-0473: the newest stuck state — transitions emit one dispatch_life event */
+  possiblyStuck?: boolean;
 }
 
 interface ResolvedCommand {
@@ -140,6 +159,74 @@ const execFileAsync = promisify(execFile);
 const CONVERSATION_PROBE_MAX = 12;
 /** TE-0289: a killed child's tree gets this long to die before the resume spawns */
 const RESUME_KILL_WAIT_MS = 10_000;
+/** TE-0473: one life line a minute is enough to tell a slow run from a frozen one */
+const LIFE_HEARTBEAT_MS = 60_000;
+/** TE-0473: ten quiet minutes means possibly stuck — model calls can think for minutes */
+const LIFE_STUCK_AFTER_MS = 10 * 60_000;
+/** Linux exposes /proc cpu times in clock ticks; TeamEngage is Linux-only and the usual tick is 100/s */
+const PROC_CLOCK_TICKS_PER_SECOND = 100;
+
+/** Test seam for the heartbeat cadence — production uses the constants above. */
+export interface DispatchLifeSignOptions {
+  heartbeatMs?: number;
+  stuckAfterMs?: number;
+}
+
+interface ProcessActivityCounters {
+  cpuTicks: number;
+  ioBytes: number;
+}
+
+interface ProcessActivitySample {
+  processes: Map<number, ProcessActivityCounters>;
+  active: boolean;
+  cpuDeltaTicks: number;
+  ioDeltaBytes: number;
+}
+
+/** /proc/<pid> cumulative cpu and syscall-io counters — undefined when the process is gone. */
+function processActivityCounters(pid: number, procRoot = "/proc"): ProcessActivityCounters | undefined {
+  let stat: string;
+  try {
+    stat = readFileSync(join(procRoot, String(pid), "stat"), "utf8");
+  } catch {
+    return undefined;
+  }
+  const close = stat.lastIndexOf(")");
+  const fields = stat.slice(close + 2).trim().split(/\s+/);
+  const cpuTicks = Number(fields[11] ?? 0) + Number(fields[12] ?? 0);
+  let ioBytes = 0;
+  try {
+    for (const line of readFileSync(join(procRoot, String(pid), "io"), "utf8").split("\n")) {
+      const m = /^(rchar|wchar):\s*(\d+)$/.exec(line);
+      if (m) ioBytes += Number(m[2]);
+    }
+  } catch {
+    // io is permission- or race-sensitive — cpu still counts as activity
+  }
+  if (!Number.isFinite(cpuTicks)) return undefined;
+  return { cpuTicks, ioBytes };
+}
+
+/** TE-0473: a compact age for heartbeat lines and the seat card preview. */
+function lifeAgeText(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h`;
+  return `${Math.floor(hours / 24)}d`;
+}
+
+/** TE-0473: compact byte counts for the heartbeat's io delta. */
+function lifeBytesText(bytes: number): string {
+  if (bytes < 1024) return `${Math.max(0, Math.floor(bytes))}B`;
+  const kib = bytes / 1024;
+  if (kib < 1024) return `${kib >= 10 ? Math.floor(kib) : kib.toFixed(1)}KiB`;
+  const mib = kib / 1024;
+  return `${mib >= 10 ? Math.floor(mib) : mib.toFixed(1)}MiB`;
+}
 
 export function isLegacyTeRunCommand(command: string): boolean {
   return LEGACY_TE_RUN_RE.test(command.trim());
@@ -341,6 +428,9 @@ export class Dispatcher {
    *  attributable to this dispatcher — the stop sweep kills only its own tag
    *  and untagged strays, never a foreign run's tree that shares the item id */
   private readonly runTag = `run-${process.pid}-${++dispatchRunSeq}`;
+  /** TE-0473: heartbeat cadence and the no-activity threshold behind possibly_stuck */
+  private readonly lifeHeartbeatMs: number;
+  private readonly lifeStuckAfterMs: number;
 
   constructor(
     private wsr: WorkspaceRuntime,
@@ -349,8 +439,11 @@ export class Dispatcher {
     private onEvent?: (kind: string, data: Record<string, unknown>) => void,
     /** the port this daemon means to bind — seeds agent URLs until setBaseUrl */
     private preferredPort?: number,
+    lifeSign: DispatchLifeSignOptions = {},
   ) {
     this.clock = wsr.store.clock;
+    this.lifeHeartbeatMs = lifeSign.heartbeatMs ?? LIFE_HEARTBEAT_MS;
+    this.lifeStuckAfterMs = lifeSign.stuckAfterMs ?? LIFE_STUCK_AFTER_MS;
     const cfg = wsr.ws.config.dispatch;
     this.enabled = cfg?.enabled ?? false;
     this.maxIssues = effectiveDispatchMaxIssues(cfg, home, wsr.ws.name);
@@ -963,9 +1056,13 @@ export class Dispatcher {
             admission,
           ).map((c) => ({ ...c, blocked: blockedIds.has(c.id), pushed: pushedIds.has(c.id) }))
         : [];
+    const statusNow = this.clock.now();
     const running: RunningDispatch[] = [...this.children.values()].map((entry) => {
       const known = entry.log ?? this.latestLogPath(entry.id);
       const log = known !== undefined && existsSync(known) ? known : undefined;
+      const rawLastLine = log === undefined ? "" : this.lastLogLine(log);
+      const lastLifeAt = this.lifeActivityAt(entry, statusNow);
+      const lastLifeAgeMs = Math.max(0, statusNow - lastLifeAt);
       return {
         id: entry.id,
         mode: entry.mode,
@@ -973,7 +1070,15 @@ export class Dispatcher {
         pid: entry.pid,
         started_at: entry.started_at,
         has_log: log !== undefined,
-        last_line: log === undefined ? "" : this.lastLogLine(log),
+        // a heartbeat already replaces the agent's text while it is silent —
+        // recompute its ages at the status read so the seat card never shows
+        // a stale "0s ago" for the next minute
+        last_line: rawLastLine.startsWith("[teamengage] life ")
+          ? this.lifeLine(entry, statusNow).slice(0, 160)
+          : rawLastLine,
+        last_life_sign_at: new Date(lastLifeAt).toISOString(),
+        last_life_sign_age_ms: lastLifeAgeMs,
+        possibly_stuck: lastLifeAgeMs >= this.lifeStuckAfterMs,
         ...(entry.conversation ? { conversation: entry.conversation } : {}),
       };
     });
@@ -1023,6 +1128,107 @@ export class Dispatcher {
       failures: Object.fromEntries(this.failures),
       events: this.eventLog.slice(-10),
     };
+  }
+
+  /** TE-0473: the activity time all life lines and status fields read. */
+  private lifeActivityAt(entry: ActiveChild, fallbackNow: number): number {
+    if (entry.lastActivityAt !== undefined) return entry.lastActivityAt;
+    const started = Date.parse(entry.started_at);
+    return Number.isFinite(started) ? started : fallbackNow;
+  }
+
+  /** TE-0473: one compact line with the time, the life age and the measured child activity. */
+  private lifeLine(entry: ActiveChild, now: number): string {
+    const activityAge = Math.max(0, now - this.lifeActivityAt(entry, now));
+    const output =
+      entry.lastOutputAt === undefined
+        ? "no output yet"
+        : `output ${lifeAgeText(Math.max(0, now - entry.lastOutputAt))} ago`;
+    const cpuSeconds = (entry.activityCpuDeltaTicks ?? 0) / PROC_CLOCK_TICKS_PER_SECOND;
+    const cpu = cpuSeconds >= 10 ? String(Math.floor(cpuSeconds)) : cpuSeconds.toFixed(1);
+    const io = lifeBytesText(entry.activityIoDeltaBytes ?? 0);
+    const stuck = activityAge >= this.lifeStuckAfterMs ? " · possibly stuck" : "";
+    return `[teamengage] life ${new Date(now).toISOString()} · active ${lifeAgeText(activityAge)} ago · ${output} · cpu +${cpu}s · io +${io}${stuck}`;
+  }
+
+  /**
+   * TE-0473: sum the marked tree's cumulative /proc counters. A counter rise
+   * or a pid entering/leaving the tree is activity; a quiet sleep is not.
+   * Untagged processes are admitted for pre-TE-0383 orphans, but a different
+   * run tag never feeds this entry.
+   */
+  private sampleLifeActivity(entry: ActiveChild, scans: ProcScan[]): ProcessActivitySample {
+    const processes = new Map<number, ProcessActivityCounters>();
+    for (const scan of scans) {
+      if (scan.item !== entry.id) continue;
+      if (scan.run && entry.run && scan.run !== entry.run) continue;
+      const counters = processActivityCounters(scan.pid);
+      if (counters) processes.set(scan.pid, counters);
+    }
+    const previous = entry.activityProcesses;
+    let active = false;
+    let cpuDeltaTicks = 0;
+    let ioDeltaBytes = 0;
+    if (!previous) {
+      active = processes.size > 0;
+    } else {
+      for (const [pid, counters] of processes) {
+        const before = previous.get(pid);
+        if (!before) {
+          active = true;
+          continue;
+        }
+        const cpuDelta = Math.max(0, counters.cpuTicks - before.cpuTicks);
+        const ioDelta = Math.max(0, counters.ioBytes - before.ioBytes);
+        if (cpuDelta > 0 || ioDelta > 0) active = true;
+        cpuDeltaTicks += cpuDelta;
+        ioDeltaBytes += ioDelta;
+      }
+      for (const pid of previous.keys()) {
+        if (!processes.has(pid)) active = true;
+      }
+    }
+    return { processes, active, cpuDeltaTicks, ioDeltaBytes };
+  }
+
+  /**
+   * TE-0473: write the heartbeat for due children. The sweep stays ahead of
+   * the enabled/paused gates in tick() — a pause that keeps agents alive must
+   * not make a healthy child look frozen.
+   */
+  private lifeSignSweep(): void {
+    const now = this.clock.now();
+    const due = [...this.children.values()].filter(
+      (entry) => entry.lastHeartbeatAt === undefined || now - entry.lastHeartbeatAt >= this.lifeHeartbeatMs,
+    );
+    if (!due.length) return;
+    const scans = scanProcesses();
+    for (const entry of due) {
+      const sample = this.sampleLifeActivity(entry, scans);
+      entry.activityProcesses = sample.processes;
+      entry.activityCpuDeltaTicks = sample.cpuDeltaTicks;
+      entry.activityIoDeltaBytes = sample.ioDeltaBytes;
+      if (sample.active) entry.lastActivityAt = now;
+      const line = this.lifeLine(entry, now);
+      entry.lastHeartbeatAt = now;
+      try {
+        if (entry.logStream) entry.logStream.write(`\n${line}\n`);
+        else if (entry.log) appendFileSync(entry.log, `\n${line}\n`);
+      } catch {
+        // a missing log only loses the marker — the status fields still carry life
+      }
+      const activityAge = Math.max(0, now - this.lifeActivityAt(entry, now));
+      const stuck = activityAge >= this.lifeStuckAfterMs;
+      const wasStuck = entry.possiblyStuck ?? false;
+      entry.possiblyStuck = stuck;
+      if (stuck !== wasStuck) {
+        this.emit("dispatch_life", {
+          id: entry.id,
+          possibly_stuck: stuck,
+          last_life_sign_age_ms: activityAge,
+        });
+      }
+    }
   }
 
   private runsDir(): string {
@@ -1094,6 +1300,7 @@ export class Dispatcher {
   }
 
   tick(): void {
+    this.lifeSignSweep();
     // TE-0289: mail delivery runs even while disabled or paused — an urgent
     // message to a child that is still running is the human's hand
     for (const entry of this.children.values()) {
@@ -1787,12 +1994,24 @@ export class Dispatcher {
 
     activeEntry.child = child;
     activeEntry.pid = child.pid ?? 0;
+    // TE-0473: the first heartbeat is due one interval after the spawn;
+    // process creation itself is the initial sign of life
+    activeEntry.lastActivityAt = this.clock.now();
+    activeEntry.lastHeartbeatAt = this.clock.now();
+    activeEntry.activityProcesses = new Map();
     // TE-0218: the minted session carries no pid from hello — attach the
     // child's so the pid probe (not the 2h idle limit) keeps a quiet agent
     // live while its process runs
     if (activeEntry.sessionId && child.pid) {
       this.sessions.attachPid(activeEntry.sessionId, child.pid);
     }
+    const noteOutput = () => {
+      const at = this.clock.now();
+      activeEntry.lastOutputAt = at;
+      activeEntry.lastActivityAt = at;
+    };
+    child.stdout?.on("data", noteOutput);
+    child.stderr?.on("data", noteOutput);
     child.stdout?.pipe(out);
     child.stderr?.pipe(out);
     this.emit("dispatch_start", {
