@@ -31,7 +31,7 @@ types:
     keys: [id, code, aliases]             # GAP: K-b — key-resolved refs
     statuses: [planned, in_flight, gate_review, done, cancelled]
     initial: planned
-    fields: [id, title, status, kind, version, owner, deployments, uses, deadline, milestones]
+    fields: [id, title, status, kind, version, owner, deployments, uses, deadline, milestones, review_every]
     required: [id, title, kind]
   - id: site                        # a business unit or a site
     claimable: false
@@ -190,6 +190,8 @@ fields:
   # the review question every in-scope submission answers — projects the
   # same way
   review_question: {kind: string, optional: true}
+  # per-asset review cadence — the observed asset_health max age reads it
+  review_every:  {kind: string, optional: true}
   name:          {kind: string, optional: true}
   sha256:        {kind: string, optional: true}
   steps:         {kind: array, items: object, optional: true}
@@ -201,3 +203,8 @@ import:
   status_word: {gated: gate_review, cancelled: cancelled, backlog: proposed}
   default_type: project
   default_status: planned
+
+# a node observed value whose max age is per-node data (TE-0477): each
+# asset's review_every duration decides when its health sighting is stale
+observed:
+  asset_health: {max_age_field: review_every, note: "latest health sighting — stale after the asset's own review_every"}

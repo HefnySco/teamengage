@@ -1,4 +1,4 @@
-import { dueProbes, type ProbeResult } from "./probe.js";
+import { dueProbes, type ProbeMachineField, type ProbeResult, type ProbeSighting } from "./probe.js";
 
 /**
  * `te ops watch` (GL-0334): a long-running loop on the runner machine —
@@ -12,8 +12,8 @@ import { dueProbes, type ProbeResult } from "./probe.js";
 export interface WatchDeps {
   /** workspace targets (id → {probe, probe_every}) — re-read every sweep */
   targets(): Promise<Record<string, { probe?: string; probe_every?: string }>>;
-  /** the stored last result per target — re-read every sweep so a human "probe now" resets the clock */
-  last(): Promise<Record<string, ProbeResult | undefined>>;
+  /** the stored last sighting per target — re-read every sweep so a human "probe now" resets the clock */
+  last(): Promise<Record<string, ProbeSighting | undefined>>;
   /**
    * Targets the runner cannot reach in the selected env (GL-0337) —
    * re-read every sweep; a due target in this list is skipped with one
@@ -21,9 +21,9 @@ export interface WatchDeps {
    */
   unreachable?(): Promise<{ env?: string; targets: string[] }>;
   /** run one probe command — the real impl is runProbe */
-  run(command: string): Promise<Omit<ProbeResult, "target" | "by" | "machine">>;
+  run(command: string): Promise<Omit<ProbeResult, "target" | "by" | ProbeMachineField>>;
   /** post one result to the daemon */
-  post(target: string, run: Omit<ProbeResult, "target" | "by" | "machine">): Promise<unknown>;
+  post(target: string, run: Omit<ProbeResult, "target" | "by" | ProbeMachineField>): Promise<unknown>;
   /** pause between sweeps (default 1s) */
   tickMs?: number;
   /** one output line per posted result */

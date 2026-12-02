@@ -496,6 +496,27 @@ relations:
       config: { kind: object, observed: { max_age: 30d, history: { keep: 5 } } }
       state: { kind: enum, values: [ok, not_reachable], observed: { max_age: 7d } }
       version: { kind: string, observed: { max_age: 30d, history: { keep: 5 } } }
+  # an env reach edge is a configuration edge from one machine to another;
+  # `resolve.member` reads the `to` member against machine keys. The probe
+  # result is observed edge data — machine-local, never synced — keyed by
+  # env>from>to>via because one machine pair can appear in several envs.
+  - id: reaches
+    field: reach
+    to: [machine]
+    effect: none
+    resolve: { member: to }
+    instance_fields:
+      from: { kind: string }
+      via: { kind: enum, values: [ssh, https, git, usb] }
+      expected: { kind: boolean, optional: true }
+      note: { kind: string, optional: true }
+      # no per-edge cadence exists: manual reach evidence expires after one
+      # day, so yesterday's failure cannot block today's running-now read
+      state:
+        {
+          kind: object,
+          observed: { max_age: 24h, local: true, history: { keep: 5 } },
+        }
   # a target's `app:` names the app it deploys — the stored strings
   # (de_auth_node) resolve through the App's keys unchanged (K-b)
   - id: target_app
@@ -765,13 +786,11 @@ fields:
   service: { kind: string, optional: true }
   app: { kind: string, optional: true }
   env: { kind: enum, values: [prod, shadow], optional: true }
-  # GAP: gap-observed — a probe prints OBSERVED state: a read-only fact
-  # with a timestamp and a max age (probe_every), stored machine-local,
-  # never synced. The schema's fields are stored data — there is no
-  # observed-state construct (SE-0073 names it). The same gap covers the
-  # running-now view (deployed|drift|unknown|not_reachable).
+  # probe/probe_every/version_match are stored target configuration. The
+  # probe result itself is the local observed value declared below — its
+  # max age reads this node's probe_every duration (max_age_field).
   probe: { kind: string, optional: true }
-  probe_every: { kind: string, optional: true } # the max age — see gap-clock
+  probe_every: { kind: string, optional: true } # the probe observation's per-target max age
   version_match: { kind: string, optional: true }
   ssh_opts: { kind: string, optional: true }
   capacity: { kind: int, min: 1, optional: true } # workspace targets: slot count — the locks lease reads none of it (exclusive = one live job)
@@ -825,6 +844,17 @@ records:
 # freshness (fresh|stale|unknown) derives from the Clock against max_age,
 # never stored.
 observed:
+  # one target probe result per target — machine-local under SC-13. Its
+  # max age is not pack-wide: max_age_field reads the target node's
+  # probe_every duration at read time (TE-0477). The bounded series carries
+  # the same 500-result history the legacy JSONL store kept.
+  probe:
+    {
+      max_age_field: probe_every,
+      local: true,
+      history: { keep: 500 },
+      note: "target probe result {ok, timeout, exit_code, version, output tail, by, machine} — local observed state",
+    }
   # the machine's system facts (TE-0439): one {os, kernel, arch, model,
   # cpu, cores, mem} map per machine, written by the same probe that
   # sights the installed_on edge fields — synced, so two machines' facts

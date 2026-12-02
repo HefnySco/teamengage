@@ -1,8 +1,9 @@
 import { kebab, sameApp, type Machine } from "./machine.js";
 import { versionFromTail, type Job } from "./job.js";
 import type { Env } from "./env.js";
-import type { ProbeResult } from "./probe.js";
+import { probeResultOf, probeSightingFreshness, reachEdgeKey, type ProbeSighting, type ReachProbeResult } from "./probe.js";
 import type { TargetConfig } from "../model/workspace.js";
+import type { Freshness } from "../observed/observed.js";
 
 /**
  * Deployed view (GL-0305): what runs on a machine right now, joined from
@@ -13,6 +14,9 @@ import type { TargetConfig } from "../model/workspace.js";
  * Ops side panel, so all three print the same data. Reading it runs no
  * probe and no ssh.
  */
+
+const kernelWord = <T extends string>(o: Record<T, 0>): T => Object.keys(o)[0] as T;
+const SUCCEEDED = kernelWord({ succeeded: 0 });
 
 export type DeployedState = "deployed" | "drift" | "unknown" | "no_target" | "not_reachable";
 
@@ -31,6 +35,10 @@ export interface DeployedProbe {
   /** the version line the probe printed — or its last output line */
   version?: string;
   output?: string;
+  /** kernel freshness against the target's probe_every max age when one is declared */
+  freshness?: Freshness;
+  /** stale probe evidence stays visible but does not decide drift or deployed */
+  stale?: boolean;
 }
 
 export interface DeployedTarget {
@@ -100,21 +108,38 @@ export function deployedForMachine(
   machine: Pick<Machine, "id" | "apps">,
   targets: Record<string, TargetConfig>,
   jobs: readonly Job[],
-  probes: Record<string, ProbeResult>,
-  /** the runner machine id and the selected env — reach edges decide not_reachable (GL-0337) */
-  reach?: { runner?: string; env?: Env },
+  probes: Record<string, ProbeSighting>,
+  /** the runner machine id, the selected env and its observed reach evidence — reach decides not_reachable (GL-0337) */
+  reach?: {
+    runner?: string;
+    env?: Env;
+    probes?: Record<string, { result: ReachProbeResult; freshness?: Freshness }>;
+  },
+  opts: { now?: number } = {},
 ): DeployedApp[] {
+  const now = opts.now ?? Date.now();
   const notReachable = (t: string): string | undefined => {
     const to = targets[t].machine;
     if (!to || !reach?.runner || !reach.env || kebab(reach.runner) === to) return undefined;
-    return reach.env.reach.some((r) => r.from === kebab(reach.runner!) && r.to === to && r.expected !== false)
-      ? undefined
-      : reach.env.id;
+    const from = kebab(reach.runner);
+    const edge = reach.env.reach.find((r) => r.from === from && r.to === to);
+    if (!edge || edge.expected === false) return reach.env.id;
+    const evidence = reach.probes?.[
+      reachEdgeKey({ env: reach.env.id, from, to, via: edge.via })
+    ];
+    const live =
+      evidence !== undefined &&
+      (evidence.freshness === undefined || evidence.freshness === "fresh");
+    // only a fresh failed probe is negative evidence: not_expected and
+    // not_probed ran no command, so they prove nothing about the edge; a
+    // stale failure stays in history but cannot make the target unreachable now
+    if (live && evidence.result.status === "fail") return reach.env.id;
+    return undefined;
   };
   // the last succeeded job per target — jobs of every runner machine count
   const lastJob = new Map<string, Job>();
   for (const j of jobs) {
-    if (j.status !== "succeeded" || !j.target) continue;
+    if (j.status !== SUCCEEDED || !j.target) continue;
     const cur = lastJob.get(j.target);
     if (!cur || j.started.ts > cur.started.ts || (j.started.ts === cur.started.ts && j.id > cur.id)) {
       lastJob.set(j.target, j);
@@ -129,21 +154,38 @@ export function deployedForMachine(
       .sort();
     const list: DeployedTarget[] = appTargets.map((t) => {
       const j = lastJob.get(t);
-      const p = probes[t];
+      const sighting = probes[t];
+      const p = probeResultOf(sighting);
       const probeVersion = p ? (p.version ?? versionFromTail(p.output)) : undefined;
+      // probe freshness is kernel-derived: probe_every is the target node's
+      // duration field (the same value max_age_field resolves in the pack).
+      // No declared/readable duration means the manual probe evidence does
+      // not expire here; a stale one stays visible but cannot prove drift.
+      const probeFreshness = probeSightingFreshness(sighting, targets[t].probe_every, now);
+      const liveProbe = p !== undefined && (probeFreshness === undefined || probeFreshness === "fresh");
+      const compareProbeVersion = liveProbe ? probeVersion : undefined;
       return {
         target: t,
         job: j ? { id: j.id, version: j.version, finished: jobFinished(j), machine: j.machine } : undefined,
-        probe: p ? { ts: p.ts, ok: p.ok, version: probeVersion, output: p.output } : undefined,
+        probe: p
+          ? {
+              ts: p.ts,
+              ok: p.ok,
+              version: probeVersion,
+              output: p.output,
+              freshness: probeFreshness,
+              stale: probeFreshness === "stale" ? true : undefined,
+            }
+          : undefined,
         not_reachable: notReachable(t),
         drift:
           matchVersion(targets[t].version_match, j?.version) !== undefined &&
-          matchVersion(targets[t].version_match, probeVersion) !== undefined &&
-          matchVersion(targets[t].version_match, j?.version) !== matchVersion(targets[t].version_match, probeVersion),
+          matchVersion(targets[t].version_match, compareProbeVersion) !== undefined &&
+          matchVersion(targets[t].version_match, j?.version) !== matchVersion(targets[t].version_match, compareProbeVersion),
         version_unknown:
           targets[t].version_match !== undefined &&
           ((j?.version !== undefined && matchVersion(targets[t].version_match, j?.version) === undefined) ||
-            (probeVersion !== undefined && matchVersion(targets[t].version_match, probeVersion) === undefined)),
+            (compareProbeVersion !== undefined && matchVersion(targets[t].version_match, compareProbeVersion) === undefined)),
       };
     });
     return { name: app.name, env: app.env, port: app.port, targets: list, state: appState(list) };
@@ -155,7 +197,9 @@ function appState(list: DeployedTarget[]): DeployedState {
   const live = list.filter((t) => !t.not_reachable);
   if (!live.length) return "not_reachable";
   if (live.some((t) => t.drift)) return "drift";
-  if (!live.some((t) => t.job || t.probe)) return "unknown";
+  const liveProbe = (t: DeployedTarget) =>
+    t.probe !== undefined && (t.probe.freshness === undefined || t.probe.freshness === "fresh");
+  if (!live.some((t) => t.job || liveProbe(t))) return "unknown";
   if (live.some((t) => t.version_unknown)) return "unknown";
   return "deployed";
 }
