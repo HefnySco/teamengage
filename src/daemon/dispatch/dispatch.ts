@@ -78,6 +78,8 @@ export interface RunningDispatch {
   last_life_sign_age_ms?: number;
   /** TE-0473: no output/cpu/io activity past the dispatcher's stuck threshold */
   possibly_stuck?: boolean;
+  /** TE-0484: the run was started by `push --now` — one deliberate run over the cap */
+  now?: boolean;
 }
 
 export interface DispatchUpdate {
@@ -99,6 +101,10 @@ interface DispatchPersistedState {
   minted_ids?: string[];
   /** TE-0423: item → earliest re-pick ms after a swept claim release */
   retry_until?: Record<string, number>;
+  /** TE-0484: pushed --now items still waiting for their over-cap run */
+  push_now?: string[];
+  /** TE-0484: item ids whose live child is a --now run — the claim cap guard reads this */
+  now_runs?: string[];
 }
 
 interface ActiveChild extends RunningDispatch {
@@ -407,6 +413,8 @@ export class Dispatcher {
   private mintedIds = new Set<string>();
   /** TE-0423: item → earliest re-pick ms (this clock) — a swept claim's release sets it */
   private retryUntil = new Map<string, number>();
+  /** TE-0484: items pushed with --now that still wait for their over-cap run */
+  private pushNow = new Set<string>();
   /** dispatch.agents entries filtered as legacy te run commands (TE-0208) */
   private configWarnings: string[] = [];
   private pendingClaim?: string;
@@ -478,6 +486,9 @@ export class Dispatcher {
       for (const id of saved.minted_ids ?? []) {
         if (typeof id === "string") this.mintedIds.add(id);
       }
+      for (const id of saved.push_now ?? []) {
+        if (typeof id === "string") this.pushNow.add(id);
+      }
     }
     // TE-0208: a legacy te run command in dispatch.agents is filtered — never
     // silently. One event and a status warning name every dropped entry.
@@ -525,6 +536,10 @@ export class Dispatcher {
       item_failures: Object.fromEntries(this.itemFailures),
       minted_ids: [...this.mintedIds],
       retry_until: Object.fromEntries(this.retryUntil),
+      push_now: [...this.pushNow],
+      // the claim cap guard reads this — a --now run's own claim is the one
+      // deliberate overrun; every other dispatch claim still stops at the cap
+      now_runs: [...this.children.values()].filter((e) => e.now).map((e) => e.id),
     };
     try {
       writeFileAtomicSync(this.stateFile(), `${JSON.stringify(state, null, 2)}\n`);
@@ -587,6 +602,8 @@ export class Dispatcher {
     }
     this.children.clear();
     this.pendingClaim = undefined;
+    // TE-0484: drop the now_runs claim exemptions with the children they name
+    this.persist();
   }
 
   // ---- forced correction levers (TE-0209) — the human's hand on dispatch --
@@ -648,22 +665,34 @@ export class Dispatcher {
    * The flag lives on the item meta and clears on claim; a stale tried
    * marker at the current version would keep it down, so push lifts it.
    */
-  async pushItem(id: string): Promise<void> {
+  async pushItem(id: string, opts: { now?: boolean } = {}): Promise<void> {
     const ops = new WorkspaceOps(this.wsr, this.sessions, this.wsr.links, this.home);
     const it = ops.index.get(id);
     if (!it) throw new NotFoundError(`no item '${id}'`);
     this.triedVersions.delete(id);
+    // TE-0484: --now answers at once — run the same admission the next tick
+    // will and refuse with the reason instead of queueing a run that cannot start
+    if (opts.now) {
+      const refusal = this.nowPushRefusal(it.meta.id);
+      if (refusal) throw new ValidationError(`'${it.meta.id}' cannot start now — ${refusal}`);
+    }
     this.persist();
     await ops.store.perform(it.meta.id, it.meta.version, this.humanActor(), {
       type: "dispatch_push",
     });
-    this.emit("dispatch_push", { id });
+    if (opts.now) {
+      this.pushNow.add(it.meta.id);
+      this.persist();
+    }
+    this.emit("dispatch_push", { id: it.meta.id, ...(opts.now ? { now: true } : {}) });
   }
 
   async unpushItem(id: string): Promise<void> {
     const ops = new WorkspaceOps(this.wsr, this.sessions, this.wsr.links, this.home);
     const it = ops.index.get(id);
     if (!it) throw new NotFoundError(`no item '${id}'`);
+    // TE-0484: a pending --now dies with its push — it must never fire later
+    if (this.pushNow.delete(it.meta.id)) this.persist();
     await ops.store.perform(it.meta.id, it.meta.version, this.humanActor(), {
       type: "dispatch_unpush",
     });
@@ -1080,6 +1109,7 @@ export class Dispatcher {
         last_life_sign_age_ms: lastLifeAgeMs,
         possibly_stuck: lastLifeAgeMs >= this.lifeStuckAfterMs,
         ...(entry.conversation ? { conversation: entry.conversation } : {}),
+        ...(entry.now ? { now: true } : {}),
       };
     });
     const agentsReady = Boolean(resolved.coders.length || resolved.reviewers.length);
@@ -1122,6 +1152,7 @@ export class Dispatcher {
       warnings: this.configWarnings,
       matched,
       pushed: [...pushedIds],
+      push_now: [...this.pushNow],
       running,
       agents,
       agents_ready: agentsReady,
@@ -1380,6 +1411,144 @@ export class Dispatcher {
         this.persist();
       }
       this.startItem(pick, cmdSpec, startVersion, startAttempts);
+      if (pick.mode === "work") break;
+    }
+    // TE-0484: --now pushes start past the cap — each was a deliberate human
+    // act; every non-cap admission refusal still applies to them
+    this.startNowPushes(runCfg, state, items, ready, admission, resolved, ops, onlineIds);
+  }
+
+  /**
+   * TE-0484: the --now answer at push time — the same board, filter and
+   * admission the next tick computes, with the push flag forced on so the
+   * filter answer matches the state perform() is about to leave. Returns
+   * the refusal reason, or undefined when the item can start.
+   */
+  private nowPushRefusal(id: string): string | undefined {
+    const resolved = this.resolveCommands();
+    if (!resolved.coders.length && !resolved.reviewers.length) {
+      return "no dispatch commands are configured";
+    }
+    const ops = new WorkspaceOps(this.wsr, this.sessions, this.wsr.links, this.home);
+    const { items, ready, tried } = this.collectBoard(ops);
+    const pushed = items.map((entry) =>
+      entry.id === id ? { ...entry, dispatch_push: { at: this.clock.iso() } } : entry,
+    );
+    const runCfg = RunConfig.parse({
+      ...(resolved.coders[0] ? { coder: resolved.coders[0].command } : {}),
+      ...(resolved.reviewers[0] ? { reviewer: resolved.reviewers[0].command } : {}),
+      concurrency: Math.max(1, this.maxIssues),
+      fix_rounds: resolved.fixRounds,
+    });
+    const candidate = listDispatchCandidates(
+      runCfg,
+      { fixes: this.fixes, tried },
+      pushed,
+      ready,
+      this.wsr.store.machine,
+      undefined,
+      this.filter,
+      this.admissionCtx(resolved, ops),
+    ).find((c) => c.id === id);
+    if (!candidate) {
+      const entry = items.find((e) => e.id === id);
+      return entry?.claim
+        ? `'${id}' is claimed by ${entry.claim.holder}`
+        : `'${id}' has no dispatch pick in its current state`;
+    }
+    if (candidate.admission && !candidate.admission.ok) {
+      return candidate.admission.reasons.join("; ");
+    }
+    const cmdSpec = this.commandForActor(
+      candidate.mode === REVIEW_MODE ? resolved.reviewers : resolved.coders,
+      candidate.admission?.actor,
+    );
+    return cmdSpec ? undefined : "no configured command covers this pick";
+  }
+
+  /**
+   * TE-0484: start every pending --now push — past the cap, one run each.
+   * The candidate list is the tick's own, so mode, actor and every
+   * non-cap admission gate answer exactly as a normal pick would. A
+   * refusal drops the pending mark and lands on the event log; the item
+   * keeps its push flag for the ordinary queue.
+   */
+  private startNowPushes(
+    runCfg: RunConfig,
+    state: RunState,
+    items: RunItem[],
+    ready: string[],
+    admission: AdmissionContext,
+    resolved: ResolvedCommands,
+    ops: WorkspaceOps,
+    onlineIds: Set<string>,
+  ): void {
+    if (!this.pushNow.size) return;
+    const candidates = listDispatchCandidates(
+      runCfg,
+      { fixes: this.fixes, tried: state.tried },
+      items,
+      ready,
+      this.wsr.store.machine,
+      undefined,
+      this.filter,
+      admission,
+    );
+    const byId = new Map(candidates.map((c) => [c.id, c]));
+    for (const id of [...this.pushNow]) {
+      // a normal pick may have taken the item earlier in this same tick —
+      // the run starts either way, the over-cap mark is simply not needed
+      if (state.running.has(id) || onlineIds.has(id)) {
+        this.pushNow.delete(id);
+        this.persist();
+        continue;
+      }
+      const candidate = byId.get(id);
+      const drop = (reason: string) => {
+        this.pushNow.delete(id);
+        this.persist();
+        this.emit("dispatch_push_now", { id, started: false, reason });
+      };
+      if (!candidate) {
+        drop("no dispatch pick in its current state");
+        continue;
+      }
+      if (candidate.admission && !candidate.admission.ok) {
+        drop(candidate.admission.reasons.join("; "));
+        continue;
+      }
+      const pick: Pick = {
+        id: candidate.id,
+        mode: candidate.mode,
+        reasons: candidate.admission?.reasons,
+        actor: candidate.admission?.actor,
+      };
+      const cmdSpec = this.commandForActor(
+        pick.mode === REVIEW_MODE ? resolved.reviewers : resolved.coders,
+        pick.actor,
+      );
+      if (!cmdSpec) {
+        drop("no configured command covers this pick");
+        continue;
+      }
+      const atStart = ops.index.get(pick.id);
+      const startVersion = atStart?.meta.version ?? 0;
+      const startAttempts = atStart?.meta.attempts ?? 0;
+      onlineIds.add(pick.id);
+      state.running.set(pick.id, pick.mode);
+      if (pick.mode === "work") {
+        this.pendingClaim = pick.id;
+        state.pendingClaim = pick.id;
+      }
+      if (pick.mode === "fix") {
+        this.fixes.set(pick.id, (this.fixes.get(pick.id) ?? 0) + 1);
+      }
+      this.pushNow.delete(pick.id);
+      // startItem registers the child with now=true; the persist after it
+      // writes both the spent push_now mark and the now_runs claim exemption
+      this.startItem(pick, cmdSpec, startVersion, startAttempts, true);
+      this.persist();
+      this.emit("dispatch_push_now", { id: pick.id, started: true, mode: pick.mode });
       if (pick.mode === "work") break;
     }
   }
@@ -1786,6 +1955,10 @@ export class Dispatcher {
       .filter((p) => p.item !== undefined && !markedByItem.get(p.item)!.has(p.ppid))
       .sort((a, b) => a.pid - b.pid);
     const rootPids = new Set(roots.map((p) => p.pid));
+    // TE-0484: snapshot the persisted --now marks before the loop — the
+    // per-item persist() below rewrites now_runs from the children map and
+    // would erase the marks of orphans not yet reattached
+    const nowRuns = new Set(this.loadState()?.now_runs ?? []);
     for (const p of procs) {
       if (!p.item) report.skipped.push({ pid: p.pid, reason: "no_marker" });
       else if (!rootPids.has(p.pid))
@@ -1834,6 +2007,9 @@ export class Dispatcher {
       // A reviewer gets the "<agent>-review" name and does not adopt.
       const baseAgent = it.claim ? it.claim.holder.split("@")[0].split("#")[0] : "discovered";
       const agent = isReview ? `${baseAgent}-review` : baseAgent;
+      // TE-0484: a --now run keeps its over-cap mark across a daemon restart —
+      // the persisted now_runs still names it, so its claim stays exempt
+      const wasNowRun = nowRuns.has(item);
       const { session, resume } = await ops.hello(
         agent,
         p.pid,
@@ -1860,6 +2036,7 @@ export class Dispatcher {
         log: this.latestLogPath(item),
         // TE-0289: the whole argv — a `bash -c` wrapper still names its agent
         command: cmdline?.split("\0").filter(Boolean).join(" "),
+        ...(wasNowRun ? { now: true } : {}),
       });
       this.emit("dispatch_discover", {
         id: item,
@@ -1893,6 +2070,7 @@ export class Dispatcher {
     cmdSpec: { command: string; source: "dispatch" | "run" },
     startVersion: number,
     startAttempts: number,
+    now = false,
   ): void {
     const role: "coder" | "reviewer" = pick.mode === REVIEW_MODE ? "reviewer" : "coder";
     const startedAt = this.clock.iso();
@@ -1903,6 +2081,7 @@ export class Dispatcher {
       pid: 0,
       started_at: startedAt,
       run: this.runTag,
+      ...(now ? { now: true } : {}),
     };
     this.children.set(pick.id, activeEntry);
 

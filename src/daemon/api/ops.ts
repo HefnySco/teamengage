@@ -641,6 +641,30 @@ export function effectiveDispatchMaxIssues(
   return configured;
 }
 
+/**
+ * TE-0484: item ids whose live dispatch child was started by `push --now`,
+ * read from the same persisted dispatch state the cap resolves through.
+ * Their claim is the one deliberate run over the cap; every other
+ * dispatch-minted claim still stops at it. Absent or corrupt state
+ * exempts nothing.
+ */
+export function dispatchNowRunItems(home: string | undefined, workspace: string): Set<string> {
+  const ids = new Set<string>();
+  if (!home) return ids;
+  try {
+    const parsed: unknown = JSON.parse(
+      readFileSync(join(home, "dispatch", `${workspace}.json`), "utf8"),
+    );
+    const saved = (parsed as { now_runs?: unknown }).now_runs;
+    if (Array.isArray(saved)) {
+      for (const id of saved) if (typeof id === "string") ids.add(id);
+    }
+  } catch {
+    // absent or corrupt state exempts nothing — same as the cap fallback
+  }
+  return ids;
+}
+
 export class WorkspaceOps {
   /** the process clock — sweeps, gates and record stamps read it (TE-0310); defaults to the store's */
   private clock: Clock;
@@ -3167,7 +3191,7 @@ export class WorkspaceOps {
       {
         depsDone: this.depsDone(it),
         guard: async () => {
-          this.dispatchCapGuard(session);
+          this.dispatchCapGuard(session, id);
           this.assertAdmission(this.item(id), session);
           overlapCheck();
           await this.touchHoldGuard(it);
@@ -3229,7 +3253,7 @@ export class WorkspaceOps {
    * human claims are never refused — an existing overrun only pauses
    * dispatch starts. Runs inside the store's serialized guard.
    */
-  private dispatchCapGuard(session: Session): void {
+  private dispatchCapGuard(session: Session, itemId: string): void {
     if (!this.sessions.isDispatchMinted(session.id)) return;
     const max = effectiveDispatchMaxIssues(
       this.wsr.ws.config.dispatch,
@@ -3238,6 +3262,9 @@ export class WorkspaceOps {
     );
     const live = this.liveInProgressClaims().length;
     if (live >= max) {
+      // TE-0484: the claim of a --now run is the one deliberate overrun —
+      // it is admitted; every other dispatch claim is still refused here
+      if (dispatchNowRunItems(this.home, this.wsr.ws.name).has(itemId)) return;
       throw new ClaimRefusedError(
         `dispatch cap: ${live} live in-progress claim(s) on ${this.wsr.store.machine} meets max_issues ${max} — a dispatch session may not claim past the cap`,
       ).withNext("bye — the cap frees when a claim does");
