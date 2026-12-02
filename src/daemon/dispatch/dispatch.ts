@@ -49,6 +49,7 @@ import {
   type RunState,
 } from "../../core/dispatch/selector.js";
 import type { Actor } from "../../core/model/actor.js";
+import { EventLog } from "../../core/events/log.js";
 import {
   AWAIT_STATUS,
   DRAFT_STATUS,
@@ -108,6 +109,7 @@ interface ActiveChild extends RunningDispatch {
   conversationTries?: number;
   /** TE-0219: item meta.attempts when an orphan was reattached — the reap baseline */
   baselineAttempts?: number;
+  heldAtStart?: boolean;
   /** TE-0383: the run tag this tree was spawned under — the stop sweep kills by it */
   run?: string;
 }
@@ -763,6 +765,24 @@ export class Dispatcher {
     return parseDuration(this.wsr.ws.config.live_claim_window);
   }
 
+  private async runEverHeldItem(entry: ActiveChild): Promise<boolean> {
+    if (entry.heldAtStart || entry.mode === "resume" || !entry.sessionId) return true;
+    try {
+      const log = new EventLog(
+        join(this.wsr.ws.plansDir, "events"),
+        this.wsr.store.machine,
+        this.clock,
+      );
+      const { events } = await log.read();
+      return events.some((event) => {
+        if (event.item !== entry.id || event.action !== "claim") return false;
+        return (event.session ?? event.actor) === entry.sessionId;
+      });
+    } catch {
+      return true;
+    }
+  }
+
   /**
    * TE-0219: a rediscovered orphan has no ChildProcess handle — the pid
    * probe is its exit. Reaped like a normal exit: the token's session is
@@ -782,30 +802,32 @@ export class Dispatcher {
           ? this.closeRemoteSession(this.baseUrl, entry.token)
           : Promise.resolve();
       void cleanup.finally(() => {
-        try {
-          const current = new WorkspaceOps(
-            this.wsr,
-            this.sessions,
-            this.wsr.links,
-            this.home,
-          ).index.get(entry.id);
-          if (
-            entry.mode !== REVIEW_MODE &&
-            // TE-0289: a re-discovered mail child keeps TE_MODE=mail — its
-            // exit is one-shot delivery, never a failed run
-            entry.mode !== "mail" &&
-            current &&
-            (current.meta.attempts ?? 0) <= baseline &&
-            (current.meta.status === READY_STATUS || current.meta.status === PROGRESS_STATUS)
-          ) {
-            this.triedVersions.set(entry.id, current.meta.version);
-            this.recordItemFailure(entry.id, "discovered agent exited with no submission");
-          } else {
-            this.itemFailures.delete(entry.id);
+        void (async () => {
+          try {
+            const current = new WorkspaceOps(
+              this.wsr,
+              this.sessions,
+              this.wsr.links,
+              this.home,
+            ).index.get(entry.id);
+            const unsubmitted =
+              entry.mode !== REVIEW_MODE &&
+              // TE-0289: a re-discovered mail child keeps TE_MODE=mail — its
+              // exit is one-shot delivery, never a failed run
+              entry.mode !== "mail" &&
+              current &&
+              (current.meta.attempts ?? 0) <= baseline &&
+              (current.meta.status === READY_STATUS || current.meta.status === PROGRESS_STATUS);
+            if (unsubmitted && (await this.runEverHeldItem(entry))) {
+              this.triedVersions.set(entry.id, current.meta.version);
+              this.recordItemFailure(entry.id, "discovered agent exited with no submission");
+            } else if (!unsubmitted) {
+              this.itemFailures.delete(entry.id);
+            }
+          } finally {
+            this.persist();
           }
-        } finally {
-          this.persist();
-        }
+        })();
       });
       this.emit("dispatch_reaped", { id: entry.id, pid: entry.pid });
     }
@@ -1627,6 +1649,7 @@ export class Dispatcher {
         sessionId: session.id,
         run: p.run,
         baselineAttempts: it.meta.attempts ?? 0,
+        heldAtStart: resume.length > 0,
         log: this.latestLogPath(item),
         // TE-0289: the whole argv — a `bash -c` wrapper still names its agent
         command: cmdline?.split("\0").filter(Boolean).join(" "),
@@ -1699,6 +1722,7 @@ export class Dispatcher {
         }
         activeEntry.token = opened.token;
         activeEntry.sessionId = opened.sessionId;
+        activeEntry.heldAtStart = opened.resume.includes(pick.id);
         this.spawnChildProcess(pick, role, cmdSpec, startAttempts, activeEntry, opened.token);
       })
       .catch((err: Error) => {
@@ -1793,56 +1817,58 @@ export class Dispatcher {
       const cleanup =
         token && this.baseUrl ? this.closeRemoteSession(this.baseUrl, token) : Promise.resolve();
       void cleanup.finally(() => {
-        try {
-          if (errOrCode instanceof Error) {
-            this.recordFailure(role, pick.id, errOrCode.message);
-            this.recordItemFailure(pick.id, errOrCode.message);
-            return;
-          }
-          const exitOps = new WorkspaceOps(this.wsr, this.sessions, this.wsr.links, this.home);
-          const current = exitOps.index.get(pick.id);
-          // TE-0467: a run that never held the item proves nothing about it —
-          // a takeover whose start was refused because another live session
-          // holds the claim (a revived holder, a takeover winner) exits
-          // unsubmitted through no fault of the item. Neither the clean-exit
-          // nor the nonzero-exit path may feed the per-item breaker then.
-          const heldByLiveOther =
-            current?.claim != null &&
-            current.claim.holder !== activeEntry.sessionId &&
-            !exitOps.claimDead(current.claim);
-          if (errOrCode === 0) {
-            this.failures.set(role, 0);
-            // TE-0245: the outcome decides, not the version — a run that
-            // claimed, wrote logs and released bumps the version yet ends
-            // ready with no submission, and counts as a failed run. A
-            // handoff also ends ready but grew meta.attempts, which already
-            // counts toward tier escalation.
-            const endedInHandoff = (current?.meta.attempts ?? 0) > startAttempts;
-            if (heldByLiveOther) {
-              // TE-0467: leave the breaker untouched — not a failed run, and
-              // not a healthy outcome that resets it either
-            } else if (
-              pick.mode !== REVIEW_MODE &&
-              // TE-0289: a mail child is one-shot delivery — its clean exit
-              // is the message answered, not a run that ended unsubmitted
-              pick.mode !== "mail" &&
-              current &&
-              !endedInHandoff &&
-              (current.meta.status === READY_STATUS || current.meta.status === PROGRESS_STATUS)
-            ) {
-              this.triedVersions.set(pick.id, current.meta.version);
-              // TE-0208: a clean exit with no submission counts as a failed run
-              this.recordItemFailure(pick.id, "finished with no submission");
-            } else {
-              this.itemFailures.delete(pick.id);
+        void (async () => {
+          try {
+            if (errOrCode instanceof Error) {
+              this.recordFailure(role, pick.id, errOrCode.message);
+              this.recordItemFailure(pick.id, errOrCode.message);
+              return;
             }
-          } else {
-            this.recordFailure(role, pick.id, `exit ${errOrCode}`);
-            if (!heldByLiveOther) this.recordItemFailure(pick.id, `exit ${errOrCode}`);
+            const exitOps = new WorkspaceOps(this.wsr, this.sessions, this.wsr.links, this.home);
+            const current = exitOps.index.get(pick.id);
+            // TE-0467: a run that never held the item proves nothing about it —
+            // a takeover whose start was refused because another live session
+            // holds the claim (a revived holder, a takeover winner) exits
+            // unsubmitted through no fault of the item. Neither the clean-exit
+            // nor the nonzero-exit path may feed the per-item breaker then.
+            const heldByLiveOther =
+              current?.claim != null &&
+              current.claim.holder !== activeEntry.sessionId &&
+              !exitOps.claimDead(current.claim);
+            if (errOrCode === 0) {
+              this.failures.set(role, 0);
+              // TE-0245: the outcome decides, not the version — a run that
+              // claimed, wrote logs and released bumps the version yet ends
+              // ready with no submission, and counts as a failed run. A
+              // handoff also ends ready but grew meta.attempts, which already
+              // counts toward tier escalation.
+              const endedInHandoff = (current?.meta.attempts ?? 0) > startAttempts;
+              const unsubmitted =
+                pick.mode !== REVIEW_MODE &&
+                // TE-0289: a mail child is one-shot delivery — its clean exit
+                // is the message answered, not a run that ended unsubmitted
+                pick.mode !== "mail" &&
+                current &&
+                !endedInHandoff &&
+                (current.meta.status === READY_STATUS || current.meta.status === PROGRESS_STATUS);
+              if (heldByLiveOther) {
+                // TE-0467: leave the breaker untouched — not a failed run, and
+                // not a healthy outcome that resets it either
+              } else if (unsubmitted && (await this.runEverHeldItem(activeEntry))) {
+                this.triedVersions.set(pick.id, current.meta.version);
+                // TE-0208: a clean exit with no submission counts as a failed run
+                this.recordItemFailure(pick.id, "finished with no submission");
+              } else if (!unsubmitted) {
+                this.itemFailures.delete(pick.id);
+              }
+            } else {
+              this.recordFailure(role, pick.id, `exit ${errOrCode}`);
+              if (!heldByLiveOther) this.recordItemFailure(pick.id, `exit ${errOrCode}`);
+            }
+          } finally {
+            this.persist();
           }
-        } finally {
-          this.persist();
-        }
+        })();
       });
     };
 
