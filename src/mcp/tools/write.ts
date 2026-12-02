@@ -36,7 +36,6 @@ import {
   REVIEW_STATUS,
   DONE_STATUS,
   HOLD_STATUS,
-  IDEA_TYPE,
   DISCUSSION_TYPE,
   CONTAINER_TYPE,
   DEPENDS_FIELD,
@@ -574,8 +573,8 @@ export function registerWriteTools(
     "digest",
     {
       description:
-        "Store the finished item's five-line compressed memory — outcome, decisions, files, traps, proof. " +
-        "Only a done item; the writer model must differ from the submitter's. A second digest supersedes the first. No claim.",
+        "Write a done item's memory (five fields). Writer model differs from the submitter; " +
+        "a rewrite supersedes. No claim.",
       inputSchema: {
         id: z.string(),
         outcome: z.string(),
@@ -892,11 +891,9 @@ export function registerWriteTools(
     "submit",
     {
       description:
-        `${values.actions["submit"] ?? "submit"} work to the human with evidence → ${REVIEW_STATUS}. summary = a short plain line. ` +
-        "finding_states answers each review finding — an unanswered `must` refuses. " +
-        "extra_touches (+reason) = ≤2 outside Touches. lesson {text, domain?} answers " +
-        `'${LESSON_QUESTION}' — required on a retried task ('none' is legal). ` +
-        "lessons_used = ['#dom:n'] or texts — moves the confirm date.",
+        `${values.actions["submit"] ?? "submit"} work with evidence → ${REVIEW_STATUS}. summary = one plain line; ` +
+        "finding_states answers findings; extra_touches(+reason) = ≤2 outside Touches; " +
+        "lesson answers a retried task's harvest question; lessons_used = ['#dom:n'] or texts.",
       inputSchema: {
         id: z.string(),
         commits: z.array(z.string()).optional(),
@@ -951,10 +948,9 @@ export function registerWriteTools(
     {
       description:
         `${values.actions[REVIEW_ACTION] ?? REVIEW_ACTION} another session's submission — never your own. ` +
-        "verdict ok|issues + summary (STE). findings = {text, where?, must|should}; `must` " +
-        "blocks resubmit. issues|needs_human needs ask_human {problem, recommendation, " +
-        `options}; issues answers '${LESSON_QUESTION}' via lesson {text, domain?} ('none' ` +
-        "is legal). answers: [{source,answer}] per inherited review_question.",
+        "verdict ok|issues + STE summary; findings = {text, where?, must|should}. " +
+        "issues|needs_human needs ask_human; issues may carry lesson; " +
+        "answers = [{source,answer}] per inherited review_question.",
       inputSchema: {
         id: z.string(),
         verdict: z.enum(["ok", "issues"]),
@@ -1158,10 +1154,9 @@ export function registerWriteTools(
     "edit",
     {
       description:
-        `Rewrite a ${DRAFT_STATUS.toUpperCase()} — planner tiers + reason; stays a ${DRAFT_STATUS}. Fields: title, summary, ` +
-        `acceptance (replaces), add_acceptance (appends — touches only), touches, ${DEPENDS_FIELD}, ` +
-        `${PARENT_FIELD}/${FEATURE_FIELD}/tier/domains/sections (clear: "" or "any"), ${RELATES_FIELD}, ${FOUND_BY_FIELD}, ` +
-        `targets, checks ([] clears). Not a ${DRAFT_STATUS} → ask first.`,
+        `Rewrite a ${DRAFT_STATUS.toUpperCase()} — planner tiers + reason. Fields: title, summary, acceptance, touches, ` +
+        `${DEPENDS_FIELD}, ${PARENT_FIELD}/${FEATURE_FIELD}/tier/domains/sections, ${RELATES_FIELD}, ${FOUND_BY_FIELD}, targets, ` +
+        `checks ([] clears). add_acceptance goes with touches only. Not a ${DRAFT_STATUS} → ask first.`,
       inputSchema: {
         id: z.string(),
         reason: z.string(),
@@ -1245,10 +1240,9 @@ export function registerWriteTools(
     "propose",
     {
       description:
-        `Create ${DRAFT_STATUS} items for the human to approve — one per file (TASK-NN-<slug>.md; ${CONTAINER_TYPE}s ` +
-        `PHASE-*, ${IDEA_TYPE}s IDEA-*). ≥1 domain each; fixes get #bug. ${DEPENDS_FIELD}/${PARENT_FIELD}/${RELATES_FIELD} may ` +
-        `use #N (0-based earlier item). Same-title open item refused — name ${RELATES_FIELD} to create ` +
-        `anyway. tier = least capable model; targets locks; ${FEATURE_FIELD} = the ${CONTAINER_TYPE}'s ${FEATURE_FIELD}.`,
+        `Create ${DRAFT_STATUS} items for the human to approve. ≥1 domain each; fixes get #bug. ` +
+        `${DEPENDS_FIELD}/${PARENT_FIELD}/${RELATES_FIELD} may use #N for an earlier item. ` +
+        `tier = least capable model; targets locks; ${FEATURE_FIELD} belongs to ${CONTAINER_TYPE}s.`,
       inputSchema: {
         items: z.array(
           z.object({
