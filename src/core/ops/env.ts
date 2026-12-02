@@ -1,11 +1,13 @@
 import { execFileSync } from "node:child_process";
 import { hostname } from "node:os";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import YAML from "yaml";
 import type { Finding } from "../validate/validate.js";
-import { kebab, splitFrontmatter } from "./machine.js";
+import { documentBody, kebab, machineDocumentType, workspacePack } from "./machine.js";
+import { scanDocumentFiles } from "../files/documents.js";
+import { validationRuleFindings, type ValidationNode } from "../validate/rules.js";
 import { runnerMachine } from "./runner.js";
 
 /**
@@ -16,8 +18,13 @@ import { runnerMachine } from "./runner.js";
  * claim — they are documents, like task files.
  */
 
-export const REACH_VIA = ["ssh", "https", "git", "usb"] as const;
-export type ReachVia = (typeof REACH_VIA)[number];
+const envDocumentType = (pack: ReturnType<typeof workspacePack>) => {
+  const type = pack.types.find((t) => t.files?.endsWith(".env.md"));
+  if (!type) throw new Error("ops pack declares no env document type");
+  return type;
+};
+
+export type ReachVia = string;
 
 export const EnvMachine = z.object({
   id: z.string().min(1).transform(kebab),
@@ -28,7 +35,7 @@ export const EnvMachine = z.object({
 export const EnvReach = z.object({
   from: z.string().min(1).transform(kebab),
   to: z.string().min(1).transform(kebab),
-  via: z.string().min(1), // checked against REACH_VIA as a finding
+  via: z.string().min(1), // checked against the pack-declared member_in rule as a finding
   /** false = the edge is not expected in this env — the probe answers not_expected and runs nothing */
   expected: z.boolean().optional(),
   note: z.string().optional(),
@@ -48,6 +55,8 @@ export type Env = z.infer<typeof Env>;
 export interface LoadedEnv {
   /** workspace-relative path, e.g. envs/home.env.md */
   file: string;
+  /** the pack the document seam used — validation stays on the same pack */
+  pack?: ReturnType<typeof workspacePack>;
   env?: Env;
   body?: string;
   error?: string;
@@ -55,21 +64,25 @@ export interface LoadedEnv {
 
 /** Load every `<root>/envs/*.env.md`. Missing dir means no envs. */
 export function loadEnvs(root: string): LoadedEnv[] {
-  const dir = join(root, "envs");
-  if (!existsSync(dir)) return [];
+  const pack = workspacePack(root, "ops");
+  const type = envDocumentType(pack);
   const out: LoadedEnv[] = [];
-  for (const name of readdirSync(dir).filter((n) => n.endsWith(".env.md")).sort()) {
-    const rel = `envs/${name}`;
+  for (const scanned of scanDocumentFiles(root, pack, type)) {
+    const rel = scanned.file;
     try {
-      const { fm, body } = splitFrontmatter(readFileSync(join(dir, name), "utf8"), rel);
-      if (fm && typeof fm === "object" && (fm as Record<string, unknown>).id === undefined) {
-        (fm as Record<string, unknown>).id = name.replace(/\.env\.md$/, "");
-      }
-      const parsed = Env.safeParse(fm);
-      if (parsed.success) out.push({ file: rel, env: parsed.data, body });
-      else out.push({ file: rel, error: parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ") });
+      if (!scanned.node) throw new Error(scanned.error ?? "document does not parse");
+      const raw = { ...scanned.node.source };
+      if (raw.id === undefined) raw.id = scanned.fileId;
+      const parsed = Env.safeParse(raw);
+      if (parsed.success)
+        out.push({ file: rel, pack, env: parsed.data, body: documentBody(scanned.node) });
+      else
+        out.push({
+          file: rel,
+          error: parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "),
+        });
     } catch (e) {
-      out.push({ file: rel, error: (e as Error).message.split("\n")[0] });
+      out.push({ file: rel, pack, error: (e as Error).message.split("\n")[0] });
     }
   }
   return out;
@@ -78,33 +91,52 @@ export function loadEnvs(root: string): LoadedEnv[] {
 /**
  * The semantic checks `te validate` runs on every env file (GL-0286):
  * load errors, duplicate ids, an unknown machine id in machines or
- * reach, a via outside the list.
+ * reach, a via outside the list. The checks are the ops pack's declared
+ * validation rules over the kernel document data.
  */
 export function envFindings(loaded: LoadedEnv[], machineIds: ReadonlySet<string>): Finding[] {
-  const out: Finding[] = [];
-  const f = (file: string, message: string) => out.push({ severity: "error", kind: "ops_env", path: file, message });
-  const seen = new Map<string, string>();
-  for (const l of loaded) {
-    if (!l.env) {
-      f(l.file, `env ${l.file} does not parse: ${l.error}`);
-      continue;
-    }
-    const e = l.env;
-    const dup = seen.get(e.id);
-    if (dup) f(l.file, `env id '${e.id}' is also declared in ${dup}`);
-    seen.set(e.id, l.file);
-    for (const m of e.machines) {
-      if (!machineIds.has(m.id)) f(l.file, `env ${e.id} names unknown machine id '${m.id}'`);
-    }
-    for (const r of e.reach) {
-      if (!machineIds.has(r.from)) f(l.file, `env ${e.id}: reach from unknown machine '${r.from}'`);
-      if (!machineIds.has(r.to)) f(l.file, `env ${e.id}: reach to unknown machine '${r.to}'`);
-      if (!(REACH_VIA as readonly string[]).includes(r.via)) {
-        f(l.file, `env ${e.id}: reach via '${r.via}' is not in ${REACH_VIA.join("|")}`);
-      }
-    }
-  }
-  return out;
+  const pack = loaded.find((l) => l.pack)?.pack ?? workspacePack(undefined, "ops");
+  const envType = envDocumentType(pack);
+  const machineType = machineDocumentType(pack);
+  const nodes: ValidationNode[] = [
+    ...[...machineIds].map((id) => ({
+      id,
+      type: machineType.id,
+      pack: pack.name,
+      path: `machines/${id}.machine.md`,
+      fields: { id },
+    })),
+    ...loaded.flatMap((l) =>
+      l.env
+        ? [
+            {
+              id: l.env.id,
+              type: envType.id,
+              pack: pack.name,
+              path: l.file,
+              fields: l.env as unknown as Record<string, unknown>,
+            },
+          ]
+        : [],
+    ),
+  ];
+  return [
+    ...loaded.flatMap((l) =>
+      l.env
+        ? []
+        : [
+            {
+              severity: "error" as const,
+              kind: "ops_env" as const,
+              path: l.file,
+              message: `env ${l.file} does not parse: ${l.error}`,
+            },
+          ],
+    ),
+    ...validationRuleFindings([pack], nodes).filter((finding) =>
+      loaded.some((l) => l.env?.id === finding.item),
+    ),
+  ];
 }
 
 /**
@@ -116,7 +148,11 @@ export function envFindings(loaded: LoadedEnv[], machineIds: ReadonlySet<string>
  */
 export function wifiName(): string {
   try {
-    return execFileSync("iwgetid", ["-r"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true }).trim();
+    return execFileSync("iwgetid", ["-r"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      windowsHide: true,
+    }).trim();
   } catch {
     /* no iwgetid or not on wifi */
   }
@@ -126,14 +162,21 @@ export function wifiName(): string {
       stdio: ["ignore", "pipe", "ignore"],
       windowsHide: true,
     });
-    return out.split("\n").find((l) => l.startsWith("yes:"))?.slice(4) ?? "";
+    return (
+      out
+        .split("\n")
+        .find((l) => l.startsWith("yes:"))
+        ?.slice(4) ?? ""
+    );
   } catch {
     return "";
   }
 }
 
 /** The `env:` pinned in the runner machine's .machine.local — raw read; the Machine schema strips it. */
-export function runnerLocalFile(root: string): { file: string; data: Record<string, unknown> } | undefined {
+export function runnerLocalFile(
+  root: string,
+): { file: string; data: Record<string, unknown> } | undefined {
   const m = runnerMachine(root, hostname());
   if (!m) return undefined;
   const file = join(root, "machines", `${m.id}.machine.local`);
@@ -150,7 +193,10 @@ export function currentEnv(
 ): { env?: Env; how: "manual" | "wifi" | "none" } {
   const pinned = runnerLocalFile(root)?.data.env;
   if (typeof pinned === "string") {
-    return { env: envs.flatMap((l) => (l.env ? [l.env] : [])).find((e) => e.id === pinned), how: "manual" };
+    return {
+      env: envs.flatMap((l) => (l.env ? [l.env] : [])).find((e) => e.id === pinned),
+      how: "manual",
+    };
   }
   if (wifi) {
     const hit = envs.flatMap((l) => (l.env ? [l.env] : [])).find((e) => e.network.includes(wifi));
@@ -166,7 +212,11 @@ export function currentEnv(
  * Only expected edges count: an expected:false edge documents a link
  * that is down in this env.
  */
-export function reachableFrom(env: Env | undefined, from: string | undefined, to: string | undefined): boolean {
+export function reachableFrom(
+  env: Env | undefined,
+  from: string | undefined,
+  to: string | undefined,
+): boolean {
   if (!to || !from || kebab(from) === to) return true;
   if (!env) return true;
   return env.reach.some((r) => r.from === kebab(from) && r.to === to && r.expected !== false);

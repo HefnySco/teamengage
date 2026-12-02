@@ -158,7 +158,10 @@ export function conditionHolds(spec: FieldConditionSpec, node: object): boolean 
  * set (it keeps all pack fields), `required` the subset a node of the
  * type must carry.
  */
-export function typeFieldSpec(pack: Pack, typeId: string): { fields?: Set<string>; required: Set<string> } {
+export function typeFieldSpec(
+  pack: Pack,
+  typeId: string,
+): { fields?: Set<string>; required: Set<string> } {
   const t = typeSpec(pack, typeId);
   return {
     fields: t?.fields === undefined ? undefined : new Set(t.fields),
@@ -188,13 +191,19 @@ export function initialStatusOf(pack: Pack, typeId: string): string {
 export function phaseStatus(pack: Pack, phase: string): string {
   const hits = pack.statuses.filter((s) => s.phase === phase && !s.flag);
   if (hits.length !== 1) {
-    throw new PackError(`phase '${phase}' holds ${hits.length} unflagged statuses — exactly one expected`);
+    throw new PackError(
+      `phase '${phase}' holds ${hits.length} unflagged statuses — exactly one expected`,
+    );
   }
   return hits[0].id;
 }
 
 /** Expand a `from` spec to the concrete status set it names. */
-export function expandFrom(from: PackFrom, statusIds: string[], terminal: Set<string>): Set<string> {
+export function expandFrom(
+  from: PackFrom,
+  statusIds: string[],
+  terminal: Set<string>,
+): Set<string> {
   if (from === "any") return new Set(statusIds);
   if (from === "non_terminal") return new Set(statusIds.filter((s) => !terminal.has(s)));
   if (from === "terminal") return new Set(terminal);
@@ -270,7 +279,10 @@ export function validatePack(raw: unknown, path: string): Pack {
       fail(path, `status '${s.id}' sits on unknown phase '${s.phase}' — declare it under phases:`);
     }
     if (s.phase === "closed" && !s.closed_as) {
-      fail(path, `status '${s.id}' is on the closed phase — it needs closed_as (dropped|archived|deleted)`);
+      fail(
+        path,
+        `status '${s.id}' is on the closed phase — it needs closed_as (dropped|archived|deleted)`,
+      );
     }
   }
   const terminal = new Set(pack.statuses.filter((s) => s.terminal).map((s) => s.id));
@@ -299,8 +311,7 @@ export function validatePack(raw: unknown, path: string): Pack {
       const stringCarrying =
         f.kind === "string" ||
         f.kind === "ref" ||
-        (f.kind === "array" &&
-          (f.items === "string" || f.items === "ref" || f.items === "object"));
+        (f.kind === "array" && (f.items === "string" || f.items === "ref" || f.items === "object"));
       if (!stringCarrying) {
         fail(
           path,
@@ -329,7 +340,10 @@ export function validatePack(raw: unknown, path: string): Pack {
         );
       }
       if (r.match !== undefined && !objectList) {
-        fail(path, `relation '${r.id}' has match but field '${r.field}' is not an object list (kind: array, items: object expected)`);
+        fail(
+          path,
+          `relation '${r.id}' has match but field '${r.field}' is not an object list (kind: array, items: object expected)`,
+        );
       }
     }
     if (r.ordered && f.kind !== "array") {
@@ -342,7 +356,10 @@ export function validatePack(raw: unknown, path: string): Pack {
       const q = parseToType(ty);
       if (q.pack !== undefined) {
         if (q.pack === "" || q.type === "" || q.type.includes(":")) {
-          fail(path, `relation '${r.id}' targets malformed type '${ty}' — expected 'type' or 'pack:type'`);
+          fail(
+            path,
+            `relation '${r.id}' targets malformed type '${ty}' — expected 'type' or 'pack:type'`,
+          );
         }
         continue;
       }
@@ -366,7 +383,10 @@ export function validatePack(raw: unknown, path: string): Pack {
       const q = parseToType(r.exempts);
       if (q.pack !== undefined) {
         if (q.pack === "" || q.type === "" || q.type.includes(":")) {
-          fail(path, `relation '${r.id}' exempts malformed relation '${r.exempts}' — expected 'id' or 'pack:id'`);
+          fail(
+            path,
+            `relation '${r.id}' exempts malformed relation '${r.exempts}' — expected 'id' or 'pack:id'`,
+          );
         }
       } else {
         const target = (pack.relations ?? []).find((x) => x.id === q.type);
@@ -388,14 +408,23 @@ export function validatePack(raw: unknown, path: string): Pack {
       const q = parseToType(r.writes.from_inherits);
       if (q.pack !== undefined) {
         if (q.pack === "" || q.type === "" || q.type.includes(":")) {
-          fail(path, `relation '${r.id}' writes from malformed relation '${r.writes.from_inherits}' — expected 'id' or 'pack:id'`);
+          fail(
+            path,
+            `relation '${r.id}' writes from malformed relation '${r.writes.from_inherits}' — expected 'id' or 'pack:id'`,
+          );
         }
       } else {
         const target = (pack.relations ?? []).find((x) => x.id === q.type);
         if (!target) {
-          fail(path, `relation '${r.id}' writes from '${r.writes.from_inherits}' — no such relation`);
+          fail(
+            path,
+            `relation '${r.id}' writes from '${r.writes.from_inherits}' — no such relation`,
+          );
         } else if (target.inherits === undefined) {
-          fail(path, `relation '${r.id}' writes from '${r.writes.from_inherits}' which declares no inherits`);
+          fail(
+            path,
+            `relation '${r.id}' writes from '${r.writes.from_inherits}' which declares no inherits`,
+          );
         }
       }
     }
@@ -403,18 +432,27 @@ export function validatePack(raw: unknown, path: string): Pack {
     // target at edge write; instance_of binds the edge to one pinned field
     for (const [iname, ispec] of Object.entries(r.instance_fields ?? {})) {
       if (ispec.pin !== undefined && !pack.fields[ispec.pin]) {
-        fail(path, `relation '${r.id}' instance field '${iname}' pins undeclared field '${ispec.pin}'`);
+        fail(
+          path,
+          `relation '${r.id}' instance field '${iname}' pins undeclared field '${ispec.pin}'`,
+        );
       }
       // TE-0326 / K-a: a pinned value is fixed at edge write; an observed
       // one is rewritten by sightings — one field never carries both
       if (ispec.pin !== undefined && ispec.observed !== undefined) {
-        fail(path, `relation '${r.id}' instance field '${iname}' declares both pin and observed — a pinned value is fixed at edge write, an observed one is rewritten by sightings`);
+        fail(
+          path,
+          `relation '${r.id}' instance field '${iname}' declares both pin and observed — a pinned value is fixed at edge write, an observed one is rewritten by sightings`,
+        );
       }
     }
     if (r.instance_of) {
       const pins = Object.values(r.instance_fields ?? {}).filter((s) => s.pin !== undefined);
       if (pins.length !== 1) {
-        fail(path, `relation '${r.id}' is instance_of — it needs exactly one pin instance field, found ${pins.length}`);
+        fail(
+          path,
+          `relation '${r.id}' is instance_of — it needs exactly one pin instance field, found ${pins.length}`,
+        );
       }
     }
     // TE-0294 / C7: each match key names the instance field an edge object
@@ -427,7 +465,10 @@ export function validatePack(raw: unknown, path: string): Pack {
       } else if (ispec.observed !== undefined) {
         // TE-0326 / K-a: a match reads the stored edge object — an observed
         // value lives in the observed store, never on the object
-        fail(path, `relation '${r.id}' matches on observed instance field '${mkey}' — an observed value is not stored on the edge object`);
+        fail(
+          path,
+          `relation '${r.id}' matches on observed instance field '${mkey}' — an observed value is not stored on the edge object`,
+        );
       } else if (ispec.values && !ispec.values.includes(mval as string)) {
         fail(path, `relation '${r.id}' matches on '${mval}' — not a '${mkey}' value`);
       }
@@ -457,7 +498,8 @@ export function validatePack(raw: unknown, path: string): Pack {
       }
     }
     for (const s of r.blocks?.satisfied_by ?? []) {
-      if (!statusSet.has(s)) fail(path, `relation '${r.id}' is satisfied by undeclared status '${s}'`);
+      if (!statusSet.has(s))
+        fail(path, `relation '${r.id}' is satisfied by undeclared status '${s}'`);
     }
     const early = r.blocks?.early;
     if (early) {
@@ -467,14 +509,27 @@ export function validatePack(raw: unknown, path: string): Pack {
       const ef = pack.fields[early.field];
       if (!ef) fail(path, `relation '${r.id}' releases early on undeclared field '${early.field}'`);
       else if (ef.values && !ef.values.includes(early.value)) {
-        fail(path, `relation '${r.id}' releases early on '${early.value}' — not a '${early.field}' value`);
+        fail(
+          path,
+          `relation '${r.id}' releases early on '${early.value}' — not a '${early.field}' value`,
+        );
       }
     }
     if (r.derives && r.effect !== "none") {
       fail(path, `relation '${r.id}' feeds derived facet '${r.derives}' but is not effect: none`);
     }
     if (r.allocates) {
-      if (r.child || r.acyclic || r.ordered || r.rolls_up || r.pauses || r.blocks || r.effect || r.derives || r.lease) {
+      if (
+        r.child ||
+        r.acyclic ||
+        r.ordered ||
+        r.rolls_up ||
+        r.pauses ||
+        r.blocks ||
+        r.effect ||
+        r.derives ||
+        r.lease
+      ) {
         fail(path, `relation '${r.id}' allocates — it takes no other edge property`);
       }
       if (!(r.to ?? []).length) {
@@ -489,9 +544,15 @@ export function validatePack(raw: unknown, path: string): Pack {
       }
       const cf = pack.fields[r.allocates.capacity];
       if (!cf) {
-        fail(path, `relation '${r.id}' reads capacity from undeclared field '${r.allocates.capacity}'`);
+        fail(
+          path,
+          `relation '${r.id}' reads capacity from undeclared field '${r.allocates.capacity}'`,
+        );
       } else if (cf.kind !== "int" && cf.kind !== "number") {
-        fail(path, `relation '${r.id}' capacity field '${r.allocates.capacity}' is not int or number`);
+        fail(
+          path,
+          `relation '${r.id}' capacity field '${r.allocates.capacity}' is not int or number`,
+        );
       }
     }
   }
@@ -507,7 +568,10 @@ export function validatePack(raw: unknown, path: string): Pack {
     for (const c of "any" in spec ? spec.any : [spec]) {
       const ops = ["present", "absent", "equals", "in"].filter((k) => k in c).length;
       if (ops !== 1) {
-        fail(path, `condition '${cname}' clause needs exactly one of present/absent/equals/in — found ${ops}`);
+        fail(
+          path,
+          `condition '${cname}' clause needs exactly one of present/absent/equals/in — found ${ops}`,
+        );
       }
       const top = c.field.split(".")[0];
       const f = pack.fields[top];
@@ -535,16 +599,25 @@ export function validatePack(raw: unknown, path: string): Pack {
       }
     } else if (spec.kind === "array" && spec.items === "object") {
       if (d.member === undefined) {
-        fail(path, `field '${fname}' drives needs member — the object member holding each entry's date`);
+        fail(
+          path,
+          `field '${fname}' drives needs member — the object member holding each entry's date`,
+        );
       }
     } else {
-      fail(path, `field '${fname}' is ${spec.kind} — drives belongs on a date field or an array of dated objects`);
+      fail(
+        path,
+        `field '${fname}' is ${spec.kind} — drives belongs on a date field or an array of dated objects`,
+      );
     }
     if (d.recur !== undefined && /^0+(?:\.0+)?(?:ms|s|m|h|d)$/.test(d.recur)) {
       fail(path, `field '${fname}' drives.recur must be a positive period`);
     }
     for (const flag of Object.keys(d.flags)) {
-      if ((CONDITIONS as readonly string[]).includes(flag) || pack.conditions?.[flag] !== undefined) {
+      if (
+        (CONDITIONS as readonly string[]).includes(flag) ||
+        pack.conditions?.[flag] !== undefined
+      ) {
         fail(path, `field '${fname}' drives flag '${flag}' — the name is already a when condition`);
       }
       dateFlags.add(flag);
@@ -555,7 +628,8 @@ export function validatePack(raw: unknown, path: string): Pack {
   // here would silently never render
   const actionIds = new Set(pack.transitions.map((t) => t.action));
   for (const action of Object.keys(pack.ui?.actions ?? {})) {
-    if (!actionIds.has(action)) fail(path, `ui.actions names undeclared transition action '${action}'`);
+    if (!actionIds.has(action))
+      fail(path, `ui.actions names undeclared transition action '${action}'`);
   }
 
   for (const t of pack.transitions) {
@@ -568,14 +642,19 @@ export function validatePack(raw: unknown, path: string): Pack {
         pack.conditions?.[w] === undefined &&
         !dateFlags.has(w)
       ) {
-        fail(path, `transition '${t.action}' names unknown condition '${w}' — declare it under conditions: or use a kernel condition`);
+        fail(
+          path,
+          `transition '${t.action}' names unknown condition '${w}' — declare it under conditions: or use a kernel condition`,
+        );
       }
     }
     for (const s of expandFrom(t.from, statusIds, terminal)) {
-      if (!statusSet.has(s)) fail(path, `transition '${t.action}' runs from undeclared status '${s}'`);
+      if (!statusSet.has(s))
+        fail(path, `transition '${t.action}' runs from undeclared status '${s}'`);
     }
     for (const s of expandTo(t) ?? []) {
-      if (!statusSet.has(s)) fail(path, `transition '${t.action}' targets undeclared status '${s}'`);
+      if (!statusSet.has(s))
+        fail(path, `transition '${t.action}' targets undeclared status '${s}'`);
     }
     for (const ty of t.types ?? []) {
       if (!typeSet.has(ty)) fail(path, `transition '${t.action}' names undeclared type '${ty}'`);
@@ -583,7 +662,8 @@ export function validatePack(raw: unknown, path: string): Pack {
     for (const u of Array.isArray(t.ui) ? t.ui : t.ui ? [t.ui] : []) {
       const ut = u.types === undefined ? [] : Array.isArray(u.types) ? u.types : u.types.not;
       for (const ty of ut) {
-        if (!typeSet.has(ty)) fail(path, `transition '${t.action}' ui hint names undeclared type '${ty}'`);
+        if (!typeSet.has(ty))
+          fail(path, `transition '${t.action}' ui hint names undeclared type '${ty}'`);
       }
       const us =
         u.statuses === undefined ? [] : Array.isArray(u.statuses) ? u.statuses : u.statuses.not;
@@ -593,7 +673,11 @@ export function validatePack(raw: unknown, path: string): Pack {
       }
       // TE-0394 / K6 (gap 2): a declared action-group list owns the bar's
       // order — a hint's group must name one of them
-      if (pack.ui?.action_groups && u.group !== undefined && !pack.ui.action_groups.includes(u.group)) {
+      if (
+        pack.ui?.action_groups &&
+        u.group !== undefined &&
+        !pack.ui.action_groups.includes(u.group)
+      ) {
         fail(path, `transition '${t.action}' ui hint names undeclared action group '${u.group}'`);
       }
     }
@@ -605,7 +689,8 @@ export function validatePack(raw: unknown, path: string): Pack {
     if (!typeSet.has(t)) fail(path, `import prefix '${prefix}' names undeclared type '${t}'`);
   }
   for (const [word, s] of Object.entries(pack.import?.status_word ?? {})) {
-    if (!statusSet.has(s)) fail(path, `import status word '${word}' names undeclared status '${s}'`);
+    if (!statusSet.has(s))
+      fail(path, `import status word '${word}' names undeclared status '${s}'`);
   }
   if (pack.import?.default_type !== undefined && !typeSet.has(pack.import.default_type)) {
     fail(path, `import default_type names undeclared type '${pack.import.default_type}'`);
@@ -639,7 +724,10 @@ export function validatePack(raw: unknown, path: string): Pack {
       if (!ty.statuses.some((s) => reach.has(s))) continue; // the type never fires this row
       for (const s of expandTo(tr) ?? []) {
         if (!set.has(s)) {
-          fail(path, `transition '${tr.action}' lands type '${ty.id}' on '${s}' — outside its declared statuses`);
+          fail(
+            path,
+            `transition '${tr.action}' lands type '${ty.id}' on '${s}' — outside its declared statuses`,
+          );
         }
       }
     }
@@ -700,6 +788,135 @@ export function validatePack(raw: unknown, path: string): Pack {
     // an absolute or climbing pattern would read outside the workspace
     if (ty.files !== undefined && (isAbsolute(ty.files) || ty.files.split("/").includes(".."))) {
       fail(path, `type '${ty.id}' files glob '${ty.files}' escapes the task folder`);
+    }
+    // TE-0474 / K9-1: document-form and workspace-collection declarations —
+    // one node source per type; every name they use must be declared data
+    if (ty.document !== undefined && ty.files === undefined) {
+      fail(path, `type '${ty.id}' declares a document form without a files glob`);
+    }
+    if (ty.files !== undefined && ty.workspace_collection !== undefined) {
+      fail(
+        path,
+        `type '${ty.id}' declares files and a workspace collection — one node source only`,
+      );
+    }
+    if (ty.document?.sha256 !== undefined && pack.fields[ty.document.sha256] === undefined) {
+      fail(path, `type '${ty.id}' derives sha256 into undeclared field '${ty.document.sha256}'`);
+    }
+    if (ty.document?.id !== undefined && pack.fields[ty.document.id] === undefined) {
+      fail(path, `type '${ty.id}' reads its node id from undeclared field '${ty.document.id}'`);
+    }
+    if (
+      ty.workspace_collection !== undefined &&
+      !/^[A-Za-z_][A-Za-z0-9_]*$/.test(ty.workspace_collection.key)
+    ) {
+      fail(
+        path,
+        `type '${ty.id}' workspace collection key '${ty.workspace_collection.key}' is not a plain mapping key`,
+      );
+    }
+    for (const rule of ty.validate ?? []) {
+      const need = (
+        name:
+          | "field"
+          | "member"
+          | "list"
+          | "list_member"
+          | "ref_field"
+          | "type"
+          | "values"
+          | "keys"
+          | "pattern"
+          | "capture_groups"
+          | "delimiter",
+      ) => {
+        if (rule[name] === undefined)
+          fail(path, `type '${ty.id}' validation rule '${rule.rule}' needs ${name}`);
+      };
+      if (rule.field !== undefined && pack.fields[rule.field] === undefined) {
+        fail(
+          path,
+          `type '${ty.id}' validation rule '${rule.rule}' reads undeclared field '${rule.field}'`,
+        );
+      }
+      if (rule.list !== undefined && pack.fields[rule.list] === undefined) {
+        fail(
+          path,
+          `type '${ty.id}' validation rule '${rule.rule}' reads undeclared list field '${rule.list}'`,
+        );
+      }
+      if (rule.ref_field !== undefined && pack.fields[rule.ref_field] === undefined) {
+        fail(
+          path,
+          `type '${ty.id}' validation rule '${rule.rule}' reads undeclared ref field '${rule.ref_field}'`,
+        );
+      }
+      switch (rule.rule) {
+        case "unique_member":
+        case "member_in":
+          need("field");
+          need("member");
+          if (rule.rule === "member_in") need("values");
+          break;
+        case "required_member":
+        case "forbidden_member":
+          need("field");
+          need("member");
+          if (rule.when === undefined)
+            fail(path, `type '${ty.id}' validation rule '${rule.rule}' needs when`);
+          break;
+        case "field_in":
+          need("field");
+          need("values");
+          break;
+        case "field_ref":
+          need("field");
+          need("type");
+          break;
+        case "member_ref":
+          need("field");
+          need("member");
+          need("type");
+          break;
+        case "field_value_in_members":
+          need("field");
+          need("list");
+          need("list_member");
+          break;
+        case "object_keys":
+          need("field");
+          need("keys");
+          break;
+        case "object_value_forbidden_pattern":
+          need("field");
+          need("pattern");
+          break;
+        case "regex_capture_groups":
+          need("field");
+          need("capture_groups");
+          break;
+        case "ref_member":
+          need("field");
+          need("ref_field");
+          need("type");
+          need("list");
+          need("list_member");
+          break;
+        case "edge_member":
+          need("field");
+          need("member");
+          need("type");
+          need("list");
+          need("list_member");
+          need("delimiter");
+          if (rule.machine_message === undefined || rule.app_message === undefined) {
+            fail(
+              path,
+              `type '${ty.id}' validation rule 'edge_member' needs machine_message and app_message`,
+            );
+          }
+          break;
+      }
     }
   }
 
@@ -793,18 +1010,26 @@ export function validateRegistry(
         if (q.pack === undefined) continue; // a bare type was checked locally
         const target = resolving.get(q.pack);
         if (!target) {
-          throw new PackError(`pack ${p.name}: relation '${r.id}' targets unknown pack '${q.pack}'`);
+          throw new PackError(
+            `pack ${p.name}: relation '${r.id}' targets unknown pack '${q.pack}'`,
+          );
         }
         const spec = typeSpec(target, q.type);
         if (!spec) {
-          throw new PackError(`pack ${p.name}: relation '${r.id}' targets undeclared type '${entry}'`);
+          throw new PackError(
+            `pack ${p.name}: relation '${r.id}' targets undeclared type '${entry}'`,
+          );
         }
         if (r.allocates && spec.reusable !== true) {
-          throw new PackError(`pack ${p.name}: relation '${r.id}' allocates non-reusable type '${entry}'`);
+          throw new PackError(
+            `pack ${p.name}: relation '${r.id}' allocates non-reusable type '${entry}'`,
+          );
         }
         // TE-0327 / K-b: the same keyless-target check as the local pass
         if (r.resolve !== undefined && spec.keys === undefined) {
-          throw new PackError(`pack ${p.name}: relation '${r.id}' resolves against '${entry}' which declares no keys`);
+          throw new PackError(
+            `pack ${p.name}: relation '${r.id}' resolves against '${entry}' which declares no keys`,
+          );
         }
       }
       // TE-0396 / K-f: a `pack:<id>` exempts resolves like a `to` entry —
@@ -815,14 +1040,20 @@ export function validateRegistry(
         if (q.pack !== undefined) {
           const target = resolving.get(q.pack);
           if (!target) {
-            throw new PackError(`pack ${p.name}: relation '${r.id}' exempts unknown pack '${q.pack}'`);
+            throw new PackError(
+              `pack ${p.name}: relation '${r.id}' exempts unknown pack '${q.pack}'`,
+            );
           }
           const rel = (target.relations ?? []).find((x) => x.id === q.type);
           if (!rel) {
-            throw new PackError(`pack ${p.name}: relation '${r.id}' exempts '${r.exempts}' — no such relation`);
+            throw new PackError(
+              `pack ${p.name}: relation '${r.id}' exempts '${r.exempts}' — no such relation`,
+            );
           }
           if (rel.inherits === undefined) {
-            throw new PackError(`pack ${p.name}: relation '${r.id}' exempts '${r.exempts}' which declares no inherits`);
+            throw new PackError(
+              `pack ${p.name}: relation '${r.id}' exempts '${r.exempts}' which declares no inherits`,
+            );
           }
         }
       }
@@ -834,14 +1065,20 @@ export function validateRegistry(
         if (q.pack !== undefined) {
           const target = resolving.get(q.pack);
           if (!target) {
-            throw new PackError(`pack ${p.name}: relation '${r.id}' writes from unknown pack '${q.pack}'`);
+            throw new PackError(
+              `pack ${p.name}: relation '${r.id}' writes from unknown pack '${q.pack}'`,
+            );
           }
           const rel = (target.relations ?? []).find((x) => x.id === q.type);
           if (!rel) {
-            throw new PackError(`pack ${p.name}: relation '${r.id}' writes from '${r.writes.from_inherits}' — no such relation`);
+            throw new PackError(
+              `pack ${p.name}: relation '${r.id}' writes from '${r.writes.from_inherits}' — no such relation`,
+            );
           }
           if (rel.inherits === undefined) {
-            throw new PackError(`pack ${p.name}: relation '${r.id}' writes from '${r.writes.from_inherits}' which declares no inherits`);
+            throw new PackError(
+              `pack ${p.name}: relation '${r.id}' writes from '${r.writes.from_inherits}' which declares no inherits`,
+            );
           }
         }
       }
@@ -883,7 +1120,9 @@ export function allocatingRelations(pack: Pack): Array<{ field: string; capacity
 }
 
 /** The relations declared leasing — relation plus its lease spec (TE-0295 / C8). */
-export function leaseRelations(pack: Pack): Array<{ relation: PackRelation; lease: NonNullable<PackRelation["lease"]> }> {
+export function leaseRelations(
+  pack: Pack,
+): Array<{ relation: PackRelation; lease: NonNullable<PackRelation["lease"]> }> {
   return (pack.relations ?? [])
     .filter((r) => r.lease !== undefined)
     .map((r) => ({ relation: r, lease: r.lease! }));
@@ -908,13 +1147,13 @@ export function capacityOf(pack: Pack, meta: object): number {
 
 /** TE-0398 / G1: the flag names the pack's date fields drive — names a `when` clause may use */
 export function dateFlagNames(pack: Pack): Set<string> {
-  return new Set(
-    Object.values(pack.fields).flatMap((f) => Object.keys(f.drives?.flags ?? {})),
-  );
+  return new Set(Object.values(pack.fields).flatMap((f) => Object.keys(f.drives?.flags ?? {})));
 }
 
 /** The relations declared access-gated — relation plus its access spec (TE-0297 / C10). */
-export function accessRelations(pack: Pack): Array<{ relation: PackRelation; access: NonNullable<PackRelation["access"]> }> {
+export function accessRelations(
+  pack: Pack,
+): Array<{ relation: PackRelation; access: NonNullable<PackRelation["access"]> }> {
   return (pack.relations ?? [])
     .filter((r) => r.access !== undefined)
     .map((r) => ({ relation: r, access: r.access! }));
@@ -927,7 +1166,11 @@ export function accessRelations(pack: Pack): Array<{ relation: PackRelation; acc
  */
 export function packCandidates(name = "teamengage"): string[] {
   const out: string[] = [];
-  if (process.env.TE_PACK_PATH) out.push(process.env.TE_PACK_PATH);
+  // TE_PACK_PATH is the module-pack override. It must not make a named
+  // lookup for another pack read the wrong file — an ops lookup in a
+  // teamengage-overridden test process would otherwise load teamengage.
+  const env = process.env.TE_PACK_PATH;
+  if (env && (name === modulePackName() || env.endsWith(join(name, "pack.yaml")))) out.push(env);
   for (const dir of toolPackDirs()) out.push(join(dir, name, "pack.yaml"));
   return out;
 }
@@ -935,10 +1178,16 @@ export function packCandidates(name = "teamengage"): string[] {
 /** The dirs the tool's shipped packs live under — both layouts packCandidates probes. */
 function toolPackDirs(): string[] {
   const here = dirname(fileURLToPath(import.meta.url));
-  return [
+  const out = [
     join(here, "..", "..", "packs"), // src/core/pack → src/packs
     join(here, "..", "..", "..", "src", "packs"), // dist/core/pack → src/packs
   ];
+  // Bundled entry points collapse import.meta.url away from the source
+  // tree. Tests still point TE_PACK_PATH at one shipped pack; its parent
+  // parent is the shipped packs dir, so sibling packs resolve too.
+  const env = process.env.TE_PACK_PATH;
+  if (env && basename(env) === "pack.yaml") out.push(dirname(dirname(env)));
+  return [...new Set(out)];
 }
 
 export function resolvePackPath(name = "teamengage"): string {
@@ -1131,7 +1380,10 @@ function resolvablePackFiles(plansDir: string): string[] {
  * dangling `pack:type` ref refuses the load at start. `primary` is the
  * workspace's own pack — the first name in the list.
  */
-export function loadWorkspacePacks(plansDir: string): { primary: string; packs: Map<string, Pack> } {
+export function loadWorkspacePacks(plansDir: string): {
+  primary: string;
+  packs: Map<string, Pack>;
+} {
   const names = workspacePackNames(plansDir);
   // TE-0329: the [teamengage] default names no registry — the workspace's
   // own pack file (or the tool's shipped one) loads locally validated

@@ -20,29 +20,35 @@ phases: [draft, ready, in_progress, done, closed]
 statuses:
   # a job before `te ops start` is outside the system — draft is the
   # virtual entry the start action consumes; it is never stored
-  - {id: draft,     phase: draft,       display: {color: secondary}}
+  - { id: draft, phase: draft, display: { color: secondary } }
   # a step queued at its turn — part of the system, not started (step)
-  - {id: pending,   phase: ready,       display: {color: secondary, icon: "·"}}
+  - { id: pending, phase: ready, display: { color: secondary, icon: "·" } }
   # job or step mid-flight (job, step)
-  - {id: running,   phase: in_progress, display: {color: warning, icon: "▸"}}
+  - { id: running, phase: in_progress, display: { color: warning, icon: "▸" } }
   # a job parked on an agent or gate step — an actor's move (job)
-  - {id: waiting,   phase: in_progress, flag: awaiting, display: {color: info}}
+  - { id: waiting, phase: in_progress, flag: awaiting, display: { color: info } }
   # job or step failed — live, parked for resume/abort; a failed job
   # still holds its target, so the flag is pauses, not awaiting (job, step)
-  - {id: failed,    phase: in_progress, flag: pauses,   display: {color: danger, icon: "✗"}}
+  - { id: failed, phase: in_progress, flag: pauses, display: { color: danger, icon: "✗" } }
   # step done ok; job done ok — two end states on done (SE-0073 allows a
   # phase to hold more than one named state)
-  - {id: passed,    phase: done, terminal: true, display: {color: success, icon: "✓"}}   # step
-  - {id: succeeded, phase: done, terminal: true, display: {color: success}}   # job
+  - { id: passed, phase: done, terminal: true, display: { color: success, icon: "✓" } } # step
+  - { id: succeeded, phase: done, terminal: true, display: { color: success } } # job
   # a step with on_fail: stop ended the job — "checked, nothing to do" (job)
-  - {id: stopped,   phase: done, terminal: true, display: {color: secondary}}
+  - { id: stopped, phase: done, terminal: true, display: { color: secondary } }
   # a step skipped with a reason — abandoned before it ran (step)
-  - {id: skipped,   phase: closed, terminal: true, closed_as: dropped, display: {color: secondary, icon: "—"}}
+  - {
+      id: skipped,
+      phase: closed,
+      terminal: true,
+      closed_as: dropped,
+      display: { color: secondary, icon: "—" },
+    }
   # a live job killed by an actor (job)
-  - {id: aborted,   phase: closed, terminal: true, closed_as: dropped, display: {color: dark}}
+  - { id: aborted, phase: closed, terminal: true, closed_as: dropped, display: { color: dark } }
   # a permanent document node in force — machine docs carry it so the
   # index can stamp a status without faking a lifecycle (machine)
-  - {id: active,    phase: ready,       display: {color: secondary}}
+  - { id: active, phase: ready, display: { color: secondary } }
 
 # Whose move it is. waiting sits with the human only as the common case —
 # at an agent step it is the agent's move (the gate reads the cursor
@@ -71,37 +77,281 @@ types:
   - id: playbook
     claimable: false
     note: "an ops/*.playbook.yaml document — the ordered step list a job runs"
-    fields: [id, name, title, description, target, start, min_tier, cwd, params, secret_env, repos, version_from, step_specs, steps, sha256, hooks]
-    required: [id, name, step_specs]
+    files: "ops/*.playbook.yaml"
+    document: { form: yaml, id: name, sha256: sha256 }
+    statuses: [active]
+    initial: active
+    fields:
+      [
+        id,
+        name,
+        title,
+        description,
+        target,
+        start,
+        min_tier,
+        cwd,
+        params,
+        secret_env,
+        repos,
+        version_from,
+        step_specs,
+        steps,
+        sha256,
+        hooks,
+      ]
+    required: [id, name, steps]
+    validate:
+      - {
+          rule: field_ref,
+          field: target,
+          type: target,
+          kind: ops_playbook,
+          message: "playbook {node} names unknown target '{value}' — declare it in workspace.yaml targets:",
+        }
+      - {
+          rule: unique_member,
+          field: steps,
+          member: id,
+          kind: ops_playbook,
+          message: "playbook {node}: duplicate step id '{value}'",
+        }
+      - rule: forbidden_member
+        field: steps
+        member: run
+        when: { member: kind, in: [gate, agent] }
+        kind: ops_playbook
+        message: "playbook {node}: {value} step '{entry}' has run — {value} steps take an instruction, not a command"
+      - rule: required_member
+        field: steps
+        member: run
+        when: { member: kind, in: [cmd, check], default: cmd }
+        kind: ops_playbook
+        message: "playbook {node}: {value} step '{entry}' has no run"
+      - {
+          rule: field_value_in_members,
+          field: version_from,
+          list: steps,
+          list_member: id,
+          kind: ops_playbook,
+          message: "playbook {node}: version_from '{value}' names no step",
+        }
   - id: job
     claimable: false
     note: "one run of a playbook on a target — created running or waiting, never claimed"
-    fields: [id, machine, playbook, playbook_sha256, target, kind, status, params, started, cursor, version, repos, rollback_of, rollback_job, step_specs, steps]
+    fields:
+      [
+        id,
+        machine,
+        playbook,
+        playbook_sha256,
+        target,
+        kind,
+        status,
+        params,
+        started,
+        cursor,
+        version,
+        repos,
+        rollback_of,
+        rollback_job,
+        step_specs,
+        steps,
+      ]
     required: [id, machine, playbook, playbook_sha256, target, status, started, steps]
   - id: step
     claimable: false
     note: "one step of a job — the spec (kind, run, timeout) plus the run state"
-    fields: [id, title, kind, status, run, cwd, expect_exit, timeout, on_fail, optional, rollback, instruction, exit_code, output_tail, output_sha256, evidence, reason, session, started, ended]
+    fields:
+      [
+        id,
+        title,
+        kind,
+        status,
+        run,
+        cwd,
+        expect_exit,
+        timeout,
+        on_fail,
+        optional,
+        rollback,
+        instruction,
+        exit_code,
+        output_tail,
+        output_sha256,
+        evidence,
+        reason,
+        session,
+        started,
+        ended,
+      ]
     required: [id, status]
   - id: machine
     claimable: false
     note: "a machines/*.machine.md document — where ops work lands"
-    files: 'machines/*.machine.md'       # per-type document files (K-e, landed TE-0325)
+    files: "machines/*.machine.md" # per-type document files (K-e, landed TE-0325)
+    document: { id_case: kebab }
     statuses: [active]
     initial: active
-    fields: [id, title, host, mount, hostnames, ip, tier, kind, sys, runner, ssh, roles, apps, listeners, hardware, folders, databases, handled_by, rules, edges]
+    keys: [id]
+    fields:
+      [
+        id,
+        title,
+        host,
+        mount,
+        hostnames,
+        ip,
+        tier,
+        kind,
+        sys,
+        runner,
+        ssh,
+        roles,
+        apps,
+        listeners,
+        hardware,
+        folders,
+        databases,
+        handled_by,
+        rules,
+        edges,
+      ]
     required: [id]
+    validate:
+      - {
+          rule: unique_node,
+          kind: ops_machine,
+          message: "machine id '{node}' is also declared in {first}",
+        }
+      - {
+          rule: field_in,
+          field: kind,
+          values: [laptop, desktop, server, vps, sbc, mcu, git, usb, router, generic],
+          kind: ops_machine,
+          message: "machine {node}: kind '{value}' is not in {values}",
+        }
+      - {
+          rule: object_keys,
+          field: ssh,
+          keys: [user, key, port, password_file],
+          kind: ops_machine,
+          message: "machine {node}: ssh field '{key}' is not allowed — only user, key, port and password_file (references, never secrets)",
+        }
+      - {
+          rule: object_value_forbidden_pattern,
+          field: ssh,
+          pattern: "PRIVATE KEY|BEGIN [A-Z ]*KEY",
+          kind: ops_machine,
+          message: "machine {node}: ssh.{key} holds key text — keep a key path, never the key itself",
+        }
+      - {
+          rule: member_in,
+          field: edges,
+          member: kind,
+          values: [deploy, sync, shadow_of, talks_to],
+          kind: ops_machine,
+          message: "machine {node}: edge kind '{value}' is not in {values}",
+        }
+      - rule: edge_member
+        field: edges
+        member: to
+        type: machine
+        list: apps
+        list_member: name
+        delimiter: /
+        convert: kebab
+        when: { member: kind, equals: deploy }
+        required_severity: warning
+        kind: ops_machine
+        message: "machine {node}: bad edge '{ref}'"
+        machine_message: "machine {node}: edge to unknown machine '{value}'"
+        app_message: "machine {node}: edge to '{ref}' names app '{value}', which is not in the apps of {target}"
+        required_message: "machine {node}: deploy edge to '{target}' names no app — it allows every target on {target}; write '{target}/<app>'"
   - id: target
     claimable: false
     reusable: true
     note: "a deployment slot from workspace.yaml targets: — a live job holds it by lease"
-    fields: [id, title, service, env, probe, probe_every, version_match, machine, app, ssh_opts, capacity]
+    workspace_collection: { key: targets }
+    statuses: [active]
+    initial: active
+    keys: [id]
+    fields:
+      [id, title, service, env, probe, probe_every, version_match, machine, app, ssh_opts, capacity]
     required: [id]
+    validate:
+      - {
+          rule: field_ref,
+          field: machine,
+          type: machine,
+          convert: kebab,
+          kind: ops_machine,
+          message: "target '{node}': machine '{value}' has no machines/{converted}.machine.md",
+        }
+      - {
+          rule: ref_member,
+          field: app,
+          ref_field: machine,
+          type: machine,
+          list: apps,
+          list_member: name,
+          convert: kebab,
+          kind: ops_machine,
+          message: "target '{node}': app '{value}' is not in machine {target}'s apps list",
+        }
+      - {
+          rule: regex_capture_groups,
+          field: version_match,
+          capture_groups: 1,
+          kind: ops_machine,
+          message: "target '{node}': version_match '{value}' {detail}",
+        }
   - id: env
     claimable: false
     note: "an envs/*.env.md document — expected network, machine positions, reach edges"
+    files: "envs/*.env.md"
+    document: { id_case: kebab }
+    statuses: [active]
+    initial: active
     fields: [id, title, network, machines, reach]
     required: [id]
+    validate:
+      - { rule: unique_node, kind: ops_env, message: "env id '{node}' is also declared in {first}" }
+      - {
+          rule: member_ref,
+          field: machines,
+          member: id,
+          type: machine,
+          convert: kebab,
+          kind: ops_env,
+          message: "env {node} names unknown machine id '{value}'",
+        }
+      - {
+          rule: member_ref,
+          field: reach,
+          member: from,
+          type: machine,
+          convert: kebab,
+          kind: ops_env,
+          message: "env {node}: reach from unknown machine '{value}'",
+        }
+      - {
+          rule: member_ref,
+          field: reach,
+          member: to,
+          type: machine,
+          convert: kebab,
+          kind: ops_env,
+          message: "env {node}: reach to unknown machine '{value}'",
+        }
+      - {
+          rule: member_in,
+          field: reach,
+          member: via,
+          values: [ssh, https, git, usb],
+          kind: ops_env,
+          message: "env {node}: reach via '{value}' is not in {values}",
+        }
 
 # Declared edges. The kernel picks relations by property, never by id.
 relations:
@@ -122,10 +372,10 @@ relations:
     field: playbook
     to: [playbook]
     effect: none
-    cardinality: {min: 1, max: 1}  # a job names exactly one playbook — required to leave draft
+    cardinality: { min: 1, max: 1 } # a job names exactly one playbook — required to leave draft
     instance_of: true
     instance_fields:
-      sha256: {kind: string, pin: sha256}
+      sha256: { kind: string, pin: sha256 }
   # a live job holds its target — one live job per target, across
   # machines: the lock is a stored LEASE record at
   # ops/locks/{target}.yaml carrying {target, holder, machine, session,
@@ -135,19 +385,20 @@ relations:
   - id: locks
     field: target
     to: [target]
-    cardinality: {min: 1, max: 1}  # a job names exactly one target — required to leave draft
+    cardinality: { min: 1, max: 1 } # a job names exactly one target — required to leave draft
     lease:
       exclusive: true
       held_by: [running, waiting, failed]
       paths: ops/locks/{target}.yaml
     # who writes the edge — a drop passes the same gate (remove defaults
     # to write); a kernel release on a terminal job needs no actor
-    access: {write: agent_or_human}
+    access: { write: agent_or_human }
   # a target names the machine its app lands on
   - id: target_machine
     field: machine
     to: [machine]
     effect: none
+    resolve: keys
   # a rollback job names the job it rolls back (the source's rollback_job
   # field is the back-link — a plain ref, no declared relation)
   - id: rollback_of
@@ -162,38 +413,38 @@ relations:
     field: edges
     to: [machine]
     effect: none
-    match: {kind: deploy}
+    match: { kind: deploy }
     instance_fields:
-      kind: {kind: enum, values: [deploy, sync, shadow_of, talks_to]}
-      repo: {kind: string}
-      note: {kind: string}
+      kind: { kind: enum, values: [deploy, sync, shadow_of, talks_to] }
+      repo: { kind: string }
+      note: { kind: string }
   - id: sync_to
     field: edges
     to: [machine]
     effect: none
-    match: {kind: sync}
+    match: { kind: sync }
     instance_fields:
-      kind: {kind: enum, values: [deploy, sync, shadow_of, talks_to]}
-      repo: {kind: string}
-      note: {kind: string}
+      kind: { kind: enum, values: [deploy, sync, shadow_of, talks_to] }
+      repo: { kind: string }
+      note: { kind: string }
   - id: shadow_of
     field: edges
     to: [machine]
     effect: none
-    match: {kind: shadow_of}
+    match: { kind: shadow_of }
     instance_fields:
-      kind: {kind: enum, values: [deploy, sync, shadow_of, talks_to]}
-      repo: {kind: string}
-      note: {kind: string}
+      kind: { kind: enum, values: [deploy, sync, shadow_of, talks_to] }
+      repo: { kind: string }
+      note: { kind: string }
   - id: talks_to
     field: edges
     to: [machine]
     effect: none
-    match: {kind: talks_to}
+    match: { kind: talks_to }
     instance_fields:
-      kind: {kind: enum, values: [deploy, sync, shadow_of, talks_to]}
-      repo: {kind: string}
-      note: {kind: string}
+      kind: { kind: enum, values: [deploy, sync, shadow_of, talks_to] }
+      repo: { kind: string }
+      note: { kind: string }
   # the App-layer edges (TE-0323 design; the apps pack declares the app
   # type and its keys) — each lives on the ops node that owns its field
   # a machine's `apps:` entries name installed apps — `resolve.member`
@@ -212,19 +463,19 @@ relations:
     field: apps
     to: [apps:app]
     effect: none
-    resolve: {member: name}
+    resolve: { member: name }
     instance_fields:
-      name: {kind: string}
-      path: {kind: string}
-      paths: {kind: array, items: string}
-      port: {kind: int}
-      env: {kind: enum, values: [prod, shadow]}
-      role: {kind: enum, values: [build, test, run]}
-      artifact_hash: {kind: string, observed: {max_age: 30d, history: {keep: 5}}}
-      libs: {kind: object, observed: {max_age: 30d}}
-      config: {kind: object, observed: {max_age: 30d, history: {keep: 5}}}
-      state: {kind: enum, values: [ok, not_reachable], observed: {max_age: 7d}}
-      version: {kind: string, observed: {max_age: 30d, history: {keep: 5}}}
+      name: { kind: string }
+      path: { kind: string }
+      paths: { kind: array, items: string }
+      port: { kind: int }
+      env: { kind: enum, values: [prod, shadow] }
+      role: { kind: enum, values: [build, test, run] }
+      artifact_hash: { kind: string, observed: { max_age: 30d, history: { keep: 5 } } }
+      libs: { kind: object, observed: { max_age: 30d } }
+      config: { kind: object, observed: { max_age: 30d, history: { keep: 5 } } }
+      state: { kind: enum, values: [ok, not_reachable], observed: { max_age: 7d } }
+      version: { kind: string, observed: { max_age: 30d, history: { keep: 5 } } }
   # a target's `app:` names the app it deploys — the stored strings
   # (de_auth_node) resolve through the App's keys unchanged (K-b)
   - id: target_app
@@ -241,17 +492,17 @@ relations:
     to: [apps:app]
     effect: none
     ordered: true
-    match: {phase: prebuild}
+    match: { phase: prebuild }
     instance_fields:
-      phase: {kind: enum, values: [prebuild, postbuild]}
+      phase: { kind: enum, values: [prebuild, postbuild] }
   - id: postbuild
     field: hooks
     to: [apps:app]
     effect: none
     ordered: true
-    match: {phase: postbuild}
+    match: { phase: postbuild }
     instance_fields:
-      phase: {kind: enum, values: [prebuild, postbuild]}
+      phase: { kind: enum, values: [prebuild, postbuild] }
 
 # The action table — the moves JobStore implements today. No `when`
 # conditions: none of the kernel's code conditions is an ops rule, and the
@@ -267,30 +518,71 @@ transitions:
   # a job is created at running, or at waiting when the first step is an
   # agent or gate step; an agent may start only a `start: agent` playbook
   # at min_tier, and only while the target lease is free (gap-conditions)
-  - {action: start,      from: [draft], to: [running, waiting], by: agent_or_human, types: [job]}
+  - { action: start, from: [draft], to: [running, waiting], by: agent_or_human, types: [job] }
   # the executor marks the cursor step running — a job at an agent/gate
   # step parks as waiting
-  - {action: start_step, from: [running, waiting], to: [running, waiting], by: agent_or_human, types: [job]}
+  - {
+      action: start_step,
+      from: [running, waiting],
+      to: [running, waiting],
+      by: agent_or_human,
+      types: [job],
+    }
   # a step result at the cursor: ok moves the cursor on, a fail either
   # stops the job (on_fail: stop) or fails it — all inside one post
-  - {action: post_result, from: [running, waiting], to: [running, waiting, succeeded, stopped, failed], by: agent_or_human, types: [job]}
+  - {
+      action: post_result,
+      from: [running, waiting],
+      to: [running, waiting, succeeded, stopped, failed],
+      by: agent_or_human,
+      types: [job],
+    }
   # `te ops approve` — the human's ok on a gate step (gate steps refuse
   # agent sessions: gap-conditions)
-  - {action: approve,    from: [waiting], to: [running, waiting, succeeded, stopped], by: human, types: [job]}
+  - {
+      action: approve,
+      from: [waiting],
+      to: [running, waiting, succeeded, stopped],
+      by: human,
+      types: [job],
+    }
   # only an optional cursor step may be skipped, with a reason (gap-conditions)
-  - {action: skip_step,  from: [running, waiting], to: [running, waiting, succeeded], by: agent_or_human, types: [job]}
-  - {action: abort,      from: [running, waiting, failed], to: aborted, by: agent_or_human, types: [job]}
+  - {
+      action: skip_step,
+      from: [running, waiting],
+      to: [running, waiting, succeeded],
+      by: agent_or_human,
+      types: [job],
+    }
+  - {
+      action: abort,
+      from: [running, waiting, failed],
+      to: aborted,
+      by: agent_or_human,
+      types: [job],
+    }
   # a failed job resumes at its cursor; the failed step resets to pending —
   # same writer machine only (gap-conditions)
-  - {action: resume,     from: [failed], to: running, by: agent_or_human, types: [job]}
+  - { action: resume, from: [failed], to: running, by: agent_or_human, types: [job] }
   # starts a rollback job — the source's own status is untouched; the new
   # job links back through rollback_of and freezes the spec list
-  - {action: rollback,   from: [failed, stopped, succeeded, aborted], by: agent_or_human, types: [job]}
+  - {
+      action: rollback,
+      from: [failed, stopped, succeeded, aborted],
+      by: agent_or_human,
+      types: [job],
+    }
   # step-level moves — the executor's commands on the step node
-  - {action: run,        from: [pending], to: running, by: agent_or_human, types: [step]}
-  - {action: finish,     from: [pending, running], to: [passed, failed], by: agent_or_human, types: [step]}
-  - {action: skip,       from: [pending, running], to: skipped, by: agent_or_human, types: [step]}
-  - {action: reset,      from: [failed], to: pending, by: agent_or_human, types: [step]}
+  - { action: run, from: [pending], to: running, by: agent_or_human, types: [step] }
+  - {
+      action: finish,
+      from: [pending, running],
+      to: [passed, failed],
+      by: agent_or_human,
+      types: [step],
+    }
+  - { action: skip, from: [pending, running], to: skipped, by: agent_or_human, types: [step] }
+  - { action: reset, from: [failed], to: pending, by: agent_or_human, types: [step] }
 
 # The node fields — the union of the ops zod shapes (Playbook, Job,
 # JobStepRecord, Machine, Env, TargetLock, the workspace targets:).
@@ -304,109 +596,148 @@ transitions:
 #   started — job: {ts, by} object · step: a ts string
 #   env    — the app/target deploy env (prod|shadow), not the env node type
 fields:
-  id:               {kind: string}
-  name:             {kind: string, optional: true}
-  title:            {kind: string, optional: true}
-  description:      {kind: string, optional: true}
-  status:           {kind: enum, values_ref: statuses}
-  kind:             {kind: enum, optional: true, values: [run, rollback, cmd, check, agent, gate, laptop, desktop, server, vps, sbc, mcu, git, usb, router, generic]}
-  machine:          {kind: ref, optional: true}
-  playbook:         {kind: ref, optional: true}
-  playbook_sha256:  {kind: string, optional: true}
-  target:           {kind: ref, optional: true}
-  params:           {kind: object, optional: true}
-  secret_env:       {kind: array, items: string, optional: true}
-  repos:            {kind: array, items: object, optional: true}
-  version_from:     {kind: string, optional: true}
+  id: { kind: string }
+  name: { kind: string, optional: true }
+  title: { kind: string, optional: true }
+  description: { kind: string, optional: true }
+  status: { kind: enum, values_ref: statuses }
+  kind:
+    {
+      kind: enum,
+      optional: true,
+      values:
+        [
+          run,
+          rollback,
+          cmd,
+          check,
+          agent,
+          gate,
+          laptop,
+          desktop,
+          server,
+          vps,
+          sbc,
+          mcu,
+          git,
+          usb,
+          router,
+          generic,
+        ],
+    }
+  machine: { kind: ref, optional: true }
+  playbook: { kind: ref, optional: true }
+  playbook_sha256: { kind: string, optional: true }
+  target: { kind: ref, optional: true }
+  params: { kind: object, optional: true }
+  secret_env: { kind: array, items: string, optional: true }
+  repos: { kind: array, items: object, optional: true }
+  version_from: { kind: string, optional: true }
   # the list order is the execution order — see has_steps (ordered: true)
-  steps:            {kind: array, items: ref, optional: true}
-  step_specs:       {kind: array, items: object, optional: true}
-  cursor:           {kind: int, min: 0, optional: true}
-  version:          {kind: string, optional: true}
-  started:          {kind: object, optional: true}
-  ended:            {kind: string, optional: true}
-  exit_code:        {kind: int, optional: true}
-  output_tail:      {kind: string, optional: true}
-  output_sha256:    {kind: string, optional: true}
-  evidence:         {kind: string, optional: true}
-  reason:           {kind: string, optional: true}
-  session:          {kind: string, optional: true}
-  run:              {kind: string, optional: true}
-  expect_exit:      {kind: int, optional: true}
+  steps: { kind: array, items: ref, optional: true }
+  step_specs: { kind: array, items: object, optional: true }
+  cursor: { kind: int, min: 0, optional: true }
+  version: { kind: string, optional: true }
+  started: { kind: object, optional: true }
+  ended: { kind: string, optional: true }
+  exit_code: { kind: int, optional: true }
+  output_tail: { kind: string, optional: true }
+  output_sha256: { kind: string, optional: true }
+  evidence: { kind: string, optional: true }
+  reason: { kind: string, optional: true }
+  session: { kind: string, optional: true }
+  run: { kind: string, optional: true }
+  expect_exit: { kind: int, optional: true }
   # GAP: gap-clock — a duration the runtime compares against the clock
   # (step timeout, probe timeout, probe_every max age): SE-0073 clock —
   # time as a gate input is not a schema construct
-  timeout:          {kind: string, optional: true}
-  on_fail:          {kind: enum, values: [fail, stop], optional: true}
-  optional:         {kind: boolean, optional: true}
-  rollback:         {kind: string, optional: true}
-  instruction:      {kind: string, optional: true}
-  rollback_of:      {kind: ref, optional: true}
-  rollback_job:     {kind: ref, optional: true}
+  timeout: { kind: string, optional: true }
+  on_fail: { kind: enum, values: [fail, stop], optional: true }
+  optional: { kind: boolean, optional: true }
+  rollback: { kind: string, optional: true }
+  instruction: { kind: string, optional: true }
+  rollback_of: { kind: ref, optional: true }
+  rollback_job: { kind: ref, optional: true }
   # machine node fields
-  host:             {kind: string, optional: true}
-  mount:            {kind: string, optional: true}
-  hostnames:        {kind: array, items: string, optional: true}
-  ip:               {kind: string, optional: true}
-  tier:             {kind: enum, values: [dev, test, prod], optional: true}
-  sys:              {kind: object, optional: true}
-  runner:           {kind: boolean, optional: true}
-  ssh:              {kind: object, optional: true}   # references only — never secrets
-  roles:            {kind: array, items: string, optional: true}
-  apps:             {kind: array, items: object, optional: true}
-  listeners:        {kind: array, items: object, optional: true}
-  hardware:         {kind: array, items: object, optional: true}
-  folders:          {kind: array, items: object, optional: true}
-  databases:        {kind: array, items: object, optional: true}
-  handled_by:       {kind: object, optional: true}
-  rules:            {kind: array, items: string, optional: true}
+  host: { kind: string, optional: true }
+  mount: { kind: string, optional: true }
+  hostnames: { kind: array, items: string, optional: true }
+  ip: { kind: string, optional: true }
+  tier: { kind: enum, values: [dev, test, prod], optional: true }
+  sys: { kind: object, optional: true }
+  runner: { kind: boolean, optional: true }
+  ssh: { kind: object, optional: true } # references only — never secrets
+  roles: { kind: array, items: string, optional: true }
+  apps: { kind: array, items: object, optional: true }
+  listeners: { kind: array, items: object, optional: true }
+  hardware: { kind: array, items: object, optional: true }
+  folders: { kind: array, items: object, optional: true }
+  databases: { kind: array, items: object, optional: true }
+  handled_by: { kind: object, optional: true }
+  rules: { kind: array, items: string, optional: true }
   # machine edges are {kind, to, repo, note} objects — deploys_to,
   # sync_to, shadow_of and talks_to are declared over this one object
   # list, each matching its edge objects by the kind instance field
-  edges:            {kind: array, items: object, optional: true}
+  edges: { kind: array, items: object, optional: true }
   # target node fields
-  service:          {kind: string, optional: true}
-  app:              {kind: string, optional: true}
-  env:              {kind: enum, values: [prod, shadow], optional: true}
+  service: { kind: string, optional: true }
+  app: { kind: string, optional: true }
+  env: { kind: enum, values: [prod, shadow], optional: true }
   # GAP: gap-observed — a probe prints OBSERVED state: a read-only fact
   # with a timestamp and a max age (probe_every), stored machine-local,
   # never synced. The schema's fields are stored data — there is no
   # observed-state construct (SE-0073 names it). The same gap covers the
   # running-now view (deployed|drift|unknown|not_reachable).
-  probe:            {kind: string, optional: true}
-  probe_every:      {kind: string, optional: true}   # the max age — see gap-clock
-  version_match:    {kind: string, optional: true}
-  ssh_opts:         {kind: string, optional: true}
-  capacity:         {kind: int, min: 1, optional: true}  # workspace targets: slot count — the locks lease reads none of it (exclusive = one live job)
+  probe: { kind: string, optional: true }
+  probe_every: { kind: string, optional: true } # the max age — see gap-clock
+  version_match: { kind: string, optional: true }
+  ssh_opts: { kind: string, optional: true }
+  capacity: { kind: int, min: 1, optional: true } # workspace targets: slot count — the locks lease reads none of it (exclusive = one live job)
   # env node fields — reach ({from, to, via, expected}) and machines
   # ({id, row, col}) keep the object-list shape the match discriminator
   # does not cover: reach carries two refs and no kind tag, machines
   # carries none
-  network:          {kind: array, items: string, optional: true}
-  machines:         {kind: array, items: object, optional: true}
-  reach:            {kind: array, items: object, optional: true}
+  network: { kind: array, items: string, optional: true }
+  machines: { kind: array, items: object, optional: true }
+  reach: { kind: array, items: object, optional: true }
   # playbook node fields
-  cwd:              {kind: string, optional: true}
-  start:            {kind: enum, values: [human, agent], optional: true}
-  min_tier:         {kind: enum, values: [light, standard, heavy], optional: true}
+  cwd: { kind: string, optional: true }
+  start: { kind: enum, values: [human, agent], optional: true }
+  min_tier: { kind: enum, values: [light, standard, heavy], optional: true }
   # the playbook document's content hash — the instance_of pin copies it
   # onto the job's playbook edge at write time (the job-side copy the
   # runtime stores today is playbook_sha256)
-  sha256:           {kind: string, optional: true}
+  sha256: { kind: string, optional: true }
   # the playbook's tool-App hooks — an object list of {to, phase} edge
   # objects; the prebuild and postbuild relations read it, each matching
   # its edge objects by the phase instance field
-  hooks:            {kind: array, items: object, optional: true}
+  hooks: { kind: array, items: object, optional: true }
 
 # Append-only record streams the ops nodes carry.
 records:
-  - {id: event,       note: "ops.job.start / ops.step.result / ops.job.abort / resume / rollback — ts, actor, machine"}
-  - {id: step_output, note: "the stored tail + sha256 per step; the full log stays on the runner (~/.teamengage/ops-logs)"}
-  - {id: job_trans,   note: "one ledger line per terminal job on the target's machine — machines/<id>.machine.trans.md"}
+  - {
+      id: event,
+      note: "ops.job.start / ops.step.result / ops.job.abort / resume / rollback — ts, actor, machine",
+    }
+  - {
+      id: step_output,
+      note: "the stored tail + sha256 per step; the full log stays on the runner (~/.teamengage/ops-logs)",
+    }
+  - {
+      id: job_trans,
+      note: "one ledger line per terminal job on the target's machine — machines/<id>.machine.trans.md",
+    }
   # probe results are observed state — machine-local (SC-13), never synced
-  - {id: probe,       local: true, note: "stored probe results + history — machine-local under ~/.teamengage/ops-probes, never synced"}
-  - {id: reach_probe, local: true, note: "per-env reach results — observed, machine-local"}
-  - {id: note,        note: "human notes — machines/<id>.machine.md ## Human notes and ops/<name>.notes.md"}
+  - {
+      id: probe,
+      local: true,
+      note: "stored probe results + history — machine-local under ~/.teamengage/ops-probes, never synced",
+    }
+  - { id: reach_probe, local: true, note: "per-env reach results — observed, machine-local" }
+  - {
+      id: note,
+      note: "human notes — machines/<id>.machine.md ## Human notes and ops/<name>.notes.md",
+    }
 
 # Observed node values (TE-0311 / K3) — things a probe saw at a time:
 # freshness (fresh|stale|unknown) derives from the Clock against max_age,
@@ -417,4 +748,4 @@ observed:
   # sights the installed_on edge fields — synced, so two machines' facts
   # compare on a third. The stored `sys` field stays the human's curated
   # summary until consumers move to the observed value.
-  facts: {max_age: "90d", note: "the machine's system facts map — one synced map per machine"}
+  facts: { max_age: "90d", note: "the machine's system facts map — one synced map per machine" }

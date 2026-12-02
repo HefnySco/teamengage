@@ -44,6 +44,27 @@ types:
     sections: [Charter, Risks]      # declared node sections (TE-0422) — the project doc carries them
     fields: [id, title, status, deadline, milestones, gates, waivers]
     required: [id, title, status]
+  - id: runbook                     # a YAML document — no markdown body (TE-0474)
+    claimable: false
+    files: 'runbooks/*.runbook.yaml'
+    document: {form: yaml, id: name, sha256: sha256}
+    statuses: [planned]
+    initial: planned
+    keys: [id, name]
+    fields: [id, name, title, status, sha256, steps]
+    required: [id, name]
+    validate:
+      - {rule: required_member, field: steps, member: run, when: {member: kind, equals: cmd, default: cmd},
+         message: "runbook {node}: cmd step '{entry}' has no run"}
+  - id: environment                 # a workspace.yaml collection entry (TE-0474)
+    claimable: false
+    reusable: true
+    workspace_collection: {key: environments}
+    statuses: [planned]
+    initial: planned
+    keys: [id]
+    fields: [id, title, status, region]
+    required: [id]
   - id: guideline                   # a PMO policy — the phase-gate checklist
     claimable: false
     files: 'guidelines/*.guideline.md'    # per-type document files (K-e, landed TE-0325)
@@ -143,6 +164,9 @@ fields:
   # the review question every in-scope submission answers — projects the
   # same way
   review_question: {kind: string, optional: true}
+  name:          {kind: string, optional: true}
+  sha256:        {kind: string, optional: true}
+  steps:         {kind: array, items: object, optional: true}
 
 # the importer's vocabulary (TE-0393 / K6, gap 3 landed): a filename's
 # CAPS prefix names the item type, a folder word the status it lands on

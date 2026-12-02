@@ -1,0 +1,142 @@
+import { createHash } from "node:crypto";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { basename, join, relative, sep } from "node:path";
+import { parsePackDocFile } from "./markdown.js";
+import { globToRegExp } from "./source.js";
+import { initialStatusOf, type Pack } from "../pack/index.js";
+import type { Section } from "../model/index.js";
+
+/** Shared document-node parsing (TE-0325 / K-e, TE-0474 / K9-1). */
+
+export interface DocumentNodeData {
+  meta: Record<string, unknown>;
+  /** the document fields before derived id/type/status/default plumbing */
+  source: Record<string, unknown>;
+  storedFields: Set<string>;
+  preamble: string;
+  sections: Section[];
+  /** the derived file-byte hash, present whether or not the document parses */
+  sha256?: string;
+}
+
+/** Lowercase kebab conversion for document node ids — input is converted, never refused. */
+export function documentKebab(s: string): string {
+  return s
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+/**
+ * The node id a document file carries when its metadata omits the id: the
+ * basename minus the glob's file suffix (`apps/de_comm.app.md` → `de_comm`).
+ */
+export function documentFileId(fileName: string, glob: string): string {
+  const suffix = basename(glob).replace(/^[*?]+/, "");
+  if (suffix && fileName.endsWith(suffix)) return fileName.slice(0, -suffix.length);
+  return fileName.replace(/\.md$/i, "");
+}
+
+/** The directory a document glob is walked from — its literal leading path. */
+export function documentGlobDir(taskFolder: string, glob: string): string {
+  const lit = glob.slice(0, glob.search(/[*?]/) === -1 ? glob.length : glob.search(/[*?]/));
+  const cut = lit.lastIndexOf("/");
+  return join(taskFolder, cut === -1 ? "." : lit.slice(0, cut));
+}
+
+/**
+ * Parse document text into node fields using the type's declared document
+ * form. The parse derives never-written fields (`id`, `type`, `status`,
+ * `sha256`) but does not change the source text.
+ */
+export function documentNodeFromText(
+  text: string,
+  file: string,
+  pack: Pack,
+  type: Pack["types"][number],
+): DocumentNodeData {
+  const doc = parsePackDocFile(text, file, type.document?.form ?? "markdown");
+  const source = { ...doc.meta } as Record<string, unknown>;
+  const meta = { ...doc.meta } as Record<string, unknown>;
+  const storedFields = new Set(Object.keys(meta));
+  if ((meta.id === undefined || meta.id === null) && type.document?.id !== undefined) {
+    meta.id = meta[type.document.id];
+  }
+  if (meta.id === undefined || meta.id === null)
+    meta.id = documentFileId(basename(file), type.files!);
+  if (typeof meta.id === "string" && type.document?.id_case === "kebab")
+    meta.id = documentKebab(meta.id);
+  if (typeof meta.id !== "string" || !meta.id) throw new Error("document node has no usable 'id'");
+  let sha256: string | undefined;
+  if (type.document?.sha256 !== undefined) {
+    sha256 = createHash("sha256").update(text).digest("hex");
+    meta[type.document.sha256] = sha256;
+  }
+  meta.type = type.id;
+  meta.status ??= initialStatusOf(pack, type.id);
+  for (const [field, spec] of Object.entries(pack.fields)) {
+    if (meta[field] === undefined && spec.default !== undefined)
+      meta[field] = structuredClone(spec.default);
+  }
+  meta.depends_on ??= [];
+  meta.relates ??= [];
+  meta.targets ??= [];
+  meta.domains ??= [];
+  return { meta, source, storedFields, preamble: doc.preamble, sections: doc.sections, sha256 };
+}
+
+export interface ScannedDocument {
+  /** task-folder-relative path with forward slashes */
+  file: string;
+  absPath: string;
+  /** the id the file name implies — available even when parsing fails */
+  fileId: string;
+  node?: DocumentNodeData;
+  sha256?: string;
+  error?: string;
+}
+
+function collectSync(dir: string, taskFolder: string, re: RegExp, out: string[]): void {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name.startsWith(".")) continue;
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) collectSync(path, taskFolder, re, out);
+    else if (entry.isFile() && re.test(relative(taskFolder, path).split(sep).join("/")))
+      out.push(path);
+  }
+}
+
+/** Synchronously scan every file a type's document glob names. Missing roots mean no documents. */
+export function scanDocumentFiles(
+  taskFolder: string,
+  pack: Pack,
+  type: Pack["types"][number],
+): ScannedDocument[] {
+  if (type.files === undefined) return [];
+  const root = documentGlobDir(taskFolder, type.files);
+  if (!existsSync(root)) return [];
+  const re = globToRegExp(type.files);
+  const files: string[] = [];
+  collectSync(root, taskFolder, re, files);
+  files.sort();
+  return files.map((absPath) => {
+    const file = relative(taskFolder, absPath).split(sep).join("/");
+    const fileId = documentFileId(basename(absPath), type.files!);
+    try {
+      const text = readFileSync(absPath, "utf8");
+      const node = documentNodeFromText(text, absPath, pack, type);
+      return { file, absPath, fileId, node, sha256: node.sha256 };
+    } catch (e) {
+      let sha256: string | undefined;
+      if (type.document?.sha256 !== undefined) {
+        try {
+          sha256 = createHash("sha256").update(readFileSync(absPath, "utf8")).digest("hex");
+        } catch {
+          /* unreadable files keep no hash */
+        }
+      }
+      return { file, absPath, fileId, sha256, error: (e as Error).message.split("\n")[0] };
+    }
+  });
+}

@@ -1,8 +1,12 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import YAML from "yaml";
 import { z } from "zod";
 import type { Finding } from "../validate/validate.js";
+import { scanDocumentFiles } from "../files/documents.js";
+import { findPlansDir } from "../config/config.js";
+import { loadPack, loadWorkspacePacks, type Pack } from "../pack/index.js";
+import { validationRuleFindings, type ValidationNode } from "../validate/rules.js";
 
 /**
  * Machines (DESIGN §14): one `machines/<id>.machine.md` file per machine
@@ -15,7 +19,11 @@ import type { Finding } from "../validate/validate.js";
 
 /** Lowercase kebab — ids are converted, never refused for case. */
 export const kebab = (s: string) =>
-  s.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  s
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
 
 /**
  * Split an edge `to:` — `machine` or `machine/app`. The machine part is
@@ -31,12 +39,36 @@ export function edgeTarget(to: string): { machine: string; app?: string } {
 
 export const sameApp = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
-export const EDGE_KINDS = ["deploy", "sync", "shadow_of", "talks_to"] as const;
-export type EdgeKind = (typeof EDGE_KINDS)[number];
+/** Load a named pack through the workspace registry when the root has one, else the tool's shipped pack. */
+export function workspacePack(root: string | undefined, name: string): Pack {
+  if (root !== undefined) {
+    try {
+      const registry = loadWorkspacePacks(findPlansDir(root));
+      const found = registry.packs.get(name);
+      if (found) return found;
+    } catch {
+      /* fixtures and bare document trees fall back to the shipped pack */
+    }
+  }
+  return loadPack(undefined, name);
+}
 
-/** The node icons the Ops machines view can draw — `kind:` in a .machine.md picks one. */
-export const MACHINE_KINDS = ["laptop", "desktop", "server", "vps", "sbc", "mcu", "git", "usb", "router", "generic"] as const;
-export type MachineKind = (typeof MACHINE_KINDS)[number];
+const typeWithSuffix = (pack: Pack, suffix: string) =>
+  pack.types.find((t) => t.files?.endsWith(suffix));
+
+/** The machine document type, found by its declared file form rather than by name. */
+export function machineDocumentType(pack: Pack): Pack["types"][number] {
+  const type = typeWithSuffix(pack, ".machine.md");
+  if (!type) throw new Error("ops pack declares no machine document type");
+  return type;
+}
+
+const targetCollectionType = (pack: Pack) =>
+  pack.types.find((t) => t.workspace_collection !== undefined);
+
+export type EdgeKind = string;
+
+export type MachineKind = string;
 
 export const MachineApp = z.object({
   name: z.string().min(1),
@@ -131,14 +163,13 @@ export type Machine = z.infer<typeof Machine>;
 export interface LoadedMachine {
   /** workspace-relative path, e.g. machines/cloud.machine.md */
   file: string;
+  /** the pack the document seam used — validation stays on the same pack */
+  pack?: Pack;
   machine?: Machine;
   /** markdown body — free notes for the human */
   body?: string;
   error?: string;
 }
-
-const SSH_KEYS = new Set(["user", "key", "port", "password_file"]);
-const SECRET_RE = /PRIVATE KEY|BEGIN [A-Z ]*KEY/i;
 
 /** Split `---\n<yaml>\n---\n<body>` — the shape every .machine.md/.env.md file has. */
 export function splitFrontmatter(text: string, file: string): { fm: unknown; body: string } {
@@ -147,7 +178,10 @@ export function splitFrontmatter(text: string, file: string): { fm: unknown; bod
   const rest = text.slice(m[0].length);
   const end = /^---[ \t]*\r?\n/m.exec(rest) ?? /^---[ \t]*$/m.exec(rest);
   if (!end) throw new Error(`${file}: unterminated frontmatter`);
-  return { fm: YAML.parse(rest.slice(0, end.index)) ?? {}, body: rest.slice(end.index + end[0].length) };
+  return {
+    fm: YAML.parse(rest.slice(0, end.index)) ?? {},
+    body: rest.slice(end.index + end[0].length),
+  };
 }
 
 /** Recursive merge — override object values replace the shared file's; arrays replace whole. */
@@ -156,85 +190,126 @@ function deepMerge(base: unknown, over: unknown): unknown {
   if (Array.isArray(over) || typeof over !== "object" || over === null) return over;
   if (typeof base !== "object" || base === null || Array.isArray(base)) return over;
   const out: Record<string, unknown> = { ...(base as Record<string, unknown>) };
-  for (const [k, v] of Object.entries(over as Record<string, unknown>)) out[k] = deepMerge(out[k], v);
+  for (const [k, v] of Object.entries(over as Record<string, unknown>))
+    out[k] = deepMerge(out[k], v);
   return out;
+}
+
+/** Rebuild the markdown body the document parser split into preamble and sections. */
+export function documentBody(node: {
+  preamble: string;
+  sections: { heading: string; body: string }[];
+}): string {
+  return (
+    node.preamble +
+    node.sections
+      .map(
+        (section) => `## ${section.heading}
+${section.body}`,
+      )
+      .join("")
+  );
 }
 
 /** Load every `<root>/machines/*.machine.md`, with `<id>.machine.local` overrides merged. */
 export function loadMachines(root: string): LoadedMachine[] {
-  const dir = join(root, "machines");
-  if (!existsSync(dir)) return [];
+  const pack = workspacePack(root, "ops");
+  const type = machineDocumentType(pack);
   const out: LoadedMachine[] = [];
-  for (const name of readdirSync(dir).filter((n) => n.endsWith(".machine.md")).sort()) {
-    const rel = `machines/${name}`;
+  for (const scanned of scanDocumentFiles(root, pack, type)) {
+    const rel = scanned.file;
     try {
-      const { fm, body } = splitFrontmatter(readFileSync(join(dir, name), "utf8"), rel);
-      const localFile = join(dir, name.replace(/\.machine\.md$/, ".machine.local"));
-      const over = existsSync(localFile) ? (YAML.parse(readFileSync(localFile, "utf8")) ?? {}) : undefined;
-      const merged = deepMerge(fm, over) as Record<string, unknown>;
-      if (merged.id === undefined && typeof name === "string") merged.id = name.replace(/\.machine\.md$/, "");
+      if (!scanned.node) throw new Error(scanned.error ?? "document does not parse");
+      const localFile = join(root, "machines", `${scanned.fileId}.machine.local`);
+      const over = existsSync(localFile)
+        ? (YAML.parse(readFileSync(localFile, "utf8")) ?? {})
+        : undefined;
+      const merged = deepMerge(scanned.node.source, over) as Record<string, unknown>;
+      if (merged.id === undefined) merged.id = scanned.fileId;
       const parsed = Machine.safeParse(merged);
-      if (parsed.success) out.push({ file: rel, machine: parsed.data, body });
-      else out.push({ file: rel, error: parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ") });
+      if (parsed.success)
+        out.push({ file: rel, pack, machine: parsed.data, body: documentBody(scanned.node) });
+      else
+        out.push({
+          file: rel,
+          error: parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "),
+        });
     } catch (e) {
-      out.push({ file: rel, error: (e as Error).message.split("\n")[0] });
+      out.push({ file: rel, pack, error: (e as Error).message.split("\n")[0] });
     }
   }
   return out;
 }
 
 /**
+ * Validation nodes for the pack-rule evaluator. Normalized zod output is
+ * deliberate: the legacy defaults are part of the ops document semantics,
+ * while the rule mechanics and vocabulary stay pack-owned.
+ */
+function validationNode(
+  id: string,
+  type: string,
+  pack: Pack,
+  path: string,
+  fields: Record<string, unknown>,
+): ValidationNode {
+  return { id, type, pack: pack.name, path, fields };
+}
+
+function machineNodes(loaded: LoadedMachine[], pack: Pack): ValidationNode[] {
+  const type = machineDocumentType(pack);
+  return loaded.flatMap((l) =>
+    l.machine
+      ? [
+          validationNode(
+            l.machine.id,
+            type.id,
+            pack,
+            l.file,
+            l.machine as unknown as Record<string, unknown>,
+          ),
+        ]
+      : [],
+  );
+}
+
+function parseErrorFindings(
+  loaded: LoadedMachine[],
+  label: string,
+  kind: Finding["kind"],
+): Finding[] {
+  return loaded.flatMap((l) =>
+    l.machine
+      ? []
+      : [
+          {
+            severity: "error" as const,
+            kind,
+            path: l.file,
+            message: `${label} ${l.file} does not parse: ${l.error}`,
+          },
+        ],
+  );
+}
+
+/**
  * The semantic checks `te validate` runs on every machine file (GL-0286):
  * load errors, duplicate ids, an ssh field that is not a reference (a
  * password or private key text), an edge kind outside the list, an edge
- * to an unknown machine.
+ * to an unknown machine. The checks are the ops pack's declared validation
+ * rules; this adapter supplies the normalized document nodes.
  */
 export function machineFindings(loaded: LoadedMachine[]): Finding[] {
-  const out: Finding[] = [];
-  const f = (file: string, message: string) => out.push({ severity: "error", kind: "ops_machine", path: file, message });
-  const seen = new Map<string, string>();
-  const ids = new Set(loaded.flatMap((l) => (l.machine ? [l.machine.id] : [])));
-  const byId = new Map(loaded.flatMap((l) => (l.machine ? [[l.machine.id, l.machine] as const] : [])));
-  for (const l of loaded) {
-    if (!l.machine) {
-      f(l.file, `machine ${l.file} does not parse: ${l.error}`);
-      continue;
-    }
-    const m = l.machine;
-    if (m.kind !== undefined && !(MACHINE_KINDS as readonly string[]).includes(m.kind)) {
-      f(l.file, `machine ${m.id}: kind '${m.kind}' is not in ${MACHINE_KINDS.join("|")}`);
-    }
-    const dup = seen.get(m.id);
-    if (dup) f(l.file, `machine id '${m.id}' is also declared in ${dup}`);
-    seen.set(m.id, l.file);
-    for (const [k, v] of Object.entries(m.ssh)) {
-      if (!SSH_KEYS.has(k)) f(l.file, `machine ${m.id}: ssh field '${k}' is not allowed — only user, key, port and password_file (references, never secrets)`);
-      else if (SECRET_RE.test(v)) f(l.file, `machine ${m.id}: ssh.${k} holds key text — keep a key path, never the key itself`);
-    }
-    for (const e of m.edges) {
-      if (!(EDGE_KINDS as readonly string[]).includes(e.kind)) {
-        f(l.file, `machine ${m.id}: edge kind '${e.kind}' is not in ${EDGE_KINDS.join("|")}`);
-      }
-      const { machine: to, app } = edgeTarget(e.to);
-      if (!ids.has(to)) {
-        f(l.file, `machine ${m.id}: edge to unknown machine '${to}'`);
-        continue;
-      }
-      const target = byId.get(to)!;
-      if (app !== undefined && !target.apps.some((a) => sameApp(a.name, app))) {
-        f(l.file, `machine ${m.id}: edge to '${e.to}' names app '${app}', which is not in the apps of ${to}`);
-      }
-      if (e.kind === "deploy" && app === undefined && target.apps.length) {
-        out.push({
-          severity: "warning",
-          kind: "ops_machine",
-          path: l.file,
-          message: `machine ${m.id}: deploy edge to '${to}' names no app — it allows every target on ${to}; write '${to}/<app>'`,
-        });
-      }
-    }
-  }
-  return out;
+  const pack = loaded.find((l) => l.pack)?.pack ?? workspacePack(undefined, "ops");
+  const nodes = machineNodes(loaded, pack);
+  const type = machineDocumentType(pack);
+  return [
+    ...parseErrorFindings(loaded, machineDocumentType(pack).id, "ops_machine"),
+    ...validationRuleFindings([pack], nodes).filter((finding) => {
+      const node = nodes.find((x) => x.id === finding.item);
+      return node?.type === type.id;
+    }),
+  ];
 }
 
 /**
@@ -245,30 +320,18 @@ export function targetMachineFindings(
   targets: Readonly<Record<string, { machine?: string; app?: string; version_match?: string }>>,
   loaded: LoadedMachine[],
 ): Finding[] {
-  const out: Finding[] = [];
-  const f = (t: string, message: string) => out.push({ severity: "error", kind: "ops_machine", path: "workspace.yaml", message: `target '${t}': ${message}` });
-  const machines = new Map(loaded.flatMap((l) => (l.machine ? [[l.machine.id, l.machine] as const] : [])));
-  for (const [t, cfg] of Object.entries(targets)) {
-    if (cfg.version_match !== undefined) {
-      try {
-        // one capture group exactly: "|()" makes the re always match, the
-        // last group is the appended one — match.length - 2 is the count
-        const re = new RegExp(`(?:${cfg.version_match})|()`);
-        const groups = (re.exec("")?.length ?? 2) - 2;
-        if (groups !== 1) f(t, `version_match '${cfg.version_match}' must have exactly one capture group (has ${groups})`);
-      } catch (e) {
-        f(t, `version_match '${cfg.version_match}' is not a valid regular expression: ${(e as Error).message}`);
-      }
-    }
-    if (!cfg.machine) continue;
-    const m = machines.get(kebab(cfg.machine));
-    if (!m) {
-      f(t, `machine '${cfg.machine}' has no machines/${kebab(cfg.machine)}.machine.md`);
-      continue;
-    }
-    if (cfg.app && !m.apps.some((a) => a.name === cfg.app)) {
-      f(t, `app '${cfg.app}' is not in machine ${m.id}'s apps list`);
-    }
-  }
-  return out;
+  const pack = loaded.find((l) => l.pack)?.pack ?? workspacePack(undefined, "ops");
+  const targetType = targetCollectionType(pack);
+  if (!targetType) return [];
+  const machines = machineNodes(loaded, pack);
+  const nodes = [
+    ...machines,
+    ...Object.entries(targets).map(([id, value]) =>
+      validationNode(id, targetType.id, pack, "workspace.yaml", value as Record<string, unknown>),
+    ),
+  ];
+  const targetIds = new Set(Object.keys(targets));
+  return validationRuleFindings([pack], nodes).filter(
+    (finding) => finding.item !== undefined && targetIds.has(finding.item),
+  );
 }

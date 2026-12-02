@@ -31,7 +31,6 @@ import {
 import { cardinalityFindings } from "../validate/validate.js";
 import { JobState, JobStepState } from "../ops/job.js";
 import { StepKind } from "../ops/playbook.js";
-import { EDGE_KINDS } from "../ops/machine.js";
 
 /**
  * TE-0280 (C1): the ops pack — ops described in the SE-0073 pack form.
@@ -43,6 +42,7 @@ import { EDGE_KINDS } from "../ops/machine.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PACK_PATH = packCandidates("ops").find((p) => p.includes("packs/ops/pack.yaml"))!;
+const EDGE_KINDS = ["deploy", "sync", "shadow_of", "talks_to"] as const;
 const FIT_PATH = join(HERE, "..", "..", "..", "docs", "OPS-PACK-FIT.md");
 
 const pack: Pack = loadPack(PACK_PATH, "ops");
@@ -153,11 +153,23 @@ describe("the ops pack (TE-0280)", () => {
     idx.items.set("GL-0001", node({ id: "GL-0001", type: "task", title: "a", status: "done" }));
     idx.items.set(
       "GL-0002",
-      node({ id: "GL-0002", type: "task", title: "b", status: "ready", depends_on: [{ to: "GL-0001", sha256: "a1b2" }] }),
+      node({
+        id: "GL-0002",
+        type: "task",
+        title: "b",
+        status: "ready",
+        depends_on: [{ to: "GL-0001", sha256: "a1b2" }],
+      }),
     );
     idx.items.set(
       "GL-0003",
-      node({ id: "GL-0003", type: "task", title: "c", status: "ready", depends_on: [{ to: "GL-0002" }] }),
+      node({
+        id: "GL-0003",
+        type: "task",
+        title: "c",
+        status: "ready",
+        depends_on: [{ to: "GL-0002" }],
+      }),
     );
     idx.setClaim(null); // run derive
     expect(idx.get("GL-0002")!.blocked).toBe(false); // the edge's `to` resolved → done dep satisfies
@@ -183,7 +195,10 @@ describe("the ops pack (TE-0280)", () => {
       turn: "agent",
     });
     const idx = new Index("<no-plans>");
-    idx.items.set("TE-0001", node({ id: "TE-0001", type: "epic", title: "plan", status: "in_progress" }));
+    idx.items.set(
+      "TE-0001",
+      node({ id: "TE-0001", type: "epic", title: "plan", status: "in_progress" }),
+    );
     idx.items.set(
       "GL-0004",
       node({ id: "GL-0004", type: "task", title: "d", status: "ready", parent: { to: "TE-0001" } }),
@@ -205,15 +220,14 @@ describe("the ops pack (TE-0280)", () => {
   it("validatePack refuses instance_fields on a non-ref field (TE-0292)", () => {
     const raw = YAML.parse(readFileSync(PACK_PATH, "utf8")) as Record<string, unknown>;
     const rels = raw.relations as Array<Record<string, unknown>>;
-    const rel = rels.find((r) => r.id === "target_machine")!;
+    const rel = rels.find((r) => r.id === "rollback_of")!;
     rel.field = "title"; // a string field — not ref-carrying
     rel.instance_fields = { note: { kind: "string" } };
     expect(() => validatePack(raw, PACK_PATH)).toThrow(/instance_fields on non-ref field 'title'/);
   });
 
   it("validatePack refuses instance_of without exactly one pin instance field (TE-0292)", () => {
-    const raw = () =>
-      YAML.parse(readFileSync(PACK_PATH, "utf8")) as Record<string, unknown>;
+    const raw = () => YAML.parse(readFileSync(PACK_PATH, "utf8")) as Record<string, unknown>;
     const rels = (r: Record<string, unknown>) => r.relations as Array<Record<string, unknown>>;
     const noPin = raw();
     rels(noPin).find((r) => r.id === "instance_of")!.instance_fields = { note: { kind: "string" } };
@@ -269,16 +283,20 @@ describe("the ops pack (TE-0280)", () => {
     const raw = YAML.parse(readFileSync(PACK_PATH, "utf8")) as Record<string, unknown>;
     const rels = raw.relations as Array<Record<string, unknown>>;
     rels.find((r) => r.id === "deploys_to")!.match = { nowhere: "deploy" };
-    expect(() => validatePack(raw, PACK_PATH)).toThrow(/matches on undeclared instance field 'nowhere'/);
+    expect(() => validatePack(raw, PACK_PATH)).toThrow(
+      /matches on undeclared instance field 'nowhere'/,
+    );
   });
 
   it("validatePack refuses match on a field that is not an object list (TE-0294)", () => {
     const raw = YAML.parse(readFileSync(PACK_PATH, "utf8")) as Record<string, unknown>;
     const rels = raw.relations as Array<Record<string, unknown>>;
-    const rel = rels.find((r) => r.id === "target_machine")!; // field: machine — a scalar ref
+    const rel = rels.find((r) => r.id === "rollback_of")!; // field: rollback_of — a scalar ref
     rel.match = { kind: "deploy" };
     rel.instance_fields = { kind: { kind: "string" } };
-    expect(() => validatePack(raw, PACK_PATH)).toThrow(/match but field 'machine' is not an object list/);
+    expect(() => validatePack(raw, PACK_PATH)).toThrow(
+      /match but field 'rollback_of' is not an object list/,
+    );
   });
 
   it("validatePack refuses a match value outside the instance field's values (TE-0294)", () => {
@@ -323,7 +341,9 @@ describe("the ops pack (TE-0280)", () => {
     expect(busy.reason).toContain("laptop-0007");
     // a dead lease is free to take; a non-exclusive spec never refuses
     expect(leaseAdmission(spec, "cloud", record, holder("succeeded")).ok).toBe(true);
-    expect(leaseAdmission({ ...spec, exclusive: false }, "cloud", record, holder("running")).ok).toBe(true);
+    expect(
+      leaseAdmission({ ...spec, exclusive: false }, "cloud", record, holder("running")).ok,
+    ).toBe(true);
   });
 
   it("the holder leaving held_by releases the lease; an expired lease is dead (TE-0295)", () => {
@@ -353,7 +373,9 @@ describe("the ops pack (TE-0280)", () => {
     expect(leaseStateOf(expiring, stale, ttlHolder("1h"), now)).not.toBe("live");
     // inside the TTL the lease stays live; no readable TTL cannot expire it
     expect(leaseStateOf(expiring, record, ttlHolder("1h"), now)).toBe("live");
-    expect(leaseStateOf(expiring, stale, { meta: { status: "running" } as unknown as ItemMeta }, now)).toBe("live");
+    expect(
+      leaseStateOf(expiring, stale, { meta: { status: "running" } as unknown as ItemMeta }, now),
+    ).toBe("live");
   });
 
   it("validatePack refuses held_by statuses the pack does not declare (TE-0295)", () => {
@@ -367,8 +389,7 @@ describe("the ops pack (TE-0280)", () => {
   });
 
   it("validatePack refuses lease on a record path without {target} and expires on an undeclared field (TE-0295)", () => {
-    const parse = () =>
-      YAML.parse(readFileSync(PACK_PATH, "utf8")) as Record<string, unknown>;
+    const parse = () => YAML.parse(readFileSync(PACK_PATH, "utf8")) as Record<string, unknown>;
     const rels = (r: Record<string, unknown>) => r.relations as Array<Record<string, unknown>>;
     const noTarget = parse();
     (rels(noTarget).find((r) => r.id === "locks")!.lease as Record<string, unknown>).paths =
@@ -378,7 +399,9 @@ describe("the ops pack (TE-0280)", () => {
     (rels(badField).find((r) => r.id === "locks")!.lease as Record<string, unknown>).expires = {
       field: "nowhere",
     };
-    expect(() => validatePack(badField, PACK_PATH)).toThrow(/expires on undeclared field 'nowhere'/);
+    expect(() => validatePack(badField, PACK_PATH)).toThrow(
+      /expires on undeclared field 'nowhere'/,
+    );
   });
 
   it("locks and instance_of declare cardinality {min: 1, max: 1} (TE-0296)", () => {
@@ -434,12 +457,17 @@ describe("the ops pack (TE-0280)", () => {
     });
     const rel = { ...pack.relations!.find((r) => r.id === "locks")!, to_cardinality: { max: 1 } };
     const idx = new Index("<no-plans>");
-    idx.items.set("JOB-0001", node({ id: "JOB-0001", type: "job", status: "running", target: "TG-0001" }));
+    idx.items.set(
+      "JOB-0001",
+      node({ id: "JOB-0001", type: "job", status: "running", target: "TG-0001" }),
+    );
     // one edge already lands on TG-0001 — a second job's write is refused
     expect(idx.edgesOn(rel, "TG-0001")).toBe(1);
     expect(toCardinalityAdmission(rel.to_cardinality!, idx.edgesOn(rel, "TG-0001")).ok).toBe(false);
     // JOB-0001 rewriting its own edge adds nothing — the write stands
-    expect(toCardinalityAdmission(rel.to_cardinality!, idx.edgesOn(rel, "TG-0001", "JOB-0001")).ok).toBe(true);
+    expect(
+      toCardinalityAdmission(rel.to_cardinality!, idx.edgesOn(rel, "TG-0001", "JOB-0001")).ok,
+    ).toBe(true);
   });
 
   it("a node cannot leave draft while a min-1 relation field is empty (TE-0296)", () => {
@@ -486,10 +514,19 @@ describe("the ops pack (TE-0280)", () => {
     // a merge left two refs on the scalar `target` field — over max 1
     idx.items.set(
       "JOB-0001",
-      node({ id: "JOB-0001", type: "job", status: "running", playbook: "PB-0001", target: ["TG-0001", "TG-0002"] }),
+      node({
+        id: "JOB-0001",
+        type: "job",
+        status: "running",
+        playbook: "PB-0001",
+        target: ["TG-0001", "TG-0002"],
+      }),
     );
     // a running job missing its required playbook — under min, out of draft
-    idx.items.set("JOB-0002", node({ id: "JOB-0002", type: "job", status: "running", target: "TG-0003" }));
+    idx.items.set(
+      "JOB-0002",
+      node({ id: "JOB-0002", type: "job", status: "running", target: "TG-0003" }),
+    );
     // a draft may still be empty — no finding
     idx.items.set("JOB-0003", node({ id: "JOB-0003", type: "job", status: "draft" }));
     const findings = cardinalityFindings(pack, idx);
@@ -526,8 +563,14 @@ describe("the ops pack (TE-0280)", () => {
       ),
     };
     const idx = new Index("<no-plans>");
-    idx.items.set("JOB-0001", node({ id: "JOB-0001", type: "job", status: "running", target: "TG-0001" }));
-    idx.items.set("JOB-0002", node({ id: "JOB-0002", type: "job", status: "running", target: "TG-0001" }));
+    idx.items.set(
+      "JOB-0001",
+      node({ id: "JOB-0001", type: "job", status: "running", target: "TG-0001" }),
+    );
+    idx.items.set(
+      "JOB-0002",
+      node({ id: "JOB-0002", type: "job", status: "running", target: "TG-0001" }),
+    );
     const found = cardinalityFindings(bounded, idx).find((x) => x.item === "TG-0001");
     expect(found?.severity).toBe("error");
     expect(found?.message).toContain("2 land on TG-0001");
@@ -544,23 +587,44 @@ describe("the ops pack (TE-0280)", () => {
   it("an add needs access.write; a drop needs access.remove — default the write gate (TE-0297)", () => {
     const rel = pack.relations!.find((r) => r.id === "locks")!;
     const ctx: TransitionCtx = { now: new Date().toISOString() };
-    const actor = (kind: Actor["kind"], session = kind): Actor => ({ kind, session, machine: "dt" });
+    const actor = (kind: Actor["kind"], session = kind): Actor => ({
+      kind,
+      session,
+      machine: "dt",
+    });
     const job = (target?: string) =>
-      ({ id: "JB-0001", type: "job", status: "running", ...(target ? { target } : {}) }) as unknown as ItemMeta;
+      ({
+        id: "JB-0001",
+        type: "job",
+        status: "running",
+        ...(target ? { target } : {}),
+      }) as unknown as ItemMeta;
     // an add: the daemon is outside agent_or_human — refused; agent and human pass
-    expect(() => checkRelationAccess(rel, job(), job("cloud"), actor("daemon"), ctx)).toThrow(ForbiddenError);
-    expect(() => checkRelationAccess(rel, job(), job("cloud"), actor("agent", "a@dt#1"), ctx)).not.toThrow();
+    expect(() => checkRelationAccess(rel, job(), job("cloud"), actor("daemon"), ctx)).toThrow(
+      ForbiddenError,
+    );
+    expect(() =>
+      checkRelationAccess(rel, job(), job("cloud"), actor("agent", "a@dt#1"), ctx),
+    ).not.toThrow();
     expect(() => checkRelationAccess(rel, job(), job("cloud"), actor("human"), ctx)).not.toThrow();
     // a drop: remove defaults to the write gate — the daemon is refused again
-    expect(() => checkRelationAccess(rel, job("cloud"), job(), actor("daemon"), ctx)).toThrow(ForbiddenError);
-    expect(() => checkRelationAccess(rel, job("cloud"), job(), actor("agent", "a@dt#1"), ctx)).not.toThrow();
+    expect(() => checkRelationAccess(rel, job("cloud"), job(), actor("daemon"), ctx)).toThrow(
+      ForbiddenError,
+    );
+    expect(() =>
+      checkRelationAccess(rel, job("cloud"), job(), actor("agent", "a@dt#1"), ctx),
+    ).not.toThrow();
     // a declared remove gate splits the directions — drops are daemon-only
     const split = {
       ...rel,
       access: { write: "agent_or_human" as const, remove: "daemon" as const },
     };
-    expect(() => checkRelationAccess(split, job("cloud"), job(), actor("agent", "a@dt#1"), ctx)).toThrow(ForbiddenError);
-    expect(() => checkRelationAccess(split, job("cloud"), job(), actor("daemon"), ctx)).not.toThrow();
+    expect(() =>
+      checkRelationAccess(split, job("cloud"), job(), actor("agent", "a@dt#1"), ctx),
+    ).toThrow(ForbiddenError);
+    expect(() =>
+      checkRelationAccess(split, job("cloud"), job(), actor("daemon"), ctx),
+    ).not.toThrow();
     // kernel-driven removal — a lease release, a claim end — passes no actor
     expect(() => checkRelationAccess(split, job("cloud"), job(), null, ctx)).not.toThrow();
   });
@@ -581,17 +645,32 @@ describe("the ops pack (TE-0280)", () => {
     } as Claim;
     const ctx: TransitionCtx = { now: new Date().toISOString(), claim };
     const job = (target?: string) =>
-      ({ id: "JB-0001", type: "job", status: "running", ...(target ? { target } : {}) }) as unknown as ItemMeta;
+      ({
+        id: "JB-0001",
+        type: "job",
+        status: "running",
+        ...(target ? { target } : {}),
+      }) as unknown as ItemMeta;
     const holder = { kind: "agent", session: "agent@dt#aa", machine: "dt" } as Actor;
     const intruder = { kind: "agent", session: "agent@dt#bb", machine: "dt" } as Actor;
     // the holder writes; another agent is refused with the holder's name
     expect(() => checkRelationAccess(held, job(), job("cloud"), holder, ctx)).not.toThrow();
-    expect(() => checkRelationAccess(held, job(), job("cloud"), intruder, ctx)).toThrow(/held by agent@dt#aa/);
+    expect(() => checkRelationAccess(held, job(), job("cloud"), intruder, ctx)).toThrow(
+      /held by agent@dt#aa/,
+    );
     // no claim on the node — the gate refuses like a transition's holder gate
-    expect(() => checkRelationAccess(held, job(), job("cloud"), holder, { now: ctx.now })).toThrow(/not claimed/);
+    expect(() => checkRelationAccess(held, job(), job("cloud"), holder, { now: ctx.now })).toThrow(
+      /not claimed/,
+    );
     // the human passes a holder gate while a claim exists — same as transitions
-    expect(
-      () => checkRelationAccess(held, job(), job("cloud"), { kind: "human", session: "human", machine: "dt" }, ctx),
+    expect(() =>
+      checkRelationAccess(
+        held,
+        job(),
+        job("cloud"),
+        { kind: "human", session: "human", machine: "dt" },
+        ctx,
+      ),
     ).not.toThrow();
   });
 

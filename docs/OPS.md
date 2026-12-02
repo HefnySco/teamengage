@@ -567,10 +567,13 @@ needs a runner machine — a `.machine.local` with `runner: true`.
 
 ## K9 migration design — ops on the kernel
 
-This section is the TE-0402 spike design. It is not current behaviour.
-The current runtime is the parallel implementation described above. The
-move is optional. It starts only after the human answers the start
-question on TE-0402.
+This section is the TE-0402 spike design. TE-0474 landed its first
+slice: playbooks, targets, machines and envs now load as kernel document
+nodes, playbook hashes derive from file bytes, target entries in
+`workspace.yaml` need no migration, and the static semantic checks are
+pack-declared validation rules. Job and step execution still use the
+parallel runtime described above; the work-node slices remain future
+work.
 
 ### Migration rule
 
@@ -583,12 +586,11 @@ code. The ops pack owns those words.
 
 Three kernel needs are part of the move:
 
-1. **Document forms.** K-e reads markdown frontmatter today. Playbooks,
-   jobs and step records are YAML files. The document loader needs a
-   pack-declared YAML form. A target is different again: it is an entry
-   in `workspace.yaml`, so the pack needs a workspace-collection node
-   declaration. No hand migration of existing playbooks or targets is
-   needed in this design.
+1. **Document forms.** TE-0474 landed the pack-declared YAML document
+   form and the workspace-collection node form. Playbooks load without a
+   rewrite, and target entries in `workspace.yaml` load as reusable
+   nodes with no migration. Job and step YAML records use the same
+   document form in their later slices.
 2. **Work-node effects.** The kernel action runner is still shaped by
    teamengage actions. Ops needs a pack-free executor that can create a
    node, create its ordered child nodes, write fields, write relation
@@ -643,6 +645,8 @@ The env type gets the same document treatment for `envs/*.env.md`.
 Machine edge kinds stay four `match` relations over one `edges` object
 list. A target's `machine` and `app` strings resolve through the
 declared relations and K-b keys. The stored strings do not change.
+TE-0474 landed this static-node half; the deploy guard still runs on the
+compatibility surface while later slices move execution.
 
 The deploy guard becomes a read over relations:
 
