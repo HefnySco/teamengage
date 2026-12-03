@@ -1,18 +1,26 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import YAML from "yaml";
-import { startDaemon, type DaemonHandle } from "../../daemon/server/server.js";
-import { demoCmd, listDemos } from "./demo.js";
+import { runningDaemon, startDaemon, type DaemonHandle, type DaemonInfo } from "../../daemon/server/server.js";
+import { demoCmd, demoDaemonHome, demoPort, listDemos } from "./demo.js";
 
 /**
- * `te demo` (TE-0490): copies a repo demo into ~/.teamengage/demos, makes the
- * workspace and its seed repo git repos, registers only the demo workspace,
- * restarts a live daemon when a reset replaces the files under it, and prints
- * the team-page link. The daemon here is real enough to answer /health; its
- * workspace list is the list a full teamengaged would have loaded at start.
+ * `te demo` (TE-0499): copies a repo demo into ~/.teamengage/demos, makes the
+ * workspace and its seed repo git repos, then serves only that workspace from
+ * a demo-only teamengaged home and port. The real home's workspaces.yaml is
+ * byte-for-byte untouched and no restart or stop ever targets the real daemon.
  */
 
 let home: string;
@@ -59,6 +67,7 @@ function writeDemo(name: string, workspaceName = `demo_${name}`, items = 2): voi
       resources: { code: { kind: "git", path: "repo" } },
     }),
   );
+  writeFileSync(join(root, "machine.example.yaml"), "name: demo-machine\nrun:\n  concurrency: 3\n");
   for (let n = 1; n <= items; n++) {
     const id = `DT-000${n}`;
     writeFileSync(
@@ -69,15 +78,25 @@ function writeDemo(name: string, workspaceName = `demo_${name}`, items = 2): voi
   writeFileSync(join(root, "repo", "package.json"), '{"name":"seed","type":"module"}\n');
 }
 
+function realRegistryPath(): string {
+  return join(home, ".teamengage", "workspaces.yaml");
+}
+
 function registry(): Record<string, { root: string }> {
-  const path = join(home, ".teamengage", "workspaces.yaml");
+  const path = realRegistryPath();
   if (!existsSync(path)) return {};
   return (YAML.parse(readFileSync(path, "utf8"))?.workspaces ?? {}) as Record<string, { root: string }>;
 }
 
 function writeRegistry(entries: Record<string, { root: string }>): void {
   mkdirSync(join(home, ".teamengage"), { recursive: true });
-  writeFileSync(join(home, ".teamengage", "workspaces.yaml"), YAML.stringify({ workspaces: entries }));
+  writeFileSync(realRegistryPath(), YAML.stringify({ workspaces: entries }));
+}
+
+function demoRegistry(demoHome: string): Record<string, { root: string }> {
+  const path = join(demoHome, ".teamengage", "workspaces.yaml");
+  if (!existsSync(path)) return {};
+  return (YAML.parse(readFileSync(path, "utf8"))?.workspaces ?? {}) as Record<string, { root: string }>;
 }
 
 function itemCount(dest: string): number {
@@ -85,38 +104,75 @@ function itemCount(dest: string): number {
   return existsSync(root) ? readdirSync(root).filter((f) => f.endsWith(".md")).length : 0;
 }
 
-interface FakeDaemon {
-  start: () => Promise<{ port: number; token: string }>;
-  restart: () => Promise<{ port: number; token: string }>;
-  info: () => { port: number; token: string } | undefined;
-  restarts: () => number;
+interface FakeDaemons {
+  spawn: (daemonHome: string, port: number) => Promise<void>;
+  stop: (daemonHome: string, info: DaemonInfo) => Promise<void>;
+  starts: Array<{ home: string; port: number }>;
+  stops: Array<{ home: string; pid: number }>;
+  handle: (daemonHome: string) => DaemonHandle | undefined;
 }
 
-async function fakeDaemon(): Promise<FakeDaemon> {
-  let handle: DaemonHandle | undefined;
-  let current: { port: number; token: string } | undefined;
-  let restartCount = 0;
-  const registryNames = () => Object.keys(registry());
-  let loaded: string[] = [];
-  const start = async () => {
-    loaded = registryNames();
-    handle = await startDaemon({ home, health: () => ({ workspaces: loaded }) });
-    current = { port: handle.port, token: handle.token };
-    return current;
+/** In-process stand-in for the spawned teamengaged: same home, port and daemon.json contract. */
+async function fakeDemoDaemons(): Promise<FakeDaemons> {
+  const handles = new Map<string, DaemonHandle>();
+  const starts: Array<{ home: string; port: number }> = [];
+  const stops: Array<{ home: string; pid: number }> = [];
+  const namesFor = (daemonHome: string): string[] => {
+    const path = join(daemonHome, ".teamengage", "workspaces.yaml");
+    return Object.keys((YAML.parse(readFileSync(path, "utf8"))?.workspaces ?? {}) as Record<string, unknown>);
   };
-  const close = async () => {
-    await handle?.close();
+  const closeAll = async () => {
+    for (const handle of handles.values()) await handle.close();
+    handles.clear();
   };
-  cleanups.push(close);
+  cleanups.push(closeAll);
   return {
-    start,
-    restart: async () => {
-      restartCount++;
-      await handle?.close();
-      return start();
+    starts,
+    stops,
+    spawn: async (daemonHome, port) => {
+      starts.push({ home: daemonHome, port });
+      const loaded = namesFor(daemonHome);
+      const handle = await startDaemon({
+        home: daemonHome,
+        port,
+        health: () => ({ workspaces: loaded, pid: process.pid }),
+      });
+      handles.set(daemonHome, handle);
     },
-    info: () => current,
-    restarts: () => restartCount,
+    stop: async (daemonHome, info) => {
+      stops.push({ home: daemonHome, pid: info.pid });
+      const handle = handles.get(daemonHome);
+      if (!handle) throw new Error("test fake has no daemon for " + daemonHome);
+      await handle.close();
+      handles.delete(daemonHome);
+    },
+    handle: (daemonHome) => handles.get(daemonHome),
+  };
+}
+
+async function startRealDaemon(workspaces = ["real_tasks"]): Promise<DaemonHandle> {
+  const handle = await startDaemon({
+    home,
+    port: 0,
+    health: () => ({ workspaces, pid: process.pid }),
+  });
+  cleanups.push(() => handle.close());
+  return handle;
+}
+
+function probeDaemon(calls: Array<string | undefined>): (probeHome?: string) => Promise<DaemonInfo | null> {
+  return async (probeHome?: string) => {
+    calls.push(probeHome);
+    return runningDaemon(probeHome);
+  };
+}
+
+function demoDeps(daemons: FakeDaemons, probes: Array<string | undefined>) {
+  return {
+    sourceRoot,
+    spawnDaemon: daemons.spawn,
+    stopDaemon: daemons.stop,
+    runningDaemon: probeDaemon(probes),
   };
 }
 
@@ -130,73 +186,101 @@ describe("te demo --list", () => {
     expect(r.out.trim().split("\n")).toEqual(["alpha", "tasks"]);
     expect(listDemos(sourceRoot)).toEqual(["alpha", "tasks"]);
   });
+
+  it("points a running demo at its own instance URL", async () => {
+    writeDemo("tasks");
+    const daemons = await fakeDemoDaemons();
+    const probes: Array<string | undefined> = [];
+    const deps = demoDeps(daemons, probes);
+    const started = await capture(() => demoCmd(["tasks"], home, deps));
+    expect(started.code).toBe(0);
+    const handle = daemons.handle(demoDaemonHome("tasks", home))!;
+
+    const r = await capture(() => demoCmd(["--list"], home, deps));
+
+    expect(r.code).toBe(0);
+    expect(r.out).toContain(`tasks — http://127.0.0.1:${handle.port}/ui?token=${handle.token}#/team`);
+  });
 });
 
 describe("te demo start", () => {
-  it("copies Tasks as tasks, initialises the repos, registers only the demo and prints the team link", async () => {
+  it("uses a demo-only home and port and leaves the real registry and daemon untouched", async () => {
     writeDemo("tasks");
     const realRoot = join(home, "real-tasks");
     writeRegistry({ real_tasks: { root: realRoot } });
-    const daemon = await fakeDaemon();
-    let restartCalls = 0;
-    const restart = async () => {
-      restartCalls++;
-      return daemon.restart();
-    };
+    const realRegistryBefore = readFileSync(realRegistryPath(), "utf8");
+    const real = await startRealDaemon();
+    const daemons = await fakeDemoDaemons();
+    const probes: Array<string | undefined> = [];
 
-    const r = await capture(() =>
-      demoCmd(["Tasks"], home, {
-        sourceRoot,
-        ensureDaemon: daemon.start,
-        restartDaemon: restart,
-      }),
-    );
+    const r = await capture(() => demoCmd(["Tasks"], home, demoDeps(daemons, probes)));
 
     expect(r.err).toBe("");
     expect(r.code).toBe(0);
     const dest = join(home, ".teamengage", "demos", "tasks");
+    const daemonHome = demoDaemonHome("tasks", home);
+    expect(daemonHome).toBe(join(home, ".teamengage", "demo-homes", "tasks"));
     expect(existsSync(join(dest, "workspace.yaml"))).toBe(true);
     expect(YAML.parse(readFileSync(join(dest, "workspace.yaml"), "utf8")).autonomy).toBe("strict");
     expect(existsSync(join(dest, ".git"))).toBe(true);
     expect(existsSync(join(dest, "repo", ".git"))).toBe(true);
     expect(execFileSync("git", ["log", "--oneline"], { cwd: dest, encoding: "utf8" })).toContain("te demo: start tasks");
+    expect(readFileSync(realRegistryPath(), "utf8")).toBe(realRegistryBefore);
+    expect(registry().demo_tasks).toBeUndefined();
     expect(registry().real_tasks.root).toBe(realRoot);
-    expect(registry().demo_tasks.root).toBe(dest);
-    expect(Object.keys(registry()).sort()).toEqual(["demo_tasks", "real_tasks"]);
-    expect(restartCalls).toBe(0); // no daemon was running: the first start loaded the finished registry
+    expect(demoRegistry(daemonHome)).toEqual({ demo_tasks: { root: dest } });
+    expect(readFileSync(join(daemonHome, ".teamengage", "machine.yaml"), "utf8")).toContain("name: demo-machine");
+
+    expect(daemons.starts).toEqual([{ home: daemonHome, port: demoPort("tasks") }]);
+    expect(daemons.stops).toEqual([]);
+    expect(demoPort("tasks")).not.toBe(4747);
+    const handle = daemons.handle(daemonHome)!;
+    expect(handle.port).not.toBe(4747);
+    const health = (await fetch(`http://127.0.0.1:${handle.port}/health`).then((x) => x.json())) as {
+      workspaces: string[];
+    };
+    expect(health.workspaces).toEqual(["demo_tasks"]);
+    expect(probes.length).toBeGreaterThan(0);
+    expect(new Set(probes)).toEqual(new Set([daemonHome]));
+
     expect(r.out).toContain(`demo 'tasks' ready at ${dest}`);
-    expect(r.out).toContain("workspace 'demo_tasks' registered — 2 items");
-    expect(r.out).toContain(`team page: http://127.0.0.1:${daemon.info()!.port}/ui?token=${daemon.info()!.token}#/team`);
-    const health = (await fetch(`http://127.0.0.1:${daemon.info()!.port}/health`).then((x) => x.json())) as { workspaces: string[] };
-    expect(health.workspaces).toContain("demo_tasks");
+    expect(r.out).toContain("workspace 'demo_tasks' registered in the demo instance — 2 items");
+    expect(r.out).toContain(`demo home: ${daemonHome}`);
+    expect(r.out).toContain(`demo shell: export TEAMENGAGE_HOME='${daemonHome}' TE_PORT=${handle.port}`);
+    expect(r.out).toContain(`team page: http://127.0.0.1:${handle.port}/ui?token=${handle.token}#/team`);
+
+    const realHealth = (await fetch(`http://127.0.0.1:${real.port}/health`).then((x) => x.json())) as {
+      workspaces: string[];
+    };
+    expect(real.app.server.listening).toBe(true);
+    expect(realHealth.workspaces).toEqual(["real_tasks"]);
   });
 
-  it("keeps the existing registry text outside the added demo entry", async () => {
+  it("reuses the existing copy and demo instance without --reset", async () => {
     writeDemo("tasks");
-    const realRoot = join(home, "real-tasks");
-    mkdirSync(join(home, ".teamengage"), { recursive: true });
-    const registryPath = join(home, ".teamengage", "workspaces.yaml");
-    const realLine = `  real_tasks: { root: ${realRoot} } # keep`;
-    writeFileSync(registryPath, `# machine workspaces\nworkspaces:\n${realLine}\nother: true\n`);
-    const daemon = await fakeDaemon();
+    const daemons = await fakeDemoDaemons();
+    const probes: Array<string | undefined> = [];
+    const deps = demoDeps(daemons, probes);
+    const first = await capture(() => demoCmd(["tasks"], home, deps));
+    expect(first.code).toBe(0);
+    const dest = join(home, ".teamengage", "demos", "tasks");
+    writeFileSync(join(dest, "extra.txt"), "keep\n");
 
-    const r = await capture(() =>
-      demoCmd(["tasks"], home, { sourceRoot, ensureDaemon: daemon.start, restartDaemon: daemon.restart }),
-    );
+    const second = await capture(() => demoCmd(["tasks"], home, deps));
 
-    expect(r.code).toBe(0);
-    const text = readFileSync(registryPath, "utf8");
-    expect(text).toContain("# machine workspaces");
-    expect(text).toContain(realLine);
-    expect(text).toContain("other: true");
-    expect(registry().real_tasks.root).toBe(realRoot);
-    expect(registry().demo_tasks.root).toBe(join(home, ".teamengage", "demos", "tasks"));
+    expect(second.err).toBe("");
+    expect(second.code).toBe(0);
+    expect(existsSync(join(dest, "extra.txt"))).toBe(true);
+    expect(daemons.starts).toHaveLength(1);
+    expect(daemons.stops).toEqual([]);
   });
 
-  it("reset recreates the copy, keeps the item count and reloads the live daemon", async () => {
+  it("reset recreates the copy and restarts only the demo instance", async () => {
     writeDemo("tasks");
-    const daemon = await fakeDaemon();
-    const deps = { sourceRoot, ensureDaemon: daemon.start, restartDaemon: daemon.restart };
+    await startRealDaemon();
+    const daemons = await fakeDemoDaemons();
+    const probes: Array<string | undefined> = [];
+    const deps = demoDeps(daemons, probes);
     const first = await capture(() => demoCmd(["tasks"], home, deps));
     expect(first.code).toBe(0);
     const dest = join(home, ".teamengage", "demos", "tasks");
@@ -210,18 +294,26 @@ describe("te demo start", () => {
     expect(existsSync(join(dest, "extra.txt"))).toBe(false);
     expect(itemCount(dest)).toBe(firstCount);
     expect(itemCount(dest)).toBe(2);
-    expect(daemon.restarts()).toBe(1);
-    expect(registry().demo_tasks.root).toBe(dest);
+    const daemonHome = demoDaemonHome("tasks", home);
+    expect(daemons.stops).toHaveLength(1);
+    expect(daemons.stops[0].home).toBe(daemonHome);
+    expect(daemons.starts).toHaveLength(2);
+    expect(daemons.starts.every((s) => s.home === daemonHome)).toBe(true);
+    expect(registry().demo_tasks).toBeUndefined();
+    expect(demoRegistry(daemonHome)).toEqual({ demo_tasks: { root: dest } });
   });
 
-  it("refuses to replace an existing copy without --reset", async () => {
-    writeDemo("tasks");
-    const daemon = await fakeDaemon();
-    const deps = { sourceRoot, ensureDaemon: daemon.start, restartDaemon: daemon.restart };
-    expect((await capture(() => demoCmd(["tasks"], home, deps))).code).toBe(0);
-    const second = await capture(() => demoCmd(["tasks"], home, deps));
-    expect(second.code).toBe(1);
-    expect(second.err).toContain("use --reset");
+  it("refuses a real workspace name collision but still writes nothing to the real registry", async () => {
+    writeDemo("tasks", "real_tasks");
+    const realRoot = join(home, "real-tasks");
+    writeRegistry({ real_tasks: { root: realRoot } });
+    const before = readFileSync(realRegistryPath(), "utf8");
+    const r = await capture(() => demoCmd(["tasks"], home, { sourceRoot }));
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("already registered");
+    expect(existsSync(join(home, ".teamengage", "demos", "tasks"))).toBe(false);
+    expect(readFileSync(realRegistryPath(), "utf8")).toBe(before);
+    expect(registry().real_tasks.root).toBe(realRoot);
   });
 });
 
@@ -280,11 +372,10 @@ describe("te demo safety", () => {
       join(root, "items", "DT", "DT-0001.md"),
       "---\nid: DT-0001\ntype: task\ntitle: DT-0001\nstatus: ready\nversion: 1\n---\n\n## Summary\nDT-0001\n",
     );
-    const daemon = await fakeDaemon();
+    const daemons = await fakeDemoDaemons();
+    const probes: Array<string | undefined> = [];
 
-    const r = await capture(() =>
-      demoCmd(["tasks"], home, { sourceRoot, ensureDaemon: daemon.start, restartDaemon: daemon.restart }),
-    );
+    const r = await capture(() => demoCmd(["tasks"], home, demoDeps(daemons, probes)));
 
     expect(r.code).toBe(0);
     expect(existsSync(join(outside, "repo", ".git"))).toBe(false);
@@ -295,16 +386,6 @@ describe("te demo safety", () => {
     expect(r.code).toBe(2);
     expect(r.err).toContain("bad demo name");
     expect(existsSync(join(home, ".teamengage", "demos"))).toBe(false);
-  });
-
-  it("refuses to replace a real workspace that has the same workspace name", async () => {
-    writeDemo("tasks", "real_tasks");
-    const realRoot = join(home, "real-tasks");
-    writeRegistry({ real_tasks: { root: realRoot } });
-    const r = await capture(() => demoCmd(["tasks"], home, { sourceRoot }));
-    expect(r.code).toBe(1);
-    expect(r.err).toContain("already registered");
-    expect(existsSync(join(home, ".teamengage", "demos", "tasks"))).toBe(false);
-    expect(registry().real_tasks.root).toBe(realRoot);
+    expect(existsSync(join(home, ".teamengage", "demo-homes"))).toBe(false);
   });
 });

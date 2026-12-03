@@ -17,11 +17,13 @@ The programme has:
 
 ```bash
 te demo pmo --reset
+# Run the printed demo shell export line in this terminal.
 te validate --ws demo_pmo
 ```
 
 `te demo` copies this folder to `~/.teamengage/demos/pmo/`, registers the
-`demo_pmo` workspace, and prints the team page link.
+`demo_pmo` workspace only in the isolated demo instance, and prints the
+demo instance's team page link and shell export line.
 
 The demo dates are fixed seed data. Refresh them when the demo becomes
 old.

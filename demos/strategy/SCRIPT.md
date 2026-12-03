@@ -33,7 +33,7 @@ Use this script after `te demo strategy --reset` prints the team page link.
 
 1. Open check-in `ST-0500`.
 2. Say that it is approved and ready.
-3. Start one agent session in the demo workspace.
+3. Start one agent session against the demo instance. Use the printed demo port or the printed `demo shell` export.
 4. Give the agent this instruction:
 
    > Claim ST-0500. Record 4 active city pilots in Results. Add one short

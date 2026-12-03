@@ -13,8 +13,9 @@ Run it:
 te demo strategy
 ```
 
-Then open the team page link that the command prints. `SCRIPT.md` is the
-presenter path.
+Then open the demo instance team page link that the command prints. Run the
+printed `demo shell` export line before `te` commands or agent commands that
+must talk to the demo. `SCRIPT.md` is the presenter path.
 
 ## What the demo shows
 

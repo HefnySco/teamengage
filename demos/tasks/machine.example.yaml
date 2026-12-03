@@ -1,6 +1,6 @@
-# Example machine settings for the tasks demo.
-# Keep the name of the local machine in ~/.teamengage/machine.yaml.
-# Merge only the run: block when a machine.yaml already exists.
+# Machine settings for the isolated tasks demo instance.
+# `te demo tasks` copies this file as the demo instance's first machine.yaml.
+# Edit the copy under ~/.teamengage/demo-homes/tasks/.teamengage/ when the demo needs other models.
 name: demo-machine
 run:
   # Fast coder model.
