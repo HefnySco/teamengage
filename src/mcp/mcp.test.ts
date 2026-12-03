@@ -644,6 +644,39 @@ describe("serverInfo icon (SEP-2640)", () => {
 });
 
 describe("skills over MCP (SEP-2640)", () => {
+  const connectFull = async (name: string): Promise<Client> => {
+    const c = new Client({ name, version: "0.0.1" });
+    await c.connect(
+      new StreamableHTTPClientTransport(new URL(`${daemon.url}/mcp?profile=full`), {
+        requestInit: { headers: { authorization: `Bearer ${daemon.token}` } },
+      }),
+    );
+    return c;
+  };
+
+  /** Add a minimal copy of the strategy demo workspace for one test. */
+  const addStrategyDemo = async (): Promise<() => void> => {
+    const root = join(home, "strategy-demo");
+    const packDir = join(root, "packs", "strategy");
+    const skillDir = join(packDir, "skills", "strategy-ingest");
+    mkdirSync(skillDir, { recursive: true });
+    writeFileSync(
+      join(root, "workspace.yaml"),
+      "name: demo_strategy\nprefix: ST\nmode: standard\npacks: [teamengage, strategy]\nresources: {}\n",
+    );
+    const demoPack = fileURLToPath(new URL("../../demos/strategy/packs/strategy", import.meta.url));
+    writeFileSync(join(packDir, "pack.yaml"), readFileSync(join(demoPack, "pack.yaml"), "utf8"));
+    writeFileSync(
+      join(skillDir, "SKILL.md"),
+      readFileSync(join(demoPack, "skills", "strategy-ingest", "SKILL.md"), "utf8"),
+    );
+    const ws = resolveWorkspace(root, { home });
+    const store = new PlansStore(ws, "test");
+    await store.init();
+    ctx.workspaces.set("demo_strategy", { ws, store });
+    return () => ctx.workspaces.delete("demo_strategy");
+  };
+
   it("initialize advertises the resources capability and the skills extension", () => {
     const caps = client.getServerCapabilities()!;
     expect(caps.resources).toBeDefined();
@@ -681,6 +714,39 @@ describe("skills over MCP (SEP-2640)", () => {
     expect("text" in rc && rc.text.length).toBeTruthy();
     // an unknown skill uri is an error
     await expect(client.readResource({ uri: "skill://no-such/SKILL.md" })).rejects.toThrow();
+  });
+
+  it("resources/list and read serve the strategy demo pack skill only in its bound workspace", async () => {
+    const cleanup = await addStrategyDemo();
+    const strategy = await connectFull("strategy-skills");
+    const other = await connectFull("other-skills");
+    try {
+      await strategy.callTool({ name: "hello", arguments: { agent: "strategy-skills", workspace: "demo_strategy" } });
+      await other.callTool({ name: "hello", arguments: { agent: "other-skills", workspace: "ws" } });
+
+      const strategyList = await strategy.listResources();
+      const strategyUris = strategyList.resources.map((r) => r.uri);
+      expect(strategyUris).toContain("skill://te-work/SKILL.md");
+      expect(strategyUris).toContain("skill://strategy-ingest/SKILL.md");
+      const packSkill = strategyList.resources.find((r) => r.uri === "skill://strategy-ingest/SKILL.md")!;
+      expect(packSkill.name).toBe("strategy-ingest");
+      expect(packSkill.description).toContain("Ingest a strategy document");
+
+      const read = await strategy.readResource({ uri: "skill://strategy-ingest/SKILL.md" });
+      const content = read.contents[0];
+      expect(content.mimeType).toBe("text/markdown");
+      expect("text" in content && content.text).toContain("name: strategy-ingest");
+
+      const otherList = await other.listResources();
+      const otherUris = otherList.resources.map((r) => r.uri);
+      expect(otherUris).toContain("skill://te-work/SKILL.md");
+      expect(otherUris).not.toContain("skill://strategy-ingest/SKILL.md");
+      await expect(other.readResource({ uri: "skill://strategy-ingest/SKILL.md" })).rejects.toThrow();
+    } finally {
+      await strategy.close().catch(() => {});
+      await other.close().catch(() => {});
+      cleanup();
+    }
   });
 
   it("skills/list returns frontmatter and a sha256 manifest per skill", async () => {

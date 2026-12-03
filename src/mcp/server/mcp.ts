@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { extname, join } from "node:path";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
@@ -14,7 +14,7 @@ import type { Message } from "../../daemon/store/mail.js";
 import { errText, okText, CLIENT_PID_HEADER, type ToolResult } from "../format.js";
 import { ProtocolMeter } from "../../core/metrics/protocol.js";
 import { idPrefix, isItemId } from "../../core/address/refs.js";
-import { repoSkillsDir } from "../../cli/commands/skills.js";
+import { repoSkillsDir, workspacePackSkillSources } from "../../cli/commands/skills.js";
 import { SERVER_INFO } from "../server-info.js";
 import { READY_STATUS, REVIEW_ACTION } from "../pack.js";
 
@@ -306,6 +306,34 @@ function skillUri(name: string, rel: string): string {
   return new URL(`skill://${name}/${rel.split("/").map(encodeURIComponent).join("/")}`).toString();
 }
 
+/** Scan one skill folder and build its file manifest. */
+function scanSkillDir(dir: string, fallbackName: string): SkillEntry | undefined {
+  const skillMd = join(dir, "SKILL.md");
+  if (!existsSync(skillMd)) return undefined;
+  const frontmatter = parseFrontmatter(readFileSync(skillMd, "utf8"));
+  const name = typeof frontmatter.name === "string" && frontmatter.name ? frontmatter.name : fallbackName;
+  const files = walkFiles(dir)
+    .sort((a, b) => (a === "SKILL.md" ? -1 : b === "SKILL.md" ? 1 : a.localeCompare(b)))
+    .map((rel) => {
+      const path = join(dir, rel);
+      const buf = readFileSync(path);
+      return {
+        rel,
+        path,
+        uri: skillUri(name, rel),
+        size: buf.length,
+        digest: `sha256:${createHash("sha256").update(buf).digest("hex")}`,
+      };
+    });
+  return {
+    name,
+    description: typeof frontmatter.description === "string" ? frontmatter.description : undefined,
+    uri: files[0].uri, // SKILL.md sorts first
+    frontmatter,
+    files,
+  };
+}
+
 /** Scan the repo's skills/ and build each skill's file manifest once. */
 function loadSkills(): SkillEntry[] {
   let root: string;
@@ -317,33 +345,27 @@ function loadSkills(): SkillEntry[] {
   const out: SkillEntry[] = [];
   for (const e of readdirSync(root, { withFileTypes: true })) {
     if (!e.isDirectory()) continue;
-    const dir = join(root, e.name);
-    const skillMd = join(dir, "SKILL.md");
-    if (!existsSync(skillMd)) continue;
-    const frontmatter = parseFrontmatter(readFileSync(skillMd, "utf8"));
-    const name = typeof frontmatter.name === "string" && frontmatter.name ? frontmatter.name : e.name;
-    const files = walkFiles(dir)
-      .sort((a, b) => (a === "SKILL.md" ? -1 : b === "SKILL.md" ? 1 : a.localeCompare(b)))
-      .map((rel) => {
-        const path = join(dir, rel);
-        const buf = readFileSync(path);
-        return {
-          rel,
-          path,
-          uri: skillUri(name, rel),
-          size: buf.length,
-          digest: `sha256:${createHash("sha256").update(buf).digest("hex")}`,
-        };
-      });
-    out.push({
-      name,
-      description: typeof frontmatter.description === "string" ? frontmatter.description : undefined,
-      uri: files[0].uri, // SKILL.md sorts first
-      frontmatter,
-      files,
-    });
+    const skill = scanSkillDir(join(root, e.name), e.name);
+    if (skill) out.push(skill);
   }
   return out.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * The pack skills the session's bound workspace resolves (TE-0521). A
+ * connection without a workspace serves no pack skill; a pack that fails to
+ * load here fails closed — the workspace loader owns the validation error.
+ */
+function loadBoundPackSkills(binding: AgentBinding): SkillEntry[] {
+  if (!binding.wsr) return [];
+  try {
+    return workspacePackSkillSources(binding.wsr.ws)
+      .map((source) => scanSkillDir(source.sourceDir, source.skill))
+      .filter((skill): skill is SkillEntry => skill !== undefined)
+      .sort((a, b) => a.name.localeCompare(b.name));
+  } catch {
+    return [];
+  }
 }
 
 const skillManifest = (s: SkillEntry) => ({
@@ -367,37 +389,66 @@ const SkillsGetRequestSchema = z.object({
  * capability and the io.modelcontextprotocol/skills extension, register
  * every file under skills/<name>/ as a skill:// resource, and answer
  * skills/list|get — the two methods a server declaring the extension must
- * implement.
+ * implement. TE-0521: the bound workspace's pack skills join the same
+ * surface through one dynamic resource template; another workspace's pack
+ * skills are neither listed nor readable on the connection.
  */
-function registerSkills(server: McpServer): void {
+function registerSkills(server: McpServer, binding: AgentBinding): void {
   server.server.registerCapabilities({
     resources: {},
     extensions: { [SKILLS_EXTENSION]: {} },
   });
-  const skills = loadSkills();
-  for (const s of skills) {
+  const kernelSkills = loadSkills();
+  const visibleSkills = () =>
+    [...kernelSkills, ...loadBoundPackSkills(binding)].sort((a, b) => a.name.localeCompare(b.name));
+  const resourceBody = (uri: URL, f: SkillFile) => {
+    const mime = mimeOf(f.rel);
+    const buf = readFileSync(f.path);
+    return {
+      contents: [
+        mime === "application/octet-stream"
+          ? { uri: uri.toString(), mimeType: mime, blob: buf.toString("base64") }
+          : { uri: uri.toString(), mimeType: mime, text: buf.toString("utf8") },
+      ],
+    };
+  };
+  const resourceEntry = (s: SkillEntry, f: SkillFile) => ({
+    uri: f.uri,
+    name: s.name,
+    title: `${s.name}/${f.rel}`,
+    description: s.description,
+    mimeType: mimeOf(f.rel),
+    size: f.size,
+  });
+  for (const s of kernelSkills) {
     for (const f of s.files) {
       server.registerResource(
         s.name,
         f.uri,
         { title: `${s.name}/${f.rel}`, description: s.description, mimeType: mimeOf(f.rel), size: f.size },
-        async (uri) => {
-          const mime = mimeOf(f.rel);
-          const buf = readFileSync(f.path);
-          return {
-            contents: [
-              mime === "application/octet-stream"
-                ? { uri: uri.toString(), mimeType: mime, blob: buf.toString("base64") }
-                : { uri: uri.toString(), mimeType: mime, text: buf.toString("utf8") },
-            ],
-          };
-        },
+        async (uri) => resourceBody(uri, f),
       );
     }
   }
+  server.registerResource(
+    "workspace-pack-skills",
+    new ResourceTemplate("skill://{name}/{+rel}", {
+      list: async () => ({
+        resources: loadBoundPackSkills(binding).flatMap((s) => s.files.map((f) => resourceEntry(s, f))),
+      }),
+    }),
+    { title: "workspace pack skills" },
+    async (uri) => {
+      const file = loadBoundPackSkills(binding)
+        .flatMap((s) => s.files)
+        .find((f) => f.uri === uri.toString());
+      if (!file) throw new McpError(ErrorCode.InvalidParams, `Resource ${uri} not found`);
+      return resourceBody(uri, file);
+    },
+  );
   server.server.setRequestHandler(SkillsListRequestSchema, () => ({
     resultType: "complete",
-    skills: skills.map(skillManifest),
+    skills: visibleSkills().map(skillManifest),
     ...SKILL_CACHE,
   }));
   server.server.setRequestHandler(SkillsGetRequestSchema, (req) => {
@@ -407,7 +458,7 @@ function registerSkills(server: McpServer): void {
     } catch {
       /* not a URL — it just won't match */
     }
-    const s = skills.find((e) => e.uri === uri || e.uri === req.params.uri);
+    const s = visibleSkills().find((e) => e.uri === uri || e.uri === req.params.uri);
     if (!s) throw new McpError(ErrorCode.InvalidParams, `skill ${req.params.uri} not found`);
     return { resultType: "complete", skill: skillManifest(s), ...SKILL_CACHE };
   });
@@ -480,7 +531,7 @@ export function createMcpServer(
     },
     () => okText(profilesText(binding.profile)),
   );
-  registerSkills(server);
+  registerSkills(server, binding);
   return { server, binding, hiddenTools };
 }
 
