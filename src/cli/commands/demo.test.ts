@@ -5,14 +5,16 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import YAML from "yaml";
+import { fileURLToPath } from "node:url";
 import { runningDaemon, startDaemon, type DaemonHandle, type DaemonInfo } from "../../daemon/server/server.js";
 import { demoCmd, demoDaemonHome, demoPort, listDemos } from "./demo.js";
 
@@ -76,6 +78,27 @@ function writeDemo(name: string, workspaceName = `demo_${name}`, items = 2): voi
     );
   }
   writeFileSync(join(root, "repo", "package.json"), '{"name":"seed","type":"module"}\n');
+}
+
+
+function addStrategyPack(name: string): void {
+  const root = join(sourceRoot, name);
+  const packDir = join(root, "packs", "strategy");
+  const skillDir = join(packDir, "skills", "strategy-ingest");
+  mkdirSync(skillDir, { recursive: true });
+  const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+  writeFileSync(
+    join(packDir, "pack.yaml"),
+    readFileSync(join(repoRoot, "demos", "strategy", "packs", "strategy", "pack.yaml"), "utf8"),
+  );
+  writeFileSync(
+    join(skillDir, "SKILL.md"),
+    readFileSync(join(repoRoot, "demos", "strategy", "packs", "strategy", "skills", "strategy-ingest", "SKILL.md"), "utf8"),
+  );
+  const wsPath = join(root, "workspace.yaml");
+  const raw = YAML.parse(readFileSync(wsPath, "utf8")) as Record<string, unknown>;
+  raw.packs = ["teamengage", "strategy"];
+  writeFileSync(wsPath, YAML.stringify(raw));
 }
 
 function realRegistryPath(): string {
@@ -254,6 +277,27 @@ describe("te demo start", () => {
     };
     expect(real.app.server.listening).toBe(true);
     expect(realHealth.workspaces).toEqual(["real_tasks"]);
+  });
+
+
+  it("installs the demo pack's skills into the demo workspace only", async () => {
+    writeDemo("strategy");
+    addStrategyPack("strategy");
+    const daemons = await fakeDemoDaemons();
+    const probes: Array<string | undefined> = [];
+
+    const r = await capture(() => demoCmd(["strategy"], home, demoDeps(daemons, probes)));
+
+    expect(r.err).toBe("");
+    expect(r.code).toBe(0);
+    const dest = join(home, ".teamengage", "demos", "strategy");
+    const source = join(dest, "packs", "strategy", "skills", "strategy-ingest");
+    for (const dir of [".claude", ".devin", ".windsurf"]) {
+      const link = join(dest, dir, "skills", "strategy-ingest");
+      expect(existsSync(link), link).toBe(true);
+      expect(realpathSync(link)).toBe(realpathSync(source));
+    }
+    expect(existsSync(join(home, ".claude", "skills", "strategy-ingest"))).toBe(false);
   });
 
   it("reuses the existing copy and demo instance without --reset", async () => {

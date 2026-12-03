@@ -1,9 +1,9 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync, lstatSync, existsSync, readdirSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync, lstatSync, existsSync, readdirSync, realpathSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { repoSkills, skillState, survey, skillsCmd } from "./skills.js";
+import { projectAgentDirs, repoSkills, skillState, survey, skillsCmd } from "./skills.js";
 
 /** a fake repo skills/ + fake agent homes under one tmp root */
 let root: string;
@@ -118,6 +118,72 @@ describe("skillsCmd --install/--uninstall (tmp home)", () => {
     expect(lstatSync(join(agent, "te-foreign")).isSymbolicLink()).toBe(true); // untouched
     expect(lstatSync(join(agent, "te-own")).isDirectory()).toBe(true); // real dir untouched
     rmSync(mine, { recursive: true, force: true });
+  });
+});
+
+
+
+describe("pack skills scoped to one workspace", () => {
+  function writePackWorkspace(): { home: string; wsRoot: string; skillDir: string } {
+    const base = mkdtempSync(join(root, "pack-ws-"));
+    const wsHome = join(base, "home");
+    const wsRoot = join(base, "ws");
+    const packDir = join(wsRoot, "packs", "strategy");
+    const skillDir = join(packDir, "skills", "strategy-ingest");
+    mkdirSync(skillDir, { recursive: true });
+    mkdirSync(join(wsHome, ".claude", "skills"), { recursive: true });
+    mkdirSync(join(wsHome, ".teamengage"), { recursive: true });
+    const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+    writeFileSync(
+      join(packDir, "pack.yaml"),
+      readFileSync(join(repoRoot, "demos", "strategy", "packs", "strategy", "pack.yaml"), "utf8"),
+    );
+    writeFileSync(
+      join(skillDir, "SKILL.md"),
+      "---\nname: strategy-ingest\ndescription: ingest strategy documents\n---\n\nUse this only in the strategy workspace.\n",
+    );
+    writeFileSync(join(wsRoot, "workspace.yaml"), "name: strategy_ws\nprefix: SW\npacks: [strategy]\n");
+    writeFileSync(
+      join(wsHome, ".teamengage", "workspaces.yaml"),
+      `workspaces:\n  strategy_ws:\n    root: ${wsRoot}\n`,
+    );
+    return { home: wsHome, wsRoot, skillDir };
+  }
+
+  it("--install --ws links pack skills into project dirs and never into the home dirs", async () => {
+    const ws = writePackWorkspace();
+    expect(await skillsCmd(["--install", "--ws", "strategy_ws"], ws.home, skillsDir)).toBe(0);
+
+    for (const agentDir of projectAgentDirs(ws.wsRoot)) {
+      const link = join(agentDir, "strategy-ingest");
+      expect(lstatSync(link).isSymbolicLink(), link).toBe(true);
+      expect(realpathSync(link)).toBe(realpathSync(ws.skillDir));
+    }
+    expect(existsSync(join(ws.home, ".claude", "skills", "strategy-ingest"))).toBe(false);
+    expect(lstatSync(join(ws.home, ".claude", "skills", "te-alpha")).isSymbolicLink()).toBe(true);
+  });
+
+  it("--check reports a missing pack skill, with and without --ws", async () => {
+    const ws = writePackWorkspace();
+    expect(await skillsCmd(["--install", "--ws", "strategy_ws"], ws.home, skillsDir)).toBe(0);
+    expect(await skillsCmd(["--check", "--ws", "strategy_ws"], ws.home, skillsDir)).toBe(0);
+
+    unlinkSync(join(ws.wsRoot, ".claude", "skills", "strategy-ingest"));
+
+    expect(await skillsCmd(["--check", "--ws", "strategy_ws"], ws.home, skillsDir)).toBe(1);
+    expect(await skillsCmd(["--check"], ws.home, skillsDir)).toBe(1);
+  });
+
+  it("--check reports a copied pack skill as drift", async () => {
+    const ws = writePackWorkspace();
+    expect(await skillsCmd(["--install", "--ws", "strategy_ws"], ws.home, skillsDir)).toBe(0);
+    const link = join(ws.wsRoot, ".claude", "skills", "strategy-ingest");
+    unlinkSync(link);
+    mkdirSync(link, { recursive: true });
+    writeFileSync(join(link, "SKILL.md"), readFileSync(join(ws.skillDir, "SKILL.md"), "utf8"));
+
+    expect(skillState(link, ws.skillDir)).toBe("copy");
+    expect(await skillsCmd(["--check", "--ws", "strategy_ws"], ws.home, skillsDir)).toBe(1);
   });
 });
 

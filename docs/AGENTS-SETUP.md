@@ -216,6 +216,9 @@ Install by linking them into the agent's skills folder — never copy
 
 ```bash
 te skills --install    # detects ~/.claude, ~/.config/devin, ~/.codeium/windsurf
+te skills --install --ws <workspace>
+                       # also link that workspace's pack skills into
+                       # <workspace>/.claude/skills, .devin/skills and .windsurf/skills
 te skills --check      # exit 1 on drift (copy, stale copy, missing, broken link)
 ```
 
