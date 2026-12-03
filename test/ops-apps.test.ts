@@ -162,4 +162,34 @@ describe("ops apps UI wiring (TE-0465)", () => {
       expect(block, marker).toContain(marker);
     }
   });
+
+  it("the detail page wires the full matrix and a two-machine diff (TE-0445)", () => {
+    const matrixStart = appJs.indexOf("const OpsAppMatrix = ");
+    const diffStart = appJs.indexOf("const OpsAppDiff = ");
+    const detailStart = appJs.indexOf("const OpsApp = ");
+    expect(matrixStart).toBeGreaterThan(-1);
+    expect(diffStart).toBeGreaterThan(matrixStart);
+    const matrixBlock = appJs.slice(matrixStart, diffStart);
+    const diffBlock = appJs.slice(diffStart, detailStart);
+    const detailBlock = appJs.slice(detailStart);
+    expect(detailBlock).toContain("<${OpsAppMatrix} name=${a.name} />");
+    for (const marker of [
+      "/matrix",
+      "ops-app-matrix",
+      "row(\"role\"",
+      "row(\"version\"",
+      "row(\"result\"",
+      "row(\"libs\"",
+      "row(\"config\"",
+      "row(\"system\"",
+      "select two machines to diff",
+    ]) {
+      expect(matrixBlock, marker).toContain(marker);
+    }
+    for (const marker of ["/diff?${q}", "new URLSearchParams({ a, b })", "ops-app-diff", "system", "libs", "config", "binary", "result", "no difference"]) {
+      expect(diffBlock, marker).toContain(marker);
+    }
+    expect(css).toContain(".ops-app-matrix");
+    expect(css).toContain(".ops-app-diff-group");
+  });
 });

@@ -1,5 +1,5 @@
 import { appendFile, mkdir, readFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { z } from "zod";
 import { eventFileName } from "../events/log.js";
@@ -180,6 +180,38 @@ function markResultSupersedes(records: KernelRecord[]): void {
   }
 }
 
+/** Parse one app's result stream text. Malformed lines stay on disk and are skipped on read. */
+export function parseResultRecords(
+  text: string,
+  spec: ResultStream,
+  nodeId: string,
+): KernelRecord[] {
+  const out: KernelRecord[] = [];
+  const lines = text.split("\n").filter((l) => l.trim());
+  for (const [i, line] of lines.entries()) {
+    const rec = parseResultLine(line, i + 1, spec.id, nodeId);
+    if (rec) out.push(rec);
+  }
+  markResultSupersedes(out);
+  return out;
+}
+
+/**
+ * Read one app's result stream synchronously. The relation context projection
+ * is synchronous and the stream is a small append-only local file.
+ */
+export function readResultRecordsSync(
+  plansDir: string,
+  pack: Pack | undefined,
+  nodeId: string,
+): KernelRecord[] {
+  const spec = resultStreamOf(pack);
+  if (!spec) return [];
+  const abs = join(plansDir, resultFileRel(spec, nodeId));
+  if (!existsSync(abs)) return [];
+  return parseResultRecords(readFileSync(abs, "utf8"), spec, nodeId);
+}
+
 /** Read one app's result stream. Malformed lines stay on disk and are skipped on read. */
 export async function readResultRecords(
   plansDir: string,
@@ -192,15 +224,7 @@ export async function readResultRecords(
   const rel = resultFileRel(spec, node.meta.id);
   const abs = join(plansDir, rel);
   if (!existsSync(abs)) return [];
-  const text = await readFile(abs, "utf8");
-  const out: KernelRecord[] = [];
-  const lines = text.split("\n").filter((l) => l.trim());
-  for (const [i, line] of lines.entries()) {
-    const rec = parseResultLine(line, i + 1, spec.id, node.meta.id);
-    if (rec) out.push(rec);
-  }
-  markResultSupersedes(out);
-  return out;
+  return parseResultRecords(await readFile(abs, "utf8"), spec, node.meta.id);
 }
 
 /** The last good build is the newest live works verdict for one machine — a fold, never a stored field. */
