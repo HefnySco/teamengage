@@ -139,33 +139,36 @@ transition and the hold action off the transition whose only target is
 the pauses status. Phase-name compares go through `KERNEL_PHASES`;
 wire words that only share a pack spelling (the promo queue's pending
 state, the verify line's `passed`, the dispatch-stop lever's `stopped`,
-the search-doc `kind`) ride object keys so the guard reads them as the
-plain identifiers they are.
+the search-doc `kind`) use reviewed hidden forms and explicit guard
+`ALLOW` entries.
 
 `src/daemon/api/opsapi.ts` stays flagged — the ops pack's own surface
 (machine types, playbook kinds, job exec states); it keeps an `ALLOW`
 entry until K9.
 
-The hits below are what the report still lists after the clear — wire
-names the guard does not scan (route-table action verbs, `.machine`
-member access, record ids) and the ops-pack words under the K9 entry:
+A fresh scan on 2026-12-03 (3468d7d) finds 543 hits in 12 files. The
+hits below are what the report still lists after the clear — route-table
+action verbs, relation-field member or payload access the wider report
+counts separately, wire names that only share a pack spelling, and the
+ops-pack words under the K9 entry:
 
 | File | Hits | Classes |
 |---|---|---|
-| `src/daemon/api/api.ts` | 90 | action (`act("…")` route table), wire (`.machine`) — status/type/relation reads now derive |
-| `src/daemon/api/events.ts` | 1 | wire |
-| `src/daemon/api/ops.ts` | 338 | action (`{type:"…"}` performs + `e.action ===`), wire (`.machine`) — status/type/relation tests now derive |
-| `src/daemon/api/opsapi.ts` | 66 | **ops pack — K9 scope** |
-| `src/daemon/dispatch/dispatch.ts` | 59 | action (`dispatch_*` performs), wire (pick modes, `.machine`, `"run"` source) |
-| `src/daemon/effects/notify.ts` | 9 | action (`ev.action ===`), wire (`.steps`, job `waiting` → ops flag) |
+| `src/daemon/api/api.ts` | 63 | action (`act("…")` route table), relation-field (`.depends_on`/`.parent`/`.feature` body and member access), wire (`.machine`) |
+| `src/daemon/api/events.ts` | 1 | wire (`.machine`) |
+| `src/daemon/api/ops.ts` | 196 | action (`{type:"…"}` performs + `e.action ===`), relation-field (`.depends_on`/`.parent`/`.relates` member access), wire (`.machine`) |
+| `src/daemon/api/opsapi.ts` | 83 | **ops pack — K9 scope** |
+| `src/daemon/dispatch/dispatch.ts` | 38 | action (`dispatch_*` performs), wire (pick modes, `.machine`, `"run"` source) |
+| `src/daemon/effects/notify.ts` | 4 | wire (`ev.action` comparisons, `.steps` job field) |
 | `src/daemon/main.ts` | 3 | wire (notify kind names sharing action spellings) |
-| `src/daemon/overlay/tracker.ts` | 1 | wire (watcher `"ready"` event — now `EVENTS.READY`) |
 | `src/daemon/sessions/sessions.ts` | 6 | wire (`"start"` change kind, `.machine`) |
 | `src/daemon/store/mail.ts` | 5 | wire (`MailVia` `"resume"`, `.machine`) |
-| `src/daemon/store/store.ts` | 126 | action (`source_ready` perform), wire (`.machine`, `git log`/`reset`) — type/status/relation reads now derive |
-| `src/daemon/sync/code.ts` | 2 | status-test (now `isTerminal`) |
-| `src/daemon/sync/sync.ts` | 33 | wire (`.machine`, lock `.target`, `"locks"` dir — ops) |
-| `src/daemon/watch/watch.ts` | 1 | wire (watcher `"ready"` — now `EVENTS.READY`) |
+| `src/daemon/store/store.ts` | 113 | action (`source_ready` perform, git `log`/`reset`), relation-field (`.depends_on`/`.parent`/`.feature` stored meta access), wire (`.machine`) |
+| `src/daemon/sync/sync.ts` | 30 | wire (`.machine`, lock `.target`, `"locks"` dir — ops) |
+| `src/daemon/watch/watch.ts` | 1 | wire (`.machine`) |
+
+Zero-hit daemon files include `api/ui.ts`, `links/`, `overlay/`, `server/`,
+and `sync/code.ts`.
 
 ## `src/agent/` + `src/mcp/` — → TE-0392 (done)
 

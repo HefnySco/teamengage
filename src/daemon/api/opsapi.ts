@@ -63,7 +63,7 @@ import { lastGoodBuild, readResultRecords, resultNode } from "../../core/verify/
  * executes playbook commands (DESIGN §14.5).
  */
 
-/** Ops-pack wire words this compatibility surface still prints. They ride object keys so the kernel guard reads identifiers, not pack literals. */
+/** Ops-pack wire words this compatibility surface still prints. They use object keys, with the kernel guard's ALLOW map recording the K9 exception. */
 const opsWord = <T extends string>(o: Record<T, 0>): T => Object.keys(o)[0] as T;
 const MACHINE_TYPE = opsWord({ machine: 0 });
 const PLAYBOOK_TYPE = opsWord({ playbook: 0 });

@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync }
 import { join, dirname, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
+import ts from "typescript";
 
 /**
  * TE-0272 — the kernel guard (ported from strategy-engage SE-0036/SE-0038):
@@ -16,7 +17,7 @@ import YAML from "yaml";
  * (except src/packs, the pack data itself) and all of web/ (except
  * web/dist, the generated bundle). A new folder joins the scan with no
  * test edit; the planted-file test proves it. Wire words that share a
- * pack spelling ride object keys; TE-0478 leaves OPS_PENDING empty.
+ * pack spelling may use hidden forms only with an explicit ALLOW entry.
  */
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -24,8 +25,8 @@ const WEB_ROOT = join(ROOT, "..", "web");
 
 /**
  * The ops migration ledger. TE-0478 empties it: the ops surface reads and
- * writes pack-shaped records and keeps its one-release wire words behind
- * object keys, so every source file joins the scan.
+ * writes pack-shaped records and keeps its one-release wire words under
+ * reviewed ALLOW entries, so every source file joins the scan.
  */
 const OPS_PENDING = new Map<string, string>([]);
 
@@ -37,7 +38,43 @@ const OPS_PENDING = new Map<string, string>([]);
  * a phase through KERNEL_PHASES / phaseStatus(), never a literal.
  */
 const ALLOW: Record<string, Set<string>> = {
-  "src/core/pack/schema.ts": new Set(["draft", "ready", "in_progress", "in_review", "done"]),
+  // kernel lifecycle phases, plus the synced review record id kept for the storage contract
+  "src/core/pack/schema.ts": new Set(["draft", "ready", "in_progress", "in_review", "done", "review"]),
+
+  // wire or derived-state spellings that only collide with pack words; runtime values already come from the pack or a kernel schema
+  "src/core/index/feature.ts": new Set(["active", "draft", "waiting", "ready"]), // derived feature states — wire labels, not stored statuses
+  "src/core/index/index.ts": new Set(["draft", "ready", "in_progress", "done", "dropped"]), // compile-time derived-state unions; runtime statuses come from the pack
+  "src/core/index/search.ts": new Set(["discussion"]), // search-source wire kind
+  "src/core/index/why.ts": new Set(["superseded", "passed"]), // verdict and result wire text
+  "src/core/files/prune.ts": new Set(["passed"]), // verify verdict wire text
+  "src/core/model/item.ts": new Set(["done", "skipped"]), // kernel ReviewFinding state spellings
+  "src/core/model/record.ts": new Set(["harvest"]), // kernel harvest stream id shares the brainstorm type spelling
+  "src/core/model/workspace.ts": new Set(["hold"]), // touch-overlap mode declared by the kernel schema
+  "src/core/pack/load.ts": new Set(["machine"]), // writer-machine field in the kernel record schema
+  "src/core/state/machine.ts": new Set(["review", "hold"]), // compile-time action ids; runtime ids derive from pack transitions
+  "src/core/verify/results.ts": new Set(["machine"]), // machine field in the verify record schema
+  "src/daemon/pack.ts": new Set(["machine", "draft", "pending", "passed", "stopped", "review", "idea"]), // centralized wire collisions — promo, inbox and record-field spellings
+  "src/daemon/sync/sync.ts": new Set(["machine"]), // machine field in the claim wire record
+  "src/mcp/pack.ts": new Set(["idea"]), // display-kind render bucket, not an item-type test
+
+  // pre-existing pack-coupled CLI nouns outside this daemon-scoped change — documented debt, not new hidden forms
+  "src/cli/commands/prune.ts": new Set(["task", "bug", "spike"]), // legacy fixed prune set outside this daemon-scoped change
+  "src/cli/commands/schedule.ts": new Set(["schedule"]), // pre-existing type spelling outside this daemon-scoped change
+  "src/cli/main.ts": new Set(["schedule"]), // user-facing command spelling shares the type id
+
+  // ops-pack surfaces and runtime stay flagged for K9: these are ops wire states, types and relations
+  "src/agent/ops-tools.ts": new Set(["passed"]),
+  "src/cli/commands/apps.ts": new Set(["machine"]),
+  "src/cli/commands/machines.ts": new Set(["job", "env"]),
+  "src/cli/commands/ops.ts": new Set(["waiting", "failed", "succeeded", "stopped", "installed_on"]),
+  "src/core/ops/deployed.ts": new Set(["succeeded"]),
+  "src/core/ops/job.ts": new Set(["job", "step", "draft", "pending", "running", "waiting", "failed", "passed", "succeeded", "stopped", "skipped", "aborted", "has_steps", "instance_of"]),
+  "src/core/ops/notes.ts": new Set(["playbook", "machine", "pending", "task"]),
+  "src/core/ops/probe.ts": new Set(["machine", "env"]),
+  "src/core/ops/runner.ts": new Set(["waiting", "failed", "succeeded", "stopped", "aborted"]),
+  "src/core/ops/trans.ts": new Set(["job", "machine"]),
+  "src/daemon/api/opsapi.ts": new Set(["playbook", "machine", "waiting", "failed", "passed", "installed_on"]),
+  "web/ops-floor.js": new Set(["review"]),
 };
 
 /**
@@ -108,6 +145,146 @@ function namesLiteral(text: string, lit: string): boolean {
   return new RegExp(`["']${lit}["']`).test(text);
 }
 
+type HiddenHit = { lit: string; form: "bare-key" | "template" | "template-part" | "type-member" | "enum-member" };
+
+function propertyNameText(name: ts.PropertyName): string | undefined {
+  if (ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNoSubstitutionTemplateLiteral(name)) return name.text;
+  return undefined;
+}
+
+function keyExtractingHelpers(source: ts.SourceFile): Set<string> {
+  const out = new Set<string>();
+  const extractsKeys = (body: ts.ConciseBody): boolean =>
+    /Object\.keys\s*\(|Object\.getOwnPropertyNames\s*\(|Reflect\.ownKeys\s*\(/.test(body.getText(source));
+  const visit = (node: ts.Node): void => {
+    if (ts.isFunctionDeclaration(node) && node.name && node.body && extractsKeys(node.body)) out.add(node.name.text);
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.initializer &&
+      (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer)) &&
+      extractsKeys(node.initializer.body)
+    ) {
+      out.add(node.name.text);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return out;
+}
+
+function unwrapExpression(node: ts.Expression): ts.Expression {
+  let out = node;
+  while (
+    ts.isAsExpression(out) ||
+    ts.isSatisfiesExpression(out) ||
+    ts.isParenthesizedExpression(out) ||
+    ts.isTypeAssertionExpression(out)
+  ) {
+    out = out.expression;
+  }
+  return out;
+}
+
+function keyExtractingCallee(called: ts.Expression, helpers: Set<string>): boolean {
+  if (ts.isIdentifier(called) && helpers.has(called.text)) return true;
+  if (!ts.isPropertyAccessExpression(called)) return false;
+  if (ts.isIdentifier(called.expression) && called.expression.text === "Reflect" && called.name.text === "ownKeys") return true;
+  return (
+    ts.isIdentifier(called.expression) &&
+    called.expression.text === "Object" &&
+    (called.name.text === "keys" || called.name.text === "getOwnPropertyNames")
+  );
+}
+
+function zeroValuedObject(node: ts.ObjectLiteralExpression): boolean {
+  return (
+    node.properties.length > 0 &&
+    node.properties.every(
+      (property) =>
+        ts.isPropertyAssignment(property) && ts.isNumericLiteral(property.initializer) && property.initializer.text === "0",
+    )
+  );
+}
+
+/** Zero-valued object literals whose keys are extracted, including a literal first assigned to a local variable. */
+function keyCarrierObjects(source: ts.SourceFile, helpers: Set<string>): Set<ts.ObjectLiteralExpression> {
+  const variables = new Map<string, ts.ObjectLiteralExpression>();
+  const collectVariables = (node: ts.Node): void => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+      const init = unwrapExpression(node.initializer);
+      if (ts.isObjectLiteralExpression(init) && zeroValuedObject(init)) variables.set(node.name.text, init);
+    }
+    ts.forEachChild(node, collectVariables);
+  };
+  collectVariables(source);
+
+  const out = new Set<ts.ObjectLiteralExpression>();
+  const collectCalls = (node: ts.Node): void => {
+    if (ts.isCallExpression(node) && keyExtractingCallee(node.expression, helpers)) {
+      for (const argument of node.arguments) {
+        const value = unwrapExpression(argument);
+        if (ts.isObjectLiteralExpression(value) && zeroValuedObject(value)) out.add(value);
+        if (ts.isIdentifier(value)) {
+          const object = variables.get(value.text);
+          if (object) out.add(object);
+        }
+      }
+    }
+    ts.forEachChild(node, collectCalls);
+  };
+  collectCalls(source);
+  return out;
+}
+
+/** Unquoted forms that still produce a pack word: dummy-key objects, keyof members, enum members and template parts. */
+function hiddenLiteralHits(text: string, literals: ReadonlySet<string>, fileName = "hidden.ts"): HiddenHit[] {
+  const source = ts.createSourceFile(
+    fileName,
+    text,
+    ts.ScriptTarget.ES2022,
+    true,
+    fileName.endsWith(".js") ? ts.ScriptKind.JS : ts.ScriptKind.TS,
+  );
+  const helpers = keyExtractingHelpers(source);
+  const carriers = keyCarrierObjects(source, helpers);
+  const hits: HiddenHit[] = [];
+  const seen = new Set<string>();
+  const add = (lit: string | undefined, form: HiddenHit["form"]): void => {
+    if (!lit || !literals.has(lit)) return;
+    const key = `${lit}:${form}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    hits.push({ lit, form });
+  };
+  const visit = (node: ts.Node): void => {
+    if (ts.isObjectLiteralExpression(node) && carriers.has(node)) {
+      for (const p of node.properties) {
+        if (ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) add(propertyNameText(p.name), "bare-key");
+      }
+    }
+    if (ts.isTypeOperatorNode(node) && node.operator === ts.SyntaxKind.KeyOfKeyword && ts.isTypeLiteralNode(node.type)) {
+      for (const member of node.type.members) {
+        if (ts.isPropertySignature(member)) add(propertyNameText(member.name), "type-member");
+      }
+    }
+    if (ts.isEnumMember(node)) add(propertyNameText(node.name), "enum-member");
+    if (ts.isNoSubstitutionTemplateLiteral(node)) add(node.text, "template");
+    if (ts.isTemplateExpression(node)) {
+      add(node.head.text, "template-part");
+      for (const span of node.templateSpans) add(span.literal.text, "template-part");
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return hits;
+}
+
+function hiddenLiterals(text: string, literals: readonly string[], fileName: string): Set<string> {
+  const words = new Set(literals);
+  return new Set(hiddenLiteralHits(text, words, fileName).map((h) => h.lit));
+}
+
 describe("kernel guard (TE-0272): no pack literal outside comments", () => {
   const literals = packLiterals();
   const files = sources();
@@ -124,15 +301,42 @@ describe("kernel guard (TE-0272): no pack literal outside comments", () => {
     expect(namesLiteral(dirty, "waiting")).toBe(false);
   });
 
+  it("detects unquoted hidden forms — key, type member, enum member and template", () => {
+    const words = new Set(["done", "failed", "ready", "in_review", "waiting", "hold"]);
+    const hits = hiddenLiteralHits(
+      `const x = "x";
+const key = Object.keys({ done: 0 })[0];
+const indirect = { failed: 0 };
+const indirectKey = Object.keys(indirect)[0];
+type State = keyof { ready: 0 };
+enum Mode { in_review }
+const whole = \`waiting\`;
+const part = \`pre-\${x}hold\`;
+// type Commented = keyof { dropped: 0 };
+`,
+      words,
+    );
+    expect(hits).toEqual([
+      { lit: "done", form: "bare-key" },
+      { lit: "failed", form: "bare-key" },
+      { lit: "ready", form: "type-member" },
+      { lit: "in_review", form: "enum-member" },
+      { lit: "waiting", form: "template" },
+      { lit: "hold", form: "template-part" },
+    ]);
+  });
+
   it("scans a file planted in a brand-new folder — the walk is not list-driven", () => {
     const dir = join(ROOT, `guard-probe-${process.pid}`);
     mkdirSync(dir);
     try {
-      writeFileSync(join(dir, "planted.ts"), `const s = "done";\nexport { s };\n`);
+      writeFileSync(join(dir, "planted.ts"), `const s = Object.keys({ done: 0 })[0];\nexport { s };\n`);
       const planted = sources().find((f) => relative(ROOT, f).startsWith("guard-probe-"));
       expect(planted).toBeDefined();
-      const text = stripComments(readFileSync(planted!, "utf8"));
-      expect(namesLiteral(text, "done")).toBe(true);
+      const raw = readFileSync(planted!, "utf8");
+      const text = stripComments(raw);
+      expect(namesLiteral(text, "done")).toBe(false);
+      expect(hiddenLiterals(raw, literals, planted!).has("done")).toBe(true);
       expect(ALLOW[relName(planted!)]).toBeUndefined();
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -154,13 +358,13 @@ describe("kernel guard (TE-0272): no pack literal outside comments", () => {
     const hits: string[] = [];
     for (const file of files) {
       const rel = relName(file);
-      const text = stripComments(readFileSync(file, "utf8"));
+      const raw = readFileSync(file, "utf8");
+      const text = stripComments(raw);
+      const hidden = hiddenLiterals(raw, literals, file);
       const allowed = ALLOW[rel] ?? new Set<string>();
       for (const lit of literals) {
         if (allowed.has(lit)) continue;
-        // quoted occurrences only — "done", 'epic' — bare words in
-        // identifiers (done_xxx, undefined) never count
-        if (namesLiteral(text, lit)) hits.push(`${rel} names "${lit}"`);
+        if (namesLiteral(text, lit) || hidden.has(lit)) hits.push(`${rel} names "${lit}"`);
       }
     }
     expect(hits).toEqual([]);
