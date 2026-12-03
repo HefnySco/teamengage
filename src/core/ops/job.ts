@@ -11,7 +11,9 @@ import { hookSteps } from "./apps.js";
 import { PlaybookStep, type Playbook } from "./playbook.js";
 import { appendTrans, transFile } from "./trans.js";
 import { loadWorkspaceConfig } from "../config/config.js";
+import { parseDuration } from "../model/workspace.js";
 import { loadPack } from "../pack/index.js";
+import { SYSTEM_CLOCK, type Clock } from "../clock/clock.js";
 import { YamlWorkNodeStore } from "../files/worknodes.js";
 import { WorkNodeEffects, type WorkNode } from "../state/work.js";
 
@@ -74,6 +76,8 @@ export const JobStepRecord = z.object({
   session: z.string().optional(),
   started: z.string().optional(),
   ended: z.string().optional(),
+  /** the deadline written when the step started — timed_out derives from it */
+  timeout_at: z.string().optional(),
 });
 export type JobStepRecord = z.infer<typeof JobStepRecord>;
 
@@ -123,6 +127,9 @@ export interface StepResult {
   session?: string;
   /** explicit pass/fail — cmd/check derive it from exit_code when absent */
   ok?: boolean;
+  /** the runner-measured start and deadline — present when the runner started the step */
+  started?: string;
+  timeout_at?: string;
 }
 
 export interface JobStoreOpts {
@@ -130,6 +137,8 @@ export interface JobStoreOpts {
   events?: EventLog;
   /** notify the watcher about daemon writes (see PlansStore.onFileWrite) */
   onFileWrite?: (absPath: string, content: string | null) => void;
+  /** Clock for deadlines and mutation stamps — tests inject FakeClock */
+  clock?: Clock;
 }
 
 export function sha256Text(text: string): string {
@@ -233,10 +242,12 @@ export class JobStore {
   ) {
     this.events = opts.events ?? new EventLog(join(teDir, "events"), machine);
     this.onFileWrite = opts.onFileWrite;
+    this.clock = opts.clock ?? SYSTEM_CLOCK;
     this.workNodes = new YamlWorkNodeStore(root, OPS_PACK);
-    this.workEffects = new WorkNodeEffects(OPS_PACK, this.workNodes);
+    this.workEffects = new WorkNodeEffects(OPS_PACK, this.workNodes, this.clock);
   }
 
+  private readonly clock: Clock;
   private readonly workNodes: YamlWorkNodeStore;
   private readonly workEffects: WorkNodeEffects;
 
@@ -325,6 +336,7 @@ export class JobStore {
         "session",
         "started",
         "ended",
+        "timeout_at",
       ] as const) {
         if (step[key] !== undefined) child[key] = step[key];
         else delete child[key];
@@ -608,6 +620,15 @@ export class JobStore {
     return { step, index };
   }
 
+  private nowIso(): string {
+    return this.clock.iso();
+  }
+
+  private deadlineIso(timeout: string | undefined, startMs = this.clock.now()): string | undefined {
+    if (!timeout) return undefined;
+    return new Date(startMs + parseDuration(timeout)).toISOString();
+  }
+
   private mutationActor(job: Job, by: string) {
     return { kind: by === "human" ? "human" : "agent", session: by, machine: job.machine };
   }
@@ -622,7 +643,7 @@ export class JobStore {
 
   private async emit(action: string, by: string, job: Job, data: Record<string, unknown> = {}): Promise<void> {
     await this.events.append({
-      ts: new Date().toISOString(),
+      ts: this.nowIso(),
       actor: by,
       action,
       data: { job: job.id, playbook: job.playbook, status: job.status, ...data },
@@ -642,7 +663,7 @@ export class JobStore {
     }
     if (job.cursor >= job.steps.length) {
       job.status = SUCCEEDED;
-      if (playbook.version_from) {
+      if (job.kind !== "rollback" && playbook.version_from) {
         const vs = job.steps.find((s) => s.id === playbook.version_from);
         job.version = versionFromTail(vs?.output_tail);
       }
@@ -692,7 +713,7 @@ export class JobStore {
       target: args.target ?? playbook.target,
       status: RUNNING,
       params,
-      started: { ts: new Date().toISOString(), by: args.by },
+      started: { ts: this.nowIso(), by: args.by },
       cursor: 0,
       steps: run.map((s) => ({ id: s.id, status: PENDING })),
       ...(specs ? { step_specs: specs } : {}),
@@ -724,7 +745,7 @@ export class JobStore {
         job: job.id,
         machine: this.machine,
         session: args.session,
-        ts: new Date().toISOString(),
+        ts: this.nowIso(),
         unsynced: args.unsynced || undefined,
       };
       const p = writeLockFile(this.locksDir(), lock);
@@ -743,13 +764,44 @@ export class JobStore {
     const actor = this.mutationActor(job, by);
     this.fireStored(stepNodeId(job.id, step.id), "run", actor);
     step.status = RUNNING;
-    step.started = new Date().toISOString();
-    const kind = jobPlaybook(job, playbook).steps[index]?.kind;
+    step.started = this.nowIso();
+    const startSpec = jobPlaybook(job, playbook).steps[index];
+    step.timeout_at = startSpec?.kind === "cmd" || startSpec?.kind === "check" ? this.deadlineIso(startSpec.timeout) : undefined;
+    const kind = startSpec?.kind;
     job.status = kind === "agent" || kind === "gate" ? WAITING : RUNNING;
     this.fireStored(job.id, "start_step", actor, job.status);
     this.save(job, playbook);
     await this.emit("ops.step.start", by, job, { step: step_id });
     return job;
+  }
+
+  /**
+   * Fail every own live cursor step whose Clock deadline has passed. The
+   * step move goes through the pack's daemon-only automatic transition;
+   * the job move through its declared daemon transition. The failed job
+   * keeps its target lease exactly like any other failed job, so a late
+   * runner post is out of order and refused by the ordinary state guard.
+   */
+  async sweepTimeouts(): Promise<Job[]> {
+    const timed: Job[] = [];
+    for (const current of this.list()) {
+      if (current.status !== RUNNING && current.status !== WAITING) continue;
+      const job = Job.parse(JSON.parse(JSON.stringify(current)));
+      const step = job.steps[job.cursor];
+      if (!step || step.status !== RUNNING || step.timeout_at === undefined) continue;
+      if (Date.parse(step.timeout_at) > this.clock.now()) continue;
+      const actor = { kind: "daemon", session: "daemon", machine: job.machine };
+      this.fireStored(stepNodeId(job.id, step.id), "timeout", actor);
+      step.status = FAILED;
+      step.ended = this.nowIso();
+      job.status = FAILED;
+      this.fireStored(job.id, "timeout", actor, FAILED);
+      this.logJobTrans(job);
+      this.save(job);
+      await this.emit("ops.step.timeout", "daemon", job, { step: step.id, timeout_at: step.timeout_at });
+      timed.push(job);
+    }
+    return timed;
   }
 
   /** Post a result for the cursor step — exit code, output, evidence. */
@@ -758,9 +810,13 @@ export class JobStore {
     if (step.status !== PENDING && step.status !== RUNNING) {
       throw new OpsError("OPS_STATE", `step '${step_id}' of job ${job.id} already ${step.status}`);
     }
-    const now = new Date().toISOString();
+    const now = this.nowIso();
     step.status = RUNNING;
-    step.started ??= now;
+    step.started ??= result.started ?? now;
+    const timeoutSpec = jobPlaybook(job, playbook).steps[index];
+    step.timeout_at ??= result.timeout_at ?? (timeoutSpec?.kind === "cmd" || timeoutSpec?.kind === "check"
+      ? this.deadlineIso(timeoutSpec.timeout, Date.parse(step.started))
+      : undefined);
     step.ended = now;
     if (result.exit_code !== undefined) step.exit_code = result.exit_code;
     if (result.output !== undefined) {
@@ -804,7 +860,7 @@ export class JobStore {
     if (step.status !== PENDING && step.status !== RUNNING) {
       throw new OpsError("OPS_STATE", `step '${step_id}' of job ${job.id} already ${step.status}`);
     }
-    const now = new Date().toISOString();
+    const now = this.nowIso();
     this.fireStored(stepNodeId(job.id, step.id), "skip", this.mutationActor(job, by));
     step.status = SKIPPED;
     step.reason = reason;
@@ -831,7 +887,7 @@ export class JobStore {
     this.releaseLock(job);
     this.save(job);
     await this.events.append({
-      ts: new Date().toISOString(),
+      ts: this.nowIso(),
       actor: by,
       action: "ops.job.abort",
       from,
@@ -873,7 +929,7 @@ export class JobStore {
     }
     this.save(job);
     await this.events.append({
-      ts: new Date().toISOString(),
+      ts: this.nowIso(),
       actor: by,
       action: "ops.job.resume",
       from: FAILED,
@@ -932,7 +988,7 @@ export class JobStore {
       kind: "rollback",
       status: RUNNING,
       params: sourceJob.params,
-      started: { ts: new Date().toISOString(), by: args.by },
+      started: { ts: this.nowIso(), by: args.by },
       cursor: 0,
       rollback_of: sourceJob.id,
       step_specs,
@@ -968,7 +1024,7 @@ export class JobStore {
         job: job.id,
         machine: this.machine,
         session: args.session,
-        ts: new Date().toISOString(),
+        ts: this.nowIso(),
         unsynced: args.unsynced || undefined,
       };
       const p = writeLockFile(this.locksDir(), lock);

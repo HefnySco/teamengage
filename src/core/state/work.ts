@@ -11,6 +11,8 @@ import { ACTOR_KINDS, type PackRelation, type PackTransition } from "../pack/sch
 import type { Actor } from "../model/actor.js";
 import { ForbiddenError, InvalidTransitionError, ValidationError } from "../model/errors.js";
 import { relationRefs } from "../model/refs.js";
+import { SYSTEM_CLOCK, type Clock } from "../clock/clock.js";
+import { dateFlagNames, dateFlags } from "../clock/dates.js";
 
 /**
  * A work node — one flat record the pack's type, status, fields and
@@ -117,6 +119,7 @@ export class WorkNodeEffects {
   constructor(
     readonly pack: Pack,
     readonly store: WorkNodeStore,
+    readonly clock: Clock = SYSTEM_CLOCK,
   ) {}
 
   /** Create one node on its type's initial status unless a status is given. */
@@ -288,7 +291,10 @@ export class WorkNodeEffects {
         pack: this.pack,
         node: (id) => this.store.read(id),
       };
+      const flags = dateFlagNames(this.pack);
+      const derived = flags.size ? dateFlags(this.pack, node, this.clock.now()) : [];
       const ok = (row.when ?? []).every((name) => {
+        if (flags.has(name)) return derived.includes(name);
         const spec = this.pack.conditions?.[name];
         if (spec === undefined) return false;
         return conditionHolds(spec, node, ctx);

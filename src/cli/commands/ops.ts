@@ -271,8 +271,10 @@ export async function opsCmd(args: string[], home?: string): Promise<number> {
         const outcome = await execJob({
           playbook,
           getJob: () => api<Job>("GET", `/api/ops/job/${id}${ws}`, undefined, home),
+          postStart: (step_id) =>
+            api<Job>("POST", `/api/ops/step-start/${id}${ws}`, { step: step_id }, home),
           postResult: (step_id, r) =>
-            api<Job>("POST", `/api/ops/step/${id}${ws}`, { step: step_id, exit_code: r.exit_code, output: r.output }, home),
+            api<Job>("POST", `/api/ops/step/${id}${ws}`, { step: step_id, ...r }, home),
           cwd: playbook.cwd ? resolve(wsc.root, playbook.cwd) : wsc.root,
           logsDir: join(teHome(home), "ops-logs"),
           out: json ? undefined : (chunk) => process.stdout.write(chunk),

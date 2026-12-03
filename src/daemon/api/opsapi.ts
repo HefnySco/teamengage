@@ -64,6 +64,7 @@ export function jobStore(wsr: WorkspaceRuntime, ctx: DaemonCtx): JobStore {
   return new JobStore(wsr.ws.root, wsr.ws.plansDir, wsr.store.machine, {
     events: new PublishingEventLog(join(wsr.ws.plansDir, "events"), wsr.store.machine, ctx.bus),
     onFileWrite: wsr.store.onFileWrite,
+    clock: wsr.store.clock,
   });
 }
 
@@ -974,6 +975,9 @@ export interface OpsStepArgs {
   output?: string;
   /** runner-posted tail — treated as output when output is absent */
   output_tail?: string;
+  /** runner-measured step start and Clock deadline */
+  started?: string;
+  timeout_at?: string;
   output_sha256?: string;
   evidence?: string;
 }
@@ -983,6 +987,30 @@ function stepRefusal(pb: Playbook, job: Job, session?: Session): void {
   if (spec?.kind === "gate" && session) {
     throw new ForbiddenError(`gate step '${spec.id}' is human-only — the human approves it (Ops page)`);
   }
+}
+
+export async function opsStartStep(
+  wsr: WorkspaceRuntime,
+  ctx: DaemonCtx,
+  id: string,
+  args: { step: string },
+  session?: Session,
+): Promise<Job> {
+  const by = session?.id ?? "human";
+  return mutate(
+    wsr,
+    ctx,
+    (s) => {
+      const job = mustJob(s, id);
+      const pb = playbookOf(wsr, job);
+      const spec = jobPlaybook(job, pb).steps[job.cursor];
+      if (spec?.kind !== "cmd" && spec?.kind !== "check") {
+        throw new ForbiddenError(`step '${args.step}' is not a command step — the runner never starts it`);
+      }
+      return s.startStep(job, pb, args.step, by);
+    },
+    (j) => `ops: job ${j.id} step ${args.step} started`,
+  );
 }
 
 export async function opsStep(
@@ -1008,6 +1036,8 @@ export async function opsStep(
         exit_code: args.exit_code,
         output: args.output ?? args.output_tail,
         evidence: args.evidence,
+        started: args.started,
+        timeout_at: args.timeout_at,
         session: session?.id,
       };
       return s.stepResult(job, pb, args.step, result, by);
@@ -1121,6 +1151,24 @@ function opsWsr(ctx: DaemonCtx, ws?: string): WorkspaceRuntime {
 }
 
 export function registerOpsApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
+  // TE-0476: the daemon-side recovery fence for crashed runners. The sweep
+  // fires the ops pack's daemon timeout transition once a step's Clock
+  // deadline has passed; it never executes a command itself.
+  const timeoutTimer = setInterval(() => {
+    for (const [workspace, wsr] of ctx.workspaces) {
+      void wsr.store
+        .enqueue(() => jobStore(wsr, ctx).sweepTimeouts())
+        .then(async (timed) => {
+          if (timed.length) await commitPlans(wsr, `ops: timeout sweep failed ${timed.map((j) => j.id).join(", ")}`);
+        })
+        .catch((e: Error) =>
+          ctx.bus.notify("ops_timeout", { workspace, message: `timeout sweep failed: ${e.message}` }),
+        );
+    }
+  }, 10_000);
+  timeoutTimer.unref();
+  app.addHook("onClose", async () => clearInterval(timeoutTimer));
+
   app.get("/api/ops/playbooks", async (req, reply) => {
     try {
       return opsPlaybooks(opsWsr(ctx, wsOf(req.query)));
@@ -1303,6 +1351,19 @@ export function registerOpsApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void
       const b = (req.body ?? {}) as { playbook?: string; target?: string; params?: Record<string, string> };
       if (!b.playbook) throw new ValidationError("start needs {playbook}");
       return await opsStart(opsWsr(ctx, q.ws), ctx, { playbook: b.playbook, target: b.target, params: b.params });
+    } catch (e) {
+      return sendOpsErr(reply, e);
+    }
+  });
+  app.post("/api/ops/step-start/:id", async (req, reply) => {
+    try {
+      const { id } = req.params as { id: string };
+      const b = (req.body ?? {}) as { step?: string };
+      if (!b.step) throw new ValidationError("step start needs {step}");
+      const session = req.headers["x-te-session"]
+        ? ctx.sessions.get(String(req.headers["x-te-session"]))
+        : undefined;
+      return await opsStartStep(opsWsr(ctx, wsOf(req.query)), ctx, id, { step: b.step }, session);
     } catch (e) {
       return sendOpsErr(reply, e);
     }

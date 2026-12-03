@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { appendNote, bodyWithoutNotes, linkNote, noteTaskDraft, parseNotes, readNotes } from "./notes.js";
 import { loadMachines } from "./machine.js";
 import { scanTaskTree } from "../files/source.js";
+import { streamSpec } from "../files/records.js";
+import { loadPack } from "../pack/index.js";
 
 let root: string;
 beforeEach(() => {
@@ -27,6 +29,15 @@ describe("human notes (GL-0297)", () => {
     const m = loadMachines(root)[0];
     expect(m.machine?.host).toBe("rpi5.local");
     expect(bodyWithoutNotes(m.body ?? "")).toBe("The build Pi.");
+  });
+
+  it("uses the section the ops pack declares for the note stream", () => {
+    const pack = loadPack(undefined, "ops");
+    expect(streamSpec("note", pack)?.storage).toMatchObject({ kind: "section", section: "Human notes" });
+    appendNote(root, "machine", "rpi5", "check the power supply");
+    const text = readFileSync(join(root, "machines", "rpi5.machine.md"), "utf8");
+    expect(text).toContain("## Human notes");
+    expect(text).toContain("check the power supply");
   });
 
   it("links the item id and reads an applied note", () => {

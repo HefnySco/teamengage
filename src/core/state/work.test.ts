@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { loadPack } from "../pack/index.js";
 import { MemoryWorkNodeStore, WorkNodeEffects, type WorkNode } from "./work.js";
 import { YamlWorkNodeStore } from "../files/worknodes.js";
+import { FakeClock } from "../clock/clock.js";
 
 const pack = loadPack(undefined, "ops");
 const actor = { kind: "agent", session: "agent@laptop#test", machine: "laptop" };
@@ -97,6 +98,28 @@ describe("generic work-node effects executor (TE-0475)", () => {
     const started = effects.fire({ node: current, action: "start", actor });
     expect(effects.admits(started, "skip_step", actor)).toBe(true);
     expect(effects.admits(started, "skip_step", { ...actor, machine: "other" })).toBe(false);
+  });
+
+  it("evaluates a date-driven timeout flag on the Clock when it fires the pack transition", () => {
+    const clock = new FakeClock("2026-01-01T00:00:00.000Z");
+    const store = new MemoryWorkNodeStore();
+    const effects = new WorkNodeEffects(pack, store, clock);
+    store.write({
+      id: "laptop-0006-build",
+      type: "step",
+      status: "running",
+      job: "laptop-0006",
+      machine: "laptop",
+      step: "build",
+      kind: "cmd",
+      timeout_at: "2026-01-01T00:01:00.000Z",
+    });
+    const daemon = { kind: "daemon", session: "daemon", machine: "laptop" };
+    expect(effects.admits(store.read("laptop-0006-build")!, "timeout", daemon)).toBe(false);
+    clock.set("2026-01-01T00:01:00.001Z");
+    const timed = effects.fire({ node: store.read("laptop-0006-build")!, action: "timeout", actor: daemon });
+    expect(timed.status).toBe("failed");
+    expect(store.read("laptop-0006-build")).not.toHaveProperty("timed_out");
   });
 
   it("writes fields and appends records through the same pack-driven seam", async () => {

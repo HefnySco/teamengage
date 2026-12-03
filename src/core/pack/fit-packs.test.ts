@@ -163,6 +163,7 @@ describe("the fit packs (TE-0323)", () => {
     expect(row).toMatchObject({ by: "daemon", when: ["overdue"], auto: true });
   });
 
+
   it("the landed TE-0474 constructs: YAML documents, workspace collections and validation rules", () => {
     const pmo = loadFixture("pmo.pack.yaml").pack;
     const runbook = pmo.types.find((t) => t.id === "runbook");

@@ -21,9 +21,10 @@ The guarded folders — code that must stay generic:
 |---|---|
 | `src/core/pack/` | The pack loader: `schema.ts` (the zod pack shape + the fixed kernel vocabulary: `KERNEL_PHASES`, `GATES`, `CONDITIONS`, `DERIVED_FACETS`, `CHILD_KINDS`), `load.ts` (`loadPack`, `validatePack`, the accessors `phaseOf`/`flagOf`/`typeSpec`/`phaseStatus`/`expandFrom`/`expandTo`, `PackError`). |
 | `src/core/model/` | The persisted shapes: `ItemMeta`, `Claim`, `DecisionMeta`, `Event`, `Session`, `Actor`, workspace/machine config, ref regexes, the error hierarchy. Field and enum definitions are derived from the pack at module load (TE-0270). |
-| `src/core/state/` | `machine.ts` — the pure transition machine; `work.ts` — the pack-free work-node effects executor (TE-0475). Every status, phase, transition row, actor gate, `when` condition and type rule is read from the loaded pack. |
+| `src/core/state/` | `machine.ts` — the pure transition machine; `work.ts` — the pack-free work-node effects executor (TE-0475). Every status, phase, transition row, actor gate, `when` condition and type rule is read from the loaded pack. TE-0476 lets the same executor evaluate date-driven flags on its injected Clock when it fires a declared transition. |
 | `src/core/validate/` | `validate.ts` — the plan-graph health findings; started/finished/terminal status sets come from kernel phases and `pack.terminal`. |
 | `src/core/index/` | `index.ts` (the in-memory graph + derived state), `feature.ts`, `history.ts`, `search.ts`, `overlap.ts`. Relations are picked by declared property (`child`, `blocks`, `pauses`, `rolls_up`, `effect: none` + `derives`), never by id (TE-0271). |
+| `src/core/workflow/` | `process.ts` — the pack-free shell process runner (TE-0476): start one caller-declared command, write its machine-local full log, enforce its Clock deadline and mask caller-declared secret values. It knows no node type, status or relation. |
 
 ## The pack contract
 
@@ -133,7 +134,9 @@ the actor gates, the named `when` conditions, the derived facets
 `src/packs/ops/pack.yaml` describes ops — playbooks, jobs, steps and
 machines — in the same pack form. TE-0474 put the static document
 loaders on it; TE-0475 put job and step node storage, work-node effects
-and lease mechanics on it. `src/core/pack/ops-pack.test.ts` holds it to
+and lease mechanics on it. TE-0476 put process execution, step timeout
+flags, rollback parity and the ops record-stream storage declarations on
+it. `src/core/pack/ops-pack.test.ts` holds it to
 the loader. Where the schema has no construct the pack keeps a `# GAP:`
 comment instead of a hack; `docs/OPS-PACK-FIT.md` lists every gap and
 what the kernel needs. The ops model is not part of the kernel — the

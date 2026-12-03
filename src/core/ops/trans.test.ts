@@ -7,6 +7,8 @@ import { appendTrans, loadTrans, parseTrans, transFile, transFindings } from "./
 import { JobStore } from "./job.js";
 import { EventLog } from "../events/log.js";
 import { Playbook } from "./playbook.js";
+import { recordStreamFilePath, streamSpec } from "../files/records.js";
+import { loadPack } from "../pack/index.js";
 
 let root: string;
 
@@ -49,6 +51,14 @@ describe("trans file", () => {
 
   it("loadTrans returns [] for a machine with no file", () => {
     expect(loadTrans(root, "ghost")).toEqual([]);
+  });
+
+  it("writes at the file path the ops pack declares for the job_trans stream", () => {
+    const pack = loadPack(undefined, "ops");
+    expect(streamSpec("job_trans", pack)?.storage).toMatchObject({ kind: "file" });
+    expect(recordStreamFilePath(root, "job_trans", { machine: "cloud" }, pack)).toBe(join(root, transFile("cloud")));
+    appendTrans(root, "cloud", { kind: "job", actor: "laptop", job: "laptop-0001", text: "deploy on box — failed" });
+    expect(readFileSync(join(root, transFile("cloud")), "utf8")).toContain("deploy on box — failed");
   });
 });
 
