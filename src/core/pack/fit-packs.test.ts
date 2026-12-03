@@ -29,6 +29,18 @@ import {
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FIXTURES = join(HERE, "..", "..", "..", "test", "fixtures", "fit-packs");
 const FIT_PATH = join(HERE, "..", "..", "..", "docs", "APP-PACK-FIT.md");
+const STRATEGY_PATH = join(
+  HERE,
+  "..",
+  "..",
+  "..",
+  "demos",
+  "strategy",
+  "packs",
+  "strategy",
+  "pack.yaml",
+);
+const STRATEGY_FIT_PATH = join(HERE, "..", "..", "..", "docs", "STRATEGY-PACK-FIT.md");
 
 /** a pack.yaml text with every '# GAP:' line removed */
 function stripGaps(text: string): string {
@@ -47,6 +59,15 @@ function loadFixture(file: string): { pack: Pack; text: string; path: string } {
   const path = join(FIXTURES, file);
   const text = readFileSync(path, "utf8");
   return { pack: validatePack(YAML.parse(stripGaps(text)), path), text, path };
+}
+
+function loadStrategyPack(): { pack: Pack; text: string; path: string } {
+  const text = readFileSync(STRATEGY_PATH, "utf8");
+  return {
+    pack: validatePack(YAML.parse(stripGaps(text)), STRATEGY_PATH),
+    text,
+    path: STRATEGY_PATH,
+  };
 }
 
 const files = readdirSync(FIXTURES)
@@ -163,7 +184,6 @@ describe("the fit packs (TE-0323)", () => {
     expect(row).toMatchObject({ by: "daemon", when: ["overdue"], auto: true });
   });
 
-
   it("the landed TE-0474 constructs: YAML documents, workspace collections and validation rules", () => {
     const pmo = loadFixture("pmo.pack.yaml").pack;
     const runbook = pmo.types.find((t) => t.id === "runbook");
@@ -179,11 +199,90 @@ describe("the fit packs (TE-0323)", () => {
     // TE-0475 / K9-2: writable document paths, holder-field leases and the
     // extended condition subjects are pack schema constructs too
     const reserve = pmo.relations?.find((r) => r.id === "reserves_site");
-    expect(reserve?.lease).toMatchObject({ holder_field: "project", paths: "pmo/locks/{target}/{holder}.yaml" });
+    expect(reserve?.lease).toMatchObject({
+      holder_field: "project",
+      paths: "pmo/locks/{target}/{holder}.yaml",
+    });
     expect(pmo.conditions?.own_writer_machine).toEqual({ writer_machine: true });
     expect(pmo.conditions?.actor_is_human?.actor).toMatchObject({ field: "kind", equals: "human" });
-    expect(pmo.conditions?.first_gate_in_force?.across).toMatchObject({ relation: "gates", field: "version" });
+    expect(pmo.conditions?.first_gate_in_force?.across).toMatchObject({
+      relation: "gates",
+      field: "version",
+    });
     expect(environment?.reusable).toBe(true);
+  });
+
+  it("the strategy pack passes validatePack once its GAP lines are left out", () => {
+    const { pack } = loadStrategyPack();
+    expect(pack.name).toBe("strategy");
+    expect(validateRegistry([pack]).get("strategy")).toBeDefined();
+  });
+
+  it("the strategy pack models the cycle tree, the KPI data and the human gates", () => {
+    const { pack } = loadStrategyPack();
+    for (const type of [
+      "cycle",
+      "pillar",
+      "strategic_objective",
+      "kpi_objective",
+      "initiative",
+      "checkin",
+    ]) {
+      expect(
+        pack.types.find((t) => t.id === type),
+        type,
+      ).toBeDefined();
+    }
+    expect(pack.types.find((t) => t.id === "pillar")?.container).toBe(true);
+    expect(pack.fields.weight?.kind).toBe("number");
+    expect(pack.fields.owner?.kind).toBe("string");
+    expect(pack.fields.target_value?.kind).toBe("number");
+    expect(pack.fields.executor?.values).toEqual(["agent", "human"]);
+    expect(pack.observed?.kpi_value?.history).toEqual({ keep: 12 });
+
+    const partOf = pack.relations?.find((r) => r.id === "part_of");
+    expect(partOf).toMatchObject({
+      field: "parent",
+      child: "container",
+      rolls_up: true,
+      pauses: true,
+    });
+    const appliesTo = pack.relations?.find((r) => r.id === "applies_to");
+    expect(appliesTo?.inherits).toEqual(["check", "review_question"]);
+    const governedBy = pack.relations?.find((r) => r.id === "governed_by");
+    expect(governedBy?.writes).toEqual({ at: "in_progress", from_inherits: "applies_to" });
+
+    const kpi = pack.types.find((t) => t.id === "kpi_objective");
+    expect(kpi?.spawns).toEqual({
+      on: "checkin_due",
+      template: "checkin_template",
+      memory: "last_checkin_spawn_at",
+    });
+    expect(pack.fields.next_checkin?.drives?.recur).toEqual({ field: "cadence" });
+    expect(pack.fields.ends_on?.drives?.flags).toEqual({
+      closing_soon: { offset: "-14d", attention: true },
+      cycle_overdue: "0d",
+    });
+
+    expect(pack.types.find((t) => t.id === "initiative")?.sections).toEqual(["Plan", "Outcome"]);
+    expect(pack.types.find((t) => t.id === "checkin")?.sections).toEqual(["Results", "Learnings"]);
+    expect(pack.records?.find((r) => r.id === "checkin_entry")?.storage).toEqual({
+      kind: "section",
+      section: "Check-in entries",
+    });
+
+    const approvals = pack.transitions.filter(
+      (t) => t.action === "approve_plan" && t.by === "human",
+    );
+    expect(approvals.some((t) => t.types?.includes("cycle") && t.to === "active")).toBe(true);
+    expect(approvals.some((t) => t.types?.includes("initiative") && t.to === "open")).toBe(true);
+  });
+
+  it("every '# GAP: <id>' in the strategy pack has a row in docs/STRATEGY-PACK-FIT.md", () => {
+    const fitText = readFileSync(STRATEGY_FIT_PATH, "utf8");
+    for (const id of gapIds(readFileSync(STRATEGY_PATH, "utf8"))) {
+      expect(fitText, `strategy: ${id}`).toContain(id);
+    }
   });
 
   it("the apps pack's cross-pack edges resolve in the registry with teamengage and ops", () => {
