@@ -20,6 +20,8 @@ export const Session = z
     model: z.string().optional(),
     /** free-text label — the task id this session works on (GL-0364) */
     label: z.string().optional(),
+    /** the workspace this session hello'd into — /api/sessions scopes the team page by it (TE-0503) */
+    workspace: z.string().optional(),
   })
   .passthrough();
 export type Session = z.infer<typeof Session>;

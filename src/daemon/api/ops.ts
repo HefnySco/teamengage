@@ -759,6 +759,9 @@ export class WorkspaceOps {
       role,
       model: model?.toLowerCase(),
       label,
+      // TE-0503: the workspace this hello resolved — /api/sessions scopes
+      // the team page's session list by it
+      workspace: this.wsr.ws.name,
     });
     // only claims held by NOT-LIVE sessions are candidates — a second window
     // of the same agent on this machine must not take over a live session's

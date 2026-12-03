@@ -845,14 +845,18 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
     }
   });
 
-  app.get("/api/sessions", async (_req, reply) => {
+  app.get("/api/sessions", async (req, reply) => {
     try {
+      // TE-0503: ?ws=<name> scopes the list to sessions that hello'd into
+      // that workspace — the team page shows only its own seats. Without
+      // ws the reply stays machine-wide like before.
+      const want = wsOf(req.query) ? wsrFor(ctx, wsOf(req.query)) : undefined;
       // GL-0329: the team panel shows what each live session holds —
       // in_progress only; an in_review claim is parked for review, not worked
       const holding = new Map<string, string[]>();
       // TE-0285: each session's unacked mail — the seat badge + the row's list
       const mail = new Map<string, Message[]>();
-      for (const wsr of ctx.workspaces.values()) {
+      for (const wsr of want ? [want] : ctx.workspaces.values()) {
         const ops = new WorkspaceOps(wsr, ctx.sessions, wsr.links, ctx.home);
         for (const c of ops.index.claims.values()) {
           if (ops.index.get(c.item)?.meta.status !== PROGRESS_STATUS) continue;
@@ -861,7 +865,10 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         for (const [h, ms] of await ops.mailByHolder())
           mail.set(h, [...(mail.get(h) ?? []), ...ms]);
       }
-      return ctx.sessions.list().map((s) => ({
+      return ctx.sessions
+        .list()
+        .filter((s) => want === undefined || s.workspace === want.ws.name)
+        .map((s) => ({
         id: s.id,
         agent: s.agent,
         machine: s.machine,

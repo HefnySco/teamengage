@@ -75,7 +75,14 @@ export class SessionRegistry {
    */
   hello(
     agent: string,
-    opts: { pid?: number; tier?: Session["tier"]; role?: Session["role"]; model?: string; label?: string } = {},
+    opts: {
+      pid?: number;
+      tier?: Session["tier"];
+      role?: Session["role"];
+      model?: string;
+      label?: string;
+      workspace?: string;
+    } = {},
   ): Session {
     const now = this.clock.iso();
     const name = normalizeAgentName(agent);
@@ -90,6 +97,7 @@ export class SessionRegistry {
       ...(opts.role ? { role: opts.role } : {}),
       ...(opts.model ? { model: opts.model } : {}),
       ...(opts.label ? { label: opts.label } : {}),
+      ...(opts.workspace ? { workspace: opts.workspace } : {}),
     };
     this.sessions.set(session.id, session);
     this.onChange?.("start", session);
