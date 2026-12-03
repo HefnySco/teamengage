@@ -156,6 +156,16 @@ describe("the fit packs (TE-0323)", () => {
     expect(row).toMatchObject({ by: "daemon", when: ["overdue"], auto: true });
   });
 
+  it("the landed TE-0474 constructs: YAML documents, workspace collections and validation rules", () => {
+    const pmo = loadFixture("pmo.pack.yaml").pack;
+    const runbook = pmo.types.find((t) => t.id === "runbook");
+    expect(runbook?.document).toEqual({ form: "yaml", id: "name", sha256: "sha256" });
+    expect(runbook?.validate?.[0].rule).toBe("required_member");
+    const environment = pmo.types.find((t) => t.id === "environment");
+    expect(environment?.workspace_collection).toEqual({ key: "environments" });
+    expect(environment?.reusable).toBe(true);
+  });
+
   it("the apps pack's cross-pack edges resolve in the registry with teamengage and ops", () => {
     const apps = loadFixture("apps.pack.yaml").pack;
     const teamengage = loadPack(

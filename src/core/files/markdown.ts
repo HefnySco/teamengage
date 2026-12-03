@@ -1,6 +1,13 @@
 import YAML from "yaml";
 import { ParseError, ConflictMarkersError } from "../model/errors.js";
-import { ItemMeta, Check, type Artifact, type Section, PACK, relationFields } from "../model/index.js";
+import {
+  ItemMeta,
+  Check,
+  type Artifact,
+  type Section,
+  PACK,
+  relationFields,
+} from "../model/index.js";
 import { normalizeDomains } from "../domains/domains.js";
 import { appendRecord, type RecordCtx } from "./records.js";
 import { z, type ZodTypeAny } from "zod";
@@ -123,6 +130,45 @@ export type DocMeta = z.infer<typeof DocMeta>;
  */
 export const parseDocFile = (text: string, path?: string): ParsedFile<DocMeta> =>
   parseMarkdown(text, DocMeta, path);
+
+/**
+ * Parse a whole-file YAML document (TE-0474 / K9-1). The document form is
+ * for structured files whose bytes must stay exactly as written — there is
+ * no frontmatter and no markdown body. The root must be a mapping: a
+ * scalar or sequence has no node fields to index.
+ */
+export function parseYamlDocFile(text: string, path?: string): ParsedFile<DocMeta> {
+  if (CONFLICT_RE.test(text)) throw new ConflictMarkersError(path);
+  let meta: unknown;
+  try {
+    meta = YAML.parse(text) ?? {};
+  } catch (e) {
+    throw new ParseError(
+      `YAML document does not parse: ${e instanceof Error ? e.message : String(e)}`,
+      path,
+    );
+  }
+  if (meta === null || typeof meta !== "object" || Array.isArray(meta)) {
+    throw new ParseError("YAML document root must be a mapping", path);
+  }
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const data = meta as DocMeta;
+  return {
+    meta: data,
+    preamble: "",
+    sections: [],
+    raw: { text, frontmatter: text, body: "", meta: structuredClone(data), eol },
+  };
+}
+
+/** Parse one pack document in its declared form — markdown when undeclared. */
+export function parsePackDocFile(
+  text: string,
+  path: string,
+  form: "markdown" | "yaml" = "markdown",
+): ParsedFile<DocMeta> {
+  return form === "yaml" ? parseYamlDocFile(text, path) : parseDocFile(text, path);
+}
 
 const ARTIFACT_LINE = /^-\s+(\S+)\s+[—–]\s+(.+?)\s*$/;
 

@@ -1,7 +1,6 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { parseDocFile } from "../files/markdown.js";
+import { scanDocumentFiles } from "../files/documents.js";
 import { ValidationError } from "../model/errors.js";
+import { workspacePack } from "./machine.js";
 import { PlaybookStep, type Playbook } from "./playbook.js";
 
 /**
@@ -31,21 +30,28 @@ export interface LoadedApp {
   error?: string;
 }
 
-/** Load every `<root>/apps/*.app.md`. A missing dir means no Apps. */
+const appDocumentType = (pack: ReturnType<typeof workspacePack>) => {
+  const type = pack.types.find((t) => t.files?.endsWith(".app.md"));
+  if (!type) throw new Error("apps pack declares no app document type");
+  return type;
+};
+
+/** Load every `<root>/apps/*.app.md` through the kernel document seam. A missing dir means no Apps. */
 export function loadApps(root: string): LoadedApp[] {
-  const dir = join(root, "apps");
-  if (!existsSync(dir)) return [];
+  const pack = workspacePack(root, "apps");
+  const type = appDocumentType(pack);
   const out: LoadedApp[] = [];
-  for (const name of readdirSync(dir)
-    .filter((n) => n.endsWith(".app.md"))
-    .sort()) {
-    const rel = `apps/${name}`;
-    const id = name.slice(0, -".app.md".length);
+  for (const scanned of scanDocumentFiles(root, pack, type)) {
+    const rel = scanned.file;
     try {
-      const meta = parseDocFile(readFileSync(join(dir, name), "utf8"), rel).meta;
+      if (!scanned.node) throw new Error(scanned.error ?? "document does not parse");
+      const meta = scanned.node.source;
       out.push({
         file: rel,
-        id: typeof meta.id === "string" && meta.id ? meta.id : id,
+        id:
+          typeof scanned.node.meta.id === "string" && scanned.node.meta.id
+            ? scanned.node.meta.id
+            : scanned.fileId,
         title: meta.title as string | undefined,
         kind: meta.kind as string | undefined,
         repo: meta.repo as string | undefined,
@@ -59,7 +65,7 @@ export function loadApps(root: string): LoadedApp[] {
           : undefined,
       });
     } catch (e) {
-      out.push({ file: rel, id, error: (e as Error).message.split("\n")[0] });
+      out.push({ file: rel, id: scanned.fileId, error: (e as Error).message.split("\n")[0] });
     }
   }
   return out;
@@ -76,21 +82,33 @@ function resolveApp(apps: LoadedApp[], playbook: Playbook, to: string): LoadedAp
   return app;
 }
 
+/** The before/after phase values the ops pack declares on the hook relations, in declared order. */
+function hookPhases(root: string): { before: string; after: string } {
+  const pack = workspacePack(root, "ops");
+  const relation = (pack.relations ?? []).find(
+    (r) => r.field === "hooks" && r.instance_fields?.phase?.values?.length,
+  );
+  const values = relation?.instance_fields?.phase?.values ?? [];
+  if (values.length < 2) throw new Error("ops pack declares fewer than two hook phases");
+  return { before: values[0], after: values[values.length - 1] };
+}
+
 /**
- * The step list a hooked playbook runs: every `prebuild` hook becomes a
- * cmd step before the playbook's own steps, every `postbuild` hook one
- * after, each in its listed order. The App's `run` + `args` form the
- * step's `run`, its `cwd` the step's `cwd` — the spec is copied into
- * the job record at start (the pin), so a later App edit does not
- * change the running job. Returns undefined when the playbook names no
- * hooks. A hook to an App with no `run` refuses the job start, naming
- * the App.
+ * The step list a hooked playbook runs: every hook in the pack's first
+ * phase becomes a cmd step before the playbook's own steps, every hook in
+ * the last phase one after, each in its listed order. The App's `run` +
+ * `args` form the step's `run`, its `cwd` the step's `cwd` — the spec is
+ * copied into the job record at start (the pin), so a later App edit does
+ * not change the running job. Returns undefined when the playbook names no
+ * hooks. A hook to an App with no `run` refuses the job start, naming the
+ * App.
  */
 export function hookSteps(root: string, playbook: Playbook): PlaybookStep[] | undefined {
   if (!playbook.hooks.length) return undefined;
   const apps = loadApps(root);
+  const phases = hookPhases(root);
   const used = new Set(playbook.steps.map((s) => s.id));
-  const expand = (hook: { to: string; phase: "prebuild" | "postbuild" }): PlaybookStep => {
+  const expand = (hook: { to: string; phase: string }): PlaybookStep => {
     const app = resolveApp(apps, playbook, hook.to);
     if (!app.run?.trim()) {
       throw new ValidationError(
@@ -108,7 +126,7 @@ export function hookSteps(root: string, playbook: Playbook): PlaybookStep[] | un
       cwd: app.cwd,
     });
   };
-  const pre = playbook.hooks.filter((h) => h.phase === "prebuild").map(expand);
-  const post = playbook.hooks.filter((h) => h.phase === "postbuild").map(expand);
+  const pre = playbook.hooks.filter((h) => h.phase === phases.before).map(expand);
+  const post = playbook.hooks.filter((h) => h.phase === phases.after).map(expand);
   return [...pre, ...playbook.steps, ...post];
 }

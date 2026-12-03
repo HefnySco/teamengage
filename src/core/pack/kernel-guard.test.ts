@@ -30,16 +30,11 @@ const WEB_ROOT = join(ROOT, "..", "web");
  * splits. The test prints the count so a growing list is visible.
  */
 const OPS_PENDING = new Map<string, string>([
-  ["src/core/ops/apps.ts", "K9 — ops pack surface"],
   ["src/core/ops/deployed.ts", "K9 — ops pack surface"],
-  ["src/core/ops/env.ts", "K9 — ops pack surface"],
   ["src/core/ops/job.ts", "K9 — ops pack surface"],
   ["src/core/ops/lock.ts", "K9 — ops pack surface"],
-  ["src/core/ops/machine.ts", "K9 — ops pack surface"],
   ["src/core/ops/notes.ts", "K9 — ops pack surface"],
-  ["src/core/ops/playbook.ts", "K9 — ops pack surface"],
   ["src/core/ops/probe.ts", "K9 — ops pack surface"],
-  ["src/core/ops/rename.ts", "K9 — ops pack surface"],
   ["src/core/ops/runner.ts", "K9 — ops pack surface"],
   ["src/core/ops/trans.ts", "K9 — ops pack surface"],
   ["src/core/ops/version.ts", "K9 — ops pack surface"],
@@ -77,8 +72,15 @@ function sources(): string[] {
       else if (keep(p)) out.push(p);
     }
   };
-  walk(ROOT, (p) => p.endsWith(".ts") && !p.endsWith(".test.ts") && !relative(ROOT, p).startsWith(`packs/`));
-  walk(WEB_ROOT, (p) => p.endsWith(".js") && !p.endsWith(".test.js") && !relative(WEB_ROOT, p).startsWith(`dist/`));
+  walk(
+    ROOT,
+    (p) => p.endsWith(".ts") && !p.endsWith(".test.ts") && !relative(ROOT, p).startsWith(`packs/`),
+  );
+  walk(
+    WEB_ROOT,
+    (p) =>
+      p.endsWith(".js") && !p.endsWith(".test.js") && !relative(WEB_ROOT, p).startsWith(`dist/`),
+  );
   return out.filter((p) => !OPS_PENDING.has(relName(p)));
 }
 
@@ -92,7 +94,11 @@ function relName(file: string): string {
 function packLiterals(): string[] {
   const out = new Set<string>();
   for (const dir of readdirSync(join(ROOT, "packs"))) {
-    let yaml: { types?: { id: string }[]; statuses?: { id: string }[]; relations?: { id: string }[] };
+    let yaml: {
+      types?: { id: string }[];
+      statuses?: { id: string }[];
+      relations?: { id: string }[];
+    };
     try {
       yaml = YAML.parse(readFileSync(join(ROOT, "packs", dir, "pack.yaml"), "utf8"));
     } catch {
@@ -107,9 +113,7 @@ function packLiterals(): string[] {
 
 /** Line and block comments hold prose, not literals — blank them out. */
 function stripComments(src: string): string {
-  return src
-    .replace(/\/\*[\s\S]*?\*\//g, (m) => " ".repeat(m.length))
-    .replace(/\/\/[^\n]*/g, "");
+  return src.replace(/\/\*[\s\S]*?\*\//g, (m) => " ".repeat(m.length)).replace(/\/\/[^\n]*/g, "");
 }
 
 /** quoted occurrences of a pack literal — "done", 'epic' — in source text */
@@ -120,7 +124,9 @@ function namesLiteral(text: string, lit: string): boolean {
 describe("kernel guard (TE-0272): no pack literal outside comments", () => {
   const literals = packLiterals();
   const files = sources();
-  console.info(`kernel guard: ${files.length} files scanned, ${OPS_PENDING.size} ops files wait for K9 (OPS_PENDING)`);
+  console.info(
+    `kernel guard: ${files.length} files scanned, ${OPS_PENDING.size} ops files wait for K9 (OPS_PENDING)`,
+  );
 
   it("detects a planted literal — and skips it inside a comment", () => {
     const dirty = stripComments(
@@ -192,7 +198,10 @@ function packImports(src: string): string[] {
   for (const m of src.matchAll(/(?:import|export)\b[^;\n]*?\bfrom\s*["']([^"']+)["']/g)) push(m);
   for (const m of src.matchAll(/^import\s+["']([^"']+)["']/gm)) push(m);
   for (const m of src.matchAll(/import\s*\(\s*["']([^"']+)["']/g)) push(m);
-  return out.sort((a, b) => a.at - b.at).map((o) => o.spec).filter((s) => /(?:^|\/)packs\//.test(s));
+  return out
+    .sort((a, b) => a.at - b.at)
+    .map((o) => o.spec)
+    .filter((s) => /(?:^|\/)packs\//.test(s));
 }
 
 describe("kernel guard (TE-0272): no packs/ path imports in the kernel", () => {

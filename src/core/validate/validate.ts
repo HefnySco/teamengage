@@ -14,6 +14,7 @@ import { sectionBody } from "../files/source.js";
 import { KERNEL_PHASES, parseToType, phaseOf, taskFolderOf, typeFieldSpec, typeSpec, type Pack } from "../pack/index.js";
 import { teHome } from "../config/config.js";
 import { agentsMdStatus, agentsMdText } from "../files/template.js";
+import { validationRuleFindings } from "./rules.js";
 
 /** Plan-graph health check (DESIGN CR-0009). Feeds the human inbox + `te validate`. */
 
@@ -212,7 +213,11 @@ export function cardinalityFindings(pack: Pack, index: Index): Finding[] {
           path: it.path,
           message: `${it.meta.id} field '${rel.field}' holds ${n} refs — '${rel.id}' cardinality max is ${spec.max}`,
         });
-      } else if (spec.min !== undefined && n < spec.min && phaseOf(pack, it.meta.status) !== draftPhase) {
+      } else if (
+        spec.min !== undefined &&
+        n < spec.min &&
+        phaseOf(pack, it.meta.status) !== draftPhase
+      ) {
         out.push({
           severity: "warning",
           kind: "cardinality",
@@ -296,7 +301,8 @@ export function typeFieldFindings(index: Index): Finding[] {
       const v = stored[fn];
       if (v === undefined) continue;
       const spec = pack.fields[fn];
-      if (spec?.default !== undefined && JSON.stringify(v) === JSON.stringify(spec.default)) continue;
+      if (spec?.default !== undefined && JSON.stringify(v) === JSON.stringify(spec.default))
+        continue;
       if (!set.has(fn)) {
         out.push({
           severity: "warning",
@@ -584,12 +590,22 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
 
   for (const it of index.items.values()) {
     const id = it.meta.id;
-    for (const ref of [...it.meta.depends_on, ...(it.meta.parent ? [it.meta.parent] : []), ...it.meta.relates]) {
+    for (const ref of [
+      ...it.meta.depends_on,
+      ...(it.meta.parent ? [it.meta.parent] : []),
+      ...it.meta.relates,
+    ]) {
       let parsed;
       try {
         parsed = parseItemRef(ref);
       } catch {
-        f({ severity: "error", kind: "dangling_ref", item: id, path: it.path, message: `bad reference '${ref}'` });
+        f({
+          severity: "error",
+          kind: "dangling_ref",
+          item: id,
+          path: it.path,
+          message: `bad reference '${ref}'`,
+        });
         continue;
       }
       if (parsed.workspace) continue; // cross-workspace refs checked with links loaded
@@ -650,24 +666,54 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
   for (const claim of index.claims.values()) {
     const it = index.items.get(claim.item);
     if (!it) {
-      f({ severity: "error", kind: "claim_on_missing", item: claim.item, message: `claim on missing item ${claim.item} (${claim.holder})` });
+      f({
+        severity: "error",
+        kind: "claim_on_missing",
+        item: claim.item,
+        message: `claim on missing item ${claim.item} (${claim.holder})`,
+      });
     } else if (PACK.terminal.has(it.meta.status)) {
-      f({ severity: "warning", kind: "claim_on_done", item: claim.item, message: `claim on ${it.meta.status} item ${claim.item}` });
+      f({
+        severity: "warning",
+        kind: "claim_on_done",
+        item: claim.item,
+        message: `claim on ${it.meta.status} item ${claim.item}`,
+      });
     }
     if (claim.conflicted) {
-      f({ severity: "error", kind: "overlapping_claims", item: claim.item, message: `claim conflicted after sync (${claim.holder} on ${claim.machine})` });
+      f({
+        severity: "error",
+        kind: "overlapping_claims",
+        item: claim.item,
+        message: `claim conflicted after sync (${claim.holder} on ${claim.machine})`,
+      });
     } else if (isStale(claim, staleMs, now)) {
       // TE-0346: warn only where the holder must still work. A stale lock on
       // an in-review item waits on the human — an info line names the wait.
       const phase = it === undefined ? undefined : phaseOf(PACK, it.meta.status);
       if (phase === WORK_PHASE) {
-        f({ severity: "warning", kind: "stale_claim", item: claim.item, message: `claim by ${claim.holder} on ${claim.machine} is stale` });
+        f({
+          severity: "warning",
+          kind: "stale_claim",
+          item: claim.item,
+          message: `claim by ${claim.holder} on ${claim.machine} is stale`,
+        });
       } else if (phase === REVIEW_PHASE) {
-        f({ severity: "info", kind: "review_waiting", item: claim.item, message: `${claim.item} waits ${waitAge(claim.last_seen, now)} for review` });
+        f({
+          severity: "info",
+          kind: "review_waiting",
+          item: claim.item,
+          message: `${claim.item} waits ${waitAge(claim.last_seen, now)} for review`,
+        });
       }
     }
     if (claim.unsynced) {
-      f({ severity: "info", kind: "unsynced_claim", item: claim.item, message: `claim ${claim.item} not yet pushed to other machines` });
+      f({
+        severity: "info",
+        kind: "unsynced_claim",
+        item: claim.item,
+        message: `claim ${claim.item} not yet pushed to other machines`,
+      });
     }
   }
 
@@ -678,7 +724,13 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
       try {
         parseTargetRef(t);
       } catch {
-        f({ severity: "error", kind: "bad_target", item: it.meta.id, path: it.path, message: `${it.meta.id} target '${t}' is invalid or escapes the resource root` });
+        f({
+          severity: "error",
+          kind: "bad_target",
+          item: it.meta.id,
+          path: it.path,
+          message: `${it.meta.id} target '${t}' is invalid or escapes the resource root`,
+        });
         continue;
       }
     }
@@ -700,6 +752,21 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
   // a finding, never a silent pick, never a stored rewrite
   for (const v of resolveFindings(index)) f(v);
 
+  // TE-0474 / K9-1: pack-declared semantic rules. Document paths are
+  // reported relative to the task folder (`ops/x`, `machines/y`), not with
+  // the index's `../` escape from the plans dir; workspace collections
+  // report workspace.yaml itself.
+  const validationNodes = [...index.duplicateNodes, ...index.items.values()].map((it) => ({
+    id: it.meta.id,
+    type: it.meta.type,
+    pack: it.pack ?? index.pack,
+    path: it.path.startsWith("workspace.yaml#")
+      ? "workspace.yaml"
+      : it.path.replace(/^(?:\.\.\/)+/, ""),
+    fields: it.meta as unknown as Record<string, unknown>,
+  }));
+  for (const v of validationRuleFindings(index.loadedPacks(), validationNodes)) f(v);
+
   // TE-0348: the twins an id-collision repair leaves — two open items of
   // one project sharing a title; report, never merge
   for (const v of twinItemFindings(index)) f(v);
@@ -720,7 +787,8 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
     if (!hasSimple && it.meta.source) {
       try {
         const abs = join(taskRoot, it.meta.source);
-        if (existsSync(abs)) hasSimple = Boolean(sectionBody(readFileSync(abs, "utf8"), "Simple")?.trim());
+        if (existsSync(abs))
+          hasSimple = Boolean(sectionBody(readFileSync(abs, "utf8"), "Simple")?.trim());
       } catch {
         /* unreadable source — the overlay findings report it */
       }
