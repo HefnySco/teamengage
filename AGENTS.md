@@ -285,6 +285,7 @@ Skills ship in `skills/`, same `SKILL.md` format for Claude Code and Devin:
 | `te-tag` | tag untagged tasks with domains (plan → human's OK → apply) |
 | `te-analysis` | read-only analysis of the task bank (stale drafts, blockers, order) |
 | `te-ops` | run an ops playbook as an agent (start → `te ops exec` → evidence → stop at gates) |
+| `te-as-human` | act as the human on a named scope — approve / answer / accept / reject to drive a task or a plan tree to done |
 
 ```bash
 te skills --install      # links skills/te-* into every detected agent skills dir

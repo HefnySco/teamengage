@@ -208,6 +208,8 @@ curl-only, no MCP needed:
 - `skills/te-analysis/` — read-only analysis of the task bank.
 - `skills/te-discuss/` — save a chat as a discussion, plan from saved
   discussions with `relates`, promote their guidelines with `promote`.
+- `skills/te-as-human/` — sit in the human seat for a named scope:
+  approve, answer, accept, reject — drive a task or a plan tree to done.
 
 Install by linking them into the agent's skills folder — never copy
 (a copied skill teaches agents a stale protocol):

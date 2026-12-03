@@ -170,7 +170,7 @@ src/import      importer for existing Markdown task folders
 web/            human web UI, served by the daemon (board, graph, team page, ops floor)
 skills/         agent skills: te-work (execute), te-review (peer review), te-plan (plan),
                 te-tag (tag domains), te-analysis (triage), te-discuss (save chats),
-                te-ops (run playbooks)
+                te-ops (run playbooks), te-as-human (human seat on a named scope)
 team/           te run setup: coder + reviewer agent CLIs
 ```
 
