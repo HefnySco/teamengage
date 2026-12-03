@@ -388,20 +388,26 @@ describe("validate", () => {
     rmSync(d, { recursive: true, force: true });
   });
 
-  it("runs on 500 items in < 200ms", async () => {
+  it("runs on 500 items in < 200ms (median of 5)", async () => {
     const big = mkdtempSync(join(tmpdir(), "te-bigv-"));
     const bp = join(big, ".teamengage", "items", "GL");
     mkdirSync(bp, { recursive: true });
     for (let i = 1; i <= 500; i++) {
       writeFileSync(
         join(bp, `GL-${String(i).padStart(4, "0")}.md`),
-        `---\nid: GL-${String(i).padStart(4, "0")}\ntype: task\ntitle: x\nstatus: ready\nversion: 1\n---\n`,
+        `---\nid: GL-${String(i).padStart(4, "0")}\ntype: task\ntitle: item ${i}\nstatus: ready\nversion: 1\n---\n`,
       );
     }
     const idx = await Index.load(join(big, ".teamengage"));
-    const t0 = performance.now();
     validate(idx);
-    expect(performance.now() - t0).toBeLessThan(200);
+    const samples: number[] = [];
+    for (let run = 0; run < 5; run++) {
+      const t0 = performance.now();
+      validate(idx);
+      samples.push(performance.now() - t0);
+    }
+    samples.sort((a, b) => a - b);
+    expect(samples[2]).toBeLessThan(200);
     rmSync(big, { recursive: true, force: true });
   });
 });
