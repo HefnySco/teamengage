@@ -45,8 +45,8 @@ constructs instead of changing kernel code:
 2. **Custom transition names.** `start`, `gate`, `pass_gate`, `fail_gate` and
    `cancel` are removed. The current state machine executes only kernel
    action names. The demo uses `complete` for a gate pass and `drop` for a
-   cancel; the pack labels them `pass` and `cancel`. The web action list
-   still reads the primary pack, so the script passes the gate with
+   cancel; the pack labels them with the bilingual pass/cancel forms. The web
+   action list still reads the primary pack, so the script passes the gate with
    `te done` instead of a pack action button.
 3. **Pack-local status spellings.** The original spellings `planned`,
    `in_flight`, `gate_review`, `cancelled`, `proposed`, `active` and

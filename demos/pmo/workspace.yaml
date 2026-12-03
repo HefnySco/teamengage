@@ -3,4 +3,4 @@ prefix: PM
 packs: [teamengage, pmo]
 resources: {}
 environments:
-  ENV-0001: {title: European production, region: eu-west}
+  ENV-0001: {title: "European production — الإنتاج الأوروبي", region: eu-west}
