@@ -151,7 +151,7 @@ export class PlansStore {
   ) {}
 
   async init(): Promise<void> {
-    this.index = await Index.load(this.ws.plansDir);
+    this.index = await Index.load(this.ws.plansDir, undefined, undefined, undefined, this.clock);
     this.index.setReviewUnblocks(this.ws.config.review_unblocks);
     this.events = new EventLog(join(this.ws.plansDir, "events"), this.machine, this.clock);
     this.mail = new MailStore(this.ws.plansDir, this.machine);
@@ -330,7 +330,7 @@ export class PlansStore {
   /** Re-read every plan file from disk (after a pull changed many at once). */
   reindex(): Promise<void> {
     return (async () => {
-      this.index = await Index.load(this.ws.plansDir);
+      this.index = await Index.load(this.ws.plansDir, undefined, undefined, undefined, this.clock);
       this.index.setReviewUnblocks(this.ws.config.review_unblocks);
       // TE-0299: drafts arriving through a pull get the same one-time move
       const migrated = this.promoteSourceDrafts().catch((err: Error) =>

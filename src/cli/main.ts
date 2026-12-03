@@ -61,6 +61,9 @@ import {
   foundByCmd,
   holdCmd,
   delayCmd,
+  remindCmd,
+  snoozeCmd,
+  dismissCmd,
   archiveCmd,
   keyCmd,
   deleteCmd,
@@ -195,6 +198,9 @@ const USAGE_ALL = `te — every command
   relate <ID> [REF…|--off] replace an item's relates — loose refs like source ideas
   hold <ID> [reason]  park a draft/ready item (agents can't see or claim it)
   delay <ID> <when>|--clear   hold until an ISO datetime or +period (+2h, +1d); clear resumes it — a re-hold with a past ready_at fires at once, so delay again for a new time
+  remind <ID> [<ID>...] <when> [--note <text>]   pin a reminder on one or more items (ISO datetime or +period)
+  snooze <ID> <period>  move a reminder forward from now
+  dismiss <ID>          clear a reminder date and note
   unhold <ID>         release a hold → ready
   tier <ID> <t> [--reset]  model tier needed: light|standard|heavy|any; --reset zeroes attempts
   key <ID> [--review|--off]   key task: dependents wait for its acceptance
@@ -378,6 +384,12 @@ async function main(argv: string[]): Promise<number> {
       return holdCmd(rest, home);
     case "delay":
       return delayCmd(rest, home);
+    case "remind":
+      return remindCmd(rest, home);
+    case "snooze":
+      return snoozeCmd(rest, home);
+    case "dismiss":
+      return dismissCmd(rest, home);
     case "archive":
       return archiveCmd(rest, home);
     case "key":
