@@ -125,6 +125,16 @@ describe("the fit packs (TE-0323)", () => {
     expect(edgeObservedSpec(lawyer, "filed_in", "filing_status")?.max_age).toBe("14d");
   });
 
+  it("the landed K-b and K-c constructs survive stripGaps on the pmo pack (TE-0497)", () => {
+    const pmo = loadFixture("pmo.pack.yaml").pack;
+    expect(pmo.types.find((t) => t.id === "asset")?.keys).toEqual(["id", "code", "aliases"]);
+    expect(pmo.types.find((t) => t.id === "site")?.keys).toEqual(["id", "name"]);
+    const appliesTo = pmo.relations?.find((r) => r.id === "applies_to");
+    expect(appliesTo?.instance_fields?.paths).toBeDefined();
+    const deployedAt = pmo.relations?.find((r) => r.id === "deployed_at");
+    expect(deployedAt?.context).toEqual({ show: ["rag", "kpi"], on: ["brief"] });
+  });
+
   it("the landed G1 constructs: date fields declare a drives block (TE-0398)", () => {
     const pmo = loadFixture("pmo.pack.yaml").pack;
     expect(pmo.fields.deadline?.drives?.flags).toEqual({

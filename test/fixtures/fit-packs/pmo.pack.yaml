@@ -28,16 +28,16 @@ types:
   - id: asset                       # a product or a system
     claimable: false
     files: 'assets/*.asset.md'            # per-type document files (K-e, landed TE-0325)
-    keys: [id, code, aliases]             # GAP: K-b — key-resolved refs
+    keys: [id, code, aliases]             # key-resolved refs (K-b, landed TE-0327)
     statuses: [planned, in_flight, gate_review, done, cancelled]
     initial: planned
-    fields: [id, title, status, kind, version, owner, deployments, uses, deadline, milestones, review_every]
+    fields: [id, title, status, kind, version, owner, code, aliases, deployments, uses, deadline, milestones, review_every]
     required: [id, title, kind]
   - id: site                        # a business unit or a site
     claimable: false
     files: 'sites/*.site.md'              # per-type document files (K-e, landed TE-0325)
-    keys: [id, name]                      # GAP: K-b
-    fields: [id, title, status, region, deployments]
+    keys: [id, name]                      # key-resolved refs (K-b, landed TE-0327)
+    fields: [id, title, name, status, region, deployments]
     required: [id]
   - id: project
     claimable: true
@@ -99,7 +99,7 @@ relations:
     instance_fields:
       rag: {kind: enum, values: [red, amber, green], observed: {max_age: 30d}}
       kpi: {kind: number, observed: {max_age: 30d, history: {keep: 12}}}
-    context: {show: [rag, kpi], on: [brief]}   # GAP: K-c — the site's rows in brief
+    context: {show: [rag, kpi], on: [brief]}   # the site's rows in brief (K-c, landed TE-0328)
   - id: gates                       # the phase-gate checklist, in order
     field: gates
     to: [guideline]
@@ -109,7 +109,7 @@ relations:
     field: applies_to
     to: [asset]
     effect: none
-    # GAP: K-b — `paths` narrows the edge to a path glob (path scope).
+    # `paths` narrows the edge to a path glob (path scope; K-b, landed TE-0327).
     instance_fields:
       paths: {kind: string}
     # the named fields project onto every in-scope node (K-f, landed TE-0396)
@@ -209,6 +209,8 @@ fields:
   # per-asset review cadence — the observed asset_health max age reads it
   review_every:  {kind: string, optional: true}
   name:          {kind: string, optional: true}
+  code:          {kind: string, optional: true}
+  aliases:       {kind: array, items: string, optional: true}
   sha256:        {kind: string, optional: true}
   steps:         {kind: array, items: object, optional: true}
 
