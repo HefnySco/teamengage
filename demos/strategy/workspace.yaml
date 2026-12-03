@@ -1,0 +1,9 @@
+name: demo_strategy
+prefix: ST
+mode: standard
+packs: [teamengage, strategy]
+resources: {}
+domains:
+  strategy-demo:
+    description: Fictional company strategy demo data
+    color: info
