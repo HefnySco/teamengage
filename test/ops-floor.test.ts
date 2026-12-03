@@ -187,6 +187,22 @@ describe("derive", () => {
     ]);
   });
 
+  it("an off dispatcher owns no queue — matched entries never wear live cards (TE-0504)", () => {
+    const dispatch = {
+      ...emptyDispatch,
+      enabled: false,
+      matched: [
+        { id: "TD-0001", mode: "work" },
+        { id: "TD-0002", mode: "work" },
+      ],
+    };
+    const { queue, placed } = derive([], dispatch, emptyInbox);
+    expect(queue).toEqual([]);
+    // nothing queued means nothing placed — a question on the same item
+    // still lands on the human's desk while dispatch is off
+    expect([...placed].some((id) => id === "TD-0001")).toBe(false);
+  });
+
   it("keeps the admission verdict on a matched queue entry (TE-0224)", () => {
     const dispatch = {
       ...emptyDispatch,
