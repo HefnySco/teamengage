@@ -14,8 +14,9 @@ This script shows three light coding tasks. Three coder agents work at the same 
    - `run.fix_rounds`: `1`
 3. Keep the coder model and the reviewer model different.
 4. Do not merge this file into `~/.teamengage/machine.yaml`. `te demo` copies it into the isolated demo instance.
-5. Run `node --test` in `demos/tasks/repo`.
-6. Expect four passing tests.
+5. Check `demos/tasks/.devin/config.json`. It allows only `Exec(node --test)`. This is the one shell permission the coder needs for the seed tests. Keep the coder in `accept-edits` mode.
+6. Run `node --test` in `demos/tasks/repo`.
+7. Expect four passing tests.
 
 Say: "The seed project is small and green. The demo has its own machine settings, its own daemon, and a fast coder with a different fast reviewer."
 
@@ -203,8 +204,9 @@ Say: "The reset recreates only the throwaway demo workspace and restarts only th
    - `run.fix_rounds`: `1`
 3. أبقِ نموذج المبرمج ونموذج المراجع مختلفين.
 4. لا تدمج هذا الملف في `~/.teamengage/machine.yaml`. ينسخه `te demo` إلى نسخة العرض المعزولة.
-5. شغّل `node --test` في `demos/tasks/repo`.
-6. توقّع أربعة اختبارات ناجحة.
+5. تحقق من `demos/tasks/.devin/config.json`. يسمح فقط بـ `Exec(node --test)`. هذا هو إذن shell الوحيد الذي يحتاجه المبرمج لاختبارات البداية. أبقِ المبرمج في وضع `accept-edits`.
+6. شغّل `node --test` في `demos/tasks/repo`.
+7. توقّع أربعة اختبارات ناجحة.
 
 قل: "مشروع البداية صغير وناجح. للعرض إعدادات جهاز خاصة، وعفريت خاص، ومبرمج سريع مع مراجع سريع مختلف."
 
