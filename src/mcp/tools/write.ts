@@ -454,7 +454,7 @@ export function registerWriteTools(
             if (body) lines.push(`${slug}:\n${foldRecordBlock(body, slug, id).join("\n")}`);
           }
         }
-        const reply = await briefReply(o, ctx, b);
+        const reply = await briefReply(o, ctx, b, undefined, s);
         lines.push(...reply.lines);
         // TE-0429: start's inlined brief is a send like any other — the
         // lessons it printed count once for this session

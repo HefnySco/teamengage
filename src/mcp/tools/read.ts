@@ -38,7 +38,13 @@ import { digestOfItem, digestOutcomeOfItem, lessonScopeReason } from "../../core
 import { kebab } from "../../core/ops/machine.js";
 import { parseDuration } from "../../core/model/workspace.js";
 import { PACK } from "../../core/model/item.js";
-import { taskFolderOf } from "../../core/pack/index.js";
+import {
+  actionLabel,
+  statusSpec,
+  taskFolderOf,
+  typeSpec,
+  type LocalizedText,
+} from "../../core/pack/index.js";
 import { parseDocFile } from "../../core/files/markdown.js";
 import {
   DRAFT_STATUS,
@@ -283,6 +289,63 @@ function digestHistoryRow<T extends { id: string; what: string }>(row: T, ops: W
   return outcome ? { ...row, what: outcome } : row;
 }
 
+type BriefResult = Awaited<ReturnType<WorkspaceOps["brief"]>>;
+
+/** The display text an agent surface prints for a pack label — English is the wire language. */
+const packText = (x: LocalizedText | undefined): string | undefined =>
+  typeof x === "string" ? x : x?.en;
+
+/**
+ * The pack line under the brief header (TE-0518): pack, qualified type,
+ * stored status with its kernel phase, and the action ids this session may
+ * call now. The probe rides the same transition table a real call uses, but
+ * resolves the item's own pack first — one machine may serve several packs.
+ */
+function packBriefLines(ops: WorkspaceOps, b: BriefResult, session?: Session): string[] {
+  const it = b.item;
+  const pack = ops.index.packOf(it) ?? PACK;
+  const type = typeSpec(pack, it.meta.type);
+  const typeLabel = packText(type?.display?.label) ?? it.meta.type;
+  const typeText =
+    typeLabel === it.meta.type
+      ? `${pack.name}:${it.meta.type}`
+      : `${pack.name}:${it.meta.type} (${typeLabel})`;
+  const status = statusSpec(pack, it.meta.status);
+  const phase = status?.phase ?? "unknown";
+
+  const actionIds: string[] = [];
+  if (session) {
+    for (const row of ops.actions(it.meta.id, session)) {
+      if (row.ok && !actionIds.includes(row.action)) actionIds.push(row.action);
+    }
+  }
+
+  const actionText = (id: string): string => {
+    const label = actionLabel(pack, id);
+    return label === id ? id : `${id}=${label}`;
+  };
+  const actions = actionIds.length ? actionIds.map(actionText).join(",") : "none";
+  const lines = [
+    `pack: ${pack.name};type: ${typeText};status: ${it.meta.status} → ${phase};actions: ${actions}`,
+  ];
+  if (type?.fields?.length) {
+    // A legacy work type can declare dozens of fields. Keep the header
+    // line short: the first entries carry the shape, the count names the rest.
+    const parts = type.fields.map((name) => `${name}:${pack.fields[name]?.kind ?? "unknown"}`);
+    const shown: string[] = [];
+    let chars = "fields: ".length;
+    for (const part of parts) {
+      const cost = part.length + (shown.length ? 1 : 0);
+      if (shown.length && chars + cost > 120) break;
+      shown.push(part);
+      chars += cost;
+    }
+    const rest = parts.length - shown.length;
+    lines.push(`fields: ${shown.join(",")}${rest ? `,+${rest}` : ""}`);
+  }
+  return lines;
+}
+
 /**
  * The brief reply (TE-0350, sectioned for TE-0356): the item line, findings,
  * submission blocks, source and acceptance, then the context blocks folded
@@ -294,8 +357,9 @@ function digestHistoryRow<T extends { id: string; what: string }>(row: T, ops: W
 export async function briefReply(
   ops: WorkspaceOps,
   ctx: DaemonCtx,
-  b: Awaited<ReturnType<WorkspaceOps["brief"]>>,
+  b: BriefResult,
   more?: string,
+  session?: Session,
 ): Promise<{
   sections: BriefSection[];
   lines: string[];
@@ -328,6 +392,11 @@ export async function briefReply(
     ],
     { heading: "" },
   );
+  // TE-0436's compressed memory brief stays at its character budget; the
+  // working pack line belongs to the full brief shape, not that memory form.
+  const compressedDone =
+    it.meta.status === DONE_STATUS && digestOfItem(it, ops.index.packOf(it)) !== undefined;
+  if (!compressedDone) push("pack", packBriefLines(ops, b, session), { heading: "" });
   const digestRaw = sec(DIGEST_SECTION);
   if (digestRaw) {
     const digestText = recordView(DIGEST_STREAM, digestRaw, it.meta.id, ops.index.packOf(it)).trim();
@@ -341,8 +410,6 @@ export async function briefReply(
   // context — the default brief keeps only identity, the digest, acceptance
   // and the history pointer. An item without a valid digest keeps the full
   // brief shape it had before.
-  const compressedDone =
-    it.meta.status === DONE_STATUS && digestOfItem(it, ops.index.packOf(it)) !== undefined;
   if (compressedDone) {
     const sourceAcceptance =
       b.source && !("missing" in b.source)
@@ -974,7 +1041,7 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
             );
           }
         }
-        const { sections, lines, lessons } = await briefReply(ops, ctx, b, more);
+        const { sections, lines, lessons } = await briefReply(ops, ctx, b, more, binding.session);
         const sessionId = binding.session?.id;
         // TE-0429: count the lessons the reply actually printed — once
         // per session, so a repeat brief of the same lines does not recount

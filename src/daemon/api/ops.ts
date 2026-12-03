@@ -1973,19 +1973,24 @@ export class WorkspaceOps {
    */
   actions(id: string, actor: Session | "human") {
     const it = this.item(id);
-    return availableActions(it.meta, this.actorFor(actor), {
-      now: this.clock.iso(),
-      claim: it.claim ?? null,
-      depsDone: this.depsDone(it),
-      holderAway: this.holderAway(it),
-      planHold: it.paused_by,
-      priorBounces: undefined, // caps only pick the path, never the refusal
-      escalation: {
-        after: this.wsr.ws.config.escalate_after,
-        max: this.wsr.ws.config.max_attempts,
+    return availableActions(
+      it.meta,
+      this.actorFor(actor),
+      {
+        now: this.clock.iso(),
+        claim: it.claim ?? null,
+        depsDone: this.depsDone(it),
+        holderAway: this.holderAway(it),
+        planHold: it.paused_by,
+        priorBounces: undefined, // caps only pick the path, never the refusal
+        escalation: {
+          after: this.wsr.ws.config.escalate_after,
+          max: this.wsr.ws.config.max_attempts,
+        },
+        reviewModels: this.wsr.ws.config.review_models,
       },
-      reviewModels: this.wsr.ws.config.review_models,
-    });
+      this.index.packOf(it),
+    );
   }
 
   /**
