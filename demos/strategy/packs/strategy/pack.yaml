@@ -11,31 +11,32 @@
 # guideline applies to, because inherited checks do not walk the tree yet.
 name: strategy
 version: "0.1.0"
+meta: { title: { en: "Strategy", ar: "الاستراتيجية" } }
 
 phases: [draft, ready, in_progress, in_review, done, closed]
 
 statuses:
-  - { id: drafted, phase: draft, display: { color: secondary, label: "draft" } }
-  - { id: open, phase: ready, display: { color: primary, label: "approved" } }
-  - { id: active, phase: ready, display: { color: primary, label: "active" } }
-  - { id: paused, phase: ready, flag: pauses, display: { color: hold, label: "paused" } }
-  - { id: executing, phase: in_progress, display: { color: warning, label: "executing" } }
-  - { id: waiting, phase: in_progress, flag: awaiting, display: { color: info, label: "waiting" } }
-  - { id: review, phase: in_review, display: { color: review, label: "review" } }
-  - { id: achieved, phase: done, terminal: true, display: { color: success, label: "achieved" } }
+  - { id: drafted, phase: draft, display: { color: secondary, label: { en: "draft", ar: "مسودة" } } }
+  - { id: open, phase: ready, display: { color: primary, label: { en: "approved", ar: "معتمد" } } }
+  - { id: active, phase: ready, display: { color: primary, label: { en: "active", ar: "نشط" } } }
+  - { id: paused, phase: ready, flag: pauses, display: { color: hold, label: { en: "paused", ar: "متوقف مؤقتًا" } } }
+  - { id: executing, phase: in_progress, display: { color: warning, label: { en: "executing", ar: "قيد التنفيذ" } } }
+  - { id: waiting, phase: in_progress, flag: awaiting, display: { color: info, label: { en: "waiting", ar: "بانتظار" } } }
+  - { id: review, phase: in_review, display: { color: review, label: { en: "review", ar: "مراجعة" } } }
+  - { id: achieved, phase: done, terminal: true, display: { color: success, label: { en: "achieved", ar: "تحقق" } } }
   - {
       id: abandoned,
       phase: closed,
       terminal: true,
       closed_as: dropped,
-      display: { color: danger, label: "abandoned" },
+      display: { color: danger, label: { en: "abandoned", ar: "مهجور" } },
     }
   - {
       id: superseded,
       phase: closed,
       terminal: true,
       closed_as: archived,
-      display: { color: secondary, label: "superseded" },
+      display: { color: secondary, label: { en: "superseded", ar: "مستبدَل" } },
     }
 
 # Whose move it is. Terminal states sit with the agent side because no
@@ -49,7 +50,7 @@ capabilities: [planner, coder, reviewer, ops]
 
 types:
   - id: cycle
-    display: { kind: plan, label: cycle, color: primary }
+    display: { kind: plan, label: { en: "cycle", ar: "دورة" }, color: primary }
     claimable: false
     container: true
     files: "cycles/*.cycle.md"
@@ -59,7 +60,7 @@ types:
     initial: drafted
     note: "one company strategy period — the human approves it before it becomes active"
   - id: pillar
-    display: { kind: plan, label: pillar, color: primary }
+    display: { kind: plan, label: { en: "pillar", ar: "ركيزة" }, color: primary }
     claimable: false
     container: true
     files: "pillars/*.pillar.md"
@@ -69,7 +70,7 @@ types:
     initial: drafted
     note: "a weighted strategy pillar under the cycle"
   - id: strategic_objective
-    display: { kind: feature, label: objective, color: info }
+    display: { kind: feature, label: { en: "objective", ar: "هدف" }, color: info }
     claimable: false
     container: true
     files: "objectives/strategic/*.objective.md"
@@ -79,7 +80,7 @@ types:
     initial: drafted
     note: "a strategic outcome under one pillar"
   - id: kpi_objective
-    display: { kind: feature, label: KPI, color: info }
+    display: { kind: feature, label: { en: "KPI", ar: "مؤشر أداء" }, color: info }
     claimable: false
     container: true
     files: "objectives/kpi/*.kpi.md"
@@ -90,7 +91,7 @@ types:
     spawns: { on: checkin_due, template: checkin_template, memory: last_checkin_spawn_at }
     note: "a measurable objective — owner, target, cadence and observed value"
   - id: initiative
-    display: { kind: task, label: initiative }
+    display: { kind: task, label: { en: "initiative", ar: "مبادرة" } }
     claimable: true
     files: "initiatives/*.initiative.md"
     keys: [id]
@@ -99,7 +100,7 @@ types:
     initial: drafted
     note: "the claimable unit of strategy execution — its executor is agent or human"
   - id: checkin
-    display: { kind: task, label: check-in }
+    display: { kind: task, label: { en: "check-in", ar: "متابعة دورية" } }
     claimable: true
     files: "checkins/*.checkin.md"
     keys: [id]
@@ -108,7 +109,7 @@ types:
     initial: drafted
     note: "one period's evidence and narrative for a KPI or initiative"
   - id: person
-    display: { kind: idea, label: person, color: secondary }
+    display: { kind: idea, label: { en: "person", ar: "شخص" }, color: secondary }
     claimable: false
     files: "org/persons/*.person.md"
     keys: [id, name]
@@ -116,7 +117,7 @@ types:
     initial: active
     note: "a fictional company person a KPI owner resolves to"
   - id: guideline
-    display: { kind: idea, label: guideline, color: secondary }
+    display: { kind: idea, label: { en: "guideline", ar: "قاعدة إرشادية" }, color: secondary }
     claimable: false
     files: "guidelines/*.guideline.md"
     keys: [id]
@@ -468,13 +469,13 @@ transitions:
 fields:
   id: { kind: string }
   type: { kind: enum, values_ref: types }
-  title: { kind: string }
-  status: { kind: enum, values_ref: statuses, default: drafted }
+  title: { kind: string, label: { en: "title", ar: "العنوان" } }
+  status: { kind: enum, values_ref: statuses, default: drafted, label: { en: "status", ar: "الحالة" } }
   project: { kind: string, optional: true }
   domains: { kind: array, items: string, default: [] }
   targets: { kind: array, items: ref, default: [] }
   depends_on: { kind: array, items: ref, default: [] }
-  parent: { kind: ref, optional: true }
+  parent: { kind: ref, optional: true, label: { en: "parent", ar: "الأب" } }
   feature: { kind: ref, optional: true }
   relates: { kind: array, items: ref, default: [] }
   found_by: { kind: array, items: ref, optional: true }
@@ -518,66 +519,70 @@ fields:
 fields_passthrough: true
 
 node_fields:
-  name: { kind: string, optional: true }
+  name: { kind: string, optional: true, label: { en: "name", ar: "الاسم" } }
   # Pillar weight is stored data. The kernel's child roll-up still counts
   # every non-container descendant alike, so this weight does not shape
   # cycle progress yet.
   # GAP: gap-weighted-rollup — roll-up progress and state need contribution weights read from the child or the edge.
   #   rollup: {weight: weight, aggregate: weighted_progress}
-  weight: { kind: number, min: 0, max: 100, optional: true }
-  owner: { kind: string, optional: true }
+  weight: { kind: number, min: 0, max: 100, optional: true, label: { en: "weight", ar: "الوزن" } }
+  owner: { kind: string, optional: true, label: { en: "owner", ar: "المالك" } }
   # A KPI target is numeric in this demo. Real strategies also carry
   # percentage, currency, boolean and ranked targets; one field name cannot
   # change shape by metric kind or node type today.
   # GAP: gap-per-type-fields — field shapes need a per-type or discriminated form for heterogeneous KPI values.
   #   value_shape: {discriminated_by: unit, shapes: {number: number, percent: number, boolean: boolean, rank: int}}
-  target_value: { kind: number, optional: true }
-  baseline_value: { kind: number, optional: true }
-  unit: { kind: string, optional: true }
-  direction: { kind: enum, values: [increase, decrease, maintain], optional: true }
+  target_value: { kind: number, optional: true, label: { en: "target value", ar: "القيمة المستهدفة" } }
+  baseline_value: { kind: number, optional: true, label: { en: "baseline value", ar: "قيمة الأساس" } }
+  unit: { kind: string, optional: true, label: { en: "unit", ar: "الوحدة" } }
+  direction: { kind: enum, values: [increase, decrease, maintain], optional: true, label: { en: "direction", ar: "الاتجاه" } }
   # The kernel can store target and observed value, but cannot derive the
   # attainment ratio or weighted score from them.
   # GAP: gap-derived-metrics — derived numeric metrics need pack-declared arithmetic over observed, target and child values.
   #   derived_metrics:
   #     attainment: "kpi_value / target_value"
   #     cycle_score: "sum(pillar.weight * pillar.score) / 100"
-  review_every: { kind: string, optional: true }
-  executor: { kind: enum, values: [agent, human], optional: true }
-  starts_on: { kind: date, optional: true }
+  review_every: { kind: string, optional: true, label: { en: "review every", ar: "فترة المراجعة" } }
+  executor: { kind: enum, values: [agent, human], optional: true, label: { en: "executor", ar: "المنفذ" } }
+  starts_on: { kind: date, optional: true, label: { en: "starts on", ar: "تاريخ البدء" } }
   ends_on:
     kind: date
     optional: true
+    label: { en: "ends on", ar: "تاريخ الانتهاء" }
     drives: { flags: { closing_soon: { offset: -14d, attention: true }, cycle_overdue: 0d } }
   target_date:
     kind: date
     optional: true
+    label: { en: "target date", ar: "التاريخ المستهدف" }
     drives: { flags: { target_due: { offset: -14d, attention: true }, target_overdue: 0d } }
   next_checkin:
     kind: date
     optional: true
+    label: { en: "next check-in", ar: "المتابعة التالية" }
     drives: { flags: { checkin_due: 0d }, recur: { field: cadence } }
-  cadence: { kind: string, optional: true }
+  cadence: { kind: string, optional: true, label: { en: "cadence", ar: "الإيقاع" } }
   # The recurrence itself is a landed kernel construct. What it cannot do
   # is interpolate this KPI or its cycle into the spawned check-in's
   # parent/scope fields; the spawn only adds a relates line back here.
   # GAP: gap-spawn-parent — spawn templates need source-node interpolation and a child edge to the spawning node.
   #   template_context: {parent: source.id, scope: source.scope}
-  checkin_template: { kind: object, optional: true }
-  last_checkin_spawn_at: { kind: date, optional: true }
-  period_start: { kind: date, optional: true }
+  checkin_template: { kind: object, optional: true, label: { en: "check-in template", ar: "قالب المتابعة" } }
+  last_checkin_spawn_at: { kind: date, optional: true, label: { en: "last check-in created", ar: "آخر متابعة أُنشئت" } }
+  period_start: { kind: date, optional: true, label: { en: "period start", ar: "بداية الفترة" } }
   period_end:
     kind: date
     optional: true
+    label: { en: "period end", ar: "نهاية الفترة" }
     drives: { flags: { checkin_late: 0d } }
   # The observed KPI value has time and history, but no period key. A
   # sighting cannot say which check-in period it belongs to except by its
   # timestamp.
   # GAP: gap-period-keyed-observed — observed values need a dimension key such as period, beside the edge key and time series.
   #   observed_dimensions: [period]
-  applies_to: { kind: array, items: ref, optional: true }
-  scope: { kind: array, items: string, optional: true }
-  check: { kind: object, optional: true }
-  review_question: { kind: string, optional: true }
+  applies_to: { kind: array, items: ref, optional: true, label: { en: "applies to", ar: "ينطبق على" } }
+  scope: { kind: array, items: string, optional: true, label: { en: "scope", ar: "النطاق" } }
+  check: { kind: object, optional: true, label: { en: "check", ar: "الفحص" } }
+  review_question: { kind: string, optional: true, label: { en: "review question", ar: "سؤال المراجعة" } }
 
 records:
   - {
