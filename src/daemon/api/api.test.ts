@@ -2820,6 +2820,45 @@ describe("shared lessons per domain (GL-0322)", () => {
     for (const s of sessions) expect(Array.isArray(s.holding)).toBe(true);
   });
 
+  it("/api/sessions?ws= scopes the team page to one workspace (TE-0503)", async () => {
+    // a second registered workspace — its yaml name differs from the key
+    // on purpose: the stamp and the filter both read ws.name
+    const root2 = join(home, "ws2root");
+    const plans2 = join(root2, ".teamengage");
+    mkdirSync(join(plans2, "items", "WK"), { recursive: true });
+    writeFileSync(join(plans2, "workspace.yaml"), "name: second\nprefix: WK\n");
+    execFileSync("git", ["init", "-b", "main"], { cwd: plans2 });
+    execFileSync("git", ["config", "user.email", "t@t"], { cwd: plans2 });
+    execFileSync("git", ["config", "user.name", "t"], { cwd: plans2 });
+    writeFileSync(join(plans2, "items", "WK", "WK-0001.md"), item("WK-0001", "ready"));
+    execFileSync("git", ["add", "-A"], { cwd: plans2 });
+    execFileSync("git", ["commit", "-m", "init"], { cwd: plans2 });
+    const ws2 = resolveWorkspace(root2, { home });
+    const store2 = new PlansStore(ws2, "test");
+    await store2.init();
+    ctx.workspaces.set("ws2", { ws: ws2, store: store2 });
+    try {
+      const a = (await new WorkspaceOps(ctx.workspaces.get("ws")!, ctx.sessions).hello("team-a")).session;
+      const b = (await new WorkspaceOps(ctx.workspaces.get("ws2")!, ctx.sessions).hello("team-b")).session;
+      // hello stamps the workspace name on the shared session record
+      expect(a.workspace).toBe("ws");
+      expect(b.workspace).toBe("second");
+      const all = (await (await api("/api/sessions")).json()) as Array<{ id: string }>;
+      expect(all.map((s) => s.id)).toContain(a.id);
+      expect(all.map((s) => s.id)).toContain(b.id);
+      const one = (await (await api("/api/sessions?ws=ws")).json()) as Array<{ id: string }>;
+      expect(one.map((s) => s.id)).toContain(a.id);
+      expect(one.map((s) => s.id)).not.toContain(b.id);
+      // the picker sends the registry key — the match still lands on the name
+      const two = (await (await api("/api/sessions?ws=ws2")).json()) as Array<{ id: string }>;
+      expect(two.map((s) => s.id)).toContain(b.id);
+      expect(two.map((s) => s.id)).not.toContain(a.id);
+      expect((await api("/api/sessions?ws=nope")).status).toBe(404);
+    } finally {
+      ctx.workspaces.delete("ws2");
+    }
+  });
+
   it("/api/sessions holding lists in_progress claims only — an in_review claim stays parked", async () => {
     const { WorkspaceOps } = await import("./ops.js");
     const wsr = ctx.workspaces.get("ws")!;
