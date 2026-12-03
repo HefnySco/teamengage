@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -62,4 +62,60 @@ describe("te init", () => {
     await initCmd(["--root", root, "--overlay", "--name", "other"], home);
     expect(readFileSync(join(root, ".teamengage", "workspace.yaml"), "utf8")).toBe(first);
   });
+
+  it("refuses a prefix another registered workspace uses, and names that workspace", async () => {
+    expect(await initCmd(["--root", root, "--overlay", "--name", "tasks", "--prefix", "tk"], home)).toBe(0);
+    const other = mkdtempSync(join(tmpdir(), "te-init-other-"));
+    try {
+      const seen = await stderrOf(() =>
+        initCmd(["--root", other, "--overlay", "--name", "other", "--prefix", "tk"], home),
+      );
+      expect(seen.code).toBe(1);
+      expect(seen.text).toContain("prefix 'TK'");
+      expect(seen.text).toContain("workspace 'tasks'");
+      expect(registry().workspaces.other).toBeUndefined();
+      expect(existsSync(join(other, ".teamengage", "workspace.yaml"))).toBe(false);
+    } finally {
+      rmSync(other, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a project prefix another registered workspace's project uses", async () => {
+    expect(await initCmd(["--root", root, "--overlay", "--name", "tasks", "--prefix", "aa"], home)).toBe(0);
+    writeFileSync(
+      join(root, ".teamengage", "workspace.yaml"),
+      YAML.stringify({ ...wsYaml(), projects: { alpha: { prefix: "PP" } } }),
+    );
+
+    const other = mkdtempSync(join(tmpdir(), "te-init-other-"));
+    try {
+      mkdirSync(join(other, ".teamengage"), { recursive: true });
+      writeFileSync(
+        join(other, ".teamengage", "workspace.yaml"),
+        "name: other\nprefix: BB\nprojects:\n  beta: { prefix: PP }\n",
+      );
+      const seen = await stderrOf(() => initCmd(["--root", other, "--overlay", "--name", "other"], home));
+      expect(seen.code).toBe(1);
+      expect(seen.text).toContain("prefix 'PP'");
+      expect(seen.text).toContain("workspace 'tasks'");
+      expect(seen.text).toContain("project 'alpha'");
+      expect(registry().workspaces.other).toBeUndefined();
+    } finally {
+      rmSync(other, { recursive: true, force: true });
+    }
+  });
 });
+
+async function stderrOf(run: () => Promise<number>): Promise<{ code: number; text: string }> {
+  const original = process.stderr.write;
+  let text = "";
+  process.stderr.write = ((chunk: unknown) => {
+    text += String(chunk);
+    return true;
+  }) as typeof process.stderr.write;
+  try {
+    return { code: await run(), text };
+  } finally {
+    process.stderr.write = original;
+  }
+}

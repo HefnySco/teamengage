@@ -3,7 +3,14 @@ import { basename, join, relative, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import { hostname } from "node:os";
 import YAML from "yaml";
-import { teHome, MACHINE_RUN_TEMPLATE } from "../../core/config/config.js";
+import {
+  teHome,
+  MACHINE_RUN_TEMPLATE,
+  loadWorkspaceConfig,
+  prefixUseLabel,
+  registeredPrefixUses,
+  workspacePrefixUses,
+} from "../../core/config/config.js";
 import { ensureGitattributes } from "../../core/files/gitattributes.js";
 import { isRepo, git } from "../../resources/git/git.js";
 
@@ -27,12 +34,28 @@ export async function initCmd(args: string[], home?: string): Promise<number> {
   const prefix = (flag("--prefix") ?? name.slice(0, 2)).toUpperCase();
   const overlay = args.includes("--overlay");
 
+  const wsYaml = join(plansDir, "workspace.yaml");
+  const candidateUses = existsSync(wsYaml)
+    ? workspacePrefixUses(name, loadWorkspaceConfig(plansDir), root)
+    : [{ prefix, workspace: name, project: null, root }];
+  const registeredUses = registeredPrefixUses(home).filter(
+    (use) => use.workspace !== name && use.root !== root,
+  );
+  for (const candidate of candidateUses) {
+    const collision = registeredUses.find((use) => use.prefix === candidate.prefix);
+    if (collision) {
+      process.stderr.write(
+        `te init: prefix '${candidate.prefix}' is already used by ${prefixUseLabel(collision)} — choose another prefix\n`,
+      );
+      return 1;
+    }
+  }
+
   mkdirSync(join(plansDir, "items"), { recursive: true });
   mkdirSync(join(plansDir, "claims"), { recursive: true });
   mkdirSync(join(plansDir, "decisions"), { recursive: true });
   mkdirSync(join(plansDir, "events"), { recursive: true });
 
-  const wsYaml = join(plansDir, "workspace.yaml");
   if (!existsSync(wsYaml)) {
     writeFileSync(
       wsYaml,

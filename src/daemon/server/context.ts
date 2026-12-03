@@ -6,6 +6,7 @@ import type { SessionRegistry } from "../sessions/sessions.js";
 import type { Dispatcher } from "../dispatch/dispatch.js";
 import type { EventBus } from "../api/events.js";
 import type { Links } from "../api/ops.js";
+import type { Finding } from "../../core/validate/validate.js";
 
 /** A workspace the daemon has loaded. */
 export interface WorkspaceRuntime {
@@ -25,6 +26,8 @@ export interface DaemonCtx {
   /** GL-0367: workspaces that failed to load (name → error) — surfaced on
    * /health and /api/inbox so a bad config is visible, not silently absent */
   loadErrors?: Map<string, string>;
+  /** Machine-level findings computed once when the workspaces load. */
+  machineFindings?: Finding[];
   sessions: SessionRegistry;
   bus: EventBus;
   /** per-workspace agent launcher (GL-0328) — absent in tests that build ctx by hand */

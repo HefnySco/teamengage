@@ -84,6 +84,68 @@ export function loadWorkspaceConfig(plansDir: string): WorkspaceConfig {
   return loadYamlFile(join(plansDir, "workspace.yaml"), WorkspaceConfig);
 }
 
+/** One ID prefix a workspace can mint — its workspace prefix or one project's prefix. */
+export interface WorkspacePrefixUse {
+  prefix: string;
+  workspace: string;
+  project: string | null;
+  root: string;
+}
+
+export interface PrefixCollision {
+  prefix: string;
+  uses: WorkspacePrefixUse[];
+}
+
+/** Every prefix one workspace can mint. */
+export function workspacePrefixUses(
+  workspace: string,
+  config: WorkspaceConfig,
+  root: string,
+): WorkspacePrefixUse[] {
+  return [
+    { prefix: config.prefix, workspace, project: null, root },
+    ...Object.entries(config.projects).map(([project, pc]) => ({
+      prefix: pc.prefix,
+      workspace,
+      project,
+      root,
+    })),
+  ];
+}
+
+/** Human-readable owner of a prefix use. */
+export function prefixUseLabel(use: WorkspacePrefixUse): string {
+  return `workspace '${use.workspace}'${use.project ? ` project '${use.project}'` : ""}`;
+}
+
+/**
+ * The prefixes every loadable registered workspace can mint. A missing or
+ * broken registered workspace cannot answer its prefixes; it does not block
+ * a new init, and the daemon names its load error on its own.
+ */
+export function registeredPrefixUses(home?: string): WorkspacePrefixUse[] {
+  const out: WorkspacePrefixUse[] = [];
+  for (const [workspace, entry] of Object.entries(loadRegistry(home).workspaces)) {
+    try {
+      const root = resolve(expandTilde(entry.root, home));
+      out.push(...workspacePrefixUses(workspace, loadWorkspaceConfig(findPlansDir(root)), root));
+    } catch {
+      /* a broken workspace is a daemon load finding, not an init blocker */
+    }
+  }
+  return out;
+}
+
+/** Prefixes used by more than one registered workspace. */
+export function machinePrefixCollisions(uses: WorkspacePrefixUse[]): PrefixCollision[] {
+  const byPrefix = new Map<string, WorkspacePrefixUse[]>();
+  for (const use of uses) byPrefix.set(use.prefix, [...(byPrefix.get(use.prefix) ?? []), use]);
+  return [...byPrefix.entries()]
+    .filter(([, group]) => new Set(group.map((use) => use.workspace)).size > 1)
+    .map(([prefix, group]) => ({ prefix, uses: group }));
+}
+
 /**
  * Load + resolve a workspace: expand `~`, resolve resource paths against the
  * root, apply per-machine registry overrides, verify unique prefixes.
