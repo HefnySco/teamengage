@@ -385,14 +385,14 @@ async function resultCall(
   a: z.infer<typeof ResultPost>,
 ): Promise<ToolResult> {
   if (!binding.session) return errText("NO_SESSION", "call hello first");
-  const wsr = pickWorkspace(binding, ctx, a.ws, a.item);
+  let source = a.item?.trim();
+  if (!source && a.proof?.trim().toLowerCase().startsWith("verify:")) {
+    source = a.proof.trim().slice("verify:".length);
+  }
+  const wsr = pickWorkspace(binding, ctx, a.ws, source);
   if ("content" in wsr) return wsr;
   try {
     const ops = new WorkspaceOps(wsr, ctx.sessions, wsr.links, ctx.home);
-    let source = a.item?.trim();
-    if (!source && a.proof?.trim().toLowerCase().startsWith("verify:")) {
-      source = a.proof.trim().slice("verify:".length);
-    }
     if (!source) {
       const held = [...ops.index.claims.values()].filter(
         (c) => c.holder === binding.session!.id && !c.conflicted,
