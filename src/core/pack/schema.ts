@@ -85,17 +85,53 @@ export type Condition = (typeof CONDITIONS)[number];
  * (strict member of the list). A clause reads the node's own fields only
  * — Markov-only: no actor, no claim, no clock, no other node, no history.
  */
+const CONDITION_OPERATORS = {
+  /** the value carries a truthy value */
+  present: z.literal(true).optional(),
+  /** the value carries no truthy value (unset, null, false, 0, "") */
+  absent: z.literal(true).optional(),
+  /** the value is exactly this (strict ===) */
+  equals: z.unknown().optional(),
+  /** the value is one of these (strict ===) */
+  in: z.array(z.unknown()).min(1).optional(),
+};
+
+/** Actor data a condition gate may read (TE-0475 / K9-2). */
+const ActorConditionClause = z
+  .object({
+    /** the Actor field read — kind, machine, tier, role or a passthrough field */
+    field: z.string().min(1),
+    ...CONDITION_OPERATORS,
+  })
+  .strict();
+
+/** A field read across a declared relation (TE-0475 / K9-2). */
+const AcrossConditionClause = z
+  .object({
+    /** the declared relation whose edge target supplies the value */
+    relation: z.string().min(1),
+    /** select the first edge target on one of these statuses; absent = the first edge */
+    select: z
+      .object({ first_status_in: z.array(z.string().min(1)).min(1) })
+      .strict()
+      .optional(),
+    /** the target node's field read — a dotted path walks an object field */
+    field: z.string().min(1),
+    ...CONDITION_OPERATORS,
+  })
+  .strict();
+
 const FieldConditionClause = z
   .object({
-    field: z.string().min(1),
-    /** the field carries a truthy value */
-    present: z.literal(true).optional(),
-    /** the field carries no truthy value (unset, null, false, 0, "") */
-    absent: z.literal(true).optional(),
-    /** the field value is exactly this (strict ===) */
-    equals: z.unknown().optional(),
-    /** the field value is one of these (strict ===) */
-    in: z.array(z.unknown()).min(1).optional(),
+    /** the node's stored field — a dotted path walks an object field */
+    field: z.string().min(1).optional(),
+    /** read actor data instead of a node field */
+    actor: ActorConditionClause.optional(),
+    /** the writer-machine field that must equal the actor's machine; true means the machine field */
+    writer_machine: z.union([z.literal(true), z.string().min(1)]).optional(),
+    /** read a field across a declared relation */
+    across: AcrossConditionClause.optional(),
+    ...CONDITION_OPERATORS,
   })
   .strict();
 
@@ -343,6 +379,8 @@ const DocumentSpec = z
     id_case: z.enum(["kebab"]).optional(),
     /** node field the index derives from the file bytes */
     sha256: z.string().min(1).optional(),
+    /** write path template for mutable document nodes — {field} expands from node data */
+    path: z.string().min(1).optional(),
   })
   .strict();
 export type DocumentSpec = z.infer<typeof DocumentSpec>;
@@ -815,7 +853,9 @@ const RelationSpec = z.object({
       held_by: z.array(z.string().min(1)).min(1),
       /** optional expiry: the holder's field names a TTL — record ts + it ends the lease */
       expires: z.object({ field: z.string().min(1) }).optional(),
-      /** the lease record's path template — {target} expands to the ref id */
+      /** record field carrying the holder id — default `holder` */
+      holder_field: z.string().min(1).optional(),
+      /** the lease record's path template — {target} expands to the ref id, {holder} to the holder id */
       paths: z.string().min(1),
     })
     .optional(),

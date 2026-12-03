@@ -311,13 +311,14 @@ describe("the ops pack (TE-0280)", () => {
     expect(rel?.lease).toEqual({
       exclusive: true,
       held_by: ["running", "waiting", "failed"],
-      paths: "ops/locks/{target}.yaml",
+      holder_field: "job",
+      paths: "ops/locks/{target}/{holder}.yaml",
     });
     // the allocates stand-in is out — a lease is a stored record, not a
     // claim allocation
     expect(rel?.allocates).toBeUndefined();
     expect(leaseRelations(pack).map((l) => l.relation.id)).toEqual(["locks"]);
-    expect(leasePath(rel!.lease!, "cloud")).toBe("ops/locks/cloud.yaml");
+    expect(leasePath(rel!.lease!, "cloud", "lap-0001")).toBe("ops/locks/cloud/lap-0001.yaml");
   });
 
   it("a lease is live on record + held_by status + unexpired; exclusive refuses a second take (TE-0295)", () => {

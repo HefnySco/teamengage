@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { kebab, loadMachines, machineDocumentType, workspacePack } from "./machine.js";
-import { parseLockText } from "./lock.js";
+import { locksDirOf, parseLockText } from "./lock.js";
 import { teHome } from "../config/config.js";
 import { ValidationError } from "../model/errors.js";
 
@@ -36,11 +36,7 @@ function machineFieldName(): string {
 
 /** The directory lease records live in, read from the pack's lease path template. */
 function leaseRecordsDir(packRoot: string): string {
-  const pack = workspacePack(undefined, "ops");
-  const template = (pack.relations ?? []).find((r) => r.lease?.paths)?.lease?.paths;
-  if (!template) throw new Error("ops pack declares no lease record path");
-  const parts = template.split("/").slice(0, -1);
-  return join(packRoot, ...parts);
+  return locksDirOf(packRoot);
 }
 
 export interface RenameReport {

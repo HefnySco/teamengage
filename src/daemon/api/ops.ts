@@ -4814,7 +4814,7 @@ export class WorkspaceOps {
     const openTitles = new Map<string, string>();
     for (const it of this.index.items.values()) {
       if (PACK.terminal.has(it.meta.status)) continue;
-      openTitles.set(`${it.meta.project ?? ""}\n${titleKey(it.meta.title)}`, it.meta.id);
+      openTitles.set(`${it.meta.project ?? ""}\n${titleKey(it.meta.title ?? "")}`, it.meta.id);
     }
     const batchTitles = new Map<string, number>();
     for (const [i, d] of enriched.entries()) {

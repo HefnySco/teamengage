@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, existsSync } from "node:fs";
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import YAML from "yaml";
@@ -194,5 +194,61 @@ describe("storage and events", () => {
     const mine = log.filter((e) => (e.data as { job?: string }).job === j.id);
     expect(mine.map((e) => e.action)).toEqual(["ops.job.start", "ops.step.result"]);
     expect((mine[1].data as { status: string }).status).toBe("failed");
+  });
+});
+
+describe("work-node storage (TE-0475)", () => {
+  it("stores a job as a node with ordered step refs, a pinned playbook edge and no cursor", async () => {
+    const playbook = pb();
+    writePb(playbook);
+    const job = await start(playbook);
+    const raw = YAML.parse(readFileSync(join(teDir, "ops", "jobs", "laptop", `${job.id}.yaml`), "utf8"));
+    expect(raw.cursor).toBeUndefined();
+    expect(raw.playbook).toEqual({ to: "deploy", sha256: job.playbook_sha256 });
+    expect(raw.steps).toEqual(job.steps.map((s) => `${job.id}-${s.id}`));
+    expect(raw.steps.every((s: unknown) => typeof s === "string")).toBe(true);
+
+    const stepRaw = YAML.parse(
+      readFileSync(join(teDir, "ops", "jobs", "laptop", job.id, "build.step.yaml"), "utf8"),
+    );
+    expect(stepRaw).toMatchObject({
+      id: `${job.id}-build`,
+      job: job.id,
+      machine: "laptop",
+      step: "build",
+      kind: "cmd",
+      run: "make",
+      status: "pending",
+    });
+    // the compatibility reader assembles the same Job API the callers already use
+    expect(store.load(job.id)?.steps.map((s) => s.id)).toEqual(["build", "version"]);
+    expect(store.load(job.id)?.cursor).toBe(0);
+  });
+
+  it("loads a legacy embedded-step job without rewriting its file", () => {
+    mkdirSync(join(teDir, "ops", "jobs", "laptop"), { recursive: true });
+    const legacy = {
+      id: "laptop-9000",
+      machine: "laptop",
+      playbook: "deploy",
+      playbook_sha256: "x",
+      target: "cloud",
+      status: "waiting",
+      params: {},
+      started: { ts: "2025-01-01T00:00:00Z", by: "tester" },
+      cursor: 1,
+      steps: [
+        { id: "build", status: "passed", exit_code: 0 },
+        { id: "review", status: "pending" },
+      ],
+    };
+    const file = join(teDir, "ops", "jobs", "laptop", "laptop-9000.yaml");
+    const text = YAML.stringify(legacy);
+    writeFileSync(file, text);
+    const loaded = store.load("laptop-9000");
+    expect(loaded?.status).toBe("waiting");
+    expect(loaded?.cursor).toBe(1);
+    expect(loaded?.steps).toHaveLength(2);
+    expect(readFileSync(file, "utf8")).toBe(text);
   });
 });

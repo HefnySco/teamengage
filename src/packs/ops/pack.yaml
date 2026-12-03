@@ -52,7 +52,7 @@ statuses:
 
 # Whose move it is. waiting sits with the human only as the common case —
 # at an agent step it is the agent's move (the gate reads the cursor
-# step's kind, a node field: see gap-conditions). Terminals go to "agent"
+# step's kind across the ordered child relation). Terminals go to "agent"
 # because nothing acts on a finished node.
 turn:
   human: [draft, waiting, failed]
@@ -139,6 +139,14 @@ types:
   - id: job
     claimable: false
     note: "one run of a playbook on a target — created running or waiting, never claimed"
+    files: ".teamengage/ops/jobs/*/*.yaml"
+    document:
+      {
+        form: yaml,
+        path: ".teamengage/ops/jobs/{machine}/{id}.yaml",
+      }
+    statuses: [draft, running, waiting, failed, succeeded, stopped, aborted]
+    initial: draft
     fields:
       [
         id,
@@ -158,13 +166,24 @@ types:
         step_specs,
         steps,
       ]
-    required: [id, machine, playbook, playbook_sha256, target, status, started, steps]
+    required: [id, machine, playbook, target, status, started, steps]
   - id: step
     claimable: false
     note: "one step of a job — the spec (kind, run, timeout) plus the run state"
+    files: ".teamengage/ops/jobs/*/*/*.step.yaml"
+    document:
+      {
+        form: yaml,
+        path: ".teamengage/ops/jobs/{machine}/{job}/{step}.step.yaml",
+      }
+    statuses: [pending, running, passed, failed, skipped]
+    initial: pending
     fields:
       [
         id,
+        job,
+        machine,
+        step,
         title,
         kind,
         status,
@@ -185,7 +204,7 @@ types:
         started,
         ended,
       ]
-    required: [id, status]
+    required: [id, job, machine, step, status]
   - id: machine
     claimable: false
     note: "a machines/*.machine.md document — where ops work lands"
@@ -389,7 +408,8 @@ relations:
     lease:
       exclusive: true
       held_by: [running, waiting, failed]
-      paths: ops/locks/{target}.yaml
+      holder_field: job
+      paths: ops/locks/{target}/{holder}.yaml
     # who writes the edge — a drop passes the same gate (remove defaults
     # to write); a kernel release on a terminal job needs no actor
     access: { write: agent_or_human }
@@ -504,29 +524,79 @@ relations:
     instance_fields:
       phase: { kind: enum, values: [prebuild, postbuild] }
 
-# The action table — the moves JobStore implements today. No `when`
-# conditions: none of the kernel's code conditions is an ops rule, and the
-# ops rules that read node fields read ANOTHER node — declared
-# `conditions:` (TE-0309 / K2) read the node's own fields only.
-# GAP: gap-conditions — several ops rules are gates on node fields across
-# a relation or on the writer machine: a result on a `gate` step is
-# human-only, `skip` needs the cursor step's optional flag, an agent
-# `start`/`rollback` needs the playbook's start/min_tier fields, and every
-# mutation needs the job's own writer machine. The rows below carry the
-# widest gate that is honest.
+# Condition gates (TE-0475 / K9-2). They are pack data: the subject is a
+# node field, Actor data, the writer machine, or a field across a declared
+# relation. The executor resolves every id through the pack — no ops word
+# lives in the kernel.
+conditions:
+  own_writer_machine:
+    writer_machine: true
+  cursor_is_cmd:
+    across:
+      relation: has_steps
+      select: { first_status_in: [pending, running] }
+      field: kind
+      in: [cmd, check]
+  cursor_is_actor_step:
+    across:
+      relation: has_steps
+      select: { first_status_in: [pending, running] }
+      field: kind
+      in: [agent, gate]
+  cursor_optional:
+    across:
+      relation: has_steps
+      select: { first_status_in: [pending, running] }
+      field: optional
+      equals: true
+  actor_is_agent:
+    actor: { field: kind, equals: agent }
+  playbook_start_agent:
+    across:
+      relation: instance_of
+      field: start
+      equals: agent
+
+# The action table. JobStore is the compatibility surface; the moves land
+# through the generic work-node executor, and the condition rows choose the
+# running/waiting half from the cursor step.
 transitions:
   # a job is created at running, or at waiting when the first step is an
   # agent or gate step; an agent may start only a `start: agent` playbook
-  # at min_tier, and only while the target lease is free (gap-conditions)
-  - { action: start, from: [draft], to: [running, waiting], by: agent_or_human, types: [job] }
+  # at min_tier, and only while the target lease is free
+  - {
+      action: start,
+      from: [draft],
+      to: running,
+      by: agent_or_human,
+      types: [job],
+      when: [own_writer_machine, cursor_is_cmd],
+    }
+  - {
+      action: start,
+      from: [draft],
+      to: waiting,
+      by: agent_or_human,
+      types: [job],
+      when: [own_writer_machine, cursor_is_actor_step],
+    }
   # the executor marks the cursor step running — a job at an agent/gate
   # step parks as waiting
   - {
       action: start_step,
       from: [running, waiting],
-      to: [running, waiting],
+      to: running,
       by: agent_or_human,
       types: [job],
+      when: [own_writer_machine, cursor_is_cmd],
+    }
+  - {
+      action: start_step,
+      from: [running, waiting],
+      to: waiting,
+      by: agent_or_human,
+      types: [job],
+      when: [own_writer_machine, cursor_is_actor_step],
     }
   # a step result at the cursor: ok moves the cursor on, a fail either
   # stops the job (on_fail: stop) or fails it — all inside one post
@@ -538,21 +608,23 @@ transitions:
       types: [job],
     }
   # `te ops approve` — the human's ok on a gate step (gate steps refuse
-  # agent sessions: gap-conditions)
+  # agent sessions)
   - {
       action: approve,
       from: [waiting],
       to: [running, waiting, succeeded, stopped],
       by: human,
       types: [job],
+      when: [own_writer_machine],
     }
-  # only an optional cursor step may be skipped, with a reason (gap-conditions)
+  # only an optional cursor step may be skipped, with a reason
   - {
       action: skip_step,
       from: [running, waiting],
       to: [running, waiting, succeeded],
       by: agent_or_human,
       types: [job],
+      when: [own_writer_machine, cursor_optional],
     }
   - {
       action: abort,
@@ -560,10 +632,18 @@ transitions:
       to: aborted,
       by: agent_or_human,
       types: [job],
+      when: [own_writer_machine],
     }
   # a failed job resumes at its cursor; the failed step resets to pending —
-  # same writer machine only (gap-conditions)
-  - { action: resume, from: [failed], to: running, by: agent_or_human, types: [job] }
+  # same writer machine only
+  - {
+      action: resume,
+      from: [failed],
+      to: running,
+      by: agent_or_human,
+      types: [job],
+      when: [own_writer_machine],
+    }
   # starts a rollback job — the source's own status is untouched; the new
   # job links back through rollback_of and freezes the spec list
   - {
@@ -646,6 +726,8 @@ fields:
   evidence: { kind: string, optional: true }
   reason: { kind: string, optional: true }
   session: { kind: string, optional: true }
+  job: { kind: ref, optional: true }
+  step: { kind: string, optional: true }
   run: { kind: string, optional: true }
   expect_exit: { kind: int, optional: true }
   # GAP: gap-clock — a duration the runtime compares against the clock
