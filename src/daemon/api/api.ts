@@ -19,6 +19,12 @@ import type { IndexedItem } from "../../core/index/index.js";
 import { decisionCard } from "../../../web/decision-card.js";
 import { ItemType } from "../../core/model/item.js";
 import { relationContextLines, contextEnvFor } from "../../core/pack/context.js";
+import {
+  inferredResultApp,
+  resultWhyLines,
+  writeResultRecord,
+  type ResultWriteHost,
+} from "../../core/verify/results.js";
 import { loadWorkspacePacks } from "../../core/pack/index.js";
 import {
   DRAFT_STATUS,
@@ -474,6 +480,8 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       const q = req.query as { ws?: string; id?: string; what?: string };
       if (!q.id) return reply.code(400).send({ error: "USAGE", message: "id is required" });
       const ops = opsFor(ctx, q.ws);
+      const result = await resultWhyLines(ops.wsr.ws.plansDir, ops.index, q.id, q.what);
+      if (result) return { lines: result };
       return await ops.why(q.id, q.what);
     } catch (e) {
       return sendErr(reply, e);
@@ -603,7 +611,38 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       const ops = opsFor(ctx, wsOf(req.query));
       const body = VerifyPost.parse(req.body ?? {});
       const session = body.session ? ctx.sessions.get(body.session) : undefined;
-      return await ops.verifyResult(id, body, session ?? "human");
+      const stored = await ops.verifyResult(id, body, session ?? "human");
+      // TE-0443: a check that names a machine also writes the app's result
+      // stream. The proof is the item's verify record; incomplete check
+      // data (no app or artifact hash) stores only the verify result.
+      const brief = await ops.brief(id.toUpperCase());
+      const check = brief.checks?.find((c) => c.name === body.check);
+      if (check?.machine && check.artifact_hash) {
+        const item = ops.item(id.toUpperCase());
+        const appRef = check.app ?? inferredResultApp(ops.index, item);
+        if (appRef) {
+          const actor = session
+            ? { session: session.id, machine: session.machine }
+            : { session: "human", machine: ctx.machine };
+          const host: ResultWriteHost = {
+            plansDir: ops.wsr.ws.plansDir,
+            machine: ops.wsr.store.machine,
+            enqueue: (job) => ops.wsr.store.enqueue(job),
+            logEvent: (e) => ops.wsr.store.logEvent(e),
+            commitPlanFiles: (paths, message) => ops.wsr.store.commitPlanFiles(paths, message),
+          };
+          await writeResultRecord(host, ops.index, {
+            app: appRef,
+            machine: check.machine,
+            artifact_hash: check.artifact_hash,
+            verdict: stored.passed ? "works" : "fails",
+            proof: `verify:${item.meta.id}`,
+            item: item.meta.id,
+            actor,
+          });
+        }
+      }
+      return stored;
     } catch (e) {
       return sendErr(reply, e);
     }
