@@ -1,0 +1,5 @@
+name: monthly-close
+title: Monthly close check
+steps:
+  - {name: export balances, kind: cmd, run: echo "fictional export"}
+  - {name: review report, kind: human, instruction: Read the fictional export.}

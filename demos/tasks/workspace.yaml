@@ -1,0 +1,24 @@
+name: demo_tasks
+prefix: TD
+plans: .
+mode: standard
+sync: manual
+autonomy: strict
+touch_overlap: hold
+resources:
+  code:
+    kind: git
+    path: repo
+    base: main
+    worktree: true
+domains:
+  demo:
+    description: The tasks demo flow.
+    color: primary
+  node:
+    description: Plain Node.js code.
+    color: info
+dispatch:
+  enabled: false
+  max_issues: 3
+  filter: "*"

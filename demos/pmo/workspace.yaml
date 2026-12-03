@@ -1,0 +1,6 @@
+name: demo_pmo
+prefix: PM
+packs: [teamengage, pmo]
+resources: {}
+environments:
+  ENV-0001: {title: European production, region: eu-west}
