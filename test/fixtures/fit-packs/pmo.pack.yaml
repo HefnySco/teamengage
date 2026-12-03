@@ -5,11 +5,12 @@
 # per site, uses = system dependencies, hooks = a phase-gate checklist.
 name: pmo
 version: "0.1.0"
+meta: {title: {en: "PMO", ar: "مكتب إدارة المشاريع"}}
 
 phases: [draft, ready, in_progress, in_review, done, closed]
 
 statuses:
-  - {id: proposed,    phase: draft}                     # guideline candidate
+  - {id: proposed,    phase: draft, display: {label: {en: "proposed", ar: "مقترح"}}}  # guideline candidate
   - {id: planned,     phase: ready}
   - {id: active,      phase: ready}                     # guideline in force
   - {id: in_flight,   phase: in_progress}
@@ -26,6 +27,7 @@ actors: [agent, human, daemon]
 
 types:
   - id: asset                       # a product or a system
+    display: {label: {en: "asset", ar: "أصل"}}
     claimable: false
     files: 'assets/*.asset.md'            # per-type document files (K-e, landed TE-0325)
     keys: [id, code, aliases]             # GAP: K-b — key-resolved refs
@@ -157,7 +159,7 @@ ui:
   actions: {start: launch, gate: weigh, pass_gate: pass}
 
 transitions:
-  - {action: start,      from: [planned],     to: in_flight,   by: agent_or_human, types: [project]}
+  - {action: start,      from: [planned],     to: in_flight,   by: agent_or_human, types: [project], ui: {label: {en: "start", ar: "ابدأ"}}}
   - {action: gate,       from: [in_flight],   to: gate_review, by: agent_or_human, types: [project]}
   - {action: pass_gate,  from: [gate_review], to: done,        by: human,          types: [project], when: [actor_is_human, own_writer_machine]}
   - {action: fail_gate,  from: [gate_review], to: in_flight,   by: human,          types: [project]}
@@ -169,7 +171,7 @@ transitions:
 
 fields:
   id:            {kind: string}
-  title:         {kind: string, optional: true}
+  title:         {kind: string, optional: true, label: {en: "title", ar: "العنوان"}}
   status:        {kind: enum, values_ref: statuses, default: planned}
   kind:          {kind: enum, values: [product, system]}
   version:       {kind: string, optional: true}

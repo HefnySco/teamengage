@@ -150,6 +150,16 @@ describe("the fit packs (TE-0323)", () => {
     expect(actionLabel(pmo, "cancel")).toBe("cancel");
   });
 
+  it("the landed TE-0506 constructs: localized display strings", () => {
+    const pmo = loadFixture("pmo.pack.yaml").pack;
+    expect(pmo.meta?.title).toEqual({ en: "PMO", ar: "مكتب إدارة المشاريع" });
+    expect(pmo.statuses.find((s) => s.id === "proposed")?.display?.label).toEqual({ en: "proposed", ar: "مقترح" });
+    expect(pmo.types.find((t) => t.id === "asset")?.display?.label).toEqual({ en: "asset", ar: "أصل" });
+    expect(pmo.fields.title?.label).toEqual({ en: "title", ar: "العنوان" });
+    const ui = pmo.transitions.find((t) => t.action === "start")?.ui;
+    expect((Array.isArray(ui) ? ui[0] : ui)?.label).toEqual({ en: "start", ar: "ابدأ" });
+  });
+
   it("the landed TE-0422 construct: pmo's project declares its node sections", () => {
     const pmo = loadFixture("pmo.pack.yaml").pack;
     expect(pmo.types.find((t) => t.id === "project")?.sections).toEqual(["Charter", "Risks"]);

@@ -9,6 +9,7 @@ import { adviceGroups, adviceRecHit, batchBody, batchRecs, defaultChecked, lastR
 import { trustSuggestionCard, trustRuleCheckCard } from "./decision-card.js";
 import { confirmDialog, promptDialog, toast, DialogHost } from "./dialogs.js";
 import { glyph, RefreshBtn, SearchBox, PageToolbar, matchQuery } from "./page-tools.js";
+import { localizePackData, onLang, pickLang } from "./i18n.js";
 import { h, render } from "preact";
 import { useState, useEffect, useLayoutEffect, useRef, useMemo, useId } from "preact/hooks";
 import htm from "htm";
@@ -113,7 +114,9 @@ const renderWorkspacePicker = (rows) => {
   };
   host.append(caption, select);
   theme.classList.remove("ms-auto");
-  bar.insertBefore(host, theme);
+  const langControl = document.getElementById("te-lang-picker");
+  langControl?.classList.remove("ms-auto");
+  bar.insertBefore(host, langControl ?? theme);
 };
 const loadWorkspaces = async () => {
   let rows = [];
@@ -316,9 +319,10 @@ function useGlossary() {
 // A module store like the glossary; refreshed on each socket resync.
 const refreshPack = () =>
   api("/api/pack")
-    .then((r) => pack.setPackData(r))
+    .then((r) => pack.setPackData(localizePackData(r)))
     .catch(() => {});
 refreshPack();
+onLang(() => refreshPack());
 onEvent((m) => {
   if (m.kind === "socket_sync") refreshPack();
 });
@@ -349,6 +353,11 @@ const opsLive = () => opsStatuses().filter((s) => pack.phaseOf(s) === PH.in_prog
 function usePack() {
   const [v, setV] = useState(0);
   useEffect(() => pack.onPack(() => setV((x) => x + 1)), []);
+  return v;
+}
+function useLang() {
+  const [v, setV] = useState(0);
+  useEffect(() => onLang(() => setV((x) => x + 1)), []);
   return v;
 }
 
@@ -5294,8 +5303,9 @@ export const ItemActions = ({ mode, it, act, actions, filePath, onDeleted, revie
   return html`<div class="d-flex gap-2 ms-auto flex-nowrap flex-shrink-0">
     ${actionControls(actions, reviewRunning, pack.actionGroups()).map(({ a, h }, i) => {
       const Icon = UI_ICONS[h.icon] ?? FlagIcon;
+      const label = pickLang(h.label) || a.action;
       return html`<${ActBtn} key=${i} variant=${h.variant ?? "outline-secondary"} disabled=${!a.ok}
-        title=${a.ok ? (h.label ?? a.action) : `${h.label ?? a.action} — ${a.reason}`}
+        title=${a.ok ? label : `${label} — ${a.reason}`}
         onClick=${() => fire(a, h)}><${Icon} /></${ActBtn}>`;
     })}
     ${starable && html`<${ActBtn} title=${it.meta.star_color ? `starred ${it.meta.star_color} — click to flip, ends on unstar` : "star — bookmark this item"}
@@ -8022,6 +8032,7 @@ const routes = { inbox: Inbox, board: Board, team: Team, plans: Plans, ideas: Id
 const App = () => {
   const [r, setR] = useState(route());
   usePack(); // a pack refresh re-renders — the new vocabulary lands live
+  useLang(); // a language switch re-renders every page in the new direction
   useEffect(() => {
     const f = () => setR(route());
     addEventListener("hashchange", f);

@@ -941,6 +941,40 @@ describe("validatePack", () => {
     expect(() => validatePack(r, "test.yaml")).toThrow(/ui\.actions names undeclared transition action 'weigh'/);
   });
 
+  it("accepts localized display strings and still accepts plain strings (TE-0506)", () => {
+    const r = raw();
+    r.meta = { title: { en: "TeamEngage", ar: "تيم إنغيج" } };
+    const statusRows = r.statuses as Array<{ display?: Record<string, unknown> }>;
+    statusRows[0].display = { ...(statusRows[0].display ?? {}), label: { en: "draft", ar: "مسودة" } };
+    statusRows[1].display = { ...(statusRows[1].display ?? {}), label: "ready" };
+    const transitionRows = r.transitions as Array<{ action: string; ui?: unknown }>;
+    const approve = transitionRows.find((x) => x.action === "approve_plan")!;
+    approve.ui = { label: { en: "approve", ar: "اعتمد" }, icon: "check", group: "triage" };
+    const fields = r.fields as Record<string, Record<string, unknown>>;
+    fields.title = { ...(fields.title ?? { kind: "string" }), label: { en: "title", ar: "العنوان" } };
+
+    const p = validatePack(r, "test.yaml");
+    expect(p.meta?.title).toEqual({ en: "TeamEngage", ar: "تيم إنغيج" });
+    expect(p.statuses[0].display?.label).toEqual({ en: "draft", ar: "مسودة" });
+    expect(p.statuses[1].display?.label).toBe("ready");
+    const ui = p.transitions.find((x) => x.action === "approve_plan")?.ui as { label?: unknown };
+    expect(ui.label).toEqual({ en: "approve", ar: "اعتمد" });
+    expect(p.fields.title.label).toEqual({ en: "title", ar: "العنوان" });
+  });
+
+  it("rejects malformed localized display strings (TE-0506)", () => {
+    for (const label of [
+      { en: "draft" },
+      { en: "draft", ar: "مسودة", fr: "brouillon" },
+      { en: "draft", ar: 3 },
+    ]) {
+      const r = raw();
+      const statusRows = r.statuses as Array<{ display?: Record<string, unknown> }>;
+      statusRows[0].display = { ...(statusRows[0].display ?? {}), label };
+      expect(() => validatePack(r, "test.yaml")).toThrow(PackError);
+    }
+  });
+
   it("rejects a ui hint key the schema does not know (TE-0278)", () => {
     const r = raw();
     const t = (r.transitions as Array<{ action: string; ui?: unknown }>).find(
