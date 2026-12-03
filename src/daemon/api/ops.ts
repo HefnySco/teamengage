@@ -18,7 +18,7 @@ import {
   rankDomains,
   type DomainDef,
 } from "../../core/domains/domains.js";
-import { parseItemRef, parseTargetRef, allocateId, normPath, compareIds } from "../../core/address/refs.js";
+import { parseItemRef, parseTargetRef, allocateId, normPath, compareIds, isItemId } from "../../core/address/refs.js";
 import { targetsOverlap } from "../../core/claims/claims.js";
 import { depSatisfied, isProblemItem, type IndexedItem } from "../../core/index/index.js";
 import { featureQuality } from "../../core/index/feature.js";
@@ -113,6 +113,7 @@ import {
   type AdmissionContext,
   type Mode,
   type RunItem,
+  type WaitState,
 } from "../../core/dispatch/selector.js";
 import type { Claim } from "../../core/model/claim.js";
 import type { ItemMetrics } from "../../core/metrics/metrics.js";
@@ -648,6 +649,48 @@ export function effectiveDispatchMaxIssues(
     // absent or corrupt state keeps the configured cap — same as the dispatcher
   }
   return configured;
+}
+
+
+/** TE-0483: one stored waits_on entry — local item ids only, case-normalized. */
+function normalizeWaitId(raw: unknown): string {
+  if (typeof raw !== "string" || !raw.trim()) {
+    throw new ValidationError("waits_on entries must be item ids");
+  }
+  const v = raw.trim();
+  if (v.includes(":")) {
+    throw new ValidationError("waits_on takes item ids in this workspace, not ws:ID refs");
+  }
+  const id = v.toUpperCase();
+  if (!isItemId(id)) throw new ValidationError(`bad waits_on item id '${raw}'`);
+  return id;
+}
+
+/** Validate and dedupe the asker's structured wait list. */
+function normalizeWaitsOn(raw: unknown): string[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw)) throw new ValidationError("waits_on must be a list of item ids");
+  const out = [...new Set(raw.map(normalizeWaitId))];
+  return out.length ? out : undefined;
+}
+
+/** Read the passthrough field without trusting a hand-edited shape. */
+function storedWaitsOn(meta: Record<string, unknown>): string[] {
+  const raw = meta.waits_on;
+  if (!Array.isArray(raw)) return [];
+  return [...new Set(raw.filter((x): x is string => typeof x === "string" && isItemId(x.toUpperCase())).map((x) => x.toUpperCase()))];
+}
+
+/**
+ * The answer's wait decision (TE-0483): an explicit wait_option wins; without
+ * one, the common answer form "wait for <ID>" keeps the wait. Any other
+ * answer clears it, so a non-wait choice never leaves a silent gate behind.
+ */
+function answerKeepsWait(answer: string, waitsOn: string[], waitOption?: string): boolean {
+  const a = answer.trim();
+  if (waitOption) return a === waitOption;
+  const low = a.toLowerCase();
+  return /\bwait\b/.test(low) && waitsOn.some((id) => low.includes(id.toLowerCase()));
 }
 
 export class WorkspaceOps {
@@ -3151,6 +3194,7 @@ export class WorkspaceOps {
       dispatch_blocked: meta.dispatch_blocked,
       dispatch_push: meta.dispatch_push,
       drop_request: meta.drop_request,
+      waits_on: storedWaitsOn(meta as unknown as Record<string, unknown>),
       findings: meta.findings?.length,
       claim: it.claim ? { ...it.claim, dead: this.claimDead(it.claim) } : null,
       ai_review: meta.ai_review,
@@ -3198,8 +3242,125 @@ export class WorkspaceOps {
         // TE-0273 / B6: the same shared-resource admission, the item's own
         // allocation excluded — identical to the dispatcher's resourceCheck
         resourceCheck: (id) => this.index.resourceAdmission(it.meta, id),
+        waitState: (ref) => this.waitState(ref),
       },
     };
+  }
+
+  /** Git stdout, or undefined when the probe cannot answer. */
+  private gitProbe(repo: string, args: string[]): string | undefined {
+    try {
+      return execFileSync("git", ["-C", repo, ...args], {
+        encoding: "utf8",
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim();
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** The base ref a te/<ID> branch must reach — configured first, then the repo's usual default. */
+  private waitBaseRef(repoName: string, repo: string): string | undefined {
+    const res = this.wsr.ws.resources.get(repoName);
+    const configured = res?.config.kind === "git" ? res.config.base : undefined;
+    const remoteHead = this.gitProbe(repo, ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]);
+    const current = this.gitProbe(repo, ["branch", "--show-current"]);
+    const candidates = [
+      configured,
+      "master",
+      "main",
+      remoteHead,
+      current && !current.startsWith("te/") ? current : undefined,
+    ].filter((x): x is string => !!x);
+    for (const candidate of [...new Set(candidates)]) {
+      if (this.gitProbe(repo, ["rev-parse", "--verify", candidate]) !== undefined) return candidate;
+    }
+    return undefined;
+  }
+
+  /** The item's newest te/<ID> work branch — older attempt branches never hold admission. */
+  private waitBranches(repo: string, id: string): string[] {
+    const out = this.gitProbe(repo, [
+      "for-each-ref",
+      "--sort=-committerdate",
+      "--format=%(refname:short)",
+      "refs/heads/te/",
+    ]);
+    const branches = (out ?? "")
+      .split("\n")
+      .map((x) => x.trim())
+      .filter((b) => b === `te/${id}` || b.startsWith(`te/${id}-`));
+    return branches.slice(0, 1);
+  }
+
+  /** The repos an item's work can carry branches in — git targets plus the repo part of Touches. */
+  private waitReposOf(it: IndexedItem): string[] {
+    const repos = new Set<string>();
+    for (const raw of it.meta.targets ?? []) {
+      try {
+        const t = parseTargetRef(raw);
+        if (this.wsr.ws.resources.get(t.resource)?.config.kind === "git") repos.add(t.resource);
+      } catch {
+        /* a bad target already has its own validation finding */
+      }
+    }
+    for (const entry of it.meta.touches ?? []) {
+      const cut = entry.indexOf(":");
+      const repo = (cut >= 0 ? entry.slice(0, cut) : "").trim();
+      if (repo) repos.add(repo);
+    }
+    return [...repos];
+  }
+
+  /**
+   * TE-0483: is every te/<ID> branch of a done item contained in its base?
+   * A missing repo or base answers not-merged — admission must fail closed,
+   * never guess that work landed.
+   */
+  private waitMerged(it: IndexedItem): { merged: boolean; detail?: string } {
+    const repos = this.waitReposOf(it);
+    if (!repos.length) return { merged: true };
+    const unmerged: string[] = [];
+    const unknown: string[] = [];
+    for (const repoName of repos) {
+      const repo = resolveRepoDir(this.wsr.ws, repoName, undefined, this.home);
+      if (!repo || !existsSync(join(repo, ".git"))) {
+        unknown.push(`${repoName} (repo not here)`);
+        continue;
+      }
+      const base = this.waitBaseRef(repoName, repo);
+      if (!base) {
+        unknown.push(`${repoName} (no base branch)`);
+        continue;
+      }
+      for (const branch of this.waitBranches(repo, it.meta.id)) {
+        const count = this.gitProbe(repo, ["rev-list", "--count", `${base}..${branch}`]);
+        const n = count === undefined ? Number.NaN : Number(count);
+        if (!Number.isFinite(n)) unknown.push(`${repoName}:${branch} (cannot compare)`);
+        else if (n > 0) unmerged.push(`${repoName}:${branch}`);
+      }
+    }
+    if (unmerged.length) return { merged: false, detail: `branch not merged: ${unmerged.join(", ")}` };
+    if (unknown.length) return { merged: false, detail: `merge state unknown: ${unknown.join(", ")}` };
+    return { merged: true };
+  }
+
+  /** TE-0483: the live admission answer for one waited-on item id. */
+  waitState(ref: string): WaitState {
+    let id: string;
+    try {
+      id = normalizeWaitId(ref);
+    } catch {
+      return { done: false, merged: false, detail: "bad item id" };
+    }
+    const it = this.index.get(id);
+    if (!it) return { done: false, merged: false, detail: "unknown item" };
+    if (it.meta.status !== DONE_STATUS) {
+      return { done: false, merged: false, detail: `status ${it.meta.status}` };
+    }
+    const merged = this.waitMerged(it);
+    return { done: true, merged: merged.merged, ...(merged.detail ? { detail: merged.detail } : {}) };
   }
 
   /**
@@ -3473,10 +3634,30 @@ export class WorkspaceOps {
     );
   }
 
-  async ask(id: string, session: Session, text: string, options?: string[], to?: "peer", context?: string) {
+  async ask(
+    id: string,
+    session: Session,
+    text: string,
+    options?: string[],
+    to?: "peer",
+    context?: string,
+    waits_on?: string[],
+    wait_option?: string,
+  ) {
     const it = this.item(id);
     this.assertLiveClaim(it);
     const warnings = [wordLimitWarn("question", text, true)].filter((w): w is string => !!w);
+    const waitsOn = normalizeWaitsOn(waits_on);
+    if (waitsOn && to === "peer") {
+      throw new ValidationError("waits_on needs a human answer — do not use it with to=peer");
+    }
+    for (const dep of waitsOn ?? []) {
+      if (!this.index.get(dep)) throw new NotFoundError(`waits_on item ${dep} not found`);
+    }
+    const waitOption = wait_option?.trim() || undefined;
+    if (waitOption && options?.length && !options.includes(waitOption)) {
+      throw new ValidationError("wait_option must be one of the question options");
+    }
     const question = {
       text,
       options,
@@ -3489,6 +3670,16 @@ export class WorkspaceOps {
       question,
       to,
     });
+    // The state machine owns the status move; the passthrough field rides in
+    // a daemon annotation so the wait survives a restart before the answer.
+    if (waitsOn) {
+      await this.store.annotate(id, {
+        heading: "Log",
+        lines: [`- ${this.clock.iso()} ${session.id} registered a wait on ${waitsOn.join(", ")}`],
+        metaPatch: { waits_on: waitsOn, wait_option: waitOption },
+        actor: this.actorFor(session),
+      });
+    }
     return { ...r, warnings };
   }
 
@@ -6627,12 +6818,27 @@ export class WorkspaceOps {
   }
 
   async answer(id: string, decisionTitle: string) {
+    const before = this.item(id);
+    const meta = before.meta as unknown as Record<string, unknown>;
+    const waitsOn = storedWaitsOn(meta);
+    const waitOption = typeof meta.wait_option === "string" && meta.wait_option.trim() ? meta.wait_option.trim() : undefined;
+    const keepWait = waitsOn.length > 0 && answerKeepsWait(decisionTitle, waitsOn, waitOption);
     const decisionId = await this.nextDecisionId();
-    return this.humanPerform(id, {
+    const r = await this.humanPerform(id, {
       type: "answer",
       decisionId,
       decisionTitle,
     });
+    // A non-wait answer clears the gate. A wait answer needs no write: the
+    // field already rode through the answer transition as passthrough meta.
+    if (waitsOn.length && !keepWait) {
+      await this.store.annotate(id, {
+        heading: "Log",
+        lines: [`- ${this.clock.iso()} human answer did not keep the wait on ${waitsOn.join(", ")}`],
+        metaPatch: { waits_on: undefined, wait_option: undefined },
+      });
+    }
+    return r;
   }
 
   /** GL-0345: an option-button pick on a review's ask_human card — a decision
