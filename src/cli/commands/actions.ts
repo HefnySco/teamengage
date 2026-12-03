@@ -77,7 +77,7 @@ export async function answerCmd(args: string[], home?: string): Promise<number> 
     process.stderr.write("usage: te answer <ID> <text>\n");
     return 2;
   }
-  return act("answer", [id, ...args.filter((a) => a.startsWith("--"))], { text }, home);
+  return act("answer", args, { text }, home);
 }
 
 export async function rejectCmd(args: string[], home?: string): Promise<number> {
@@ -89,7 +89,7 @@ export async function rejectCmd(args: string[], home?: string): Promise<number> 
   }
   return act(
     "reject",
-    [id, ...args.filter((a) => a.startsWith("--"))],
+    args,
     { reason: rest.join(" "), ...(args.includes("--release") ? { release: true } : {}) },
     home,
   );
@@ -102,7 +102,7 @@ export async function dropCmd(args: string[], home?: string): Promise<number> {
     process.stderr.write("usage: te drop <ID> [reason]\n");
     return 2;
   }
-  return act("drop", [id, ...args.filter((a) => a.startsWith("--"))], { reason: rest.join(" ") }, home);
+  return act("drop", args, { reason: rest.join(" ") }, home);
 }
 
 export const undropCmd = (args: string[], home?: string) => act("undrop", args, {}, home);
@@ -195,7 +195,7 @@ export async function holdCmd(args: string[], home?: string): Promise<number> {
     process.stderr.write("usage: te hold <ID> [reason]\n");
     return 2;
   }
-  return act(HOLD_ACTION, [id, ...args.filter((a) => a.startsWith("--"))], { reason: rest.join(" ") }, home);
+  return act(HOLD_ACTION, args, { reason: rest.join(" ") }, home);
 }
 
 /**
@@ -316,7 +316,7 @@ export async function archiveCmd(args: string[], home?: string): Promise<number>
     process.stderr.write("usage: te archive <ID> [reason]\n");
     return 2;
   }
-  return act("archive", [id, ...args.filter((a) => a.startsWith("--"))], { reason: rest.join(" ") }, home);
+  return act("archive", args, { reason: rest.join(" ") }, home);
 }
 export const unarchiveCmd = (args: string[], home?: string) => act("unarchive", args, {}, home);
 
@@ -327,7 +327,7 @@ export async function starCmd(args: string[], home?: string): Promise<number> {
     process.stderr.write("usage: te star <ID> [yellow|red|green|blue]\n");
     return 2;
   }
-  return act("star", [id, ...args.filter((a) => a.startsWith("--"))], { color }, home);
+  return act("star", args, { color }, home);
 }
 export const unstarCmd = (args: string[], home?: string) => act("unstar", args, {}, home);
 
@@ -341,7 +341,7 @@ export async function deleteCmd(args: string[], home?: string): Promise<number> 
     );
     return 2;
   }
-  return act("delete", [id, ...args.filter((a) => a.startsWith("--") && a !== "--yes")], { reason: rest.join(" ") }, home);
+  return act("delete", args, { reason: rest.join(" ") }, home);
 }
 
 /**
@@ -378,7 +378,7 @@ export async function tierCmd(args: string[], home?: string): Promise<number> {
     process.stderr.write("usage: te tier <ID> light|standard|heavy|any [--reset]\n");
     return 2;
   }
-  return act("tier", [id, ...args.filter((a) => a.startsWith("--") && a !== "--reset")], { tier, reset: args.includes("--reset") }, home);
+  return act("tier", args, { tier, reset: args.includes("--reset") }, home);
 }
 
 /** `te unhold <ID>` — release a hold → ready. */
@@ -391,7 +391,7 @@ export async function draftCmd(args: string[], home?: string): Promise<number> {
     process.stderr.write("usage: te draft <ID> [reason]\n");
     return 2;
   }
-  return act(DRAFT_STATUS, [id, ...args.filter((a) => a.startsWith("--"))], { reason: rest.join(" ") }, home);
+  return act(DRAFT_STATUS, args, { reason: rest.join(" ") }, home);
 }
 
 /** `te done <ID> [note]` — mark done from any status (no review, no merge). */
@@ -402,7 +402,7 @@ export async function doneCmd(args: string[], home?: string): Promise<number> {
     process.stderr.write("usage: te done <ID> [note]\n");
     return 2;
   }
-  return act("complete", [id, ...args.filter((a) => a.startsWith("--"))], { note: rest.join(" ") }, home);
+  return act("complete", args, { note: rest.join(" ") }, home);
 }
 
 export async function releaseCmd(args: string[], home?: string): Promise<number> {
@@ -412,7 +412,7 @@ export async function releaseCmd(args: string[], home?: string): Promise<number>
     process.stderr.write("usage: te release <ID> [note]\n");
     return 2;
   }
-  return act("release", [id, ...args.filter((a) => a.startsWith("--"))], { note: rest.join(" ") }, home);
+  return act("release", args, { note: rest.join(" ") }, home);
 }
 
 export async function rollbackCmd(args: string[], home?: string): Promise<number> {
@@ -428,7 +428,7 @@ export async function rollbackCmd(args: string[], home?: string): Promise<number
     rl.close();
     if (!/^y/i.test(a.trim())) return 1;
   }
-  const r = (await act("rollback", [id, ...args.filter((a) => a.startsWith("--"))], { force: args.includes("--force") }, home)) as number;
+  const r = (await act("rollback", args, { force: args.includes("--force") }, home)) as number;
   return r;
 }
 
