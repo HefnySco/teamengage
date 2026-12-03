@@ -74,6 +74,7 @@ const ALLOW: Record<string, Set<string>> = {
   "src/core/ops/runner.ts": new Set(["waiting", "failed", "succeeded", "stopped", "aborted"]),
   "src/core/ops/trans.ts": new Set(["job", "machine"]),
   "src/daemon/api/opsapi.ts": new Set(["playbook", "machine", "waiting", "failed", "passed", "installed_on"]),
+  "web/app.js": new Set(["machine"]), // ops job-filter form field serialized into the query — wire data, not the ops type
   "web/ops-floor.js": new Set(["review"]),
 };
 
@@ -145,25 +146,61 @@ function namesLiteral(text: string, lit: string): boolean {
   return new RegExp(`["']${lit}["']`).test(text);
 }
 
-type HiddenHit = { lit: string; form: "bare-key" | "template" | "template-part" | "type-member" | "enum-member" };
+type HiddenHit = {
+  lit: string;
+  form: "bare-key" | "template" | "template-part" | "type-member" | "enum-member";
+  line: number;
+};
 
 function propertyNameText(name: ts.PropertyName): string | undefined {
   if (ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNoSubstitutionTemplateLiteral(name)) return name.text;
   return undefined;
 }
 
+function directKeyExtractingCallee(called: ts.Expression): boolean {
+  if (!ts.isPropertyAccessExpression(called)) return false;
+  if (ts.isIdentifier(called.expression) && called.expression.text === "Reflect" && called.name.text === "ownKeys") return true;
+  return (
+    ts.isIdentifier(called.expression) &&
+    called.expression.text === "Object" &&
+    (called.name.text === "keys" || called.name.text === "entries" || called.name.text === "getOwnPropertyNames")
+  );
+}
+
+function readsParamKeys(fn: ts.FunctionDeclaration | ts.FunctionExpression | ts.ArrowFunction): boolean {
+  const params = new Set(
+    fn.parameters.flatMap((parameter) => (ts.isIdentifier(parameter.name) ? [parameter.name.text] : [])),
+  );
+  if (!params.size || !fn.body) return false;
+  let reads = false;
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node) && directKeyExtractingCallee(node.expression)) {
+      for (const argument of node.arguments) {
+        const value = unwrapExpression(argument);
+        if (ts.isIdentifier(value) && params.has(value.text)) reads = true;
+      }
+    }
+    if (ts.isForInStatement(node)) {
+      const value = unwrapExpression(node.expression);
+      if (ts.isIdentifier(value) && params.has(value.text)) reads = true;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(fn.body);
+  return reads;
+}
+
+/** Local helpers that expose the keys of an object parameter — the wireWord/opsWord spelling carriers. */
 function keyExtractingHelpers(source: ts.SourceFile): Set<string> {
   const out = new Set<string>();
-  const extractsKeys = (body: ts.ConciseBody): boolean =>
-    /Object\.keys\s*\(|Object\.getOwnPropertyNames\s*\(|Reflect\.ownKeys\s*\(/.test(body.getText(source));
   const visit = (node: ts.Node): void => {
-    if (ts.isFunctionDeclaration(node) && node.name && node.body && extractsKeys(node.body)) out.add(node.name.text);
+    if (ts.isFunctionDeclaration(node) && node.name && readsParamKeys(node)) out.add(node.name.text);
     if (
       ts.isVariableDeclaration(node) &&
       ts.isIdentifier(node.name) &&
       node.initializer &&
       (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer)) &&
-      extractsKeys(node.initializer.body)
+      readsParamKeys(node.initializer)
     ) {
       out.add(node.name.text);
     }
@@ -187,57 +224,46 @@ function unwrapExpression(node: ts.Expression): ts.Expression {
 }
 
 function keyExtractingCallee(called: ts.Expression, helpers: Set<string>): boolean {
-  if (ts.isIdentifier(called) && helpers.has(called.text)) return true;
-  if (!ts.isPropertyAccessExpression(called)) return false;
-  if (ts.isIdentifier(called.expression) && called.expression.text === "Reflect" && called.name.text === "ownKeys") return true;
-  return (
-    ts.isIdentifier(called.expression) &&
-    called.expression.text === "Object" &&
-    (called.name.text === "keys" || called.name.text === "getOwnPropertyNames")
-  );
+  return (ts.isIdentifier(called) && helpers.has(called.text)) || directKeyExtractingCallee(called);
 }
 
-function zeroValuedObject(node: ts.ObjectLiteralExpression): boolean {
-  return (
-    node.properties.length > 0 &&
-    node.properties.every(
-      (property) =>
-        ts.isPropertyAssignment(property) && ts.isNumericLiteral(property.initializer) && property.initializer.text === "0",
-    )
-  );
+function objectWithKeys(node: ts.ObjectLiteralExpression): boolean {
+  return node.properties.length > 0;
 }
 
-/** Zero-valued object literals whose keys are extracted, including a literal first assigned to a local variable. */
+/** Object literals whose keys are extracted, including a literal first assigned to a local variable. */
 function keyCarrierObjects(source: ts.SourceFile, helpers: Set<string>): Set<ts.ObjectLiteralExpression> {
   const variables = new Map<string, ts.ObjectLiteralExpression>();
   const collectVariables = (node: ts.Node): void => {
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
       const init = unwrapExpression(node.initializer);
-      if (ts.isObjectLiteralExpression(init) && zeroValuedObject(init)) variables.set(node.name.text, init);
+      if (ts.isObjectLiteralExpression(init) && objectWithKeys(init)) variables.set(node.name.text, init);
     }
     ts.forEachChild(node, collectVariables);
   };
   collectVariables(source);
 
   const out = new Set<ts.ObjectLiteralExpression>();
+  const collectKeysRead = (expression: ts.Expression): void => {
+    const value = unwrapExpression(expression);
+    if (ts.isObjectLiteralExpression(value) && objectWithKeys(value)) out.add(value);
+    if (ts.isIdentifier(value)) {
+      const object = variables.get(value.text);
+      if (object) out.add(object);
+    }
+  };
   const collectCalls = (node: ts.Node): void => {
     if (ts.isCallExpression(node) && keyExtractingCallee(node.expression, helpers)) {
-      for (const argument of node.arguments) {
-        const value = unwrapExpression(argument);
-        if (ts.isObjectLiteralExpression(value) && zeroValuedObject(value)) out.add(value);
-        if (ts.isIdentifier(value)) {
-          const object = variables.get(value.text);
-          if (object) out.add(object);
-        }
-      }
+      for (const argument of node.arguments) collectKeysRead(argument);
     }
+    if (ts.isForInStatement(node)) collectKeysRead(node.expression);
     ts.forEachChild(node, collectCalls);
   };
   collectCalls(source);
   return out;
 }
 
-/** Unquoted forms that still produce a pack word: dummy-key objects, keyof members, enum members and template parts. */
+/** Unquoted forms that still produce a pack word: key-carrier objects, keyof members, enum members and template parts. */
 function hiddenLiteralHits(text: string, literals: ReadonlySet<string>, fileName = "hidden.ts"): HiddenHit[] {
   const source = ts.createSourceFile(
     fileName,
@@ -250,29 +276,29 @@ function hiddenLiteralHits(text: string, literals: ReadonlySet<string>, fileName
   const carriers = keyCarrierObjects(source, helpers);
   const hits: HiddenHit[] = [];
   const seen = new Set<string>();
-  const add = (lit: string | undefined, form: HiddenHit["form"]): void => {
+  const add = (lit: string | undefined, form: HiddenHit["form"], node: ts.Node): void => {
     if (!lit || !literals.has(lit)) return;
     const key = `${lit}:${form}`;
     if (seen.has(key)) return;
     seen.add(key);
-    hits.push({ lit, form });
+    hits.push({ lit, form, line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1 });
   };
   const visit = (node: ts.Node): void => {
     if (ts.isObjectLiteralExpression(node) && carriers.has(node)) {
       for (const p of node.properties) {
-        if (ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) add(propertyNameText(p.name), "bare-key");
+        if (ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) add(propertyNameText(p.name), "bare-key", p.name);
       }
     }
     if (ts.isTypeOperatorNode(node) && node.operator === ts.SyntaxKind.KeyOfKeyword && ts.isTypeLiteralNode(node.type)) {
       for (const member of node.type.members) {
-        if (ts.isPropertySignature(member)) add(propertyNameText(member.name), "type-member");
+        if (ts.isPropertySignature(member)) add(propertyNameText(member.name), "type-member", member.name);
       }
     }
-    if (ts.isEnumMember(node)) add(propertyNameText(node.name), "enum-member");
-    if (ts.isNoSubstitutionTemplateLiteral(node)) add(node.text, "template");
-    if (ts.isTemplateExpression(node)) {
-      add(node.head.text, "template-part");
-      for (const span of node.templateSpans) add(span.literal.text, "template-part");
+    if (ts.isEnumMember(node)) add(propertyNameText(node.name), "enum-member", node.name);
+    if (ts.isNoSubstitutionTemplateLiteral(node)) add(node.text, "template", node);
+    if (ts.isTemplateExpression(node) || ts.isTemplateLiteralTypeNode(node)) {
+      add(node.head.text, "template-part", node.head);
+      for (const span of node.templateSpans) add(span.literal.text, "template-part", span.literal);
     }
     ts.forEachChild(node, visit);
   };
@@ -280,9 +306,11 @@ function hiddenLiteralHits(text: string, literals: ReadonlySet<string>, fileName
   return hits;
 }
 
-function hiddenLiterals(text: string, literals: readonly string[], fileName: string): Set<string> {
+function hiddenLiterals(text: string, literals: readonly string[], fileName: string): Map<string, HiddenHit> {
   const words = new Set(literals);
-  return new Set(hiddenLiteralHits(text, words, fileName).map((h) => h.lit));
+  const out = new Map<string, HiddenHit>();
+  for (const hit of hiddenLiteralHits(text, words, fileName)) if (!out.has(hit.lit)) out.set(hit.lit, hit);
+  return out;
 }
 
 describe("kernel guard (TE-0272): no pack literal outside comments", () => {
@@ -302,27 +330,50 @@ describe("kernel guard (TE-0272): no pack literal outside comments", () => {
   });
 
   it("detects unquoted hidden forms — key, type member, enum member and template", () => {
-    const words = new Set(["done", "failed", "ready", "in_review", "waiting", "hold"]);
+    const words = new Set([
+      "done",
+      "ready",
+      "failed",
+      "waiting",
+      "hold",
+      "helperword",
+      "noise",
+      "typepart",
+      "in_review",
+      "draft",
+      "exprpart",
+    ]);
     const hits = hiddenLiteralHits(
       `const x = "x";
-const key = Object.keys({ done: 0 })[0];
-const indirect = { failed: 0 };
+const key = Object.keys({ done: 1 })[0];
+const entries = Object.entries({ ready: true });
+for (const forInKey in { failed: false }) void forInKey;
+const indirect = { waiting: "wire" };
 const indirectKey = Object.keys(indirect)[0];
-type State = keyof { ready: 0 };
+const spell = (o) => Object.keys(o)[0];
+const helperHit = spell({ helperword: 0 });
+const noisy = (o) => Object.keys({ fixed: 0 }).length + String(o);
+const noisyHit = noisy({ noise: 0 });
+type State = keyof { hold: 0 };
+type TemplateType = \`pre-\${string}typepart\`;
 enum Mode { in_review }
-const whole = \`waiting\`;
-const part = \`pre-\${x}hold\`;
+const whole = \`draft\`;
+const part = \`pre-\${x}exprpart\`;
 // type Commented = keyof { dropped: 0 };
 `,
       words,
     );
     expect(hits).toEqual([
-      { lit: "done", form: "bare-key" },
-      { lit: "failed", form: "bare-key" },
-      { lit: "ready", form: "type-member" },
-      { lit: "in_review", form: "enum-member" },
-      { lit: "waiting", form: "template" },
-      { lit: "hold", form: "template-part" },
+      { lit: "done", form: "bare-key", line: 2 },
+      { lit: "ready", form: "bare-key", line: 3 },
+      { lit: "failed", form: "bare-key", line: 4 },
+      { lit: "waiting", form: "bare-key", line: 5 },
+      { lit: "helperword", form: "bare-key", line: 8 },
+      { lit: "hold", form: "type-member", line: 11 },
+      { lit: "typepart", form: "template-part", line: 12 },
+      { lit: "in_review", form: "enum-member", line: 13 },
+      { lit: "draft", form: "template", line: 14 },
+      { lit: "exprpart", form: "template-part", line: 15 },
     ]);
   });
 
@@ -364,7 +415,9 @@ const part = \`pre-\${x}hold\`;
       const allowed = ALLOW[rel] ?? new Set<string>();
       for (const lit of literals) {
         if (allowed.has(lit)) continue;
-        if (namesLiteral(text, lit) || hidden.has(lit)) hits.push(`${rel} names "${lit}"`);
+        const hiddenHit = hidden.get(lit);
+        if (namesLiteral(text, lit)) hits.push(`${rel} names "${lit}" in quoted text`);
+        else if (hiddenHit) hits.push(`${rel}:${hiddenHit.line} names "${lit}" as a ${hiddenHit.form}`);
       }
     }
     expect(hits).toEqual([]);
