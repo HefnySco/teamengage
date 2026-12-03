@@ -1,0 +1,653 @@
+# The teamengage pack (TE-0268 / B1): the rules the kernel carries
+# hard-coded today — node types, stored statuses on the SE-0073 five-phase
+# lifecycle, the transition table with its actor gates, the flags and the
+# item fields — exactly as src/core/state/machine.ts and
+# src/core/model/item.ts have them now. The daemon loads and validates
+# this pack at start; nothing reads the rules from it yet.
+# src/core/pack/pack.test.ts fails on any drift from the code.
+#
+# Demo-local copy for demos/tasks (TE-0508): the lifecycle and rules stay
+# identical to the shipped pack; user-facing display labels carry English
+# and Arabic so the isolated demo can present either language.
+name: teamengage
+version: "0.1.0"
+meta:
+  title: {en: "TeamEngage tasks demo", ar: "عرض مهام تيم إنغيج"}
+
+# SE-0073: the fixed lifecycle. Every type uses a subset of these phases;
+# a phase may hold more than one named status (hold/waiting sit on
+# ready/in_progress as flags). closed keeps the reason in closed_as —
+# dropped is a stored status; archived is a view flag on the node;
+# deleted does not exist here.
+phases: [draft, ready, in_progress, in_review, done, closed]
+
+# Stored statuses (item.ts Status). `blocked` and `turn` are derived,
+# never stored. hold = pauses (parked — next/claim skip it, a held plan
+# pauses its subtree); waiting = awaiting (an open question, the human's
+# turn). Flags on the phase, not phases themselves.
+statuses:
+  - {id: draft,       phase: draft,       display: {label: {en: "draft", ar: "مسودة"}, color: secondary}}
+  - {id: ready,       phase: ready,       display: {label: {en: "ready", ar: "جاهز"}, color: primary}}
+  - {id: hold,        phase: ready,       flag: pauses,   display: {label: {en: "hold", ar: "معلّق"}, color: hold}}
+  - {id: in_progress, phase: in_progress, display: {label: {en: "in progress", ar: "قيد التنفيذ"}, color: warning}}
+  - {id: waiting,     phase: in_progress, flag: awaiting, display: {label: {en: "waiting", ar: "بانتظار الرد"}, color: info}}
+  - {id: in_review,   phase: in_review,   display: {label: {en: "in review", ar: "قيد المراجعة"}, color: review}}
+  - {id: done,        phase: done,   terminal: true,      display: {label: {en: "done", ar: "منجز"}, color: success}}
+  - {id: dropped,     phase: closed, terminal: true, closed_as: dropped, display: {label: {en: "dropped", ar: "ملغى"}, color: danger}}
+
+# Whose move it is — derived from the status (turnOf in item.ts). The
+# terminal statuses read "agent" only because the rule has no third value;
+# nothing acts on a finished item.
+turn:
+  human: [draft, hold, in_review, waiting]
+  agent: [ready, in_progress, done, dropped]
+
+actors: [agent, human, daemon]
+
+# The capability names an actor may carry (TE-0385 / K4): a session's
+# declared role and an Actor's capabilities list validate against this
+# list — the kernel owns no role name itself. Dispatch run commands name
+# the ones they hand to a spawned agent.
+capabilities: [planner, coder, reviewer, ops]
+
+# Node types (item.ts ItemType). claimable: an actor may take it — claim
+# refuses epics (plans), ideas/discussions (sources) and features
+# (deliveries); an unclaimable type's note is the refusal line the claim
+# throws. source: a captured document — never worked, derives done
+# when every live referrer finished. container: a roll-up parent — its
+# state and progress derive from the parts under it (epics). problem:
+# items of this type, and items carrying a domain named after it, are
+# problem items for the found_here roll-up (bug). statuses+initial
+# (TE-0299) bound the lifecycle a type may hold: the stored statuses it
+# may sit at and the one a new node lands on — a type without them holds
+# the full lifecycle and starts at the status field's default.
+# fields+required (TE-0308 / K2): the pack `fields:` names a node of the
+# type may hold — a stored field outside the set is a te validate
+# finding, never a rewrite. required names the entries a node must
+# carry. The sets follow what the code reads per type: review and
+# claim fields sit on the claimable types only, the feature edge on
+# epics, capacity on resources, and the document types keep the shared
+# base set.
+types:
+  - id: epic
+    display: {kind: plan, label: {en: "plan", ar: "خطة"}, color: primary}
+    claimable: false
+    container: true
+    note: "epics are plans — claim their tasks"
+    fields: [id, type, title, status, project, domains, targets, depends_on, parent, feature, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, unblocks_on, archived, archived_at, finished_at, tier, dispatch_blocked, dispatch_push, authored_tier, vetted_by, drop_request, star_color, starred, starred_at, remind_at, remind_note]
+    required: [id, type, title, status, version, created]
+  - id: task
+    display: {label: {en: "task", ar: "مهمة"}, kind: task}
+    claimable: true
+    fields: [id, type, title, status, project, domains, targets, depends_on, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, uses, ready_at, remind_at, remind_note]
+    required: [id, type, title, status, version, created]
+  - id: bug
+    display: {label: {en: "bug", ar: "خطأ"}, kind: bug, color: danger}
+    claimable: true
+    problem: true
+    fields: [id, type, title, status, project, domains, targets, depends_on, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, uses, ready_at, remind_at, remind_note]
+    required: [id, type, title, status, version, created]
+  - id: wish
+    display: {label: {en: "wish", ar: "طلب"}, kind: task}
+    claimable: true
+    fields: [id, type, title, status, project, domains, targets, depends_on, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, uses, ready_at, remind_at, remind_note]
+    required: [id, type, title, status, version, created]
+  - id: spike
+    display: {label: {en: "spike", ar: "استكشاف"}, kind: task}
+    claimable: true
+    fields: [id, type, title, status, project, domains, targets, depends_on, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, uses, ready_at, remind_at, remind_note]
+    required: [id, type, title, status, version, created]
+  - id: review
+    display: {label: {en: "review", ar: "مراجعة"}, kind: task}
+    claimable: true
+    fields: [id, type, title, status, project, domains, targets, depends_on, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, uses, ready_at, remind_at, remind_note]
+    required: [id, type, title, status, version, created]
+  - id: idea
+    display: {label: {en: "idea", ar: "فكرة"}, kind: idea, color: warning}
+    claimable: false
+    source: true
+    statuses: [ready, done, dropped]
+    initial: ready
+    note: "ideas are sources — plan from them"
+    fields: [id, type, title, status, project, domains, relates, found_by, supersedes, priority, version, created, updated, legacy_id, imported_from, source, simple_source, unblocks_on, archived, archived_at, finished_at, tier, dispatch_blocked, dispatch_push, authored_tier, drop_request, star_color, starred, starred_at, remind_at, remind_note]
+    required: [id, type, title, status, version, created]
+  - id: feature
+    display: {label: {en: "feature", ar: "ميزة"}, kind: feature, color: success}
+    claimable: false
+    note: "features are deliveries — claim their plans' tasks"
+    fields: [id, type, title, status, project, domains, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, unblocks_on, archived, archived_at, finished_at, tier, dispatch_blocked, dispatch_push, authored_tier, vetted_by, drop_request, star_color, starred, starred_at, remind_at, remind_note]
+    required: [id, type, title, status, version, created]
+  - id: discussion
+    display: {label: {en: "discussion", ar: "نقاش"}, kind: discuss, color: info}
+    claimable: false
+    source: true
+    statuses: [ready, done, dropped]
+    initial: ready
+    note: "discussions are never claimed — a saved chat is a source; plan from it"
+    fields: [id, type, title, status, project, domains, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, unblocks_on, archived, archived_at, finished_at, tier, dispatch_blocked, dispatch_push, authored_tier, drop_request, star_color, starred, starred_at, remind_at, remind_note]
+    required: [id, type, title, status, version, created]
+  - id: resource
+    display: {label: {en: "resource", ar: "مورد"}, kind: task}
+    claimable: false
+    reusable: true
+    note: "a shared resource node — never claimed itself; a claim on work that names it through uses consumes capacity on it"
+    fields: [id, type, title, status, project, domains, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, unblocks_on, archived, archived_at, finished_at, tier, dispatch_blocked, dispatch_push, authored_tier, vetted_by, drop_request, star_color, starred, starred_at, capacity, remind_at, remind_note]
+    required: [id, type, title, status, version, created]
+  # TE-0431: a general rule — one document per rule under rules/*.rule.md
+  # (K-e), the single source `te agents-md --global --install` writes into
+  # a marked block of each detected IDE global rule file. The rule's own
+  # standing is its `state` field — proposed until the human activates it;
+  # an agent session may only land one proposed. The item lifecycle stays
+  # flat (the injected draft) — it is a document node, never worked.
+  - id: rule
+    display: {label: {en: "rule", ar: "قاعدة"}}
+    claimable: false
+    files: 'rules/*.rule.md'
+    statuses: [draft]
+    initial: draft
+    fields: [id, title, status, state, applies, version, domains, created, updated, remind_at, remind_note]
+    required: [id, title, state, applies]
+    note: "a general rule for every agent — an agent proposes it, only the human activates it"
+  # TE-0460: a recurring-work node — never claimed. The daemon sweep spawns
+  # one fresh item from `template` each time `fire` arms and writes the
+  # spawn time into `last_spawn_at` (the exactly-once witness). Hold pauses
+  # it; missed cadences while paused never back-fill.
+  - id: schedule
+    display: {label: {en: "schedule", ar: "جدولة"}, kind: task, color: info}
+    claimable: false
+    statuses: [ready, hold, done, dropped]
+    initial: ready
+    spawns: {on: fire, template: template, memory: last_spawn_at}
+    fields: [id, type, title, status, project, domains, relates, priority, version, created, updated, archived, archived_at, next_fire, cadence, template, last_spawn_at, remind_at, remind_note]
+    required: [id, type, title, status, version, created, next_fire, cadence, template]
+    note: "a recurring-work node — the daemon spawns a fresh item each cadence; hold pauses it"
+
+# SE-0073 relations (TE-0271 / B4) — the declared links between nodes.
+# `field` names the ItemMeta field storing the ref (scalar or list);
+# `child` marks a child edge — same_type is a node's sub-node of its own
+# type (sub-tasks, sub-plans), container is a container's parts (plan →
+# task). The kernel picks relations by these properties, never by id:
+# acyclic (a cycle is refused at write time and reported at read),
+# rolls_up (derived state climbs the edge), pauses (a held node pauses
+# everything under it), blocks (the edge gates readiness until the target
+# reaches a satisfied_by status — or early, while the target sits on the
+# named phase, when its `field` names `value`, else by the workspace's
+# review_unblocks), and effect none (reference only — no ordering, no
+# gate). `to` restricts the types a ref may name. `derives` names the
+# derived facet an effect-none edge feeds — an IndexedItem field.
+# `allocates` (TE-0273 / B6) marks a resource-use edge: a live claim on a
+# node naming the target through the relation consumes one capacity slot
+# on it; `capacity` names the target node's int field holding the max —
+# a node without the field admits one allocation (exclusive). The claim
+# on the resource stays an ordinary claim on the work — release,
+# withdraw, accept, reject and handoff free the allocation the usual way.
+relations:
+  - id: parent
+    field: parent
+    child: same_type
+    acyclic: true
+    rolls_up: true
+    pauses: true
+  - id: contains
+    field: parent
+    child: container
+    acyclic: true
+    rolls_up: true
+  - id: depends_on
+    field: depends_on
+    acyclic: true
+    blocks: {satisfied_by: [done, dropped], early: {phase: in_review, field: unblocks_on, value: review}}
+  - id: relates
+    field: relates
+    effect: none
+    derives: idea_state
+  - id: found_by
+    field: found_by
+    effect: none
+    derives: found_here
+  - id: delivers
+    field: feature
+    to: [feature]
+    effect: none
+    derives: feature_plans
+  - id: uses
+    field: uses
+    to: [resource]
+    allocates: {capacity: capacity}
+  # TE-0329 (App layer): the task-to-App resolution — a `**Touches:**`
+  # prefix names the App the work lands in; 'droneengage_mavlink: src/**'
+  # resolves on the part before ':' against the App's keys (K-b). The
+  # context (K-c) prints the App's repo (with the machine-local checkout
+  # dir the repo_dir field resolves — TE-0414), build, its declared
+  # version and its installed_on edges (machine + path + observed
+  # version) in brief and claim. A `packs:`
+  # list that does not name `apps` or `ops` keeps the matching `to`/`show`
+  # entries dormant — loadWorkspacePacks still type-checks them against
+  # the resolvable pack files — and the no-`packs:` default keeps the
+  # single unvalidated teamengage pack (index.ts/context.ts mirror it)
+  - id: touches
+    field: touches
+    to: [apps:app]
+    effect: none
+    resolve: {extract: {before: ':'}}
+    context: {show: [repo, build, version, installed_on], on: [brief, claim]}
+  # TE-0396 (App layer / K-f): the human's exemption — a plan names the
+  # standing rule its parts are exempt from; `exempts` names the
+  # inherits relation the edge waives. The exempted part keeps the
+  # projection off its checks and the brief shows "waived" with the
+  # edge's reason. Write is human-only — an agent never widens its own
+  # scope. Dormant like `touches` when the workspace names no `apps` pack.
+  - id: waives
+    field: waivers
+    to: [apps:guideline]
+    effect: none
+    exempts: apps:applies_to
+    access: {write: human}
+    instance_fields:
+      reason: {kind: string}
+      approved_by: {kind: string}
+  # TE-0397 (App layer / K-f): the claim pins the rule set — the kernel
+  # writes one edge per guideline `applies_to` puts in scope at the phase
+  # entry (`writes`), each `pin` copying the guideline's `version` at
+  # write. The pin is the version in force while the item is worked —
+  # brief and claim show it, a later version bump on the guideline marks
+  # the pin "changed", and the review answers the rule's
+  # `review_question`. Agents never write the field: it carries no
+  # `write` access, and a re-claim rewrites the whole edge set from the
+  # live projection. Dormant like `touches` when the workspace names no
+  # `apps` pack.
+  - id: governed_by
+    field: governed_by
+    to: [apps:guideline]
+    effect: none
+    instance_of: true
+    instance_fields:
+      version: {kind: int, pin: version}
+    writes: {at: in_progress, from_inherits: apps:applies_to}
+    context: {show: [title, version], on: [brief, claim]}
+
+# Declared field conditions (TE-0309 / K2) — `when` names the pack owns;
+# a rule of this kind is one line here, not a kernel change. Each clause
+# reads only the node's own stored fields — Markov-only: no actor, no
+# claim, no clock, no other node. `field` names the stored field — a
+# dotted path walks an object field — and carries exactly one operator:
+# present (the field carries a truthy value), absent (it does not),
+# equals or in (strict ===). `any` ORs its clauses.
+conditions:
+  # a question object sits on the node — open until answer/answer_peer
+  open_question:       {field: question, present: true}
+  # the open question is the `to: peer` kind
+  open_peer_question:  {field: question.to, equals: peer}
+  # a tiered (light) session authored the draft — it needs vetting
+  tiered_draft:        {field: authored_tier, present: true}
+  # an agent asked the human to drop it (flag_drop)
+  drop_flagged:        {field: drop_request, present: true}
+  not_archived:        {field: archived, absent: true}
+  archived:            {field: archived, equals: true}
+  # a star colour, or the legacy `starred` boolean the colour replaced
+  starred:             {any: [{field: star_color, present: true}, {field: starred, equals: true}]}
+  dispatch_blocked:    {field: dispatch_blocked, present: true}
+  dispatch_pushed:     {field: dispatch_push, present: true}
+  # no ai_review marker yet — a submission a peer has not reviewed
+  unreviewed:          {field: ai_review, absent: true}
+
+# The transition table (machine.ts apply()). Each entry: the action, the
+# from-statuses (`any` | `non_terminal` | `terminal` | list | {not}),
+# the target (absent = no status move; a list = every reachable target),
+# the actor gate (`by`), named preconditions (`when`) and the node types
+# it applies to (`types`, absent = all).
+transitions:
+  - {action: propose,           from: [draft],                by: any}
+  # ui: the web action bar draws a hinted row — label, icon, bar group,
+  # variant, the node types it shows on, and the confirm/prompt the click
+  # opens. `body` posts extra fields (reject & release). The kernel
+  # ignores ui; the loader validates its type names.
+  - {action: approve_plan,      from: [draft],   to: ready,   by: human_or_daemon, types: [epic, task, bug, wish, spike, review, feature, resource], ui:
+      {label: {en: "approve — promote the draft to ready", ar: "اعتمد — انقل المسودة إلى جاهز"}, icon: check, group: triage, variant: primary}}
+  # a live claim is never taken over — takeover needs the issues verdict
+  # on this machine, or a holder that can't act here
+  - {action: claim,             from: [ready],   to: in_progress, by: agent_or_human, when: [deps_done, unclaimed], types: [task, bug, wish, spike, review]}
+  - {action: claim,             from: [in_review], to: in_progress, by: agent, when: [deps_done, takeover_flagged, attempts_left], types: [task, bug, wish, spike, review]}
+  - {action: claim,             from: [in_progress], to: in_progress, by: agent, when: [deps_done, takeover_dead_holder, attempts_left], types: [task, bug, wish, spike, review]}
+  - {action: release,           from: [in_progress, waiting], to: ready, by: holder_or_daemon, ui:
+      {types: {not: [discussion]}, claimed: true, refused: true, label: {en: "release the claim — work is kept, the item goes back to ready", ar: "حرر الحجز — يبقى العمل، ويعود العنصر إلى جاهز"}, icon: unlock, group: claim, variant: outline-primary,
+       confirm: {title: "release the claim on {id}?", message: "held by {holder} — the item goes back to ready; work in its worktree is kept but the claim record is gone.", ok: "release", danger: true},
+       body: {note: "released by human"}}}
+  - {action: log,               from: [in_progress],          by: holder}
+  - {action: ask,               from: [in_progress], to: waiting, by: holder}
+  - {action: ask,               from: [in_progress], to: in_progress, by: holder, when: [peer_question]}
+  - {action: answer_peer,       from: any,                    by: any, when: [open_peer_question]}
+  - {action: peer_timeout,      from: any,       to: waiting, by: human_or_daemon, when: [open_peer_question], types: [epic, task, bug, wish, spike, review, feature, resource]}
+  - {action: answer,            from: [waiting], to: in_progress, by: human}
+  # the question belongs to the item, not the holder — a non-waiting item
+  # with an open question is answered without a status move
+  - {action: answer,            from: {not: [waiting, done, dropped]}, by: human, when: [open_question]}
+  - {action: record_decision,   from: non_terminal,           by: human}
+  - {action: change_answer,     from: non_terminal,           by: human}
+  - {action: process_decision,  from: any,                    by: human}
+  - {action: submit,            from: [in_progress], to: in_review, by: holder}
+  # an ok verdict leaves the item in review; issues sends it back —
+  # in_progress to a live holder, ready when the holder can't act or
+  # outgrew the tier, hold when the attempts ran out
+  - {action: review,            from: [in_review], to: [in_review], by: peer_reviewer, when: [verdict_ok]}
+  - {action: review,            from: [in_review], to: [in_progress, ready, hold, in_review], by: reviewer_or_human, when: [verdict_issues]}
+  - {action: withdraw,          from: [in_review], to: in_progress, by: holder}
+  - {action: handoff,           from: [in_progress], to: [ready, hold], by: holder_agent}
+  - {action: vet,               from: [draft],                by: agent, when: [tiered_draft], types: [epic, task, bug, wish, spike, review, feature, resource]}
+  - {action: set_tier,          from: non_terminal,           by: human}
+  - {action: accept,            from: [in_review], to: done,  by: human_or_daemon, ui:
+      {types: {not: [discussion]}, label: {en: "accept — merge the claim's worktrees, the item becomes done", ar: "اقبل — تُدمج أشجار عمل الحجز، ويصبح العنصر منجزًا"}, icon: checkcircle, group: review, variant: success,
+       confirm: {title: "accept {id}?", message: "the claim's worktrees merge into the task repo(s) and the item becomes done — the merges cannot be undone from here.", ok: "accept"}}}
+  # two hinted controls on one row: reject keeps the claim, reject & release frees it
+  - {action: reject,            from: [in_review], to: [in_progress, ready], by: human, ui:
+      [{types: {not: [discussion]}, label: {en: "reject — send the submission back with a reason", ar: "ارفض — أعد التسليم مع سبب"}, icon: xcircle, group: review, variant: outline-danger, prompt: "reject reason"},
+       {types: {not: [discussion]}, label: {en: "reject & release — send it back AND free the claim → ready for another agent (the branch is kept)", ar: "ارفض وحرر — أعده وحرر الحجز ← جاهز لوكيل آخر (يبقى الفرع)"}, icon: unlock, group: review, variant: outline-danger, prompt: "reject reason", body: {release: true}}]}
+  - {action: reject,            from: [ready],   to: draft,   by: human, types: [epic, task, bug, wish, spike, review, feature, resource]}
+  - {action: merge_conflict,    from: [in_review], to: in_progress, by: human_or_daemon}
+  - {action: flag_drop,         from: non_terminal,           by: agent}
+  - {action: unflag_drop,       from: any,                    by: human, when: [drop_flagged]}
+  - {action: drop,              from: non_terminal, to: dropped, by: human, types: [epic, task, bug, wish, spike, review, idea, feature, discussion, resource, schedule], ui:
+      {label: {en: "drop — abandon it with a reason", ar: "أسقط — تخلَّ عنه مع سبب"}, icon: x, group: danger, variant: outline-danger, prompt: "drop reason"}}
+  - {action: complete,          from: {not: [done]}, to: done, by: human, types: [epic, task, bug, wish, spike, review, idea, feature, discussion, resource, schedule], ui:
+      [{types: {not: [discussion]}, label: {en: "mark done — complete it now, optional note", ar: "علّم كمنجز — أكمله الآن، مع ملاحظة اختيارية"}, icon: checksquare, group: life, variant: outline-success, prompt: {title: "mark done", label: "note (optional)", field: "note"}},
+       {types: [discussion], label: {en: "mark done — the discussion is settled, optional note", ar: "علّم كمنجز — انتهى النقاش، مع ملاحظة اختيارية"}, icon: checksquare, group: life, variant: outline-success, prompt: {title: "mark done", label: "note (optional)", field: "note"}}]}
+  # a ui hint's `statuses`/`claimed` scope is display only — the call's rules
+  # stay in from/by/when (holding a review parks it, no button draws it)
+  - {action: hold,              from: [draft, ready, in_review], to: hold, by: human, types: [epic, task, bug, wish, spike, review, feature, resource, schedule], ui:
+      {types: {not: [discussion]}, statuses: [draft, ready], label: {en: "hold — park it with an optional reason", ar: "علّق — أوقفه مؤقتًا مع سبب اختياري"}, icon: pause, group: triage, variant: outline-secondary, prompt: "hold reason (optional)"}}
+  # TE-0458: a delayed hold releases itself once ready_at passes. A plain
+  # human hold carries no ready_at, so its due flag never arms.
+  - {action: unhold,            from: [hold],    to: ready,   by: daemon, when: [due], auto: true}
+  - {action: unhold,            from: [hold],    to: ready,   by: human, ui:
+      {types: {not: [discussion]}, label: {en: "resume — take it off hold", ar: "استأنف — أخرجه من التعليق"}, icon: play, group: triage, variant: primary}}
+  # the done status draws the "reopen" lever — a separate label and icon
+  - {action: to_draft,          from: [ready, hold, done], to: draft, by: human, types: [epic, task, bug, wish, spike, review, feature, resource], ui:
+      [{types: {not: [discussion]}, statuses: [ready, hold], label: {en: "to draft — pull it back for edits", ar: "إلى مسودة — أعده للتحرير"}, icon: pencil, group: triage, variant: outline-secondary, prompt: "why back to draft? (optional)"},
+       {types: {not: [discussion]}, statuses: [done], label: {en: "reopen — back to draft", ar: "أعد الفتح — عودة إلى مسودة"}, icon: undo, group: triage, variant: outline-secondary, prompt: "reopen — why back to draft? (optional)"}]}
+  - {action: archive,           from: any,                    by: human_or_daemon, when: [unclaimed, not_archived], ui:
+      {archived: false, refused: true, label: {en: "archive — file away out of the lists", ar: "أرشف — أخرجه من القوائم"}, icon: archive, group: file, variant: outline-secondary, prompt: "archive note (optional)"}}
+  - {action: unarchive,         from: any,                    by: human, when: [archived], ui:
+      {archived: true, label: {en: "unarchive — back to the lists", ar: "ألغِ الأرشفة — عودة إلى القوائم"}, icon: undo, group: file, variant: primary}}
+  - {action: star,              from: any,                    by: human, when: [not_same_star_color]}
+  - {action: unstar,            from: any,                    by: human, when: [starred]}
+  - {action: dispatch_block,    from: non_terminal,           by: agent_holder_or_human_daemon}
+  - {action: dispatch_unblock,  from: any,                    by: human_or_daemon, when: [dispatch_blocked]}
+  # TE-0277: an in_review item takes a push only while unreviewed — the
+  # narrower row sits first so it governs; the flag feeds a review pick.
+  # TE-0278: ui statuses/claimed scope the levers — a claimed ready item or
+  # a pushed draft admits the call but draws no button.
+  - {action: dispatch_push,     from: [in_review],            by: human_or_daemon, when: [unreviewed], ui:
+      {types: {not: [discussion]}, name: dispatch_review, label: {en: "dispatch review — queue it for a one-shot review pick; the spawned review session clears the flag", ar: "أرسل للمراجعة — ضعه في طابور مراجعة واحدة؛ تمسح جلسة المراجعة العلامة"}, icon: robot, group: dispatch, variant: outline-secondary}}
+  - {action: dispatch_push,     from: non_terminal,           by: human_or_daemon, ui:
+      {types: {not: [discussion]}, statuses: [ready], claimed: false, label: {en: "push to dispatch — queue it for the dispatcher; a work pick admits it past the filter, a claim clears the flag", ar: "ادفع للتشغيل — ضعه في طابور الموزع؛ يلتقطه اختيار عمل، وتمسح المطالبة العلامة"}, icon: robot, group: dispatch, variant: outline-secondary}}
+  - {action: dispatch_unpush,   from: any,                    by: human_or_daemon, when: [dispatch_pushed], ui:
+      {types: {not: [discussion]}, label: {en: "queued for dispatch — press to unpush", ar: "في طابور التشغيل — اضغط للإزالة من الطابور"}, icon: robot, group: dispatch, variant: success}}
+  - {action: dispatch_reset,    from: non_terminal,           by: human_or_daemon}
+  - {action: plan_auto_done,    from: non_terminal, to: done, by: daemon, types: [epic]}
+  - {action: source_auto_done,  from: non_terminal, to: done, by: daemon, types: [idea, discussion]}
+  # capture records the save on a source that landed ready at creation;
+  # the startup migration moves stored drafts through the same row
+  - {action: source_ready,      from: [draft, ready], to: ready,   by: any, types: [idea, discussion]}
+  # a source's lifecycle has no draft — undrop and the reopen path land on
+  # its initial (ready); the row sits first so it governs for sources
+  - {action: undrop,            from: [dropped, done], to: ready,   by: human, types: [idea, discussion], ui:
+      [{statuses: [dropped], label: {en: "undrop — bring it back", ar: "ألغِ الإسقاط — أعده"}, icon: undo, group: restore, variant: outline-primary},
+       {statuses: [done], label: {en: "reopen — bring it back", ar: "أعد الفتح — أعده"}, icon: undo, group: restore, variant: outline-secondary}]}
+  - {action: undrop,            from: [dropped], to: draft,   by: human, types: [epic, task, bug, wish, spike, review, feature, resource], ui:
+      {label: {en: "undrop — bring it back", ar: "ألغِ الإسقاط — أعده"}, icon: undo, group: restore, variant: outline-primary}}
+  - {action: drop_orphan_claim, from: terminal,               by: daemon, when: [claimed]}
+
+# The item frontmatter (item.ts ItemMeta). Unknown keys are preserved
+# (fields_passthrough) — never rejected, never lost on rewrite.
+fields:
+  id:               {label: {en: "id", ar: "المعرف"}, kind: string}
+  type:             {label: {en: "type", ar: "النوع"}, kind: enum, values_ref: types}
+  title:            {label: {en: "title", ar: "العنوان"}, kind: string}
+  status:           {label: {en: "status", ar: "الحالة"}, kind: enum, values_ref: statuses, default: draft}
+  project:          {label: {en: "project", ar: "المشروع"}, kind: string, optional: true}
+  domains:          {label: {en: "domains", ar: "المجالات"}, kind: array, items: string, default: []}
+  targets:          {label: {en: "targets", ar: "الأهداف"}, kind: array, items: ref, default: []}
+  depends_on:       {label: {en: "depends on", ar: "يعتمد على"}, kind: array, items: ref, default: []}
+  parent:           {label: {en: "parent", ar: "الأب"}, kind: ref, optional: true}
+  feature:          {kind: ref, optional: true}
+  relates:          {label: {en: "relates", ar: "يرتبط بـ"}, kind: array, items: ref, default: []}
+  found_by:         {kind: array, items: ref, optional: true}
+  # TE-0406: the source documents an idea replaces — the named idea
+  # derives the 'superseded' mark (all-dropped referrers mark it too)
+  supersedes:       {kind: array, items: ref, optional: true}
+  priority:         {label: {en: "priority", ar: "الأولوية"}, kind: int, min: 1, max: 5, default: 2}
+  version:          {label: {en: "version", ar: "الإصدار"}, kind: int, min: 1, default: 1}
+  created:          {label: {en: "created", ar: "تاريخ الإنشاء"}, kind: date, optional: true}
+  updated:          {label: {en: "updated", ar: "تاريخ التحديث"}, kind: date, optional: true}
+  legacy_id:        {kind: string, optional: true}
+  imported_from:    {kind: string, optional: true}
+  source:           {kind: string, optional: true}
+  simple_source:    {kind: string, optional: true}
+  question:         {label: {en: "question", ar: "السؤال"}, kind: object, optional: true}
+  peer_answer:      {kind: object, optional: true}
+  ai_review:        {kind: object, optional: true}
+  findings:         {kind: array, items: object, optional: true}
+  unblocks_on:      {kind: enum, values: [review, done], optional: true}
+  archived:         {kind: boolean, optional: true}
+  archived_at:      {kind: string, optional: true}
+  finished_at:      {kind: string, optional: true}
+  tier:             {label: {en: "tier", ar: "المستوى"}, kind: enum, values: [light, standard, heavy], optional: true}
+  attempts:         {kind: int, min: 0, optional: true}
+  dispatch_blocked: {kind: object, optional: true}
+  dispatch_push:    {kind: object, optional: true}
+  submitted_model:  {kind: string, optional: true}
+  authored_tier:    {kind: enum, values: [light, standard, heavy], optional: true}
+  vetted_by:        {kind: string, optional: true}
+  drop_request:     {kind: object, optional: true}
+  star_color:       {kind: enum, values: [yellow, red, green, blue], optional: true}
+  # the pre-star_color marker — read-only compat: star/unstar delete it
+  starred:          {kind: boolean, optional: true}
+  auto_accept_off:  {kind: boolean, optional: true}
+  unverified_reason: {kind: string, optional: true}
+  starred_at:       {kind: string, optional: true}
+  uses:             {kind: array, items: ref, optional: true}
+  capacity:         {kind: int, min: 1, optional: true}
+  # TE-0329 (App layer): the item's `**Touches:**` entries as stored
+  # strings — the touches relation resolves each entry's repo prefix
+  # against the App type's keys (K-b). The index lifts them off the
+  # `**Touches:**` body line when frontmatter does not carry the field
+  # (TE-0396)
+  touches:          {kind: array, items: string, optional: true}
+  # TE-0396 (K-f): the waives relation's exemption edges — edge objects
+  # `{to, reason, approved_by}` or bare refs; the human writes them on a
+  # plan to keep a projected rule off its parts
+  waivers:          {kind: array, items: ref, optional: true}
+  # TE-0397 (K-f): the governed_by relation's pinned guideline edges —
+  # edge objects `{to, version}` the kernel writes at claim; the pin is
+  # the version in force while the item is worked
+  governed_by:      {kind: array, items: ref, optional: true}
+  # App-context vocabulary (K-c): `show` entries on the touches relation
+  # name these — each renders the resolved App node's stored value; items
+  # never store them
+  repo:             {kind: string, optional: true, repo_dir: true}
+  build:            {kind: string, optional: true}
+fields_passthrough: true
+
+# TE-0419 pack-owned node fields — TE-0431: the general rule's own words.
+# A rule file's `state` (not `status`) is its standing — proposed until
+# the human activates it, superseded when retired. `applies` names the
+# IDEs the rule writes to ('all' or ids like claude/devin/windsurf).
+node_fields:
+  state:   {kind: enum, values: [proposed, active, superseded], optional: true}
+  applies: {kind: array, items: string, optional: true}
+  # TE-0458: a one-shot delay. The field stays stored after the daemon
+  # fires, so a later plain re-hold with a past date is due at once.
+  ready_at: {kind: date, optional: true, drives: {flags: {due: "0d"}}}
+  # TE-0460: the schedule node's own words. `next_fire` is the seed date —
+  # its drives arm `fire` at the date and `recur` reads the cadence off the
+  # node itself (`cadence` holds the duration text, e.g. 24h or 7d), so one
+  # type serves nightly and weekly schedules alike. `template` is the item
+  # the daemon spawns; `last_spawn_at` is the exactly-once witness — the
+  # daemon writes the Clock time of each spawn there.
+  next_fire:     {kind: date, optional: true, drives: {flags: {fire: "0d"}, recur: {field: cadence}}}
+  cadence:       {kind: string, optional: true}
+  template:      {kind: object, optional: true}
+  last_spawn_at: {kind: date, optional: true}
+  # TE-0459: a reminder the human pins on any node. The date drives the
+  # attention flag only; te dismiss clears it and te snooze moves the date.
+  remind_at:   {kind: date, optional: true, drives: {flags: {remind_due: {offset: 0d, attention: true}}}}
+  remind_note: {kind: string, optional: true}
+
+
+# SE-0073 record streams — the append-only facts a node carries. The
+# event log is one stream per machine merged by its timestamp; the rest
+# live on the item file and beside it. TE-0387 (K4, SC-21): each stream
+# declares its storage — `section` names the item body's `## ` heading,
+# `file` names the path template the records live at — and `fields` names
+# the stream's declared extras on the kernel Record contract.
+records:
+  - {id: event,    correctable: false, storage: {kind: file, path: "events/{machine}/{month}.jsonl"}, fields: [action, from, to, note], note: "transition facts — ts, machine, actor, action, from, to"}
+  - {id: log,      storage: {kind: section, section: Log}, note: "note lines on the item body"}
+  - {id: review,   storage: {kind: section, section: Review}, fields: [verdict, findings], note: "peer verdicts and findings in ## Review"}
+  - {id: handoff,  storage: {kind: section, section: Handoff}, fields: [problem, tried, state, next], note: "a holder's stuck report in ## Handoff"}
+  - {id: evidence, storage: {kind: section, section: Evidence}, fields: [check, passed, commits], note: "the submission's proof lines in ## Evidence"}
+  - {id: verify,   correctable: false, storage: {kind: file, path: "verify/{node}.yaml"}, fields: [check, passed, commit], note: "te verify results — verify/<ID>.yaml"}
+  - {id: decision, storage: {kind: file, path: "decisions/{id}.md"}, fields: [title, question, processed, conflicts_with], note: "the human's answers — decisions/*.md"}
+  - {id: lesson,   storage: {kind: file, path: "lessons/{domain}.md"}, fields: [domain, source], note: "shared per-domain lessons — lessons/<domain>.md"}
+  - {id: thought,  storage: {kind: section, section: Thoughts}, fields: [verdict, option, reason], note: "the options an agent weighed on the item — rejected ones keep their reason"}
+  # TE-0285 (T1): a message the human sends an item's holder — M-NN, the
+  # holder session at send time, text, priority, sender, and the queued →
+  # delivered → acked states with the ack reply. Per-machine stream
+  # messages/<machine>.jsonl beside the event log; each machine writes its own.
+  - {id: message,  correctable: false, storage: {kind: file, path: "messages/{machine}.jsonl"}, fields: [item, session, priority, state], note: "human → holder mail — messages/<machine>.jsonl, state queued|delivered|acked"}
+  # TE-0305 (K1, SC-13): the streams that stay on the machine that made them —
+  # the synced verify record keeps the result summary, its full log is local.
+  - {id: verify_log, local: true, correctable: false, storage: {kind: file, path: "verify-logs/{node}.log"}, note: "full check output — ~/.teamengage/verify-logs/<ID>.log; the synced verify record keeps the summary"}
+  - {id: transcript, local: true, correctable: false, storage: {kind: file, path: "transcripts/{ws}/{id}.jsonl.gz"}, note: "raw saved-chat exports — ~/.teamengage/transcripts/<ws>/<id>.jsonl.gz, machine-local"}
+
+# Observed values (TE-0311 / K3, SE-0073) — things the daemon saw at a
+# time: a check result, a heartbeat. Each entry names the value and its
+# max_age — how long the observation stays fresh; freshness itself
+# (fresh|stale|unknown) derives from the Clock at read time, never
+# stored. `local` marks it machine-local (SC-13): it lives under
+# ~/.teamengage/observed/<ws>/, never the plans repo — a synced record id
+# takes no local mark.
+observed:
+  # the stored te verify result (GL-0358) — fresh only while it names the
+  # repo HEAD and sits inside max_age; submit refuses a stale or unknown one
+  verify: {max_age: "24h", note: "te verify check results — verify/<ID>.yaml (synced record)"}
+  # the claim holder's heartbeat — the session last_seen. Local: a remote
+  # machine's copy says nothing about liveness here. session_idle_after
+  # tunes the effective bound; this is the declared default.
+  holder_liveness: {max_age: "2h", local: true, note: "claim holder heartbeat — session last_seen (daemon memory)"}
+
+# The glossary (TE-0367): the tool words the UI and `te` show, each with
+# one STE sentence. Pack data — no word list lives in daemon or web code;
+# GET /api/glossary serves the block of the loaded packs, the glossary
+# page and `te glossary` read it, and src/core/pack/glossary.test.ts
+# fails when a status, type, tier, verdict, human action or page name has
+# no entry. `see_also` names another entry of this pack.
+glossary:
+  # statuses
+  - {word: draft,        text: "A draft waits for the human to approve it before agents can work on it.", see_also: approve_plan}
+  - {word: ready,        text: "A ready item is approved and waits for an agent to claim it.", see_also: claim}
+  - {word: hold,         text: "Hold parks the item — status or action — so no agent can claim it until resumed.", see_also: unhold}
+  - {word: in_progress,  text: "An agent holds the item and is working on it now.", see_also: claim}
+  - {word: waiting,      text: "The item waits for an answer — usually a question for the human.", see_also: answer}
+  - {word: in_review,    text: "The agent submitted its work and it waits for a review or acceptance.", see_also: submit}
+  - {word: done,         text: "The work is finished and accepted — the item is closed.", see_also: accept}
+  - {word: dropped,      text: "The item was abandoned on purpose — it is closed, not deleted.", see_also: drop}
+  # node types
+  - {word: epic,         text: "An epic is a plan that groups smaller tasks toward one goal.", see_also: task}
+  - {word: task,         text: "A task is one piece of work an agent can claim and finish."}
+  - {word: bug,          text: "A bug is a defect to fix — a task tagged #bug counts as a problem too."}
+  - {word: wish,         text: "A wish is a wanted feature or improvement, worked like a task."}
+  - {word: spike,        text: "A spike is a time-boxed investigation that answers a question, not a deliverable."}
+  - {word: review,       text: "Review is both an item type for review work and the action that records a verdict.", see_also: verdict}
+  - {word: idea,         text: "An idea is a source document — never claimed; plans are made from it.", see_also: discussion}
+  - {word: feature,      text: "A feature groups the plans and tasks that deliver one capability.", see_also: epic}
+  - {word: discussion,   text: "A discussion is a saved chat kept as a source for later planning.", see_also: idea}
+  - {word: resource,     text: "A resource is shared capacity — using it in work consumes a slot.", see_also: claim}
+  - {word: rule,         text: "A rule is a general instruction for agents — the IDE global rule files are generated from the active ones."}
+  - {word: schedule,     text: "A schedule spawns a fresh item each time its cadence fires — hold pauses it.", see_also: hold}
+  # model tiers
+  - {word: tier,         text: "A tier is the minimum agent level an item needs — light, standard or heavy.", see_also: light}
+  - {word: light,        text: "The light tier is the lowest agent level — for simple work.", see_also: tier}
+  - {word: standard,     text: "The standard tier is the middle agent level.", see_also: tier}
+  - {word: heavy,        text: "The heavy tier is the highest agent level — for hard or risky work.", see_also: tier}
+  # review verdicts
+  - {word: ok,           text: "The verdict ok means the reviewer found no problems — the work can be accepted.", see_also: verdict}
+  - {word: issues,       text: "The verdict issues means the reviewer found problems — the work goes back.", see_also: verdict}
+  # human actions — the transitions whose gate admits the human
+  - {word: accept,          text: "Accept merges the submitted work and marks the item done.", see_also: in_review}
+  - {word: answer,          text: "The human's answer to a waiting question sends the item back to work.", see_also: waiting}
+  - {word: answer_peer,     text: "A peer answer replies to another agent's question — the human is not needed.", see_also: peer}
+  - {word: approve_plan,    text: "Approve moves a draft to ready so agents can claim it.", see_also: draft}
+  - {word: archive,         text: "Archive hides a finished item from the lists — its status stays.", see_also: done}
+  - {word: change_answer,   text: "The human can change an answer already given on an item.", see_also: answer}
+  - {word: claim,           text: "A claim gives one agent exclusive work on the item for now.", see_also: in_progress}
+  - {word: complete,        text: "Complete marks the item done now, with an optional note — no review.", see_also: done}
+  - {word: dispatch_block,  text: "Dispatch block keeps the item out of the agent launcher.", see_also: dispatch}
+  - {word: dispatch_unblock, text: "Dispatch unblock lets the launcher pick the item again.", see_also: dispatch_block}
+  - {word: dispatch_push,   text: "Dispatch push queues the item for the launcher — a work or review pick.", see_also: dispatch}
+  - {word: dispatch_unpush, text: "Dispatch unpush removes the item from the dispatch queue.", see_also: dispatch_push}
+  - {word: dispatch_reset,  text: "Dispatch reset clears the item's tried and failure memory for the launcher.", see_also: dispatch}
+  - {word: drop,            text: "Drop abandons the item with a reason — it is closed, not deleted.", see_also: dropped}
+  - {word: merge_conflict,  text: "A merge conflict means the submitted work could not merge and needs a fix.", see_also: accept}
+  - {word: peer_timeout,    text: "A peer question left unanswered becomes the human's question.", see_also: answer_peer}
+  - {word: process_decision, text: "Processing a decision marks it handled and removes it from the inbox.", see_also: record_decision}
+  - {word: propose,         text: "Propose creates a new item — usually an agent planning its next task.", see_also: draft}
+  - {word: record_decision, text: "A recorded decision keeps the human's choice on the item without a status change.", see_also: answer}
+  - {word: reject,          text: "Reject sends a submission back with a reason — the claim may stay or be freed.", see_also: in_review}
+  - {word: set_tier,        text: "The human sets the minimum agent tier an item needs, or resets it.", see_also: tier}
+  - {word: source_ready,    text: "Source ready is the internal move that lands a new idea or discussion on ready.", see_also: idea}
+  - {word: star,            text: "Star bookmarks an item with a colour so it is easy to find."}
+  - {word: to_draft,        text: "To draft pulls a ready, held or done item back for edits.", see_also: draft}
+  - {word: unflag_drop,     text: "Unflag clears an agent's request to drop the item — the item stays.", see_also: drop}
+  - {word: unhold,          text: "Resume takes a held item off hold and makes it ready again.", see_also: hold}
+  - {word: undrop,          text: "Undrop brings a dropped item back to work.", see_also: dropped}
+  - {word: unarchive,       text: "Unarchive brings an archived item back to the lists.", see_also: archive}
+  - {word: unstar,          text: "Unstar removes the bookmark colour from an item.", see_also: star}
+  # other tool words the UI and agents use
+  - {word: brief,       text: "A brief is the full context an agent gets when it claims an item.", see_also: claim}
+  - {word: dispatch,    text: "Dispatch is the daemon's launcher that starts agent sessions on ready items.", see_also: dispatch_push}
+  - {word: domain,      text: "A domain is a topic tag like #ui or #bug that groups related items.", see_also: task}
+  - {word: finding,     text: "A finding is a reviewer's noted problem on a submission.", see_also: review}
+  - {word: handoff,     text: "A handoff is a stuck agent's report — problem, tried steps and next step for a fresh session.", see_also: claim}
+  - {word: peer,        text: "A peer is another agent session that reviews or answers for this one.", see_also: review}
+  - {word: simple,      text: "The simple text is the plain-English version of an item for the human."}
+  - {word: status,      text: "A status is where an item sits in its lifecycle — from draft to done.", see_also: turn}
+  - {word: submit,      text: "Submit hands finished work to review — the item moves to in_review.", see_also: in_review}
+  - {word: touches,     text: "Touches lists the repos and paths a task may change — its allowed scope.", see_also: task}
+  - {word: turn,        text: "The turn says whose move it is — the human's or an agent's.", see_also: status}
+  - {word: verdict,     text: "A verdict is a reviewer's decision on a submission — ok or issues.", see_also: review}
+  - {word: vet,         text: "Vet is a stronger session's check of a draft written by a light-tier agent.", see_also: draft}
+  - {word: worktree,    text: "A worktree is the item's own checkout where its agent commits changes.", see_also: claim}
+  # page names — the hash routes of web/app.js
+  - {word: inbox,       text: "The inbox lists everything that waits for the human's action."}
+  - {word: board,       text: "The board shows work items in lanes by status.", see_also: status}
+  - {word: team,        text: "The team page shows live agent sessions and the dispatch desk.", see_also: dispatch}
+  - {word: plans,       text: "The plans page lists epics — the plans that group tasks.", see_also: epic}
+  - {word: ideas,       text: "The ideas page lists source documents and their planning progress.", see_also: idea}
+  - {word: discussions, text: "The discussions page lists saved chats kept as sources.", see_also: discussion}
+  - {word: graph,       text: "The graph draws the dependency links between items."}
+  - {word: diagrams,    text: "The diagrams page renders diagrams embedded in item bodies."}
+  - {word: activity,    text: "The activity page is the live feed of events on the workspace."}
+  - {word: metrics,     text: "The metrics page shows scorecards derived from the event log."}
+  - {word: sync,        text: "The sync page shows what plans and code are ahead or behind."}
+  - {word: ops,         text: "The ops pages run and watch playbook jobs on machines."}
+  - {word: domains,     text: "The domains page manages the topic tags items carry.", see_also: domain}
+  - {word: artifacts,   text: "The artifacts page lists files attached to items."}
+  - {word: glossary,    text: "The glossary page explains each tool word that the UI shows."}
+  - {word: advice,      text: "The advice page lists the agent's recommendations — apply a group with one click."}
+
+# TE-0394 / K6 (gap 2): the action bar's clusters in bar order — every
+# transition's ui.group names one; the list owns the ordering the web
+# used to hard-code.
+ui:
+  action_groups: [triage, dispatch, review, claim, life, danger, restore, file]
+
+# TE-0393 / K6 (gap 3): the importer's vocabulary — the maps
+# src/import/import.ts used to hard-code. A filename's CAPS prefix names
+# the item type the file becomes; a folder word (matched lowercase, the
+# deepest path segment wins) names the status it lands on.
+import:
+  prefix_type: {TASK: task, PLAN: epic, PHASE: epic, MEGAPLAN: epic, REVIEW: review, BUG: bug, WISH: wish, SPIKE: spike, IDEA: idea, DISC: discussion}
+  status_word: {done: done, partially-done: in_progress, in-progress: in_progress, in_progress: in_progress, todo: ready, ready: ready, hold: hold, on-hold: hold, on_hold: hold, draft: draft, backlog: draft, review: in_review, in-review: in_review, dropped: dropped, archive: dropped}
+  default_type: task
+  default_status: draft

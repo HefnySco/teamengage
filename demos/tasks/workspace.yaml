@@ -5,6 +5,11 @@ mode: standard
 sync: manual
 autonomy: strict
 touch_overlap: hold
+meta:
+  title: {en: "Tasks demo", ar: "عرض المهام"}
+  description:
+    en: "Three light coding tasks show claim, one planned question, review and accept."
+    ar: "تعرض ثلاث مهام برمجية خفيفة الحجز وسؤالًا واحدًا مخططًا والمراجعة والقبول."
 resources:
   code:
     kind: git
@@ -13,10 +18,10 @@ resources:
     worktree: true
 domains:
   demo:
-    description: The tasks demo flow.
+    description: The tasks demo flow. — تدفق عرض المهام.
     color: primary
   node:
-    description: Plain Node.js code.
+    description: Plain Node.js code. — شيفرة Node.js بسيطة.
     color: info
 dispatch:
   enabled: false
