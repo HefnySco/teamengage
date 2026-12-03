@@ -1,7 +1,9 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
-import { runningDaemon } from "../daemon/server/server.js";
+import { homedir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
+import { promisify } from "node:util";
+import { runningDaemon as probeRunningDaemon } from "../daemon/server/server.js";
 
 /**
  * Daemon client for the CLI: auto-starts `teamengaged` when needed (same
@@ -11,20 +13,81 @@ import { runningDaemon } from "../daemon/server/server.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const daemonEntry = join(here, "..", "daemon", "main.js");
+const execFileAsync = promisify(execFile);
+
+/** the unit name main.ts's daemonEnv rule gives this deployment */
+function daemonUnitName(home?: string): string {
+  const base = basename(home ?? homedir());
+  return (process.env.TE_ENV ?? (base.endsWith("-test") ? "test" : "live")) === "test"
+    ? "teamengaged-test"
+    : "teamengaged";
+}
+
+/**
+ * The installed unit only serves its own deployment home. A custom
+ * TEAMENGAGE_HOME must keep the direct spawn — starting teamengaged.service
+ * for it would silently serve the default home instead.
+ */
+function systemdUnitForHome(home?: string): string | null {
+  const unit = daemonUnitName(home);
+  if (unit === "teamengaged") {
+    return home === undefined || resolve(home) === resolve(homedir()) ? unit : null;
+  }
+  const testHome = join(homedir(), ".teamengage-test");
+  return home !== undefined && resolve(home) === resolve(testHome) ? unit : null;
+}
+
+/** seams over systemd and the direct spawn so tests can pin the choice */
+export const ensureDaemonDeps = {
+  runningDaemon: probeRunningDaemon,
+  sleep: (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms)),
+  unitInstalled: async (unit: string): Promise<boolean> => {
+    try {
+      const { stdout } = await execFileAsync("systemctl", [
+        "--user",
+        "show",
+        "-p",
+        "LoadState",
+        "--value",
+        unit,
+      ]);
+      return stdout.trim() === "loaded";
+    } catch {
+      return false;
+    }
+  },
+  startUnit: async (unit: string): Promise<void> => {
+    await execFileAsync("systemctl", ["--user", "start", unit]);
+  },
+  spawnDaemon: (): void => {
+    const child = spawn(process.execPath, [daemonEntry], {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    child.unref();
+  },
+};
 
 export async function ensureDaemon(home?: string): Promise<{ port: number; token: string }> {
   for (let i = 0; i < 60; i++) {
-    const info = await runningDaemon(home);
+    const info = await ensureDaemonDeps.runningDaemon(home);
     if (info) return info;
     if (i === 0) {
-      const child = spawn(process.execPath, [daemonEntry], {
-        detached: true,
-        stdio: "ignore",
-        windowsHide: true,
-      });
-      child.unref();
+      const unit = systemdUnitForHome(home);
+      if (unit && (await ensureDaemonDeps.unitInstalled(unit))) {
+        try {
+          await ensureDaemonDeps.startUnit(unit);
+        } catch (e) {
+          throw new Error(
+            `daemon did not start: systemctl --user start ${unit} failed: ${(e as Error).message}`,
+          );
+        }
+      } else {
+        ensureDaemonDeps.spawnDaemon();
+      }
     }
-    await new Promise((r) => setTimeout(r, 500));
+    await ensureDaemonDeps.sleep(500);
   }
   throw new Error("daemon did not start");
 }

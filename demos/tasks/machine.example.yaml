@@ -1,0 +1,11 @@
+# Machine settings for the isolated tasks demo instance.
+# `te demo tasks` copies this file as the demo instance's first machine.yaml.
+# Edit the copy under ~/.teamengage/demo-homes/tasks/.teamengage/ when the demo needs other models.
+name: demo-machine
+run:
+  # Fast coder model.
+  coder: devin -p --model swe-2-flash-medium --permission-mode accept-edits --
+  # A different fast reviewer model.
+  reviewer: claude -p "$TE_PROMPT" --model haiku --permission-mode acceptEdits --allowedTools Bash Read Edit Write Glob Grep
+  concurrency: 3
+  fix_rounds: 1

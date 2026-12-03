@@ -37,6 +37,7 @@ import { metricsCmd } from "./commands/metrics.js";
 import { visionCmd } from "./commands/vision.js";
 import { dispatchCmd } from "./commands/dispatch.js";
 import { scheduleCmd } from "./commands/schedule.js";
+import { demoCmd } from "./commands/demo.js";
 
 // the schedule command word is the pack type's spelling — pack data,
 // so it rides an object key like every other pack-flavoured wire word
@@ -147,6 +148,7 @@ set up
   te devin-scope --install        Write() grants so spawned devin agents can write the repos
   ~/.teamengage/machine.yaml      which agents te run starts (te run --help)
   te restart             restart the daemon (systemd unit, or kill + respawn); rebuilds a stale web/dist, --build forces it
+  te demo --list         list the demos; te demo <name> [--reset] starts one in a throwaway workspace
 
 te help all — every command (hold, drop, archive, deps, tier, rollback, …)
 `;
@@ -160,6 +162,7 @@ const USAGE_ALL = `te — every command
   sync [--leave] [--dry-run] [-m msg] [--status]   plans + code to/from your other machines
   ops list|targets|jobs|start|exec|status|approve|abort|resume|probe [--ws w] [--json]
                    playbook jobs — exec runs the steps, posts results (exit 0/1/2/3)
+  demo --list | demo <name> [--reset]   start a demo in a throwaway workspace under ~/.teamengage/demos
   apps matrix <app> | apps diff <app> <machine-a> <machine-b> [--ws w] [--json]
                    install facts for one app on every machine, or the differing facts on two
   ideas [--state draft|ready|done|dropped] [--json]  table: id, title, state, done, total
@@ -343,6 +346,8 @@ async function main(argv: string[]): Promise<number> {
       return syncCmd(rest, home);
     case "ops":
       return opsCmd(rest, home);
+    case "demo":
+      return demoCmd(rest, home);
     case "apps":
       return appsCmd(rest, home);
     case "verify":
