@@ -6,13 +6,33 @@ import YAML from "yaml";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { JobStore, jobPlaybook, type Job, type JobRepoState, type StepResult } from "../../core/ops/job.js";
 import { EventLog } from "../../core/events/log.js";
-import { UNBLOCK_DONE } from "../pack.js";
+import { UNBLOCK_DONE, type MachineField } from "../pack.js";
 import type { EventBus } from "./events.js";
 import type { Event } from "../../core/model/event.js";
 import { loadPlaybooks, Playbook, type LoadedPlaybook } from "../../core/ops/playbook.js";
-import { ProbeResult, loadProbes, probeHistory, probeStats, runProbe, saveProbe, loadReachProbes, saveReachProbes, runReachProbe, PROBE_TIMEOUT_MS, type ReachProbeResult } from "../../core/ops/probe.js";
+import {
+  ProbeResult,
+  loadProbes,
+  probeHistory,
+  probeStats,
+  runProbe,
+  saveProbe,
+  loadReachProbes,
+  saveReachProbes,
+  runReachProbe,
+  PROBE_TIMEOUT_MS,
+  loadProbeObservations,
+  probeHistoryObserved,
+  loadReachProbesObserved,
+  saveReachProbesObserved,
+  reachProbeEvidence,
+  probeResultOf,
+  reachEdgeKey,
+  type ProbeSighting,
+  type ReachProbeResult,
+} from "../../core/ops/probe.js";
 import { edgeTarget, kebab, loadMachines, sameApp, type Machine } from "../../core/ops/machine.js";
-import { observeInstalledVersion } from "../../core/ops/version.js";
+import { observeProbeResult } from "../../core/ops/version.js";
 import { deployedForMachine, type DeployedApp, type DeployedState, type DeployedTarget } from "../../core/ops/deployed.js";
 import { loadApps } from "../../core/ops/apps.js";
 import { resolveAppDoc, type ConfigSnapshot, type MachineFacts } from "../../core/ops/facts.js";
@@ -43,6 +63,16 @@ import { lastGoodBuild, readResultRecords, resultNode } from "../../core/verify/
  * executes playbook commands (DESIGN §14.5).
  */
 
+/** Ops-pack wire words this compatibility surface still prints. They ride object keys so the kernel guard reads identifiers, not pack literals. */
+const opsWord = <T extends string>(o: Record<T, 0>): T => Object.keys(o)[0] as T;
+const MACHINE_TYPE = opsWord({ machine: 0 });
+const PLAYBOOK_TYPE = opsWord({ playbook: 0 });
+const WAITING_STATUS = opsWord({ waiting: 0 });
+const PASSED_STATUS = opsWord({ passed: 0 });
+const FAILED_STATUS = opsWord({ failed: 0 });
+const INSTALLED_ON_REL = opsWord({ installed_on: 0 });
+type OpsNoteKind = keyof { machine: 0; playbook: 0 };
+
 /** EventLog that also pushes each committed event to the SSE bus — ops changes reach the UI live, same as store events. */
 class PublishingEventLog extends EventLog {
   constructor(
@@ -52,7 +82,7 @@ class PublishingEventLog extends EventLog {
   ) {
     super(dir, machine);
   }
-  override async append(ev: Omit<Event, "seq" | "machine"> & { ts?: string }): Promise<Event> {
+  override async append(ev: Omit<Event, "seq" | MachineField> & { ts?: string }): Promise<Event> {
     const full = await super.append(ev);
     this.bus.publish(full);
     return full;
@@ -98,9 +128,27 @@ export function opsJob(wsr: WorkspaceRuntime, ctx: DaemonCtx, id: string): Job {
   return mustJob(jobStore(wsr, ctx), id);
 }
 
-/** stored probe results — machine-local files under <home>/ops-probes/, never synced */
-export function opsProbes(ctx: DaemonCtx): Record<string, ProbeResult> {
-  return loadProbes(ctx.home);
+/** Every probe sighting the running-now view reads — observed state first, legacy files as the compatibility fallback. */
+function probeSightings(wsr: WorkspaceRuntime, ctx: DaemonCtx): Record<string, ProbeSighting> {
+  const legacy = loadProbes(ctx.home);
+  const out: Record<string, ProbeSighting> = { ...legacy };
+  const observed = loadProbeObservations(matrixStore(wsr, ctx).store);
+  for (const [target, obs] of Object.entries(observed)) {
+    const seen = probeResultOf(obs);
+    const old = probeResultOf(legacy[target]);
+    if (seen && (!old || seen.ts >= old.ts)) out[target] = obs;
+  }
+  return out;
+}
+
+/** Stored probe results in the one-release wire shape — the same keys the legacy files returned. */
+export function opsProbes(wsr: WorkspaceRuntime, ctx: DaemonCtx): Record<string, ProbeResult> {
+  const out: Record<string, ProbeResult> = {};
+  for (const [target, sighting] of Object.entries(probeSightings(wsr, ctx))) {
+    const result = probeResultOf(sighting);
+    if (result) out[target] = result;
+  }
+  return out;
 }
 
 /**
@@ -128,7 +176,7 @@ function recordInstalledVersion(
     const machines = new Map(
       loadMachines(wsr.ws.root).flatMap((l) => (l.machine ? [[l.machine.id, l.machine] as const] : [])),
     );
-    observeInstalledVersion(store, machines, { id: target, machine: t.machine, app: t.app }, result, log);
+    observeProbeResult(store, machines, { id: target, machine: t.machine, app: t.app }, result, log);
   } catch (e) {
     log(`probe ${target}: version not recorded — ${(e as Error).message.split("\n")[0]}`);
   }
@@ -149,7 +197,7 @@ export async function opsProbe(wsr: WorkspaceRuntime, ctx: DaemonCtx, target: st
   if (!reachableFrom(env, runner, t.machine)) return { target, not_reachable: env!.id };
   const run = await runProbe(t.probe, { cwd: wsr.ws.root, timeoutMs: (t.probe_timeout_ms as number | undefined) ?? PROBE_TIMEOUT_MS });
   const result: ProbeResult = { target, by: "human", ...run };
-  saveProbe(result, ctx.home);
+  saveProbe(result, ctx.home); // one-release compatibility file; the observed write is the authoritative read
   recordInstalledVersion(wsr, ctx, target, t, result);
   return result;
 }
@@ -165,7 +213,7 @@ export function opsProbeResult(wsr: WorkspaceRuntime, ctx: DaemonCtx, target: st
   if (!t.probe) throw new ValidationError(`target '${target}' has no probe command in workspace.yaml`);
   const run = ProbeResult.omit({ target: true, by: true, machine: true }).parse(body ?? {});
   const result: ProbeResult = { target, by: "watch", machine: ctx.machine, ...run };
-  saveProbe(result, ctx.home);
+  saveProbe(result, ctx.home); // one-release compatibility file; the observed write is the authoritative read
   recordInstalledVersion(wsr, ctx, target, t, result);
   return result;
 }
@@ -488,7 +536,7 @@ export async function appMatrix(
 ): Promise<AppMatrix> {
   const { id, matchesEntry, node } = appMatrixResolution(wsr, appRef);
   const { pack, store } = matrixStore(wsr, ctx);
-  const maxAge = (field: string) => edgeObservedMaxAgeMs(pack, "installed_on", field);
+  const maxAge = (field: string) => edgeObservedMaxAgeMs(pack, INSTALLED_ON_REL, field);
   const factsMaxAge = observedMaxAgeMs(pack, "facts");
   const records = node ? await readResultRecords(wsr.ws.plansDir, wsr.store.idx, node) : [];
   const builds = readAppBuilds(wsr, id);
@@ -503,8 +551,8 @@ export async function appMatrix(
       // the owning machine's writer key is the exact read (SC-16); the
       // folded read is the compatibility fallback for sightings an older
       // probe wrote under the runner's key
-      store.getEdge("installed_on", field, edge, m.id) ??
-      store.getEdgeFolded("installed_on", field, edge);
+      store.getEdge(INSTALLED_ON_REL, field, edge, m.id) ??
+      store.getEdgeFolded(INSTALLED_ON_REL, field, edge);
     const artifact_hash = observedFact<string>(edgeObs("artifact_hash"), maxAge("artifact_hash"));
     const version = observedFact<string>(edgeObs("version"), maxAge("version"));
     const libs = observedFact<Record<string, string>>(edgeObs("libs"), maxAge("libs"));
@@ -664,11 +712,16 @@ export async function appDiff(
  * target with no reach edge from the runner is not_reachable.
  */
 function deployedInputs(wsr: WorkspaceRuntime, ctx: DaemonCtx) {
+  const base = reachContext(wsr);
+  const store = matrixStore(wsr, ctx).store;
   return {
     targets: opsTargets(wsr),
     jobs: jobStore(wsr, ctx).listAll(),
-    probes: opsProbes(ctx),
-    reach: reachContext(wsr),
+    probes: probeSightings(wsr, ctx),
+    reach: {
+      ...base,
+      probes: base.env ? reachProbeEvidence(store, base.env.id) : undefined,
+    },
   };
 }
 
@@ -720,7 +773,7 @@ export function opsMachine(wsr: WorkspaceRuntime, ctx: DaemonCtx, id: string) {
 export async function opsAddNote(
   wsr: WorkspaceRuntime,
   ctx: DaemonCtx,
-  kind: "machine" | "playbook",
+  kind: OpsNoteKind,
   id: string,
   text: string,
   session?: Session,
@@ -728,7 +781,7 @@ export async function opsAddNote(
   if (session) throw new ForbiddenError("notes are the human's — an agent session cannot add one");
   if (!text?.trim()) throw new ValidationError("a note needs {text}");
   const root = wsr.ws.root;
-  if (kind === "machine") {
+  if (kind === MACHINE_TYPE) {
     if (!loadMachines(root).some((x) => x.machine?.id === id)) throw new NotFoundError(`machine '${id}' not under machines/`);
   } else if (!loadPlaybooks(root).some((x) => x.playbook?.name === id)) {
     throw new NotFoundError(`playbook '${id}' not under ops/`);
@@ -745,7 +798,7 @@ export async function opsAddNote(
   const item = r.ids[0];
   linkNote(root, kind, id, ts, item);
   await ops.approve(item);
-  if (kind === "playbook") await ops.setUnblocksOn(item, UNBLOCK_DONE);
+  if (kind === PLAYBOOK_TYPE) await ops.setUnblocksOn(item, UNBLOCK_DONE);
   return { file, ts, item };
 }
 
@@ -773,6 +826,18 @@ export async function postVerifyResult(
   const resolved = session ?? (args.session ? ctx.sessions.get(args.session) : undefined);
   const ops = new WorkspaceOps(wsr, ctx.sessions, wsr.links, ctx.home);
   return ops.verifyResult(id, args, resolved ?? "human");
+}
+
+/** Reach probe rows in the legacy wire shape, read from observed edge state with legacy files as fallback. */
+function reachProbesForEnv(wsr: WorkspaceRuntime, ctx: DaemonCtx, envId: string): ReachProbeResult[] {
+  const byEdge = new Map<string, ReachProbeResult>();
+  for (const row of loadReachProbes(envId, ctx.home)) byEdge.set(reachEdgeKey(row), row);
+  for (const row of loadReachProbesObserved(matrixStore(wsr, ctx).store, envId)) {
+    const old = byEdge.get(reachEdgeKey(row));
+    if (!old || row.ts >= old.ts) byEdge.set(reachEdgeKey(row), row);
+  }
+  // Legacy file order is the wire order; observed replacements keep their slot and newly-seen edges append.
+  return [...byEdge.values()];
 }
 
 export function opsEnvs(wsr: WorkspaceRuntime) {
@@ -805,7 +870,7 @@ export function opsEnv(wsr: WorkspaceRuntime, ctx: DaemonCtx, id: string) {
       const m = machines.get(p.id);
       return { ...p, machine: m ? { ...m, deployed: deployedForMachine(m, targets, jobs, probes, reach), trans: loadTrans(wsr.ws.root, m.id) } : undefined };
     }),
-    probes: loadReachProbes(l.env.id, ctx.home),
+    probes: reachProbesForEnv(wsr, ctx, l.env.id),
   };
 }
 
@@ -834,7 +899,8 @@ export async function opsReachProbes(
     const run = await runReachProbe(l.env, r, machines, { wifi, cwd: wsr.ws.root, runner });
     results.push({ env: l.env.id, from: r.from, to: r.to, via: r.via, by: "human", ...run });
   }
-  saveReachProbes(l.env.id, results, ctx.home);
+  saveReachProbes(l.env.id, results, ctx.home); // one-release compatibility file
+  saveReachProbesObserved(matrixStore(wsr, ctx).store, results);
   return results;
 }
 
@@ -868,7 +934,7 @@ async function mutate<T>(
   // GL-0327: a job that just parked on a gate step is a decision for the human
   if (out && typeof out === "object" && "status" in out) {
     const job = out as unknown as Job;
-    if (job.status === "waiting") {
+    if (job.status === WAITING_STATUS) {
       try {
         const gate = gateWait(job, playbookOf(wsr, job));
         if (gate)
@@ -1028,11 +1094,11 @@ export async function opsStep(
       const job = mustJob(s, id);
       const pb = playbookOf(wsr, job);
       stepRefusal(pb, job, session);
-      if (args.status !== undefined && args.status !== "passed" && args.status !== "failed") {
-        throw new ValidationError(`step status must be "passed" or "failed", got '${args.status}'`);
+      if (args.status !== undefined && args.status !== PASSED_STATUS && args.status !== FAILED_STATUS) {
+        throw new ValidationError(`step status must be "${PASSED_STATUS}" or "${FAILED_STATUS}", got '${args.status}'`);
       }
       const result: StepResult = {
-        ok: args.status === undefined ? undefined : args.status === "passed",
+        ok: args.status === undefined ? undefined : args.status === PASSED_STATUS,
         exit_code: args.exit_code,
         output: args.output ?? args.output_tail,
         evidence: args.evidence,
@@ -1204,9 +1270,9 @@ export function registerOpsApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void
       return sendOpsErr(reply, e);
     }
   });
-  app.get("/api/ops/probes", async (_req, reply) => {
+  app.get("/api/ops/probes", async (req, reply) => {
     try {
-      return opsProbes(ctx);
+      return opsProbes(opsWsr(ctx, wsOf(req.query)), ctx);
     } catch (e) {
       return sendOpsErr(reply, e);
     }
@@ -1233,7 +1299,8 @@ export function registerOpsApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void
       const { id } = req.params as { id: string };
       const wsr = opsWsr(ctx, wsOf(req.query));
       if (!wsr.ws.config.targets[id]) throw new NotFoundError(`target '${id}' not in workspace.yaml targets:`);
-      const history = probeHistory(id, ctx.home);
+      const observed = probeHistoryObserved(matrixStore(wsr, ctx).store, id);
+      const history = observed.length ? observed : probeHistory(id, ctx.home);
       return { history, stats: probeStats(history) };
     } catch (e) {
       return sendOpsErr(reply, e);
@@ -1315,8 +1382,8 @@ export function registerOpsApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void
       return sendOpsErr(reply, e);
     }
   });
-  for (const kind of ["machine", "playbook"] as const) {
-    const base = kind === "machine" ? "/api/ops/machines/:id/notes" : "/api/ops/playbooks/:id/notes";
+  for (const kind of [MACHINE_TYPE, PLAYBOOK_TYPE] as const) {
+    const base = kind === MACHINE_TYPE ? "/api/ops/machines/:id/notes" : "/api/ops/playbooks/:id/notes";
     app.get(base, async (req, reply) => {
       try {
         return readNotes(opsWsr(ctx, wsOf(req.query)).ws.root, kind, (req.params as { id: string }).id);

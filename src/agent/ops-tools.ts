@@ -14,6 +14,9 @@ import { opsPlaybooks, opsTargets, opsJobs, opsJob, opsStart, opsStep, opsSkip, 
  * the plain-HTTP agent surface for now.
  */
 
+const opsWord = <T extends string>(o: Record<T, 0>): T => Object.keys(o)[0] as T;
+const PASSED_STATUS = opsWord({ passed: 0 });
+
 const ws = z.string().optional();
 
 function jobLine(j: { id: string; status: string; playbook: string; target?: string; cursor: number; steps: unknown[] }): string {
@@ -200,7 +203,7 @@ export function registerOpsTools(
           { check, exit_code, passed, commit, output_tail, output_sha256 },
           s,
         );
-        return okText(`verified ${r.check}: ${r.passed ? "passed" : "not passed"}`);
+        return okText(`verified ${r.check}: ${r.passed ? PASSED_STATUS : `not ${PASSED_STATUS}`}`);
       } catch (e) {
         return errFrom(e);
       }

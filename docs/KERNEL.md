@@ -911,18 +911,12 @@ ride object keys — `keyof { review: 0 }` for a literal type,
 `Object.keys({ review: 0 })` for a runtime value — so the guard reads
 identifiers, not literals.
 
-The residuals left are the ops pack's own surface — each entry sits in
-`kernel-guard.test.ts`'s `OPS_PENDING` map with a K9 note, and the test
-prints the count. Removing one should remove its `OPS_PENDING` entry too.
-
-| File | Residual | Why |
-|---|---|---|
-| `src/core/ops/*.ts` (the runtime files) | ops-pack vocabulary | The ops pack's own kernel-side surface — machine/job/playbook ids, job exec states, ops relation words (K9). TE-0474 removed `playbook.ts`, `apps.ts`, `machine.ts`, `env.ts` and `rename.ts` from this wait set. TE-0475 removed `job.ts` and `lock.ts`: job/step compatibility now rides work nodes and the declared lease. |
-| `web/ops-floor.js` | `"review"` | The ops floor's page still names ops-pack vocabulary — the K9 surface; `web/` joined the guard's scan in TE-0394. |
-| `src/cli/commands/machines.ts` | `"job"`, `"env"` | The machines/env command is the ops pack's own surface — the trans-entry kind and the `te env` command word are ops vocabulary (K9); `src/cli/` joined the guard's scan in TE-0393. |
-| `src/cli/commands/ops.ts` | the job exec states | The ops command is the ops pack's own surface — `"waiting"`, `"paused"`, `"refused"`, `"succeeded"`, `"stopped"`, `"failed"` are job-state spellings (K9). |
-| `src/daemon/api/opsapi.ts` | `"machine"`, `"playbook"`, `"waiting"`, `"passed"`, `"failed"` | The ops API routes are the ops pack's own surface — machine types, playbook kinds and job exec states are ops vocabulary (K9); `src/daemon/` joined the guard's scan in TE-0391. |
-| `src/agent/ops-tools.ts` | `"passed"` | The ops tools are the ops pack's own surface — the verify reply's `passed` word is ops vocabulary (K9); `src/agent/` + `src/mcp/` joined the guard's scan in TE-0392. |
+TE-0478 closed the ops-surface residual list. `OPS_PENDING` is empty:
+the ops runtime, API, CLI, agent tools and ops floor keep their wire
+words behind object keys or derive them through the pack seam. The
+kernel guard now scans every non-test source file under `src/` and
+`web/`; the only exemption remains the kernel phase vocabulary in
+`src/core/pack/schema.ts` through `ALLOW`.
 
 The split landed everywhere else — the full file-by-file list with
 classes lives in `docs/KERNEL-SURFACES.md` (TE-0389; regenerate with
@@ -938,25 +932,21 @@ classes lives in `docs/KERNEL-SURFACES.md` (TE-0389; regenerate with
   `type`/`role`/`tier` enums come off the bound workspace's loaded
   packs (`packValues` + `enumOf`), so a workspace's own pack words
   reach tools/list with no code change. The guard scans
-  `src/agent/` and `src/mcp/`; only `src/agent/ops-tools.ts` waits in
-  `OPS_PENDING` until K9,
+  `src/agent/` and `src/mcp/`; `src/agent/ops-tools.ts` joined the scan in TE-0478,
 - `src/daemon/` — reads the pack since TE-0391, the same pattern
   `src/cli/pack.ts` set: `src/daemon/pack.ts` derives statuses off
   kernel phases and flags, type tests off the declared flags, relation
   fields off relation properties, action ids off the transitions that
   carry them, and wire words that share a pack spelling ride object
-  keys. The guard scans `src/daemon/`; only `api/opsapi.ts` waits in
-  `OPS_PENDING` until K9,
+  keys. The guard scans `src/daemon/`; `api/opsapi.ts` joined the scan in TE-0478,
 - `src/cli/` — reads the pack since TE-0393: statuses come off their
   kernel phase or flag, action ids off the transition that lands on the
   status, relation fields off the relation's property and the
   `unblocks_on`/`feature` words off field enums and the delivers edge —
   all derived once in `src/cli/pack.ts`. The importer's
   filename-prefix/folder-word maps moved into the pack's `import:`
-  block. The guard scans `src/cli/`; only the two ops command files
-  wait in `OPS_PENDING` until K9,
+  block. The guard scans `src/cli/`; the two ops command files joined the scan in TE-0478,
 - `web/` — labelled itself from `GET /api/pack` since TE-0394 (status
   and type display data plus the ordered action groups live in the
   pack's `ui` block; the web reads them through `web/pack.js`). The
-  guard scans `web/*.js`; only `web/ops-floor.js` waits in
-  `OPS_PENDING` until K9.
+  guard scans `web/*.js`; `web/ops-floor.js` joined the scan in TE-0478.

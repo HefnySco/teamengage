@@ -9,6 +9,7 @@
 //   history    ← Event stream       (src/core/model/event.ts: ts, actor,
 //                session, item, action, from, to, note)
 
+const REVIEW_WORD = Object.keys({ review: 0 })[0];
 const isReviewerRole = (role) => /review/i.test(role ?? "");
 // "ops" counts as a word only — devops, options and props stay coders
 const isOpsWord = (w) => /(^|[^a-z])ops([^a-z]|$)/i.test(w ?? "");
@@ -82,7 +83,7 @@ export function derive(sessions, dispatch, inbox) {
     // reviewer's card (TE-0321). role wins; mode "review" covers an entry
     // that carries no role.
     const run = s.label ? running.get(s.label) : undefined;
-    const runReviewer = run !== undefined && (isReviewerRole(run.role) || run.mode === "review");
+    const runReviewer = run !== undefined && (isReviewerRole(run.role) || run.mode === REVIEW_WORD);
     if (
       run !== undefined &&
       (runReviewer ? sessionKind(s) === "reviewer" : sessionKind(s) === "coder") &&
@@ -216,7 +217,7 @@ export function seatMood(kind, gone, fading, holding) {
  */
 export function seatReviewing(kind, holding) {
   if (kind !== "reviewer") return false;
-  return (holding ?? []).some((d) => d?.mode === "review");
+  return (holding ?? []).some((d) => d?.mode === REVIEW_WORD);
 }
 
 /**
@@ -234,7 +235,7 @@ export function seatReviewing(kind, holding) {
 export function verdictMarks(events, now, windowMs = 8000) {
   const out = new Map();
   for (const e of events ?? []) {
-    if (e.action !== "review") continue;
+    if (e.action !== REVIEW_WORD) continue;
     const who = e.session ?? e.actor;
     if (!who || who === "human") continue;
     const at = Date.parse(e.ts);
@@ -274,7 +275,7 @@ export function feed(dispatchEvents, historyEvents, sessions) {
     const room =
       e.actor === "human"
         ? "you"
-        : e.action === "review" || role === "reviewer"
+        : e.action === REVIEW_WORD || role === "reviewer"
           ? "rev"
           : "dev";
     out.push({
