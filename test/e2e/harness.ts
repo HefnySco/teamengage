@@ -358,10 +358,12 @@ export function diffFingerprints(before: Map<string, string>, after: Map<string,
 }
 
 /**
- * Dirs under the real ~/.teamengage that other agents' runs write
- * (verify-logs, ops-logs, …). Their churn is not ours; everything else is.
+ * Dirs under the real ~/.teamengage that demos or other agents' runs write
+ * (demos, verify-logs, ops-logs, …). Their churn is not ours; everything else is.
  */
 export const VOLATILE_TE_PATHS = [
+  "demos/",
+  "demo-homes/",
   "verify-logs/",
   "ops-logs/",
   "ops-probes/",
