@@ -29,7 +29,7 @@ import {
   phaseOf as packPhaseOf,
   STATUS_FLAGS,
 } from "../pack/index.js";
-import type { Condition, Gate, Pack, PackRelation, PackTransition } from "../pack/index.js";
+import type { Condition, Gate, LocalizedText, Pack, PackRelation, PackTransition } from "../pack/index.js";
 import type { IndexedItem, InheritedProjection } from "../index/index.js";
 import { dateFlags, dateFlagNames, dateFlagTriggers, drivingDateFields } from "../clock/dates.js";
 import { relationRefs } from "../model/refs.js";
@@ -1852,7 +1852,7 @@ function apply(
 
 /** One UI hint on a pack transition row — the web action bar reads it, the kernel ignores it. */
 export type UiHint = {
-  label?: string;
+  label?: LocalizedText;
   icon?: string;
   group?: string;
   variant?: string;
