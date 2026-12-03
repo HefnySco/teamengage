@@ -234,6 +234,22 @@ export const KERNEL_NODE_SECTIONS = [
 const StatusName = z.string().min(1);
 
 /**
+ * A user-facing display string (TE-0506): either the plain text or the
+ * localized English/Arabic pair. The object form is strict — a missing
+ * language, a non-string value or an extra key fails the pack loader.
+ */
+export const LocalizedText = z.union([
+  z.string(),
+  z
+    .object({
+      en: z.string(),
+      ar: z.string(),
+    })
+    .strict(),
+]);
+export type LocalizedText = z.infer<typeof LocalizedText>;
+
+/**
  * TE-0394 / K6 (gap 1 in docs/KERNEL-SURFACES.md): display data a UI
  * surface reads instead of hard-coding a label, colour or icon per
  * status. `label` is the text the surface prints (default: the id);
@@ -242,7 +258,7 @@ const StatusName = z.string().min(1);
  */
 const StatusDisplaySpec = z.object({
   /** the UI text — a badge, a filter option, a part label (default: the id) */
-  label: z.string().optional(),
+  label: LocalizedText.optional(),
   /** a UI colour token — the surface owns the class it maps to */
   color: z.string().optional(),
   /** the surface's icon-registry name for this status */
@@ -281,7 +297,7 @@ const FromSpec = z.union([
 const TransitionUi = z
   .object({
     /** the button's tooltip — the action in words */
-    label: z.string().optional(),
+    label: LocalizedText.optional(),
     /** names the icon the web UI draws (its icon registry owns the glyph) */
     icon: z.string().optional(),
     /** the bar cluster the button joins — the UI orders clusters, not rows */
@@ -603,6 +619,8 @@ export type DateDrivesSpec = z.infer<typeof DateDrivesSpec>;
 const FieldSpec = z.object({
   kind: z.enum(["string", "int", "number", "boolean", "enum", "array", "object", "ref", "date"]),
   optional: z.boolean().optional(),
+  /** the UI text a form or detail surface prints for this field (default: the field name) */
+  label: LocalizedText.optional(),
   values: z.array(z.string()).optional(),
   /** enum whose members are the pack's own types or statuses */
   values_ref: z.enum(["types", "statuses"]).optional(),
@@ -1014,6 +1032,13 @@ const ImportSpec = z
 export const PackSpec = z.object({
   name: z.string().min(1),
   version: z.string().min(1),
+  /** pack-owned presentation metadata — the title surfaces print for the pack itself */
+  meta: z
+    .object({
+      title: LocalizedText,
+    })
+    .strict()
+    .optional(),
   phases: z.array(z.string().min(1)).min(1),
   statuses: z.array(StatusSpec).min(1),
   /** whose move it is — derived from the status (turnOf) */

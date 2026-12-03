@@ -14,6 +14,7 @@ export {
   type FieldConditionSpec,
   type DerivedFacet,
   type ChildKind,
+  type LocalizedText,
   type PackTransition,
   type PackFrom,
   type PackRelation,

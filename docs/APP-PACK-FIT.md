@@ -54,10 +54,13 @@ edit; a name colliding with a kernel `fields:` entry is refused), and
 the per-type `sections:` list (pmo's `project` — landed TE-0422 — the
 node document template carries the declared `## ` heads, filled from
 the draft's `sections` map; a name a kernel section or a record
-stream's section owns is refused), and the agent action labels
+stream's section owns is refused), the agent action labels
 (pmo's `ui.actions` — landed TE-0421 — a transition action id keeps its
 wire name while the agent surface prints the pack's display label; a
-label naming no declared action is refused).
+label naming no declared action is refused), and localized display
+strings (pmo's `meta.title`, status/type labels, transition `ui.label`
+and field `label` — landed TE-0506 — each accepts a plain string or a
+strict `{en, ar}` map; malformed maps fail the pack loader).
 
 ## The real strategy pack (read-only findings)
 
