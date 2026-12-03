@@ -6,15 +6,18 @@
 name: pmo
 version: "0.1.0"
 
+meta:
+  title: {en: "PMO", ar: "مكتب إدارة المشاريع"}
+
 phases: [draft, ready, in_progress, in_review, done, closed]
 
 statuses:
-  - {id: draft,       phase: draft,       display: {label: proposed}}
-  - {id: ready,       phase: ready,       display: {label: planned}}
-  - {id: in_progress, phase: in_progress, display: {label: in flight}}
-  - {id: in_review,   phase: in_review,   display: {label: gate review}}
-  - {id: done,        phase: done,        terminal: true}
-  - {id: dropped,     phase: closed,      terminal: true, closed_as: dropped, display: {label: cancelled}}
+  - {id: draft,       phase: draft,       display: {label: {en: "proposed", ar: "مقترح"}}}
+  - {id: ready,       phase: ready,       display: {label: {en: "planned", ar: "مخطط"}}}
+  - {id: in_progress, phase: in_progress, display: {label: {en: "in flight", ar: "قيد التنفيذ"}}}
+  - {id: in_review,   phase: in_review,   display: {label: {en: "gate review", ar: "مراجعة البوابة"}}}
+  - {id: done,        phase: done,        terminal: true, display: {label: {en: "done", ar: "منجز"}}}
+  - {id: dropped,     phase: closed,      terminal: true, closed_as: dropped, display: {label: {en: "cancelled", ar: "ملغى"}}}
 
 turn:
   human: [draft, in_review]
@@ -24,6 +27,7 @@ actors: [agent, human, daemon]
 
 types:
   - id: asset                       # a product or a system
+    display: {label: {en: "asset", ar: "أصل"}}
     claimable: false
     files: 'assets/*.asset.md'
     keys: [id, code, aliases]
@@ -32,12 +36,14 @@ types:
     fields: [id, title, status, kind, code, aliases, version, owner, deployments, uses, deadline, milestones, review_every]
     required: [id, title, kind]
   - id: site                        # a business unit or a site
+    display: {label: {en: "site", ar: "موقع"}}
     claimable: false
     files: 'sites/*.site.md'
     keys: [id, name]
     fields: [id, name, title, status, region, deployments]
     required: [id]
   - id: project
+    display: {label: {en: "project", ar: "مشروع"}}
     claimable: true
     files: 'projects/*.project.md'
     sections: [Charter, Risks]
@@ -48,12 +54,14 @@ types:
     fields: [id, type, title, status, priority, version, updated, finished_at, machine, deadline, milestones, gates, waivers, site]
     required: [id, title, status]
   - id: task                        # compatibility shell for the mixed-pack re-read gap
+    display: {label: {en: "task", ar: "مهمة"}}
     claimable: true
     statuses: [ready, in_progress, in_review, done, dropped]
     initial: ready
     fields: [id, type, title, status, version]
     required: [id, title, status]
   - id: runbook                     # a YAML document — no markdown body
+    display: {label: {en: "runbook", ar: "دليل تشغيل"}}
     claimable: false
     files: 'runbooks/*.runbook.yaml'
     document: {form: yaml, id: name, sha256: sha256, path: "runbooks/{name}.runbook.yaml"}
@@ -66,6 +74,7 @@ types:
       - {rule: required_member, field: steps, member: run, when: {member: kind, equals: cmd, default: cmd},
          message: "runbook {node}: cmd step '{entry}' has no run"}
   - id: environment                 # a workspace.yaml collection entry
+    display: {label: {en: "environment", ar: "بيئة"}}
     claimable: false
     reusable: true
     workspace_collection: {key: environments}
@@ -75,6 +84,7 @@ types:
     fields: [id, title, status, region]
     required: [id]
   - id: guideline                   # a PMO policy — the phase-gate checklist
+    display: {label: {en: "guideline", ar: "سياسة"}}
     claimable: false
     files: 'guidelines/*.guideline.md'
     statuses: [draft, ready, dropped]
@@ -82,6 +92,7 @@ types:
     fields: [id, title, status, version, applies_to, derived_from, check, review_question]
     required: [id, title, status]
   - id: checkup                     # a recurring audit — one fresh task per cadence
+    display: {label: {en: "checkup", ar: "فحص دوري"}}
     claimable: false
     files: 'checkups/*.checkup.md'
     spawns: {on: fire, template: template, memory: last_spawn_at}
@@ -98,8 +109,8 @@ relations:
     to: [asset]
     effect: none
     instance_fields:
-      rag: {kind: enum, values: [red, amber, green], observed: {max_age: 30d}}
-      kpi: {kind: number, observed: {max_age: 30d, history: {keep: 12}}}
+      rag: {kind: enum, values: [red, amber, green], observed: {max_age: 30d}, label: {en: "RAG", ar: "مؤشر الحالة"}}
+      kpi: {kind: number, observed: {max_age: 30d, history: {keep: 12}}, label: {en: "KPI", ar: "مؤشر الأداء"}}
     context: {show: [rag, kpi], on: [brief]}
   - id: gates                       # the phase-gate checklist, in order
     field: gates
@@ -111,7 +122,7 @@ relations:
     to: [asset]
     effect: none
     instance_fields:
-      paths: {kind: string}
+      paths: {kind: string, label: {en: "paths", ar: "المسارات"}}
     inherits: [check, review_question]
   - id: derived_from
     field: derived_from
@@ -123,8 +134,8 @@ relations:
     exempts: applies_to
     access: {write: human}
     instance_fields:
-      reason: {kind: string}
-      approved_by: {kind: string}
+      reason: {kind: string, label: {en: "reason", ar: "السبب"}}
+      approved_by: {kind: string, label: {en: "approved by", ar: "معتمد بواسطة"}}
   - id: reserves_site               # a live project reserves one site
     field: site
     to: [site]
@@ -146,52 +157,52 @@ conditions:
       present: true
 
 ui:
-  actions: {complete: pass, drop: cancel}
+  actions: {complete: "pass — اجتياز", drop: "cancel — إلغاء"}
 
 transitions:
   # Only kernel action names can execute in the current state machine. The
   # PMO words stay in ui.actions; README.md names the open custom-action gap.
-  - {action: complete, from: [in_review],  to: done,    by: human,  types: [project, task], when: [actor_is_human]}
-  - {action: drop,     from: non_terminal, to: dropped, by: daemon, types: [project, task], when: [overdue], auto: true}
-  - {action: drop,     from: non_terminal, to: dropped, by: human,  types: [project, task]}
+  - {action: complete, from: [in_review],  to: done,    by: human,  types: [project, task], when: [actor_is_human], ui: {label: {en: "pass", ar: "اجتياز"}}}
+  - {action: drop,     from: non_terminal, to: dropped, by: daemon, types: [project, task], when: [overdue], auto: true, ui: {label: {en: "cancel", ar: "إلغاء"}}}
+  - {action: drop,     from: non_terminal, to: dropped, by: human,  types: [project, task], ui: {label: {en: "cancel", ar: "إلغاء"}}}
 
 fields:
-  id:            {kind: string}
-  type:          {kind: string, optional: true}
-  title:         {kind: string, optional: true}
-  status:        {kind: enum, values_ref: statuses, default: ready}
-  priority:      {kind: int, min: 1, max: 5, default: 2}
-  updated:       {kind: date, optional: true}
-  finished_at:   {kind: string, optional: true}
-  kind:          {kind: enum, values: [product, system]}
-  code:          {kind: string, optional: true}
-  aliases:       {kind: array, items: string, optional: true}
-  version:       {kind: string, optional: true}
-  owner:         {kind: string, optional: true}
-  machine:       {kind: string, optional: true}
-  site:          {kind: ref, optional: true}
-  region:        {kind: string, optional: true}
-  deployments:   {kind: array, items: ref, optional: true}
-  uses:          {kind: array, items: ref, optional: true}
-  gates:         {kind: array, items: ref, optional: true}
-  waivers:       {kind: array, items: ref, optional: true}
-  applies_to:    {kind: array, items: ref, optional: true}
-  derived_from:  {kind: ref, optional: true}
-  deadline:      {kind: date, optional: true,
+  id:            {kind: string, label: {en: "id", ar: "المعرف"}}
+  type:          {kind: string, optional: true, label: {en: "type", ar: "النوع"}}
+  title:         {kind: string, optional: true, label: {en: "title", ar: "العنوان"}}
+  status:        {kind: enum, values_ref: statuses, default: ready, label: {en: "status", ar: "الحالة"}}
+  priority:      {kind: int, min: 1, max: 5, default: 2, label: {en: "priority", ar: "الأولوية"}}
+  updated:       {kind: date, optional: true, label: {en: "updated", ar: "تاريخ التحديث"}}
+  finished_at:   {kind: string, optional: true, label: {en: "finished at", ar: "تاريخ الانتهاء"}}
+  kind:          {kind: enum, values: [product, system], label: {en: "kind", ar: "الفئة"}}
+  code:          {kind: string, optional: true, label: {en: "code", ar: "الرمز"}}
+  aliases:       {kind: array, items: string, optional: true, label: {en: "aliases", ar: "الأسماء البديلة"}}
+  version:       {kind: string, optional: true, label: {en: "version", ar: "الإصدار"}}
+  owner:         {kind: string, optional: true, label: {en: "owner", ar: "المالك"}}
+  machine:       {kind: string, optional: true, label: {en: "machine", ar: "الجهاز"}}
+  site:          {kind: ref, optional: true, label: {en: "site", ar: "الموقع"}}
+  region:        {kind: string, optional: true, label: {en: "region", ar: "المنطقة"}}
+  deployments:   {kind: array, items: ref, optional: true, label: {en: "deployments", ar: "عمليات النشر"}}
+  uses:          {kind: array, items: ref, optional: true, label: {en: "uses", ar: "يستخدم"}}
+  gates:         {kind: array, items: ref, optional: true, label: {en: "gates", ar: "بوابات المراحل"}}
+  waivers:       {kind: array, items: ref, optional: true, label: {en: "waivers", ar: "الاستثناءات"}}
+  applies_to:    {kind: array, items: ref, optional: true, label: {en: "applies to", ar: "ينطبق على"}}
+  derived_from:  {kind: ref, optional: true, label: {en: "derived from", ar: "مشتق من"}}
+  deadline:      {kind: date, optional: true, label: {en: "deadline", ar: "الموعد النهائي"},
                   drives: {flags: {due_soon: {offset: -7d, attention: true}, overdue: 0d}}}
-  milestones:    {kind: array, items: object, optional: true,
+  milestones:    {kind: array, items: object, optional: true, label: {en: "milestones", ar: "المعالم"},
                   drives: {member: due, flags: {milestone_due: -14d, milestone_late: 0d}}}
-  check:           {kind: object, optional: true}
-  review_question: {kind: string, optional: true}
-  next_fire:     {kind: date, optional: true,
+  check:           {kind: object, optional: true, label: {en: "check", ar: "الفحص"}}
+  review_question: {kind: string, optional: true, label: {en: "review question", ar: "سؤال المراجعة"}}
+  next_fire:     {kind: date, optional: true, label: {en: "next fire", ar: "موعد التشغيل التالي"},
                   drives: {flags: {fire: 0d}, recur: {field: cadence}}}
-  cadence:       {kind: string, optional: true}
-  template:      {kind: object, optional: true}
-  last_spawn_at: {kind: date, optional: true}
-  review_every:  {kind: string, optional: true}
-  name:          {kind: string, optional: true}
-  sha256:        {kind: string, optional: true}
-  steps:         {kind: array, items: object, optional: true}
+  cadence:       {kind: string, optional: true, label: {en: "cadence", ar: "دورية التكرار"}}
+  template:      {kind: object, optional: true, label: {en: "template", ar: "القالب"}}
+  last_spawn_at: {kind: date, optional: true, label: {en: "last spawn at", ar: "تاريخ آخر إنشاء"}}
+  review_every:  {kind: string, optional: true, label: {en: "review every", ar: "فترة المراجعة"}}
+  name:          {kind: string, optional: true, label: {en: "name", ar: "الاسم"}}
+  sha256:        {kind: string, optional: true, label: {en: "SHA-256 digest", ar: "بصمة SHA-256"}}
+  steps:         {kind: array, items: object, optional: true, label: {en: "steps", ar: "الخطوات"}}
 
 import:
   prefix_type: {PROJ: project, ASSET: asset, POLICY: guideline}

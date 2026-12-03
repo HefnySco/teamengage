@@ -1,5 +1,5 @@
 name: monthly-close
-title: Monthly close check
+title: "Monthly close check — فحص الإقفال الشهري"
 steps:
-  - {name: export balances, kind: cmd, run: echo "fictional export"}
-  - {name: review report, kind: human, instruction: Read the fictional export.}
+  - {name: "export balances — تصدير الأرصدة", kind: cmd, run: echo "fictional export"}
+  - {name: "review report — مراجعة التقرير", kind: human, instruction: "Read the fictional export. — اقرأ التصدير الافتراضي."}
