@@ -339,15 +339,27 @@ export interface DaemonRestartState {
  */
 export async function daemonRestartState(ctx: DaemonCtx): Promise<DaemonRestartState> {
   const unit = restartUnitName(ctx);
+  const unprotected = "dispatched agents are unprotected. SIGTERM to this daemon stops every agent";
   if (!daemonRestartDeps.invocationId()) {
-    return { restartable: false, reason: `the daemon does not run under systemd — a soft restart needs the ${unit} service` };
+    return {
+      restartable: false,
+      reason: `the daemon does not run under systemd — ${unprotected}; a soft restart needs the ${unit} service`,
+    };
   }
   const pid = await daemonRestartDeps.mainPid(unit);
   if (pid == null) {
-    return { restartable: false, unit, reason: `the ${unit} service did not answer — is it installed and active?` };
+    return {
+      restartable: false,
+      unit,
+      reason: `the ${unit} service did not answer — is it installed and active? ${unprotected}`,
+    };
   }
   if (pid !== daemonRestartDeps.selfPid()) {
-    return { restartable: false, unit, reason: `this daemon is not the ${unit} service's main process — restart it by hand` };
+    return {
+      restartable: false,
+      unit,
+      reason: `this daemon is not the ${unit} service's main process — ${unprotected}`,
+    };
   }
   return { restartable: true, unit };
 }
