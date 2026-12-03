@@ -89,11 +89,19 @@ function readWorkspaceYaml(path: string): { raw: Record<string, unknown>; config
   }
 }
 
-function loadRegistryFile(home?: string): { path: string; registry: ReturnType<typeof WorkspacesRegistry.parse> } {
+function loadRegistryFile(home?: string): {
+  path: string;
+  registry: ReturnType<typeof WorkspacesRegistry.parse>;
+  doc: ReturnType<typeof YAML.parseDocument>;
+} {
   const path = join(teHome(home), "workspaces.yaml");
-  if (!existsSync(path)) return { path, registry: WorkspacesRegistry.parse({}) };
+  if (!existsSync(path)) {
+    return { path, registry: WorkspacesRegistry.parse({}), doc: YAML.parseDocument("") };
+  }
   try {
-    return { path, registry: WorkspacesRegistry.parse(YAML.parse(readFileSync(path, "utf8")) ?? {}) };
+    const doc = YAML.parseDocument(readFileSync(path, "utf8"));
+    if (doc.errors.length) throw doc.errors[0];
+    return { path, registry: WorkspacesRegistry.parse(doc.toJS() ?? {}), doc };
   } catch (e) {
     throw new Error(`workspaces registry is unreadable: ${(e as Error).message}`);
   }
@@ -237,6 +245,11 @@ export async function demoCmd(args: string[], home?: string, deps: DemoDeps = {}
     err(`te demo: demo '${name}' not found — te demo --list prints the demos\n`);
     return 1;
   }
+  const sourceWsPath = join(source, "workspace.yaml");
+  if (lstatSync(source).isSymbolicLink() || lstatSync(sourceWsPath).isSymbolicLink()) {
+    err(`te demo: demo '${name}' is a link — refusing to write outside ~/.teamengage/demos\n`);
+    return 1;
+  }
 
   let ws: ReturnType<typeof readWorkspaceYaml>;
   try {
@@ -291,6 +304,9 @@ export async function demoCmd(args: string[], home?: string, deps: DemoDeps = {}
     // strict is a command guarantee, not a demo author's option: the human
     // approve/accept gates are the point of the demo
     const copiedWsPath = join(dest, "workspace.yaml");
+    if (lstatSync(dest).isSymbolicLink() || lstatSync(copiedWsPath).isSymbolicLink()) {
+      throw new Error(`demo '${name}' copied as a link — refusing to write outside ~/.teamengage/demos`);
+    }
     const copiedRaw = readWorkspaceYaml(copiedWsPath).raw;
     copiedRaw.autonomy = "strict";
     writeFileSync(copiedWsPath, YAML.stringify(copiedRaw));
@@ -303,9 +319,10 @@ export async function demoCmd(args: string[], home?: string, deps: DemoDeps = {}
     }
     initGitRepo(dest, `te demo: start ${name}`);
 
-    registry.workspaces[wsName] = { ...(existing ?? {}), root: dest };
+    if (!registryFile.doc.has("workspaces")) registryFile.doc.set("workspaces", {});
+    registryFile.doc.setIn(["workspaces", wsName], { ...(existing ?? {}), root: dest });
     mkdirSync(dirname(registryPath), { recursive: true });
-    writeFileSync(registryPath, YAML.stringify(registry));
+    writeFileSync(registryPath, registryFile.doc.toString());
   } catch (e) {
     if (copied) rmSync(dest, { recursive: true, force: true });
     err(`te demo: ${(e as Error).message}\n`);

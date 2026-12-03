@@ -171,6 +171,28 @@ describe("te demo start", () => {
     expect(health.workspaces).toContain("demo_tasks");
   });
 
+  it("keeps the existing registry text outside the added demo entry", async () => {
+    writeDemo("tasks");
+    const realRoot = join(home, "real-tasks");
+    mkdirSync(join(home, ".teamengage"), { recursive: true });
+    const registryPath = join(home, ".teamengage", "workspaces.yaml");
+    const realLine = `  real_tasks: { root: ${realRoot} } # keep`;
+    writeFileSync(registryPath, `# machine workspaces\nworkspaces:\n${realLine}\nother: true\n`);
+    const daemon = await fakeDaemon();
+
+    const r = await capture(() =>
+      demoCmd(["tasks"], home, { sourceRoot, ensureDaemon: daemon.start, restartDaemon: daemon.restart }),
+    );
+
+    expect(r.code).toBe(0);
+    const text = readFileSync(registryPath, "utf8");
+    expect(text).toContain("# machine workspaces");
+    expect(text).toContain(realLine);
+    expect(text).toContain("other: true");
+    expect(registry().real_tasks.root).toBe(realRoot);
+    expect(registry().demo_tasks.root).toBe(join(home, ".teamengage", "demos", "tasks"));
+  });
+
   it("reset recreates the copy, keeps the item count and reloads the live daemon", async () => {
     writeDemo("tasks");
     const daemon = await fakeDaemon();
@@ -204,6 +226,39 @@ describe("te demo start", () => {
 });
 
 describe("te demo safety", () => {
+  it("refuses a demo folder that is itself a link", async () => {
+    const outside = mkdtempSync(join(tmpdir(), "te-demo-linked-root-"));
+    cleanups.push(async () => rmSync(outside, { recursive: true, force: true }));
+    const wsPath = join(outside, "workspace.yaml");
+    writeFileSync(wsPath, YAML.stringify({ name: "demo_tasks", prefix: "DT", autonomy: "solo" }));
+    symlinkSync(outside, join(sourceRoot, "tasks"), "dir");
+    const before = readFileSync(wsPath, "utf8");
+
+    const r = await capture(() => demoCmd(["tasks"], home, { sourceRoot }));
+
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("is a link");
+    expect(existsSync(join(home, ".teamengage", "demos", "tasks"))).toBe(false);
+    expect(readFileSync(wsPath, "utf8")).toBe(before);
+  });
+
+  it("refuses a workspace.yaml link before the copy can write its target", async () => {
+    const root = join(sourceRoot, "tasks");
+    mkdirSync(root, { recursive: true });
+    const outside = mkdtempSync(join(tmpdir(), "te-demo-linked-ws-"));
+    cleanups.push(async () => rmSync(outside, { recursive: true, force: true }));
+    const wsPath = join(outside, "workspace.yaml");
+    writeFileSync(wsPath, YAML.stringify({ name: "demo_tasks", prefix: "DT", autonomy: "solo" }));
+    symlinkSync(wsPath, join(root, "workspace.yaml"));
+    const before = readFileSync(wsPath, "utf8");
+
+    const r = await capture(() => demoCmd(["tasks"], home, { sourceRoot }));
+
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("is a link");
+    expect(existsSync(join(home, ".teamengage", "demos", "tasks"))).toBe(false);
+    expect(readFileSync(wsPath, "utf8")).toBe(before);
+  });
 
   it("does not initialise a seed repo through a symlink that leaves the demo copy", async () => {
     const root = join(sourceRoot, "tasks");
