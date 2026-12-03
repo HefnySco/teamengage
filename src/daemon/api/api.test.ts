@@ -3795,12 +3795,12 @@ describe("POST /api/dispatch/discover — te discover (TE-0219)", () => {
     // a second workspace so the shared fixture items stay untouched
     const root = join(home, "ws2");
     const plans2 = join(root, ".teamengage");
-    mkdirSync(join(plans2, "items", "WS"), { recursive: true });
+    mkdirSync(join(plans2, "items", "DI"), { recursive: true });
     writeFileSync(
       join(plans2, "workspace.yaml"),
-      "name: ws2\nprefix: WS\nresources:\n  self: { kind: git, path: . }\n",
+      "name: ws2\nprefix: DI\nresources:\n  self: { kind: git, path: . }\n",
     );
-    writeFileSync(join(plans2, "items", "WS", "WS-1000.md"), item("WS-1000", "ready"));
+    writeFileSync(join(plans2, "items", "DI", "DI-1000.md"), item("DI-1000", "ready"));
     execFileSync("git", ["init", "-b", "main"], { cwd: plans2 });
     execFileSync("git", ["config", "user.email", "t@t"], { cwd: plans2 });
     execFileSync("git", ["config", "user.name", "t"], { cwd: plans2 });
@@ -3817,7 +3817,7 @@ describe("POST /api/dispatch/discover — te discover (TE-0219)", () => {
     const child = spawn("bash", ["-c", "sleep 60"], {
       env: {
         ...process.env,
-        TE_ITEM: "WS-1000",
+        TE_ITEM: "DI-1000",
         TE_MODE: "work",
         TE_ROLE: "coder",
         TE_SESSION: "tok-e2e-discover",
@@ -3825,9 +3825,9 @@ describe("POST /api/dispatch/discover — te discover (TE-0219)", () => {
     });
     try {
       const ops2 = new WorkspaceOps(wsr2, ctx.sessions, undefined, home);
-      // the orphan's old session held WS-1000 and vanished with the restart
+      // the orphan's old session held DI-1000 and vanished with the restart
       const gone = ctx.sessions.hello("devin");
-      await ops2.claim("WS-1000", gone);
+      await ops2.claim("DI-1000", gone);
       ctx.sessions.disconnect(gone.id);
 
       // agents never discover — the marker header is refused
@@ -3847,14 +3847,14 @@ describe("POST /api/dispatch/discover — te discover (TE-0219)", () => {
       const report = (await res.json()) as {
         reattached: Array<{ pid: number; id: string; session: string; claim: string; token: boolean }>;
       };
-      const hit = report.reattached.find((r) => r.id === "WS-1000");
+      const hit = report.reattached.find((r) => r.id === "DI-1000");
       expect(hit).toMatchObject({ pid: child.pid, claim: "adopted", token: true });
-      expect(ops2.index.get("WS-1000")!.claim!.holder).toBe(hit!.session);
+      expect(ops2.index.get("DI-1000")!.claim!.holder).toBe(hit!.session);
       expect(ctx.sessions.get(hit!.session)?.pid).toBe(child.pid);
       expect(ctx.sessions.isLive(hit!.session)).toBe(true);
 
       // the recovered token answers without a new hello — not NO_SESSION
-      const log = await fetch(`${daemon.url}/agent/log/WS-1000`, {
+      const log = await fetch(`${daemon.url}/agent/log/DI-1000`, {
         method: "POST",
         headers: { "x-te-session": "tok-e2e-discover", "content-type": "application/json" },
         body: JSON.stringify({ note: "still alive" }),
