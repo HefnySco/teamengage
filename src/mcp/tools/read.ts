@@ -814,10 +814,9 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
     "hello",
     {
       description:
-        "Alias for start (one version): register a session — returns session id, machine, " +
-        "workspace counts and resumed claims. agent = stable name; label = the task id for " +
-        "this run; model = your model id; workspace when several; dispatch/adopt are the rare " +
-        "flags.",
+        "Alias for start: register a session — returns session id, machine, " +
+        "workspace counts and resumed claims. agent = stable name; label = the task id; " +
+        "model = your model id; workspace when several; dispatch/adopt are rare flags.",
       inputSchema: {
         agent: z.string(),
         workspace: z.string().optional(),
@@ -915,8 +914,8 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
       description:
         "An item's working context: summary, acceptance, dep outcomes, decisions, resolved " +
         "targets; submissions show evidence + latest review. more=<name> fetches a folded " +
-        "block; page=N pages. A repeat read returns only what changed since your session's " +
-        "last brief; full:true sends the whole text again.",
+        "block; page=N pages. A repeat read returns only what changed; full:true resends " +
+        "the text.",
       inputSchema: {
         id: z.string(),
         more: z.string().optional(),
@@ -1144,7 +1143,7 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
     {
       description:
         "Finished items that changed a path — Touches globs and Evidence commit files (local " +
-        "repo only). Rows: id, date, title, outcome, open problems. path may be repo:path.",
+        "repo only). Rows: id, date, title, outcome, open problems. path = repo:path.",
       inputSchema: {
         path: z.string(),
         repo: z.string().optional(),
@@ -1175,7 +1174,7 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
     "why",
     {
       description:
-        "Who wrote a stored value, when, and on what basis — at most three lines. " +
+        "Who wrote a stored value, when, on what basis — ≤3 lines. " +
         "id = item | #domain | D-NNNN; what = status (default) | field | record ref " +
         "(log|evidence|review|handoff|digest[:n], decision[:x], lesson[:dom][:n], verify).",
       inputSchema: { id: z.string(), what: z.string().optional() },

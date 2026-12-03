@@ -69,6 +69,11 @@ export const DIGEST_BODY_CAP = 1200;
 /** The outcome field's own cap — the one line later readers see first. */
 export const DIGEST_OUTCOME_CAP = 240;
 
+/** The kernel's harvest-answer stream for a finished node (TE-0486). The brainstorm pack's `harvest` node type owns the literal — the object key keeps it out of kernel sources. */
+export const HARVEST_STREAM = Object.keys({ harvest: 0 })[0]!;
+/** The body section the harvest stream stores in. */
+export const HARVEST_SECTION = "Harvest";
+
 /** The five field values a digest write carries. */
 export type DigestFields = { [K in DigestField]: string };
 

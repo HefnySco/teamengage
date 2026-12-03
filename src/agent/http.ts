@@ -647,9 +647,11 @@ export function agentGuideSections(base: string): Record<AgentGuideTopic, string
   Ask, don't guess.
   An option you weighed: think <id> {option, verdict, reason} — a record in
   the managed ## Thoughts section, no claim needed.
-  A finished item's short memory: digest <id> {outcome, decisions, files,
-  traps, proof} — done items only, the writer model must differ from the
-  submitter's, and a second digest supersedes the first.`,
+  A finished item's short memory: harvest <id> {answer} records the prune
+  harvest answer first — 'none' is legal; the digest call refuses an item
+  without one. Then digest <id> {outcome, decisions, files, traps, proof} —
+  done items only, the writer model must differ from the submitter's, and a
+  second digest supersedes the first.`,
     ops: `OPS — playbooks and jobs (repeatable deploys; the daemon never runs the commands)
   A job runs the steps of a playbook in order. A cursor points at the
   current step. Only the step at the cursor takes a start, a result or a

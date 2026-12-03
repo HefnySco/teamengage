@@ -11,6 +11,8 @@ import {
   DIGEST_OUTCOME_CAP,
   DIGEST_SECTION,
   DIGEST_STREAM,
+  HARVEST_SECTION,
+  HARVEST_STREAM,
   Record as KernelRecord,
   type DigestFields,
   type NewRecord,
@@ -108,6 +110,25 @@ export const DIGEST_RECORD_SPEC: PackRecord = {
   note: "the finished item's compressed memory — outcome, decisions, files, traps and proof",
 };
 
+/**
+ * The harvest stream's kernel declaration (TE-0486): the prune flow's
+ * harvest answer — `none` or the lesson ref — recorded on the item before a
+ * digest may be written. A pack may still declare its own `harvest` stream,
+ * and that pack declaration wins.
+ */
+export const HARVEST_RECORD_SPEC: PackRecord = {
+  id: HARVEST_STREAM,
+  storage: { kind: "section", section: HARVEST_SECTION },
+  fields: ["answer"],
+  note: "the prune harvest decision — 'none' or the lesson ref — a digest is refused without it",
+};
+
+/** The kernel-declared stream specs a heading or id resolves when no pack declares them. */
+const KERNEL_RECORD_SPECS: Record<string, PackRecord> = {
+  [DIGEST_STREAM]: DIGEST_RECORD_SPEC,
+  [HARVEST_STREAM]: HARVEST_RECORD_SPEC,
+};
+
 /** The declared record stream a `## ` heading stores — undefined for a non-stream section. */
 export function streamOfSection(heading: string, pack?: Pack) {
   if (pack !== undefined) {
@@ -115,7 +136,9 @@ export function streamOfSection(heading: string, pack?: Pack) {
     if (own !== undefined) return own;
   }
   return recordStreamOfSection(PACK, heading) ??
-    (heading.trim().toLowerCase() === DIGEST_SECTION.toLowerCase() ? DIGEST_RECORD_SPEC : undefined);
+    Object.values(KERNEL_RECORD_SPECS).find(
+      (s) => s.storage?.kind === "section" && s.storage.section?.toLowerCase() === heading.trim().toLowerCase(),
+    );
 }
 
 /** The declared spec of a record stream id — undefined for an undeclared id. */
@@ -124,7 +147,7 @@ export function streamSpec(id: string, pack?: Pack) {
     const own = recordStream(pack, id);
     if (own !== undefined) return own;
   }
-  return recordStream(PACK, id) ?? (id === DIGEST_STREAM ? DIGEST_RECORD_SPEC : undefined);
+  return recordStream(PACK, id) ?? KERNEL_RECORD_SPECS[id];
 }
 
 /**
