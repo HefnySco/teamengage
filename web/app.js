@@ -9,7 +9,7 @@ import { adviceGroups, adviceRecHit, batchBody, batchRecs, defaultChecked, lastR
 import { trustSuggestionCard, trustRuleCheckCard } from "./decision-card.js";
 import { confirmDialog, promptDialog, toast, DialogHost } from "./dialogs.js";
 import { glyph, RefreshBtn, SearchBox, PageToolbar, matchQuery } from "./page-tools.js";
-import { localizePackData, onLang, pickLang } from "./i18n.js";
+import { lang, localizePackData, localizedHtml, onLang, pickLang, t, tk, tt } from "./i18n.js";
 import { h, render } from "preact";
 import { useState, useEffect, useLayoutEffect, useRef, useMemo, useId } from "preact/hooks";
 import htm from "htm";
@@ -17,7 +17,7 @@ import htm from "htm";
 // every page mounts them through PageToolbar now — re-exported for the
 // sibling web modules (discussions.js) like the rest of the shared surface
 export { RefreshBtn, SearchBox, PageToolbar };
-export const html = htm.bind(h);
+export const html = localizedHtml(htm.bind(h));
 
 // ---- auth: `?token=` / `#t=<token>` from `te ui` → cookie, then strip ------
 // cookie scope ignores the port, so the live and test daemons need distinct
@@ -48,7 +48,7 @@ const authBanner = () => {
   const d = document.createElement("div");
   d.id = "te-auth-banner";
   d.className = "alert alert-danger py-2 small";
-  d.textContent = "session expired — the daemon has a different token; reopen the UI with `te ui`";
+  d.textContent = t("session expired — the daemon has a different token; reopen the UI with `te ui`");
   document.getElementById("te-app")?.prepend(d);
 };
 let resolveWorkspaceReady;
@@ -91,7 +91,7 @@ const renderWorkspacePicker = (rows) => {
   host.id = "te-ws-picker";
   host.className = "d-flex align-items-center gap-1 ms-auto small text-secondary text-nowrap";
   const caption = document.createElement("span");
-  caption.textContent = "workspace";
+  caption.textContent = t("workspace");
   const select = document.createElement("select");
   select.className = "form-select form-select-sm w-auto";
   select.setAttribute("aria-label", "workspace");
@@ -118,6 +118,16 @@ const renderWorkspacePicker = (rows) => {
   langControl?.classList.remove("ms-auto");
   bar.insertBefore(host, langControl ?? theme);
 };
+onLang(() => {
+  const caption = document.querySelector("#te-ws-picker > span");
+  if (caption) caption.textContent = t("workspace");
+  const select = document.querySelector("#te-ws-picker select");
+  if (select) select.setAttribute("aria-label", t("workspace"));
+  const auth = document.getElementById("te-auth-banner");
+  if (auth) auth.textContent = t("session expired — the daemon has a different token; reopen the UI with `te ui`");
+  const env = document.querySelector("#te-env-banner span");
+  if (env) env.textContent = t("TEST ENVIRONMENT — fake tasks, nothing here is real");
+});
 const loadWorkspaces = async () => {
   let rows = [];
   try {
@@ -449,7 +459,7 @@ const PlanProblems = ({ id, p, onOpen }) => {
       api(`/api/items/${id}/problems`).then(
         (r) => setRows(r.problems ?? []),
         (e) => {
-          toast(`${id}: ${e.message}`);
+          toast(tt`${id}: ${e.message}`);
           setRows([]);
         },
       );
@@ -509,7 +519,7 @@ const toggleStar = async (i, reload) => {
   try {
     await post(`/api/items/${i.id}/${next ? "star" : "unstar"}`, next ? { color: next } : {});
   } catch (e) {
-    toast(`${i.id}: ${e.message}`);
+    toast(tt`${i.id}: ${e.message}`);
   }
   reload?.();
 };
@@ -561,7 +571,7 @@ const toggleDispatchFilter = async (i, dispatch, reload) => {
     await post("/api/dispatch", { filter: next });
     toast(filterHasId(raw, i.id) ? `${i.id} removed from the dispatch filter` : `${i.id} added to the dispatch filter`, "warning");
   } catch (e) {
-    toast(`${i.id}: ${e.message}`);
+    toast(tt`${i.id}: ${e.message}`);
   }
   reload?.();
 };
@@ -745,12 +755,12 @@ const AnswerBox = ({ id, opts, onAnswer }) => {
   const [text, setText] = useState("");
   const submit = async () => {
     const answer = text.trim();
-    if (answer && (await confirmDialog("answer this question", `Answer ${id ?? "this question"} with:\n\n${answer}`, { ok: "answer" }))) onAnswer(answer);
+    if (answer && (await confirmDialog(t("answer this question"), tt`Answer ${id ?? "this question"} with:\n\n${answer}`, { ok: t("answer") }))) onAnswer(answer);
   };
   return html`
     <div class="d-flex gap-2 flex-wrap align-items-center">
       ${(opts ?? []).map((o, i) => html`<button class="btn btn-sm ${text === o ? "btn-secondary" : "btn-outline-secondary"} text-start"
-        onClick=${() => setText(o)}>opt ${i + 1}: ${o}</button>`)}
+        onClick=${() => setText(o)}>${t("opt")} ${i + 1}: ${o}</button>`)}
       <input class="form-control form-control-sm w-auto" value=${text} onInput=${(e) => setText(e.target.value)}
         onKeyDown=${(e) => e.key === "Enter" && submit()} placeholder="answer…" />
       <button class="btn btn-sm btn-primary btn-act" disabled=${!text.trim()} onClick=${submit}>answer</button>
@@ -764,7 +774,7 @@ const DecisionCard = ({ d, canChange, onChange }) => {
   const save = async () => {
     const answer = (text ?? "").trim();
     if (!answer || answer === d.meta.title) return setText(null);
-    if (await confirmDialog(`change answer ${d.meta.id}`, `from: ${d.meta.title}\nto:   ${answer}`, { ok: "change" })) {
+    if (await confirmDialog(tt`change answer ${d.meta.id}`, tt`from: ${d.meta.title}\nto:   ${answer}`, { ok: t("change") })) {
       onChange(answer);
       setText(null);
     }
@@ -796,9 +806,9 @@ const DecisionCard = ({ d, canChange, onChange }) => {
 const TellBox = ({ id, messages, onTell, compact }) => {
   const [text, setText] = useState("");
   const send = async () => {
-    const t = text.trim();
-    if (t && (await confirmDialog("send this message", `Tell ${id}'s holder:\n\n${t}`, { ok: "send" }))) {
-      onTell(t);
+    const body = text.trim();
+    if (body && (await confirmDialog(t("send this message"), tt`Tell ${id}'s holder:\n\n${body}`, { ok: t("send") }))) {
+      onTell(body);
       setText("");
     }
   };
@@ -863,7 +873,7 @@ const QuestionRow = ({ q, item, onOpen, onAnswer }) => {
       <${DomainTags} ds=${item?.domains} />
       ${ageCell(item)}
       <span class="acts">
-        <button class="btn btn-sm py-0 ${open ? "btn-outline-secondary" : "btn-primary"}" disabled=${item && pack.isTerminal(item.status)} title=${item && pack.isTerminal(item.status) ? "a closed item's question is part of the record" : ""} onClick=${() => setOpen(!open)}>${open ? "close" : "answer"}</button>
+        <button class="btn btn-sm py-0 ${open ? "btn-outline-secondary" : "btn-primary"}" disabled=${item && pack.isTerminal(item.status)} title=${item && pack.isTerminal(item.status) ? "a closed item's question is part of the record" : ""} onClick=${() => setOpen(!open)}>${open ? t("close") : t("answer")}</button>
       </span>
       ${open && html`
         <div class="triage-detail">
@@ -883,7 +893,7 @@ const CARD_ACTION_LABEL = { approve_plan: "approve", send_back: "send back", cha
 // existing human route of card.action — one click applies to this item only
 const CardRow = ({ card, item, status, detail, acts, onOpen, act }) => {
   const [open, setOpen] = useState(false);
-  const label = CARD_ACTION_LABEL[card.action] ?? (card.action ?? "").replaceAll("_", " ");
+  const label = t(CARD_ACTION_LABEL[card.action] ?? (card.action ?? "").replaceAll("_", " "));
   const fire = () => {
     const body =
       card.action === "answer"
@@ -910,7 +920,7 @@ const CardRow = ({ card, item, status, detail, acts, onOpen, act }) => {
       ${ageCell(item)}
       <span class="acts dc-acts">
         ${card.action && html`<button class="btn btn-sm py-0 btn-primary" title=${`${label} ${card.id} — the card's recommendation`} onClick=${fire}>${label}</button>`}
-        <button class="btn btn-sm py-0 ${open ? "btn-outline-secondary" : "btn-outline-primary"}" onClick=${() => setOpen(!open)}>${open ? "close" : "details"}</button>
+        <button class="btn btn-sm py-0 ${open ? "btn-outline-secondary" : "btn-outline-primary"}" onClick=${() => setOpen(!open)}>${open ? t("close") : t("details")}</button>
       </span>
       ${open && html`
         <div class="triage-detail">
@@ -1485,7 +1495,7 @@ const PopHead = ({ d, kind, onClose }) => html`<div class="of-phead">
 // an ask card's popover: the question text, its context, and the AnswerBox
 // — the same confirm-then-post flow the item page runs
 const AskPop = ({ d, onDone, onClose }) => html`<div class="of-pop" data-pop=${d.id}>
-  <${PopHead} d=${d} kind="question" onClose=${onClose} />
+  <${PopHead} d=${d} kind=${t("question")} onClose=${onClose} />
   <div class="my-2 md-view" dangerouslySetInnerHTML=${{ __html: markdownToHtml(d.question?.text ?? "") }} />
   ${d.question?.context && html`<div class="of-pc">${d.question.context}</div>`}
   <${AnswerBox} id=${d.id} opts=${d.question?.options} onAnswer=${async (text) => {
@@ -1511,17 +1521,17 @@ const AcceptPop = ({ d, onDone, onClose }) => {
     onDone();
   };
   return html`<div class="of-pop" data-pop=${d.id}>
-    <${PopHead} d=${d} kind="accept" onClose=${onClose} />
+    <${PopHead} d=${d} kind=${t("accept")} onClose=${onClose} />
     <div class="of-pt">${err ? "could not load the item" : it ? it.meta.title : "loading…"}</div>
     ${rev && html`<div class=${"of-pv " + (rev.verdict === "ok" ? "of-pv-ok" : "of-pv-issues")} title=${glossText(rev.verdict)}>AI review: <b>${rev.verdict}</b>${rev.summary ? " — " + rev.summary : ""}</div>`}
     ${deps.length > 0 &&
     html`<div class="of-pd">waits on ${deps.join(", ")} — accept is off until they land</div>`}
     <div class="d-flex gap-2 mt-2">
       <button class="btn btn-sm btn-success" disabled=${deps.length > 0} title=${deps.length ? "blocked — dependencies are not done" : "accept — merge the claim's worktrees"} onClick=${async () => {
-        if (await confirmDialog(`accept ${d.id}?`, "the claim's worktrees merge into the task repo(s) and the item becomes done — the merges cannot be undone from here.", { ok: "accept" })) act("accept");
+        if (await confirmDialog(tt`accept ${d.id}?`, t("the claim's worktrees merge into the task repo(s) and the item becomes done — the merges cannot be undone from here."), { ok: t("accept") })) act("accept");
       }}>accept</button>
       <button class="btn btn-sm btn-outline-danger" onClick=${async () => {
-        const reason = await promptDialog(`reject ${d.id} — reason:`);
+        const reason = await promptDialog(tt`reject ${d.id} — reason:`);
         if (reason !== null) act("reject", { reason });
       }}>reject</button>
     </div>
@@ -1889,10 +1899,10 @@ const filterSug = (q, tasks, plans) => {
       insert: `${neg}${body.slice(0, idx)}:${s}`,
       body: html`<b>:${s}</b> <span class="text-secondary">${d}</span>`,
     }));
-    return items.length ? { title: "status", items } : null;
+    return items.length ? { title: t("status"), items } : null;
   };
   const planSug = (kw, w, asText = false) => ({
-    title: "plans",
+    title: t("plans"),
     items: plans
       .filter((p) => p.id.toUpperCase().includes(w.toUpperCase()))
       .slice(0, 8)
@@ -1911,7 +1921,7 @@ const filterSug = (q, tasks, plans) => {
     def = body.includes(":")
       ? statusSug()
       : {
-          title: "domains",
+          title: t("domains"),
           items: Object.entries(
             tasks.reduce((m, i) => {
               for (const d of i.domains ?? []) m[d] = (m[d] ?? 0) + 1;
@@ -1948,7 +1958,7 @@ const filterSug = (q, tasks, plans) => {
           body: html`<b>${i.id}</b> <span class="triage-tag">${i.status}</span> <span class="text-secondary">${i.title}</span>`,
         })),
     );
-    def = items.length ? { title: "tasks", items } : null;
+    def = items.length ? { title: t("tasks"), items } : null;
   }
   if (def && !def.items.length) def = null;
   return { def, tok };
@@ -2128,10 +2138,10 @@ const TeamSummary = ({ sessions, dispatch, items, onTold, acts }) => {
     return !Number.isNaN(t) && t >= Date.now() - ms;
   };
   const tiles = [
-    { status: S.ready, label: "ready" },
-    { status: S.in_progress, label: "in progress" },
-    { status: S.in_review, label: "in review" },
-    { status: S.done, label: "done · 7d", days: 7 },
+    { status: S.ready, label: t("ready") },
+    { status: S.in_progress, label: t("in progress") },
+    { status: S.in_review, label: t("in review") },
+    { status: S.done, label: t("done · 7d"), days: 7 },
   ];
   const countOf = (t) =>
     work.filter((i) => i.status === t.status && (!t.days || recent(i, t.days * 864e5))).length;
@@ -2141,24 +2151,24 @@ const TeamSummary = ({ sessions, dispatch, items, onTold, acts }) => {
   };
   // the only place that says why a matched item does not start — it must stay
   const refused = matchedItems.filter((m) => m.admission?.ok === false);
-  const t = metrics?.totals;
+  const totals = metrics?.totals;
   const pct = (x) => (x == null ? "—" : `${Math.round(x * 100)}%`);
   const health = [
     {
-      label: "accept rate",
-      v: t && t.done + t.rejects > 0 ? pct(t.done / (t.done + t.rejects)) : "—",
-      title: "done / (done + rejects), last 7 days",
+      label: t("accept rate"),
+      v: totals && totals.done + totals.rejects > 0 ? pct(totals.done / (totals.done + totals.rejects)) : "—",
+      title: t("done / (done + rejects), last 7 days"),
     },
     {
-      label: "attempts / task",
-      v: t && t.items > 0 ? (t.claims / t.items).toFixed(1) : "—",
-      title: "claims / items, last 7 days",
+      label: t("attempts / task"),
+      v: totals && totals.items > 0 ? (totals.claims / totals.items).toFixed(1) : "—",
+      title: t("claims / items, last 7 days"),
     },
-    { label: "review issues", v: pct(t?.bounce_rate), title: "bounces / review rounds, last 7 days" },
+    { label: t("review issues"), v: pct(totals?.bounce_rate), title: t("bounces / review rounds, last 7 days") },
     {
-      label: "submit → accept",
-      v: durText(t?.median_submit_to_accept_ms),
-      title: "median submit-to-accept, last 7 days",
+      label: t("submit → accept"),
+      v: durText(totals?.median_submit_to_accept_ms),
+      title: t("median submit-to-accept, last 7 days"),
     },
   ];
   const shown = [...events].reverse();
@@ -2310,7 +2320,7 @@ const Team = () => {
   const buildDraftPatch = () => {
     const parsedMax = Number(maxInput);
     if (!Number.isInteger(parsedMax) || parsedMax < 1) {
-      toast("max issues must be an integer >= 1");
+      toast(t("max issues must be an integer >= 1"));
       return null;
     }
     return { max_issues: parsedMax, filter: draftFilter };
@@ -2329,7 +2339,7 @@ const Team = () => {
     const patch = buildDraftPatch();
     if (!patch) return;
     if (!patch.filter.trim()) {
-      toast("dispatch does not start without a filter — type a selector or * first");
+      toast(t("dispatch does not start without a filter — type a selector or * first"));
       return;
     }
     sendDispatch({ ...patch, enabled: true });
@@ -2378,21 +2388,21 @@ const Team = () => {
   // TE-0209 forced levers: pause stops new starts, block parks one item,
   // unblock frees it, reset clears its tried/fix/failure memory
   const pauseDispatch = async () => {
-    const reason = await promptDialog("pause dispatch — reason (optional):");
+    const reason = await promptDialog(t("pause dispatch — reason (optional):"));
     if (reason === null) return;
     const kill = await confirmDialog(
-      "also stop the running children?",
-      "pause stops new starts — stopping kills the agent sessions dispatch already started.",
-      { ok: "stop", danger: true },
+      t("also stop the running children?"),
+      t("pause stops new starts — stopping kills the agent sessions dispatch already started."),
+      { ok: t("stop"), danger: true },
     );
     sendDispatch({ pause: { ...(reason ? { reason } : {}), kill } });
   };
   const resumeDispatch = () => sendDispatch({ resume: true });
   const blockItem = async (id) => {
-    const reason = await promptDialog(`block ${id} from dispatch — reason:`);
+    const reason = await promptDialog(tt`block ${id} from dispatch — reason:`);
     if (reason === null) return;
     if (!reason) {
-      toast("a block needs a reason — nothing was sent");
+      toast(t("a block needs a reason — nothing was sent"));
       return;
     }
     sendDispatch({ block: { id, reason } });
@@ -2413,9 +2423,9 @@ const Team = () => {
   const stopItem = async (id) => {
     if (
       !(await confirmDialog(
-        `stop ${id}?`,
-        "the running agent is killed and its session closed - dispatch marks the item tried at this version so it does not restart on its own.",
-        { ok: "stop", danger: true },
+        tt`stop ${id}?`,
+        t("the running agent is killed and its session closed - dispatch marks the item tried at this version so it does not restart on its own."),
+        { ok: t("stop"), danger: true },
       ))
     )
       return;
@@ -2424,7 +2434,7 @@ const Team = () => {
   const discover = async () => {
     const r = await post("/api/dispatch/discover", {}).catch((e) => (toast(e.message), null));
     if (!r) return;
-    toast(`discover: ${r.reattached?.length ?? 0} reattached, ${r.skipped?.length ?? 0} skipped`, "success");
+    toast(tt`discover: ${r.reattached?.length ?? 0} reattached, ${r.skipped?.length ?? 0} skipped`, "success");
     reloadDispatch();
   };
   // TE-0410 — the keep-agents restart: the daemon dies and systemd brings
@@ -2432,10 +2442,10 @@ const Team = () => {
   // so the page reloads only when /health answers with a different pid —
   // or, when no baseline exists, once it has seen the daemon go down first
   const restartDaemon = async () => {
-    if (!(await confirmDialog("restart the daemon?", "restarts the daemon; running agents keep working", { ok: "restart" }))) return;
+    if (!(await confirmDialog(t("restart the daemon?"), t("restarts the daemon; running agents keep working"), { ok: t("restart") }))) return;
     const r = await post("/api/daemon/restart", {}).catch((e) => (toast(e.message), null));
     if (!r) return;
-    toast("the daemon is restarting — the page reloads when it answers", "success");
+    toast(t("the daemon is restarting — the page reloads when it answers"), "success");
     const oldPid = r.pid;
     let sawDown = false;
     for (let i = 0; i < 90; i++) {
@@ -2448,7 +2458,7 @@ const Team = () => {
       if (typeof h.pid === "number" && h.pid !== oldPid) return location.reload();
       if (oldPid == null && sawDown && h.ok) return location.reload();
     }
-    toast("the daemon did not come back — reload the page by hand", "warning");
+    toast(t("the daemon did not come back — reload the page by hand"), "warning");
   };
 
   const ss = sessions ?? [];
@@ -2850,7 +2860,7 @@ const Inbox = ({ onOpen }) => {
         const acts = reminder
           ? html`<button class="btn btn-sm py-0 btn-outline-secondary" title="clear this reminder" onClick=${() => act(x.id, "dismiss")}>dismiss</button>
             <button class="btn btn-sm py-0 btn-outline-primary" title="move this reminder forward" onClick=${async () => {
-              const period = await promptDialog(`snooze ${x.id} — period:`, { label: "for example 2h or +1d", value: "+1d" });
+              const period = await promptDialog(tt`snooze ${x.id} — period:`, { label: t("for example 2h or +1d"), value: "+1d" });
               if (period !== null && period.trim()) act(x.id, "snooze", { period: period.trim() });
             }}>snooze</button>`
           : "";
@@ -2885,7 +2895,7 @@ const Inbox = ({ onOpen }) => {
     },
     {
       key: "peer_questions",
-      label: "Peer questions",
+      label: t("Peer questions"),
       rows: view.peer_questions.map((x) =>
         itemRow(
           x.id,
@@ -2899,18 +2909,18 @@ const Inbox = ({ onOpen }) => {
     // run, and the keep-or-off question after an override on a ruled type
     {
       key: "trust",
-      label: "Trust rules",
+      label: t("Trust rules"),
       rows: view.trust.map((x) => {
         const card = x.trust_kind === "suggestion" ? trustSuggestionCard(x) : trustRuleCheckCard(x);
         const acts =
           x.trust_kind === "suggestion"
             ? html`<button class="btn btn-sm py-0 btn-primary" title=${`write the rule to workspace.yaml — the daemon applies it from now on: ${card.detail}`} onClick=${async () => {
-                if (await confirmDialog("turn this rule on?", card.detail, { ok: "turn on" })) trustDecide("on", x.advice);
+                if (await confirmDialog(t("turn this rule on?"), card.detail, { ok: t("turn on") })) trustDecide("on", x.advice);
               }}>turn on</button>
               <button class="btn btn-sm py-0 btn-outline-secondary" title="hide the suggestion until the run doubles" onClick=${() => trustDecide("snooze", x.advice)}>not now</button>`
             : html`<button class="btn btn-sm py-0 btn-primary" title="the rule stays on — the card goes away" onClick=${() => trustDecide("keep", x.advice)}>keep</button>
               <button class="btn btn-sm py-0 text-danger" title="remove the rule from workspace.yaml" onClick=${async () => {
-                if (await confirmDialog(`turn off ${x.list} rule #${x.index + 1}?`, "the daemon stops applying it — the suggestion can return when the run doubles.", { ok: "turn off", danger: true })) trustDecide("off", x.advice);
+                if (await confirmDialog(tt`turn off ${x.list} rule #${x.index + 1}?`, t("the daemon stops applying it — the suggestion can return when the run doubles."), { ok: t("turn off"), danger: true })) trustDecide("off", x.advice);
               }}>turn off</button>`;
         return html`
           <div class="triage-li" key=${`trust-${x.advice?.action}-${x.advice?.risk}-${x.trust_kind}`}>
@@ -2937,7 +2947,7 @@ const Inbox = ({ onOpen }) => {
             <${DomainTags} ds=${byId[c.item]?.domains} />
             ${ageCell(byId[c.item])}
             <span class="acts"><button class="btn btn-sm py-0 btn-outline-secondary" disabled=${byId[c.item] ? !canRelease(byId[c.item].status) : false} title=${byId[c.item] ? releaseTitle(byId[c.item].status) : "release the claim"} onClick=${async () => {
-              if (await confirmDialog(`release the claim on ${c.item}?`, `held by ${c.holder}@${c.machine} since ${ago(c.claimed_at)} — the item goes back to ready; work in its worktree is kept but the claim record is gone.`, { ok: "release", danger: true })) act(c.item, "release", { note: "resolve" });
+              if (await confirmDialog(tt`release the claim on ${c.item}?`, tt`held by ${c.holder}@${c.machine} since ${ago(c.claimed_at)} — the item goes back to ready; work in its worktree is kept but the claim record is gone.`, { ok: t("release"), danger: true })) act(c.item, "release", { note: "resolve" });
             }}>release</button></span>
           </div>`,
       ),
@@ -2947,7 +2957,7 @@ const Inbox = ({ onOpen }) => {
       label: "Review",
       rows: view.reviews.map((id) => {
         const acts = html`<button class="btn btn-sm py-0 btn-primary" onClick=${async () => {
-            if (await confirmDialog(`accept ${id}?`, "the claim's worktrees merge into the task repo(s) and the item becomes done — the merges cannot be undone from here.", { ok: "accept" })) act(id, "accept");
+            if (await confirmDialog(tt`accept ${id}?`, t("the claim's worktrees merge into the task repo(s) and the item becomes done — the merges cannot be undone from here."), { ok: t("accept") })) act(id, "accept");
           }}>accept</button>
           <button class="btn btn-sm py-0 text-danger" onClick=${() => askThen(id, "reject", "reject reason")}>reject</button>
           <button class="btn btn-sm py-0 text-danger" title="reject & release — frees the claim → ready for another agent (the branch is kept)" onClick=${() => askThen(id, "reject", "reject reason", { release: true })}>reject+release</button>`;
@@ -2971,10 +2981,10 @@ const Inbox = ({ onOpen }) => {
     },
     {
       key: "drop_flags",
-      label: "Drop flags",
+      label: t("Drop flags"),
       rows: view.drop_flags.map((x) => {
         const acts = html`<button class="btn btn-sm py-0 text-danger" title="drop it — the flag's reason is used" onClick=${async () => {
-            if (await confirmDialog(`drop ${x.id}?`, `flagged by ${x.by}${x.reason ? `: ${x.reason}` : ""} — dependents treat a dropped task as done and the flag's claim (if any) is released.`, { ok: "drop", danger: true })) act(x.id, "drop", { reason: x.reason });
+            if (await confirmDialog(tt`drop ${x.id}?`, tt`flagged by ${x.by}${x.reason ? `: ${x.reason}` : ""} — dependents treat a dropped task as done and the flag's claim (if any) is released.`, { ok: t("drop"), danger: true })) act(x.id, "drop", { reason: x.reason });
           }}>drop</button>
           <button class="btn btn-sm py-0 text-secondary" title="keep it — dismiss the flag" onClick=${() => act(x.id, "unflag")}>keep</button>`;
         const flagLine = html`flagged by <b class=${whoCls(x.by)}>${x.by}</b> ${ago(x.at)} ago${x.reason ? ` — ${x.reason}` : ""}${claimNote(x.id)}`;
@@ -2997,20 +3007,20 @@ const Inbox = ({ onOpen }) => {
     },
     {
       key: "promotions",
-      label: "Promotions",
+      label: t("Promotions"),
       rows: (view.promotions ?? []).map((x) =>
         itemRow(
           x.id,
           html`<${InboxStatus} s=${S.ready} />`,
           html` <span class="text-secondary">· ${x.to === "lesson" ? `lesson for #${x.domain}` : "decision"} — "${x.line.length > 80 ? `${x.line.slice(0, 80)}…` : x.line}" — promoted by <b class=${whoCls(x.by)}>${x.by}</b> ${ago(x.at)} ago</span>`,
           html`<button class="btn btn-sm py-0 btn-primary" title=${x.to === "lesson" ? `write it into lessons/${x.domain}.md — the line names the discussion` : "create the decision record — it names the discussion"} onClick=${async () => {
-            if (await confirmDialog(`approve promotion #${x.n} on ${x.id}?`, `"${x.line}" → ${x.to === "lesson" ? `a lesson for #${x.domain}` : "a decision record"}`, { ok: "approve" })) {
+            if (await confirmDialog(tt`approve promotion #${x.n} on ${x.id}?`, tt`"${x.line}" → ${x.to === "lesson" ? `a lesson for #${x.domain}` : "a decision record"}`, { ok: t("approve") })) {
               await post(`/api/items/${x.id}/promotions/${x.n}`, { verdict: "approved" }).catch((e) => toast(e.message));
               reload();
             }
           }}>approve</button>
             <button class="btn btn-sm py-0 text-danger" title="reject — nothing is written" onClick=${async () => {
-              if (await confirmDialog(`reject promotion #${x.n} on ${x.id}?`, `"${x.line}" — nothing is written to lessons or decisions.`, { ok: "reject", danger: true })) {
+              if (await confirmDialog(tt`reject promotion #${x.n} on ${x.id}?`, tt`"${x.line}" — nothing is written to lessons or decisions.`, { ok: t("reject"), danger: true })) {
                 await post(`/api/items/${x.id}/promotions/${x.n}`, { verdict: "rejected" }).catch((e) => toast(e.message));
                 reload();
               }
@@ -3027,16 +3037,16 @@ const Inbox = ({ onOpen }) => {
             <span class="ages"></span>
             <span class="acts">
               <button class="btn btn-sm py-0 btn-primary" title="write it into lessons/${x.domain}.md" onClick=${async () => {
-                if (!(await confirmDialog(`accept lesson #${x.n} for #${x.domain}?`, `"${x.text}" → a new line in lessons/${x.domain}.md`, { ok: "accept" }))) return;
-                const dropRaw = await promptDialog("is the file full (over the cap)?", { label: "line number the new lesson replaces — empty = just append" });
+                if (!(await confirmDialog(tt`accept lesson #${x.n} for #${x.domain}?`, tt`"${x.text}" → a new line in lessons/${x.domain}.md`, { ok: t("accept") }))) return;
+                const dropRaw = await promptDialog(t("is the file full (over the cap)?"), { label: t("line number the new lesson replaces — empty = just append") });
                 if (dropRaw === null) return;
                 const drop = dropRaw.trim() === "" ? undefined : Number(dropRaw);
-                if (drop !== undefined && (!Number.isInteger(drop) || drop < 1)) { toast("drop must be a line number (1 or more)"); return; }
+                if (drop !== undefined && (!Number.isInteger(drop) || drop < 1)) { toast(t("drop must be a line number (1 or more)")); return; }
                 await post(`/api/lessons/pending/${x.n}`, { verdict: "approved", ...(drop !== undefined ? { drop } : {}) }).catch((e) => toast(e.message));
                 reload();
               }}>accept</button>
               <button class="btn btn-sm py-0 text-danger" title="reject — nothing is written" onClick=${async () => {
-                if (await confirmDialog(`reject lesson #${x.n}?`, `"${x.text}" — nothing is written to lessons/${x.domain}.md.`, { ok: "reject", danger: true })) {
+                if (await confirmDialog(tt`reject lesson #${x.n}?`, tt`"${x.text}" — nothing is written to lessons/${x.domain}.md.`, { ok: t("reject"), danger: true })) {
                   await post(`/api/lessons/pending/${x.n}`, { verdict: "rejected" }).catch((e) => toast(e.message));
                   reload();
                 }
@@ -3057,13 +3067,13 @@ const Inbox = ({ onOpen }) => {
             <span class="ages"></span>
             <span class="acts">
               <button class="btn btn-sm py-0 btn-primary" title="write guidelines/<slug>.guideline.md in state proposed — you activate it as usual" onClick=${async () => {
-                if (!(await confirmDialog(`write a guideline from ${x.ref}?`, `"${x.text}" → a guideline doc in state proposed — you edit and activate it as usual.`, { ok: "write" }))) return;
+                if (!(await confirmDialog(tt`write a guideline from ${x.ref}?`, tt`"${x.text}" → a guideline doc in state proposed — you edit and activate it as usual.`, { ok: t("write") }))) return;
                 const r = await post(`/api/lessons/promote`, { domain: x.domain, line: x.n, verdict: "approved" }).catch((e) => (toast(e.message), null));
-                if (r) toast(`guideline ${r.guideline} written — state proposed`, "success");
+                if (r) toast(tt`guideline ${r.guideline} written — state proposed`, "success");
                 reload();
               }}>write guideline</button>
               <button class="btn btn-sm py-0 text-danger" title="dismiss — nothing is written and the suggestion does not return" onClick=${async () => {
-                if (await confirmDialog(`dismiss the guideline suggestion for ${x.ref}?`, `"${x.text}" — nothing is written; the suggestion does not return.`, { ok: "dismiss", danger: true })) {
+                if (await confirmDialog(tt`dismiss the guideline suggestion for ${x.ref}?`, tt`"${x.text}" — nothing is written; the suggestion does not return.`, { ok: t("dismiss"), danger: true })) {
                   await post(`/api/lessons/promote`, { domain: x.domain, line: x.n, verdict: "rejected" }).catch((e) => toast(e.message));
                   reload();
                 }
@@ -3078,7 +3088,7 @@ const Inbox = ({ onOpen }) => {
     // the human marks it processed
     {
       key: "decisions",
-      label: "Orphan decisions",
+      label: t("Orphan decisions"),
       rows: view.decisions.map((x) =>
         itemRow(
           x.item,
@@ -3093,7 +3103,7 @@ const Inbox = ({ onOpen }) => {
     },
     {
       key: "findings",
-      label: "Findings",
+      label: t("Findings"),
       rows: view.findings.map(
         (f, i) => html`
           <div class="triage-li" key=${i}>
@@ -3108,7 +3118,7 @@ const Inbox = ({ onOpen }) => {
     },
     {
       key: "drafts",
-      label: "Drafts",
+      label: t("Drafts"),
       rows: view.drafts.map((id) => {
         const acts = html`<button class="btn btn-sm py-0 btn-primary" onClick=${() => act(id, "approve")}>approve</button>
           <button class="btn btn-sm py-0 text-secondary" onClick=${() => act(id, "complete", { note: "already done" })}>done</button>
@@ -3128,17 +3138,17 @@ const Inbox = ({ onOpen }) => {
     // reason like "stale claim")
     {
       key: "digest_finished",
-      label: "Finished",
+      label: t("Finished"),
       rows: view.digest_finished.map((r) => digestRow(r, byId[r.id]?.status ?? S.done)),
     },
     {
       key: "digest_stuck",
-      label: "Stuck",
+      label: t("Stuck"),
       rows: view.digest_stuck.map((r) => digestRow(r, byId[r.id]?.status ?? S.hold)),
     },
     {
       key: "digest_waits",
-      label: "Waits for you",
+      label: t("Waits for you"),
       rows: view.digest_waits.map((r) => digestRow(r, byId[r.id]?.status ?? "")),
     },
   ].map((g) => ({ ...g, n: g.rows.length }));
@@ -3153,7 +3163,7 @@ const Inbox = ({ onOpen }) => {
     return i && !i.archived && r?.verdict === "ok" && !r.needs_human && !i.auto_accept_off;
   });
   const acceptAll = async () => {
-    if (!(await confirmDialog(`accept ${acceptables.length} reviewed item(s)?`, acceptables.map((id) => `${id} — ${title(id)}`).join("\n"), { ok: `accept ${acceptables.length}` }))) return;
+    if (!(await confirmDialog(tt`accept ${acceptables.length} reviewed item(s)?`, acceptables.map((id) => `${id} — ${title(id)}`).join("\n"), { ok: `accept ${acceptables.length}` }))) return;
     const r = await post("/api/batch", { op: "accept", ids: acceptables }).catch((e) => (toast(e.message), null));
     if (!r) return;
     toast(r.skipped?.length ? `skipped ${r.skipped.length} — ${r.skipped.map((s) => `${s.id} (${s.reason})`).join(", ")}` : `accepted ${r.done.length}`, r.skipped?.length ? "danger" : "success");
@@ -3187,14 +3197,14 @@ const Inbox = ({ onOpen }) => {
         <span class="btn-group btn-group-sm ms-auto" role="group">
           <button class="btn btn-outline-secondary${effKind === "all" ? " active" : ""}" onClick=${() => setKind("all")}>All ${shown}</button>
           ${groups.map(
-            (g) => g.n > 0 && html`<button key=${g.key} class="btn btn-outline-secondary${effKind === g.key ? " active" : ""}" onClick=${() => setKind(g.key)}>${g.label} ${g.n}</button>`,
+            (g) => g.n > 0 && html`<button key=${g.key} class="btn btn-outline-secondary${effKind === g.key ? " active" : ""}" onClick=${() => setKind(g.key)}>${t(g.label)} ${g.n}</button>`,
           )}
           ${updatedItems.length > 0 && html`<button class="btn btn-outline-secondary${effKind === "updated" ? " active" : ""}" title="every inbox item, stalest first — how long since it was last touched" onClick=${() => setKind("updated")}>Updated ${updatedItems.length}</button>`}
         </span>`}
       </${PageToolbar}>
     </div>
     <div class="inbox-line small text-secondary mb-2">
-      <a href="#/inbox" title="every decision that waits on you">${decisionsN} decision${decisionsN === 1 ? "" : "s"} ${decisionsN === 1 ? "waits" : "wait"}</a><span class="inbox-sep">·</span><a href="#/advice" title="the advisor's recommendations, one group per action">${adviceGroupsN} advice group${adviceGroupsN === 1 ? "" : "s"} ready</a><span class="inbox-sep">·</span><a href="#/plans" title="plans with work in flight">${plansN} plan${plansN === 1 ? "" : "s"} in progress</a>
+      <a href="#/inbox" title="every decision that waits on you">${countWord(decisionsN, "decision", "decisions")} ${decisionsN === 1 || lang() === "ar" ? t("waits") : t("wait")}</a><span class="inbox-sep">·</span><a href="#/advice" title="the advisor's recommendations, one group per action">${countWord(adviceGroupsN, "advice group", "advice groups")} ${t("ready", "جاهزة")}</a><span class="inbox-sep">·</span><a href="#/plans" title="plans with work in flight">${countWord(plansN, "plan", "plans")} ${t("in progress")}</a>
     </div>
     ${effKind === "updated"
       ? html`
@@ -3222,7 +3232,7 @@ const Inbox = ({ onOpen }) => {
           (g) => html`
             <div key=${g.key}>
               <div class="triage-group fold" role="button" title="fold the section" onClick=${() => toggleFold(g.key)}>
-                <span class="fold-arrow">${fold[g.key] ? "▸" : "▾"}</span>${g.label} <span class="n">${g.n}</span>
+                <span class="fold-arrow">${fold[g.key] ? "▸" : "▾"}</span>${t(g.label)} <span class="n">${g.n}</span>
               </div>
               ${!fold[g.key] && g.rows}
             </div>`,
@@ -3232,6 +3242,8 @@ const Inbox = ({ onOpen }) => {
     ${!empty && words.length > 0 && shown === 0 && html`<p class="text-secondary mt-3">nothing in the inbox matches "${q}"</p>`}
   `;
 };
+
+const countWord = (n, one, many) => `${n} ${lang() === "ar" ? t(one) : n === 1 ? one : many}`;
 
 // ---- Board (UI-0004) ---------------------------------------------------------
 // remembered per browser tab, so coming back from an item keeps the search
@@ -3327,11 +3339,11 @@ const searchSug = (q, pool) => {
       insert: "is:unclaimed",
       body: html`<span class="av">∅</span><span class="text-secondary">unclaimed</span><span class="ms-auto text-secondary">${pool.filter((i) => !i.claim).length}</span>`,
     });
-    def = { title: "agents", items };
+    def = { title: t("agents"), items };
   } else if (tok[0] === "#") {
     const w = tok.slice(1);
     def = {
-      title: "domains",
+      title: t("domains"),
       items: Object.entries(domainCounts)
         .filter(([d]) => d.includes(w))
         .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
@@ -3343,7 +3355,7 @@ const searchSug = (q, pool) => {
   } else if (tok.startsWith("is:")) {
     const w = tok.slice(3);
     def = {
-      title: "flags",
+      title: t("flags"),
       items: Object.entries(flagFilters())
         .filter(([f]) => f.includes(w))
         .map(([f, [desc]]) => ({
@@ -3399,7 +3411,8 @@ const DESC_FIRST = new Set(["updated", "completion", "size"]);
 // (rows inside each group) and plans; an empty eff means "keep the server's
 // order". `fields` picks which buttons show (plans swap in completion/size).
 const SortSeg = ({ eff, onSort, title, fields = [["created", "created"], ["updated", "updated"], ["name", "AZ"]] }) => {
-  const btn = (field, label) => {
+  const btn = (field, rawLabel) => {
+    const label = rawLabel === "AZ" ? rawLabel : t(rawLabel);
     const on = eff.startsWith(field);
     const desc = eff.endsWith("desc");
     const text =
@@ -3435,7 +3448,7 @@ const NewIdea = ({ projects, onClose, onCreated }) => {
           project: project || undefined,
         }],
       });
-      toast(`idea ${r.ids[0]}${r.files?.[0] ? ` → ${r.files[0]}` : ""} saved as a draft`, "success");
+      toast(tt`idea ${r.ids[0]}${r.files?.[0] ? ` → ${r.files[0]}` : ""} saved as a draft`, "success");
       onCreated(r.ids[0]);
     } catch (e) {
       toast(e.message);
@@ -3536,7 +3549,7 @@ const Board = ({ onOpen }) => {
       try {
         await post(`/api/items/${id}/archive`, { reason: "archived from the board" });
       } catch (e) {
-        toast(`${id}: ${e.message}`);
+        toast(tt`${id}: ${e.message}`);
       }
     }
     reload();
@@ -3696,7 +3709,7 @@ const Board = ({ onOpen }) => {
                 title="archive every done card shown (respects the search)"
                 onClick=${async () => {
                   const ids = items.filter((i) => !i.claim).map((i) => i.id);
-                  if (await confirmDialog(`archive ${ids.length} done item(s)?`, `They move to the archive page and can be unarchived.${words.length ? " (search-matched only)" : ""}`, { ok: "archive" })) archive(ids);
+                  if (await confirmDialog(tt`archive ${ids.length} done item(s)?`, tt`They move to the archive page and can be unarchived.${words.length ? " (search-matched only)" : ""}`, { ok: t("archive") })) archive(ids);
                 }}><${ArchiveIcon} /></button>`}
             </div>
             <div class="col-body">
@@ -3775,10 +3788,10 @@ const PlanNode = ({ i, depth, tree }) => {
   const draftParts = children.filter((c) => pack.phaseIs(c.status, PH.draft));
   const approveParts = async (e) => {
     e.stopPropagation();
-    if (!(await confirmDialog(`approve ${draftParts.length} draft part(s) of ${i.id}?`, draftParts.map((c) => `${c.id} — ${c.title}`).join("\n"), { ok: `approve ${draftParts.length}` }))) return;
+    if (!(await confirmDialog(tt`approve ${draftParts.length} draft part(s) of ${i.id}?`, draftParts.map((c) => `${c.id} — ${c.title}`).join("\n"), { ok: `approve ${draftParts.length}` }))) return;
     const r = await post("/api/batch", { op: "approve", plan: i.id }).catch((e2) => (toast(e2.message), null));
     if (!r) return;
-    if (r.skipped?.length) toast(`skipped ${r.skipped.length} — ${r.skipped.map((s) => `${s.id} (${s.reason})`).join(", ")}`);
+    if (r.skipped?.length) toast(tt`skipped ${r.skipped.length} — ${r.skipped.map((s) => `${s.id} (${s.reason})`).join(", ")}`);
     tree.reload();
   };
   const shown = tree.words.length ? children.filter(tree.subtreeMatches) : children;
@@ -3906,7 +3919,7 @@ const Plans = ({ onOpen }) => {
   // archive-finished: the done/dropped items the page renders right now
   const finished = data.filter((i) => inView.has(i.id) && doneish(i.status) && !i.archived).map((i) => i.id);
   const archiveFinished = async () => {
-    if (!(await confirmDialog(`archive ${finished.length} finished item(s) in view?`, finished.map((id) => `${id} — ${items.get(id)?.title ?? ""}`).join("\n"), { ok: `archive ${finished.length}` }))) return;
+    if (!(await confirmDialog(tt`archive ${finished.length} finished item(s) in view?`, finished.map((id) => `${id} — ${items.get(id)?.title ?? ""}`).join("\n"), { ok: `archive ${finished.length}` }))) return;
     const r = await post("/api/batch", { op: "archive", ids: finished }).catch((e) => (toast(e.message), null));
     if (!r) return;
     toast(r.skipped?.length ? `skipped ${r.skipped.length} — ${r.skipped.map((s) => `${s.id} (${s.reason})`).join(", ")}` : `archived ${r.done.length}`, r.skipped?.length ? "danger" : "success");
@@ -4070,7 +4083,7 @@ const Ideas = ({ onOpen }) => {
   visible.forEach(collect);
   const finishedIds = data.filter((i) => inView.has(i.id) && doneish(i.status) && !i.archived).map((i) => i.id);
   const archiveFinished = async () => {
-    if (!(await confirmDialog(`archive ${finishedIds.length} finished item(s) in view?`, finishedIds.map((id) => `${id} — ${items.get(id)?.title ?? ""}`).join("\n"), { ok: `archive ${finishedIds.length}` }))) return;
+    if (!(await confirmDialog(tt`archive ${finishedIds.length} finished item(s) in view?`, finishedIds.map((id) => `${id} — ${items.get(id)?.title ?? ""}`).join("\n"), { ok: `archive ${finishedIds.length}` }))) return;
     const r = await post("/api/batch", { op: "archive", ids: finishedIds }).catch((e) => (toast(e.message), null));
     if (!r) return;
     toast(r.skipped?.length ? `skipped ${r.skipped.length} — ${r.skipped.map((s) => `${s.id} (${s.reason})`).join(", ")}` : `archived ${r.done.length}`, r.skipped?.length ? "danger" : "success");
@@ -4450,19 +4463,19 @@ const Domains = () => {
   };
   const edit = async (r, field, label) => {
     const cur = field === "keywords" ? (r.keywords ?? []).join(", ") : (r[field] ?? "");
-    const v = await promptDialog(`${label} for #${r.name}`, { value: cur });
+    const v = await promptDialog(tt`${label} for #${r.name}`, { value: cur });
     if (v === null) return;
     await call("/api/domains", { name: r.name, [field]: field === "keywords" ? v.split(",").map((x) => x.trim()).filter(Boolean) : v });
   };
   const rename = async (r) => {
-    const to = await promptDialog(`rename #${r.name} to…`, { label: "an existing domain name merges into it", value: r.name });
+    const to = await promptDialog(tt`rename #${r.name} to…`, { label: t("an existing domain name merges into it"), value: r.name });
     if (!to || to === r.name) return;
     const exists = (rows ?? []).some((x) => x.name === to.toLowerCase());
-    if (exists && !(await confirmDialog(`merge #${r.name} into #${to}?`, `#${to} already exists — #${r.name} (${r.count} item(s)) merges into it.`, { ok: "merge" }))) return;
+    if (exists && !(await confirmDialog(tt`merge #${r.name} into #${to}?`, tt`#${to} already exists — #${r.name} (${r.count} item(s)) merges into it.`, { ok: t("merge") }))) return;
     await call(`/api/domains/${encodeURIComponent(r.name)}/rename`, { to });
   };
   const del = async (r) => {
-    if (!(await confirmDialog(`delete #${r.name}?`, `It is removed from ${r.count + r.archived} item(s).`, { ok: "delete", danger: true }))) return;
+    if (!(await confirmDialog(tt`delete #${r.name}?`, tt`It is removed from ${r.count + r.archived} item(s).`, { ok: t("delete"), danger: true }))) return;
     await call(`/api/domains/${encodeURIComponent(r.name)}/delete`, {});
   };
   const loadSuggest = async () => {
@@ -4474,7 +4487,7 @@ const Domains = () => {
     const ids = Object.entries(pick).filter(([, v]) => v).map(([k]) => k);
     if (!ids.length) return;
     const r = await call("/api/domains/suggest/apply", { ids });
-    if (r) toast(`added ${r.added} tag(s) on ${r.items} item(s)`, "success");
+    if (r) toast(tt`added ${r.added} tag(s) on ${r.items} item(s)`, "success");
     setSugg(null);
   };
   if (!rows) return html`<p class="text-secondary">loading…</p>`;
@@ -5105,7 +5118,7 @@ const Notes = ({ id, text, onAdded }) => {
   };
   const del = async (b) => {
     const preview = b.md.length > 140 ? `${b.md.slice(0, 140)}…` : b.md;
-    if (busy || !(await confirmDialog("delete this note?", preview, { ok: "delete", danger: true }))) return;
+    if (busy || !(await confirmDialog(t("delete this note?"), preview, { ok: t("delete"), danger: true }))) return;
     setBusy(true);
     try {
       await post(`/api/items/${id}/delnote`, { ts: b.ts, who: b.who, body: b.md });
@@ -5135,7 +5148,7 @@ const Notes = ({ id, text, onAdded }) => {
           if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) add();
         }} />
       <div class="d-flex justify-content-end mt-2">
-        <button class="btn btn-sm btn-primary btn-act" disabled=${!draft.trim() || busy} onClick=${add}>${busy ? "saving…" : "add note"}</button>
+        <button class="btn btn-sm btn-primary btn-act" disabled=${!draft.trim() || busy} onClick=${add}>${busy ? t("saving…") : t("add note")}</button>
       </div>
     </div>
   `;
@@ -5285,8 +5298,8 @@ export const ItemActions = ({ mode, it, act, actions, filePath, onDeleted, revie
     const msg =
       `Its tracking and history entry go away. ` +
       (filePath ? `The ${fileLabel} ${filePath} stays as plain Markdown (te: line removed, path ignored).` : "");
-    if (!(await confirmDialog(`delete ${it.meta.id}?`, msg, { ok: "delete", danger: true }))) return;
-    const reason = await promptDialog("delete reason", { label: "reason (optional)" });
+    if (!(await confirmDialog(tt`delete ${it.meta.id}?`, msg, { ok: t("delete"), danger: true }))) return;
+    const reason = await promptDialog(t("delete reason"), { label: t("reason (optional)") });
     if (reason === null) return;
     try {
       await post(`/api/items/${id}/delete`, { reason });
@@ -5522,7 +5535,7 @@ const FollowUp = ({ id, onClose }) => {
           domains,
         }],
       });
-      toast(`follow-up ${r.ids[0]} drafted`, "success");
+      toast(tt`follow-up ${r.ids[0]} drafted`, "success");
       onClose();
     } catch (e) {
       toast(e.message);
@@ -5664,7 +5677,7 @@ const ItemView = ({ id }) => {
       <span><b>flagged for drop</b> by <b class=${whoCls(it.meta.drop_request.by)}>${it.meta.drop_request.by}</b> · ${ago(it.meta.drop_request.at)} ago${it.meta.drop_request.reason ? html` — ${it.meta.drop_request.reason}` : ""}</span>
       <span class="ms-auto d-flex gap-2">
         <button class="btn btn-sm btn-outline-danger py-0" onClick=${async () => {
-          if (await confirmDialog(`drop ${id}?`, `flagged by ${it.meta.drop_request.by}${it.meta.drop_request.reason ? `: ${it.meta.drop_request.reason}` : ""} — dependents treat a dropped task as done.`, { ok: "drop", danger: true })) act("drop", { reason: it.meta.drop_request.reason });
+          if (await confirmDialog(tt`drop ${id}?`, tt`flagged by ${it.meta.drop_request.by}${it.meta.drop_request.reason ? `: ${it.meta.drop_request.reason}` : ""} — dependents treat a dropped task as done.`, { ok: t("drop"), danger: true })) act("drop", { reason: it.meta.drop_request.reason });
         }}>drop</button>
         <button class="btn btn-sm btn-outline-secondary py-0" title="dismiss the flag — the item stays" onClick=${() => act("unflag")}>keep</button>
       </span>
@@ -5721,7 +5734,7 @@ const ItemView = ({ id }) => {
       ${b.deps.length === 0 ? html`<span class="text-secondary">nothing</span>` : b.deps.slice(0, 4).map(depLink)}
       ${b.deps.length > 4 && html`<span class="text-secondary">+${b.deps.length - 4} more</span>`}
       ${!closed && html`<a class="ms-1" title="edit dependencies — comma-separated ids; empty clears" onClick=${async () => {
-        const v = await promptDialog(`depends on — ${id}`, { label: "comma-separated ids (empty = nothing)", value: (it.meta.depends_on ?? []).join(", ") });
+        const v = await promptDialog(tt`depends on — ${id}`, { label: t("comma-separated ids (empty = nothing)"), value: (it.meta.depends_on ?? []).join(", ") });
         if (v === null) return;
         act("deps", { depends_on: v.split(",").map((s) => s.trim()).filter(Boolean) });
       }}><${PencilIcon} /></a>`}
@@ -5742,7 +5755,7 @@ const ItemView = ({ id }) => {
           : html`<a class="item id" title="the feature this plan delivers" onClick=${() => nav(`item/${it.meta.feature}`)}>${it.meta.feature}</a>`
         : html`<span class="text-secondary">none</span>`}
       ${!closed && html`<a class="ms-1" title="the feature this plan delivers — a feature item id; empty clears" onClick=${async () => {
-        const v = await promptDialog(`feature — ${id}`, { label: "feature item id (empty clears)", value: it.meta.feature ?? "" });
+        const v = await promptDialog(tt`feature — ${id}`, { label: t("feature item id (empty clears)"), value: it.meta.feature ?? "" });
         if (v === null) return;
         act(pack.relationDeriving("feature_plans"), { [pack.relationDeriving("feature_plans")]: v.trim() || null });
       }}><${PencilIcon} /></a>`}
@@ -5758,7 +5771,7 @@ const ItemView = ({ id }) => {
       <span class="text-secondary">relates</span>
       ${(b.relates ?? []).length === 0 ? html`<span class="text-secondary">nothing</span>` : b.relates.map(depLink)}
       ${!closed && html`<a class="ms-1" title="edit relates — comma-separated ids this item references (ideas, other sources); empty clears" onClick=${async () => {
-        const v = await promptDialog(`relates — ${id}`, { label: "comma-separated ids (empty = nothing)", value: (it.meta.relates ?? []).join(", ") });
+        const v = await promptDialog(tt`relates — ${id}`, { label: t("comma-separated ids (empty = nothing)"), value: (it.meta.relates ?? []).join(", ") });
         if (v === null) return;
         act("relate", { relates: v.split(",").map((s) => s.trim()).filter(Boolean) });
       }}><${PencilIcon} /></a>`}
@@ -5839,7 +5852,7 @@ const ItemView = ({ id }) => {
     <div class="card mt-2">
       <div class="card-header d-flex align-items-center gap-3 py-1 flex-wrap">
         <div class="vtabs">
-          ${TABS.map((t) => html`<a key=${t} class=${tab === t ? "on" : ""} onClick=${() => setTab(t)}>${t}</a>`)}
+          ${TABS.map((tabName) => html`<a key=${tabName} class=${tab === tabName ? "on" : ""} onClick=${() => setTab(tabName)}>${t(tabName)}</a>`)}
         </div>
         <span class="ms-auto d-flex align-items-center gap-3">
           ${b.source && html`<span class="text-secondary small text-truncate d-inline-block" style=${{ maxWidth: "22rem" }} title=${b.source.path}>${b.source.path}${b.source.missing ? " (MISSING)" : b.source.moved ? " (moved)" : ""}</span>`}
@@ -5893,18 +5906,18 @@ ${b.deps.length > 0 && html`
       ${it.meta.dispatch_push && html`<span class="badge text-bg-info" title=${`queued for dispatch${it.meta.dispatch_push.by ? ` by ${it.meta.dispatch_push.by}` : ""}${it.meta.dispatch_push.at ? ` · pushed ${ago(it.meta.dispatch_push.at)} ago` : ""} — ${pack.phaseIs(st, PH.in_review) ? "a one-shot review pick admits it past the filter; the spawned review clears the flag" : "a work pick admits it past the filter until a claim clears it"}`}>queued</span>`}
       <span class="text-truncate text-secondary" title=${it.meta.title}>${it.meta.title}</span>
       <span class="view-sw small text-nowrap ms-auto" title="simple — the human layer first, agent detail folded · full — everything expanded">
-        <a class=${viewMode === "simple" ? "on" : ""} onClick=${() => setItemView("simple")}>simple</a>
+        <a class=${viewMode === "simple" ? "on" : ""} onClick=${() => setItemView("simple")}>${t("simple")}</a>
         <span class="text-secondary"> | </span>
-        <a class=${viewMode === "full" ? "on" : ""} onClick=${() => setItemView("full")}>full</a>
+        <a class=${viewMode === "full" ? "on" : ""} onClick=${() => setItemView("full")}>${t("full")}</a>
       </span>
       <${ItemActions} mode=${pack.typeFlag(it.meta.type, "container") ? "plan" : pack.kindIs(it.meta.type, T.idea) ? pack.typeKind(T.idea) : pack.typeKind(T.task)} it=${it} act=${act} actions=${b.actions} filePath=${b.source?.path} reviewRunning=${Boolean(dispatch?.running?.some((r) => r.id === id && r.mode === T.review))} />
     </div>
     ${why !== null && html`<pre class="small border rounded p-2 mb-2" style=${{ whiteSpace: "pre-wrap" }}>${why === "loading" ? "…" : why.join("\n")}</pre>`}
     <${HumanCard} it=${it} simpleText=${(b.source?.simple?.text || sec("simple")).trim()}
-      onAccept=${async () => { if (await confirmDialog(`accept ${id}?`, "the claim's worktrees merge into the task repo(s) and the item becomes done — the merges cannot be undone from here.", { ok: "accept" })) act("accept"); }}
-      onSendBack=${async () => { const reason = await promptDialog("send back — what must the coder fix?", { label: "note for the coder (optional)" }); if (reason !== null) act("send_back", { reason }); }}
+      onAccept=${async () => { if (await confirmDialog(tt`accept ${id}?`, t("the claim's worktrees merge into the task repo(s) and the item becomes done — the merges cannot be undone from here."), { ok: t("accept") })) act("accept"); }}
+      onSendBack=${async () => { const reason = await promptDialog(t("send back — what must the coder fix?"), { label: t("note for the coder (optional)") }); if (reason !== null) act("send_back", { reason }); }}
       onFollowUp=${() => setFollowUp(true)}
-      onHold=${async () => { const reason = await promptDialog("hold reason", { label: "reason (optional)" }); if (reason !== null) act(A.hold, { reason }); }} />
+      onHold=${async () => { const reason = await promptDialog(t("hold reason"), { label: t("reason (optional)") }); if (reason !== null) act(A.hold, { reason }); }} />
     ${parseDigest(sec("digest")) && html`<${DigestCard} digest=${parseDigest(sec("digest"))} />`}
     ${followUp && html`<${FollowUp} id=${id} onClose=${() => setFollowUp(false)} />`}
     ${viewMode === "full" ? preQ : ""}
@@ -6136,13 +6149,13 @@ const PlansGit = ({ tick = 0 }) => {
               : "fetch → pull (stashing local changes) → commit the task folder → push"}
           onClick=${async () => {
             const ok = await confirmDialog(
-              `sync now — ${syncR}`,
+              tt`sync now — ${syncR}`,
               `1. fetch + fast-forward pull${g.changes.length ? ` (stashing ${g.changes.length} local change(s) first)` : ""}\n` +
                 `2. commit the task folder\n` +
                 `3. push\n` +
                 `4. pull + push the code repos (base branch, open te/* task branches)\n\n` +
                 `message: ${msg.trim() || `Tasks: ${g.machine ?? "this machine"} — ${stamp(new Date())}`}`,
-              { ok: "sync" },
+              { ok: t("sync") },
             );
             if (ok) run("syncnow", "/api/sync-all", { remote: syncR, message: msg });
           }}>${busy === "syncnow" ? "syncing…" : "⟳ sync now"}</button>`}
@@ -6225,10 +6238,10 @@ const PlansGit = ({ tick = 0 }) => {
               title="stash the task folder's uncommitted changes, pull, then unstash — pop conflicts keep the stash for a terminal"
               onClick=${async () => {
                 const ok = await confirmDialog(
-                  "stash → pull → unstash",
+                  t("stash → pull → unstash"),
                   `stash ${g.changes.length} local change(s) in the task folder, pull from ${pullR}, then unstash.\n` +
                     `Conflicts on unstash stay in the worktree for a terminal — the stash is kept.`,
-                  { ok: "pull" },
+                  { ok: t("pull") },
                 );
                 if (ok) run("pull", "/api/plans-git/pull", { remote: pullR, stash: true });
               }}>stash → pull → unstash</button>`}
@@ -6265,7 +6278,7 @@ const PlansGit = ({ tick = 0 }) => {
                       : `commit every change in the task folder and push to ${pushR}`}
                 onClick=${async () => {
                   const ok = await confirmDialog(
-                    `commit & push — ${pushR}`,
+                    tt`commit & push — ${pushR}`,
                     `repository:   ${g.repo}\n` +
                       `task folder:  ${g.scope === "." ? g.repo : `${g.repo}/${g.scope}`}\n` +
                       `branch:       ${g.branch}\n` +
@@ -6273,7 +6286,7 @@ const PlansGit = ({ tick = 0 }) => {
                       `${g.changes.length ? `commit ${g.changes.length} change(s) in the task folder` : "no new changes to commit"}` +
                       `${rs?.ahead ? `, push ${rs.ahead} existing commit(s)` : ""}` +
                       `\nmessage: ${msg.trim() || `Tasks: ${g.machine ?? "this machine"} — ${stamp(new Date())}`}`,
-                    { ok: "commit & push" },
+                    { ok: t("commit & push") },
                   );
                   if (ok) run("push", "/api/plans-git/push", { message: msg, remote: pushR });
                 }}>${busy === "push" ? "pushing…" : `↑ Commit & Push to ${pushR}`}</button>
@@ -6576,11 +6589,11 @@ const OpsNotes = ({ kind, id, notes, reload, bare }) => {
   const [busy, setBusy] = useState(false);
   const path = `/api/ops/${kind === OT.machine ? "machines" : "playbooks"}/${encodeURIComponent(id)}/notes`;
   const add = async () => {
-    if (!text.trim()) return toast("write a note first");
+    if (!text.trim()) return toast(t("write a note first"));
     setBusy(true);
     try {
       const r = await post(path, { text });
-      toast(`note added — ${r.item} asks an agent to apply it`, "success");
+      toast(tt`note added — ${r.item} asks an agent to apply it`, "success");
       setText("");
       reload?.();
     } catch (e) { toast(e.message); }
@@ -6598,7 +6611,7 @@ const OpsNotes = ({ kind, id, notes, reload, bare }) => {
     <textarea class="form-control form-control-sm" rows="3" value=${text} disabled=${busy}
       placeholder=${kind === OT.machine ? "a fact or rule about this machine — an agent turns it into YAML" : "a change to this playbook — an agent writes it, you accept it"}
       onInput=${(e) => setText(e.target.value)}></textarea>
-    <button class="btn btn-sm btn-outline-primary mt-1" disabled=${busy || !text.trim()} onClick=${add}>${busy ? "adding…" : "add note"}</button>
+    <button class="btn btn-sm btn-outline-primary mt-1" disabled=${busy || !text.trim()} onClick=${add}>${busy ? t("adding…") : t("add note")}</button>
   </div>`;
 };
 
@@ -6810,7 +6823,7 @@ const OpsEnvDiagram = ({ envId, picked, setPicked, stamp = 0, q = "" }) => {
     try {
       const rs = await post(`/api/ops/envs/${encodeURIComponent(envId)}/probe`, {});
       const bad = rs.filter((r) => r.status !== "ok").length;
-      toast(`${rs.length} reach probe${rs.length === 1 ? "" : "s"} — ${bad ? `${bad} not ok` : "all ok"}`, bad ? "danger" : "success");
+      toast(tt`${rs.length} reach probe${rs.length === 1 ? "" : "s"} — ${bad ? `${bad} not ok` : "all ok"}`, bad ? "danger" : "success");
       reload();
     } catch (e) { toast(e.message); }
     finally { setBusy(false); }
@@ -6829,11 +6842,11 @@ const OpsEnvDiagram = ({ envId, picked, setPicked, stamp = 0, q = "" }) => {
   };
   // one atomic rename — the daemon rewrites the file, every reference and the stored probes
   const renameMachine = async (id) => {
-    const to = await promptDialog(`rename ${id} to…`, { label: "new machine id (letters, digits, -)", value: id });
+    const to = await promptDialog(tt`rename ${id} to…`, { label: t("new machine id (letters, digits, -)"), value: id });
     if (!to || to === id) return;
     try {
       const rep = await post(`/api/ops/machines/${encodeURIComponent(id)}/rename`, { to });
-      toast(`${rep.old} → ${rep.renamed_to} — ${rep.edited.length} file(s) edited, ${rep.renamed.length} moved`);
+      toast(tt`${rep.old} → ${rep.renamed_to} — ${rep.edited.length} file(s) edited, ${rep.renamed.length} moved`);
       setPicked(null);
       reload();
     } catch (e) { toast(e.message); }
@@ -6842,7 +6855,7 @@ const OpsEnvDiagram = ({ envId, picked, setPicked, stamp = 0, q = "" }) => {
   // else a stored inbound probe decides — ok wins; then "auth refused"
   // (the host answers, the login does not), then a plain unreachable
   // fail; nothing stored draws dim
-  const SIG_TIP = { ok: "reachable", auth: "reachable but login refused (password/key)", bad: "unreachable", none: "unprobed", runner: "this machine — the runner" };
+  const SIG_TIP = { ok: t("reachable"), auth: "reachable but login refused (password/key)", bad: "unreachable", none: "unprobed", runner: "this machine — the runner" };
   const sigState = (p) => {
     if (p.machine?.runner) return "runner";
     const ps = (env.probes ?? []).filter((r) => r.to === p.id);
@@ -7061,7 +7074,7 @@ const OpsJob = ({ id }) => {
           project: ws?.projects?.[0]?.name,
         }],
       });
-      toast(`bug task ${r.ids?.[0] ?? ""} drafted`, "success");
+      toast(tt`bug task ${r.ids?.[0] ?? ""} drafted`, "success");
     } catch (e) { toast(e.message); }
     finally { setBusy(false); }
   };
@@ -7075,10 +7088,10 @@ const OpsJob = ({ id }) => {
       <${PageToolbar} refresh=${() => Promise.all([reload(), reloadPbs(), reloadWs()])} />
       <span class="ms-auto d-flex gap-1">
         ${atGate && html`<button class="btn btn-sm btn-success" disabled=${busy}
-          onClick=${async () => (await confirmDialog(`approve step '${job.steps[job.cursor]?.id}'?`, spec.instruction ?? "", { ok: "approve" })) && act(`/api/ops/approve/${id}`, { step: job.steps[job.cursor].id })}>Approve</button>`}
+          onClick=${async () => (await confirmDialog(tt`approve step '${job.steps[job.cursor]?.id}'?`, spec.instruction ?? "", { ok: t("approve") })) && act(`/api/ops/approve/${id}`, { step: job.steps[job.cursor].id })}>Approve</button>`}
         ${job.status === OS.failed && html`<button class="btn btn-sm btn-outline-warning" disabled=${busy} onClick=${() => act(`/api/ops/resume/${id}`, {})}>Resume</button>`}
         ${live && html`<button class="btn btn-sm btn-outline-danger" disabled=${busy}
-          onClick=${async () => (await confirmDialog(`abort job ${job.id}?`, "The cursor step is cancelled and the target lock is released.", { ok: "abort", danger: true })) && act(`/api/ops/abort/${id}`, {})}>Abort</button>`}
+          onClick=${async () => (await confirmDialog(tt`abort job ${job.id}?`, t("The cursor step is cancelled and the target lock is released."), { ok: t("abort"), danger: true })) && act(`/api/ops/abort/${id}`, {})}>Abort</button>`}
       </span>
     </div>
     <div class="ops-dense">
@@ -8054,6 +8067,7 @@ const App = () => {
 // TE-0370: the default bar is the small first screen — inbox, plans, advice;
 // every other route starts hidden in the ⋯ menu. a stored te.nav.hidden
 // still wins, so a human who arranged the bar keeps it
+const routeLabel = (r) => tk(r === "archive" ? "archivePage" : r);
 const NAV_PINNED_DEFAULT = ["inbox", "plans", "advice"];
 const navHiddenDefault = () => Object.keys(routes).filter((r) => !NAV_PINNED_DEFAULT.includes(r));
 function navHidden() {
@@ -8096,16 +8110,16 @@ function renderNav() {
     .filter((r) => !hidden.has(r))
     .map(
       (r) =>
-        `<a href="#/${r}" data-r="${r}" class="nav-link d-flex align-items-center gap-1 small fw-medium">${r}<span class="nav-x" data-x="${r}" title="hide — moves to the ⋯ menu">×</span></a>`,
+        `<a href="#/${r}" data-r="${r}" class="nav-link d-flex align-items-center gap-1 small fw-medium">${routeLabel(r)}<span class="nav-x" data-x="${r}" title="${t("hide — moves to the ⋯ menu")}">×</span></a>`,
     )
     .join("");
   const hid = names.filter((r) => hidden.has(r));
   document.getElementById("nav-more").innerHTML = hid.length
-    ? `<a href="#" id="nav-more-btn" class="nav-link d-flex align-items-center gap-1 small fw-medium" title="more pages — a row's ← puts it back in the bar">⋯</a>
+    ? `<a href="#" id="nav-more-btn" class="nav-link d-flex align-items-center gap-1 small fw-medium" title="${t("more pages — a row's ← puts it back in the bar")}">⋯</a>
        <div class="sug nav-menu"${navMenuOpen ? "" : " hidden"}>${hid
          .map(
            (r) =>
-             `<div class="it" data-goto="${r}"><span class="flex-grow-1">${r}</span>${navMenuBadges[r] ? `<span class="nav-mi-badge">${navMenuBadges[r]}</span>` : ""}<span class="nav-pin" data-pin="${r}" title="show in the top bar">←</span></div>`,
+             `<div class="it" data-goto="${r}"><span class="flex-grow-1">${routeLabel(r)}</span>${navMenuBadges[r] ? `<span class="nav-mi-badge">${navMenuBadges[r]}</span>` : ""}<span class="nav-pin" data-pin="${r}" title="${t("show in the top bar")}">←</span></div>`,
          )
          .join("")}</div>`
     : "";
@@ -8153,6 +8167,7 @@ document.addEventListener("click", (e) => {
   }
 });
 renderNav();
+onLang(renderNav);
 document.getElementById("theme-toggle").onclick = () => {
   const el = document.documentElement;
   const next = el.dataset.theme === "dark" ? "light" : "dark";
@@ -8171,7 +8186,7 @@ fetch("/health")
     const d = document.createElement("div");
     d.id = "te-env-banner";
     const s = document.createElement("span");
-    s.textContent = "TEST ENVIRONMENT — fake tasks, nothing here is real";
+    s.textContent = t("TEST ENVIRONMENT — fake tasks, nothing here is real");
     d.appendChild(s);
     document.getElementById("te-app")?.prepend(d);
   })
