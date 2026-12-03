@@ -123,6 +123,22 @@ interface MetricsResponse {
   }[];
   domains?: Group[];
   protocol?: ProtocolSection;
+  /** TE-0436: done-item brief chars before/after the digest memory (item-owned estimate). */
+  done_brief_chars?: {
+    done_items: number;
+    with_digest: number;
+    before_chars: number;
+    after_chars: number;
+    saved_chars: number;
+    items: {
+      id: string;
+      title: string;
+      digest: boolean;
+      before_chars: number;
+      after_chars: number;
+      saved_chars: number;
+    }[];
+  };
   plan?: string;
   parts?: Part[];
 }
@@ -259,6 +275,13 @@ export async function metricsCmd(args: string[], home?: string): Promise<number>
     // TE-0404: the harvest pipeline — candidates recorded, human's calls
     process.stdout.write(
       `lesson candidates: ${data.lessons.harvested} harvested, ${data.lessons.accepted} accepted, ${data.lessons.dropped} dropped\n`,
+    );
+  }
+  if (data.done_brief_chars) {
+    const d = data.done_brief_chars;
+    process.stdout.write(
+      `done brief chars: ${tok(d.before_chars)} before digest → ${tok(d.after_chars)} after ` +
+        `(${tok(d.saved_chars)} saved; ${d.with_digest}/${d.done_items} done items have a digest)\n`,
     );
   }
   process.stdout.write("\n");

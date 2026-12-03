@@ -1,0 +1,9 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`the compressed done-item brief (TE-0436) > keeps the old brief shape for a done item with no digest 1`] = `
+"WS-0503 done "legacy done item" v1
+summary: legacy done item summary.
+acceptance:
+- [ ] keep the old brief shape
+"
+`;

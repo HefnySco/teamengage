@@ -4331,6 +4331,28 @@ export class WorkspaceOps {
       items: Object.fromEntries(protocol.items),
     });
 
+    // TE-0436: the digest size ledger — item-owned before/after chars for
+    // the done items in scope. The estimate needs the overlay source text,
+    // so it is gathered here rather than inside the pure metrics module.
+    const { deriveDoneBriefChars } = await import("../../core/metrics/brief.js");
+    const planIds = plan ? new Set([plan, ...this.index.descendants(plan)]) : undefined;
+    const doneItems = [...this.index.items.values()].filter(
+      (item) => item.meta.status === DONE_STATUS && (!planIds || planIds.has(item.meta.id)),
+    );
+    const doneRows: { item: IndexedItem; sourceText?: string; pack?: Pack }[] = await Promise.all(
+      doneItems.map(async (item) => {
+        let sourceText: string | undefined;
+        try {
+          const source = await this.source(item);
+          if (source && !("missing" in source)) sourceText = source.text;
+        } catch {
+          sourceText = undefined;
+        }
+        return { item, sourceText, pack: this.index.packOf(item) };
+      }),
+    );
+    const done_brief_chars = deriveDoneBriefChars(doneRows);
+
     if (plan) {
       const ids = new Set([plan, ...this.index.descendants(plan)]);
       const parts = [...ids]
@@ -4356,6 +4378,7 @@ export class WorkspaceOps {
         parts,
         lessons_after_hard,
         lessons,
+        done_brief_chars,
         warnings: r.warnings,
         ...window,
       };
@@ -4437,6 +4460,7 @@ export class WorkspaceOps {
       lessons_after_hard,
       lessons,
       lesson_use,
+      done_brief_chars,
       warnings: r.warnings,
       ...window,
     };

@@ -34,7 +34,7 @@
 
 import { execFileSync } from "node:child_process";
 import console from "node:console";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import process from "node:process";
@@ -57,6 +57,7 @@ function parseArgs(argv) {
     token: opt("--token") ?? process.env.TE_TOKEN,
     tokenFile: opt("--token-file") ?? join(homedir(), ".teamengage", "token"),
     brief: opt("--brief"),
+    doneBrief: opt("--done-brief"),
     agent: opt("--agent") ?? "meter",
     role: opt("--role"), // TE-0351: hello takes a role — each role's reply differs
     profile: opt("--profile"), // TE-0315: measure one tool profile (?profile=)
@@ -101,7 +102,21 @@ async function measure(client, opts) {
     // TE-0356: a session's second read of the unchanged item is the one-liner
     replies[`brief ${briefId} repeat`] = await call(client, "brief", { id: briefId });
   }
+  if (opts.doneBrief) {
+    // TE-0436: a done item with a digest pays the compressed memory brief.
+    replies[`brief ${opts.doneBrief} done digest`] = await call(client, "brief", {
+      id: opts.doneBrief,
+      full: true,
+    });
+  }
   if (opts.writes) await measureWrites(client, replies);
+
+  let doneDigestBudget;
+  try {
+    doneDigestBudget = (await import("../dist/mcp/format.js")).DONE_DIGEST_BRIEF_CHARS_BUDGET;
+  } catch {
+    doneDigestBudget = 390; // live-daemon mode can run before a local build
+  }
 
   return {
     tools,
@@ -111,6 +126,7 @@ async function measure(client, opts) {
     instructions,
     serverInfo,
     replies,
+    doneDigestBudget,
   };
 }
 
@@ -235,6 +251,42 @@ async function sessionStart(m, url, token, opts) {
 
 // ---------- fixture daemon ----------
 
+/** TE-0436: one deterministic done item with a valid digest for the compressed-brief budget. */
+function injectDoneDigestFixture(root) {
+  mkdirSync(join(root, "alpha"), { recursive: true });
+  mkdirSync(join(root, ".teamengage", "items", "FA"), { recursive: true });
+  const source = `---\nte: FA-0093\n---\n# done digest fixture\n\n**Depends on:** nothing\n**Touches:** fake_repo: src/**\n\n## Summary\nA finished fixture item whose long memory must stay out of the default brief.\n\n## Acceptance\n- [ ] the brief shows the digest and acceptance only\n`;
+  const longEvidence = Array.from({ length: 30 }, (_, i) => `- evidence line ${i + 1}`).join("\n");
+  const longReview = Array.from({ length: 30 }, (_, i) => `- review line ${i + 1}`).join("\n");
+  const record = `---
+id: FA-0093
+type: task
+title: done digest fixture
+status: done
+project: alpha
+domains: [flux]
+priority: 2
+version: 1
+created: 2026-01-05T08:00:00.000Z
+updated: 2026-01-05T09:00:00.000Z
+finished_at: 2026-01-05T09:00:00.000Z
+legacy_id: TASK-93-done-digest
+source: alpha/TASK-93-done-digest.md
+submitted_model: fixture-coder
+---
+## Digest
+- outcome: the compressed memory serves the finished item · decisions: keep acceptance live and history on request · files: fake_repo: src/** · traps: none · proof: fixture measurement
+
+## Evidence
+${longEvidence}
+
+## Review
+${longReview}
+`;
+  writeFileSync(join(root, "alpha", "TASK-93-done-digest.md"), source);
+  writeFileSync(join(root, ".teamengage", "items", "FA", "FA-0093.md"), record);
+}
+
 async function startFixture(opts) {
   const dist = join(ROOT, "dist", "mcp", "server", "mcp.js");
   if (!existsSync(dist)) {
@@ -275,6 +327,7 @@ async function startFixture(opts) {
     "--size",
     opts.size,
   ]);
+  injectDoneDigestFixture(root);
 
   const ws = resolveWorkspace(root, { home });
   const store = new PlansStore(ws, "meter");
@@ -363,7 +416,12 @@ function report(m, label, start) {
   out.push("");
   out.push("== reply sizes ==");
   for (const [name, body] of Object.entries(m.replies)) {
-    out.push(`  ${pad(name, 16)} ${rpad(body.length, 7)} chars  ${tok(body.length)}`);
+    const digestBudget = name.endsWith("done digest") ? m.doneDigestBudget : undefined;
+    const verdict =
+      digestBudget === undefined
+        ? ""
+        : `  (budget ${digestBudget} — ${body.length < digestBudget ? "PASS" : "OVER"})`;
+    out.push(`  ${pad(name, 16)} ${rpad(body.length, 7)} chars  ${tok(body.length)}${verdict}`);
   }
   return out.join("\n");
 }
@@ -384,6 +442,8 @@ async function main() {
     ({ url, token, label, cleanup } = await startFixture(opts));
     // the fixture's richest item — the same brief budget.test.ts budgets
     opts.brief ??= "FA-0003";
+    // TE-0436: the injected done item measures the compressed digest brief
+    opts.doneBrief ??= "FA-0093";
     // the fixture is disposable — write probes always run there
     opts.writes = true;
   }
