@@ -1148,7 +1148,12 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
           await d.unblockItem(itemId);
         } else if (action === "push") {
           // TE-0236: queue one item for dispatch — beats the filter, one-shot
-          await d.pushItem(itemId);
+          // TE-0484: --now starts it on the next tick even past max_issues
+          const now = (spec as { now?: unknown }).now;
+          if (now !== undefined && typeof now !== "boolean") {
+            throw new ValidationError("push.now must be a boolean");
+          }
+          await d.pushItem(itemId, { now: now === true });
         } else if (action === "unpush") {
           await d.unpushItem(itemId);
         } else if (action === "reset") {

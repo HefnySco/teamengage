@@ -1712,6 +1712,104 @@ describe("per-item push lever (TE-0236)", () => {
   });
 });
 
+describe("push --now: one deliberate run over the cap (TE-0484)", () => {
+  const fullCapWs = () =>
+    makeWs(
+      `dispatch:\n  enabled: true\n  max_issues: 1\n  filter: "*"\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
+      [
+        { id: "WS-0001", status: "ready" },
+        { id: "WS-0002", status: "ready" },
+        { id: "WS-0003", status: "ready" },
+      ],
+    );
+
+  it("a --now push starts on the next tick past a full cap, counts toward online_issues, and marks the run", async () => {
+    const wsr = await fullCapWs();
+    const d = dispatcher(wsr);
+    d.tick();
+    await untilEvent("dispatch_start", 1);
+    expect(events.filter((e) => e.kind === "dispatch_start")[0].data.id).toBe("WS-0001");
+
+    // a plain push still waits for a free slot
+    await d.pushItem("WS-0002");
+    d.tick();
+    await sleep(150);
+    expect(events.filter((e) => e.kind === "dispatch_start")).toHaveLength(1);
+
+    // --now starts it anyway — one run over the cap
+    await d.pushItem("WS-0003", { now: true });
+    d.tick();
+    await untilEvent("dispatch_start", 2);
+    const starts = events.filter((e) => e.kind === "dispatch_start");
+    expect(starts[1].data).toMatchObject({ id: "WS-0003", mode: "work" });
+
+    const st = d.status();
+    // the over-cap run counts like any other — no new pick until below cap
+    expect(st.online_issues).toBe(2);
+    expect(st.cap_over).toBe(true);
+    const nowRun = st.running.find((r) => r.id === "WS-0003");
+    expect(nowRun?.now).toBe(true);
+    expect(st.running.find((r) => r.id === "WS-0001")?.now).toBeUndefined();
+    // the flag is one-shot — spent at start
+    expect(st.push_now).toEqual([]);
+
+    // and no third pick starts while the count stays over the cap
+    d.tick();
+    await sleep(150);
+    expect(events.filter((e) => e.kind === "dispatch_start")).toHaveLength(2);
+    d.stopAll();
+  });
+
+  it("the claim guard admits the --now run's claim at the cap and still refuses other dispatch claims", async () => {
+    const wsr = await fullCapWs();
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const d = dispatcher(wsr);
+    d.tick();
+    await untilEvent("dispatch_start", 1);
+
+    // fill the claim cap with a live manual claim — max_issues is 1
+    const holder = sessions.hello("manual-holder");
+    await ops.claim("WS-0001", holder);
+
+    await d.pushItem("WS-0002", { now: true });
+    d.tick();
+    await untilEvent("dispatch_start", 2);
+    expect(events.filter((e) => e.kind === "dispatch_start")[1].data.id).toBe("WS-0002");
+
+    // the --now item's own claim is the deliberate overrun — admitted
+    const nowSession = sessions.hello("sleep");
+    sessions.markDispatchMinted(nowSession.id);
+    await expect(ops.claim("WS-0002", nowSession)).resolves.toBeDefined();
+
+    // every other dispatch-minted claim is still refused at the cap
+    const other = sessions.hello("sleep");
+    sessions.markDispatchMinted(other.id);
+    await expect(ops.claim("WS-0003", other)).rejects.toThrow(/dispatch cap|CLAIM_REFUSED/);
+    d.stopAll();
+  });
+
+  it("--now refuses a dispatch_blocked item with the reason instead of starting", async () => {
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  max_issues: 1\n  filter: "*"\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
+      [
+        { id: "WS-0001", status: "ready" },
+        { id: "WS-0002", status: "ready" },
+      ],
+    );
+    const d = dispatcher(wsr);
+    d.tick();
+    await untilEvent("dispatch_start", 1);
+    await d.blockItem("WS-0002", "env broken");
+    await expect(d.pushItem("WS-0002", { now: true })).rejects.toThrow(
+      /cannot start now.*dispatch_blocked/,
+    );
+    d.tick();
+    await sleep(150);
+    expect(events.filter((e) => e.kind === "dispatch_start")).toHaveLength(1);
+    d.stopAll();
+  });
+});
+
 describe("push to a one-shot review pick (TE-0277)", () => {
   // an in_review item keeps its submitter's claim on this machine — the
   // review pick needs it to count the item as ours
