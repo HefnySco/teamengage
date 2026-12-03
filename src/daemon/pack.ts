@@ -17,8 +17,8 @@ import { EVENTS } from "chokidar/handler.js";
  *
  * Wire words that only share a pack spelling (the promo queue's pending
  * state, the dispatch lever's "stopped" note, chokidar's ready event)
- * ride object keys — the kernel guard scans quoted literals, so an
- * unquoted key names the wire word as the plain identifier it is.
+ * ride object keys and hold an explicit entry in the kernel guard's
+ * ALLOW map, so each spelling is a reviewed wire-word exception.
  */
 
 /** the stored status on each kernel phase the routes print or test */
@@ -85,7 +85,7 @@ export const REVIEW_RECORD =
 const UNBLOCK_VALUES = PACK.fields["unblocks_on"]?.values ?? [];
 const BLOCKING = soleRelation(PACK, "blocking", (r) => r.blocks !== undefined);
 export const DEPENDENCY_ACCEPTANCE_STATUSES = new Set(BLOCKING.blocks?.satisfied_by ?? []);
-export type UnblocksOn = keyof { review: 0; done: 0 };
+export type UnblocksOn = string;
 export const UNBLOCK_EARLY = (BLOCKING.blocks?.early?.value ?? "") as UnblocksOn;
 export const UNBLOCK_DONE = (UNBLOCK_VALUES.find((v) => v !== UNBLOCK_EARLY && PACK.terminal.has(v)) ??
   "") as UnblocksOn;
@@ -99,9 +99,10 @@ export const FINDING_STATES = [...(ReviewFinding.shape.state.unwrap().options as
 export type FindingState = NonNullable<ReviewFinding["state"]>;
 
 /**
- * Wire words that share a pack spelling — kept as object keys so the
- * guard reads them as the plain identifiers they are. `wireWord` hands
- * back the key's runtime spelling.
+ * Wire words that share a pack spelling — object keys make the spelling
+ * reviewable, and the kernel guard's ALLOW map records why it is wire
+ * data rather than pack vocabulary. `wireWord` hands back the key's
+ * runtime spelling.
  */
 function wireWord(o: Record<string, 0>): string { return Object.keys(o)[0]!; }
 
@@ -119,7 +120,7 @@ export const WATCHER_READY = EVENTS.READY;
 export const PASSED_TEXT = wireWord({ passed: 0 });
 
 /** a feature's derived status — wire words that share phase spellings (featureStatus) */
-export type FeatureStatus = keyof { planned: 0; in_progress: 0; done: 0 };
+export type FeatureStatus = "planned" | Status;
 
 /**
  * Kernel record fields whose spellings collide with ops-pack types —
