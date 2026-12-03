@@ -1,0 +1,203 @@
+# PMO demo pack — promoted from test/fixtures/fit-packs/pmo.pack.yaml.
+# The demo keeps the PMO vocabulary where the current kernel can run it.
+# Status ids use the kernel spellings so turns, parsing and strict-mode
+# behaviour work in a mixed-pack workspace; the display labels keep the
+# PMO words.
+name: pmo
+version: "0.1.0"
+
+phases: [draft, ready, in_progress, in_review, done, closed]
+
+statuses:
+  - {id: draft,       phase: draft,       display: {label: proposed}}
+  - {id: ready,       phase: ready,       display: {label: planned}}
+  - {id: in_progress, phase: in_progress, display: {label: in flight}}
+  - {id: in_review,   phase: in_review,   display: {label: gate review}}
+  - {id: done,        phase: done,        terminal: true}
+  - {id: dropped,     phase: closed,      terminal: true, closed_as: dropped, display: {label: cancelled}}
+
+turn:
+  human: [draft, in_review]
+  agent: [ready, in_progress, done, dropped]
+
+actors: [agent, human, daemon]
+
+types:
+  - id: asset                       # a product or a system
+    claimable: false
+    files: 'assets/*.asset.md'
+    keys: [id, code, aliases]
+    statuses: [ready, in_progress, in_review, done, dropped]
+    initial: ready
+    fields: [id, title, status, kind, code, aliases, version, owner, deployments, uses, deadline, milestones, review_every]
+    required: [id, title, kind]
+  - id: site                        # a business unit or a site
+    claimable: false
+    files: 'sites/*.site.md'
+    keys: [id, name]
+    fields: [id, name, title, status, region, deployments]
+    required: [id]
+  - id: project
+    claimable: true
+    files: 'projects/*.project.md'
+    sections: [Charter, Risks]
+    statuses: [ready, in_progress, in_review, done, dropped]
+    initial: ready
+    # `type` is listed only for the demo compatibility shim in
+    # projects/PRJ-0002.project.md; README.md explains it.
+    fields: [id, type, title, status, priority, version, updated, finished_at, machine, deadline, milestones, gates, waivers, site]
+    required: [id, title, status]
+  - id: task                        # compatibility shell for the mixed-pack re-read gap
+    claimable: true
+    statuses: [ready, in_progress, in_review, done, dropped]
+    initial: ready
+    fields: [id, type, title, status, version]
+    required: [id, title, status]
+  - id: runbook                     # a YAML document — no markdown body
+    claimable: false
+    files: 'runbooks/*.runbook.yaml'
+    document: {form: yaml, id: name, sha256: sha256, path: "runbooks/{name}.runbook.yaml"}
+    statuses: [ready]
+    initial: ready
+    keys: [id, name]
+    fields: [id, name, title, status, sha256, steps]
+    required: [id, name]
+    validate:
+      - {rule: required_member, field: steps, member: run, when: {member: kind, equals: cmd, default: cmd},
+         message: "runbook {node}: cmd step '{entry}' has no run"}
+  - id: environment                 # a workspace.yaml collection entry
+    claimable: false
+    reusable: true
+    workspace_collection: {key: environments}
+    statuses: [ready]
+    initial: ready
+    keys: [id]
+    fields: [id, title, status, region]
+    required: [id]
+  - id: guideline                   # a PMO policy — the phase-gate checklist
+    claimable: false
+    files: 'guidelines/*.guideline.md'
+    statuses: [draft, ready, dropped]
+    initial: draft
+    fields: [id, title, status, version, applies_to, derived_from, check, review_question]
+    required: [id, title, status]
+  - id: checkup                     # a recurring audit — one fresh task per cadence
+    claimable: false
+    files: 'checkups/*.checkup.md'
+    spawns: {on: fire, template: template, memory: last_spawn_at}
+    fields: [id, type, title, status, priority, version, updated, next_fire, cadence, template, last_spawn_at]
+    required: [id, title, next_fire, cadence, template]
+
+relations:
+  - id: uses                        # system dependencies
+    field: uses
+    to: [asset]
+    effect: none
+  - id: deployed_at
+    field: deployments
+    to: [asset]
+    effect: none
+    instance_fields:
+      rag: {kind: enum, values: [red, amber, green], observed: {max_age: 30d}}
+      kpi: {kind: number, observed: {max_age: 30d, history: {keep: 12}}}
+    context: {show: [rag, kpi], on: [brief]}
+  - id: gates                       # the phase-gate checklist, in order
+    field: gates
+    to: [guideline]
+    ordered: true
+    effect: none
+  - id: applies_to                  # guideline → asset
+    field: applies_to
+    to: [asset]
+    effect: none
+    instance_fields:
+      paths: {kind: string}
+    inherits: [check, review_question]
+  - id: derived_from
+    field: derived_from
+    effect: none
+  - id: waives                      # a project's exemption — human-gated
+    field: waivers
+    to: [guideline]
+    effect: none
+    exempts: applies_to
+    access: {write: human}
+    instance_fields:
+      reason: {kind: string}
+      approved_by: {kind: string}
+  - id: reserves_site               # a live project reserves one site
+    field: site
+    to: [site]
+    cardinality: {min: 0, max: 1}
+    lease:
+      exclusive: true
+      held_by: [in_progress]
+      holder_field: project
+      paths: pmo/locks/{target}/{holder}.yaml
+
+conditions:
+  actor_is_human:
+    actor: {field: kind, equals: human}
+  first_gate_in_force:
+    across:
+      relation: gates
+      select: {first_status_in: [ready]}
+      field: version
+      present: true
+
+ui:
+  actions: {complete: pass, drop: cancel}
+
+transitions:
+  # Only kernel action names can execute in the current state machine. The
+  # PMO words stay in ui.actions; README.md names the open custom-action gap.
+  - {action: complete, from: [in_review],  to: done,    by: human,  types: [project, task], when: [actor_is_human]}
+  - {action: drop,     from: non_terminal, to: dropped, by: daemon, types: [project, task], when: [overdue], auto: true}
+  - {action: drop,     from: non_terminal, to: dropped, by: human,  types: [project, task]}
+
+fields:
+  id:            {kind: string}
+  type:          {kind: string, optional: true}
+  title:         {kind: string, optional: true}
+  status:        {kind: enum, values_ref: statuses, default: ready}
+  priority:      {kind: int, min: 1, max: 5, default: 2}
+  updated:       {kind: date, optional: true}
+  finished_at:   {kind: string, optional: true}
+  kind:          {kind: enum, values: [product, system]}
+  code:          {kind: string, optional: true}
+  aliases:       {kind: array, items: string, optional: true}
+  version:       {kind: string, optional: true}
+  owner:         {kind: string, optional: true}
+  machine:       {kind: string, optional: true}
+  site:          {kind: ref, optional: true}
+  region:        {kind: string, optional: true}
+  deployments:   {kind: array, items: ref, optional: true}
+  uses:          {kind: array, items: ref, optional: true}
+  gates:         {kind: array, items: ref, optional: true}
+  waivers:       {kind: array, items: ref, optional: true}
+  applies_to:    {kind: array, items: ref, optional: true}
+  derived_from:  {kind: ref, optional: true}
+  deadline:      {kind: date, optional: true,
+                  drives: {flags: {due_soon: {offset: -7d, attention: true}, overdue: 0d}}}
+  milestones:    {kind: array, items: object, optional: true,
+                  drives: {member: due, flags: {milestone_due: -14d, milestone_late: 0d}}}
+  check:           {kind: object, optional: true}
+  review_question: {kind: string, optional: true}
+  next_fire:     {kind: date, optional: true,
+                  drives: {flags: {fire: 0d}, recur: {field: cadence}}}
+  cadence:       {kind: string, optional: true}
+  template:      {kind: object, optional: true}
+  last_spawn_at: {kind: date, optional: true}
+  review_every:  {kind: string, optional: true}
+  name:          {kind: string, optional: true}
+  sha256:        {kind: string, optional: true}
+  steps:         {kind: array, items: object, optional: true}
+
+import:
+  prefix_type: {PROJ: project, ASSET: asset, POLICY: guideline}
+  status_word: {gated: in_review, cancelled: dropped, backlog: draft}
+  default_type: project
+  default_status: ready
+
+observed:
+  asset_health: {max_age_field: review_every, note: "latest health sighting — stale after the asset's own review_every"}
