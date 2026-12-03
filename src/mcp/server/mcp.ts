@@ -512,6 +512,7 @@ function pickWorkspace(
 ): WorkspaceRuntime | ToolResult {
   const route = itemWorkspaceRoute(ctx, item);
   if ((!name || binding.wsr) && route && route.owners.length > 1) {
+    if (binding.wsr && route.owners.some(([, wsr]) => wsr === binding.wsr)) return binding.wsr;
     const names = route.owners.map(([n]) => `'${n}'`).join(" and ");
     return errText(
       "AMBIGUOUS",
