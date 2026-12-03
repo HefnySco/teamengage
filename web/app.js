@@ -22,11 +22,22 @@ export const html = htm.bind(h);
 // cookie scope ignores the port, so the live and test daemons need distinct
 // cookie names even though both are on 127.0.0.1
 const uiPort = location.port || (location.protocol === "https:" ? "443" : "80");
-const qTok = new URLSearchParams(location.search).get("token") ??
+const wsStoreKey = `te.ws.${uiPort}`;
+const hashParams = () => {
+  const raw = location.hash.replace(/^#\/?/, "");
+  const at = raw.indexOf("?");
+  return new URLSearchParams(at < 0 ? "" : raw.slice(at + 1));
+};
+const searchParams = () => new URLSearchParams(location.search);
+let activeWorkspace = searchParams().get("ws") ?? hashParams().get("ws") ?? localStorage.getItem(wsStoreKey) ?? "";
+const qParams = searchParams();
+const qTok = qParams.get("token") ??
   /[#&]t=([^&]+)/.exec(location.hash)?.[1];
 if (qTok) {
   document.cookie = `te_token_${uiPort}=${qTok}; path=/; samesite=strict`;
-  history.replaceState(null, "", location.pathname + location.hash.replace(/[#&]t=[^&]+/, "").replace(/^#&/, "#"));
+  qParams.delete("token");
+  const q = qParams.toString();
+  history.replaceState(null, "", location.pathname + (q ? `?${q}` : "") + location.hash.replace(/[#&]t=[^&]+/, "").replace(/^#&/, "#"));
 }
 
 // a stale te_token_<port> cookie (e.g. an older daemon's token) 401s every
@@ -39,8 +50,97 @@ const authBanner = () => {
   d.textContent = "session expired — the daemon has a different token; reopen the UI with `te ui`";
   document.getElementById("te-app")?.prepend(d);
 };
+let resolveWorkspaceReady;
+const workspaceReady = new Promise((resolve) => {
+  resolveWorkspaceReady = resolve;
+});
+const withWorkspace = (path) => {
+  if (!activeWorkspace) return path;
+  const at = path.indexOf("?");
+  const base = at < 0 ? path : path.slice(0, at);
+  const params = new URLSearchParams(at < 0 ? "" : path.slice(at + 1));
+  if (!params.has("ws")) params.set("ws", activeWorkspace);
+  const q = params.toString();
+  return base + (q ? `?${q}` : "");
+};
+const writeWorkspaceUrl = () => {
+  const params = searchParams();
+  if (activeWorkspace) params.set("ws", activeWorkspace);
+  else params.delete("ws");
+  let hash = location.hash;
+  const raw = hash.replace(/^#\/?/, "");
+  const at = raw.indexOf("?");
+  if (at >= 0) {
+    const hp = new URLSearchParams(raw.slice(at + 1));
+    if (hp.has("ws")) {
+      hp.delete("ws");
+      const rest = hp.toString();
+      hash = "#/" + raw.slice(0, at) + (rest ? `?${rest}` : "");
+    }
+  }
+  const q = params.toString();
+  history.replaceState(null, "", location.pathname + (q ? `?${q}` : "") + hash);
+};
+const renderWorkspacePicker = (rows) => {
+  const theme = document.getElementById("theme-toggle");
+  const bar = theme?.parentElement;
+  if (!theme || !bar || !rows.length) return;
+  document.getElementById("te-ws-picker")?.remove();
+  const host = document.createElement("label");
+  host.id = "te-ws-picker";
+  host.className = "d-flex align-items-center gap-1 ms-auto small text-secondary text-nowrap";
+  const caption = document.createElement("span");
+  caption.textContent = "workspace";
+  const select = document.createElement("select");
+  select.className = "form-select form-select-sm w-auto";
+  select.setAttribute("aria-label", "workspace");
+  for (const row of rows) {
+    const option = document.createElement("option");
+    option.value = row.name;
+    option.textContent = row.name;
+    option.title = row.root ?? row.name;
+    select.appendChild(option);
+  }
+  select.value = activeWorkspace;
+  select.disabled = rows.length === 1;
+  select.onchange = (e) => {
+    const next = e.target.value;
+    if (!next || next === activeWorkspace) return;
+    activeWorkspace = next;
+    localStorage.setItem(wsStoreKey, next);
+    writeWorkspaceUrl();
+    location.reload();
+  };
+  host.append(caption, select);
+  theme.classList.remove("ms-auto");
+  bar.insertBefore(host, theme);
+};
+const loadWorkspaces = async () => {
+  let rows = [];
+  try {
+    const res = await fetch("/api/workspaces");
+    if (res.status === 401) authBanner();
+    if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
+    const body = await res.json();
+    rows = Array.isArray(body) ? body : (body.workspaces ?? []);
+  } catch {
+    rows = [];
+  }
+  try {
+    if (rows.length) {
+      if (!rows.some((w) => w.name === activeWorkspace)) activeWorkspace = rows[0].name;
+      localStorage.setItem(wsStoreKey, activeWorkspace);
+      writeWorkspaceUrl();
+      renderWorkspacePicker(rows);
+    }
+  } finally {
+    resolveWorkspaceReady();
+  }
+};
+void loadWorkspaces();
 export const api = async (path, init) => {
-  const res = await fetch(path, {
+  await workspaceReady;
+  const res = await fetch(withWorkspace(path), {
     ...init,
     // no content-type on a bodyless request — Fastify refuses an empty
     // application/json body with FST_ERR_CTP_EMPTY_JSON_BODY before routing
@@ -130,7 +230,7 @@ const untilText = (ts) => {
 };
 
 export const nav = (route) => (location.hash = "#/" + route);
-const route = () => location.hash.replace(/^#\/?/, "") || "inbox";
+const route = () => location.hash.replace(/^#\/?/, "").split("?")[0] || "inbox";
 
 // ---- shared bits ------------------------------------------------------------
 const STALE_MS = 24 * 3600 * 1000;
@@ -5213,7 +5313,7 @@ export const ItemActions = ({ mode, it, act, actions, filePath, onDeleted, revie
 // ---- artifacts: thumbnail strip + popup viewer (GL-0119/0120) ---------------
 const ART_IMG = new Set(["png", "jpg", "jpeg", "webp", "gif", "svg"]);
 const artExt = (p) => (p.split(".").pop() ?? "").toLowerCase();
-const artUrl = (p) => `/api/artifacts/file?path=${encodeURIComponent(p)}`;
+const artUrl = (p) => withWorkspace(`/api/artifacts/file?path=${encodeURIComponent(p)}`);
 
 /** One tile in the strip: image thumbnail, or an icon tile for documents. */
 const ArtThumb = ({ a, onOpen }) => {

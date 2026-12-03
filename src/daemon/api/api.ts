@@ -1507,6 +1507,16 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
     }
   });
 
+  /** The registered workspace keys the web UI offers in its picker. */
+  app.get("/api/workspaces", async () => ({
+    machine: ctx.machine,
+    workspaces: [...ctx.workspaces.entries()].map(([name, wsr]) => ({
+      name,
+      root: wsr.ws.root,
+      mode: wsr.ws.config.mode,
+    })),
+  }));
+
   /** What the web UI needs to offer choices: name, mode, projects. */
   app.get("/api/workspace", async (req, reply) => {
     try {
