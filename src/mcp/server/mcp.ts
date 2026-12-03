@@ -13,6 +13,7 @@ import { WorkspaceOps } from "../../daemon/api/ops.js";
 import type { Message } from "../../daemon/store/mail.js";
 import { errText, okText, CLIENT_PID_HEADER, type ToolResult } from "../format.js";
 import { ProtocolMeter } from "../../core/metrics/protocol.js";
+import { idPrefix, isItemId } from "../../core/address/refs.js";
 import { repoSkillsDir } from "../../cli/commands/skills.js";
 import { SERVER_INFO } from "../server-info.js";
 import { READY_STATUS, REVIEW_ACTION } from "../pack.js";
@@ -483,13 +484,56 @@ export function createMcpServer(
   return { server, binding, hiddenTools };
 }
 
-function pickWorkspace(binding: AgentBinding, ctx: DaemonCtx, name?: string): WorkspaceRuntime | ToolResult {
-  if (binding.wsr) return binding.wsr;
+interface ItemWorkspaceRoute {
+  id: string;
+  prefix: string;
+  owners: Array<[string, WorkspaceRuntime]>;
+}
+
+function itemWorkspaceRoute(ctx: DaemonCtx, item?: string): ItemWorkspaceRoute | undefined {
+  if (!item) return undefined;
+  const id = item.trim().toUpperCase();
+  if (!isItemId(id)) return undefined;
+  const prefix = idPrefix(id);
+  const owners = [...ctx.workspaces.entries()].filter(([, wsr]) => wsr.ws.prefixToProject.has(prefix));
+  return { id, prefix, owners };
+}
+
+function workspaceKey(ctx: DaemonCtx, needle: WorkspaceRuntime): string {
+  for (const [name, wsr] of ctx.workspaces) if (wsr === needle) return name;
+  return needle.ws.name;
+}
+
+function pickWorkspace(
+  binding: AgentBinding,
+  ctx: DaemonCtx,
+  name?: string,
+  item?: string,
+): WorkspaceRuntime | ToolResult {
+  const route = itemWorkspaceRoute(ctx, item);
+  if ((!name || binding.wsr) && route && route.owners.length > 1) {
+    const names = route.owners.map(([n]) => `'${n}'`).join(" and ");
+    return errText(
+      "AMBIGUOUS",
+      `item id prefix '${route.prefix}' is ambiguous — workspaces ${names} share it`,
+    );
+  }
+  if (binding.wsr) {
+    if (route?.owners.length === 1 && binding.wsr !== route.owners[0][1]) {
+      const owner = route.owners[0][0];
+      return errText(
+        "CONFLICT",
+        `item ${route.id} routes to workspace '${owner}' — this session is bound to workspace '${workspaceKey(ctx, binding.wsr)}'; start a new session there`,
+      );
+    }
+    return binding.wsr;
+  }
   if (name) {
     const w = ctx.workspaces.get(name);
     if (!w) return errText("NOT_FOUND", `workspace '${name}' not registered`);
     return (binding.wsr = w);
   }
+  if (route?.owners.length === 1) return (binding.wsr = route.owners[0][1]);
   if (ctx.workspaces.size === 1) return (binding.wsr = ctx.workspaces.values().next().value!);
   return errText("USAGE", `workspace required (have: ${[...ctx.workspaces.keys()].join(", ")})`);
 }
