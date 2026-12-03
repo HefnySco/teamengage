@@ -1,0 +1,12 @@
+{
+  "name": "demo-unitconv",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "unitconv": "./unitconv.js"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}

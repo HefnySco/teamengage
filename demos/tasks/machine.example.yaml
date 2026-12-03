@@ -1,0 +1,11 @@
+# Example machine settings for the tasks demo.
+# Keep the name of the local machine in ~/.teamengage/machine.yaml.
+# Merge only the run: block when a machine.yaml already exists.
+name: demo-machine
+run:
+  # Fast coder model.
+  coder: devin -p --model swe-2-flash-medium --permission-mode accept-edits --
+  # A different fast reviewer model.
+  reviewer: claude -p "$TE_PROMPT" --model haiku --permission-mode acceptEdits --allowedTools Bash Read Edit Write Glob Grep
+  concurrency: 3
+  fix_rounds: 1
