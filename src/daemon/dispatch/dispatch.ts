@@ -959,6 +959,24 @@ export class Dispatcher {
     }
   }
 
+  private async runAskedItem(entry: ActiveChild): Promise<boolean> {
+    if (!entry.sessionId) return false;
+    try {
+      const log = new EventLog(
+        join(this.wsr.ws.plansDir, "events"),
+        this.wsr.store.machine,
+        this.clock,
+      );
+      const { events } = await log.read();
+      return events.some((event) => {
+        if (event.item !== entry.id || event.action !== "ask") return false;
+        return (event.session ?? event.actor) === entry.sessionId;
+      });
+    } catch {
+      return false;
+    }
+  }
+
   /**
    * TE-0219: a rediscovered orphan has no ChildProcess handle — the pid
    * probe is its exit. Reaped like a normal exit: the token's session is
@@ -986,12 +1004,18 @@ export class Dispatcher {
               this.wsr.links,
               this.home,
             ).index.get(entry.id);
+            const askedDuringRun =
+              current &&
+              (current.meta.status === READY_STATUS || current.meta.status === PROGRESS_STATUS)
+                ? await this.runAskedItem(entry)
+                : false;
             const unsubmitted =
               entry.mode !== REVIEW_MODE &&
               // TE-0289: a re-discovered mail child keeps TE_MODE=mail — its
               // exit is one-shot delivery, never a failed run
               entry.mode !== "mail" &&
               current &&
+              !askedDuringRun &&
               (current.meta.attempts ?? 0) <= baseline &&
               (current.meta.status === READY_STATUS || current.meta.status === PROGRESS_STATUS);
             if (unsubmitted && (await this.runEverHeldItem(entry))) {
@@ -1132,7 +1156,15 @@ export class Dispatcher {
         .filter((i) => i.dispatch_push && (!i.claim || i.status === REVIEW_STATUS))
         .map((i) => i.id),
     );
-    const matched: Array<MatchedCandidate & { blocked?: boolean; pushed?: boolean }> =
+    const itemById = new Map(items.map((item) => [item.id, item]));
+    const matched: Array<
+      MatchedCandidate & {
+        blocked?: boolean;
+        pushed?: boolean;
+        claim?: NonNullable<RunItem["claim"]>;
+        label?: string;
+      }
+    > =
       resolved.coders.length || resolved.reviewers.length
         ? listDispatchCandidates(
             runCfg,
@@ -1143,7 +1175,18 @@ export class Dispatcher {
             undefined,
             this.filter,
             admission,
-          ).map((c) => ({ ...c, blocked: blockedIds.has(c.id), pushed: pushedIds.has(c.id) }))
+          ).map((candidate) => {
+            const claim = itemById.get(candidate.id)?.claim;
+            return {
+              ...candidate,
+              blocked: blockedIds.has(candidate.id),
+              pushed: pushedIds.has(candidate.id),
+              ...(claim ? { claim } : {}),
+              ...(claim?.dead && (candidate.mode === "resume" || candidate.mode === "takeover")
+                ? { label: `${candidate.mode} · dead claim` }
+                : {}),
+            };
+          })
         : [];
     const statusNow = this.clock.now();
     const running: RunningDispatch[] = [...this.children.values()].map((entry) => {
@@ -2300,6 +2343,11 @@ export class Dispatcher {
               current?.claim != null &&
               current.claim.holder !== activeEntry.sessionId &&
               !exitOps.claimDead(current.claim);
+            const askedDuringRun =
+              current &&
+              (current.meta.status === READY_STATUS || current.meta.status === PROGRESS_STATUS)
+                ? await this.runAskedItem(activeEntry)
+                : false;
             if (errOrCode === 0) {
               this.failures.set(role, 0);
               // TE-0245: the outcome decides, not the version — a run that
@@ -2315,6 +2363,7 @@ export class Dispatcher {
                 pick.mode !== "mail" &&
                 current &&
                 !endedInHandoff &&
+                !askedDuringRun &&
                 (current.meta.status === READY_STATUS || current.meta.status === PROGRESS_STATUS);
               if (heldByLiveOther) {
                 // TE-0467: leave the breaker untouched — not a failed run, and
@@ -2328,7 +2377,8 @@ export class Dispatcher {
               }
             } else {
               this.recordFailure(role, pick.id, `exit ${errOrCode}`);
-              if (!heldByLiveOther) this.recordItemFailure(pick.id, `exit ${errOrCode}`);
+              if (!heldByLiveOther && !askedDuringRun)
+                this.recordItemFailure(pick.id, `exit ${errOrCode}`);
             }
           } finally {
             this.persist();

@@ -1004,6 +1004,126 @@ describe("admission checks before a dispatch (TE-0208)", () => {
     }
   });
 
+  it("a quick answer after the print-mode exit and before dead-claim detection still starts the resume coder", async () => {
+    const { startDaemon } = await import("../server/server.js");
+    const { registerAgentRoutes } = await import("../../agent/http.js");
+    const { EventBus } = await import("../api/events.js");
+
+    const serverHome = mkdtempSync(join(tmpdir(), "te-dispatch-quick-answer-"));
+    const scriptPath = join(serverHome, "coder.sh");
+    writeFileSync(
+      scriptPath,
+      [
+        "#!/usr/bin/env bash",
+        "set -euo pipefail",
+        'BASE="$1"',
+        'if [ "$TE_MODE" = "work" ]; then',
+        '  curl -sf -X POST "$BASE/agent/claim/$TE_ITEM" -H "X-TE-Session: $TE_SESSION" >/dev/null',
+        '  curl -sf -X POST "$BASE/agent/ask/$TE_ITEM" -H "X-TE-Session: $TE_SESSION" -d \'{"question":"port?"}\' >/dev/null',
+        'elif [ "$TE_MODE" = "resume" ]; then',
+        '  curl -sf -X POST "$BASE/agent/submit/$TE_ITEM" -H "X-TE-Session: $TE_SESSION" -d \'{"summary":"resumed after the quick answer"}\' >/dev/null',
+        "fi",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n  takeover_grace_after: "15m"\n`,
+      [{ id: "WS-0001", status: "ready" }],
+    );
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const ctx = {
+      home: serverHome,
+      machine: "test",
+      workspaces: new Map([["ws", wsr]]),
+      sessions,
+      bus: new EventBus(),
+      dispatchers: new Map(),
+    };
+    let holdFirstBye = true;
+    let releaseFirstBye: () => void = () => {};
+    const firstByeHeld = new Promise<void>((resolve) => {
+      releaseFirstBye = resolve;
+    });
+    const handle = await startDaemon({
+      home: serverHome,
+      port: 0,
+      health: () => ({ machine: "test", workspaces: ["ws"] }),
+      register: async (app) => {
+        app.addHook("onRequest", async (req) => {
+          if (!holdFirstBye || req.method !== "POST" || req.url !== "/agent/bye") return;
+          holdFirstBye = false;
+          await firstByeHeld;
+        });
+        registerAgentRoutes(app, ctx);
+      },
+    });
+    wsr.ws.config.dispatch = {
+      enabled: true,
+      max_issues: 1,
+      filter: "*",
+      agents: [{ role: "coder", command: `${scriptPath} ${handle.url} #` }],
+    };
+
+    const d = dispatcher(wsr);
+    d.setBaseUrl(handle.url);
+    const waitStatus = async (id: string, target: string, timeoutMs = 8000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (ops.index.get(id)?.meta.status !== target && Date.now() < deadline) {
+        await sleep(20);
+      }
+    };
+    try {
+      d.tick();
+      await untilEvent("dispatch_start", 1);
+      const workPid = Number(events.find((entry) => entry.kind === "dispatch_start")?.data.pid);
+      await waitStatus("WS-0001", "waiting");
+      expect(ops.index.get("WS-0001")!.meta.status).toBe("waiting");
+
+      const pidDeadline = Date.now() + 4000;
+      while (pidAlive(workPid) && Date.now() < pidDeadline) await sleep(10);
+      expect(pidAlive(workPid)).toBe(false);
+      const holder = ops.index.get("WS-0001")!.claim!.holder;
+      expect(sessions.get(holder)).toBeTruthy();
+
+      await ops.answer("WS-0001", "8080");
+      expect(ops.index.get("WS-0001")!.meta.status).toBe("in_progress");
+      const statePath = join(home, "dispatch", "ws.json");
+      const stateStamp = () => {
+        try {
+          return statSync(statePath, { bigint: true }).mtimeNs;
+        } catch {
+          return 0n;
+        }
+      };
+      const stampBeforeRelease = stateStamp();
+      releaseFirstBye();
+      const stateDeadline = Date.now() + 4000;
+      while (stateStamp() === stampBeforeRelease && Date.now() < stateDeadline) await sleep(5);
+      expect(stateStamp()).not.toBe(stampBeforeRelease);
+
+      const matched = d.status().matched.find((candidate) => candidate.id === "WS-0001");
+      expect(matched).toMatchObject({
+        id: "WS-0001",
+        mode: "resume",
+        admission: { ok: true },
+      });
+      const matchedState = matched as unknown as
+        | { claim?: { dead?: boolean }; label?: string }
+        | undefined;
+      expect(matchedState?.claim?.dead).toBe(true);
+      expect(matchedState?.label).toBe("resume · dead claim");
+      d.tick();
+      await waitStatus("WS-0001", "in_review", 4000);
+      expect(ops.index.get("WS-0001")!.meta.status).toBe("in_review");
+    } finally {
+      releaseFirstBye();
+      d.stopAll();
+      await handle.close();
+      rmSync(serverHome, { recursive: true, force: true });
+    }
+  });
+
   it("a dead same-name claim is a takeover candidate, refused only until the grace passes", async () => {
     // GL-0217: a manual session with the coder's agent name claimed, then
     // died — before the fix the claim stranded: resume could never admit it
