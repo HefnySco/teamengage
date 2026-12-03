@@ -1,4 +1,4 @@
-import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { promisify } from "node:util";
 import {
   appendFileSync,
@@ -14,6 +14,7 @@ import {
   statSync,
   type WriteStream,
 } from "node:fs";
+import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative } from "node:path";
 import { pidAlive, type SessionRegistry } from "../sessions/sessions.js";
 import type { Clock } from "../../core/clock/clock.js";
@@ -171,6 +172,43 @@ const LIFE_HEARTBEAT_MS = 60_000;
 const LIFE_STUCK_AFTER_MS = 10 * 60_000;
 /** Linux exposes /proc cpu times in clock ticks; TeamEngage is Linux-only and the usual tick is 100/s */
 const PROC_CLOCK_TICKS_PER_SECOND = 100;
+
+const UNPROTECTED_DISPATCH_WARNING =
+  "this daemon is not the teamengaged systemd service main process. Dispatched agents are unprotected. SIGTERM to this daemon stops every agent";
+
+/** the unit name main.ts's daemonEnv rule gives this deployment */
+function dispatchUnitName(home?: string): string {
+  const base = basename(home ?? homedir());
+  return (process.env.TE_ENV ?? (base.endsWith("-test") ? "test" : "live")) === "test"
+    ? "teamengaged-test"
+    : "teamengaged";
+}
+
+const systemdMainAnswers = new Map<string, boolean>();
+
+/**
+ * TE-0498: undefined when this daemon is the systemd unit's main process,
+ * else the loud warning every dispatched child must carry. A process cannot
+ * become the unit main pid after birth, so the answer is cached per unit.
+ */
+export function daemonChildrenProtectionWarning(home?: string): string | undefined {
+  const unit = dispatchUnitName(home);
+  const cached = systemdMainAnswers.get(unit);
+  if (cached === true) return undefined;
+  if (cached === false) return UNPROTECTED_DISPATCH_WARNING;
+  let protectedMain = false;
+  if (process.env.INVOCATION_ID) {
+    const probe = spawnSync("systemctl", ["--user", "show", "-p", "MainPID", "--value", unit], {
+      encoding: "utf8",
+      timeout: 1500,
+      windowsHide: true,
+    });
+    const mainPid = Number((probe.stdout ?? "").trim());
+    protectedMain = !probe.error && probe.status === 0 && Number.isInteger(mainPid) && mainPid === process.pid;
+  }
+  systemdMainAnswers.set(unit, protectedMain);
+  return protectedMain ? undefined : UNPROTECTED_DISPATCH_WARNING;
+}
 
 /** Test seam for the heartbeat cadence — production uses the constants above. */
 export interface DispatchLifeSignOptions {
@@ -2158,6 +2196,10 @@ export class Dispatcher {
     activeEntry.command = cmdSpec.command;
     // an unhandled stream error (e.g. home removed mid-run) must not crash the daemon
     out.on("error", () => {});
+    // TE-0498: an ad-hoc daemon cannot keep its agents alive through SIGTERM —
+    // say so where the agent and the human must see it: the run log itself
+    const protectionWarning = daemonChildrenProtectionWarning(this.home);
+    if (protectionWarning) out.write(`[teamengage] WARNING: ${protectionWarning}\n`);
     // baseUrl is the bound port set right after listen; before that use the
     // port this daemon means to bind (or its last recorded one), never a guess
     const port = this.preferredPort ?? readDaemonInfo(this.home)?.port ?? (Number(process.env.TE_PORT) || 0);
@@ -2225,6 +2267,9 @@ export class Dispatcher {
       // TE-0208: the admission checks this pick qualified on
       reasons: pick.reasons ?? [],
     });
+    if (protectionWarning) {
+      this.emit("dispatch_unprotected", { id: pick.id, role, error: protectionWarning });
+    }
     // TE-0277: a review push is one-shot like a work push — a reviewer never
     // claims, so the daemon consumes the flag as the session spawns. The
     // failed paths above already returned with the flag kept.

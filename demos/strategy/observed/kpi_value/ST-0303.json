@@ -1,0 +1,12 @@
+{
+  "value": 2,
+  "observed_at": "2026-11-28T09:00:00.000Z",
+  "source": "demo seed",
+  "history": [
+    {
+      "value": 1,
+      "observed_at": "2026-11-01T09:00:00.000Z",
+      "source": "demo seed"
+    }
+  ]
+}

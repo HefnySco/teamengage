@@ -285,7 +285,37 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
     expect(events[0].data).toMatchObject({ id: "WS-0001", mode: "work", role: "coder" });
     expect(d.status().running.map((entry) => `${entry.id}:${entry.mode}`)).toEqual(["WS-0001:work"]);
     expect(d.status().online_issues).toBe(1);
-    expect(d.status().events.map((e) => e.kind)).toEqual(["dispatch_start"]);
+    expect(d.status().events.filter((e) => e.kind === "dispatch_start")).toHaveLength(1);
+  });
+
+  it("an ad-hoc daemon warns in the run log and on the bus that dispatched agents are unprotected (TE-0498)", async () => {
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
+    );
+    const d = dispatcher(wsr);
+    d.tick();
+    await untilEvent("dispatch_start", 1);
+    const log = String(events.find((entry) => entry.kind === "dispatch_start")?.data.log);
+    let text = "";
+    const deadline = Date.now() + 3000;
+    while (!text.includes("[teamengage] WARNING:") && Date.now() < deadline) {
+      try {
+        text = readFileSync(log, "utf8");
+      } catch {
+        // the write stream opens asynchronously
+      }
+      if (!text.includes("[teamengage] WARNING:")) await sleep(25);
+    }
+    expect(text).toContain("[teamengage] WARNING:");
+    expect(text).toContain("Dispatched agents are unprotected");
+    expect(text).toContain("SIGTERM to this daemon stops every agent");
+    expect(
+      events.some(
+        (entry) =>
+          entry.kind === "dispatch_unprotected" &&
+          String(entry.data.error).includes("Dispatched agents are unprotected"),
+      ),
+    ).toBe(true);
   });
 
   it("online_issues counts active dispatches plus live local in_progress claims and ignores idle, remote, and in_review claims", async () => {

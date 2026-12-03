@@ -1,0 +1,709 @@
+# Strategy demo pack (TE-0493) — one company strategy cycle written new
+# for the current TeamEngage kernel. It is not a port of any earlier
+# strategy system. The pack uses the kernel's generic work lifecycle so an
+# initiative or a check-in can move through claim, work, review and human
+# accept with no strategy code in the kernel.
+#
+# The intended tree starts cycle ← pillar ← strategic_objective. A KPI
+# objective sits under a strategic objective or a pillar. An initiative serves
+# a strategic objective or a KPI objective. A check-in belongs to a KPI
+# objective or an initiative. A node names its parent in `parent`. `scope` repeats the ancestor ids a
+# guideline applies to, because inherited checks do not walk the tree yet.
+name: strategy
+version: "0.1.0"
+
+phases: [draft, ready, in_progress, in_review, done, closed]
+
+statuses:
+  - { id: drafted, phase: draft, display: { color: secondary, label: "draft" } }
+  - { id: open, phase: ready, display: { color: primary, label: "approved" } }
+  - { id: active, phase: ready, display: { color: primary, label: "active" } }
+  - { id: paused, phase: ready, flag: pauses, display: { color: hold, label: "paused" } }
+  - { id: executing, phase: in_progress, display: { color: warning, label: "executing" } }
+  - { id: waiting, phase: in_progress, flag: awaiting, display: { color: info, label: "waiting" } }
+  - { id: review, phase: in_review, display: { color: review, label: "review" } }
+  - { id: achieved, phase: done, terminal: true, display: { color: success, label: "achieved" } }
+  - {
+      id: abandoned,
+      phase: closed,
+      terminal: true,
+      closed_as: dropped,
+      display: { color: danger, label: "abandoned" },
+    }
+  - {
+      id: superseded,
+      phase: closed,
+      terminal: true,
+      closed_as: archived,
+      display: { color: secondary, label: "superseded" },
+    }
+
+# Whose move it is. Terminal states sit with the agent side because no
+# actor acts on them; the human owns drafts, holds, questions and review.
+turn:
+  human: [drafted, paused, waiting, review]
+  agent: [open, active, executing, achieved, abandoned, superseded]
+
+actors: [agent, human, daemon]
+capabilities: [planner, coder, reviewer, ops]
+
+types:
+  - id: cycle
+    display: { kind: plan, label: cycle, color: primary }
+    claimable: false
+    container: true
+    files: "cycles/*.cycle.md"
+    keys: [id]
+    sections: [Situation, Scorecard]
+    statuses: [drafted, active, paused, review, achieved, abandoned]
+    initial: drafted
+    note: "one company strategy period — the human approves it before it becomes active"
+  - id: pillar
+    display: { kind: plan, label: pillar, color: primary }
+    claimable: false
+    container: true
+    files: "pillars/*.pillar.md"
+    keys: [id]
+    sections: [Focus, Measures]
+    statuses: [drafted, active, paused, review, achieved, abandoned]
+    initial: drafted
+    note: "a weighted strategy pillar under the cycle"
+  - id: strategic_objective
+    display: { kind: feature, label: objective, color: info }
+    claimable: false
+    container: true
+    files: "objectives/strategic/*.objective.md"
+    keys: [id]
+    sections: [Outcome, Measures]
+    statuses: [drafted, active, paused, review, achieved, abandoned]
+    initial: drafted
+    note: "a strategic outcome under one pillar"
+  - id: kpi_objective
+    display: { kind: feature, label: KPI, color: info }
+    claimable: false
+    container: true
+    files: "objectives/kpi/*.kpi.md"
+    keys: [id]
+    sections: [Definition, Movement]
+    statuses: [drafted, active, paused, review, achieved, abandoned]
+    initial: drafted
+    spawns: { on: checkin_due, template: checkin_template, memory: last_checkin_spawn_at }
+    note: "a measurable objective — owner, target, cadence and observed value"
+  - id: initiative
+    display: { kind: task, label: initiative }
+    claimable: true
+    files: "initiatives/*.initiative.md"
+    keys: [id]
+    sections: [Plan, Outcome]
+    statuses: [drafted, open, paused, executing, waiting, review, achieved, abandoned]
+    initial: drafted
+    note: "the claimable unit of strategy execution — its executor is agent or human"
+  - id: checkin
+    display: { kind: task, label: check-in }
+    claimable: true
+    files: "checkins/*.checkin.md"
+    keys: [id]
+    sections: [Results, Learnings]
+    statuses: [drafted, open, paused, executing, waiting, review, achieved, abandoned]
+    initial: drafted
+    note: "one period's evidence and narrative for a KPI or initiative"
+  - id: person
+    display: { kind: idea, label: person, color: secondary }
+    claimable: false
+    files: "org/persons/*.person.md"
+    keys: [id, name]
+    statuses: [active]
+    initial: active
+    note: "a fictional company person a KPI owner resolves to"
+  - id: guideline
+    display: { kind: idea, label: guideline, color: secondary }
+    claimable: false
+    files: "guidelines/*.guideline.md"
+    keys: [id]
+    statuses: [drafted, active, superseded]
+    initial: drafted
+    note: "a standing strategy rule whose check and review question inherit into scope"
+
+relations:
+  # The one tree edge. The kernel rolls child state up and pauses parts
+  # with a paused parent. It cannot say which source type may sit under
+  # which target type, so the tree shape above is convention only.
+  # GAP: gap-tree-shape — relation endpoints need source types, unions and depth rules with write-time checks; validation rules can only report simple one-target cases.
+  #   source_types:
+  #     pillar: [cycle]
+  #     strategic_objective: [pillar]
+  #     kpi_objective: [strategic_objective, pillar]
+  #     initiative: [strategic_objective, kpi_objective]
+  #     checkin: [kpi_objective, initiative]
+  - id: part_of
+    field: parent
+    to: [cycle, pillar, strategic_objective, kpi_objective, initiative]
+    child: container
+    acyclic: true
+    rolls_up: true
+    pauses: true
+    note: "the strategy tree — pillar to cycle, objective to pillar, initiative to objective, check-in to its subject"
+  - id: needs
+    field: depends_on
+    acyclic: true
+    blocks:
+      {
+        satisfied_by: [achieved, abandoned],
+        early: { phase: in_review, field: unblocks_on, value: review },
+      }
+    note: "a dependency holds execution until the target is finished, or reaches review with unblocks_on set"
+  - id: feeds
+    field: relates
+    effect: none
+    derives: idea_state
+    note: "reference-only lineage — spawned check-ins also use it through the kernel's spawn behaviour"
+  - id: found_in
+    field: found_by
+    effect: none
+    derives: found_here
+  - id: owned_by
+    field: owner
+    to: [person]
+    effect: none
+    resolve: keys
+    context: { show: [name], on: [brief] }
+    note: "the KPI owner string resolves against the person documents"
+  # `scope` is how an initiative or check-in says which cycle, pillar or
+  # objective it serves. The duplication is deliberate in this spike:
+  # K-f inheritance reads resolved refs, not child-edge ancestors.
+  # GAP: gap-transitive-scope — inherited checks need a transitive tree scope so scope does not repeat ancestor ids by hand.
+  #   inherits_scope: {through: part_of, direction: descendants}
+  - id: in_scope
+    field: scope
+    to: [cycle, pillar, strategic_objective, kpi_objective]
+    effect: none
+    resolve: keys
+    note: "the containers this node serves — the inheritance scope for guidelines"
+  - id: applies_to
+    field: applies_to
+    to: [cycle, pillar, strategic_objective, kpi_objective]
+    effect: none
+    instance_fields:
+      paths: { kind: string }
+    inherits: [check, review_question]
+    note: "guideline → strategy container; its check and review question land on in-scope initiatives and check-ins"
+  - id: waives
+    field: waivers
+    to: [guideline]
+    effect: none
+    exempts: applies_to
+    access: { write: human }
+    instance_fields:
+      reason: { kind: string }
+      approved_by: { kind: string }
+    note: "a human-approved exemption from an inherited strategy rule"
+  - id: governed_by
+    field: governed_by
+    to: [guideline]
+    instance_of: true
+    instance_fields:
+      version: { kind: int, pin: version }
+    writes: { at: in_progress, from_inherits: applies_to }
+    note: "the guideline versions pinned when an initiative or check-in enters execution"
+
+conditions:
+  open_question: { field: question, present: true }
+  open_peer_question: { field: question.to, equals: peer }
+  tiered_draft: { field: authored_tier, present: true }
+  drop_flagged: { field: drop_request, present: true }
+  not_archived: { field: archived, absent: true }
+  archived: { field: archived, equals: true }
+  starred: { any: [{ field: star_color, present: true }, { field: starred, equals: true }] }
+  dispatch_blocked: { field: dispatch_blocked, present: true }
+  dispatch_pushed: { field: dispatch_push, present: true }
+  unreviewed: { field: ai_review, absent: true }
+  actor_is_agent: { actor: { field: kind, equals: agent } }
+  actor_is_human: { actor: { field: kind, equals: human } }
+  executor_is_agent: { field: executor, equals: agent }
+  executor_is_human: { field: executor, equals: human }
+
+# The action ids stay the kernel/agent surface contract. The pack owns
+# only their strategy labels, statuses and type scopes.
+transitions:
+  - { action: propose, from: [drafted], by: any }
+  # Human approval gates: the cycle and every initiative leave draft only
+  # through the human. The same gate also approves the supporting pillars,
+  # objectives, check-ins and guidelines in this small demo model.
+  - {
+      action: approve_plan,
+      from: [drafted],
+      to: active,
+      by: human,
+      types: [cycle, pillar, strategic_objective, kpi_objective],
+    }
+  - { action: approve_plan, from: [drafted], to: open, by: human, types: [initiative] }
+  - { action: approve_plan, from: [drafted], to: open, by: human_or_daemon, types: [checkin] }
+  - { action: approve_plan, from: [drafted], to: active, by: human, types: [guideline] }
+  # An initiative declares its executor. The two rows make the executor
+  # and the claiming actor match; a check-in may be recorded by either.
+  - {
+      action: claim,
+      from: [open],
+      to: executing,
+      by: agent_or_human,
+      when: [deps_done, unclaimed, actor_is_agent, executor_is_agent],
+      types: [initiative],
+    }
+  - {
+      action: claim,
+      from: [open],
+      to: executing,
+      by: agent_or_human,
+      when: [deps_done, unclaimed, actor_is_human, executor_is_human],
+      types: [initiative],
+    }
+  - {
+      action: claim,
+      from: [open],
+      to: executing,
+      by: agent_or_human,
+      when: [deps_done, unclaimed],
+      types: [checkin],
+    }
+  - {
+      action: claim,
+      from: [review],
+      to: executing,
+      by: agent,
+      when: [deps_done, takeover_flagged, attempts_left, executor_is_agent],
+      types: [initiative],
+    }
+  - {
+      action: claim,
+      from: [review],
+      to: executing,
+      by: agent,
+      when: [deps_done, takeover_flagged, attempts_left],
+      types: [checkin],
+    }
+  - {
+      action: claim,
+      from: [executing],
+      to: executing,
+      by: agent,
+      when: [deps_done, takeover_dead_holder, attempts_left, executor_is_agent],
+      types: [initiative],
+    }
+  - {
+      action: claim,
+      from: [executing],
+      to: executing,
+      by: agent,
+      when: [deps_done, takeover_dead_holder, attempts_left],
+      types: [checkin],
+    }
+  - {
+      action: release,
+      from: [executing, waiting],
+      to: open,
+      by: holder_or_daemon,
+      types: [initiative, checkin],
+    }
+  - { action: log, from: [executing], by: holder, types: [initiative, checkin] }
+  - { action: ask, from: [executing], to: waiting, by: holder, types: [initiative, checkin] }
+  - {
+      action: ask,
+      from: [executing],
+      to: executing,
+      by: holder,
+      when: [peer_question],
+      types: [initiative, checkin],
+    }
+  - { action: answer_peer, from: any, by: any, when: [open_peer_question] }
+  - {
+      action: peer_timeout,
+      from: any,
+      to: waiting,
+      by: human_or_daemon,
+      when: [open_peer_question],
+      types: [initiative, checkin],
+    }
+  - { action: answer, from: [waiting], to: executing, by: human, types: [initiative, checkin] }
+  - {
+      action: answer,
+      from: { not: [waiting, achieved, abandoned, superseded] },
+      by: human,
+      when: [open_question],
+    }
+  - { action: record_decision, from: non_terminal, by: human }
+  - { action: change_answer, from: non_terminal, by: human }
+  - { action: process_decision, from: any, by: human }
+  - { action: submit, from: [executing], to: review, by: holder, types: [initiative, checkin] }
+  - {
+      action: review,
+      from: [review],
+      to: [review],
+      by: peer_reviewer,
+      when: [verdict_ok],
+      types: [initiative, checkin],
+    }
+  - {
+      action: review,
+      from: [review],
+      to: [executing, open, paused, review],
+      by: reviewer_or_human,
+      when: [verdict_issues],
+      types: [initiative, checkin],
+    }
+  - { action: withdraw, from: [review], to: executing, by: holder, types: [initiative, checkin] }
+  - {
+      action: handoff,
+      from: [executing],
+      to: [open, paused],
+      by: holder_agent,
+      types: [initiative, checkin],
+    }
+  - { action: vet, from: [drafted], by: agent, when: [tiered_draft] }
+  - { action: set_tier, from: non_terminal, by: human }
+  - {
+      action: accept,
+      from: [review],
+      to: achieved,
+      by: human_or_daemon,
+      types: [initiative, checkin],
+    }
+  - {
+      action: reject,
+      from: [review],
+      to: [executing, open],
+      by: human,
+      types: [initiative, checkin],
+    }
+  - {
+      action: merge_conflict,
+      from: [review],
+      to: executing,
+      by: human_or_daemon,
+      types: [initiative, checkin],
+    }
+  - { action: flag_drop, from: non_terminal, by: agent }
+  - { action: unflag_drop, from: any, by: human, when: [drop_flagged] }
+  - {
+      action: drop,
+      from: non_terminal,
+      to: abandoned,
+      by: human,
+      types: [cycle, pillar, strategic_objective, kpi_objective, initiative, checkin],
+    }
+  - { action: drop, from: non_terminal, to: superseded, by: human, types: [guideline] }
+  - { action: supersede, from: [active], to: superseded, by: human, types: [guideline] }
+  - {
+      action: complete,
+      from: { not: [achieved] },
+      to: achieved,
+      by: human,
+      types: [cycle, pillar, strategic_objective, kpi_objective, initiative, checkin],
+    }
+  - {
+      action: hold,
+      from: [drafted, active, review],
+      to: paused,
+      by: human,
+      types: [cycle, pillar, strategic_objective, kpi_objective],
+    }
+  - {
+      action: hold,
+      from: [drafted, open, review],
+      to: paused,
+      by: human,
+      types: [initiative, checkin],
+    }
+  - {
+      action: unhold,
+      from: [paused],
+      to: active,
+      by: human,
+      types: [cycle, pillar, strategic_objective, kpi_objective],
+    }
+  - { action: unhold, from: [paused], to: open, by: human, types: [initiative, checkin] }
+  - {
+      action: to_draft,
+      from: [active, paused, achieved],
+      to: drafted,
+      by: human,
+      types: [cycle, pillar, strategic_objective, kpi_objective, guideline],
+    }
+  - {
+      action: to_draft,
+      from: [open, paused, achieved],
+      to: drafted,
+      by: human,
+      types: [initiative, checkin],
+    }
+  - { action: archive, from: any, by: human_or_daemon, when: [unclaimed, not_archived] }
+  - { action: unarchive, from: any, by: human, when: [archived] }
+  - { action: star, from: any, by: human, when: [not_same_star_color] }
+  - { action: unstar, from: any, by: human, when: [starred] }
+  - { action: dispatch_block, from: non_terminal, by: agent_holder_or_human_daemon }
+  - { action: dispatch_unblock, from: any, by: human_or_daemon, when: [dispatch_blocked] }
+  - { action: dispatch_push, from: [review], by: human_or_daemon, when: [unreviewed] }
+  - { action: dispatch_push, from: non_terminal, by: human_or_daemon }
+  - { action: dispatch_unpush, from: any, by: human_or_daemon, when: [dispatch_pushed] }
+  - { action: dispatch_reset, from: non_terminal, by: human_or_daemon }
+  - {
+      action: plan_auto_done,
+      from: non_terminal,
+      to: achieved,
+      by: daemon,
+      types: [cycle, pillar, strategic_objective, kpi_objective],
+    }
+  - { action: undrop, from: [abandoned], to: open, by: human, types: [initiative, checkin] }
+  - {
+      action: undrop,
+      from: [abandoned],
+      to: drafted,
+      by: human,
+      types: [cycle, pillar, strategic_objective, kpi_objective],
+    }
+  - { action: undrop, from: [superseded], to: drafted, by: human, types: [guideline] }
+  - { action: drop_orphan_claim, from: terminal, by: daemon, when: [claimed] }
+
+# The item frontmatter — the same kernel map a work pack needs, followed
+# by the strategy-owned fields under node_fields.
+fields:
+  id: { kind: string }
+  type: { kind: enum, values_ref: types }
+  title: { kind: string }
+  status: { kind: enum, values_ref: statuses, default: drafted }
+  project: { kind: string, optional: true }
+  domains: { kind: array, items: string, default: [] }
+  targets: { kind: array, items: ref, default: [] }
+  depends_on: { kind: array, items: ref, default: [] }
+  parent: { kind: ref, optional: true }
+  feature: { kind: ref, optional: true }
+  relates: { kind: array, items: ref, default: [] }
+  found_by: { kind: array, items: ref, optional: true }
+  supersedes: { kind: array, items: ref, optional: true }
+  priority: { kind: int, min: 1, max: 5, default: 2 }
+  version: { kind: int, min: 1, default: 1 }
+  created: { kind: date, optional: true }
+  updated: { kind: date, optional: true }
+  legacy_id: { kind: string, optional: true }
+  imported_from: { kind: string, optional: true }
+  source: { kind: string, optional: true }
+  simple_source: { kind: string, optional: true }
+  question: { kind: object, optional: true }
+  peer_answer: { kind: object, optional: true }
+  ai_review: { kind: object, optional: true }
+  findings: { kind: array, items: object, optional: true }
+  unblocks_on: { kind: enum, values: [review, achieved], optional: true }
+  archived: { kind: boolean, optional: true }
+  archived_at: { kind: string, optional: true }
+  finished_at: { kind: string, optional: true }
+  tier: { kind: enum, values: [light, standard, heavy], optional: true }
+  attempts: { kind: int, min: 0, optional: true }
+  dispatch_blocked: { kind: object, optional: true }
+  dispatch_push: { kind: object, optional: true }
+  submitted_model: { kind: string, optional: true }
+  authored_tier: { kind: enum, values: [light, standard, heavy], optional: true }
+  vetted_by: { kind: string, optional: true }
+  drop_request: { kind: object, optional: true }
+  star_color: { kind: enum, values: [yellow, red, green, blue], optional: true }
+  starred: { kind: boolean, optional: true }
+  auto_accept_off: { kind: boolean, optional: true }
+  unverified_reason: { kind: string, optional: true }
+  starred_at: { kind: string, optional: true }
+  uses: { kind: array, items: ref, optional: true }
+  capacity: { kind: int, min: 1, optional: true }
+  touches: { kind: array, items: string, optional: true }
+  waivers: { kind: array, items: ref, optional: true }
+  governed_by: { kind: array, items: ref, optional: true }
+  repo: { kind: string, optional: true }
+  build: { kind: string, optional: true }
+fields_passthrough: true
+
+node_fields:
+  name: { kind: string, optional: true }
+  # Pillar weight is stored data. The kernel's child roll-up still counts
+  # every non-container descendant alike, so this weight does not shape
+  # cycle progress yet.
+  # GAP: gap-weighted-rollup — roll-up progress and state need contribution weights read from the child or the edge.
+  #   rollup: {weight: weight, aggregate: weighted_progress}
+  weight: { kind: number, min: 0, max: 100, optional: true }
+  owner: { kind: string, optional: true }
+  # A KPI target is numeric in this demo. Real strategies also carry
+  # percentage, currency, boolean and ranked targets; one field name cannot
+  # change shape by metric kind or node type today.
+  # GAP: gap-per-type-fields — field shapes need a per-type or discriminated form for heterogeneous KPI values.
+  #   value_shape: {discriminated_by: unit, shapes: {number: number, percent: number, boolean: boolean, rank: int}}
+  target_value: { kind: number, optional: true }
+  baseline_value: { kind: number, optional: true }
+  unit: { kind: string, optional: true }
+  direction: { kind: enum, values: [increase, decrease, maintain], optional: true }
+  # The kernel can store target and observed value, but cannot derive the
+  # attainment ratio or weighted score from them.
+  # GAP: gap-derived-metrics — derived numeric metrics need pack-declared arithmetic over observed, target and child values.
+  #   derived_metrics:
+  #     attainment: "kpi_value / target_value"
+  #     cycle_score: "sum(pillar.weight * pillar.score) / 100"
+  review_every: { kind: string, optional: true }
+  executor: { kind: enum, values: [agent, human], optional: true }
+  starts_on: { kind: date, optional: true }
+  ends_on:
+    kind: date
+    optional: true
+    drives: { flags: { closing_soon: { offset: -14d, attention: true }, cycle_overdue: 0d } }
+  target_date:
+    kind: date
+    optional: true
+    drives: { flags: { target_due: { offset: -14d, attention: true }, target_overdue: 0d } }
+  next_checkin:
+    kind: date
+    optional: true
+    drives: { flags: { checkin_due: 0d }, recur: { field: cadence } }
+  cadence: { kind: string, optional: true }
+  # The recurrence itself is a landed kernel construct. What it cannot do
+  # is interpolate this KPI or its cycle into the spawned check-in's
+  # parent/scope fields; the spawn only adds a relates line back here.
+  # GAP: gap-spawn-parent — spawn templates need source-node interpolation and a child edge to the spawning node.
+  #   template_context: {parent: source.id, scope: source.scope}
+  checkin_template: { kind: object, optional: true }
+  last_checkin_spawn_at: { kind: date, optional: true }
+  period_start: { kind: date, optional: true }
+  period_end:
+    kind: date
+    optional: true
+    drives: { flags: { checkin_late: 0d } }
+  # The observed KPI value has time and history, but no period key. A
+  # sighting cannot say which check-in period it belongs to except by its
+  # timestamp.
+  # GAP: gap-period-keyed-observed — observed values need a dimension key such as period, beside the edge key and time series.
+  #   observed_dimensions: [period]
+  applies_to: { kind: array, items: ref, optional: true }
+  scope: { kind: array, items: string, optional: true }
+  check: { kind: object, optional: true }
+  review_question: { kind: string, optional: true }
+
+records:
+  - {
+      id: event,
+      correctable: false,
+      storage: { kind: file, path: "events/{machine}/{month}.jsonl" },
+      fields: [action, from, to, note],
+      note: "transition facts",
+    }
+  - { id: log, storage: { kind: section, section: Log }, note: "execution notes on the node body" }
+  - {
+      id: review,
+      storage: { kind: section, section: Review },
+      fields: [verdict, findings],
+      note: "peer verdicts",
+    }
+  - {
+      id: handoff,
+      storage: { kind: section, section: Handoff },
+      fields: [problem, tried, state, next],
+      note: "a holder's stuck report",
+    }
+  - {
+      id: evidence,
+      storage: { kind: section, section: Evidence },
+      fields: [check, passed, commits],
+      note: "submission proof lines",
+    }
+  - {
+      id: verify,
+      correctable: false,
+      storage: { kind: file, path: "verify/{node}.yaml" },
+      fields: [check, passed, commit],
+      note: "te verify results",
+    }
+  - {
+      id: decision,
+      storage: { kind: file, path: "decisions/{id}.md" },
+      fields: [title, question, processed],
+      note: "the human's answers",
+    }
+  - {
+      id: lesson,
+      storage: { kind: file, path: "lessons/{domain}.md" },
+      fields: [domain, source],
+      note: "shared per-domain lessons",
+    }
+  - {
+      id: thought,
+      storage: { kind: section, section: Thoughts },
+      fields: [verdict, option, reason],
+      note: "the options an agent weighed",
+    }
+  - {
+      id: message,
+      correctable: false,
+      storage: { kind: file, path: "messages/{machine}.jsonl" },
+      fields: [item, session, priority, state],
+      note: "human → holder mail",
+    }
+  - {
+      id: verify_log,
+      local: true,
+      correctable: false,
+      storage: { kind: file, path: "verify-logs/{node}.log" },
+      note: "full check output, machine-local",
+    }
+  - {
+      id: transcript,
+      local: true,
+      correctable: false,
+      storage: { kind: file, path: "transcripts/{ws}/{id}.jsonl.gz" },
+      note: "raw saved-chat exports, machine-local",
+    }
+  - {
+      id: checkin_entry,
+      storage: { kind: section, section: "Check-in entries" },
+      fields: [period, value, owner],
+      note: "one factual entry per reporting period",
+    }
+
+observed:
+  verify: { max_age: "24h", note: "te verify check results — verify/<ID>.yaml (synced record)" }
+  holder_liveness:
+    {
+      max_age: "2h",
+      local: true,
+      note: "claim holder heartbeat — session last_seen (daemon memory)",
+    }
+  # The KPI value is a bounded observed series. Its freshness cadence is
+  # per node through review_every; the series carries the trend.
+  kpi_value:
+    {
+      max_age_field: review_every,
+      history: { keep: 12 },
+      note: "latest measured KPI value plus its bounded trend",
+    }
+  initiative_health:
+    {
+      max_age: "30d",
+      history: { keep: 6 },
+      note: "latest initiative health sighting plus a short trend",
+    }
+
+glossary:
+  - { word: cycle, text: "one company strategy period" }
+  - { word: pillar, text: "a weighted strategy theme under the cycle" }
+  - { word: strategic_objective, text: "an outcome the strategy wants" }
+  - { word: kpi_objective, text: "an objective measured by a target and observed values" }
+  - { word: initiative, text: "the executable piece of work an agent or a human performs" }
+  - { word: checkin, text: "one period's evidence, value and narrative" }
+  - { word: guideline, text: "a standing rule whose check applies in scope" }
+  - { word: executor, text: "the actor kind that must execute an initiative" }
+  - { word: weight, text: "the pillar's relative importance in the cycle" }
+  - { word: kpi_value, text: "the latest observed KPI value and its bounded trend" }
+
+ui:
+  action_groups: [triage, claim, work, review, life, file, danger, restore, dispatch]
+  actions:
+    approve_plan: approve
+    claim: start
+    release: release
+    submit: report
+    accept: adopt
+    reject: send_back
+    complete: close
+    drop: cancel
+    hold: pause
+    unhold: resume

@@ -1,0 +1,9 @@
+{
+  "value": 91,
+  "observed_at": "2026-12-03T08:00:00.000Z",
+  "source": "pmo-demo-seed",
+  "history": [
+    { "value": 87, "observed_at": "2026-11-27T08:00:00.000Z" },
+    { "value": 82, "observed_at": "2026-11-20T08:00:00.000Z" }
+  ]
+}
