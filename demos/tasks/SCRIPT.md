@@ -5,18 +5,17 @@ This script shows three light coding tasks. Three coder agents work at the same 
 ## Prepare the machine
 
 1. Open `demos/tasks/machine.example.yaml`.
-2. Merge its `run:` block into `~/.teamengage/machine.yaml`.
-3. Keep the existing `name:` value in `~/.teamengage/machine.yaml`.
-4. Check these settings:
+2. Check these settings:
    - `run.coder`: `devin -p --model swe-2-flash-medium --permission-mode accept-edits --`
    - `run.reviewer`: `claude -p "$TE_PROMPT" --model haiku --permission-mode acceptEdits --allowedTools Bash Read Edit Write Glob Grep`
    - `run.concurrency`: `3`
    - `run.fix_rounds`: `1`
-5. Keep the coder model and the reviewer model different.
-6. Run `node --test` in `demos/tasks/repo`.
-7. Expect four passing tests.
+3. Keep the coder model and the reviewer model different.
+4. Do not merge this file into `~/.teamengage/machine.yaml`. `te demo` copies it into the isolated demo instance.
+5. Run `node --test` in `demos/tasks/repo`.
+6. Expect four passing tests.
 
-Say: "The seed project is small and green. The machine has a fast coder and a different fast reviewer."
+Say: "The seed project is small and green. The demo has its own machine settings, its own daemon, and a fast coder with a different fast reviewer."
 
 ## Present the demo
 
@@ -37,10 +36,14 @@ te demo tasks --reset
 Expect the terminal to print:
 
 - `demo 'tasks' ready`
-- `workspace 'demo_tasks' registered — 3 items`
-- a team-page link
+- `workspace 'demo_tasks' registered in the demo instance — 3 items`
+- a demo-home path
+- a `demo shell` export line
+- a team-page link on the demo instance
 
-Say: "TeamEngage copied a complete tiny workspace. The workspace has a seed repo and three ready tasks."
+Copy the printed `demo shell` export line. Run it in the terminal that you use for `te` commands in this demo.
+
+Say: "TeamEngage copied a complete tiny workspace. The workspace has a seed repo and three ready tasks. It runs in a separate demo daemon, so the real workspaces stay untouched."
 
 Expected team page view: none yet. Open the link in the next step.
 
@@ -63,10 +66,10 @@ Say: "The three tasks are ready. No agent has started yet. The human gates are s
 Do:
 
 ```bash
-te dispatch on --max 3
+te dispatch on --max 3 --ws demo_tasks
 ```
 
-If this machine has more than one registered workspace, use `te dispatch on --max 3 --ws demo_tasks`. The short form works when `demo_tasks` is the only registered workspace.
+Run this command in the terminal that has the printed `demo shell` export. Without that export, `te` would talk to the real daemon. The short form `te dispatch on --max 3` also works because the demo instance has only this workspace.
 
 Expected terminal view: dispatch is on with a maximum of three issues.
 
@@ -156,7 +159,7 @@ Do:
 te dispatch off --ws demo_tasks
 ```
 
-If `demo_tasks` is the only registered workspace, the short form `te dispatch off` also works.
+Run this command in the terminal that has the printed `demo shell` export. The short form `te dispatch off` also works because the demo instance has only this workspace.
 
 Expected team page view:
 
@@ -176,10 +179,10 @@ te demo tasks --reset
 
 Expected terminal view: the demo is ready again with three items.
 
-Expected team page view after the reset and a daemon reload:
+Expected team page view after the reset and the demo-instance restart:
 
 - the dispatch front desk is off
 - the front-desk queue shows TD-0001, TD-0002 and TD-0003 again
 - your desk says all clear
 
-Say: "The reset recreates only the throwaway demo workspace. The tool installation and the real workspaces stay unchanged."
+Say: "The reset recreates only the throwaway demo workspace and restarts only the demo instance. The tool installation, the real daemon, and the real workspaces stay unchanged."

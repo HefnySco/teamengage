@@ -1,20 +1,32 @@
-import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import {
+  copyFileSync,
+  cpSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 import { teHome, expandTilde } from "../../core/config/config.js";
 import { WorkspaceConfig, WorkspacesRegistry } from "../../core/model/workspace.js";
-import { readDaemonInfo, runningDaemon, type DaemonInfo } from "../../daemon/server/server.js";
-import { ensureDaemon } from "../client.js";
-import { restartCmd } from "./restart.js";
+import { runningDaemon, type DaemonInfo } from "../../daemon/server/server.js";
 
 /**
  * `te demo` — copy a demo definition from the tool repo into a throwaway
  * workspace under ~/.teamengage/demos/, make its plans and seed repos git
- * repos, register it, and print the team-page link. The demo workspace is
- * always strict: the human approve/accept gates stay visible in the demo.
+ * repos, and serve it from a demo-only teamengaged process. That process has
+ * its own TEAMENGAGE_HOME and a port other than the real daemon's 4747, so a
+ * demo never enters the real workspaces registry and never restarts the real
+ * daemon. The demo workspace is always strict: the human approve/accept gates
+ * stay visible in the demo.
  */
 
 export interface DaemonConnection {
@@ -26,13 +38,17 @@ export interface DemoDeps {
   /** test fixture root — production is <repo>/demos */
   sourceRoot?: string;
   runningDaemon?: (home?: string) => Promise<DaemonInfo | null>;
-  ensureDaemon?: (home?: string) => Promise<DaemonConnection>;
-  restartDaemon?: (home?: string) => Promise<DaemonConnection>;
+  /** start teamengaged with TEAMENGAGE_HOME=home and TE_PORT=port */
+  spawnDaemon?: (home: string, port: number) => void | Promise<void>;
+  /** stop the demo instance only — production sends SIGTERM to its pid */
+  stopDaemon?: (home: string, info: DaemonInfo) => Promise<void>;
   daemonWorkspaces?: (info: DaemonConnection) => Promise<string[]>;
+  sleep?: (ms: number) => Promise<void>;
 }
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const defaultSourceRoot = join(repoRoot, "demos");
+const daemonEntry = join(repoRoot, "dist", "daemon", "main.js");
 
 const out = (text: string) => process.stdout.write(text);
 const err = (text: string) => process.stderr.write(text);
@@ -59,7 +75,7 @@ function inside(parent: string, child: string): boolean {
   return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
 }
 
-/** The one filesystem root te demo may write in. */
+/** The one filesystem root te demo may write the demo workspace in. */
 export function demoDestination(name: string, home?: string): string {
   const base = resolve(teHome(home), "demos");
   const dest = resolve(base, name);
@@ -69,6 +85,29 @@ export function demoDestination(name: string, home?: string): string {
 
 function demoBase(home?: string): string {
   return resolve(teHome(home), "demos");
+}
+
+/** The home override of the demo-only teamengaged process. */
+export function demoDaemonHome(name: string, home?: string): string {
+  const base = resolve(teHome(home), "demo-homes");
+  const dest = resolve(base, name);
+  if (!inside(base, dest)) throw new Error(`demo home '${name}' is outside ${base}`);
+  return dest;
+}
+
+function demoDaemonBase(home?: string): string {
+  return resolve(teHome(home), "demo-homes");
+}
+
+/**
+ * A stable preferred port per demo, away from the live 4747 and the test
+ * deployment's 4848. If the port is taken the daemon binds a random free one;
+ * daemon.json then carries the real port.
+ */
+export function demoPort(name: string): number {
+  let hash = 0;
+  for (const ch of name) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
+  return 4949 + (hash % 1000);
 }
 
 function readWorkspaceYaml(path: string): { raw: Record<string, unknown>; config: ReturnType<typeof WorkspaceConfig.parse> } {
@@ -89,19 +128,14 @@ function readWorkspaceYaml(path: string): { raw: Record<string, unknown>; config
   }
 }
 
-function loadRegistryFile(home?: string): {
-  path: string;
-  registry: ReturnType<typeof WorkspacesRegistry.parse>;
-  doc: ReturnType<typeof YAML.parseDocument>;
-} {
+/** Read the real registry only as a collision check. te demo never writes it. */
+function loadRegistryFile(home?: string): ReturnType<typeof WorkspacesRegistry.parse> {
   const path = join(teHome(home), "workspaces.yaml");
-  if (!existsSync(path)) {
-    return { path, registry: WorkspacesRegistry.parse({}), doc: YAML.parseDocument("") };
-  }
+  if (!existsSync(path)) return WorkspacesRegistry.parse({});
   try {
     const doc = YAML.parseDocument(readFileSync(path, "utf8"));
     if (doc.errors.length) throw doc.errors[0];
-    return { path, registry: WorkspacesRegistry.parse(doc.toJS() ?? {}), doc };
+    return WorkspacesRegistry.parse(doc.toJS() ?? {});
   } catch (e) {
     throw new Error(`workspaces registry is unreadable: ${(e as Error).message}`);
   }
@@ -157,74 +191,149 @@ async function defaultDaemonWorkspaces(info: DaemonConnection): Promise<string[]
   const res = await fetch(`http://127.0.0.1:${info.port}/health`, {
     signal: AbortSignal.timeout(3000),
   });
-  if (!res.ok) throw new Error(`daemon health returned HTTP ${res.status}`);
+  if (!res.ok) throw new Error(`demo daemon health returned HTTP ${res.status}`);
   const body = (await res.json()) as { workspaces?: unknown };
   return Array.isArray(body.workspaces) ? body.workspaces.filter((w): w is string => typeof w === "string") : [];
 }
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const defaultSleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
-/** Wait until the soft restart's replacement answers with a different pid. */
-async function waitForRestartedDaemon(before: DaemonInfo, home?: string): Promise<DaemonConnection> {
-  for (let n = 0; n < 60; n++) {
-    const info = readDaemonInfo(home);
-    if (info) {
-      try {
-        const res = await fetch(`http://127.0.0.1:${info.port}/health`, { signal: AbortSignal.timeout(1000) });
-        const body = (await res.json()) as { pid?: unknown };
-        if (res.ok && typeof body.pid === "number" && body.pid !== before.pid) {
-          return { port: info.port, token: info.token };
-        }
-      } catch {
-        /* the old process is down and the new one is still binding */
-      }
-    }
-    await sleep(250);
+function ensureOwnedDir(path: string): void {
+  mkdirSync(path, { recursive: true });
+  if (lstatSync(path).isSymbolicLink()) {
+    throw new Error(`${path} is a link — refusing to write outside the demo area`);
   }
-  throw new Error("the daemon restart did not finish");
 }
 
-async function defaultRestartDaemon(home?: string): Promise<DaemonConnection> {
-  // TE-0410's soft restart keeps agent processes alive when the daemon runs
-  // under the teamengaged unit. It answers 409 everywhere else; there te
-  // restart is the fallback (a non-systemd daemon's children survive it and
-  // are re-attached at boot).
-  const before = await runningDaemon(home);
-  if (before) {
-    let softAccepted = false;
-    try {
-      const res = await fetch(`http://127.0.0.1:${before.port}/api/daemon/restart`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${before.token}`, "content-type": "application/json" },
-        body: "{}",
-        signal: AbortSignal.timeout(3000),
-      });
-      softAccepted = res.ok;
-    } catch {
-      /* fall back to the CLI restart below */
-    }
-    // once the soft restart is accepted a hard restart must not race it —
-    // wait for the replacement and report a timeout as the failure it is
-    if (softAccepted) return waitForRestartedDaemon(before, home);
+function demoStateDir(demoHome: string): string {
+  const state = teHome(demoHome);
+  ensureOwnedDir(state);
+  return state;
+}
+
+/** The demo instance registry contains this one workspace and nothing else. */
+function writeDemoRegistry(demoHome: string, workspaceName: string, root: string): void {
+  const state = demoStateDir(demoHome);
+  writeFileSync(
+    join(state, "workspaces.yaml"),
+    YAML.stringify({ workspaces: { [workspaceName]: { root } } }),
+  );
+}
+
+/** A demo may ship machine.example.yaml; use it as the isolated instance's first machine.yaml. */
+function seedDemoMachineConfig(source: string, demoHome: string): void {
+  const example = join(source, "machine.example.yaml");
+  if (!existsSync(example) || lstatSync(example).isSymbolicLink()) return;
+  const state = demoStateDir(demoHome);
+  const target = join(state, "machine.yaml");
+  try {
+    if (lstatSync(target).isSymbolicLink()) rmSync(target, { force: true });
+  } catch {
+    /* no machine.yaml yet */
   }
-  const code = await restartCmd([], home);
-  if (code !== 0) throw new Error("the daemon restart failed");
-  return ensureDaemon(home);
+  if (!existsSync(target)) copyFileSync(example, target);
+}
+
+function defaultSpawnDaemon(home: string, port: number): void {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    TEAMENGAGE_HOME: home,
+    TE_PORT: String(port),
+    TE_ENV: "demo",
+  };
+  delete env.TE_SESSION;
+  const child = spawn(process.execPath, [daemonEntry], {
+    detached: true,
+    stdio: "ignore",
+    windowsHide: true,
+    env,
+  });
+  child.unref();
+}
+
+async function startDemoDaemon(home: string, port: number, deps: DemoDeps): Promise<DaemonInfo> {
+  const running = deps.runningDaemon ?? runningDaemon;
+  const spawnDaemon = deps.spawnDaemon ?? defaultSpawnDaemon;
+  const sleep = deps.sleep ?? defaultSleep;
+  const already = await running(home);
+  if (already) return already;
+  await spawnDaemon(home, port);
+  for (let n = 0; n < 60; n++) {
+    await sleep(250);
+    const info = await running(home);
+    if (info) return info;
+  }
+  throw new Error("the demo daemon did not start");
+}
+
+async function defaultStopDaemon(
+  home: string,
+  info: DaemonInfo,
+  running: (home?: string) => Promise<DaemonInfo | null>,
+  sleep: (ms: number) => Promise<void>,
+): Promise<void> {
+  try {
+    process.kill(info.pid, "SIGTERM");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ESRCH") return;
+    throw e;
+  }
+  for (let n = 0; n < 40; n++) {
+    await sleep(250);
+    if (!(await running(home))) return;
+  }
+  throw new Error("the demo daemon did not stop");
+}
+
+async function stopDemoDaemon(home: string, info: DaemonInfo, deps: DemoDeps): Promise<void> {
+  if (deps.stopDaemon) return deps.stopDaemon(home, info);
+  return defaultStopDaemon(home, info, deps.runningDaemon ?? runningDaemon, deps.sleep ?? defaultSleep);
+}
+
+function teamPage(info: DaemonConnection): string {
+  return `http://127.0.0.1:${info.port}/ui?token=${info.token}#/team`;
+}
+
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+function onlyWorkspace(names: string[], workspaceName: string): boolean {
+  return names.length === 1 && names[0] === workspaceName;
+}
+
+function workspaceFileLinkProblem(dest: string): string | null {
+  if (lstatSync(dest).isSymbolicLink()) return `demo copy '${dest}' is a link`;
+  const wsPath = join(dest, "workspace.yaml");
+  try {
+    if (lstatSync(wsPath).isSymbolicLink()) return `demo workspace.yaml '${wsPath}' is a link`;
+  } catch {
+    return `demo copy '${dest}' has no workspace.yaml — use --reset to create it again`;
+  }
+  return null;
 }
 
 /**
- * Copy one demo and register it. Most branches return instead of throwing so
- * the CLI can print a clean refusal; unexpected filesystem/git failures still
- * reach main()'s `te: …` error path.
+ * Copy one demo and serve it from its own daemon. Most branches return instead
+ * of throwing so the CLI can print a clean refusal; unexpected filesystem/git
+ * failures still reach main()'s `te: …` error path.
  */
 export async function demoCmd(args: string[], home?: string, deps: DemoDeps = {}): Promise<number> {
   const sourceRoot = deps.sourceRoot ?? defaultSourceRoot;
+  const running = deps.runningDaemon ?? runningDaemon;
   if (args.includes("--help") || args.includes("-h")) {
     usage();
     return 0;
   }
   if (args.includes("--list")) {
-    for (const name of listDemos(sourceRoot)) out(`${name}\n`);
+    for (const name of listDemos(sourceRoot)) {
+      let suffix = "";
+      if (validDemoName(name)) {
+        const info = await running(demoDaemonHome(name, home));
+        if (info) suffix = ` — ${teamPage(info)}`;
+      }
+      out(`${name}${suffix}\n`);
+    }
     return 0;
   }
 
@@ -259,100 +368,119 @@ export async function demoCmd(args: string[], home?: string, deps: DemoDeps = {}
     return 1;
   }
   const wsName = ws.config.name;
+  let realRegistry: ReturnType<typeof loadRegistryFile>;
+  try {
+    realRegistry = loadRegistryFile(home);
+  } catch (e) {
+    err(`te demo: ${(e as Error).message}\n`);
+    return 1;
+  }
+  const existing = realRegistry.workspaces[wsName];
+  const existingRoot = existing?.root ? resolve(expandTilde(existing.root, home ?? homedir())) : undefined;
+  if (existing && existingRoot !== demoDestination(name, home)) {
+    err(`te demo: workspace '${wsName}' is already registered at ${existing.root} — the demo cannot replace it\n`);
+    return 1;
+  }
+
   const base = demoBase(home);
+  const daemonBase = demoDaemonBase(home);
   let dest: string;
+  let demoHome: string;
   try {
     dest = demoDestination(name, home);
+    demoHome = demoDaemonHome(name, home);
   } catch (e) {
     err(`te demo: ${(e as Error).message}\n`);
     return 2;
   }
 
-  let registryFile: ReturnType<typeof loadRegistryFile>;
+  const reset = args.includes("--reset");
+  const copying = reset || !existsSync(dest);
+  if (!copying) {
+    const problem = workspaceFileLinkProblem(dest);
+    if (problem) {
+      err(`te demo: ${problem}\n`);
+      return 1;
+    }
+  }
+
   try {
-    registryFile = loadRegistryFile(home);
+    ensureOwnedDir(base);
+    ensureOwnedDir(daemonBase);
+    ensureOwnedDir(demoHome);
   } catch (e) {
     err(`te demo: ${(e as Error).message}\n`);
     return 1;
   }
-  const { path: registryPath, registry } = registryFile;
-  const existing = registry.workspaces[wsName];
-  const existingRoot = existing?.root ? resolve(expandTilde(existing.root, home ?? homedir())) : undefined;
-  if (existing && existingRoot !== dest) {
-    err(`te demo: workspace '${wsName}' is already registered at ${existing.root} — the demo cannot replace it\n`);
-    return 1;
-  }
 
-  const reset = args.includes("--reset");
-  if (existsSync(dest) && !reset) {
-    err(`te demo: '${name}' already exists at ${dest} — use --reset to start it again\n`);
-    return 1;
-  }
-
-  mkdirSync(base, { recursive: true });
-  if (lstatSync(base).isSymbolicLink()) {
-    err(`te demo: ${base} is a link — refusing to write outside ~/.teamengage/demos\n`);
-    return 1;
+  // A reset replaces files underneath the instance's store. Stop only the
+  // demo instance before the copy; the real daemon is never signalled.
+  let info = await running(demoHome);
+  if (copying && info) {
+    try {
+      await stopDemoDaemon(demoHome, info, deps);
+    } catch (e) {
+      err(`te demo: ${(e as Error).message}\n`);
+      return 1;
+    }
+    info = null;
   }
 
   let copied = false;
   try {
-    if (existsSync(dest)) rmSync(dest, { recursive: true, force: true });
-    cpSync(source, dest, { recursive: true, dereference: false, verbatimSymlinks: true });
-    copied = true;
+    if (copying) {
+      if (existsSync(dest)) rmSync(dest, { recursive: true, force: true });
+      cpSync(source, dest, { recursive: true, dereference: false, verbatimSymlinks: true });
+      copied = true;
 
-    // strict is a command guarantee, not a demo author's option: the human
-    // approve/accept gates are the point of the demo
-    const copiedWsPath = join(dest, "workspace.yaml");
-    if (lstatSync(dest).isSymbolicLink() || lstatSync(copiedWsPath).isSymbolicLink()) {
-      throw new Error(`demo '${name}' copied as a link — refusing to write outside ~/.teamengage/demos`);
+      // strict is a command guarantee, not a demo author's option: the human
+      // approve/accept gates are the point of the demo
+      const copiedWsPath = join(dest, "workspace.yaml");
+      if (lstatSync(dest).isSymbolicLink() || lstatSync(copiedWsPath).isSymbolicLink()) {
+        throw new Error(`demo '${name}' copied as a link — refusing to write outside ~/.teamengage/demos`);
+      }
+      const copiedRaw = readWorkspaceYaml(copiedWsPath).raw;
+      copiedRaw.autonomy = "strict";
+      writeFileSync(copiedWsPath, YAML.stringify(copiedRaw));
+      const copiedConfig = WorkspaceConfig.parse(copiedRaw);
+
+      // seed repos first — the plans repo may then record them as gitlinks,
+      // while each seed remains a real repo a claim can worktree
+      for (const dir of seedRepoDirs(copiedConfig, dest)) {
+        if (dir !== dest) initGitRepo(dir, `te demo: seed ${name}`);
+      }
+      initGitRepo(dest, `te demo: start ${name}`);
     }
-    const copiedRaw = readWorkspaceYaml(copiedWsPath).raw;
-    copiedRaw.autonomy = "strict";
-    writeFileSync(copiedWsPath, YAML.stringify(copiedRaw));
-    const copiedConfig = WorkspaceConfig.parse(copiedRaw);
 
-    // seed repos first — the plans repo may then record them as gitlinks,
-    // while each seed remains a real repo a claim can worktree
-    for (const dir of seedRepoDirs(copiedConfig, dest)) {
-      if (dir !== dest) initGitRepo(dir, `te demo: seed ${name}`);
-    }
-    initGitRepo(dest, `te demo: start ${name}`);
-
-    if (!registryFile.doc.has("workspaces")) registryFile.doc.set("workspaces", {});
-    registryFile.doc.setIn(["workspaces", wsName], { ...(existing ?? {}), root: dest });
-    mkdirSync(dirname(registryPath), { recursive: true });
-    writeFileSync(registryPath, registryFile.doc.toString());
+    writeDemoRegistry(demoHome, wsName, dest);
+    seedDemoMachineConfig(source, demoHome);
   } catch (e) {
     if (copied) rmSync(dest, { recursive: true, force: true });
     err(`te demo: ${(e as Error).message}\n`);
     return 1;
   }
 
-  const running = deps.runningDaemon ?? runningDaemon;
-  const ensure = deps.ensureDaemon ?? ensureDaemon;
-  const restart = deps.restartDaemon ?? defaultRestartDaemon;
   const workspacesOf = deps.daemonWorkspaces ?? defaultDaemonWorkspaces;
   try {
-    const current = await running(home);
-    const hadDaemon = Boolean(current);
-    let info = current ?? (await ensure(home));
+    if (!info) info = await startDemoDaemon(demoHome, demoPort(name), deps);
     let names = await workspacesOf(info);
-    // a reset replaces files underneath a live store — even though the name is
-    // already in /health, that daemon still holds the old folder open
-    if (!names.includes(wsName) || (reset && hadDaemon)) {
-      out(`restarting the daemon to load workspace '${wsName}'\n`);
-      info = await restart(home);
+    if (!onlyWorkspace(names, wsName)) {
+      // A dirty demo home from an older run must never grow into a second
+      // real daemon. Only this demo instance is restarted.
+      await stopDemoDaemon(demoHome, info, deps);
+      info = await startDemoDaemon(demoHome, demoPort(name), deps);
       names = await workspacesOf(info);
     }
-    if (!names.includes(wsName)) {
-      err(`te demo: the daemon did not load workspace '${wsName}'\n`);
+    if (!onlyWorkspace(names, wsName)) {
+      err(`te demo: the demo instance does not serve only workspace '${wsName}'\n`);
       return 1;
     }
     const items = countItemFiles(dest);
     out(`demo '${name}' ready at ${dest}\n`);
-    out(`workspace '${wsName}' registered — ${items} item${items === 1 ? "" : "s"}\n`);
-    out(`team page: http://127.0.0.1:${info.port}/ui?token=${info.token}#/team\n`);
+    out(`workspace '${wsName}' registered in the demo instance — ${items} item${items === 1 ? "" : "s"}\n`);
+    out(`demo home: ${demoHome}\n`);
+    out(`demo shell: export TEAMENGAGE_HOME=${shellQuote(demoHome)} TE_PORT=${info.port}\n`);
+    out(`team page: ${teamPage(info)}\n`);
     return 0;
   } catch (e) {
     err(`te demo: ${(e as Error).message}\n`);

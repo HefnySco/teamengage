@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import console from "node:console";
+import process from "node:process";
 import { convert, converterNames } from "./src/converters/index.js";
 import { formatNumber } from "./src/format.js";
 

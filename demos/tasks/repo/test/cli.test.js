@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import process from "node:process";
 import { execFileSync } from "node:child_process";
 
 test("the CLI prints a converted value and its unit", () => {
