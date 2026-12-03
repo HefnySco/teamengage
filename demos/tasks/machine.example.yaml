@@ -3,7 +3,7 @@
 # Edit the copy under ~/.teamengage/demo-homes/tasks/.teamengage/ when the demo needs other models.
 name: demo-machine
 run:
-  # Fast coder model.
+  # Fast coder model. Accept Edits is enough: the demo workspace allows only Exec(node --test).
   coder: devin -p --model swe-2-flash-medium --permission-mode accept-edits --
   # A different fast reviewer model.
   reviewer: claude -p "$TE_PROMPT" --model haiku --permission-mode acceptEdits --allowedTools Bash Read Edit Write Glob Grep
