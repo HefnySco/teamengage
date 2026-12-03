@@ -902,6 +902,10 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
           .filter((i) => i.meta.question?.to === "peer")
           .map((i) => ({ id: i.meta.id, question: i.meta.question })),
         reviews: reviews.map((i) => i.meta.id),
+        // TE-0457: one entry per armed attention flag per non-archived item
+        attention: items.flatMap((i) =>
+          ops.index.attentionFlags(i).map((a) => ({ id: i.meta.id, flag: a.flag, field: a.field, date: a.date })),
+        ),
         cards: [
           ...drafts.map((i) => cardOf(i, DRAFT_STATUS as CardKind)),
           ...questions.map((i) => cardOf(i, "question")),

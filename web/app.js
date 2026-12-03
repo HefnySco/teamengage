@@ -2591,6 +2591,7 @@ const Inbox = ({ onOpen }) => {
   const itemOf = {
     questions: (x) => byId[x.id] ?? { id: x.id },
     peer_questions: (x) => byId[x.id] ?? { id: x.id },
+    attention: (x) => byId[x.id] ?? { id: x.id },
     drafts: (id) => byId[id] ?? { id },
     reviews: (id) => byId[id] ?? { id },
     drop_flags: (x) => byId[x.id] ?? { id: x.id },
@@ -2616,6 +2617,7 @@ const Inbox = ({ onOpen }) => {
   const view = {
     questions: sortRows("questions", data.questions.filter((x) => hit(x.id, x.question?.text))),
     peer_questions: sortRows("peer_questions", (data.peer_questions ?? []).filter((x) => hit(x.id, x.question?.text, x.question?.asked_by))),
+    attention: sortRows("attention", (data.attention ?? []).filter((x) => hit(x.id, x.flag, x.field, x.date))),
     drafts: sortRows("drafts", data.drafts.filter((id) => hit(id))),
     reviews: sortRows("reviews", data.reviews.filter((id) => hit(id))),
     drop_flags: sortRows("drop_flags", (data.drop_flags ?? []).filter((x) => hit(x.id, x.by, x.reason))),
@@ -2638,7 +2640,7 @@ const Inbox = ({ onOpen }) => {
       ].filter((x) => hit(x.advice?.action ?? "", x.text, x.rule_text)),
     ),
   };
-  const total = data.questions.length + data.drafts.length + data.reviews.length + (data.drop_flags?.length ?? 0) + data.claims.length + data.findings.length + (data.peer_questions?.length ?? 0) + (data.promotions?.length ?? 0) + (data.pending_lessons?.length ?? 0) + (data.lesson_promotions?.length ?? 0) + (data.decisions?.length ?? 0) + (data.trust_suggestions?.length ?? 0) + (data.trust_rule_checks?.length ?? 0);
+  const total = data.questions.length + data.drafts.length + data.reviews.length + (data.attention?.length ?? 0) + (data.drop_flags?.length ?? 0) + data.claims.length + data.findings.length + (data.peer_questions?.length ?? 0) + (data.promotions?.length ?? 0) + (data.pending_lessons?.length ?? 0) + (data.lesson_promotions?.length ?? 0) + (data.decisions?.length ?? 0) + (data.trust_suggestions?.length ?? 0) + (data.trust_rule_checks?.length ?? 0);
   // TE-0370: the top line's three counts — decisions that wait (the inbox's
   // decision cards; the plain lists on an older daemon), advice groups
   // ready, and top-level plans with work in flight
@@ -2657,6 +2659,7 @@ const Inbox = ({ onOpen }) => {
     ...new Set([
       ...data.questions.map((x) => x.id),
       ...(data.peer_questions ?? []).map((x) => x.id),
+      ...(data.attention ?? []).map((x) => x.id),
       ...data.drafts,
       ...data.reviews,
       ...(data.drop_flags ?? []).map((f) => f.id),
@@ -2712,8 +2715,8 @@ const Inbox = ({ onOpen }) => {
       ${byId[id] && html`<${ItemKindIcon} i=${byId[id]} />`}<a class="item id" onClick=${() => onOpen(id)}>${id}</a>
       ${byId[id]?.star_color && html`<span class="${STAR_TEXT[byId[id].star_color]}" title="starred ${byId[id].star_color}"><${StarIcon} filled /></span>`}
     </span>`;
-  const itemRow = (id, st, extra, acts) => html`
-    <div class="triage-li" key=${id}>
+  const itemRow = (id, st, extra, acts, key = id) => html`
+    <div class="triage-li" key=${key}>
       ${idCell(id)}
       ${st}
       <span class="t" title=${title(id)}>${title(id) || "—"}${extra}</span>
@@ -2730,6 +2733,19 @@ const Inbox = ({ onOpen }) => {
       "",
     );
   const groups = [
+    {
+      key: "attention",
+      label: "Attention",
+      rows: view.attention.map((x) =>
+        itemRow(
+          x.id,
+          html`<${InboxStatus} c="var(--bs-warning)" label="attention" />`,
+          html` <span class="text-secondary">· ${x.flag} — ${x.field} · <span title=${x.date}>${x.date.slice(0, 16).replace("T", " ")}</span></span>`,
+          "",
+          `${x.id}-${x.flag}-${x.field}`,
+        ),
+      ),
+    },
     {
       key: "questions",
       label: "Questions",
@@ -6171,7 +6187,7 @@ function refreshSyncBadge(g) {
 }
 // nav count on "inbox": everything waiting on the human
 function refreshInboxBadge(d) {
-  const n = ["questions", "drafts", "reviews", "drop_flags", "claims", "findings", "promotions", "trust_suggestions", "trust_rule_checks"].reduce((s, k) => s + (d?.[k]?.length ?? 0), 0);
+  const n = ["questions", "drafts", "reviews", "attention", "drop_flags", "claims", "findings", "promotions", "trust_suggestions", "trust_rule_checks"].reduce((s, k) => s + (d?.[k]?.length ?? 0), 0);
   setNavBadge("inbox", "count", n || "");
 }
 // nav badge on "ops": live jobs (running, waiting, failed) — warning like sync
