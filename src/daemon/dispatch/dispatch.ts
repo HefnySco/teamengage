@@ -238,6 +238,22 @@ export function isLegacyTeRunCommand(command: string): boolean {
   return LEGACY_TE_RUN_RE.test(command.trim());
 }
 
+/**
+ * TE-0496: a spawned agent must not inherit the daemon's IDE-integration env.
+ * When the daemon starts inside a Devin/Windsurf terminal it carries
+ * WINDSURF_EXT_HOST_PID; after the IDE restarts that pid is dead and a
+ * `devin -p` child reads it as a dead host and cancels its session at once.
+ * Drop the whole IDE set, not only the session markers.
+ */
+const IDE_ENV_RE = /^(WINDSURF|VSCODE|ELECTRON|CHROME_DESKTOP|SBX_CHROME|CODEIUM)_/;
+export function stripIdeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const out = { ...env };
+  for (const k of Object.keys(out)) {
+    if (IDE_ENV_RE.test(k) || k === "DEVIN_FD_PATH") delete out[k];
+  }
+  return out;
+}
+
 function buildSpawnScript(command: string, source: "dispatch" | "run"): string {
   if (command.includes("TE_PROMPT")) return command;
   if (source === "run" || PROMPT_ARG_TAIL_RE.test(command)) {
@@ -2150,7 +2166,7 @@ export class Dispatcher {
     // TE-0289: a resume spawn passes the message itself, not the te-work prompt
     const prompt = opts.prompt ?? promptFor(pick.mode, pick.id, name, base, token);
     const script = buildSpawnScript(cmdSpec.command, cmdSpec.source);
-    const { ACP_BACKEND: _acp, AI_AGENT: _ai, ...cleanEnv } = process.env;
+    const { ACP_BACKEND: _acp, AI_AGENT: _ai, ...cleanEnv } = stripIdeEnv(process.env);
 
     let child: ChildProcess;
     try {
