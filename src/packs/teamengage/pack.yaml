@@ -73,28 +73,28 @@ types:
   - id: task
     display: {kind: task}
     claimable: true
-    fields: [id, type, title, status, project, domains, targets, depends_on, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, uses]
+    fields: [id, type, title, status, project, domains, targets, depends_on, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, uses, ready_at]
     required: [id, type, title, status, version, created]
   - id: bug
     display: {kind: bug, color: danger}
     claimable: true
     problem: true
-    fields: [id, type, title, status, project, domains, targets, depends_on, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, uses]
+    fields: [id, type, title, status, project, domains, targets, depends_on, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, uses, ready_at]
     required: [id, type, title, status, version, created]
   - id: wish
     display: {kind: task}
     claimable: true
-    fields: [id, type, title, status, project, domains, targets, depends_on, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, uses]
+    fields: [id, type, title, status, project, domains, targets, depends_on, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, uses, ready_at]
     required: [id, type, title, status, version, created]
   - id: spike
     display: {kind: task}
     claimable: true
-    fields: [id, type, title, status, project, domains, targets, depends_on, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, uses]
+    fields: [id, type, title, status, project, domains, targets, depends_on, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, uses, ready_at]
     required: [id, type, title, status, version, created]
   - id: review
     display: {kind: task}
     claimable: true
-    fields: [id, type, title, status, project, domains, targets, depends_on, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, uses]
+    fields: [id, type, title, status, project, domains, targets, depends_on, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, uses, ready_at]
     required: [id, type, title, status, version, created]
   - id: idea
     display: {kind: idea, color: warning}
@@ -335,6 +335,9 @@ transitions:
   # stay in from/by/when (holding a review parks it, no button draws it)
   - {action: hold,              from: [draft, ready, in_review], to: hold, by: human, types: [epic, task, bug, wish, spike, review, feature, resource], ui:
       {types: {not: [discussion]}, statuses: [draft, ready], label: "hold — park it with an optional reason", icon: pause, group: triage, variant: outline-secondary, prompt: "hold reason (optional)"}}
+  # TE-0458: a delayed hold releases itself once ready_at passes. A plain
+  # human hold carries no ready_at, so its due flag never arms.
+  - {action: unhold,            from: [hold],    to: ready,   by: daemon, when: [due], auto: true}
   - {action: unhold,            from: [hold],    to: ready,   by: human, ui:
       {types: {not: [discussion]}, label: "resume — take it off hold", icon: play, group: triage, variant: primary}}
   # the done status draws the "reopen" lever — a separate label and icon
@@ -452,6 +455,9 @@ fields_passthrough: true
 node_fields:
   state:   {kind: enum, values: [proposed, active, superseded], optional: true}
   applies: {kind: array, items: string, optional: true}
+  # TE-0458: a one-shot delay. The field stays stored after the daemon
+  # fires, so a later plain re-hold with a past date is due at once.
+  ready_at: {kind: date, optional: true, drives: {flags: {due: "0d"}}}
 
 # SE-0073 record streams — the append-only facts a node carries. The
 # event log is one stream per machine merged by its timestamp; the rest

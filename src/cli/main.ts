@@ -54,6 +54,7 @@ import {
   relateCmd,
   foundByCmd,
   holdCmd,
+  delayCmd,
   archiveCmd,
   keyCmd,
   deleteCmd,
@@ -184,6 +185,7 @@ const USAGE_ALL = `te — every command
   found-by <ID> [REF…|--off] set where the problem was found — reference only, no ordering
   relate <ID> [REF…|--off] replace an item's relates — loose refs like source ideas
   hold <ID> [reason]  park a draft/ready item (agents can't see or claim it)
+  delay <ID> <when>|--clear   hold until an ISO datetime or +period (+2h, +1d); clear resumes it — a re-hold with a past ready_at fires at once, so delay again for a new time
   unhold <ID>         release a hold → ready
   tier <ID> <t> [--reset]  model tier needed: light|standard|heavy|any; --reset zeroes attempts
   key <ID> [--review|--off]   key task: dependents wait for its acceptance
@@ -361,6 +363,8 @@ async function main(argv: string[]): Promise<number> {
       return relateCmd(rest, home);
     case HOLD_ACTION:
       return holdCmd(rest, home);
+    case "delay":
+      return delayCmd(rest, home);
     case "archive":
       return archiveCmd(rest, home);
     case "key":

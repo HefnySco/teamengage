@@ -1895,7 +1895,54 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
   );
   act("undrop", (ops, id) => ops.undrop(id));
   act("complete", (ops, id, b) => ops.complete(id, b.note ? String(b.note) : undefined));
+  const delayItem = async (ops: WorkspaceOps, id: string, readyAt: string) => {
+    const text = readyAt.trim();
+    const isoInput = /^\d{4}-\d{2}-\d{2}([T ].*)?$/.test(text);
+    const ms = isoInput ? Date.parse(text) : Number.NaN;
+    if (!text || Number.isNaN(ms)) {
+      throw new ValidationError(`delay needs an ISO datetime — got '${readyAt}'`);
+    }
+    const iso = new Date(ms).toISOString();
+    const actor = { kind: "human" as const, session: "human", machine: ops.store.machine };
+    const before = (ops.item(id).meta as Record<string, unknown>).ready_at;
+    await ops.store.annotate(id, {
+      heading: "Log",
+      lines: [`- ${ops.store.clock.iso()} human delayed the item until ${iso}`],
+      metaPatch: { ready_at: iso },
+      actor,
+    });
+    try {
+      return await ops.hold(id, `until ${iso}`);
+    } catch (e) {
+      await ops.store
+        .annotate(id, {
+          heading: "Log",
+          lines: [`- ${ops.store.clock.iso()} human cleared the delay — the hold did not start`],
+          metaPatch: { ready_at: before },
+          actor,
+        })
+        .catch(() => {});
+      throw e;
+    }
+  };
+  const clearDelayItem = async (ops: WorkspaceOps, id: string) => {
+    const it = ops.item(id);
+    const actor = { kind: "human" as const, session: "human", machine: ops.store.machine };
+    if ((it.meta as Record<string, unknown>).ready_at !== undefined) {
+      await ops.store.annotate(id, {
+        heading: "Log",
+        lines: [`- ${ops.store.clock.iso()} human cleared the delay`],
+        metaPatch: { ready_at: undefined },
+        actor,
+      });
+    }
+    if (it.meta.status === HOLD_STATUS) return ops.unhold(id);
+    return { meta: ops.item(id).meta };
+  };
   act(HOLD_STATUS, (ops, id, b) => ops.hold(id, b.reason ? String(b.reason) : undefined));
+  act("delay", (ops, id, b) =>
+    b.clear === true ? clearDelayItem(ops, id) : delayItem(ops, id, String(b.ready_at ?? "")),
+  );
   act("unhold", (ops, id) => ops.unhold(id));
   act(DRAFT_STATUS, (ops, id, b) => ops.toDraft(id, b.reason ? String(b.reason) : undefined));
   act("archive", (ops, id, b) => ops.archive(id, b.reason ? String(b.reason) : undefined));
