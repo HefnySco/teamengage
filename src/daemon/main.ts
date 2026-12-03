@@ -8,6 +8,9 @@ import {
   MACHINE_RUN_TEMPLATE,
   loadRegistry,
   resolveWorkspace,
+  machinePrefixCollisions,
+  prefixUseLabel,
+  workspacePrefixUses,
 } from "../core/config/config.js";
 import { PlansStore } from "./store/store.js";
 import { SYSTEM_CLOCK } from "../core/clock/clock.js";
@@ -287,6 +290,17 @@ async function main(): Promise<number | undefined> {
       ctx.loadErrors!.set(name, msg);
     }
   }
+
+  const prefixUses = [...ctx.workspaces.entries()].flatMap(([workspace, wsr]) =>
+    workspacePrefixUses(workspace, wsr.ws.config, wsr.ws.root),
+  );
+  ctx.machineFindings = machinePrefixCollisions(prefixUses).map((collision) => ({
+    severity: "error",
+    kind: "duplicate_id",
+    message:
+      `ID prefix '${collision.prefix}' is used by ${collision.uses.map(prefixUseLabel).join(" and ")} — ` +
+      "a prefix must name one workspace or project on this machine",
+  }));
 
   // recheck after the load: a daemon that never took the lock (embedded
   // startDaemon) may have come up meanwhile

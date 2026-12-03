@@ -609,7 +609,7 @@ describe("SC-11 — synced append-only and regenerated files merge by union", ()
   it("a standard-layout workspace gets the same lines at its own repo root", async () => {
     const r = join(home, "ga-std");
     mkdirSync(r, { recursive: true });
-    expect(await initCmd(["--root", r], home)).toBe(0);
+    expect(await initCmd(["--root", r, "--prefix", "gs"], home)).toBe(0);
     // standard layout: the plans dir is the git repo root
     const attr = join(r, ".teamengage", ".gitattributes");
     for (const line of REQUIRED_GITATTRIBUTES_LINES) {

@@ -851,7 +851,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
 
   app.get("/api/findings", async (req, reply) => {
     try {
-      return opsFor(ctx, wsOf(req.query)).findings();
+      return [...(ctx.machineFindings ?? []), ...(await opsFor(ctx, wsOf(req.query)).findings())];
     } catch (e) {
       return sendErr(reply, e);
     }
@@ -1028,7 +1028,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         trust_rule_checks: await ops.trustRuleChecks(),
         // TE-0430: lessons repeated enough to suggest a guideline draft
         lesson_promotions: await ops.lessonPromotions(),
-        findings: await ops.findings(),
+        findings: [...(ctx.machineFindings ?? []), ...(await ops.findings())],
         // TE-0164: orphan decisions — picks nothing executed (see
         // WorkspaceOps.orphanDecisions for the settle rules)
         decisions: ops.orphanDecisions(),
