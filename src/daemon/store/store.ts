@@ -1,8 +1,18 @@
-import { copyFile, mkdir, readFile, stat } from "node:fs/promises";
-import type { Document as YamlDocument } from "yaml";
+import { copyFile, mkdir, readFile, stat, unlink } from "node:fs/promises";
+import YAML, { type Document as YamlDocument } from "yaml";
 import { existsSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Index, type IndexedItem } from "../../core/index/index.js";
+import {
+  acceptingFolderSet,
+  folderCycle,
+  folderFieldValid,
+  folderNameKey,
+  folderSetKey,
+  newFolderId,
+  resolveFolderSet,
+  type FolderNode,
+} from "../../core/index/folders.js";
 import { EventLog, eventFileName } from "../../core/events/log.js";
 import { SYSTEM_CLOCK, type Clock } from "../../core/clock/clock.js";
 import { MailStore, type MailVia, type Message } from "./mail.js";
@@ -23,6 +33,8 @@ import {
   renderRecordLine,
   streamOfSection,
   streamSpec,
+  moveRecordText,
+  MOVE_STREAM,
   type RecordCtx,
 } from "../../core/files/records.js";
 import {
@@ -793,6 +805,23 @@ export class PlansStore {
           }
           if (d.checks?.length) body += `\n## Checks\n${renderChecks(d.checks)}`;
           if (d.simple?.trim()) body += `\n## Simple\n${d.simple.trim()}\n`;
+        }
+        // TE-0526: an accepted type starts filed at its folder set's root.
+        // The move is part of the create write — one item, one commit.
+        const packs = this.index.loadedPacks();
+        const nodePack = this.index.pack ?? packs[0]?.name ?? "teamengage";
+        const accepting = acceptingFolderSet(packs, nodePack, d.type);
+        if (accepting) {
+          body += `
+## Moves
+${renderRecordLine(MOVE_STREAM, {
+            stream: MOVE_STREAM,
+            at: now,
+            actor,
+            node: id,
+            body: `move set=${accepting.key} folder=root`,
+          })}
+`;
         }
         writes.push({
           rel: join("items", idPrefix(id), `${id}.md`),
@@ -2644,6 +2673,262 @@ export class PlansStore {
   /** Non-item plan-file writes get the same commit/stage treatment. */
   async commitPlanFiles(paths: string[], message: string, deletes: string[] = []): Promise<void> {
     await this.commitPaths(paths, message, deletes);
+  }
+
+
+  /** Serialize one folder node to its canonical YAML file text (TE-0526). */
+  private folderYaml(node: FolderNode): string {
+    const clean: Record<string, unknown> = {
+      id: node.id,
+      name: node.name,
+      pack: node.pack,
+      set: node.set,
+      ...(node.parent !== undefined ? { parent: node.parent } : {}),
+      fields: node.fields,
+      ...(node.created !== undefined ? { created: node.created } : {}),
+      ...(node.updated !== undefined ? { updated: node.updated } : {}),
+    };
+    return YAML.stringify(clean);
+  }
+
+  private folderRelPath(node: Pick<FolderNode, "pack" | "set" | "id">): string {
+    return join("folders", node.pack, node.set, `${node.id}.yaml`);
+  }
+
+  private folderMap(): Map<string, FolderNode> {
+    return new Map([...this.index.folders.entries()].map(([id, f]) => [id, f.node]));
+  }
+
+  private assertFolderFields(set: NonNullable<ReturnType<typeof resolveFolderSet>>, fields: Record<string, unknown>): void {
+    for (const [name, value] of Object.entries(fields)) {
+      const spec = set.set.fields?.[name];
+      if (!spec) throw new ValidationError(`folder set '${set.key}' declares no field '${name}'`);
+      if (!folderFieldValid(spec.kind, value)) {
+        throw new ValidationError(`folder field '${name}' is not a ${spec.kind} value`);
+      }
+    }
+  }
+
+  private assertFolderNameFree(folders: Map<string, FolderNode>, node: Pick<FolderNode, "pack" | "set" | "name">, parent: string | undefined, except?: string): void {
+    const wanted = folderNameKey(node.name);
+    for (const f of folders.values()) {
+      if (f.id === except || f.pack !== node.pack || f.set !== node.set) continue;
+      if ((f.parent ?? undefined) === parent && folderNameKey(f.name) === wanted) {
+        throw new ConflictError(`folder '${f.name}' already exists beside it`);
+      }
+    }
+  }
+
+  /** Create one virtual folder (TE-0526). The id is stable and never an item number. */
+  createFolder(
+    setRef: string,
+    name: string,
+    actor: Actor,
+    opts: { parent?: string; fields?: Record<string, unknown> } = {},
+  ): Promise<FolderNode> {
+    return this.enqueue(async () => {
+      await this.assertReady();
+      await this.plansRepoHealthy();
+      const set = resolveFolderSet(this.index.loadedPacks(), setRef);
+      if (!set) throw new ValidationError(`folder set '${setRef}' is unknown or ambiguous`);
+      const folders = this.folderMap();
+      const parent = opts.parent !== undefined ? folders.get(opts.parent) : undefined;
+      if (opts.parent !== undefined && !parent) throw new NotFoundError(`folder ${opts.parent} not found`);
+      if (parent && (parent.pack !== set.pack.name || parent.set !== set.set.id)) {
+        throw new ValidationError(`folder parent '${parent.id}' is in another folder set`);
+      }
+      const fields = opts.fields ?? {};
+      this.assertFolderFields(set, fields);
+      const cleanName = name.trim();
+      if (!cleanName) throw new ValidationError("folder name is empty");
+      this.assertFolderNameFree(folders, { pack: set.pack.name, set: set.set.id, name: cleanName }, opts.parent);
+      let id = newFolderId();
+      while (folders.has(id)) id = newFolderId();
+      const now = this.clock.iso();
+      const node: FolderNode = {
+        id,
+        name: cleanName,
+        pack: set.pack.name,
+        set: set.set.id,
+        ...(opts.parent !== undefined ? { parent: opts.parent } : {}),
+        fields,
+        created: now,
+        updated: now,
+      };
+      const rel = this.folderRelPath(node);
+      const abs = join(this.ws.plansDir, rel);
+      await mkdir(dirname(abs), { recursive: true });
+      const text = this.folderYaml(node);
+      await writeFileAtomic(abs, text);
+      this.onFileWrite?.(abs, text);
+      await this.commitPaths([rel], `te: folder ${id} created by ${actor.session}`);
+      await this.index.upsertFolderFile(abs);
+      return node;
+    });
+  }
+
+  /** Rename a folder. Names are unique among siblings, case-insensitively. */
+  renameFolder(id: string, name: string, actor: Actor): Promise<FolderNode> {
+    return this.enqueue(async () => {
+      await this.assertReady();
+      const folders = this.folderMap();
+      const node = folders.get(id);
+      if (!node) throw new NotFoundError(`folder ${id} not found`);
+      const cleanName = name.trim();
+      if (!cleanName) throw new ValidationError("folder name is empty");
+      this.assertFolderNameFree(folders, { ...node, name: cleanName }, node.parent, id);
+      const next = { ...node, name: cleanName, updated: this.clock.iso() };
+      const rel = this.folderRelPath(next);
+      const abs = join(this.ws.plansDir, rel);
+      const text = this.folderYaml(next);
+      await writeFileAtomic(abs, text);
+      this.onFileWrite?.(abs, text);
+      await this.commitPaths([rel], `te: folder ${id} renamed by ${actor.session}`);
+      await this.index.upsertFolderFile(abs);
+      return next;
+    });
+  }
+
+  /** Move a folder inside its own set. Cross-set moves and cycles are refused. */
+  moveFolder(id: string, parent: string | undefined, actor: Actor): Promise<FolderNode> {
+    return this.enqueue(async () => {
+      await this.assertReady();
+      const folders = this.folderMap();
+      const node = folders.get(id);
+      if (!node) throw new NotFoundError(`folder ${id} not found`);
+      const parentNode = parent !== undefined ? folders.get(parent) : undefined;
+      if (parent !== undefined && !parentNode) throw new NotFoundError(`folder ${parent} not found`);
+      if (parentNode && (parentNode.pack !== node.pack || parentNode.set !== node.set)) {
+        throw new ValidationError(`folder parent '${parent}' is in another folder set`);
+      }
+      if (folderCycle(folders, id, parent)) throw new ValidationError(`moving folder ${id} there would create a cycle`);
+      this.assertFolderNameFree(folders, node, parent, id);
+      const next = { ...node, ...(parent !== undefined ? { parent } : {}), updated: this.clock.iso() };
+      if (parent === undefined) delete next.parent;
+      const rel = this.folderRelPath(next);
+      const abs = join(this.ws.plansDir, rel);
+      const text = this.folderYaml(next);
+      await writeFileAtomic(abs, text);
+      this.onFileWrite?.(abs, text);
+      await this.commitPaths([rel], `te: folder ${id} moved by ${actor.session}`);
+      await this.index.upsertFolderFile(abs);
+      return next;
+    });
+  }
+
+  /** Append one move record to an item-backed node and reindex it. */
+  private async writeFolderMove(
+    it: IndexedItem,
+    move: { set: string; folder?: string; reason?: string },
+    actor: Actor,
+    bumpVersion = true,
+  ): Promise<ItemMeta> {
+    const abs = join(this.ws.plansDir, it.path);
+    const text = await readFile(abs, "utf8");
+    const meta = { ...it.meta, ...(bumpVersion ? { version: it.meta.version + 1 } : {}) } as ItemMeta;
+    const now = this.clock.iso();
+    await this.writeItemDoc(abs, text, meta, [], [
+      { heading: "Moves", text: moveRecordText(now, actor.session, move) },
+    ], { at: now, actor, node: it.meta.id });
+    await this.index.upsertFile(abs);
+    return meta;
+  }
+
+  /** File one item in a folder, or at a set root when `folder` is undefined (TE-0526). */
+  fileItem(id: string, folder: string | undefined, actor: Actor, reason?: string): Promise<ItemMeta> {
+    return this.enqueue(async () => {
+      await this.assertReady();
+      await this.plansRepoHealthy();
+      const it = this.index.get(id);
+      if (!it) throw new NotFoundError(`item ${id} not found`);
+      const packs = this.index.loadedPacks();
+      const nodePack = it.pack ?? this.index.pack ?? packs[0]?.name ?? "teamengage";
+      const accepting = acceptingFolderSet(packs, nodePack, it.meta.type);
+      if (!accepting) throw new ValidationError(`type '${it.meta.type}' is accepted by no folder set`);
+      const folders = this.folderMap();
+      let target: FolderNode | undefined;
+      if (folder !== undefined) {
+        target = folders.get(folder);
+        if (!target) throw new NotFoundError(`folder ${folder} not found`);
+        if (folderSetKey(target.pack, target.set) !== accepting.key) {
+          throw new ValidationError(`folder ${folder} is in set '${folderSetKey(target.pack, target.set)}', not '${accepting.key}'`);
+        }
+      }
+      const already = it.filing;
+      if (already?.set === accepting.key && already.folder === folder) return it.meta;
+      const meta = await this.writeFolderMove(it, { set: accepting.key, ...(folder !== undefined ? { folder } : {}), ...(reason ? { reason } : {}) }, actor);
+      await this.commitPaths([it.path], `te: ${id} filed by ${actor.session}`);
+      return meta;
+    });
+  }
+
+  /** Delete a folder. Children and filed items move to its parent; items are never deleted. */
+  async deleteFolder(id: string, actor: Actor): Promise<void> {
+    return this.enqueue(async () => {
+      await this.assertReady();
+      const folders = this.folderMap();
+      const node = folders.get(id);
+      if (!node) throw new NotFoundError(`folder ${id} not found`);
+      const parent = node.parent;
+      const writes: string[] = [];
+      for (const child of folders.values()) {
+        if (child.parent !== id) continue;
+        const next = { ...child, ...(parent !== undefined ? { parent } : {}), updated: this.clock.iso() };
+        if (parent === undefined) delete next.parent;
+        const abs = join(this.ws.plansDir, this.folderRelPath(next));
+        const text = this.folderYaml(next);
+        await writeFileAtomic(abs, text);
+        this.onFileWrite?.(abs, text);
+        writes.push(this.folderRelPath(next));
+      }
+      const setKey = folderSetKey(node.pack, node.set);
+      const movedItems: IndexedItem[] = [...this.index.items.values()].filter(
+        (it) => it.filing?.set === setKey && it.filing.folder === id,
+      );
+      for (const it of movedItems) {
+        await this.writeFolderMove(it, { set: setKey, ...(parent !== undefined ? { folder: parent } : {}), reason: `folder ${id} deleted` }, actor);
+        writes.push(it.path);
+      }
+      const rel = this.folderRelPath(node);
+      const abs = join(this.ws.plansDir, rel);
+      if (existsSync(abs)) await unlink(abs);
+      this.onFileWrite?.(abs, null);
+      await this.commitPaths(writes, `te: folder ${id} deleted by ${actor.session}`, [rel]);
+      this.index.removeFolderFile(abs);
+      for (const child of folders.values()) {
+        if (child.parent === id) await this.index.upsertFolderFile(join(this.ws.plansDir, this.folderRelPath(child)));
+      }
+    });
+  }
+
+  /** Change an item type and re-file it at the root of the new type's set (TE-0526). */
+  setItemType(id: string, type: string, actor: Actor, reason?: string): Promise<ItemMeta> {
+    return this.enqueue(async () => {
+      await this.assertReady();
+      await this.plansRepoHealthy();
+      const it = this.index.get(id);
+      if (!it) throw new NotFoundError(`item ${id} not found`);
+      const abs = join(this.ws.plansDir, it.path);
+      const text = await readFile(abs, "utf8");
+      const meta = { ...it.meta, type: type as ItemMeta["type"], version: it.meta.version + 1 };
+      const packs = this.index.loadedPacks();
+      const nodePack = it.pack ?? this.index.pack ?? packs[0]?.name ?? "teamengage";
+      const ownerPack = packs.find((pack) => pack.name === nodePack);
+      if (!ownerPack || !typeSpec(ownerPack, type)) {
+        throw new ValidationError(`type '${type}' is not declared in pack '${nodePack}'`);
+      }
+      const accepting = acceptingFolderSet(packs, nodePack, type);
+      const now = this.clock.iso();
+      const move = accepting
+        ? { set: accepting.key, ...(reason ? { reason } : {}) }
+        : { set: "none", ...(reason ? { reason } : {}) };
+      await this.writeItemDoc(abs, text, meta, [], [
+        { heading: "Moves", text: moveRecordText(now, actor.session, move) },
+      ], { at: now, actor, node: id });
+      await this.commitPaths([it.path], `te: ${id} type changed by ${actor.session}`);
+      await this.index.upsertFile(abs);
+      return meta;
+    });
   }
 
   private async commitPaths(paths: string[], message: string, deletes: string[] = []): Promise<void> {

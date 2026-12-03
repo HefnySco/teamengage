@@ -116,3 +116,14 @@ fields:
   # the review question every in-scope submission answers — projects the
   # same way
   review_question: {kind: string, optional: true}
+# Landed TE-0526: virtual folder sets — organization only.
+folder_sets:
+  - id: apps
+    accepts: [app]
+    fields:
+      color: {kind: color}
+      order: {kind: order}
+    show: [ui, docs]
+  - id: guidelines
+    accepts: [guideline]
+    show: [docs]

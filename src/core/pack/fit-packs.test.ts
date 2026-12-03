@@ -117,6 +117,19 @@ describe("the fit packs (TE-0323)", () => {
     }
   });
 
+  it("the landed TE-0526 construct: every fit pack declares folder sets with descriptive fields only", () => {
+    for (const file of files) {
+      const { pack } = loadFixture(file);
+      expect(pack.folder_sets?.length, `${file}: folder_sets`).toBeGreaterThan(0);
+      for (const set of pack.folder_sets ?? []) {
+        expect(set.accepts.length).toBeGreaterThan(0);
+        for (const field of Object.values(set.fields ?? {})) {
+          expect(["text", "tag", "color", "icon", "order"]).toContain(field.kind);
+        }
+      }
+    }
+  });
+
   it("the landed K-a constructs: pmo and lawyer declare observed instance fields (TE-0326)", () => {
     const pmo = loadFixture("pmo.pack.yaml").pack;
     expect(edgeObservedSpec(pmo, "deployed_at", "rag")?.max_age).toBe("30d");

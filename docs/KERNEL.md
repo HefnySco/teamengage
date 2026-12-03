@@ -266,6 +266,45 @@ in `src/core/model/record.ts`:
 
 The rules live in `docs/STORAGE-CONTRACT.md` as SC-18..22.
 
+## Folder sets (TE-0526 / F1)
+
+Folders are virtual organization only. A move never changes an item id,
+prefix, status, claim, dispatch decision, selector result, guideline,
+roll-up or gate. Behavior code never reads folder state; the kernel
+guard scans for that boundary.
+
+A pack declares `folder_sets`. Each set has an `id`, an `accepts` list of
+type ids (`pack:type` is allowed), optional descriptive `fields`, and
+optional `show` surfaces (`ui`, `docs`; empty means queries only). Folder
+fields are display data only: `text`, `tag`, `color`, `icon` and `order`.
+The loader refuses date, observed, relation and required-for-state
+fields. One type may appear in one folder set only, across the whole
+pack registry.
+
+A folder node is one YAML file under `folders/<pack>/<set>/<id>.yaml` with
+`id`, `name`, `pack`, `set`, optional `parent` and descriptive `fields`.
+The id form is `f-` plus ten lowercase letters/digits (for
+example `f-9f3ac27d10`). It never matches an item id, never consumes an
+item number, and stays outside the TE-0516 item-prefix namespace. The id
+survives rename and move. A folder has at most one parent, and the parent
+must belong to the same set.
+
+Filing is append-only: the item carries records in its `## Moves` section
+on the kernel `move` stream. The visible line is
+`- <at> <session> move set=<pack>:<set> folder=<folder-or-root> — <reason>`.
+`set=none` means unfiled. Union merge may interleave two machines' lines,
+so readers choose the newest timestamp; file order never decides. The
+latest move is the item's filing.
+
+The store owns tree rules. Sibling names are unique case-insensitively
+while case is preserved. Cycles and cross-set moves are refused. Deleting
+a folder moves its subfolders and filed items to the deleted folder's
+parent; it never deletes an item. Creation of an accepted item writes a
+root filing. A type change writes a root filing for the new type's set.
+Validation reports a filing in a set that no longer accepts the item's
+type, a move naming a missing folder, and broken folder trees; malformed
+folder files are invalid-file findings. None of these fails load.
+
 ## The storage contract (TE-0282 / C3)
 
 `docs/STORAGE-CONTRACT.md` is the kernel-owned spec for how each machine

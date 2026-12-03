@@ -41,6 +41,11 @@ import {
 const TE_REC_MARK = "te:rec";
 const TRAILER_RE = /\s*<!--\s*te:rec\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s*-->\s*$/;
 const ISO_TS = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?$/;
+
+/** The kernel's folder-move stream (TE-0526): append-only filing facts on the item. */
+export const MOVE_STREAM = "move";
+/** The body section folder moves store in. */
+export const MOVE_SECTION = "Moves";
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 interface Provenance {
@@ -123,10 +128,24 @@ export const HARVEST_RECORD_SPEC: PackRecord = {
   note: "the prune harvest decision — 'none' or the lesson ref — a digest is refused without it",
 };
 
+/**
+ * The folder-move stream's kernel declaration (TE-0526). A pack may
+ * declare its own `move` stream, and that pack declaration wins — the
+ * same kernel fallback rule digest and harvest use.
+ */
+export const MOVE_RECORD_SPEC: PackRecord = {
+  id: MOVE_STREAM,
+  storage: { kind: "section", section: MOVE_SECTION },
+  fields: ["set", "folder"],
+  correctable: false,
+  note: "folder filing moves — append-only; the latest record wins",
+};
+
 /** The kernel-declared stream specs a heading or id resolves when no pack declares them. */
 const KERNEL_RECORD_SPECS: Record<string, PackRecord> = {
   [DIGEST_STREAM]: DIGEST_RECORD_SPEC,
   [HARVEST_STREAM]: HARVEST_RECORD_SPEC,
+  [MOVE_STREAM]: MOVE_RECORD_SPEC,
 };
 
 /** The declared record stream a `## ` heading stores — undefined for a non-stream section. */
@@ -235,6 +254,62 @@ export function digestCanonicalOf(text: string): string | undefined {
   return fields
     ? `outcome: ${fields.outcome} · decisions: ${fields.decisions} · files: ${fields.files} · traps: ${fields.traps} · proof: ${fields.proof}`
     : undefined;
+}
+
+
+/** A parsed folder move (TE-0526). `set: "none"` means the item is unfiled; `folder: undefined` is the set root. */
+export interface FolderMove {
+  set: string;
+  folder?: string;
+  reason?: string;
+}
+
+/** The canonical visible text of one move record (without its record trailer). */
+export function moveRecordText(at: string, session: string, move: FolderMove): string {
+  const folder = move.folder ?? "root";
+  const reason = move.reason?.trim() ? ` — ${move.reason.trim().replace(/[\r\n]+/g, " ")}` : "";
+  return `- ${at} ${session} move set=${move.set} folder=${folder}${reason}`;
+}
+
+/** Parse the visible text of one move record — undefined for any other record body. */
+export function folderMoveOf(body: string): FolderMove | undefined {
+  const first = stripTrailer(body.split("\n")[0]).trim();
+  const m = /^-\s+\S+\s+\S+\s+move\s+set=(\S+)\s+folder=(\S+)(?:\s+—\s+(.*))?$/.exec(first);
+  if (!m) return undefined;
+  return {
+    set: m[1],
+    ...(m[2] === "root" ? {} : { folder: m[2] }),
+    ...(m[3]?.trim() ? { reason: m[3].trim() } : {}),
+  };
+}
+
+/**
+ * The latest parseable move record in a node's sections. Union merge can
+ * interleave two machines' lines, so file order never decides: the newest
+ * timestamp wins, with the body text as a deterministic tie-break.
+ */
+export function latestFolderMove(
+  sections: Section[],
+  node?: string,
+  pack?: Pack,
+): { record: KernelRecord; move: FolderMove } | undefined {
+  const spec = streamSpec(MOVE_STREAM, pack);
+  const heading = spec?.storage?.kind === "section" ? spec.storage.section : MOVE_SECTION;
+  const body = sections.find((s) => s.heading.trim().toLowerCase() === heading!.toLowerCase())?.body;
+  if (body === undefined) return undefined;
+  const out: { record: KernelRecord; move: FolderMove }[] = [];
+  for (const record of readRecords(MOVE_STREAM, body, node, pack)) {
+    const move = folderMoveOf(record.body);
+    if (move) out.push({ record, move });
+  }
+  out.sort((a, b) => {
+    const at = Date.parse(a.record.at);
+    const bt = Date.parse(b.record.at);
+    if (Number.isFinite(at) && Number.isFinite(bt) && at !== bt) return bt - at;
+    if (Number.isFinite(at) !== Number.isFinite(bt)) return Number.isFinite(at) ? -1 : 1;
+    return b.record.body.localeCompare(a.record.body);
+  });
+  return out[0];
 }
 
 /**

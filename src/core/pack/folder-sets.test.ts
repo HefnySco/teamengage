@@ -1,0 +1,92 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import YAML from "yaml";
+import { loadPack, resolvePackPath, validatePack, validateRegistry, PackError } from "./load.js";
+
+function rawPack() {
+  return YAML.parse(readFileSync(resolvePackPath("teamengage"), "utf8"));
+}
+
+describe("folder sets in pack schema (TE-0526)", () => {
+  it("loads a folder set with accepts, descriptive fields and show", () => {
+    const raw = rawPack();
+    raw.folder_sets = [
+      {
+        id: "work",
+        accepts: ["task", "idea"],
+        fields: {
+          note: { kind: "text" },
+          labels: { kind: "tag" },
+          color: { kind: "color" },
+          icon: { kind: "icon" },
+          order: { kind: "order" },
+        },
+        show: ["ui", "docs"],
+      },
+    ];
+    const pack = validatePack(raw, "test-pack");
+    expect(pack.folder_sets?.[0]?.id).toBe("work");
+    expect(pack.folder_sets?.[0]?.accepts).toEqual(["task", "idea"]);
+  });
+
+  it.each(["date", "observed", "relation"])("refuses the stateful field kind %s", (kind) => {
+    const raw = rawPack();
+    raw.folder_sets = [{ id: "work", accepts: ["task"], fields: { bad: { kind } } }];
+    expect(() => validatePack(raw, "test-pack")).toThrow(/not descriptive/);
+  });
+
+  it("refuses a required flag on a folder field", () => {
+    const raw = rawPack();
+    raw.folder_sets = [
+      { id: "work", accepts: ["task"], fields: { bad: { kind: "text", required: ["done"] } } },
+    ];
+    expect(() => validatePack(raw, "test-pack")).toThrow();
+  });
+
+  it("refuses one type in two sets of one pack", () => {
+    const raw = rawPack();
+    raw.folder_sets = [
+      { id: "work", accepts: ["task"] },
+      { id: "other", accepts: ["task"] },
+    ];
+    expect(() => validatePack(raw, "test-pack")).toThrow(/one set only/);
+  });
+
+  it("refuses an undeclared bare type and a malformed pack:type entry", () => {
+    const raw = rawPack();
+    raw.folder_sets = [{ id: "work", accepts: ["not_a_type"] }];
+    expect(() => validatePack(raw, "test-pack")).toThrow(/undeclared type/);
+    raw.folder_sets = [{ id: "work", accepts: [":task"] }];
+    expect(() => validatePack(raw, "test-pack")).toThrow(/malformed type/);
+  });
+
+  it("validateRegistry resolves pack:type accepts and refuses cross-pack duplicate ownership", () => {
+    const alpha = rawPack();
+    alpha.name = "alpha";
+    alpha.relations = [];
+    alpha.folder_sets = [{ id: "work", accepts: ["beta:task"] }];
+    const beta = rawPack();
+    beta.name = "beta";
+    beta.relations = [];
+    beta.folder_sets = [];
+    const a = validatePack(alpha, "alpha");
+    const b = validatePack(beta, "beta");
+    expect(() => validateRegistry([a, b])).not.toThrow();
+
+    const alphaBad = rawPack();
+    alphaBad.name = "alpha";
+    alphaBad.relations = [];
+    alphaBad.folder_sets = [{ id: "work", accepts: ["missing:task"] }];
+    expect(() => validateRegistry([validatePack(alphaBad, "alpha"), b])).toThrow(PackError);
+
+    const betaBad = rawPack();
+    betaBad.name = "beta";
+    betaBad.relations = [];
+    betaBad.folder_sets = [{ id: "other", accepts: ["task"] }];
+    expect(() => validateRegistry([a, validatePack(betaBad, "beta")])).toThrow(/one set only/);
+  });
+
+  it("the shipped packs keep loading with no folder_sets key", () => {
+    expect(loadPack(resolvePackPath("teamengage")).folder_sets).toBeUndefined();
+  });
+});

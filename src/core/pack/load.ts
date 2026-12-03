@@ -363,6 +363,44 @@ export function validatePack(raw: unknown, path: string): Pack {
   const typeSet = new Set(typeIds);
   if (typeSet.size !== typeIds.length) fail(path, "duplicate type ids");
 
+  // TE-0526: folder sets — descriptive fields only, every accepted type
+  // resolves in this pack or in `pack:type` form for the registry pass,
+  // and one type never appears in two sets of this pack.
+  const folderSetIds = new Set<string>();
+  const folderTypeOwner = new Map<string, string>();
+  const descriptiveFolderKinds = new Set(["text", "tag", "color", "icon", "order"]);
+  for (const set of pack.folder_sets ?? []) {
+    if (/[/\\]/.test(set.id) || set.id === ".." || set.id.includes(":")) {
+      fail(path, `folder set '${set.id}' has a bad id — no slash, backslash or colon`);
+    }
+    if (folderSetIds.has(set.id)) fail(path, `duplicate folder set id '${set.id}'`);
+    folderSetIds.add(set.id);
+    if (new Set(set.show ?? []).size !== (set.show ?? []).length) {
+      fail(path, `folder set '${set.id}' repeats a show surface`);
+    }
+    for (const entry of set.accepts) {
+      const q = parseToType(entry);
+      if (q.pack !== undefined) {
+        if (q.pack === "" || q.type === "" || q.type.includes(":")) {
+          fail(path, `folder set '${set.id}' accepts malformed type '${entry}' — expected 'type' or 'pack:type'`);
+        }
+      } else if (!typeSet.has(q.type)) {
+        fail(path, `folder set '${set.id}' accepts undeclared type '${entry}'`);
+      }
+      const key = `${q.pack ?? pack.name}:${q.type}`;
+      const prior = folderTypeOwner.get(key);
+      if (prior !== undefined) {
+        fail(path, `type '${entry}' appears in folder sets '${prior}' and '${set.id}' — a type may appear in one set only`);
+      }
+      folderTypeOwner.set(key, set.id);
+    }
+    for (const [fname, field] of Object.entries(set.fields ?? {})) {
+      if (!descriptiveFolderKinds.has(field.kind)) {
+        fail(path, `folder set '${set.id}' field '${fname}' kind '${field.kind}' is not descriptive — use text, tag, color, icon or order; date, observed, relation and required-for-state fields are refused`);
+      }
+    }
+  }
+
   const capSet = new Set(pack.capabilities ?? []);
   if (capSet.size !== (pack.capabilities ?? []).length) {
     fail(path, "duplicate capability names");
@@ -1166,6 +1204,35 @@ export function validateRegistry(
   for (const p of opts?.alsoResolve ?? []) {
     if (!resolving.has(p.name)) resolving.set(p.name, p);
   }
+  // TE-0526: folder-set accepts resolve across the registry, and one type
+  // may be accepted by one set only — across packs as well as within one.
+  const folderOwners = new Map<string, string>();
+  for (const p of registry.values()) {
+    for (const set of p.folder_sets ?? []) {
+      for (const entry of set.accepts) {
+        const q = parseToType(entry);
+        if (q.pack !== undefined) {
+          const target = resolving.get(q.pack);
+          if (!target) {
+            throw new PackError(`pack ${p.name}: folder set '${set.id}' accepts unknown pack '${q.pack}'`);
+          }
+          if (!typeSpec(target, q.type)) {
+            throw new PackError(`pack ${p.name}: folder set '${set.id}' accepts undeclared type '${entry}'`);
+          }
+        }
+        const key = `${q.pack ?? p.name}:${q.type}`;
+        const owner = `${p.name}:${set.id}`;
+        const prior = folderOwners.get(key);
+        if (prior !== undefined && prior !== owner) {
+          throw new PackError(
+            `pack registry: type '${key}' appears in folder sets '${prior}' and '${owner}' — a type may appear in one set only`,
+          );
+        }
+        folderOwners.set(key, owner);
+      }
+    }
+  }
+
   for (const p of registry.values()) {
     for (const r of p.relations ?? []) {
       for (const entry of r.to ?? []) {
