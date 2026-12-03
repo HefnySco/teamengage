@@ -49,6 +49,11 @@ not running, tell the user and stop.
   can never review your own submission (the daemon refuses).
 - Always declare `model` — TeamEngage refuses a review from the same
   model that submitted the work.
+- The `pack:` line states the pack, the type, the status → phase and
+  the actions this session can call. Do not infer the pack or the type
+  from a word such as "task" or "project". Call only the `actions:`
+  ids — never a status name. Each id gets its own brief; do not reuse a
+  status or field name from another item.
 
 ## 2. Read the record
 

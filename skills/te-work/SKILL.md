@@ -45,6 +45,13 @@ T=$(echo "$R" | sed -n 's/^token //p'); H="X-TE-Session: $T"
 
 Read the repo's own AGENTS.md for every repo the task touches.
 
+The `pack:` line of the brief states the pack, the type, the status →
+phase and the actions this session can call. Do not infer the pack or
+the type from a word such as "task" or "project" — send the id and read
+the brief. Call only the `actions:` ids — never a status name. Each id
+gets its own brief; do not reuse a status or field name from another
+item.
+
 ## 2. Work — inside `**Touches:**` only
 
 - Commit as the repo's own rules say (naming, build, commit style).

@@ -28,6 +28,11 @@ H="X-TE-Session: $T"
 
 `plans behind` in the hello output → stop and ask the human to pull.
 
+Read each related item's brief for its `pack:` line — it states the
+pack, the type, the status → phase and the actions. Do not infer a pack
+or a type from a word such as "task" or "project". Status and field
+names differ between packs; do not reuse them across items.
+
 ## 1. Understand before you split
 
 - Read what exists: `query?text=<kw>`, `query?project=<p>`, `brief <id>`
