@@ -18,6 +18,79 @@ import {
 /** The pack is missing, malformed or inconsistent — the daemon refuses to start. */
 export class PackError extends Error {}
 
+/** One skill folder a pack ships beside its pack.yaml. */
+export interface PackSkill {
+  name: string;
+  dir: string;
+}
+
+/**
+ * The skill folders a pack ships under `<pack-dir>/skills` (TE-0520).
+ * Every direct directory is a declared skill folder; validatePack owns the
+ * name and SKILL.md checks. A non-pack.yaml fixture path has no sibling
+ * skills dir by definition.
+ */
+export function packSkills(packPath: string): PackSkill[] {
+  if (basename(packPath) !== "pack.yaml") return [];
+  const root = join(dirname(packPath), "skills");
+  if (!existsSync(root)) return [];
+  return readdirSync(root, { withFileTypes: true })
+    .filter((e) => e.isDirectory())
+    .map((e) => ({ name: e.name, dir: join(root, e.name) }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** The kernel skill names this tool ships, when its skills/ dir is visible. */
+function kernelSkillNames(): Set<string> {
+  const here = dirname(fileURLToPath(import.meta.url));
+  for (let d = here; ; d = dirname(d)) {
+    const cand = join(d, "skills");
+    if (existsSync(join(cand, "te-work", "SKILL.md"))) {
+      return new Set(
+        readdirSync(cand, { withFileTypes: true })
+          .filter((e) => e.isDirectory() && e.name.startsWith("te-"))
+          .map((e) => e.name),
+      );
+    }
+    if (dirname(d) === d) return new Set();
+  }
+}
+
+/** The declared skill name in a SKILL.md frontmatter block, when present. */
+function skillDeclaredName(skillFile: string): string | undefined {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(readFileSync(skillFile, "utf8"));
+  if (!match) return undefined;
+  const raw = YAML.parse(match[1]) as unknown;
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const name = (raw as Record<string, unknown>).name;
+  return typeof name === "string" ? name : undefined;
+}
+
+/**
+ * Pack skill folders are pack data, not loose files: their names stay inside
+ * the pack's namespace, never collide with a kernel skill, and each carries
+ * the SKILL.md an agent loads.
+ */
+function validatePackSkills(pack: PackSpec, path: string): void {
+  const kernel = kernelSkillNames();
+  for (const skill of packSkills(path)) {
+    if (kernel.has(skill.name)) {
+      fail(path, `skill '${skill.name}' collides with a kernel skill`);
+    }
+    if (!skill.name.startsWith(`${pack.name}-`)) {
+      fail(path, `skill '${skill.name}' must start with '${pack.name}-'`);
+    }
+    const skillFile = join(skill.dir, "SKILL.md");
+    if (!existsSync(skillFile)) {
+      fail(path, `skill '${skill.name}' has no SKILL.md`);
+    }
+    const declared = skillDeclaredName(skillFile);
+    if (declared !== undefined && declared !== skill.name) {
+      fail(path, `skill folder '${skill.name}' declares name '${declared}' in SKILL.md — folder and skill name must match`);
+    }
+  }
+}
+
 export interface Pack extends PackSpec {
   /** every declared status id, in pack order */
   statusIds: string[];
@@ -1176,6 +1249,7 @@ export function validatePack(raw: unknown, path: string): Pack {
     }
   }
 
+  validatePackSkills(pack, path);
   return { ...pack, statusIds, terminal };
 }
 

@@ -13,10 +13,22 @@ import {
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { expandTilde } from "../../core/config/config.js";
+import {
+  expandTilde,
+  loadRegistry,
+  resolveWorkspace,
+  resolveWorkspaceByName,
+  type LoadedWorkspace,
+} from "../../core/config/config.js";
+import {
+  loadPack,
+  packSkills,
+  resolveWorkspacePackPath,
+  workspacePackNames,
+} from "../../core/pack/load.js";
 
 /**
- * `te skills [--install|--uninstall|--check] [--dir <path>] [--src <dir>]`
+ * `te skills [--install|--uninstall|--check] [--dir <path>] [--src <dir>] [--ws <workspace>]`
  * — deploy the repo's `skills/te-*` folders into the known agent skill
  * directories as symlinks.
  *
@@ -31,6 +43,12 @@ import { expandTilde } from "../../core/config/config.js";
  * skill), --uninstall removes only links that point into this repo, --check
  * reports drift and exits 1 on any.
  * Bare `te skills` prints the same report without changing anything.
+ *
+ * TE-0520: a pack may ship its own skills under `<pack-dir>/skills`. They
+ * stay workspace-scoped: `--ws` links them into the project-level skill
+ * dirs under that workspace root, never into the per-agent home dirs.
+ * Dispatch and `te run` start agents in the workspace root, so one
+ * workspace's pack skills stay invisible to the others.
  */
 
 /** agent skill folders managed by default (only ones that exist or whose
@@ -40,6 +58,15 @@ function defaultAgentDirs(home: string): string[] {
     join(home, ".claude", "skills"),
     join(home, ".config", "devin", "skills"),
     join(home, ".codeium", "windsurf", "skills"),
+  ];
+}
+
+/** project-level skill dirs the same agents read when their cwd is the workspace root */
+export function projectAgentDirs(root: string): string[] {
+  return [
+    join(root, ".claude", "skills"),
+    join(root, ".devin", "skills"),
+    join(root, ".windsurf", "skills"),
   ];
 }
 
@@ -107,20 +134,109 @@ export function skillState(path: string, repoDir: string): SkillState {
   return dirSameAsRepo(path, repoDir) ? "copy" : "stale";
 }
 
+/** one installable skill folder — the kernel copy or a pack-owned copy */
+export interface SkillSource {
+  skill: string;
+  /** the skill folder itself (…/skills/<name>) */
+  sourceDir: string;
+  kind: "kernel" | "pack";
+  pack?: string;
+  workspace?: string;
+}
+
+function kernelSkillSources(skillsDir: string): SkillSource[] {
+  return repoSkills(skillsDir).map((skill) => ({
+    skill,
+    sourceDir: join(skillsDir, skill),
+    kind: "kernel" as const,
+  }));
+}
+
+/**
+ * The valid pack skills a workspace resolves, in workspace.yaml pack order.
+ * loadPack owns the naming/collision/SKILL.md refusal, so a bad pack skill
+ * fails here with the same error the daemon would print at load.
+ */
+export function workspacePackSkillSources(ws: LoadedWorkspace): SkillSource[] {
+  const out: SkillSource[] = [];
+  for (const name of workspacePackNames(ws.plansDir)) {
+    const path = resolveWorkspacePackPath(ws.plansDir, name);
+    const pack = loadPack(path, name);
+    for (const skill of packSkills(path)) {
+      out.push({
+        skill: skill.name,
+        sourceDir: skill.dir,
+        kind: "pack",
+        pack: pack.name,
+        workspace: ws.name,
+      });
+    }
+  }
+  return out;
+}
+
+interface PackSkillPlan {
+  ws: LoadedWorkspace;
+  agentDirs: string[];
+  sources: SkillSource[];
+}
+
+function packSkillPlan(ws: LoadedWorkspace): PackSkillPlan {
+  return {
+    ws,
+    agentDirs: projectAgentDirs(ws.root),
+    sources: workspacePackSkillSources(ws),
+  };
+}
+
+/** `--ws` names one workspace; read-only reports scan every loadable registered workspace. */
+function packSkillPlans(args: string[], home: string | undefined, write: boolean): PackSkillPlan[] {
+  const i = args.indexOf("--ws");
+  if (i !== -1) {
+    const name = args[i + 1];
+    if (!name) throw new Error("--ws needs a workspace name");
+    return [packSkillPlan(resolveWorkspaceByName(name, { home }))];
+  }
+  if (write) return []; // pack installs stay explicit: te skills --install --ws <name>
+  const out: PackSkillPlan[] = [];
+  for (const entry of Object.values(loadRegistry(home).workspaces)) {
+    try {
+      out.push(packSkillPlan(resolveWorkspace(expandTilde(entry.root, home), { home })));
+    } catch {
+      /* a broken workspace is reported by validate/daemon load, not by the skills report */
+    }
+  }
+  return out;
+}
+
 export interface SkillRow {
   agentDir: string;
   skill: string;
   state: SkillState;
+  kind?: "kernel" | "pack";
+  pack?: string;
+  workspace?: string;
 }
 
-export function survey(agentDirs: string[], skillsDir: string): SkillRow[] {
+export function surveySources(agentDirs: string[], sources: SkillSource[]): SkillRow[] {
   const rows: SkillRow[] = [];
   for (const agentDir of agentDirs) {
-    for (const skill of repoSkills(skillsDir)) {
-      rows.push({ agentDir, skill, state: skillState(join(agentDir, skill), join(skillsDir, skill)) });
+    for (const source of sources) {
+      rows.push({
+        agentDir,
+        skill: source.skill,
+        state: skillState(join(agentDir, source.skill), source.sourceDir),
+        kind: source.kind,
+        ...(source.pack !== undefined ? { pack: source.pack } : {}),
+        ...(source.workspace !== undefined ? { workspace: source.workspace } : {}),
+      });
     }
   }
   return rows;
+}
+
+export function survey(agentDirs: string[], skillsDir: string): SkillRow[] {
+  return surveySources(agentDirs, kernelSkillSources(skillsDir));
 }
 
 const BAD: SkillState[] = ["copy", "stale", "broken", "linked-other", "missing"];
@@ -164,18 +280,111 @@ function installable(agentDir: string): boolean {
   return existsSync(agentDir) || existsSync(dirname(agentDir));
 }
 
-function report(rows: SkillRow[], skillsDir: string, agentDirs: string[]): string {
+/** TE-0195: old *.te-bak-* / *.bak-* folders load as duplicate live
+ *  skills — sweep them into the backup root before linking. */
+function sweepBackupDirs(agentDir: string, home: string): void {
+  const bakRoot = backupRoot(home, agentDir);
+  for (const name of readdirSync(agentDir)) {
+    if (!BAK_NAME.test(name)) continue;
+    if (lstatSync(join(agentDir, name), { throwIfNoEntry: false })?.isSymbolicLink()) continue;
+    mkdirSync(bakRoot, { recursive: true });
+    const dest = freePath(bakRoot, name);
+    renameSync(join(agentDir, name), dest);
+    process.stdout.write(`moved backup ${join(agentDir, name)} -> ${dest}\n`);
+  }
+}
+
+function installSources(agentDir: string, sources: SkillSource[], home: string, stampStr: string): void {
+  for (const source of sources) {
+    const path = join(agentDir, source.skill);
+    const target = source.sourceDir;
+    const state = skillState(path, target);
+    if (state === "linked") continue;
+    if (state !== "missing") {
+      const bakRoot = backupRoot(home, agentDir);
+      mkdirSync(bakRoot, { recursive: true });
+      const bak = backupPath(bakRoot, source.skill, stampStr);
+      renameSync(path, bak);
+      process.stdout.write(`moved aside ${path} -> ${bak}\n`);
+    }
+    symlinkSync(target, path, "dir");
+    process.stdout.write(`linked ${path} -> ${target}\n`);
+  }
+}
+
+/** True when a symlink in agentDir points at a direct child of one source root. */
+function linkIntoSourceRoot(path: string, agentDir: string, sourceRoots: string[]): boolean {
+  const raw = resolve(agentDir, readlinkSync(path));
+  // ours when the link names the source skills dir (even if the skill was
+  // since deleted) or lands there through an alias chain
+  if (sourceRoots.some((root) => dirname(raw) === resolve(root))) return true;
+  try {
+    const real = dirname(realpathSync(raw));
+    return sourceRoots.some((root) => real === realpathSync(root));
+  } catch {
+    return false; // target gone and not one of these paths — leave it
+  }
+}
+
+/** Remove only symlinks that point into one of the managed source roots. */
+function removeSourceLinks(agentDir: string, sourceRoots: string[]): void {
+  for (const name of readdirSync(agentDir)) {
+    const path = join(agentDir, name);
+    if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() !== true) continue;
+    if (!linkIntoSourceRoot(path, agentDir, sourceRoots)) continue;
+    unlinkSync(path); // a symlink — unlink drops the link; rmSync throws EISDIR on dir targets (Node 24)
+    process.stdout.write(`removed ${path}\n`);
+  }
+}
+
+function sourceRoots(sources: SkillSource[]): string[] {
+  return [...new Set(sources.map((s) => dirname(s.sourceDir)))];
+}
+
+/**
+ * Install one workspace's pack skills into its project-level agent dirs.
+ * The workspace root always exists, so the project dirs are created even
+ * when the agent has no project config yet; the pack source list empty
+ * creates nothing at all.
+ */
+export function installWorkspacePackSkills(ws: LoadedWorkspace, home: string): SkillRow[] {
+  const plan = packSkillPlan(ws);
+  if (!plan.sources.length) return [];
+  const stampStr = stamp();
+  for (const agentDir of plan.agentDirs) {
+    mkdirSync(agentDir, { recursive: true });
+    sweepBackupDirs(agentDir, home);
+    installSources(agentDir, plan.sources, home, stampStr);
+  }
+  return surveySources(plan.agentDirs, plan.sources);
+}
+
+function uninstallWorkspacePackSkills(ws: LoadedWorkspace): void {
+  const plan = packSkillPlan(ws);
+  if (!plan.sources.length) return;
+  const roots = sourceRoots(plan.sources);
+  for (const agentDir of plan.agentDirs) {
+    if (!existsSync(agentDir)) continue;
+    removeSourceLinks(agentDir, roots);
+  }
+}
+
+function rowLabel(row: SkillRow): string {
+  const state = row.state === "copy" ? "copy (in sync — drifts on update)" : row.state;
+  return row.kind === "pack" ? `${row.skill}[pack:${row.pack}]:${state}` : `${row.skill}:${state}`;
+}
+
+function report(rows: SkillRow[], skillsDir: string, agentDirs: string[], creatable = new Set<string>()): string {
   const out: string[] = [`skills source: ${skillsDir}`];
   for (const agentDir of agentDirs) {
     const dirRows = rows.filter((r) => r.agentDir === agentDir);
     if (!existsSync(agentDir)) {
-      out.push(`${agentDir}  (absent — ${installable(agentDir) ? "would create on --install" : "agent not installed here"})`);
+      out.push(
+        `${agentDir}  (absent — ${installable(agentDir) || creatable.has(agentDir) ? "would create on --install" : "agent not installed here"})`,
+      );
       continue;
     }
-    out.push(
-      `${agentDir}  ` +
-        dirRows.map((r) => `${r.skill}:${r.state === "copy" ? "copy (in sync — drifts on update)" : r.state}`).join("  "),
-    );
+    out.push(`${agentDir}  ` + dirRows.map(rowLabel).join("  "));
   }
   return out.join("\n") + "\n";
 }
@@ -197,73 +406,53 @@ export async function skillsCmd(args: string[], home?: string, srcDir?: string):
   const skillsDir = srcDir ?? srcArg ?? repoSkillsDir();
   const agentDirs = [...defaultAgentDirs(hm), ...extra.filter((d) => !defaultAgentDirs(hm).includes(d))];
   const stampStr = stamp();
+  const write = install || uninstall;
+  const packPlans = packSkillPlans(args, hm, write);
 
   if (install || uninstall) {
     for (const agentDir of agentDirs) {
       if (install) {
         if (!installable(agentDir)) continue;
         mkdirSync(agentDir, { recursive: true });
-        // TE-0195: old *.te-bak-* / *.bak-* folders load as duplicate live
-        // skills — sweep them into the backup root before linking
-        const bakRoot = backupRoot(hm, agentDir);
-        for (const name of readdirSync(agentDir)) {
-          if (!BAK_NAME.test(name)) continue;
-          if (lstatSync(join(agentDir, name), { throwIfNoEntry: false })?.isSymbolicLink()) continue;
-          mkdirSync(bakRoot, { recursive: true });
-          const dest = freePath(bakRoot, name);
-          renameSync(join(agentDir, name), dest);
-          process.stdout.write(`moved backup ${join(agentDir, name)} -> ${dest}\n`);
-        }
+        sweepBackupDirs(agentDir, hm);
       }
       if (!existsSync(agentDir)) continue;
       if (uninstall) {
         // remove only links pointing inside this repo's skills dir —
         // covers skills since deleted from the repo; real dirs untouched
-        for (const name of readdirSync(agentDir)) {
-          const path = join(agentDir, name);
-          if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() !== true) continue;
-          const raw = resolve(agentDir, readlinkSync(path));
-          // ours when the link names this repo's skills dir (even if the
-          // skill was since deleted) or lands there through an alias chain
-          let ours = dirname(raw) === resolve(skillsDir);
-          if (!ours) {
-            try {
-              ours = dirname(realpathSync(raw)) === realpathSync(skillsDir);
-            } catch {
-              /* target gone and not this repo's path — leave it */
-            }
-          }
-          if (!ours) continue;
-          unlinkSync(path); // a symlink — unlink drops the link; rmSync throws EISDIR on dir targets (Node 24)
-          process.stdout.write(`removed ${path}\n`);
-        }
+        removeSourceLinks(agentDir, [skillsDir]);
         continue;
       }
-      for (const skill of repoSkills(skillsDir)) {
-        const path = join(agentDir, skill);
-        const target = join(skillsDir, skill);
-        const state = skillState(path, target);
-        if (state === "linked") continue;
-        if (state !== "missing") {
-          const bakRoot = backupRoot(hm, agentDir);
-          mkdirSync(bakRoot, { recursive: true });
-          const bak = backupPath(bakRoot, skill, stampStr);
-          renameSync(path, bak);
-          process.stdout.write(`moved aside ${path} -> ${bak}\n`);
+      installSources(agentDir, kernelSkillSources(skillsDir), hm, stampStr);
+    }
+    for (const plan of packPlans) {
+      if (uninstall) {
+        uninstallWorkspacePackSkills(plan.ws);
+      } else if (!plan.sources.length) {
+        process.stdout.write(`workspace '${plan.ws.name}': no pack skills\n`);
+      } else {
+        for (const agentDir of plan.agentDirs) {
+          mkdirSync(agentDir, { recursive: true });
+          sweepBackupDirs(agentDir, hm);
+          installSources(agentDir, plan.sources, hm, stampStr);
         }
-        symlinkSync(target, path, "dir");
-        process.stdout.write(`linked ${path} -> ${target}\n`);
       }
     }
     process.stdout.write(install ? "skills linked — agents read the repo copies from now on\n" : "TeamEngage skill links removed\n");
     return 0;
   }
 
-  const rows = survey(agentDirs, skillsDir);
-  process.stdout.write(report(rows, skillsDir, agentDirs));
+  const visiblePackPlans = packPlans.filter((plan) => plan.sources.length > 0);
+  const packRows = visiblePackPlans.flatMap((plan) => surveySources(plan.agentDirs, plan.sources));
+  const rows = [...survey(agentDirs, skillsDir), ...packRows];
+  const projectDirs = new Set(visiblePackPlans.flatMap((plan) => plan.agentDirs));
+  const reportDirs = [...agentDirs, ...[...projectDirs].filter((d) => !agentDirs.includes(d))];
+  process.stdout.write(report(rows, skillsDir, reportDirs, projectDirs));
   // drift only counts where the agent dir exists — a missing dir means
-  // that agent isn't installed here, not that a skill is out of date
-  const drift = rows.filter((r) => BAD.includes(r.state) && existsSync(r.agentDir));
+  // that agent isn't installed here, not that a skill is out of date. A
+  // project-level pack dir is different: the workspace root is the agent's
+  // cwd, so an absent dir is a missing pack skill install.
+  const drift = rows.filter((r) => BAD.includes(r.state) && (r.kind === "pack" || existsSync(r.agentDir)));
   if (check) {
     if (drift.length > 0) {
       process.stdout.write(`drift: ${drift.length} entr${drift.length === 1 ? "y" : "ies"} need 'te skills --install'\n`);

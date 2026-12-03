@@ -15,9 +15,10 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
-import { teHome, expandTilde } from "../../core/config/config.js";
+import { teHome, expandTilde, resolveWorkspaceByName } from "../../core/config/config.js";
 import { WorkspaceConfig, WorkspacesRegistry } from "../../core/model/workspace.js";
 import { runningDaemon, type DaemonInfo } from "../../daemon/server/server.js";
+import { installWorkspacePackSkills } from "./skills.js";
 
 /**
  * `te demo` — copy a demo definition from the tool repo into a throwaway
@@ -454,6 +455,9 @@ export async function demoCmd(args: string[], home?: string, deps: DemoDeps = {}
 
     writeDemoRegistry(demoHome, wsName, dest);
     seedDemoMachineConfig(source, demoHome);
+    // TE-0520: the demo agent starts in this workspace root, so install the
+    // demo pack's skills there — never into the real home's agent dirs.
+    installWorkspacePackSkills(resolveWorkspaceByName(wsName, { home: demoHome }), demoHome);
   } catch (e) {
     if (copied) rmSync(dest, { recursive: true, force: true });
     err(`te demo: ${(e as Error).message}\n`);

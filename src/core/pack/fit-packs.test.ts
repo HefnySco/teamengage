@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, it, expect } from "vitest";
@@ -243,6 +243,14 @@ describe("the fit packs (TE-0323)", () => {
       field: "version",
     });
     expect(environment?.reusable).toBe(true);
+  });
+
+
+  it("the landed TE-0520 construct: the strategy demo ships a pack-scoped skill", () => {
+    const skill = join(dirname(STRATEGY_PATH), "skills", "strategy-ingest", "SKILL.md");
+    expect(existsSync(skill)).toBe(true);
+    expect(readFileSync(FIT_PATH, "utf8")).toContain("pack-scoped skills");
+    expect(readFileSync(join(FIXTURES, "README.md"), "utf8")).toContain("pack-scoped skill");
   });
 
   it("the strategy pack passes validatePack once its GAP lines are left out", () => {

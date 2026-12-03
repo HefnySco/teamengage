@@ -40,7 +40,10 @@ The current kernel carries the base model:
 - the node types declare their own document sections;
 - the pack declares the kernel record streams and a `checkin_entry` record
   stream for period facts;
-- `approve_plan` is a human gate on the cycle and on every initiative.
+- `approve_plan` is a human gate on the cycle and on every initiative;
+- the pack ships `skills/strategy-ingest/SKILL.md` beside `pack.yaml` —
+  a pack-scoped domain skill installed only into the strategy workspace
+  (TE-0520).
 
 ## Comparison with the apps, ops and pmo packs
 

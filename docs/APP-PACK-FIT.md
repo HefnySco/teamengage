@@ -60,7 +60,13 @@ stream's section owns is refused), the agent action labels
 wire name while the agent surface prints the pack's display label; a
 label naming no declared action is refused), folder sets (TE-0526 — every fit pack declares virtual trees;
 folder fields stay descriptive and a type appears in one set only),
-and localized display
+pack-scoped skills (TE-0520 — a real pack directory may carry
+`skills/<pack>-<name>/SKILL.md` beside `pack.yaml`; the loader refuses a
+name outside the pack namespace, a kernel-skill collision or a missing
+SKILL.md, and `te skills --install --ws` links them only into that
+workspace's project agent dirs — the flat fixtures cannot hold one sibling
+skills dir per pack, so the construct is proved by the pack-skill tests and
+the strategy demo), and localized display
 strings (pmo's `meta.title`, status/type labels, transition `ui.label`
 and field `label` — landed TE-0506 — each accepts a plain string or a
 strict `{en, ar}` map; malformed maps fail the pack loader).
