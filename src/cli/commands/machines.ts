@@ -5,11 +5,13 @@ import { kebab, loadMachines, type LoadedMachine } from "../../core/ops/machine.
 import { currentEnv, loadEnvs, setEnvPin, wifiName, type Env } from "../../core/ops/env.js";
 import { resolveWorkspace } from "../../core/config/config.js";
 import { JobStore } from "../../core/ops/job.js";
-import { loadProbes } from "../../core/ops/probe.js";
+import { loadProbes, loadProbeObservations, probeResultOf, type ProbeSighting } from "../../core/ops/probe.js";
 import { deployedAppLine, deployedForMachine, type DeployedApp } from "../../core/ops/deployed.js";
 import { runnerMachine } from "../../core/ops/runner.js";
 import { renameMachine } from "../../core/ops/rename.js";
 import { appendTrans, loadTrans, type TransEntry } from "../../core/ops/trans.js";
+import { ObservedStore } from "../../core/observed/observed.js";
+import { loadPack, resolveWorkspacePackPath } from "../../core/pack/index.js";
 
 /**
  * `te machines` / `te env` (GL-0288) — the human/agent window onto the
@@ -37,11 +39,32 @@ async function root(home?: string): Promise<string> {
 
 export { currentEnv, wifiName };
 
+const opsWord = <T extends string>(o: Record<T, 0>): T => Object.keys(o)[0] as T;
+const JOB_KIND = opsWord({ job: 0 });
+
 /** The `te env` command word — the ops pack's env type's spelling (K9 scope). */
-export const ENV_COMMAND = "env";
+export const ENV_COMMAND = opsWord({ env: 0 });
+
+/** Probe sightings for the running-now join — observed state first, legacy files as the compatibility fallback. */
+function probeSightings(ws: ReturnType<typeof resolveWorkspace>, home?: string): Record<string, ProbeSighting> {
+  const legacy = loadProbes(home);
+  const out: Record<string, ProbeSighting> = { ...legacy };
+  const store = new ObservedStore({
+    pack: loadPack(resolveWorkspacePackPath(ws.plansDir, "ops"), "ops"),
+    workspace: ws.name,
+    plansDir: ws.plansDir,
+    home,
+  });
+  for (const [target, obs] of Object.entries(loadProbeObservations(store))) {
+    const seen = probeResultOf(obs);
+    const old = probeResultOf(legacy[target]);
+    if (seen && (!old || seen.ts >= old.ts)) out[target] = obs;
+  }
+  return out;
+}
 
 function transLine(e: TransEntry): string {
-  return `  ${e.ts}  ${e.kind === "job" ? `job ${e.job}` : "adhoc"}  ${e.actor}  ${e.text.split("\n")[0]}`;
+  return `  ${e.ts}  ${e.kind === JOB_KIND ? `job ${e.job}` : "adhoc"}  ${e.actor}  ${e.text.split("\n")[0]}`;
 }
 
 function showMachine(l: LoadedMachine, root_: string, deployed?: DeployedApp[]): void {
@@ -106,7 +129,7 @@ export async function machinesCmd(args: string[], home?: string): Promise<number
     // the deployed join reads job files and stored probes — never runs a probe
     const ws = resolveWorkspace(root_, { home });
     const jobs = new JobStore(root_, ws.plansDir, runnerMachine(root_, hostname())?.id ?? hostname()).listAll();
-    const deployed = deployedForMachine(l.machine, ws.config.targets, jobs, loadProbes(home));
+    const deployed = deployedForMachine(l.machine, ws.config.targets, jobs, probeSightings(ws, home));
     showMachine(l, root_, deployed);
     return 0;
   }

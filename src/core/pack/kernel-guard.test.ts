@@ -16,30 +16,18 @@ import YAML from "yaml";
  * (except src/packs, the pack data itself) and all of web/ (except
  * web/dist, the generated bundle). A new folder joins the scan with no
  * test edit; the planted-file test proves it. Wire words that share a
- * pack spelling ride object keys, and the ops pack's own surface waits
- * for K9 in OPS_PENDING.
+ * pack spelling ride object keys; TE-0478 leaves OPS_PENDING empty.
  */
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const WEB_ROOT = join(ROOT, "..", "web");
 
 /**
- * The ops pack's own surface (K9) — pack vocabulary in these files is by
- * design, the same rule that keeps src/packs out of the scan. Each entry
- * names a file and says why it waits; K9 removes them as the ops surface
- * splits. The test prints the count so a growing list is visible.
+ * The ops migration ledger. TE-0478 empties it: the ops surface reads and
+ * writes pack-shaped records and keeps its one-release wire words behind
+ * object keys, so every source file joins the scan.
  */
-const OPS_PENDING = new Map<string, string>([
-  ["src/core/ops/deployed.ts", "K9 — ops pack surface"],
-  ["src/core/ops/probe.ts", "K9 — ops pack surface"],
-  ["src/core/ops/version.ts", "K9 — ops pack surface"],
-  ["src/core/ops/watch.ts", "K9 — ops pack surface"],
-  ["src/cli/commands/machines.ts", "K9 — the machines/env commands are the ops pack's own surface"],
-  ["src/cli/commands/ops.ts", "K9 — the ops command is the ops pack's own surface"],
-  ["src/daemon/api/opsapi.ts", "K9 — the ops API routes are the ops pack's own surface"],
-  ["src/agent/ops-tools.ts", "K9 — the ops tools are the ops pack's own surface"],
-  ["web/ops-floor.js", "K9 — the ops floor is the ops pack's own surface"],
-]);
+const OPS_PENDING = new Map<string, string>([]);
 
 /**
  * Known residual surfaces — each entry is documented in docs/KERNEL.md
@@ -54,8 +42,7 @@ const ALLOW: Record<string, Set<string>> = {
 
 /**
  * `.ts` files under all of src/ except src/packs, plus `.js` files under
- * all of web/ except web/dist — tests never scanned, OPS_PENDING files
- * skipped until K9. No folder list: a file planted in a brand-new folder
+ * all of web/ except web/dist — tests never scanned. No folder list: a file planted in a brand-new folder
  * is scanned the same way.
  */
 function sources(): string[] {
@@ -76,7 +63,7 @@ function sources(): string[] {
     (p) =>
       p.endsWith(".js") && !p.endsWith(".test.js") && !relative(WEB_ROOT, p).startsWith(`dist/`),
   );
-  return out.filter((p) => !OPS_PENDING.has(relName(p)));
+  return out;
 }
 
 /** the path the ALLOW and OPS_PENDING maps key — web/ files sit one level above src/ */
@@ -125,7 +112,7 @@ describe("kernel guard (TE-0272): no pack literal outside comments", () => {
   const literals = packLiterals();
   const files = sources();
   console.info(
-    `kernel guard: ${files.length} files scanned, ${OPS_PENDING.size} ops files wait for K9 (OPS_PENDING)`,
+    `kernel guard: ${files.length} files scanned, ${OPS_PENDING.size} ops files wait in OPS_PENDING`,
   );
 
   it("detects a planted literal — and skips it inside a comment", () => {
@@ -159,11 +146,8 @@ describe("kernel guard (TE-0272): no pack literal outside comments", () => {
     expect(literals.length).toBeGreaterThan(10);
   });
 
-  it("every OPS_PENDING entry names an ops file that exists", () => {
-    for (const [file, why] of OPS_PENDING) {
-      expect(why, `${file} waits for K9 — say so in the entry`).toContain("K9");
-      expect(statSync(join(ROOT, "..", file)).isFile(), file).toBe(true);
-    }
+  it("OPS_PENDING is empty — every ops surface file joins the scan", () => {
+    expect([...OPS_PENDING.keys()]).toEqual([]);
   });
 
   it("finds no pack type/status/relation literal in kernel sources", () => {

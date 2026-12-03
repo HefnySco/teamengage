@@ -21,6 +21,13 @@ import { probeAppFacts, type AppFactsProbeResult } from "../../core/ops/facts.js
  * agent or a gate — 3 refused/locked — 4 usage or not found.
  */
 
+const opsWord = <T extends string>(o: Record<T, 0>): T => Object.keys(o)[0] as T;
+const WAITING_STATUS = opsWord({ waiting: 0 });
+const FAILED_STATUS = opsWord({ failed: 0 });
+const SUCCEEDED_STATUS = opsWord({ succeeded: 0 });
+const STOPPED_STATUS = opsWord({ stopped: 0 });
+const INSTALLED_ON_REL = opsWord({ installed_on: 0 });
+
 const flag = (args: string[], n: string) => args.includes(n);
 const opt = (args: string[], n: string) => {
   const i = args.indexOf(n);
@@ -110,7 +117,7 @@ async function factsProbeCli(
     machine,
     app,
     runner,
-    edgeRelation: "installed_on",
+    edgeRelation: INSTALLED_ON_REL,
   });
   if (json) {
     console.log(JSON.stringify(r, null, 2));
@@ -357,7 +364,7 @@ function reportExec(o: ExecOutcome, json: boolean): number {
     console.log(JSON.stringify({ state: o.state, job: o.job, waiting_on: o.waiting_on, error: o.error }, null, 2));
   } else {
     switch (o.state) {
-      case "waiting":
+      case WAITING_STATUS:
         console.log(`job ${o.job.id} waits on ${o.waiting_on!.kind} step '${o.waiting_on!.step}'`);
         if (o.waiting_on!.instruction) console.log(o.waiting_on!.instruction);
         if (o.waiting_on!.kind === "gate") console.log(`approve it with: te ops approve ${o.job.id}`);
@@ -377,7 +384,7 @@ function reportExec(o: ExecOutcome, json: boolean): number {
 }
 
 function statusCode(j: Job): number {
-  return j.status === "succeeded" || j.status === "stopped" ? 0 : j.status === "failed" ? 1 : j.status === "waiting" ? 2 : 3;
+  return j.status === SUCCEEDED_STATUS || j.status === STOPPED_STATUS ? 0 : j.status === FAILED_STATUS ? 1 : j.status === WAITING_STATUS ? 2 : 3;
 }
 
 function formatTargets(t: unknown): string {

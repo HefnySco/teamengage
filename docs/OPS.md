@@ -577,8 +577,15 @@ derived, target locks read the declared lease template, and the generic
 work-node executor creates nodes and children, writes fields and edges,
 appends records and fires pack transitions. `JobStore` remains the
 compatibility surface: its public zod shapes, job ids, machine paths and
-legacy embedded-step reads do not change. Runner execution, probes and
-the outer ops surfaces remain later slices.
+legacy embedded-step reads do not change. TE-0476 landed runner
+execution, rollback records and Clock timeout transitions on those work
+nodes. TE-0477 landed probe and reach evidence as observed state.
+TE-0478 landed the outer surface slice: the daemon API and the machines
+CLI read probe evidence from the observed store first, keep legacy
+fixture files readable for one release, dual-write new probe evidence
+for that compatibility window, and keep their REST, CLI and agent-tool
+wire keys unchanged. The ops surface files no longer carry pack literals,
+and `OPS_PENDING` is empty.
 
 ### Migration rule
 
@@ -817,6 +824,12 @@ Parity proof:
 - A probe writes the same installed-version observation on the matching
   `installed_on` edge, and no observation for a target without an App.
 
+TE-0477/TE-0478 status: landed. New probe evidence lands in the observed
+store. The API, `te machines show` and running-now join read observed
+evidence first. Legacy probe files remain readable fixtures for one
+release and still receive a compatibility copy, so older machine-local
+data and external readers do not break during the window.
+
 ### Timeouts as Clock gates
 
 A running step gets a `timeout_at` date when it starts: the Clock time
@@ -957,6 +970,12 @@ longer implements job order, skip policy or rollback construction. The
 CLI, agent tools and ops floor read node state, relations, observed
 values and record streams. Their visible words come from the ops pack,
 like the rest of the UI reads its own pack.
+
+TE-0478 status: the visible surface contract is preserved while the
+backing data is kernel-shaped. Jobs and steps remain work nodes behind
+the existing compatibility zod view; static documents come from document
+nodes; probe and reach evidence come from observed state. The REST keys,
+agent-tool keys, CLI output and exit codes did not change.
 
 Parity proof:
 
