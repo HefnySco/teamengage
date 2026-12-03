@@ -5,5 +5,5 @@ packs: [teamengage, strategy]
 resources: {}
 domains:
   strategy-demo:
-    description: Fictional company strategy demo data
+    description: "Fictional company strategy demo data / بيانات عرض استراتيجية شركة افتراضية"
     color: info
