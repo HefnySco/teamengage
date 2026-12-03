@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { isDeepStrictEqual } from "node:util";
 import { join, resolve } from "node:path";
 import { readFileSync, existsSync } from "node:fs";
 import YAML from "yaml";
@@ -10,10 +11,11 @@ import type { EventBus } from "./events.js";
 import type { Event } from "../../core/model/event.js";
 import { loadPlaybooks, Playbook, type LoadedPlaybook } from "../../core/ops/playbook.js";
 import { ProbeResult, loadProbes, probeHistory, probeStats, runProbe, saveProbe, loadReachProbes, saveReachProbes, runReachProbe, PROBE_TIMEOUT_MS, type ReachProbeResult } from "../../core/ops/probe.js";
-import { edgeTarget, loadMachines, type Machine } from "../../core/ops/machine.js";
+import { edgeTarget, kebab, loadMachines, sameApp, type Machine } from "../../core/ops/machine.js";
 import { observeInstalledVersion } from "../../core/ops/version.js";
 import { deployedForMachine, type DeployedApp, type DeployedState, type DeployedTarget } from "../../core/ops/deployed.js";
 import { loadApps } from "../../core/ops/apps.js";
+import { resolveAppDoc, type ConfigSnapshot, type MachineFacts } from "../../core/ops/facts.js";
 import { appendNote, bodyWithoutNotes, linkNote, noteFile, noteTaskDraft, parseNotes, readNotes } from "../../core/ops/notes.js";
 import { loadTrans } from "../../core/ops/trans.js";
 import { WorkspaceOps } from "./ops.js";
@@ -26,12 +28,13 @@ import { hostname } from "node:os";
 import { checkRemoteTargetLock, commitPlans } from "../sync/sync.js";
 import { fireNotify, gateWait } from "../effects/notify.js";
 import { ForbiddenError, NotFoundError, ParseError, ValidationError } from "../../core/model/errors.js";
-import { ObservedStore } from "../../core/observed/observed.js";
+import { ObservedStore, edgeObservedMaxAgeMs, freshness, observedAgeMs, observedMaxAgeMs, type Freshness, type ObservedValue } from "../../core/observed/observed.js";
 import { loadPack, resolveWorkspacePackPath } from "../../core/pack/index.js";
 import { tierRank } from "../../core/model/item.js";
 import type { DaemonCtx } from "../server/context.js";
 import type { WorkspaceRuntime } from "../server/context.js";
 import type { Session } from "../../core/model/session.js";
+import { lastGoodBuild, readResultRecords, resultNode } from "../../core/verify/results.js";
 
 /**
  * Ops API (GL-0271): the daemon side of playbooks and jobs — shared by the
@@ -273,6 +276,384 @@ export function opsApps(wsr: WorkspaceRuntime, ctx: DaemonCtx): OpsApp[] {
     app.jobs = app.jobs.slice(0, 8);
   }
   return [...byKey.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** One observed fact as the matrix JSON carries it — value plus derived freshness. */
+export interface AppObservedFact<T = unknown> {
+  value?: T;
+  observed_at?: string;
+  source?: string;
+  freshness: Freshness;
+  age_ms?: number;
+  max_age_ms?: number;
+}
+
+/** The build record line the matrix shows for the installed artifact hash. */
+export interface AppBuildFact {
+  artifact_hash: string;
+  commit?: string;
+  machine?: string;
+  toolchain?: string;
+  flags?: string;
+  at?: string;
+}
+
+/** The newest live result for one machine. */
+export interface AppResultFact {
+  verdict: "works" | "fails";
+  machine: string;
+  artifact_hash: string;
+  proof: string;
+  at: string;
+}
+
+export interface AppMatrixMachine {
+  machine: string;
+  role?: string;
+  install: string;
+  build?: AppBuildFact;
+  version: AppObservedFact<string>;
+  artifact_hash: AppObservedFact<string>;
+  libs: AppObservedFact<Record<string, string>>;
+  config: AppObservedFact<ConfigSnapshot>;
+  state: AppObservedFact<string>;
+  system: AppObservedFact<MachineFacts>;
+  result?: AppResultFact;
+  last_good_build?: string;
+  facts_age_ms?: number;
+  stale_facts: string[];
+}
+
+export interface AppMatrix {
+  app: string;
+  generated_at: string;
+  machines: AppMatrixMachine[];
+}
+
+export interface AppDiffEntry {
+  a?: unknown;
+  b?: unknown;
+  a_stale?: boolean;
+  b_stale?: boolean;
+}
+
+export interface AppDiff {
+  app: string;
+  a: string;
+  b: string;
+  generated_at: string;
+  equal: boolean;
+  groups: {
+    system: Record<string, AppDiffEntry>;
+    libs: Record<string, AppDiffEntry>;
+    config: Record<string, AppDiffEntry>;
+    binary: Record<string, AppDiffEntry>;
+    result: Record<string, AppDiffEntry>;
+  };
+}
+
+type ResultRecord = Awaited<ReturnType<typeof readResultRecords>>[number];
+
+function observedFact<T>(
+  obs: ObservedValue | undefined,
+  maxAgeMs: number | undefined,
+): AppObservedFact<T> {
+  return {
+    ...(obs?.value !== undefined ? { value: obs.value as T } : {}),
+    ...(obs?.observed_at ? { observed_at: obs.observed_at } : {}),
+    ...(obs?.source ? { source: obs.source } : {}),
+    freshness: obs && maxAgeMs !== undefined ? freshness(obs, maxAgeMs) : "unknown",
+    ...(obs ? { age_ms: observedAgeMs(obs) } : {}),
+    ...(maxAgeMs !== undefined ? { max_age_ms: maxAgeMs } : {}),
+  };
+}
+
+function matrixStore(wsr: WorkspaceRuntime, ctx: DaemonCtx) {
+  const pack = loadPack(resolveWorkspacePackPath(wsr.ws.plansDir, "ops"), "ops");
+  return {
+    pack,
+    store: new ObservedStore({
+      pack,
+      workspace: wsr.ws.name,
+      plansDir: wsr.ws.plansDir,
+      home: ctx.home,
+    }),
+  };
+}
+
+function recordFilePath(raw: string | undefined, node: string, stream: string): string {
+  if (!raw) throw new ValidationError(`record '${stream}' declares no file path`);
+  const rel = raw.replaceAll("{node}", node).replaceAll("\\", "/");
+  const parts = rel.split("/");
+  if (rel.startsWith("/") || parts.includes("..") || parts.some((p) => !p)) {
+    throw new ValidationError(`record '${stream}' path escapes the plans dir: ${rel}`);
+  }
+  return rel;
+}
+
+/** Read and fold the build stream — the newest line for one artifact hash wins. */
+function readAppBuilds(wsr: WorkspaceRuntime, nodeId: string): Map<string, AppBuildFact> {
+  const node = wsr.store.idx.get(nodeId);
+  const pack = node ? wsr.store.idx.packOf(node) : undefined;
+  const spec = (pack?.records ?? []).find(
+    (r) =>
+      r.storage?.kind === "file" &&
+      r.fields?.includes("artifact_hash") &&
+      r.fields?.includes("commit"),
+  );
+  const out = new Map<string, AppBuildFact>();
+  if (!spec) return out;
+  const abs = join(wsr.ws.plansDir, recordFilePath(spec.storage?.path, nodeId, spec.id));
+  if (!existsSync(abs)) return out;
+  readFileSync(abs, "utf8")
+    .split("\n")
+    .filter((l) => l.trim())
+    .forEach((line, n) => {
+      try {
+        const r = JSON.parse(line) as Partial<AppBuildFact> & { at?: string };
+        if (typeof r.artifact_hash !== "string" || !r.artifact_hash) return;
+        const cur = out.get(r.artifact_hash);
+        const stamp = r.at ?? "";
+        const curStamp = cur?.at ?? "";
+        if (!cur || stamp > curStamp || (stamp === curStamp && n >= 0)) {
+          out.set(r.artifact_hash, {
+            artifact_hash: r.artifact_hash,
+            ...(typeof r.commit === "string" ? { commit: r.commit } : {}),
+            ...(typeof r.machine === "string" ? { machine: r.machine } : {}),
+            ...(typeof r.toolchain === "string" ? { toolchain: r.toolchain } : {}),
+            ...(typeof r.flags === "string" ? { flags: r.flags } : {}),
+            ...(r.at ? { at: r.at } : {}),
+          });
+        }
+      } catch {
+        // malformed lines stay on disk and are skipped on read
+      }
+    });
+  return out;
+}
+
+function latestLiveResult(records: ResultRecord[], machine: string): ResultRecord | undefined {
+  return records
+    .filter((r) => r.fields.superseded !== true && sameApp(String(r.fields.machine ?? ""), machine))
+    .sort(
+      (a, b) => a.at.localeCompare(b.at) || Number(a.fields.line ?? 0) - Number(b.fields.line ?? 0),
+    )
+    .at(-1);
+}
+
+function resultFact(r: ResultRecord | undefined): AppResultFact | undefined {
+  if (!r) return undefined;
+  return {
+    verdict: r.fields.verdict === "works" ? "works" : "fails",
+    machine: String(r.fields.machine ?? ""),
+    artifact_hash: String(r.fields.artifact_hash ?? ""),
+    proof: String(r.fields.proof ?? ""),
+    at: r.at,
+  };
+}
+
+/** Resolve the App document/node and choose the machine apps entries that mean it. */
+function appMatrixResolution(wsr: WorkspaceRuntime, appRef: string) {
+  const docs = loadApps(wsr.ws.root);
+  const doc = resolveAppDoc(docs, appRef);
+  let node = resultNode(wsr.store.idx, appRef);
+  if (!node && doc) node = wsr.store.idx.get(doc.id);
+  if (!node && !doc) throw new NotFoundError(`no app '${appRef}' under apps/`);
+  const id = node?.meta.id ?? doc!.id;
+  const matchesEntry = (name: string): boolean => {
+    const entryDoc = resolveAppDoc(docs, name);
+    if (entryDoc && sameApp(entryDoc.id, id)) return true;
+    if (sameApp(name, id) || sameApp(name, appRef)) return true;
+    return Boolean(
+      doc &&
+      [doc.repo, ...(doc.aliases ?? [])]
+        .filter((v): v is string => typeof v === "string")
+        .some((key) => sameApp(key, name)),
+    );
+  };
+  return { id, docs, matchesEntry, node };
+}
+
+/**
+ * TE-0444: the App matrix — one row for every machine whose apps list
+ * resolves to this App. Observed install facts carry freshness derived
+ * from their pack max_age; build and result come from the App's record
+ * streams. No probe runs here — this is a read of stored facts only.
+ */
+export async function appMatrix(
+  wsr: WorkspaceRuntime,
+  ctx: DaemonCtx,
+  appRef: string,
+): Promise<AppMatrix> {
+  const { id, matchesEntry, node } = appMatrixResolution(wsr, appRef);
+  const { pack, store } = matrixStore(wsr, ctx);
+  const maxAge = (field: string) => edgeObservedMaxAgeMs(pack, "installed_on", field);
+  const factsMaxAge = observedMaxAgeMs(pack, "facts");
+  const records = node ? await readResultRecords(wsr.ws.plansDir, wsr.store.idx, node) : [];
+  const builds = readAppBuilds(wsr, id);
+  const rows: AppMatrixMachine[] = [];
+
+  for (const m of loadMachines(wsr.ws.root).flatMap((l) => (l.machine ? [l.machine] : []))) {
+    const entries = m.apps.filter((entry) => matchesEntry(entry.name));
+    if (!entries.length) continue;
+    const entry = entries[0];
+    const edge = entry.name;
+    const edgeObs = (field: string) =>
+      // the owning machine's writer key is the exact read (SC-16); the
+      // folded read is the compatibility fallback for sightings an older
+      // probe wrote under the runner's key
+      store.getEdge("installed_on", field, edge, m.id) ??
+      store.getEdgeFolded("installed_on", field, edge);
+    const artifact_hash = observedFact<string>(edgeObs("artifact_hash"), maxAge("artifact_hash"));
+    const version = observedFact<string>(edgeObs("version"), maxAge("version"));
+    const libs = observedFact<Record<string, string>>(edgeObs("libs"), maxAge("libs"));
+    const config = observedFact<ConfigSnapshot>(edgeObs("config"), maxAge("config"));
+    const state = observedFact<string>(edgeObs("state"), maxAge("state"));
+    const system = observedFact<MachineFacts>(store.get("facts", m.id), factsMaxAge);
+    const roles = [...new Set(entries.flatMap((e) => (e.role ? [e.role] : [])))];
+    const facts = [artifact_hash, version, libs, config, state, system] as Array<
+      AppObservedFact<unknown>
+    >;
+    const ages = facts.flatMap((f) => (typeof f.age_ms === "number" ? [f.age_ms] : []));
+    const result = resultFact(latestLiveResult(records, m.id));
+    rows.push({
+      machine: m.id,
+      ...(roles.length ? { role: roles.join(",") } : {}),
+      install: edge,
+      ...(artifact_hash.value ? { build: builds.get(artifact_hash.value) } : {}),
+      version,
+      artifact_hash,
+      libs,
+      config,
+      state,
+      system,
+      ...(result ? { result } : {}),
+      ...(node ? { last_good_build: lastGoodBuild(records, m.id) } : {}),
+      ...(ages.length ? { facts_age_ms: Math.max(...ages) } : {}),
+      stale_facts: [
+        ["artifact_hash", artifact_hash],
+        ["version", version],
+        ["libs", libs],
+        ["config", config],
+        ["state", state],
+        ["system", system],
+      ].flatMap(([name, fact]) =>
+        (fact as AppObservedFact).freshness === "stale" ? [String(name)] : [],
+      ),
+    });
+  }
+  rows.sort((a, b) => a.machine.localeCompare(b.machine));
+  return { app: id, generated_at: new Date().toISOString(), machines: rows };
+}
+
+const diffPut = (
+  group: Record<string, AppDiffEntry>,
+  key: string,
+  a: unknown,
+  b: unknown,
+  marks: { a_stale?: boolean; b_stale?: boolean } = {},
+) => {
+  if (!isDeepStrictEqual(a ?? null, b ?? null)) group[key] = { a, b, ...marks };
+};
+
+const scalar = (v: unknown): unknown => (v === undefined ? undefined : v);
+
+function diffFacts(
+  group: Record<string, AppDiffEntry>,
+  key: string,
+  a: AppObservedFact<unknown>,
+  b: AppObservedFact<unknown>,
+): void {
+  diffPut(group, key, a.value, b.value, {
+    ...(a.freshness === "stale" ? { a_stale: true } : {}),
+    ...(b.freshness === "stale" ? { b_stale: true } : {}),
+  });
+}
+
+/**
+ * TE-0444: compare two matrix rows. Values differ, never observation
+ * timestamps — the same facts seen at different times are no difference.
+ */
+export async function appDiff(
+  wsr: WorkspaceRuntime,
+  ctx: DaemonCtx,
+  appRef: string,
+  machineA: string,
+  machineB: string,
+): Promise<AppDiff> {
+  const matrix = await appMatrix(wsr, ctx, appRef);
+  const aId = kebab(machineA);
+  const bId = kebab(machineB);
+  const rowA = matrix.machines.find((r) => r.machine === aId);
+  const rowB = matrix.machines.find((r) => r.machine === bId);
+  if (!rowA) throw new NotFoundError(`app '${matrix.app}' is not installed on machine '${aId}'`);
+  if (!rowB) throw new NotFoundError(`app '${matrix.app}' is not installed on machine '${bId}'`);
+
+  const system: Record<string, AppDiffEntry> = {};
+  const sysA = (rowA.system.value ?? {}) as Record<string, unknown>;
+  const sysB = (rowB.system.value ?? {}) as Record<string, unknown>;
+  for (const key of [...new Set([...Object.keys(sysA), ...Object.keys(sysB)])].sort()) {
+    diffPut(system, key, scalar(sysA[key]), scalar(sysB[key]), {
+      ...(rowA.system.freshness === "stale" ? { a_stale: true } : {}),
+      ...(rowB.system.freshness === "stale" ? { b_stale: true } : {}),
+    });
+  }
+
+  const libs: Record<string, AppDiffEntry> = {};
+  const libKeys = [
+    ...new Set([...Object.keys(rowA.libs.value ?? {}), ...Object.keys(rowB.libs.value ?? {})]),
+  ].sort();
+  for (const key of libKeys) {
+    diffPut(libs, key, rowA.libs.value?.[key], rowB.libs.value?.[key], {
+      ...(rowA.libs.freshness === "stale" ? { a_stale: true } : {}),
+      ...(rowB.libs.freshness === "stale" ? { b_stale: true } : {}),
+    });
+  }
+
+  const config: Record<string, AppDiffEntry> = {};
+  const confA = rowA.config.value;
+  const confB = rowB.config.value;
+  diffFacts(
+    config,
+    "state",
+    { ...rowA.config, value: confA?.state },
+    { ...rowB.config, value: confB?.state },
+  );
+  diffFacts(
+    config,
+    "path",
+    { ...rowA.config, value: confA?.path },
+    { ...rowB.config, value: confB?.path },
+  );
+  const entriesA = confA?.state === "ok" ? confA.entries : {};
+  const entriesB = confB?.state === "ok" ? confB.entries : {};
+  for (const key of [...new Set([...Object.keys(entriesA), ...Object.keys(entriesB)])].sort()) {
+    diffPut(config, key, entriesA[key], entriesB[key], {
+      ...(rowA.config.freshness === "stale" ? { a_stale: true } : {}),
+      ...(rowB.config.freshness === "stale" ? { b_stale: true } : {}),
+    });
+  }
+
+  const binary: Record<string, AppDiffEntry> = {};
+  diffFacts(binary, "artifact_hash", rowA.artifact_hash, rowB.artifact_hash);
+  diffFacts(binary, "version", rowA.version, rowB.version);
+  for (const [key, pick] of [
+    ["build_commit", (x: AppBuildFact | undefined) => x?.commit],
+    ["build_machine", (x: AppBuildFact | undefined) => x?.machine],
+    ["build_toolchain", (x: AppBuildFact | undefined) => x?.toolchain],
+    ["build_flags", (x: AppBuildFact | undefined) => x?.flags],
+  ] as const) {
+    diffPut(binary, key, pick(rowA.build), pick(rowB.build));
+  }
+
+  const result: Record<string, AppDiffEntry> = {};
+  diffPut(result, "verdict", rowA.result?.verdict, rowB.result?.verdict);
+  diffPut(result, "artifact_hash", rowA.result?.artifact_hash, rowB.result?.artifact_hash);
+  diffPut(result, "last_good_build", rowA.last_good_build, rowB.last_good_build);
+
+  const groups = { system, libs, config, binary, result };
+  const equal = Object.values(groups).every((g) => Object.keys(g).length === 0);
+  return { app: matrix.app, a: aId, b: bId, generated_at: matrix.generated_at, equal, groups };
 }
 
 /**
@@ -821,6 +1202,24 @@ export function registerOpsApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void
   app.get("/api/ops/apps", async (req, reply) => {
     try {
       return opsApps(opsWsr(ctx, wsOf(req.query)), ctx);
+    } catch (e) {
+      return sendOpsErr(reply, e);
+    }
+  });
+  app.get("/api/ops/apps/:id/matrix", async (req, reply) => {
+    try {
+      const { id } = req.params as { id: string };
+      return await appMatrix(opsWsr(ctx, wsOf(req.query)), ctx, id);
+    } catch (e) {
+      return sendOpsErr(reply, e);
+    }
+  });
+  app.get("/api/ops/apps/:id/diff", async (req, reply) => {
+    try {
+      const { id } = req.params as { id: string };
+      const q = req.query as { ws?: string; a?: string; b?: string };
+      if (!q.a || !q.b) throw new ValidationError("diff needs query args a and b");
+      return await appDiff(opsWsr(ctx, q.ws), ctx, id, q.a, q.b);
     } catch (e) {
       return sendOpsErr(reply, e);
     }
