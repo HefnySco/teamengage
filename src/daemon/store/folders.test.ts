@@ -25,7 +25,12 @@ beforeAll(async () => {
   plans = join(root, ".teamengage");
   mkdirSync(join(plans, "items", "WS"), { recursive: true });
   mkdirSync(join(root, "packs", "teamengage"), { recursive: true });
-  const packText = readFileSync(resolvePackPath("teamengage"), "utf8");
+  // TE-0528: the shipped pack now declares its own folder_sets — drop them
+  // so this fixture's sets stay the only ones (a type may sit in one set)
+  const packText = readFileSync(resolvePackPath("teamengage"), "utf8").replace(
+    /^(?:#[^\n]*\n)*folder_sets:\n(?:[ \t]+[^\n]*\n|\n)*/m,
+    "",
+  );
   writeFileSync(
     join(root, "packs", "teamengage", "pack.yaml"),
     `${packText}\nfolder_sets:\n  - id: work\n    accepts: [task, idea]\n    fields:\n      color: {kind: color}\n      order: {kind: order}\n    show: [ui, docs]\n  - id: notes\n    accepts: [discussion]\n    show: [docs]\n`,

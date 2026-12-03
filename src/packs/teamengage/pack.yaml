@@ -529,6 +529,29 @@ observed:
   # tunes the effective bound; this is the declared default.
   holder_liveness: {max_age: "2h", local: true, note: "claim holder heartbeat — session last_seen (daemon memory)"}
 
+# Virtual folder sets (TE-0528 / F3): the trees a pack's node types file
+# under — organization only, never behavior. Tasks stay unfiled in this
+# slice; existing items stay at the root of their set and no item file
+# changes. The fields are descriptive data the folder carries.
+folder_sets:
+  - id: discussion_folders
+    accepts: [discussion]
+    fields:
+      topic: {kind: text}
+      color: {kind: color}
+    show: [ui]
+  - id: idea_folders
+    accepts: [idea]
+    fields:
+      theme: {kind: text}
+    show: [ui]
+  - id: plan_folders
+    accepts: [epic]
+    fields:
+      quarter: {kind: text}
+      area: {kind: text}
+    show: [ui, docs]
+
 # The glossary (TE-0367): the tool words the UI and `te` show, each with
 # one STE sentence. Pack data — no word list lives in daemon or web code;
 # GET /api/glossary serves the block of the loaded packs, the glossary

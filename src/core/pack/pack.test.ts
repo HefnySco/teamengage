@@ -847,6 +847,29 @@ describe("the teamengage pack matches the hard-coded tables", () => {
     for (const ty of delivery.to ?? []) expect(typeIds).toContain(ty);
   });
 
+  it("declares the three virtual folder sets — discussions, ideas and plans (TE-0528)", () => {
+    const sets = Object.fromEntries((pack.folder_sets ?? []).map((s) => [s.id, s]));
+    expect(Object.keys(sets).sort()).toEqual(["discussion_folders", "idea_folders", "plan_folders"]);
+    const discussion = sets["discussion_folders"]!;
+    expect(discussion.accepts).toEqual(["discussion"]);
+    expect(discussion.show).toEqual(["ui"]);
+    expect(Object.keys(discussion.fields ?? {}).sort()).toEqual(["color", "topic"]);
+    const idea = sets["idea_folders"]!;
+    expect(idea.accepts).toEqual(["idea"]);
+    expect(idea.show).toEqual(["ui"]);
+    expect(Object.keys(idea.fields ?? {})).toEqual(["theme"]);
+    const plan = sets["plan_folders"]!;
+    expect(plan.accepts).toEqual(["epic"]);
+    expect(plan.show).toEqual(["ui", "docs"]);
+    expect(Object.keys(plan.fields ?? {}).sort()).toEqual(["area", "quarter"]);
+    // every folder field stays descriptive — organization only, never behavior
+    for (const set of pack.folder_sets ?? []) {
+      for (const f of Object.values(set.fields ?? {})) {
+        expect(["text", "tag", "color", "icon", "order"]).toContain(f.kind);
+      }
+    }
+  });
+
   describe("the transition table behaves exactly as the machine does", () => {
     for (const [action, spec] of Object.entries(SPECS)) {
       const entries = pack.transitions.filter((t) => t.action === action);

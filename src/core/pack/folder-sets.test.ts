@@ -86,7 +86,7 @@ describe("folder sets in pack schema (TE-0526)", () => {
     expect(() => validateRegistry([a, validatePack(betaBad, "beta")])).toThrow(/one set only/);
   });
 
-  it("the shipped packs keep loading with no folder_sets key", () => {
-    expect(loadPack(resolvePackPath("teamengage")).folder_sets).toBeUndefined();
+  it("a shipped pack with no folder_sets key keeps loading (TE-0528 gave teamengage its sets)", () => {
+    expect(loadPack(resolvePackPath("ops")).folder_sets).toBeUndefined();
   });
 });
