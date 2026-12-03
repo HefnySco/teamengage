@@ -78,6 +78,7 @@ import {
   REVIEW_ACTION,
   REVIEW_RECORD,
   REVIEW_STATUS,
+  TOUCHES_FIELD,
   TOUCH_HOLD_MODE,
   UNBLOCK_DONE,
   UNBLOCK_EARLY,
@@ -95,9 +96,12 @@ import {
   MAX_AI_BOUNCES,
   availableActions,
   dueAutoTransition,
+  dueSpawn,
+  spawnSkipDates,
   type Action,
   type Actor,
 } from "../../core/state/machine.js";
+import { typeSpec } from "../../core/pack/load.js";
 import { mayTakeClaim } from "../../core/claims/takeover.js";
 import {
   actorOfSession,
@@ -714,7 +718,8 @@ export class WorkspaceOps {
     return { session, resume, resumable };
   }
 
-  private actorFor(session: Session | "human"): Actor {
+  private actorFor(session: Session | "human" | "daemon"): Actor {
+    if (session === "daemon") return this.daemonActor();
     if (session === "human") {
       return { kind: "human", session: "human", machine: this.wsr.store.machine };
     }
@@ -2904,6 +2909,7 @@ export class WorkspaceOps {
       ...(this.wsr.overlay?.findings() ?? []),
       ...this.checkFindings(),
       ...this.probeFindings(),
+      ...this.spawnTemplateFindings(),
     ];
   }
 
@@ -4701,8 +4707,11 @@ export class WorkspaceOps {
       simple?: string;
       domains?: string[];
       tier?: "light" | "standard" | "heavy";
+      /** TE-0460: pack-owned node fields — validated against the pack's
+       *  node_fields map in the store */
+      fields?: Record<string, unknown>;
     }>,
-    actor: Session | "human",
+    actor: Session | "human" | "daemon",
   ) {
     // Every non-idea item lands with at least one domain: explicit, else
     // inferred from title/touches/summary via the workspace vocabulary; a
@@ -4985,6 +4994,147 @@ export class WorkspaceOps {
       }
     }
     return done;
+  }
+
+  /**
+   * TE-0460: the spawn sweep. A node whose type declares `spawns` fires
+   * when its date-driven flag arms: one fresh item is created from the
+   * template object through the same validation and id assignment as
+   * propose — the actor is the daemon — and the Clock time lands in the
+   * memory field as the exactly-once witness. Missed cadences never catch
+   * up: the recurrence moves the effective date forward, so only the
+   * latest occurrence is live. A paused node (a `pauses` status) spawns
+   * nothing; its driving dates move forward in whole cadence periods
+   * while it sits, so resuming never back-fills the gap. A template
+   * declaring `maturity: ready` is approved at once; anything else lands
+   * as a draft for the human.
+   */
+  async autoSpawns(now = this.clock.now()): Promise<string[]> {
+    const iso = new Date(now).toISOString();
+    const spawned: string[] = [];
+    for (const it of [...this.index.items.values()]) {
+      const pack = this.index.packOf(it);
+      if (!pack) continue;
+      const spec = typeSpec(pack, it.meta.type)?.spawns;
+      if (!spec) continue;
+      if (pack.terminal.has(it.meta.status)) continue;
+      try {
+        const statusSpec = pack.statuses.find((st) => st.id === it.meta.status);
+        if (statusSpec?.flag === "pauses") {
+          // paused: never spawn — move the firing dates past the missed
+          // occurrences so a later resume re-arms only at a fresh cadence
+          const skip = spawnSkipDates(it.meta, { now: iso }, pack);
+          if (skip) {
+            await this.store.writeNodeFields(
+              it.meta.id,
+              skip,
+              this.daemonActor(),
+              "spawn skip — paused; missed cadences moved forward",
+            );
+          }
+          continue;
+        }
+        const due = dueSpawn(it.meta, { now: iso }, pack);
+        if (!due) continue;
+        const t = due.template;
+        if (typeof t.title !== "string" || !t.title.trim()) {
+          throw new ValidationError(`spawn template on ${it.meta.id} has no title`);
+        }
+        const maturity = t.maturity === undefined ? DRAFT_STATUS : String(t.maturity);
+        if (maturity !== DRAFT_STATUS && maturity !== READY_STATUS) {
+          throw new ValidationError(`spawn template on ${it.meta.id}: maturity must be draft|ready`);
+        }
+        // TE-0341: a recurring title collides with the still-open item of
+        // the previous cadence. Naming those in relates is the declared
+        // create-anyway path — the chain also documents the lineage.
+        const key = titleKey(t.title);
+        const prior = [...this.index.items.values()]
+          .filter(
+            (o) =>
+              o.meta.id !== it.meta.id &&
+              !pack.terminal.has(o.meta.status) &&
+              titleKey(o.meta.title) === key &&
+              o.meta.relates.some((r) => r === it.meta.id || r.endsWith(`:${it.meta.id}`)),
+          )
+          .map((o) => o.meta.id);
+        const list = (k: string) =>
+          Array.isArray(t[k]) ? (t[k] as unknown[]).map(String) : undefined;
+        const draft = {
+          type: typeof t.type === "string" ? t.type : undefined,
+          title: t.title,
+          project: typeof t.project === "string" ? t.project : undefined,
+          summary: typeof t.summary === "string" ? t.summary : undefined,
+          simple: typeof t.simple === "string" ? t.simple : undefined,
+          domains: list("domains"),
+          acceptance: list("acceptance"),
+          touches: list(TOUCHES_FIELD),
+          targets: list("targets"),
+          relates: [it.meta.id, ...prior],
+          tier: typeof t.tier === "string" ? (t.tier as "light" | "standard" | "heavy") : undefined,
+        };
+        const res = await this.propose([draft], "daemon");
+        const newId = res.ids[0];
+        // the witness write — one occurrence spawns exactly one item
+        await this.store.writeNodeFields(
+          it.meta.id,
+          { [due.memoryField]: iso },
+          this.daemonActor(),
+          `spawned ${newId}`,
+        );
+        if (maturity === READY_STATUS) {
+          const created = this.item(newId);
+          await this.store.perform(newId, created.meta.version, this.daemonActor(), { type: "approve_plan" });
+        }
+        spawned.push(newId);
+      } catch {
+        // one failing schedule must not stall the sweep — a malformed
+        // template surfaces as a finding instead (spawnTemplateFindings)
+      }
+    }
+    return spawned;
+  }
+
+  /**
+   * TE-0460: static template checks for every spawn node — a malformed
+   * template is a te validate finding, never a silent skip. The runtime
+   * validation stays propose's own; these cover the shape faults propose
+   * would refuse so the human sees them before the cadence fires.
+   */
+  spawnTemplateFindings(): Finding[] {
+    const out: Finding[] = [];
+    for (const it of this.index.items.values()) {
+      const pack = this.index.packOf(it);
+      if (!pack) continue;
+      const spec = typeSpec(pack, it.meta.type)?.spawns;
+      if (!spec) continue;
+      if (pack.terminal.has(it.meta.status)) continue;
+      const rec = it.meta as unknown as Record<string, unknown>;
+      const t = rec[spec.template];
+      const say = (message: string) =>
+        out.push({ severity: "error", kind: "type_field", item: it.meta.id, path: it.path, message });
+      if (typeof t !== "object" || t === null || Array.isArray(t)) {
+        say(`${it.meta.id}: the spawn template is missing or not an object`);
+        continue;
+      }
+      const tpl = t as Record<string, unknown>;
+      if (typeof tpl.title !== "string" || !tpl.title.trim()) {
+        say(`${it.meta.id}: the spawn template has no title — the cadence cannot create an item`);
+      }
+      if (tpl.type !== undefined) {
+        const tt = String(tpl.type);
+        if (!typeSpec(pack, tt)) say(`${it.meta.id}: the spawn template type '${tt}' is not a declared type`);
+        else if (typeSpec(pack, tt)?.spawns) say(`${it.meta.id}: the spawn template type '${tt}' itself spawns — a schedule must never spawn schedules`);
+      }
+      if (tpl.maturity !== undefined && ![DRAFT_STATUS, READY_STATUS].includes(String(tpl.maturity))) {
+        say(`${it.meta.id}: the spawn template maturity must be draft|ready`);
+      }
+      for (const k of ["domains", "acceptance", TOUCHES_FIELD, "targets"]) {
+        if (tpl[k] !== undefined && !Array.isArray(tpl[k])) {
+          say(`${it.meta.id}: the spawn template '${k}' must be a list`);
+        }
+      }
+    }
+    return out;
   }
 
   /**

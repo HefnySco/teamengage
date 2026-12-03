@@ -540,8 +540,18 @@ export function validatePack(raw: unknown, path: string): Pack {
     } else {
       fail(path, `field '${fname}' is ${spec.kind} — drives belongs on a date field or an array of dated objects`);
     }
-    if (d.recur !== undefined && /^0+(?:\.0+)?(?:ms|s|m|h|d)$/.test(d.recur)) {
+    if (typeof d.recur === "string" && /^0+(?:\.0+)?(?:ms|s|m|h|d)$/.test(d.recur)) {
       fail(path, `field '${fname}' drives.recur must be a positive period`);
+    }
+    // TE-0460: the {field} form reads the period off the node — the named
+    // field must exist and hold a string (the duration text)
+    if (typeof d.recur === "object" && d.recur !== undefined) {
+      const rf = pack.fields[d.recur.field];
+      if (!rf) {
+        fail(path, `field '${fname}' drives.recur names field '${d.recur.field}' — not in the pack fields map`);
+      } else if (rf.kind !== "string") {
+        fail(path, `field '${fname}' drives.recur field '${d.recur.field}' is ${rf.kind} — a duration text field must be a string`);
+      }
     }
     for (const flag of Object.keys(d.flags)) {
       if ((CONDITIONS as readonly string[]).includes(flag) || pack.conditions?.[flag] !== undefined) {
@@ -696,6 +706,33 @@ export function validatePack(raw: unknown, path: string): Pack {
           fail(path, `type '${ty.id}' requires '${fn}' — outside its declared field set`);
         }
       }
+    }
+    // TE-0460: `spawns` names the flag that fires the spawn, the object
+    // field holding the item template and the date field the daemon writes
+    // as the exactly-once witness. All three must exist: the flag in some
+    // date field's drives, the two fields in the pack map (and inside the
+    // type's own set when it declares one) — template an object, memory a
+    // date. A type that spawns but can never carry the firing date field
+    // is refused too.
+    if (ty.spawns !== undefined) {
+      const sp = ty.spawns;
+      if (!dateFlags.has(sp.on)) {
+        fail(path, `type '${ty.id}' spawns on '${sp.on}' — no date field drives that flag`);
+      }
+      const inSet = (fn: string) => ty.fields === undefined || ty.fields.includes(fn);
+      const tf = pack.fields[sp.template];
+      if (!tf) fail(path, `type '${ty.id}' spawns template field '${sp.template}' is not in the pack fields map`);
+      else if (tf.kind !== "object") fail(path, `type '${ty.id}' spawns template field '${sp.template}' is ${tf.kind} — must be an object`);
+      else if (!inSet(sp.template)) fail(path, `type '${ty.id}' spawns template field '${sp.template}' is outside its declared field set`);
+      const mf = pack.fields[sp.memory];
+      if (!mf) fail(path, `type '${ty.id}' spawns memory field '${sp.memory}' is not in the pack fields map`);
+      else if (mf.kind !== "date") fail(path, `type '${ty.id}' spawns memory field '${sp.memory}' is ${mf.kind} — must be a date`);
+      else if (!inSet(sp.memory)) fail(path, `type '${ty.id}' spawns memory field '${sp.memory}' is outside its declared field set`);
+      if (sp.template === sp.memory) fail(path, `type '${ty.id}' spawns template and memory name the same field '${sp.template}'`);
+      const firing = Object.entries(pack.fields).some(
+        ([fn, f]) => f.drives && sp.on in f.drives.flags && inSet(fn),
+      );
+      if (!firing) fail(path, `type '${ty.id}' spawns on '${sp.on}' but its field set carries no date field driving it`);
     }
     // TE-0327 / K-b: `keys` names the fields whose values identify the
     // node — pack field names, inside the type's own set when it has one

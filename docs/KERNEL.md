@@ -80,9 +80,31 @@ The guarded folders — code that must stay generic:
   next date moves forward by after expiry, and on an
   `array items: object` field `member` names each entry's date. The
   index derives the flags off the Clock at read time — nothing is
-  stored — and a flag name is a legal `when` clause. An armed attention
-  flag also lands in the human inbox as `{id, flag, field, date}`; the
-  item's status does not change.
+  stored — and a flag name is a legal `when` clause. `recur` is either
+  a fixed duration or `{field: <name>}` (TE-0460) naming a string field
+  whose per-node value is the duration — the cadence then lives on the
+  node, so one type serves a nightly and a weekly schedule alike. An
+  armed attention flag also lands in the human inbox as
+  `{id, flag, field, date}`; the item's status does not change.
+- **`spawns`** (TE-0460) — a type-level declaration
+  `{on, template, memory}`: when the date-driven flag `on` arms on a
+  node of the type, the daemon sweep creates one fresh item from the
+  object stored in the `template` field — through the same validation
+  and id assignment as propose, with the daemon as actor — and writes
+  the Clock time into the `memory` field. The memory write is the
+  exactly-once witness: a later sweep compares the armed occurrence's
+  trigger time against it and stands down. Under `recur` only the
+  latest occurrence is live, so a clock jump over several cadences
+  spawns exactly one item — missed cadences never catch up. A node in a
+  `pauses` status spawns nothing; the sweep moves its driving dates
+  forward in whole cadence periods while it sits, so resuming never
+  back-fills the gap. A template declaring `maturity: ready` is
+  approved at once; anything else lands as a draft. A malformed
+  template surfaces as a `te validate` finding and spawns nothing. The
+  spawned item references its schedule node through `relates`; a
+  still-open item of the previous cadence joins the relates list, which
+  is the declared create-anyway path of the duplicate-title check.
+
 - **`records`** — the append-only record streams a node carries, each
   with its `storage` (`section` under a `## ` heading, or `file` at a
   templated path), the `fields` the read path lifts into

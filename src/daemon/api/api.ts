@@ -1549,6 +1549,13 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
           simple: d.simple === undefined ? undefined : String(d.simple),
           domains: list("domains"),
           tier: d.tier as "light" | "standard" | "heavy" | undefined,
+          // TE-0460: pack-owned node fields (a schedule's next_fire,
+          // cadence, template) — the store validates keys against the
+          // pack's node_fields map
+          fields:
+            d.fields && typeof d.fields === "object" && !Array.isArray(d.fields)
+              ? (d.fields as Record<string, unknown>)
+              : undefined,
         };
       });
       return await opsFor(ctx, wsOf(req.query)).propose(items, "human");

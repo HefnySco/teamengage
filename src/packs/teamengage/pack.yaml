@@ -141,6 +141,19 @@ types:
     fields: [id, title, status, state, applies, version, domains, created, updated]
     required: [id, title, state, applies]
     note: "a general rule for every agent — an agent proposes it, only the human activates it"
+  # TE-0460: a recurring-work node — never claimed. The daemon sweep spawns
+  # one fresh item from `template` each time `fire` arms and writes the
+  # spawn time into `last_spawn_at` (the exactly-once witness). Hold pauses
+  # it; missed cadences while paused never back-fill.
+  - id: schedule
+    display: {kind: task, color: info}
+    claimable: false
+    statuses: [ready, hold, done, dropped]
+    initial: ready
+    spawns: {on: fire, template: template, memory: last_spawn_at}
+    fields: [id, type, title, status, project, domains, relates, priority, version, created, updated, archived, archived_at, next_fire, cadence, template, last_spawn_at]
+    required: [id, type, title, status, version, created, next_fire, cadence, template]
+    note: "a recurring-work node — the daemon spawns a fresh item each cadence; hold pauses it"
 
 # SE-0073 relations (TE-0271 / B4) — the declared links between nodes.
 # `field` names the ItemMeta field storing the ref (scalar or list);
@@ -326,14 +339,14 @@ transitions:
   - {action: merge_conflict,    from: [in_review], to: in_progress, by: human_or_daemon}
   - {action: flag_drop,         from: non_terminal,           by: agent}
   - {action: unflag_drop,       from: any,                    by: human, when: [drop_flagged]}
-  - {action: drop,              from: non_terminal, to: dropped, by: human, types: [epic, task, bug, wish, spike, review, idea, feature, discussion, resource], ui:
+  - {action: drop,              from: non_terminal, to: dropped, by: human, types: [epic, task, bug, wish, spike, review, idea, feature, discussion, resource, schedule], ui:
       {label: "drop — abandon it with a reason", icon: x, group: danger, variant: outline-danger, prompt: "drop reason"}}
-  - {action: complete,          from: {not: [done]}, to: done, by: human, types: [epic, task, bug, wish, spike, review, idea, feature, discussion, resource], ui:
+  - {action: complete,          from: {not: [done]}, to: done, by: human, types: [epic, task, bug, wish, spike, review, idea, feature, discussion, resource, schedule], ui:
       [{types: {not: [discussion]}, label: "mark done — complete it now, optional note", icon: checksquare, group: life, variant: outline-success, prompt: {title: "mark done", label: "note (optional)", field: "note"}},
        {types: [discussion], label: "mark done — the discussion is settled, optional note", icon: checksquare, group: life, variant: outline-success, prompt: {title: "mark done", label: "note (optional)", field: "note"}}]}
   # a ui hint's `statuses`/`claimed` scope is display only — the call's rules
   # stay in from/by/when (holding a review parks it, no button draws it)
-  - {action: hold,              from: [draft, ready, in_review], to: hold, by: human, types: [epic, task, bug, wish, spike, review, feature, resource], ui:
+  - {action: hold,              from: [draft, ready, in_review], to: hold, by: human, types: [epic, task, bug, wish, spike, review, feature, resource, schedule], ui:
       {types: {not: [discussion]}, statuses: [draft, ready], label: "hold — park it with an optional reason", icon: pause, group: triage, variant: outline-secondary, prompt: "hold reason (optional)"}}
   # TE-0458: a delayed hold releases itself once ready_at passes. A plain
   # human hold carries no ready_at, so its due flag never arms.
@@ -458,6 +471,16 @@ node_fields:
   # TE-0458: a one-shot delay. The field stays stored after the daemon
   # fires, so a later plain re-hold with a past date is due at once.
   ready_at: {kind: date, optional: true, drives: {flags: {due: "0d"}}}
+  # TE-0460: the schedule node's own words. `next_fire` is the seed date —
+  # its drives arm `fire` at the date and `recur` reads the cadence off the
+  # node itself (`cadence` holds the duration text, e.g. 24h or 7d), so one
+  # type serves nightly and weekly schedules alike. `template` is the item
+  # the daemon spawns; `last_spawn_at` is the exactly-once witness — the
+  # daemon writes the Clock time of each spawn there.
+  next_fire:     {kind: date, optional: true, drives: {flags: {fire: "0d"}, recur: {field: cadence}}}
+  cadence:       {kind: string, optional: true}
+  template:      {kind: object, optional: true}
+  last_spawn_at: {kind: date, optional: true}
 
 # SE-0073 record streams — the append-only facts a node carries. The
 # event log is one stream per machine merged by its timestamp; the rest
@@ -529,6 +552,7 @@ glossary:
   - {word: discussion,   text: "A discussion is a saved chat kept as a source for later planning.", see_also: idea}
   - {word: resource,     text: "A resource is shared capacity — using it in work consumes a slot.", see_also: claim}
   - {word: rule,         text: "A rule is a general instruction for agents — the IDE global rule files are generated from the active ones."}
+  - {word: schedule,     text: "A schedule spawns a fresh item each time its cadence fires — hold pauses it.", see_also: hold}
   # model tiers
   - {word: tier,         text: "A tier is the minimum agent level an item needs — light, standard or heavy.", see_also: light}
   - {word: light,        text: "The light tier is the lowest agent level — for simple work.", see_also: tier}

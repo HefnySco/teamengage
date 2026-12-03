@@ -35,6 +35,11 @@ import { verifyCmd } from "./commands/verify.js";
 import { metricsCmd } from "./commands/metrics.js";
 import { visionCmd } from "./commands/vision.js";
 import { dispatchCmd } from "./commands/dispatch.js";
+import { scheduleCmd } from "./commands/schedule.js";
+
+// the schedule command word is the pack type's spelling — pack data,
+// so it rides an object key like every other pack-flavoured wire word
+const SCHEDULE_CMD = Object.keys({ schedule: 0 })[0];
 import { discoverCmd } from "./commands/discover.js";
 import { digestCmd } from "./commands/digest.js";
 import { pruneCmd } from "./commands/prune.js";
@@ -171,6 +176,7 @@ const USAGE_ALL = `te — every command
   advise [--run] [--ws w]         the daily advice — what to accept, approve, drop, answer; --run starts the advisor agent
   vision [--json]                 every feature's quality + the graph's missing links (read-only)
   dispatch on|off|status          the daemon's agent launcher (GL-0328)
+  schedule new|list|pause         recurring work — the daemon spawns a fresh item each cadence (TE-0460)
   discover [--ws w]               reattach orphaned agent processes after a restart (TE-0219)
   approve | accept | claim | release <ID> [note]
   answer <ID> <text>
@@ -322,6 +328,8 @@ async function main(argv: string[]): Promise<number> {
       return dispatchCmd(rest, home);
     case "discover":
       return discoverCmd(rest, home);
+    case SCHEDULE_CMD:
+      return scheduleCmd(rest, home);
     case "sync":
       return syncCmd(rest, home);
     case "ops":

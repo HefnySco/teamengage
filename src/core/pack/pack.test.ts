@@ -672,9 +672,15 @@ describe("the teamengage pack matches the hard-coded tables", () => {
     const rule = typeSpec(pack, "rule");
     expect(rule?.statuses, "rule statuses").toEqual(["draft"]);
     expect(rule?.initial, "rule initial").toBe("draft");
+    // TE-0460: a schedule is a configuration node, not work — it starts
+    // ready (no approval step) and holds only the statuses its lifecycle
+    // uses: ready, hold for a paused schedule, done/dropped when retired
+    const schedule = typeSpec(pack, "schedule");
+    expect(schedule?.statuses, "schedule statuses").toEqual(["ready", "hold", "done", "dropped"]);
+    expect(schedule?.initial, "schedule initial").toBe("ready");
     // a type without a declaration holds the full lifecycle and keeps the field default
     for (const t of pack.types) {
-      if (t.id === "idea" || t.id === "discussion" || t.id === "rule") continue;
+      if (t.id === "idea" || t.id === "discussion" || t.id === "rule" || t.id === "schedule") continue;
       expect(t.statuses, `${t.id} declares no lifecycle`).toBeUndefined();
       expect(t.initial).toBeUndefined();
     }

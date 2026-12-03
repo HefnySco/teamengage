@@ -31,8 +31,9 @@ import {
 } from "../pack/index.js";
 import type { Condition, Gate, Pack, PackRelation, PackTransition } from "../pack/index.js";
 import type { IndexedItem, InheritedProjection } from "../index/index.js";
-import { dateFlags, dateFlagNames } from "../clock/dates.js";
+import { dateFlags, dateFlagNames, dateFlagTriggers, drivingDateFields } from "../clock/dates.js";
 import { relationRefs } from "../model/refs.js";
+import { parseDuration } from "../model/workspace.js";
 import { mayTakeClaim } from "../claims/takeover.js";
 import type { Actor } from "../model/actor.js";
 
@@ -2087,4 +2088,100 @@ export function dueAutoTransition(
     }
   }
   return undefined;
+}
+
+/**
+ * TE-0460 — spawn recurrence. A type may declare
+ * `spawns: {on, template, memory}`: when the date-driven flag `on` arms
+ * on a node of the type, the daemon sweep creates one fresh item from the
+ * object stored in the `template` field, then writes the Clock time into
+ * the `memory` field. The memory write is the exactly-once witness: a
+ * later sweep compares the armed occurrence's trigger time against it and
+ * stands down. Under `recur` the trigger of the latest occurrence alone
+ * is live, so a clock jump over several cadences yields one spawn — never
+ * one per missed period. Pure, like dueAutoTransition: the daemon owns
+ * the writes.
+ */
+export interface DueSpawn {
+  /** the flag that armed */
+  on: string;
+  /** the node field holding the item template object */
+  templateField: string;
+  /** the node field the witness write lands in */
+  memoryField: string;
+  /** the template object the item is created from — not validated here */
+  template: Record<string, unknown>;
+  /** epoch ms of the armed occurrence — the witness compares against it */
+  triggerMs: number;
+}
+
+export function dueSpawn(
+  meta: ItemMeta,
+  ctx: TransitionCtx,
+  pack: Pack = PACK,
+): DueSpawn | undefined {
+  const spec = typeSpec(pack, meta.type)?.spawns;
+  if (!spec) return undefined;
+  const nowMs = Date.parse(ctx.now);
+  if (!Number.isFinite(nowMs)) return undefined;
+  const rec = meta as unknown as Record<string, unknown>;
+  const triggers = dateFlagTriggers(pack, rec, nowMs, spec.on);
+  if (!triggers.length) return undefined;
+  const triggerMs = triggers[triggers.length - 1];
+  const memMs = Date.parse(String(rec[spec.memory] ?? ""));
+  if (Number.isFinite(memMs) && memMs >= triggerMs) return undefined; // the witness: this occurrence already spawned
+  const template = rec[spec.template];
+  if (typeof template !== "object" || template === null || Array.isArray(template)) return undefined;
+  return {
+    on: spec.on,
+    templateField: spec.template,
+    memoryField: spec.memory,
+    template: template as Record<string, unknown>,
+    triggerMs,
+  };
+}
+
+/**
+ * The stored date fields a paused spawn node must move forward to stand
+ * down for the occurrences it sat out — whole recur periods, so the
+ * cadence phase is preserved. The daemon writes the result; the node
+ * then re-arms only at the next fresh occurrence (no back-fill).
+ */
+export function spawnSkipDates(
+  meta: ItemMeta,
+  ctx: TransitionCtx,
+  pack: Pack = PACK,
+): Record<string, string> | undefined {
+  const spec = typeSpec(pack, meta.type)?.spawns;
+  if (!spec) return undefined;
+  const nowMs = Date.parse(ctx.now);
+  if (!Number.isFinite(nowMs)) return undefined;
+  const rec = meta as unknown as Record<string, unknown>;
+  const triggers = dateFlagTriggers(pack, rec, nowMs, spec.on);
+  if (!triggers.length) return undefined; // nothing armed — nothing to skip
+  const out: Record<string, string> = {};
+  for (const fname of drivingDateFields(pack, spec.on)) {
+    const t = Date.parse(String(rec[fname] ?? ""));
+    if (!Number.isFinite(t)) continue;
+    const specF = pack.fields[fname];
+    const recur = specF?.drives?.recur;
+    let periodMs: number | undefined;
+    if (typeof recur === "string") {
+      periodMs = parseDuration(recur);
+    } else if (typeof recur === "object" && recur !== undefined) {
+      const v = rec[recur.field];
+      if (typeof v === "string") {
+        try {
+          periodMs = parseDuration(v.trim());
+        } catch { /* a bad cadence means no recurrence — leave the date */ }
+      }
+    }
+    if (!periodMs || periodMs <= 0) continue;
+    // the first occurrence strictly ahead of now — the flag stands down
+    // for everything missed while paused
+    const k = Math.floor((nowMs - t) / periodMs) + 1;
+    const next = t + Math.max(1, k) * periodMs;
+    if (next > t) out[fname] = new Date(next).toISOString();
+  }
+  return Object.keys(out).length ? out : undefined;
 }
