@@ -39,6 +39,7 @@ by reading, never rebuilt.
 | personal | `private` on the passport | G2 | read access (as the lawyer row) |
 | personal | `observed` `mileage`/`warranty_state` `history` | G3 | observed series — a bounded sighting series on the node-level `observed:` declaration (SC-17, landed TE-0399) |
 | personal | `check` / `review_question` on guideline | K-f | inherited checks (as the apps row — landed TE-0396) |
+| lawyer/pmo/personal/apps | `folder_sets` virtual trees | — | pack-declared folder sets — descriptive fields only, one type in one set, `show` surfaces (`ui`/`docs`); landed TE-0526 |
 
 What the fit packs prove lands with no gap: the guideline lifecycle
 (`statuses`/`initial` on the type, human-gated `activate`/`supersede`
@@ -57,7 +58,9 @@ the draft's `sections` map; a name a kernel section or a record
 stream's section owns is refused), the agent action labels
 (pmo's `ui.actions` — landed TE-0421 — a transition action id keeps its
 wire name while the agent surface prints the pack's display label; a
-label naming no declared action is refused), and localized display
+label naming no declared action is refused), folder sets (TE-0526 — every fit pack declares virtual trees;
+folder fields stay descriptive and a type appears in one set only),
+and localized display
 strings (pmo's `meta.title`, status/type labels, transition `ui.label`
 and field `label` — landed TE-0506 — each accepts a plain string or a
 strict `{en, ar}` map; malformed maps fail the pack loader).

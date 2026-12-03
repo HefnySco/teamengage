@@ -138,3 +138,14 @@ node_fields:
 observed:
   mileage:        {max_age: 30d, local: true, history: {keep: 12}}
   warranty_state: {max_age: 90d, local: true, history: {keep_for: 365d}}
+# Landed TE-0526: household assets and trips file in separate virtual trees.
+folder_sets:
+  - id: assets
+    accepts: [asset, place]
+    show: [ui]
+  - id: trips
+    accepts: [trip]
+    fields:
+      icon: {kind: icon}
+      order: {kind: order}
+    show: [ui, docs]

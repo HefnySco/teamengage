@@ -15,6 +15,7 @@ import { KERNEL_PHASES, parseToType, phaseOf, taskFolderOf, typeFieldSpec, typeS
 import { teHome } from "../config/config.js";
 import { agentsMdStatus, agentsMdText } from "../files/template.js";
 import { validationRuleFindings } from "./rules.js";
+import { acceptingFolderSet, folderCycle, folderNameKey, folderSetKey } from "../index/folders.js";
 
 /** Plan-graph health check (DESIGN CR-0009). Feeds the human inbox + `te validate`. */
 
@@ -98,7 +99,11 @@ export type FindingKind =
   | "missing_source"
   | "duplicate_tag"
   | "unknown_tag"
-  | "agents_md";
+  | "agents_md"
+  // virtual folders (TE-0526): report-only filing/tree findings — never a load refusal
+  | "bad_filing"
+  | "missing_folder"
+  | "folder_tree";
 
 export interface Finding {
   severity: Severity;
@@ -579,6 +584,58 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
     f({ severity: "error", kind: "duplicate_id", item: id, message: `duplicate item id ${id}` });
   }
 
+  // TE-0526: folder trees and filings are organization only. Bad data is a
+  // finding, never a load failure.
+  const folderNodes = new Map([...index.folders.entries()].map(([id, f]) => [id, f.node]));
+  const seenFolderCycles = new Set<string>();
+  for (const folder of folderNodes.values()) {
+    if (folder.parent !== undefined) {
+      const parent = folderNodes.get(folder.parent);
+      if (!parent) {
+        f({
+          severity: "error",
+          kind: "folder_tree",
+          path: index.folders.get(folder.id)?.path,
+          message: `folder ${folder.id} names missing parent folder ${folder.parent}`,
+        });
+      } else if (parent.pack !== folder.pack || parent.set !== folder.set) {
+        f({
+          severity: "error",
+          kind: "folder_tree",
+          path: index.folders.get(folder.id)?.path,
+          message: `folder ${folder.id} parents across folder sets`,
+        });
+      }
+    }
+    if (folderCycle(folderNodes, folder.id, folder.parent)) {
+      const key = [folder.id, folder.parent ?? "root"].join(">");
+      if (!seenFolderCycles.has(key)) {
+        seenFolderCycles.add(key);
+        f({
+          severity: "error",
+          kind: "folder_tree",
+          path: index.folders.get(folder.id)?.path,
+          message: `folder ${folder.id} sits in a parent cycle`,
+        });
+      }
+    }
+  }
+  const siblingNames = new Map<string, string>();
+  for (const folder of folderNodes.values()) {
+    const key = `${folder.pack}:${folder.set}:${folder.parent ?? "root"}:${folderNameKey(folder.name)}`;
+    const prior = siblingNames.get(key);
+    if (prior !== undefined) {
+      f({
+        severity: "error",
+        kind: "folder_tree",
+        path: index.folders.get(folder.id)?.path,
+        message: `folders ${prior} and ${folder.id} share the sibling name '${folder.name}'`,
+      });
+    } else {
+      siblingNames.set(key, folder.id);
+    }
+  }
+
   for (const cycle of index.cycles) {
     f({
       severity: "error",
@@ -590,6 +647,39 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
 
   for (const it of index.items.values()) {
     const id = it.meta.id;
+    if (it.filing && it.filing.set !== "none") {
+      const packs = index.loadedPacks();
+      const nodePack = it.pack ?? index.pack ?? packs[0]?.name ?? "teamengage";
+      const accepting = acceptingFolderSet(packs, nodePack, it.meta.type);
+      if (!accepting || accepting.key !== it.filing.set) {
+        f({
+          severity: "error",
+          kind: "bad_filing",
+          item: id,
+          path: it.path,
+          message: `${id} is filed in '${it.filing.set}', which does not accept type '${it.meta.type}'`,
+        });
+      } else if (it.filing.folder !== undefined) {
+        const folder = folderNodes.get(it.filing.folder);
+        if (!folder) {
+          f({
+            severity: "error",
+            kind: "missing_folder",
+            item: id,
+            path: it.path,
+            message: `${id} is filed in missing folder ${it.filing.folder}`,
+          });
+        } else if (folderSetKey(folder.pack, folder.set) !== it.filing.set) {
+          f({
+            severity: "error",
+            kind: "bad_filing",
+            item: id,
+            path: it.path,
+            message: `${id} is filed in folder ${folder.id} from another set`,
+          });
+        }
+      }
+    }
     for (const ref of [
       ...it.meta.depends_on,
       ...(it.meta.parent ? [it.meta.parent] : []),

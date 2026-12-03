@@ -1029,6 +1029,41 @@ const ImportSpec = z
   })
   .strict();
 
+
+/**
+ * A folder field (TE-0526): descriptive data only. `text` and `icon` are
+ * strings, `tag` a string list, `color` a color string and `order` a number.
+ * The kind stays a plain string here so validatePack can refuse a stateful
+ * kind with a clear folder-set error instead of a bare enum parse error.
+ */
+const FolderFieldSpec = z
+  .object({
+    kind: z.string().min(1),
+    /** the UI text a folder surface prints for this field */
+    label: LocalizedText.optional(),
+    note: z.string().optional(),
+  })
+  .strict();
+
+/**
+ * One pack-declared folder tree (TE-0526). `accepts` names the node types
+ * the set files — bare type ids in this pack or `pack:type`; `show` names
+ * the surfaces the tree appears on (`ui`, `docs`; empty means queries
+ * only). Folders are organization only: no date, observed, relation or
+ * required-for-state field may ride them.
+ */
+const FolderSetSpec = z
+  .object({
+    id: z.string().min(1),
+    accepts: z.array(z.string().min(1)).min(1),
+    fields: z.record(FolderFieldSpec).optional(),
+    show: z.array(z.enum(["ui", "docs"])).optional(),
+    note: z.string().optional(),
+  })
+  .strict();
+export type FolderSetSpec = z.infer<typeof FolderSetSpec>;
+export type FolderFieldSpec = z.infer<typeof FolderFieldSpec>;
+
 export const PackSpec = z.object({
   name: z.string().min(1),
   version: z.string().min(1),
@@ -1071,6 +1106,8 @@ export const PackSpec = z.object({
   /** unknown frontmatter keys are preserved — never rejected, never lost */
   fields_passthrough: z.boolean().optional(),
   records: z.array(RecordSpec).optional(),
+  /** folder trees the pack declares (TE-0526) — organization only, never behavior */
+  folder_sets: z.array(FolderSetSpec).optional(),
   /** observed values the pack declares, with their max_age (TE-0311 / K3) */
   observed: z.record(ObservedSpec).optional(),
   /** the tool words the UI shows, each explained in one sentence (TE-0367) */

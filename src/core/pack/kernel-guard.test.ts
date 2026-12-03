@@ -221,3 +221,35 @@ import "../../packs/teamengage/side.js";
     expect(hits).toEqual([]);
   });
 });
+
+
+/**
+ * TE-0526: folder data is organization only. Index, validation and the
+ * store's tree operations may read it; dispatch, selectors, guidelines,
+ * roll-ups and gates may not. The property scan is deliberately narrow —
+ * folder words in prose or filenames are fine, live folder state access is not.
+ */
+const FOLDER_READ_ALLOW = new Set([
+  "src/core/index/index.ts",
+  "src/core/index/folders.ts",
+  "src/core/validate/validate.ts",
+  "src/daemon/store/store.ts",
+]);
+
+describe("kernel guard (TE-0526): behavior surfaces never read folder state", () => {
+  it("detects a planted folder-state read", () => {
+    expect(/\.filing\b|\.folders\b/.test("item.filing?.folder")).toBe(true);
+    expect(/\.filing\b|\.folders\b/.test("item.ready")).toBe(false);
+  });
+
+  it("finds no folder-state read outside the folder implementation files", () => {
+    const hits: string[] = [];
+    for (const file of sources()) {
+      const rel = relName(file);
+      if (FOLDER_READ_ALLOW.has(rel)) continue;
+      const text = stripComments(readFileSync(file, "utf8"));
+      if (/\.filing\b|\.folders\b/.test(text)) hits.push(`${rel} reads folder state`);
+    }
+    expect(hits).toEqual([]);
+  });
+});

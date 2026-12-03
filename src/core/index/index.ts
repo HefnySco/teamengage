@@ -50,6 +50,8 @@ import { parseItemRef, compareIds } from "../address/refs.js";
 import type { Claim } from "../model/claim.js";
 import { SYSTEM_CLOCK, type Clock } from "../clock/clock.js";
 import { attentionFlags as deriveAttentionFlags, dateFlags, type DateAttention } from "../clock/dates.js";
+import { latestFolderMove, type FolderMove } from "../files/records.js";
+import { FolderNode } from "./folders.js";
 
 /**
  * The pack's declared edges and lifecycle states, resolved once at module
@@ -458,8 +460,16 @@ export interface IndexedItem {
   /** document nodes only: the body text before the first `## ` heading —
    *  kept so a document loses nothing a reader sees */
   preamble?: string;
+  /** derived (TE-0526): latest append-only folder move — organization only */
+  filing?: FolderMove;
   /** set when the file can't be parsed — index keeps it, validator reports it */
   invalid?: string;
+}
+
+/** A folder node plus the file it was read from (TE-0526). */
+export interface IndexedFolder {
+  node: FolderNode;
+  path: string;
 }
 
 export interface QueryFilter {
@@ -496,6 +506,8 @@ export class Index {
   cycles: string[][] = [];
   /** files that failed to parse: path → message */
   invalidFiles = new Map<string, string>();
+  /** virtual folder nodes by stable folder id (TE-0526) */
+  folders = new Map<string, IndexedFolder>();
 
   /** see workspace.yaml review_unblocks; set by the store from the config */
   reviewUnblocks = true;
@@ -607,6 +619,20 @@ export class Index {
         try {
           const doc = parseMarkdown(await readFile(file, "utf8"), DecisionMeta, file);
           idx.decisions.set(doc.meta.id, { ...doc, path: file });
+        } catch (e) {
+          idx.invalidFiles.set(file, (e as Error).message);
+        }
+      }
+    }
+    // TE-0526: virtual folders — one YAML node per file. A malformed node
+    // is an invalidFiles finding, never a load refusal.
+    const foldersDir = join(plansDir, "folders");
+    if (existsSync(foldersDir)) {
+      for await (const file of walk(foldersDir, ".yaml")) {
+        try {
+          const raw = YAML.parse(await readFile(file, "utf8"));
+          const node = FolderNode.parse(raw);
+          idx.folders.set(node.id, { node, path: file });
         } catch (e) {
           idx.invalidFiles.set(file, (e as Error).message);
         }
@@ -809,6 +835,34 @@ export class Index {
     }
   }
 
+  /** Incremental update of one folder node file (TE-0526). */
+  async upsertFolderFile(path: string): Promise<void> {
+    const abs = isAbsolute(path) ? path : join(this.plansDir, path);
+    this.invalidFiles.delete(abs);
+    const rel = relative(this.plansDir, abs);
+    for (const [id, f] of [...this.folders.entries()]) {
+      if (f.path === abs || f.path === rel) this.folders.delete(id);
+    }
+    try {
+      const node = FolderNode.parse(YAML.parse(await readFile(abs, "utf8")));
+      this.folders.set(node.id, { node, path: abs });
+    } catch (e) {
+      this.invalidFiles.set(abs, (e as Error).message);
+    }
+    this.derive();
+  }
+
+  /** Remove one folder node file from the index (TE-0526). */
+  removeFolderFile(path: string): void {
+    const abs = isAbsolute(path) ? path : join(this.plansDir, path);
+    const rel = relative(this.plansDir, abs);
+    for (const [id, f] of [...this.folders.entries()]) {
+      if (f.path === abs || f.path === rel) this.folders.delete(id);
+    }
+    this.invalidFiles.delete(abs);
+    this.derive();
+  }
+
   /** Incremental update of one item file (create/modify). */
   async upsertFile(path: string, deferDerive = false): Promise<void> {
     // callers pass absolute or relative paths; entries always store rel
@@ -928,6 +982,7 @@ export class Index {
     const nowMs = this.clock.now();
     for (const it of this.items.values()) {
       it.date_flags = dateFlags(this.packOf(it) ?? this.primaryPack(), it.meta, nowMs);
+      it.filing = latestFolderMove(it.sections, it.meta.id, this.packOf(it) ?? this.primaryPack())?.move;
     }
     // allocations (TE-0273 / B6): a live claim on a node naming a reusable
     // resource through an allocating edge consumes one capacity slot on it

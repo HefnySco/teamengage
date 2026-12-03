@@ -159,3 +159,14 @@ fields:
   # the review question every in-scope submission answers — projects the
   # same way
   review_question: {kind: string, optional: true}
+# Landed TE-0526: matters and assets file in separate virtual trees.
+folder_sets:
+  - id: matters
+    accepts: [matter]
+    fields:
+      color: {kind: color}
+      order: {kind: order}
+    show: [ui, docs]
+  - id: assets
+    accepts: [asset, party]
+    show: [docs]

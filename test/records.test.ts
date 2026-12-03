@@ -1,6 +1,8 @@
 import { describe, it, expect } from "vitest";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
+import { tmpdir } from "node:os";
+import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { Record as KernelRecord } from "../src/core/model/record.js";
 import {
@@ -13,6 +15,9 @@ import {
   stripTrailer,
   streamOfSection,
   trailerOf,
+  latestFolderMove,
+  moveRecordText,
+  MOVE_STREAM,
 } from "../src/core/files/records.js";
 import { appendLog } from "../src/core/files/markdown.js";
 import { parseItemFile } from "../src/core/files/markdown.js";
@@ -313,5 +318,68 @@ describe("pre-change records — the fixture", () => {
     const review = recs.at(-1)!;
     expect(review.fields.verdict).toBe("ok");
     expect(review.body).toContain("findings:");
+  });
+});
+
+
+describe("folder move records (TE-0526)", () => {
+  it("the Moves section resolves to the kernel move stream", () => {
+    expect(streamOfSection("Moves")?.id).toBe(MOVE_STREAM);
+  });
+
+  it("parses folder and root moves with their reason", () => {
+    const folder = moveRecordText(NOW, desk.session, { set: "teamengage:work", folder: "f-abc123def4", reason: "triage" });
+    const root = moveRecordText(NOW, desk.session, { set: "teamengage:work" });
+    const parsed = latestFolderMove([{ heading: "Moves", body: `${folder}
+${root}
+` }], "GL-0001");
+    expect(parsed?.move).toEqual({ set: "teamengage:work" });
+  });
+
+
+  it("two machines' move lines union-merge with no conflict and the latest wins", () => {
+    const dir = mkdtempSync(join(tmpdir(), "te-move-merge-"));
+    try {
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "pipe" });
+      git("init", "-b", "main");
+      git("config", "user.email", "t@t");
+      git("config", "user.name", "t");
+      mkdirSync(join(dir, "items"), { recursive: true });
+      writeFileSync(join(dir, ".gitattributes"), "items/**/*.md merge=union\n");
+      const file = join(dir, "items", "GL-0001.md");
+      const base = "---\nid: GL-0001\ntype: task\ntitle: t\nstatus: draft\nversion: 1\n---\n\n## Moves\n";
+      writeFileSync(file, base);
+      git("add", "-A");
+      git("commit", "-m", "base");
+      const older = moveRecordText("2026-12-01T10:00:00Z", "agent-a@m1#x", { set: "teamengage:work", folder: "f-aaaaaaaaaa" });
+      const newer = moveRecordText("2026-12-01T10:00:01Z", "agent-b@m2#x", { set: "teamengage:work", folder: "f-bbbbbbbbbb" });
+      git("checkout", "-b", "machine-a");
+      writeFileSync(file, `${base}${older}\n`);
+      git("commit", "-am", "machine a");
+      git("checkout", "main");
+      git("checkout", "-b", "machine-b");
+      writeFileSync(file, `${base}${newer}\n`);
+      git("commit", "-am", "machine b");
+      expect(() => git("merge", "machine-a")).not.toThrow();
+      const merged = readFileSync(file, "utf8");
+      expect(merged).not.toContain("<<<<<<<");
+      const parsed = parseItemFile(merged, file);
+      expect(latestFolderMove(parsed.sections, "GL-0001")?.move.folder).toBe("f-bbbbbbbbbb");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("latest timestamp wins when union merge interleaves two machines' lines", () => {
+    const older = moveRecordText("2026-12-01T10:00:00Z", "agent-a@m1#x", { set: "teamengage:work", folder: "f-aaaaaaaaaa" });
+    const newer = moveRecordText("2026-12-01T10:00:01Z", "agent-b@m2#x", { set: "teamengage:work", folder: "f-bbbbbbbbbb" });
+    const sections = [{ heading: "Moves", body: `${newer}
+${older}
+` }];
+    expect(latestFolderMove(sections, "GL-0001")?.move.folder).toBe("f-bbbbbbbbbb");
+    const reversed = [{ heading: "Moves", body: `${older}
+${newer}
+` }];
+    expect(latestFolderMove(reversed, "GL-0001")?.move.folder).toBe("f-bbbbbbbbbb");
   });
 });

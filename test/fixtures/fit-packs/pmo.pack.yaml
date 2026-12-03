@@ -228,3 +228,14 @@ import:
 # asset's review_every duration decides when its health sighting is stale
 observed:
   asset_health: {max_age_field: review_every, note: "latest health sighting — stale after the asset's own review_every"}
+# Landed TE-0526: delivery and asset trees are virtual organization only.
+folder_sets:
+  - id: projects
+    accepts: [project, checkup]
+    fields:
+      color: {kind: color}
+      order: {kind: order}
+    show: [ui, docs]
+  - id: assets
+    accepts: [asset, site, environment]
+    show: [docs]
