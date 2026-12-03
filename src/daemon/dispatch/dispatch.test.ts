@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, statSync }
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
-import { Dispatcher, isLegacyTeRunCommand, scanProcesses, type DispatchLifeSignOptions } from "./dispatch.js";
+import { Dispatcher, isLegacyTeRunCommand, scanProcesses, stripIdeEnv, type DispatchLifeSignOptions } from "./dispatch.js";
 import { resolveWorkspace, type LoadedWorkspace } from "../../core/config/config.js";
 import { PlansStore } from "../store/store.js";
 import { SessionRegistry, pidAlive } from "../sessions/sessions.js";
@@ -3272,5 +3272,33 @@ describe("urgent mail stops and resumes a dispatched child (TE-0289)", () => {
       process.env.PATH = oldPath;
       rmSync(shimDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("agent children do not inherit IDE env (TE-0496)", () => {
+  it("strips IDE-integration keys, keeps the agent contract", () => {
+    const env: NodeJS.ProcessEnv = {
+      PATH: "/usr/bin",
+      HOME: "/home/x",
+      TE_ITEM: "TE-0496",
+      TE_MODE: "work",
+      WINDSURF_EXT_HOST_PID: "99999999",
+      WINDSURF_CODE: "1",
+      VSCODE_PID: "1",
+      ELECTRON_RUN_AS_NODE: "1",
+      CHROME_DESKTOP: "x",
+      SBX_CHROME_USER: "x",
+      CODEIUM_ENV: "x",
+      DEVIN_FD_PATH: "/tmp/fd",
+    };
+    const out = stripIdeEnv(env);
+    for (const k of Object.keys(env)) {
+      if (/^(WINDSURF|VSCODE|ELECTRON|CHROME_DESKTOP|SBX_CHROME|CODEIUM)_/.test(k) || k === "DEVIN_FD_PATH") {
+        expect(out[k], k).toBeUndefined();
+      } else {
+        expect(out[k], k).toBe(env[k]);
+      }
+    }
+    expect(env.WINDSURF_EXT_HOST_PID).toBe("99999999"); // input not mutated
   });
 });
