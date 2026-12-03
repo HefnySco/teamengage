@@ -108,7 +108,11 @@ export function derive(sessions, dispatch, inbox) {
       }),
     );
   }
-  const queue = (dispatch?.matched ?? [])
+  // TE-0504 — an off dispatcher owns no live queue: matched entries stay in
+  // status for the filter preview but never wear live cards on the front
+  // desk. `enabled === false` only — a status reply without the field still
+  // queues its matches like before.
+  const queue = (dispatch?.enabled === false ? [] : (dispatch?.matched ?? []))
     .filter((x) => !placed.has(x.id))
     // the entry passes through whole — admission { ok, reasons } stays on it
     // so the card and the chip can show why dispatch refused it (TE-0224)
