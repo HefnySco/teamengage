@@ -74,7 +74,6 @@ const ALLOW: Record<string, Set<string>> = {
   "src/core/ops/runner.ts": new Set(["waiting", "failed", "succeeded", "stopped", "aborted"]),
   "src/core/ops/trans.ts": new Set(["job", "machine"]),
   "src/daemon/api/opsapi.ts": new Set(["playbook", "machine", "waiting", "failed", "passed", "installed_on"]),
-  "web/app.js": new Set(["machine"]), // ops job-filter form field serialized into the query — wire data, not the ops type
   "web/ops-floor.js": new Set(["review"]),
 };
 
@@ -231,35 +230,84 @@ function objectWithKeys(node: ts.ObjectLiteralExpression): boolean {
   return node.properties.length > 0;
 }
 
-/** Object literals whose keys are extracted, including a literal first assigned to a local variable. */
-function keyCarrierObjects(source: ts.SourceFile, helpers: Set<string>): Set<ts.ObjectLiteralExpression> {
-  const variables = new Map<string, ts.ObjectLiteralExpression>();
-  const collectVariables = (node: ts.Node): void => {
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
-      const init = unwrapExpression(node.initializer);
-      if (ts.isObjectLiteralExpression(init) && objectWithKeys(init)) variables.set(node.name.text, init);
-    }
-    ts.forEachChild(node, collectVariables);
-  };
-  collectVariables(source);
+type VariableScope = {
+  parent?: VariableScope;
+  names: Map<string, ts.ObjectLiteralExpression | undefined>;
+};
 
+type ScopedFunction =
+  | ts.FunctionDeclaration
+  | ts.FunctionExpression
+  | ts.ArrowFunction
+  | ts.MethodDeclaration
+  | ts.ConstructorDeclaration
+  | ts.GetAccessorDeclaration
+  | ts.SetAccessorDeclaration;
+
+function isScopedFunction(node: ts.Node): node is ScopedFunction {
+  return (
+    ts.isFunctionDeclaration(node) ||
+    ts.isFunctionExpression(node) ||
+    ts.isArrowFunction(node) ||
+    ts.isMethodDeclaration(node) ||
+    ts.isConstructorDeclaration(node) ||
+    ts.isGetAccessor(node) ||
+    ts.isSetAccessor(node)
+  );
+}
+
+function bindingNames(name: ts.BindingName): string[] {
+  if (ts.isIdentifier(name)) return [name.text];
+  return name.elements.flatMap((element) => (ts.isBindingElement(element) ? bindingNames(element.name) : []));
+}
+
+function lookupVariable(scope: VariableScope, name: string): ts.ObjectLiteralExpression | undefined {
+  for (let at: VariableScope | undefined = scope; at; at = at.parent) {
+    if (at.names.has(name)) return at.names.get(name);
+  }
+  return undefined;
+}
+
+/**
+ * Object literals whose keys are extracted, including a literal first assigned
+ * to a local variable. The variable walk is lexical: a same-named object in a
+ * sibling function never explains a key read here, and parameters or non-object
+ * locals shadow outer object variables.
+ */
+function keyCarrierObjects(source: ts.SourceFile, helpers: Set<string>): Set<ts.ObjectLiteralExpression> {
+  const root: VariableScope = { names: new Map() };
   const out = new Set<ts.ObjectLiteralExpression>();
-  const collectKeysRead = (expression: ts.Expression): void => {
+  const collectKeysRead = (expression: ts.Expression, scope: VariableScope): void => {
     const value = unwrapExpression(expression);
     if (ts.isObjectLiteralExpression(value) && objectWithKeys(value)) out.add(value);
     if (ts.isIdentifier(value)) {
-      const object = variables.get(value.text);
+      const object = lookupVariable(scope, value.text);
       if (object) out.add(object);
     }
   };
-  const collectCalls = (node: ts.Node): void => {
-    if (ts.isCallExpression(node) && keyExtractingCallee(node.expression, helpers)) {
-      for (const argument of node.arguments) collectKeysRead(argument);
+  const visit = (node: ts.Node, scope: VariableScope): void => {
+    const scopedFunction = isScopedFunction(node);
+    const scoped = scopedFunction || ts.isBlock(node) || ts.isCaseBlock(node);
+    const current: VariableScope = scoped ? { parent: scope, names: new Map() } : scope;
+    if (scopedFunction) {
+      for (const parameter of node.parameters) {
+        for (const name of bindingNames(parameter.name)) current.names.set(name, undefined);
+      }
     }
-    if (ts.isForInStatement(node)) collectKeysRead(node.expression);
-    ts.forEachChild(node, collectCalls);
+    if (ts.isVariableDeclaration(node)) {
+      const init = node.initializer ? unwrapExpression(node.initializer) : undefined;
+      const object = init && ts.isObjectLiteralExpression(init) && objectWithKeys(init) ? init : undefined;
+      for (const name of bindingNames(node.name)) {
+        current.names.set(name, ts.isIdentifier(node.name) ? object : undefined);
+      }
+    }
+    if (ts.isCallExpression(node) && keyExtractingCallee(node.expression, helpers)) {
+      for (const argument of node.arguments) collectKeysRead(argument, current);
+    }
+    if (ts.isForInStatement(node)) collectKeysRead(node.expression, current);
+    ts.forEachChild(node, (child) => visit(child, current));
   };
-  collectCalls(source);
+  visit(source, root);
   return out;
 }
 
@@ -338,6 +386,7 @@ describe("kernel guard (TE-0272): no pack literal outside comments", () => {
       "hold",
       "helperword",
       "noise",
+      "scopednoise",
       "typepart",
       "in_review",
       "draft",
@@ -359,6 +408,8 @@ type TemplateType = \`pre-\${string}typepart\`;
 enum Mode { in_review }
 const whole = \`draft\`;
 const part = \`pre-\${x}exprpart\`;
+const usesParam = (body) => Object.keys(body).length;
+const unrelated = () => { const body = { scopednoise: 0 }; return body; };
 // type Commented = keyof { dropped: 0 };
 `,
       words,
