@@ -330,7 +330,9 @@ export async function handoffStatus(wsr: WorkspaceRuntime, opts: { fetchTimeoutM
   const byItem = new Map<string, Claim>();
   for (const c of wsr.store.idx.claims.values()) if (c.machine !== machine) byItem.set(c.item, c);
   if (await isRepo(plansDir)) {
-    out.uncommitted = (await git(plansDir, ["status", "--porcelain", "--untracked-files=all", "--", "."]))
+    out.uncommitted = (
+      await git(plansDir, ["status", "--porcelain", "--untracked-files=all", "--", ".", ":(exclude)worktrees", ":(exclude,glob)worktrees/**"])
+    )
       .split("\n")
       .filter(Boolean).length;
     out.fetched = await fetchPlansRepo(plansDir, opts.fetchTimeoutMs ?? 5_000);
@@ -588,20 +590,117 @@ async function corruptItemFiles(plansDir: string): Promise<string[]> {
 }
 
 /**
- * TE-0461 — upstream wins for item records. A re-applied local edit (stash
- * pop, rebase autostash) that lands on a newer pulled record must not leave
- * a corrupt file: the committed copy is clean and the store regenerates
- * items, so restore it and name the files — the stale edit is dropped
- * loudly, never silently unioned.
+ * The corrupt check's measure: frontmatter between the --- fences parses
+ * under the daemon's YAML and the text holds no conflict markers.
  */
-async function restoreCorruptItems(wsr: WorkspaceRuntime, repo: string): Promise<string[]> {
+function itemRecordParses(text: string): boolean {
+  if (CONFLICT_MARKER_RE.test(text)) return false;
+  const m = /^---\r?\n/.exec(text);
+  if (!m) return false;
+  const rest = text.slice(m[0].length);
+  const end = /^---[ \t]*\r?\n/m.exec(rest) ?? /^---[ \t]*$/m.exec(rest);
+  if (!end) return false;
+  try {
+    YAML.parse(rest.slice(0, end.index));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * TE-0513 — repair a union-merged item record in place. `merge=union`
+ * keeps both sides' frontmatter lines, so the same top-level key appears
+ * twice and the YAML parser refuses the file. The union puts the pulled
+ * side's lines first, so the first occurrence of a duplicated key is the
+ * copy that wins; nested lines belong to the key above them and stay.
+ * Writes only when the result parses — the caller reports the file as
+ * unrepairable otherwise.
+ */
+async function repairItemRecord(absPath: string): Promise<boolean> {
+  const text = await readFile(absPath, "utf8").catch(() => "");
+  if (!text) return false;
+  const m = /^---\r?\n/.exec(text);
+  if (!m) return false;
+  const rest = text.slice(m[0].length);
+  const end = /^---[ \t]*\r?\n/m.exec(rest) ?? /^---[ \t]*$/m.exec(rest);
+  if (!end) return false;
+  const seen = new Set<string>();
+  const kept = rest
+    .slice(0, end.index)
+    .split("\n")
+    .filter((l) => {
+      if (l && !/^\s/.test(l) && l.includes(":")) {
+        const k = l.slice(0, l.indexOf(":"));
+        if (seen.has(k)) return false;
+        seen.add(k);
+      }
+      return true;
+    });
+  const repaired = text.slice(0, m[0].length) + kept.join("\n") + rest.slice(end.index);
+  if (repaired === text || !itemRecordParses(repaired)) return false;
+  await writeFileAtomic(absPath, repaired);
+  return true;
+}
+
+/**
+ * TE-0461 + TE-0513 — put a corrupt item record back on its feet. The
+ * committed copy wins when it parses (a stale local edit is dropped
+ * loudly); when the committed copy is itself corrupt — a replayed merge
+ * carried the union damage — the merged file is repaired in place, the
+ * pulled side's frontmatter keys first. `restored` names files the
+ * checkout fixed, `repaired` the ones the dedupe fixed (still modified —
+ * a commit carries them), `unrepairable` the ones still broken.
+ */
+async function restoreCorruptItems(
+  wsr: WorkspaceRuntime,
+  repo: string,
+): Promise<{ restored: string[]; repaired: string[]; unrepairable: string[] }> {
   const restored: string[] = [];
+  const repaired: string[] = [];
+  const unrepairable: string[] = [];
   for (const p of await corruptItemFiles(wsr.ws.plansDir)) {
     const rel = relative(repo, p);
     await git(repo, ["checkout", "HEAD", "--", rel]).catch(() => {});
-    restored.push(rel);
+    const text = await readFile(p, "utf8").catch(() => "");
+    if (text && itemRecordParses(text)) {
+      restored.push(rel);
+      continue;
+    }
+    if (await repairItemRecord(p)) repaired.push(rel);
+    else unrepairable.push(rel);
   }
-  return restored;
+  return { restored, repaired, unrepairable };
+}
+
+/** The error-message tail for a restoreCorruptItems result. */
+function corruptNote(c: { restored: string[]; repaired: string[]; unrepairable: string[] }): string {
+  return (
+    (c.restored.length ? `; corrupt item record(s) restored to the pulled copy: ${c.restored.join(", ")}` : "") +
+    (c.repaired.length ? `; corrupt item record(s) repaired in place (duplicate frontmatter keys): ${c.repaired.join(", ")}` : "") +
+    (c.unrepairable.length ? `; still corrupt, resolve in a terminal: ${c.unrepairable.join(", ")}` : "")
+  );
+}
+
+/**
+ * TE-0513 — machine-local dirs inside the task folder that never enter a
+ * plans commit or count as uncommitted work: `.teNNNN-work` claim
+ * worktrees the agents create under the workspace root, the daemon's own
+ * `worktrees/`, and playwright page dumps. Each holds an embedded repo —
+ * `git add -A` records it as a gitlink the other machine cannot resolve,
+ * and its dirty content then blocks every later commit with a bare GIT
+ * error. The `:(exclude,glob)` form covers a dir that is already tracked.
+ */
+function localDirExcludes(wsr: WorkspaceRuntime, repo: string): string[] {
+  const at = (base: string, name: string) => (base === "" ? name : `${base}/${name}`);
+  // a dir outside the repo (standalone layout: the plans dir IS the repo)
+  // needs no pathspec — git cannot sweep what it does not track
+  const dirs = [
+    at(relative(repo, wsr.ws.root).replace(/\\/g, "/"), ".te*-work"),
+    at(relative(repo, wsr.ws.plansDir).replace(/\\/g, "/"), "worktrees"),
+    at(relative(repo, wsr.ws.root).replace(/\\/g, "/"), ".playwright-mcp"),
+  ].filter((d) => d !== "" && !d.startsWith("..") && !d.startsWith("/"));
+  return dirs.flatMap((d) => [`:(exclude)${d}`, `:(exclude,glob)${d}/**`]);
 }
 
 export interface PlansRemote {
@@ -698,7 +797,7 @@ export async function plansGitStatus(
     remotes.push({ ...r, ref: exists ? ref : undefined, ...ab, fetched });
   }
   const up = remotes.find((r) => r.name === defaultRemote);
-  const porcelain = await git(repo, ["status", "--porcelain", "--untracked-files=all", "--", scope]);
+  const porcelain = await git(repo, ["status", "--porcelain", "--untracked-files=all", "--", scope, ...localDirExcludes(wsr, repo)]);
   const changes = porcelain
     .split("\n")
     .filter(Boolean)
@@ -768,20 +867,21 @@ async function pullIn(
       await git(before.repo, ["rebase", "--abort"]).catch(() => {});
       // an autostash pop that fails after the rebase finished leaves markers
       // in the tree; --abort does not reach them — restore the pulled copies
-      const restored = await restoreCorruptItems(wsr, before.repo);
+      const corrupt = await restoreCorruptItems(wsr, before.repo);
       throw new ClaimRefusedError(
         `diverged from ${r.name}: ${r.ahead} local and ${r.behind} remote commit(s) — auto-rebase hit a real conflict` +
           (unmerged.length ? ` in ${unmerged.join(", ")}` : "") +
           `; resolve in a terminal (git pull --rebase ${r.name} ${before.branch} in ${before.repo}): ${gitErrorSummary(e)}` +
-          (restored.length ? `; corrupt item record(s) restored to the pulled copy: ${restored.join(", ")}` : ""),
+          corruptNote(corrupt),
       );
     }
     // the rebase's autostash pop can union-merge stale local edits over the
     // newer pulled item records — restore and report, never keep both sides
-    const restored = await restoreCorruptItems(wsr, before.repo);
-    if (restored.length) {
+    const corrupt = await restoreCorruptItems(wsr, before.repo);
+    if (corrupt.restored.length + corrupt.repaired.length + corrupt.unrepairable.length) {
       throw new ClaimRefusedError(
-        `rebased onto ${r.name} (${r.behind} remote commit(s)), but re-applied local edits corrupt ${restored.length} item record(s) — restored to the pulled copy, the stale local edit was dropped: ${restored.join(", ")}`,
+        `rebased onto ${r.name} (${r.behind} remote commit(s)), but re-applied local edits corrupt item record(s)` +
+          corruptNote(corrupt),
       );
     }
     await wsr.store.reindex();
@@ -792,7 +892,7 @@ async function pullIn(
   }
   let stashed = false;
   if (stash && before.changes.length) {
-    await git(before.repo, ["stash", "push", "-u", "-m", "te: pull stash", "--", before.scope]);
+    await git(before.repo, ["stash", "push", "-u", "-m", "te: pull stash", "--", before.scope, ...localDirExcludes(wsr, before.repo)]);
     stashed = true;
   }
   try {
@@ -812,15 +912,14 @@ async function pullIn(
     }
     // a clean pop can still be corrupt: merge=union keeps both frontmatter
     // lines. A failed pop leaves markers. Either way the pulled copy wins.
-    const restored = await restoreCorruptItems(wsr, before.repo);
-    if (popFailed || restored.length) {
+    const corrupt = await restoreCorruptItems(wsr, before.repo);
+    const fixed = corrupt.restored.length + corrupt.repaired.length + corrupt.unrepairable.length;
+    if (popFailed || fixed) {
       throw new ClaimRefusedError(
         `pulled ${r.behind} commit(s) from ${r.name}, but ` +
-          (restored.length
-            ? `re-applied local edits corrupt ${restored.length} item record(s) — restored to the pulled copy: ${restored.join(", ")}`
-            : "") +
+          (fixed ? `re-applied local edits corrupt ${fixed} item record(s)` + corruptNote(corrupt) : "") +
           (popFailed
-            ? `${restored.length ? "; " : ""}unstash hit conflicts — resolve in a terminal (git status); the stash is kept (git stash list)`
+            ? `${fixed ? "; " : ""}unstash hit conflicts — resolve in a terminal (git status); the stash is kept (git stash list)`
             : "; the stale local edit was dropped"),
       );
     }
@@ -849,22 +948,29 @@ export async function pullPlans(
 /** Commit every change inside the task folder (nothing outside it); returns how many. */
 async function commitTaskFolder(wsr: WorkspaceRuntime, st: PlansGitStatus, message: string): Promise<number> {
   if (!st.changes.length) return 0;
-  // TE-0461: never sweep a corrupt item record into a commit — a merge that
-  // left markers or duplicated frontmatter keys must be resolved, not pushed
-  const corrupt = (await corruptItemFiles(wsr.ws.plansDir)).map((p) => relative(st.repo, p));
-  if (corrupt.length) {
+  // TE-0461/TE-0513: never sweep a corrupt item record into a commit — a
+  // merge that left markers or duplicated frontmatter keys is repaired
+  // first (the pulled copy wins); only what cannot be repaired refuses
+  const corrupt = await restoreCorruptItems(wsr, st.repo);
+  if (corrupt.unrepairable.length) {
     throw new ClaimRefusedError(
-      `task folder holds corrupt item record(s) — resolve them first (git conflict markers or duplicate frontmatter keys): ${corrupt.join(", ")}`,
+      `task folder holds corrupt item record(s) that could not be repaired — resolve them in a terminal (git conflict markers or duplicate frontmatter keys): ${corrupt.unrepairable.join(", ")}`,
     );
   }
-  await git(st.repo, ["add", "-A", "--", st.scope]);
-  // pathspec: never sweep in staged changes from outside the task folder
+  // pathspec: never sweep machine-local dirs (.teNNNN-work worktrees,
+  // worktrees/, .playwright-mcp/) or changes outside the task folder
+  const spec = [st.scope, ...localDirExcludes(wsr, st.repo)];
+  // a repair may have left the folder clean — recount before committing,
+  // an empty `git commit` surfaces as a bare GIT error (TE-0513)
+  const dirty = (await git(st.repo, ["status", "--porcelain", "--untracked-files=all", "--", ...spec])).split("\n").filter(Boolean).length;
+  if (!dirty) return 0;
+  await git(st.repo, ["add", "-A", "--", ...spec]);
   const d = new Date();
   const p = (n: number) => String(n).padStart(2, "0");
   const stamp = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
-  await git(st.repo, ["commit", "-q", "-m", message.trim() || `Tasks: ${wsr.store.machine} — ${stamp}`, "--", st.scope]);
+  await git(st.repo, ["commit", "-q", "-m", message.trim() || `Tasks: ${wsr.store.machine} — ${stamp}`, "--", ...spec]);
   wsr.store.onCommit?.();
-  return st.changes.length;
+  return dirty;
 }
 
 /** Commit (local only, no push): everything in the task folder. */

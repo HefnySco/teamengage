@@ -241,18 +241,103 @@ describe("stash → pull → unstash and sync now", () => {
     expect(g(b, "status", "--porcelain", "--", itemRel)).toBe("");
   });
 
-  it("commit refuses to sweep a corrupt item record (TE-0461)", async () => {
+  it("commit repairs a corrupt item record instead of refusing (TE-0513)", async () => {
     const itemRel = join("Tasks", ".teamengage", "items", "TK", "TK-0001.md");
+    // conflict markers in the working copy — the committed copy is clean
     writeFileSync(
       join(b, itemRel),
       "---\nid: TK-0001\n<<<<<<< Updated upstream\nversion: 5\n=======\nversion: 4\n>>>>>>> Stashed changes\n---\n",
     );
     writeFileSync(join(b, "Tasks", "TASK-08-w.md"), "# wip\n");
-    await expect(commitPlans(wsB, "Tasks: wip")).rejects.toThrow(/corrupt item record/);
-    // nothing was committed; the corrupt file stays for the human to resolve
-    expect(g(b, "log", "-1", "--format=%s")).not.toBe("Tasks: wip");
-    g(b, "checkout", "HEAD", "--", itemRel);
-    rmSync(join(b, "Tasks", "TASK-08-w.md"));
+    const r = await commitPlans(wsB, "Tasks: wip");
+    expect(r.committed).toBe(1);
+    expect(g(b, "show", "--name-only", "--format=", "HEAD")).toBe("Tasks/TASK-08-w.md");
+    // the item record sits back on the pulled copy: parses, no markers
+    const text = readFileSync(join(b, itemRel), "utf8");
+    expect(text).not.toContain("<<<<<<<");
+    expect((text.match(/^version:/gm) ?? []).length).toBe(1);
+  });
+
+  it("commit repairs union-merge damage committed into the record (TE-0513)", async () => {
+    const itemRel = join("Tasks", ".teamengage", "items", "TK", "TK-0001.md");
+    // merge=union glued both machines' frontmatter — duplicate keys — and
+    // the damage itself was committed (the committed copy is corrupt too)
+    const union =
+      "---\nid: TK-0001\ntype: task\ntitle: one\nstatus: hold\nversion: 6\nupdated: 2026-01-03T00:00:00Z\n" +
+      "created: 2026-01-01T00:00:00Z\nversion: 5\nupdated: 2026-01-02T00:00:00Z\ncreated: 2026-01-01T00:00:00Z\n---\n## Log\n- created\n";
+    writeFileSync(join(b, itemRel), union);
+    g(b, "add", itemRel);
+    g(b, "commit", "-qm", "union damage");
+    writeFileSync(join(b, "Tasks", "TASK-09-q.md"), "# nine\n");
+    const r = await commitPlans(wsB, "Tasks: fix + nine");
+    expect(r.committed).toBe(2);
+    // the record parses now — first occurrence of each key wins
+    const fm = /^---\n([\s\S]*?)\n---\n/.exec(readFileSync(join(b, itemRel), "utf8"))![1];
+    const meta = YAML.parse(fm) as { version: number; status: string };
+    expect(meta.version).toBe(6);
+    expect(meta.status).toBe("hold");
+    expect((fm.match(/^version:/gm) ?? []).length).toBe(1);
+    expect((fm.match(/^created:/gm) ?? []).length).toBe(1);
+    // the repair rode along in the same commit
+    expect(g(b, "show", "--name-only", "--format=", "HEAD").split("\n").sort()).toEqual(
+      ["Tasks/.teamengage/items/TK/TK-0001.md", "Tasks/TASK-09-q.md"],
+    );
+    g(b, "reset", "-q", "--hard", "origin/main"); // drop the damage + repair commits — clean slate
+  });
+});
+
+describe("machine-local dirs stay out of the plans repo (TE-0513)", () => {
+  it("claim worktrees and playwright dumps are never counted or committed", async () => {
+    await commitAndPushPlans(wsB, "Tasks: flush laptop"); // start clean
+    const wt = join(b, "Tasks", ".te9001-work", "wt");
+    mkdirSync(wt, { recursive: true });
+    g(wt, "init", "-q", "-b", "main");
+    g(wt, "config", "user.email", "t@t");
+    g(wt, "config", "user.name", "t");
+    writeFileSync(join(wt, "x.ts"), "export {}\n");
+    g(wt, "add", "-A");
+    g(wt, "commit", "-qm", "agent work");
+    mkdirSync(join(b, "Tasks", ".playwright-mcp"), { recursive: true });
+    writeFileSync(join(b, "Tasks", ".playwright-mcp", "page.yml"), "dump\n");
+    mkdirSync(join(b, "Tasks", ".teamengage", "worktrees", "TE-9", "res"), { recursive: true });
+    g(join(b, "Tasks", ".teamengage", "worktrees", "TE-9", "res"), "init", "-q", "-b", "main");
+    writeFileSync(join(b, "Tasks", "TASK-10-m.md"), "# real\n");
+
+    const st = await plansGitStatus(wsB);
+    expect(st.changes.map((c) => c.path)).toEqual(["Tasks/TASK-10-m.md"]);
+    const r = await commitAndPushPlans(wsB, "Tasks: ten only");
+    expect(r.committed).toBe(1);
+    expect(g(b, "show", "--name-only", "--format=", "HEAD")).toBe("Tasks/TASK-10-m.md");
+
+    // dirty work inside the embedded repo counts for nothing
+    writeFileSync(join(wt, "x.ts"), "export const y = 1\n");
+    expect((await plansGitStatus(wsB)).changes).toEqual([]);
+    expect((await commitPlans(wsB, "Tasks: nothing real")).committed).toBe(0);
+  });
+
+  it("a worktree already swept in as a gitlink stops blocking commits", async () => {
+    // the pre-TE-0513 state: an earlier add -A recorded the claim worktree
+    const wt = join(b, "Tasks", ".te9002-work", "wt");
+    mkdirSync(wt, { recursive: true });
+    g(wt, "init", "-q", "-b", "main");
+    g(wt, "config", "user.email", "t@t");
+    g(wt, "config", "user.name", "t");
+    writeFileSync(join(wt, "x.ts"), "export {}\n");
+    g(wt, "add", "-A");
+    g(wt, "commit", "-qm", "agent work");
+    g(b, "add", "-f", "Tasks/.te9002-work/wt"); // the accidental gitlink
+    g(b, "commit", "-qm", "swept gitlink");
+    // the agent commits more inside — the gitlink wants recording again
+    writeFileSync(join(wt, "x.ts"), "export const y = 2\n");
+    g(wt, "add", "-A");
+    g(wt, "commit", "-qm", "more work");
+    expect((await plansGitStatus(wsB)).changes).toEqual([]);
+    writeFileSync(join(b, "Tasks", "TASK-11-n.md"), "# real\n");
+    const r = await commitPlans(wsB, "Tasks: eleven");
+    expect(r.committed).toBe(1);
+    expect(g(b, "show", "--name-only", "--format=", "HEAD")).toBe("Tasks/TASK-11-n.md");
+    g(b, "rm", "-q", "--cached", "-r", "Tasks/.te9002-work"); // test cleanup: untrack the link
+    g(b, "commit", "-qm", "untrack gitlink");
   });
 });
 
