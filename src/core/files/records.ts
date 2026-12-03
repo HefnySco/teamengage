@@ -570,6 +570,17 @@ function recordStart(line: string): boolean {
 }
 
 /**
+ * The housekeeping pointer prune leaves in a stream (TE-0434). It names the
+ * archive part but is not itself a stream record — it takes no position, so
+ * `log:2` keeps meaning the second real log record after a prune.
+ */
+export function isArchivePointerLine(line: string): boolean {
+  return /^-\s+\S+\s+daemon\s+archived\s+.+\s+—\s+archive\/items\/\S+#\S+/.test(
+    stripTrailer(line).trimEnd(),
+  );
+}
+
+/**
  * The one kernel read (SC-20): a section or line-file stream's stored
  * text back into typed records. One record per top-level `- ` or `### `
  * line; indented and plain continuation lines belong to the record above
@@ -590,7 +601,12 @@ export function readRecords(streamId: string, text: string, node?: string, pack?
     else if (blocks.length && line.trim() !== "") blocks[blocks.length - 1].push(line);
   }
   const out: KernelRecord[] = [];
-  for (const [i, block] of blocks.entries()) {
+  let position = 0;
+  for (const block of blocks) {
+    // archive pointers are housekeeping, not records — they take no position
+    if (isArchivePointerLine(block[0])) continue;
+    position += 1;
+    const i = position - 1;
     const t = trailerOf(block[0]);
     const first = stripTrailer(block[0]);
     const p = { ...prefixOf(first), ...t };

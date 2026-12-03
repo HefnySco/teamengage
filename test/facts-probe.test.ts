@@ -148,7 +148,7 @@ describe("probeAppFacts", () => {
       expect(r.version).toBe("testbin 1.2.3");
       expect(r.libs).toEqual({ libssl: "3", libc: "6" });
 
-      const edge = (field: string) => f.store.getEdge("installed_on", field, "testapp", "runner");
+      const edge = (field: string) => f.store.getEdge("installed_on", field, "testapp", "testbox");
       expect(edge("artifact_hash")?.value).toBe("a".repeat(64));
       expect(edge("version")?.value).toBe("testbin 1.2.3");
       expect(edge("libs")?.value).toEqual({ libssl: "3", libc: "6" });
@@ -190,10 +190,54 @@ describe("probeAppFacts", () => {
         at: "2026-12-01T12:00:00.000Z",
       });
       expect(r.state).toBe("not_reachable");
-      expect(f.store.getEdge("installed_on", "state", "testapp", "runner")?.value).toBe("not_reachable");
+      expect(f.store.getEdge("installed_on", "state", "testapp", "testbox")?.value).toBe("not_reachable");
       const artifact = f.store.getEdge("installed_on", "artifact_hash", "testapp", "runner");
       expect(artifact?.value).toBe("old-hash");
       expect(artifact?.observed_at).toBe("2026-11-01T00:00:00.000Z");
+    } finally {
+      rmSync(f.home, { recursive: true, force: true });
+    }
+  });
+
+  it("one runner probing two machines keeps each machine's sightings separate", async () => {
+    const f = fixture();
+    try {
+      writeFileSync(
+        join(f.root, "machines", "otherbox.machine.md"),
+        `---\n${YAML.stringify({ id: "otherbox", host: "otherbox.local", apps: [{ name: "testapp", path: "/opt/otherapp" }] })}---\n`,
+      );
+      const execFor = (version: string): FactsCommandRunner => async (command) => {
+        if (command.includes("PRETTY_NAME")) {
+          return { code: 0, stdout: "os=Test Linux\nkernel=6.1\narch=x86_64\nmodel=Box\ncpu=CPU\ncores=2\nmem_kb=1024\n", output: "" };
+        }
+        if (command.includes("sha256sum")) return { code: 0, stdout: `${version === "1.0.0" ? "a" : "b".repeat(1)}${"0".repeat(63)}\n`, output: "" };
+        if (command.includes("--version")) return { code: 0, stdout: `testbin ${version}\n`, output: "" };
+        if (command.startsWith("ldd ")) return { code: 0, stdout: "libc.so.6 => /lib/libc.so.6 (0x1)\n", output: "" };
+        return { code: 1, stdout: "", output: `unexpected command: ${command}` };
+      };
+      const probe = (machine: string, version: string) =>
+        probeAppFacts({
+          root: f.root,
+          store: f.store,
+          machine,
+          app: "testapp",
+          runner: "runner",
+          edgeRelation: "installed_on",
+          exec: execFor(version),
+          at: "2026-12-02T12:00:00.000Z",
+        });
+      await probe("testbox", "1.0.0");
+      await probe("otherbox", "2.0.0");
+
+      // each machine's install facts live under its own writer key
+      expect(f.store.getEdge("installed_on", "version", "testapp", "testbox")?.value).toBe("testbin 1.0.0");
+      expect(f.store.getEdge("installed_on", "version", "testapp", "otherbox")?.value).toBe("testbin 2.0.0");
+      expect(f.store.getEdge("installed_on", "state", "testapp", "testbox")?.value).toBe("ok");
+      expect(f.store.getEdge("installed_on", "state", "testapp", "otherbox")?.value).toBe("ok");
+      // nothing was written under the runner's key
+      expect(f.store.getEdge("installed_on", "version", "testapp", "runner")).toBeUndefined();
+      const keys = [...f.store.listEdge("installed_on", "version").keys()].sort();
+      expect(keys).toEqual(["otherbox/testapp", "testbox/testapp"]);
     } finally {
       rmSync(f.home, { recursive: true, force: true });
     }

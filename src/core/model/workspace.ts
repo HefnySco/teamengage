@@ -436,6 +436,14 @@ export const RunConfig = z.object({
    */
   advisor: z.string().min(1).optional(),
   /**
+   * TE-0437: `te prune --run` runs this command once over the selected done
+   * items — the pruner answers each item's lesson harvest and writes its
+   * digest before the mechanical pass moves the raw parts. Unset: the
+   * command prints how to set it. The same different-model rule as the
+   * digest writer applies.
+   */
+  pruner: z.string().min(1).optional(),
+  /**
    * TE-0289: restart a running coder with a queued message — the dispatcher
    * stops the child and runs this command with `{conversation}` replaced by
    * the recorded agent conversation id and the message as the prompt, e.g.

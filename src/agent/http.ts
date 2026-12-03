@@ -23,6 +23,8 @@ import { emitFrontmatter, parseDocFile } from "../core/files/markdown.js";
 import { initialStatusOf, taskFolderOf } from "../core/pack/index.js";
 import { PACK } from "../core/model/item.js";
 import { errFrom, errText, okText, type ToolResult } from "../mcp/format.js";
+import { writeResultRecord, type ResultWriteHost } from "../core/verify/results.js";
+import { appDiff, appMatrix } from "../daemon/api/opsapi.js";
 
 /**
  * Plain-HTTP agent interface (DESIGN §7): any local AI that can run `curl`
@@ -303,6 +305,24 @@ const AdvisePost = z.object({
   ws: z.string().optional(),
 });
 
+/** TE-0444: GET/POST /agent/apps/<app> — the stored matrix or a two-machine diff, as JSON. */
+const AppsRead = z.object({
+  mode: z.enum(["matrix", "diff"]).optional(),
+  a: z.string().optional(),
+  b: z.string().optional(),
+  ws: z.string().optional(),
+});
+
+/** TE-0443: POST /agent/result/<app> — one app verdict on a machine and build. */
+const ResultPost = z.object({
+  machine: z.string().min(1),
+  artifact_hash: z.string().min(1),
+  verdict: z.enum(["works", "fails"]),
+  proof: z.string().optional(),
+  item: z.string().optional(),
+  ws: z.string().optional(),
+});
+
 /** The rule proposal call — HTTP only, like advise. */
 async function ruleCall(
   binding: AgentBinding,
@@ -347,6 +367,81 @@ async function adviseCall(
     const warns = r.warnings.length ? `\n${r.warnings.map((w) => `warn: ${w}`).join("\n")}` : "";
     // the record's canonical item — `lesson:<n>` stays lowercase
     return okText(`advised ${r.advice.item}: ${r.advice.action}${warns}`);
+  } catch (e) {
+    return errFrom(e);
+  }
+}
+
+/**
+ * The result call's session/workspace resolution and write (TE-0443). HTTP
+ * only — the MCP tools/list budget stays small, and the proof rule lives in
+ * writeResultRecord either way. `item` defaults to the verify item named in
+ * proof, then to the session's one live claim.
+ */
+async function resultCall(
+  binding: AgentBinding,
+  ctx: DaemonCtx,
+  appRef: string,
+  a: z.infer<typeof ResultPost>,
+): Promise<ToolResult> {
+  if (!binding.session) return errText("NO_SESSION", "call hello first");
+  const wsr = pickWorkspace(binding, ctx, a.ws);
+  if ("content" in wsr) return wsr;
+  try {
+    const ops = new WorkspaceOps(wsr, ctx.sessions, wsr.links, ctx.home);
+    let source = a.item?.trim();
+    if (!source && a.proof?.trim().toLowerCase().startsWith("verify:")) {
+      source = a.proof.trim().slice("verify:".length);
+    }
+    if (!source) {
+      const held = [...ops.index.claims.values()].filter(
+        (c) => c.holder === binding.session!.id && !c.conflicted,
+      );
+      if (held.length === 1) source = held[0].item;
+    }
+    const host: ResultWriteHost = {
+      plansDir: wsr.ws.plansDir,
+      machine: wsr.store.machine,
+      enqueue: (job) => wsr.store.enqueue(job),
+      logEvent: (e) => wsr.store.logEvent(e),
+      commitPlanFiles: (paths, message) => wsr.store.commitPlanFiles(paths, message),
+    };
+    const r = await writeResultRecord(host, ops.index, {
+      app: appRef,
+      machine: a.machine,
+      artifact_hash: a.artifact_hash,
+      verdict: a.verdict,
+      proof: a.proof,
+      item: source ?? "",
+      actor: { session: binding.session.id, machine: binding.session.machine },
+    });
+    return okText(
+      `result ${appRef} ${a.verdict} on ${a.machine} — build ${a.artifact_hash}\n` +
+        `proof ${r.record.fields.proof} — source ${r.record.basis.ref}\n` +
+        `last good build on ${a.machine}: ${r.last_good ?? "none"}`,
+    );
+  } catch (e) {
+    return errFrom(e);
+  }
+}
+
+/** The apps read call — HTTP only, so the MCP tools/list budget stays unchanged. */
+async function appsCall(
+  binding: AgentBinding,
+  ctx: DaemonCtx,
+  appRef: string,
+  a: z.infer<typeof AppsRead>,
+): Promise<ToolResult> {
+  if (!binding.session) return errText("NO_SESSION", "call hello first");
+  const wsr = pickWorkspace(binding, ctx, a.ws);
+  if ("content" in wsr) return wsr;
+  try {
+    const mode = a.mode ?? "matrix";
+    if (mode === "diff") {
+      if (!a.a || !a.b) return errText("USAGE", "apps diff needs a and b");
+      return okText(JSON.stringify(await appDiff(wsr, ctx, appRef, a.a, a.b), null, 2));
+    }
+    return okText(JSON.stringify(await appMatrix(wsr, ctx, appRef), null, 2));
   } catch (e) {
     return errFrom(e);
   }
@@ -636,6 +731,9 @@ ${rows.join("\n")}
            option?                            id lesson:<n> advises on a pending lesson (accept|merge|drop,
                                                merge needs option '#domain:<line>') — HTTP only, no MCP tool
   general-rule title, text, applies?, state?  propose a general rule in state proposed — the human activates it
+  result   machine, artifact_hash, verdict,  store an app works|fails result on a machine and build;
+           proof?, item?                     proof is required — HTTP only, no MCP tool
+  apps     mode?, a?, b?, ws?                read an app matrix or two-machine diff as JSON — HTTP only, no MCP tool
 
 ${s.ops}
 
@@ -877,6 +975,87 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: DaemonCtx): void 
           );
         }
         const r = await ruleCall(s.binding, ctx, parsed.data);
+        return send(
+          reply,
+          statusOf(r),
+          r.content.map((c) => c.text).join("\n"),
+          s.binding,
+          tool,
+          meterIn(req),
+        );
+      }
+      if (tool === "apps") {
+        // TE-0444: read the App matrix or a two-machine diff — HTTP only,
+        // so the MCP tools/list budget does not grow for a niche ops read.
+        if (!id) {
+          return send(
+            reply,
+            400,
+            "ERROR USAGE: apps needs the app in the path — /agent/apps/<app>",
+            s.binding,
+            tool,
+            meterIn(req),
+          );
+        }
+        const parsed = AppsRead.safeParse(mergeArgs(req, id));
+        if (!parsed.success) {
+          const why = parsed.error.issues
+            .map((i) => `${i.path.join(".") || "body"}: ${i.message}`)
+            .join("; ");
+          return send(
+            reply,
+            400,
+            `ERROR USAGE: apps — ${why} (args: mode?, a?, b?, ws?)`,
+            s.binding,
+            tool,
+            meterIn(req),
+          );
+        }
+        const r = await appsCall(s.binding, ctx, id, parsed.data);
+        return send(
+          reply,
+          statusOf(r),
+          r.content.map((c) => c.text).join("\n"),
+          s.binding,
+          tool,
+          meterIn(req),
+        );
+      }
+      if (tool === "result") {
+        // TE-0443: one app result — HTTP only, like advise, so the MCP
+        // tools/list budget does not pay for an ops write few sessions use.
+        if (!id) {
+          return send(
+            reply,
+            400,
+            "ERROR USAGE: result needs the app in the path — /agent/result/<app>",
+            s.binding,
+            tool,
+            meterIn(req),
+          );
+        }
+        const args = mergeArgs(req, id);
+        // mergeArgs also fills item from the path for start. Here the path
+        // is the app, not the source item — an explicit body/query item wins,
+        // an absent one stays empty so proof or the held claim supplies it.
+        const bodyItem = (req.body as { item?: unknown } | undefined)?.item;
+        const queryItem = (req.query as { item?: unknown } | undefined)?.item;
+        if (bodyItem === undefined && queryItem === undefined) delete args.item;
+        const parsed = ResultPost.safeParse(args);
+        if (!parsed.success) {
+          const why = parsed.error.issues
+            .map((i) => `${i.path.join(".") || "body"}: ${i.message}`)
+            .join("; ");
+          return send(
+            reply,
+            400,
+            `ERROR USAGE: result — ${why} (args: machine, artifact_hash, verdict, proof?, item?, ws?)`,
+            s.binding,
+            tool,
+            meterIn(req),
+          );
+        }
+        const r = await resultCall(s.binding, ctx, id, parsed.data);
         return send(
           reply,
           statusOf(r),

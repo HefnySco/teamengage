@@ -9,6 +9,9 @@
 - an **advisor** (optional), which `te advise --run` starts once over the
   inbox — it reads what waits for you and writes one recommendation per
   item (`te advise` prints them). It never accepts, approves or drops.
+- a **pruner** (optional), which `te prune --run` starts over selected done
+  items — it answers each item's lesson harvest and writes its digest before
+  the fixed pass archives the raw parts.
 
 ```yaml
 name: work-pc
@@ -16,6 +19,7 @@ run:
   coder: devin -p --model swe-2-high --permission-mode accept-edits --
   reviewer: claude -p "$TE_PROMPT" --model sonnet --permission-mode acceptEdits --allowedTools Bash Read Edit Write Glob Grep
   advisor: claude -p "$TE_PROMPT" --model sonnet --permission-mode acceptEdits
+  pruner: claude -p "$TE_PROMPT" --model sonnet --permission-mode acceptEdits
   concurrency: 1   # agents at once
   fix_rounds: 1    # an "issues" review goes back to the coder this many times
 ```
@@ -58,7 +62,8 @@ agent's session and closes it when the process exits. Work sent back with issues
 or abandoned goes back to `ready` and doesn't sit on a dead claim.
 
 Agents need the `te-work` and `te-review` skills (`skills/`, linked during
-install; see [AGENTS.md](../AGENTS.md)). The advisor needs `te-advise`.
+install; see [AGENTS.md](../AGENTS.md)). The advisor needs `te-advise`; the
+pruner needs `te-prune`.
 
 ## `te advise` — the daily advice
 
@@ -68,6 +73,16 @@ item. `te advise` prints them — one group for each recommended action
 (accept, approve, drop, answer, keep), the items with no advice last. Each
 decision stays yours: the advisor recommends, you accept, approve or drop.
 The daemon stores the texts; it never calls a model API.
+
+## `te prune --run` — digest old done items, then archive their raw parts
+
+`te prune --run --older 14d` starts `run.pruner` once with the selected done
+items. For each item the pruner answers the harvest question first (`none`
+is a legal answer; a real answer becomes a pending lesson), writes the
+five-field digest, and continues after a failure. The command then runs the
+fixed mechanical pass only on items that have a digest, prints before/after
+characters, and makes one plans-repo commit. An item whose digest failed
+keeps its full record.
 
 ## `te dispatch` — the daemon runs the team
 

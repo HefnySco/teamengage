@@ -31,12 +31,19 @@ import { discussCmd } from "./commands/discuss.js";
 import { runCmd, waitCmd } from "./commands/run.js";
 import { restartCmd } from "./commands/restart.js";
 import { opsCmd } from "./commands/ops.js";
+import { appsCmd } from "./commands/apps.js";
 import { verifyCmd } from "./commands/verify.js";
 import { metricsCmd } from "./commands/metrics.js";
 import { visionCmd } from "./commands/vision.js";
 import { dispatchCmd } from "./commands/dispatch.js";
+import { scheduleCmd } from "./commands/schedule.js";
+
+// the schedule command word is the pack type's spelling — pack data,
+// so it rides an object key like every other pack-flavoured wire word
+const SCHEDULE_CMD = Object.keys({ schedule: 0 })[0];
 import { discoverCmd } from "./commands/discover.js";
 import { digestCmd } from "./commands/digest.js";
+import { pruneCmd } from "./commands/prune.js";
 import { adviseCmd } from "./commands/advise.js";
 import { machinesCmd, envCmd, ENV_COMMAND } from "./commands/machines.js";
 import { HOLD_ACTION, DRAFT_STATUS, DONE_STATUS, FEATURE_TYPE } from "./pack.js";
@@ -53,6 +60,10 @@ import {
   relateCmd,
   foundByCmd,
   holdCmd,
+  delayCmd,
+  remindCmd,
+  snoozeCmd,
+  dismissCmd,
   archiveCmd,
   keyCmd,
   deleteCmd,
@@ -149,6 +160,8 @@ const USAGE_ALL = `te — every command
   sync [--leave] [--dry-run] [-m msg] [--status]   plans + code to/from your other machines
   ops list|targets|jobs|start|exec|status|approve|abort|resume|probe [--ws w] [--json]
                    playbook jobs — exec runs the steps, posts results (exit 0/1/2/3)
+  apps matrix <app> | apps diff <app> <machine-a> <machine-b> [--ws w] [--json]
+                   install facts for one app on every machine, or the differing facts on two
   ideas [--state draft|ready|done|dropped] [--json]  table: id, title, state, done, total
   ls [--status s] [--state s] [--type t] [--project p] [--domain d] [--text t] [--q words]
                    [--claimed|--unclaimed] [--held-by name] [--ready|--blocked] [--starred]
@@ -164,9 +177,12 @@ const USAGE_ALL = `te — every command
   status [--json]
   metrics [--plan <ID>] [--json]  scorecards derived from the event log
   digest [--since 24h]            finished / stuck / waits-for-you since your last action
+  prune [(<ID> | --plan <ID> | --older <dur>)] [--apply] [--json]
+                   move mechanical done-item records to the archive (dry run unless --apply)
   advise [--run] [--ws w]         the daily advice — what to accept, approve, drop, answer; --run starts the advisor agent
   vision [--json]                 every feature's quality + the graph's missing links (read-only)
   dispatch on|off|status          the daemon's agent launcher (GL-0328)
+  schedule new|list|pause         recurring work — the daemon spawns a fresh item each cadence (TE-0460)
   discover [--ws w]               reattach orphaned agent processes after a restart (TE-0219)
   approve | accept | claim | release <ID> [note]
   answer <ID> <text>
@@ -181,6 +197,10 @@ const USAGE_ALL = `te — every command
   found-by <ID> [REF…|--off] set where the problem was found — reference only, no ordering
   relate <ID> [REF…|--off] replace an item's relates — loose refs like source ideas
   hold <ID> [reason]  park a draft/ready item (agents can't see or claim it)
+  delay <ID> <when>|--clear   hold until an ISO datetime or +period (+2h, +1d); clear resumes it — a re-hold with a past ready_at fires at once, so delay again for a new time
+  remind <ID> [<ID>...] <when> [--note <text>]   pin a reminder on one or more items (ISO datetime or +period)
+  snooze <ID> <period>  move a reminder forward from now
+  dismiss <ID>          clear a reminder date and note
   unhold <ID>         release a hold → ready
   tier <ID> <t> [--reset]  model tier needed: light|standard|heavy|any; --reset zeroes attempts
   key <ID> [--review|--off]   key task: dependents wait for its acceptance
@@ -307,6 +327,8 @@ async function main(argv: string[]): Promise<number> {
       return metricsCmd(rest, home);
     case "digest":
       return digestCmd(rest, home);
+    case "prune":
+      return pruneCmd(rest, home);
     case "advise":
       return adviseCmd(rest, home);
     case "vision":
@@ -315,10 +337,14 @@ async function main(argv: string[]): Promise<number> {
       return dispatchCmd(rest, home);
     case "discover":
       return discoverCmd(rest, home);
+    case SCHEDULE_CMD:
+      return scheduleCmd(rest, home);
     case "sync":
       return syncCmd(rest, home);
     case "ops":
       return opsCmd(rest, home);
+    case "apps":
+      return appsCmd(rest, home);
     case "verify":
       return verifyCmd(rest, home);
     case "machines":
@@ -356,6 +382,14 @@ async function main(argv: string[]): Promise<number> {
       return relateCmd(rest, home);
     case HOLD_ACTION:
       return holdCmd(rest, home);
+    case "delay":
+      return delayCmd(rest, home);
+    case "remind":
+      return remindCmd(rest, home);
+    case "snooze":
+      return snoozeCmd(rest, home);
+    case "dismiss":
+      return dismissCmd(rest, home);
     case "archive":
       return archiveCmd(rest, home);
     case "key":

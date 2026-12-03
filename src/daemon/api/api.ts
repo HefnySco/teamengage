@@ -19,9 +19,17 @@ import type { IndexedItem } from "../../core/index/index.js";
 import { decisionCard } from "../../../web/decision-card.js";
 import { ItemType } from "../../core/model/item.js";
 import { relationContextLines, contextEnvFor } from "../../core/pack/context.js";
+import {
+  inferredResultApp,
+  resultWhyLines,
+  writeResultRecord,
+  type ResultWriteHost,
+} from "../../core/verify/results.js";
 import { loadWorkspacePacks } from "../../core/pack/index.js";
+import { parseDuration } from "../../core/model/workspace.js";
 import {
   DRAFT_STATUS,
+  DROPPED_STATUS,
   FEATURE_TYPE,
   FINDING_STATES,
   HOLD_STATUS,
@@ -474,6 +482,8 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       const q = req.query as { ws?: string; id?: string; what?: string };
       if (!q.id) return reply.code(400).send({ error: "USAGE", message: "id is required" });
       const ops = opsFor(ctx, q.ws);
+      const result = await resultWhyLines(ops.wsr.ws.plansDir, ops.index, q.id, q.what);
+      if (result) return { lines: result };
       return await ops.why(q.id, q.what);
     } catch (e) {
       return sendErr(reply, e);
@@ -603,7 +613,38 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       const ops = opsFor(ctx, wsOf(req.query));
       const body = VerifyPost.parse(req.body ?? {});
       const session = body.session ? ctx.sessions.get(body.session) : undefined;
-      return await ops.verifyResult(id, body, session ?? "human");
+      const stored = await ops.verifyResult(id, body, session ?? "human");
+      // TE-0443: a check that names a machine also writes the app's result
+      // stream. The proof is the item's verify record; incomplete check
+      // data (no app or artifact hash) stores only the verify result.
+      const brief = await ops.brief(id.toUpperCase());
+      const check = brief.checks?.find((c) => c.name === body.check);
+      if (check?.machine && check.artifact_hash) {
+        const item = ops.item(id.toUpperCase());
+        const appRef = check.app ?? inferredResultApp(ops.index, item);
+        if (appRef) {
+          const actor = session
+            ? { session: session.id, machine: session.machine }
+            : { session: "human", machine: ctx.machine };
+          const host: ResultWriteHost = {
+            plansDir: ops.wsr.ws.plansDir,
+            machine: ops.wsr.store.machine,
+            enqueue: (job) => ops.wsr.store.enqueue(job),
+            logEvent: (e) => ops.wsr.store.logEvent(e),
+            commitPlanFiles: (paths, message) => ops.wsr.store.commitPlanFiles(paths, message),
+          };
+          await writeResultRecord(host, ops.index, {
+            app: appRef,
+            machine: check.machine,
+            artifact_hash: check.artifact_hash,
+            verdict: stored.passed ? "works" : "fails",
+            proof: `verify:${item.meta.id}`,
+            item: item.meta.id,
+            actor,
+          });
+        }
+      }
+      return stored;
     } catch (e) {
       return sendErr(reply, e);
     }
@@ -902,6 +943,24 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
           .filter((i) => i.meta.question?.to === "peer")
           .map((i) => ({ id: i.meta.id, question: i.meta.question })),
         reviews: reviews.map((i) => i.meta.id),
+        // TE-0457: one entry per armed attention flag per non-archived item.
+        // TE-0459: a reminder stays visible in every live status; dropped is
+        // the one stored status that never surfaces it.
+        attention: items.flatMap((i) =>
+          i.meta.status === DROPPED_STATUS
+            ? []
+            : ops.index.attentionFlags(i).map((a) => {
+                const note = (i.meta as Record<string, unknown>).remind_note;
+                return {
+                  id: i.meta.id,
+                  flag: a.flag,
+                  field: a.field,
+                  date: a.date,
+                  type: i.meta.type,
+                  ...(a.field === "remind_at" && typeof note === "string" && note ? { note } : {}),
+                };
+              }),
+        ),
         cards: [
           ...drafts.map((i) => cardOf(i, DRAFT_STATUS as CardKind)),
           ...questions.map((i) => cardOf(i, "question")),
@@ -1089,7 +1148,12 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
           await d.unblockItem(itemId);
         } else if (action === "push") {
           // TE-0236: queue one item for dispatch — beats the filter, one-shot
-          await d.pushItem(itemId);
+          // TE-0484: --now starts it on the next tick even past max_issues
+          const now = (spec as { now?: unknown }).now;
+          if (now !== undefined && typeof now !== "boolean") {
+            throw new ValidationError("push.now must be a boolean");
+          }
+          await d.pushItem(itemId, { now: now === true });
         } else if (action === "unpush") {
           await d.unpushItem(itemId);
         } else if (action === "reset") {
@@ -1506,6 +1570,13 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
           simple: d.simple === undefined ? undefined : String(d.simple),
           domains: list("domains"),
           tier: d.tier as "light" | "standard" | "heavy" | undefined,
+          // TE-0460: pack-owned node fields (a schedule's next_fire,
+          // cadence, template) — the store validates keys against the
+          // pack's node_fields map
+          fields:
+            d.fields && typeof d.fields === "object" && !Array.isArray(d.fields)
+              ? (d.fields as Record<string, unknown>)
+              : undefined,
         };
       });
       return await opsFor(ctx, wsOf(req.query)).propose(items, "human");
@@ -1852,7 +1923,120 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
   );
   act("undrop", (ops, id) => ops.undrop(id));
   act("complete", (ops, id, b) => ops.complete(id, b.note ? String(b.note) : undefined));
+  const delayItem = async (ops: WorkspaceOps, id: string, readyAt: string) => {
+    const text = readyAt.trim();
+    const isoInput = /^\d{4}-\d{2}-\d{2}([T ].*)?$/.test(text);
+    const ms = isoInput ? Date.parse(text) : Number.NaN;
+    if (!text || Number.isNaN(ms)) {
+      throw new ValidationError(`delay needs an ISO datetime — got '${readyAt}'`);
+    }
+    const iso = new Date(ms).toISOString();
+    const actor = { kind: "human" as const, session: "human", machine: ops.store.machine };
+    const before = (ops.item(id).meta as Record<string, unknown>).ready_at;
+    await ops.store.annotate(id, {
+      heading: "Log",
+      lines: [`- ${ops.store.clock.iso()} human delayed the item until ${iso}`],
+      metaPatch: { ready_at: iso },
+      actor,
+    });
+    try {
+      return await ops.hold(id, `until ${iso}`);
+    } catch (e) {
+      await ops.store
+        .annotate(id, {
+          heading: "Log",
+          lines: [`- ${ops.store.clock.iso()} human cleared the delay — the hold did not start`],
+          metaPatch: { ready_at: before },
+          actor,
+        })
+        .catch(() => {});
+      throw e;
+    }
+  };
+  const clearDelayItem = async (ops: WorkspaceOps, id: string) => {
+    const it = ops.item(id);
+    const actor = { kind: "human" as const, session: "human", machine: ops.store.machine };
+    if ((it.meta as Record<string, unknown>).ready_at !== undefined) {
+      await ops.store.annotate(id, {
+        heading: "Log",
+        lines: [`- ${ops.store.clock.iso()} human cleared the delay`],
+        metaPatch: { ready_at: undefined },
+        actor,
+      });
+    }
+    if (it.meta.status === HOLD_STATUS) return ops.unhold(id);
+    return { meta: ops.item(id).meta };
+  };
+
+  // TE-0459: reminders are stored fields, not transitions. Every write goes
+  // through annotate, so the item's status and claim stay exactly as they were.
+  const reminderActor = (ops: WorkspaceOps) => ({ kind: "human" as const, session: "human", machine: ops.store.machine });
+  const reminderWhen = (ops: WorkspaceOps, raw: unknown): string => {
+    const text = String(raw ?? "").trim();
+    try {
+      const ms = text.startsWith("+")
+        ? ops.store.clock.now() + parseDuration(text.slice(1))
+        : /^\d{4}-\d{2}-\d{2}([T ].*)?$/.test(text)
+          ? Date.parse(text)
+          : Number.NaN;
+      if (!Number.isFinite(ms)) throw new Error("bad date");
+      return new Date(ms).toISOString();
+    } catch {
+      throw new ValidationError(`remind needs an ISO datetime or +<period> — got '${text}'`);
+    }
+  };
+  const snoozePeriod = (raw: unknown): number => {
+    const text = String(raw ?? "").trim().replace(/^\+/, "");
+    try {
+      const ms = parseDuration(text);
+      if (ms <= 0) throw new Error("not positive");
+      return ms;
+    } catch {
+      throw new ValidationError(`snooze needs a positive period like 2h or 1d — got '${text}'`);
+    }
+  };
+  const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
+  act("remind", async (ops, id, b) => {
+    const iso = reminderWhen(ops, b.when ?? b.remind_at);
+    const note = b.note === undefined ? "" : oneLine(String(b.note));
+    const meta = await ops.store.annotate(id, {
+      heading: "Log",
+      lines: [`- ${ops.store.clock.iso()} human set a reminder for ${iso}${note ? ` — ${note}` : ""}`],
+      metaPatch: { remind_at: iso, remind_note: note || undefined },
+      actor: reminderActor(ops),
+    });
+    return { meta };
+  });
+  act("snooze", async (ops, id, b) => {
+    const it = ops.item(id);
+    if ((it.meta as Record<string, unknown>).remind_at === undefined) {
+      throw new ValidationError(`${id} has no reminder to snooze`);
+    }
+    const iso = new Date(ops.store.clock.now() + snoozePeriod(b.period)).toISOString();
+    const meta = await ops.store.annotate(id, {
+      heading: "Log",
+      lines: [`- ${ops.store.clock.iso()} human snoozed the reminder until ${iso}`],
+      metaPatch: { remind_at: iso },
+      actor: reminderActor(ops),
+    });
+    return { meta };
+  });
+  act("dismiss", async (ops, id) => {
+    const it = ops.item(id);
+    const cur = it.meta as Record<string, unknown>;
+    if (cur.remind_at === undefined && cur.remind_note === undefined) return { meta: it.meta };
+    const meta = await ops.store.annotate(id, {
+      heading: "Log",
+      lines: [`- ${ops.store.clock.iso()} human dismissed the reminder`],
+      metaPatch: { remind_at: undefined, remind_note: undefined },
+      actor: reminderActor(ops),
+    });
+    return { meta };
+  });
   act(HOLD_STATUS, (ops, id, b) => ops.hold(id, b.reason ? String(b.reason) : undefined));
+  act("delay", (ops, id, b) =>
+    b.clear === true ? clearDelayItem(ops, id) : delayItem(ops, id, String(b.ready_at ?? "")),
+  );
   act("unhold", (ops, id) => ops.unhold(id));
   act(DRAFT_STATUS, (ops, id, b) => ops.toDraft(id, b.reason ? String(b.reason) : undefined));
   act("archive", (ops, id, b) => ops.archive(id, b.reason ? String(b.reason) : undefined));

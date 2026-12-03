@@ -1,3 +1,5 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { DaemonCtx } from "../../daemon/server/context.js";
@@ -28,14 +30,16 @@ import { historyLine } from "../../core/index/history.js";
 import { agentGuideSections, generalRulesTopic, loadGeneralRules } from "../../agent/http.js";
 import { readDaemonInfo } from "../../daemon/server/server.js";
 import { relationContextLines, contextEnvFor } from "../../core/pack/context.js";
+import { resultWhyLines } from "../../core/verify/results.js";
 import { liveRecords, recordView, streamOfSection } from "../../core/files/records.js";
 import { DIGEST_SECTION, DIGEST_STREAM } from "../../core/model/record.js";
 import { liveLessonLine, scopedLessonEntries } from "../../core/files/lessons.js";
-import { lessonScopeReason } from "../../core/index/context.js";
+import { digestOfItem, digestOutcomeOfItem, lessonScopeReason } from "../../core/index/context.js";
 import { kebab } from "../../core/ops/machine.js";
 import { parseDuration } from "../../core/model/workspace.js";
 import { PACK } from "../../core/model/item.js";
 import { taskFolderOf } from "../../core/pack/index.js";
+import { parseDocFile } from "../../core/files/markdown.js";
 import {
   DRAFT_STATUS,
   READY_STATUS,
@@ -198,6 +202,87 @@ export const ROLE_HELLO_RULES: Record<"planner" | "coder" | "reviewer" | "ops", 
 /** TE-0351: hello ends with this pointer — the topics the `rules` tool serves. */
 export const RULES_POINTER = `the full rules: rules {topic} — ${RULES_TOPICS.join(", ")}`;
 
+/** `<plans>/archive/items/<PREFIX>/<ID>.md` — the cold archive path DESIGN §17 fixes. */
+function archiveRelPathOf(id: string): string {
+  return join("archive", "items", id.split("-")[0], `${id}.md`);
+}
+
+interface HistoryPageText {
+  label: string;
+  lines: string[];
+}
+
+/** The archived sections of one item — frontmatter and the title stay out of the drill-down. */
+function archivedHistory(plansDir: string, id: string): HistoryPageText | undefined {
+  const rel = archiveRelPathOf(id);
+  const abs = join(plansDir, rel);
+  if (!existsSync(abs)) return undefined;
+  try {
+    const doc = parseDocFile(readFileSync(abs, "utf8"), abs);
+    const lines: string[] = [];
+    for (const section of doc.sections) {
+      const body = section.body.trimEnd();
+      if (!body.trim()) continue;
+      lines.push(`## ${section.heading}`, "", ...body.split("\n"), "");
+    }
+    while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+    return lines.length ? { label: `archive ${rel}`, lines } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The long memory a digest compressed, while no prune archive exists yet. */
+function liveHistorySections(it: IndexedItem): string[] {
+  const keep = new Set([
+    "log",
+    "evidence",
+    "for the human",
+    "walkthrough",
+    REVIEW_SECTION,
+    HANDOFF_SECTION,
+  ]);
+  const lines: string[] = [];
+  for (const section of it.sections) {
+    if (!keep.has(section.heading.toLowerCase())) continue;
+    const body = section.body.trimEnd();
+    if (!body.trim()) continue;
+    lines.push(`## ${section.heading}`, "", ...body.split("\n"), "");
+  }
+  while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+  return lines;
+}
+
+/** `brief <done+digest> more=history page=N`: the archive first, the live record before one exists. */
+function doneHistoryReply(plansDir: string, it: IndexedItem, page: number | undefined): string {
+  const archived = archivedHistory(plansDir, it.meta.id);
+  const live = liveHistorySections(it);
+  const source =
+    archived ??
+    (live.length ? { label: `history ${it.meta.id} (no archive yet)`, lines: live } : undefined);
+  if (!source) return `history ${it.meta.id} — no archived parts`;
+  const total = source.lines.length;
+  const count = Math.max(1, Math.ceil(total / TRANSCRIPT_PAGE_LINES));
+  const p = Math.min(Math.max(1, page ?? 1), count);
+  const from = total ? (p - 1) * TRANSCRIPT_PAGE_LINES + 1 : 0;
+  const to = Math.min(p * TRANSCRIPT_PAGE_LINES, total);
+  return `${source.label} — page ${p}/${count} (lines ${from}–${to} of ${total})\n\n${source.lines.slice(from - 1, to).join("\n")}`;
+}
+
+/** The archive/history pointer the compressed done-item brief keeps discoverable. */
+function doneHistoryHint(plansDir: string, it: IndexedItem): string {
+  return existsSync(join(plansDir, archiveRelPathOf(it.meta.id)))
+    ? `history: ${archiveRelPathOf(it.meta.id)} — brief ${it.meta.id} more=history page=N`
+    : `history: the full record is still live — brief ${it.meta.id} more=history page=N`;
+}
+
+/** A history/similar row whose outcome comes from the done item's digest when one exists. */
+function digestHistoryRow<T extends { id: string; what: string }>(row: T, ops: WorkspaceOps): T {
+  const item = ops.index.get(row.id);
+  const outcome = item ? digestOutcomeOfItem(item, ops.index.packOf(item)) : undefined;
+  return outcome ? { ...row, what: outcome } : row;
+}
+
 /**
  * The brief reply (TE-0350, sectioned for TE-0356): the item line, findings,
  * submission blocks, source and acceptance, then the context blocks folded
@@ -251,6 +336,29 @@ export async function briefReply(
         `digest:\n${foldRecordBlock(digestText, DIGEST_STREAM, it.meta.id).join("\n")}`,
       ]);
     }
+  }
+  // TE-0436: a finished item with a valid digest is memory, not work
+  // context — the default brief keeps only identity, the digest, acceptance
+  // and the history pointer. An item without a valid digest keeps the full
+  // brief shape it had before.
+  const compressedDone =
+    it.meta.status === DONE_STATUS && digestOfItem(it, ops.index.packOf(it)) !== undefined;
+  if (compressedDone) {
+    const sourceAcceptance =
+      b.source && !("missing" in b.source)
+        ? (splitBodySections(b.source.text)
+            .sections.find((x) => x.slug === "acceptance")
+            ?.lines.join("\n")
+            .trim() ?? "")
+        : "";
+    const acceptance = sec("Acceptance") || sourceAcceptance;
+    if (acceptance) push("acceptance", [`acceptance:\n${acceptance}`]);
+    push("history", [doneHistoryHint(ops.wsr.ws.plansDir, it)]);
+    return {
+      sections: headSecs,
+      lines: headSecs.flatMap((x) => x.lines),
+      lessons: [],
+    };
   }
   if (it.meta.ai_review) {
     const r = it.meta.ai_review;
@@ -585,7 +693,7 @@ export async function briefReply(
     ? [
         `similar done items (top ${similarTop.length}${similar.length > 3 ? ` of ${similar.length}` : ""} — each line names why it ranks):`,
         ...similarTop.flatMap((s) => [
-          `  ${historyLine(s)} (${s.reason})`,
+          `  ${historyLine(digestHistoryRow(s, ops))} (${s.reason})`,
           ...(s.rejected ?? []).map((r) => `    rejected: ${r}`),
         ]),
       ]
@@ -593,7 +701,7 @@ export async function briefReply(
   const similarFull = similar.length
     ? [
         `similar done items (${similar.length} ranked — each line names why it ranks):`,
-        ...similar.map((s) => `  ${historyLine(s)} (${s.reason})`),
+        ...similar.map((s) => `  ${historyLine(digestHistoryRow(s, ops))} (${s.reason})`),
       ]
     : [];
   blocks.push({
@@ -653,7 +761,7 @@ export async function briefReply(
       more === "history" && histRows.length
         ? [
             `history (${DONE_STATUS} items on the same paths — \`history <path>\` for all ${b.history_total}):`,
-            ...histRows.map((r) => `  ${historyLine(r)}`),
+            ...histRows.map((r) => `  ${historyLine(digestHistoryRow(r, ops))}`),
           ]
         : histRows.length
           ? [`  (${b.history_total} history — brief ${it.meta.id} more=history)`]
@@ -820,6 +928,17 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
       try {
         const ops = opsFor(binding, ctx);
         if ("content" in ops) return ops;
+        let b: Awaited<ReturnType<WorkspaceOps["brief"]>> | undefined;
+        if (more === "history") {
+          b = await ops.brief(id);
+          const hit = b.item;
+          if (
+            hit.meta.status === DONE_STATUS &&
+            digestOfItem(hit, ops.index.packOf(hit)) !== undefined
+          ) {
+            return okText(doneHistoryReply(ops.wsr.ws.plansDir, hit, page));
+          }
+        }
         if (more === "transcript") {
           const t = ops.discussionTranscript(id, page ?? 1);
           const from = (t.page - 1) * TRANSCRIPT_PAGE_LINES + 1;
@@ -828,7 +947,7 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
             `transcript ${t.path} — page ${t.page}/${t.pages} (lines ${from}–${to} of ${t.total})\n\n${t.text}`,
           );
         }
-        const b = await ops.brief(id);
+        b ??= await ops.brief(id);
         const it = b.item;
         // TE-0316: `more=<slug> page=N` pages one folded section — the task
         // file's `## ` sections first (notes, summary, …), then the managed
@@ -1065,6 +1184,8 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
       try {
         const ops = opsFor(binding, ctx);
         if ("content" in ops) return ops;
+        const result = await resultWhyLines(ops.wsr.ws.plansDir, ops.index, id, what);
+        if (result) return okText(result.join("\n"));
         const { lines } = await ops.why(id, what);
         return okText(lines.join("\n"));
       } catch (e) {

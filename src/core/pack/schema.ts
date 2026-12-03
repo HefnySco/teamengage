@@ -524,6 +524,20 @@ const TypeSpec = z.object({
    *  kernel's own section set. A name a kernel section or a record
    *  stream's section already owns is refused by validatePack. */
   sections: z.array(z.string().min(1)).min(1).optional(),
+  /** TE-0460: the type spawns a fresh item when a date-driven flag arms —
+   *  `on` names the flag, `template` the node field holding the item
+   *  template object, `memory` the date field the daemon writes the Clock
+   *  time into as the exactly-once witness. Nothing here names a pack's
+   *  own words — the kernel reads the three field/flag names off the
+   *  declaration. */
+  spawns: z
+    .object({
+      on: z.string().min(1),
+      template: z.string().min(1),
+      memory: z.string().min(1),
+    })
+    .strict()
+    .optional(),
   /** TE-0390 / K6: UI display data — the kind bucket surfaces render the type as */
   display: TypeDisplaySpec.optional(),
   note: z.string().optional(),
@@ -542,24 +556,45 @@ const TypeSpec = z.object({
  * at read time — nothing is stored; a flag name is a legal `when`
  * condition (it reads the node field and the Clock — Markov).
  */
+const DateFlagOffset = z
+  .string()
+  .regex(/^[-+]?\d+(?:\.\d+)?(ms|s|m|h|d)$/, "bad offset (expected e.g. -7d, 0d, +12h)");
+
+/**
+ * TE-0457: a flag value is either the plain signed offset (exactly the
+ * TE-0398 form) or an object carrying the offset plus the attention mark.
+ * The attention mark only surfaces the armed flag in the human inbox; it
+ * changes no lifecycle state.
+ */
+const DateFlagSpec = z.union([
+  DateFlagOffset,
+  z
+    .object({
+      offset: DateFlagOffset,
+      attention: z.literal(true),
+    })
+    .strict(),
+]);
+
 const DateDrivesSpec = z
   .object({
     /** the object member holding each entry's date — array-of-object fields only */
     member: z.string().min(1).optional(),
-    /** flag name → signed offset from the date (negative = before) */
-    flags: z
-      .record(
+    /** flag name → signed offset from the date (negative = before), or an object form with attention */
+    flags: z.record(DateFlagSpec).refine((f) => Object.keys(f).length >= 1, {
+      message: "drives.flags needs at least one flag",
+    }),
+    /** the period the next date moves forward by after the date passes —
+     *  either a fixed duration, or `{field}` naming a node field whose
+     *  string value is the duration (the cadence then lives on the node,
+     *  TE-0460) */
+    recur: z
+      .union([
         z
           .string()
-          .regex(/^[-+]?\d+(?:\.\d+)?(ms|s|m|h|d)$/, "bad offset (expected e.g. -7d, 0d, +12h)"),
-      )
-      .refine((f) => Object.keys(f).length >= 1, {
-        message: "drives.flags needs at least one flag",
-      }),
-    /** the period the next date moves forward by after the date passes */
-    recur: z
-      .string()
-      .regex(/^\d+(?:\.\d+)?(ms|s|m|h|d)$/, "bad duration (expected e.g. 24h, 30m, 7d)")
+          .regex(/^\d+(?:\.\d+)?(ms|s|m|h|d)$/, "bad duration (expected e.g. 24h, 30m, 7d)"),
+        z.object({ field: z.string().min(1) }).strict(),
+      ])
       .optional(),
   })
   .strict();
@@ -626,7 +661,12 @@ const ObservedSpec = z
     /** a parseDuration string — the same shape workspace durations carry */
     max_age: z
       .string()
-      .regex(/^\d+(?:\.\d+)?(ms|s|m|h|d)$/, "bad duration (expected e.g. 24h, 30m, 7d)"),
+      .regex(/^\d+(?:\.\d+)?(ms|s|m|h|d)$/, "bad duration (expected e.g. 24h, 30m, 7d)")
+      .optional(),
+    /** TE-0477 / K9-4: read the max age from this node's duration field —
+     *  the field names a parseDuration string at read time (`max_age_field:
+     *  probe_every`), so the cadence is per node rather than pack-wide */
+    max_age_field: z.string().min(1).optional(),
     /** machine-local observation (SC-13); refused on a KERNEL_SYNCED_RECORDS id */
     local: z.boolean().optional(),
     /** TE-0399 / G3: keep a bounded series of sightings (SC-17); absent
@@ -634,7 +674,10 @@ const ObservedSpec = z
     history: HistorySpec.optional(),
     note: z.string().optional(),
   })
-  .strict();
+  .strict()
+  .refine((o) => (o.max_age !== undefined) !== (o.max_age_field !== undefined), {
+    message: "observed declares max_age or max_age_field — one max-age source, never both, never neither",
+  });
 export type ObservedSpec = z.infer<typeof ObservedSpec>;
 
 /**

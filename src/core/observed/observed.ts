@@ -60,10 +60,11 @@ export function observe<T>(value: T, observed_at: string, source?: string): Obse
  */
 export function freshness(
   obs: { observed_at?: string } | undefined | null,
-  maxAgeMs: number,
+  maxAgeMs: number | undefined,
   clock: Clock = SYSTEM_CLOCK,
   now = clock.now(),
 ): Freshness {
+  if (maxAgeMs === undefined) return "unknown";
   const at = obs?.observed_at;
   if (!at) return "unknown";
   const t = Date.parse(at);
@@ -83,23 +84,51 @@ export function observedAgeMs(
   return Number.isNaN(t) ? undefined : Math.max(0, now - t);
 }
 
-/** The declared max_age of an observed value in ms — undefined when undeclared. */
-export function observedMaxAgeMs(pack: Pack, name: string): number | undefined {
-  const s = observedSpec(pack, name);
-  return s ? parseDuration(s.max_age) : undefined;
+/**
+ * Resolve an observed declaration's max age in ms (TE-0477 / K9-4).
+ * `max_age` is the pack-wide duration; `max_age_field` reads the duration
+ * string off the node at read time (`probe_every` on a target). A missing
+ * or malformed per-node duration answers undefined — freshness is then
+ * unknown, never guessed.
+ */
+export function resolveObservedMaxAgeMs(
+  spec: ObservedSpec | undefined,
+  node?: Record<string, unknown>,
+): number | undefined {
+  if (!spec) return undefined;
+  if (spec.max_age !== undefined) return parseDuration(spec.max_age);
+  const field = spec.max_age_field;
+  if (field === undefined) return undefined;
+  const raw = node?.[field];
+  if (typeof raw !== "string") return undefined;
+  try {
+    return parseDuration(raw);
+  } catch {
+    return undefined;
+  }
+}
+
+/** The declared max_age of an observed value in ms — undefined when undeclared or unreadable. */
+export function observedMaxAgeMs(
+  pack: Pack,
+  name: string,
+  node?: Record<string, unknown>,
+): number | undefined {
+  return resolveObservedMaxAgeMs(observedSpec(pack, name), node);
 }
 
 /**
  * The declared max_age of an observed edge field in ms (TE-0326 / K-a) —
- * undefined when the relation's instance field declares no `observed`.
+ * undefined when the relation's instance field declares no `observed` or
+ * the max-age field is unreadable on the edge's source node.
  */
 export function edgeObservedMaxAgeMs(
   pack: Pack,
   relation: string,
   field: string,
+  node?: Record<string, unknown>,
 ): number | undefined {
-  const s = edgeObservedSpec(pack, relation, field);
-  return s ? parseDuration(s.max_age) : undefined;
+  return resolveObservedMaxAgeMs(edgeObservedSpec(pack, relation, field), node);
 }
 
 /** Read one observation file — undefined when absent or corrupt. */
@@ -148,6 +177,21 @@ export function observedSeries(obs: ObservedValue | undefined): ObservedValue[] 
   return [obs, ...(obs.history ?? [])];
 }
 
+/** Split the freshness call's trailing now/node arguments — both orders read the same. */
+function nowAndNode(
+  first: number | Record<string, unknown> | undefined,
+  second: number | Record<string, unknown> | undefined,
+  fallbackNow: number,
+): { now: number; node?: Record<string, unknown> } {
+  let now = fallbackNow;
+  let node: Record<string, unknown> | undefined;
+  for (const arg of [first, second]) {
+    if (typeof arg === "number") now = arg;
+    else if (arg !== undefined) node = arg;
+  }
+  return { now, node };
+}
+
 /**
  * Storage for declared observed values (SC-13): an entry the pack marks
  * `local` persists under `<home>/.teamengage/observed/<workspace>/<name>/`
@@ -168,6 +212,11 @@ export class ObservedStore {
       machine?: string;
     },
   ) {}
+
+  /** The pack this store enforces — the pack owns every observed name. */
+  pack(): Pack {
+    return this.opts.pack;
+  }
 
   private clock(): Clock {
     return this.opts.clock ?? SYSTEM_CLOCK;
@@ -218,9 +267,19 @@ export class ObservedStore {
     return obs;
   }
 
-  /** Record an observation — stamped by the store's clock. */
-  put(name: string, key: string, value: unknown, source?: string): ObservedValue {
-    const obs = observe(value, this.clock().iso(), source);
+  /**
+   * Record an observation — stamped by the store's clock. `opts.at`
+   * overrides the stamp when the sighting carries its own honest time
+   * (a probe result's ts), the same rule putEdge already follows.
+   */
+  put(
+    name: string,
+    key: string,
+    value: unknown,
+    source?: string,
+    opts?: { at?: string },
+  ): ObservedValue {
+    const obs = observe(value, opts?.at ?? this.clock().iso(), source);
     return this.writeObs(this.pathFor(name, key), observedSpec(this.opts.pack, name), obs);
   }
 
@@ -245,10 +304,12 @@ export class ObservedStore {
   freshnessOf(
     name: string,
     key: string,
-    now = this.clock().now(),
+    nowOrNode?: number | Record<string, unknown>,
+    nodeOrNow?: number | Record<string, unknown>,
   ): { freshness: Freshness; age_ms?: number } {
+    const { now, node } = nowAndNode(nowOrNode, nodeOrNow, this.clock().now());
     const obs = this.get(name, key);
-    const maxAge = observedMaxAgeMs(this.opts.pack, name)!;
+    const maxAge = observedMaxAgeMs(this.opts.pack, name, node);
     return {
       freshness: freshness(obs, maxAge, this.clock(), now),
       age_ms: observedAgeMs(obs, this.clock(), now),
@@ -403,10 +464,12 @@ export class ObservedStore {
     field: string,
     key: string,
     machine?: string,
-    now = this.clock().now(),
+    nowOrNode?: number | Record<string, unknown>,
+    nodeOrNow?: number | Record<string, unknown>,
   ): { freshness: Freshness; age_ms?: number } {
+    const { now, node } = nowAndNode(nowOrNode, nodeOrNow, this.clock().now());
     const obs = this.getEdge(relation, field, key, machine);
-    const maxAge = parseDuration(this.edgeSpec(relation, field).max_age);
+    const maxAge = edgeObservedMaxAgeMs(this.opts.pack, relation, field, node);
     return {
       freshness: freshness(obs, maxAge, this.clock(), now),
       age_ms: observedAgeMs(obs, this.clock(), now),

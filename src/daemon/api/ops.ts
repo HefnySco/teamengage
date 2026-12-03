@@ -7,6 +7,8 @@ import { homedir } from "node:os";
 import { join, resolve, sep, isAbsolute, relative, dirname, basename } from "node:path";
 import { resolveSource, resolveSourceSync, stripFrontmatter, sectionBody } from "../../core/files/source.js";
 import { parseArtifacts, parseChecks, parseMarkdown, serializeMarkdown, emitFrontmatter } from "../../core/files/markdown.js";
+import { itemSectionsWithArchive } from "../../core/files/prune.js";
+import { isArchivePointerLine } from "../../core/files/records.js";
 import { scanSecrets, redactSecrets } from "../../core/files/secrets.js";
 import { normalizeSpeakerLines, transcriptToMarkdown } from "../../core/files/transcript.js";
 import {
@@ -16,7 +18,7 @@ import {
   rankDomains,
   type DomainDef,
 } from "../../core/domains/domains.js";
-import { parseItemRef, parseTargetRef, allocateId, normPath, compareIds } from "../../core/address/refs.js";
+import { parseItemRef, parseTargetRef, allocateId, normPath, compareIds, isItemId } from "../../core/address/refs.js";
 import { targetsOverlap } from "../../core/claims/claims.js";
 import { depSatisfied, isProblemItem, type IndexedItem } from "../../core/index/index.js";
 import { featureQuality } from "../../core/index/feature.js";
@@ -76,6 +78,7 @@ import {
   REVIEW_ACTION,
   REVIEW_RECORD,
   REVIEW_STATUS,
+  TOUCHES_FIELD,
   TOUCH_HOLD_MODE,
   UNBLOCK_DONE,
   UNBLOCK_EARLY,
@@ -93,9 +96,12 @@ import {
   MAX_AI_BOUNCES,
   availableActions,
   dueAutoTransition,
+  dueSpawn,
+  spawnSkipDates,
   type Action,
   type Actor,
 } from "../../core/state/machine.js";
+import { typeSpec } from "../../core/pack/load.js";
 import { mayTakeClaim } from "../../core/claims/takeover.js";
 import {
   actorOfSession,
@@ -107,6 +113,7 @@ import {
   type AdmissionContext,
   type Mode,
   type RunItem,
+  type WaitState,
 } from "../../core/dispatch/selector.js";
 import type { Claim } from "../../core/model/claim.js";
 import type { ItemMetrics } from "../../core/metrics/metrics.js";
@@ -205,6 +212,8 @@ import {
   rollbackWork,
   itemSnapshots,
   cleanupSnapshots,
+  unmergedItemBranches,
+  type MergeRepoSpec,
 } from "../effects/effects.js";
 import {
   checkRemoteClaims,
@@ -642,6 +651,72 @@ export function effectiveDispatchMaxIssues(
   return configured;
 }
 
+
+/** TE-0483: one stored waits_on entry — local item ids only, case-normalized. */
+function normalizeWaitId(raw: unknown): string {
+  if (typeof raw !== "string" || !raw.trim()) {
+    throw new ValidationError("waits_on entries must be item ids");
+  }
+  const v = raw.trim();
+  if (v.includes(":")) {
+    throw new ValidationError("waits_on takes item ids in this workspace, not ws:ID refs");
+  }
+  const id = v.toUpperCase();
+  if (!isItemId(id)) throw new ValidationError(`bad waits_on item id '${raw}'`);
+  return id;
+}
+
+/** Validate and dedupe the asker's structured wait list. */
+function normalizeWaitsOn(raw: unknown): string[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw)) throw new ValidationError("waits_on must be a list of item ids");
+  const out = [...new Set(raw.map(normalizeWaitId))];
+  return out.length ? out : undefined;
+}
+
+/** Read the passthrough field without trusting a hand-edited shape. */
+function storedWaitsOn(meta: Record<string, unknown>): string[] {
+  const raw = meta.waits_on;
+  if (!Array.isArray(raw)) return [];
+  return [...new Set(raw.filter((x): x is string => typeof x === "string" && isItemId(x.toUpperCase())).map((x) => x.toUpperCase()))];
+}
+
+/**
+ * The answer's wait decision (TE-0483): an explicit wait_option wins; without
+ * one, the common answer form "wait for <ID>" keeps the wait. Any other
+ * answer clears it, so a non-wait choice never leaves a silent gate behind.
+ */
+function answerKeepsWait(answer: string, waitsOn: string[], waitOption?: string): boolean {
+  const a = answer.trim();
+  if (waitOption) return a === waitOption;
+  const low = a.toLowerCase();
+  return /\bwait\b/.test(low) && waitsOn.some((id) => low.includes(id.toLowerCase()));
+}
+
+/**
+ * TE-0484: item ids whose live dispatch child was started by `push --now`,
+ * read from the same persisted dispatch state the cap resolves through.
+ * Their claim is the one deliberate run over the cap; every other
+ * dispatch-minted claim still stops at it. Absent or corrupt state
+ * exempts nothing.
+ */
+export function dispatchNowRunItems(home: string | undefined, workspace: string): Set<string> {
+  const ids = new Set<string>();
+  if (!home) return ids;
+  try {
+    const parsed: unknown = JSON.parse(
+      readFileSync(join(home, "dispatch", `${workspace}.json`), "utf8"),
+    );
+    const saved = (parsed as { now_runs?: unknown }).now_runs;
+    if (Array.isArray(saved)) {
+      for (const id of saved) if (typeof id === "string") ids.add(id);
+    }
+  } catch {
+    // absent or corrupt state exempts nothing — same as the cap fallback
+  }
+  return ids;
+}
+
 export class WorkspaceOps {
   /** the process clock — sweeps, gates and record stamps read it (TE-0310); defaults to the store's */
   private clock: Clock;
@@ -712,7 +787,8 @@ export class WorkspaceOps {
     return { session, resume, resumable };
   }
 
-  private actorFor(session: Session | "human"): Actor {
+  private actorFor(session: Session | "human" | "daemon"): Actor {
+    if (session === "daemon") return this.daemonActor();
     if (session === "human") {
       return { kind: "human", session: "human", machine: this.wsr.store.machine };
     }
@@ -2068,6 +2144,95 @@ export class WorkspaceOps {
     return resolveRepoDir(this.wsr.ws, name, this.repoDirs, this.home);
   }
 
+  /** A repo named in Touches as a merge-scan target, when its checkout exists here. */
+  private async mergeRepoSpec(name: string): Promise<MergeRepoSpec | undefined> {
+    const repo = this.repoDir(name);
+    if (!repo || !(await isRepo(repo))) return undefined;
+    const res = this.wsr.ws.resources.get(name);
+    // worktree:false resources are edited on their base checkout by design;
+    // accept must not invent a missing branch requirement for them.
+    if (res?.config.kind === "git" && res.config.worktree === false) return undefined;
+    return {
+      resource: name,
+      repo,
+      ...(res?.config.kind === "git" ? { base: res.config.base ?? "main" } : {}),
+    };
+  }
+
+  /** Repos an item names through Touches or target locks — the scope accept may scan. */
+  private async mergeRepoNames(it: IndexedItem): Promise<string[]> {
+    const names = new Set((await this.touchesOf(it)).map((t) => t.repo).filter(Boolean));
+    for (const target of it.meta.targets ?? []) {
+      try {
+        names.add(parseTargetRef(target).resource);
+      } catch {
+        /* an invalid target is a validation finding, not a merge-scan blocker */
+      }
+    }
+    return [...names];
+  }
+
+  /** The plain repos an item's Touches/targets let accept scan for a `te/<ID>` branch. */
+  private async mergeRepoSpecs(it: IndexedItem): Promise<MergeRepoSpec[]> {
+    const out: MergeRepoSpec[] = [];
+    for (const name of await this.mergeRepoNames(it)) {
+      const spec = await this.mergeRepoSpec(name);
+      if (spec) out.push(spec);
+    }
+    return out;
+  }
+
+  /** True when one Evidence commit is already contained in its repo's base branch. */
+  private async evidenceMergedInBase(
+    it: IndexedItem,
+    scanned: Array<{ resource: string; repo: string; base: string }>,
+  ): Promise<boolean> {
+    for (const c of evidenceCommits(it)) {
+      const spec = scanned.find((s) => s.resource === c.repo);
+      if (!spec) continue;
+      for (const sha of c.shas) {
+        const merged = await git(spec.repo, ["merge-base", "--is-ancestor", sha, spec.base]).then(
+          () => true,
+          () => false,
+        );
+        if (merged) return true;
+      }
+    }
+    return false;
+  }
+
+  /** Done items whose work branches still have commits outside their base branch. */
+  private async doneBranchFindings(): Promise<Finding[]> {
+    const done = [...this.index.items.values()].filter((i) => i.meta.status === DONE_STATUS);
+    if (!done.length) return [];
+    // Scan every known checkout, not only repos named in item text: the branch
+    // name carries the item id, and a missing Touches line must not hide work.
+    if (this.repoDirs === undefined) this.repoDirs = resolveRepoDirs(this.wsr.ws, this.home);
+    const specs: MergeRepoSpec[] = [];
+    for (const [name, repo] of this.repoDirs) {
+      const res = this.wsr.ws.resources.get(name);
+      if (res?.config.kind === "git" && res.config.worktree === false) continue;
+      specs.push({
+        resource: name,
+        repo,
+        ...(res?.config.kind === "git" ? { base: res.config.base ?? "main" } : {}),
+      });
+    }
+    if (!specs.length) return [];
+    const doneIds = new Set(done.map((i) => i.meta.id));
+    const rows = await unmergedItemBranches(specs);
+    return rows
+      .filter((r) => doneIds.has(r.item))
+      .map((r) => ({
+        severity: "error" as const,
+        kind: "claim_on_done" as const,
+        item: r.item,
+        path: this.index.get(r.item)?.path,
+        message: `${r.item}: done, branch not merged — ${r.branch} in ${r.resource} has commits not on ${r.base}`,
+        fix: `merge ${r.branch} into ${r.base}, or reopen ${r.item}`,
+      }));
+  }
+
   private commitFileCache = new Map<string, Promise<string[]>>();
   private commitFiles(repo: string, sha: string): Promise<string[]> {
     const key = `${repo}@${sha}`;
@@ -2077,6 +2242,11 @@ export class WorkspaceOps {
       this.commitFileCache.set(key, p);
     }
     return p;
+  }
+
+  /** The item with its archived stream records merged back at their original positions (TE-0434). */
+  private itemWithArchive(it: IndexedItem): IndexedItem {
+    return itemSectionsWithArchive(this.wsr.ws.plansDir, it.meta.id, it, this.index.packOf(it));
   }
 
   /**
@@ -2089,9 +2259,10 @@ export class WorkspaceOps {
     const rows: HistoryRow[] = [];
     for (const it of this.index.items.values()) {
       if (it.meta.status !== DONE_STATUS) continue;
+      const readItem = this.itemWithArchive(it);
       let hit = (await this.touchesOf(it)).some((t) => touchMatches(t, query));
       if (!hit) {
-        for (const c of evidenceCommits(it)) {
+        for (const c of evidenceCommits(readItem)) {
           if (query.repo !== undefined && c.repo !== query.repo) continue;
           const dir = this.repoDir(c.repo);
           if (!dir) continue;
@@ -2104,7 +2275,7 @@ export class WorkspaceOps {
           if (hit) break;
         }
       }
-      if (hit) rows.push(historyRow(it));
+      if (hit) rows.push(historyRow(readItem));
     }
     rows.sort((a, b) => b.date.localeCompare(a.date) || compareIds(b.id, a.id));
     return rows.slice(0, q.limit ?? 5);
@@ -2162,7 +2333,9 @@ export class WorkspaceOps {
     const view: WhyView = {
       ...(it ? { item: it, pack: this.index.packOf(it) } : {}),
       events,
-      records: it ? sectionRecords(it.sections, it.meta.id, this.index.packOf(it)) : [],
+      records: it
+        ? sectionRecords(this.itemWithArchive(it).sections, it.meta.id, this.index.packOf(it))
+        : [],
       decisions: decision,
       lessons,
       verifyOf,
@@ -2178,15 +2351,22 @@ export class WorkspaceOps {
    *  A discussion gives its whole distilled layer — that is what makes a
    *  saved chat findable again (TE-0158). */
   private searchTextOf(it: IndexedItem): string {
+    const readItem = this.itemWithArchive(it);
     const parts = [
       it.meta.title,
-      ...it.sections
+      ...readItem.sections
         .filter((s) =>
           it.meta.type === DISCUSSION_TYPE
             ? true
             : /^(summary|notes|thoughts|for the human|walkthrough|evidence|review|simple)$/i.test(s.heading),
         )
-        .map((s) => s.body.split("\n").map(stripTrailer).join("\n")),
+        .map((s) =>
+          s.body
+            .split("\n")
+            .filter((line) => !isArchivePointerLine(line))
+            .map(stripTrailer)
+            .join("\n"),
+        ),
     ];
     if (this.wsr.ws.config.mode === "overlay" && it.meta.source) {
       const file = join(this.wsr.ws.root, it.meta.source);
@@ -2310,7 +2490,7 @@ export class WorkspaceOps {
           id: it.meta.id,
           title: it.meta.title,
           domains: it.meta.domains,
-          date: historyRow(it).date,
+          date: historyRow(this.itemWithArchive(it)).date,
           text: this.searchTextOf(it),
         });
         continue;
@@ -2321,7 +2501,7 @@ export class WorkspaceOps {
         id: it.meta.id,
         title: it.meta.title,
         domains: it.meta.domains,
-        date: historyRow(it).date,
+        date: historyRow(this.itemWithArchive(it)).date,
         text: this.searchTextOf(it),
       });
     }
@@ -2887,6 +3067,8 @@ export class WorkspaceOps {
       ...(this.wsr.overlay?.findings() ?? []),
       ...this.checkFindings(),
       ...this.probeFindings(),
+      ...this.spawnTemplateFindings(),
+      ...(await this.doneBranchFindings()),
     ];
   }
 
@@ -3036,6 +3218,7 @@ export class WorkspaceOps {
       dispatch_blocked: meta.dispatch_blocked,
       dispatch_push: meta.dispatch_push,
       drop_request: meta.drop_request,
+      waits_on: storedWaitsOn(meta as unknown as Record<string, unknown>),
       findings: meta.findings?.length,
       claim: it.claim ? { ...it.claim, dead: this.claimDead(it.claim) } : null,
       ai_review: meta.ai_review,
@@ -3083,8 +3266,125 @@ export class WorkspaceOps {
         // TE-0273 / B6: the same shared-resource admission, the item's own
         // allocation excluded — identical to the dispatcher's resourceCheck
         resourceCheck: (id) => this.index.resourceAdmission(it.meta, id),
+        waitState: (ref) => this.waitState(ref),
       },
     };
+  }
+
+  /** Git stdout, or undefined when the probe cannot answer. */
+  private gitProbe(repo: string, args: string[]): string | undefined {
+    try {
+      return execFileSync("git", ["-C", repo, ...args], {
+        encoding: "utf8",
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim();
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** The base ref a te/<ID> branch must reach — configured first, then the repo's usual default. */
+  private waitBaseRef(repoName: string, repo: string): string | undefined {
+    const res = this.wsr.ws.resources.get(repoName);
+    const configured = res?.config.kind === "git" ? res.config.base : undefined;
+    const remoteHead = this.gitProbe(repo, ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]);
+    const current = this.gitProbe(repo, ["branch", "--show-current"]);
+    const candidates = [
+      configured,
+      "master",
+      "main",
+      remoteHead,
+      current && !current.startsWith("te/") ? current : undefined,
+    ].filter((x): x is string => !!x);
+    for (const candidate of [...new Set(candidates)]) {
+      if (this.gitProbe(repo, ["rev-parse", "--verify", candidate]) !== undefined) return candidate;
+    }
+    return undefined;
+  }
+
+  /** The item's newest te/<ID> work branch — older attempt branches never hold admission. */
+  private waitBranches(repo: string, id: string): string[] {
+    const out = this.gitProbe(repo, [
+      "for-each-ref",
+      "--sort=-committerdate",
+      "--format=%(refname:short)",
+      "refs/heads/te/",
+    ]);
+    const branches = (out ?? "")
+      .split("\n")
+      .map((x) => x.trim())
+      .filter((b) => b === `te/${id}` || b.startsWith(`te/${id}-`));
+    return branches.slice(0, 1);
+  }
+
+  /** The repos an item's work can carry branches in — git targets plus the repo part of Touches. */
+  private waitReposOf(it: IndexedItem): string[] {
+    const repos = new Set<string>();
+    for (const raw of it.meta.targets ?? []) {
+      try {
+        const t = parseTargetRef(raw);
+        if (this.wsr.ws.resources.get(t.resource)?.config.kind === "git") repos.add(t.resource);
+      } catch {
+        /* a bad target already has its own validation finding */
+      }
+    }
+    for (const entry of it.meta.touches ?? []) {
+      const cut = entry.indexOf(":");
+      const repo = (cut >= 0 ? entry.slice(0, cut) : "").trim();
+      if (repo) repos.add(repo);
+    }
+    return [...repos];
+  }
+
+  /**
+   * TE-0483: is every te/<ID> branch of a done item contained in its base?
+   * A missing repo or base answers not-merged — admission must fail closed,
+   * never guess that work landed.
+   */
+  private waitMerged(it: IndexedItem): { merged: boolean; detail?: string } {
+    const repos = this.waitReposOf(it);
+    if (!repos.length) return { merged: true };
+    const unmerged: string[] = [];
+    const unknown: string[] = [];
+    for (const repoName of repos) {
+      const repo = resolveRepoDir(this.wsr.ws, repoName, undefined, this.home);
+      if (!repo || !existsSync(join(repo, ".git"))) {
+        unknown.push(`${repoName} (repo not here)`);
+        continue;
+      }
+      const base = this.waitBaseRef(repoName, repo);
+      if (!base) {
+        unknown.push(`${repoName} (no base branch)`);
+        continue;
+      }
+      for (const branch of this.waitBranches(repo, it.meta.id)) {
+        const count = this.gitProbe(repo, ["rev-list", "--count", `${base}..${branch}`]);
+        const n = count === undefined ? Number.NaN : Number(count);
+        if (!Number.isFinite(n)) unknown.push(`${repoName}:${branch} (cannot compare)`);
+        else if (n > 0) unmerged.push(`${repoName}:${branch}`);
+      }
+    }
+    if (unmerged.length) return { merged: false, detail: `branch not merged: ${unmerged.join(", ")}` };
+    if (unknown.length) return { merged: false, detail: `merge state unknown: ${unknown.join(", ")}` };
+    return { merged: true };
+  }
+
+  /** TE-0483: the live admission answer for one waited-on item id. */
+  waitState(ref: string): WaitState {
+    let id: string;
+    try {
+      id = normalizeWaitId(ref);
+    } catch {
+      return { done: false, merged: false, detail: "bad item id" };
+    }
+    const it = this.index.get(id);
+    if (!it) return { done: false, merged: false, detail: "unknown item" };
+    if (it.meta.status !== DONE_STATUS) {
+      return { done: false, merged: false, detail: `status ${it.meta.status}` };
+    }
+    const merged = this.waitMerged(it);
+    return { done: true, merged: merged.merged, ...(merged.detail ? { detail: merged.detail } : {}) };
   }
 
   /**
@@ -3168,7 +3468,7 @@ export class WorkspaceOps {
       {
         depsDone: this.depsDone(it),
         guard: async () => {
-          this.dispatchCapGuard(session);
+          this.dispatchCapGuard(session, id);
           this.assertAdmission(this.item(id), session);
           overlapCheck();
           await this.touchHoldGuard(it);
@@ -3230,7 +3530,7 @@ export class WorkspaceOps {
    * human claims are never refused — an existing overrun only pauses
    * dispatch starts. Runs inside the store's serialized guard.
    */
-  private dispatchCapGuard(session: Session): void {
+  private dispatchCapGuard(session: Session, itemId: string): void {
     if (!this.sessions.isDispatchMinted(session.id)) return;
     const max = effectiveDispatchMaxIssues(
       this.wsr.ws.config.dispatch,
@@ -3239,6 +3539,9 @@ export class WorkspaceOps {
     );
     const live = this.liveInProgressClaims().length;
     if (live >= max) {
+      // TE-0484: the claim of a --now run is the one deliberate overrun —
+      // it is admitted; every other dispatch claim is still refused here
+      if (dispatchNowRunItems(this.home, this.wsr.ws.name).has(itemId)) return;
       throw new ClaimRefusedError(
         `dispatch cap: ${live} live in-progress claim(s) on ${this.wsr.store.machine} meets max_issues ${max} — a dispatch session may not claim past the cap`,
       ).withNext("bye — the cap frees when a claim does");
@@ -3358,10 +3661,30 @@ export class WorkspaceOps {
     );
   }
 
-  async ask(id: string, session: Session, text: string, options?: string[], to?: "peer", context?: string) {
+  async ask(
+    id: string,
+    session: Session,
+    text: string,
+    options?: string[],
+    to?: "peer",
+    context?: string,
+    waits_on?: string[],
+    wait_option?: string,
+  ) {
     const it = this.item(id);
     this.assertLiveClaim(it);
     const warnings = [wordLimitWarn("question", text, true)].filter((w): w is string => !!w);
+    const waitsOn = normalizeWaitsOn(waits_on);
+    if (waitsOn && to === "peer") {
+      throw new ValidationError("waits_on needs a human answer — do not use it with to=peer");
+    }
+    for (const dep of waitsOn ?? []) {
+      if (!this.index.get(dep)) throw new NotFoundError(`waits_on item ${dep} not found`);
+    }
+    const waitOption = wait_option?.trim() || undefined;
+    if (waitOption && options?.length && !options.includes(waitOption)) {
+      throw new ValidationError("wait_option must be one of the question options");
+    }
     const question = {
       text,
       options,
@@ -3374,6 +3697,16 @@ export class WorkspaceOps {
       question,
       to,
     });
+    // The state machine owns the status move; the passthrough field rides in
+    // a daemon annotation so the wait survives a restart before the answer.
+    if (waitsOn) {
+      await this.store.annotate(id, {
+        heading: "Log",
+        lines: [`- ${this.clock.iso()} ${session.id} registered a wait on ${waitsOn.join(", ")}`],
+        metaPatch: { waits_on: waitsOn, wait_option: waitOption },
+        actor: this.actorFor(session),
+      });
+    }
     return { ...r, warnings };
   }
 
@@ -4332,6 +4665,28 @@ export class WorkspaceOps {
       items: Object.fromEntries(protocol.items),
     });
 
+    // TE-0436: the digest size ledger — item-owned before/after chars for
+    // the done items in scope. The estimate needs the overlay source text,
+    // so it is gathered here rather than inside the pure metrics module.
+    const { deriveDoneBriefChars } = await import("../../core/metrics/brief.js");
+    const planIds = plan ? new Set([plan, ...this.index.descendants(plan)]) : undefined;
+    const doneItems = [...this.index.items.values()].filter(
+      (item) => item.meta.status === DONE_STATUS && (!planIds || planIds.has(item.meta.id)),
+    );
+    const doneRows: { item: IndexedItem; sourceText?: string; pack?: Pack }[] = await Promise.all(
+      doneItems.map(async (item) => {
+        let sourceText: string | undefined;
+        try {
+          const source = await this.source(item);
+          if (source && !("missing" in source)) sourceText = source.text;
+        } catch {
+          sourceText = undefined;
+        }
+        return { item, sourceText, pack: this.index.packOf(item) };
+      }),
+    );
+    const done_brief_chars = deriveDoneBriefChars(doneRows);
+
     if (plan) {
       const ids = new Set([plan, ...this.index.descendants(plan)]);
       const parts = [...ids]
@@ -4357,6 +4712,7 @@ export class WorkspaceOps {
         parts,
         lessons_after_hard,
         lessons,
+        done_brief_chars,
         warnings: r.warnings,
         ...window,
       };
@@ -4438,6 +4794,7 @@ export class WorkspaceOps {
       lessons_after_hard,
       lessons,
       lesson_use,
+      done_brief_chars,
       warnings: r.warnings,
       ...window,
     };
@@ -4660,8 +5017,11 @@ export class WorkspaceOps {
       simple?: string;
       domains?: string[];
       tier?: "light" | "standard" | "heavy";
+      /** TE-0460: pack-owned node fields — validated against the pack's
+       *  node_fields map in the store */
+      fields?: Record<string, unknown>;
     }>,
-    actor: Session | "human",
+    actor: Session | "human" | "daemon",
   ) {
     // Every non-idea item lands with at least one domain: explicit, else
     // inferred from title/touches/summary via the workspace vocabulary; a
@@ -4944,6 +5304,147 @@ export class WorkspaceOps {
       }
     }
     return done;
+  }
+
+  /**
+   * TE-0460: the spawn sweep. A node whose type declares `spawns` fires
+   * when its date-driven flag arms: one fresh item is created from the
+   * template object through the same validation and id assignment as
+   * propose — the actor is the daemon — and the Clock time lands in the
+   * memory field as the exactly-once witness. Missed cadences never catch
+   * up: the recurrence moves the effective date forward, so only the
+   * latest occurrence is live. A paused node (a `pauses` status) spawns
+   * nothing; its driving dates move forward in whole cadence periods
+   * while it sits, so resuming never back-fills the gap. A template
+   * declaring `maturity: ready` is approved at once; anything else lands
+   * as a draft for the human.
+   */
+  async autoSpawns(now = this.clock.now()): Promise<string[]> {
+    const iso = new Date(now).toISOString();
+    const spawned: string[] = [];
+    for (const it of [...this.index.items.values()]) {
+      const pack = this.index.packOf(it);
+      if (!pack) continue;
+      const spec = typeSpec(pack, it.meta.type)?.spawns;
+      if (!spec) continue;
+      if (pack.terminal.has(it.meta.status)) continue;
+      try {
+        const statusSpec = pack.statuses.find((st) => st.id === it.meta.status);
+        if (statusSpec?.flag === "pauses") {
+          // paused: never spawn — move the firing dates past the missed
+          // occurrences so a later resume re-arms only at a fresh cadence
+          const skip = spawnSkipDates(it.meta, { now: iso }, pack);
+          if (skip) {
+            await this.store.writeNodeFields(
+              it.meta.id,
+              skip,
+              this.daemonActor(),
+              "spawn skip — paused; missed cadences moved forward",
+            );
+          }
+          continue;
+        }
+        const due = dueSpawn(it.meta, { now: iso }, pack);
+        if (!due) continue;
+        const t = due.template;
+        if (typeof t.title !== "string" || !t.title.trim()) {
+          throw new ValidationError(`spawn template on ${it.meta.id} has no title`);
+        }
+        const maturity = t.maturity === undefined ? DRAFT_STATUS : String(t.maturity);
+        if (maturity !== DRAFT_STATUS && maturity !== READY_STATUS) {
+          throw new ValidationError(`spawn template on ${it.meta.id}: maturity must be draft|ready`);
+        }
+        // TE-0341: a recurring title collides with the still-open item of
+        // the previous cadence. Naming those in relates is the declared
+        // create-anyway path — the chain also documents the lineage.
+        const key = titleKey(t.title);
+        const prior = [...this.index.items.values()]
+          .filter(
+            (o) =>
+              o.meta.id !== it.meta.id &&
+              !pack.terminal.has(o.meta.status) &&
+              titleKey(o.meta.title) === key &&
+              o.meta.relates.some((r) => r === it.meta.id || r.endsWith(`:${it.meta.id}`)),
+          )
+          .map((o) => o.meta.id);
+        const list = (k: string) =>
+          Array.isArray(t[k]) ? (t[k] as unknown[]).map(String) : undefined;
+        const draft = {
+          type: typeof t.type === "string" ? t.type : undefined,
+          title: t.title,
+          project: typeof t.project === "string" ? t.project : undefined,
+          summary: typeof t.summary === "string" ? t.summary : undefined,
+          simple: typeof t.simple === "string" ? t.simple : undefined,
+          domains: list("domains"),
+          acceptance: list("acceptance"),
+          touches: list(TOUCHES_FIELD),
+          targets: list("targets"),
+          relates: [it.meta.id, ...prior],
+          tier: typeof t.tier === "string" ? (t.tier as "light" | "standard" | "heavy") : undefined,
+        };
+        const res = await this.propose([draft], "daemon");
+        const newId = res.ids[0];
+        // the witness write — one occurrence spawns exactly one item
+        await this.store.writeNodeFields(
+          it.meta.id,
+          { [due.memoryField]: iso },
+          this.daemonActor(),
+          `spawned ${newId}`,
+        );
+        if (maturity === READY_STATUS) {
+          const created = this.item(newId);
+          await this.store.perform(newId, created.meta.version, this.daemonActor(), { type: "approve_plan" });
+        }
+        spawned.push(newId);
+      } catch {
+        // one failing schedule must not stall the sweep — a malformed
+        // template surfaces as a finding instead (spawnTemplateFindings)
+      }
+    }
+    return spawned;
+  }
+
+  /**
+   * TE-0460: static template checks for every spawn node — a malformed
+   * template is a te validate finding, never a silent skip. The runtime
+   * validation stays propose's own; these cover the shape faults propose
+   * would refuse so the human sees them before the cadence fires.
+   */
+  spawnTemplateFindings(): Finding[] {
+    const out: Finding[] = [];
+    for (const it of this.index.items.values()) {
+      const pack = this.index.packOf(it);
+      if (!pack) continue;
+      const spec = typeSpec(pack, it.meta.type)?.spawns;
+      if (!spec) continue;
+      if (pack.terminal.has(it.meta.status)) continue;
+      const rec = it.meta as unknown as Record<string, unknown>;
+      const t = rec[spec.template];
+      const say = (message: string) =>
+        out.push({ severity: "error", kind: "type_field", item: it.meta.id, path: it.path, message });
+      if (typeof t !== "object" || t === null || Array.isArray(t)) {
+        say(`${it.meta.id}: the spawn template is missing or not an object`);
+        continue;
+      }
+      const tpl = t as Record<string, unknown>;
+      if (typeof tpl.title !== "string" || !tpl.title.trim()) {
+        say(`${it.meta.id}: the spawn template has no title — the cadence cannot create an item`);
+      }
+      if (tpl.type !== undefined) {
+        const tt = String(tpl.type);
+        if (!typeSpec(pack, tt)) say(`${it.meta.id}: the spawn template type '${tt}' is not a declared type`);
+        else if (typeSpec(pack, tt)?.spawns) say(`${it.meta.id}: the spawn template type '${tt}' itself spawns — a schedule must never spawn schedules`);
+      }
+      if (tpl.maturity !== undefined && ![DRAFT_STATUS, READY_STATUS].includes(String(tpl.maturity))) {
+        say(`${it.meta.id}: the spawn template maturity must be draft|ready`);
+      }
+      for (const k of ["domains", "acceptance", TOUCHES_FIELD, "targets"]) {
+        if (tpl[k] !== undefined && !Array.isArray(tpl[k])) {
+          say(`${it.meta.id}: the spawn template '${k}' must be a list`);
+        }
+      }
+    }
+    return out;
   }
 
   /**
@@ -6344,12 +6845,27 @@ export class WorkspaceOps {
   }
 
   async answer(id: string, decisionTitle: string) {
+    const before = this.item(id);
+    const meta = before.meta as unknown as Record<string, unknown>;
+    const waitsOn = storedWaitsOn(meta);
+    const waitOption = typeof meta.wait_option === "string" && meta.wait_option.trim() ? meta.wait_option.trim() : undefined;
+    const keepWait = waitsOn.length > 0 && answerKeepsWait(decisionTitle, waitsOn, waitOption);
     const decisionId = await this.nextDecisionId();
-    return this.humanPerform(id, {
+    const r = await this.humanPerform(id, {
       type: "answer",
       decisionId,
       decisionTitle,
     });
+    // A non-wait answer clears the gate. A wait answer needs no write: the
+    // field already rode through the answer transition as passthrough meta.
+    if (waitsOn.length && !keepWait) {
+      await this.store.annotate(id, {
+        heading: "Log",
+        lines: [`- ${this.clock.iso()} human answer did not keep the wait on ${waitsOn.join(", ")}`],
+        metaPatch: { waits_on: undefined, wait_option: undefined },
+      });
+    }
+    return r;
   }
 
   /** GL-0345: an option-button pick on a review's ask_human card — a decision
@@ -6543,23 +7059,54 @@ export class WorkspaceOps {
     // a conflict bounces the item back to in_progress while it's still
     // in_review (the state machine's merge_conflict action).
     let merged: Array<{ resource: string; repo: string; mergeCommit: string; branch: string }> = [];
-    if (claim) {
-      const m = await mergeWork(this.wsr.ws, id, claim, this.home);
-      if (m.conflicts.length || m.dirty.length) {
-        const why = [
-          ...m.conflicts.flatMap((c) => c.files.map((f) => `${c.resource}:${f}`)),
-          ...m.dirty.map((d) => `${d} (dirty main checkout)`),
-        ];
-        const cur = this.item(id);
-        await this.store.perform(
-          id,
-          cur.meta.version,
-          { kind: "daemon", session: "daemon", machine: this.wsr.store.machine },
-          { type: "merge_conflict", conflicts: why },
+    // RS-0003 / TE-0481: merge before done whether or not the claim file
+    // survived. Overlay-mode claims often have no git targets, so scan the
+    // item's Touches repos for te/<ID> branches too. Nothing lands silently:
+    // required missing work, conflicts and dirty checkouts refuse or bounce.
+    const mergeSpecs = await this.mergeRepoSpecs(it);
+    const m = await mergeWork(this.wsr.ws, id, claim, this.home, {
+      targets: it.meta.targets,
+      repos: mergeSpecs,
+    });
+    const requiredMissing = m.missing.filter((x) => x.required);
+    if (requiredMissing.length) {
+      throw new InvalidTransitionError(
+        `cannot accept — work not found or not mergeable: ${requiredMissing.map((x) => `${x.resource} (${x.reason})`).join(", ")}`,
+        it.meta.status,
+        "accept",
+      );
+    }
+    if (m.conflicts.length || m.dirty.length) {
+      const why = [
+        ...m.conflicts.flatMap((c) => c.files.map((f) => `${c.resource}:${f}`)),
+        ...m.dirty.map((d) => `${d} (dirty main checkout)`),
+      ];
+      if (!claim) {
+        throw new InvalidTransitionError(
+          `cannot accept — unmerged work cannot be merged: ${why.join(", ")}`,
+          it.meta.status,
+          "accept",
         );
-        return { meta: cur.meta, merged: [], bounced: why };
       }
-      merged = m.merged;
+      const cur = this.item(id);
+      await this.store.perform(
+        id,
+        cur.meta.version,
+        { kind: "daemon", session: "daemon", machine: this.wsr.store.machine },
+        { type: "merge_conflict", conflicts: why },
+      );
+      return { meta: cur.meta, merged: [], bounced: why };
+    }
+    merged = m.merged;
+    if (m.scanned.length && !merged.length && !m.alreadyMerged.length) {
+      const landed = await this.evidenceMergedInBase(it, m.scanned);
+      if (!landed) {
+        throw new InvalidTransitionError(
+          `cannot accept — no merged work found; te/${id} branch is missing or unmerged`,
+          it.meta.status,
+          "accept",
+        );
+      }
     }
     // TE-0368: only the human's accept scores the advice — an auto-accept
     // is the daemon's, not the human's call

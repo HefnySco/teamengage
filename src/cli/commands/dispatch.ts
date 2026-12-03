@@ -12,7 +12,8 @@ Forced levers (human only):
   te dispatch resume                               lift a pause ('on' also does)
   te dispatch block <id> <reason>                  keep one item out of dispatch until unblock
   te dispatch unblock <id>                         clear a blocked item
-  te dispatch push <id>                            queue one item — admitted past the filter, clears on claim
+  te dispatch push <id> [--now]                   queue one item — admitted past the filter, clears on claim;
+                                                 --now starts it on the next tick even past max_issues
   te dispatch unpush <id>                          clear a pushed item
   te dispatch reset <id>                           clear the item's tried/fix/failure memory
   te dispatch stop <id> [--release]                stop one running child; --release frees its claim
@@ -43,7 +44,8 @@ interface DispatchStatusResponse {
   filter: string;
   matched: Array<{ id: string; mode: string; status: string; title: string; blocked?: boolean; pushed?: boolean }>;
   pushed?: string[];
-  running: Array<{ id: string; mode: string; role: string; pid: number; started_at: string }>;
+  push_now?: string[];
+  running: Array<{ id: string; mode: string; role: string; pid: number; started_at: string; now?: boolean }>;
   agents: Array<{ role: string; tier?: string; command: string }>;
   agents_ready: boolean;
   failures: Record<string, number>;
@@ -59,7 +61,7 @@ function readOption(args: string[], flagName: string): { present: boolean; value
 
 function formatStatusSummary(status: DispatchStatusResponse): string {
   const runningText = status.running.length
-    ? ` · running: ${status.running.map((entry) => `${entry.id} (${entry.mode})`).join(", ")}`
+    ? ` · running: ${status.running.map((entry) => `${entry.id} (${entry.mode}${entry.now ? " --now" : ""})`).join(", ")}`
     : "";
   const filterText = status.filter ? ` · filter: ${status.filter}` : "";
   const pushedText = status.pushed?.length ? ` · pushed: ${status.pushed.join(", ")}` : "";
@@ -152,8 +154,9 @@ export async function dispatchCmd(args: string[], home?: string): Promise<number
         payload = { unblock: { id } };
         confirm = `${id} unblocked`;
       } else if (sub === "push") {
-        payload = { push: { id } };
-        confirm = `${id} pushed to dispatch`;
+        const now = args.includes("--now");
+        payload = { push: { id, ...(now ? { now: true } : {}) } };
+        confirm = `${id} pushed to dispatch${now ? " — starts on the next tick, over the cap" : ""}`;
       } else if (sub === "unpush") {
         payload = { unpush: { id } };
         confirm = `${id} unpushed`;

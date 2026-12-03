@@ -24,9 +24,10 @@ by reading, never rebuilt.
 | pmo | `files:`/`keys:` on asset, site, guideline | K-e / K-b | same as the apps rows |
 | pmo | `deployed_at` observed instance fields `{rag, kpi}` | K-a | observed instance fields — `{value, observed_at, source}` on an edge, freshness derived off the Clock |
 | pmo | `deployed_at` `context: {show: [rag, kpi], on: [brief]}` | K-c | relation context projection — the linked node's fields in brief/claim |
-| pmo | `deadline`, `milestones` `drives` | G1 | dates that drive state — approach/expiry turns into derived flags via the Clock (landed TE-0398) |
+| pmo | `deadline`, `milestones` `drives` | G1 | dates that drive state — approach/expiry turns into derived flags via the Clock (landed TE-0398); `due_soon` uses the object form `{offset, attention: true}` so its armed flag surfaces in the human inbox (TE-0457) |
 | pmo | `cancel` `by: daemon` `when: [overdue]` `auto: true` | auto-cancel | pack-declared automatic transitions — the daemon sweep performs a due daemon row as its own Clock-driven move (landed TE-0456) |
 | pmo | `deployed_at` `kpi` `history: {keep: 12}` | G3 | observed series — latest + freshness + a bounded sighting series in the same record (SC-17, landed TE-0399) |
+| pmo | `checkup` `spawns: {on: fire, template, memory: last_spawn_at}` | — | spawn recurrence — a type declares the flag that fires the spawn, the object field holding the item template and the date field the daemon writes as the exactly-once witness; `recur: {field}` reads the cadence off the node itself (landed TE-0460) |
 | pmo | `check` / `review_question` on guideline | K-f | inherited checks (as the apps row — landed TE-0396) |
 | lawyer | `files:`/`keys:` on asset, party, guideline | K-e / K-b | same as the apps rows |
 | lawyer | `filed_in` instance field `filing_status` observed | K-a | observed instance fields (as the pmo row) |

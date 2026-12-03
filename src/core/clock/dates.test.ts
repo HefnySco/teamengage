@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseOffset, effectiveDate, dateFlags, dateFlagNames } from "./dates.js";
+import { parseOffset, effectiveDate, dateFlags, dateFlagNames, attentionFlags } from "./dates.js";
 import { FakeClock } from "./clock.js";
 import { validatePack, PackError, type Pack } from "../pack/load.js";
 import { transition, type Actor, type TransitionCtx } from "../state/machine.js";
@@ -122,9 +122,46 @@ describe("recur", () => {
     expect(dateFlags(recurring, node, DUE + 10 * DAY)).toEqual(["expired"]);
     // the next occurrence (DUE + 60d) is still outside the -7d window
     expect(dateFlags(recurring, node, DUE + 40 * DAY)).toEqual(["expired"]);
-    // inside its window the approach flag re-arms beside the expiry flag
-    expect(dateFlags(recurring, node, DUE + 54 * DAY)).toEqual(["due_soon", "expired"]);
+    // inside its window the approach flag re-arms — the expiry flag
+    // yields so the two never show together
+    expect(dateFlags(recurring, node, DUE + 54 * DAY)).toEqual(["due_soon"]);
     expect(dateFlags(recurring, node, DUE + 60 * DAY)).toEqual(["expired"]);
+  });
+
+  it("a 0d flag under recur clears for the approach window and re-arms at each occurrence", () => {
+    const node = { due: "2026-11-05" };
+    // occurrence 1 (DUE) passed; occurrence 2 is DUE+30d, its -7d
+    // window opens at DUE+23d — the expiry flag yields there
+    expect(dateFlags(recurring, node, DUE + 20 * DAY)).toEqual(["expired"]);
+    expect(dateFlags(recurring, node, DUE + 23 * DAY)).toEqual(["due_soon"]);
+    // occurrence 2 arrives: the expiry flag re-arms for the next cycle
+    expect(dateFlags(recurring, node, DUE + 30 * DAY)).toEqual(["expired"]);
+    // and the same yield repeats before occurrence 3 (DUE+60d, window
+    // from DUE+53d)
+    expect(dateFlags(recurring, node, DUE + 52 * DAY)).toEqual(["expired"]);
+    expect(dateFlags(recurring, node, DUE + 55 * DAY)).toEqual(["due_soon"]);
+    expect(dateFlags(recurring, node, DUE + 90 * DAY)).toEqual(["expired"]);
+  });
+
+  it("a recur field with only a 0d flag holds it across occurrences", () => {
+    const deadlineOnly = validatePack(
+      {
+        ...packRaw(),
+        transitions: [{ action: "complete", from: ["ready"], to: "done", by: "human" }],
+        fields: {
+          ...(packRaw().fields as object),
+          due: {
+            kind: "date",
+            optional: true,
+            drives: { flags: { expired: "0d" }, recur: "30d" },
+          },
+        },
+      },
+      "test.yaml",
+    );
+    const node = { due: "2026-11-05" };
+    expect(dateFlags(deadlineOnly, node, DUE + 10 * DAY)).toEqual(["expired"]);
+    expect(dateFlags(deadlineOnly, node, DUE + 45 * DAY)).toEqual(["expired"]);
   });
 });
 
@@ -132,6 +169,38 @@ describe("validatePack drives rules", () => {
   it("a drives flag name is a legal `when`", () => {
     expect(() => validatePack(packRaw(), "test.yaml")).not.toThrow();
     expect(dateFlagNames(pack)).toEqual(new Set(["due_soon", "expired"]));
+  });
+
+  it("the object form with attention validates beside the plain string form", () => {
+    const r = packRaw();
+    const fields = r.fields as Record<string, Record<string, unknown>>;
+    fields.due = {
+      kind: "date",
+      optional: true,
+      drives: { flags: { due_soon: { offset: "-7d", attention: true }, expired: "0d" } },
+    };
+    const p = validatePack(r, "test.yaml");
+    expect(p.fields.due.drives?.flags.due_soon).toEqual({ offset: "-7d", attention: true });
+    expect(p.fields.due.drives?.flags.expired).toBe("0d");
+    const node = { due: "2026-11-05" };
+    expect(dateFlags(p, node, DUE - DAY)).toEqual(["due_soon"]);
+    expect(attentionFlags(p, node, DUE - DAY)).toEqual([
+      { flag: "due_soon", field: "due", date: new Date(DUE).toISOString() },
+    ]);
+  });
+
+  it("refuses an incomplete or wrongly marked object form", () => {
+    for (const value of [
+      { offset: "-7d" },
+      { offset: "-7d", attention: false },
+      { offset: "next week", attention: true },
+      { offset: "-7d", attention: true, sparkle: true },
+    ]) {
+      const r = packRaw();
+      const fields = r.fields as Record<string, Record<string, unknown>>;
+      fields.due = { kind: "date", optional: true, drives: { flags: { due_soon: value } } };
+      expect(() => validatePack(r, "test.yaml"), JSON.stringify(value)).toThrow(PackError);
+    }
   });
 
   it("still refuses an unknown `when` name", () => {
@@ -230,6 +299,37 @@ describe("the index derives flags off the Clock", () => {
     // nothing was written — the stored file carries the date alone
     const stored = readFileSync(join(plans, "items", "T", "T-0001.md"), "utf8");
     expect(stored).not.toMatch(/due_soon|expired/);
+  });
+
+  it("attention flags derive at read time and a forward date removes them", async () => {
+    const raw = packRaw();
+    const fields = raw.fields as Record<string, Record<string, unknown>>;
+    fields.due = {
+      kind: "date",
+      optional: true,
+      drives: { flags: { due_soon: { offset: "-7d", attention: true }, expired: "0d" } },
+    };
+    const attentionPack = validatePack(raw, "test.yaml");
+    writeItem("T-0003", { due: "2026-11-05" });
+    const clock = new FakeClock("2026-10-20T00:00:00Z");
+    const registry = new Map<string, Pack>([["datepack", attentionPack]]);
+    const idx = await Index.load(plans, undefined, "datepack", registry, clock);
+    const itemPath = join(plans, "items", "T", "T-0003.md");
+
+    expect(idx.attentionFlags(idx.get("T-0003")!)).toEqual([]);
+
+    clock.advance(9 * DAY); // inside the -7d window — no reload, the read itself moves
+    expect(idx.attentionFlags(idx.get("T-0003")!)).toEqual([
+      { flag: "due_soon", field: "due", date: new Date(DUE).toISOString() },
+    ]);
+
+    writeItem("T-0003", { due: "2026-12-05" });
+    await idx.upsertFile(itemPath);
+    expect(idx.attentionFlags(idx.get("T-0003")!)).toEqual([]);
+
+    writeItem("T-0003", {});
+    await idx.upsertFile(itemPath);
+    expect(idx.attentionFlags(idx.get("T-0003")!)).toEqual([]);
   });
 
   it("an unparseable date is a validation finding, never a load refusal", async () => {

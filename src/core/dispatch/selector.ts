@@ -22,6 +22,14 @@ const READY_STATUS = phaseStatus(PACK, KERNEL_PHASES[1]);
 const PROGRESS_STATUS = phaseStatus(PACK, KERNEL_PHASES[2]);
 const REVIEW_STATUS = phaseStatus(PACK, KERNEL_PHASES[3]);
 
+/** The done/merged state of one item a waits_on entry names (TE-0483). */
+export interface WaitState {
+  done: boolean;
+  merged: boolean;
+  /** concise detail for the refusal — a status, a missing repo, the unmerged branch */
+  detail?: string;
+}
+
 export interface RunItem {
   id: string;
   status: string;
@@ -38,6 +46,8 @@ export interface RunItem {
   dispatch_push?: { at: string; by?: string };
   /** agent flag_drop waiting on the human (TE-0246) — work/fix picks refuse */
   drop_request?: { by: string; reason?: string; at: string };
+  /** TE-0483: items this one may not start before they are done and merged */
+  waits_on?: string[];
   /** TE-0344 touch_overlap: hold — set by the daemon when the item's
    *  Touches overlap a claimed in-flight item's; names the holding item */
   touch_held_by?: { id: string; paths: string[] };
@@ -135,6 +145,9 @@ export interface AdmissionContext {
    *  runs, injected by the daemon (the kernel selector stays pack-free). A
    *  refusal names the resource, its holder and the capacity rule. */
   resourceCheck?: (id: string) => { ok: boolean; reason?: string };
+  /** TE-0483: live done+merged state for one waits_on id — git stays outside
+   *  the pure selector, so the daemon answers through this callback. */
+  waitState?: (id: string) => WaitState;
   /** The dispatcher's own breakers — attempts, dispatch_blocked, fix
    *  rounds and takeover grace answer "the auto-dispatcher must not
    *  pick", never "no agent may take the item". The claim gate sets this
@@ -276,6 +289,16 @@ export function admit(item: RunItem, actor: Actor, mode: Mode, ctx: AdmissionCon
     }
     if (item.question) {
       failed.push(`open question: ${item.question.text}`);
+    }
+    // TE-0483: a structured wait is machine-checked — the item admits again
+    // with no human step once every target is done and its branch is merged.
+    for (const ref of item.waits_on ?? []) {
+      const state = ctx.waitState?.(ref) ?? { done: false, merged: false, detail: "state unknown" };
+      if (!state.done) {
+        failed.push(`waits on ${ref}: ${state.detail ?? "not done"}`);
+      } else if (!state.merged) {
+        failed.push(`waits on ${ref}: ${state.detail ?? "branch not merged"}`);
+      }
     }
   }
   switch (mode) {

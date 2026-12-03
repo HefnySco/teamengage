@@ -206,6 +206,24 @@ function skillsDrift(agentDir: string): boolean {
   }
 }
 
+export function agentCommandPreflight(
+  cmd: string,
+  role: string,
+  home: string,
+): string[] {
+  const gaps: string[] = [];
+  if (!binaryOnPath(cmd, home)) {
+    gaps.push(
+      `${role} binary '${cmd.trim().split(/\s+/)[0]}' is not on PATH — install it or fix run.${role} in ~/.teamengage/machine.yaml`,
+    );
+  }
+  const skillsDir = agentSkillsDir(agentName(cmd), home);
+  if (skillsDir !== undefined && skillsDrift(skillsDir)) {
+    gaps.push(`the te-* skills are not linked into ${skillsDir} — run 'te skills --install'`);
+  }
+  return gaps;
+}
+
 /** One line per setup gap the advisor run needs fixed; empty means clean. */
 export function advisorPreflight(cfg: RunConfig, home: string): string[] {
   if (!cfg.advisor) {
@@ -216,17 +234,7 @@ export function advisorPreflight(cfg: RunConfig, home: string): string[] {
         "2. run 'te skills --install' so the advisor's agent finds the te-advise skill",
     ];
   }
-  const gaps: string[] = [];
-  if (!binaryOnPath(cfg.advisor, home)) {
-    gaps.push(
-      `advisor binary '${cfg.advisor.trim().split(/\s+/)[0]}' is not on PATH — install it or fix run.advisor in ~/.teamengage/machine.yaml`,
-    );
-  }
-  const skillsDir = agentSkillsDir(agentName(cfg.advisor), home);
-  if (skillsDir !== undefined && skillsDrift(skillsDir)) {
-    gaps.push(`the te-* skills are not linked into ${skillsDir} — run 'te skills --install'`);
-  }
-  return gaps;
+  return agentCommandPreflight(cfg.advisor, "advisor", home);
 }
 
 /** The advisor's prompt: names the te-advise skill, carries the minted session. */

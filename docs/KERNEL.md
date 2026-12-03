@@ -71,20 +71,45 @@ The guarded folders — code that must stay generic:
   declared relation (`across`, with optional `select.first_status_in`)
   (TE-0475 / K9-2). `auto: true` (TE-0456) marks a daemon-gated row the
   daemon sweep performs when every `when` holds on the Clock; validation
-  refuses `auto` on any other gate and refuses it without a `when` clause,
-  since an unconditional automatic row would fire on every tick. One
-  automatic row at most fires for an item in one tick — a chain waits for
-  later ticks. Date flags read the sweep's Clock directly, never the
-  index's derived snapshot.
+  refuses `auto` on any other gate and refuses it without a `when`
+  clause, since an unconditional automatic row would fire on every tick.
+  One automatic row at most fires for an item in one tick — a chain
+  waits for later ticks. Date flags read the sweep's Clock directly,
+  never the index's derived snapshot.
 - **`fields`** / **`fields_passthrough`** — the item frontmatter shape;
   unknown keys are preserved, never rejected. A `kind: date` field may
   carry `drives` (TE-0398 / G1): `flags` maps a flag name to a signed
   offset from the date (`due_soon: -7d` arms the flag for the week
-  before, `overdue: 0d` once it has passed), `recur` is the period the
+  before, `overdue: 0d` once it has passed), or to the object form
+  `{offset: -7d, attention: true}` (TE-0457). `recur` is the period the
   next date moves forward by after expiry, and on an
   `array items: object` field `member` names each entry's date. The
   index derives the flags off the Clock at read time — nothing is
-  stored — and a flag name is a legal `when` clause.
+  stored — and a flag name is a legal `when` clause. `recur` is either
+  a fixed duration or `{field: <name>}` (TE-0460) naming a string field
+  whose per-node value is the duration — the cadence then lives on the
+  node, so one type serves a nightly and a weekly schedule alike. An
+  armed attention flag also lands in the human inbox as
+  `{id, flag, field, date}`; the item's status does not change.
+- **`spawns`** (TE-0460) — a type-level declaration
+  `{on, template, memory}`: when the date-driven flag `on` arms on a
+  node of the type, the daemon sweep creates one fresh item from the
+  object stored in the `template` field — through the same validation
+  and id assignment as propose, with the daemon as actor — and writes
+  the Clock time into the `memory` field. The memory write is the
+  exactly-once witness: a later sweep compares the armed occurrence's
+  trigger time against it and stands down. Under `recur` only the
+  latest occurrence is live, so a clock jump over several cadences
+  spawns exactly one item — missed cadences never catch up. A node in a
+  `pauses` status spawns nothing; the sweep moves its driving dates
+  forward in whole cadence periods while it sits, so resuming never
+  back-fills the gap. A template declaring `maturity: ready` is
+  approved at once; anything else lands as a draft. A malformed
+  template surfaces as a `te validate` finding and spawns nothing. The
+  spawned item references its schedule node through `relates`; a
+  still-open item of the previous cadence joins the relates list, which
+  is the declared create-anyway path of the duplicate-title check.
+
 - **`records`** — the append-only record streams a node carries, each
   with its `storage` (`section` under a `## ` heading, or `file` at a
   templated path), the `fields` the read path lifts into
@@ -115,7 +140,7 @@ it. `src/core/pack/ops-pack.test.ts` holds it to
 the loader. Where the schema has no construct the pack keeps a `# GAP:`
 comment instead of a hack; `docs/OPS-PACK-FIT.md` lists every gap and
 what the kernel needs. The ops model is not part of the kernel — the
-remaining runner, probe and outer API files stay pack-flavoured code in
+remaining execution-record and outer API files stay pack-flavoured code in
 `OPS_PENDING` until their own K9 slices.
 
 ## A third pack: brainstorm (TE-0400 / K10)
@@ -614,7 +639,7 @@ Notes on the edges:
 
 | Gap | The construct | Build task |
 |---|---|---|
-| K-a | observed instance fields — an instance field with `observed: {max_age, local?, history?}` stores `{value, observed_at, source}` beside the edge in the observed store (single-writer machine paths, SC-13 for `local`; `history` keeps a bounded series in the same record, SC-17); freshness derives off the Clock, never stored; `pin` and `observed` never combine on one field | TE-0326, TE-0399 |
+| K-a | observed instance fields — an instance field with `observed: {max_age or max_age_field, local?, history?}` stores `{value, observed_at, source}` beside the edge in the observed store (single-writer machine paths, SC-13 for `local`; `history` keeps a bounded series in the same record, SC-17); freshness derives off the Clock, never stored; `max_age_field` reads the duration string from the node at read time (TE-0477); `pin` and `observed` never combine on one field | TE-0326, TE-0399, TE-0477 |
 | K-b | key-resolved refs — a type declares `keys`, a relation `resolve:` turns a stored string into a node ref at index time (`member` picks the object member, `extract` transforms it first); no match or two matches is a `te validate` finding, never a silent pick, never a stored rewrite; the `paths` path scope on `applies_to` rides the same resolver | TE-0327 |
 | K-c | relation context projection — `context: {show: […], on: [brief, claim]}` prints one line per linked node; a `show` entry naming a field prints it (with freshness when observed), one naming a relation id renders the target's edges on it with their instance fields | TE-0328 |
 | K-d | runtime pack registry — `workspace.yaml packs:` names the packs; each resolves to `<task-folder>/packs/<name>/pack.yaml` first, then the tool's `src/packs/`; the daemon runs `validateRegistry` once at start; no `packs:` line keeps the single-teamengage default | TE-0324 |
@@ -671,9 +696,9 @@ New gaps the fit packs found — each with its decision:
 
 | Gap | What it is | Decision |
 |---|---|---|
-| G1 | dates that drive state — deadlines, expiry, recurrence (a limitation period, a policy renewal, a passport expiry); `max_age` measures stale data, not a due date | landed TE-0398 — `drives: {flags: {<flag>: <signed offset>}, member?, recur?}` on a `kind: date` field (or an `array items: object` field's `member` date) derives the flags off the Clock at read time; a flag name is a legal `when` clause on a transition |
+| G1 | dates that drive state — deadlines, expiry, recurrence (a limitation period, a policy renewal, a passport expiry); `max_age` measures stale data, not a due date | landed TE-0398 — `drives: {flags: {<flag>: <signed offset>}, member?, recur?}` on a `kind: date` field (or an `array items: object` field's `member` date) derives the flags off the Clock at read time; a flag name is a legal `when` clause on a transition. TE-0457 adds the object value `{offset, attention: true}` — an armed attention flag surfaces in the human inbox without a status change |
 | G2 | read access — privileged or private nodes (client privilege, a passport scan); today `access` gates only edge writes; SC-13 `local` is the transport half of an answer | new epic — read-side access: per-node/per-field visibility marks carried through sync, the index and the surfaces |
-| G3 | observed series — latest value + freshness + history together (a KPI trend); K-a lands the latest value with freshness | landed TE-0399 — `history: {keep: N}` or `{keep_for: <duration>}` on an observed declaration keeps a bounded series in the same record (SC-17) and the K-c projection renders it |
+| G3 | observed series — latest value + freshness + history together (a KPI trend); K-a lands the latest value with freshness | landed TE-0399 — `history: {keep: N}` or `{keep_for: <duration>}` on an observed declaration keeps a bounded series in the same record (SC-17) and the K-c projection renders it. TE-0477 adds `max_age_field`: an observed declaration may read its max age from a duration field of the node instead of one pack-wide `max_age`; the two forms are mutually exclusive |
 | G4 | one kernel for teamengage and strategy-engage — the two pack schemas differ (per-type lifecycles, flag-bag statuses, pack modules, `context_files`, record layouts) | new epic — kernel convergence: the differences in `docs/APP-PACK-FIT.md`, one design item each |
 
 ### Migration — nothing stored changes

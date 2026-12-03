@@ -38,20 +38,27 @@ function rawPack(): RawPack {
 
 function fixtureRaw(): RawPack {
   const raw = rawPack();
-  raw.fields.ready_at = {
-    kind: "date",
-    optional: true,
-    drives: { flags: { due: "0d" } },
-  };
-  const unholdAt = raw.transitions.findIndex((t) => t.action === "unhold");
-  raw.transitions.splice(unholdAt, 0, {
-    action: "unhold",
-    from: ["hold"],
-    to: "ready",
-    by: "daemon",
-    when: ["due"],
-    auto: true,
-  });
+  if (!raw.fields.ready_at && !(raw.node_fields as Record<string, unknown> | undefined)?.ready_at) {
+    raw.fields.ready_at = {
+      kind: "date",
+      optional: true,
+      drives: { flags: { due: "0d" } },
+    };
+  }
+  const hasAutoUnhold = raw.transitions.some(
+    (t) => t.action === "unhold" && t.auto === true && (t.when as string[] | undefined)?.includes("due"),
+  );
+  if (!hasAutoUnhold) {
+    const unholdAt = raw.transitions.findIndex((t) => t.action === "unhold");
+    raw.transitions.splice(unholdAt, 0, {
+      action: "unhold",
+      from: ["hold"],
+      to: "ready",
+      by: "daemon",
+      when: ["due"],
+      auto: true,
+    });
+  }
   return raw;
 }
 

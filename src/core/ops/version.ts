@@ -1,6 +1,7 @@
 import type { ObservedStore } from "../observed/observed.js";
+import { PackError, type Pack } from "../pack/load.js";
 import { kebab, sameApp, type Machine } from "./machine.js";
-import type { ProbeResult } from "./probe.js";
+import { saveProbeObserved, type ProbeResult } from "./probe.js";
 
 /**
  * Installed-version sightings (TE-0331): an ops probe prints
@@ -18,9 +19,28 @@ import type { ProbeResult } from "./probe.js";
  * source.
  */
 
-/** the ops relation and the observed instance field a probe version feeds */
-const INSTALLED_ON = "installed_on";
-const VERSION = "version";
+/**
+ * The installed-on relation is found by construct, never by id: it is the
+ * member-resolved machine edge relation carrying an observed `version`
+ * instance field. A pack that declares zero or several is inconsistent.
+ */
+function installedOnSpec(pack: Pack): { relation: string; field: string } {
+  const hits = (pack.relations ?? [])
+    .map((r) => ({
+      relation: r.id,
+      fields: Object.entries(r.instance_fields ?? {}).filter(
+        ([name, spec]) => name === "version" && spec.observed !== undefined,
+      ),
+      resolved: typeof r.resolve === "object" && r.resolve.member !== undefined,
+    }))
+    .filter((r) => r.resolved && r.fields.length === 1);
+  if (hits.length !== 1) {
+    throw new PackError(
+      `pack '${pack.name}' declares ${hits.length} member-resolved observed installed-version relations — exactly one expected`,
+    );
+  }
+  return { relation: hits[0].relation, field: hits[0].fields[0][0] };
+}
 
 /** What a probe run knows about its target — the edge ends it joins. */
 export interface ProbeTargetRef {
@@ -59,7 +79,8 @@ export function observeInstalledVersion(
     return false;
   }
   try {
-    store.putEdge(INSTALLED_ON, VERSION, entry.name, version, `probe:${target.id}`, {
+    const spec = installedOnSpec(store.pack());
+    store.putEdge(spec.relation, spec.field, entry.name, version, `probe:${target.id}`, {
       at: result.ts,
       machine: m.id,
     });
@@ -68,4 +89,26 @@ export function observeInstalledVersion(
     return false;
   }
   return true;
+}
+
+
+/**
+ * Record one finished target probe in the observed model (TE-0477):
+ * the result itself always lands on the target node's local probe
+ * observation; a successful App target also writes its installed-version
+ * edge observation. Returns which halves were written — the probe half
+ * is true unless its observed-store write throws.
+ */
+export function observeProbeResult(
+  store: ObservedStore,
+  machines: ReadonlyMap<string, Pick<Machine, "id" | "apps">>,
+  target: ProbeTargetRef,
+  result: ProbeResult,
+  log: (line: string) => void = () => {},
+): { probe: boolean; installed_version: boolean } {
+  saveProbeObserved(store, result);
+  return {
+    probe: true,
+    installed_version: observeInstalledVersion(store, machines, target, result, log),
+  };
 }

@@ -11,7 +11,7 @@ import { CONTEXT_MAX_LINES } from "../files/repo-context.js";
 import { recordOfDecision } from "../files/records.js";
 import { missingGitattributesLines } from "../files/gitattributes.js";
 import { sectionBody } from "../files/source.js";
-import { KERNEL_PHASES, phaseOf, taskFolderOf, typeFieldSpec, type Pack } from "../pack/index.js";
+import { KERNEL_PHASES, parseToType, phaseOf, taskFolderOf, typeFieldSpec, typeSpec, type Pack } from "../pack/index.js";
 import { teHome } from "../config/config.js";
 import { agentsMdStatus, agentsMdText } from "../files/template.js";
 import { validationRuleFindings } from "./rules.js";
@@ -382,6 +382,23 @@ export function dateFieldFindings(index: Index): Finding[] {
   return out;
 }
 
+function unresolvedResolveFix(index: Index, sourcePack: Pack | undefined, rel: string, key: string): string | undefined {
+  if (!sourcePack) return undefined;
+  const spec = (sourcePack.relations ?? []).find((r) => r.id === rel);
+  const rs = typeof spec?.resolve === "object" ? spec.resolve : undefined;
+  if (!spec || rs?.member === undefined) return undefined;
+  for (const entry of spec.to ?? []) {
+    const q = parseToType(entry);
+    const targetPack =
+      q.pack === undefined
+        ? sourcePack
+        : index.packOf({ pack: q.pack, meta: { type: q.type } as IndexedItem["meta"] } as IndexedItem);
+    const keys = targetPack ? typeSpec(targetPack, q.type)?.keys : undefined;
+    if (keys?.includes("aliases")) return `add '${key}' to the aliases of the right ${q.type} node`;
+  }
+  return undefined;
+}
+
 /**
  * Key-resolved refs in the loaded graph (TE-0327 / K-b): the index
  * resolved every string a `resolve` relation field carries against the
@@ -393,15 +410,18 @@ export function dateFieldFindings(index: Index): Finding[] {
 export function resolveFindings(index: Index): Finding[] {
   const out: Finding[] = [];
   for (const it of index.items.values()) {
+    const sourcePack = index.packOf(it);
     for (const [rel, entries] of Object.entries(it.resolved ?? {})) {
       for (const e of entries) {
         if (e.nodes.length === 0) {
+          const fix = unresolvedResolveFix(index, sourcePack, rel, e.key);
           out.push({
             severity: "warning",
             kind: "unresolved_ref",
             item: it.meta.id,
             path: it.path,
-            message: `${it.meta.id} '${rel}' string '${e.key}' resolves to no node`,
+            fix,
+            message: `${it.meta.id} '${rel}' string '${e.key}' resolves to no node${fix ? ` — ${fix}` : ""}`,
           });
         } else if (e.nodes.length > 1) {
           out.push({

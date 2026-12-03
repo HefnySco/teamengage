@@ -824,6 +824,68 @@ describe("human-wait gate — drop_request and open questions (TE-0246)", () => 
   });
 });
 
+describe("waits_on gate — done and merged dependencies (TE-0483)", () => {
+  const makeAdmission = (state: { done: boolean; merged: boolean; detail?: string }): AdmissionContext => ({
+    machine: "box",
+    actors: [makeActor()],
+    clock: SYSTEM_CLOCK,
+    maxAttempts: 5,
+    fixRounds: 3,
+    fixes: new Map(),
+    mintedSessions: new Set(["devin@box#aaaa"]),
+    isLive: () => false,
+    takeoverGraceMs: 15 * 60_000,
+    waitState: () => state,
+  });
+
+  it("keeps a work pick out until the named item is done and merged, then admits it", () => {
+    const item = makeItem("WS-0001", "ready", { waits_on: ["WS-0002"] });
+    for (const state of [
+      { done: false, merged: false, detail: "status in_review" },
+      { done: true, merged: false, detail: "branch not merged: self:te/WS-0002" },
+    ]) {
+      const a = admitAny(item, "work", makeAdmission(state));
+      expect(a.ok).toBe(false);
+      expect(a.reasons.join(" ")).toContain("waits on WS-0002");
+      expect(a.reasons.join(" ")).toContain(state.detail);
+    }
+    expect(admitAny(item, "work", makeAdmission({ done: true, merged: true })).ok).toBe(true);
+  });
+
+  it("refuses a fix pick too, while resume and takeover still admit in-flight work", () => {
+    const state = { done: true, merged: false, detail: "branch not merged: self:te/WS-0002" };
+    const ctx = makeAdmission(state);
+    const issue = {
+      status: "in_review",
+      waits_on: ["WS-0002"],
+      claim: { holder: "devin@box#aaaa", machine: "box" },
+      ai_review: { verdict: "issues" as const, note: "x.ts:1" },
+    };
+    expect(admitAny(makeItem("WS-0001", "in_review", issue), "fix", ctx).ok).toBe(false);
+
+    const mintedDead = {
+      waits_on: ["WS-0002"],
+      claim: {
+        holder: "devin@box#aaaa",
+        machine: "box",
+        dead: true,
+        last_seen: new Date(Date.now() - 20 * 60_000).toISOString(),
+      },
+    };
+    expect(admitAny(makeItem("WS-0002", "in_progress", mintedDead), "resume", ctx).ok).toBe(true);
+    const foreignDead = {
+      waits_on: ["WS-0002"],
+      claim: {
+        holder: "other@box#zzzz",
+        machine: "box",
+        dead: true,
+        last_seen: new Date(Date.now() - 20 * 60_000).toISOString(),
+      },
+    };
+    expect(admitAny(makeItem("WS-0003", "in_progress", foreignDead), "takeover", ctx).ok).toBe(true);
+  });
+});
+
 describe("exclude_domains — the per-machine admission gate (TE-0248)", () => {
   const makeAdmission = (overrides: Partial<AdmissionContext> = {}): AdmissionContext => ({
     machine: "box",
