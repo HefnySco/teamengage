@@ -28,7 +28,7 @@ export function registerOpsTools(
   binding: AgentBinding,
   ctx: DaemonCtx,
 ): void {
-  const wsrOf = (workspace?: string) => pickWorkspace(binding, ctx, workspace);
+  const wsrOf = (workspace?: string, item?: string) => pickWorkspace(binding, ctx, workspace, item);
   const session = () => needSession(binding);
 
   server.registerTool(
@@ -194,7 +194,7 @@ export function registerOpsTools(
       try {
         const s = session();
         if (isToolResult(s)) return s;
-        const w = wsrOf(workspace);
+        const w = wsrOf(workspace, id);
         if ("content" in w) return w;
         const r = await postVerifyResult(
           w,

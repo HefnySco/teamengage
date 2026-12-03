@@ -117,8 +117,8 @@ export function queryCountLines(label: string, values: string[]): string[] {
   return [`${label}\tcount`, ...rows.map(([k, n]) => `${k}\t${n}`)];
 }
 
-export function opsFor(binding: AgentBinding, ctx: DaemonCtx, workspace?: string) {
-  const wsr = pickWorkspace(binding, ctx, workspace);
+export function opsFor(binding: AgentBinding, ctx: DaemonCtx, workspace?: string, item?: string) {
+  const wsr = pickWorkspace(binding, ctx, workspace, item);
   if ("content" in wsr) return wsr; // ToolResult error
   return new WorkspaceOps(wsr, ctx.sessions, wsr.links, ctx.home);
 }
@@ -830,7 +830,7 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
     },
     async ({ agent, workspace, tier, role, model, label, dispatch, adopt }) => {
       try {
-        const ops = opsFor(binding, ctx, workspace);
+        const ops = opsFor(binding, ctx, workspace, label);
         if ("content" in ops) return ops;
         // a repeat hello on this connection replaces the old session —
         // retire it and carry its claims over: same connection, same agent
@@ -925,7 +925,7 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
     },
     async ({ id, more, page, full }) => {
       try {
-        const ops = opsFor(binding, ctx);
+        const ops = opsFor(binding, ctx, undefined, id);
         if ("content" in ops) return ops;
         let b: Awaited<ReturnType<WorkspaceOps["brief"]>> | undefined;
         if (more === "history") {
@@ -1021,7 +1021,7 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
     },
     async ({ id }) => {
       try {
-        const ops = opsFor(binding, ctx);
+        const ops = opsFor(binding, ctx, undefined, id);
         if ("content" in ops) return ops;
         const session = needSession(binding);
         if (isToolResult(session)) return session;
@@ -1181,7 +1181,7 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
     },
     async ({ id, what }) => {
       try {
-        const ops = opsFor(binding, ctx);
+        const ops = opsFor(binding, ctx, undefined, id);
         if ("content" in ops) return ops;
         const result = await resultWhyLines(ops.wsr.ws.plansDir, ops.index, id, what);
         if (result) return okText(result.join("\n"));
@@ -1206,7 +1206,7 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
     },
     ({ root, depth, status, project }) => {
       try {
-        const ops = opsFor(binding, ctx);
+        const ops = opsFor(binding, ctx, undefined, root);
         if ("content" in ops) return ops;
         return okText(
           ops.graph({

@@ -344,7 +344,7 @@ export function registerWriteTools(
 ): void {
   // TE-0392 / K6: the enum lists come off the loaded packs, once per registration
   const values = packValues(ctx);
-  const ops = (): WorkspaceOps | ToolResult => opsFor(binding, ctx);
+  const ops = (item?: string): WorkspaceOps | ToolResult => opsFor(binding, ctx, undefined, item);
   const session = () => needSession(binding);
 
   server.registerTool(
@@ -360,7 +360,7 @@ export function registerWriteTools(
       try {
         const s = session();
         if (isToolResult(s)) return s;
-        const o = ops();
+        const o = ops(id);
         if (isToolResult(o)) return o;
         const r = await o.claim(id, s);
         return okText(claimReplyLines(o, ctx, r, id).join("\n"));
@@ -391,7 +391,7 @@ export function registerWriteTools(
     },
     async ({ agent, workspace, tier, role, model, label, dispatch, adopt, item, pick }) => {
       try {
-        const o = opsFor(binding, ctx, workspace);
+        const o = opsFor(binding, ctx, workspace, item);
         if (isToolResult(o)) return o;
         if (item && pick) return errText("USAGE", "start needs item or pick, not both");
         let adopted: string[] = [];
@@ -486,7 +486,7 @@ export function registerWriteTools(
       try {
         const s = session();
         if (isToolResult(s)) return s;
-        const o = ops();
+        const o = ops(id);
         if (isToolResult(o)) return o;
         // TE-0352: withdraw folded in — the item status selects the behaviour
         if (o.index.get(id)?.meta.status === REVIEW_STATUS) {
@@ -514,7 +514,7 @@ export function registerWriteTools(
       try {
         const s = session();
         if (isToolResult(s)) return s;
-        const o = ops();
+        const o = ops(id);
         if (isToolResult(o)) return o;
         await o.withdraw(id, s);
         return okText(`withdrew ${id} → ${PROGRESS_STATUS}`);
@@ -534,7 +534,7 @@ export function registerWriteTools(
       try {
         const s = session();
         if (isToolResult(s)) return s;
-        const o = ops();
+        const o = ops(id);
         if (isToolResult(o)) return o;
         await o.log(id, s, note);
         return okText(`logged ${id}`);
@@ -556,7 +556,7 @@ export function registerWriteTools(
       try {
         const s = session();
         if (isToolResult(s)) return s;
-        const o = ops();
+        const o = ops(id);
         if (isToolResult(o)) return o;
         const r = await o.note(id, s, text);
         return okText(`noted ${id} → ${r.path}`);
@@ -584,7 +584,7 @@ export function registerWriteTools(
       try {
         const s = session();
         if (isToolResult(s)) return s;
-        const o = ops();
+        const o = ops(id);
         if (isToolResult(o)) return o;
         const r = await o.think(id, s, { option, verdict, reason });
         return okText(`recorded on ${id} — ${verdict.trim().toLowerCase()} (→ ${r.path})`);
@@ -605,7 +605,7 @@ export function registerWriteTools(
       try {
         const s = session();
         if (isToolResult(s)) return s;
-        const o = ops();
+        const o = ops(id);
         if (isToolResult(o)) return o;
         const r = await o.simple(id, s, text);
         return okText(`simple ${id} → ${r.path}`);
@@ -626,7 +626,7 @@ export function registerWriteTools(
       try {
         const s = session();
         if (isToolResult(s)) return s;
-        const o = ops();
+        const o = ops(id);
         if (isToolResult(o)) return o;
         const stored = await writeHarvest(o, s, id, answer);
         return okText(`harvest ${id} recorded: ${stored}`);
@@ -655,7 +655,7 @@ export function registerWriteTools(
       try {
         const s = session();
         if (isToolResult(s)) return s;
-        const o = ops();
+        const o = ops(id);
         if (isToolResult(o)) return o;
         const r = await writeDigest(o, s, id, { outcome, decisions, files, traps, proof });
         const warns = r.warnings.length
@@ -689,7 +689,7 @@ export function registerWriteTools(
       try {
         const s = session();
         if (isToolResult(s)) return s;
-        const o = ops();
+        const o = ops(id);
         if (isToolResult(o)) return o;
         await o.supersede(id, s, { stream, line, correct, reason });
         return okText(`superseded ${stream ?? "evidence"} on ${id}`);
@@ -743,7 +743,7 @@ export function registerWriteTools(
       try {
         const s = session();
         if (isToolResult(s)) return s;
-        const o = ops();
+        const o = ops(id);
         if (isToolResult(o)) return o;
         // TE-0352: detach folded in — remove drops only the ## Artifacts line
         if (remove) {
@@ -774,7 +774,7 @@ export function registerWriteTools(
       try {
         const s = session();
         if (isToolResult(s)) return s;
-        const o = ops();
+        const o = ops(id);
         if (isToolResult(o)) return o;
         await o.detach(id, s, path);
         return okText(`detached .artifacts/${path} from ${id} (file kept)`);
@@ -803,7 +803,7 @@ export function registerWriteTools(
       try {
         const s = session();
         if (isToolResult(s)) return s;
-        const o = ops();
+        const o = ops(id);
         if (isToolResult(o)) return o;
         const r = await o.ask(id, s, question, options, to, context, waits_on, wait_option);
         return okText(
@@ -831,7 +831,7 @@ export function registerWriteTools(
       try {
         const s = session();
         if (isToolResult(s)) return s;
-        const o = ops();
+        const o = ops(id);
         if (isToolResult(o)) return o;
         await o.answerPeer(id, s, answer);
         return okText(`answered peer question on ${id}`);
@@ -859,7 +859,7 @@ export function registerWriteTools(
       try {
         const s = session();
         if (isToolResult(s)) return s;
-        const o = ops();
+        const o = ops(id);
         if (isToolResult(o)) return o;
         const m = await o.tell(id, s, text, { relay, priority });
         return okText(
@@ -893,7 +893,7 @@ export function registerWriteTools(
       try {
         const s = session();
         if (isToolResult(s)) return s;
-        const o = ops();
+        const o = ops(action === "send" ? id : undefined);
         if (isToolResult(o)) return o;
         // TE-0352: tell and ack folded in — action picks the behaviour
         if (action === "send") {
@@ -990,7 +990,7 @@ export function registerWriteTools(
       try {
         const s = session();
         if (isToolResult(s)) return s;
-        const o = ops();
+        const o = ops(id);
         if (isToolResult(o)) return o;
         // TE-0404: a retried task answers the harvest question first —
         // 'none' is legal; the answer becomes a pending lesson candidate.
@@ -1033,7 +1033,7 @@ export function registerWriteTools(
       try {
         const s = session();
         if (isToolResult(s)) return s;
-        const o = ops();
+        const o = ops(id);
         if (isToolResult(o)) return o;
         // TE-0404: an issues verdict answers the same harvest question —
         // 'none' is legal; the answer becomes a pending lesson candidate.
@@ -1084,7 +1084,7 @@ export function registerWriteTools(
       try {
         const s = session();
         if (isToolResult(s)) return s;
-        const o = ops();
+        const o = ops(id);
         if (isToolResult(o)) return o;
         // TE-0404: a bounce is an issues verdict — it answers the harvest
         // question like review does ('none' is legal).
@@ -1126,7 +1126,7 @@ export function registerWriteTools(
       try {
         const s = session();
         if (isToolResult(s)) return s;
-        const o = ops();
+        const o = ops(id);
         if (isToolResult(o)) return o;
         const r = await o.handoff(id, s, { problem, tried, state, next });
         const m = r.meta;
@@ -1159,7 +1159,7 @@ export function registerWriteTools(
       try {
         const s = session();
         if (isToolResult(s)) return s;
-        const o = ops();
+        const o = ops(id);
         if (isToolResult(o)) return o;
         const r = await o.rescope(id, s, { touches, addAcceptance: add_acceptance, reason });
         return okText(`rescoped ${id} → ${r.path} (still ${DRAFT_STATUS} — the human approves)`);
@@ -1181,7 +1181,7 @@ export function registerWriteTools(
       try {
         const s = session();
         if (isToolResult(s)) return s;
-        const o = ops();
+        const o = ops(id);
         if (isToolResult(o)) return o;
         await o.flagDrop(id, s, reason);
         return okText(`flagged ${id} for drop — the human decides`);
@@ -1203,7 +1203,7 @@ export function registerWriteTools(
       try {
         const s = session();
         if (isToolResult(s)) return s;
-        const o = ops();
+        const o = ops(id);
         if (isToolResult(o)) return o;
         await o.dispatchBlock(id, s, reason);
         return okText(
@@ -1240,7 +1240,7 @@ export function registerWriteTools(
       try {
         const s = session();
         if (isToolResult(s)) return s;
-        const o = ops();
+        const o = ops(id);
         if (isToolResult(o)) return o;
         // TE-0352: rescope folded in — add_acceptance appends instead of
         // replacing; it takes touches only, the rest is a plain edit call
@@ -1291,7 +1291,7 @@ export function registerWriteTools(
       try {
         const s = session();
         if (isToolResult(s)) return s;
-        const o = ops();
+        const o = ops(id);
         if (isToolResult(o)) return o;
         const r = await o.vet(id, s, verdict, note);
         return okText(`vetted ${id}: ${verdict}${r.approved ? ` → ${READY_STATUS} (autonomy: solo)` : ""}`);
@@ -1462,7 +1462,7 @@ export function registerWriteTools(
       try {
         const s = session();
         if (isToolResult(s)) return s;
-        const o = ops();
+        const o = ops(args.id);
         if (isToolResult(o)) return o;
         const r = await o.promote(s, args);
         return okText(

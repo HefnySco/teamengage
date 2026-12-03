@@ -358,7 +358,7 @@ async function adviseCall(
   a: z.infer<typeof AdvisePost>,
 ): Promise<ToolResult> {
   if (!binding.session) return errText("NO_SESSION", "call hello first");
-  const wsr = pickWorkspace(binding, ctx, a.ws);
+  const wsr = pickWorkspace(binding, ctx, a.ws, a.id);
   if ("content" in wsr) return wsr;
   try {
     const ops = new WorkspaceOps(wsr, ctx.sessions, wsr.links, ctx.home);
@@ -385,14 +385,14 @@ async function resultCall(
   a: z.infer<typeof ResultPost>,
 ): Promise<ToolResult> {
   if (!binding.session) return errText("NO_SESSION", "call hello first");
-  const wsr = pickWorkspace(binding, ctx, a.ws);
+  let source = a.item?.trim();
+  if (!source && a.proof?.trim().toLowerCase().startsWith("verify:")) {
+    source = a.proof.trim().slice("verify:".length);
+  }
+  const wsr = pickWorkspace(binding, ctx, a.ws, source);
   if ("content" in wsr) return wsr;
   try {
     const ops = new WorkspaceOps(wsr, ctx.sessions, wsr.links, ctx.home);
-    let source = a.item?.trim();
-    if (!source && a.proof?.trim().toLowerCase().startsWith("verify:")) {
-      source = a.proof.trim().slice("verify:".length);
-    }
     if (!source) {
       const held = [...ops.index.claims.values()].filter(
         (c) => c.holder === binding.session!.id && !c.conflicted,
@@ -461,6 +461,7 @@ const STATUS: Record<string, number> = {
   FORBIDDEN: 403,
   NOT_FOUND: 404,
   CONFLICT: 409,
+  AMBIGUOUS: 409,
   CLAIM_REFUSED: 409,
   INVALID_TRANSITION: 409,
   OPS_ORDER: 409,
