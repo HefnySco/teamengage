@@ -321,6 +321,20 @@ export function validatePack(raw: unknown, path: string): Pack {
   }
   pack.fields = { ...pack.fields, ...(pack.node_fields ?? {}) };
 
+  // TE-0477 / K9-4: max_age_field names a declared node field that carries
+  // a duration string. The value is per-node data, so validation can only
+  // prove the field exists and has the string shape — the duration itself
+  // parses at read time.
+  const checkMaxAgeField = (owner: string, field?: string) => {
+    if (field === undefined) return;
+    const f = pack.fields[field];
+    if (!f) {
+      fail(path, `${owner} reads its max age from undeclared field '${field}'`);
+    } else if (f.kind !== "string") {
+      fail(path, `${owner} reads its max age from field '${field}' — not a string duration field`);
+    }
+  };
+
   // the phases are the kernel's fixed lifecycle — a phase outside it is unknown
   for (const p of pack.phases) {
     if (!(KERNEL_PHASES as readonly string[]).includes(p)) {
@@ -503,6 +517,10 @@ export function validatePack(raw: unknown, path: string): Pack {
           `relation '${r.id}' instance field '${iname}' declares both pin and observed — a pinned value is fixed at edge write, an observed one is rewritten by sightings`,
         );
       }
+      checkMaxAgeField(
+        `relation '${r.id}' instance field '${iname}'`,
+        ispec.observed?.max_age_field,
+      );
     }
     if (r.instance_of) {
       const pins = Object.values(r.instance_fields ?? {}).filter((s) => s.pin !== undefined);
@@ -1101,6 +1119,7 @@ export function validatePack(raw: unknown, path: string): Pack {
     if (o.local && (KERNEL_SYNCED_RECORDS as readonly string[]).includes(oname)) {
       fail(path, `observed '${oname}' is stored on the synced side — it cannot be marked local`);
     }
+    checkMaxAgeField(`observed '${oname}'`, o.max_age_field);
   }
 
   for (const [fname, f] of Object.entries(pack.fields)) {

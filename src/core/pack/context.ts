@@ -4,10 +4,10 @@ import { resolveRepoDirs, type LoadedWorkspace } from "../config/config.js";
 import type { IndexedItem } from "../index/index.js";
 import { shortMachineMatrix, type MachineMatrixFact } from "../index/context.js";
 import type { ItemMeta } from "../model/item.js";
-import { parseDuration } from "../model/workspace.js";
 import {
   freshness,
   ObservedStore,
+  resolveObservedMaxAgeMs,
   type Freshness,
   type ObservedValue,
 } from "../observed/observed.js";
@@ -98,6 +98,8 @@ interface ContextEdge {
   obj?: Record<string, unknown>;
   /** the observed-edge key (K-a) — the stored ref or the raw member string */
   edgeKey: string;
+  /** the source node carrying the edge — max_age_field resolves on it */
+  src?: IndexedItem;
   /** the nodes the edge lands on — an unresolved candidate or a
    *  foreign/dangling ref renders by its stored name with no node */
   targets: { id: string; node?: IndexedItem }[];
@@ -184,6 +186,7 @@ function contextEdges(
       out.push({
         obj: edgeObject(e),
         edgeKey: c.edgeKey,
+        src: it,
         targets: nodes.length ? nodes : [{ id: c.key }],
       });
     }
@@ -198,11 +201,11 @@ function contextEdges(
     const parsed = nodeRef(ref);
     if (parsed.workspace !== undefined) {
       // a foreign-workspace ref — no local node to read fields from
-      out.push({ obj, edgeKey: ref, targets: [{ id: ref }] });
+      out.push({ obj, edgeKey: ref, src: it, targets: [{ id: ref }] });
       continue;
     }
     id = parsed.id;
-    out.push({ obj, edgeKey: ref, targets: [{ id, node: items.get(id) }] });
+    out.push({ obj, edgeKey: ref, src: it, targets: [{ id, node: items.get(id) }] });
   }
   return out;
 }
@@ -261,10 +264,14 @@ function edgeObservation(
   field: string,
   edgeKey: string,
   writer?: string,
+  sourceNode?: IndexedItem,
 ): { obs?: ObservedValue; fresh: Freshness } {
   const spec = edgeObservedSpec(storePack(store), relation, field);
   if (!spec) return { fresh: "unknown" };
-  const maxAge = parseDuration(spec.max_age);
+  const maxAge = resolveObservedMaxAgeMs(
+    spec,
+    sourceNode?.meta as Record<string, unknown> | undefined,
+  );
   let obs: ObservedValue | undefined;
   if (spec?.local) {
     obs = store.getEdge(relation, field, edgeKey);
@@ -346,6 +353,7 @@ function renderShow(
               f,
               ie.edgeKey,
               ie.src.meta.id,
+              ie.src,
             );
             matrixValue = obs?.value;
             // TE-0414: a `?` means no value is known — when the field is
@@ -403,6 +411,7 @@ function renderShow(
         name,
         edge.edgeKey,
         env.machine,
+        edge.src,
       );
       return `${name}=${obs ? fmt(obs.value) : "?"} ${fresh}${seriesSuffix(obs)}`;
     }
@@ -422,7 +431,11 @@ function renderShow(
   const ospec = pack.observed?.[name];
   if (ospec !== undefined) {
     const obs = storeFor(pack).get(name, t.id);
-    const fresh = freshness(obs, parseDuration(ospec.max_age), env.clock);
+    const fresh = freshness(
+      obs,
+      resolveObservedMaxAgeMs(ospec, t.node?.meta as Record<string, unknown> | undefined),
+      env.clock,
+    );
     return `${name}=${obs ? fmt(obs.value) : "?"} ${fresh}${seriesSuffix(obs)}`;
   }
   // a pack field — the node's stored value

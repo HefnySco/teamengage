@@ -787,17 +787,22 @@ observed state: value, time, source and bounded history. The raw output
 stays machine-local, as today. The probe record never enters the plans
 repo.
 
-The observed declaration needs one refinement: `probe_every` is a field
-on the target, not one pack-wide duration. The observed construct must
-let `max_age` read a duration field of the node, or the ops surface must
-derive probe freshness itself. The design prefers the pack construct:
-`max_age_field: probe_every`. Then freshness stays kernel-derived.
+The observed declaration carries this rule as pack data:
+`max_age_field: probe_every`. `probe_every` is a duration field on the
+target, not one pack-wide duration. Freshness resolution reads that field
+on the target node at read time and derives fresh, stale or unknown off
+the Clock. A target with no readable `probe_every` has no fresh/stale
+verdict; its probe evidence still displays as an observation.
 
 A successful probe writes two facts when the target names an App: the
 probe result on the target node, and the observed `version` on the
-machine-to-App `installed_on` edge. The write keeps the writer machine
-in the observed path. Reach probes are observed values on env reach
-edges. `not_expected` and `not_probed` run no command.
+machine-to-App `installed_on` edge. The target probe observation is
+machine-local and keeps the bounded series. It carries the same ok,
+timeout, exit code, version, output tail, `by` and machine fields as the
+legacy result. The version write keeps the writer machine in the observed
+path. Reach probes are observed values on env reach edges, keyed by
+`env>from>to>via` because reach is env configuration. `not_expected` and
+`not_probed` run no command.
 
 Parity proof:
 
@@ -878,9 +883,11 @@ state. It is not daemon policy.
 Reach edges stay machine configuration. `ssh` means direct reach,
 `not_expected` means no probe, `not_probed` means no probe yet, and
 `via` names the path through another machine. Probe results become
-observed state on those edges. The runner uses the same selection before
-it runs a playbook or a probe. A target that is not reachable is a skip
-or a waiting state, never a hidden command run.
+observed state on those edges: the relation is declared over the env's
+`reach` object list, and the result is a local observed instance field
+with bounded history. The runner uses the same selection before it runs
+a playbook or a probe. A target that is not reachable is a skip or a
+waiting state, never a hidden command run.
 
 Parity proof:
 

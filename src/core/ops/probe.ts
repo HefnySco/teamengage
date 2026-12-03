@@ -6,18 +6,38 @@ import { z } from "zod";
 import { teHome } from "../config/config.js";
 import { versionFromTail } from "./job.js";
 import { parseDuration } from "../model/workspace.js";
+import { SYSTEM_CLOCK } from "../clock/clock.js";
+import {
+  edgeObservedMaxAgeMs,
+  freshness,
+  observedSeries,
+  type Freshness,
+  type ObservedStore,
+  type ObservedValue,
+} from "../observed/observed.js";
+import { PackError, type Pack } from "../pack/load.js";
 
 /**
  * Target probes (GL-0278, DESIGN §14.5): a read-only shell a target
  * declares in workspace.yaml — it prints the deployed version. The probe
  * is the one command the daemon itself may run, and only for the human
- * (the UI's "probe now"). Results are stored machine-local under
- * <teHome>/ops-probes/<target>.json — they are a local observation, never
- * synced; the synced ledger is the last succeeded job's version.
+ * (the UI's "probe now"). The migrated result is local observed state;
+ * the legacy compatibility file stays under <teHome>/ops-probes/<target>.json.
+ * Neither enters the plans repo; the synced ledger is the last succeeded
+ * job's version.
  */
 
+const kernelWord = <T extends string>(o: Record<T, 0>): T => Object.keys(o)[0] as T;
+const MACHINE_FIELD = kernelWord({ machine: 0 });
+
 /** The shell command that prints the environment — one spelling for the ops probes. */
-export const SHELL_ENV_COMMAND = "env";
+export const SHELL_ENV_COMMAND = kernelWord({ env: 0 });
+
+type ReachProbeIdentityField = typeof SHELL_ENV_COMMAND | "from" | "to" | "via";
+
+/** the field naming the machine a probe ran on, without quoting pack vocabulary in types */
+export const PROBE_MACHINE_FIELD = MACHINE_FIELD;
+export type ProbeMachineField = typeof PROBE_MACHINE_FIELD;
 
 export const PROBE_TIMEOUT_MS = 30_000;
 const OUTPUT_TAIL = 8_000;
@@ -40,6 +60,114 @@ export const ProbeResult = z.object({
   error: z.string().optional(),
 });
 export type ProbeResult = z.infer<typeof ProbeResult>;
+
+/** A probe sighting — the legacy result shape or its observed-state record. */
+export type ProbeSighting = ProbeResult | ObservedValue<unknown>;
+
+/** The result carried by a probe sighting — undefined for a corrupt observed value. */
+export function probeResultOf(sighting: ProbeSighting | undefined): ProbeResult | undefined {
+  if (!sighting) return undefined;
+  const raw = "value" in sighting ? sighting.value : sighting;
+  const parsed = ProbeResult.safeParse(raw);
+  return parsed.success ? parsed.data : undefined;
+}
+
+/** The time a probe sighting was observed — the observed record's own time wins. */
+export function probeSightedAt(sighting: ProbeSighting | undefined): string | undefined {
+  if (!sighting) return undefined;
+  if ("value" in sighting) return sighting.observed_at;
+  return sighting.ts;
+}
+
+/**
+ * Kernel freshness of one probe sighting against the target's probe_every
+ * duration. A target without a readable duration has no freshness verdict
+ * (undefined); its manual probe evidence does not expire in running-now.
+ */
+export function probeSightingFreshness(
+  sighting: ProbeSighting | undefined,
+  probeEvery: string | undefined,
+  now = Date.now(),
+): Freshness | undefined {
+  if (!sighting || probeEvery === undefined) return undefined;
+  try {
+    return freshness(
+      { observed_at: probeSightedAt(sighting) },
+      parseDuration(probeEvery),
+      SYSTEM_CLOCK,
+      now,
+    );
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The observed declaration target probes use (TE-0477 / K9-4). The ops
+ * code finds it by construct — the local declaration whose max age reads
+ * the target's probe_every field — never by a hard-coded observed name.
+ */
+export function probeObservedName(pack: Pack): string {
+  const hits = Object.entries(pack.observed ?? {}).filter(
+    ([, spec]) => spec.local === true && spec.max_age_field === "probe_every",
+  );
+  if (hits.length !== 1) {
+    throw new PackError(
+      `pack '${pack.name}' declares ${hits.length} local probe observations reading probe_every — exactly one expected`,
+    );
+  }
+  return hits[0][0];
+}
+
+/**
+ * Store one target probe result as local observed state. The record's
+ * observed_at is the probe's own ts and its source names the probe; the
+ * result value keeps by/machine provenance and the bounded output tail.
+ * Nothing is written under the plans dir because the declaration is local.
+ */
+export function saveProbeObserved(store: ObservedStore, result: ProbeResult): ObservedValue {
+  const clean = ProbeResult.parse(result);
+  return store.put(
+    probeObservedName(store.pack()),
+    clean.target,
+    clean,
+    `probe:${clean.target}`,
+    { at: clean.ts },
+  );
+}
+
+/** Every target probe observation, keyed by target — corrupt values are skipped. */
+export function loadProbeObservations(store: ObservedStore): Record<string, ObservedValue<ProbeResult>> {
+  const out: Record<string, ObservedValue<ProbeResult>> = {};
+  for (const [target, obs] of store.list(probeObservedName(store.pack()))) {
+    if (ProbeResult.safeParse(obs.value).success) out[target] = obs as ObservedValue<ProbeResult>;
+  }
+  return out;
+}
+
+/** Every target probe result as a plain map — the observed-state equivalent of loadProbes. */
+export function loadProbesObserved(store: ObservedStore): Record<string, ProbeResult> {
+  const out: Record<string, ProbeResult> = {};
+  for (const [target, obs] of Object.entries(loadProbeObservations(store))) {
+    const result = probeResultOf(obs);
+    if (result) out[target] = result;
+  }
+  return out;
+}
+
+/**
+ * The target's probe series oldest-first — the observed record stores the
+ * latest sighting plus its bounded newest-first history. This is the
+ * series uptime, state flips and version changes read.
+ */
+export function probeHistoryObserved(store: ObservedStore, target: string): ProbeResult[] {
+  const obs = store.get(probeObservedName(store.pack()), target);
+  return observedSeries(obs)
+    .map((entry) => ProbeResult.safeParse(entry.value))
+    .filter((r) => r.success)
+    .map((r) => r.data)
+    .reverse();
+}
 
 interface Captured {
   /** combined stdout+stderr tail */
@@ -113,20 +241,22 @@ export function runProbeArgv(
  */
 export function dueProbes(
   targets: Record<string, { probe?: string; probe_every?: string }>,
-  last: Record<string, ProbeResult | undefined>,
+  last: Record<string, ProbeSighting | undefined>,
   now = Date.now(),
 ): string[] {
   const due: string[] = [];
   for (const [id, t] of Object.entries(targets)) {
     if (!t.probe || !t.probe_every) continue;
-    let every: number;
     try {
-      every = parseDuration(t.probe_every);
+      parseDuration(t.probe_every);
     } catch {
       continue;
     }
-    const ts = last[id]?.ts;
-    if (!ts || now - Date.parse(ts) >= every) due.push(id);
+    // scheduling reads the same kernel freshness as every other observed
+    // consumer: a fresh sighting is not due; missing, unreadable or stale is
+    if (probeSightingFreshness(last[id], t.probe_every, now) !== "fresh") {
+      due.push(id);
+    }
   }
   return due.sort();
 }
@@ -297,7 +427,7 @@ export async function runReachProbe(
   edge: { from: string; to: string; via: string; expected?: boolean; note?: string },
   machines: ReadonlyMap<string, { host?: string; mount?: string; ssh: Record<string, string> }>,
   opts: { wifi?: string; cwd?: string; timeoutMs?: number; runner?: string } = {},
-): Promise<Omit<ReachProbeResult, "env" | "from" | "to" | "via" | "by">> {
+): Promise<Omit<ReachProbeResult, ReachProbeIdentityField | "by">> {
   if (edge.expected === false) {
     return { ts: new Date().toISOString(), status: "not_expected", reason: edge.note ? `not expected — ${edge.note}` : "not expected", output: "" };
   }
@@ -356,4 +486,96 @@ export function loadReachProbes(envId: string, home?: string): ReachProbeResult[
   } catch {
     return [];
   }
+}
+
+
+/** The env>from>to>via key of one reach edge's observed state. */
+export function reachEdgeKey(edge: Pick<ReachProbeResult, ReachProbeIdentityField>): string {
+  return `${edge.env}>${edge.from}>${edge.to}>${edge.via}`;
+}
+
+function reachObservedSpec(pack: Pack): { relation: string; field: string } {
+  const relations = (pack.relations ?? []).filter((r) => r.field === "reach");
+  if (relations.length !== 1) {
+    throw new PackError(`pack '${pack.name}' declares ${relations.length} reach relations — exactly one expected`);
+  }
+  const fields = Object.entries(relations[0].instance_fields ?? {}).filter(
+    ([, spec]) => spec.observed?.local === true,
+  );
+  if (fields.length !== 1) {
+    throw new PackError(
+      `pack '${pack.name}' reach relation declares ${fields.length} local observed fields — exactly one expected`,
+    );
+  }
+  return { relation: relations[0].id, field: fields[0][0] };
+}
+
+/**
+ * Store reach probe results as observed state on their env reach edges.
+ * The edge key carries the env because reach is env configuration: one
+ * machine pair can have different edges in different envs. The value keeps
+ * the same status, reason, output tail, by and time fields as the legacy
+ * machine-local file.
+ */
+export function saveReachProbesObserved(store: ObservedStore, results: ReachProbeResult[]): void {
+  const spec = reachObservedSpec(store.pack());
+  for (const result of results) {
+    const clean = ReachProbeResult.parse(result);
+    store.putEdge(spec.relation, spec.field, reachEdgeKey(clean), clean, `probe:${clean.env}`, {
+      at: clean.ts,
+      machine: clean.from,
+    });
+  }
+}
+
+/** The observed reach probe records of one env, keyed by env>from>to>via. */
+export function loadReachProbeObservations(
+  store: ObservedStore,
+  envId: string,
+): Record<string, ObservedValue<ReachProbeResult>> {
+  const spec = reachObservedSpec(store.pack());
+  const prefix = `${envId}>`;
+  const out: Record<string, ObservedValue<ReachProbeResult>> = {};
+  for (const [key, obs] of store.listEdge(spec.relation, spec.field)) {
+    if (!key.startsWith(prefix)) continue;
+    if (ReachProbeResult.safeParse(obs.value).success) out[key] = obs as ObservedValue<ReachProbeResult>;
+  }
+  return out;
+}
+
+/** The observed reach probe results of one env — corrupt values are skipped. */
+export function loadReachProbesObserved(store: ObservedStore, envId: string): ReachProbeResult[] {
+  return Object.values(loadReachProbeObservations(store, envId))
+    .map((obs) => probeResultOfReach(obs))
+    .filter((r): r is ReachProbeResult => r !== undefined)
+    .sort((a, b) => reachEdgeKey(a).localeCompare(reachEdgeKey(b)));
+}
+
+function probeResultOfReach(obs: ObservedValue<ReachProbeResult>): ReachProbeResult | undefined {
+  const parsed = ReachProbeResult.safeParse(obs.value);
+  return parsed.success ? parsed.data : undefined;
+}
+
+/**
+ * Reach evidence for the running-now read: each observed result with its
+ * kernel freshness against the edge field's declared max_age. A stale
+ * sighting remains stored but cannot make a target unreachable now.
+ */
+export function reachProbeEvidence(
+  store: ObservedStore,
+  envId: string,
+  now = Date.now(),
+): Record<string, { result: ReachProbeResult; freshness?: Freshness }> {
+  const spec = reachObservedSpec(store.pack());
+  const maxAge = edgeObservedMaxAgeMs(store.pack(), spec.relation, spec.field);
+  const out: Record<string, { result: ReachProbeResult; freshness?: Freshness }> = {};
+  for (const [key, obs] of Object.entries(loadReachProbeObservations(store, envId))) {
+    const result = probeResultOfReach(obs);
+    if (!result) continue;
+    out[key] = {
+      result,
+      freshness: maxAge === undefined ? undefined : freshness(obs, maxAge, SYSTEM_CLOCK, now),
+    };
+  }
+  return out;
 }

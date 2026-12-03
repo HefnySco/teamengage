@@ -661,7 +661,12 @@ const ObservedSpec = z
     /** a parseDuration string — the same shape workspace durations carry */
     max_age: z
       .string()
-      .regex(/^\d+(?:\.\d+)?(ms|s|m|h|d)$/, "bad duration (expected e.g. 24h, 30m, 7d)"),
+      .regex(/^\d+(?:\.\d+)?(ms|s|m|h|d)$/, "bad duration (expected e.g. 24h, 30m, 7d)")
+      .optional(),
+    /** TE-0477 / K9-4: read the max age from this node's duration field —
+     *  the field names a parseDuration string at read time (`max_age_field:
+     *  probe_every`), so the cadence is per node rather than pack-wide */
+    max_age_field: z.string().min(1).optional(),
     /** machine-local observation (SC-13); refused on a KERNEL_SYNCED_RECORDS id */
     local: z.boolean().optional(),
     /** TE-0399 / G3: keep a bounded series of sightings (SC-17); absent
@@ -669,7 +674,10 @@ const ObservedSpec = z
     history: HistorySpec.optional(),
     note: z.string().optional(),
   })
-  .strict();
+  .strict()
+  .refine((o) => (o.max_age !== undefined) !== (o.max_age_field !== undefined), {
+    message: "observed declares max_age or max_age_field — one max-age source, never both, never neither",
+  });
 export type ObservedSpec = z.infer<typeof ObservedSpec>;
 
 /**

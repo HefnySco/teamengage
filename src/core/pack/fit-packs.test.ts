@@ -120,6 +120,13 @@ describe("the fit packs (TE-0323)", () => {
     expect(personal.fields.expires?.drives?.recur).toBe("365d");
   });
 
+  it("the landed TE-0477 construct: an observed max age can read a node's duration field", () => {
+    const pmo = loadFixture("pmo.pack.yaml").pack;
+    expect(pmo.observed?.asset_health?.max_age_field).toBe("review_every");
+    expect(pmo.observed?.asset_health?.max_age).toBeUndefined();
+    expect(pmo.fields.review_every?.kind).toBe("string");
+  });
+
   it("the landed G3 constructs: pmo's kpi and personal's observed declare a bounded history (TE-0399)", () => {
     const pmo = loadFixture("pmo.pack.yaml").pack;
     expect(edgeObservedSpec(pmo, "deployed_at", "kpi")?.history).toEqual({ keep: 12 });

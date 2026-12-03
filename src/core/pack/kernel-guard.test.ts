@@ -30,13 +30,9 @@ const WEB_ROOT = join(ROOT, "..", "web");
  * splits. The test prints the count so a growing list is visible.
  */
 const OPS_PENDING = new Map<string, string>([
-  ["src/core/ops/deployed.ts", "K9 — ops pack surface"],
   ["src/core/ops/notes.ts", "K9 — ops pack surface"],
-  ["src/core/ops/probe.ts", "K9 — ops pack surface"],
   ["src/core/ops/runner.ts", "K9 — ops pack surface"],
   ["src/core/ops/trans.ts", "K9 — ops pack surface"],
-  ["src/core/ops/version.ts", "K9 — ops pack surface"],
-  ["src/core/ops/watch.ts", "K9 — ops pack surface"],
   ["src/cli/commands/machines.ts", "K9 — the machines/env commands are the ops pack's own surface"],
   ["src/cli/commands/ops.ts", "K9 — the ops command is the ops pack's own surface"],
   ["src/daemon/api/opsapi.ts", "K9 — the ops API routes are the ops pack's own surface"],
