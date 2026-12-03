@@ -8,8 +8,9 @@
 import { h } from "preact";
 import { useState, useEffect, useRef } from "preact/hooks";
 import htm from "htm";
+import { localizedHtml } from "./i18n.js";
 
-const html = htm.bind(h);
+const html = localizedHtml(htm.bind(h));
 
 // one <path> (or several) per glyph — same inline convention as the icons in app.js
 export const glyph = (paths) => html`

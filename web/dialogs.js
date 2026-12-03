@@ -1,8 +1,9 @@
 import { h } from "preact";
 import { useState, useEffect, useRef } from "preact/hooks";
 import htm from "htm";
+import { localizedHtml } from "./i18n.js";
 
-const html = htm.bind(h);
+const html = localizedHtml(htm.bind(h));
 
 /**
  * In-app replacements for window.confirm / window.prompt / window.alert —
