@@ -43,7 +43,7 @@ const ALLOW: Record<string, Set<string>> = {
 
   // wire or derived-state spellings that only collide with pack words; runtime values already come from the pack or a kernel schema
   "src/core/index/feature.ts": new Set(["active", "draft", "waiting", "ready"]), // derived feature states — wire labels, not stored statuses
-  "src/core/index/index.ts": new Set(["draft", "ready", "in_progress", "done", "dropped"]), // compile-time derived-state unions; runtime statuses come from the pack
+  "src/core/index/index.ts": new Set(["draft", "ready", "in_progress", "done", "dropped", "idea", "feature"]), // compile-time derived-state unions and kindLiteral display-kind keys; runtime statuses come from the pack
   "src/core/index/search.ts": new Set(["discussion"]), // search-source wire kind
   "src/core/index/why.ts": new Set(["superseded", "passed"]), // verdict and result wire text
   "src/core/files/prune.ts": new Set(["passed"]), // verify verdict wire text
