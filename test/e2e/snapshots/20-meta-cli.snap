@@ -606,11 +606,12 @@ optional: false
 job: e2e-0001
 machine: e2e
 step: update
+started: <TS>
+timeout_at: <TS>
 exit_code: 0
 output_tail: |
   updating fake-svc
 output_sha256: <HEX>
-started: <TS>
 ended: <TS>
 === .teamengage/ops/jobs/e2e/e2e-0001/version-check.step.yaml
 id: e2e-0001-version-check
@@ -624,11 +625,12 @@ optional: false
 job: e2e-0001
 machine: e2e
 step: version-check
+started: <TS>
+timeout_at: <TS>
 exit_code: 0
 output_tail: |
   fake-svc 1.0.0
 output_sha256: <HEX>
-started: <TS>
 ended: <TS>
 === .teamengage/ops/jobs/fakebox/fakebox-0001.yaml
 id: fakebox-0001
@@ -1193,8 +1195,10 @@ version_from: version-check
 {"ts":"<TS>","machine":"e2e","actor":"human","item":"FB-0005","action":"drop","from":"draft","to":"dropped","note":"superseded by the fake plan","seq":20}
 {"ts":"<TS>","machine":"e2e","actor":"human","item":"FA-0010","action":"archive","from":"done","to":"done","seq":21}
 {"ts":"<TS>","actor":"e2e-coder@e2e#xxxx","action":"ops.job.start","data":{"job":"e2e-0001","playbook":"fake-update","status":"running","target":"fake-box","params":{"release":""}},"seq":22,"machine":"e2e"}
-{"ts":"<TS>","actor":"human","action":"ops.step.result","data":{"job":"e2e-0001","playbook":"fake-update","status":"running","step":"version-check","step_status":"passed","ok":true},"seq":23,"machine":"e2e"}
-{"ts":"<TS>","actor":"human","action":"ops.step.result","data":{"job":"e2e-0001","playbook":"fake-update","status":"waiting","step":"update","step_status":"passed","ok":true},"seq":24,"machine":"e2e"}
-{"ts":"<TS>","actor":"human","action":"ops.step.result","data":{"job":"e2e-0001","playbook":"fake-update","status":"succeeded","step":"confirm","step_status":"passed","ok":true},"seq":25,"machine":"e2e"}
+{"ts":"<TS>","actor":"human","action":"ops.step.start","data":{"job":"e2e-0001","playbook":"fake-update","status":"running","step":"version-check"},"seq":23,"machine":"e2e"}
+{"ts":"<TS>","actor":"human","action":"ops.step.result","data":{"job":"e2e-0001","playbook":"fake-update","status":"running","step":"version-check","step_status":"passed","ok":true},"seq":24,"machine":"e2e"}
+{"ts":"<TS>","actor":"human","action":"ops.step.start","data":{"job":"e2e-0001","playbook":"fake-update","status":"running","step":"update"},"seq":25,"machine":"e2e"}
+{"ts":"<TS>","actor":"human","action":"ops.step.result","data":{"job":"e2e-0001","playbook":"fake-update","status":"waiting","step":"update","step_status":"passed","ok":true},"seq":26,"machine":"e2e"}
+{"ts":"<TS>","actor":"human","action":"ops.step.result","data":{"job":"e2e-0001","playbook":"fake-update","status":"succeeded","step":"confirm","step_status":"passed","ok":true},"seq":27,"machine":"e2e"}
 ## remote
 refs/heads/main <HEX>

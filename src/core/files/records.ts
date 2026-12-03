@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { PACK } from "../model/item.js";
 import { recordStream, recordStreamOfSection, type Pack } from "../pack/load.js";
 import type { PackRecord } from "../pack/schema.js";
@@ -124,6 +125,30 @@ export function streamSpec(id: string, pack?: Pack) {
     if (own !== undefined) return own;
   }
   return recordStream(PACK, id) ?? (id === DIGEST_STREAM ? DIGEST_RECORD_SPEC : undefined);
+}
+
+/**
+ * Resolve a file-backed record stream path from its pack declaration.
+ * `{name}` placeholders copy from `values`; a missing value is a usage
+ * error because a half-written path would scatter records.
+ */
+export function recordStreamFilePath(
+  root: string,
+  streamId: string,
+  values: Record<string, string>,
+  pack?: Pack,
+): string {
+  const spec = streamSpec(streamId, pack);
+  const template = spec?.storage?.kind === "file" ? spec.storage.path : undefined;
+  if (template === undefined) throw new ValidationError(`record stream '${streamId}' declares no file storage`);
+  const rel = template.replaceAll(/\{([a-zA-Z0-9_]+)\}/g, (_m, name: string) => {
+    const value = values[name];
+    if (value === undefined || value === "") {
+      throw new ValidationError(`record stream '${streamId}' path needs a '${name}' value`);
+    }
+    return value;
+  });
+  return join(root, rel);
 }
 
 const DIGEST_SEPARATORS = [

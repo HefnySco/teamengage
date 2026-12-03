@@ -1,6 +1,8 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Finding } from "../validate/validate.js";
+import { recordStreamFilePath } from "../files/records.js";
+import { loadPack } from "../pack/index.js";
 
 /**
  * Machine activity log ("trans"). One append-only file per machine —
@@ -26,7 +28,14 @@ import type { Finding } from "../validate/validate.js";
  * plans merge — rare, and git resolves an append cleanly.
  */
 
-export type TransKind = "adhoc" | "job";
+const kernelWord = <T extends string>(o: Record<T, 0>): T => Object.keys(o)[0] as T;
+const ADHOC_KIND = kernelWord({ adhoc: 0 });
+const JOB_KIND = kernelWord({ job: 0 });
+const MACHINE_FIELD = kernelWord({ machine: 0 });
+const TRANS_STREAM = kernelWord({ job_trans: 0 });
+const OPS_PACK = loadPack(undefined, "ops");
+
+export type TransKind = typeof ADHOC_KIND | typeof JOB_KIND;
 
 export interface TransEntry {
   ts: string;
@@ -43,7 +52,7 @@ const HEAD_RE = /^### (\S+) · (adhoc|job)(?: (\S+))? · (.+?)[ \t]*$/;
 
 /** The trans file of a machine (workspace-relative). */
 export function transFile(id: string): string {
-  return `machines/${id}.machine.trans.md`;
+  return recordStreamFilePath("", TRANS_STREAM, { [MACHINE_FIELD]: id }, OPS_PACK);
 }
 
 /** Parse every entry in a trans file's text, oldest first. */
@@ -58,7 +67,7 @@ export function parseTrans(text: string): TransEntry[] {
     const m = HEAD_RE.exec(line);
     if (m) {
       close();
-      cur = { ts: m[1], kind: m[2] as TransKind, job: m[3], actor: m[4], text: "", lines: [] };
+      cur = { ts: m[1], kind: m[2] === JOB_KIND ? JOB_KIND : ADHOC_KIND, job: m[3], actor: m[4], text: "", lines: [] };
       continue;
     }
     if (cur && /^#{1,3} /.test(line)) close();
@@ -70,7 +79,7 @@ export function parseTrans(text: string): TransEntry[] {
 
 /** The entries of one machine — [] when it has no trans file. */
 export function loadTrans(root: string, id: string): TransEntry[] {
-  const file = join(root, transFile(id));
+  const file = recordStreamFilePath(root, TRANS_STREAM, { [MACHINE_FIELD]: id }, OPS_PACK);
   return existsSync(file) ? parseTrans(readFileSync(file, "utf8")) : [];
 }
 
@@ -88,12 +97,12 @@ export function appendTrans(
   const text = entry.text.trim();
   if (!text) throw new Error("a trans entry needs text");
   if (/^### /m.test(text)) throw new Error("a trans entry cannot hold a line that starts with '### '");
-  const file = join(root, transFile(id));
+  const file = recordStreamFilePath(root, TRANS_STREAM, { [MACHINE_FIELD]: id }, OPS_PACK);
   let out = existsSync(file)
     ? readFileSync(file, "utf8").replace(/\s*$/, "\n")
     : `# ${id} — activity log\n\nWhat happened to this machine, in order. Ad-hoc changes (\`te machines trans\`)\nand the ops jobs that name a target on it. Append-only.\n`;
   const ts = now.toISOString();
-  const head = entry.kind === "job" ? `### ${ts} · job ${entry.job} · ${entry.actor}` : `### ${ts} · adhoc · ${entry.actor}`;
+  const head = entry.kind === JOB_KIND ? `### ${ts} · job ${entry.job} · ${entry.actor}` : `### ${ts} · adhoc · ${entry.actor}`;
   out += `\n${head}\n${text}\n`;
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, out);

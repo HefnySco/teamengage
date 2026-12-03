@@ -31,10 +31,7 @@ const WEB_ROOT = join(ROOT, "..", "web");
  */
 const OPS_PENDING = new Map<string, string>([
   ["src/core/ops/deployed.ts", "K9 — ops pack surface"],
-  ["src/core/ops/notes.ts", "K9 — ops pack surface"],
   ["src/core/ops/probe.ts", "K9 — ops pack surface"],
-  ["src/core/ops/runner.ts", "K9 — ops pack surface"],
-  ["src/core/ops/trans.ts", "K9 — ops pack surface"],
   ["src/core/ops/version.ts", "K9 — ops pack surface"],
   ["src/core/ops/watch.ts", "K9 — ops pack surface"],
   ["src/cli/commands/machines.ts", "K9 — the machines/env commands are the ops pack's own surface"],

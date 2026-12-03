@@ -821,9 +821,11 @@ gate, not a hidden timer comparison.
 
 The executor still kills a live command at the same timeout. That is
 runner mechanics. The Clock gate is the consistency rule: when the time
-passes and no result landed, a daemon auto transition may fail the step
-and the job. That automatic move depends on TE-0456. A late result after
-the timeout refusal is out of order and is refused.
+passes and no result landed, the daemon timeout sweep fires the ops
+pack's daemon transition and fails the step and the job. The step row is
+the TE-0456 automatic row; the job row is the declared cascading daemon
+move in the same sweep. A late result after the timeout refusal is out
+of order and is refused.
 
 Probe timeouts are configuration durations read by the probe runner.
 `probe_every` is the max-age input for scheduling. Lease expiry uses the
@@ -913,6 +915,26 @@ Parity proof:
 - A second rollback of the same source is refused.
 - The lease transfer and busy cases match the current lock matrix.
 - A rollback job never writes `version`, even when a command prints one.
+
+### K9-3 execution, timeout, rollback and records parity matrix
+
+| Surface | Behavior that must not change | Kernel-backed path | Proof |
+|---|---|---|---|
+| command execution | only the runner executes commands; the daemon stores and validates | `src/core/workflow/process.ts` runs the shell command; `src/core/ops/runner.ts` only adapts ops jobs to it | `src/core/workflow/process.test.ts`, `src/core/ops/runner.test.ts`, `src/cli/commands/ops.test.ts` |
+| exit codes | `te ops exec` exits 0 done, 1 failed, 2 waiting, 3 refused | unchanged CLI/reporting surface over the same runner outcome | `src/cli/commands/ops.test.ts` |
+| step start | a command step becomes running and writes `timeout_at` when execution starts | the runner posts the start through the step transition route before it spawns the command | `src/core/ops/runner.test.ts`, `src/core/ops/job-timeout.test.ts` |
+| timeout kill | the command is killed at its timeout, posts exit `-1`, and keeps the same output note | the pack-free process runner owns the timer and kill | `src/core/workflow/process.test.ts` |
+| timeout recovery | a crashed runner's step fails after the same Clock deadline; a late post is refused | `timeout_at` drives the pack's derived `timed_out` flag; the daemon sweep fires the declared daemon transitions | `src/core/state/work.test.ts`, `src/core/ops/job-timeout.test.ts` |
+| output storage | the node keeps the last 100 lines plus sha256; the full log stays machine-local | unchanged result mutation over the runner's masked full output | `src/core/ops/execution-parity.test.ts`, `src/cli/commands/ops.test.ts` |
+| secrets | declared secret values are `***` in posted output and never enter synced records | the runner masks values before posting; the full local log is machine-local | `src/core/workflow/process.test.ts`, `src/cli/commands/ops.test.ts` |
+| rollback order | passed steps run in exact reverse order | rollback construction reads the ordered step relation data through the compatibility store | `src/core/ops/rollback-parity.test.ts`, `src/cli/commands/ops.test.ts` |
+| rollback gaps | a step without a rollback command is stored skipped with `no rollback command` | unchanged frozen rollback spec list | `src/core/ops/rollback-parity.test.ts`, `src/cli/commands/ops.test.ts` |
+| rollback lease | the target lease moves only from the source job; another live lease refuses start | unchanged lease matrix over the pack-declared lease path | `src/core/ops/rollback-parity.test.ts`, `src/core/ops/lock.test.ts` |
+| single rollback | a source job names one rollback; a second start is refused | unchanged source back-link guard | `src/core/ops/rollback-parity.test.ts` |
+| rollback version | a rollback never writes a deployed version | `settle` skips version extraction for rollback jobs | `src/core/ops/rollback-parity.test.ts` |
+| machine ledger | a terminal job writes the same readable machine activity line | `job_trans` resolves its file path from the ops pack record stream | `src/core/ops/trans.test.ts` |
+| human notes | machine and playbook notes keep the same readable block text and apply-note draft flow | the `note` stream's declared section supplies the notes heading | `src/core/ops/notes.test.ts` |
+| kernel boundary | runner, trans and notes carry no quoted pack type, status or relation literal | compatibility wording uses pack-derived constants; generic execution/record helpers live under kernel folders | `src/core/pack/kernel-guard.test.ts` |
 
 ### Runner, API, CLI, agent tools and the ops floor
 

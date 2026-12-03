@@ -191,6 +191,7 @@ types:
         cwd,
         expect_exit,
         timeout,
+        timeout_at,
         on_fail,
         optional,
         rollback,
@@ -663,6 +664,27 @@ transitions:
     }
   - { action: skip, from: [pending, running], to: skipped, by: agent_or_human, types: [step] }
   - { action: reset, from: [failed], to: pending, by: agent_or_human, types: [step] }
+  # a crashed runner leaves the command result unposted; the daemon's
+  # automatic move fails the step once its Clock deadline has passed
+  - {
+      action: timeout,
+      from: [running],
+      to: failed,
+      by: daemon,
+      types: [step],
+      when: [timed_out],
+      auto: true,
+    }
+  # the owning job fails with its timed-out step — the sweep performs this
+  # second move after the step's automatic row lands
+  - {
+      action: timeout,
+      from: [running, waiting],
+      to: failed,
+      by: daemon,
+      types: [job],
+      when: [own_writer_machine],
+    }
 
 # The node fields — the union of the ops zod shapes (Playbook, Job,
 # JobStepRecord, Machine, Env, TargetLock, the workspace targets:).
@@ -734,6 +756,14 @@ fields:
   # (step timeout, probe timeout, probe_every max age): SE-0073 clock —
   # time as a gate input is not a schema construct
   timeout: { kind: string, optional: true }
+  # the deadline a running step wrote when it started — timed_out derives
+  # from the Clock at read time; no freshness value is stored
+  timeout_at:
+    {
+      kind: date,
+      optional: true,
+      drives: { flags: { timed_out: "0d" } },
+    }
   on_fail: { kind: enum, values: [fail, stop], optional: true }
   optional: { kind: boolean, optional: true }
   rollback: { kind: string, optional: true }
@@ -807,6 +837,8 @@ records:
     }
   - {
       id: job_trans,
+      storage: { kind: file, path: "machines/{machine}.machine.trans.md" },
+      fields: [kind, job, text],
       note: "one ledger line per terminal job on the target's machine — machines/<id>.machine.trans.md",
     }
   # probe results are observed state — machine-local (SC-13), never synced
@@ -818,6 +850,8 @@ records:
   - { id: reach_probe, local: true, note: "per-env reach results — observed, machine-local" }
   - {
       id: note,
+      storage: { kind: section, section: "Human notes" },
+      fields: [state, item, text],
       note: "human notes — machines/<id>.machine.md ## Human notes and ops/<name>.notes.md",
     }
 
