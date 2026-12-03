@@ -15,7 +15,7 @@ answer or drop. The human decides. Your texts are for the human: plain
 words, no file names, no function names, no commit ids.
 
 ```bash
-B=http://127.0.0.1:4747/agent
+B=${TE_URL:-http://127.0.0.1:4747}/agent
 H="X-TE-Session: $TE_SESSION"     # `te advise --run` sets TE_SESSION
 # an interactive run registers itself and declares its model:
 T=$(curl -s -X POST $B/hello -d '{"agent":"<your-name>-advise","model":"<model-id>"}' | sed -n 's/^token //p')
@@ -29,7 +29,7 @@ token in `~/.teamengage/daemon.json`:
 
 ```bash
 te status --json
-# or: curl -s http://127.0.0.1:4747/api/inbox \
+# or: curl -s "${TE_URL:-http://127.0.0.1:4747}/api/inbox" \
 #   -H "authorization: Bearer $(grep -o '"token": *"[^"]*"' ~/.teamengage/daemon.json | cut -d'"' -f4)"
 ```
 

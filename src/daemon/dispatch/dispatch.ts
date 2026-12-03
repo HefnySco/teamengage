@@ -2264,6 +2264,7 @@ export class Dispatcher {
           TE_MODE: pick.mode,
           TE_PROMPT: prompt,
           TE_RUN: this.runTag,
+          TE_URL: base,
           ...(token ? { TE_SESSION: token } : {}),
         },
         stdio: ["ignore", "pipe", "pipe"],

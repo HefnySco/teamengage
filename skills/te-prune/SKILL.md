@@ -8,7 +8,7 @@ mechanical pass after your process exits.
 
 - `TE_ITEMS`: the item ids, space-separated, in the order you must process them.
 - `TE_SESSION`: your session token. Send it as `X-TE-Session` on every call.
-- `TE_DAEMON`: the daemon base URL, for example `http://127.0.0.1:4747`.
+- `TE_DAEMON`: the daemon base URL — `te prune --run` sets it; when unset use `${TE_URL:-http://127.0.0.1:4747}`.
 - `TE_PROMPT`: the exact instructions from the command. They are binding.
 
 ## For each item

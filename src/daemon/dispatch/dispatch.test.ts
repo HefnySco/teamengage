@@ -3452,3 +3452,68 @@ describe("agent children do not inherit IDE env (TE-0496)", () => {
     expect(env.WINDSURF_EXT_HOST_PID).toBe("99999999"); // input not mutated
   });
 });
+
+describe("spawned agents get TE_URL (TE-0519)", () => {
+  it("a dispatcher exports its own bound base URL as TE_URL", async () => {
+    const { startDaemon } = await import("../server/server.js");
+    const { registerAgentRoutes } = await import("../../agent/http.js");
+    const { EventBus } = await import("../api/events.js");
+
+    const serverHome = mkdtempSync(join(tmpdir(), "te-dispatch-teurl-"));
+    const outFile = join(serverHome, "env.out");
+    const agentScript = join(serverHome, "agent.sh");
+    writeFileSync(
+      agentScript,
+      ["#!/usr/bin/env bash", 'echo "te_url=$TE_URL" > "$1"', "exit 0"].join("\n"),
+      { mode: 0o755 },
+    );
+
+    const item = `WS-${process.pid}519`;
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n`,
+      [{ id: item, status: "ready" }],
+    );
+    const ctx = {
+      home: serverHome,
+      machine: "test",
+      workspaces: new Map([["ws", wsr]]),
+      sessions,
+      bus: new EventBus(),
+      dispatchers: new Map(),
+    };
+    const handle = await startDaemon({
+      home: serverHome,
+      port: 0,
+      health: () => ({ machine: "test", workspaces: ["ws"] }),
+      register: async (app) => {
+        registerAgentRoutes(app, ctx);
+      },
+    });
+    wsr.ws.config.dispatch = {
+      enabled: true,
+      max_issues: 1,
+      filter: "*",
+      agents: [{ role: "coder", command: `${agentScript} ${outFile} #` }],
+    };
+    const d = dispatcher(wsr);
+    d.setBaseUrl(handle.url);
+    try {
+      d.tick();
+      const deadline = Date.now() + 8000;
+      for (;;) {
+        try {
+          if (readFileSync(outFile, "utf8").includes("te_url=")) break;
+        } catch {
+          /* not written yet */
+        }
+        if (Date.now() > deadline) throw new Error("agent never recorded TE_URL");
+        await sleep(50);
+      }
+      expect(readFileSync(outFile, "utf8").trim()).toBe(`te_url=${handle.url}`);
+    } finally {
+      d.stopAll();
+      await handle.close();
+      rmSync(serverHome, { recursive: true, force: true });
+    }
+  });
+});

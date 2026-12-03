@@ -84,6 +84,7 @@ export const REVIEW_RECORD =
 /** the `unblocks_on` values — the early gate and the terminal one, read off the blocking edge + field enum */
 const UNBLOCK_VALUES = PACK.fields["unblocks_on"]?.values ?? [];
 const BLOCKING = soleRelation(PACK, "blocking", (r) => r.blocks !== undefined);
+export const DEPENDENCY_ACCEPTANCE_STATUSES = new Set(BLOCKING.blocks?.satisfied_by ?? []);
 export type UnblocksOn = keyof { review: 0; done: 0 };
 export const UNBLOCK_EARLY = (BLOCKING.blocks?.early?.value ?? "") as UnblocksOn;
 export const UNBLOCK_DONE = (UNBLOCK_VALUES.find((v) => v !== UNBLOCK_EARLY && PACK.terminal.has(v)) ??

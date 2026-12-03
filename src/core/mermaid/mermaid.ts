@@ -1,4 +1,4 @@
-import { matchesSearch, type Index, type IndexedItem, type QueryFilter } from "../index/index.js";
+import { matchesItem, type Index, type IndexedItem, type QueryFilter } from "../index/index.js";
 import { parseItemRef } from "../address/refs.js";
 import { PACK } from "../model/item.js";
 import { typeSpec, phaseOf, flagOf, initialStatusOf } from "../pack/load.js";
@@ -102,14 +102,15 @@ function escLabel(s: string): string {
     .replace(/\}/g, "#125;");
 }
 
-function passesFilter(it: IndexedItem, f?: QueryFilter): boolean {
+function passesFilter(index: Index, it: IndexedItem, f?: QueryFilter): boolean {
   if (it.meta.archived && f?.archived === undefined) return false;
   if (!f) return true;
   const statuses = f.status === undefined ? undefined : Array.isArray(f.status) ? f.status : [f.status];
   if (statuses && !statuses.includes(it.meta.status)) return false;
   if (f.type && it.meta.type !== f.type) return false;
   if (f.domain && !it.meta.domains.includes(f.domain)) return false;
-  if (!matchesSearch(it.meta, f.q)) return false;
+  if (!matchesItem(index, it, f.q, { maxAttempts: index.maxAttempts, staleMs: index.staleAfterMs }))
+    return false;
   if (f.project && it.meta.project !== f.project) return false;
   if (f.resource && !it.meta.targets.some((t) => t.startsWith(`@${f.resource}`))) return false;
   if (f.text && !`${it.meta.title}\n${it.sections.map((s) => s.body).join("\n")}`.toLowerCase().includes(f.text.toLowerCase())) return false;
@@ -120,7 +121,7 @@ function collect(index: Index, opts: MermaidOpts): Set<string> {
   const maxDepth = opts.depth ?? Infinity;
   const out = new Set<string>();
   if (!opts.roots || opts.roots.length === 0) {
-    for (const it of index.items.values()) if (passesFilter(it, opts.filter)) out.add(it.meta.id);
+    for (const it of index.items.values()) if (passesFilter(index, it, opts.filter)) out.add(it.meta.id);
     return out;
   }
   // BFS over depends_on (both directions) + parent/children + found links
@@ -134,7 +135,7 @@ function collect(index: Index, opts: MermaidOpts): Set<string> {
     const [id, d] = queue.shift()!;
     if (out.has(id) || d > maxDepth) continue;
     const it = index.items.get(id)!;
-    if (!passesFilter(it, opts.filter)) continue;
+    if (!passesFilter(index, it, opts.filter)) continue;
     out.add(id);
     for (const dep of it.meta.depends_on) {
       try {

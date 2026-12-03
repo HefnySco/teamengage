@@ -365,7 +365,7 @@ export interface LessonSighting {
   domain: string;
   /** duplicates absorbed into the line — its sightings total is repeats + 1 */
   repeats: number;
-  /** item refs the lesson was learned on, first sighting first — the guideline's derived_from sources */
+  /** item refs the repeats were learned on — the guideline's derived_from sources */
   sources: string[];
   at: string;
   /** the guideline slug the promote flow wrote — the lesson never suggests twice */
@@ -419,35 +419,6 @@ export async function lessonSighting(
   return (await readLessonSightings(plansDir)).get(sightingKey(domain, text));
 }
 
-function addSightingSource(cur: LessonSighting, source: string | undefined): void {
-  const src = source?.trim().toUpperCase();
-  if (src && !cur.sources.includes(src)) cur.sources.push(src);
-}
-
-/**
- * The first sighting of an accepted lesson (TE-0430): the human's approve
- * calls this so `lesson_promote_after: 1` can suggest at once and so the
- * lesson's own source item joins the repeats' sources. A pre-existing
- * record (a lesson accepted before the counter landed) gains only the
- * source it does not know yet.
- */
-export async function ensureLessonSighting(
-  plansDir: string,
-  domain: string,
-  text: string,
-  source: string | undefined,
-  at: string,
-): Promise<LessonSighting> {
-  const map = await readLessonSightings(plansDir);
-  const key = sightingKey(domain, text);
-  const cur =
-    map.get(key) ?? { domain: normalizeDomain(domain), repeats: 0, sources: [], at };
-  addSightingSource(cur, source);
-  map.set(key, cur);
-  await writeLessonSightings(plansDir, map);
-  return cur;
-}
-
 /**
  * One more sighting of an accepted lesson (TE-0430): the harvest merge
  * path calls this — the line refreshes as before and the repeat adds to
@@ -467,7 +438,8 @@ export async function noteLessonSighting(
     map.get(key) ?? { domain: normalizeDomain(domain), repeats: 0, sources: [], at };
   cur.repeats += 1;
   cur.at = at;
-  addSightingSource(cur, source);
+  const src = source?.trim().toUpperCase();
+  if (src && !cur.sources.includes(src)) cur.sources.push(src);
   map.set(key, cur);
   await writeLessonSightings(plansDir, map);
   return cur;

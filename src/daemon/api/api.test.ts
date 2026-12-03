@@ -871,6 +871,37 @@ describe("accept waits for dependencies (TE-0194)", () => {
     expect(store.idx.get(d)!.meta.status).toBe("done");
     expect(store.idx.get(c)!.meta.status).toBe("in_review");
   });
+
+  it("a dropped dependency satisfies acceptance", async () => {
+    const { WorkspaceOps } = await import("./ops.js");
+    const wsr = ctx.workspaces.get("ws")!;
+    const store = wsr.store;
+    const ops = new WorkspaceOps(wsr, ctx.sessions);
+    const human = { kind: "human" as const, session: "human", machine: "test" };
+    const { ids } = await store.createItems(
+      [
+        { type: "task", title: "Accept dropped dependency" },
+        { type: "task", title: "Accept dependent of dropped", depends_on: ["#0"] },
+      ],
+      human,
+    );
+    const [dep, dependent] = ids;
+    await ops.approve(dep);
+    await ops.approve(dependent);
+    const worker = ctx.sessions.hello("ad-drop-agent");
+
+    await ops.claim(dep, worker);
+    await ops.submit(dep, worker, { what: "dependency submitted", how: "ran the steps" });
+    await ops.claim(dependent, worker);
+    await ops.submit(dependent, worker, { what: "dependent done", how: "ran the steps" });
+    expect(store.idx.get(dependent)!.meta.status).toBe("in_review");
+
+    await ops.drop(dep, "superseded");
+    expect(store.idx.get(dep)!.meta.status).toBe("dropped");
+    expect(ops.acceptBlockedDeps(store.idx.get(dependent)!)).toEqual([]);
+    await ops.accept(dependent);
+    expect(store.idx.get(dependent)!.meta.status).toBe("done");
+  });
 });
 
 describe("per-task unblocks_on (key tasks)", () => {

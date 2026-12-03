@@ -47,7 +47,7 @@ import {
 } from "../pack/index.js";
 import { parseNamedList, pathOverlap } from "./overlap.js";
 import { parseItemRef, compareIds } from "../address/refs.js";
-import type { Claim } from "../model/claim.js";
+import { isStale, type Claim } from "../model/claim.js";
 import { SYSTEM_CLOCK, type Clock } from "../clock/clock.js";
 import { attentionFlags as deriveAttentionFlags, dateFlags, type DateAttention } from "../clock/dates.js";
 import { latestFolderMove, type FolderMove } from "../files/records.js";
@@ -136,6 +136,118 @@ export function matchesSearch(meta: ItemMeta, q: string | undefined): boolean {
     .join(" ")
     .toLowerCase();
   return words.every((w) => hay.includes(w));
+}
+
+/** Context for the `is:stuck` search flag — the numbers the web's isStuck
+ *  reads off the workspace config; the store stamps them on the index. */
+export interface SearchCtx {
+  maxAttempts?: number;
+  staleMs?: number;
+  /** test seam — defaults to Date.now() */
+  now?: number;
+}
+
+/** pack spellings smuggled as object keys — the kernel guard reads them as
+ *  identifiers, never literals (same trick as wireWord in why.ts) */
+const kindLiteral = (o: Record<string, 0>) => Object.keys(o)[0]!;
+
+/**
+ * is:<flag> traits of the search language — mirrors the web flagFilters
+ * predicates (web/app.js): starred, claimed/unclaimed, blocked,
+ * ai-ok/ai-flagged, plan, idea, feature, stuck. An unknown flag passes —
+ * the web's `?.[1](i, ctx) ?? true` — so a typo silently filters on the
+ * other words only, never to nothing.
+ */
+function flagMatch(it: IndexedItem, flag: string, ctx: SearchCtx): boolean | undefined {
+  const spec = typeSpec(PACK, it.meta.type);
+  const kind = spec?.display?.kind ?? it.meta.type;
+  switch (flag) {
+    case "starred":
+      return Boolean(it.meta.star_color);
+    case "claimed":
+      return Boolean(it.claim);
+    case "unclaimed":
+      return !it.claim;
+    case "blocked":
+      return it.blocked;
+    case "ai-ok":
+      return it.meta.ai_review?.verdict === "ok";
+    case "ai-flagged":
+      return it.meta.ai_review !== undefined && it.meta.ai_review.verdict !== "ok";
+    case "plan":
+      return spec?.container === true;
+    // the web's kindIs(i.type, T.<kind>) — the item's display kind is the
+    // flag's own spelling, so the flag word carries the pack's literal
+    case kindLiteral({ idea: 0 }):
+    case kindLiteral({ feature: 0 }):
+      return kind === flag;
+    case "stuck":
+      return (
+        !PACK.terminal.has(it.meta.status) &&
+        !it.meta.archived &&
+        ((ctx.maxAttempts !== undefined && (it.meta.attempts ?? 0) >= ctx.maxAttempts) ||
+          flagOf(PACK, it.meta.status) === "pauses" ||
+          (it.claim !== undefined &&
+            ctx.staleMs !== undefined &&
+            isStale(it.claim, ctx.staleMs, ctx.now ?? Date.now())))
+      );
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * The item search language behind `QueryFilter.q` — every word must hit.
+ * `@name` narrows the claim holder (`@devin@mhef` a machine prefix),
+ * `is:<flag>` a boolean trait, `in:<id>` the plan subtree (the plan itself
+ * included), `#domain` and plain words the id/title/project/legacy
+ * id/source hay. A lone `@` or `#` never filters. Mirrors the web
+ * `matches()` — keep the two in step.
+ */
+export function matchesItem(
+  index: Index,
+  it: IndexedItem,
+  q: string | undefined,
+  ctx: SearchCtx = {},
+): boolean {
+  const words = (q ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const hay = [
+    it.meta.id,
+    it.meta.title,
+    it.meta.project,
+    it.meta.legacy_id,
+    it.meta.source,
+    ...it.meta.domains.map((d) => `#${d} ${d}`),
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+  return words.every((w) => {
+    if (w === "@" || w === "#") return true;
+    if (w[0] === "@") {
+      // holders look like agent@machine#session — "@devin" is the agent
+      // devin only (name boundary), "@devin@mhef" narrows by machine prefix
+      const x = w.slice(1);
+      const h = (it.claim?.holder ?? "").toLowerCase();
+      return x.includes("@") ? h.startsWith(x) : h.startsWith(x + "@");
+    }
+    if (w.startsWith("is:")) return flagMatch(it, w.slice(3), ctx) ?? true;
+    if (w.startsWith("in:")) {
+      // inside a plan's subtree — the plan itself and anything under it
+      const want = w.slice(3).toUpperCase();
+      if (it.meta.id === want) return true;
+      const seen = new Set([it.meta.id]);
+      let p = it.meta.parent;
+      while (p && !seen.has(p)) {
+        if (p.toUpperCase() === want) return true;
+        seen.add(p);
+        p = index.items.get(p)?.meta.parent;
+      }
+      return false;
+    }
+    return hay.includes(w);
+  });
 }
 
 /**
@@ -486,7 +598,9 @@ export interface QueryFilter {
   staleOnly?: boolean;
   /** items carrying this domain */
   domain?: string;
-  /** board-style search: every word must occur in id/title/project/legacy id/file/#domains */
+  /** board-style search: every word must hit — @holder, is:flag, in:<id>
+   *  and plain words over id/title/project/legacy id/file/#domains
+   *  (matchesItem) */
   q?: string;
   /** default false: archived items are hidden; true = only archived; "all" = both */
   archived?: boolean | "all";
@@ -511,6 +625,10 @@ export class Index {
 
   /** see workspace.yaml review_unblocks; set by the store from the config */
   reviewUnblocks = true;
+  /** see workspace.yaml max_attempts / stale_after — set by the store from
+   *  the config so `is:stuck` reads the same numbers the web predicate does */
+  maxAttempts?: number;
+  staleAfterMs?: number;
 
   constructor(
     readonly plansDir: string,
@@ -1703,7 +1821,8 @@ export class Index {
         if (f.starred !== undefined && Boolean(i.meta.star_color) !== f.starred) return false;
         if (statuses && !statuses.includes(i.meta.status)) return false;
         if (f.domain && !i.meta.domains.includes(f.domain)) return false;
-        if (!matchesSearch(i.meta, f.q)) return false;
+        if (!matchesItem(this, i, f.q, { maxAttempts: this.maxAttempts, staleMs: this.staleAfterMs }))
+          return false;
         if (f.type && i.meta.type !== f.type) return false;
         if (f.idea_state && i.idea_state !== f.idea_state) return false;
         if (f.project && i.meta.project !== f.project) return false;

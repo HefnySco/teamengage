@@ -14,7 +14,7 @@ Domains = lowercase `#tag`s naming the domain a task belongs to
 wider task's id give a starting guess (GMDE- → de_mavlink).
 
 ```bash
-B=http://127.0.0.1:4747/agent
+B=${TE_URL:-http://127.0.0.1:4747}/agent
 T=$(curl -s -X POST $B/hello -d '{"agent":"<your-name>"}' | sed -n 's/^token //p')
 H="X-TE-Session: $T"
 ```

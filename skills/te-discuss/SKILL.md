@@ -18,7 +18,7 @@ layer (`## Summary`, `## Key points`, `## Decisions reached`,
 idea — never claimed, never done; tasks plan from it through `relates`.
 
 ```bash
-B=http://127.0.0.1:4747/agent
+B=${TE_URL:-http://127.0.0.1:4747}/agent
 T=$(curl -s -X POST $B/hello -d '{"agent":"<your-name>"}' | sed -n 's/^token //p')
 H="X-TE-Session: $T"
 ```

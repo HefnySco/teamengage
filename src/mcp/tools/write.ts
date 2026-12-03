@@ -282,6 +282,9 @@ const checkInput = z.object({
   run: z.string().optional(),
   timeout: z.number().int().positive().optional(),
   expect_exit: z.number().int().optional(),
+  machine: z.string().optional(),
+  app: z.string().optional(),
+  artifact_hash: z.string().optional(),
 });
 
 type ClaimOutcome = Awaited<ReturnType<WorkspaceOps["claim"]>>;
@@ -352,8 +355,8 @@ export function registerWriteTools(
     {
       description:
         `Alias for start {item:"<id>"} (one version): ${values.actions["claim"] ?? "claim"} an item — writes the claim file, ` +
-        `locks targets, sets up worktrees/snapshots. Also takes over an ${REVIEW_STATUS} item with ` +
-        `an 'issues' verdict, or an ${PROGRESS_STATUS} item with a dead holder — same machine only.`,
+        `locks targets, sets up worktrees/snapshots. Takes over an ${REVIEW_STATUS} item on ` +
+        `'issues', or an ${PROGRESS_STATUS} item on a dead holder — same machine.`,
       inputSchema: { id: z.string() },
     },
     async ({ id }) => {
@@ -478,8 +481,8 @@ export function registerWriteTools(
     "release",
     {
       description:
-        `${values.actions["release"] ?? "release"} an item you hold — ${REVIEW_STATUS} pulls your submission back to ${PROGRESS_STATUS}, ` +
-        `else the claim releases → ${READY_STATUS}. Work kept.`,
+        `${values.actions["release"] ?? "release"} an item you hold — ${REVIEW_STATUS} pulls the submission back to ${PROGRESS_STATUS}, ` +
+        `else claim → ${READY_STATUS}. Work kept.`,
       inputSchema: { id: z.string(), note: z.string().optional() },
     },
     async ({ id, note }) => {
@@ -674,9 +677,9 @@ export function registerWriteTools(
     "supersede",
     {
       description:
-        "Correct a wrong record — appends a 'supersedes' entry naming old text + fix + why; " +
-        "the old stays, marked superseded. stream = record stream (default evidence); " +
-        "id = item | D-NNNN | #domain. No claim.",
+        "Correct a wrong record — appends a supersedes entry naming old text + fix + why; " +
+        "the old stays marked. stream = record stream (default evidence); " +
+        "id = item|D-NNNN|#domain. No claim.",
       inputSchema: {
         id: z.string(),
         stream: z.string().optional(),
@@ -703,9 +706,9 @@ export function registerWriteTools(
     "conflict",
     {
       description:
-        "Mark two decisions as opposing — each stores conflicts_with naming the other; " +
-        "te validate flags the pair until a supersede clears it. " +
-        "a, b = D-NNNN ids. No claim.",
+        "Mark two decisions opposing — each stores conflicts_with naming the other; " +
+        "te validate flags until supersede clears. " +
+        "a,b = D-NNNN. No claim.",
       inputSchema: {
         a: z.string(),
         b: z.string(),
@@ -957,8 +960,8 @@ export function registerWriteTools(
     {
       description:
         `${values.actions["submit"] ?? "submit"} work with evidence → ${REVIEW_STATUS}. summary = one plain line; ` +
-        "finding_states answers findings; extra_touches(+reason) = ≤2 outside Touches; " +
-        "lesson = a retried task's harvest answer; lessons_used = ['#dom:n'] or texts.",
+        "finding_states answers findings; extra_touches(+reason) ≤2 outside Touches; " +
+        "lesson = retry harvest answer; lessons_used = ['#dom:n']|texts.",
       inputSchema: {
         id: z.string(),
         commits: z.array(z.string()).optional(),
@@ -1145,9 +1148,9 @@ export function registerWriteTools(
     "rescope",
     {
       description:
-        `Alias for edit (one version): change a ${DRAFT_STATUS.toUpperCase()}'s scope — only after the human moved it ` +
-        `back to ${DRAFT_STATUS}. touches replaces the **Touches:** line (list old and new); ` +
-        "add_acceptance appends checklist items; reason required. Planner tiers only.",
+        `Alias for edit (one version): change a ${DRAFT_STATUS.toUpperCase()}'s scope — only after the human returns it ` +
+        `to ${DRAFT_STATUS}. touches replaces **Touches:** (list old and new); ` +
+        "add_acceptance appends checks; reason required. Planner tiers only.",
       inputSchema: {
         id: z.string(),
         reason: z.string(),
@@ -1221,7 +1224,7 @@ export function registerWriteTools(
       description:
         `Rewrite a ${DRAFT_STATUS.toUpperCase()} — planner tiers + reason. Fields: title, summary, acceptance, touches, ` +
         `${DEPENDS_FIELD}, ${PARENT_FIELD}/${FEATURE_FIELD}/tier/domains/sections, ${RELATES_FIELD}, ${FOUND_BY_FIELD}, targets, ` +
-        `checks ([] clears). add_acceptance goes with touches only. Not a ${DRAFT_STATUS} → ask first.`,
+        `checks ([] clears). add_acceptance pairs with touches. Not a ${DRAFT_STATUS} → ask first.`,
       inputSchema: {
         id: z.string(),
         reason: z.string(),
@@ -1283,8 +1286,8 @@ export function registerWriteTools(
     "vet",
     {
       description:
-        `Vet a ${DRAFT_STATUS} a light-tier session proposed — higher tier required. verdict ok|issues ` +
-        `+ note. Under autonomy:solo an ok approves → ${READY_STATUS}.`,
+        `Vet a light-tier ${DRAFT_STATUS} — higher tier required. verdict ok|issues ` +
+        `+ note; autonomy:solo ok approves → ${READY_STATUS}.`,
       inputSchema: { id: z.string(), verdict: z.enum(["ok", "issues"]), note: z.string().optional() },
     },
     async ({ id, verdict, note }) => {
@@ -1306,7 +1309,7 @@ export function registerWriteTools(
     {
       description:
         `Create ${DRAFT_STATUS} items for human approval. ≥1 domain each; fixes get #bug. ` +
-        `${DEPENDS_FIELD}/${PARENT_FIELD}/${RELATES_FIELD} may use #N for an earlier item. ` +
+        `${DEPENDS_FIELD}/${PARENT_FIELD}/${RELATES_FIELD} may use #N. ` +
         `tier = least capable model; targets locks; ${FEATURE_FIELD} belongs to ${CONTAINER_TYPE}s.`,
       inputSchema: {
         items: z.array(
@@ -1406,8 +1409,8 @@ export function registerWriteTools(
     {
       description:
         `Save a chat as a ${DISCUSSION_TYPE} — DISC-NN-<slug>.md + .transcript.md under ## Artifacts. ` +
-        "sections = bodies keyed by heading; transcript_text|transcript_path = raw chat. " +
-        "Secret hits refuse unless redact/sensitive.",
+        "sections = bodies keyed by heading; transcript_text|_path = raw chat. " +
+        "Secret hits refuse unless redact.",
       inputSchema: {
         title: z.string(),
         project: z.string().optional(),

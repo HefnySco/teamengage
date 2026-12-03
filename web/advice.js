@@ -130,6 +130,13 @@ export const rowApply = (group, rec) => {
   if (group.action === "unflag_drop") {
     return { path: `/api/items/${rec.item}/unflag`, body: {} };
   }
+  // a row accept is the human's one deliberate decision on that item — fire
+  // the item endpoint, the same call the item page's accept button makes.
+  // The batch op keeps its auto-accept gates (ok review, needs_human, model
+  // rule) for the bulk apply, where one click acts on many rows blind.
+  if (group.action === "accept") {
+    return { path: `/api/items/${rec.item}/accept`, body: {} };
+  }
   if (!group.op) return null;
   if (group.op === "answer" && !rec.option) return null;
   return {

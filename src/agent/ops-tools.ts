@@ -96,7 +96,7 @@ export function registerOpsTools(
   server.registerTool(
     "ops_jobs",
     {
-      description: "List jobs — filters: playbook, target, status, machine. Newest machine files first.",
+      description: "List jobs — filters: playbook, target, status, machine. Newest first.",
       inputSchema: {
         playbook: z.string().optional(),
         target: z.string().optional(),
@@ -213,7 +213,7 @@ export function registerOpsTools(
   server.registerTool(
     "ops_skip",
     {
-      description: "Skip the cursor step — only when the playbook marks it optional, and only with a reason.",
+      description: "Skip the cursor step — only an optional step, and only with a reason.",
       inputSchema: { id: z.string(), step: z.string(), reason: z.string(), workspace: ws },
     },
     async ({ id, step, reason, workspace }) => {
@@ -233,7 +233,7 @@ export function registerOpsTools(
   server.registerTool(
     "ops_approve",
     {
-      description: "Approve the gate step at the cursor — human only; agent sessions get FORBIDDEN.",
+      description: "Approve the gate step at the cursor — human only; agents get FORBIDDEN.",
       inputSchema: { id: z.string(), step: z.string(), workspace: ws },
     },
     async ({ id, step, workspace }) => {

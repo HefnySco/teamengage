@@ -16,7 +16,7 @@ Playbooks live in `<task folder>/ops/*.playbook.yaml`. The daemon
 records each job and step; only `te ops exec` runs the commands.
 
 ```bash
-B=http://127.0.0.1:4747/agent
+B=${TE_URL:-http://127.0.0.1:4747}/agent
 T=$(curl -s -X POST $B/hello -d '{"agent":"<your-name>","tier":"standard"}' | sed -n 's/^token //p')
 H="X-TE-Session: $T"
 ```

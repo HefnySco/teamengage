@@ -93,6 +93,7 @@ import {
   type UnblocksOn,
 } from "../pack.js";
 import { DecisionMeta, type Check, type Event, type ItemMeta, type Question, type Status, VerifyFile, type VerifyResult } from "../../core/model/index.js";
+import { parseDuration } from "../../core/model/workspace.js";
 import type { Claim } from "../../core/model/claim.js";
 import { ConflictError, ForbiddenError, InvalidTransitionError, NotFoundError, ValidationError } from "../../core/model/errors.js";
 import type { Session } from "../../core/model/session.js";
@@ -165,6 +166,9 @@ export class PlansStore {
   async init(): Promise<void> {
     this.index = await Index.load(this.ws.plansDir, undefined, undefined, undefined, this.clock);
     this.index.setReviewUnblocks(this.ws.config.review_unblocks);
+    // the is:stuck search flag reads the same numbers the web's isStuck does
+    this.index.maxAttempts = this.ws.config.max_attempts;
+    this.index.staleAfterMs = parseDuration(this.ws.config.stale_after);
     this.events = new EventLog(join(this.ws.plansDir, "events"), this.machine, this.clock);
     this.mail = new MailStore(this.ws.plansDir, this.machine);
     this.ready = true;
@@ -344,6 +348,8 @@ export class PlansStore {
     return (async () => {
       this.index = await Index.load(this.ws.plansDir, undefined, undefined, undefined, this.clock);
       this.index.setReviewUnblocks(this.ws.config.review_unblocks);
+      this.index.maxAttempts = this.ws.config.max_attempts;
+      this.index.staleAfterMs = parseDuration(this.ws.config.stale_after);
       // TE-0299: drafts arriving through a pull get the same one-time move
       const migrated = this.promoteSourceDrafts().catch((err: Error) =>
         process.stderr.write(`teamengaged: lifecycle migration failed: ${err.message}\n`),

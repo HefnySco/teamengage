@@ -16,7 +16,7 @@ open it when you hit one.
 Everything is plain HTTP — no MCP needed:
 
 ```bash
-B=http://127.0.0.1:4747/agent
+B=${TE_URL:-http://127.0.0.1:4747}/agent
 ```
 
 ## 1. Start — one call: session, claim and brief

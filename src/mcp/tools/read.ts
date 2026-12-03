@@ -1263,7 +1263,7 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
   server.registerTool(
     "graph",
     {
-      description: "Mermaid flowchart of a scoped subgraph.",
+      description: "Mermaid flowchart of a subgraph.",
       inputSchema: {
         root: z.string().optional(),
         depth: z.number().int().min(0).optional(),
@@ -1292,7 +1292,7 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
     "overview",
     {
       description:
-        "Your role's queue: the counts, the top 5 ids the pool would hand you, the next call.",
+        "Your role's queue: counts, top 5 ids the pool hands you, the next call.",
       inputSchema: { role: enumOf(values.roles).optional() },
     },
     ({ role }) => {

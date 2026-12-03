@@ -4630,6 +4630,7 @@ const MiniMap = ({ view, svg, zoom }) => {
 };
 const Graph = ({ onOpen, id }) => {
   const domains = useDomains();
+  const { data: pool } = useApi("/api/items"); // suggestion pool — the item set the search covers
   const blank = { q: "", status: "", domain: "", linked: false, max: 80 };
   // q / status / domain / linked, remembered per tab like the board search;
   // a plan-scoped graph (id) starts blank — a stored filter would hide the subtree
@@ -4648,6 +4649,12 @@ const Graph = ({ onOpen, id }) => {
   const [kinds, setKinds] = useState({}); // id → kind, for the node tooltips
   const [count, setCount] = useState(null);
   const [drafts, setDrafts] = useState([]);
+  // search suggestions — the same dropdown the board and the inbox show;
+  // the kernel matcher bakes '#domain' into the search words, so the domain
+  // list is the one token a user cannot guess freehand
+  const [sugFocus, setSugFocus] = useState(false);
+  const [sugOff, setSugOff] = useState(false);
+  const [sugSel, setSugSel] = useState(0);
   // scope zoom: { id, depth } — the graph becomes the node's neighbourhood,
   // depth hops over deps (both directions) and parent/children. Set by
   // Ctrl/middle-click on a node; × on the scope chip returns to the wide view
@@ -4683,6 +4690,16 @@ const Graph = ({ onOpen, id }) => {
     } catch {
       /* not remembered */
     }
+  };
+  // the same search language as the board: @agent, #domain, is:flag,
+  // in:<plan> and plain words — the kernel's matchesItem applies them
+  const { def: sugDef, tok: sugTok } = searchSug(f.q, pool ?? []);
+  const sug = sugFocus && !sugOff ? sugDef : null;
+  const sel = sug ? Math.min(sugSel, sug.items.length - 1) : 0;
+  const applySug = (insert) => update({ q: f.q.slice(0, f.q.length - sugTok.length) + insert + " " });
+  const onQuery = (v) => {
+    update({ q: v });
+    setSugOff(false); // a new token reopens a dismissed dropdown
   };
   // redraw once typing pauses — mermaid layout is too slow for every keystroke
   useEffect(() => {
@@ -4851,8 +4868,17 @@ const Graph = ({ onOpen, id }) => {
   return html`
     <div class="d-flex align-items-center gap-2 mb-3 flex-wrap">
       <h2 class="h4 mb-0 me-2" title="click a node to open it — Ctrl+click or middle-click focuses the graph around it">Graph</h2>
-      <${PageToolbar} refresh=${refresh} query=${f.q} onQuery=${(v) => update({ q: v })}
-        style=${{ maxWidth: "22rem" }} placeholder="search id, title, project, file, #domain…" />
+      <${PageToolbar} refresh=${refresh} query=${f.q} onQuery=${onQuery}
+        style=${{ maxWidth: "22rem" }} placeholder="search id, title, project, file… · @agent #domain is:flag"
+        onKeyDown=${(e) => searchSugKeyDown(e, sug, sel, applySug, setSugSel)}
+        onEscape=${() => {
+          if (!sug) return false;
+          setSugOff(true); // first Esc closes the dropdown; a second clears the query
+          return true;
+        }}
+        onFocus=${() => setSugFocus(true)}
+        onBlur=${() => setSugFocus(false)}
+        suggestions=${sug && html`<${SearchSug} sug=${sug} sel=${sel} onPick=${applySug} />`} />
       ${id && html`<span class="badge text-bg-secondary" title="graph scoped to this plan and its parts">
         plan ${id} <a href="#/graph" class="text-reset ms-1 text-decoration-none" title="back to the full graph">×</a></span>`}
       ${focus && html`
@@ -4872,6 +4898,10 @@ const Graph = ({ onOpen, id }) => {
       </select>
       <select class="form-select form-select-sm w-auto" value=${f.domain} onChange=${(e) => update({ domain: e.target.value })}>
         <option value="">all domains</option>
+        ${// the stored pick needs an option before the domain list loads — a
+        // select whose value has no option falls back to index 0, the browser
+        // fires change, and the saved filter is wiped to "all domains"
+        f.domain && !(domains ?? []).some((d) => d.name === f.domain) && html`<option value=${f.domain}>#${f.domain}</option>`}
         ${(domains ?? []).map((d) => html`<option value=${d.name}>#${d.name}</option>`)}
       </select>
       <select class="form-select form-select-sm w-auto" value=${f.max} title="most nodes the graph draws — the rest fold into a '+N more' node"
@@ -5461,7 +5491,7 @@ const HumanCard = ({ it, simpleText, onAccept, onSendBack, onFollowUp, onHold })
     ?.find((s) => s.heading.toLowerCase() === "evidence")
     ?.body.match(/^- outside scope:\s*.+$/gm) ?? [];
   const reviewing = pack.phaseIs(it.meta.status, PH.in_review);
-  return html`<div class="card hcard mb-2"><div class="card-body py-2 px-3">
+  return html`<div class="card hcard mt-2 mb-2"><div class="card-body py-2 px-3">
     ${simpleText
       ? html`<div class="md-view hc-simple" dangerouslySetInnerHTML=${{ __html: markdownToHtml(simpleText) }} />`
       : html`<div class="hc-line text-secondary"><i>no simple text yet</i> — an agent writes it: <code>${`simple ${it.meta.id} {text}`}</code></div>`}
@@ -7890,21 +7920,55 @@ const Glossary = ({ id }) => {
 const Advice = ({ onOpen }) => {
   const { data, reload } = useApi("/api/advice");
   const { data: inbox, reload: reloadInbox } = useApi("/api/inbox");
+  const { data: ws } = useApi("/api/workspace");
+  // the item set the search covers — suggestion pool and the items the
+  // advice records sit on
+  const { data: items } = useApi("/api/items");
   // the human's checkbox overrides; a line not in it uses its risk default
   const [over, setOver] = useState({});
   // the last apply reply — its skipped items stay on the page until the next
   const [applied, setApplied] = useState(null);
   const [q, setQ] = useState("");
+  // search suggestions — the same dropdown the board, inbox and plans show
+  const [sugFocus, setSugFocus] = useState(false);
+  const [sugOff, setSugOff] = useState(false);
+  const [sugSel, setSugSel] = useState(0);
   if (!data) return html`<p class="text-secondary">loading…</p>`;
   const groups = adviceGroups(data);
   const checked = (rec) => over[rec.item] ?? defaultChecked(rec);
   const lastRun = lastRunAt(data);
   const advised = new Set(groups.flatMap((g) => g.records.map((r) => r.item)));
-  const unadvised = (inbox?.cards ?? []).filter((c) => !advised.has(c.id) && matchQuery(`${c.id} ${c.plain ?? ""}`, q));
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  const byId = new Map((items ?? []).map((i) => [i.id, i]));
+  const mctx = { byId, maxAttempts: ws?.max_attempts, staleMs: parseDurMs(ws?.stale_after) ?? STALE_MS };
+  // a record's grammar words (@agent, is:flag, in:plan) resolve against the
+  // item it names; a plain word may hit the item's fields or the record's
+  // own text — the advice reason lives there, not on the item
+  const grammarWord = (w) => w[0] === "@" || w.startsWith("is:") || w.startsWith("in:");
+  const recHit = (rec) => {
+    const i = rec?.item ? byId.get(rec.item) : undefined;
+    return words.every(
+      (w) =>
+        w === "@" ||
+        w === "#" ||
+        (grammarWord(w)
+          ? i !== undefined && matches(i, [w], mctx)
+          : (i !== undefined && matches(i, [w], mctx)) || adviceRecHit(rec, w)),
+    );
+  };
+  const unadvised = (inbox?.cards ?? []).filter((c) => !advised.has(c.id) && recHit({ ...c, item: c.id }));
   // the page search keeps a record when the query hits its id, text or
   // reason; a group's records shrink to the visible rows, so a batch
   // button counts and acts on them only
-  const shown = groups.map((g) => ({ ...g, records: g.records.filter((r) => adviceRecHit(r, q)) })).filter((g) => g.records.length);
+  const shown = groups.map((g) => ({ ...g, records: g.records.filter(recHit) })).filter((g) => g.records.length);
+  const { def: sugDef, tok } = searchSug(q, items ?? []);
+  const sug = sugFocus && !sugOff ? sugDef : null;
+  const sel = sug ? Math.min(sugSel, sug.items.length - 1) : 0;
+  const applySug = (insert) => setSearch(q.slice(0, q.length - tok.length) + insert + " ");
+  const setSearch = (v) => {
+    setQ(v);
+    setSugOff(false); // a new token reopens a dismissed dropdown
+  };
   const apply = async (g, op) => {
     const body = batchBody(g, checked, op);
     const r = await post("/api/batch", body).catch((e) => (toast(e.message), null));
@@ -7927,6 +7991,13 @@ const Advice = ({ onOpen }) => {
     if (!a) return;
     const r = await post(a.path, a.body).catch((e) => (toast(e.message), null));
     if (!r) return;
+    // an accept answers 200 with bounced when the merge conflicts — the item
+    // went back to in_progress, so 'applied' would be a lie
+    if (r.bounced?.length) {
+      toast(`${rec.item}: merge conflict — bounced back: ${r.bounced[0]}`, "danger");
+      await reload();
+      return;
+    }
     setApplied({ label: g.label, done: r.done ?? [rec.item], skipped: r.skipped ?? [] });
     toast(
       r.skipped?.length
@@ -7940,7 +8011,17 @@ const Advice = ({ onOpen }) => {
   return html`
     <div class="d-flex align-items-center gap-3 mb-2 flex-wrap">
       <h2 class="h4 mb-0">Advice</h2>
-      <${PageToolbar} refresh=${() => Promise.all([reload(), reloadInbox()])} query=${q} onQuery=${setQ} placeholder="filter id / title / reason…" />
+      <${PageToolbar} refresh=${() => Promise.all([reload(), reloadInbox()])} query=${q} onQuery=${setSearch}
+        placeholder="filter id / title / reason… · @agent #domain is:flag"
+        onKeyDown=${(e) => searchSugKeyDown(e, sug, sel, applySug, setSugSel)}
+        onEscape=${() => {
+          if (!sug) return false;
+          setSugOff(true); // first Esc closes the dropdown; a second clears the query
+          return true;
+        }}
+        onFocus=${() => setSugFocus(true)}
+        onBlur=${() => setSugFocus(false)}
+        suggestions=${sug && html`<${SearchSug} sug=${sug} sel=${sel} onPick=${applySug} />`} />
       <span class="text-secondary small">
         ${lastRun ? html`last run ${ago(lastRun)} ago — ${new Date(lastRun).toLocaleString()}` : "no advice run yet"}
       </span>

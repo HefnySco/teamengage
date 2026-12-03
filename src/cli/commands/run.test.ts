@@ -228,3 +228,91 @@ describe("helpers", () => {
     expect(m.get("q:A-1")).toBe("A-1 asks: which port?");
   });
 });
+
+// TE-0519: te run must hand the agent the daemon's own base URL as TE_URL,
+// the same contract dispatch uses — a fake daemon on a random port proves it.
+describe("runCmd spawn env", () => {
+  it("exports the bound daemon URL as TE_URL to the spawned agent", async () => {
+    const { createServer } = await import("node:http");
+    const { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { ensureDaemonDeps } = await import("../client.js");
+
+    const tempHome = mkdtempSync(join(tmpdir(), "te-run-teurl-"));
+    const wsRoot = join(tempHome, "wsroot");
+    mkdirSync(wsRoot, { recursive: true });
+    const outFile = join(tempHome, "env.out");
+    const agentScript = join(tempHome, "agent.sh");
+    writeFileSync(
+      agentScript,
+      ["#!/usr/bin/env bash", '{ echo "te_url=$TE_URL"; echo "item=$TE_ITEM"; } > "$1"', "exit 0"].join("\n"),
+      { mode: 0o755 },
+    );
+    mkdirSync(join(tempHome, ".teamengage"), { recursive: true });
+    writeFileSync(
+      join(tempHome, ".teamengage", "machine.yaml"),
+      `name: test\nrun:\n  coder: "${agentScript} ${outFile}"\n`,
+    );
+
+    const item = { id: "RUN-0001", status: "ready", title: "RUN-0001" };
+    let nextServed = false;
+    const server = createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      const json = (body: unknown, status = 200) => {
+        res.writeHead(status, { "content-type": "application/json" });
+        res.end(JSON.stringify(body));
+      };
+      if (req.method === "GET" && url.pathname === "/api/workspace") {
+        return json({ name: "ws", root: wsRoot, machine: "test", autonomy: "solo" });
+      }
+      if (req.method === "GET" && url.pathname === "/api/handoff") return json({ behind: 0 });
+      if (req.method === "GET" && url.pathname === "/api/items") return json([item]);
+      if (req.method === "GET" && url.pathname === "/api/next") {
+        const first = !nextServed;
+        nextServed = true;
+        return json(first ? [{ meta: { id: item.id } }] : []);
+      }
+      if (req.method === "GET" && url.pathname === "/api/sessions") return json([]);
+      if (req.method === "POST" && url.pathname === "/agent/hello") {
+        res.writeHead(200, { "content-type": "text/plain" });
+        return res.end("token tok-run\nsession s-run\n");
+      }
+      if (req.method === "POST" && (url.pathname === "/agent/pid" || url.pathname === "/agent/bye")) {
+        return json({});
+      }
+      return json({ error: "not_found", message: url.pathname }, 404);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+
+    const oldRunning = ensureDaemonDeps.runningDaemon;
+    ensureDaemonDeps.runningDaemon = async () => ({
+      pid: process.pid,
+      port,
+      token: "tok-api",
+      started: new Date().toISOString(),
+    });
+    try {
+      const code = await runCmd([], tempHome);
+      expect(code).toBe(0);
+      const deadline = Date.now() + 8000;
+      for (;;) {
+        try {
+          if (readFileSync(outFile, "utf8").includes("te_url=")) break;
+        } catch {
+          /* not written yet */
+        }
+        if (Date.now() > deadline) throw new Error("agent never recorded TE_URL");
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      const env = readFileSync(outFile, "utf8");
+      expect(env).toContain(`te_url=http://127.0.0.1:${port}`);
+      expect(env).toContain("item=RUN-0001");
+    } finally {
+      ensureDaemonDeps.runningDaemon = oldRunning;
+      server.close();
+      rmSync(tempHome, { recursive: true, force: true });
+    }
+  }, 30_000);
+});

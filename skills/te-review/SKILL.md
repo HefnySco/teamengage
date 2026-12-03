@@ -34,7 +34,7 @@ skip it. If only a reader who knows the task can catch it, report it.**
 ## 1. Start — one call
 
 ```bash
-B=http://127.0.0.1:4747/agent
+B=${TE_URL:-http://127.0.0.1:4747}/agent
 R=$(curl -s -X POST $B/start -d '{"agent":"<you>-review","role":"reviewer","model":"<model-id>","item":"GL-0019"}')
 T=$(echo "$R" | sed -n 's/^token //p'); H="X-TE-Session: $T"
 ```

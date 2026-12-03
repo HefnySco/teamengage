@@ -254,6 +254,7 @@ export async function runCmd(args: string[], home?: string): Promise<number> {
         TE_SESSION: s.token,
         TE_ROLE: role,
         TE_WS: ws.name,
+        TE_URL: base,
       },
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,

@@ -183,9 +183,11 @@ describe("advice module", () => {
 
   it("rowApply narrows the batch body to the one row (TE-0463)", () => {
     const accept = { action: "accept", label: "accept", op: "accept", records: [] };
+    // a row accept is the human's one deliberate decision — the item
+    // endpoint like the item page, not the gated batch auto-accept
     expect(rowApply(accept, rec("A-1", "accept", "low"))).toEqual({
-      path: "/api/batch",
-      body: { op: "accept", ids: ["A-1"] },
+      path: "/api/items/A-1/accept",
+      body: {},
     });
     const approve = { action: "approve_plan", label: "approve", op: "approve", records: [] };
     expect(rowApply(approve, rec("A-2", "approve_plan", "low"))).toEqual({

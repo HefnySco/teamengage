@@ -73,8 +73,9 @@ Verify every `in_review` item before `te accept` — you are the last reader:
 A bug the work surfaces is filed, not silently fixed:
 
 ```bash
-T=$(curl -s -X POST http://127.0.0.1:4747/agent/hello -d '{"agent":"<you>-human"}' | sed -n 's/^token //p')
-curl -s -X POST http://127.0.0.1:4747/agent/propose -H "X-TE-Session: $T" -d '{
+B=${TE_URL:-http://127.0.0.1:4747}/agent
+T=$(curl -s -X POST $B/hello -d '{"agent":"<you>-human"}' | sed -n 's/^token //p')
+curl -s -X POST $B/propose -H "X-TE-Session: $T" -d '{
   "items": [{ "project": "<p>", "title": "Fix <what broke>",
     "summary": "<what is wrong and where>", "found_by": ["<the item where you found it>"],
     "domains": ["bug", "<area>"], "touches": ["<repo>: <glob>"],

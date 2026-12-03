@@ -141,3 +141,25 @@ describe("repo skills size budget", () => {
     });
   }
 });
+
+// TE-0519: a spawned agent must reach the daemon that spawned it — every
+// literal daemon URL in the skills sits inside a ${TE_URL:-…} fallback, so
+// TE_URL (set by dispatch and te run) wins and 127.0.0.1:4747 is only the
+// default for interactive use.
+describe("repo skills daemon URL", () => {
+  const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+  const realSkills = join(repoRoot, "skills");
+  const FALLBACK = "${TE_URL:-http://127.0.0.1:4747}";
+
+  const mdFiles = (dir: string): string[] =>
+    readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+      e.isDirectory() ? mdFiles(join(dir, e.name)) : e.name.endsWith(".md") ? [join(dir, e.name)] : [],
+    );
+
+  it("no skill file holds a daemon URL outside a ${TE_URL:-…} fallback", () => {
+    for (const file of mdFiles(realSkills)) {
+      const bare = readFileSync(file, "utf8").split(FALLBACK).join("");
+      expect(bare, `${file} names 127.0.0.1:4747 with no TE_URL fallback`).not.toContain("127.0.0.1:4747");
+    }
+  });
+});

@@ -54,14 +54,13 @@ describe("page search (TE-0451): every page mounts the toolbar search", () => {
   });
 
   // the pages wired here use the plain matcher — pages with a richer
-  // grammar (inbox, board, plans, ideas) keep their own
+  // grammar (inbox, board, plans, ideas, advice) keep their own
   it.each([
     "Team",
     "Metrics",
     "Sync",
     "Domains",
     "Diagrams",
-    "Advice",
     "Activity",
     "OpsMatrix",
     "OpsList",

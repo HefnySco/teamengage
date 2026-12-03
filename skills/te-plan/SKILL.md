@@ -21,7 +21,7 @@ never write them by hand.
 ## 0. Connect
 
 ```bash
-B=http://127.0.0.1:4747/agent
+B=${TE_URL:-http://127.0.0.1:4747}/agent
 T=$(curl -s -X POST $B/hello -d '{"agent":"<your-name>","tier":"<light|standard|heavy>"}' | sed -n 's/^token //p')
 H="X-TE-Session: $T"
 ```

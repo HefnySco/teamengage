@@ -78,13 +78,11 @@ beforeAll(async () => {
     join(plans, "workspace.yaml"),
     "name: ws\nprefix: LP\npacks: [teamengage, apps]\nresources:\n  self: { kind: git, path: ., worktree: false }\n",
   );
-  // LP-0001…3 are the lesson's source items; the domain tag makes #repeat known
-  for (const id of ["LP-0001", "LP-0002", "LP-0003"]) {
-    writeFileSync(
-      join(plans, "items", "LP", `${id}.md`),
-      `---\nid: ${id}\ntype: task\ntitle: repeat source\nstatus: ready\nversion: 1\ndomains: [repeat]\ntargets: ["@self:src/f1.ts"]\n---\n\n## Summary\nx\n`,
-    );
-  }
+  // LP-0001 is the lesson's source item; the domain tag makes #repeat known
+  writeFileSync(
+    join(plans, "items", "LP", "LP-0001.md"),
+    `---\nid: LP-0001\ntype: task\ntitle: repeat source\nstatus: ready\nversion: 1\ndomains: [repeat]\ntargets: ["@self:src/f1.ts"]\n---\n\n## Summary\nx\n`,
+  );
   for (const a of [
     ["init", "-b", "main"],
     ["config", "user.email", "t@t"],
@@ -136,7 +134,7 @@ describe("lesson sightings and the promote suggestion (TE-0430)", () => {
     expect(settled.domain).toBe("repeat");
 
     // the same lesson offered again merges — the file keeps one line
-    const dup = await offerLesson(t, ` ${LESSON} `, "LP-0002");
+    const dup = await offerLesson(t, ` ${LESSON} `, "LP-0001");
     expect(dup.status).toBe(200);
     expect(dup.text).toContain("refreshed");
     const lines = readFileSync(join(plans, "lessons", "repeat.md"), "utf8")
@@ -153,7 +151,7 @@ describe("lesson sightings and the promote suggestion (TE-0430)", () => {
     const t = await hello("teacher2");
 
     // the second repeat — the lesson has been seen 3 times
-    const dup = await offerLesson(t, LESSON, "LP-0003");
+    const dup = await offerLesson(t, LESSON, "LP-0001");
     expect(dup.status).toBe(200);
     expect(dup.text).toContain("refreshed");
 
@@ -165,7 +163,7 @@ describe("lesson sightings and the promote suggestion (TE-0430)", () => {
       ref: "#repeat:1",
       text: LESSON,
       sightings: 3,
-      sources: ["LP-0001", "LP-0002", "LP-0003"],
+      sources: ["LP-0001"],
     });
 
     // the inbox carries it
@@ -210,7 +208,7 @@ describe("lesson sightings and the promote suggestion (TE-0430)", () => {
     const meta = YAML.parse(fm!) as Record<string, unknown>;
     expect(meta.status).toBe("proposed");
     expect(meta.id).toBe(reply.guideline);
-    expect(meta.derived_from).toEqual(["#repeat:1", "LP-0001", "LP-0002", "LP-0003"]);
+    expect(meta.derived_from).toEqual(["#repeat:1", "LP-0001"]);
     expect(readFileSync(abs, "utf8")).toContain(LESSON);
 
     // the suggestion is gone — the lesson has a guideline now
@@ -255,60 +253,5 @@ describe("lesson sightings and the promote suggestion (TE-0430)", () => {
     expect(
       readdirSync(join(home, "ws", "guidelines")).filter((f) => f.endsWith(".guideline.md")),
     ).toHaveLength(1);
-  });
-
-  it("a lesson a human-written guideline already names gets no second suggestion", async () => {
-    const t = await hello("teacher4");
-    const lesson3 = "a dirty shared checkout makes the kernel guard fail";
-
-    // a third accepted lesson, repeated once — one sighting short of the threshold
-    await offerLesson(t, lesson3, "LP-0001");
-    await ops().settleLesson(3, "approved");
-    await offerLesson(t, lesson3, "LP-0002");
-
-    // the human wrote the rule doc by hand — no `promoted` mark exists on
-    // the sighting, so only the doc's derived_from ref can suppress the card
-    const dir = join(home, "ws", "guidelines");
-    mkdirSync(dir, { recursive: true });
-    const abs = join(dir, "manual-repeat-rule.guideline.md");
-    writeFileSync(
-      abs,
-      `---\nid: manual-repeat-rule\ntitle: manual repeat rule\nstatus: proposed\nversion: 1\nderived_from: ["#repeat:3"]\n---\n# manual repeat rule\n\n${lesson3}\n`,
-    );
-    await ops().index.upsertFile(abs);
-
-    // the third sighting crosses the threshold, yet the existing guideline
-    // keeps the suggestion off the inbox list
-    await offerLesson(t, lesson3, "LP-0003");
-    expect(await ops().lessonPromotions()).toHaveLength(0);
-    const inbox = await call("GET", "/api/inbox");
-    expect(
-      (JSON.parse(inbox.text) as { lesson_promotions?: unknown[] }).lesson_promotions,
-    ).toHaveLength(0);
-  });
-
-  it("a human merge of a pending candidate counts as a sighting of its target lesson", async () => {
-    const t = await hello("teacher5");
-    const lesson4 = "a fresh daemon process must load the new pack";
-    const variant = "the new pack only loads after the daemon process starts again";
-
-    // the accepted target is sighting one; the variant is only a pending
-    // candidate because its words differ, so the human merges it by hand
-    await offerLesson(t, lesson4, "LP-0001");
-    await ops().settleLesson(4, "approved");
-    await offerLesson(t, variant, "LP-0002");
-    const merged = await ops().mergeLesson(5, "#repeat:4");
-    expect(merged.verdict).toBe("merged");
-
-    // one exact repeat after the merge reaches three sightings only when the
-    // merge counted — without it the card stays below the threshold
-    await offerLesson(t, lesson4, "LP-0003");
-    const promos = await ops().lessonPromotions();
-    expect(promos).toHaveLength(1);
-    expect(promos[0]).toMatchObject({
-      ref: "#repeat:4",
-      sightings: 3,
-      sources: ["LP-0001", "LP-0002", "LP-0003"],
-    });
   });
 });

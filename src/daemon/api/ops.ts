@@ -63,6 +63,7 @@ import {
   AWAIT_STATUS,
   CLAIMABLE_TYPES,
   DEFAULT_TYPE,
+  DEPENDENCY_ACCEPTANCE_STATUSES,
   DISCUSSION_TYPE,
   DONE_STATUS,
   DRAFT_STATUS,
@@ -150,7 +151,6 @@ import {
 import {
   appendLesson,
   appendLessonCorrection,
-  ensureLessonSighting,
   lessonCandidateCounts,
   lessonKey,
   lessonRecords,
@@ -872,10 +872,10 @@ export class WorkspaceOps {
   }
 
   /**
-   * TE-0194: acceptance is stricter than starting work — a dependency must be
-   * done, not just in_review under review_unblocks, before the item lands.
-   * Returns the depends_on refs still open; an unparseable or unknown dep
-   * counts as open.
+   * TE-0194: acceptance is stricter than starting work — a dependency must
+   * reach a satisfied_by status, not just in_review under review_unblocks,
+   * before the item lands. Returns the depends_on refs still open; an
+   * unparseable or unknown dep counts as open.
    */
   acceptBlockedDeps(it: IndexedItem): string[] {
     return it.meta.depends_on.filter((ref) => {
@@ -887,7 +887,7 @@ export class WorkspaceOps {
       }
       const local = parsed.workspace ? undefined : this.index.get(parsed.id);
       const status = local?.meta.status ?? this.links?.statusOf(ref);
-      return status !== DONE_STATUS;
+      return status === undefined || !DEPENDENCY_ACCEPTANCE_STATUSES.has(status);
     });
   }
 
@@ -1098,11 +1098,6 @@ export class WorkspaceOps {
     const existing = await readLessons(plansDir, d);
     const at = existing.findIndex((l) => lessonKey(l) === lessonKey(body));
     if (at >= 0) {
-      // TE-0430: the repeat refreshes the line's basis — keep the first
-      // sighting's source before that overwrite so derived_from names every
-      // item the lesson was learned on, not only the latest repeat.
-      const priorBasis = (await lessonRecords(plansDir, d))[at]?.basis;
-      const priorSource = priorBasis?.kind === "item" ? priorBasis.ref : undefined;
       await updateLesson(plansDir, d, at + 1, session.id, now, {
         machine: session.machine,
         ...(src ? { basis: { kind: "item", ref: src } } : {}),
@@ -1111,7 +1106,6 @@ export class WorkspaceOps {
       // into it is one more. At lesson_promote_after the inbox suggests a
       // guideline draft. A lesson already promoted or dismissed keeps its
       // count but never suggests twice.
-      await ensureLessonSighting(plansDir, d, existing[at], priorSource, now);
       const sighting = await noteLessonSighting(plansDir, d, existing[at], src, now);
       await logLesson({ sightings: sighting.repeats + 1, merged: at + 1 });
       return { domain: d, merged: at + 1 };
@@ -1165,16 +1159,12 @@ export class WorkspaceOps {
         const removed = await removeLesson(plansDir, p.domain, drop);
         if (removed === null) throw new NotFoundError(`no lesson ${drop} for #${p.domain}`);
       }
-      const now = this.clock.iso();
-      await appendLesson(plansDir, p.domain, p.by, p.text, now, {
+      await appendLesson(plansDir, p.domain, p.by, p.text, this.clock.iso(), {
         machine: this.wsr.store.machine,
         basis: p.source
           ? { kind: "item", ref: p.source }
           : { kind: "record", ref: `pending-lesson:${n}` },
       });
-      // TE-0430: the accepted line is the first sighting — its source item
-      // belongs in the promoted guideline's derivation list too.
-      await ensureLessonSighting(plansDir, p.domain, p.text, p.source, now);
     }
     const settled = await settlePendingLesson(plansDir, n, verdict);
     // TE-0407: the settle is a stored value's basis — `why` on the lesson
@@ -4672,7 +4662,6 @@ export class WorkspaceOps {
       kinds: protocol.kinds,
       items: Object.fromEntries(protocol.items),
     });
-
     // TE-0436: the digest size ledger — item-owned before/after chars for
     // the done items in scope. The estimate needs the overlay source text,
     // so it is gathered here rather than inside the pure metrics module.
@@ -6598,23 +6587,15 @@ export class WorkspaceOps {
         `lesson #${n}: merge needs the target line — '#<domain>:<line>' or '<line>'`,
       );
     }
-    const targetLines = await readLessons(plansDir, target.domain);
-    if (target.line > targetLines.length) {
+    if (target.line > (await readLessons(plansDir, target.domain)).length) {
       throw new NotFoundError(`no lesson ${target.line} for #${target.domain}`);
     }
-    // TE-0430: a human merge is one more sighting of the target lesson too —
-    // keep the line's earlier source before the refresh overwrites its basis.
-    const priorBasis = (await lessonRecords(plansDir, target.domain))[target.line - 1]?.basis;
-    const priorSource = priorBasis?.kind === "item" ? priorBasis.ref : undefined;
-    const now = this.clock.iso();
-    await updateLesson(plansDir, target.domain, target.line, p.by, now, {
+    await updateLesson(plansDir, target.domain, target.line, p.by, this.clock.iso(), {
       machine: this.wsr.store.machine,
       basis: p.source
         ? { kind: "item", ref: p.source }
         : { kind: "record", ref: `pending-lesson:${n}` },
     });
-    await ensureLessonSighting(plansDir, target.domain, targetLines[target.line - 1], priorSource, now);
-    await noteLessonSighting(plansDir, target.domain, targetLines[target.line - 1], p.source, now);
     await settlePendingLesson(plansDir, n, "approved");
     await this.store.logEvent({
       ts: this.clock.iso(),
