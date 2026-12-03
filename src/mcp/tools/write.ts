@@ -13,7 +13,13 @@ import {
   recordView,
   streamOfSection,
 } from "../../core/files/records.js";
-import { DIGEST_SECTION, DIGEST_STREAM, type DigestFields } from "../../core/model/record.js";
+import {
+  DIGEST_SECTION,
+  DIGEST_STREAM,
+  HARVEST_SECTION,
+  HARVEST_STREAM,
+  type DigestFields,
+} from "../../core/model/record.js";
 import { actorOfSession } from "../../core/model/actor.js";
 import type { Session } from "../../core/model/session.js";
 import { appendLessonScope, type LessonScope } from "../../core/files/lessons.js";
@@ -202,6 +208,13 @@ const writeDigest = async (
     );
   }
   const { line, warnings } = digestCanonical(input);
+  const harvestSection =
+    it.sections.find((x) => x.heading.toLowerCase() === HARVEST_SECTION.toLowerCase())?.body ?? "";
+  if (!liveRecords(HARVEST_STREAM, harvestSection, id, o.index.packOf(it)).length) {
+    throw new ForbiddenError(
+      `digest ${id}: the harvest question is unanswered — harvest ${id} {answer} first ('none' is a legal answer)`,
+    );
+  }
   const section =
     it.sections.find((x) => x.heading.toLowerCase() === DIGEST_SECTION.toLowerCase())?.body ?? "";
   const liveRecord = liveRecords(DIGEST_STREAM, section, id, o.index.packOf(it)).find(
@@ -219,6 +232,39 @@ const writeDigest = async (
     actor: actorOfSession(s),
   });
   return { warnings, replaced: liveRecord !== undefined };
+};
+
+/**
+ * Record a done item's harvest answer (TE-0486): `none`, or the ref the
+ * lesson call returned. A digest write on the item is refused while no
+ * harvest record exists, so the answer always precedes the digest.
+ */
+const writeHarvest = async (
+  o: WorkspaceOps,
+  s: Session,
+  id: string,
+  answer: string,
+): Promise<string> => {
+  id = id.trim().toUpperCase();
+  const it = o.index.get(id);
+  if (!it) throw new NotFoundError(`item ${id} not found`);
+  if (it.meta.status !== DONE_STATUS) {
+    throw new InvalidTransitionError(
+      `harvest ${id}: the item is ${it.meta.status} — only a ${DONE_STATUS} item takes a harvest answer`,
+    ).withNext(`harvest ${id} after the human accepts it`);
+  }
+  const text = answer.trim();
+  if (!text) throw new ValidationError("harvest needs a non-empty answer ('none' is legal)");
+  if (/[\r\n]/.test(text)) throw new ValidationError("harvest answer is one line — remove the newline");
+  const stored = text.toLowerCase() === "none" ? "none" : text;
+  const now = o.store.clock.iso();
+  await o.store.annotate(id, {
+    heading: HARVEST_SECTION,
+    lines: [`- harvest: ${stored}`],
+    log: [`- ${now} ${s.id} answered the harvest question: ${stored}`],
+    actor: actorOfSession(s),
+  });
+  return stored;
 };
 
 const askHuman = z.object({
@@ -503,7 +549,7 @@ export function registerWriteTools(
     {
       description:
         "Append a timestamped note (markdown, STE) to an item's ## Notes — findings; progress " +
-        "goes in log. No claim.",
+        "goes in log.",
       inputSchema: { id: z.string(), text: z.string() },
     },
     async ({ id, text }) => {
@@ -524,9 +570,9 @@ export function registerWriteTools(
     "think",
     {
       description:
-        "Record an option you weighed on the item — {option, verdict, reason}, verdict = " +
-        "rejected|chosen. Lands in the managed ## Thoughts section; brief shows the rejected " +
-        "ones so the next agent skips re-weighing. No claim. ≤40 words each.",
+        "Record a weighed option — {option, verdict: rejected|chosen, reason}. Lands in " +
+        "## Thoughts; brief shows rejected ones so the next agent skips " +
+        "re-weighing. No claim. ≤40 words each.",
       inputSchema: {
         id: z.string(),
         option: z.string(),
@@ -570,11 +616,32 @@ export function registerWriteTools(
   );
 
   server.registerTool(
+    HARVEST_STREAM,
+    {
+      description:
+        "Done item's harvest answer — 'none' or a lesson ref; a digest is refused without it. No claim.",
+      inputSchema: { id: z.string(), answer: z.string() },
+    },
+    async ({ id, answer }) => {
+      try {
+        const s = session();
+        if (isToolResult(s)) return s;
+        const o = ops();
+        if (isToolResult(o)) return o;
+        const stored = await writeHarvest(o, s, id, answer);
+        return okText(`harvest ${id} recorded: ${stored}`);
+      } catch (e) {
+        return errFrom(e);
+      }
+    },
+  );
+
+  server.registerTool(
     "digest",
     {
       description:
-        "Write a done item's memory (five fields). Writer model differs from the submitter; " +
-        "a rewrite supersedes. No claim.",
+        "Done item's memory (five fields). Writer model differs from the submitter; " +
+        "a rewrite supersedes; needs a harvest record. No claim.",
       inputSchema: {
         id: z.string(),
         outcome: z.string(),
@@ -607,9 +674,9 @@ export function registerWriteTools(
     "supersede",
     {
       description:
-        "Correct a wrong record — appends a 'supersedes' entry naming the old text + fix + why; " +
-        "the old record stays, marked superseded. stream: the record stream (default evidence); " +
-        "id: the item for a section stream, D-NNNN for decision, #domain for lesson. No claim.",
+        "Correct a wrong record — appends a 'supersedes' entry naming old text + fix + why; " +
+        "the old stays, marked superseded. stream = record stream (default evidence); " +
+        "id = item | D-NNNN | #domain. No claim.",
       inputSchema: {
         id: z.string(),
         stream: z.string().optional(),
@@ -636,9 +703,9 @@ export function registerWriteTools(
     "conflict",
     {
       description:
-        "Mark two decisions as opposing — each one's stored conflicts_with names the other; " +
-        "te validate flags the pair until a supersede of either side clears it. " +
-        "a and b = D-NNNN ids. No claim — the spotter is rarely the holder.",
+        "Mark two decisions as opposing — each stores conflicts_with naming the other; " +
+        "te validate flags the pair until a supersede clears it. " +
+        "a, b = D-NNNN ids. No claim.",
       inputSchema: {
         a: z.string(),
         b: z.string(),
@@ -662,9 +729,7 @@ export function registerWriteTools(
     "attach",
     {
       description:
-        "Attach a file to an item's ## Artifacts — copied under .artifacts/ with a captioned " +
-        "line; remove:true drops the line (file stays). sensitive:true tags !sensitive. " +
-        "No claim. Refused: '..', outside, oversize.",
+        "Attach a file to an item's ## Artifacts — copied under .artifacts/ with a captioned line; remove:true drops it. sensitive:true tags !sensitive. No claim. Refused: '..', outside, oversize.",
       inputSchema: {
         id: z.string(),
         path: z.string(),
@@ -701,8 +766,8 @@ export function registerWriteTools(
     "detach",
     {
       description:
-        "Alias for attach {remove:true} (one version): remove one line from an item's " +
-        "## Artifacts — the file on disk stays. Any session, no claim needed.",
+        "Alias for attach {remove:true}: remove a line from an item's ## Artifacts " +
+        "(file stays). No claim.",
       inputSchema: { id: z.string(), path: z.string() },
     },
     async ({ id, path }) => {
@@ -780,9 +845,9 @@ export function registerWriteTools(
     "tell",
     {
       description:
-        "Alias for mail {action:\"send\"} (one version): queue a message for an item's holder — " +
-        "relay only: pass the human's words in relay (required, refused without it); an agent " +
-        "never tells on its own behalf. No holder → queued for the next claimer.",
+        "Alias for mail {action:\"send\"}: queue a message for an item's holder — relay only " +
+        "(the human's words); an agent never tells on its own behalf. " +
+        "No holder → queued for the next claimer.",
       inputSchema: {
         id: z.string(),
         text: z.string(),
@@ -810,8 +875,8 @@ export function registerWriteTools(
     "mail",
     {
       description:
-        "Your messages: no action = pick up queued mail. send {id, text, relay} relays the " +
-        "human's words to the holder (relay required). ack {mid, reply} answers a delivered " +
+        "Your messages: no action picks up queued mail. send {id, text, relay} relays the " +
+        "human's words to the holder. ack {mid, reply} answers a delivered " +
         "message — answer every one.",
       inputSchema: {
         action: z.enum(["send", "ack"]).optional(),
@@ -866,9 +931,8 @@ export function registerWriteTools(
     "ack",
     {
       description:
-        'Alias for mail {action:"ack"} (one version): answer a message delivered to you — only ' +
-        "the session it was delivered to may ack. id = the M-NN message id; reply = your answer " +
-        "for the human.",
+        'Alias for mail {action:"ack"}: answer a delivered message — only the session it was ' +
+        "delivered to may ack. id = M-NN; reply = your answer.",
       inputSchema: {
         id: z.string(),
         reply: z.string(),
@@ -894,7 +958,7 @@ export function registerWriteTools(
       description:
         `${values.actions["submit"] ?? "submit"} work with evidence → ${REVIEW_STATUS}. summary = one plain line; ` +
         "finding_states answers findings; extra_touches(+reason) = ≤2 outside Touches; " +
-        "lesson answers a retried task's harvest question; lessons_used = ['#dom:n'] or texts.",
+        "lesson = a retried task's harvest answer; lessons_used = ['#dom:n'] or texts.",
       inputSchema: {
         id: z.string(),
         commits: z.array(z.string()).optional(),
@@ -951,7 +1015,7 @@ export function registerWriteTools(
         `${values.actions[REVIEW_ACTION] ?? REVIEW_ACTION} another session's submission — never your own. ` +
         "verdict ok|issues + STE summary; findings = {text, where?, must|should}. " +
         "issues|needs_human needs ask_human; issues may carry lesson; " +
-        "answers = [{source,answer}] per inherited review_question.",
+        "answers = [{source,answer}] per review_question.",
       inputSchema: {
         id: z.string(),
         verdict: z.enum(["ok", "issues"]),
@@ -1049,7 +1113,7 @@ export function registerWriteTools(
       description:
         "Holder only, when stuck (same error twice, no progress): STOP, hand the item to a " +
         `fresh session. problem = exact error; tried = attempts + why; state, next = where work ` +
-        `stands and the next step. Claim released, branch kept → ${READY_STATUS}.`,
+        `stands + next step. Claim released, branch kept → ${READY_STATUS}.`,
       inputSchema: {
         id: z.string(),
         problem: z.string(),
@@ -1131,7 +1195,7 @@ export function registerWriteTools(
     "dispatch_block",
     {
       description:
-        "Self-eject a held item from auto-dispatch — never picked until 'te dispatch unblock'. " +
+        "Self-eject a held item from auto-dispatch — not picked until 'te dispatch unblock'. " +
         "Holder only, reason required. Give-backs → release.",
       inputSchema: { id: z.string(), reason: z.string().min(1) },
     },
@@ -1241,7 +1305,7 @@ export function registerWriteTools(
     "propose",
     {
       description:
-        `Create ${DRAFT_STATUS} items for the human to approve. ≥1 domain each; fixes get #bug. ` +
+        `Create ${DRAFT_STATUS} items for human approval. ≥1 domain each; fixes get #bug. ` +
         `${DEPENDS_FIELD}/${PARENT_FIELD}/${RELATES_FIELD} may use #N for an earlier item. ` +
         `tier = least capable model; targets locks; ${FEATURE_FIELD} belongs to ${CONTAINER_TYPE}s.`,
       inputSchema: {
@@ -1342,7 +1406,7 @@ export function registerWriteTools(
     {
       description:
         `Save a chat as a ${DISCUSSION_TYPE} — DISC-NN-<slug>.md + .transcript.md under ## Artifacts. ` +
-        "sections = bodies keyed by heading; transcript_text|transcript_path = the raw chat. " +
+        "sections = bodies keyed by heading; transcript_text|transcript_path = raw chat. " +
         "Secret hits refuse unless redact/sensitive.",
       inputSchema: {
         title: z.string(),

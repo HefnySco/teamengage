@@ -166,6 +166,7 @@ describe("MCP tools (MC-0001/2/3)", () => {
         "flag_drop",
         "graph",
         "handoff",
+        "harvest",
         "history",
         "lesson",
         "log",

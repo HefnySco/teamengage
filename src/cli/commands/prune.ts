@@ -23,7 +23,7 @@ import {
   liveBody,
   liveRecords,
 } from "../../core/files/records.js";
-import { DIGEST_SECTION, DIGEST_STREAM } from "../../core/model/record.js";
+import { DIGEST_SECTION, DIGEST_STREAM, HARVEST_SECTION, HARVEST_STREAM } from "../../core/model/record.js";
 import { daemonApi, ensureDaemon } from "../client.js";
 import { agentName } from "../../core/dispatch/selector.js";
 import { agentCommandPreflight } from "./advise.js";
@@ -178,6 +178,14 @@ function digestStored(plansDir: string, it: IndexedItem, pack?: Parameters<typeo
   );
 }
 
+/** True when the item carries a harvest record — the prune-flow answer the digest gate needs. */
+function harvestAnswered(plansDir: string, it: IndexedItem, pack?: Parameters<typeof liveRecords>[3]): boolean {
+  const doc = parseItemFile(readFileSync(join(plansDir, it.path), "utf8"), it.path);
+  const section =
+    doc.sections.find((s) => s.heading.toLowerCase() === HARVEST_SECTION.toLowerCase())?.body ?? "";
+  return liveRecords(HARVEST_STREAM, section, it.meta.id, pack).length > 0;
+}
+
 export function prunerPreflight(cfg: RunConfig, home: string): string[] {
   if (!cfg.pruner) {
     return [
@@ -197,8 +205,9 @@ export function prunerPrompt(base: string, token: string, ids: string[]): string
     `You are already registered — do NOT call hello; send the header "X-TE-Session: ${token}" on every call. ` +
     `The items are, in order: ${list}. ` +
     `For each item, read its brief and record, then answer the harvest question before any digest call. ` +
-    `A reusable answer goes through the lesson call with the item as source; when there is none, the answer is none and no lesson call is made. ` +
-    `Only after that decision, store the digest with outcome, decisions, files, traps and proof. Keep each field short. ` +
+    `A reusable answer goes through the lesson call with the item as source. ` +
+    `Then record the answer: POST /agent/harvest/<id> {"answer":"lesson:<ref>"} or {"answer":"none"} — the digest call refuses an item with no harvest record. ` +
+    `Only after that, store the digest with outcome, decisions, files, traps and proof. Keep each field short. ` +
     `If one digest call fails, record the failure and continue with the next item. ` +
     `Never edit .teamengage/ files or te: lines, never run the fixed prune pass yourself, never git push. ` +
     `The TeamEngage daemon is at ${base}/agent (plain HTTP).\n` +
@@ -304,7 +313,7 @@ async function runPrune(args: string[], home: string | undefined, selection: Sel
   }
 
   const rows: Row[] = [];
-  const eligible: { it: IndexedItem; row: Row }[] = [];
+  const eligible: { it: IndexedItem; row: Row; hadDigest: boolean }[] = [];
   for (const it of selection.items) {
     const before = rawChars(selection.ws.plansDir, it);
     const reason = skipReason(it, selection.cutoffMs, selection.nowMs);
@@ -327,7 +336,11 @@ async function runPrune(args: string[], home: string | undefined, selection: Sel
       moved: [],
     };
     rows.push(row);
-    eligible.push({ it, row });
+    eligible.push({
+      it,
+      row,
+      hadDigest: digestStored(selection.ws.plansDir, it, selection.index.packOf(it)),
+    });
   }
 
   const agent = await startPrunerAgent(args, home, cfg, eligible.map((x) => x.it.meta.id));
@@ -339,11 +352,15 @@ async function runPrune(args: string[], home: string | undefined, selection: Sel
     process.stderr.write(`te prune --run: pruner exited ${agent.code} — log ${agent.log}\n`);
   }
 
-  for (const { it, row } of eligible) {
+  for (const { it, row, hadDigest } of eligible) {
     if (!digestStored(selection.ws.plansDir, it, selection.index.packOf(it))) {
       row.result = "digest missing — full record kept";
       continue;
     }
+    // an item pruned on a digest an earlier run wrote, whose agent never
+    // recorded a harvest answer — surface the skipped step (TE-0486)
+    const skippedHarvest =
+      hadDigest && !harvestAnswered(selection.ws.plansDir, it, selection.index.packOf(it));
     try {
       const planForItem = planFixedPruneFromDisk({
         plansDir: selection.ws.plansDir,
@@ -355,7 +372,9 @@ async function runPrune(args: string[], home: string | undefined, selection: Sel
       });
       row.after = planForItem.afterChars;
       row.moved = planForItem.moves.map((m) => `${m.part}:${m.count}`);
-      row.result = planForItem.changed ? "digested + pruned" : "digested — nothing to move";
+      row.result =
+        (planForItem.changed ? "digested + pruned" : "digested — nothing to move") +
+        (skippedHarvest ? " — prior digest, harvest skipped" : "");
       row.plan = planForItem;
     } catch (e) {
       row.result = `digest stored — prune skipped: ${(e as Error).message}`;

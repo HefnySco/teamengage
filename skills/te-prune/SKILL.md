@@ -34,10 +34,20 @@ mechanical pass after your process exits.
        -d '{"domain":"<domain>","text":"<the lesson>","source":"<id>"}'
      ```
 
-   - If there is no reusable lesson, the answer is `none`. Make no lesson
-     call. Do not write the digest before you have made this decision.
+   - Then record the answer — `lesson:<ref>` when you made a lesson call,
+     `none` when there is no reusable lesson. The daemon refuses a digest on
+     an item with no harvest record:
 
-3. Store the digest only after the harvest decision:
+     ```bash
+     curl -s -X POST "$TE_DAEMON/agent/harvest/$id" \
+       -H "X-TE-Session: $TE_SESSION" \
+       -H 'Content-Type: application/json' \
+       -d '{"answer":"none"}'
+     ```
+
+   - Do not write the digest before you have made and recorded this decision.
+
+3. Store the digest only after the harvest record:
 
    ```bash
    curl -s -X POST "$TE_DAEMON/agent/digest/<id>" \

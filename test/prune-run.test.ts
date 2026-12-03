@@ -34,6 +34,7 @@ let daemon: DaemonHandle;
 const GOOD_LESSON = "FA-0991";
 const GOOD_NONE = "FA-0992";
 const FAILED_DIGEST = "FA-0993";
+const PRIOR_DIGEST = "FA-0994";
 
 function writeTree(dir: string, files: Map<string, string>) {
   for (const [rel, content] of files) {
@@ -107,6 +108,17 @@ submitted_model: ${submittedModel}
 `;
 }
 
+/** An item whose earlier prune run already wrote a digest — the agent skips it this run (TE-0486). */
+function probeItemWithDigest(id: string, marker: string): string {
+  return (
+    probeItem(id, marker) +
+    `
+## Digest
+- outcome: an earlier run wrote this memory · decisions: none · files: fake_repo: src · traps: none · proof: unit passed
+`
+  );
+}
+
 function probeVerify(id: string, marker: string): string {
   return `item: ${id}
 results:
@@ -137,6 +149,8 @@ beforeAll(async () => {
     );
     files.set(`.teamengage/verify/${id}.yaml`, probeVerify(id, id));
   }
+  files.set(`.teamengage/items/FA/${PRIOR_DIGEST}.md`, probeItemWithDigest(PRIOR_DIGEST, PRIOR_DIGEST));
+  files.set(`.teamengage/verify/${PRIOR_DIGEST}.yaml`, probeVerify(PRIOR_DIGEST, PRIOR_DIGEST));
   writeTree(root, files);
   mkdirSync(join(home, ".teamengage"), { recursive: true });
   writeFileSync(
@@ -200,9 +214,11 @@ for id in $TE_ITEMS; do
     ${GOOD_LESSON})
       echo "$id harvest lesson" >> "$TE_TRACE"
       curl -s -X POST "$TE_DAEMON/agent/lesson" -H "X-TE-Session: $TE_SESSION" -H 'Content-Type: application/json' -d '{"domain":"flux","text":"Keep prune probes small","source":"${GOOD_LESSON}"}' >/dev/null
+      curl -s -X POST "$TE_DAEMON/agent/harvest/$id" -H "X-TE-Session: $TE_SESSION" -H 'Content-Type: application/json' -d '{"answer":"lesson:#flux:1"}' >/dev/null
       ;;
     ${GOOD_NONE})
       echo "$id harvest none" >> "$TE_TRACE"
+      curl -s -X POST "$TE_DAEMON/agent/harvest/$id" -H "X-TE-Session: $TE_SESSION" -H 'Content-Type: application/json' -d '{"answer":"none"}' >/dev/null
       ;;
     *)
       echo "$id harvest none" >> "$TE_TRACE"
@@ -266,6 +282,8 @@ printf 'prune digests written: 2\\n'
     );
     expect(traceText).toContain(`${FAILED_DIGEST} digest call`);
     expect(traceText).toContain("the writer must be a different model");
+    expect(traceText).toContain(`${PRIOR_DIGEST} digest call`);
+    expect(traceText).toContain("harvest question is unanswered");
 
     const pending = readFileSync(join(plans, "lessons", ".pending.json"), "utf8");
     expect(pending).toContain("Keep prune probes small");
@@ -274,6 +292,9 @@ printf 'prune digests written: 2\\n'
 
     for (const id of [GOOD_LESSON, GOOD_NONE]) {
       const item = readFileSync(join(plans, "items", "FA", `${id}.md`), "utf8");
+      expect(item).toContain("## Harvest");
+      expect(item).toContain(id === GOOD_LESSON ? "harvest: lesson:#flux:1" : "harvest: none");
+      expect(item).toContain("answered the harvest question");
       expect(item).toContain("## Digest");
       expect(item).toContain(`outcome: ${id} finished`);
       expect(item).toContain(`archive/items/FA/${id}.md#log`);
@@ -287,6 +308,16 @@ printf 'prune digests written: 2\\n'
       expect(verify.results[0].output_tail).toBeUndefined();
       expect(verify.results[0].output_sha256).toMatch(/^[0-9a-f]{64}$/);
     }
+
+    // the prior-digest item: no harvest record written this run, the digest
+    // call is refused, and the run still prunes on the earlier digest —
+    // reported as a skipped harvest (TE-0486)
+    expect(r!.text).toContain(`${PRIOR_DIGEST}`);
+    expect(r!.text).toContain("prior digest, harvest skipped");
+    const priorPath = join(plans, "items", "FA", `${PRIOR_DIGEST}.md`);
+    const prior = readFileSync(priorPath, "utf8");
+    expect(prior).not.toContain("## Harvest");
+    expect(prior).toContain("outcome: an earlier run wrote this memory");
 
     const failedPath = join(plans, "items", "FA", `${FAILED_DIGEST}.md`);
     expect(readFileSync(failedPath, "utf8")).toBe(

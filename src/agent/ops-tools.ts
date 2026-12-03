@@ -67,8 +67,8 @@ export function registerOpsTools(
     "ops_start",
     {
       description:
-        "Start a job from a playbook. Only a playbook with start: agent and at or under its min_tier may start " +
-        "from an agent session — the human starts the rest. Takes the target lock (one live job per target).",
+        "Start a job from a playbook — only start: agent playbooks at or under min_tier start " +
+        "from an agent session; the human starts the rest. Takes the target lock.",
       inputSchema: {
         playbook: z.string(),
         target: z.string().optional(),
@@ -136,7 +136,7 @@ export function registerOpsTools(
     {
       description:
         "Post a result for the step at the cursor: exit_code and output for cmd/check, evidence for agent steps. " +
-        "Anything else is OPS_ORDER; a changed playbook file is OPS_PLAYBOOK_CHANGED.",
+        "Anything else gets OPS_ORDER; a changed playbook file is OPS_PLAYBOOK_CHANGED.",
       inputSchema: {
         id: z.string(),
         step: z.string(),
@@ -173,9 +173,9 @@ export function registerOpsTools(
     "verify_result",
     {
       description:
-        "Post one `te verify` result for an item: the check name (must be one of the item's ## Checks — " +
-        "else INVALID), exit_code, passed, the repo HEAD commit, and the output tail (the daemon keeps " +
-        "the last 50 lines). Writes a `verified:` line in ## Evidence. The daemon never runs the check.",
+        "Post one `te verify` result for an item: check name (one of the item's ## Checks — " +
+        "else INVALID), exit_code, passed, the repo HEAD commit and output tail (last 50 lines " +
+        "kept). Writes a `verified:` line in ## Evidence. The daemon never runs the check.",
       inputSchema: {
         id: z.string(),
         check: z.string(),

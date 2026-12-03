@@ -41,6 +41,7 @@ beforeAll(async () => {
   writeFileSync(join(plans, "workspace.yaml"), "name: ws\nprefix: WS\npacks: [teamengage]\n");
   writeFileSync(join(plans, "items", "WS", "WS-0401.md"), itemText("WS-0401", "done"));
   writeFileSync(join(plans, "items", "WS", "WS-0402.md"), itemText("WS-0402", "in_progress"));
+  writeFileSync(join(plans, "items", "WS", "WS-0403.md"), itemText("WS-0403", "done"));
   for (const args of [
     ["init", "-b", "main"],
     ["config", "user.email", "t@t"],
@@ -140,8 +141,38 @@ describe("digest canonical form (TE-0435)", () => {
 });
 
 describe("the digest call (TE-0435)", () => {
+  it("refuses a digest while no harvest record names the answer", async () => {
+    const token = await agentToken("digest-writer-ungated", "reader-model");
+    const text = await agentPost(token, "digest", "WS-0403", digestInput("no harvest first"));
+    expect(text).toContain("ERROR FORBIDDEN");
+    expect(text).toContain("harvest question is unanswered");
+    expect(text).toContain("harvest WS-0403");
+    const raw = readFileSync(join(plans, "items", "WS", "WS-0403.md"), "utf8");
+    expect(raw).not.toContain("## Digest");
+  });
+
+  it("stores the harvest record — 'none' is a legal answer — then the digest", async () => {
+    const token = await agentToken("digest-writer-ungated", "reader-model");
+    const h = await agentPost(token, "harvest", "WS-0403", { answer: "none" });
+    expect(h).toContain("harvest WS-0403 recorded: none");
+    const raw = readFileSync(join(plans, "items", "WS", "WS-0403.md"), "utf8");
+    expect(raw).toContain("## Harvest");
+    expect(raw).toContain("- harvest: none");
+    expect(raw).toContain("answered the harvest question: none");
+    const text = await agentPost(token, "digest", "WS-0403", digestInput("gated digest"));
+    expect(text).toContain("digest WS-0403 stored");
+  });
+
+  it("refuses a harvest answer on an item that is not done", async () => {
+    const token = await agentToken("harvest-writer", "reader-model");
+    const text = await agentPost(token, "harvest", "WS-0402", { answer: "none" });
+    expect(text).toContain("ERROR INVALID_TRANSITION");
+    expect(text).toContain("only a done item takes a harvest answer");
+  });
+
   it("stores the record on a done item and brief shows it", async () => {
     const token = await agentToken("digest-writer-a", "reader-model");
+    await agentPost(token, "harvest", "WS-0401", { answer: "lesson:#flux:1" });
     const text = await agentPost(
       token,
       "digest",
