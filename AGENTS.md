@@ -286,6 +286,7 @@ Skills ship in `skills/`, same `SKILL.md` format for Claude Code and Devin:
 | `te-analysis` | read-only analysis of the task bank (stale drafts, blockers, order) |
 | `te-ops` | run an ops playbook as an agent (start → `te ops exec` → evidence → stop at gates) |
 | `te-as-human` | act as the human on a named scope — approve / answer / accept / reject to drive a task or a plan tree to done |
+| `te-prune` | write done-item harvest answers and digests for `te prune --run` |
 
 ```bash
 te skills --install      # links skills/te-* into every detected agent skills dir
@@ -311,6 +312,7 @@ run:
   coder: devin -p --model swe-2-high --permission-mode accept-edits --
   reviewer: claude -p "$TE_PROMPT" --model sonnet --permission-mode acceptEdits --allowedTools Bash Read Edit Write Glob Grep
   advisor: claude -p "$TE_PROMPT" --model sonnet --permission-mode acceptEdits   # te advise --run writes the daily advice
+  pruner: claude -p "$TE_PROMPT" --model sonnet --permission-mode acceptEdits    # te prune --run writes done-item digests
   exclude_domains: [android]    # domains this machine never runs — a permanent admission gate
 ```
 
@@ -324,6 +326,11 @@ and `te advise` prints the advice it wrote — one recommendation per item
 that waits for the human. It advises only; accept and approve stay yours.
 Its model must differ from the model that submitted an item, the same rule
 the reviewer follows.
+
+`pruner` is optional too: `te prune --run --older 14d` starts it once over
+the selected done items. It answers each item's lesson harvest and writes
+its digest; the command then archives raw parts only for items that have a
+digest. Its model must differ from the model that submitted an item.
 
 **Check:** `te run --dry-run` names the first task it would start. Details:
 `team/README.md`.

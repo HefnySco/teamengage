@@ -7,6 +7,8 @@ import { homedir } from "node:os";
 import { join, resolve, sep, isAbsolute, relative, dirname, basename } from "node:path";
 import { resolveSource, resolveSourceSync, stripFrontmatter, sectionBody } from "../../core/files/source.js";
 import { parseArtifacts, parseChecks, parseMarkdown, serializeMarkdown, emitFrontmatter } from "../../core/files/markdown.js";
+import { itemSectionsWithArchive } from "../../core/files/prune.js";
+import { isArchivePointerLine } from "../../core/files/records.js";
 import { scanSecrets, redactSecrets } from "../../core/files/secrets.js";
 import { normalizeSpeakerLines, transcriptToMarkdown } from "../../core/files/transcript.js";
 import {
@@ -2078,6 +2080,11 @@ export class WorkspaceOps {
     return p;
   }
 
+  /** The item with its archived stream records merged back at their original positions (TE-0434). */
+  private itemWithArchive(it: IndexedItem): IndexedItem {
+    return itemSectionsWithArchive(this.wsr.ws.plansDir, it.meta.id, it, this.index.packOf(it));
+  }
+
   /**
    * GL-0353: the last finished items that changed `path` — a Touches glob
    * covers it, or one of the item's Evidence commits touched it when the
@@ -2088,9 +2095,10 @@ export class WorkspaceOps {
     const rows: HistoryRow[] = [];
     for (const it of this.index.items.values()) {
       if (it.meta.status !== DONE_STATUS) continue;
+      const readItem = this.itemWithArchive(it);
       let hit = (await this.touchesOf(it)).some((t) => touchMatches(t, query));
       if (!hit) {
-        for (const c of evidenceCommits(it)) {
+        for (const c of evidenceCommits(readItem)) {
           if (query.repo !== undefined && c.repo !== query.repo) continue;
           const dir = this.repoDir(c.repo);
           if (!dir) continue;
@@ -2103,7 +2111,7 @@ export class WorkspaceOps {
           if (hit) break;
         }
       }
-      if (hit) rows.push(historyRow(it));
+      if (hit) rows.push(historyRow(readItem));
     }
     rows.sort((a, b) => b.date.localeCompare(a.date) || compareIds(b.id, a.id));
     return rows.slice(0, q.limit ?? 5);
@@ -2161,7 +2169,9 @@ export class WorkspaceOps {
     const view: WhyView = {
       ...(it ? { item: it, pack: this.index.packOf(it) } : {}),
       events,
-      records: it ? sectionRecords(it.sections, it.meta.id, this.index.packOf(it)) : [],
+      records: it
+        ? sectionRecords(this.itemWithArchive(it).sections, it.meta.id, this.index.packOf(it))
+        : [],
       decisions: decision,
       lessons,
       verifyOf,
@@ -2177,15 +2187,22 @@ export class WorkspaceOps {
    *  A discussion gives its whole distilled layer — that is what makes a
    *  saved chat findable again (TE-0158). */
   private searchTextOf(it: IndexedItem): string {
+    const readItem = this.itemWithArchive(it);
     const parts = [
       it.meta.title,
-      ...it.sections
+      ...readItem.sections
         .filter((s) =>
           it.meta.type === DISCUSSION_TYPE
             ? true
             : /^(summary|notes|thoughts|for the human|walkthrough|evidence|review|simple)$/i.test(s.heading),
         )
-        .map((s) => s.body.split("\n").map(stripTrailer).join("\n")),
+        .map((s) =>
+          s.body
+            .split("\n")
+            .filter((line) => !isArchivePointerLine(line))
+            .map(stripTrailer)
+            .join("\n"),
+        ),
     ];
     if (this.wsr.ws.config.mode === "overlay" && it.meta.source) {
       const file = join(this.wsr.ws.root, it.meta.source);
@@ -2309,7 +2326,7 @@ export class WorkspaceOps {
           id: it.meta.id,
           title: it.meta.title,
           domains: it.meta.domains,
-          date: historyRow(it).date,
+          date: historyRow(this.itemWithArchive(it)).date,
           text: this.searchTextOf(it),
         });
         continue;
@@ -2320,7 +2337,7 @@ export class WorkspaceOps {
         id: it.meta.id,
         title: it.meta.title,
         domains: it.meta.domains,
-        date: historyRow(it).date,
+        date: historyRow(this.itemWithArchive(it)).date,
         text: this.searchTextOf(it),
       });
     }
