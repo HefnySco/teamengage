@@ -371,6 +371,12 @@ async function main(): Promise<number | undefined> {
           if (ids.length) ctx.bus.notify("auto_accept", { workspace: name, message: `auto-accepted ${ids.join(", ")}` });
         })
         .catch((err: Error) => ctx.bus.notify("auto_accept", { workspace: name, message: `auto-accept failed: ${err.message}` }));
+      // TE-0456: pack-declared automatic transitions — one due row per item per tick
+      ops.autoTransitions()
+        .then((ids) => {
+          if (ids.length) ctx.bus.notify("auto_transition", { workspace: name, message: `auto-transitions fired on ${ids.join(", ")}` });
+        })
+        .catch((err: Error) => ctx.bus.notify("auto_transition", { workspace: name, message: `auto-transition sweep failed: ${err.message}` }));
       // TE-0369: auto_approve_rules — drafts with a current low-risk approve
       // advice past the rule's delay are approved on the same sweep
       ops.autoApprove()

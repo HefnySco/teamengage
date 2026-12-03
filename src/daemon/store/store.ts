@@ -458,24 +458,31 @@ export class PlansStore {
       const doc = parseItemFile(await readFile(absPath, "utf8"), absPath);
       const claim = this.index.claims.get(id) ?? null;
       const now = this.clock.iso();
-      const tr = transition(doc.meta, action, actor, {
-        now,
-        claim,
-        depsDone: ctx.depsDone,
-        priorBounces: ctx.priorBounces ? await ctx.priorBounces() : undefined,
-        holderAway: ctx.holderAway ? ctx.holderAway() : undefined,
-        planHold: ctx.planHold ? ctx.planHold() : undefined,
-        escalation: { after: this.ws.config.escalate_after, max: this.ws.config.max_attempts },
-        reviewModels: this.ws.config.review_models,
-        // TE-0397 / K-f: the phase-entry `writes` scope — the item's own
-        // pack decides which relations write, the index's projections
-        // which sources are in scope, the node map what a `pin` copies
-        phaseScope: {
-          pack: this.index.packOf(it) ?? loadPack(),
-          inherited: it.inherited ?? [],
-          nodes: this.index.items,
+      const pack = this.index.packOf(it) ?? loadPack();
+      const tr = transition(
+        doc.meta,
+        action,
+        actor,
+        {
+          now,
+          claim,
+          depsDone: ctx.depsDone,
+          priorBounces: ctx.priorBounces ? await ctx.priorBounces() : undefined,
+          holderAway: ctx.holderAway ? ctx.holderAway() : undefined,
+          planHold: ctx.planHold ? ctx.planHold() : undefined,
+          escalation: { after: this.ws.config.escalate_after, max: this.ws.config.max_attempts },
+          reviewModels: this.ws.config.review_models,
+          // TE-0397 / K-f: the phase-entry `writes` scope — the item's own
+          // pack decides which relations write, the index's projections
+          // which sources are in scope, the node map what a `pin` copies
+          phaseScope: {
+            pack,
+            inherited: it.inherited ?? [],
+            nodes: this.index.items,
+          },
         },
-      });
+        pack,
+      );
 
       const newMeta = { ...tr.meta, version: expectedVersion + 1 };
       const writes: Array<{ rel: string; content: string }> = [];

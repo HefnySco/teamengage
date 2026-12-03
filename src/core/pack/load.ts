@@ -559,6 +559,16 @@ export function validatePack(raw: unknown, path: string): Pack {
   }
 
   for (const t of pack.transitions) {
+    // TE-0456: an automatic row is the daemon's own timed move — never a
+    // human/agent row, and never unconditional (it would fire every tick)
+    if (t.auto === true) {
+      if (t.by !== "daemon") {
+        fail(path, `transition '${t.action}' declares auto but its gate is '${t.by}' — auto transitions need by: daemon`);
+      }
+      if (!t.when?.length) {
+        fail(path, `transition '${t.action}' declares auto without a when clause — an unconditional auto transition would loop`);
+      }
+    }
     // a `when` name resolves to the code vocabulary, a declared
     // condition or a date-driven flag — anything else is a typo the
     // pack refuses at load
