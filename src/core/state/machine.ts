@@ -1984,7 +1984,7 @@ export interface ActionAvailability {
   action: string;
   /** the representative call the kernel probed — a caller may fire it verbatim */
   call: Action;
-  /** payload fields the representative call carried — a variant merges them into its body */
+  /** payload fields the representative call carried — a variant merges them into its body; a per-click human pick (a unit_approver row's `as`) is never prefilled — the ui prompt supplies it */
   params?: Record<string, unknown>;
   /** the call would be admitted */
   ok: boolean;
@@ -2076,13 +2076,19 @@ const probeFor = (
   if (needs(e, "verdict_issues")) params.verdict = "issues";
   if (needs(e, "peer_question")) params.to = "peer";
   // TE-0541 / SV5: a unit_approver approve row needs `as` — the probe picks
-  // the first listed approver so the call stands for a real one; a pack
-  // that wants the human to choose declares ui.prompt with field `as`
+  // the first listed approver so the call stands for a real one. TE-0555:
+  // `as` stays out of the returned params — it is the human's pick per
+  // click, not a prefill; the row's ui prompt on field `as` supplies it
+  // (load.ts refuses a firable hint that does not ask for it)
+  let asProbe: string | undefined;
   if (e.action === "approve_plan" && e.by === "unit_approver") {
-    const first = unitApproval(ctx, meta, e)?.approvers[0];
-    if (first !== undefined) params.as = first;
+    asProbe = unitApproval(ctx, meta, e)?.approvers[0];
   }
-  const action = { ...PROBE_PAYLOAD[e.action](meta, actor, ctx), ...params } as Action;
+  const action = {
+    ...PROBE_PAYLOAD[e.action](meta, actor, ctx),
+    ...params,
+    ...(asProbe !== undefined ? { as: asProbe } : {}),
+  } as Action;
   return { action, params: Object.keys(params).length ? params : undefined };
 };
 

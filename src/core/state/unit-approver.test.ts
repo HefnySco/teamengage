@@ -57,6 +57,7 @@ transitions:
       by: unit_approver,
       unit: accountable_unit,
       types: [goal],
+      ui: {label: "approve", prompt: {title: "approve as", field: "as"}},
     }
 fields:
   id: {kind: string}
@@ -200,12 +201,17 @@ describe("unit_approver gate", () => {
 });
 
 describe("unit_approver in availableActions", () => {
-  it("the approve probe carries the first approver as `as` so the call stands for a real one", () => {
+  it("the approve probe stands for a real approver but `as` never prefills params (TE-0555)", () => {
     const meta = goalMeta({ unit: "OU-0001" });
     const acts = availableActions(meta, human, ctx(meta), pack);
     const approve = acts.find((a) => a.action === "approve_plan");
     expect(approve?.ok).toBe(true);
-    expect(approve?.params?.as).toBe("P-0001");
+    // the probed call carries the stand-in approver; params — what a
+    // variant merges into the fire body — never does, and the pack's ui
+    // hint makes the bar ask the human for the person
+    expect(approve?.call).toMatchObject({ type: "approve_plan", as: "P-0001" });
+    expect(approve?.params?.as).toBeUndefined();
+    expect(approve?.ui?.[0]?.prompt).toMatchObject({ field: "as" });
   });
 
   it("a goal with no unit probes approve with no `as`", () => {
@@ -213,6 +219,7 @@ describe("unit_approver in availableActions", () => {
     const acts = availableActions(meta, human, ctx(meta), pack);
     const approve = acts.find((a) => a.action === "approve_plan");
     expect(approve?.ok).toBe(true);
+    expect(approve?.call).toEqual({ type: "approve_plan" });
     expect(approve?.params?.as).toBeUndefined();
   });
 });
@@ -252,5 +259,40 @@ describe("pack validation", () => {
         base(`- {action: approve_plan, from: [drafted], to: open, by: unit_approver, unit: nowhere, types: [goal]}`),
       ),
     ).toThrow(/no such relation/);
+  });
+
+  it("a unit_approver row with no ui draws no button — loads (TE-0555)", () => {
+    expect(() =>
+      load(
+        base(`- {action: approve_plan, from: [drafted], to: open, by: unit_approver, unit: accountable_unit, types: [goal]}`),
+      ),
+    ).not.toThrow();
+  });
+
+  it("a unit_approver ui hint that does not prompt field as is refused", () => {
+    for (const ui of [
+      `{label: "approve", prompt: "who"}`,
+      `{label: "approve"}`,
+      `{label: "approve", prompt: {title: "who", field: "note"}}`,
+    ]) {
+      expect(() =>
+        load(
+          base(`- {action: approve_plan, from: [drafted], to: open, by: unit_approver, unit: accountable_unit, types: [goal], ui: ${ui}}`),
+        ),
+      ).toThrow(/field 'as'/);
+    }
+  });
+
+  it("every firable unit_approver hint must prompt as — a refused hint is exempt", () => {
+    expect(() =>
+      load(
+        base(`- {action: approve_plan, from: [drafted], to: open, by: unit_approver, unit: accountable_unit, types: [goal], ui: [{prompt: {title: "as", field: "as"}}, {label: "plain"}]}`),
+      ),
+    ).toThrow(/field 'as'/);
+    expect(() =>
+      load(
+        base(`- {action: approve_plan, from: [drafted], to: open, by: unit_approver, unit: accountable_unit, types: [goal], ui: [{prompt: {title: "as", field: "as"}}, {refused: true, label: "why"}]}`),
+      ),
+    ).not.toThrow();
   });
 });

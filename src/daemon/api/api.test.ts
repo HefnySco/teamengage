@@ -1150,6 +1150,38 @@ describe("plan tracking (epics)", () => {
     await ops.complete(t4);
     expect(store.idx.planState(epic)).toBe("done");
   });
+
+  it("approve on an epic names the draft children it skips in the reply (TE-0555)", async () => {
+    const { WorkspaceOps } = await import("./ops.js");
+    const wsr = ctx.workspaces.get("ws")!;
+    const store = wsr.store;
+    const ops = new WorkspaceOps(wsr, ctx.sessions);
+    const human = { kind: "human" as const, session: "human", machine: "test" };
+    const { ids } = await store.createItems(
+      [
+        { type: "epic", title: "Plan Q" },
+        { type: "task", title: "Q ok", parent: "#0" },
+        { type: "task", title: "Q refused", parent: "#0" },
+      ],
+      human,
+    );
+    const [epic, ok, bad] = ids;
+    // a draft child no approve row admits — perform re-reads the file, so
+    // the type change goes there; the cascade skips it, the epic still
+    // approves, and the reply names the skip with the refusal
+    const badPath = join(wsr.ws.plansDir, store.idx.get(bad)!.path);
+    const badText = readFileSync(badPath, "utf8");
+    writeFileSync(badPath, badText.replace("type: task", "type: rule"));
+    const r = await ops.approve(epic, "P-0001").finally(() => {
+      writeFileSync(badPath, badText);
+    });
+    expect(r.skipped_children).toEqual([
+      { id: bad, reason: expect.stringContaining("cannot approve_plan") },
+    ]);
+    expect(store.idx.get(ok)!.meta.status).toBe("ready");
+    expect(store.idx.get(bad)!.meta.status).toBe("draft");
+    expect(store.idx.get(epic)!.meta.status).toBe("ready");
+  });
 });
 
 describe("plan auto-done sweep", () => {

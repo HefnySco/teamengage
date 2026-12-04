@@ -1084,6 +1084,22 @@ export function validatePack(raw: unknown, path: string): Pack {
         fail(path, `transition '${t.action}' ui hint names undeclared action group '${u.group}'`);
       }
     }
+    // TE-0555: on a unit_approver row every bar hint must ask who approves —
+    // the probe's `as` stand-in never reaches the fire body, so a hint
+    // without a field-'as' prompt could only fail at the gate. A row with
+    // no ui draws no button and needs none.
+    if (t.by === "unit_approver") {
+      for (const u of Array.isArray(t.ui) ? t.ui : t.ui ? [t.ui] : []) {
+        if (u.refused === true) continue;
+        const p = u.prompt;
+        if (typeof p !== "object" || p.field !== "as") {
+          fail(
+            path,
+            `transition '${t.action}' is by: unit_approver — every ui hint must prompt for field 'as' (the approving person)`,
+          );
+        }
+      }
+    }
   }
 
   // TE-0393 / K6 (gap 3): the importer's maps name declared types and

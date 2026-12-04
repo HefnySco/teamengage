@@ -7128,27 +7128,33 @@ export class WorkspaceOps {
    * is the only lock (one approve_plan event per child, the human actor).
    * A child that refuses is skipped, it never blocks the epic's approval.
    */
-  async approve(id: string, as?: string) {
+  async approve(
+    id: string,
+    as?: string,
+  ): Promise<PerformResult & { skipped_children?: { id: string; reason: string }[] }> {
     const it = this.item(id);
     const r = await this.humanPerform(id, {
       type: "approve_plan",
       ...(as ? { as } : {}),
     });
-    if (isContainerType(it.meta.type)) {
-      for (const cid of it.children) {
-        const c = this.index.get(cid);
-        if (!c || c.meta.status !== DRAFT_STATUS) continue;
-        try {
-          await this.humanPerform(cid, {
-            type: "approve_plan",
-            ...(as ? { as } : {}),
-          });
-        } catch {
-          // a part that refuses never blocks the plan's approval
-        }
+    if (!isContainerType(it.meta.type)) return r;
+    // TE-0555: the cascade skips a draft child that refuses — `as` may not
+    // be one of its unit's approvers — and the reply names each skip with
+    // the refusal, so a partial approval is never silent
+    const skipped: { id: string; reason: string }[] = [];
+    for (const cid of it.children) {
+      const c = this.index.get(cid);
+      if (!c || c.meta.status !== DRAFT_STATUS) continue;
+      try {
+        await this.humanPerform(cid, {
+          type: "approve_plan",
+          ...(as ? { as } : {}),
+        });
+      } catch (e) {
+        skipped.push({ id: cid, reason: e instanceof Error ? e.message : String(e) });
       }
     }
-    return r;
+    return { ...r, skipped_children: skipped };
   }
 
   /** Next free D-id, counting ids already pushed to the plans upstream (DE-0299). */
