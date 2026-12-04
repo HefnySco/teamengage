@@ -45,8 +45,8 @@ export const promptDialog = (title, opts = {}) =>
   });
 
 /** non-blocking notice — "danger" (default) for errors, "success" for confirmations. */
-export const toast = (text, kind = "danger") => {
-  const t = { seq: ++toastSeq, text, kind };
+export const toast = (text, kind = "danger", opts = {}) => {
+  const t = { seq: ++toastSeq, text, kind, action: opts.action };
   toasts = [...toasts, t];
   emitChange();
   setTimeout(() => {
@@ -112,6 +112,13 @@ export const DialogHost = () => {
           <div key=${t.seq} class="toast show text-bg-${t.kind} border-0 small" role="alert">
             <div class="d-flex align-items-center">
               <div class="toast-body py-2" style=${{ whiteSpace: "pre-line", overflowWrap: "anywhere" }}>${t.text}</div>
+              ${t.action && html`<button type="button" class="btn btn-sm btn-light btn-sm ms-2 text-nowrap toast-action"
+                onClick=${() => {
+                  const run = t.action.onClick;
+                  toasts = toasts.filter((x) => x.seq !== t.seq);
+                  emitChange();
+                  run?.();
+                }}>${t.action.label}</button>`}
               <button type="button" class="btn-close btn-close-white me-2 m-auto" title="dismiss"
                 onClick=${() => { toasts = toasts.filter((x) => x.seq !== t.seq); emitChange(); }}></button>
             </div>

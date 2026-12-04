@@ -15,6 +15,7 @@ import type { DaemonCtx } from "../server/context.js";
 import { SessionRegistry } from "../sessions/sessions.js";
 import { EventBus } from "./events.js";
 import * as webPack from "../../../web/pack.js";
+import * as webI18n from "../../../web/i18n.js";
 
 let home: string;
 let daemon: DaemonHandle;
@@ -78,6 +79,57 @@ describe("UI serving (UI-0001)", () => {
     expect(res.status).toBe(200);
     const js = await res.text();
     expect(js).not.toMatch(/window\.(prompt|confirm|alert)\s*\(/);
+  });
+
+  it("the folder sidebar carries trees, moves, undo, filing trails and both languages (TE-0529)", async () => {
+    const res = await fetch(`${daemon.url}/assets/app.js`, {
+      headers: { cookie: `te_token=${daemon.token}` },
+    });
+    expect(res.status).toBe(200);
+    const js = await res.text();
+    for (const marker of [
+      "folder-sidebar",
+      "folder-unfiled",
+      "folder-context-menu",
+      "folder-move-dialog",
+      "folder-move-search",
+      "folder-item-check",
+      "application/x-te-item",
+      "folder-item-trail",
+      "filed-chip",
+      "partof-link",
+    ]) {
+      expect(js).toContain(marker);
+    }
+    const cssRes = await fetch(`${daemon.url}/assets/app.css`, {
+      headers: { cookie: `te_token=${daemon.token}` },
+    });
+    expect(cssRes.status).toBe(200);
+    const css = await cssRes.text();
+    for (const marker of [".folder-sidebar", ".folder-context-menu", ".folder-move-option", ".filed-chip", ".partof-link"]) {
+      expect(css).toContain(marker);
+    }
+  });
+
+  it("folder labels have English and Arabic strings (TE-0529)", () => {
+    for (const key of [
+      "folders",
+      "unfiled",
+      "newFolder",
+      "renameFolder",
+      "deleteFolder",
+      "moveTo",
+      "searchFolders",
+      "noFoldersYet",
+      "filedIn",
+      "partOf",
+      "undo",
+      "selectForMove",
+      "folderMoveHelp",
+    ]) {
+      expect(webI18n.UI_STRINGS[key]?.en, key).toBeTruthy();
+      expect(webI18n.UI_STRINGS[key]?.ar, key).toBeTruthy();
+    }
   });
 
   it("the team page carries the admission refusal styles (TE-0224)", async () => {

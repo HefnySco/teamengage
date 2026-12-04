@@ -9,7 +9,7 @@ import { adviceGroups, adviceRecHit, batchBody, batchRecs, defaultChecked, lastR
 import { trustSuggestionCard, trustRuleCheckCard } from "./decision-card.js";
 import { confirmDialog, promptDialog, toast, DialogHost } from "./dialogs.js";
 import { glyph, RefreshBtn, SearchBox, PageToolbar, matchQuery } from "./page-tools.js";
-import { lang, localizePackData, localizedHtml, onLang, pickLang, t, tk, tt } from "./i18n.js";
+import { lang, localizePackData, localizedHtml, onLang, pickLang, t, tf, tk, tt } from "./i18n.js";
 import { h, render } from "preact";
 import { useState, useEffect, useLayoutEffect, useRef, useMemo, useId } from "preact/hooks";
 import htm from "htm";
@@ -600,6 +600,15 @@ const XCircleIcon = () => glyph([
   "M4.646 4.646a.5.5 0 0 1 .708 0L8 7.293l2.646-2.647a.5.5 0 0 1 .708.708L8.707 8l2.647 2.646a.5.5 0 0 1-.708.708L8 8.707l-2.646 2.647a.5.5 0 0 1-.708-.708L7.293 8 4.646 5.354a.5.5 0 0 1 0-.708",
 ]);
 const XIcon = () => glyph(["M2.146 2.854a.5.5 0 1 1 .708-.708L8 7.293l5.146-5.147a.5.5 0 0 1 .708.708L8.707 8l5.147 5.146a.5.5 0 0 1-.708.708L8 8.707l-5.146 5.147a.5.5 0 0 1-.708-.708L7.293 8z"]);
+const FolderIcon = () => glyph([
+  "M.54 3.87 1 5.83v7.313A1.15 1.15 0 0 0 2.15 14.3h11.7A1.15 1.15 0 0 0 15 13.14V5.83a1.15 1.15 0 0 0-1.15-1.15H8.41L7.1 3.37a1.15 1.15 0 0 0-.82-.34H2.15A1.15 1.15 0 0 0 .54 3.87zm1.61.16h4.13l1.31 1.31c.17.17.4.26.63.26h5.63v7.55H2.15z",
+]);
+const FolderOpenIcon = () => glyph([
+  "M8.41 4.68H2.15v8.46h11.7V5.83H8.22l-.18-.14zM7.1 3.37a1.15 1.15 0 0 0-.82-.34H2.15A1.15 1.15 0 0 0 1 4.18v8.96A1.15 1.15 0 0 0 2.15 14.3h11.7A1.15 1.15 0 0 0 15 13.14V5.83a1.15 1.15 0 0 0-1.15-1.15H8.41z",
+]);
+const PartOfIcon = () => glyph([
+  "M6 3.5A1.5 1.5 0 0 1 7.5 2h1A1.5 1.5 0 0 1 10 3.5v1A1.5 1.5 0 0 1 8.5 6h-1A1.5 1.5 0 0 1 6 4.5zM1.5 10A1.5 1.5 0 0 1 3 8.5h1A1.5 1.5 0 0 1 5.5 10v1A1.5 1.5 0 0 1 4 12.5H3A1.5 1.5 0 0 1 1.5 11zm9 0A1.5 1.5 0 0 1 12 8.5h1a1.5 1.5 0 0 1 1.5 1.5v1A1.5 1.5 0 0 1 13 12.5h-1a1.5 1.5 0 0 1-1.5-1.5zM8 6v2.5H4.5v-1h2.75V6zm.75 2.5v-1H11V9h-2.25z",
+]);
 const UnlockIcon = () => glyph(["M11 1a2 2 0 0 0-2 2v4a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h5V3a3 3 0 0 1 6 0v4a.5.5 0 0 1-1 0V3a2 2 0 0 0-2-2M3 8a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V9a1 1 0 0 0-1-1z"]);
 const PlayIcon = () => glyph(["m11.596 8.697-6.363 3.692c-.54.313-1.233-.066-1.233-.697V4.308c0-.63.692-1.01 1.233-.696l6.363 3.692a.802.802 0 0 1 0 1.393"]);
 const PauseIcon = () => glyph(["M5.5 3.5A1.5 1.5 0 0 1 7 5v6a1.5 1.5 0 0 1-3 0V5a1.5 1.5 0 0 1 1.5-1.5m5 0A1.5 1.5 0 0 1 12 5v6a1.5 1.5 0 0 1-3 0V5a1.5 1.5 0 0 1 1.5-1.5"]);
@@ -747,6 +756,521 @@ export function useApi(path, deps = []) {
   }, deps);
   return { data, err, reload };
 }
+
+
+const FOLDER_ITEM_MIME = "application/x-te-item";
+
+const folderNodesOf = (set) => {
+  const { folders: nodes } = set ?? {};
+  return nodes ?? [];
+};
+const folderTypeName = (entry) => entry.split(":").pop();
+const folderTypeAccepted = (set, type) =>
+  (set?.accepts ?? []).some((entry) => folderTypeName(entry) === type);
+const folderSetTitle = (set) => {
+  const labels = [...new Set((set?.accepts ?? []).map((entry) => pack.typeLabel(folderTypeName(entry))).filter(Boolean))];
+  return `${labels.length ? labels.join(" / ") : (set?.set ?? "").replaceAll("_", " ")} ${tk("folders")}`;
+};
+const folderNodeMap = (set) => new Map(folderNodesOf(set).map((node) => [node.id, node]));
+const folderChildrenMap = (set) => {
+  const out = new Map();
+  for (const node of folderNodesOf(set)) {
+    const key = node.parent ?? "";
+    if (!out.has(key)) out.set(key, []);
+    out.get(key).push(node);
+  }
+  return out;
+};
+const folderPathNodes = (set, id) => {
+  const byId = folderNodeMap(set);
+  const out = [];
+  for (let cur = id, seen = new Set(); cur && !seen.has(cur);) {
+    seen.add(cur);
+    const node = byId.get(cur);
+    if (!node) break;
+    out.unshift(node);
+    cur = node.parent;
+  }
+  return out;
+};
+const folderItemLocation = (set, id) => {
+  for (const node of folderNodesOf(set)) {
+    if ((node.items ?? []).some((item) => item.id === id)) return node.id;
+  }
+  if ((set?.root_items ?? []).some((item) => item.id === id)) return undefined;
+  return null;
+};
+const folderSetItemIds = (set) => [
+  ...folderNodesOf(set).flatMap((node) => (node.items ?? []).map((item) => item.id)),
+  ...(set?.root_items ?? []).map((item) => item.id),
+];
+const folderDescendantCount = (set, id) => {
+  const children = folderChildrenMap(set);
+  const walk = (node) => (node.items?.length ?? 0) + (children.get(node.id) ?? []).reduce((n, child) => n + walk(child), 0);
+  const node = folderNodeMap(set).get(id);
+  return node ? walk(node) : 0;
+};
+const folderTreeRows = (set) => {
+  const children = folderChildrenMap(set);
+  const rows = [];
+  const walk = (parent, depth, path) => {
+    for (const node of children.get(parent ?? "") ?? []) {
+      const rowPath = [...path, node.name];
+      rows.push({ node, depth, path: rowPath });
+      walk(node.id, depth + 1, rowPath);
+    }
+  };
+  walk(undefined, 0, []);
+  return rows;
+};
+const folderSetByKey = (data, key) => (data?.sets ?? []).find((set) => set.key === key);
+const folderUiSets = (data) => (data?.sets ?? []).filter((set) => (set.show ?? []).includes("ui"));
+const folderSetForType = (data, type) => folderUiSets(data).find((set) => folderTypeAccepted(set, type));
+const folderTypeHasUiSet = (data, type) => Boolean(folderSetForType(data, type));
+const folderRouteForSet = (set) => {
+  const types = (set?.accepts ?? []).map(folderTypeName);
+  if (types.some((type) => pack.kindIs(type, T.discussion))) return "discussions";
+  if (types.some((type) => pack.kindIs(type, T.idea))) return "ideas";
+  if (types.some((type) => pack.kindIs(type, T.epic))) return "plans";
+  return "board";
+};
+const folderWithin = (set, location, root) => {
+  const byId = folderNodeMap(set);
+  for (let cur = location, seen = new Set(); cur && !seen.has(cur);) {
+    if (cur === root) return true;
+    seen.add(cur);
+    cur = byId.get(cur)?.parent;
+  }
+  return false;
+};
+export const itemInFolderFilter = (data, filter, id) => {
+  if (!filter) return true;
+  const set = folderSetByKey(data, filter.set);
+  if (!set) return false;
+  const location = folderItemLocation(set, id);
+  return filter.folder === "root" ? location === undefined : location !== undefined && location !== null && folderWithin(set, location, filter.folder);
+};
+
+let folderData = null;
+let folderDataError = null;
+let folderFetch = null;
+let folderFetchAt = 0;
+let folderFetchSeq = 0;
+const folderDataListeners = new Set();
+const refreshFolders = (force = false) => {
+  if (!force && folderFetch) return folderFetch;
+  if (!force && folderData && Date.now() - folderFetchAt < 5_000) return Promise.resolve(folderData);
+  folderFetchAt = Date.now();
+  const seq = ++folderFetchSeq;
+  const request = api("/api/folders").then(
+    (data) => {
+      if (seq === folderFetchSeq) {
+        folderData = data;
+        folderDataError = null;
+        folderDataListeners.forEach((f) => f());
+      }
+      return data;
+    },
+    (err) => {
+      if (seq === folderFetchSeq) {
+        folderDataError = err;
+        folderDataListeners.forEach((f) => f());
+      }
+      throw err;
+    },
+  ).finally(() => {
+    if (folderFetch === request) folderFetch = null;
+  });
+  folderFetch = request;
+  return request;
+};
+void refreshFolders(true).catch(() => {});
+export function useFolders() {
+  const [data, setData] = useState(folderData);
+  const [err, setErr] = useState(folderDataError);
+  useEffect(() => {
+    const update = () => {
+      setData(folderData);
+      setErr(folderDataError);
+    };
+    folderDataListeners.add(update);
+    refreshFolders().catch(() => {});
+    const off = onEvent(() => refreshFolders().catch(() => {}));
+    return () => {
+      folderDataListeners.delete(update);
+      off();
+    };
+  }, []);
+  return { data, err, reload: () => refreshFolders(true) };
+}
+
+let folderSelection = new Map();
+const folderSelectionListeners = new Set();
+const emitFolderSelection = () => folderSelectionListeners.forEach((f) => f());
+const toggleFolderSelection = (item) => {
+  const next = new Map(folderSelection);
+  if (next.has(item.id)) next.delete(item.id);
+  else next.set(item.id, { id: item.id, title: item.title ?? item.id, type: item.type });
+  folderSelection = next;
+  emitFolderSelection();
+};
+const clearFolderSelection = () => {
+  if (!folderSelection.size) return;
+  folderSelection = new Map();
+  emitFolderSelection();
+};
+export function useFolderSelection() {
+  const [, setVersion] = useState(0);
+  useEffect(() => {
+    const update = () => setVersion((v) => v + 1);
+    folderSelectionListeners.add(update);
+    return () => folderSelectionListeners.delete(update);
+  }, []);
+  return {
+    selected: [...folderSelection.values()],
+    has: (id) => folderSelection.has(id),
+    toggle: toggleFolderSelection,
+    clear: clearFolderSelection,
+  };
+}
+
+let folderFilterState = null;
+const folderFilterListeners = new Set();
+const setFolderFilter = (next) => {
+  folderFilterState = next;
+  folderFilterListeners.forEach((f) => f());
+};
+const clearFolderFilter = () => setFolderFilter(null);
+export function useFolderFilter() {
+  const [filter, setFilter] = useState(folderFilterState);
+  useEffect(() => {
+    const update = () => setFilter(folderFilterState);
+    folderFilterListeners.add(update);
+    return () => folderFilterListeners.delete(update);
+  }, []);
+  return filter;
+}
+export { clearFolderFilter };
+
+export const FolderItemCheck = ({ i }) => {
+  const { data } = useFolders();
+  const selection = useFolderSelection();
+  if (!folderTypeHasUiSet(data, i.type)) return null;
+  return html`<input type="checkbox" class="folder-item-check" aria-label=${`${tk("selectForMove")} ${i.id}`}
+    title=${`${tk("selectForMove")} — ${i.id}`} checked=${selection.has(i.id)}
+    onClick=${(e) => e.stopPropagation()} onChange=${() => selection.toggle(i)} />`;
+};
+
+export const folderDragProps = (i) => ({
+  draggable: true,
+  onDragStart: (e) => {
+    e.dataTransfer.setData(FOLDER_ITEM_MIME, JSON.stringify({ id: i.id, title: i.title ?? i.id, type: i.type }));
+    e.dataTransfer.effectAllowed = "move";
+  },
+});
+
+const FolderMoveDialog = ({ set, selected, onClose, onMove }) => {
+  const [query, setQuery] = useState("");
+  const [active, setActive] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const inputRef = useRef(null);
+  const listId = useId();
+  useEffect(() => inputRef.current?.focus(), []);
+  useEffect(() => setActive(0), [query]);
+  const rows = useMemo(() => {
+    const all = [
+      { folder: undefined, label: tk("unfiled"), path: tk("unfiled"), depth: 0 },
+      ...folderTreeRows(set).map((row) => ({ folder: row.node.id, label: row.node.name, path: row.path.join(" / "), depth: row.depth })),
+    ];
+    const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    return all.filter((row) => words.every((word) => row.path.toLowerCase().includes(word)));
+  }, [set, query]);
+  const activeRow = Math.max(0, Math.min(active, rows.length - 1));
+  const choose = async (folder) => {
+    if (busy) return;
+    setBusy(true);
+    const ok = await onMove(folder);
+    setBusy(false);
+    if (ok !== false) onClose();
+  };
+  const keyDown = (e) => {
+    e.stopPropagation();
+    if (e.key === "Escape") {
+      e.preventDefault();
+      onClose();
+    } else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setActive(Math.min(rows.length - 1, activeRow + 1));
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setActive(Math.max(0, activeRow - 1));
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      if (rows[activeRow]) choose(rows[activeRow].folder);
+    }
+  };
+  return html`
+    <div class="modal-backdrop show"></div>
+    <div class="modal d-block folder-move-dialog" tabindex="-1" role="dialog" aria-modal="true" aria-label=${tk("moveTo")}
+      onClick=${(e) => e.target === e.currentTarget && onClose()} onKeyDown=${keyDown}>
+      <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content">
+          <div class="modal-header py-2">
+            <b class="modal-title fs-6">${tk("moveTo")}</b>
+            <span class="small text-secondary">${selected.length} ${tk("items")}</span>
+            <button type="button" class="btn-close" title=${tk("cancel")} onClick=${onClose}></button>
+          </div>
+          <div class="modal-body py-2 small">
+            <input class="form-control form-control-sm mb-2 folder-move-search" ref=${inputRef} value=${query}
+              placeholder=${tk("searchFolders")} aria-controls=${listId} aria-activedescendant=${rows[activeRow] ? `${listId}-${activeRow}` : undefined}
+              onInput=${(e) => setQuery(e.target.value)} onKeyDown=${keyDown} />
+            <div class="folder-move-list" id=${listId} role="listbox" aria-label=${tk("folders")}>
+              ${rows.map((row, index) => html`
+                <div key=${row.folder ?? "root"} id=${`${listId}-${index}`} role="option" aria-selected=${index === activeRow}
+                  class=${`folder-move-option ${index === activeRow ? "active" : ""}`}
+                  style=${{ paddingInlineStart: `${0.5 + row.depth * 1.1}rem` }}
+                  tabIndex=${-1} onMouseEnter=${() => setActive(index)} onClick=${() => choose(row.folder)}>
+                  <${FolderIcon} /> <span>${row.label}</span>
+                  ${row.path !== row.label && html`<span class="text-secondary ms-1">${row.path}</span>`}
+                </div>`)}
+              ${!rows.length && html`<div class="text-secondary py-2">${tk("noHits")}</div>`}
+            </div>
+            <div class="text-secondary small mt-2">${tk("folderMoveHelp")}</div>
+          </div>
+        </div>
+      </div>
+    </div>`;
+};
+
+export const FolderSidebar = () => {
+  const { data, reload } = useFolders();
+  const selection = useFolderSelection();
+  const filter = useFolderFilter();
+  const [menu, setMenu] = useState(null);
+  const [moveOpen, setMoveOpen] = useState(false);
+  const [dropOver, setDropOver] = useState(null);
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    addEventListener("click", close);
+    return () => removeEventListener("click", close);
+  }, [menu]);
+  if (!data) return html`<aside class="folder-sidebar"><span class="small text-secondary">${tk("loading")}</span></aside>`;
+  const sets = folderUiSets(data);
+  if (!sets.length) return null;
+  const moveSets = sets.filter((set) => selection.selected.length > 0 && selection.selected.every((item) => folderTypeAccepted(set, item.type)));
+  const moveSet = moveSets[0];
+  const undoMoves = async (before) => {
+    try {
+      const groups = new Map();
+      for (const [id, folder] of before) {
+        const key = folder ?? "root";
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(id);
+      }
+      for (const [folder, ids] of groups) {
+        await post("/api/folders/mv", { ids, to: folder });
+      }
+      await reload();
+      toast(tk("moveUndone"), "success");
+    } catch (e) {
+      toast(e.message);
+    }
+  };
+  const moveItems = async (ids, to, set) => {
+    const before = new Map(ids.map((id) => [id, folderItemLocation(set, id) ?? "root"]));
+    try {
+      await post("/api/folders/mv", { ids, to: to ?? "root" });
+      selection.clear();
+      await reload();
+      const targetName = to === undefined ? tk("unfiled") : folderNodeMap(set).get(to)?.name ?? to;
+      toast(tf("moved {count} item(s) to {folder}", { count: ids.length, folder: targetName }), "success", {
+        action: { label: tk("undo"), onClick: () => void undoMoves(before) },
+      });
+      return true;
+    } catch (e) {
+      toast(e.message);
+      return false;
+    }
+  };
+  const createFolder = async (set, parent) => {
+    const title = tf("new folder in {name}", { name: parent?.name ?? folderSetTitle(set) });
+    const name = await promptDialog(title, { label: tk("folderName") });
+    if (!name) return;
+    try {
+      await post("/api/folders/mkdir", { set: set.key, name, ...(parent ? { parent: parent.id } : {}) });
+      toast(tk("folderCreated"), "success");
+      await reload();
+    } catch (e) {
+      toast(e.message);
+    }
+  };
+  const renameFolder = async (node) => {
+    const name = await promptDialog(tf("rename folder {name}", { name: node.name }), { label: tk("folderName"), value: node.name });
+    if (!name || name === node.name) return;
+    try {
+      await post("/api/folders/rename", { id: node.id, name });
+      toast(tk("folderRenamed"), "success");
+      await reload();
+    } catch (e) {
+      toast(e.message);
+    }
+  };
+  const deleteFolder = async (set, node) => {
+    const byId = folderNodeMap(set);
+    const parent = node.parent ? byId.get(node.parent) : undefined;
+    const receiver = parent?.name ?? tk("unfiled");
+    const childCount = (folderChildrenMap(set).get(node.id) ?? []).length;
+    const itemCount = folderDescendantCount(set, node.id);
+    const body = `${tf("Its items and subfolders move to {receiver}. No item is deleted.", { receiver })}\n${itemCount} ${tk("items")} · ${childCount} ${tk("folders")}`;
+    if (!(await confirmDialog(tf("delete folder {name}?", { name: node.name }), body, { ok: tk("delete"), danger: true }))) return;
+    const before = folderSetItemIds(set);
+    try {
+      await post("/api/folders/rm", { id: node.id });
+      const fresh = await reload();
+      const nextSet = folderSetByKey(fresh, set.key);
+      const missing = before.filter((id) => !nextSet || folderItemLocation(nextSet, id) === null);
+      if (missing.length) toast(tf("delete kept no record of {count} item(s) — check the folder list", { count: missing.length }));
+      else toast(tk("folderDeleted"), "success");
+    } catch (e) {
+      toast(e.message);
+    }
+  };
+  const chooseFilter = (set, node) => {
+    const folder = node?.id ?? "root";
+    const active = filter?.set === set.key && filter.folder === folder;
+    if (active) {
+      clearFolderFilter();
+      return;
+    }
+    const page = folderRouteForSet(set);
+    setFolderFilter({ page, set: set.key, folder, label: node?.name ?? tk("unfiled") });
+    nav(page);
+  };
+  const dropItems = (e, set, to) => {
+    e.preventDefault();
+    setDropOver(null);
+    let item;
+    try {
+      item = JSON.parse(e.dataTransfer.getData(FOLDER_ITEM_MIME) || "null");
+    } catch {
+      item = null;
+    }
+    if (!item?.id) return;
+    const moving = selection.has(item.id) ? selection.selected : [item];
+    if (!moving.every((x) => folderTypeAccepted(set, x.type))) {
+      toast(tk("folderTypeNotAccepted"));
+      return;
+    }
+    void moveItems(moving.map((x) => x.id), to, set);
+  };
+  const dropProps = (set, to) => {
+    const key = `${set.key}:${to ?? "root"}`;
+    return {
+      onDragOver: (e) => {
+        if (!Array.from(e.dataTransfer.types).includes(FOLDER_ITEM_MIME)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "move";
+        setDropOver(key);
+      },
+      onDragLeave: () => setDropOver((cur) => (cur === key ? null : cur)),
+      onDrop: (e) => dropItems(e, set, to),
+      "data-drop": dropOver === key ? "on" : undefined,
+    };
+  };
+  const nodeRow = (set, node, depth) => {
+    const total = folderDescendantCount(set, node.id);
+    const active = filter?.set === set.key && filter.folder === node.id;
+    return html`
+      <div class=${`folder-row ${active ? "active" : ""}`} key=${node.id} style=${{ paddingInlineStart: `${0.45 + depth * 1.05}rem` }}
+        role="button" tabIndex=${0} title=${`${node.name} — ${total} ${tk("items")}`}
+        onClick=${() => chooseFilter(set, node)}
+        onKeyDown=${(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), chooseFilter(set, node))}
+        onContextMenu=${(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setMenu({ x: e.clientX, y: e.clientY, set, node });
+        }}
+        ...${dropProps(set, node.id)}>
+        <${FolderIcon} />
+        <span class="folder-name">${node.name}</span>
+        <span class="folder-count">${total}</span>
+        <button type="button" class="icon-btn folder-menu-btn" title=${tk("folder")} tabIndex=${-1}
+          onClick=${(e) => {
+            e.stopPropagation();
+            const box = e.currentTarget.getBoundingClientRect();
+            setMenu({ x: box.left, y: box.bottom + 2, set, node });
+          }}>⋯</button>
+      </div>`;
+  };
+  return html`<aside class="folder-sidebar" aria-label=${tk("folders")}>
+    <div class="folder-side-head">
+      <span class="fw-semibold">${tk("folders")}</span>
+      <button type="button" class="btn btn-sm btn-outline-primary ms-auto" disabled=${!moveSet}
+        title=${moveSet ? `${tk("moveSelected")} — ${selection.selected.length} ${tk("items")}` : tk("folderNoCommonSet")}
+        onClick=${() => setMoveOpen(true)}>${tk("moveTo")} ${selection.selected.length || ""}</button>
+    </div>
+    ${sets.map((set) => {
+      const rows = folderTreeRows(set);
+      const rootCount = set.root_items?.length ?? 0;
+      const allCount = rootCount + folderSetItemIds(set).filter((id) => !(set.root_items ?? []).some((item) => item.id === id)).length;
+      return html`<section class="folder-set" key=${set.key} data-folder-set=${set.key}>
+        <div class="folder-set-head">
+          <span class="fw-semibold">${folderSetTitle(set)}</span>
+          <span class="folder-count">${allCount}</span>
+          <button type="button" class="icon-btn ms-auto" title=${tk("newFolder")} onClick=${() => createFolder(set)}>+</button>
+        </div>
+        <div class=${`folder-row folder-unfiled ${filter?.set === set.key && filter.folder === "root" ? "active" : ""}`}
+          role="button" tabIndex=${0} title=${`${tk("unfiled")} — ${rootCount} ${tk("items")}`}
+          onClick=${() => chooseFilter(set)}
+          onKeyDown=${(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), chooseFilter(set))}
+          ...${dropProps(set, undefined)}>
+          <${FolderOpenIcon} />
+          <span class="folder-name">${tk("unfiled")}</span>
+          <span class="folder-count">${rootCount}</span>
+        </div>
+        ${rows.length
+          ? rows.map((row) => nodeRow(set, row.node, row.depth))
+          : html`<div class="folder-empty">${tk("noFoldersYet")}</div>`}
+      </section>`;
+    })}
+    ${filter && html`<button type="button" class="btn btn-sm btn-link px-1 mt-2" onClick=${clearFolderFilter}>${tk("clearFolderFilter")}</button>`}
+    ${menu && html`<div class="folder-context-menu" style=${{ left: `${menu.x}px`, top: `${menu.y}px` }} onClick=${(e) => e.stopPropagation()}>
+      <button type="button" onClick=${() => { setMenu(null); createFolder(menu.set, menu.node); }}>${tk("newFolder")}</button>
+      <button type="button" onClick=${() => { setMenu(null); renameFolder(menu.node); }}>${tk("renameFolder")}</button>
+      <button type="button" class="danger" onClick=${() => { setMenu(null); deleteFolder(menu.set, menu.node); }}>${tk("deleteFolder")}</button>
+    </div>`}
+    ${moveOpen && moveSet && html`<${FolderMoveDialog} set=${moveSet} selected=${selection.selected}
+      onClose=${() => setMoveOpen(false)}
+      onMove=${(folder) => moveItems(selection.selected.map((item) => item.id), folder, moveSet)} />`}
+  </aside>`;
+};
+
+const FolderItemTrail = ({ it }) => {
+  const { data } = useFolders();
+  const set = folderSetForType(data, it.meta.type);
+  const parent = it.meta.parent;
+  const location = set ? folderItemLocation(set, it.meta.id) : null;
+  if ((!set || location === null) && !parent) return null;
+  const folderId = location === null ? undefined : location;
+  const node = set && folderId ? folderNodeMap(set).get(folderId) : undefined;
+  const crumbs = set ? folderPathNodes(set, folderId) : [];
+  const currentName = node?.name ?? tk("unfiled");
+  const openFolder = (folder) => {
+    if (!set) return;
+    const page = folderRouteForSet(set);
+    setFolderFilter({ page, set: set.key, folder: folder ?? "root", label: folderNodeMap(set).get(folder)?.name ?? tk("unfiled") });
+    nav(page);
+  };
+  return html`<div class="folder-item-trail small">
+    ${set && html`<span class="folder-breadcrumb" aria-label=${tk("folder")}>
+      <a onClick=${() => openFolder(undefined)}>${tk("unfiled")}</a>
+      ${crumbs.map((crumb) => html`<span key=${crumb.id}><span class="sep">/</span><a onClick=${() => openFolder(crumb.id)}>${crumb.name}</a></span>`)}
+    </span>
+    <span class="filed-chip" title=${`${tk("filedIn")} — ${currentName}`}><${FolderIcon} /> ${tk("filedIn")}: ${currentName}</span>`}
+    ${parent && html`<a class="partof-link" title=${`${tk("partOf")} — ${parent}`} onClick=${() => nav(`item/${parent}`)}><${PartOfIcon} /> ${tk("partOf")}: ${parent}</a>`}
+  </div>`;
+};
 
 // ---- Inbox (UI-0002) --------------------------------------------------------
 // answer a waiting item's question: an option button (or typing) only fills
@@ -3495,6 +4019,8 @@ const Board = ({ onOpen }) => {
   const { data: sessions, reload: reloadSessions } = useApi("/api/sessions");
   // the dispatch filter string — the funnel toggle on ready/in_review cards
   const { data: dispatch, reload: reloadDispatch } = useApi("/api/dispatch");
+  const { data: folderData, reload: reloadFolders } = useFolders();
+  const folderFilter = useFolderFilter();
   const [ideaOpen, setIdeaOpen] = useState(false);
   const [q, setQ] = useState(() => loadSearch("te.board.q"));
   const [domain, setDomainState] = useState(() => loadSearch("te.board.domain"));
@@ -3591,7 +4117,9 @@ const Board = ({ onOpen }) => {
       )
     : inFound;
   const mctx = { byId: byIdMap, maxAttempts: ws?.max_attempts, staleMs: parseDurMs(ws?.stale_after) ?? STALE_MS };
-  const hits = words.length ? inStatus.filter((i) => matches(i, words, mctx)) : inStatus;
+  const boardFolderFilter = folderFilter?.page === "board" ? folderFilter : null;
+  const inFolder = boardFolderFilter ? inStatus.filter((i) => itemInFolderFilter(folderData, boardFolderFilter, i.id)) : inStatus;
+  const hits = words.length ? inFolder.filter((i) => matches(i, words, mctx)) : inFolder;
   const foundCount = data.filter(foundMatch).length;
 
   const domainCounts = {};
@@ -3632,7 +4160,7 @@ const Board = ({ onOpen }) => {
     <div class="d-flex align-items-center gap-3 mb-3 flex-wrap">
       <h2 class="h4 mb-0">Board</h2>
       <${PageToolbar}
-        refresh=${() => Promise.all([reload(), reloadWs(), reloadSessions(), reloadDispatch(), refreshDomains()])}
+        refresh=${() => Promise.all([reload(), reloadWs(), reloadSessions(), reloadDispatch(), reloadFolders(), refreshDomains()])}
         query=${q}
         onQuery=${setSearch}
         style=${{ maxWidth: "24rem" }}
@@ -3715,9 +4243,9 @@ const Board = ({ onOpen }) => {
             <div class="col-body">
               ${items.map(
                 (i) => html`
-                  <div class="card bcard p-2" key=${i.id} onClick=${() => onOpen(i.id)}>
+                  <div class="card bcard p-2" key=${i.id} onClick=${() => onOpen(i.id)} ...${folderDragProps(i)}>
                     <div class="d-flex align-items-center gap-1 flex-wrap">
-                      <${ItemKindIcon} i=${i} /><span class="id">${i.id}${i.unblocks_on === UB.done ? html` <span title="key task: dependents wait for its acceptance">🔑</span>` : ""}</span>
+                      <${ItemKindIcon} i=${i} /><${FolderItemCheck} i=${i} /><span class="id">${i.id}${i.unblocks_on === UB.done ? html` <span title="key task: dependents wait for its acceptance">🔑</span>` : ""}</span>
                       <${TierChip} t=${i.tier} />
                       ${pack.kindIs(i.type, T.feature) && html`<span class="plan-chip ps-active" title=${`feature ${i.feature_status ?? "planned"} — ${i.feature_quality?.headline ?? ""} · completion ${i.feature_quality?.completion ?? "?"}, correctness ${i.feature_quality?.correctness ?? "?"}, activity ${i.feature_quality?.activity ?? "?"} · ${i.feature_progress?.done ?? 0}/${i.feature_progress?.total ?? 0} parts done across ${(i.feature_plans ?? []).length} plan(s)`}>feat ${i.feature_quality?.headline ?? i.feature_status ?? ""} ${i.feature_progress?.done ?? 0}/${i.feature_progress?.total ?? 0}</span>`}
                       <span class="ms-auto d-flex align-items-center gap-1">
@@ -3798,14 +4326,14 @@ const PlanNode = ({ i, depth, tree }) => {
   return html`
     <div>
       <div class="d-flex align-items-center gap-2 py-1 border-bottom plan-li flex-wrap" style=${{ paddingLeft: `${depth * 1.25}rem`, cursor: "pointer" }}
-        onClick=${() => tree.onOpen(i.id)}>
+        onClick=${() => tree.onOpen(i.id)} ...${folderDragProps(i)}>
         <span style=${{ width: "1rem", textAlign: "center" }} title=${isPlan ? (isOpen ? "collapse" : "expand") : ""}
           onClick=${(e) => {
             if (!isPlan) return;
             e.stopPropagation(); // fold, don't open the item
             tree.setOpen({ ...tree.open, [i.id]: !isOpen });
           }}>${isPlan ? (isOpen ? "▾" : "▸") : "·"}</span>
-        <${ItemKindIcon} i=${i} /><span class="id text-nowrap">${i.id}</span>
+        <${ItemKindIcon} i=${i} /><${FolderItemCheck} i=${i} /><span class="id text-nowrap">${i.id}</span>
         <${StarBtn} i=${i} reload=${tree.reload} />
         ${isPlan ? html`<${PlanBadge} i=${i} /><${PlanProblems} id=${i.id} p=${i.plan_problems} onOpen=${tree.onOpen} />` : html`<${Badge} s=${i.status} />`}
         <span class=${isPlan ? "fw-semibold" : ""}>${i.title}</span>
@@ -3847,6 +4375,8 @@ const fullyCompleted = (kids, i, seen = new Set()) => {
 const Plans = ({ onOpen }) => {
   const { data, reload } = useApi("/api/items");
   const { data: ws, reload: reloadWs } = useApi("/api/workspace");
+  const { data: folderData, reload: reloadFolders } = useFolders();
+  const folderFilter = useFolderFilter();
   const [q, setQ] = useState(() => loadSearch("te.plans.q"));
   const [showDone, setShowDoneState] = useState(() => loadSearch("te.plans.done") === "1");
   const [sort, setSortState] = useState(() => loadSearch("te.plans.sort"));
@@ -3884,7 +4414,9 @@ const Plans = ({ onOpen }) => {
   const mctx = { byId: items, maxAttempts: ws?.max_attempts, staleMs: parseDurMs(ws?.stale_after) ?? STALE_MS };
   // a plan matches when it or any descendant matches the search
   const subtreeMatches = (i) => matches(i, words, mctx) || (kids.get(i.id) ?? []).some(subtreeMatches);
-  const visible = roots.filter((r) => (showDone || !fullyCompleted(kids, r)) && (!words.length || subtreeMatches(r)));
+  const activeFolderFilter = folderFilter?.page === "plans" ? folderFilter : null;
+  const folderRoots = activeFolderFilter ? roots.filter((r) => itemInFolderFilter(folderData, activeFolderFilter, r.id)) : roots;
+  const visible = folderRoots.filter((r) => (showDone || !fullyCompleted(kids, r)) && (!words.length || subtreeMatches(r)));
   const inView = new Set();
   const collect = (i) => {
     inView.add(i.id);
@@ -3930,7 +4462,7 @@ const Plans = ({ onOpen }) => {
     <div class="d-flex align-items-center gap-3 mb-3 flex-wrap">
       <h2 class="h4 mb-0">Plans</h2>
       <${PageToolbar}
-        refresh=${() => Promise.all([reload(), reloadWs(), refreshDomains()])}
+        refresh=${() => Promise.all([reload(), reloadWs(), reloadFolders(), refreshDomains()])}
         query=${q}
         onQuery=${setSearch}
         style=${{ maxWidth: "24rem" }}
@@ -3972,14 +4504,14 @@ const IdeaNode = ({ i, depth, tree }) => {
   return html`
     <div>
       <div class="d-flex align-items-center gap-2 py-1 border-bottom plan-li flex-wrap" style=${{ paddingLeft: `${depth * 1.25}rem`, cursor: "pointer" }}
-        onClick=${() => tree.onOpen(i.id)}>
+        onClick=${() => tree.onOpen(i.id)} ...${folderDragProps(i)}>
         <span style=${{ width: "1rem", textAlign: "center" }} title=${children.length ? (isOpen ? "collapse" : "expand") : ""}
           onClick=${(e) => {
             if (!children.length) return;
             e.stopPropagation(); // fold, don't open the item
             tree.setOpen({ ...tree.open, [i.id]: !isOpen });
           }}>${children.length ? (isOpen ? "▾" : "▸") : "·"}</span>
-        <${ItemKindIcon} i=${i} /><span class="id text-nowrap">${i.id}</span>
+        <${ItemKindIcon} i=${i} /><${FolderItemCheck} i=${i} /><span class="id text-nowrap">${i.id}</span>
         <${StarBtn} i=${i} reload=${tree.reload} />
         <${IdeaChip} st=${tree.stateOf(i)} />
         ${i.idea_superseded && html`<span class="plan-chip ps-dropped" title="a newer idea's supersedes names it, or every item made from it is closed">superseded</span>`}
@@ -3999,6 +4531,8 @@ const IdeaNode = ({ i, depth, tree }) => {
 const Ideas = ({ onOpen }) => {
   const { data, reload } = useApi("/api/items");
   const { data: ws, reload: reloadWs } = useApi("/api/workspace");
+  const { data: folderData, reload: reloadFolders } = useFolders();
+  const folderFilter = useFolderFilter();
   const [ideaOpen, setIdeaOpen] = useState(false);
   const [q, setQ] = useState(() => loadSearch("te.ideas.q"));
   const [showDone, setShowDoneState] = useState(() => loadSearch("te.ideas.done") === "1");
@@ -4047,7 +4581,9 @@ const Ideas = ({ onOpen }) => {
   const finished = (i) => pack.isTerminal(stateOf(i).state);
   const stateCounts = Object.fromEntries(ideaStates().map((k) => [k, 0]));
   for (const i of ideas) stateCounts[stateOf(i).state] += 1;
-  const visible = roots.filter(
+  const activeFolderFilter = folderFilter?.page === "ideas" ? folderFilter : null;
+  const folderRoots = activeFolderFilter ? roots.filter((r) => itemInFolderFilter(folderData, activeFolderFilter, r.id)) : roots;
+  const visible = folderRoots.filter(
     (r) => (showDone || !finished(r)) && (!stateFilter || stateOf(r).state === stateFilter) && (!words.length || subtreeMatches(r)),
   );
   const setSearch = (v) => {
@@ -4094,7 +4630,7 @@ const Ideas = ({ onOpen }) => {
     <div class="d-flex align-items-center gap-3 mb-3 flex-wrap">
       <h2 class="h4 mb-0">Ideas</h2>
       <${PageToolbar}
-        refresh=${() => Promise.all([reload(), reloadWs(), refreshDomains()])}
+        refresh=${() => Promise.all([reload(), reloadWs(), reloadFolders(), refreshDomains()])}
         query=${q}
         onQuery=${setSearch}
         style=${{ maxWidth: "24rem" }}
@@ -5943,6 +6479,7 @@ ${b.deps.length > 0 && html`
       <${ItemActions} mode=${pack.typeFlag(it.meta.type, "container") ? "plan" : pack.kindIs(it.meta.type, T.idea) ? pack.typeKind(T.idea) : pack.typeKind(T.task)} it=${it} act=${act} actions=${b.actions} filePath=${b.source?.path} reviewRunning=${Boolean(dispatch?.running?.some((r) => r.id === id && r.mode === T.review))} />
     </div>
     ${why !== null && html`<pre class="small border rounded p-2 mb-2" style=${{ whiteSpace: "pre-wrap" }}>${why === "loading" ? "…" : why.join("\n")}</pre>`}
+    <${FolderItemTrail} it=${it} />
     <${HumanCard} it=${it} simpleText=${(b.source?.simple?.text || sec("simple")).trim()}
       onAccept=${async () => { if (await confirmDialog(tt`accept ${id}?`, t("the claim's worktrees merge into the task repo(s) and the item becomes done — the merges cannot be undone from here."), { ok: t("accept") })) act("accept"); }}
       onSendBack=${async () => { const reason = await promptDialog(t("send back — what must the coder fix?"), { label: t("note for the coder (optional)") }); if (reason !== null) act("send_back", { reason }); }}
@@ -6688,11 +7225,12 @@ const OpsMachineCard = ({ m, targets, jobs, reload, onClose, onProbe, onRename }
   for (const j of (jobs ?? []).filter((x) => x.status === OS.succeeded && x.version)) if (!lastOk[j.target]) lastOk[j.target] = j;
   const groups = { prod: [], shadow: [], other: [] };
   for (const a of m.deployed ?? []) groups[a.env === "prod" ? "prod" : a.env === "shadow" ? "shadow" : "other"].push(a);
+  const { folders: machineFolders = [], databases: machineDatabases = [] } = m;
   const counts = {
     machine: (m.sys ? 1 : 0) + (m.hardware?.length ?? 0) + (m.listeners?.length ?? 0),
     apps: m.deployed?.length ?? m.apps?.length ?? 0,
     rules: m.rules?.length ?? 0,
-    storage: (m.folders?.length ?? 0) + (m.databases?.length ?? 0),
+    storage: machineFolders.length + machineDatabases.length,
     targets: machineTargets.length,
     log: m.trans?.length ?? 0,
     lessons: machineLessons.length,
@@ -6731,7 +7269,7 @@ const OpsMachineCard = ({ m, targets, jobs, reload, onClose, onProbe, onRename }
       ? Object.entries(groups).filter(([, l]) => l.length).map(([env, l]) => html`<div key=${env}><div class=${`ops-envgrp env-${env}`}>${env}</div>${l.map(appRow)}</div>`)
       : (m.apps ?? []).map((a) => html`<div class="ops-app-row" key=${a.name}><span class="ops-app-name">${a.name}</span>${a.port ? html`<span class="ops-app-port">:${a.port}</span>` : ""}${a.env ? html`<span class="ops-app-st"><span class="badge ${a.env === "prod" ? "text-bg-danger" : "text-bg-info"}">${a.env}</span></span>` : ""}</div>`),
     rules: html`<ul class="ops-rules">${(m.rules ?? []).map((r) => html`<li class=${/never|hands off|no deploys/i.test(r) ? "ops-warn" : ""}>${r}</li>`)}</ul>`,
-    storage: html`${m.folders?.length ? html`<div class="ops-envgrp env-other">folders</div>${kv(m.folders)}` : ""}${m.databases?.length ? html`<div class="ops-envgrp env-other">databases</div>${kv(m.databases)}` : ""}`,
+    storage: html`${machineFolders.length ? html`<div class="ops-envgrp env-other">folders</div>${kv(machineFolders)}` : ""}${machineDatabases.length ? html`<div class="ops-envgrp env-other">databases</div>${kv(machineDatabases)}` : ""}`,
     targets: machineTargets.map(([t]) => html`<div class="ops-app-row ops-probe-row" key=${t}><span class="ops-app-name">${t}</span><span class="ops-app-st">${lastOk[t] ? html`<a class="small" href=${`#/ops/${encodeURIComponent(lastOk[t].id)}`} title=${`job ${lastOk[t].id}`}>${lastOk[t].version}</a>` : ""}<${ProbeStrip} id=${t} /></span></div>`),
     // the machine's activity log (machines/<id>.machine.trans.md) — newest first
     log: html`<div class="ops-mc-log">${[...(m.trans ?? [])].reverse().map((e) => html`<div class="ops-mc-log-e" key=${e.ts + (e.job ?? "")}>
@@ -8138,7 +8676,11 @@ const App = () => {
   const View = routes[name] ?? (itemId ? ItemView : Inbox);
   useEffect(() => markNavActive());
   const onOpen = (id) => nav(`item/${id}`);
-  return html`<${View} onOpen=${onOpen} id=${itemId} /><${DialogHost} />`;
+  const withFolders = ["board", "plans", "ideas", "discussions"].includes(name) && !(name === "discussions" && itemId);
+  return html`<div class=${withFolders ? "folder-shell" : ""}>
+    ${withFolders && html`<${FolderSidebar} />`}
+    <div class=${withFolders ? "folder-page" : ""}><${View} onOpen=${onOpen} id=${itemId} /></div>
+  </div><${DialogHost} />`;
 };
 
 // ---- pinnable top nav -------------------------------------------------------

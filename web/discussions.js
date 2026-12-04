@@ -1,5 +1,22 @@
 import { useState, useEffect, useMemo } from "preact/hooks";
-import { html, api, post, useApi, nav, ItemActions, ItemKindIcon, StarBtn, TrashIcon, PageToolbar } from "./app.js";
+import {
+  html,
+  api,
+  post,
+  useApi,
+  nav,
+  ItemActions,
+  ItemKindIcon,
+  StarBtn,
+  TrashIcon,
+  PageToolbar,
+  useFolders,
+  useFolderFilter,
+  itemInFolderFilter,
+  folderDragProps,
+  FolderItemCheck,
+  clearFolderFilter,
+} from "./app.js";
 import { matchQuery } from "./page-tools.js";
 import { toast, confirmDialog, promptDialog } from "./dialogs.js";
 import { markdownToHtml } from "./markdown.js";
@@ -307,6 +324,8 @@ const CaptureForm = ({ projects, onSaved }) => {
 const DiscussionsList = ({ onSaved }) => {
   const { data, reload } = useApi("/api/items?type=discussion");
   const { data: ws, reload: reloadWs } = useApi("/api/workspace");
+  const { data: folderData, reload: reloadFolders } = useFolders();
+  const folderFilter = useFolderFilter();
   const [q, setQ] = useState("");
   const [capturing, setCapturing] = useState(false);
   const [parts, setParts] = useState({}); // id → participants[]
@@ -326,8 +345,10 @@ const DiscussionsList = ({ onSaved }) => {
     };
   }, [items]);
   if (!data) return html`<p class="text-secondary">loading…</p>`;
+  const activeFolderFilter = folderFilter?.page === "discussions" ? folderFilter : null;
   const rows = items
     .filter((i) => matchQuery(`${i.id} ${i.title}`, q))
+    .filter((i) => itemInFolderFilter(folderData, activeFolderFilter, i.id))
     .sort((a, b) => (b.updated ?? b.created ?? "").localeCompare(a.updated ?? a.created ?? ""));
   const projects = (ws?.projects ?? []).map((p) => p.name);
   // same flow as the detail bar's delete slot, minus the file path the
@@ -347,10 +368,12 @@ const DiscussionsList = ({ onSaved }) => {
     <div>
       <div class="d-flex align-items-center gap-3 mb-3 flex-wrap">
         <h2 class="h4 mb-0">Discussions</h2>
-        <${PageToolbar} refresh=${() => Promise.all([reload(), reloadWs()])} query=${q} onQuery=${setQ}
+        <${PageToolbar} refresh=${() => Promise.all([reload(), reloadWs(), reloadFolders()])} query=${q} onQuery=${setQ}
           style=${{ maxWidth: "22rem" }} placeholder="filter by title words…" />
         <button class="btn btn-sm btn-outline-warning" title="paste or upload a chat — secret-scanned, then saved as a source document"
           onClick=${() => setCapturing(!capturing)}>save a chat</button>
+        ${activeFolderFilter && html`<button class="btn btn-sm btn-outline-info py-0" title=${activeFolderFilter.label}
+          onClick=${clearFolderFilter}>${activeFolderFilter.label} ×</button>`}
         <span class="ms-auto small text-secondary">${rows.length} of ${items.length}</span>
       </div>
       ${capturing && html`<${CaptureForm} projects=${projects} onSaved=${(id) => { setCapturing(false); onSaved(id); }} />`}
@@ -360,8 +383,8 @@ const DiscussionsList = ({ onSaved }) => {
       <div class="card card-body py-1 dense">
       ${rows.map((i) => html`
         <div key=${i.id} class="d-flex align-items-center gap-2 py-1 border-bottom flex-wrap disc-row"
-          style=${{ cursor: "pointer" }} onClick=${() => nav(`discussions/${i.id}`)}>
-          <${ItemKindIcon} i=${i} /><span class="id text-nowrap">${i.id}</span>
+          style=${{ cursor: "pointer" }} onClick=${() => nav(`discussions/${i.id}`)} ...${folderDragProps(i)}>
+          <${ItemKindIcon} i=${i} /><${FolderItemCheck} i=${i} /><span class="id text-nowrap">${i.id}</span>
           <${StarBtn} i=${i} reload=${reload} />
           <${StateChip} st=${i.idea_state} />
           <span class="fw-semibold">${i.title}</span>
