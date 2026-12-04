@@ -41,3 +41,80 @@ that demo instance. The command refuses names that leave
 Demo data is fictional. A demo never reuses the name of a real workspace:
 if the workspace name in `workspace.yaml` is already registered at another
 root, `te demo` refuses to replace it.
+
+## Run one demo at a time
+
+Each demo is a self-contained daemon plus home. Starting, resetting or
+stopping one never touches the others or the real daemon — run them alone
+for a pitch. The pattern is the same for all three:
+
+1. `te demo <name>` — start only that demo (safe to re-run).
+2. Paste the `demo shell` export it prints — it aims `te` at the demo
+   daemon. Without it `te` talks to your real workspaces. The export is
+   stable per demo (the port is derived from the name), so the blocks
+   below work verbatim. The export is also what an agent shell needs —
+   run it in any terminal where an agent or `te` should see the demo.
+3. `te ui` — prints the team-page link; the token changes on every demo
+   restart, so always take the fresh one.
+4. Present — the steps live in `demos/<name>/SCRIPT.md`; the key commands
+   are listed per demo below. A demo home holds exactly one workspace, so
+   `--ws` is never needed.
+5. `te demo <name> --reset` — fresh copy for the next run, only that demo.
+
+### tasks — the agent floor (port 5059)
+
+```bash
+te demo tasks
+export TEAMENGAGE_HOME="$HOME/.teamengage/demo-homes/tasks" TE_PORT=5059
+te ui                                    # board link for the audience
+
+te dispatch on --max 3                   # coders claim TD-0001..TD-0003 in parallel
+# TD-0003 lands on your desk with a question — answer it on the board
+# reviewers sign off; accept each card on your desk
+te dispatch off
+
+te demo tasks --reset                    # fresh run next time
+```
+
+### strategy — the OKR tree (port 5336)
+
+```bash
+te demo strategy
+export TEAMENGAGE_HOME="$HOME/.teamengage/demo-homes/strategy" TE_PORT=5336
+te ui
+```
+
+"0 items" at startup is expected — the seeds live in type folders and the
+board shows the full tree. Walk ST-0001 → pillars → objectives → KPIs →
+initiatives (agent vs human `executor:`), then the live moment:
+
+```bash
+cd ~/.teamengage/demos/strategy          # an agent session started here sees the demo
+# have the agent claim ST-0500, record the check-in, submit — you accept it on the board
+
+te demo strategy --reset
+```
+
+### pmo — the programme office (port 5071)
+
+```bash
+te demo pmo
+export TEAMENGAGE_HOME="$HOME/.teamengage/demo-homes/pmo" TE_PORT=5071
+te ui
+
+te done PRJ-0002                         # the human passes the stage gate
+# the due checkup CHK-0001 fires on the next sweep and spawns PM-0001
+cd ~/.teamengage/demos/pmo               # an agent claims PM-0001 and writes the report
+te validate                              # clean — no errors
+
+te demo pmo --reset
+```
+
+### Stop one demo completely
+
+There is no `--stop` flag — kill the demo instance's pid, or just
+`--reset` it next time:
+
+```bash
+kill "$(node -p "require(process.env.TEAMENGAGE_HOME + '/daemon.json').pid")"
+```
