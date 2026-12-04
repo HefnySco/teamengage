@@ -134,19 +134,29 @@ describe("te machines", () => {
 
   it("--ws picks the workspace when two are registered (TE-0532)", async () => {
     // a second registration makes the daemon refuse the bare workspace call;
-    // the flag must reach /api/workspace and the /api/ops routes
+    // the flag must reach /api/workspace and the /api/ops routes, and the
+    // refusal must name the registered workspaces and the --ws flag
     const second = ctx.workspaces.get("ws")!;
     ctx.workspaces.set("ws2", second);
+    const wsError = /2 workspaces registered \(ws, ws2\) — add --ws <name>/;
     try {
-      await expect(capture(() => machinesCmd(["list"], home))).rejects.toThrow("no workspace registered");
-      await expect(capture(() => envCmd([], home))).rejects.toThrow("no workspace registered");
-      await expect(capture(() => machinesCmd(["probe", "--env", "work"], home))).rejects.toThrow("no workspace registered");
-      await expect(capture(() => machinesCmd(["note", "lap", "keep the fan on"], home))).rejects.toThrow("no workspace registered");
+      await expect(capture(() => machinesCmd(["list"], home))).rejects.toThrow(wsError);
+      await expect(capture(() => envCmd([], home))).rejects.toThrow(wsError);
+      await expect(capture(() => machinesCmd(["probe", "--env", "work"], home))).rejects.toThrow(wsError);
+      await expect(capture(() => machinesCmd(["note", "lap", "keep the fan on"], home))).rejects.toThrow(wsError);
+      await expect(capture(() => machinesCmd(["show", "lap"], home))).rejects.toThrow(wsError);
+      await expect(capture(() => machinesCmd(["trans", "lap", "rebooted"], home))).rejects.toThrow(wsError);
       const { code, text } = await capture(() => machinesCmd(["list", "--ws", "ws"], home));
       expect(code).toBe(0);
       expect(text).toContain("lap  dev");
       const env = await capture(() => envCmd(["--ws", "ws"], home));
       expect(env.code).toBe(0);
+      const show = await capture(() => machinesCmd(["show", "lap", "--ws", "ws"], home));
+      expect(show.code).toBe(0);
+      expect(show.text).toContain("never push without ok");
+      const trans = await capture(() => machinesCmd(["trans", "lap", "rebooted", "--ws", "ws"], home));
+      expect(trans.code).toBe(0);
+      expect(trans.text).toContain("logged on lap");
       const probe = await capture(() => machinesCmd(["probe", "--env", "work", "--ws", "ws"], home));
       expect(probe.code).toBe(0);
       expect(probe.text).toContain("lap --ssh--> rpi5  not_expected");

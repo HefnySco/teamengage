@@ -59,8 +59,17 @@ function words(args: string[]): string[] {
 }
 
 async function root(args: string[], home?: string): Promise<string> {
-  const wsc = (await daemonApi("GET", `/api/workspace${wsQ(args)}`, undefined, home)) as { root: string };
-  return wsc.root;
+  try {
+    const wsc = (await daemonApi("GET", `/api/workspace${wsQ(args)}`, undefined, home)) as { root: string };
+    return wsc.root;
+  } catch (e) {
+    // several workspaces and no --ws: name them so the user can pick one
+    if (opt(args, "--ws") !== undefined || !(e instanceof Error) || !e.message.includes("no workspace registered")) throw e;
+    const list = (await daemonApi("GET", "/api/workspaces", undefined, home)) as { workspaces: { name: string }[] };
+    const names = list.workspaces.map((w) => w.name);
+    if (names.length < 2) throw e;
+    throw new Error(`${names.length} workspaces registered (${names.join(", ")}) — add --ws <name> to pick one`);
+  }
 }
 
 export { currentEnv, wifiName };
