@@ -92,6 +92,7 @@ export const TOOL_PROFILES = {
     "start",
     "brief",
     "query",
+    "view",
     "search",
     "history",
     "overview",
@@ -105,6 +106,7 @@ export const TOOL_PROFILES = {
   planner: [
     "brief",
     "query",
+    "view",
     "search",
     "history",
     "graph",
@@ -161,6 +163,7 @@ export const TOOL_PROFILES = {
     "start",
     "brief",
     "query",
+    "view",
     "search",
     "rules",
     "actions",

@@ -1081,6 +1081,36 @@ const FolderSetSpec = z
 export type FolderSetSpec = z.infer<typeof FolderSetSpec>;
 export type FolderFieldSpec = z.infer<typeof FolderFieldSpec>;
 
+/**
+ * TE-0542 / SV6: a named query shape a pack offers its readers — list,
+ * tree, board or scorecard. The block carries the parameters a surface
+ * needs and nothing about pixels: `types` scopes the nodes, `edge` names
+ * the relation a tree walks, `root` picks the tree's root type or node,
+ * `columns` the fields a row prints, `lanes` the board's lane fields or
+ * relations, and `filter` the pack's default field filter. The agent and
+ * API surfaces answer the same compact text/JSON.
+ */
+const PackViewSpec = z
+  .object({
+    id: z.string().min(1),
+    kind: z.enum(["list", "tree", "board", "scorecard"]),
+    /** node types the view reads — bare ids of this pack or `pack:type` */
+    types: z.array(z.string().min(1)).min(1).optional(),
+    /** the relation the view walks — bare id of this pack or `pack:id` */
+    edge: z.string().min(1).optional(),
+    /** tree root — a declared type selector or a node id */
+    root: z.string().min(1).optional(),
+    /** fields a row or scorecard prints, in order */
+    columns: z.array(z.string().min(1)).min(1).optional(),
+    /** board lanes — field names or relation ids */
+    lanes: z.array(z.string().min(1)).min(1).optional(),
+    /** default field filter — request `filter` entries merge over it */
+    filter: z.record(z.unknown()).optional(),
+    note: z.string().optional(),
+  })
+  .strict();
+export type PackViewSpec = z.infer<typeof PackViewSpec>;
+
 export const PackSpec = z.object({
   name: z.string().min(1),
   version: z.string().min(1),
@@ -1125,6 +1155,8 @@ export const PackSpec = z.object({
   records: z.array(RecordSpec).optional(),
   /** folder trees the pack declares (TE-0526) — organization only, never behavior */
   folder_sets: z.array(FolderSetSpec).optional(),
+  /** named query shapes the pack offers its readers (TE-0542 / SV6) */
+  views: z.array(PackViewSpec).optional(),
   /** observed values the pack declares, with their max_age (TE-0311 / K3) */
   observed: z.record(ObservedSpec).optional(),
   /** the tool words the UI shows, each explained in one sentence (TE-0367) */

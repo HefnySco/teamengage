@@ -192,6 +192,7 @@ describe("MCP tools (MC-0001/2/3)", () => {
         "think",
         "tools",
         "vet",
+        "view",
         "why",
       ].sort(),
     );
@@ -909,7 +910,7 @@ describe("lean default profile (TE-0353)", () => {
       for (const p of ["coder", "reviewer", "planner", "ops", "full"]) {
         expect(t).toContain(`profile ${p}`);
       }
-      expect(t).toContain("profile core (9) (this connection)");
+      expect(t).toContain("profile core (10) (this connection)");
       expect(t).toContain('"args": ["mcp", "--profile", "<name>"]');
       // TE-0352: the hidden alias names are discoverable here, off the list
       expect(t).toContain("aliases (one version");

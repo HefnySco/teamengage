@@ -50,7 +50,8 @@ const ALLOW: Record<string, Set<string>> = {
   "src/core/model/item.ts": new Set(["done", "skipped"]), // kernel ReviewFinding state spellings
   "src/core/model/record.ts": new Set(["harvest"]), // kernel harvest stream id shares the brainstorm type spelling
   "src/core/model/workspace.ts": new Set(["hold"]), // touch-overlap mode declared by the kernel schema
-  "src/core/pack/load.ts": new Set(["machine"]), // writer-machine field in the kernel record schema
+  "src/core/pack/load.ts": new Set(["machine", "resource"]), // writer-machine field in the kernel record schema; the resource query key names kernel query vocabulary, not a pack ref
+  "src/core/pack/view.ts": new Set(["resource"]), // the resource query key — kernel query vocabulary, not a pack ref
   "src/core/state/machine.ts": new Set(["review", "hold"]), // compile-time action ids; runtime ids derive from pack transitions
   "src/core/verify/results.ts": new Set(["machine"]), // machine field in the verify record schema
   "src/daemon/pack.ts": new Set(["machine", "draft", "pending", "passed", "stopped", "review", "idea"]), // centralized wire collisions — promo, inbox and record-field spellings

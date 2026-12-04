@@ -617,6 +617,19 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
     }
   });
 
+  // TE-0542 / SV6: a pack-declared view as JSON — the same data
+  // /agent/view/<id> prints as text; `filter` takes the JSON object or
+  // the key=value string form the agent endpoint parses
+  app.get("/api/view/:id", async (req, reply) => {
+    try {
+      const { id } = req.params as { id: string };
+      const q = req.query as { ws?: string; filter?: unknown };
+      return opsFor(ctx, q.ws).view(id, q.filter).data;
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+
   app.get("/api/items/:id", async (req, reply) => {
     try {
       const { id } = IdParam.parse(req.params);
