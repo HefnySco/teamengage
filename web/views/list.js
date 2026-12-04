@@ -1,13 +1,24 @@
 // TE-0543 / SV7 — the generic list screen: /api/view/<id> answers flat
-// rows (id, title, status, phase plus one values entry per declared
-// column). This module renders them as a table with a filter box and a
-// sortable header per column; scorecard views share the same row shape
-// and render here too.
+// rows (id, title, status, phase, the row furniture and one values entry
+// per declared column). This module renders them as a table with the
+// shared query grammar (words, @holder, #domain, is:flags), status
+// filter chips, a finished-rows toggle, sortable headers and the row
+// actions the item admits. Scorecard views share the row shape.
 import { useMemo, useState } from "preact/hooks";
 import { html, PageToolbar, useFolders, useFolderFilter, itemInFolderFilter, clearFolderFilter } from "../app.js";
-import { matchQuery } from "../page-tools.js";
 import { t } from "../i18n.js";
-import { rowHay, StatusBadge, TypeChip, valueText } from "./common.js";
+import {
+  RowBadges,
+  StatusBadge,
+  StatusChips,
+  TypeChip,
+  ViewRowActions,
+  badgeColumns,
+  isFinishedRow,
+  matchViewQuery,
+  rowStatuses,
+  valueText,
+} from "./common.js";
 
 const FIXED = ["id", "title", "status", "type", "phase"];
 
@@ -39,9 +50,11 @@ const Cell = ({ row, col, onOpen }) => {
   return valueText(cellOf(row, col));
 };
 
-export const ListView = ({ data, spec, onOpen, reload }) => {
+export const ListView = ({ data, spec, onOpen, reload, searchCtx }) => {
   const [q, setQ] = useState("");
   const [sort, setSort] = useState(null); // {key, dir}
+  const [statusSel, setStatusSel] = useState(() => new Set());
+  const [showDone, setShowDone] = useState(false);
   const rows = data?.rows ?? [];
   // TE-0544 / SV8 — the folder sidebar filters this view when its page
   // name is the view id (or its #/v/<id> route)
@@ -50,25 +63,41 @@ export const ListView = ({ data, spec, onOpen, reload }) => {
   const viewId = data?.view?.id;
   const folderActive =
     folderFilter && (folderFilter.page === viewId || folderFilter.page === `v/${viewId}`) ? folderFilter : null;
+  const folderRows = useMemo(
+    () => rows.filter((r) => !folderActive || itemInFolderFilter(folderData, folderActive, r.id)),
+    [rows, folderActive, folderData],
+  );
+  const statuses = useMemo(() => rowStatuses(folderRows), [folderRows]);
+  const toggleStatus = (s) =>
+    setStatusSel((cur) => {
+      const next = new Set(cur);
+      if (next.has(s)) next.delete(s);
+      else next.add(s);
+      return next;
+    });
   // the declaration's column order wins; a missing spec falls back to the
-  // keys the first rows carry (same insertion order the engine wrote)
+  // keys the first rows carry (same insertion order the engine wrote).
+  // Badge-covered columns (domains, the blocking field) are skipped —
+  // the row badges print them once.
   const columns = useMemo(() => {
+    const skip = badgeColumns();
     const seen = [...(spec?.columns ?? [])];
     for (const r of rows) for (const k of Object.keys(r.values ?? {})) if (!seen.includes(k)) seen.push(k);
-    return seen.filter((c) => !FIXED.includes(c));
+    return seen.filter((c) => !FIXED.includes(c) && !skip.has(c));
   }, [spec, data]);
   const heads = ["id", "title", "status", "type", ...columns];
   const shown = useMemo(
     () =>
       sortRows(
-        rows.filter(
+        folderRows.filter(
           (r) =>
-            (!folderActive || itemInFolderFilter(folderData, folderActive, r.id)) &&
-            matchQuery(rowHay(r), q),
+            matchViewQuery(r, q, searchCtx) &&
+            (!statusSel.size || statusSel.has(r.status)) &&
+            (showDone || !isFinishedRow(r)),
         ),
         sort,
       ),
-    [rows, q, sort, folderActive, folderData],
+    [folderRows, q, sort, statusSel, showDone, searchCtx],
   );
   const toggleSort = (key) =>
     setSort((cur) => (cur?.key === key ? { key, dir: -cur.dir } : { key, dir: 1 }));
@@ -76,7 +105,11 @@ export const ListView = ({ data, spec, onOpen, reload }) => {
   return html`
     <div class="d-flex align-items-center gap-2 mb-2 flex-wrap">
       <h2 class="h5 mb-0 me-2"><code>${data?.view?.id ?? ""}</code></h2>
-      <${PageToolbar} refresh=${reload} query=${q} onQuery=${setQ} placeholder=${t("filterRows")} />
+      <${PageToolbar} refresh=${reload} query=${q} onQuery=${setQ} placeholder=${t("filterRows")}>
+        <${StatusChips} statuses=${statuses} selected=${statusSel} onToggle=${toggleStatus} />
+        <button type="button" class="btn btn-sm btn-outline-secondary" title="show finished rows"
+          onClick=${() => setShowDone((v) => !v)}>${showDone ? "–" : "+"} ${t("finished")}</button>
+      </${PageToolbar}>
       ${folderActive && html`<button class="btn btn-sm btn-outline-info py-0" title=${folderActive.label}
         onClick=${clearFolderFilter}>${folderActive.label} ×</button>`}
       <span class="text-secondary small ms-auto">${shown.length} / ${rows.length}</span>
@@ -88,10 +121,14 @@ export const ListView = ({ data, spec, onOpen, reload }) => {
         ${heads.map((h) => html`<th key=${h} class="text-nowrap">
           <a href="#" class="te-view-sort" onClick=${(e) => { e.preventDefault(); toggleSort(h); }}>${h}${arrow(h)}</a>
         </th>`)}
+        <th></th>
       </tr></thead>
       <tbody>
         ${shown.map((r) => html`<tr key=${r.id} class="te-view-row" onClick=${() => onOpen(r.id)}>
-          ${heads.map((h) => html`<td key=${h} class="small">${h === "title" ? html`<span>${r.title}</span>` : html`<${Cell} row=${r} col=${h} onOpen=${onOpen} />`}</td>`)}
+          ${heads.map((h) => html`<td key=${h} class="small">${h === "title"
+            ? html`<div>${r.title}</div><${RowBadges} row=${r} />`
+            : html`<${Cell} row=${r} col=${h} onOpen=${onOpen} />`}</td>`)}
+          <td class="text-nowrap"><${ViewRowActions} row=${r} reload=${reload} /></td>
         </tr>`)}
       </tbody>
     </table></div>`}

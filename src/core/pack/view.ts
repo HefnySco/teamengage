@@ -44,6 +44,7 @@ export function viewIds(packs: Pack[]): string[] {
 }
 
 const DONE_PHASE = KERNEL_PHASES[4];
+const DRAFT_PHASE = KERNEL_PHASES[0];
 
 /* ---- request filter ---------------------------------------------------- */
 
@@ -246,16 +247,98 @@ export interface ViewRow {
   phase?: string;
   /** the view's `columns` values, in declared order — only declared columns appear */
   values?: Record<string, unknown>;
+  /** row furniture the generic screens render — kept flat like the item list rows */
+  project?: string;
+  domains?: string[];
+  depends_on?: string[];
+  claim?: IndexedItem["claim"];
+  blocked?: boolean;
+  paused?: boolean;
+  paused_by?: string;
+  star_color?: string;
+  starred?: boolean;
+  archived?: boolean;
+  ready?: boolean;
+  attempts?: number;
+  created?: string;
+  updated?: string;
+  legacy_id?: string;
+  source?: string;
+  plan_state?: IndexedItem["plan_state"];
+  plan_progress?: IndexedItem["plan_progress"];
+  plan_problems?: IndexedItem["plan_problems"];
+  rollup_progress?: IndexedItem["rollup_progress"];
+  idea_state?: IndexedItem["idea_state"];
+  idea_progress?: IndexedItem["idea_progress"];
+  idea_refs?: string[];
+  idea_superseded?: boolean;
+  /** `## Participants` lines on source documents — the discussion row chips */
+  participants?: string[];
+  /** direct children still on the draft phase — the plan row's approve-all set */
+  draft_children?: string[];
+}
+
+/** The `## Participants` body as a chip list — one name per list line. */
+function participantsOf(it: IndexedItem): string[] | undefined {
+  const body = it.sections
+    .find((s) => s.heading.toLowerCase() === "participants")
+    ?.body;
+  if (!body?.trim()) return undefined;
+  const names = body
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^\s*(?:[-*+]|\d+[.)])\s*/, "").trim())
+    .filter(Boolean);
+  return names.length ? names : undefined;
+}
+
+/** Direct children on the draft phase — ids only, titles stay on the tree nodes. */
+function draftChildrenOf(src: ViewSource, it: IndexedItem): string[] | undefined {
+  const children = it.children ?? [];
+  if (!children.length) return undefined;
+  const ids = children.filter((cid) => {
+    const child = src.items.get(cid);
+    const p = child ? src.packOf(child) : undefined;
+    return child !== undefined && p !== undefined && phaseOf(p, child.meta.status) === DRAFT_PHASE;
+  });
+  return ids.length ? ids : undefined;
 }
 
 function rowOf(src: ViewSource, it: IndexedItem, columns?: string[]): ViewRow {
   const p = src.packOf(it);
+  const participants = participantsOf(it);
+  const draftChildren = draftChildrenOf(src, it);
   const row: ViewRow = {
     id: it.meta.id,
     type: it.meta.type,
     title: it.meta.title,
     status: it.meta.status,
     ...(p ? { phase: phaseOf(p, it.meta.status) } : {}),
+    ...(it.meta.project !== undefined ? { project: it.meta.project } : {}),
+    domains: [...(it.meta.domains ?? [])],
+    depends_on: [...(it.meta.depends_on ?? [])],
+    ...(it.claim ? { claim: it.claim } : {}),
+    blocked: it.blocked,
+    paused: it.paused,
+    ...(it.paused_by !== undefined ? { paused_by: it.paused_by } : {}),
+    ...(it.meta.star_color !== undefined ? { star_color: it.meta.star_color } : {}),
+    ...(it.meta.starred !== undefined ? { starred: it.meta.starred } : {}),
+    ...(it.meta.archived !== undefined ? { archived: it.meta.archived } : {}),
+    ...(it.ready !== undefined ? { ready: it.ready } : {}),
+    ...(it.meta.attempts !== undefined ? { attempts: it.meta.attempts } : {}),
+    ...(it.meta.created !== undefined ? { created: it.meta.created } : {}),
+    ...(it.meta.updated !== undefined ? { updated: it.meta.updated } : {}),
+    ...(it.meta.legacy_id !== undefined ? { legacy_id: it.meta.legacy_id } : {}),
+    ...(it.meta.source !== undefined ? { source: it.meta.source } : {}),
+    ...(it.plan_state !== undefined ? { plan_state: it.plan_state } : {}),
+    ...(it.plan_progress !== undefined ? { plan_progress: it.plan_progress } : {}),
+    ...(it.plan_problems !== undefined ? { plan_problems: it.plan_problems } : {}),
+    ...(it.rollup_progress !== undefined ? { rollup_progress: it.rollup_progress } : {}),
+    ...(it.idea_state !== undefined ? { idea_state: it.idea_state } : {}),
+    ...(it.idea_progress !== undefined ? { idea_progress: it.idea_progress } : {}),
+    ...(it.idea_refs !== undefined ? { idea_refs: [...it.idea_refs] } : {}),
+    ...(it.idea_superseded !== undefined ? { idea_superseded: it.idea_superseded } : {}),
+    ...(participants ? { participants } : {}),
+    ...(draftChildren ? { draft_children: draftChildren } : {}),
   };
   if (columns?.length) {
     const values: Record<string, unknown> = {};

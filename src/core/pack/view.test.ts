@@ -233,6 +233,79 @@ describe("renderView (TE-0542 / SV6)", () => {
   });
 });
 
+describe("view row furniture (TE-0556)", () => {
+  const srcOf = (items: IndexedItem[]): ViewSource => ({
+    items: new Map(items.map((it) => [it.meta.id, it])),
+    packOf: () => pack,
+  });
+
+  it("list rows carry claim, deps, domains, star, plan/idea state and participants", () => {
+    const a = item("P-0100", "person", "open", {
+      domains: ["eng"],
+      depends_on: ["P-0001"],
+      star_color: "blue",
+      project: "demo",
+    });
+    a.claim = {
+      holder: "agent-1@host#s1",
+      machine: "host",
+      claimed_at: "2024-01-01T00:00:00Z",
+      last_seen: "2024-01-01T00:00:00Z",
+    } as IndexedItem["claim"];
+    a.blocked = true;
+    a.paused = true;
+    a.paused_by = "P-0001";
+    a.plan_state = "in_progress" as IndexedItem["plan_state"];
+    a.plan_progress = { done: 1, total: 3 };
+    a.idea_state = "ready" as IndexedItem["idea_state"];
+    a.idea_progress = { done: 2, total: 5 };
+    a.idea_refs = ["I-0001"];
+    a.idea_superseded = true;
+    a.sections = [{ heading: "Participants", body: "- alice\n- bob" }];
+    const b = item("P-0101", "person", "draft");
+    const r = renderView(srcOf([a, b]), [pack], resolved("people"), undefined);
+    const row = r.data.rows?.find((x) => x.id === "P-0100");
+    expect(row?.domains).toEqual(["eng"]);
+    expect(row?.depends_on).toEqual(["P-0001"]);
+    expect(row?.project).toBe("demo");
+    expect(row?.claim?.holder).toBe("agent-1@host#s1");
+    expect(row?.blocked).toBe(true);
+    expect(row?.paused).toBe(true);
+    expect(row?.paused_by).toBe("P-0001");
+    expect(row?.star_color).toBe("blue");
+    expect(row?.plan_state).toBe("in_progress");
+    expect(row?.plan_progress).toEqual({ done: 1, total: 3 });
+    expect(row?.idea_state).toBe("ready");
+    expect(row?.idea_progress).toEqual({ done: 2, total: 5 });
+    expect(row?.idea_refs).toEqual(["I-0001"]);
+    expect(row?.idea_superseded).toBe(true);
+    expect(row?.participants).toEqual(["alice", "bob"]);
+    // a row without the furniture answers undefined, never a crash
+    const plain = r.data.rows?.find((x) => x.id === "P-0101");
+    expect(plain?.participants).toBeUndefined();
+    expect(plain?.plan_state).toBeUndefined();
+  });
+
+  it("tree nodes name their direct draft-phase children for approve-all", () => {
+    const parent = item("C-0200", "cycle", "active");
+    const draftKid = item("T-0200", "task", "draft", { parent: "C-0200" });
+    const doneKid = item("T-0201", "task", "achieved", { parent: "C-0200" });
+    parent.children = ["T-0200", "T-0201"];
+    const r = renderView(
+      srcOf([parent, draftKid, doneKid]),
+      [pack],
+      resolved("org-tree"),
+      undefined,
+    );
+    const node = r.data.roots?.find((n) => n.id === "C-0200");
+    // draft_children reads the index's children list — the same set
+    // /api/batch approve walks — filtered to the draft phase
+    expect(node?.draft_children).toEqual(["T-0200"]);
+    const kids = node?.children ?? [];
+    expect(kids.find((k) => k.id === "T-0200")?.draft_children).toBeUndefined();
+  });
+});
+
 describe("unknown view ids (TE-0542 / SV6)", () => {
   it("findView misses and unknownViewError lists the declared views", () => {
     expect(findView([pack], "ghost")).toBeUndefined();

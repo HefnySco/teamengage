@@ -308,9 +308,10 @@ const CaptureForm = ({ projects, onSaved }) => {
 // ---- the list ----------------------------------------------------------------
 // TE-0544 / SV8 — the rows are the pack-declared `discussions` list view
 // now; this page keeps only what the generic screen does not own: the
-// capture form and the #/discussions/<id> transcript reader. Named gaps
-// vs the old bespoke list: participants chips, the related count, star,
-// per-row delete and drag-to-folder.
+// capture form and the #/discussions/<id> transcript reader. TE-0556 gave
+// the generic rows the furniture the bespoke list had — participant
+// chips, the related count, star and per-row delete all ride the shared
+// row badges and actions.
 const DiscussionsHome = () => {
   const { data: ws } = useApi("/api/workspace");
   const [capturing, setCapturing] = useState(false);

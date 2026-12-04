@@ -76,8 +76,11 @@ describe("page search (TE-0451): every page mounts the toolbar search", () => {
     expect(block(app, comp)).toContain("matchQuery(");
   });
 
-  it("ListView filters through matchQuery", () => {
-    expect(block(listSrc, "ListView")).toContain("matchQuery(");
+  // TE-0556: the generic views filter through the richer view matcher —
+  // words, @holder, #domain and is:flags — which page-tools matchQuery
+  // cannot express
+  it("ListView filters through matchViewQuery", () => {
+    expect(block(listSrc, "ListView")).toContain("matchViewQuery(");
   });
 
   // one line names the query when a page shows no row — asserted on every

@@ -2,15 +2,23 @@
 // board as phase groups of lanes of rows (src/core/pack/view.ts). This
 // module renders one column per phase group, a labelled block per lane
 // inside it and one card per row; clicking a card opens its item page
-// through the same onOpen the other pages use. Same column/card classes
+// through the same onOpen the other pages use. Cards carry the shared
+// row badges and the actions the item admits. Same column/card classes
 // the bespoke board uses — no new CSS.
 import { useMemo, useState } from "preact/hooks";
 import { html, PageToolbar, useFolders, useFolderFilter, itemInFolderFilter, clearFolderFilter } from "../app.js";
-import { matchQuery } from "../page-tools.js";
 import { t } from "../i18n.js";
-import { rowHay, StatusBadge, TypeChip, valueText } from "./common.js";
+import {
+  RowBadges,
+  StatusBadge,
+  TypeChip,
+  ViewRowActions,
+  matchViewQuery,
+  valueEntries,
+  valueText,
+} from "./common.js";
 
-const BoardCard = ({ row, onOpen }) => html`
+const BoardCard = ({ row, onOpen, reload }) => html`
   <div class="card bcard p-2" onClick=${() => onOpen(row.id)}>
     <div class="d-flex align-items-center gap-1 flex-wrap">
       <a href=${"#/item/" + row.id} class="id" onClick=${(e) => { e.preventDefault(); e.stopPropagation(); onOpen(row.id); }}>${row.id}</a>
@@ -18,19 +26,21 @@ const BoardCard = ({ row, onOpen }) => html`
       <span class="ms-auto"><${StatusBadge} status=${row.status} /></span>
     </div>
     <div class="bcard-title">${row.title}</div>
-    ${Object.keys(row.values ?? {}).length > 0 && html`
+    <${RowBadges} row=${row} />
+    ${valueEntries(row).length > 0 && html`
       <div class="bcard-meta d-flex align-items-center gap-1 flex-wrap">
-        ${Object.entries(row.values).map(([k, v]) =>
+        ${valueEntries(row).map(([k, v]) =>
           html`<span key=${k} class="badge text-bg-secondary border" title=${k}>${k}: ${valueText(v)}</span>`)}
       </div>`}
+    <div class="d-flex justify-content-end"><${ViewRowActions} row=${row} reload=${reload} /></div>
   </div>`;
 
 /** One lane's cards, led by a label when the lane has a name (or there is more than one). */
-const LaneRows = ({ lane, rows, showLabel, onOpen }) => html`
+const LaneRows = ({ lane, rows, showLabel, onOpen, reload }) => html`
   ${showLabel && html`<div class="small fw-semibold text-secondary pt-1">${lane ?? "—"} <span class="text-body-tertiary">${rows.length}</span></div>`}
-  ${rows.map((r) => html`<${BoardCard} key=${r.id} row=${r} onOpen=${onOpen} />`)}`;
+  ${rows.map((r) => html`<${BoardCard} key=${r.id} row=${r} onOpen=${onOpen} reload=${reload} />`)}`;
 
-export const BoardView = ({ data, onOpen, reload }) => {
+export const BoardView = ({ data, onOpen, reload, searchCtx }) => {
   const [q, setQ] = useState("");
   const groups = data?.groups ?? [];
   // TE-0544 / SV8 — the folder sidebar filters this view when its page
@@ -51,13 +61,13 @@ export const BoardView = ({ data, onOpen, reload }) => {
               rows: l.rows.filter(
                 (r) =>
                   (!folderActive || itemInFolderFilter(folderData, folderActive, r.id)) &&
-                  matchQuery(rowHay(r), q),
+                  matchViewQuery(r, q, searchCtx),
               ),
             }))
             .filter((l) => l.rows.length > 0 || (!q && !folderActive)),
         }))
         .filter((g) => g.lanes.length > 0),
-    [groups, q, folderActive, folderData],
+    [groups, q, folderActive, folderData, searchCtx],
   );
   const total = shown.reduce((n, g) => n + g.lanes.reduce((m, l) => m + l.rows.length, 0), 0);
   return html`
@@ -77,7 +87,7 @@ export const BoardView = ({ data, onOpen, reload }) => {
         return html`<div class="board-col" key=${g.phase}>
           <div class="col-hd"><span>${g.phase ? g.phase.replaceAll("_", " ") : "—"}</span> <span class="n">${count}</span></div>
           <div class="col-body">
-            ${g.lanes.map((l) => html`<${LaneRows} key=${l.lane ?? ""} lane=${l.lane} rows=${l.rows} showLabel=${multiLane} onOpen=${onOpen} />`)}
+            ${g.lanes.map((l) => html`<${LaneRows} key=${l.lane ?? ""} lane=${l.lane} rows=${l.rows} showLabel=${multiLane} onOpen=${onOpen} reload=${reload} />`)}
           </div>
         </div>`;
       })}

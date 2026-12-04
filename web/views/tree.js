@@ -1,12 +1,34 @@
 // TE-0543 / SV7 — the generic tree screen: /api/view/<id> answers the
 // pack-declared forest (roots → children, progress on containers, one
 // values entry per declared column) and this module renders it with
-// per-node expand/collapse. Clicking a node opens its item page through
-// the same onOpen the other pages use.
+// per-node expand/collapse, the shared query grammar, status filter
+// chips, a finished-roots toggle and the row furniture/actions the
+// item admits. Clicking a node opens its item page through the same
+// onOpen the other pages use.
 import { useMemo, useState } from "preact/hooks";
-import { html, PageToolbar, useFolders, useFolderFilter, itemInFolderFilter, clearFolderFilter } from "../app.js";
-import { t, tf } from "../i18n.js";
-import { StatusBadge, TypeChip, valueText } from "./common.js";
+import { html, ItemKindIcon, PageToolbar, useFolders, useFolderFilter, itemInFolderFilter, clearFolderFilter } from "../app.js";
+import { t } from "../i18n.js";
+import {
+  RowBadges,
+  StatusBadge,
+  StatusChips,
+  TypeChip,
+  ViewRowActions,
+  matchViewQuery,
+  rowStatuses,
+  treeFinished,
+  valueEntries,
+  valueText,
+} from "./common.js";
+
+/** Every node in the forest — the status chips' set. */
+const allNodes = (nodes, out = []) => {
+  for (const n of nodes ?? []) {
+    out.push(n);
+    allNodes(n.children, out);
+  }
+  return out;
+};
 
 /** Every node id in the forest — the collapse-all set and the progress of expand/collapse. */
 const allNodeIds = (nodes, out = []) => {
@@ -17,38 +39,43 @@ const allNodeIds = (nodes, out = []) => {
   return out;
 };
 
-const TreeNode = ({ node, depth, closed, onToggle, onOpen }) => {
+/** A node survives when it matches the query+status pick, or a descendant does — ancestors stay so the match is reachable. */
+const filterTree = (nodes, keep) =>
+  (nodes ?? [])
+    .map((n) => ({ ...n, children: filterTree(n.children, keep) }))
+    .filter((n) => keep(n) || n.children.length > 0);
+
+const TreeNode = ({ node, depth, closed, onToggle, onOpen, reload }) => {
   const kids = node.children ?? [];
   const shut = closed.has(node.id);
   return html`<div>
-    <div class="d-flex align-items-center gap-1 py-1 flex-wrap" style=${{ paddingInlineStart: `${depth * 1.25}rem` }}>
+    <div class="d-flex align-items-center gap-1 py-1 flex-wrap te-view-row" style=${{ paddingInlineStart: `${depth * 1.25}rem` }}
+      onClick=${() => onOpen(node.id)}>
       ${kids.length
         ? html`<button type="button" class="btn btn-sm btn-link p-0 te-tree-toggle" title=${shut ? t("expand") : t("collapse")}
-            onClick=${() => onToggle(node.id)}>${shut ? "▸" : "▾"}</button>`
+            onClick=${(e) => { e.stopPropagation(); onToggle(node.id); }}>${shut ? "▸" : "▾"}</button>`
         : html`<span class="text-secondary px-1">·</span>`}
-      <a href=${"#/item/" + node.id} class="te-view-link fw-medium" onClick=${(e) => { e.preventDefault(); onOpen(node.id); }}>${node.id}</a>
+      <${ItemKindIcon} i=${node} />
+      <a href=${"#/item/" + node.id} class="te-view-link fw-medium" onClick=${(e) => { e.preventDefault(); e.stopPropagation(); onOpen(node.id); }}>${node.id}</a>
       <span class="text-secondary small">${node.title}</span>
       <${TypeChip} type=${node.type} />
       <${StatusBadge} status=${node.status} />
       ${node.phase ? html`<span class="badge text-bg-light border small">${node.phase}</span>` : ""}
-      ${node.progress
-        ? html`<span class="d-inline-flex align-items-center gap-1" title=${tf("{done} of {total} leaves done", node.progress)}>
-            <span class="progress" style=${{ width: "4.5rem", height: "0.5rem" }}>
-              <span class="progress-bar" style=${{ width: `${node.progress.total ? (node.progress.done / node.progress.total) * 100 : 0}%` }}></span>
-            </span>
-            <span class="text-secondary small">${node.progress.done}/${node.progress.total}</span>
-          </span>`
-        : ""}
-      ${Object.entries(node.values ?? {}).map(([k, v]) =>
+      <${RowBadges} row=${node} progress=${node.progress} />
+      ${valueEntries(node).map(([k, v]) =>
         html`<span key=${k} class="badge text-bg-secondary border small" title=${k}>${k}: ${valueText(v)}</span>`)}
+      <${ViewRowActions} row=${node} reload=${reload} />
     </div>
-    ${!shut && kids.map((k) => html`<${TreeNode} key=${k.id} node=${k} depth=${depth + 1} closed=${closed} onToggle=${onToggle} onOpen=${onOpen} />`)}
+    ${!shut && kids.map((k) => html`<${TreeNode} key=${k.id} node=${k} depth=${depth + 1} closed=${closed} onToggle=${onToggle} onOpen=${onOpen} reload=${reload} />`)}
   </div>`;
 };
 
-export const TreeView = ({ data, onOpen, reload }) => {
+export const TreeView = ({ data, onOpen, reload, searchCtx }) => {
   // closed holds collapsed node ids — the forest starts fully expanded
   const [closed, setClosed] = useState(() => new Set());
+  const [q, setQ] = useState("");
+  const [statusSel, setStatusSel] = useState(() => new Set());
+  const [showDone, setShowDone] = useState(false);
   // TE-0544 / SV8 — the folder sidebar filters this view when its page
   // name is the view id (or its #/v/<id> route); roots carry their whole
   // subtree, the same rule the bespoke plans page used
@@ -58,10 +85,24 @@ export const TreeView = ({ data, onOpen, reload }) => {
   const folderActive =
     folderFilter && (folderFilter.page === viewId || folderFilter.page === `v/${viewId}`) ? folderFilter : null;
   const allRoots = data?.roots ?? [];
-  const roots = useMemo(
+  const folderRoots = useMemo(
     () => (folderActive ? allRoots.filter((r) => itemInFolderFilter(folderData, folderActive, r.id)) : allRoots),
     [allRoots, folderActive, folderData],
   );
+  const statuses = useMemo(() => rowStatuses(allNodes(folderRoots)), [folderRoots]);
+  const toggleStatus = (s) =>
+    setStatusSel((cur) => {
+      const next = new Set(cur);
+      if (next.has(s)) next.delete(s);
+      else next.add(s);
+      return next;
+    });
+  const roots = useMemo(() => {
+    const keep = (n) =>
+      matchViewQuery(n, q, searchCtx) && (!statusSel.size || statusSel.has(n.status));
+    const tree = filterTree(folderRoots, keep);
+    return showDone ? tree : tree.filter((r) => !treeFinished(r));
+  }, [folderRoots, q, statusSel, showDone, searchCtx]);
   const ids = useMemo(() => allNodeIds(roots), [roots]);
   const toggle = (id) =>
     setClosed((cur) => {
@@ -73,7 +114,10 @@ export const TreeView = ({ data, onOpen, reload }) => {
   return html`
     <div class="d-flex align-items-center gap-2 mb-2 flex-wrap">
       <h2 class="h5 mb-0 me-2"><code>${data?.view?.id ?? ""}</code></h2>
-      <${PageToolbar} refresh=${reload}>
+      <${PageToolbar} refresh=${reload} query=${q} onQuery=${setQ} placeholder=${t("filterRows")}>
+        <${StatusChips} statuses=${statuses} selected=${statusSel} onToggle=${toggleStatus} />
+        <button type="button" class="btn btn-sm btn-outline-secondary" title="show finished plans"
+          onClick=${() => setShowDone((v) => !v)}>${showDone ? "–" : "+"} ${t("finished")}</button>
         <button type="button" class="btn btn-sm btn-outline-secondary" onClick=${() => setClosed(new Set(ids))}>${t("collapseAll")}</button>
         <button type="button" class="btn btn-sm btn-outline-secondary" onClick=${() => setClosed(new Set())}>${t("expandAll")}</button>
       </${PageToolbar}>
@@ -82,6 +126,6 @@ export const TreeView = ({ data, onOpen, reload }) => {
       <span class="text-secondary small ms-auto">${ids.length}</span>
     </div>
     ${!roots.length && html`<p class="text-secondary">${t("viewEmpty")}</p>`}
-    ${roots.map((n) => html`<${TreeNode} key=${n.id} node=${n} depth=${0} closed=${closed} onToggle=${toggle} onOpen=${onOpen} />`)}
+    ${roots.map((n) => html`<${TreeNode} key=${n.id} node=${n} depth=${0} closed=${closed} onToggle=${toggle} onOpen=${onOpen} reload=${reload} />`)}
   `;
 };
