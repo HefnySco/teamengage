@@ -806,6 +806,22 @@ const RelationContextSpec = z.object({
 });
 
 /**
+ * The back-reference facet a relation declares (TE-0560 / OR1): `id` names
+ * the reverse group views and queries address as `~<id>` / `#~<id>`;
+ * `label` is the display name item surfaces group the links under. A bare
+ * string is the short form for `{id}`.
+ */
+const RelationReverseSpec = z.preprocess(
+  (v) => (typeof v === "string" ? { id: v } : v),
+  z
+    .object({
+      id: z.string().min(1),
+      label: z.string().min(1).optional(),
+    })
+    .strict(),
+);
+
+/**
  * A declared relation (TE-0271 / B4, SE-0073 Relation primitive): `field`
  * names the ItemMeta field storing the ref (scalar or list). The kernel
  * picks relations by these properties — never by id. A child edge rolls
@@ -821,6 +837,9 @@ const RelationSpec = z.object({
    *  registry (TE-0298 / C11); a bare type resolves in the pack's own
    *  type list */
   to: z.array(z.string().min(1)).optional(),
+  /** the reverse facet the index derives on each target node — item API,
+   *  brief, query fields and `~<id>`/`#~<id>` view columns read it */
+  reverse: RelationReverseSpec.optional(),
   child: z.enum(CHILD_KINDS).optional(),
   /** a cycle on this edge is refused at write time and reported at read */
   acyclic: z.boolean().optional(),

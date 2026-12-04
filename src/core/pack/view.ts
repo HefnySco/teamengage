@@ -111,6 +111,13 @@ const scalar = (v: unknown): unknown => {
 const looseEq = (a: unknown, b: unknown): boolean =>
   a === b || (a != null && b != null && String(a) === String(b));
 
+/** The reverse facet a `~<id>`/`#~<id>` view column names, when the name is one. */
+function reverseColumnId(column: string): { id: string; count: boolean } | undefined {
+  if (column.startsWith("#~")) return { id: column.slice(2), count: true };
+  if (column.startsWith("~")) return { id: column.slice(1), count: false };
+  return undefined;
+}
+
 /** Field equality: scalar or list field, scalar or list expectation — any overlap matches. */
 function fieldMatch(
   src: ViewSource,
@@ -357,6 +364,12 @@ function rowOf(src: ViewSource, it: IndexedItem, columns?: string[]): ViewRow {
   if (columns?.length) {
     const values: Record<string, unknown> = {};
     for (const col of columns) {
+      const reverse = reverseColumnId(col);
+      if (reverse !== undefined) {
+        const refs = it.linked_from?.[reverse.id]?.refs ?? [];
+        values[col] = reverse.count ? refs.length : refs.map((r) => r.id);
+        continue;
+      }
       const v = (it.meta as unknown as Record<string, unknown>)[col];
       values[col] = v === undefined ? null : Array.isArray(v) ? v.map(scalar) : scalar(v);
     }

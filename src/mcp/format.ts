@@ -41,6 +41,7 @@ export function itemLine(it: {
   plan_progress?: { done: number; total: number };
   rollup_progress?: { done: number; total: number };
   idea_state?: string;
+  linked_from?: Record<string, { refs: unknown[] }>;
 }): string {
   const flags: string[] = [];
   if (it.meta.tier) flags.push(`tier:${it.meta.tier}`);
@@ -63,6 +64,10 @@ export function itemLine(it: {
     flags.push(`progress:${it.rollup_progress.done}/${it.rollup_progress.total}`);
   }
   if (it.idea_state) flags.push(`idea_state:${it.idea_state}`);
+  const linked = Object.entries(it.linked_from ?? {}).filter(([, g]) => g.refs.length);
+  if (linked.length) {
+    flags.push(`linked:${linked.map(([id, g]) => `${id}=${g.refs.length}`).join(",")}`);
+  }
   const suffix = flags.length ? `  ${flags.join(" ")}` : "";
   const tags = it.meta.domains?.length ? `  ${it.meta.domains.map((d) => `#${d}`).join(" ")}` : "";
   return `${it.meta.id} ${it.meta.status} "${it.meta.title}"${tags}${suffix}`;

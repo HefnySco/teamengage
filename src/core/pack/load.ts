@@ -511,9 +511,19 @@ export function validatePack(raw: unknown, path: string): Pack {
   }
 
   const relIds = new Set<string>();
+  const revIds = new Set<string>();
   for (const r of pack.relations ?? []) {
     if (relIds.has(r.id)) fail(path, `duplicate relation id '${r.id}'`);
     relIds.add(r.id);
+    if (r.reverse !== undefined) {
+      if (!/^[a-z][a-z0-9_-]*$/.test(r.reverse.id)) {
+        fail(path, `relation '${r.id}' reverse id '${r.reverse.id}' is malformed — expected a lowercase name`);
+      }
+      if (revIds.has(r.reverse.id)) {
+        fail(path, `duplicate reverse id '${r.reverse.id}'`);
+      }
+      revIds.add(r.reverse.id);
+    }
     const f = pack.fields[r.field];
     if (!f) fail(path, `relation '${r.id}' stores its ref in undeclared field '${r.field}'`);
     else if (r.resolve !== undefined) {
@@ -797,7 +807,8 @@ export function validatePack(raw: unknown, path: string): Pack {
         r.blocks ||
         r.effect ||
         r.derives ||
-        r.lease
+        r.lease ||
+        r.reverse
       ) {
         fail(path, `relation '${r.id}' allocates — it takes no other edge property`);
       }
@@ -881,6 +892,17 @@ export function validatePack(raw: unknown, path: string): Pack {
       }
     }
     for (const col of view.columns ?? []) {
+      const reverseId = col.startsWith("#~")
+        ? col.slice(2)
+        : col.startsWith("~")
+          ? col.slice(1)
+          : undefined;
+      if (reverseId !== undefined) {
+        if (!revIds.has(reverseId)) {
+          fail(path, `view '${view.id}' column '${col}' names undeclared reverse '${reverseId}'`);
+        }
+        continue;
+      }
       if (!pack.fields[col]) {
         fail(path, `view '${view.id}' column '${col}' is not in the pack fields map`);
       }
@@ -1638,6 +1660,24 @@ export function validateRegistry(
           );
         }
       }
+    }
+  }
+
+  // TE-0560 / OR1: a reverse id is one facet namespace — item surfaces key
+  // `linked_from` on it and view columns address it as `~<id>`/`#~<id>`,
+  // so two packs may not claim the same name.
+  const reverseOwners = new Map<string, string>();
+  for (const p of registry.values()) {
+    for (const r of p.relations ?? []) {
+      if (r.reverse === undefined) continue;
+      const owner = `${p.name}:${r.id}`;
+      const prior = reverseOwners.get(r.reverse.id);
+      if (prior !== undefined && prior !== owner) {
+        throw new PackError(
+          `pack registry: reverse '${r.reverse.id}' declared by '${prior}' and '${owner}' — a reverse id may appear once`,
+        );
+      }
+      reverseOwners.set(r.reverse.id, owner);
     }
   }
 

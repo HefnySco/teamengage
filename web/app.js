@@ -6057,6 +6057,7 @@ const ItemView = ({ id }) => {
   const history = parseLog(sec("log"));
   const last = history.at(-1);
   const dependents = b.dependents ?? [];
+  const linkedGroups = Object.values(b.linked_from ?? {}).filter((g) => g.refs?.length);
   const closed = pack.isTerminal(st);
   // TE-0303: the tell box needs a live holder — a claim whose session ended
   // reaches nobody; past messages stay visible even with no claim now
@@ -6193,6 +6194,19 @@ const ItemView = ({ id }) => {
       <span class="sep">·</span>
       <span class="text-secondary">referenced by ←</span>
       ${(b.referenced_by ?? []).length === 0 ? html`<span class="text-secondary">nothing yet</span>` : b.referenced_by.map(depLink)}
+    </div>`}
+    ${linkedGroups.length > 0 && html`
+    <div class="card mb-2 p-2">
+      <div class="fw-semibold small mb-1">linked from</div>
+      ${linkedGroups.map((g) => html`
+        <div key=${g.id} class="small mb-1">
+          <span class="text-secondary">${g.label ?? g.id}</span>
+          <span class="d-inline-flex flex-wrap align-items-center gap-1 ms-1">
+            ${g.refs.map((r) => html`<span key=${r.id} class="d-inline-flex align-items-center gap-1" title=${r.title}>
+              <a class="item id" onClick=${() => nav(`item/${r.id}`)}>${r.id}</a><${Badge} s=${r.status} />
+            </span>`)}
+          </span>
+        </div>`)}
     </div>`}
     ${pack.kindIs(it.meta.type, T.idea) && (() => {
       const ist = servedIdea(it) ?? ideaStateOf(it.meta.status, (b.referenced_by ?? []).map((r) => r.status));

@@ -44,6 +44,7 @@ import {
   taskFolderOf,
   typeSpec,
   type LocalizedText,
+  type Pack,
 } from "../../core/pack/index.js";
 import { parseDocFile } from "../../core/files/markdown.js";
 import {
@@ -91,6 +92,19 @@ type QueryField = (typeof QUERY_FIELDS)[number];
 /** `query` page size — one page is 50 rows. */
 export const QUERY_PAGE = 50;
 
+/** The reverse facet a `~<id>`/`#~<id>` query field names, when the name is one. */
+function queryReverseId(field: string): string | undefined {
+  if (field.startsWith("#~")) return field.slice(2);
+  if (field.startsWith("~")) return field.slice(1);
+  return undefined;
+}
+
+/** The ids one source group of a reverse facet points at. */
+function linkedIds(it: IndexedItem, reverseId: string, countOnly: boolean): string {
+  const refs = it.linked_from?.[reverseId]?.refs ?? [];
+  return countOnly ? String(refs.length) : refs.map((r) => r.id).join(" ");
+}
+
 /** One field's value for a tab-separated `fields` row. */
 const QUERY_FIELD_VALUE: Record<QueryField, (it: IndexedItem) => string> = {
   id: (it) => it.meta.id,
@@ -103,16 +117,32 @@ const QUERY_FIELD_VALUE: Record<QueryField, (it: IndexedItem) => string> = {
   updated: (it) => it.meta.updated ?? "",
 };
 
+function queryFieldValue(field: string, it: IndexedItem): string {
+  const reverseId = queryReverseId(field);
+  if (reverseId !== undefined) return linkedIds(it, reverseId, field.startsWith("#~"));
+  return QUERY_FIELD_VALUE[field as QueryField](it);
+}
+
 /** `fields` takes a list or a comma string; an unknown name is a usage error naming the set. */
-function queryFields(input: string[] | string | undefined): QueryField[] | ToolResult {
+function queryFields(input: string[] | string | undefined, packs: Pack[]): string[] | ToolResult {
   if (input === undefined) return [];
   const names = (Array.isArray(input) ? input : input.split(","))
     .map((s) => s.trim().toLowerCase())
     .filter(Boolean);
-  const bad = names.find((n) => !(QUERY_FIELDS as readonly string[]).includes(n));
+  const reverseIds = new Set(
+    packs.flatMap((p) => (p.relations ?? []).flatMap((r) => (r.reverse ? [r.reverse.id] : []))),
+  );
+  const bad = names.find((n) => {
+    if ((QUERY_FIELDS as readonly string[]).includes(n)) return false;
+    const reverseId = queryReverseId(n);
+    return reverseId === undefined || !reverseIds.has(reverseId);
+  });
   if (bad !== undefined)
-    return errText("USAGE", `query fields: '${bad}' — pick from ${QUERY_FIELDS.join(", ")}`);
-  return names as QueryField[];
+    return errText(
+      "USAGE",
+      `query fields: '${bad}' — pick from ${QUERY_FIELDS.join(", ")} or ~<reverse> / #~<reverse>`,
+    );
+  return names;
 }
 
 /** `label\tcount` rows, biggest first — count mode prints these, no items. */
@@ -622,6 +652,14 @@ export async function briefReply(
     count: b.found_by.length,
     lines: b.found_by.map((r) => `found by ${r.ref} ${r.status}`),
   });
+  // TE-0560 / OR1: declared reverse facets — one group per relation label
+  const linkedGroups = Object.values(b.linked_from ?? {});
+  const linkedCount = linkedGroups.reduce((n, g) => n + g.refs.length, 0);
+  const linkedLines = linkedGroups.flatMap((g) => [
+    `${g.label ?? g.id}:`,
+    ...g.refs.map((r) => `  ${r.id} ${r.status} "${r.title}"`),
+  ]);
+  blocks.push({ name: "linked_from", count: linkedCount, lines: linkedLines });
   // TE-0397 / K-f: the inherited review_questions a review must answer
   blocks.push({
     name: "review_questions",
@@ -1148,7 +1186,7 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
       try {
         const ops = opsFor(binding, ctx);
         if ("content" in ops) return ops;
-        const fields = queryFields(args.fields);
+        const fields = queryFields(args.fields, ops.index.loadedPacks());
         if (isToolResult(fields)) return fields;
         const items = ops.query({
           status: args.status as never,
@@ -1180,7 +1218,7 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
         const from = (page - 1) * QUERY_PAGE;
         const slice = items.slice(from, from + QUERY_PAGE);
         const lines = slice.map((it) =>
-          fields.length ? fields.map((f) => QUERY_FIELD_VALUE[f](it)).join("\t") : itemLine(it),
+          fields.length ? fields.map((f) => queryFieldValue(f, it)).join("\t") : itemLine(it),
         );
         // the page line makes a cut visible — a list longer than one page,
         // or any page past the first, always ends with it

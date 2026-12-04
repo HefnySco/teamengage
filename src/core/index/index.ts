@@ -74,6 +74,40 @@ const DELIVERY_EDGE = soleRelation(PACK, "delivery", (r) => r.derives === "featu
 // B6) — a live claim on a node naming a resource through one of these
 // fields consumes one capacity slot on the resource
 const ALLOC_FIELDS = relationFields(PACK, (r) => r.allocates !== undefined);
+
+/** A `resolve` edge with its stored object kept — the candidate walk
+ *  resolveEntries does, plus the raw entry a reverse facet preserves. */
+function resolveRelationEdges(
+  meta: ItemMeta,
+  relation: PackRelation,
+): { edge: unknown; key: string; path?: string }[] {
+  const v = (meta as unknown as Record<string, unknown>)[relation.field];
+  if (v === undefined || v === null) return [];
+  const rs = typeof relation.resolve === "object" ? relation.resolve : undefined;
+  const out: { edge: unknown; key: string; path?: string }[] = [];
+  for (const edge of Array.isArray(v) ? v : [v]) {
+    let raw: unknown = edge;
+    if (edge !== null && typeof edge === "object") {
+      raw = (edge as Record<string, unknown>)[rs?.member ?? "to"];
+    } else if (rs?.member !== undefined) {
+      continue;
+    }
+    if (typeof raw !== "string") continue;
+    let s = raw.trim();
+    let path: string | undefined;
+    const before = rs?.extract?.before;
+    if (before !== undefined) {
+      const i = s.indexOf(before);
+      if (i < 0) continue;
+      const rest = s.slice(i + before.length).trim();
+      if (rest) path = rest;
+      s = s.slice(0, i).trim();
+    }
+    if (s) out.push({ edge, key: s, ...(path !== undefined ? { path } : {}) });
+  }
+  return out;
+}
+
 // the unflagged status id on each kernel phase — how a state is named
 // without a status literal
 const DRAFT_S = phaseStatus(PACK, KERNEL_PHASES[0]);
@@ -510,6 +544,29 @@ export interface InheritedProjection {
   fields: Record<string, unknown>;
 }
 
+/** One node on the source side of a declared reverse facet (TE-0560 / OR1). */
+export interface LinkedFromRef {
+  id: string;
+  type: string;
+  status: Status;
+  title: string;
+  /** the source node's pack — `pack:type` `to` specs read it like packOf */
+  pack?: string;
+  /** the stored edge objects this source wrote to the target — bare refs carry none */
+  edges: unknown[];
+}
+
+/** One reverse facet on a target node — `id` is the `reverse.id` the pack declared. */
+export interface LinkedFromGroup {
+  id: string;
+  label?: string;
+  /** the relation whose edges feed this facet */
+  relation: string;
+  /** the pack declaring that relation */
+  pack: string;
+  refs: LinkedFromRef[];
+}
+
 export interface IndexedItem {
   meta: ItemMeta;
   /** the pack this node belongs to — a `pack:type` `to` spec checks it
@@ -564,6 +621,10 @@ export interface IndexedItem {
   idea_superseded?: boolean;
   /** derived: problem items whose origin edge names this item */
   found_here: { id: string; status: Status }[];
+  /** derived (TE-0560 / OR1): back-references a pack relation declares
+   *  through `reverse` — keyed by the reverse id, one group per facet.
+   *  `edges` keeps the stored edge objects so instance fields survive. */
+  linked_from?: Record<string, LinkedFromGroup>;
   /** derived (TE-0327 / K-b): per `resolve` relation id, each stored
    *  string's resolution — set only on items carrying candidates */
   resolved?: Record<string, ResolvedRef[]>;
@@ -1436,6 +1497,75 @@ export class Index {
             out.push({ key: e.key, nodes, ...(e.path !== undefined ? { path: e.path } : {}) });
           }
           (it.resolved ??= {})[rel.id] = out;
+        }
+      }
+    }
+    // declared reverse facets (TE-0560 / OR1): every relation carrying
+    // `reverse` writes its back-references onto the target node, grouped by
+    // the reverse id. The pass runs after `resolved` so key-resolved edges
+    // land too; a pack set declaring no `reverse` skips it entirely.
+    const hasLinkedFrom = packs.some((p) => (p.relations ?? []).some((r) => r.reverse !== undefined));
+    for (const it of this.items.values()) it.linked_from = hasLinkedFrom ? {} : undefined;
+    if (hasLinkedFrom) {
+      const link = (
+        target: IndexedItem,
+        facet: { id: string; label?: string; relation: string; pack: string },
+        source: IndexedItem,
+        sourcePack: Pack,
+        edge: unknown,
+      ): void => {
+        const groups = (target.linked_from ??= {});
+        let group = groups[facet.id];
+        if (!group) {
+          group = { ...facet, refs: [] };
+          groups[facet.id] = group;
+        }
+        let ref = group.refs.find((r) => r.id === source.meta.id);
+        if (!ref) {
+          ref = {
+            id: source.meta.id,
+            type: source.meta.type,
+            status: source.meta.status,
+            title: source.meta.title,
+            pack: source.pack ?? sourcePack.name,
+            edges: [],
+          };
+          group.refs.push(ref);
+        }
+        if (edge !== null && typeof edge === "object") ref.edges.push(edge);
+      };
+      for (const src of this.items.values()) {
+        const sp = this.packOf(src);
+        if (!sp) continue;
+        for (const rel of (sp.relations ?? []).filter((r) => r.reverse !== undefined)) {
+          const rev = rel.reverse!;
+          const facet = {
+            id: rev.id,
+            ...(rev.label !== undefined ? { label: rev.label } : {}),
+            relation: rel.id,
+            pack: sp.name,
+          };
+          if (rel.resolve !== undefined) {
+            const resolved = src.resolved?.[rel.id] ?? [];
+            const edges = resolveRelationEdges(src.meta, rel);
+            for (let i = 0; i < edges.length; i++) {
+              for (const nid of resolved[i]?.nodes ?? []) {
+                const target = this.items.get(nid);
+                if (target) link(target, facet, src, sp, edges[i].edge);
+              }
+            }
+            continue;
+          }
+          for (const edge of relationEdgeEntries(src.meta, rel)) {
+            let nid: string;
+            try {
+              nid = parseItemRef(edgeRef(edge)).id;
+            } catch {
+              continue;
+            }
+            const target = this.items.get(nid);
+            if (target) link(target, facet, src, sp, edge);
+          }
         }
       }
     }

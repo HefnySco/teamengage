@@ -2175,6 +2175,7 @@ export class WorkspaceOps {
       relates,
       found_by,
       found_here: it.found_here,
+      linked_from: it.linked_from,
       plan_problems: it.plan_problems,
       referenced_by,
       question: it.meta.question,
