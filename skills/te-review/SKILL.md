@@ -141,7 +141,9 @@ curl -s -X POST $B/review/GL-0019 -H "$H" \
 - rubber-stamp — a verdict without verification degrades the marker for
   everyone;
 - spend the review on lint, formatting or a full test re-run — the build
-  stage owns those; your time goes to the requirement trace.
+  stage owns those; your time goes to the requirement trace;
+- infer scope, priority or state from a folder name — folders are
+  labels; cite by id, move or make only when the human asks (MORE.md).
 
 Tell the human the outcome: _"GL-0019 reviewed ok"_ or _"GL-0019 sent
 back with issues — acceptance 2 unimplemented"_.

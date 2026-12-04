@@ -136,6 +136,20 @@ curl -s -X POST $B/repo_context -H "$H" -d '{"repo":"de_mavlink","section":"Buil
 
 Keep the card under 80 lines — `te validate` reports a bigger one.
 
+## Folders
+
+A folder (`f-…` id) is a filing label the human arranges — it carries
+no meaning for the work.
+
+- Never infer scope, priority or state from a folder name or its path.
+- Refer to a folder by its id, never by its path — a rename or move
+  keeps the id and changes the path.
+- `query` and `search` take `folder=<id>` (`sub=true` for the subtree),
+  `set=<set>` and `unfiled` to narrow by filing; `te folders list
+  <set>` prints the ids.
+- Make or move folders (`mkdir`, `rename`, `mv`, `rm` — or `te folders
+  …`) only when the human asks.
+
 ## Giving it back
 
 - `release` — can't finish (blocked, out of time): claim deleted, work

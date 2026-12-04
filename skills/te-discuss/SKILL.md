@@ -55,6 +55,11 @@ A Claude Code JSONL export converts to Markdown turns by itself. The
 reply gives the `DISC-NN` id; the transcript sits beside it linked under
 `## Artifacts`.
 
+The human names a folder → find its id and file the discussion in the
+same write: `"folder": "f-…"` in the capture body. `te folders list
+discussion_folders` prints the ids; `query` and `search` take
+`folder=<id>`, `set=<set>` and `unfiled` to narrow by filing.
+
 ## 2. Find and read discussions
 
 ```bash

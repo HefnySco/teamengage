@@ -108,7 +108,10 @@ Fields: `domains` (≥1, or inferred; a fix always gets `#bug`),
 `relates`/`found_by` (reference only, never ordering), `project`,
 `title` (imperative, keep the project's numbering style), `summary`
 (what+why with the facts an agent needs), `simple` (STE plain-English),
-`sections`. Mockups → `attach` the new draft. Write every field in STE.
+`sections`, `folder` — a folder id when the human names one (`te
+folders list <set>` prints the ids; `query`/`search` take `folder=`,
+`set=` and `unfiled` to narrow by filing; an epic files under
+`plan_folders`). Write every field in STE.
 
 ## 7. After proposing
 

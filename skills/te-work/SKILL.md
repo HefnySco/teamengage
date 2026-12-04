@@ -154,7 +154,9 @@ don't claim it again in the same session. Can't finish but not stuck →
 - start without a claim, or keep working after `ask` until it is
   answered;
 - create task files by hand — new work found along the way → `propose`
-  (te-plan) and mention it in `log`.
+  (te-plan) and mention it in `log`;
+- infer scope, priority or state from a folder name — folders are
+  labels; cite by id, move or make only when the human asks (MORE.md).
 
 A guard hook may enforce these rules — a refused edit comes back with
 the reason; follow it rather than working around it.

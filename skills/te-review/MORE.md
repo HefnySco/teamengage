@@ -110,6 +110,21 @@ fresh branch from the base, or `git restore --source=<sha> -- <path>` to
 put single files back. History repair is the human's call — name the
 commits and let them decide.
 
+## Folders
+
+A folder (`f-…` id) is a filing label the human arranges — it carries
+no meaning for the work.
+
+- Never infer scope, priority or state from a folder name or its path —
+  and never treat a filing choice as evidence for or against the work.
+- Refer to a folder by its id, never by its path — a rename or move
+  keeps the id and changes the path.
+- `query` and `search` take `folder=<id>` (`sub=true` for the subtree),
+  `set=<set>` and `unfiled` to narrow by filing; `te folders list
+  <set>` prints the ids.
+- Make or move folders (`mkdir`, `rename`, `mv`, `rm` — or `te folders
+  …`) only when the human asks.
+
 ## Session details
 
 Name the session `<you>-review` — the human sees who reviewed. A session
