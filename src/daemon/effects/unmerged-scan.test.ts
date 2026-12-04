@@ -181,4 +181,37 @@ describe("unmerged done-branch scan cache (TE-0548)", () => {
     expect(scanGitCalls()).toBeGreaterThan(0);
     expect(r3.map((r) => r.branch)).not.toContain("te/WS-0002-dev");
   });
+
+  it("a commit on a te branch under the default throttle shows after the interval", async () => {
+    git(["checkout", "-b", "te/WS-0003-dev"]);
+    writeFileSync(join(repo, "d.ts"), "export const d = 1;\n");
+    git(["add", "-A"]);
+    git(["commit", "-m", "work3"]);
+    git(["checkout", "main"]);
+    git(["merge", "--no-ff", "-m", "merge te3", "te/WS-0003-dev"]);
+
+    let now = Date.now();
+    const clock = { now: () => now };
+
+    // merged into main — no row; the default 60 s throttle applies
+    const r1 = await unmergedItemBranches(specs(), clock);
+    expect(r1.map((r) => r.branch)).not.toContain("te/WS-0003-dev");
+
+    // a commit on the merged branch (no checkout) makes its tip unmerged
+    const head = git(["rev-parse", "te/WS-0003-dev"]).trim();
+    const tree = git(["rev-parse", "te/WS-0003-dev^{tree}"]).trim();
+    const sha = git(["commit-tree", tree, "-p", head, "-m", "more"]).trim();
+    git(["update-ref", "refs/heads/te/WS-0003-dev", sha]);
+
+    // inside the interval the key change is throttled: stale rows, no git
+    resetGitCount();
+    const stale = await unmergedItemBranches(specs(), clock);
+    expect(scanGitCalls()).toBe(0);
+    expect(stale.map((r) => r.branch)).not.toContain("te/WS-0003-dev");
+
+    now += 61_000;
+    const fresh = await unmergedItemBranches(specs(), clock);
+    expect(fresh.map((r) => r.branch)).toContain("te/WS-0003-dev");
+    expect(scanGitCalls()).toBeGreaterThan(0);
+  });
 });
