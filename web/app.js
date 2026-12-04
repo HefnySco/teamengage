@@ -766,6 +766,7 @@ const inboxBus = (() => {
   let data = null;
   let err = null;
   let inflight = null;
+  let pending = false;
   let timer = 0;
   let first = 0;
   let lastFocusFetch = 0;
@@ -792,7 +793,13 @@ const inboxBus = (() => {
         )
         .finally(() => {
           inflight = null;
+          if (pending) {
+            pending = false;
+            load();
+          }
         });
+    } else {
+      pending = true; // a burst during a fetch: the reply may predate it — refetch on settle
     }
     return inflight;
   };

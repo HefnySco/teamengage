@@ -149,6 +149,43 @@ describe("TE-0551: inboxBus behaviour — one fetch per event burst", () => {
     }
   });
 
+  it("an event burst during an in-flight fetch still refreshes once it settles", async () => {
+    vi.useFakeTimers();
+    try {
+      const urls: string[] = [];
+      let resolveFetch: ((d: unknown) => void) | null = null;
+      const { bus, fire } = makeInboxBus((url) => {
+        urls.push(url);
+        return new Promise((res) => {
+          resolveFetch = res;
+        });
+      });
+      const off = bus.subscribe(() => {});
+      await vi.advanceTimersByTimeAsync(1);
+      await flush();
+      expect(urls).toEqual(["/api/inbox"]);
+      resolveFetch!({});
+      await flush(); // fetch 1 settled
+
+      fire(); // burst starts while fetch 2 is still in flight
+      await vi.advanceTimersByTimeAsync(400);
+      await flush();
+      expect(urls).toHaveLength(2);
+
+      fire(); // this event's debounce fires while fetch 2 is in flight —
+      await vi.advanceTimersByTimeAsync(400); // load() must not lose it
+      await flush();
+      expect(urls).toHaveLength(2); // no new fetch until the in-flight one settles
+      resolveFetch!({});
+      await flush();
+      expect(urls).toHaveLength(3); // the pending refetch ran after settle
+      expect(urls[2]).toBe("/api/inbox");
+      off();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("a steady event stream still refreshes within the max wait", async () => {
     vi.useFakeTimers();
     try {
