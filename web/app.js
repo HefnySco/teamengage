@@ -3280,6 +3280,9 @@ const FindingsFeed = ({ counts, query, byId, onOpen, idCell, effSort, onCount })
   ]
     .filter(Boolean)
     .join("&");
+  // the inbox refreshes on every event burst; the rows must follow the
+  // counts — a new counts object each load, so compare by value
+  const countsKey = JSON.stringify(counts ?? null);
   useEffect(() => {
     const n = ++seq.current;
     setLoading(true);
@@ -3298,7 +3301,7 @@ const FindingsFeed = ({ counts, query, byId, onOpen, idCell, effSort, onCount })
         setLoading(false);
       },
     );
-  }, [params]);
+  }, [params, countsKey]);
   // report the displayed row count so the page's "shown of total" stays honest
   useEffect(() => onCount?.(rows?.length ?? 0), [rows]);
   const more = () => {
@@ -8512,18 +8515,13 @@ const routes = { inbox: Inbox, board: Board, team: Team, discussions: Discussion
 // the capture form the generic list does not own.
 export const PackView = ({ id, onOpen }) => {
   const { data, err, reload } = useApi(`/api/view/${encodeURIComponent(id)}`, [id]);
-  const { data: ws } = useApi("/api/workspace", [id]);
-  const searchCtx = useMemo(
-    () => ({ maxAttempts: ws?.max_attempts, staleMs: parseDurMs(ws?.stale_after) ?? STALE_MS }),
-    [ws?.max_attempts, ws?.stale_after],
-  );
   if (err) return html`<div class="alert alert-danger small m-2">${err.message}</div>`;
   if (!data) return html`<p class="text-secondary p-2">loading…</p>`;
   const kind = data.view?.kind;
-  if (kind === "tree") return html`<${TreeView} data=${data} onOpen=${onOpen} reload=${reload} searchCtx=${searchCtx} />`;
+  if (kind === "tree") return html`<${TreeView} data=${data} onOpen=${onOpen} reload=${reload} />`;
   if (kind === "list" || kind === "scorecard")
-    return html`<${ListView} data=${data} spec=${pack.viewSpec(id)} onOpen=${onOpen} reload=${reload} searchCtx=${searchCtx} />`;
-  if (kind === "board") return html`<${BoardView} data=${data} onOpen=${onOpen} reload=${reload} searchCtx=${searchCtx} />`;
+    return html`<${ListView} data=${data} spec=${pack.viewSpec(id)} onOpen=${onOpen} reload=${reload} />`;
+  if (kind === "board") return html`<${BoardView} data=${data} onOpen=${onOpen} reload=${reload} />`;
   return html`<p class="text-secondary p-2">${t("viewNotRendered")}</p>`;
 };
 const App = () => {

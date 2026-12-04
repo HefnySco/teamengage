@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
@@ -73,5 +73,105 @@ describe("TE-0551: badge and findings feed use the small routes", () => {
     // counts drive the filter options — no full list is fetched up front
     expect(feed).toContain("counts?.by_kind");
     expect(feed).toContain("counts?.by_severity");
+  });
+});
+
+// Behaviour check: run the real inboxBus source with stubbed api/onEvent/DOM
+// and count the fetches an event burst causes — the debounce timer is driven
+// by vitest fake timers, so a broken timer fails the count, not a string match.
+const busStart = app.indexOf("const INBOX_EVENT_MS");
+const busEnd = app.indexOf("\n})();", app.indexOf("const inboxBus"));
+const busSource = app.slice(busStart, busEnd + "\n})();".length);
+
+type InboxBus = {
+  subscribe: (fn: () => void) => () => void;
+  reload: () => Promise<unknown>;
+};
+
+const makeInboxBus = (apiImpl: (url: string) => Promise<unknown>) => {
+  const handlers: Array<() => void> = [];
+  const factory = new Function(
+    "api",
+    "onEvent",
+    "addEventListener",
+    "document",
+    `${busSource}\nreturn inboxBus;`,
+  ) as unknown as (
+    api: (url: string) => Promise<unknown>,
+    onEvent: (fn: () => void) => () => void,
+    addEventListener: () => void,
+    doc: { hidden: boolean; addEventListener: () => void },
+  ) => InboxBus;
+  const bus = factory(
+    apiImpl,
+    (fn) => {
+      handlers.push(fn);
+      return () => {};
+    },
+    () => {},
+    { hidden: false, addEventListener: () => {} },
+  );
+  return { bus, fire: () => handlers.forEach((fn) => fn()) };
+};
+
+const flush = async () => {
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+};
+
+describe("TE-0551: inboxBus behaviour — one fetch per event burst", () => {
+  it("ten events cost exactly one /api/inbox fetch, and none without a subscriber", async () => {
+    vi.useFakeTimers();
+    try {
+      const urls: string[] = [];
+      const { bus, fire } = makeInboxBus((url) => {
+        urls.push(url);
+        return Promise.resolve({ finding_counts: { total: 0 } });
+      });
+      const off = bus.subscribe(() => {});
+      await vi.advanceTimersByTimeAsync(1);
+      await flush();
+      expect(urls).toEqual(["/api/inbox"]); // the page opening fetches once
+
+      for (let i = 0; i < 10; i++) fire();
+      expect(urls).toHaveLength(1); // debounced — nothing fetched yet
+      await vi.advanceTimersByTimeAsync(400); // past the 300 ms trailing edge
+      await flush();
+      expect(urls).toHaveLength(2);
+      expect(urls[1]).toBe("/api/inbox");
+
+      off();
+      for (let i = 0; i < 10; i++) fire();
+      await vi.advanceTimersByTimeAsync(400);
+      await flush();
+      expect(urls).toHaveLength(2); // no subscriber — the burst costs nothing
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a steady event stream still refreshes within the max wait", async () => {
+    vi.useFakeTimers();
+    try {
+      const urls: string[] = [];
+      const { bus, fire } = makeInboxBus((url) => {
+        urls.push(url);
+        return Promise.resolve({});
+      });
+      const off = bus.subscribe(() => {});
+      await vi.advanceTimersByTimeAsync(1);
+      await flush();
+      expect(urls).toHaveLength(1);
+      // an event every 200 ms — under the 300 ms debounce alone no fetch
+      // would ever fire; the 1000 ms cap must force one
+      for (let i = 0; i < 8; i++) {
+        fire();
+        await vi.advanceTimersByTimeAsync(200);
+      }
+      await flush();
+      expect(urls.length).toBeGreaterThan(1);
+      off();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
