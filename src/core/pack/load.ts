@@ -642,6 +642,25 @@ export function validatePack(raw: unknown, path: string): Pack {
         }
       }
     }
+    // TE-0539 / SV3: `inherits_down` names the tree relation the same way
+    // `exempts` does — a bare id resolves in this pack, the `pack:<id>`
+    // form at registry validation
+    if (r.inherits_down !== undefined) {
+      const q = parseToType(r.inherits_down);
+      if (q.pack !== undefined) {
+        if (q.pack === "" || q.type === "" || q.type.includes(":")) {
+          fail(
+            path,
+            `relation '${r.id}' inherits_down malformed relation '${r.inherits_down}' — expected 'id' or 'pack:id'`,
+          );
+        }
+      } else {
+        const target = (pack.relations ?? []).find((x) => x.id === q.type);
+        if (!target) {
+          fail(path, `relation '${r.id}' inherits_down '${r.inherits_down}' — no such relation`);
+        }
+      }
+    }
     // TE-0292 / C5: edge data — a pin names the pack field copied off the
     // target at edge write; instance_of binds the edge to one pinned field
     for (const [iname, ispec] of Object.entries(r.instance_fields ?? {})) {
@@ -1419,6 +1438,25 @@ export function validateRegistry(
           if (rel.inherits === undefined) {
             throw new PackError(
               `pack ${p.name}: relation '${r.id}' writes from '${r.writes.from_inherits}' which declares no inherits`,
+            );
+          }
+        }
+      }
+      // TE-0539 / SV3: `inherits_down` in the `pack:<id>` form resolves
+      // the same way — the pack must resolve and the relation must exist
+      // there; a bare `<id>` was checked locally
+      if (r.inherits_down !== undefined) {
+        const q = parseToType(r.inherits_down);
+        if (q.pack !== undefined) {
+          const target = resolving.get(q.pack);
+          if (!target) {
+            throw new PackError(
+              `pack ${p.name}: relation '${r.id}' inherits_down unknown pack '${q.pack}'`,
+            );
+          }
+          if (!(target.relations ?? []).some((x) => x.id === q.type)) {
+            throw new PackError(
+              `pack ${p.name}: relation '${r.id}' inherits_down '${r.inherits_down}' — no such relation`,
             );
           }
         }

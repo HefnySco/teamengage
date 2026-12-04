@@ -480,6 +480,25 @@ export interface ResolvedRef {
 }
 
 /**
+ * The origin stamp on an effective edge value (TE-0539 / SV3): `own` —
+ * the node's stored refs; `inherited` — `from` names the ancestor id
+ * that supplied the value: the nearest ancestor carrying the field, or
+ * the nearest tree ancestor when only ancestor ids fill the set.
+ */
+export type EdgeValueOrigin = { kind: "own" } | { kind: "inherited"; from: string };
+
+/**
+ * A relation's effective refs plus their origin (TE-0539 / SV3): `refs`
+ * are the stored strings verbatim on `own`, or the inherited set — every
+ * tree ancestor the relation's `to` admits plus the nearest ancestor's
+ * stored refs.
+ */
+export interface EffectiveEdgeValue {
+  refs: string[];
+  origin: EdgeValueOrigin;
+}
+
+/**
  * One projected field set (TE-0396 / K-f): `pack`/`relation` name the
  * `inherits` relation in the source node's pack, `source` the node the
  * values came from, `fields` the `{field: value}` map copied off it.
@@ -548,6 +567,11 @@ export interface IndexedItem {
   /** derived (TE-0327 / K-b): per `resolve` relation id, each stored
    *  string's resolution — set only on items carrying candidates */
   resolved?: Record<string, ResolvedRef[]>;
+  /** derived (TE-0539 / SV3): per `inherits_down` relation id, the
+   *  effective refs and their origin — own stored strings, or the
+   *  inherited set (admitted tree ancestors plus the nearest ancestor's
+   *  stored refs) marked inherited from the supplying ancestor */
+  effective_values?: Record<string, EffectiveEdgeValue>;
   /** derived (TE-0396 / K-f): the field projections landing on this node
    *  through in-scope `inherits` edges — one entry per (relation,
    *  source) pair, `fields` holding the named values copied off the
@@ -1332,6 +1356,44 @@ export class Index {
     // stored string is never rewritten. The whole pass is skipped when no
     // loaded pack uses the feature — today's packs declare neither side.
     const packs = this.packs === undefined ? [PACK] : [...this.packs.values()];
+    // inherited edge values (TE-0539 / SV3): a relation declaring
+    // `inherits_down` gives a node with no own refs the inherited set —
+    // every tree ancestor the relation's `to` admits, plus the nearest
+    // ancestor's stored refs. Runs before the resolve pass: an
+    // `inherits_down` + `resolve` relation resolves its effective refs
+    // like stored strings in the inherits-projection pass below.
+    for (const it of this.items.values()) it.effective_values = undefined;
+    const downOf = (p: Pack) => (p.relations ?? []).filter((r) => r.inherits_down !== undefined);
+    if (packs.some((p) => downOf(p).length)) {
+      for (const it of this.items.values()) {
+        const p = this.packOf(it);
+        if (!p) continue;
+        for (const rel of downOf(p)) {
+          const own = relationRefs(it.meta, rel);
+          if (own.length) {
+            (it.effective_values ??= {})[rel.id] = { refs: own, origin: { kind: "own" } };
+            continue;
+          }
+          const trel = this.inheritsDownRelation(p, rel.inherits_down!);
+          if (!trel) continue;
+          const chain = this.treeAncestors(it.meta.id, trel);
+          if (!chain.length) continue;
+          const valueFrom = chain.find((a) => relationRefs(a.meta, rel).length > 0);
+          const valueRefs = valueFrom ? relationRefs(valueFrom.meta, rel) : [];
+          const idRefs = chain
+            .filter((a) =>
+              targetAllowed(rel, p.name, { pack: a.pack ?? this.pack, type: a.meta.type }),
+            )
+            .map((a) => a.meta.id);
+          const refs = [...new Set([...idRefs, ...valueRefs])];
+          if (!refs.length) continue;
+          (it.effective_values ??= {})[rel.id] = {
+            refs,
+            origin: { kind: "inherited", from: valueFrom?.meta.id ?? chain[0]!.meta.id },
+          };
+        }
+      }
+    }
     const usesResolve = packs.some((p) => (p.relations ?? []).some((r) => r.resolve !== undefined));
     const usesKeys = packs.some((p) => p.types.some((t) => t.keys !== undefined));
     if (usesResolve && usesKeys) {
@@ -1443,12 +1505,59 @@ export class Index {
             marks.set(nid, list);
           }
         }
+        // TE-0539 / SV3: an `inherits_down` relation's effective value
+        // resolves like stored strings in the pass below — a node with
+        // no own scope strings still lands in its ancestors' applies_to
+        // scope. The key map rebuilds only when a resolve relation
+        // inherits down.
+        let effKeyMap: Map<string, Set<string>> | undefined;
+        if (
+          usesKeys &&
+          packs.some((p) =>
+            (p.relations ?? []).some((r) => r.resolve !== undefined && r.inherits_down !== undefined),
+          )
+        ) {
+          effKeyMap = new Map();
+          for (const n of this.items.values()) {
+            const np = this.packOf(n);
+            if (!np) continue;
+            for (const key of keyValues(np, n.meta)) {
+              const l = key.toLowerCase();
+              let ids = effKeyMap.get(l);
+              if (!ids) effKeyMap.set(l, (ids = new Set()));
+              ids.add(n.meta.id);
+            }
+          }
+        }
         for (const it of this.items.values()) {
           const p = this.packOf(it);
           if (!p) continue;
           const seen = new Set<string>();
           for (const rel of (p.relations ?? []).filter((r) => r.resolve !== undefined)) {
-            for (const r of it.resolved?.[rel.id] ?? []) {
+            const entries = [...(it.resolved?.[rel.id] ?? [])];
+            // TE-0539 / SV3: the effective value of an inherits_down
+            // relation resolves like stored strings — inherited refs
+            // carry no path part, so they scope the whole target
+            const eff =
+              rel.inherits_down === undefined ? undefined : it.effective_values?.[rel.id];
+            if (eff?.origin.kind === "inherited" && effKeyMap) {
+              for (const ref of eff.refs) {
+                const nodes = [...(effKeyMap.get(ref.toLowerCase()) ?? [])]
+                  .filter((nid) => {
+                    const node = this.items.get(nid);
+                    return (
+                      node !== undefined &&
+                      targetAllowed(rel, p.name, {
+                        pack: node.pack ?? this.pack,
+                        type: node.meta.type,
+                      })
+                    );
+                  })
+                  .sort(compareIds);
+                entries.push({ key: ref, nodes });
+              }
+            }
+            for (const r of entries) {
               for (const nid of r.nodes) {
                 for (const cand of byTarget.get(nid) ?? []) {
                   // a narrowed edge misses only when the resolved string
@@ -1559,6 +1668,52 @@ export class Index {
     if (this.packs === undefined) return PACK;
     const name = it.pack ?? this.pack;
     return name === undefined ? PACK : this.packs.get(name);
+  }
+
+  /**
+   * The relation an `inherits_down` spec names (TE-0539 / SV3): a bare id
+   * resolves in the relation's own pack, `pack:<id>` in the named one —
+   * the same vocabulary `exempts` uses. Undefined when it resolves
+   * nowhere; the pack loader refuses that at load.
+   */
+  private inheritsDownRelation(from: Pack, spec: string): PackRelation | undefined {
+    const q = parseToType(spec);
+    const packs = this.packs === undefined ? [PACK] : [...this.packs.values()];
+    const target = q.pack === undefined ? from : packs.find((x) => x.name === q.pack);
+    return (target?.relations ?? []).find((x) => x.id === q.type);
+  }
+
+  /**
+   * The tree ancestors of `id` through `trel`'s field — nearest first,
+   * local nodes only, cycle-safe (TE-0539 / SV3). Each step reads the
+   * node's own refs on the tree relation's field and follows the local
+   * ones; a foreign-workspace or unparseable ref ends that branch.
+   */
+  private treeAncestors(id: string, trel: PackRelation): IndexedItem[] {
+    const out: IndexedItem[] = [];
+    const seen = new Set([id]);
+    const stack = [id];
+    for (let cur = stack.pop(); cur !== undefined; cur = stack.pop()) {
+      const node = this.items.get(cur);
+      if (!node) continue;
+      for (const ref of relationRefs(node.meta, trel)) {
+        let pid: string;
+        try {
+          const p = parseItemRef(ref);
+          if (p.workspace) continue;
+          pid = p.id;
+        } catch {
+          continue; // bad ref → validator finding, not an ancestor
+        }
+        if (seen.has(pid)) continue;
+        seen.add(pid);
+        const anc = this.items.get(pid);
+        if (!anc) continue; // missing target → validator finding
+        out.push(anc);
+        stack.push(pid);
+      }
+    }
+    return out;
   }
 
   /**

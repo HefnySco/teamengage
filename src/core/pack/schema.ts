@@ -937,6 +937,14 @@ const RelationSpec = z.object({
    *  source node; the stored edge object keeps the reason a consumer
    *  shows next to "waived". */
   exempts: z.string().min(1).optional(),
+  /** TE-0539 / SV3: inherited edge values down a tree — `<id>` names a
+   *  relation of this pack (`pack:<id>` one in another) whose field walks
+   *  the tree child→parent. A node with no own refs on this relation's
+   *  field takes the inherited set: every ancestor the relation's `to`
+   *  admits, plus the nearest ancestor's stored refs. The index stores
+   *  the effective refs with their origin — own, or inherited from the
+   *  ancestor id that supplied the value. */
+  inherits_down: z.string().min(1).optional(),
   /** TE-0397 / K-f: the kernel writes this relation's edge objects at the
    *  phase entry — a claim landing the node on the `at` phase emits its
    *  write_claim effect, and that entry writes one edge object per node
