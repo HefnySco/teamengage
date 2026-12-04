@@ -560,6 +560,9 @@ export function validatePack(raw: unknown, path: string): Pack {
     if (r.ordered && f.kind !== "array") {
       fail(path, `relation '${r.id}' is ordered but field '${r.field}' is not a ref list`);
     }
+    if (r.rollup && r.child === undefined) {
+      fail(path, `relation '${r.id}' declares rollup but is not a tree (child) relation`);
+    }
     for (const ty of r.to ?? []) {
       // TE-0298 / C11: `pack:type` resolves at registry validation against
       // the workspace's loaded packs — the local pass checks only the

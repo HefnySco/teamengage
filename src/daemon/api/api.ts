@@ -453,6 +453,9 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
               plan_problems: i.plan_problems,
             }
           : {}),
+        // TE-0540 / SV4: the weighted share of done leaves — pack-aware,
+        // so containers of any pack carry it (not only kernel container types)
+        ...(i.rollup_progress !== undefined ? { rollup_progress: i.rollup_progress } : {}),
         ...(isSourceType(i.meta.type)
           ? {
               idea_state: i.idea_state,

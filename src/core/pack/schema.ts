@@ -956,6 +956,12 @@ const RelationSpec = z.object({
       from_inherits: z.string().min(1),
     })
     .optional(),
+  /** TE-0540 / SV4: weighted roll-up on a tree (child) relation —
+   *  `weight` names the field carrying each child's contribution
+   *  weight: the stored edge object's own value first, then the child
+   *  node's field of that name, default 1. The index derives a
+   *  container's progress as the weighted share of done leaves. */
+  rollup: z.object({ weight: z.string().min(1) }).optional(),
 });
 
 /**

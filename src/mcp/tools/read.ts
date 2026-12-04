@@ -486,6 +486,19 @@ export async function briefReply(
       `plan: ${it.plan_state} ${it.plan_progress?.done ?? 0}/${it.plan_progress?.total ?? 0} — epics are plans; work their children, not this item`,
     ]);
   }
+  // TE-0540 / SV4: the weighted share of done leaves — shown when it
+  // differs from the plain leaf count, or when the container's pack is
+  // not the kernel's (plan_progress never derives for those)
+  if (
+    it.rollup_progress &&
+    (it.plan_progress === undefined ||
+      it.rollup_progress.done !== it.plan_progress.done ||
+      it.rollup_progress.total !== it.plan_progress.total)
+  ) {
+    push("progress", [
+      `progress: ${it.rollup_progress.done}/${it.rollup_progress.total} — weighted share of done leaves`,
+    ]);
+  }
   // TE-0316: an epic's children by id, status and title — not their text
   if (isContainerType(it.meta.type) && it.children.length) {
     const clines = ["children:"];

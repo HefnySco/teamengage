@@ -527,6 +527,12 @@ export interface IndexedItem {
   rollup_state?: string;
   /** containers only: finished/total over all non-container descendants */
   plan_progress?: { done: number; total: number };
+  /** containers only (TE-0540 / SV4): weighted share of done leaves —
+   *  `{done, total}` are weight sums, each leaf weighing the product of
+   *  the `rollup.weight` fields on the child edges from the container
+   *  down to it (default 1); equals plan_progress's counts when no tree
+   *  relation declares a weight */
+  rollup_progress?: { done: number; total: number };
   /** source types only: derived state from the items naming it through the referrer edge */
   idea_state?: IdeaState;
   /** source types only: done/total over those items (closed ones not counted) */
@@ -1212,6 +1218,7 @@ export class Index {
       it.plan_state = this.planState(it.meta.id);
       it.plan_progress = this.planProgress(it.meta.id);
       it.rollup_state = this.rollupState(it.meta.id);
+      it.rollup_progress = this.rollupProgress(it.meta.id);
     }
     // found_here: reverse of the problem-origin edge, problem items only
     for (const it of this.items.values()) it.found_here = [];
@@ -1621,6 +1628,87 @@ export class Index {
       if (PACK.terminal.has(c.meta.status)) done += 1;
     }
     return { done, total };
+  }
+
+  /**
+   * Weighted roll-up progress (TE-0540 / SV4): `{done, total}` weight
+   * sums over the container's non-container descendants — each leaf
+   * weighs the product of the `rollup.weight` fields on the child edges
+   * from the container down to it. A tree relation reads the weight off
+   * the stored edge object first, then the child node's field of that
+   * name, default 1; with no declared weight every leaf weighs 1 and the
+   * result is the plain leaf count plan_progress reports. The container
+   * test reads the node's own pack — a strategy cycle is a container
+   * though the kernel pack never heard of the type. Undefined for
+   * non-containers.
+   */
+  rollupProgress(id: string): { done: number; total: number } | undefined {
+    const it = this.items.get(id);
+    if (!it || !this.containerNode(it)) return undefined;
+    let done = 0;
+    let total = 0;
+    const visited = new Set([id]);
+    const stack: { id: string; weight: number }[] = [];
+    const pushChildren = (nodeId: string, weight: number): void => {
+      for (const cid of this.items.get(nodeId)?.children ?? []) {
+        if (visited.has(cid)) continue; // child-edge cycle — don't loop
+        visited.add(cid);
+        stack.push({ id: cid, weight: weight * this.childEdgeWeight(nodeId, cid) });
+      }
+    };
+    pushChildren(id, 1);
+    for (let top = stack.pop(); top !== undefined; top = stack.pop()) {
+      const c = this.items.get(top.id);
+      if (!c) continue;
+      if (this.containerNode(c)) {
+        pushChildren(c.meta.id, top.weight);
+        continue;
+      }
+      total += top.weight;
+      const tp = this.packOf(c) ?? PACK;
+      if (tp.terminal.has(c.meta.status)) done += top.weight;
+    }
+    return { done, total };
+  }
+
+  /** The container flag the node's own pack declares — pack-aware where the module `isContainer` knows only the kernel pack's types. */
+  private containerNode(it: IndexedItem | undefined): boolean {
+    if (!it) return false;
+    const p = this.packOf(it);
+    return p !== undefined && typeSpec(p, it.meta.type)?.container === true;
+  }
+
+  /**
+   * One child edge's roll-up weight (TE-0540 / SV4): the first child
+   * relation of the child's pack whose field names the parent and that
+   * declares `rollup.weight` sets it — the stored edge object's own
+   * value first, then the child node's field of that name, default 1.
+   */
+  private childEdgeWeight(parentId: string, childId: string): number {
+    const child = this.items.get(childId);
+    if (!child) return 1;
+    const pack = this.packOf(child) ?? PACK;
+    for (const rel of pack.relations ?? []) {
+      if (rel.child === undefined || rel.rollup?.weight === undefined) continue;
+      const weightField = rel.rollup.weight;
+      for (const entry of relationEdgeEntries(child.meta, rel)) {
+        let hit = false;
+        try {
+          const p = parseItemRef(edgeRef(entry));
+          hit = !p.workspace && p.id === parentId;
+        } catch {
+          hit = false;
+        }
+        if (!hit) continue;
+        if (entry !== null && typeof entry === "object") {
+          const w = (entry as Record<string, unknown>)[weightField];
+          if (typeof w === "number" && Number.isFinite(w)) return w;
+        }
+        const w = (child.meta as unknown as Record<string, unknown>)[weightField];
+        return typeof w === "number" && Number.isFinite(w) ? w : 1;
+      }
+    }
+    return 1;
   }
 
   /** All non-container descendants of an item — the parts a container (or delivery) counts. */

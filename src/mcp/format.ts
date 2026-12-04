@@ -39,6 +39,7 @@ export function itemLine(it: {
   blocked?: boolean;
   plan_state?: string;
   plan_progress?: { done: number; total: number };
+  rollup_progress?: { done: number; total: number };
   idea_state?: string;
 }): string {
   const flags: string[] = [];
@@ -51,6 +52,15 @@ export function itemLine(it: {
     flags.push(
       `plan:${it.plan_state} ${it.plan_progress?.done ?? 0}/${it.plan_progress?.total ?? 0}`,
     );
+  }
+  // TE-0540 / SV4: the weighted share shows only when it differs from the
+  // plain leaf count — an unweighted container already reads plan_progress
+  if (
+    it.rollup_progress &&
+    (it.rollup_progress.done !== it.plan_progress?.done ||
+      it.rollup_progress.total !== it.plan_progress?.total)
+  ) {
+    flags.push(`progress:${it.rollup_progress.done}/${it.rollup_progress.total}`);
   }
   if (it.idea_state) flags.push(`idea_state:${it.idea_state}`);
   const suffix = flags.length ? `  ${flags.join(" ")}` : "";
