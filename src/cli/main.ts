@@ -232,9 +232,9 @@ const USAGE_ALL = `te — every command
              save a chat as a discussion (JSONL → Markdown; secret-scanned)
   mcp        stdio MCP shim (auto-starts the daemon)
              mcp --print-config <profile>   print the IDE mcpServers block for a profile
-  agents-md [--global|--check] [--ws <name>]
-             print the short agent protocol snippet; --global = the IDE
-             global-rules pointer, --check = report stale protocol copies
+  agents-md [--global [--install]|--check] [--ws <name>]
+             print the short agent protocol snippet; --global prints the IDE
+             global-rules pointer, --global --install writes it, --check reports stale copies
   template   print the standard task-file template
   domains [suggest [--apply] | untagged]   list domains / keyword suggestions / untagged items
   domain add|rename|rm …           manage the domain list (rename onto an existing one merges)

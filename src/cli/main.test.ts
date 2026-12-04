@@ -82,6 +82,12 @@ describe("te help", () => {
     }
   });
 
+  it("the agents-md row names the global install flag (TE-0572)", () => {
+    const row = USAGE_ALL.split("\n").find((l) => /^\s+agents-md\s/.test(l));
+    expect(row, "USAGE_ALL has no agents-md row").toBeDefined();
+    expect(row).toContain("--global [--install]");
+  });
+
   it("te import with no folder prints a usage line that names --ws <name> (TE-0572)", () => {
     const importSrc = readFileSync(join(here, "commands", "import.ts"), "utf8");
     const usage = /usage: te import[^"\n]*/.exec(importSrc);
