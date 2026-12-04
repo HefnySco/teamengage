@@ -25,6 +25,7 @@ let home: string;
 let root: string;
 let daemon: DaemonHandle;
 let watcher: PlansWatcher;
+let ctx: DaemonCtx;
 
 const doc = (fm: Record<string, unknown>, body = "") => `---\n${YAML.stringify(fm)}---\n${body}`;
 
@@ -81,7 +82,7 @@ beforeAll(async () => {
   const store = new PlansStore(ws, "test");
   await store.init();
   watcher = new PlansWatcher(store, { debounceMs: 50 });
-  const ctx: DaemonCtx = {
+  ctx = {
     home,
     machine: "test",
     workspaces: new Map([["ws", { ws, store, watcher }]]),
@@ -129,6 +130,24 @@ describe("te machines", () => {
     expect(text).toContain("rpi5 --deploy--> droneengage (~/de_code)");
     expect(text).toContain("env work (wifi: MHEFNY4G)");
     expect(text).toContain("lap --ssh--> rpi5");
+  });
+
+  it("--ws picks the workspace when two are registered (TE-0532)", async () => {
+    // a second registration makes the daemon refuse the bare workspace call;
+    // the flag must reach /api/workspace and the /api/ops routes
+    const second = ctx.workspaces.get("ws")!;
+    ctx.workspaces.set("ws2", second);
+    try {
+      await expect(capture(() => machinesCmd(["list"], home))).rejects.toThrow("no workspace registered");
+      await expect(capture(() => envCmd([], home))).rejects.toThrow("no workspace registered");
+      const { code, text } = await capture(() => machinesCmd(["list", "--ws", "ws"], home));
+      expect(code).toBe(0);
+      expect(text).toContain("lap  dev");
+      const env = await capture(() => envCmd(["--ws", "ws"], home));
+      expect(env.code).toBe(0);
+    } finally {
+      ctx.workspaces.delete("ws2");
+    }
   });
 });
 

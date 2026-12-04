@@ -27,13 +27,39 @@ import { loadPack, resolveWorkspacePackPath } from "../../core/pack/index.js";
  *   te env                         the active env and how it was picked
  *   te env use <id>                pin an env in the runner's .machine.local
  *
+ * `--ws <name>` picks the workspace on a multi-workspace machine — the
+ * daemon's workspace routes need it; without it they answer "no workspace
+ * registered" when more than one is registered.
+ *
  * Env select order: the manual `env:` in the runner machine's
  * .machine.local wins; else the env whose `network:` list holds the
  * current wifi name; else none.
  */
 
-async function root(home?: string): Promise<string> {
-  const wsc = (await daemonApi("GET", "/api/workspace", undefined, home)) as { root: string };
+const opt = (args: string[], n: string) => {
+  const i = args.indexOf(n);
+  return i === -1 ? undefined : args[i + 1];
+};
+const wsQ = (args: string[]) => {
+  const w = opt(args, "--ws");
+  return w ? `?ws=${encodeURIComponent(w)}` : "";
+};
+
+/** Drop `--ws` and its value so positional parsing (note/trans text) stays clean. */
+function words(args: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--ws") {
+      i += 1;
+      continue;
+    }
+    out.push(args[i]);
+  }
+  return out;
+}
+
+async function root(args: string[], home?: string): Promise<string> {
+  const wsc = (await daemonApi("GET", `/api/workspace${wsQ(args)}`, undefined, home)) as { root: string };
   return wsc.root;
 }
 
@@ -108,8 +134,9 @@ function graph(machines: LoadedMachine[], env: Env | undefined): void {
 }
 
 export async function machinesCmd(args: string[], home?: string): Promise<number> {
-  const sub = args[0];
-  const root_ = await root(home);
+  const argv = words(args);
+  const sub = argv[0];
+  const root_ = await root(args, home);
   if (sub === undefined || sub === "list") {
     for (const l of loadMachines(root_)) {
       if (!l.machine) {
@@ -122,7 +149,7 @@ export async function machinesCmd(args: string[], home?: string): Promise<number
     return 0;
   }
   if (sub === "show") {
-    const id = args[1];
+    const id = argv[1];
     if (!id) return console.log("usage: te machines show <id>"), 4;
     const l = loadMachines(root_).find((x) => x.machine?.id === kebab(id));
     if (!l?.machine) return console.log(`no machine '${id}' under machines/`), 4;
@@ -137,8 +164,8 @@ export async function machinesCmd(args: string[], home?: string): Promise<number
     // te machines trans <id> "text" — an ad-hoc entry in the machine's
     // activity log. Convention: log a manual change on a tier prod
     // machine; local/dev machines do not need it.
-    const id = args[1];
-    const text = args.slice(2).join(" ").trim();
+    const id = argv[1];
+    const text = argv.slice(2).join(" ").trim();
     if (!id || !text) return console.log('usage: te machines trans <id> "text"'), 4;
     if (!loadMachines(root_).some((x) => x.machine?.id === kebab(id))) {
       return console.log(`no machine '${id}' under machines/`), 4;
@@ -149,28 +176,28 @@ export async function machinesCmd(args: string[], home?: string): Promise<number
     return 0;
   }
   if (sub === "probe") {
-    const i = args.indexOf("--env");
-    let envId = i === -1 ? undefined : kebab(args[i + 1]);
+    const i = argv.indexOf("--env");
+    let envId = i === -1 ? undefined : kebab(argv[i + 1]);
     const envs = loadEnvs(root_);
     if (!envId) envId = currentEnv(root_, envs, wifiName() || undefined).env?.id;
     if (!envId) return console.log("no env selected — te machines probe --env <id>"), 4;
-    const results = await daemonApi("POST", `/api/ops/envs/${envId}/probe`, {}, home) as { from: string; to: string; via: string; status: string; reason?: string }[];
+    const results = await daemonApi("POST", `/api/ops/envs/${envId}/probe${wsQ(args)}`, {}, home) as { from: string; to: string; via: string; status: string; reason?: string }[];
     for (const r of results) console.log(`${r.from} --${r.via}--> ${r.to}  ${r.status}${r.reason ? ` (${r.reason})` : ""}`);
     return 0;
   }
   if (sub === "note") {
     // te machines note <id> "text" (GL-0297) — the human's words go into the
     // machine file; a ready task asks an agent to turn them into YAML
-    const id = args[1];
-    const text = args.slice(2).join(" ").trim();
+    const id = argv[1];
+    const text = argv.slice(2).join(" ").trim();
     if (!id || !text) return console.log('usage: te machines note <id> "text"'), 4;
-    const r = (await daemonApi("POST", `/api/ops/machines/${encodeURIComponent(kebab(id))}/notes`, { text }, home)) as { file: string; item: string };
+    const r = (await daemonApi("POST", `/api/ops/machines/${encodeURIComponent(kebab(id))}/notes${wsQ(args)}`, { text }, home)) as { file: string; item: string };
     console.log(`note added to ${r.file} — ${r.item} asks an agent to apply it`);
     return 0;
   }
   if (sub === "rename") {
-    const oldId = args[1];
-    const newId = args[2];
+    const oldId = argv[1];
+    const newId = argv[2];
     if (!oldId || !newId) return console.log("usage: te machines rename <old> <new>"), 4;
     const ws = resolveWorkspace(root_, { home });
     const rep = renameMachine(root_, ws.plansDir, home, oldId, newId);
@@ -182,23 +209,24 @@ export async function machinesCmd(args: string[], home?: string): Promise<number
   }
   if (sub === "graph") {
     const envId = (() => {
-      const i = args.indexOf("--env");
-      return i === -1 ? undefined : args[i + 1];
+      const i = argv.indexOf("--env");
+      return i === -1 ? undefined : argv[i + 1];
     })();
     const env = envId ? loadEnvs(root_).find((l) => l.env?.id === kebab(envId))?.env : undefined;
     if (envId && !env) return console.log(`no env '${envId}' under envs/`), 4;
     graph(loadMachines(root_), env);
     return 0;
   }
-  console.log('usage: te machines [show <id> | graph [--env <id>] | probe [--env <id>] | note <id> "text" | trans <id> "text" | rename <old> <new>]');
+  console.log('usage: te machines [--ws <name>] [show <id> | graph [--env <id>] | probe [--env <id>] | note <id> "text" | trans <id> "text" | rename <old> <new>]');
   return 4;
 }
 
 export async function envCmd(args: string[], home?: string): Promise<number> {
-  const root_ = await root(home);
+  const root_ = await root(args, home);
+  const argv = words(args);
   const envs = loadEnvs(root_);
-  if (args[0] === "use") {
-    const id = args[1];
+  if (argv[0] === "use") {
+    const id = argv[1];
     if (!id) return console.log("usage: te env use <id>"), 4;
     const env = envs.find((l) => l.env?.id === kebab(id));
     if (!env?.env) return console.log(`no env '${id}' under envs/`), 4;
