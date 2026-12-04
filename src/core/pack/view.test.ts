@@ -36,12 +36,14 @@ types:
   - {id: goal}
   - {id: task}
   - {id: person, class: entity}
+  - {id: org_unit, class: entity}
 relations:
   - {id: part_of, field: parent, to: [cycle, goal, task], child: container, acyclic: true}
+  - {id: accountable_unit, field: unit, to: [org_unit], effect: none, inherits_down: part_of}
 fields:
   title: {kind: string}
   parent: {kind: ref, optional: true}
-  unit: {kind: string, optional: true}
+  unit: {kind: ref, optional: true}
   value: {kind: number, optional: true}
   target: {kind: number, optional: true}
 transitions:
@@ -190,6 +192,21 @@ describe("renderView (TE-0542 / SV6)", () => {
     expect(filtered.text).not.toContain("T-0002");
     expect(filtered.data.roots?.map((n) => n.id)).toEqual(["G-0002"]);
     expect(filtered.data.roots?.[0]?.children.map((c) => c.id)).toEqual(["T-0003"]);
+  });
+
+  it("tree: an inherited accountable unit matches the unit filter", () => {
+    const inherited = item("T-0004", "task", "open", { parent: "G-0002" });
+    inherited.effective_values = {
+      accountable_unit: { refs: ["east"], origin: { kind: "inherited", from: "G-0002" } },
+    };
+    const inheritedSrc: ViewSource = {
+      items: new Map([...src.items, [inherited.meta.id, inherited]]),
+      packOf: src.packOf,
+    };
+    const r = renderView(inheritedSrc, [pack], resolved("org-tree"), { unit: "east" });
+    expect(r.data.roots?.map((n) => n.id)).toEqual(["G-0002"]);
+    expect(r.data.roots?.[0]?.children.map((c) => c.id)).toEqual(["T-0003", "T-0004"]);
+    expect(r.text).toContain("T-0004");
   });
 
   it("scorecard: the declared filter applies and columns print value vs target", () => {

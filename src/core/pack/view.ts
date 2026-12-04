@@ -112,8 +112,22 @@ const looseEq = (a: unknown, b: unknown): boolean =>
   a === b || (a != null && b != null && String(a) === String(b));
 
 /** Field equality: scalar or list field, scalar or list expectation — any overlap matches. */
-function fieldMatch(meta: IndexedItem["meta"], field: string, expected: unknown): boolean {
-  const raw = (meta as unknown as Record<string, unknown>)[field];
+function fieldMatch(
+  src: ViewSource,
+  it: IndexedItem,
+  field: string,
+  expected: unknown,
+): boolean {
+  const inherited = (src.packOf(it)?.relations ?? []).filter(
+    (r) => r.field === field && r.inherits_down !== undefined,
+  );
+  if (inherited.length) {
+    return inherited.some((rel) => {
+      const refs = it.effective_values?.[rel.id]?.refs ?? relationRefs(it.meta, rel);
+      return asList(expected).some((e) => refs.some((ref) => looseEq(ref, scalar(e))));
+    });
+  }
+  const raw = (it.meta as unknown as Record<string, unknown>)[field];
   if (raw === undefined || raw === null) return false;
   const actual = (Array.isArray(raw) ? raw : [raw]).map(scalar);
   return asList(expected).some((e) => actual.some((a) => looseEq(a, scalar(e))));
@@ -217,7 +231,7 @@ export function viewItemMatches(
           if (boolOf(expected) !== Boolean((it.meta as unknown as Record<string, unknown>)[key])) {
             return false;
           }
-        } else if (!fieldMatch(it.meta, key, expected)) {
+        } else if (!fieldMatch(src, it, key, expected)) {
           return false;
         }
     }
