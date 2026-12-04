@@ -212,3 +212,26 @@ import:
 
 observed:
   asset_health: {max_age_field: review_every, note: "latest health sighting — stale after the asset's own review_every"}
+
+# SV10: the pack's query shapes — the same standard screens the other
+# demos use. `portfolio` is the site → project tree, `assets` the asset
+# list, `projects` the board by phase with a lane per site.
+views:
+  - id: portfolio
+    kind: tree
+    types: [site, project]
+    edge: reserves_site
+    root: site
+    columns: [name, region, priority, deadline]
+    note: "the portfolio tree — sites at the root, the projects each site reserves under it"
+  - id: assets
+    kind: list
+    types: [asset]
+    columns: [kind, code, owner, deadline]
+    note: "the asset register — products and systems with kind, code, owner and deadline"
+  - id: projects
+    kind: board
+    types: [project]
+    lanes: [site]
+    columns: [priority, deadline]
+    note: "projects by phase — one lane per reserved site"
