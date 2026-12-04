@@ -21,7 +21,9 @@ export async function importCmd(args: string[], home?: string): Promise<number> 
     return i === -1 ? undefined : args[i + 1];
   };
   if (!folder) {
-    process.stderr.write("usage: te import <folder> [--project <name>] [--type <t>] [--dry-run|--apply]\n");
+    process.stderr.write(
+      "usage: te import <folder> [--project <name>] [--type <t>] [--dry-run|--apply] [--ws <name>] [--json]\n",
+    );
     return 2;
   }
   const apply = args.includes("--apply");

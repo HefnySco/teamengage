@@ -66,6 +66,29 @@ describe("te help", () => {
     }
   });
 
+  it("the import row names every flag importCmd accepts (TE-0572)", () => {
+    const row = USAGE_ALL.split("\n").find((l) => /^\s+import\s/.test(l));
+    expect(row, "USAGE_ALL has no import row").toBeDefined();
+    for (const flag of ["--project", "--type", "--apply", "--ws", "--json"]) {
+      expect(row, `import row misses '${flag}'`).toContain(flag);
+    }
+  });
+
+  it("the skills row names every flag skillsCmd accepts (TE-0572)", () => {
+    const row = USAGE_ALL.split("\n").find((l) => /^\s+skills\s/.test(l));
+    expect(row, "USAGE_ALL has no skills row").toBeDefined();
+    for (const flag of ["--install", "--uninstall", "--check", "--dir", "--src", "--ws"]) {
+      expect(row, `skills row misses '${flag}'`).toContain(flag);
+    }
+  });
+
+  it("te import with no folder prints a usage line that names --ws <name> (TE-0572)", () => {
+    const importSrc = readFileSync(join(here, "commands", "import.ts"), "utf8");
+    const usage = /usage: te import[^"\n]*/.exec(importSrc);
+    expect(usage, "import usage line not found").not.toBeNull();
+    expect(usage![0]).toContain("--ws <name>");
+  });
+
   it("an unknown command prints the short usage and exits 2", () => {
     const def = /default:([\s\S]*?)\n {2}\}\n\}/.exec(src);
     expect(def, "default case not found").not.toBeNull();

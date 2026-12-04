@@ -145,7 +145,8 @@ look around
 
 set up
   te init --overlay --root <task folder> [--repos '../*']
-  te import <folder> --apply      te hooks --install      te skills --install
+  te import <folder> [--ws <name>] --apply
+  te hooks --install              te skills --install
   te devin-scope --install        Write() grants so spawned devin agents can write the repos
   ~/.teamengage/machine.yaml      which agents te run starts (te run --help)
   te restart             restart the daemon (systemd unit, or kill + respawn); rebuilds a stale web/dist, --build forces it
@@ -161,7 +162,7 @@ const USAGE_ALL = `te — every command
   run [--watch] [--max n] [--dry-run]   start this machine's agents on ready tasks
   wait [--notify] [--any] [--timeout d]  block until something new needs you
   sync [--leave] [--dry-run] [-m msg] [--status]   plans + code to/from your other machines
-  ops list|targets|jobs|start|exec|status|approve|abort|resume|probe [--ws w] [--json]
+  ops list|targets|jobs|probe|watch|start|exec|status|note|approve|abort|resume|rollback [--ws w] [--json]
                    playbook jobs — exec runs the steps, posts results (exit 0/1/2/3)
   demo --list | demo <name> [--reset] [--port n]   start a demo in a throwaway workspace under ~/.teamengage/demos
   apps matrix <app> | apps diff <app> <machine-a> <machine-b> [--ws w] [--json]
@@ -186,7 +187,9 @@ const USAGE_ALL = `te — every command
                    move mechanical done-item records to the archive (dry run unless --apply)
   advise [--run] [--ws w]         the daily advice — what to accept, approve, drop, answer; --run starts the advisor agent
   vision [--json]                 every feature's quality + the graph's missing links (read-only)
-  dispatch on|off|status          the daemon's agent launcher (GL-0328)
+  dispatch on|off|set|status|pause|resume|block|unblock|push|unpush|reset|stop
+                   [--max n] [--filter expr] [--kill] [--now] [--release] [--ws w]
+                   the daemon's agent launcher; dispatch --help explains the forced levers
   schedule new|list|pause         recurring work — the daemon spawns a fresh item each cadence (TE-0460)
   discover [--ws w]               reattach orphaned agent processes after a restart (TE-0219)
   approve | accept | claim | release <ID> [note]
@@ -218,7 +221,8 @@ const USAGE_ALL = `te — every command
   reparent <ID> <PARENT|--off>   set or clear an item's parent epic (plan membership)
   feature <EPIC> <FEATURE|--off>   an existing epic names the feature it delivers
   rollback <ID> [--yes]  restore claim snapshots onto live targets
-  import <folder|file> [--type t]  import Markdown task files (--type idea for a source doc)
+  import <folder|file> [--project p] [--type t] [--dry-run|--apply] [--ws w] [--json]
+                   import Markdown task files (--type idea for a source doc; dry run unless --apply)
   attach <ID> <file> --caption "…" [--domain x]… [--sensitive]
              add a file to the item's ## Artifacts (copied to .artifacts/)
   detach <ID> <path>   remove an artifact line — the file stays
@@ -241,9 +245,10 @@ const USAGE_ALL = `te — every command
              Write() grants in <tasks>/.devin/config.local.json — without them a
              spawned 'devin -p' agent cannot write outside the task folder and
              its scope request is rejected unanswered (print mode)
-  skills [--install|--uninstall|--check] [--dir <path>]
+  skills [--install|--uninstall|--check] [--dir <path>] [--src <dir>] [--ws <name>]
              link skills/te-* into the agent skill dirs (link, never copy —
-             copies go stale and teach agents an outdated protocol)
+             copies go stale and teach agents an outdated protocol); --ws links
+             a workspace's pack skills into its project-level skill dirs
   guard      hook handler (reads hook JSON on stdin; TE_GUARD=off disables)
   daemon     run the daemon in the foreground
   restart    restart the daemon (systemd unit if installed, else kill + respawn)
