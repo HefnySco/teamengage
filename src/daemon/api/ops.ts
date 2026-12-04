@@ -83,7 +83,8 @@ import {
   type Pack,
 } from "../../core/pack/index.js";
 import { metaRefs } from "../../core/model/refs.js";
-import { KERNEL_PHASES } from "../../core/pack/schema.js";
+import { KERNEL_PHASES, DISCUSSION_SECTIONS, KERNEL_NODE_SECTIONS } from "../../core/pack/schema.js";
+import { kindOf } from "../../core/files/template.js";
 import {
   AWAIT_STATUS,
   CLAIMABLE_TYPES,
@@ -5319,7 +5320,51 @@ export class WorkspaceOps {
           throw new ValidationError(`propose item ${i} '${d.title}': ${fault}`);
         }
       }
-      return { ...d, project, domains };
+      // TE-0534: a sections key names a declared heading only — the
+      // document writers emit the type's declared sections and, for a
+      // discuss kind, the fixed DISCUSSION_SECTIONS, and drop every other
+      // key without a word (a captured chat once landed as an empty
+      // skeleton). A case-insensitive match normalizes to the canonical
+      // spelling; an unknown key is refused with the valid set — the
+      // caller fixes the key instead of losing the body.
+      let sections = d.sections;
+      if (sections !== undefined) {
+        const ty = d.type ?? DEFAULT_TYPE;
+        const valid = new Map<string, string>();
+        for (const h of typeSpec(PACK, ty)?.sections ?? []) valid.set(h.toLowerCase(), h);
+        if (kindOf(ty) === "discuss" || ty === DISCUSSION_TYPE) {
+          for (const h of DISCUSSION_SECTIONS) valid.set(h.toLowerCase(), h);
+        }
+        const kernel = new Map<string, string>(
+          KERNEL_NODE_SECTIONS.map((h) => [h.toLowerCase(), h]),
+        );
+        const normalized: Record<string, string> = {};
+        const managed: string[] = [];
+        const unknown: string[] = [];
+        for (const [k, v] of Object.entries(sections)) {
+          const bare = k.replace(/^#+\s*/, "").trim();
+          const canonical = valid.get(bare.toLowerCase());
+          if (canonical !== undefined) normalized[canonical] = v;
+          else if (kernel.has(bare.toLowerCase())) managed.push(k);
+          else unknown.push(k);
+        }
+        if (managed.length || unknown.length) {
+          const parts: string[] = [];
+          if (managed.length) {
+            parts.push(
+              `${managed.map((k) => `'${k}'`).join(", ")} ${managed.length === 1 ? "is" : "are"} kernel-managed — set summary/acceptance/checks/simple fields, not sections`,
+            );
+          }
+          if (unknown.length) {
+            parts.push(
+              `unknown sections ${unknown.map((k) => `'${k}'`).join(", ")} — a ${ty} node takes ${valid.size ? [...valid.values()].map((h) => `"${h}"`).join(", ") : "no sections"}`,
+            );
+          }
+          throw new ValidationError(`propose item ${i} '${d.title}': ${parts.join("; ")}`);
+        }
+        sections = normalized;
+      }
+      return { ...d, project, domains, sections };
     });
     void this.actorFor(actor);
     // DE-0299: id allocation reads the plans upstream too. Auto mode pulls

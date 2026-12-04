@@ -493,6 +493,76 @@ describe("capture: the caller owns the ready transition (TE-0180)", () => {
   });
 });
 
+describe("propose: sections keys name declared headings only (TE-0534)", () => {
+  it("an unknown sections key is refused with the valid set, not dropped", async () => {
+    const s = sessions.hello("sec-refuse");
+    await expect(
+      ops.propose(
+        [
+          {
+            type: "discussion",
+            title: "chat with stray sections",
+            sections: { "What changed": "lost text" },
+          },
+        ],
+        s,
+      ),
+    ).rejects.toThrow(/unknown sections 'What changed'/);
+  });
+
+  it("a kernel-managed heading is refused with the managed message", async () => {
+    const s = sessions.hello("sec-managed");
+    await expect(
+      ops.propose(
+        [
+          {
+            type: "discussion",
+            title: "chat stuffing Notes",
+            sections: { Notes: "not yours" },
+          },
+        ],
+        s,
+      ),
+    ).rejects.toThrow(/kernel-managed/);
+  });
+
+  it("a case-variant key normalizes to the canonical heading", async () => {
+    const s = sessions.hello("sec-case");
+    const r = await ops.propose(
+      [
+        {
+          type: "discussion",
+          title: "chat with lowercase sections",
+          sections: { "key points": "the substance" },
+        },
+      ],
+      s,
+    );
+    const itemPath = ops.index.get(r.ids[0])!.path;
+    const file = readFileSync(join(plans, itemPath), "utf8");
+    expect(file).toContain("## Key points\nthe substance");
+  });
+
+  it("capture with an unknown sections key fails instead of writing an empty skeleton", async () => {
+    const s = sessions.hello("sec-capture");
+    const before = existsSync(join(plans, "items"))
+      ? readdirSync(join(plans, "items")).length
+      : 0;
+    await expect(
+      ops.capture(s, {
+        title: "chat that would lose sections",
+        sections: { "Facts worth keeping": "lost" },
+        transcript_text: "user: hi\nassistant: ok\n",
+      }),
+    ).rejects.toThrow(/unknown sections/);
+    // nothing was created — the item count is unchanged
+    const after = existsSync(join(plans, "items"))
+      ? readdirSync(join(plans, "items")).length
+      : 0;
+    expect(after).toBe(before);
+  });
+});
+
 describe("curated domain lessons (TE-0182)", () => {
   it("an agent lesson does not change the file until the human accepts it", async () => {
     const s = sessions.hello("lessoner");
