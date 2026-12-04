@@ -255,20 +255,37 @@ describe("validate", () => {
     );
     // a task missing the required `created`
     mk("GL-0003", "---\nid: GL-0003\ntype: task\ntitle: x\nstatus: ready\nversion: 1\n---\n");
-    // a clean task — defaults fill, nothing flags
+    // work-order types carry Touches — the valid scope field never flags
+    for (const [n, type] of [
+      ["GL-0004", "task"],
+      ["GL-0005", "bug"],
+      ["GL-0006", "spike"],
+      ["GL-0007", "epic"],
+    ] as const) {
+      mk(
+        n,
+        `---\nid: ${n}\ntype: ${type}\ntitle: x\nstatus: ready\nversion: 1\ncreated: 2026-01-01T00:00:00Z\ndepends_on: []\ntouches: ['self: src/**']\n---\n`,
+      );
+    }
+    // a feature still may not carry Touches — the delivery-record rule stays
     mk(
-      "GL-0004",
-      "---\nid: GL-0004\ntype: task\ntitle: x\nstatus: ready\nversion: 1\ncreated: 2026-01-01T00:00:00Z\ndepends_on: []\n---\n",
+      "GL-0008",
+      "---\nid: GL-0008\ntype: feature\ntitle: x\nstatus: ready\nversion: 1\ncreated: 2026-01-01T00:00:00Z\ntouches: ['self: src/**']\n---\n",
     );
     const idx = await Index.load(p);
     const findings = validate(idx, { webDir: null });
     const tf = findings.filter((f) => f.kind === "type_field");
     const byItem = (id: string) => tf.find((x) => x.item === id);
-    expect(tf).toHaveLength(2);
+    expect(tf).toHaveLength(3);
     expect(byItem("GL-0001")?.message).toContain("ai_review");
     expect(byItem("GL-0001")?.message).toContain("idea");
     expect(byItem("GL-0002")?.message).toContain("depens_on");
     expect(byItem("GL-0002")?.message).toContain("task");
+    expect(byItem("GL-0008")?.message).toContain("touches");
+    expect(byItem("GL-0008")?.message).toContain("feature");
+    for (const id of ["GL-0004", "GL-0005", "GL-0006", "GL-0007"]) {
+      expect(byItem(id), id).toBeUndefined();
+    }
     const rq = findings.filter((f) => f.kind === "required_field");
     expect(rq.map((x) => x.item)).toEqual(["GL-0003"]);
     expect(rq[0].message).toContain("created");
@@ -302,6 +319,26 @@ describe("validate", () => {
     // the message names the two ids and their statuses
     expect(twin[0].message).toContain("GL-0001 (ready)");
     expect(twin[0].message).toContain("GL-0002 (in_progress)");
+    rmSync(d, { recursive: true, force: true });
+  });
+
+  it("TE-0534: twin_items — blank titles never compare and terminal state comes from the node pack", async () => {
+    const d = mkdtempSync(join(tmpdir(), "te-twin-ops-"));
+    const p = join(d, ".teamengage");
+    mkdirSync(join(p, "ops", "jobs", "machine"), { recursive: true });
+    writeFileSync(join(p, "workspace.yaml"), "name: ws\nprefix: WS\npacks: [teamengage, ops]\n");
+    const job = (id: string, status: string) =>
+      writeFileSync(
+        join(p, "ops", "jobs", "machine", `${id}.yaml`),
+        `id: ${id}\nmachine: machine\nplaybook: test\ntarget: machine\nstatus: ${status}\nstarted: '2026-01-01T00:00:00Z'\nsteps: []\n`,
+      );
+    job("JOB-0001", "succeeded");
+    job("JOB-0002", "stopped");
+    job("JOB-0003", "running");
+    job("JOB-0004", "running");
+    const idx = await Index.load(p);
+    const twin = validate(idx, { webDir: null }).filter((f) => f.kind === "twin_items");
+    expect(twin).toHaveLength(0);
     rmSync(d, { recursive: true, force: true });
   });
 
