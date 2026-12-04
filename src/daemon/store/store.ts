@@ -473,12 +473,16 @@ export class PlansStore {
       }
       await ctx.guard?.();
       const absPath = join(this.ws.plansDir, it.path);
-      const doc = parseItemFile(await readFile(absPath, "utf8"), absPath);
+      // TE-0452: a pack document node's open frontmatter parses through the
+      // doc codec, never the item schema — same split writeItemDoc makes
+      const isDoc = this.isDocNode(it);
+      const rawText = await readFile(absPath, "utf8");
+      const doc = isDoc ? parseDocFile(rawText, absPath) : parseItemFile(rawText, absPath);
       const claim = this.index.claims.get(id) ?? null;
       const now = this.clock.iso();
       const pack = this.index.packOf(it) ?? loadPack();
       const tr = transition(
-        doc.meta,
+        doc.meta as ItemMeta,
         action,
         actor,
         {
