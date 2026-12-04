@@ -655,6 +655,8 @@ export class PlansStore {
        *  node_fields map are refused; kernel-owned fields can never be
        *  written through here. */
       fields?: Record<string, unknown>;
+      /** TE-0527: file the new node in this folder in the create write itself. */
+      folder?: string;
     }>,
     actor: Actor,
   ): Promise<{ ids: string[]; files: string[] }> {
@@ -813,10 +815,25 @@ export class PlansStore {
           if (d.simple?.trim()) body += `\n## Simple\n${d.simple.trim()}\n`;
         }
         // TE-0526: an accepted type starts filed at its folder set's root.
-        // The move is part of the create write — one item, one commit.
+        // TE-0527: a folder argument files it there in the same create write —
+        // one item, one commit, never a create-then-move pair.
         const packs = this.index.loadedPacks();
         const nodePack = this.index.pack ?? packs[0]?.name ?? "teamengage";
         const accepting = acceptingFolderSet(packs, nodePack, d.type);
+        const folderRef = d.folder?.trim().toLowerCase() || undefined;
+        let folder: string | undefined;
+        if (folderRef !== undefined) {
+          if (!accepting) {
+            throw new ValidationError(`item ${at} '${d.title}': type '${d.type}' is accepted by no folder set`);
+          }
+          const target = this.index.folders.get(folderRef)?.node;
+          if (!target) throw new NotFoundError(`folder ${folderRef} not found`);
+          const targetSet = folderSetKey(target.pack, target.set);
+          if (targetSet !== accepting.key) {
+            throw new ValidationError(`folder ${folderRef} is in set '${targetSet}', not '${accepting.key}'`);
+          }
+          folder = target.id;
+        }
         if (accepting) {
           body += `
 ## Moves
@@ -825,7 +842,7 @@ ${renderRecordLine(MOVE_STREAM, {
             at: now,
             actor,
             node: id,
-            body: `move set=${accepting.key} folder=root`,
+            body: `move set=${accepting.key} folder=${folder ?? "root"}`,
           })}
 `;
         }
@@ -2771,6 +2788,21 @@ ${renderRecordLine(MOVE_STREAM, {
       await this.index.upsertFolderFile(abs);
       return node;
     });
+  }
+
+  /** The folder node one id names — the read surface folder-aware callers use. */
+  folderNode(id: string): FolderNode | undefined {
+    return this.index.folders.get(id)?.node;
+  }
+
+  /** Every folder node, in index order — the read surface folder-aware callers use. */
+  folderNodes(): FolderNode[] {
+    return [...this.index.folders.values()].map((f) => f.node);
+  }
+
+  /** The node's derived filing record — organization data, never a behavior input. */
+  itemFiling(it: IndexedItem) {
+    return it.filing;
   }
 
   /** Rename a folder. Names are unique among siblings, case-insensitively. */

@@ -21,10 +21,35 @@ import {
 import { parseItemRef, parseTargetRef, allocateId, normPath, compareIds, isItemId } from "../../core/address/refs.js";
 import { targetsOverlap } from "../../core/claims/claims.js";
 import { depSatisfied, isProblemItem, type IndexedItem } from "../../core/index/index.js";
+import {
+  acceptingFolderSet,
+  folderSetKey,
+  resolveFolderSet,
+  type FolderNode,
+} from "../../core/index/folders.js";
 import { featureQuality } from "../../core/index/feature.js";
 
 /** `brief <id> more=transcript` page size, in lines (TE-0158). */
 export const TRANSCRIPT_PAGE_LINES = 200;
+
+/** TE-0527: the folder selectors query and search share. */
+export interface FolderFilter {
+  /** exact folder id; `sub: true` widens it to the folder's whole subtree */
+  folder?: string;
+  sub?: boolean;
+  /** folder-set reference — `<set>` when unambiguous, or `<pack>:<set>` */
+  set?: string;
+  /** true = set-root items only; false = items inside a folder only */
+  unfiled?: boolean;
+}
+
+interface FolderSelector {
+  active: boolean;
+  folder?: string;
+  subtree: Set<string>;
+  set?: string;
+  unfiled?: boolean;
+}
 import { parseTouches, touchesOverlap, type Touch } from "../../core/index/overlap.js";
 import {
   evidenceCommits,
@@ -737,6 +762,196 @@ export class WorkspaceOps {
   }
   get index() {
     return this.wsr.store.idx;
+  }
+
+  // ---- folders (TE-0527) -------------------------------------------------
+
+  /** The folder set a node's type belongs to, when the loaded packs declare one. */
+  private folderSetOf(it: IndexedItem): string | undefined {
+    const packs = this.index.loadedPacks();
+    const nodePack = this.index.packOf(it)?.name ?? it.pack ?? this.index.pack ?? packs[0]?.name ?? "teamengage";
+    return acceptingFolderSet(packs, nodePack, it.meta.type)?.key;
+  }
+
+  /**
+   * The node's effective filing in its type's set. A node written before
+   * folder sets has no move record and reads as a set-root item; a latest
+   * move in another set (including `none`) is not membership.
+   */
+  private folderMembership(it: IndexedItem): { set: string; folder?: string } | undefined {
+    const set = this.folderSetOf(it);
+    if (!set) return undefined;
+    const filing = this.store.itemFiling(it);
+    if (filing === undefined) return { set };
+    if (filing.set !== set) return undefined;
+    return { set, ...(filing.folder !== undefined ? { folder: filing.folder } : {}) };
+  }
+
+  /** Resolve and validate the query/search folder selectors once per call. */
+  private folderSelector(filter: FolderFilter): FolderSelector {
+    const folder = filter.folder?.trim().toLowerCase() || undefined;
+    if (filter.sub === true && folder === undefined) {
+      throw new ValidationError("sub=true needs folder=<folder-id>");
+    }
+    let folderSet: string | undefined;
+    const subtree = new Set<string>();
+    if (folder !== undefined) {
+      const node = this.store.folderNode(folder);
+      if (!node) throw new NotFoundError(`folder ${folder} not found`);
+      folderSet = folderSetKey(node.pack, node.set);
+      subtree.add(folder);
+      if (filter.sub === true) {
+        let grew = true;
+        while (grew) {
+          grew = false;
+          for (const f of this.store.folderNodes()) {
+            if (f.parent !== undefined && subtree.has(f.parent) && !subtree.has(f.id)) {
+              subtree.add(f.id);
+              grew = true;
+            }
+          }
+        }
+      }
+    }
+    let set: string | undefined;
+    if (filter.set !== undefined) {
+      const ref = filter.set.trim().toLowerCase();
+      const resolved = resolveFolderSet(this.index.loadedPacks(), ref);
+      if (!resolved) throw new ValidationError(`folder set '${ref}' is unknown or ambiguous`);
+      set = resolved.key;
+    }
+    if (folderSet !== undefined && set !== undefined && folderSet !== set) {
+      throw new ValidationError(`folder ${folder} is in set '${folderSet}', not '${set}'`);
+    }
+    return {
+      active: folder !== undefined || set !== undefined || filter.unfiled !== undefined,
+      ...(folder !== undefined ? { folder } : {}),
+      subtree,
+      set: set ?? folderSet,
+      ...(filter.unfiled !== undefined ? { unfiled: filter.unfiled } : {}),
+    };
+  }
+
+  private folderMatches(it: IndexedItem, selector: FolderSelector): boolean {
+    if (!selector.active) return true;
+    const membership = this.folderMembership(it);
+    if (!membership) return false;
+    if (selector.set !== undefined && membership.set !== selector.set) return false;
+    if (selector.folder !== undefined) {
+      if (membership.folder === undefined) return false;
+      const inside = selector.subtree.size > 1
+        ? selector.subtree.has(membership.folder)
+        : membership.folder === selector.folder;
+      if (!inside) return false;
+    }
+    if (selector.unfiled !== undefined && (membership.folder === undefined) !== selector.unfiled) return false;
+    return true;
+  }
+
+  /** The folder sets and their current contents — flat folders; callers render the tree. */
+  listFolders(setRef?: string) {
+    const packs = this.index.loadedPacks();
+    const specs = packs.flatMap((pack) =>
+      (pack.folder_sets ?? []).map((set) => ({ pack, set, key: folderSetKey(pack.name, set.id) })),
+    );
+    let chosen = specs;
+    if (setRef !== undefined) {
+      const ref = setRef.trim().toLowerCase();
+      const resolved = resolveFolderSet(packs, ref);
+      if (!resolved) throw new ValidationError(`folder set '${ref}' is unknown or ambiguous`);
+      chosen = specs.filter((s) => s.key === resolved.key);
+    }
+    const itemRow = (it: IndexedItem) => ({
+      id: it.meta.id,
+      title: it.meta.title,
+      type: it.meta.type,
+      status: it.meta.status,
+    });
+    const byOrderName = (a: FolderNode, b: FolderNode) => {
+      const ao = typeof a.fields?.order === "number" ? a.fields.order : Number.POSITIVE_INFINITY;
+      const bo = typeof b.fields?.order === "number" ? b.fields.order : Number.POSITIVE_INFINITY;
+      return ao - bo || a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || a.id.localeCompare(b.id);
+    };
+    return {
+      sets: chosen.map(({ pack, set, key }) => {
+        const members = [...this.index.items.values()].filter(
+          (it) => !it.meta.archived && this.folderMembership(it)?.set === key,
+        );
+        const folders = this.store.folderNodes()
+          .filter((node) => folderSetKey(node.pack, node.set) === key)
+          .sort(byOrderName)
+          .map((node) => ({
+            ...node,
+            items: members
+              .filter((it) => this.folderMembership(it)?.folder === node.id)
+              .sort((a, b) => compareIds(a.meta.id, b.meta.id))
+              .map(itemRow),
+          }));
+        const root_items = members
+          .filter((it) => this.folderMembership(it)?.folder === undefined)
+          .sort((a, b) => compareIds(a.meta.id, b.meta.id))
+          .map(itemRow);
+        return {
+          key,
+          pack: pack.name,
+          set: set.id,
+          accepts: set.accepts,
+          fields: set.fields ?? {},
+          show: set.show ?? [],
+          folders,
+          root_items,
+        };
+      }),
+    };
+  }
+
+  async createFolder(
+    input: { set: string; name: string; parent?: string; fields?: Record<string, unknown> },
+    actor: Session | "human" | "daemon",
+  ): Promise<FolderNode> {
+    return await this.store.createFolder(input.set.trim().toLowerCase(), input.name, this.actorFor(actor), {
+      ...(input.parent !== undefined ? { parent: input.parent.trim().toLowerCase() } : {}),
+      ...(input.fields !== undefined ? { fields: input.fields } : {}),
+    });
+  }
+
+  async renameFolder(id: string, name: string, actor: Session | "human" | "daemon"): Promise<FolderNode> {
+    return await this.store.renameFolder(id.trim().toLowerCase(), name, this.actorFor(actor));
+  }
+
+  /** Move several item or folder ids to one folder, or to their set root with `to: "root"`. */
+  async folderMove(ids: string[], to: string, actor: Session | "human" | "daemon") {
+    const targetText = to.trim().toLowerCase();
+    if (!targetText) throw new ValidationError("mv needs a target folder id or 'root'");
+    const target = targetText === "root" ? undefined : targetText;
+    if (target !== undefined && this.store.folderNode(target) === undefined) {
+      throw new NotFoundError(`folder ${target} not found`);
+    }
+    const planned = ids.map((raw) => {
+      const clean = raw.trim();
+      if (!clean) throw new ValidationError("mv ids must be non-empty");
+      if (clean.toLowerCase().startsWith("f-")) {
+        const id = clean.toLowerCase();
+        if (this.store.folderNode(id) === undefined) throw new NotFoundError(`folder ${id} not found`);
+        return { kind: "folder" as const, id };
+      }
+      const id = clean.toUpperCase();
+      if (!this.index.get(id)) throw new NotFoundError(`item ${id} not found`);
+      return { kind: "item" as const, id };
+    });
+    if (!planned.length) throw new ValidationError("mv needs at least one item or folder id");
+    const who = this.actorFor(actor);
+    for (const entry of planned) {
+      if (entry.kind === "folder") await this.store.moveFolder(entry.id, target, who);
+      else await this.store.fileItem(entry.id, target, who);
+    }
+    return { moved: planned.map((entry) => ({ ...entry, to: target ?? "root" })) };
+  }
+
+  async deleteFolder(id: string, actor: Session | "human" | "daemon"): Promise<{ id: string }> {
+    const clean = id.trim().toLowerCase();
+    await this.store.deleteFolder(clean, this.actorFor(actor));
+    return { id: clean };
   }
 
   // ---- sessions ---------------------------------------------------------
@@ -2459,13 +2674,15 @@ export class WorkspaceOps {
     domain?: string;
     limit?: number;
     in?: string;
-  }): Promise<SearchHit[]> {
+  } & FolderFilter): Promise<SearchHit[]> {
     const docs: SearchDoc[] = [];
+    const folders = this.folderSelector(q);
     if (q.in === "transcript") {
       // TE-0158: `in: transcript` searches only the raw transcripts —
       // a word that lives only there is found here, not in the default corpus
       for (const it of this.index.items.values()) {
         if (it.meta.type !== DISCUSSION_TYPE) continue;
+        if (!this.folderMatches(it, folders)) continue;
         const file = this.transcriptFileOf(it);
         if (!file) continue;
         docs.push({
@@ -2480,6 +2697,7 @@ export class WorkspaceOps {
       return searchDocs(docs, q.text, { domain: q.domain, limit: q.limit ?? 10 });
     }
     for (const it of this.index.items.values()) {
+      if (!this.folderMatches(it, folders)) continue;
       // discussions enter the corpus at any status — the distilled layer is
       // what makes a saved chat findable again (TE-0158)
       if (it.meta.type === DISCUSSION_TYPE) {
@@ -2503,38 +2721,42 @@ export class WorkspaceOps {
         text: this.searchTextOf(it),
       });
     }
-    for (const d of this.index.decisions.values()) {
-      let domains: string[] = [];
-      try {
-        domains = this.index.get(parseItemRef(d.meta.item).id)?.meta.domains ?? [];
-      } catch {
-        /* a decision naming an item this workspace doesn't have */
-      }
-      docs.push({
-        kind: "decision",
-        id: d.meta.id,
-        title: d.meta.title,
-        domains,
-        date: d.meta.created ?? "",
-        text: [d.meta.title, ...d.sections.map((s) => s.body)].join("\n"),
-      });
-    }
-    try {
-      for (const f of readdirSync(join(this.wsr.ws.plansDir, "lessons")).filter((f) =>
-        f.endsWith(".md"),
-      )) {
-        const domain = f.slice(0, -3);
+    // Decisions and lessons are not folder-filed item nodes. A folder
+    // selector therefore narrows the corpus to the filed items themselves.
+    if (!folders.active) {
+      for (const d of this.index.decisions.values()) {
+        let domains: string[] = [];
+        try {
+          domains = this.index.get(parseItemRef(d.meta.item).id)?.meta.domains ?? [];
+        } catch {
+          /* a decision naming an item this workspace doesn't have */
+        }
         docs.push({
-          kind: "lesson",
-          id: `#${domain}`,
-          title: `lessons for #${domain}`,
-          domains: [domain],
-          date: "",
-          text: readFileSync(join(this.wsr.ws.plansDir, "lessons", f), "utf8"),
+          kind: "decision",
+          id: d.meta.id,
+          title: d.meta.title,
+          domains,
+          date: d.meta.created ?? "",
+          text: [d.meta.title, ...d.sections.map((s) => s.body)].join("\n"),
         });
       }
-    } catch {
-      /* no lessons dir yet */
+      try {
+        for (const f of readdirSync(join(this.wsr.ws.plansDir, "lessons")).filter((f) =>
+          f.endsWith(".md"),
+        )) {
+          const domain = f.slice(0, -3);
+          docs.push({
+            kind: "lesson",
+            id: `#${domain}`,
+            title: `lessons for #${domain}`,
+            domains: [domain],
+            date: "",
+            text: readFileSync(join(this.wsr.ws.plansDir, "lessons", f), "utf8"),
+          });
+        }
+      } catch {
+        /* no lessons dir yet */
+      }
     }
     return searchDocs(docs, q.text, { domain: q.domain, limit: q.limit ?? 10 });
   }
@@ -2972,8 +3194,10 @@ export class WorkspaceOps {
     };
   }
 
-  query(filter: Parameters<Index["query"]>[0] & { parent?: string }): IndexedItem[] {
-    const items = this.index.query(filter);
+  query(filter: Parameters<Index["query"]>[0] & { parent?: string } & FolderFilter): IndexedItem[] {
+    const { folder, sub, set, unfiled, ...indexFilter } = filter;
+    const selector = this.folderSelector({ folder, sub, set, unfiled });
+    const items = this.index.query(indexFilter).filter((it) => this.folderMatches(it, selector));
     if (filter.parent === undefined) return items;
     // TE-0357: `parent` keeps only the item's children — the index's derived
     // child edges, so a bare id and a ws:ID ref mean the same thing
@@ -5017,6 +5241,8 @@ export class WorkspaceOps {
       /** TE-0460: pack-owned node fields — validated against the pack's
        *  node_fields map in the store */
       fields?: Record<string, unknown>;
+      /** TE-0527: folder id the new node is filed in, in the create write itself */
+      folder?: string;
     }>,
     actor: Session | "human" | "daemon",
   ) {
@@ -7497,6 +7723,8 @@ export class WorkspaceOps {
       transcript_text?: string;
       transcript_path?: string;
       domains?: string[];
+      /** TE-0527: folder id the new discussion is filed in, in the create write itself */
+      folder?: string;
       redact?: boolean;
       sensitive?: boolean;
       /** also keep the untouched raw export gzipped on this machine only (TE-0181) */
@@ -7554,6 +7782,7 @@ export class WorkspaceOps {
           sections,
           relates: a.relates,
           domains: a.domains,
+          folder: a.folder,
         },
       ],
       actor,

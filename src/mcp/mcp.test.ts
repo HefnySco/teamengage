@@ -149,8 +149,8 @@ describe("MCP tools (MC-0001/2/3)", () => {
   it("lists all tools — merged twins only, the old names are hidden aliases (TE-0352)", async () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
-    // TE-0352: the alias names stay callable but leave the list — 35 tools
-    // (TE-0403 added `think`, TE-0406 `conflict`, TE-0407 `why`, TE-0435 `digest`)
+    // TE-0352: the alias names stay callable but leave the list — 39 tools
+    // (TE-0403 added `think`, TE-0406 `conflict`, TE-0407 `why`, TE-0435 `digest`, TE-0527 the folder writes)
     expect(names).toEqual(
       [
         "actions",
@@ -171,14 +171,18 @@ describe("MCP tools (MC-0001/2/3)", () => {
         "lesson",
         "log",
         "mail",
+        "mkdir",
+        "mv",
         "note",
         "overview",
         "promote",
         "propose",
         "query",
         "release",
+        "rename",
         "repo_context",
         "review",
+        "rm",
         "rules",
         "search",
         "simple",
@@ -815,6 +819,24 @@ describe("MCP tool profiles (TE-0315)", () => {
       try {
         const { tools } = await c.listTools();
         expect(tools.map((t) => t.name).sort()).toEqual([...list].sort());
+      } finally {
+        await c.close();
+      }
+    }
+  });
+
+  it("folder write tools are listed for planner, not coder or reviewer (TE-0527)", async () => {
+    const folderTools = ["mkdir", "rename", "mv", "rm"];
+    for (const [profile, want] of [
+      ["coder", false],
+      ["reviewer", false],
+      ["planner", true],
+    ] as const) {
+      const c = await profileClient(`folder-prof-${profile}`, profile);
+      try {
+        const { tools } = await c.listTools();
+        const names = tools.map((t) => t.name);
+        for (const n of folderTools) expect(names.includes(n), `${profile} ${n}`).toBe(want);
       } finally {
         await c.close();
       }

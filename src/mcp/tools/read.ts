@@ -1109,7 +1109,7 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
     {
       description:
         `Search items by status/type/state/project/domain/resource/text/claimed/starred/${PARENT_FIELD} ` +
-        "or q text; page=N pages; count = counts; fields = columns.",
+        "or q text; folder=<id> (sub=true for the subtree), set=<id> and unfiled narrow by filing; page=N pages; count = counts; fields = columns.",
       inputSchema: {
         status: z.string().optional(),
         domain: z.string().optional(),
@@ -1122,6 +1122,10 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
         claimed: z.boolean().optional(),
         starred: z.boolean().optional(),
         parent: z.string().optional(),
+        folder: z.string().optional(),
+        sub: z.boolean().optional(),
+        set: z.string().optional(),
+        unfiled: z.boolean().optional(),
         page: z.number().int().min(1).optional(),
         count: z.boolean().optional(),
         fields: z.string().optional(),
@@ -1145,6 +1149,10 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
           claimed: args.claimed,
           starred: args.starred,
           parent: args.parent,
+          folder: args.folder,
+          sub: args.sub,
+          set: args.set,
+          unfiled: args.unfiled,
         });
         // TE-0357: count mode — counts by status (and by type when no type
         // filter), no rows
@@ -1182,19 +1190,23 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
     {
       description:
         "Deep search finished items, decisions, lessons, discussions — every word must hit. " +
-        "domain = #domain; in='transcript' = raw chat.",
+        "domain = #domain; in='transcript' = raw chat; folder=<id> (sub=true for the subtree), set=<id> and unfiled narrow by filing.",
       inputSchema: {
         text: z.string(),
         domain: z.string().optional(),
         limit: z.number().int().min(1).max(50).optional(),
         in: z.enum(["transcript"]).optional(),
+        folder: z.string().optional(),
+        sub: z.boolean().optional(),
+        set: z.string().optional(),
+        unfiled: z.boolean().optional(),
       },
     },
-    async ({ text, domain, limit, in: scope }) => {
+    async ({ text, domain, limit, in: scope, folder, sub, set, unfiled }) => {
       try {
         const ops = opsFor(binding, ctx);
         if ("content" in ops) return ops;
-        const hits = await ops.search({ text, domain, limit, in: scope });
+        const hits = await ops.search({ text, domain, limit, in: scope, folder, sub, set, unfiled });
         if (!hits.length) return okText(`no hits for "${text}"`);
         return okText(
           hits.map((h) => `${h.kind} ${h.id} "${h.title}" — ${h.snippet}`).join("\n"),

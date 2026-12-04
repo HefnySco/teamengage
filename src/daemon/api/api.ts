@@ -77,6 +77,17 @@ const TellPost = z.object({
   priority: z.enum(["normal", "urgent"]).optional(),
 });
 
+// TE-0527: folder writes — the CLI and the web use the same human API.
+const FolderMkdirPost = z.object({
+  set: z.string().min(1),
+  name: z.string().min(1),
+  parent: z.string().optional(),
+  fields: z.record(z.unknown()).optional(),
+});
+const FolderRenamePost = z.object({ id: z.string().min(1), name: z.string().min(1) });
+const FolderMovePost = z.object({ ids: z.array(z.string().min(1)).min(1), to: z.string().min(1) });
+const FolderRmPost = z.object({ id: z.string().min(1) });
+
 function wsrFor(ctx: DaemonCtx, ws?: string): WorkspaceRuntime {
   let wsr: WorkspaceRuntime | undefined;
   if (ws) wsr = ctx.workspaces.get(ws);
@@ -382,6 +393,10 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         starred: q.starred === undefined ? undefined : q.starred === "true",
         domain: q.domain || undefined,
         q: q.q || undefined,
+        folder: q.folder || undefined,
+        sub: q.sub === undefined ? undefined : q.sub === "true",
+        set: q.set || undefined,
+        unfiled: q.unfiled === undefined ? undefined : q.unfiled === "true",
       });
       const overlap = await ops.overlapMap();
       // derived feature statuses plus the TE-0254 quality roll-up — index-only
@@ -462,13 +477,77 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
     }
   });
 
+  // TE-0527: folder reads and writes. Folders organize nodes only; the
+  // store owns the tree rules and the append-only move records.
+  app.get("/api/folders", async (req, reply) => {
+    try {
+      const q = req.query as { ws?: string; set?: string };
+      return opsFor(ctx, q.ws).listFolders(q.set);
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+
+  app.post("/api/folders/mkdir", async (req, reply) => {
+    try {
+      const b = FolderMkdirPost.parse(req.body ?? {});
+      return await opsFor(ctx, wsOf(req.query)).createFolder(b, "human");
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+
+  app.post("/api/folders/rename", async (req, reply) => {
+    try {
+      const b = FolderRenamePost.parse(req.body ?? {});
+      return await opsFor(ctx, wsOf(req.query)).renameFolder(b.id, b.name, "human");
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+
+  app.post("/api/folders/mv", async (req, reply) => {
+    try {
+      const b = FolderMovePost.parse(req.body ?? {});
+      return await opsFor(ctx, wsOf(req.query)).folderMove(b.ids, b.to, "human");
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+
+  app.post("/api/folders/rm", async (req, reply) => {
+    try {
+      const b = FolderRmPost.parse(req.body ?? {});
+      return await opsFor(ctx, wsOf(req.query)).deleteFolder(b.id, "human");
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+
   // GL-0354: deep search over finished work, decisions and lessons.
   app.get("/api/search", async (req, reply) => {
     try {
-      const q = req.query as { ws?: string; text?: string; domain?: string; limit?: string };
+      const q = req.query as {
+        ws?: string;
+        text?: string;
+        domain?: string;
+        limit?: string;
+        folder?: string;
+        sub?: string;
+        set?: string;
+        unfiled?: string;
+      };
       if (!q.text) return reply.code(400).send({ error: "USAGE", message: "text is required" });
       const ops = opsFor(ctx, q.ws);
-      return await ops.search({ text: q.text, domain: q.domain, limit: q.limit ? Number(q.limit) : undefined });
+      return await ops.search({
+        text: q.text,
+        domain: q.domain,
+        limit: q.limit ? Number(q.limit) : undefined,
+        folder: q.folder,
+        sub: q.sub === undefined ? undefined : q.sub === "true",
+        set: q.set,
+        unfiled: q.unfiled === undefined ? undefined : q.unfiled === "true",
+      });
     } catch (e) {
       return sendErr(reply, e);
     }
@@ -1606,6 +1685,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
             d.fields && typeof d.fields === "object" && !Array.isArray(d.fields)
               ? (d.fields as Record<string, unknown>)
               : undefined,
+          folder: d.folder === undefined ? undefined : String(d.folder),
         };
       });
       return await opsFor(ctx, wsOf(req.query)).propose(items, "human");
@@ -1663,6 +1743,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         transcript_text: b.transcript_text === undefined ? undefined : String(b.transcript_text),
         transcript_path: b.transcript_path === undefined ? undefined : String(b.transcript_path),
         domains: list("domains"),
+        folder: b.folder === undefined ? undefined : String(b.folder),
         redact: b.redact === true,
         sensitive: b.sensitive === true,
         keep_raw: b.keep_raw === true,

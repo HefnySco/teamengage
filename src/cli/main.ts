@@ -38,6 +38,7 @@ import { visionCmd } from "./commands/vision.js";
 import { dispatchCmd } from "./commands/dispatch.js";
 import { scheduleCmd } from "./commands/schedule.js";
 import { demoCmd } from "./commands/demo.js";
+import { foldersCmd } from "./commands/folders.js";
 
 // the schedule command word is the pack type's spelling — pack data,
 // so it rides an object key like every other pack-flavoured wire word
@@ -166,6 +167,7 @@ const USAGE_ALL = `te — every command
   apps matrix <app> | apps diff <app> <machine-a> <machine-b> [--ws w] [--json]
                    install facts for one app on every machine, or the differing facts on two
   ideas [--state draft|ready|done|dropped] [--json]  table: id, title, state, done, total
+  folders list|mkdir|rename|mv|rm …   folder trees and filing (TE-0527)
   ls [--status s] [--state s] [--type t] [--project p] [--domain d] [--text t] [--q words]
                    [--claimed|--unclaimed] [--held-by name] [--ready|--blocked] [--starred]
                    [--resource name] [--archived[=all]] [--json]
@@ -310,6 +312,8 @@ async function main(argv: string[]): Promise<number> {
       return lsCmd(rest, home);
     case "ideas":
       return ideasCmd(rest, home);
+    case "folders":
+      return foldersCmd(rest, home);
     case "show":
       return showCmd(rest, home);
     case "graph":

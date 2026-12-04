@@ -1323,6 +1323,8 @@ export function registerWriteTools(
             feature: z.string().optional(),
             checks: z.array(checkInput).optional(),
             simple: z.string().optional(),
+            /** folder id the new node is filed in, in the create write itself (TE-0527) */
+            folder: z.string().optional(),
             /** fill for the node's ## sections — the type's pack-declared ones (TE-0422) */
             sections: z.record(z.string(), z.string()).optional(),
             /** minimum model tier to claim it — the pack's tier values */
@@ -1344,6 +1346,93 @@ export function registerWriteTools(
             : `proposed ${ids.join(", ")}`) +
             (ready.length ? `\n${READY_STATUS} (autonomy: solo): ${ready.join(", ")}` : ""),
         );
+      } catch (e) {
+        return errFrom(e);
+      }
+    },
+  );
+
+  // TE-0527: folder writes — planner and human-facing profiles only
+  // (src/mcp/server/mcp.ts owns that table). Folders organize nodes only.
+  server.registerTool(
+    "mkdir",
+    {
+      description: "Create a folder in a folder set. parent = parent folder id.",
+      inputSchema: {
+        set: z.string(),
+        name: z.string(),
+        parent: z.string().optional(),
+        fields: z.record(z.string(), z.unknown()).optional(),
+      },
+    },
+    async ({ set, name, parent, fields }) => {
+      try {
+        const s = session();
+        if (isToolResult(s)) return s;
+        const o = ops();
+        if (isToolResult(o)) return o;
+        const r = await o.createFolder({ set, name, parent, fields }, s);
+        return okText(`folder ${r.id} "${r.name}"`);
+      } catch (e) {
+        return errFrom(e);
+      }
+    },
+  );
+
+  server.registerTool(
+    "rename",
+    {
+      description: "Rename a folder. The folder id stays the same.",
+      inputSchema: { id: z.string(), name: z.string() },
+    },
+    async ({ id, name }) => {
+      try {
+        const s = session();
+        if (isToolResult(s)) return s;
+        const o = ops();
+        if (isToolResult(o)) return o;
+        const r = await o.renameFolder(id, name, s);
+        return okText(`folder ${r.id} "${r.name}"`);
+      } catch (e) {
+        return errFrom(e);
+      }
+    },
+  );
+
+  server.registerTool(
+    "mv",
+    {
+      description: "Move items or folders into one folder; to='root' moves them to the set root.",
+      inputSchema: { ids: z.array(z.string()).min(1), to: z.string() },
+    },
+    async ({ ids, to }) => {
+      try {
+        const s = session();
+        if (isToolResult(s)) return s;
+        const o = ops();
+        if (isToolResult(o)) return o;
+        const r = await o.folderMove(ids, to, s);
+        return okText(r.moved.map((m) => `moved ${m.id} → ${m.to}`).join("\n"));
+      } catch (e) {
+        return errFrom(e);
+      }
+    },
+  );
+
+  server.registerTool(
+    "rm",
+    {
+      description: "Remove a folder. Its items and child folders move to its parent; no item is deleted.",
+      inputSchema: { id: z.string() },
+    },
+    async ({ id }) => {
+      try {
+        const s = session();
+        if (isToolResult(s)) return s;
+        const o = ops();
+        if (isToolResult(o)) return o;
+        const r = await o.deleteFolder(id, s);
+        return okText(`removed folder ${r.id}`);
       } catch (e) {
         return errFrom(e);
       }
@@ -1422,6 +1511,8 @@ export function registerWriteTools(
         transcript_text: z.string().optional(),
         transcript_path: z.string().optional(),
         domains: z.array(z.string()).optional(),
+        /** folder id the new discussion is filed in, in the create write itself (TE-0527) */
+        folder: z.string().optional(),
         redact: z.boolean().optional(),
         sensitive: z.boolean().optional(),
         keep_raw: z.boolean().optional(),

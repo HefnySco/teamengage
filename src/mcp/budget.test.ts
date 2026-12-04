@@ -40,8 +40,8 @@ import { BRIEF_BUDGET } from "./format.js";
 const BUDGET = {
   // TE-0352: 31 visible tools (9 names kept as hidden one-version aliases) —
   // measured 2026-11-29: 16,069 chars (TE-0356's repeat-read words included)
-  tools_list: 18600, // TE-0406: the conflict write tool — measured 18,532
-  tools_list_core: 4324, // TE-0353: the default (no-profile) tools/list payload — measured 4,118
+  tools_list: 21114, // TE-0527: the four folder write tools plus the folder filters — measured 20,108
+  tools_list_core: 4639, // TE-0527: query/search folder-filter parameters — measured 4,418
   tool_descriptions: 6000, // descriptions total, chars — measured 5,893 (TE-0406's conflict description)
   instructions: 1086, // MCP_INSTRUCTIONS, chars — measured 1,034
   hello: 826, // TE-0351: fixture hello reply for role coder, chars — measured 787 at clean HEAD; TE-0346's in-flight held-count line drops it to ~511
