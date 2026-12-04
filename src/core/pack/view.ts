@@ -1,6 +1,6 @@
 import { KERNEL_PHASES, type PackRelation, type PackViewSpec } from "./schema.js";
 import { parseToType, phaseOf, typeSpec, type Pack } from "./load.js";
-import { edgeRef, relationRefs } from "../model/refs.js";
+import { edgeRef, ITEM_REF_RE, relationRefs } from "../model/refs.js";
 import { compareIds, parseItemRef } from "../address/refs.js";
 import { NotFoundError, ValidationError } from "../model/errors.js";
 import type { IndexedItem } from "../index/index.js";
@@ -107,6 +107,65 @@ const scalar = (v: unknown): unknown => {
   const r: unknown = edgeRef(v);
   return r !== null && typeof r === "object" ? JSON.stringify(r) : r;
 };
+
+/**
+ * One ref a ref-kind view column resolves to (TE-0561 / OR2): the stored
+ * ref verbatim plus the target's display name and local id — the web
+ * links `id`, the text prints `name [ID]`, and an entry that names no
+ * node in this index keeps its raw `ref` marked `unresolved`. `edge`
+ * keeps the stored object so a `<field>.<instance>` column can read an
+ * edge attribute off it.
+ */
+export interface ViewRef {
+  ref: string;
+  id?: string;
+  name?: string;
+  unresolved?: boolean;
+  edge?: Record<string, unknown>;
+}
+
+const isViewRef = (v: unknown): v is ViewRef =>
+  v !== null && typeof v === "object" && !Array.isArray(v) && typeof (v as ViewRef).ref === "string";
+
+/** The target's display name — its `name` node field when it carries one, else the title. */
+function displayNameOf(it: IndexedItem): string {
+  const name = (it.meta as unknown as Record<string, unknown>).name;
+  return typeof name === "string" && name ? name : it.meta.title;
+}
+
+/**
+ * One stored entry of a ref-kind field → its view value: a well-formed
+ * item ref becomes a ViewRef resolved against the index (edge objects
+ * keep their instance fields), anything else passes through scalar()
+ * unchanged — key strings and other non-ref values stay plain text.
+ */
+function refColumnValue(src: ViewSource, entry: unknown): unknown {
+  let refText: string | undefined;
+  let edge: Record<string, unknown> | undefined;
+  if (entry !== null && typeof entry === "object") {
+    const to = (entry as { to?: unknown }).to;
+    if (typeof to === "string") {
+      refText = to;
+      edge = entry as Record<string, unknown>;
+    }
+  } else if (typeof entry === "string") {
+    refText = entry;
+  }
+  if (refText === undefined || !ITEM_REF_RE.test(refText)) return scalar(entry);
+  let localId: string | undefined;
+  try {
+    const p = parseItemRef(refText);
+    if (p.workspace === undefined) localId = p.id;
+  } catch {
+    localId = undefined;
+  }
+  const target = localId !== undefined ? src.items.get(localId) : undefined;
+  return {
+    ref: refText,
+    ...(target ? { id: target.meta.id, name: displayNameOf(target) } : { unresolved: true }),
+    ...(edge !== undefined ? { edge } : {}),
+  };
+}
 
 const looseEq = (a: unknown, b: unknown): boolean =>
   a === b || (a != null && b != null && String(a) === String(b));
@@ -370,6 +429,20 @@ function rowOf(src: ViewSource, it: IndexedItem, columns?: string[]): ViewRow {
         values[col] = reverse.count ? refs.length : refs.map((r) => r.id);
         continue;
       }
+      // TE-0561 / OR2: `<field>.<instance>` reads the base ref field —
+      // consumers take the attribute off each entry's edge object; an
+      // exact field name still wins over the dotted reading
+      const dot = col.indexOf(".");
+      const fieldName = dot > 0 && p?.fields?.[col] === undefined ? col.slice(0, dot) : col;
+      const spec = p?.fields?.[fieldName];
+      const isRefField =
+        spec?.kind === "ref" || (spec?.kind === "array" && spec?.items === "ref");
+      const raw = (it.meta as unknown as Record<string, unknown>)[fieldName];
+      if (isRefField && raw !== undefined && raw !== null) {
+        const mapped = (Array.isArray(raw) ? raw : [raw]).map((e) => refColumnValue(src, e));
+        values[col] = Array.isArray(raw) ? mapped : mapped[0];
+        continue;
+      }
       const v = (it.meta as unknown as Record<string, unknown>)[col];
       values[col] = v === undefined ? null : Array.isArray(v) ? v.map(scalar) : scalar(v);
     }
@@ -378,11 +451,44 @@ function rowOf(src: ViewSource, it: IndexedItem, columns?: string[]): ViewRow {
   return row;
 }
 
+/** The edge-attribute suffix a dotted column key carries — `member_of.job_title` → `job_title`. */
+const columnAttr = (key: string): string | undefined => {
+  const i = key.indexOf(".");
+  return i > 0 ? key.slice(i + 1) : undefined;
+};
+
+/** One edge-instance value → compact text (the same shape the web's valueText prints). */
+function edgeValueText(v: unknown): string {
+  if (v === null || v === undefined) return "—";
+  if (Array.isArray(v)) return v.map(edgeValueText).join(", ");
+  if (typeof v === "object") return JSON.stringify(v);
+  return String(v);
+}
+
+/** `name [ID]` for a resolved ref; the raw id marked unresolved for one the index misses. */
+function refValueText(ref: ViewRef): string {
+  return ref.id !== undefined ? `${ref.name ?? ref.ref} [${ref.id}]` : `${ref.ref} (unresolved)`;
+}
+
+/** One column value → its compact text: refs by name, the edge attribute appended on dotted columns. */
+function columnValueText(key: string, v: unknown): string {
+  if (v === null || v === undefined) return "—";
+  const attr = columnAttr(key);
+  const one = (e: unknown): string => {
+    if (isViewRef(e)) {
+      const base = refValueText(e);
+      return attr === undefined ? base : `${base} ${attr}=${edgeValueText(e.edge?.[attr])}`;
+    }
+    return e === null || e === undefined ? "—" : String(e);
+  };
+  return Array.isArray(v) ? v.map(one).join(", ") : one(v);
+}
+
 /** `key=value` pairs a row prints — compact, declaration order. */
 function columnText(row: ViewRow): string {
   if (!row.values) return "";
   return Object.entries(row.values)
-    .map(([k, v]) => `${k}=${v === null ? "—" : String(v)}`)
+    .map(([k, v]) => `${k}=${columnValueText(k, v)}`)
     .join(" ");
 }
 

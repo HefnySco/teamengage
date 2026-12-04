@@ -15,7 +15,7 @@ import {
   ViewRowActions,
   matchViewQuery,
   valueEntries,
-  valueText,
+  ValueCell,
 } from "./common.js";
 
 const BoardCard = ({ row, onOpen, reload }) => html`
@@ -30,7 +30,7 @@ const BoardCard = ({ row, onOpen, reload }) => html`
     ${valueEntries(row).length > 0 && html`
       <div class="bcard-meta d-flex align-items-center gap-1 flex-wrap">
         ${valueEntries(row).map(([k, v]) =>
-          html`<span key=${k} class="badge text-bg-secondary border" title=${k}>${k}: ${valueText(v)}</span>`)}
+          html`<span key=${k} class="badge text-bg-secondary border" title=${k}>${k}: <${ValueCell} value=${v} col=${k} onOpen=${onOpen} /></span>`)}
       </div>`}
     <div class="d-flex justify-content-end"><${ViewRowActions} row=${row} reload=${reload} /></div>
   </div>`;

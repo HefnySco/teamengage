@@ -903,9 +903,35 @@ export function validatePack(raw: unknown, path: string): Pack {
         }
         continue;
       }
-      if (!pack.fields[col]) {
-        fail(path, `view '${view.id}' column '${col}' is not in the pack fields map`);
+      if (pack.fields[col]) continue;
+      // TE-0561 / OR2: `<ref field>.<instance field>` — the column reads an
+      // edge attribute off the ref field's stored edge objects
+      const dot = col.indexOf(".");
+      if (dot > 0) {
+        const base = col.slice(0, dot);
+        const attr = col.slice(dot + 1);
+        const f = pack.fields[base];
+        if (f === undefined) {
+          fail(path, `view '${view.id}' column '${col}' — '${base}' is not in the pack fields map`);
+        }
+        const refKind = f.kind === "ref" || (f.kind === "array" && f.items === "ref");
+        if (!refKind) {
+          fail(path, `view '${view.id}' column '${col}' — '${base}' is not a ref field`);
+        }
+        const attrs = new Set(
+          (pack.relations ?? [])
+            .filter((r) => r.field === base)
+            .flatMap((r) => Object.keys(r.instance_fields ?? {})),
+        );
+        if (!attrs.has(attr)) {
+          fail(
+            path,
+            `view '${view.id}' column '${col}' — no relation on '${base}' declares instance field '${attr}'`,
+          );
+        }
+        continue;
       }
+      fail(path, `view '${view.id}' column '${col}' is not in the pack fields map`);
     }
     for (const lane of view.lanes ?? []) {
       if (!pack.fields[lane] && !relIds.has(lane)) {

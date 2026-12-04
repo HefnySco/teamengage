@@ -17,6 +17,54 @@ export const valueText = (v) => {
   return String(v);
 };
 
+/** A resolved view ref — the {ref,id,name,unresolved,edge} shape view.ts emits for ref-kind columns (TE-0561 / OR2). */
+export const isViewRef = (v) =>
+  v !== null && typeof v === "object" && !Array.isArray(v) && typeof v.ref === "string";
+
+/** The edge-attribute suffix a dotted column key carries — `member_of.job_title` → `job_title`. */
+export const attrOf = (col) => {
+  const i = typeof col === "string" ? col.indexOf(".") : -1;
+  return i > 0 ? col.slice(i + 1) : undefined;
+};
+
+/** One stored column value → render items: ref entries keep their object, the rest become display text. */
+export const valueItems = (v) => {
+  if (v === null || v === undefined) return [{ text: "—" }];
+  return (Array.isArray(v) ? v : [v]).map((e) => (isViewRef(e) ? { ref: e } : { text: valueText(e) }));
+};
+
+/** The display text a ref entry sorts and searches by — its name, else the raw ref. */
+const refSortText = (entry, attr) =>
+  `${entry.name ?? entry.ref}${attr !== undefined ? ` ${valueText(entry.edge?.[attr] ?? null)}` : ""}`;
+
+/** The string a column sorts by — the displayed name for refs, valueText otherwise; nulls stay null (sort last). */
+export const valueSortText = (v, attr) => {
+  if (v === null || v === undefined) return null;
+  return valueItems(v)
+    .map((it) => (it.ref ? refSortText(it.ref, attr) : it.text))
+    .join(", ");
+};
+
+/** Searchable text for one column value — ref names, ids and edge attributes all count. */
+const columnHay = (v) => {
+  if (v === null || v === undefined) return "";
+  const list = Array.isArray(v) ? v : [v];
+  return list
+    .map((e) => {
+      if (!isViewRef(e)) return valueText(e);
+      return [
+        e.name,
+        e.id,
+        e.ref,
+        ...(e.unresolved ? ["unresolved"] : []),
+        ...Object.values(e.edge ?? {}).flatMap((x) => (Array.isArray(x) ? x : [x])).map(valueText),
+      ]
+        .filter((s) => s !== undefined && s !== null && s !== "")
+        .join(" ");
+    })
+    .join(" ");
+};
+
 /** The haystack a list filter box searches — id, title, kind words and every column value. */
 export const rowHay = (row) =>
   [
@@ -34,7 +82,7 @@ export const rowHay = (row) =>
     ...(row.depends_on ?? []),
     ...(row.participants ?? []),
     ...(row.idea_refs ?? []),
-    ...Object.values(row.values ?? {}),
+    ...Object.values(row.values ?? {}).map(columnHay),
   ]
     .map(valueText)
     .join(" ");
@@ -60,6 +108,40 @@ export const badgeColumns = () => {
 /** Declared-column entries minus the badge-covered ones. */
 export const valueEntries = (row) =>
   Object.entries(row.values ?? {}).filter(([k]) => !badgeColumns().has(k));
+
+/* ---- ref cells (TE-0561 / OR2) ---------------------------------------------- */
+
+/**
+ * One resolved ref as a link: the target's display name opens its item
+ * page; an unresolved ref prints its raw id marked unresolved. On a
+ * dotted column (`member_of.job_title`) the edge attribute follows.
+ */
+export const RefEntry = ({ entry, attr, onOpen }) => {
+  const open = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    onOpen?.(entry.id);
+  };
+  const link =
+    entry.id !== undefined
+      ? html`<a href=${"#/item/" + entry.id} class="te-view-link" title=${entry.ref} onClick=${open}>${entry.name ?? entry.ref}</a>`
+      : html`<span class="text-secondary">${entry.ref} <span class="badge text-bg-warning border">unresolved</span></span>`;
+  return html`<span class="d-inline-flex align-items-center gap-1">
+    ${link}
+    ${attr !== undefined &&
+      html`<span class="text-secondary small" title=${attr}>${attr}: ${valueText(entry.edge?.[attr] ?? null)}</span>`}
+  </span>`;
+};
+
+/** A column value as render items — ref entries link by name, everything else prints its text. */
+export const ValueCell = ({ value, col, onOpen }) =>
+  html`<span class="d-inline-flex flex-wrap align-items-center gap-1">
+    ${valueItems(value).map((it, i) =>
+      it.ref
+        ? html`<${RefEntry} key=${i} entry=${it.ref} attr=${attrOf(col)} onOpen=${onOpen} />`
+        : html`<span key=${i}>${it.text}</span>`,
+    )}
+  </span>`;
 
 /* ---- query grammar -------------------------------------------------------- */
 

@@ -17,7 +17,9 @@ import {
   isFinishedRow,
   matchViewQuery,
   rowStatuses,
-  valueText,
+  valueSortText,
+  ValueCell,
+  attrOf,
 } from "./common.js";
 
 const FIXED = ["id", "title", "status", "type", "phase"];
@@ -36,8 +38,12 @@ const compareCells = (a, b) => {
 const sortRows = (rows, sort) => {
   if (!sort) return rows;
   const dir = sort.dir;
+  const attr = attrOf(sort.key);
   return [...rows].sort((ra, rb) => {
-    const d = compareCells(cellOf(ra, sort.key), cellOf(rb, sort.key));
+    const d = compareCells(
+      valueSortText(cellOf(ra, sort.key), attr),
+      valueSortText(cellOf(rb, sort.key), attr),
+    );
     return d === 0 ? compareCells(ra.id, rb.id) : d * dir;
   });
 };
@@ -47,7 +53,7 @@ const Cell = ({ row, col, onOpen }) => {
   if (col === "type") return html`<${TypeChip} type=${row.type} />`;
   if (col === "id")
     return html`<a href=${"#/item/" + row.id} class="te-view-link" onClick=${(e) => { e.preventDefault(); e.stopPropagation(); onOpen(row.id); }}>${row.id}</a>`;
-  return valueText(cellOf(row, col));
+  return html`<${ValueCell} value=${cellOf(row, col)} col=${col} onOpen=${onOpen} />`;
 };
 
 export const ListView = ({ data, spec, onOpen, reload, searchCtx }) => {

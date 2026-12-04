@@ -18,7 +18,7 @@ import {
   rowStatuses,
   treeFinished,
   valueEntries,
-  valueText,
+  ValueCell,
 } from "./common.js";
 
 /** Every node in the forest — the status chips' set. */
@@ -63,7 +63,7 @@ const TreeNode = ({ node, depth, closed, onToggle, onOpen, reload }) => {
       ${node.phase ? html`<span class="badge text-bg-light border small">${node.phase}</span>` : ""}
       <${RowBadges} row=${node} progress=${node.progress} />
       ${valueEntries(node).map(([k, v]) =>
-        html`<span key=${k} class="badge text-bg-secondary border small" title=${k}>${k}: ${valueText(v)}</span>`)}
+        html`<span key=${k} class="badge text-bg-secondary border small" title=${k}>${k}: <${ValueCell} value=${v} col=${k} onOpen=${onOpen} /></span>`)}
       <${ViewRowActions} row=${node} reload=${reload} />
     </div>
     ${!shut && kids.map((k) => html`<${TreeNode} key=${k.id} node=${k} depth=${depth + 1} closed=${closed} onToggle=${onToggle} onOpen=${onOpen} reload=${reload} />`)}

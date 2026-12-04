@@ -332,6 +332,115 @@ describe("view row furniture (TE-0556)", () => {
   });
 });
 
+describe("ref columns (TE-0561 / OR2)", () => {
+  const REF_YAML = `name: beta
+version: "0.1.0"
+phases: [draft, ready, in_progress, done, closed]
+statuses:
+  - {id: draft, phase: draft}
+  - {id: open, phase: ready}
+  - {id: active, phase: in_progress}
+  - {id: achieved, phase: done, terminal: true}
+  - {id: dropped, phase: closed, terminal: true, closed_as: dropped}
+turn: {human: [draft, open], agent: [active, achieved, dropped]}
+actors: [agent, human, daemon]
+transitions:
+  - {action: open, from: [draft], to: open, by: any}
+types:
+  - {id: org_unit, class: entity}
+  - {id: person, class: entity}
+relations:
+  - id: member_of
+    field: member_of
+    to: [org_unit]
+    effect: none
+    instance_fields:
+      job_title: {kind: string}
+fields:
+  title: {kind: string}
+  name: {kind: string, optional: true}
+  member_of: {kind: ref, optional: true}
+  mentors: {kind: array, items: ref, optional: true}
+views:
+  - id: people
+    kind: list
+    types: [person]
+    columns: [name, member_of, member_of.job_title, mentors]
+`;
+  const refPack: Pack = validatePack(YAML.parse(REF_YAML), "beta");
+  const refItems: IndexedItem[] = [
+    item("U-0001", "org_unit", "open", { name: "Sales", title: "Sales unit page" }),
+    item("U-0002", "org_unit", "open", { title: "Engineering" }),
+    item("P-0001", "person", "open", {
+      name: "Maya",
+      member_of: { to: "U-0001", job_title: "CTO" },
+      mentors: ["P-0002"],
+    }),
+    item("P-0002", "person", "open", { member_of: "U-0002", mentors: [] }),
+    item("P-0003", "person", "open", { member_of: "U-9999" }),
+    item("P-0004", "person", "open", { member_of: "main" }),
+  ];
+  const refSrc: ViewSource = {
+    items: new Map(refItems.map((it) => [it.meta.id, it])),
+    packOf: () => refPack,
+  };
+  const refView = findView([refPack], "people");
+  if (!refView) throw new Error("fixture view 'people' missing");
+  const renderRefs = () => renderView(refSrc, [refPack], refView, undefined);
+
+  it("ref columns print name [ID] and resolve against the index", () => {
+    const r = renderRefs();
+    expect(r.text).toContain("member_of=Sales [U-0001]");
+    // the title is the fallback when the target carries no name field
+    expect(r.text).toContain("member_of=Engineering [U-0002]");
+    // a list field shows every target
+    expect(r.text).toContain("mentors=title P-0002 [P-0002]");
+  });
+
+  it("a dotted column prints the edge attribute on the resolved ref", () => {
+    const r = renderRefs();
+    expect(r.text).toContain("member_of.job_title=Sales [U-0001] job_title=CTO");
+    // a bare ref has no edge object — the attribute prints an em dash
+    expect(r.text).toContain("member_of.job_title=Engineering [U-0002] job_title=—");
+  });
+
+  it("an unresolved ref keeps its raw id marked unresolved; non-ref strings stay plain", () => {
+    const r = renderRefs();
+    expect(r.text).toContain("member_of=U-9999 (unresolved)");
+    expect(r.text).toContain("member_of=main");
+    expect(r.text).not.toContain("main (unresolved)");
+  });
+
+  it("the JSON rows carry the resolved ref entries with edge objects", () => {
+    const r = renderRefs();
+    const rows = Object.fromEntries((r.data.rows ?? []).map((x) => [x.id, x.values ?? {}]));
+    expect(rows["P-0001"]?.member_of).toEqual({
+      ref: "U-0001",
+      id: "U-0001",
+      name: "Sales",
+      edge: { to: "U-0001", job_title: "CTO" },
+    });
+    expect(rows["P-0001"]?.["member_of.job_title"]).toEqual(rows["P-0001"]?.member_of);
+    expect(rows["P-0001"]?.mentors).toEqual([{ ref: "P-0002", id: "P-0002", name: "title P-0002" }]);
+    expect(rows["P-0003"]?.member_of).toEqual({ ref: "U-9999", unresolved: true });
+    expect(rows["P-0004"]?.member_of).toBe("main");
+    expect(rows["P-0002"]?.member_of).toEqual({ ref: "U-0002", id: "U-0002", name: "Engineering" });
+  });
+
+  it("validatePack refuses dotted columns on non-ref fields and undeclared instance fields", () => {
+    const raw = YAML.parse(REF_YAML);
+    raw.views[0].columns = ["member_of.bogus"];
+    expect(() => validatePack(raw, "beta")).toThrow(/instance field 'bogus'/);
+    raw.views[0].columns = ["name.job_title"];
+    expect(() => validatePack(raw, "beta")).toThrow(/not a ref field/);
+    raw.views[0].columns = ["ghost.job_title"];
+    expect(() => validatePack(raw, "beta")).toThrow(/not in the pack fields map/);
+    // the declared pair still loads
+    raw.views[0].columns = ["member_of.job_title"];
+    expect(() => validatePack(raw, "beta")).not.toThrow();
+  });
+});
+
 describe("unknown view ids (TE-0542 / SV6)", () => {
   it("findView misses and unknownViewError lists the declared views", () => {
     expect(findView([pack], "ghost")).toBeUndefined();
