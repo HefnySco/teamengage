@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1784,6 +1784,49 @@ export function resolvePackPath(name = "teamengage"): string {
   throw new PackError(`pack '${name}' not found — tried: ${candidates.join(", ")}`);
 }
 
+/** mtime+size signature of one file — undefined when it is absent or unreadable. */
+function fileSig(path: string): string | undefined {
+  try {
+    const st = statSync(path);
+    return `${st.mtimeMs}:${st.size}`;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The signature a cached pack load keys on (TE-0549): the pack.yaml stat
+ * plus every shipped skill's SKILL.md — validatePackSkills reads those
+ * too, so a skill edit must reload the pack as well.
+ */
+function packSig(path: string): string {
+  const parts = [fileSig(path) ?? "-"];
+  if (basename(path) === "pack.yaml") {
+    const skills = join(dirname(path), "skills");
+    try {
+      const dirs = readdirSync(skills, { withFileTypes: true })
+        .filter((e) => e.isDirectory())
+        .map((e) => e.name)
+        .sort();
+      for (const name of dirs) {
+        parts.push(`${name}=${fileSig(join(skills, name, "SKILL.md")) ?? "-"}`);
+      }
+    } catch {
+      /* no skills dir */
+    }
+  }
+  return parts.join(";");
+}
+
+/**
+ * Parsed+validated packs by resolved path, keyed on the file signature
+ * (TE-0549): findings() reloads the workspace packs on every request and
+ * an unchanged pack.yaml must not pay the YAML parse again. An edit,
+ * add or delete changes the signature; a missing or broken file never
+ * caches — the error path stays live.
+ */
+const packFileCache = new Map<string, { sig: string; pack: Pack }>();
+
 /**
  * Read, parse and validate a pack. `path` defaults to the resolved
  * location — a call naming no pack resolves the module pack (TE-0420):
@@ -1791,13 +1834,18 @@ export function resolvePackPath(name = "teamengage"): string {
  */
 export function loadPack(path?: string, name?: string): Pack {
   const p = path ?? (name === undefined ? resolveModulePackPath() : resolvePackPath(name));
+  const sig = packSig(p);
+  const hit = packFileCache.get(p);
+  if (hit !== undefined && hit.sig === sig) return hit.pack;
   let raw: unknown;
   try {
     raw = YAML.parse(readFileSync(p, "utf8"));
   } catch (e) {
     throw new PackError(`pack ${p}: unreadable — ${(e as Error).message}`);
   }
-  return validatePack(raw, p);
+  const pack = validatePack(raw, p);
+  packFileCache.set(p, { sig, pack });
+  return pack;
 }
 
 /**
@@ -1962,16 +2010,59 @@ function resolvablePackFiles(plansDir: string): string[] {
 }
 
 /**
+ * Stat signature of everything loadWorkspacePacks reads (TE-0549): the
+ * workspace.yaml `packs:` list plus every pack.yaml the workspace's and
+ * the tool's pack dirs could resolve — a file edit, add or delete
+ * changes it, and TE_PACK_PATH still counts.
+ */
+function workspacePacksSignature(plansDir: string): string {
+  const parts = [`ws=${fileSig(join(plansDir, "workspace.yaml")) ?? "-"}`];
+  for (const dir of [...workspacePackDirs(plansDir), ...toolPackDirs()]) {
+    let subs: string[];
+    try {
+      subs = readdirSync(dir);
+    } catch {
+      continue; // a dir that does not exist or is unreadable lists nothing
+    }
+    for (const sub of subs.sort()) {
+      const p = join(dir, sub, "pack.yaml");
+      parts.push(`${p}=${fileSig(p) ?? "-"}`);
+    }
+  }
+  const env = process.env.TE_PACK_PATH;
+  if (env !== undefined) parts.push(`env=${fileSig(env) ?? "-"}`);
+  return parts.join("|");
+}
+
+interface WorkspacePacksResult {
+  primary: string;
+  packs: Map<string, Pack>;
+}
+
+/** Workspace registries by plans dir — findings() re-asks on every request (TE-0549). */
+const workspacePacksCache = new Map<string, { sig: string; value: WorkspacePacksResult }>();
+
+/**
  * Load the workspace's pack registry (TE-0324 / K-d): every pack
  * workspace.yaml names, each resolved workspace-dir-then-tool, and
  * `validateRegistry` runs once over the whole set — a bad pack or a
  * dangling `pack:type` ref refuses the load at start. `primary` is the
  * workspace's own pack — the first name in the list.
+ *
+ * The result is cached on the file signature (TE-0549): an unchanged
+ * workspace returns the same registry object without re-reading or
+ * re-parsing a single YAML file. Callers must not mutate it.
  */
-export function loadWorkspacePacks(plansDir: string): {
-  primary: string;
-  packs: Map<string, Pack>;
-} {
+export function loadWorkspacePacks(plansDir: string): WorkspacePacksResult {
+  const sig = workspacePacksSignature(plansDir);
+  const hit = workspacePacksCache.get(plansDir);
+  if (hit !== undefined && hit.sig === sig) return hit.value;
+  const value = loadWorkspacePacksFresh(plansDir);
+  workspacePacksCache.set(plansDir, { sig, value });
+  return value;
+}
+
+function loadWorkspacePacksFresh(plansDir: string): WorkspacePacksResult {
   const names = workspacePackNames(plansDir);
   // TE-0329: the [teamengage] default names no registry — the workspace's
   // own pack file (or the tool's shipped one) loads locally validated

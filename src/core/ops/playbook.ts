@@ -3,6 +3,7 @@ import type { Finding } from "../validate/validate.js";
 import { scanDocumentFiles } from "../files/documents.js";
 import { workspacePack } from "./machine.js";
 import { validationRuleFindings, type ValidationNode } from "../validate/rules.js";
+import { cachedDocuments, documentTreeSignature } from "./doccache.js";
 
 /**
  * Playbooks (DESIGN §14): permanent ordered step lists for repeatable
@@ -113,6 +114,19 @@ const playbookDocumentType = (pack: ReturnType<typeof workspacePack>) => {
 export function loadPlaybooks(root: string): LoadedPlaybook[] {
   const pack = workspacePack(root, "ops");
   const type = playbookDocumentType(pack);
+  return cachedDocuments(
+    `playbooks:${root}`,
+    pack,
+    documentTreeSignature(root, type.files ?? ""),
+    () => scanPlaybooks(root, pack, type),
+  );
+}
+
+function scanPlaybooks(
+  root: string,
+  pack: ReturnType<typeof workspacePack>,
+  type: ReturnType<typeof playbookDocumentType>,
+): LoadedPlaybook[] {
   const out: LoadedPlaybook[] = [];
   for (const scanned of scanDocumentFiles(root, pack, type)) {
     const rel = scanned.file;

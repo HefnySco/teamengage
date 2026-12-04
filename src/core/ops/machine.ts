@@ -6,6 +6,7 @@ import type { Finding } from "../validate/validate.js";
 import { scanDocumentFiles } from "../files/documents.js";
 import { findPlansDir } from "../config/config.js";
 import { loadPack, loadWorkspacePacks, type Pack } from "../pack/index.js";
+import { cachedDocuments, directorySignature, documentTreeSignature } from "./doccache.js";
 import { validationRuleFindings, type ValidationNode } from "../validate/rules.js";
 
 /**
@@ -217,6 +218,16 @@ ${section.body}`,
 export function loadMachines(root: string): LoadedMachine[] {
   const pack = workspacePack(root, "ops");
   const type = machineDocumentType(pack);
+  // the .machine.local overrides live in machines/ next to the glob — their
+  // stats join the signature even though the document glob does not match them
+  const sig = [
+    documentTreeSignature(root, type.files ?? ""),
+    directorySignature(root, join(root, "machines")),
+  ].join(";");
+  return cachedDocuments(`machines:${root}`, pack, sig, () => scanMachines(root, pack, type));
+}
+
+function scanMachines(root: string, pack: Pack, type: Pack["types"][number]): LoadedMachine[] {
   const out: LoadedMachine[] = [];
   for (const scanned of scanDocumentFiles(root, pack, type)) {
     const rel = scanned.file;

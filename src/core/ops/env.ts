@@ -9,6 +9,7 @@ import { documentBody, kebab, machineDocumentType, workspacePack } from "./machi
 import { scanDocumentFiles } from "../files/documents.js";
 import { validationRuleFindings, type ValidationNode } from "../validate/rules.js";
 import { runnerMachine } from "./runner.js";
+import { cachedDocuments, documentTreeSignature } from "./doccache.js";
 
 /**
  * Envs (DESIGN §14): one `envs/<id>.env.md` file per diagram — a group of
@@ -66,6 +67,15 @@ export interface LoadedEnv {
 export function loadEnvs(root: string): LoadedEnv[] {
   const pack = workspacePack(root, "ops");
   const type = envDocumentType(pack);
+  return cachedDocuments(
+    `envs:${root}`,
+    pack,
+    documentTreeSignature(root, type.files ?? ""),
+    () => scanEnvs(root, pack, type),
+  );
+}
+
+function scanEnvs(root: string, pack: ReturnType<typeof workspacePack>, type: ReturnType<typeof envDocumentType>): LoadedEnv[] {
   const out: LoadedEnv[] = [];
   for (const scanned of scanDocumentFiles(root, pack, type)) {
     const rel = scanned.file;
