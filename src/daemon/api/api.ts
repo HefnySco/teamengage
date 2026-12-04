@@ -2025,7 +2025,8 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       }
     });
 
-  act("approve", (ops, id) => ops.approve(id));
+  // TE-0541 / SV5: `as` names the approving person on a unit_approver row
+  act("approve", (ops, id, b) => ops.approve(id, b.as ? String(b.as) : undefined));
   act("answer", (ops, id, b) => ops.answer(id, String(b.text ?? b.title ?? "answered")));
   // TE-0176: the review card's send-back — the issues verdict with the
   // human as actor; no separate decide endpoint (review picks are gone)
@@ -2358,7 +2359,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
   act("rollback", (ops, id, b) => ops.rollback(id, b.force === true));
   // TE-0278: the actions list names pack actions — these aliases take the
   // kernel name verbatim where the long-standing route says it differently
-  act("approve_plan", (ops, id) => ops.approve(id));
+  act("approve_plan", (ops, id, b) => ops.approve(id, b.as ? String(b.as) : undefined));
   act("to_draft", (ops, id, b) => ops.toDraft(id, b.reason ? String(b.reason) : undefined));
   act("unflag_drop", (ops, id) => ops.unflagDrop(id));
 

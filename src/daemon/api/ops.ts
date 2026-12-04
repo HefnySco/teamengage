@@ -2198,6 +2198,13 @@ export class WorkspaceOps {
           max: this.wsr.ws.config.max_attempts,
         },
         reviewModels: this.wsr.ws.config.review_models,
+        // TE-0541 / SV5: the unit_approver gate resolves the node's
+        // effective unit off the index — the same scope perform fills
+        phaseScope: {
+          pack: this.index.packOf(it) ?? PACK,
+          inherited: it.inherited ?? [],
+          nodes: this.index.items,
+        },
       },
       this.index.packOf(it),
     );
@@ -7121,10 +7128,11 @@ export class WorkspaceOps {
    * is the only lock (one approve_plan event per child, the human actor).
    * A child that refuses is skipped, it never blocks the epic's approval.
    */
-  async approve(id: string) {
+  async approve(id: string, as?: string) {
     const it = this.item(id);
     const r = await this.humanPerform(id, {
       type: "approve_plan",
+      ...(as ? { as } : {}),
     });
     if (isContainerType(it.meta.type)) {
       for (const cid of it.children) {
@@ -7133,6 +7141,7 @@ export class WorkspaceOps {
         try {
           await this.humanPerform(cid, {
             type: "approve_plan",
+            ...(as ? { as } : {}),
           });
         } catch {
           // a part that refuses never blocks the plan's approval

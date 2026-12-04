@@ -44,6 +44,7 @@ export const GATES = [
   "agent_holder_or_human_daemon",
   "peer_reviewer",
   "reviewer_or_human",
+  "unit_approver",
 ] as const;
 export type Gate = (typeof GATES)[number];
 
@@ -362,6 +363,13 @@ const TransitionSpec = z.object({
   /** absent = the status is untouched; a list = every reachable target */
   to: z.union([StatusName, z.array(StatusName).min(1)]).optional(),
   by: z.enum(GATES),
+  /** TE-0541 / SV5: `by: unit_approver` names the relation whose effective
+   *  value — the node's own refs, or the inherited set an `inherits_down`
+   *  relation computes — resolves to the org units allowed to approve.
+   *  Each unit node's `approvers` field lists the persons; the human picks
+   *  one (`--as <person>`) and the transition records `approved_by`. A node
+   *  with no effective unit falls back to plain human approval. */
+  unit: z.string().min(1).optional(),
   /** named preconditions — a kernel CONDITION or a pack-declared
    *  `conditions:` name; validatePack resolves each one */
   when: z.array(z.string().min(1)).optional(),

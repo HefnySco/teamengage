@@ -1012,6 +1012,30 @@ export function validatePack(raw: unknown, path: string): Pack {
         fail(path, `transition '${t.action}' declares auto without a when clause — an unconditional auto transition would loop`);
       }
     }
+    // TE-0541 / SV5: `unit` pairs with `by: unit_approver` and names a
+    // relation of this pack — the node's effective value on it resolves
+    // the org units whose `approvers` may fire the transition
+    if (t.by === "unit_approver" && t.unit === undefined) {
+      fail(path, `transition '${t.action}' is by: unit_approver but names no unit relation`);
+    }
+    if (t.unit !== undefined) {
+      if (t.by !== "unit_approver") {
+        fail(
+          path,
+          `transition '${t.action}' names unit but its gate is '${t.by}' — unit belongs to by: unit_approver`,
+        );
+      }
+      const q = parseToType(t.unit);
+      if (q.pack !== undefined && q.pack !== pack.name) {
+        fail(
+          path,
+          `transition '${t.action}' unit '${t.unit}' names another pack — the unit relation must be the node's own`,
+        );
+      }
+      if (q.type === "" || q.type.includes(":") || !(pack.relations ?? []).some((r) => r.id === q.type)) {
+        fail(path, `transition '${t.action}' unit '${t.unit}' — no such relation`);
+      }
+    }
     // a `when` name resolves to the code vocabulary, a declared
     // condition or a date-driven flag — anything else is a typo the
     // pack refuses at load

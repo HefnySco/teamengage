@@ -63,7 +63,12 @@ async function each(
   return 0;
 }
 
-export const approveCmd = (args: string[], home?: string) => each("approve", args, home);
+/** `te approve A B C [--as <person>]` — one call per id; stops at the first
+ *  refusal. `--as` names the approving person on a unit_approver row. */
+export const approveCmd = (args: string[], home?: string) => {
+  const as = opt(args, "--as");
+  return each("approve", args, home, as ? { as } : {});
+};
 /** `te accept <ID> [--force]` — --force accepts while dependencies are still open (TE-0194). */
 export const acceptCmd = (args: string[], home?: string) =>
   each("accept", args, home, args.includes("--force") ? { force: true } : {});
