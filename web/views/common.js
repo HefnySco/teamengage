@@ -243,12 +243,30 @@ const useRowActions = (row) => {
 };
 
 /**
+ * The action set a generic row offers, as data — approve on drafts,
+ * approve-all-draft-parts on a plan with draft parts, the graph on
+ * containers/plans, the star the kernel admits and delete while nothing
+ * holds a claim. Pure so tests pin the set without a DOM.
+ */
+export const rowActionSet = (row, actions) => {
+  const list = actions ?? [];
+  const approve = isDraftRow(row) ? list.find((a) => a.ok && /approve/i.test(a.action)) : undefined;
+  const starable = list.some((a) => (a.action === "star" || a.action === "unstar") && a.ok);
+  const draftKids = (row.children ?? []).filter((c) => pack.phaseIs(c.status, draftPhase()));
+  const draftIds = row.draft_children?.length ? row.draft_children : draftKids.map((c) => c.id);
+  const approveParts = !isDraftRow(row) && draftIds.length > 0 ? { ids: draftIds, kids: draftKids } : undefined;
+  const graph = pack.typeFlag(row.type, "container") || Boolean(row.plan_state);
+  return { approve, approveParts, graph, star: starable, remove: !row.claim };
+};
+
+/**
  * The compact action set a generic row offers: approve on drafts, approve
  * all draft parts on a plan, the dependency graph on containers, the star
  * the kernel admits and delete while nothing holds a claim.
  */
 export const ViewRowActions = ({ row, reload }) => {
   const { actions, reload: reloadActions } = useRowActions(row);
+  const acts = rowActionSet(row, actions);
   const act = async (action, body) => {
     try {
       await post(`/api/items/${row.id}/${action}`, body);
@@ -259,14 +277,11 @@ export const ViewRowActions = ({ row, reload }) => {
     await reload?.();
     await reloadActions();
   };
-  const approve = actions?.find((a) => a.ok && /approve/i.test(a.action));
-  const starable = (actions ?? []).some((a) => (a.action === "star" || a.action === "unstar") && a.ok);
-  const draftKids = (row.children ?? []).filter((c) => pack.phaseIs(c.status, draftPhase()));
-  const draftIds = row.draft_children?.length ? row.draft_children : draftKids.map((c) => c.id);
   const approveParts = async (e) => {
     e.stopPropagation();
-    const names = draftKids.length ? draftKids.map((c) => `${c.id} — ${c.title}`).join("\n") : draftIds.join("\n");
-    if (!(await confirmDialog(`approve ${draftIds.length} draft part(s) of ${row.id}?`, names, { ok: `approve ${draftIds.length}` }))) return;
+    const { ids, kids } = acts.approveParts;
+    const names = kids.length ? kids.map((c) => `${c.id} — ${c.title}`).join("\n") : ids.join("\n");
+    if (!(await confirmDialog(`approve ${ids.length} draft part(s) of ${row.id}?`, names, { ok: `approve ${ids.length}` }))) return;
     const r = await post("/api/batch", { op: "approve", plan: row.id }).catch((err) => (toast(err.message), null));
     if (!r) return;
     if (r.skipped?.length) toast(`skipped ${r.skipped.length} — ${r.skipped.map((s) => `${s.id} (${s.reason})`).join(", ")}`);
@@ -289,19 +304,18 @@ export const ViewRowActions = ({ row, reload }) => {
       toast(err.message);
     }
   };
-  const canGraph = pack.typeFlag(row.type, "container") || Boolean(row.plan_state);
   return html`<span class="d-inline-flex align-items-center gap-1 ms-auto te-view-acts" onClick=${(e) => e.stopPropagation()}>
-    ${starable && html`<${StarBtn} i=${row} reload=${reload} />`}
-    ${isDraftRow(row) && approve && html`<${ViewActBtn} variant="primary" title="approve this draft — it becomes ready for agents"
+    ${acts.star && html`<${StarBtn} i=${row} reload=${reload} />`}
+    ${acts.approve && html`<${ViewActBtn} variant="primary" title="approve this draft — it becomes ready for agents"
       onClick=${(e) => {
         e.stopPropagation();
-        act(approve.action);
+        act(acts.approve.action);
       }}><${CheckGlyph} /></${ViewActBtn}>`}
-    ${draftIds.length > 0 && !isDraftRow(row) && html`<${ViewActBtn} variant="primary"
-      title=${`approve the ${draftIds.length} draft part(s) of this plan — they become ready for agents`}
+    ${acts.approveParts && html`<${ViewActBtn} variant="primary"
+      title=${`approve the ${acts.approveParts.ids.length} draft part(s) of this plan — they become ready for agents`}
       onClick=${approveParts}><${CheckGlyph} /></${ViewActBtn}>`}
-    ${canGraph && html`<${ViewActBtn} title="open this plan's dependency graph" onClick=${openGraph}><${GraphGlyph} /></${ViewActBtn}>`}
-    ${!row.claim && html`<${ViewActBtn} variant="outline-danger" title="delete — remove tracking, keep the file"
+    ${acts.graph && html`<${ViewActBtn} title="open this plan's dependency graph" onClick=${openGraph}><${GraphGlyph} /></${ViewActBtn}>`}
+    ${acts.remove && html`<${ViewActBtn} variant="outline-danger" title="delete — remove tracking, keep the file"
       onClick=${remove}><${TrashIcon} /></${ViewActBtn}>`}
   </span>`;
 };
