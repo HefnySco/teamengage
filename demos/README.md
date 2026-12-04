@@ -42,13 +42,20 @@ Demo data is fictional. A demo never reuses the name of a real workspace:
 if the workspace name in `workspace.yaml` is already registered at another
 root, `te demo` refuses to replace it.
 
-## Run one demo at a time
+## Run one demo at a time — or several in parallel
 
 Each demo is a self-contained daemon plus home. Starting, resetting or
 stopping one never touches the others or the real daemon — run them alone
-for a pitch. The pattern is the same for all three:
+for a pitch, or start two or three at once for a side-by-side comparison.
+Every demo keeps its own daemon home and its own port, so parallel runs do
+not collide. One name still maps to one home: `te demo tasks` twice is one
+instance, not two.
 
 1. `te demo <name>` — start only that demo (safe to re-run).
+   `te demo <name> --port 5600` — prefer a port of your choice instead of
+   the derived one (useful when the default collides or you want a round
+   number per terminal). If the port is taken the daemon binds a random
+   free one — trust the `demo shell` line it prints, not your flag.
 2. Paste the `demo shell` export it prints — it aims `te` at the demo
    daemon. Without it `te` talks to your real workspaces. The export is
    stable per demo (the port is derived from the name), so the blocks

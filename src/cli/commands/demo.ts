@@ -55,7 +55,7 @@ const out = (text: string) => process.stdout.write(text);
 const err = (text: string) => process.stderr.write(text);
 
 function usage(): void {
-  out("usage: te demo --list | te demo <name> [--reset]\n");
+  out("usage: te demo --list | te demo <name> [--reset] [--port n]\n");
 }
 
 /** Immediate demo folders that carry a workspace.yaml, sorted for stable output. */
@@ -338,7 +338,26 @@ export async function demoCmd(args: string[], home?: string, deps: DemoDeps = {}
     return 0;
   }
 
-  const positional = args.filter((a) => !a.startsWith("-"));
+  // --port n / --port=n: preferred port for this demo instance. When the
+  // port is taken the daemon still binds a random free one — daemon.json
+  // carries the real port either way.
+  const rest = [...args];
+  let portOverride: number | undefined;
+  const portIndex = rest.findIndex((a) => a === "--port" || a.startsWith("--port="));
+  if (portIndex !== -1) {
+    const flag = rest[portIndex];
+    const inline = flag.indexOf("=");
+    const value = inline !== -1 ? flag.slice(inline + 1) : rest[portIndex + 1];
+    rest.splice(portIndex, inline !== -1 ? 1 : 2);
+    const port = Number(value);
+    if (!value || !Number.isInteger(port) || port < 1 || port > 65535) {
+      err("te demo: --port needs a port number between 1 and 65535\n");
+      return 2;
+    }
+    portOverride = port;
+  }
+
+  const positional = rest.filter((a) => !a.startsWith("-"));
   if (positional.length !== 1) {
     usage();
     return 2;
@@ -465,14 +484,15 @@ export async function demoCmd(args: string[], home?: string, deps: DemoDeps = {}
   }
 
   const workspacesOf = deps.daemonWorkspaces ?? defaultDaemonWorkspaces;
+  const preferredPort = portOverride ?? demoPort(name);
   try {
-    if (!info) info = await startDemoDaemon(demoHome, demoPort(name), deps);
+    if (!info) info = await startDemoDaemon(demoHome, preferredPort, deps);
     let names = await workspacesOf(info);
     if (!onlyWorkspace(names, wsName)) {
       // A dirty demo home from an older run must never grow into a second
       // real daemon. Only this demo instance is restarted.
       await stopDemoDaemon(demoHome, info, deps);
-      info = await startDemoDaemon(demoHome, demoPort(name), deps);
+      info = await startDemoDaemon(demoHome, preferredPort, deps);
       names = await workspacesOf(info);
     }
     if (!onlyWorkspace(names, wsName)) {

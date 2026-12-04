@@ -149,7 +149,7 @@ set up
   te devin-scope --install        Write() grants so spawned devin agents can write the repos
   ~/.teamengage/machine.yaml      which agents te run starts (te run --help)
   te restart             restart the daemon (systemd unit, or kill + respawn); rebuilds a stale web/dist, --build forces it
-  te demo --list         list the demos; te demo <name> [--reset] starts one in a throwaway workspace
+  te demo --list         list the demos; te demo <name> [--reset] [--port n] starts one in a throwaway workspace
 
 te help all — every command (hold, drop, archive, deps, tier, rollback, …)
 `;
@@ -163,7 +163,7 @@ const USAGE_ALL = `te — every command
   sync [--leave] [--dry-run] [-m msg] [--status]   plans + code to/from your other machines
   ops list|targets|jobs|start|exec|status|approve|abort|resume|probe [--ws w] [--json]
                    playbook jobs — exec runs the steps, posts results (exit 0/1/2/3)
-  demo --list | demo <name> [--reset]   start a demo in a throwaway workspace under ~/.teamengage/demos
+  demo --list | demo <name> [--reset] [--port n]   start a demo in a throwaway workspace under ~/.teamengage/demos
   apps matrix <app> | apps diff <app> <machine-a> <machine-b> [--ws w] [--json]
                    install facts for one app on every machine, or the differing facts on two
   ideas [--state draft|ready|done|dropped] [--json]  table: id, title, state, done, total

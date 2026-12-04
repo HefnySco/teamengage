@@ -178,10 +178,16 @@ export async function startDaemon(opts: StartOpts = {}): Promise<DaemonHandle> {
   writeFileSync(infoPath, JSON.stringify(info, null, 2));
   chmodSync(infoPath, 0o600);
 
+  const onSig = () => void close().then(() => process.exit(0));
+  process.once("SIGTERM", onSig);
+  process.once("SIGINT", onSig);
+
   let closing = false;
   const close = async () => {
     if (closing) return;
     closing = true;
+    process.removeListener("SIGTERM", onSig);
+    process.removeListener("SIGINT", onSig);
     await opts.onShutdown?.();
     await app.close();
     try {
@@ -191,10 +197,6 @@ export async function startDaemon(opts: StartOpts = {}): Promise<DaemonHandle> {
       /* gone already */
     }
   };
-
-  const onSig = () => void close().then(() => process.exit(0));
-  process.once("SIGTERM", onSig);
-  process.once("SIGINT", onSig);
 
   return { port, token, url: `http://127.0.0.1:${port}`, app, close, portFallback };
 }

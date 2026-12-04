@@ -279,6 +279,65 @@ describe("te demo start", () => {
     expect(realHealth.workspaces).toEqual(["real_tasks"]);
   });
 
+  it("starts the demo instance on the --port the caller gave", async () => {
+    writeDemo("tasks");
+    const daemons = await fakeDemoDaemons();
+    const probes: Array<string | undefined> = [];
+
+    const r = await capture(() => demoCmd(["tasks", "--port", "5610"], home, demoDeps(daemons, probes)));
+
+    expect(r.err).toBe("");
+    expect(r.code).toBe(0);
+    expect(daemons.starts).toEqual([{ home: demoDaemonHome("tasks", home), port: 5610 }]);
+    const handle = daemons.handle(demoDaemonHome("tasks", home))!;
+    expect(r.out).toContain(`demo shell: export TEAMENGAGE_HOME='${demoDaemonHome("tasks", home)}' TE_PORT=${handle.port}`);
+  });
+
+  it("accepts --port=n and keeps different demos on their own homes in parallel", async () => {
+    writeDemo("tasks");
+    writeDemo("strategy");
+    const daemons = await fakeDemoDaemons();
+    const probes: Array<string | undefined> = [];
+    const deps = demoDeps(daemons, probes);
+
+    const first = await capture(() => demoCmd(["tasks", "--port=5610"], home, deps));
+    const second = await capture(() => demoCmd(["strategy", "--port=5710"], home, deps));
+
+    expect(first.code).toBe(0);
+    expect(second.code).toBe(0);
+    expect(daemons.starts).toEqual([
+      { home: demoDaemonHome("tasks", home), port: 5610 },
+      { home: demoDaemonHome("strategy", home), port: 5710 },
+    ]);
+    expect(daemons.handle(demoDaemonHome("tasks", home))).toBeDefined();
+    expect(daemons.handle(demoDaemonHome("strategy", home))).toBeDefined();
+  });
+
+  it.each(["abc", "0", "70000", "-1"])("refuses --port %s without touching the demo area", async (bad) => {
+    writeDemo("tasks");
+    const daemons = await fakeDemoDaemons();
+    const probes: Array<string | undefined> = [];
+
+    const r = await capture(() => demoCmd(["tasks", "--port", bad], home, demoDeps(daemons, probes)));
+
+    expect(r.code).toBe(2);
+    expect(r.err).toContain("--port needs a port number");
+    expect(daemons.starts).toEqual([]);
+    expect(existsSync(join(home, ".teamengage", "demos", "tasks"))).toBe(false);
+  });
+
+  it("refuses a bare --port with no value", async () => {
+    writeDemo("tasks");
+    const daemons = await fakeDemoDaemons();
+    const probes: Array<string | undefined> = [];
+
+    const r = await capture(() => demoCmd(["tasks", "--port"], home, demoDeps(daemons, probes)));
+
+    expect(r.code).toBe(2);
+    expect(r.err).toContain("--port needs a port number");
+    expect(daemons.starts).toEqual([]);
+  });
+
 
   it("installs the demo pack's skills into the demo workspace only", async () => {
     writeDemo("strategy");
