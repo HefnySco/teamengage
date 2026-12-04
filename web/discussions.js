@@ -1,25 +1,16 @@
-import { useState, useEffect, useMemo } from "preact/hooks";
+import { useState, useEffect } from "preact/hooks";
 import {
   html,
-  api,
   post,
   useApi,
   nav,
   ItemActions,
   ItemKindIcon,
-  StarBtn,
-  TrashIcon,
   PageToolbar,
-  useFolders,
-  useFolderFilter,
-  itemInFolderFilter,
-  folderDragProps,
-  FolderItemCheck,
-  clearFolderFilter,
+  PackView,
   withWorkspace,
 } from "./app.js";
-import { matchQuery } from "./page-tools.js";
-import { toast, confirmDialog, promptDialog } from "./dialogs.js";
+import { toast, confirmDialog } from "./dialogs.js";
 import { markdownToHtml } from "./markdown.js";
 
 /**
@@ -66,13 +57,6 @@ const sectionsOf = (text) => {
   }
   return out.map((s) => ({ ...s, body: s.body.join("\n").trim() }));
 };
-
-/** `## Participants` → the `- name` lines. */
-const participantsOf = (text) =>
-  (sectionsOf(text).find((s) => /^participants$/i.test(s.heading))?.body ?? "")
-    .split("\n")
-    .map((l) => l.replace(/^[-*]\s*/, "").trim())
-    .filter(Boolean);
 
 // ---- transcript reader: ## user/assistant turn headers, ### tool blocks folded
 // a ## inside a fenced code block is code, not a turn header
@@ -322,90 +306,26 @@ const CaptureForm = ({ projects, onSaved }) => {
 };
 
 // ---- the list ----------------------------------------------------------------
-const DiscussionsList = ({ onSaved }) => {
-  const { data, reload } = useApi("/api/items?type=discussion");
-  const { data: ws, reload: reloadWs } = useApi("/api/workspace");
-  const { data: folderData, reload: reloadFolders } = useFolders();
-  const folderFilter = useFolderFilter();
-  const [q, setQ] = useState("");
+// TE-0544 / SV8 — the rows are the pack-declared `discussions` list view
+// now; this page keeps only what the generic screen does not own: the
+// capture form and the #/discussions/<id> transcript reader. Named gaps
+// vs the old bespoke list: participants chips, the related count, star,
+// per-row delete and drag-to-folder.
+const DiscussionsHome = () => {
+  const { data: ws } = useApi("/api/workspace");
   const [capturing, setCapturing] = useState(false);
-  const [parts, setParts] = useState({}); // id → participants[]
-  const items = useMemo(() => data ?? [], [data]);
-  useEffect(() => {
-    // participants live in the DISC file — one brief fetch per discussion
-    let live = true;
-    Promise.all(
-      items.map((i) =>
-        api(`/api/items/${i.id}`)
-          .then((b) => [i.id, participantsOf(b.source && !("missing" in b.source) ? b.source.text : "")])
-          .catch(() => [i.id, []]),
-      ),
-    ).then((rows) => live && setParts(Object.fromEntries(rows)));
-    return () => {
-      live = false;
-    };
-  }, [items]);
-  if (!data) return html`<p class="text-secondary">loading…</p>`;
-  const activeFolderFilter = folderFilter?.page === "discussions" ? folderFilter : null;
-  const rows = items
-    .filter((i) => matchQuery(`${i.id} ${i.title}`, q))
-    .filter((i) => itemInFolderFilter(folderData, activeFolderFilter, i.id))
-    .sort((a, b) => (b.updated ?? b.created ?? "").localeCompare(a.updated ?? a.created ?? ""));
   const projects = (ws?.projects ?? []).map((p) => p.name);
-  // same flow as the detail bar's delete slot, minus the file path the
-  // row does not know — confirm, optional reason, then reload the list
-  const remove = async (i) => {
-    if (!(await confirmDialog(`delete ${i.id}?`, "Its tracking and history entry go away. The DISC file stays as plain Markdown.", { ok: "delete", danger: true }))) return;
-    const reason = await promptDialog("delete reason", { label: "reason (optional)" });
-    if (reason === null) return;
-    try {
-      await post(`/api/items/${i.id}/delete`, { reason });
-      reload();
-    } catch (e) {
-      toast(e.message);
-    }
-  };
   return html`
     <div>
-      <div class="d-flex align-items-center gap-3 mb-3 flex-wrap">
-        <h2 class="h4 mb-0">Discussions</h2>
-        <${PageToolbar} refresh=${() => Promise.all([reload(), reloadWs(), reloadFolders()])} query=${q} onQuery=${setQ}
-          style=${{ maxWidth: "22rem" }} placeholder="filter by title words…" />
+      <div class="d-flex align-items-center gap-2 mb-2">
         <button class="btn btn-sm btn-outline-warning" title="paste or upload a chat — secret-scanned, then saved as a source document"
           onClick=${() => setCapturing(!capturing)}>save a chat</button>
-        ${activeFolderFilter && html`<button class="btn btn-sm btn-outline-info py-0" title=${activeFolderFilter.label}
-          onClick=${clearFolderFilter}>${activeFolderFilter.label} ×</button>`}
-        <span class="ms-auto small text-secondary">${rows.length} of ${items.length}</span>
       </div>
-      ${capturing && html`<${CaptureForm} projects=${projects} onSaved=${(id) => { setCapturing(false); onSaved(id); }} />`}
-      ${rows.length === 0 && (q
-        ? html`<p class="text-secondary">no discussion matches “${q}”</p>`
-        : html`<p class="text-secondary">no discussions — save a chat above, or an agent can call <code>capture</code></p>`)}
-      <div class="card card-body py-1 dense">
-      ${rows.map((i) => html`
-        <div key=${i.id} class="d-flex align-items-center gap-2 py-1 border-bottom flex-wrap disc-row"
-          style=${{ cursor: "pointer" }} onClick=${() => nav(`discussions/${i.id}`)} ...${folderDragProps(i)}>
-          <${ItemKindIcon} i=${i} /><${FolderItemCheck} i=${i} /><span class="id text-nowrap">${i.id}</span>
-          <${StarBtn} i=${i} reload=${reload} />
-          <${StateChip} st=${i.idea_state} />
-          <span class="fw-semibold">${i.title}</span>
-          ${(parts[i.id] ?? []).map((p) => html`<span key=${p} class="badge text-bg-light">${p}</span>`)}
-          <span class="ms-auto d-flex align-items-center gap-3 small text-secondary">
-            <span title="items that name this discussion in relates">${(i.idea_refs ?? []).length} related</span>
-            <span>${(i.updated ?? i.created ?? "").slice(0, 10)}</span>
-            <button class="icon-btn text-danger" title="delete — remove tracking, keep the DISC file"
-              onClick=${(e) => {
-                e.stopPropagation(); // don't open the discussion
-                remove(i);
-              }}><${TrashIcon} /></button>
-          </span>
-        </div>`)}
-      </div>
+      ${capturing && html`<${CaptureForm} projects=${projects} onSaved=${(id) => { setCapturing(false); nav(`discussions/${id}`); }} />`}
+      <${PackView} id="discussions" onOpen=${(id) => nav(`discussions/${id}`)} />
     </div>`;
 };
 
-/** route: #/discussions → list; #/discussions/<id> → the discussion view. */
+/** route: #/discussions → list + capture; #/discussions/<id> → the discussion view. */
 export const Discussions = ({ id }) =>
-  id
-    ? html`<${DiscussionView} id=${id} />`
-    : html`<${DiscussionsList} onSaved=${(newId) => nav(`discussions/${newId}`)} />`;
+  id ? html`<${DiscussionView} id=${id} />` : html`<${DiscussionsHome} />`;

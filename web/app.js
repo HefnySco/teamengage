@@ -408,7 +408,6 @@ const FEATURE_PART_CHIP = { active: "ps-active", ready: "ps-ready", draft: "ps-d
 // clicking opens the plan's dependency graph
 // ---- idea state — the API serves idea_state/idea_progress on idea rows (the canonical index
 // rule); the local copy below only fills in for daemons too old to serve them
-const ideaStates = () => pack.ideaStates();
 const IDEA_STATE_CLS = { draft: "ps-draft", ready: "ps-decomposing", done: "ps-done", dropped: "ps-dropped" };
 const servedIdea = (i) => (i.idea_state ? { state: i.idea_state, done: i.idea_progress?.done ?? 0, total: i.idea_progress?.total ?? 0 } : undefined);
 // statuses: the idea's own status plus the status of every item that
@@ -423,11 +422,6 @@ const ideaStateOf = (status, statuses) => {
   else if (pack.phaseIs(status, PH.done) || (total > 0 && done === total)) state = S.done;
   return { state, done, total };
 };
-const IdeaChip = ({ st }) => {
-  if (!st) return null;
-  return html`<span class="plan-chip ${IDEA_STATE_CLS[st.state]}" title="idea ${st.state.replace("_", " ")} — ${st.done} of ${st.total} items that name it are done">${st.state.replace("_", " ")}${st.total ? ` ${st.done}/${st.total}` : ""}</span>`;
-};
-
 // ---- found problems — open/done problem counts on a plan (from the index), shown as a chip
 const ProblemChip = ({ p, on, onToggle }) => {
   if (!p || p.open + p.done === 0) return null;
@@ -4299,367 +4293,21 @@ const Board = ({ onOpen }) => {
   `;
 };
 
-// ---- Plans ---------------------------------------------------------------------
-// epics as a tree: plan → sub-plans → tasks, with plan_state, progress and deps
-// PlanBar/PlanNode live at module scope: defined inside Plans they would be new
-// component types every render, so each SSE-driven refetch would unmount/remount
-// the whole tree — replacing the DOM under the cursor and eating clicks
+// ---- shared plan/idea bits -----------------------------------------------------
+// TE-0544 / SV8 — the plans and ideas pages are the pack-declared `plans`
+// tree and `ideas` list views now (#/plans, #/ideas resolve through
+// pack.viewSpec to the generic screens in web/views/). What stays here is
+// what other pages still use: PlanBar on the item page's feature block,
+// doneish in the inbox/board filters, the idea-state chips on ItemView.
 const PlanBar = ({ p }) => {
   const total = p?.total ?? 0;
   const pct = total ? Math.round(((p?.done ?? 0) * 100) / total) : 0;
   return html`<div class="progress flex-shrink-0" style=${{ width: "6rem", height: "0.45rem" }} title="${p?.done ?? 0}/${total} parts finished">
     <div class="progress-bar bg-success" style=${{ width: `${pct}%` }}></div></div>`;
 };
-const PlanNode = ({ i, depth, tree }) => {
-  const isPlan = pack.typeFlag(i.type, "container");
-  const isOpen = isPlan && tree.isOpenOf(i, depth);
-  const children = tree.kids.get(i.id) ?? [];
-  // approve-all-parts: the plan's draft children, one confirm for the lot
-  const draftParts = children.filter((c) => pack.phaseIs(c.status, PH.draft));
-  const approveParts = async (e) => {
-    e.stopPropagation();
-    if (!(await confirmDialog(tt`approve ${draftParts.length} draft part(s) of ${i.id}?`, draftParts.map((c) => `${c.id} — ${c.title}`).join("\n"), { ok: `approve ${draftParts.length}` }))) return;
-    const r = await post("/api/batch", { op: "approve", plan: i.id }).catch((e2) => (toast(e2.message), null));
-    if (!r) return;
-    if (r.skipped?.length) toast(tt`skipped ${r.skipped.length} — ${r.skipped.map((s) => `${s.id} (${s.reason})`).join(", ")}`);
-    tree.reload();
-  };
-  const shown = tree.words.length ? children.filter(tree.subtreeMatches) : children;
-  return html`
-    <div>
-      <div class="d-flex align-items-center gap-2 py-1 border-bottom plan-li flex-wrap" style=${{ paddingLeft: `${depth * 1.25}rem`, cursor: "pointer" }}
-        onClick=${() => tree.onOpen(i.id)} ...${folderDragProps(i)}>
-        <span style=${{ width: "1rem", textAlign: "center" }} title=${isPlan ? (isOpen ? "collapse" : "expand") : ""}
-          onClick=${(e) => {
-            if (!isPlan) return;
-            e.stopPropagation(); // fold, don't open the item
-            tree.setOpen({ ...tree.open, [i.id]: !isOpen });
-          }}>${isPlan ? (isOpen ? "▾" : "▸") : "·"}</span>
-        <${ItemKindIcon} i=${i} /><${FolderItemCheck} i=${i} /><span class="id text-nowrap">${i.id}</span>
-        <${StarBtn} i=${i} reload=${tree.reload} />
-        ${isPlan ? html`<${PlanBadge} i=${i} /><${PlanProblems} id=${i.id} p=${i.plan_problems} onOpen=${tree.onOpen} />` : html`<${Badge} s=${i.status} />`}
-        <span class=${isPlan ? "fw-semibold" : ""}>${i.title}</span>
-        ${!isPlan && (i.depends_on ?? []).length > 0 && html`<span class="small text-secondary" title="depends on">← ${i.depends_on.join(", ")}</span>`}
-        ${i.blocked && html`<span class="small text-warning-emphasis">blocked</span>`}
-        ${i.paused && html`<span class="small text-warning-emphasis" title=${`paused — plan ${i.paused_by} is on hold`}>paused</span>`}
-        ${i.claim && html`<span class="av" title=${`${i.claim.holder}@${i.claim.machine}`}>${(i.claim.holder[0] ?? "?").toUpperCase()}</span>`}
-        ${isPlan && html`<span class="ms-auto d-flex align-items-center gap-2"><${DomainTags} ds=${i.domains} />${i.plan_state && html`<span class="plan-chip ${PLAN_CHIP[i.plan_state] ?? "ps-draft"}" title=${`plan ${i.plan_state} — derived from its parts`}>${i.plan_state.replace("_", " ")}</span>`}<${PlanBar} p=${i.plan_progress} /></span>`}
-        ${isPlan && html`<span class="acts">
-          ${draftParts.length > 0 && html`<${ActBtn} variant="primary" title=${`approve the ${draftParts.length} draft part(s) of this plan — they become ready for agents`}
-            onClick=${approveParts}><${CheckIcon} /></${ActBtn}>`}
-          <${ActBtn} title="open this plan's dependency graph"
-          onClick=${(e) => {
-            e.stopPropagation(); // the row itself opens the item
-            nav(`graph/${i.id}`);
-          }}><${GraphIcon} /></${ActBtn}></span>`}
-        ${!isPlan && html`<span class="ms-auto d-flex align-items-center gap-2">
-          <${DomainTags} ds=${i.domains} />
-          ${pack.phaseIs(i.status, PH.draft) && html`<span class="acts"><${ActBtn} variant="primary" title="approve this draft — it becomes ready for agents"
-            onClick=${(e) => {
-              e.stopPropagation(); // the row itself opens the item
-              tree.act(i.id, "approve");
-            }}><${CheckIcon} /></${ActBtn}></span>`}
-        </span>`}
-      </div>
-      ${isOpen && shown.map((c) => html`<${PlanNode} key=${c.id} i=${c} depth=${depth + 1} tree=${tree} />`)}
-    </div>`;
-};
-// a plan counts fully completed when its own status is done/dropped AND every
-// descendant is finished — tasks done/dropped, sub-plans themselves fully
-// completed. The hide applies to root rows only: a finished sub-plan under an
-// unfinished parent keeps showing inside the parent's tree.
+// doneish: a status that counts as finished — tasks done/dropped, plans
+// themselves fully completed. Shared with the inbox/board filters.
 const doneish = (s) => pack.isTerminal(s);
-const fullyCompleted = (kids, i, seen = new Set()) => {
-  if (seen.has(i.id)) return false; // parent cycle — not done
-  seen.add(i.id);
-  return doneish(i.status) && (kids.get(i.id) ?? []).every((c) => (pack.typeFlag(c.type, "container") ? fullyCompleted(kids, c, seen) : doneish(c.status)));
-};
-const Plans = ({ onOpen }) => {
-  const { data, reload } = useApi("/api/items");
-  const { data: ws, reload: reloadWs } = useApi("/api/workspace");
-  const { data: folderData, reload: reloadFolders } = useFolders();
-  const folderFilter = useFolderFilter();
-  const [q, setQ] = useState(() => loadSearch("te.plans.q"));
-  const [showDone, setShowDoneState] = useState(() => loadSearch("te.plans.done") === "1");
-  const [sort, setSortState] = useState(() => loadSearch("te.plans.sort"));
-  const [sugSel, setSugSel] = useState(0); // highlighted suggestion row
-  const [sugOff, setSugOff] = useState(false); // Esc dismisses until the query changes
-  const [sugFocus, setSugFocus] = useState(false); // dropdown only while the input is focused
-  const [open, setOpenState] = useState(() => {
-    try {
-      return JSON.parse(localStorage.getItem("te.plans.open") ?? "{}");
-    } catch {
-      return {};
-    }
-  });
-  if (!data) return html`<p class="text-secondary">loading…</p>`;
-  const setOpen = (next) => {
-    setOpenState(next);
-    try {
-      localStorage.setItem("te.plans.open", JSON.stringify(next));
-    } catch {
-      /* storage blocked — fold state just isn't remembered */
-    }
-  };
-  const items = new Map(data.map((i) => [i.id, i]));
-  const kids = new Map();
-  for (const i of data) {
-    if (!i.parent || !items.has(i.parent)) continue;
-    if (!kids.has(i.parent)) kids.set(i.parent, []);
-    kids.get(i.parent).push(i);
-  }
-  const effSort = SORTS[sort] ? sort : "created-desc";
-  // tasks first, then sub-plans — tasks in id order, sub-plans in the chosen order
-  for (const list of kids.values()) list.sort((a, b) => (pack.typeFlag(a.type, "container") - pack.typeFlag(b.type, "container")) || (pack.typeFlag(a.type, "container") ? SORTS[effSort](a, b) : byId(a, b)));
-  const roots = data.filter((i) => pack.typeFlag(i.type, "container") && !(i.parent && items.has(i.parent))).sort(SORTS[effSort]);
-  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
-  const mctx = { byId: items, maxAttempts: ws?.max_attempts, staleMs: parseDurMs(ws?.stale_after) ?? STALE_MS };
-  // a plan matches when it or any descendant matches the search
-  const subtreeMatches = (i) => matches(i, words, mctx) || (kids.get(i.id) ?? []).some(subtreeMatches);
-  const activeFolderFilter = folderFilter?.page === "plans" ? folderFilter : null;
-  const folderRoots = activeFolderFilter ? roots.filter((r) => itemInFolderFilter(folderData, activeFolderFilter, r.id)) : roots;
-  const visible = folderRoots.filter((r) => (showDone || !fullyCompleted(kids, r)) && (!words.length || subtreeMatches(r)));
-  const inView = new Set();
-  const collect = (i) => {
-    inView.add(i.id);
-    const children = kids.get(i.id) ?? [];
-    (words.length ? children.filter(subtreeMatches) : children).forEach(collect);
-  };
-  visible.forEach(collect);
-  const directHits = words.length ? data.filter((i) => inView.has(i.id) && matches(i, words, mctx)) : [];
-  const { def: sugDef, tok } = searchSug(q, data);
-  const applySug = (insert) => setSearch(q.slice(0, q.length - tok.length) + insert + " ");
-  const sug = sugFocus && !sugOff ? sugDef : null;
-  const sel = sug ? Math.min(sugSel, sug.items.length - 1) : 0;
-  const setSearch = (v) => {
-    setQ(v);
-    saveSearch("te.plans.q", v);
-    setSugOff(false); // a new token reopens a dismissed dropdown
-  };
-  const setShowDone = (v) => {
-    setShowDoneState(v);
-    saveSearch("te.plans.done", v ? "1" : "");
-  };
-  const setSort = (v) => {
-    setSortState(v);
-    saveSearch("te.plans.sort", v);
-  };
-  const isOpenOf = (i, depth) => open[i.id] ?? (depth === 0 || words.length > 0);
-  const setAll = (v) => setOpen(Object.fromEntries(data.filter((i) => pack.typeFlag(i.type, "container")).map((i) => [i.id, v])));
-  const act = async (id, action, body) => {
-    await post(`/api/items/${id}/${action}`, body).catch((e) => toast(e.message));
-    reload();
-  };
-  // archive-finished: the done/dropped items the page renders right now
-  const finished = data.filter((i) => inView.has(i.id) && doneish(i.status) && !i.archived).map((i) => i.id);
-  const archiveFinished = async () => {
-    if (!(await confirmDialog(tt`archive ${finished.length} finished item(s) in view?`, finished.map((id) => `${id} — ${items.get(id)?.title ?? ""}`).join("\n"), { ok: `archive ${finished.length}` }))) return;
-    const r = await post("/api/batch", { op: "archive", ids: finished }).catch((e) => (toast(e.message), null));
-    if (!r) return;
-    toast(r.skipped?.length ? `skipped ${r.skipped.length} — ${r.skipped.map((s) => `${s.id} (${s.reason})`).join(", ")}` : `archived ${r.done.length}`, r.skipped?.length ? "danger" : "success");
-    reload();
-  };
-  const tree = { kids, items, words, subtreeMatches, isOpenOf, open, setOpen, onOpen, act, reload };
-  return html`
-    <div class="d-flex align-items-center gap-3 mb-3 flex-wrap">
-      <h2 class="h4 mb-0">Plans</h2>
-      <${PageToolbar}
-        refresh=${() => Promise.all([reload(), reloadWs(), reloadFolders(), refreshDomains()])}
-        query=${q}
-        onQuery=${setSearch}
-        style=${{ maxWidth: "24rem" }}
-        placeholder="search plans and their tasks… · @agent #domain is:flag"
-        onKeyDown=${(e) => searchSugKeyDown(e, sug, sel, applySug, setSugSel, () => {
-          if (directHits.length === 1) onOpen(directHits[0].id);
-        })}
-        onEscape=${() => {
-          if (!sug) return false;
-          setSugOff(true); // first Esc closes the dropdown; a second clears the query
-          return true;
-        }}
-        onFocus=${() => setSugFocus(true)}
-        onBlur=${() => setSugFocus(false)}
-        autofocus
-        suggestions=${sug && html`<${SearchSug} sug=${sug} sel=${sel} onPick=${applySug} />`}
-      />
-      ${finished.length > 0 && html`<button class="btn btn-sm btn-outline-secondary" title="archive every done or dropped item in view" onClick=${archiveFinished}>archive finished ${finished.length}</button>`}
-      <button class="btn btn-sm ${showDone ? "btn-primary" : "btn-outline-secondary"}" title="also show finished plans" onClick=${() => setShowDone(!showDone)}>done plans</button>
-      <${SortSeg} eff=${effSort} onSort=${setSort} title="order plans — roots and sub-plans" fields=${[["created", "created"], ["completion", "done %"], ["size", "size"]]} />
-      <span class="btn-group btn-group-sm" role="group"><button class="btn btn-outline-secondary" onClick=${() => setAll(true)}>expand all</button><button class="btn btn-outline-secondary" onClick=${() => setAll(false)}>collapse all</button></span>
-      <span class="text-secondary small">${visible.length} of ${roots.length} plan(s)${directHits.length === 1 ? " — Enter opens it" : ""}</span>
-    </div>
-    <div class="card card-body py-1 dense">
-      ${visible.map((r) => html`<${PlanNode} key=${r.id} i=${r} depth=${0} tree=${tree} />`)}
-      ${!visible.length && html`<div class="text-secondary py-2">no plans${words.length ? " match the search" : ""}</div>`}
-    </div>
-  `;
-};
-
-// ---- Ideas -------------------------------------------------------------------
-// source documents and the work they spawned: each idea row folds open to the
-// items that name it in relates — plan referrers keep their subtrees because
-// IdeaNode reuses PlanNode for its children
-const IdeaNode = ({ i, depth, tree }) => {
-  const isOpen = tree.isOpenOf(i, depth);
-  const children = tree.kids.get(i.id) ?? [];
-  const shown = tree.words.length ? children.filter(tree.subtreeMatches) : children;
-  return html`
-    <div>
-      <div class="d-flex align-items-center gap-2 py-1 border-bottom plan-li flex-wrap" style=${{ paddingLeft: `${depth * 1.25}rem`, cursor: "pointer" }}
-        onClick=${() => tree.onOpen(i.id)} ...${folderDragProps(i)}>
-        <span style=${{ width: "1rem", textAlign: "center" }} title=${children.length ? (isOpen ? "collapse" : "expand") : ""}
-          onClick=${(e) => {
-            if (!children.length) return;
-            e.stopPropagation(); // fold, don't open the item
-            tree.setOpen({ ...tree.open, [i.id]: !isOpen });
-          }}>${children.length ? (isOpen ? "▾" : "▸") : "·"}</span>
-        <${ItemKindIcon} i=${i} /><${FolderItemCheck} i=${i} /><span class="id text-nowrap">${i.id}</span>
-        <${StarBtn} i=${i} reload=${tree.reload} />
-        <${IdeaChip} st=${tree.stateOf(i)} />
-        ${i.idea_superseded && html`<span class="plan-chip ps-dropped" title="a newer idea's supersedes names it, or every item made from it is closed">superseded</span>`}
-        <span class="fw-semibold">${i.title}</span>
-        <span class="ms-auto d-flex align-items-center gap-2"><${DomainTags} ds=${i.domains} /><${Badge} s=${i.status} /><${PlanBar} p=${i.idea_progress} /></span>
-        <span class="acts">
-          ${pack.phaseIs(i.status, PH.draft) && html`<${ActBtn} variant="primary" title="approve this idea — it is triaged, agents may plan from it"
-            onClick=${(e) => {
-              e.stopPropagation(); // the row itself opens the item
-              tree.act(i.id, "approve");
-            }}><${CheckIcon} /></${ActBtn}>`}
-        </span>
-      </div>
-      ${isOpen && shown.map((c) => html`<${PlanNode} key=${c.id} i=${c} depth=${depth + 1} tree=${tree} />`)}
-    </div>`;
-};
-const Ideas = ({ onOpen }) => {
-  const { data, reload } = useApi("/api/items");
-  const { data: ws, reload: reloadWs } = useApi("/api/workspace");
-  const { data: folderData, reload: reloadFolders } = useFolders();
-  const folderFilter = useFolderFilter();
-  const [ideaOpen, setIdeaOpen] = useState(false);
-  const [q, setQ] = useState(() => loadSearch("te.ideas.q"));
-  const [showDone, setShowDoneState] = useState(() => loadSearch("te.ideas.done") === "1");
-  const [stateFilter, setStateFilterState] = useState(() => (ideaStates().includes(loadSearch("te.ideas.state")) ? loadSearch("te.ideas.state") : ""));
-  const [sort, setSortState] = useState(() => loadSearch("te.ideas.sort"));
-  const [open, setOpenState] = useState(() => {
-    try {
-      return JSON.parse(localStorage.getItem("te.ideas.open") ?? "{}");
-    } catch {
-      return {};
-    }
-  });
-  if (!data) return html`<p class="text-secondary">loading…</p>`;
-  const setOpen = (next) => {
-    setOpenState(next);
-    try {
-      localStorage.setItem("te.ideas.open", JSON.stringify(next));
-    } catch {
-      /* storage blocked — fold state just isn't remembered */
-    }
-  };
-  const items = new Map(data.map((i) => [i.id, i]));
-  const kids = new Map();
-  for (const i of data) {
-    if (!i.parent || !items.has(i.parent)) continue;
-    if (!kids.has(i.parent)) kids.set(i.parent, []);
-    kids.get(i.parent).push(i);
-  }
-  // an idea's children are its referrers — idea_refs when the daemon serves
-  // them, else the reverse-lookup of relates the board used to compute
-  const refsFor = (i) =>
-    (i.idea_refs ?? data.filter((r) => (r.relates ?? []).some((ref) => ref.split(":").pop() === i.id)).map((r) => r.id))
-      .map((id) => items.get(id))
-      .filter(Boolean);
-  const ideas = data.filter((i) => pack.kindIs(i.type, T.idea));
-  for (const i of ideas) kids.set(i.id, refsFor(i));
-  const stateOf = (i) => servedIdea(i) ?? ideaStateOf(i.status, (kids.get(i.id) ?? []).map((c) => c.status));
-  const effSort = SORTS[sort] ? sort : "created-desc";
-  // referrers first-order like plan parts: tasks in id order, plans in the
-  // chosen order — the sort is shared with the plans page via progressOf
-  for (const list of kids.values()) list.sort((a, b) => (pack.typeFlag(a.type, "container") - pack.typeFlag(b.type, "container")) || (pack.typeFlag(a.type, "container") ? SORTS[effSort](a, b) : byId(a, b)));
-  const roots = ideas.filter((i) => !(i.parent && items.has(i.parent))).sort(SORTS[effSort]);
-  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
-  // an idea matches when it or any descendant (referrer or plan part) matches
-  const subtreeMatches = (i) => matches(i, words, { byId: items }) || (kids.get(i.id) ?? []).some(subtreeMatches);
-  const finished = (i) => pack.isTerminal(stateOf(i).state);
-  const stateCounts = Object.fromEntries(ideaStates().map((k) => [k, 0]));
-  for (const i of ideas) stateCounts[stateOf(i).state] += 1;
-  const activeFolderFilter = folderFilter?.page === "ideas" ? folderFilter : null;
-  const folderRoots = activeFolderFilter ? roots.filter((r) => itemInFolderFilter(folderData, activeFolderFilter, r.id)) : roots;
-  const visible = folderRoots.filter(
-    (r) => (showDone || !finished(r)) && (!stateFilter || stateOf(r).state === stateFilter) && (!words.length || subtreeMatches(r)),
-  );
-  const setSearch = (v) => {
-    setQ(v);
-    saveSearch("te.ideas.q", v);
-  };
-  const setShowDone = (v) => {
-    setShowDoneState(v);
-    saveSearch("te.ideas.done", v ? "1" : "");
-  };
-  const setSort = (v) => {
-    setSortState(v);
-    saveSearch("te.ideas.sort", v);
-  };
-  const setStateFilter = (v) => {
-    const nv = v === stateFilter ? "" : v; // clicking the active state clears it
-    setStateFilterState(nv);
-    saveSearch("te.ideas.state", nv);
-  };
-  const isOpenOf = (i, depth) => open[i.id] ?? (depth === 0 || words.length > 0);
-  const setAll = (v) => setOpen(Object.fromEntries(ideas.map((i) => [i.id, v])));
-  const act = async (id, action, body) => {
-    await post(`/api/items/${id}/${action}`, body).catch((e) => toast(e.message));
-    reload();
-  };
-  // archive-finished: the done/dropped items the page renders right now
-  const inView = new Set();
-  const collect = (i) => {
-    inView.add(i.id);
-    const children = kids.get(i.id) ?? [];
-    (words.length ? children.filter(subtreeMatches) : children).forEach(collect);
-  };
-  visible.forEach(collect);
-  const finishedIds = data.filter((i) => inView.has(i.id) && doneish(i.status) && !i.archived).map((i) => i.id);
-  const archiveFinished = async () => {
-    if (!(await confirmDialog(tt`archive ${finishedIds.length} finished item(s) in view?`, finishedIds.map((id) => `${id} — ${items.get(id)?.title ?? ""}`).join("\n"), { ok: `archive ${finishedIds.length}` }))) return;
-    const r = await post("/api/batch", { op: "archive", ids: finishedIds }).catch((e) => (toast(e.message), null));
-    if (!r) return;
-    toast(r.skipped?.length ? `skipped ${r.skipped.length} — ${r.skipped.map((s) => `${s.id} (${s.reason})`).join(", ")}` : `archived ${r.done.length}`, r.skipped?.length ? "danger" : "success");
-    reload();
-  };
-  const tree = { kids, items, words, subtreeMatches, isOpenOf, open, setOpen, onOpen, act, reload, stateOf };
-  return html`
-    <div class="d-flex align-items-center gap-3 mb-3 flex-wrap">
-      <h2 class="h4 mb-0">Ideas</h2>
-      <${PageToolbar}
-        refresh=${() => Promise.all([reload(), reloadWs(), reloadFolders(), refreshDomains()])}
-        query=${q}
-        onQuery=${setSearch}
-        style=${{ maxWidth: "24rem" }}
-        placeholder="search ideas and their items…"
-        autofocus
-      />
-      <button class="btn btn-sm btn-outline-warning" title="capture a thought as an idea — a source document an agent can plan from; lands as a draft" onClick=${() => setIdeaOpen(true)}><${BulbIcon} /> new idea</button>
-      ${finishedIds.length > 0 && html`<button class="btn btn-sm btn-outline-secondary" title="archive every done or dropped item in view" onClick=${archiveFinished}>archive finished ${finishedIds.length}</button>`}
-      <button class="btn btn-sm ${showDone ? "btn-primary" : "btn-outline-secondary"}" title="also show finished ideas" onClick=${() => setShowDone(!showDone)}>done ideas</button>
-      <${SortSeg} eff=${effSort} onSort=${setSort} title="order ideas" fields=${[["created", "created"], ["completion", "done %"], ["size", "size"]]} />
-      <span class="btn-group btn-group-sm" role="group"><button class="btn btn-outline-secondary" onClick=${() => setAll(true)}>expand all</button><button class="btn btn-outline-secondary" onClick=${() => setAll(false)}>collapse all</button></span>
-      <span class="text-secondary small">${visible.length} of ${roots.length} idea(s)</span>
-      ${ideaOpen && html`<${NewIdea} projects=${ws?.projects ?? []}
-        onClose=${() => setIdeaOpen(false)}
-        onCreated=${(id) => { setIdeaOpen(false); reload(); onOpen(id); }} />`}
-    </div>
-    <div class="d-flex align-items-center gap-1 flex-wrap mb-2">
-      ${ideaStates().map((k) => html`<span key=${k} class="plan-chip clickable ${IDEA_STATE_CLS[k]} ${stateFilter === k ? "on" : ""}" role="button"
-        title="show only ${k} ideas (click again to clear)" onClick=${() => setStateFilter(k)}>${k} <span class="n">${stateCounts[k]}</span></span>`)}
-      ${stateFilter && html`<button class="btn btn-sm btn-link py-0" onClick=${() => setStateFilter(stateFilter)}>clear</button>`}
-    </div>
-    <div class="card card-body py-1 dense">
-      ${visible.map((r) => html`<${IdeaNode} key=${r.id} i=${r} depth=${0} tree=${tree} />`)}
-      ${!visible.length && html`<div class="text-secondary py-2">no ideas${words.length ? " match the search" : ""}</div>`}
-    </div>
-  `;
-};
 
 // ---- Metrics (GL-0319) ---------------------------------------------------------
 // agent/tier scorecard from /api/metrics, each with a share-of-items donut
@@ -8662,12 +8310,18 @@ const Advice = ({ onOpen }) => {
   `;
 };
 
-const routes = { inbox: Inbox, board: Board, team: Team, plans: Plans, ideas: Ideas, discussions: Discussions, graph: Graph, diagrams: Diagrams, activity: Activity, metrics: Metrics, sync: Sync, ops: Ops, domains: Domains, artifacts: Artifacts, glossary: Glossary, advice: Advice, archive: Archive };
+// TE-0544 / SV8 — plans and ideas left the map: a bare route name a pack
+// declares as a view renders the generic screen (see App below). `discussions`
+// stays — its <id> sub-route is the transcript detail page the generic
+// list does not cover.
+const routes = { inbox: Inbox, board: Board, team: Team, discussions: Discussions, graph: Graph, diagrams: Diagrams, activity: Activity, metrics: Metrics, sync: Sync, ops: Ops, domains: Domains, artifacts: Artifacts, glossary: Glossary, advice: Advice, archive: Archive };
 
 // TE-0543 / SV7 — one generic screen per pack-declared view: #/v/<id>
 // reads /api/view/<id> and hands the answer to the tree or list module
-// by kind; board keeps its own screen for now
-const PackView = ({ id, onOpen }) => {
+// by kind; board keeps its own screen for now. TE-0544 exports it: the
+// discussions page wraps it with the capture form the generic list
+// does not own.
+export const PackView = ({ id, onOpen }) => {
   const { data, err, reload } = useApi(`/api/view/${encodeURIComponent(id)}`, [id]);
   if (err) return html`<div class="alert alert-danger small m-2">${err.message}</div>`;
   if (!data) return html`<p class="text-secondary p-2">loading…</p>`;
@@ -8688,15 +8342,22 @@ const App = () => {
   }, []);
   const [name, itemId] = r.split("/");
   // a known route name wins even with a second segment (#/graph/<plan>) —
-  // only unknown names like `item/<id>` fall through to the item page
+  // only unknown names like `item/<id>` fall through to the item page.
+  // TE-0544 / SV8: a bare name no routes entry claims but a pack declares
+  // as a view renders the generic screen — #/plans, #/ideas keep working
+  // after their Tasks-only entries left the routes map. A routes entry
+  // still wins (#/discussions wraps the same view with its capture form
+  // and keeps #/discussions/<id> for the transcript reader).
   const isPackView = name === "v" && itemId;
-  const View = isPackView ? PackView : routes[name] ?? (itemId ? ItemView : Inbox);
+  const viewId = isPackView ? itemId : routes[name] || itemId ? undefined : pack.viewSpec(name)?.id;
+  const View = viewId ? null : routes[name] ?? (itemId ? ItemView : Inbox);
   useEffect(() => markNavActive());
   const onOpen = (id) => nav(`item/${id}`);
-  const withFolders = ["board", "plans", "ideas", "discussions"].includes(name) && !(name === "discussions" && itemId);
+  const pageName = name === "v" ? itemId : name;
+  const withFolders = ["board", "plans", "ideas", "discussions"].includes(pageName) && !(name === "discussions" && itemId);
   return html`<div class=${withFolders ? "folder-shell" : ""}>
     ${withFolders && html`<${FolderSidebar} />`}
-    <div class=${withFolders ? "folder-page" : ""}><${View} onOpen=${onOpen} id=${itemId} /></div>
+    <div class=${withFolders ? "folder-page" : ""}>${viewId ? html`<${PackView} id=${viewId} onOpen=${onOpen} />` : html`<${View} onOpen=${onOpen} id=${itemId} />`}</div>
   </div><${DialogHost} />`;
 };
 
@@ -8707,12 +8368,14 @@ const App = () => {
 // TE-0370: the default bar is the small first screen — inbox, plans, advice;
 // every other route starts hidden in the ⋯ menu. a stored te.nav.hidden
 // still wins, so a human who arranged the bar keeps it
-const routeLabel = (r) => (r.startsWith("v/") ? r.slice(2) : tk(r === "archive" ? "archivePage" : r));
-const NAV_PINNED_DEFAULT = ["inbox", "plans", "advice"];
+const routeLabel = (r) => tk(r.startsWith("v/") ? r.slice(2) : r === "archive" ? "archivePage" : r);
+const NAV_PINNED_DEFAULT = ["inbox", "v/plans", "advice"];
 // TE-0543 / SV7 — pack-declared tree/list views join the nav as `v/<id>`
-// entries; the other kinds stay off the bar until their screens land
+// entries; the other kinds stay off the bar until their screens land.
+// TE-0544 / SV8: a view id that is also a routes name (discussions — its
+// detail page stays bespoke) keeps the route's own entry instead.
 const viewRoutes = () =>
-  pack.viewsOf().filter((v) => v.kind === "tree" || v.kind === "list").map((v) => `v/${v.id}`);
+  pack.viewsOf().filter((v) => (v.kind === "tree" || v.kind === "list") && !(v.id in routes)).map((v) => `v/${v.id}`);
 const navHiddenDefault = () => [...Object.keys(routes), ...viewRoutes()].filter((r) => !NAV_PINNED_DEFAULT.includes(r));
 function navHidden() {
   try {
@@ -8741,7 +8404,15 @@ function setNavBadge(r, key, v) {
 
 function markNavActive() {
   const [name, sub] = route().split("/");
-  const r = routes[name] ? name : name === "v" && sub ? `v/${sub}` : "items";
+  // a bare view name highlights its v/<id> entry; a routes name that also
+  // declares a view (discussions) highlights the route entry instead
+  const r = routes[name]
+    ? name
+    : name === "v" && sub
+      ? `v/${sub}`
+      : !sub && pack.viewSpec(name)
+        ? `v/${name}`
+        : "items";
   document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("on", a.dataset.r === r));
   const more = document.getElementById("nav-more-btn");
   if (more) more.classList.toggle("on", navHidden().includes(r));

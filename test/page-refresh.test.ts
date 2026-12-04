@@ -11,6 +11,7 @@ import { dirname, join } from "node:path";
 const here = dirname(fileURLToPath(import.meta.url));
 const app = readFileSync(join(here, "../web/app.js"), "utf8");
 const disc = readFileSync(join(here, "../web/discussions.js"), "utf8");
+const listSrc = readFileSync(join(here, "../web/views/list.js"), "utf8");
 const tools = readFileSync(join(here, "../web/page-tools.js"), "utf8");
 
 // `const Name = ` … up to the next top-level `const`/`function` — a loose
@@ -23,13 +24,13 @@ const block = (src: string, name: string) => {
   return end < 0 ? rest : rest.slice(0, end + 1);
 };
 
-// the 17 routes of the routes table → the component (and source) that owns the toolbar
+// the 15 routes of the routes table → the component (and source) that owns the toolbar
+// TE-0544: plans and ideas left the map — a bare route name a pack declares
+// as a view renders the generic screen in web/views/
 const ROUTES: Array<[string, string, string]> = [
   ["inbox", "Inbox", app],
   ["board", "Board", app],
   ["team", "Team", app],
-  ["plans", "Plans", app],
-  ["ideas", "Ideas", app],
   ["graph", "Graph", app],
   ["diagrams", "Diagrams", app],
   ["activity", "Activity", app],
@@ -43,7 +44,7 @@ const ROUTES: Array<[string, string, string]> = [
 ];
 
 describe("page refresh (TE-0450): every page mounts the toolbar refresh", () => {
-  it("the routes table still lists the 17 routes the toolbar covers", () => {
+  it("the routes table still lists the 15 routes the toolbar covers", () => {
     const routes = block(app, "routes");
     for (const [name] of ROUTES) {
       expect(routes, `route ${name}`).toMatch(new RegExp(`\\b${name}:`));
@@ -63,7 +64,9 @@ describe("page refresh (TE-0450): every page mounts the toolbar refresh", () => 
   });
 
   it("discussions and ops show refresh first too", () => {
-    expect(block(disc, "DiscussionsList")).toMatch(/<\/h2>\s*<\$\{PageToolbar\}/);
+    // TE-0544: the discussions list is the pack-declared view — its
+    // toolbar is the generic ListView's
+    expect(block(listSrc, "ListView")).toMatch(/<\/h2>\s*<\$\{PageToolbar\}/);
     expect(block(app, "OpsTabs")).toMatch(/<\/h2>\s*<\$\{PageToolbar\}/);
   });
 
@@ -78,7 +81,7 @@ describe("page refresh (TE-0450): every page mounts the toolbar refresh", () => 
   });
 
   it("discussions mounts PageToolbar on the list and the discussion view", () => {
-    expect(block(disc, "DiscussionsList")).toContain("<${PageToolbar}");
+    expect(block(listSrc, "ListView")).toContain("<${PageToolbar}");
     expect(block(disc, "DiscussionView")).toContain("<${PageToolbar}");
   });
 

@@ -64,10 +64,12 @@ describe("folder sets in pack schema (TE-0526)", () => {
     const alpha = rawPack();
     alpha.name = "alpha";
     alpha.relations = [];
+    alpha.views = []; // TE-0544: the real pack's views need its relations — stripped with them
     alpha.folder_sets = [{ id: "work", accepts: ["beta:task"] }];
     const beta = rawPack();
     beta.name = "beta";
     beta.relations = [];
+    beta.views = [];
     beta.folder_sets = [];
     const a = validatePack(alpha, "alpha");
     const b = validatePack(beta, "beta");
@@ -76,12 +78,14 @@ describe("folder sets in pack schema (TE-0526)", () => {
     const alphaBad = rawPack();
     alphaBad.name = "alpha";
     alphaBad.relations = [];
+    alphaBad.views = [];
     alphaBad.folder_sets = [{ id: "work", accepts: ["missing:task"] }];
     expect(() => validateRegistry([validatePack(alphaBad, "alpha"), b])).toThrow(PackError);
 
     const betaBad = rawPack();
     betaBad.name = "beta";
     betaBad.relations = [];
+    betaBad.views = [];
     betaBad.folder_sets = [{ id: "other", accepts: ["task"] }];
     expect(() => validateRegistry([a, validatePack(betaBad, "beta")])).toThrow(/one set only/);
   });

@@ -4,7 +4,7 @@
 // per-node expand/collapse. Clicking a node opens its item page through
 // the same onOpen the other pages use.
 import { useMemo, useState } from "preact/hooks";
-import { html, PageToolbar } from "../app.js";
+import { html, PageToolbar, useFolders, useFolderFilter, itemInFolderFilter, clearFolderFilter } from "../app.js";
 import { t, tf } from "../i18n.js";
 import { StatusBadge, TypeChip, valueText } from "./common.js";
 
@@ -49,8 +49,20 @@ const TreeNode = ({ node, depth, closed, onToggle, onOpen }) => {
 export const TreeView = ({ data, onOpen, reload }) => {
   // closed holds collapsed node ids — the forest starts fully expanded
   const [closed, setClosed] = useState(() => new Set());
-  const roots = data?.roots ?? [];
-  const ids = useMemo(() => allNodeIds(roots), [data]);
+  // TE-0544 / SV8 — the folder sidebar filters this view when its page
+  // name is the view id (or its #/v/<id> route); roots carry their whole
+  // subtree, the same rule the bespoke plans page used
+  const { data: folderData } = useFolders();
+  const folderFilter = useFolderFilter();
+  const viewId = data?.view?.id;
+  const folderActive =
+    folderFilter && (folderFilter.page === viewId || folderFilter.page === `v/${viewId}`) ? folderFilter : null;
+  const allRoots = data?.roots ?? [];
+  const roots = useMemo(
+    () => (folderActive ? allRoots.filter((r) => itemInFolderFilter(folderData, folderActive, r.id)) : allRoots),
+    [allRoots, folderActive, folderData],
+  );
+  const ids = useMemo(() => allNodeIds(roots), [roots]);
   const toggle = (id) =>
     setClosed((cur) => {
       const next = new Set(cur);
@@ -65,6 +77,8 @@ export const TreeView = ({ data, onOpen, reload }) => {
         <button type="button" class="btn btn-sm btn-outline-secondary" onClick=${() => setClosed(new Set(ids))}>${t("collapseAll")}</button>
         <button type="button" class="btn btn-sm btn-outline-secondary" onClick=${() => setClosed(new Set())}>${t("expandAll")}</button>
       </${PageToolbar}>
+      ${folderActive && html`<button class="btn btn-sm btn-outline-info py-0" title=${folderActive.label}
+        onClick=${clearFolderFilter}>${folderActive.label} ×</button>`}
       <span class="text-secondary small ms-auto">${ids.length}</span>
     </div>
     ${!roots.length && html`<p class="text-secondary">${t("viewEmpty")}</p>`}

@@ -582,7 +582,7 @@ describe("web view wiring (TE-0266)", () => {
   const here = dirname(fileURLToPath(import.meta.url)); // src/daemon/api
   const repoRoot = join(here, "..", "..", "..");
   const appSrc = readFileSync(join(repoRoot, "web", "app.js"), "utf8");
-  const webSrc = ["app.js", "advice.js", "discussions.js", "dialogs.js", "markdown.js", "ops-floor.js"]
+  const webSrc = ["app.js", "advice.js", "discussions.js", "dialogs.js", "markdown.js", "ops-floor.js", "views/common.js", "views/list.js", "views/tree.js"]
     .map((f) => readFileSync(join(repoRoot, "web", f), "utf8"))
     .join("\n");
 
@@ -590,8 +590,10 @@ describe("web view wiring (TE-0266)", () => {
     const routesBlock = /const routes = \{([^}]+)\}/.exec(appSrc);
     expect(routesBlock, "routes table not found in web/app.js").not.toBeNull();
     const entries = [...routesBlock![1].matchAll(/(\w+):\s*(\w+)/g)].map((m) => [m[1], m[2]]);
+    // TE-0544: plans and ideas left the map — a bare route name a pack
+    // declares as a view renders the generic screen in web/views/
     expect(entries.map(([r]) => r).sort()).toEqual(
-      ["inbox", "board", "team", "plans", "ideas", "discussions", "graph", "diagrams", "activity", "metrics", "sync", "ops", "domains", "artifacts", "glossary", "advice", "archive"].sort(),
+      ["inbox", "board", "team", "discussions", "graph", "diagrams", "activity", "metrics", "sync", "ops", "domains", "artifacts", "glossary", "advice", "archive"].sort(),
     );
     for (const [r, comp] of entries) {
       expect(webSrc, `#/${r} → ${comp} is not defined`).toMatch(new RegExp(`\\b${comp}\\s*=`));

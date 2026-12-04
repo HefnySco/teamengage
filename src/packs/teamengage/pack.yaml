@@ -552,6 +552,33 @@ folder_sets:
       area: {kind: text}
     show: [ui, docs]
 
+# TE-0544 / SV8: the Tasks pack's own views — the proof the view kinds are
+# generic. `plans` is the epic → sub-plan → task forest over the contains
+# edge (the parent field both child relations share); `ideas` and
+# `discussions` are flat source lists. #/plans and #/ideas render these
+# through the generic screens (a bare route name a pack declares as a
+# view resolves to it); #/discussions wraps the same list with the
+# capture form and transcript detail the generic screen does not own.
+# /agent/view and /api/view answer the same shapes to agents.
+views:
+  - id: plans
+    kind: tree
+    types: [epic, task, bug, wish, spike, review]
+    edge: contains
+    root: epic
+    columns: [project, domains, tier, depends_on]
+    note: "the plan forest — epics root it, every claimable type nests under its parent"
+  - id: ideas
+    kind: list
+    types: [idea]
+    columns: [project, domains, relates, supersedes]
+    note: "source documents and the work that names them in relates"
+  - id: discussions
+    kind: list
+    types: [discussion]
+    columns: [project, domains]
+    note: "saved chats kept as sources — the detail page stays bespoke (transcript reader)"
+
 # The glossary (TE-0367): the tool words the UI and `te` show, each with
 # one STE sentence. Pack data — no word list lives in daemon or web code;
 # GET /api/glossary serves the block of the loaded packs, the glossary

@@ -4,7 +4,7 @@
 // sortable header per column; scorecard views share the same row shape
 // and render here too.
 import { useMemo, useState } from "preact/hooks";
-import { html, PageToolbar } from "../app.js";
+import { html, PageToolbar, useFolders, useFolderFilter, itemInFolderFilter, clearFolderFilter } from "../app.js";
 import { matchQuery } from "../page-tools.js";
 import { t } from "../i18n.js";
 import { rowHay, StatusBadge, TypeChip, valueText } from "./common.js";
@@ -43,6 +43,13 @@ export const ListView = ({ data, spec, onOpen, reload }) => {
   const [q, setQ] = useState("");
   const [sort, setSort] = useState(null); // {key, dir}
   const rows = data?.rows ?? [];
+  // TE-0544 / SV8 — the folder sidebar filters this view when its page
+  // name is the view id (or its #/v/<id> route)
+  const { data: folderData } = useFolders();
+  const folderFilter = useFolderFilter();
+  const viewId = data?.view?.id;
+  const folderActive =
+    folderFilter && (folderFilter.page === viewId || folderFilter.page === `v/${viewId}`) ? folderFilter : null;
   // the declaration's column order wins; a missing spec falls back to the
   // keys the first rows carry (same insertion order the engine wrote)
   const columns = useMemo(() => {
@@ -52,8 +59,16 @@ export const ListView = ({ data, spec, onOpen, reload }) => {
   }, [spec, data]);
   const heads = ["id", "title", "status", "type", ...columns];
   const shown = useMemo(
-    () => sortRows(rows.filter((r) => matchQuery(rowHay(r), q)), sort),
-    [rows, q, sort],
+    () =>
+      sortRows(
+        rows.filter(
+          (r) =>
+            (!folderActive || itemInFolderFilter(folderData, folderActive, r.id)) &&
+            matchQuery(rowHay(r), q),
+        ),
+        sort,
+      ),
+    [rows, q, sort, folderActive, folderData],
   );
   const toggleSort = (key) =>
     setSort((cur) => (cur?.key === key ? { key, dir: -cur.dir } : { key, dir: 1 }));
@@ -62,6 +77,8 @@ export const ListView = ({ data, spec, onOpen, reload }) => {
     <div class="d-flex align-items-center gap-2 mb-2 flex-wrap">
       <h2 class="h5 mb-0 me-2"><code>${data?.view?.id ?? ""}</code></h2>
       <${PageToolbar} refresh=${reload} query=${q} onQuery=${setQ} placeholder=${t("filterRows")} />
+      ${folderActive && html`<button class="btn btn-sm btn-outline-info py-0" title=${folderActive.label}
+        onClick=${clearFolderFilter}>${folderActive.label} ×</button>`}
       <span class="text-secondary small ms-auto">${shown.length} / ${rows.length}</span>
     </div>
     ${!rows.length && html`<p class="text-secondary">${t("viewEmpty")}</p>`}

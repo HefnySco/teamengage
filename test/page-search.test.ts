@@ -11,7 +11,7 @@ import { dirname, join } from "node:path";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const app = readFileSync(join(here, "../web/app.js"), "utf8");
-const disc = readFileSync(join(here, "../web/discussions.js"), "utf8");
+const listSrc = readFileSync(join(here, "../web/views/list.js"), "utf8");
 
 // `const Name = ` … up to the next top-level `const`/`function` — a loose
 // slice big enough for contains-checks on a component
@@ -30,15 +30,19 @@ const ROUTES: Array<[string, string]> = [...block(app, "routes").matchAll(/\b(\w
 ]);
 
 // the component that owns the toolbar when the route component delegates —
-// every ops sub-view mounts OpsTabs, discussions mounts DiscussionsList
-const TOOLBAR_OWNER: Record<string, string> = { ops: "OpsTabs", discussions: "DiscussionsList" };
-const SRC: Record<string, string> = { Discussions: disc };
+// every ops sub-view mounts OpsTabs; TE-0544: the discussions route wraps
+// the pack-declared list view, whose toolbar lives in views/list.js
+const TOOLBAR_OWNER: Record<string, string> = { ops: "OpsTabs", discussions: "ListView" };
+const SRC: Record<string, string> = { ListView: listSrc };
 
-const toolbarBlock = (route: string, comp: string) => block(SRC[comp] ?? app, TOOLBAR_OWNER[route] ?? comp);
+const toolbarBlock = (route: string, comp: string) => {
+  const owner = TOOLBAR_OWNER[route] ?? comp;
+  return block(SRC[owner] ?? app, owner);
+};
 
 describe("page search (TE-0451): every page mounts the toolbar search", () => {
-  it("the routes table still lists 17 routes", () => {
-    expect(ROUTES.length).toBe(17);
+  it("the routes table still lists 15 routes", () => {
+    expect(ROUTES.length).toBe(15);
   });
 
   it.each(ROUTES)("#/%s renders PageToolbar with a search handler", (route, comp) => {
@@ -54,7 +58,8 @@ describe("page search (TE-0451): every page mounts the toolbar search", () => {
   });
 
   // the pages wired here use the plain matcher — pages with a richer
-  // grammar (inbox, board, plans, ideas, advice) keep their own
+  // grammar (inbox, board, advice) keep their own; TE-0544: the generic
+  // list view filters through matchQuery too
   it.each([
     "Team",
     "Metrics",
@@ -71,8 +76,8 @@ describe("page search (TE-0451): every page mounts the toolbar search", () => {
     expect(block(app, comp)).toContain("matchQuery(");
   });
 
-  it("DiscussionsList filters through matchQuery too", () => {
-    expect(block(disc, "DiscussionsList")).toContain("matchQuery(");
+  it("ListView filters through matchQuery", () => {
+    expect(block(listSrc, "ListView")).toContain("matchQuery(");
   });
 
   // one line names the query when a page shows no row — asserted on every
@@ -89,9 +94,14 @@ describe("page search (TE-0451): every page mounts the toolbar search", () => {
     ["app", app, "OpsList"],
     ["app", app, "OpsPlaybooks"],
     ["app", app, "OpsEnvDiagram"],
-    ["disc", disc, "DiscussionsList"],
   ] as const)("%s says what found nothing, with the query", (_file, src, comp) => {
     expect(block(src, comp), comp).toMatch(/matches “/);
+  });
+
+  // the generic screens name the empty state through i18n keys instead
+  it("the generic views say when nothing matches", () => {
+    expect(block(listSrc, "ListView")).toContain('t("noRowsMatch")');
+    expect(block(listSrc, "ListView")).toContain('t("viewEmpty")');
   });
 
   it("advice batches the visible rows only", () => {
@@ -103,40 +113,16 @@ describe("page search (TE-0451): every page mounts the toolbar search", () => {
   });
 
   it("discussions and activity keep no plain filter input", () => {
-    expect(block(disc, "DiscussionsList")).not.toMatch(/<input[^>]*type="text"/);
+    expect(block(listSrc, "ListView")).not.toMatch(/<input[^>]*type="text"/);
     expect(block(app, "Activity")).not.toMatch(/<input[^>]*type="text"/);
   });
 });
 
-describe("plans rich search (TE-0462): Plans uses the inbox/board search language", () => {
-  it.each(["Inbox", "Board", "Plans"])("%s handles suggestion keys through the shared handler", (comp) => {
+describe("rich search (TE-0462): Inbox and Board use the shared search language", () => {
+  // TE-0544: the plans page is the generic tree view now — its rich-search
+  // grammar went with it; inbox and board keep the shared handler
+  it.each(["Inbox", "Board"])("%s handles suggestion keys through the shared handler", (comp) => {
     expect(block(app, comp), comp).toContain("searchSugKeyDown(e, sug, sel, applySug, setSugSel");
-  });
-
-  it("the Plans placeholder names the rich grammar", () => {
-    expect(block(app, "Plans")).toContain('placeholder="search plans and their tasks… · @agent #domain is:flag"');
-  });
-
-  it("Plans builds and renders the same suggestion menu", () => {
-    const b = block(app, "Plans");
-    expect(b).toContain("searchSug(q, data)");
-    expect(b).toContain("suggestions=${sug && html`<${SearchSug} sug=${sug} sel=${sel} onPick=${applySug} />`}");
-    expect(b).toContain("onFocus=${() => setSugFocus(true)}");
-    expect(b).toContain("onBlur=${() => setSugFocus(false)}");
-    expect(b).toContain("setSugOff(true); // first Esc closes the dropdown; a second clears the query");
-  });
-
-  it("Plans keeps subtree filtering and gives is:stuck the workspace rules", () => {
-    const b = block(app, "Plans");
-    expect(b).toContain("matches(i, words, mctx) || (kids.get(i.id) ?? []).some(subtreeMatches)");
-    expect(b).toContain("maxAttempts: ws?.max_attempts");
-    expect(b).toContain("parseDurMs(ws?.stale_after) ?? STALE_MS");
-  });
-
-  it("Plans opens the only direct hit on Enter, like Inbox and Board", () => {
-    const b = block(app, "Plans");
-    expect(b).toContain("data.filter((i) => inView.has(i.id) && matches(i, words, mctx))");
-    expect(b).toContain("if (directHits.length === 1) onOpen(directHits[0].id);");
   });
 });
 
