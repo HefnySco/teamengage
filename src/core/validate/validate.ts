@@ -481,8 +481,11 @@ export function twinItemFindings(index: Index): Finding[] {
   const out: Finding[] = [];
   const byTitle = new Map<string, IndexedItem[]>();
   for (const it of index.items.values()) {
-    if (PACK.terminal.has(it.meta.status)) continue;
-    const key = `${it.meta.project ?? ""}\n${titleKey(it.meta.title ?? "")}`;
+    const pack = index.packOf(it);
+    if (!pack || pack.terminal.has(it.meta.status)) continue;
+    const normalizedTitle = titleKey(it.meta.title ?? "");
+    if (!normalizedTitle) continue;
+    const key = `${it.meta.project ?? ""}\n${normalizedTitle}`;
     const l = byTitle.get(key) ?? [];
     l.push(it);
     byTitle.set(key, l);
