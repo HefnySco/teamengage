@@ -960,6 +960,7 @@ export function registerWriteTools(
     {
       description:
         `${values.actions["submit"] ?? "submit"} work with evidence → ${REVIEW_STATUS}. summary = one plain line; ` +
+        "commits are repo@sha (a bare sha resolves against the item's repos); " +
         "finding_states answers findings; extra_touches(+reason) ≤2 outside Touches; " +
         "lesson = retry harvest answer; lessons_used = ['#dom:n']|texts.",
       inputSchema: {

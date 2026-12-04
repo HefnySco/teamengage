@@ -4373,6 +4373,59 @@ export class WorkspaceOps {
     });
   }
 
+  /**
+   * TE-0552: submit commit evidence must land as `- commit repo@sha` —
+   * evidenceCommits skips bare-sha lines, so accept could never find the
+   * work merged. A bare sha resolves against the repos the item names
+   * (Touches + targets); zero or several hits refuse and name the format.
+   */
+  private async normalizeCommitEvidence(
+    id: string,
+    it: IndexedItem,
+    commits: string[],
+  ): Promise<string[]> {
+    const repos: { resource: string; dir: string }[] = [];
+    for (const name of await this.mergeRepoNames(it)) {
+      const dir = this.repoDir(name);
+      if (dir && (await isRepo(dir))) repos.push({ resource: name, dir });
+    }
+    const out: string[] = [];
+    for (const raw of commits) {
+      const c = raw.trim();
+      if (!c) continue;
+      const tagged = /^(\S+@)([0-9a-fA-F]{7,40})\b([\s\S]*)$/.exec(c);
+      if (tagged) {
+        out.push(`${tagged[1]}${tagged[2].toLowerCase()}${tagged[3]}`);
+        continue;
+      }
+      const bare = /^([0-9a-fA-F]{7,40})\b([\s\S]*)$/.exec(c);
+      if (!bare) {
+        // not commit-shaped — written verbatim; evidenceCommits skips it,
+        // same as before TE-0552
+        out.push(c);
+        continue;
+      }
+      const sha = bare[1].toLowerCase();
+      const hits: string[] = [];
+      for (const r of repos) {
+        const found = await revParse(r.dir, sha).then(
+          () => true,
+          () => false,
+        );
+        if (found) hits.push(r.resource);
+      }
+      if (hits.length !== 1) {
+        throw new ValidationError(
+          hits.length === 0
+            ? `submit: commit ${sha} is in none of this item's repos — pass repo@sha`
+            : `submit: commit ${sha} is in several repos (${hits.join(", ")}) — pass repo@sha to say which`,
+        ).withNext(`submit ${id} {commits: ["<repo>@${sha}>"]}`);
+      }
+      out.push(`${hits[0]}@${sha}${bare[2] ?? ""}`);
+    }
+    return out;
+  }
+
   async submit(
     id: string,
     session: Session,
@@ -4446,6 +4499,11 @@ export class WorkspaceOps {
         "submit: extra_touches_reason without extra_touches paths",
       ).withNext(`submit ${id}`);
     }
+    // TE-0552: commit evidence must land as `repo@sha` — a bare sha
+    // resolves against the item's repos, an unresolvable one is refused
+    const commits = evidence?.commits?.length
+      ? await this.normalizeCommitEvidence(id, it, evidence.commits)
+      : evidence?.commits;
     // GL-0349: an item with checks needs a passed verify result per check
     // at the current HEAD of its repo — unverified_reason is the way around
     const { checks } = await this.checksOf(it);
@@ -4525,7 +4583,7 @@ export class WorkspaceOps {
       wordLimitWarn("summary", summary),
       wordLimitWarn("what", evidence?.what),
       wordLimitWarn("how", evidence?.how),
-      ...(evidence?.commits?.length ? [] : ["no commits listed — name the commit(s) the work made"]),
+      ...(commits?.length ? [] : ["no commits listed — name the commit(s) the work made"]),
     ].filter((w): w is string => !!w);
     // TE-0178: tests auto-fill from the stored te verify results
     const tests =
@@ -4555,6 +4613,7 @@ export class WorkspaceOps {
     const { lessons_used, ...evidenceForAction } = evidence ?? {};
     const base = {
       ...evidenceForAction,
+      commits,
       summary,
       tests,
       what: undefined,
