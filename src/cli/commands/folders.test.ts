@@ -66,7 +66,7 @@ beforeAll(async () => {
   );
   writeFileSync(
     join(root, "packs", "teamengage", "pack.yaml"),
-    `${packText}\nfolder_sets:\n  - id: work\n    accepts: [task, idea]\n  - id: notes\n    accepts: [discussion]\n`,
+    `${packText}\nfolder_sets:\n  - id: work\n    accepts: [task, idea]\n  - id: discussion_folders\n    accepts: [discussion]\n    show: [ui]\n  - id: plan_folders\n    accepts: [epic]\n    show: [ui, docs]\n`,
   );
   writeFileSync(
     join(plans, "workspace.yaml"),
@@ -195,7 +195,7 @@ describe("te folders and the folder-aware agent surface (TE-0527)", () => {
     const hello = await call("hello", "", { agent: "folder-writer" });
     const token = /^token (\S+)/m.exec(hello.text)![1];
 
-    const notesMake = await call("mkdir", token, { set: "NOTES", name: "Chats" });
+    const notesMake = await call("mkdir", token, { set: "DISCUSSION_FOLDERS", name: "Chats" });
     expect(notesMake.status).toBe(200);
     const notesFolder = /^folder (f-[a-z0-9]{10}) "Chats"/m.exec(notesMake.text)![1];
     const workList = await captureOutput(() => foldersCmd(["list", "work", "--json"], home));
@@ -209,7 +209,7 @@ describe("te folders and the folder-aware agent surface (TE-0527)", () => {
       transcript_text: "user: wrong?\nassistant: refused\n",
       folder: inbox,
     });
-    expect(wrongSet.text).toContain("not 'teamengage:notes'");
+    expect(wrongSet.text).toContain("not 'teamengage:discussion_folders'");
 
     const captured = await call("capture", token, {
       title: "Folder filing chat",
@@ -220,9 +220,9 @@ describe("te folders and the folder-aware agent surface (TE-0527)", () => {
     expect(captured.status).toBe(200);
     const disc = /captured (\S+)/.exec(captured.text)![1];
     const stored = ctx.workspaces.get("ws")!.store.idx.get(disc)!;
-    expect(stored.filing).toEqual({ set: "teamengage:notes", folder: notesFolder });
+    expect(stored.filing).toEqual({ set: "teamengage:discussion_folders", folder: notesFolder });
     const discText = readFileSync(join(plans, stored.path), "utf8");
-    expect(discText).toContain(`move set=teamengage:notes folder=${notesFolder}`);
+    expect(discText).toContain(`move set=teamengage:discussion_folders folder=${notesFolder}`);
 
     const inNotes = await call("query", token, { folder: notesFolder });
     expect(inNotes.text).toContain(disc);
@@ -247,5 +247,56 @@ describe("te folders and the folder-aware agent surface (TE-0527)", () => {
     const brief = await call("brief", token, {}, "WS-0001");
     expect(brief.status).toBe(200);
     expect(brief.text).not.toMatch(/^folder:/im);
+  }, 30_000);
+
+  it("TE-0530: --md prints a docs tree, renders live folder references and writes nothing", async () => {
+    const hello = await call("hello", "", { agent: "folder-docs" });
+    const token = /^token (\S+)/m.exec(hello.text)![1];
+
+    const rootMake = await captureOutput(() => foldersCmd(["mkdir", "plan_folders", "Plans"], home));
+    expect(rootMake.code).toBe(0);
+    const rootFolder = /^folder (f-[a-z0-9]{10}) "Plans"/m.exec(rootMake.text)![1];
+    const childMake = await captureOutput(() => foldersCmd(["mkdir", "plan_folders", "Current", "--in", rootFolder], home));
+    expect(childMake.code).toBe(0);
+    const childFolder = /^folder (f-[a-z0-9]{10}) "Current"/m.exec(childMake.text)![1];
+
+    const inFolder = await call("propose", token, {
+      items: [{
+        type: "epic",
+        title: `Doc tree folder:${childFolder}`,
+        domains: ["test"],
+        folder: childFolder,
+      }],
+    });
+    expect(inFolder.status).toBe(200);
+    const inFolderId = /proposed (WS-\d+)/.exec(inFolder.text)![1];
+    const atRoot = await call("propose", token, {
+      items: [{ type: "epic", title: "Doc root epic", domains: ["test"] }],
+    });
+    expect(atRoot.status).toBe(200);
+    const atRootId = /proposed (WS-\d+)/.exec(atRoot.text)![1];
+
+    const headBefore = execFileSync("git", ["rev-parse", "HEAD"], { cwd: plans, encoding: "utf8" });
+    const statusBefore = execFileSync("git", ["status", "--porcelain"], { cwd: plans, encoding: "utf8" });
+    const md = await captureOutput(() => foldersCmd(["--md", "plan_folders"], home));
+    expect(md.code).toBe(0);
+    expect(md.text).toContain("# teamengage:plan_folders");
+    expect(md.text).toContain("## Plans/Current");
+    expect(md.text).toContain(`- ${atRootId} — Doc root epic`);
+    expect(md.text).toContain(`- ${inFolderId} — Doc tree [Plans/Current](folder:${childFolder})`);
+    expect(execFileSync("git", ["rev-parse", "HEAD"], { cwd: plans, encoding: "utf8" })).toBe(headBefore);
+    expect(execFileSync("git", ["status", "--porcelain"], { cwd: plans, encoding: "utf8" })).toBe(statusBefore);
+
+    const refused = await captureOutput(() => foldersCmd(["--md", "discussion_folders"], home));
+    expect(refused.code).toBe(2);
+    expect(refused.text).toContain("does not list docs in show");
+
+    const renamed = await captureOutput(() => foldersCmd(["rename", rootFolder, "Renamed Plans"], home));
+    expect(renamed.code).toBe(0);
+    const afterRename = await captureOutput(() => foldersCmd(["--md", "plan_folders"], home));
+    expect(afterRename.code).toBe(0);
+    expect(afterRename.text).toContain("## Renamed Plans/Current");
+    expect(afterRename.text).toContain(`[Renamed Plans/Current](folder:${childFolder})`);
+    expect(afterRename.text).not.toContain("[Plans/Current]");
   }, 30_000);
 });

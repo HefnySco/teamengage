@@ -305,6 +305,21 @@ Validation reports a filing in a set that no longer accepts the item's
 type, a move naming a missing folder, and broken folder trees; malformed
 folder files are invalid-file findings. None of these fails load.
 
+`te folders --md <set>` prints the docs view of one set whose `show` list
+holds `docs` (TE-0530 / F5). The set id is the document heading, each
+folder's current slash path is a heading, and each item prints as its id
+and title. The command reads through the daemon API only; it writes nothing
+to the plans repo. A set without `docs` in `show` is refused.
+
+Item and discussion text can reference a folder as `folder:<folder-id>`.
+The reference is the stable id, never the path, so a rename or move does not
+break it. Renderers resolve it at display time: the web markdown view shows
+the current slash path as a folder link, and the `--md` output writes the
+same resolution as a markdown link whose target keeps the stable
+`folder:<id>` address. Validation scans item text and overlay source text
+outside code spans and fences; a reference to a missing folder is a
+`missing_folder` warning. Code is literal text and never a reference.
+
 ## The storage contract (TE-0282 / C3)
 
 `docs/STORAGE-CONTRACT.md` is the kernel-owned spec for how each machine

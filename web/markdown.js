@@ -13,6 +13,88 @@ const escapeHtml = (t) =>
   t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 const ID_RE = /\b([A-Z][A-Z0-9]*-\d{4})\b/g;
+const FOLDER_REF_RE = /\bfolder:(f-[a-z0-9]{10})\b/gi;
+
+const noFolder = () => undefined;
+let resolveFolderRef = noFolder;
+
+/** Install the lookup markdown rendering uses for `folder:<id>` references. */
+export function setFolderRefResolver(resolve) {
+  resolveFolderRef = typeof resolve === "function" ? resolve : noFolder;
+}
+
+/**
+ * Build the folder lookup from GET /api/folders' sets. Paths derive from the
+ * current id/name/parent rows, so a rename or move changes the next render
+ * while the reference keeps its stable id.
+ */
+export function folderRefResolverFromSets(sets) {
+  const nodes = new Map();
+  for (const set of sets ?? []) {
+    const { folders: folderRows } = set;
+    for (const folder of folderRows ?? []) {
+      nodes.set(String(folder.id).toLowerCase(), {
+        id: String(folder.id).toLowerCase(),
+        name: String(folder.name ?? folder.id),
+        parent: folder.parent === undefined ? undefined : String(folder.parent).toLowerCase(),
+      });
+    }
+  }
+  const cache = new Map();
+  const pathOf = (node, seen = new Set()) => {
+    const hit = cache.get(node.id);
+    if (hit !== undefined) return hit;
+    if (node.parent === undefined || seen.has(node.id)) return node.name;
+    const parent = nodes.get(node.parent);
+    const path = parent === undefined ? node.name : `${pathOf(parent, new Set([...seen, node.id]))}/${node.name}`;
+    cache.set(node.id, path);
+    return path;
+  };
+  return (id) => {
+    const node = nodes.get(String(id).toLowerCase());
+    return node === undefined ? undefined : { id: node.id, path: pathOf(node) };
+  };
+}
+
+// The markdown view owns no data store of its own, so it keeps a small cache
+// of /api/folders here. Rendering stays synchronous; the first view can race
+// the first fetch, while later renders use the resolved tree. A render after
+// the cache is five seconds old refreshes it in the background.
+const browserFolderRefs = typeof window !== "undefined" && typeof window.fetch === "function";
+let folderRefFetch = null;
+let folderRefFetchAt = 0;
+const folderRefWorkspace = () => {
+  if (!browserFolderRefs) return "";
+  const search = new URLSearchParams(window.location.search).get("ws");
+  if (search) return search;
+  const rawHash = window.location.hash.replace(/^#\/?/, "");
+  const hashAt = rawHash.indexOf("?");
+  const hash = new URLSearchParams(hashAt < 0 ? "" : rawHash.slice(hashAt + 1)).get("ws");
+  if (hash) return hash;
+  const port = window.location.port || (window.location.protocol === "https:" ? "443" : "80");
+  return window.localStorage.getItem(`te.ws.${port}`) ?? "";
+};
+const loadFolderRefs = () => {
+  if (!browserFolderRefs || folderRefFetch) return;
+  folderRefFetchAt = Date.now();
+  const ws = folderRefWorkspace();
+  const query = ws ? `?ws=${encodeURIComponent(ws)}` : "";
+  folderRefFetch = window
+    .fetch("/api/folders" + query)
+    .then((r) => (r.ok ? r.json() : undefined))
+    .then((data) => {
+      if (data?.sets) setFolderRefResolver(folderRefResolverFromSets(data.sets));
+    })
+    .catch(() => {})
+    .finally(() => {
+      folderRefFetch = null;
+    });
+};
+const ensureFolderRefs = () => {
+  if (!browserFolderRefs) return;
+  if (resolveFolderRef === noFolder || Date.now() - folderRefFetchAt >= 5_000) loadFolderRefs();
+};
+ensureFolderRefs();
 
 /** Inline markup on already-escaped text. Code spans are protected first. */
 function inline(text) {
@@ -29,15 +111,23 @@ function inline(text) {
   out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
   out = out.replace(/(^|[^*\w])\*([^*\s][^*]*)\*(?!\w)/g, "$1<em>$2</em>");
   out = out.replace(/(^|[^\w])_([^_\s][^_]*)_(?!\w)/g, "$1<em>$2</em>");
-  // item ids → links, but not inside an existing tag or attribute
-  out = out.replace(/(<[^>]*>)|([^<]+)/g, (_m, tag, txt) =>
-    tag ? tag : txt.replace(ID_RE, '<a class="item id" href="#/item/$1">$1</a>'),
-  );
+  // item ids and folder references → links, but not inside an existing tag or attribute
+  out = out.replace(/(<[^>]*>)|([^<]+)/g, (_m, tag, txt) => {
+    if (tag) return tag;
+    const withFolders = txt.replace(FOLDER_REF_RE, (m, id) => {
+      const clean = id.toLowerCase();
+      const folder = resolveFolderRef(clean);
+      if (folder?.path === undefined) return m;
+      return `<a class="folder id" href="#/folder/${clean}" title="${clean}">${escapeHtml(folder.path)}</a>`;
+    });
+    return withFolders.replace(ID_RE, '<a class="item id" href="#/item/$1">$1</a>');
+  });
   return out.replace(/\uE000(\d+)\uE000/g, (_m, i) => codes[Number(i)]);
 }
 
 /** One line of markdown (History entries): inline formatting only, escaped. */
 export function inlineMarkdown(text) {
+  ensureFolderRefs();
   return inline(escapeHtml(String(text ?? "")));
 }
 
@@ -80,6 +170,7 @@ const splitRow = (line) =>
 /** Convert a markdown string to HTML safe for dangerouslySetInnerHTML. */
 export function markdownToHtml(md) {
   if (md === null || md === undefined) return "";
+  ensureFolderRefs();
   const lines = String(md).replace(/\r\n/g, "\n").split("\n");
   const html = [];
   let para = [];

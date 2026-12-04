@@ -16,6 +16,7 @@ import { teHome } from "../config/config.js";
 import { agentsMdStatus, agentsMdText } from "../files/template.js";
 import { validationRuleFindings } from "./rules.js";
 import { acceptingFolderSet, folderCycle, folderNameKey, folderSetKey } from "../index/folders.js";
+import { folderRefsInText } from "../files/folder-refs.js";
 
 /** Plan-graph health check (DESIGN CR-0009). Feeds the human inbox + `te validate`. */
 
@@ -565,6 +566,45 @@ export function conflictingDecisionIds(index: Index): Map<string, string[]> {
   return new Map([...out].map(([id, s]) => [id, [...s].sort()]));
 }
 
+/**
+ * Folder references in item text (TE-0530 / F5). Overlay items keep their
+ * human text in the source file, so both the stored sections and the
+ * recorded sources are scanned. Code is literal text and never a reference.
+ */
+export function folderReferenceFindings(index: Index): Finding[] {
+  const out: Finding[] = [];
+  const folderIds = new Set([...index.folders.keys()].map((id) => id.toLowerCase()));
+  const taskRoot = taskFolderOf(index.plansDir);
+  for (const it of index.items.values()) {
+    const refs = new Set<string>();
+    const scan = (text: string | undefined) => {
+      for (const ref of folderRefsInText(text ?? "")) refs.add(ref);
+    };
+    scan(it.meta.title);
+    scan(it.preamble);
+    for (const section of it.sections) scan(section.body);
+    for (const source of new Set([it.meta.source, it.meta.simple_source].filter((x): x is string => typeof x === "string"))) {
+      try {
+        const abs = join(taskRoot, source);
+        if (existsSync(abs)) scan(readFileSync(abs, "utf8"));
+      } catch {
+        /* unreadable source — the overlay findings report it */
+      }
+    }
+    for (const ref of refs) {
+      if (folderIds.has(ref)) continue;
+      out.push({
+        severity: "warning",
+        kind: "missing_folder",
+        item: it.meta.id,
+        path: it.path,
+        message: `${it.meta.id} references missing folder ${ref}`,
+      });
+    }
+  }
+  return out;
+}
+
 export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
   const findings: Finding[] = [];
   const now = opts.now ?? Date.now();
@@ -752,6 +792,10 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
       }
     }
   }
+
+  // TE-0530 / F5: a text reference keeps the stable folder id, so rename and
+  // move never break it; a deleted folder is a finding.
+  for (const v of folderReferenceFindings(index)) f(v);
 
   for (const claim of index.claims.values()) {
     const it = index.items.get(claim.item);

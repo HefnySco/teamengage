@@ -1,4 +1,5 @@
 import { daemonApi } from "../client.js";
+import { folderPathMap, renderFolderRefsMarkdown } from "../../core/files/folder-refs.js";
 
 /** TE-0527: `te folders` — human folder tree management over the daemon API. */
 
@@ -46,6 +47,9 @@ interface FolderRow {
 
 interface FolderSetRow {
   key: string;
+  pack?: string;
+  set?: string;
+  show?: string[];
   folders: FolderRow[];
   root_items: ItemRow[];
 }
@@ -85,8 +89,36 @@ function renderSet(set: FolderSetRow): string[] {
   return lines;
 }
 
+/** Render one docs-visible folder set as markdown. Root items sit under the set heading. */
+function renderSetMarkdown(set: FolderSetRow): string[] {
+  const { folders: nodes, root_items: rootItems } = set;
+  const paths = folderPathMap(nodes);
+  const refs = (text: string) => renderFolderRefsMarkdown(text, nodes);
+  const lines = [`# ${set.key}`];
+  const docItemLine = (it: ItemRow) => `- ${it.id} — ${refs(it.title)}`;
+  if (rootItems.length) {
+    lines.push("");
+    for (const it of rootItems) lines.push(docItemLine(it));
+  }
+  const byParent = new Map<string | undefined, FolderRow[]>();
+  for (const f of nodes) byParent.set(f.parent, [...(byParent.get(f.parent) ?? []), f]);
+  const seen = new Set<string>();
+  const renderFolder = (f: FolderRow) => {
+    if (seen.has(f.id)) return;
+    seen.add(f.id);
+    lines.push("", `## ${refs(paths.get(f.id.toLowerCase()) ?? f.name)}`);
+    for (const it of f.items) lines.push(docItemLine(it));
+    for (const child of byParent.get(f.id) ?? []) renderFolder(child);
+  };
+  for (const f of byParent.get(undefined) ?? []) renderFolder(f);
+  // a parent reference broken by hand edits must not hide the folder
+  for (const f of nodes) if (!seen.has(f.id)) renderFolder(f);
+  if (lines.length === 1) lines.push("", "(empty)");
+  return lines;
+}
+
 const usage = () =>
-  "usage: te folders list <set> | mkdir <set> <name> [--in <folder>] | rename <folder> <name> | mv <item-or-folder>... --to <folder|root> | rm <folder>";
+  "usage: te folders list <set> | --md <set> | mkdir <set> <name> [--in <folder>] | rename <folder> <name> | mv <item-or-folder>... --to <folder|root> | rm <folder>";
 
 export async function foldersCmd(args: string[], home?: string): Promise<number> {
   const w = words(args);
@@ -104,6 +136,18 @@ export async function foldersCmd(args: string[], home?: string): Promise<number>
     const q = [`set=${encodeURIComponent(w[1])}`, wsQ(args)].filter(Boolean).join("&");
     const data = (await daemonApi("GET", `/api/folders?${q}`, undefined, home)) as FolderListReply;
     return print(data, data.sets.flatMap(renderSet));
+  }
+
+  if (sub === "--md" && w[1]) {
+    const q = [`set=${encodeURIComponent(w[1])}`, wsQ(args)].filter(Boolean).join("&");
+    const data = (await daemonApi("GET", `/api/folders?${q}`, undefined, home)) as FolderListReply;
+    const set = data.sets[0];
+    if (!set?.show?.some((x) => x.toLowerCase() === "docs")) {
+      process.stderr.write(`folder set '${w[1]}' does not list docs in show\n`);
+      return 2;
+    }
+    for (const line of renderSetMarkdown(set)) process.stdout.write(line + "\n");
+    return 0;
   }
 
   if (sub === "mkdir" && w[1] && w.length >= 3) {
