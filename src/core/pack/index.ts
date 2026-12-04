@@ -19,6 +19,7 @@ export {
   type PackTransition,
   type PackFrom,
   type PackRelation,
+  type PackViewSpec,
   type FieldSpec,
   type ObservedSpec,
   type DateDrivesSpec,
@@ -60,6 +61,23 @@ export {
   phaseStatus,
   type Pack,
 } from "./load.js";
+export {
+  effectiveFilter,
+  findView,
+  parseViewFilter,
+  renderView,
+  unknownViewError,
+  viewCandidates,
+  viewEdge,
+  viewIds,
+  viewItemMatches,
+  type ResolvedView,
+  type ViewAnswer,
+  type ViewData,
+  type ViewRow,
+  type ViewSource,
+  type ViewTreeNode,
+} from "./view.js";
 // NOTE: context.ts is not re-exported here — it imports the model, and the
 // model's item.ts loads this barrel at module init; exporting it would
 // close an import cycle (pack/index → context → model/workspace → item →

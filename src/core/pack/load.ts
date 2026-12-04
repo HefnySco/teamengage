@@ -16,6 +16,9 @@ import {
   type TypeClass,
 } from "./schema.js";
 
+/** model/refs.js ITEM_REF_RE inlined — refs.ts already imports this module, so importing it back would close a cycle. */
+const VIEW_ROOT_REF_RE = /^([a-z][a-z0-9_-]*:)?[A-Z][A-Z0-9]*-[0-9]+$/;
+
 /** The pack is missing, malformed or inconsistent — the daemon refuses to start. */
 export class PackError extends Error {}
 
@@ -823,6 +826,77 @@ export function validatePack(raw: unknown, path: string): Pack {
     }
   }
 
+  // TE-0542 / SV6: views — named query shapes. Every named type, edge,
+  // field and lane resolves in this pack; `pack:` entries wait for the
+  // registry pass like a relation `to` does. A tree needs its edge, a
+  // scorecard its columns, and a view id reads as one URL segment.
+  // the kernel query keys a view filter may name — anything else must be
+  // a declared pack field (parent, unit, …); filing keys (folder/sub/set)
+  // stay out: a view renders items, it does not scope a folder set
+  const QUERY_FILTER_KEYS = new Set([
+    "status", "type", "idea_state", "project", "resource", "text",
+    "claimed", "domain", "q", "archived", "starred",
+  ]);
+  const viewIds = new Set<string>();
+  for (const view of pack.views ?? []) {
+    if (/[\/\\:]/.test(view.id) || view.id === "..") {
+      fail(path, `view '${view.id}' has a bad id — no slash, backslash or colon`);
+    }
+    if (viewIds.has(view.id)) fail(path, `duplicate view id '${view.id}'`);
+    viewIds.add(view.id);
+    if (view.kind === "tree" && view.edge === undefined) {
+      fail(path, `view '${view.id}' is a tree — it needs an edge`);
+    }
+    if (view.kind === "scorecard" && view.columns === undefined) {
+      fail(path, `view '${view.id}' is a scorecard — it needs columns`);
+    }
+    for (const entry of view.types ?? []) {
+      const q = parseToType(entry);
+      if (q.pack !== undefined) {
+        if (q.pack === "" || q.type === "" || q.type.includes(":")) {
+          fail(path, `view '${view.id}' type '${entry}' is malformed — expected 'type' or 'pack:type'`);
+        }
+        continue;
+      }
+      if (!typeSet.has(q.type)) fail(path, `view '${view.id}' reads undeclared type '${entry}'`);
+    }
+    if (view.edge !== undefined) {
+      const q = parseToType(view.edge);
+      if (q.pack !== undefined) {
+        if (q.pack === "" || q.type === "" || q.type.includes(":")) {
+          fail(path, `view '${view.id}' edge '${view.edge}' is malformed — expected 'id' or 'pack:id'`);
+        }
+      } else if (!relIds.has(q.type)) {
+        fail(path, `view '${view.id}' walks undeclared relation '${view.edge}'`);
+      }
+    }
+    if (view.root !== undefined) {
+      const q = parseToType(view.root);
+      if (q.pack !== undefined) {
+        if (q.pack === "" || q.type === "" || q.type.includes(":")) {
+          fail(path, `view '${view.id}' root '${view.root}' is malformed — expected 'type' or 'pack:type'`);
+        }
+      } else if (!typeSet.has(q.type) && !VIEW_ROOT_REF_RE.test(q.type)) {
+        fail(path, `view '${view.id}' root '${view.root}' is neither a declared type nor a node id`);
+      }
+    }
+    for (const col of view.columns ?? []) {
+      if (!pack.fields[col]) {
+        fail(path, `view '${view.id}' column '${col}' is not in the pack fields map`);
+      }
+    }
+    for (const lane of view.lanes ?? []) {
+      if (!pack.fields[lane] && !relIds.has(lane)) {
+        fail(path, `view '${view.id}' lane '${lane}' is neither a pack field nor a relation`);
+      }
+    }
+    for (const key of Object.keys(view.filter ?? {})) {
+      if (!QUERY_FILTER_KEYS.has(key) && !pack.fields[key]) {
+        fail(path, `view '${view.id}' filter reads undeclared field '${key}'`);
+      }
+    }
+  }
+
   // TE-0309 / K2: declared field conditions — a `when` name the pack
   // owns. A name the kernel implements in code is refused; every clause
   // reads a declared field (a dotted path needs an object field) and
@@ -1522,6 +1596,58 @@ export function validateRegistry(
           throw new PackError(
             `pack ${p.name}: relation '${r.id}' context shows '${entry}' — not a field, an instance field, an observed name or a relation id`,
           );
+        }
+      }
+    }
+  }
+
+  // TE-0542 / SV6: views resolve `pack:` types, edges and roots across
+  // the registry, and a view id is one global namespace — `/agent/view`
+  // and `/api/view` address it without a pack qualifier.
+  const viewOwners = new Map<string, string>();
+  for (const p of registry.values()) {
+    for (const view of p.views ?? []) {
+      const owner = `${p.name}:${view.id}`;
+      const prior = viewOwners.get(view.id);
+      if (prior !== undefined && prior !== owner) {
+        throw new PackError(
+          `pack registry: view '${view.id}' declared by '${prior}' and '${owner}' — a view id may appear once`,
+        );
+      }
+      viewOwners.set(view.id, owner);
+      for (const entry of view.types ?? []) {
+        const q = parseToType(entry);
+        if (q.pack === undefined) continue;
+        const target = resolving.get(q.pack);
+        if (!target) {
+          throw new PackError(`pack ${p.name}: view '${view.id}' reads unknown pack '${q.pack}'`);
+        }
+        if (!typeSpec(target, q.type)) {
+          throw new PackError(`pack ${p.name}: view '${view.id}' reads undeclared type '${entry}'`);
+        }
+      }
+      if (view.edge !== undefined) {
+        const q = parseToType(view.edge);
+        if (q.pack !== undefined) {
+          const target = resolving.get(q.pack);
+          if (!target) {
+            throw new PackError(`pack ${p.name}: view '${view.id}' walks unknown pack '${q.pack}'`);
+          }
+          if (!(target.relations ?? []).some((r) => r.id === q.type)) {
+            throw new PackError(`pack ${p.name}: view '${view.id}' walks undeclared relation '${view.edge}'`);
+          }
+        }
+      }
+      if (view.root !== undefined) {
+        const q = parseToType(view.root);
+        if (q.pack !== undefined) {
+          const target = resolving.get(q.pack);
+          if (!target) {
+            throw new PackError(`pack ${p.name}: view '${view.id}' roots unknown pack '${q.pack}'`);
+          }
+          if (!typeSpec(target, q.type)) {
+            throw new PackError(`pack ${p.name}: view '${view.id}' roots undeclared type '${view.root}'`);
+          }
         }
       }
     }

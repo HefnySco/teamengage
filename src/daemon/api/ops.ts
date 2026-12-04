@@ -74,13 +74,17 @@ import {
   lessonShownRef,
 } from "../../core/observed/lesson_shown.js";
 import {
+  findView,
   initialStatusOf,
   loadPack,
   loadWorkspacePacks,
   observedSpec,
   phaseOf,
+  renderView,
   taskFolderOf,
+  unknownViewError,
   type Pack,
+  type ViewAnswer,
 } from "../../core/pack/index.js";
 import { edgeRef, metaRefs, shapeAllowed } from "../../core/model/refs.js";
 import { KERNEL_PHASES, DISCUSSION_SECTIONS, KERNEL_NODE_SECTIONS } from "../../core/pack/schema.js";
@@ -3206,6 +3210,18 @@ export class WorkspaceOps {
     const pid = (raw.includes(":") ? raw.slice(raw.lastIndexOf(":") + 1) : raw).toUpperCase();
     const kids = new Set(this.index.items.get(pid)?.children ?? []);
     return items.filter((i) => kids.has(i.meta.id));
+  }
+
+  /**
+   * TE-0542 / SV6: a pack-declared view — the same compact text and JSON
+   * data `/agent/view/<id>` and `GET /api/view/<id>` answer. An unknown
+   * id refuses with the ids the workspace does declare.
+   */
+  view(id: string, filter?: unknown): ViewAnswer {
+    const packs = this.index.loadedPacks();
+    const resolved = findView(packs, id);
+    if (!resolved) throw unknownViewError(packs, id);
+    return renderView(this.index, packs, resolved, filter);
   }
 
   graph(opts: MermaidOpts): string {

@@ -1,0 +1,246 @@
+import { describe, expect, it } from "vitest";
+import YAML from "yaml";
+import {
+  findView,
+  parseViewFilter,
+  renderView,
+  unknownViewError,
+  viewIds,
+  type ResolvedView,
+  type ViewSource,
+} from "./view.js";
+import { validatePack, validateRegistry, PackError, type Pack } from "./load.js";
+import type { IndexedItem } from "../index/index.js";
+import type { ItemMeta } from "../model/item.js";
+
+/**
+ * TE-0542 / SV6: pack views as query shapes. The fixture pack declares
+ * one of each kind — a part_of tree with progress, a value/target
+ * scorecard, a unit-laned board and a plain list — and the tests read
+ * the same compact text and JSON data the agent and API surfaces share.
+ */
+
+const FIXTURE_YAML = `name: alpha
+version: "0.1.0"
+phases: [draft, ready, in_progress, done, closed]
+statuses:
+  - {id: draft, phase: draft}
+  - {id: open, phase: ready}
+  - {id: active, phase: in_progress}
+  - {id: achieved, phase: done, terminal: true}
+  - {id: dropped, phase: closed, terminal: true, closed_as: dropped}
+turn: {human: [draft, open], agent: [active, achieved, dropped]}
+actors: [agent, human, daemon]
+types:
+  - {id: cycle}
+  - {id: goal}
+  - {id: task}
+  - {id: person, class: entity}
+relations:
+  - {id: part_of, field: parent, to: [cycle, goal, task], child: container, acyclic: true}
+fields:
+  title: {kind: string}
+  parent: {kind: ref, optional: true}
+  unit: {kind: string, optional: true}
+  value: {kind: number, optional: true}
+  target: {kind: number, optional: true}
+transitions:
+  - {action: open, from: [draft], to: open, by: any}
+  - {action: claim, from: [open], to: active, by: agent_or_human, types: [cycle, goal, task]}
+views:
+  - id: org-tree
+    kind: tree
+    types: [cycle, goal, task]
+    edge: part_of
+    root: cycle
+    columns: [unit]
+  - id: goal-score
+    kind: scorecard
+    types: [goal]
+    columns: [value, target]
+    filter: {unit: main}
+  - id: task-board
+    kind: board
+    types: [task]
+    lanes: [unit]
+  - id: people
+    kind: list
+    types: [person]
+    columns: [unit]
+`;
+
+const pack: Pack = validatePack(YAML.parse(FIXTURE_YAML), "alpha");
+
+function item(
+  id: string,
+  type: string,
+  status: string,
+  fields: Record<string, unknown> = {},
+): IndexedItem {
+  return {
+    meta: { id, type, title: `title ${id}`, status, ...fields } as unknown as ItemMeta,
+    sections: [],
+    artifacts: [],
+    checks: [],
+    path: `${id}.md`,
+    blocked: false,
+    paused: false,
+    blocks: [],
+    children: [],
+  } as unknown as IndexedItem;
+}
+
+const ITEMS: IndexedItem[] = [
+  item("C-0001", "cycle", "active", { unit: "hq" }),
+  item("G-0001", "goal", "active", { parent: "C-0001", unit: "main", value: 7, target: 10 }),
+  item("G-0002", "goal", "open", { parent: "C-0001", unit: "east", value: 3, target: 5 }),
+  item("T-0001", "task", "achieved", { parent: "G-0001", unit: "main" }),
+  item("T-0002", "task", "active", { parent: "G-0001", unit: "main" }),
+  item("T-0003", "task", "open", { parent: "G-0002", unit: "east" }),
+  item("P-0001", "person", "open", { unit: "main" }),
+  item("P-0002", "person", "open", { unit: "east" }),
+];
+
+const src: ViewSource = {
+  items: new Map(ITEMS.map((it) => [it.meta.id, it])),
+  packOf: () => pack,
+};
+
+function resolved(id: string): ResolvedView {
+  const r = findView([pack], id);
+  if (!r) throw new Error(`fixture view '${id}' missing`);
+  return r;
+}
+
+const render = (id: string, filter?: unknown) => renderView(src, [pack], resolved(id), filter);
+
+describe("views in the pack schema (TE-0542 / SV6)", () => {
+  it("loads the four view kinds with their parameters", () => {
+    expect(pack.views?.map((v) => `${v.id}:${v.kind}`)).toEqual([
+      "org-tree:tree",
+      "goal-score:scorecard",
+      "task-board:board",
+      "people:list",
+    ]);
+    expect(viewIds([pack])).toEqual(["org-tree", "goal-score", "task-board", "people"]);
+  });
+
+  it("refuses a tree without an edge and a scorecard without columns", () => {
+    const raw = YAML.parse(FIXTURE_YAML);
+    raw.views = [{ id: "x", kind: "tree", types: ["task"] }];
+    expect(() => validatePack(raw, "alpha")).toThrow(/needs an edge/);
+    raw.views = [{ id: "x", kind: "scorecard", types: ["goal"] }];
+    expect(() => validatePack(raw, "alpha")).toThrow(/needs columns/);
+  });
+
+  it("refuses undeclared types, edges, columns, lanes and filter fields", () => {
+    const raw = YAML.parse(FIXTURE_YAML);
+    raw.views = [{ id: "x", kind: "list", types: ["ghost"] }];
+    expect(() => validatePack(raw, "alpha")).toThrow(/undeclared type/);
+    raw.views = [{ id: "x", kind: "tree", types: ["task"], edge: "ghost" }];
+    expect(() => validatePack(raw, "alpha")).toThrow(/undeclared relation/);
+    raw.views = [{ id: "x", kind: "list", types: ["task"], columns: ["ghost"] }];
+    expect(() => validatePack(raw, "alpha")).toThrow(/pack fields map/);
+    raw.views = [{ id: "x", kind: "board", types: ["task"], lanes: ["ghost"] }];
+    expect(() => validatePack(raw, "alpha")).toThrow(/neither a pack field nor a relation/);
+    raw.views = [{ id: "x", kind: "list", types: ["task"], filter: { ghost: 1 } }];
+    expect(() => validatePack(raw, "alpha")).toThrow(/undeclared field/);
+  });
+
+  it("validateRegistry refuses a view id declared twice across packs", () => {
+    const other = YAML.parse(FIXTURE_YAML);
+    other.name = "beta";
+    const a = validatePack(YAML.parse(FIXTURE_YAML), "alpha");
+    const b = validatePack(other, "beta");
+    expect(() => validateRegistry([a, b])).toThrow(PackError);
+    expect(() => validateRegistry([a, b])).toThrow(/view 'org-tree'/);
+  });
+});
+
+describe("renderView (TE-0542 / SV6)", () => {
+  it("tree: indented lines with status, phase and progress", () => {
+    const r = render("org-tree");
+    expect(r.text).toContain("view org-tree (tree) pack=alpha");
+    expect(r.text).toContain("- C-0001 active (in_progress) — title C-0001 progress 1/3 unit=hq");
+    expect(r.text).toContain("  - G-0001 active (in_progress) — title G-0001 progress 1/2 unit=main");
+    expect(r.text).toContain("    - T-0001 achieved (done) — title T-0001 unit=main");
+    expect(r.text).toContain("    - T-0002 active (in_progress) — title T-0002 unit=main");
+    expect(r.text).toContain("  - G-0002 open (ready) — title G-0002 progress 0/1 unit=east");
+    // the JSON carries the same tree
+    const c1 = r.data.roots?.[0];
+    expect(c1?.id).toBe("C-0001");
+    expect(c1?.progress).toEqual({ done: 1, total: 3 });
+    expect(c1?.children.map((c) => c.id)).toEqual(["G-0001", "G-0002"]);
+    expect(c1?.children[0]?.children.map((c) => c.id)).toEqual(["T-0001", "T-0002"]);
+  });
+
+  it("tree: a request filter narrows the forest — a parent outside scope leaves its children as roots", () => {
+    const filtered = render("org-tree", { unit: "east" });
+    expect(filtered.text).not.toContain("C-0001");
+    expect(filtered.text).not.toContain("T-0001");
+    expect(filtered.text).not.toContain("T-0002");
+    expect(filtered.data.roots?.map((n) => n.id)).toEqual(["G-0002"]);
+    expect(filtered.data.roots?.[0]?.children.map((c) => c.id)).toEqual(["T-0003"]);
+  });
+
+  it("scorecard: the declared filter applies and columns print value vs target", () => {
+    const r = render("goal-score");
+    // pack filter unit=main keeps G-0001 only
+    expect(r.text).toContain("- G-0001 active (in_progress) — title G-0001 value=7 target=10");
+    expect(r.text).not.toContain("G-0002");
+    const rows = r.data.rows ?? [];
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.values).toEqual({ value: 7, target: 10 });
+  });
+
+  it("board: phase groups with lane rows", () => {
+    const r = render("task-board");
+    expect(r.text).toContain("in_progress (1)");
+    expect(r.text).toContain("  main (1)");
+    expect(r.text).toContain("    - T-0002 active (in_progress) — title T-0002");
+    expect(r.text).toContain("ready (1)");
+    expect(r.text).toContain("  east (1)");
+    expect(r.text).toContain("done (1)");
+    const groups = r.data.groups ?? [];
+    expect(groups.map((g) => g.phase)).toEqual(["ready", "in_progress", "done"]);
+    const inProgress = groups.find((g) => g.phase === "in_progress");
+    expect(inProgress?.lanes.map((l) => `${l.lane}:${l.rows.length}`)).toEqual(["main:1"]);
+  });
+
+  it("list: rows in id order with declared columns", () => {
+    const r = render("people");
+    expect(r.text).toContain("- P-0001 open (ready) — title P-0001 unit=main");
+    expect(r.text).toContain("- P-0002 open (ready) — title P-0002 unit=east");
+    expect(r.data.rows?.map((x) => x.id)).toEqual(["P-0001", "P-0002"]);
+  });
+
+  it("a request filter merges over the pack's and narrows rows", () => {
+    const r = render("people", { unit: "east" });
+    expect(r.data.rows?.map((x) => x.id)).toEqual(["P-0002"]);
+    const json = render("people", '{"unit":"main"}');
+    expect(json.data.rows?.map((x) => x.id)).toEqual(["P-0001"]);
+    const pairs = render("people", "unit=east");
+    expect(pairs.data.rows?.map((x) => x.id)).toEqual(["P-0002"]);
+  });
+
+  it("parseViewFilter refuses malformed input", () => {
+    expect(parseViewFilter(undefined)).toEqual({});
+    expect(parseViewFilter('{"a":1}')).toEqual({ a: 1 });
+    expect(parseViewFilter("a=1&b=true")).toEqual({ a: "1", b: true });
+    expect(() => parseViewFilter("[1,2]")).toThrow(/object or a key=value/);
+    expect(() => parseViewFilter("{bad")).toThrow(/not JSON/);
+    expect(() => parseViewFilter(42)).toThrow(/object or a key=value/);
+  });
+});
+
+describe("unknown view ids (TE-0542 / SV6)", () => {
+  it("findView misses and unknownViewError lists the declared views", () => {
+    expect(findView([pack], "ghost")).toBeUndefined();
+    const err = unknownViewError([pack], "ghost");
+    expect(err.message).toContain("unknown view 'ghost'");
+    expect(err.message).toContain("org-tree");
+    expect(err.message).toContain("people");
+    const bare = unknownViewError([], "ghost");
+    expect(bare.message).toContain("no pack declares views");
+  });
+});

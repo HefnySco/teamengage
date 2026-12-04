@@ -1199,6 +1199,35 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
   );
 
   server.registerTool(
+    "view",
+    {
+      description:
+        "A pack-declared view (list/tree/board/scorecard) as compact text — /agent/view/<id>.",
+      inputSchema: {
+        view: z.string().optional(),
+        id: z.string().optional(),
+        filter: z.union([z.string(), z.record(z.unknown())]).optional(),
+      },
+    },
+    (args) => {
+      try {
+        const name = args.view ?? args.id;
+        if (name === undefined) {
+          return errText("USAGE", "view needs a view id — /agent/view/<id>");
+        }
+        if (args.view !== undefined && args.id !== undefined && args.view !== args.id) {
+          return errText("USAGE", "view and id name different views");
+        }
+        const ops = opsFor(binding, ctx);
+        if ("content" in ops) return ops;
+        return okText(ops.view(name, args.filter).text);
+      } catch (e) {
+        return errFrom(e);
+      }
+    },
+  );
+
+  server.registerTool(
     "search",
     {
       description:
