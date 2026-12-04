@@ -1,8 +1,8 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { rm, readdir, readFile, writeFile } from "node:fs/promises";
-import { existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
-import { join, dirname } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, type Dirent } from "node:fs";
+import { join, dirname, relative, resolve } from "node:path";
 import { parseTargetRef } from "../../core/address/refs.js";
 import { staticBase, normPath } from "../../core/claims/claims.js";
 import type { Claim } from "../../core/model/claim.js";
@@ -344,25 +344,147 @@ export interface UnmergedItemBranch {
 }
 
 /**
+ * TE-0548: a repo's branch state as filesystem mtimes — HEAD (per worktree),
+ * packed-refs and every loose ref under refs/heads (shared via commondir for
+ * linked worktrees). Computing it spawns no git process.
+ */
+function repoBranchStateKey(repo: string): string {
+  const dotgit = join(repo, ".git");
+  let gitDir: string | undefined;
+  try {
+    if (statSync(dotgit).isDirectory()) gitDir = dotgit;
+    else {
+      const m = /^gitdir:\s*(.+)$/m.exec(readFileSync(dotgit, "utf8"));
+      if (m) gitDir = resolve(repo, m[1].trim());
+    }
+  } catch {
+    /* no .git — not a repo (yet) */
+  }
+  if (!gitDir) {
+    try {
+      return `norepo:${statSync(repo).mtimeMs}`;
+    } catch {
+      return "norepo";
+    }
+  }
+  let commonDir = gitDir;
+  try {
+    const cd = readFileSync(join(gitDir, "commondir"), "utf8").trim();
+    if (cd) commonDir = resolve(gitDir, cd);
+  } catch {
+    /* a plain checkout has no commondir file */
+  }
+  const parts = [gitDir, commonDir];
+  for (const f of [join(gitDir, "HEAD"), join(commonDir, "packed-refs")]) {
+    try {
+      parts.push(String(statSync(f).mtimeMs));
+    } catch {
+      parts.push("-");
+    }
+  }
+  const heads = join(commonDir, "refs", "heads");
+  const refs: string[] = [];
+  const walk = (dir: string): void => {
+    let ents: Dirent[];
+    try {
+      ents = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of ents) {
+      const p = join(dir, e.name);
+      if (e.isDirectory()) {
+        walk(p);
+        continue;
+      }
+      try {
+        refs.push(`${relative(heads, p)}=${statSync(p).mtimeMs}`);
+      } catch {
+        /* a ref vanished mid-scan */
+      }
+    }
+  };
+  walk(heads);
+  refs.sort();
+  return `${parts.join("|")}#${refs.join(",")}`;
+}
+
+/** TE-0548: findings() scans every repo on each inbox request — cache per repo. */
+const UNMERGED_SCAN_MIN_INTERVAL_MS = 60_000;
+
+interface UnmergedScanEntry {
+  stateKey: string;
+  base: string;
+  branches: string[];
+  at: number;
+}
+
+const unmergedScans = new Map<string, UnmergedScanEntry>();
+
+export interface UnmergedScanOptions {
+  /** Least time between two git scans of one repo (default 60 s). */
+  minIntervalMs?: number;
+  /** Clock override for tests. */
+  now?: () => number;
+}
+
+/**
  * Scan repos for work branches whose tips are not contained in their base.
  * One `git branch --no-merged` per repo — findings runs this read-only.
+ * TE-0548: the per-repo rows are cached on the repo's branch-state key; git
+ * runs again only when the key changes, at most once per minIntervalMs.
  */
-export async function unmergedItemBranches(specs: MergeRepoSpec[]): Promise<UnmergedItemBranch[]> {
+export async function unmergedItemBranches(
+  specs: MergeRepoSpec[],
+  opts: UnmergedScanOptions = {},
+): Promise<UnmergedItemBranch[]> {
+  const minIntervalMs = opts.minIntervalMs ?? UNMERGED_SCAN_MIN_INTERVAL_MS;
+  const now = opts.now?.() ?? Date.now();
   const out: UnmergedItemBranch[] = [];
   const seen = new Set<string>();
   for (const spec of specs) {
-    if (!(await isRepo(spec.repo))) continue;
     const real = realPath(spec.repo);
     if (seen.has(real)) continue;
     seen.add(real);
-    const base = spec.base ?? (await git(spec.repo, ["branch", "--show-current"]).catch(() => "")).trim();
-    if (!base) continue;
-    const branches = await git(spec.repo, ["branch", "--no-merged", base, "--list", "te/*"]).catch(() => "");
-    for (const raw of branches.split("\n")) {
-      const branch = raw.replace(/^\*?\s+/, "").trim();
-      const item = branch ? itemOfWorkBranch(branch) : undefined;
-      if (item) out.push({ item, resource: spec.resource, repo: spec.repo, base, branch });
+    const stateKey = repoBranchStateKey(spec.repo);
+    const cached = unmergedScans.get(real);
+    const baseMismatch = spec.base !== undefined && cached !== undefined && cached.base !== spec.base;
+    const emit = (base: string, branches: string[]) => {
+      for (const branch of branches) {
+        const item = itemOfWorkBranch(branch);
+        if (item) out.push({ item, resource: spec.resource, repo: spec.repo, base, branch });
+      }
+    };
+    if (cached && cached.stateKey === stateKey && !baseMismatch) {
+      emit(spec.base ?? cached.base, cached.branches);
+      continue;
     }
+    // the branch state moved, but a repo is scanned at most once per interval
+    // (a negative elapsed means the clock moved back — don't trust the throttle)
+    const elapsed = now - (cached?.at ?? 0);
+    if (cached && !baseMismatch && elapsed >= 0 && elapsed < minIntervalMs) {
+      emit(spec.base ?? cached.base, cached.branches);
+      continue;
+    }
+    let entry: UnmergedScanEntry;
+    if (!(await isRepo(spec.repo))) {
+      entry = { stateKey, base: spec.base ?? "", branches: [], at: now };
+    } else {
+      const base =
+        spec.base ?? (await git(spec.repo, ["branch", "--show-current"]).catch(() => "")).trim();
+      if (!base) {
+        entry = { stateKey, base: "", branches: [], at: now };
+      } else {
+        const raw = await git(spec.repo, ["branch", "--no-merged", base, "--list", "te/*"]).catch(() => "");
+        const branches = raw
+          .split("\n")
+          .map((l) => l.replace(/^\*?\s+/, "").trim())
+          .filter(Boolean);
+        entry = { stateKey, base, branches, at: now };
+      }
+    }
+    unmergedScans.set(real, entry);
+    emit(entry.base, entry.branches);
   }
   return out;
 }
