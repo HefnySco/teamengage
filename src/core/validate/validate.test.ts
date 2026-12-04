@@ -305,6 +305,26 @@ describe("validate", () => {
     rmSync(d, { recursive: true, force: true });
   });
 
+  it("TE-0534: twin_items — blank titles never compare and terminal state comes from the node pack", async () => {
+    const d = mkdtempSync(join(tmpdir(), "te-twin-ops-"));
+    const p = join(d, ".teamengage");
+    mkdirSync(join(p, "ops", "jobs", "machine"), { recursive: true });
+    writeFileSync(join(p, "workspace.yaml"), "name: ws\nprefix: WS\npacks: [teamengage, ops]\n");
+    const job = (id: string, status: string) =>
+      writeFileSync(
+        join(p, "ops", "jobs", "machine", `${id}.yaml`),
+        `id: ${id}\nmachine: machine\nplaybook: test\ntarget: machine\nstatus: ${status}\nstarted: '2026-01-01T00:00:00Z'\nsteps: []\n`,
+      );
+    job("JOB-0001", "succeeded");
+    job("JOB-0002", "stopped");
+    job("JOB-0003", "running");
+    job("JOB-0004", "running");
+    const idx = await Index.load(p);
+    const twin = validate(idx, { webDir: null }).filter((f) => f.kind === "twin_items");
+    expect(twin).toHaveLength(0);
+    rmSync(d, { recursive: true, force: true });
+  });
+
   it("TE-0366: simple_missing — info for a draft or in_review item with no simple text, naming the simple call", async () => {
     const d = mkdtempSync(join(tmpdir(), "te-smpl-"));
     const p = join(d, ".teamengage");
