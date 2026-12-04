@@ -1,12 +1,5 @@
-import { KERNEL_PHASES } from "./schema.js";
-import {
-  parseToType,
-  phaseOf,
-  typeSpec,
-  type Pack,
-  type PackRelation,
-  type PackViewSpec,
-} from "./load.js";
+import { KERNEL_PHASES, type PackRelation, type PackViewSpec } from "./schema.js";
+import { parseToType, phaseOf, typeSpec, type Pack } from "./load.js";
 import { edgeRef, relationRefs } from "../model/refs.js";
 import { compareIds, parseItemRef } from "../address/refs.js";
 import { NotFoundError, ValidationError } from "../model/errors.js";
@@ -393,7 +386,6 @@ export interface ViewAnswer {
 
 /** The lane key one item lands in — a relation lane reads its first ref, a field lane its scalar. */
 function laneKeyOf(
-  src: ViewSource,
   resolved: ResolvedView,
   it: IndexedItem,
   lane: string,
@@ -556,7 +548,7 @@ export function renderView(
       if (!lanes) groups.set(phase, (lanes = new Map<string | null, ViewRow[]>()));
       const lane = view.lanes?.length
         ? view.lanes
-            .map((l) => laneKeyOf(src, resolved, it, l, packsByName))
+            .map((l) => laneKeyOf(resolved, it, l, packsByName))
             .join(" / ")
         : null;
       const rows = lanes.get(lane) ?? [];
