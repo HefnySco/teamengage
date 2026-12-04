@@ -133,6 +133,15 @@ describe("views in the pack schema (TE-0542 / SV6)", () => {
     expect(() => validatePack(raw, "alpha")).toThrow(/needs columns/);
   });
 
+  it("refuses a view kind outside list|tree|board|scorecard", () => {
+    const raw = YAML.parse(FIXTURE_YAML);
+    raw.views = [{ id: "x", kind: "gantt", types: ["task"] }];
+    expect(() => validatePack(raw, "alpha")).toThrow(PackError);
+    expect(() => validatePack(raw, "alpha")).toThrow(
+      /Expected 'list' \| 'tree' \| 'board' \| 'scorecard'/,
+    );
+  });
+
   it("refuses undeclared types, edges, columns, lanes and filter fields", () => {
     const raw = YAML.parse(FIXTURE_YAML);
     raw.views = [{ id: "x", kind: "list", types: ["ghost"] }];
