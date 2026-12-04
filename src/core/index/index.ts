@@ -652,6 +652,12 @@ export class Index {
   invalidFiles = new Map<string, string>();
   /** virtual folder nodes by stable folder id (TE-0526) */
   folders = new Map<string, IndexedFolder>();
+  /**
+   * Bumped on every derive() — each item/claim/folder write lands here.
+   * The findings cache keys on it (TE-0550): a changed revision means the
+   * index-derived findings may have changed.
+   */
+  revision = 0;
 
   /** see workspace.yaml review_unblocks; set by the store from the config */
   reviewUnblocks = true;
@@ -1123,6 +1129,7 @@ export class Index {
 
   /** Recompute all derived fields. */
   private derive(): void {
+    this.revision += 1;
     // attach claims
     for (const it of this.items.values()) it.claim = this.claims.get(it.meta.id);
     // TE-0398 / G1: date-driven flags — derived off the Clock at read

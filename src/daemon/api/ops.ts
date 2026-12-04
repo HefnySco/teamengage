@@ -224,7 +224,8 @@ import { whyLines, type WhyView } from "../../core/index/why.js";
 import type { Record as KernelRecord } from "../../core/model/record.js";
 import { readRepoContext, writeRepoContext } from "../../core/files/repo-context.js";
 import { git, isRepo, revParse, commitFiles as gitCommitFiles } from "../../resources/git/git.js";
-import { validate, conflictingDecisionIds, type Finding } from "../../core/validate/validate.js";
+import { validate, conflictingDecisionIds, defaultWebDir, type Finding } from "../../core/validate/validate.js";
+import { directorySignature } from "../../core/ops/doccache.js";
 import { loadPlaybooks, playbookFindings } from "../../core/ops/playbook.js";
 import { loadMachines, machineFindings, targetMachineFindings } from "../../core/ops/machine.js";
 import { envFindings, loadEnvs } from "../../core/ops/env.js";
@@ -257,6 +258,7 @@ import {
   resourceRoots,
   resolveRepoDir,
   resolveRepoDirs,
+  teHome,
 } from "../../core/config/config.js";
 import type { WorkspaceRuntime } from "../server/context.js";
 import type { SessionRegistry } from "../sessions/sessions.js";
@@ -265,7 +267,7 @@ import type { Index } from "../../core/index/index.js";
 import { messagePriority, type MailVia, type Message } from "../store/mail.js";
 import type { PerformResult } from "../store/store.js";
 import { writeFileAtomic } from "../store/atomic.js";
-import { eventFileName } from "../../core/events/log.js";
+import { eventFileName, eventsSignature } from "../../core/events/log.js";
 
 /**
  * Workspace operations shared by MCP tools (compact text) and the human REST
@@ -745,6 +747,42 @@ export function dispatchNowRunItems(home: string | undefined, workspace: string)
     // absent or corrupt state exempts nothing — same as the cap fallback
   }
   return ids;
+}
+
+/** TE-0550: last findings() per workspace runtime — see WorkspaceOps.findings. */
+const findingsCache = new WeakMap<WorkspaceRuntime, { key: string; findings: Finding[] }>();
+
+/** `mtime:size` of one file, "-" when absent — the fileSig shape pack/load uses. */
+function fileStamp(path: string): string {
+  try {
+    const st = statSync(path);
+    return `${st.mtimeMs}:${st.size}`;
+  } catch {
+    return "-";
+  }
+}
+
+/**
+ * The stamp webBundleStale() reads (validate.ts): the bundle mtime plus the
+ * newest top-level web/*.js|css source — a source edit or a rebuild busts
+ * the findings cache exactly when the stale-bundle finding could flip.
+ */
+function webBundleStamp(): string {
+  try {
+    const webDir = defaultWebDir();
+    const distApp = join(webDir, "dist", "app.js");
+    const distM = existsSync(distApp) ? statSync(distApp).mtimeMs : 0;
+    let newest = 0;
+    for (const name of readdirSync(webDir)) {
+      if (!name.endsWith(".js") && !name.endsWith(".css")) continue;
+      const p = join(webDir, name);
+      if (!statSync(p).isFile()) continue;
+      newest = Math.max(newest, statSync(p).mtimeMs);
+    }
+    return `${distM}:${newest}`;
+  } catch {
+    return "";
+  }
 }
 
 export class WorkspaceOps {
@@ -1238,7 +1276,7 @@ export class WorkspaceOps {
   async hardItem(id: string): Promise<boolean> {
     const it = this.index.get(id);
     if (!it) return false;
-    const { readAllEvents } = await import("../../core/events/log.js");
+    const { readAllEventsCached: readAllEvents } = await import("../../core/events/log.js");
     const r = await readAllEvents(join(this.wsr.ws.plansDir, "events"));
     return r.events.some(
       (e) =>
@@ -2521,7 +2559,7 @@ export class WorkspaceOps {
   async why(id: string, what?: string): Promise<{ lines: string[] }> {
     const ref = id.trim();
     const plansDir = this.wsr.ws.plansDir;
-    const { readAllEvents } = await import("../../core/events/log.js");
+    const { readAllEventsCached: readAllEvents } = await import("../../core/events/log.js");
     const events = (await readAllEvents(join(plansDir, "events"))).events;
     const itemById = (x: string) => this.index.get(x);
     const verifyOf = (x: string) => {
@@ -3246,7 +3284,74 @@ export class WorkspaceOps {
     return { problems: this.index.planProblemItems(it.meta.id) };
   }
 
+  /**
+   * TE-0550: the findings list is cached per workspace — opsFor() builds a
+   * fresh WorkspaceOps per request, so the cache keys on the runtime, not
+   * the instance. findingsCacheKey() names every input that can change the
+   * list; a one-minute clock bucket bounds the time-based rules (stale
+   * claims, stale lessons, dead claims) and everything the key cannot see
+   * (probe rows, machine-local stores).
+   */
   async findings(): Promise<Finding[]> {
+    const key = this.findingsCacheKey();
+    const hit = findingsCache.get(this.wsr);
+    if (hit?.key === key) return hit.findings;
+    const out = await this.computeFindings();
+    findingsCache.set(this.wsr, { key, findings: out });
+    return out;
+  }
+
+  /**
+   * What can change findings(): index writes, the claim set, the event tree,
+   * overlay findings, the clock bucket — and every file input the key cannot
+   * see through the index: lessons, ops documents (machines/envs/playbooks),
+   * repo context cards, pack overrides, probe rows, the observed stores,
+   * AGENTS.md/.gitattributes, daemon.json and the web bundle stamp.
+   */
+  private findingsCacheKey(): string {
+    const claims = [...this.index.claims.values()]
+      .map((c) => `${c.item}:${c.holder}:${c.machine}:${c.last_seen}:${c.conflicted ? 1 : 0}`)
+      .sort()
+      .join(";");
+    return [
+      this.index.revision,
+      claims,
+      eventsSignature(join(this.wsr.ws.plansDir, "events")),
+      JSON.stringify(this.wsr.overlay?.findings() ?? null),
+      this.findingsFileSignature(),
+      Math.floor(this.clock.now() / 60_000),
+    ].join("|");
+  }
+
+  /**
+   * Stat signature of the files computeFindings() reads outside the index —
+   * a change to any of them must bust the findings cache, not wait out the
+   * clock bucket (a probe row or a lesson edit is a finding input, not a
+   * time-based rule).
+   */
+  private findingsFileSignature(): string {
+    const plansDir = this.wsr.ws.plansDir;
+    const root = this.wsr.ws.root;
+    const teDir = teHome(this.home);
+    const taskRoot = taskFolderOf(plansDir);
+    return [
+      directorySignature(plansDir, join(plansDir, "lessons")),
+      directorySignature(plansDir, join(plansDir, "packs")),
+      directorySignature(taskRoot, join(taskRoot, "packs")),
+      directorySignature(root, join(root, "machines")),
+      directorySignature(root, join(root, "envs")),
+      directorySignature(root, join(root, "ops")),
+      directorySignature(root, join(root, "repos")),
+      directorySignature(teDir, join(teDir, "ops-probes")),
+      directorySignature(teDir, join(teDir, "observed", this.wsr.ws.name)),
+      fileStamp(join(taskRoot, "AGENTS.md")),
+      fileStamp(join(taskRoot, ".gitattributes")),
+      fileStamp(join(teDir, "daemon.json")),
+      webBundleStamp(),
+    ].join(";");
+  }
+
+  private async computeFindings(): Promise<Finding[]> {
     // claims whose holder session ended on this machine strand their item
     // (in_progress forever, invisible to next) — a day-late stale_claim is
     // not enough, so warn now: take it over (claim) or release it
@@ -4142,7 +4247,7 @@ export class WorkspaceOps {
    * changes nothing.
    */
   async adviceTrust() {
-    const { readAllEvents } = await import("../../core/events/log.js");
+    const { readAllEventsCached: readAllEvents } = await import("../../core/events/log.js");
     const { deriveAdviceTrust } = await import("../../core/metrics/metrics.js");
     const r = await readAllEvents(join(this.wsr.ws.plansDir, "events"));
     return deriveAdviceTrust(r.events);
@@ -4888,7 +4993,7 @@ export class WorkspaceOps {
    * pull may miss the most recent bounces from other machines.
    */
   private async aiBouncesSinceHumanTouch(id: string): Promise<number> {
-    const { readAllEvents } = await import("../../core/events/log.js");
+    const { readAllEventsCached: readAllEvents } = await import("../../core/events/log.js");
     const r = await readAllEvents(join(this.wsr.ws.plansDir, "events"));
     let bounces = 0;
     for (const e of [...r.events].reverse()) {
@@ -4926,7 +5031,7 @@ export class WorkspaceOps {
    * `lessons` is a file scan, not an event derivation — it stays unwindowed.
    */
   async metrics(plan?: string, since?: string) {
-    const { readAllEvents } = await import("../../core/events/log.js");
+    const { readAllEventsCached: readAllEvents } = await import("../../core/events/log.js");
     const { deriveMetrics, rollUp, agentKind, deriveReviewers, deriveLessonNudges, deriveProtocol, deriveAdviceTrust } = await import("../../core/metrics/metrics.js");
     const { deriveLessonUse } = await import("../../core/metrics/lesson_use.js");
     const r = await readAllEvents(join(this.wsr.ws.plansDir, "events"));
@@ -5114,7 +5219,7 @@ export class WorkspaceOps {
    * verdict list (ok / issues / wrong_ok).
    */
   async metricsDrill(q: { by?: string; key?: string; field?: string; member?: string }) {
-    const { readAllEvents } = await import("../../core/events/log.js");
+    const { readAllEventsCached: readAllEvents } = await import("../../core/events/log.js");
     const { deriveMetrics, agentKind, deriveReviewers, deriveProtocol, median } = await import("../../core/metrics/metrics.js");
     const r = await readAllEvents(join(this.wsr.ws.plansDir, "events"));
     const stats = deriveMetrics(r.events, this.wsr.ws.config.agent_models);
@@ -5264,7 +5369,7 @@ export class WorkspaceOps {
    * human action — or since an ISO ts the caller passes. Read-only.
    */
   async digest(since?: string) {
-    const { readAllEvents } = await import("../../core/events/log.js");
+    const { readAllEventsCached: readAllEvents } = await import("../../core/events/log.js");
     const { buildDigest } = await import("../../core/metrics/digest.js");
     const r = await readAllEvents(join(this.wsr.ws.plansDir, "events"));
     const d = buildDigest(r.events, this.index.items, {
@@ -6109,7 +6214,7 @@ export class WorkspaceOps {
    * newest override timestamp — all from the one event read.
    */
   private async trustState() {
-    const { readAllEvents } = await import("../../core/events/log.js");
+    const { readAllEventsCached: readAllEvents } = await import("../../core/events/log.js");
     const { deriveAdviceTrust, adviceOutcomeOf } = await import("../../core/metrics/metrics.js");
     const r = await readAllEvents(join(this.wsr.ws.plansDir, "events"));
     const rows = deriveAdviceTrust(r.events);
