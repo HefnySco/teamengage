@@ -16,6 +16,7 @@ import {
   folderDragProps,
   FolderItemCheck,
   clearFolderFilter,
+  withWorkspace,
 } from "./app.js";
 import { matchQuery } from "./page-tools.js";
 import { toast, confirmDialog, promptDialog } from "./dialogs.js";
@@ -50,7 +51,7 @@ const ArtifactList = ({ text }) => {
     return html`<div class="small md-view" dangerouslySetInnerHTML=${{ __html: markdownToHtml(text || "—") }} />`;
   return html`<ul class="small mb-0 ps-3">
     ${rows.map((m, i) => html`<li key=${i}>
-      <a href=${`/api/artifacts/file?path=${encodeURIComponent(m[1])}`} target="_blank" rel="noopener">${m[1]}</a>${m[2] ? ` — ${m[2]}` : ""}
+      <a href=${withWorkspace(`/api/artifacts/file?path=${encodeURIComponent(m[1])}`)} target="_blank" rel="noopener">${m[1]}</a>${m[2] ? ` — ${m[2]}` : ""}
     </li>`)}
   </ul>`;
 };

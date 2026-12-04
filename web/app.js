@@ -55,7 +55,7 @@ let resolveWorkspaceReady;
 const workspaceReady = new Promise((resolve) => {
   resolveWorkspaceReady = resolve;
 });
-const withWorkspace = (path) => {
+export const withWorkspace = (path) => {
   if (!activeWorkspace) return path;
   const at = path.indexOf("?");
   const base = at < 0 ? path : path.slice(0, at);
