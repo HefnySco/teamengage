@@ -83,7 +83,7 @@ te dispatch off
 te demo tasks --reset                    # fresh run next time
 ```
 
-### strategy — the OKR tree (port 5336)
+### strategy — the company strategy tree (port 5336)
 
 ```bash
 te demo strategy
@@ -92,8 +92,13 @@ te ui
 ```
 
 "0 items" at startup is expected — the seeds live in type folders and the
-board shows the full tree. Walk ST-0001 → pillars → objectives → KPIs →
-initiatives (agent vs human `executor:`), then the live moment:
+board shows the full tree. Walk the org chart (`org` view: corporate, two
+branches, eight people) then ST-0001 → pillars → strategic goals → goals →
+kpis → initiatives (agent vs human `executor:`). Branch goals carry `unit:`
+and `contributes_to:` edges; `strategy?unit=ST-0602` shows one branch's
+part. The live moments: the Gulf branch head approves drafted goal
+ST-0304 (`as` its unit's approver — another unit's person is refused), and
+the agent claims check-in ST-0500 while you accept it on the board:
 
 ```bash
 cd ~/.teamengage/demos/strategy          # an agent session started here sees the demo

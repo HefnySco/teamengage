@@ -259,15 +259,19 @@ describe("the fit packs (TE-0323)", () => {
     expect(validateRegistry([pack]).get("strategy")).toBeDefined();
   });
 
-  it("the strategy pack models the cycle tree, the KPI data and the human gates", () => {
+  it("the strategy pack models the org layer, the goal tree, the KPI data and the unit gate", () => {
     const { pack } = loadStrategyPack();
     for (const type of [
       "cycle",
       "pillar",
-      "strategic_objective",
-      "kpi_objective",
+      "strategic_goal",
+      "goal",
+      "kpi",
       "initiative",
       "checkin",
+      "org_unit",
+      "person",
+      "guideline",
     ]) {
       expect(
         pack.types.find((t) => t.id === type),
@@ -278,6 +282,7 @@ describe("the fit packs (TE-0323)", () => {
     expect(pack.fields.weight?.kind).toBe("number");
     expect(pack.fields.owner?.kind).toBe("string");
     expect(pack.fields.target_value?.kind).toBe("number");
+    expect(pack.fields.unit?.kind).toBe("ref");
     expect(pack.fields.executor?.values).toEqual(["agent", "human"]);
     expect(pack.observed?.kpi_value?.history).toEqual({ keep: 12 });
 
@@ -288,12 +293,25 @@ describe("the fit packs (TE-0323)", () => {
       rolls_up: true,
       pauses: true,
     });
+    expect(partOf?.shape).toMatchObject({
+      pillar: ["cycle"],
+      strategic_goal: ["pillar"],
+      goal: ["strategic_goal"],
+      kpi: ["goal", "strategic_goal"],
+      initiative: ["goal"],
+      checkin: ["goal", "kpi", "initiative"],
+    });
+    expect(partOf?.rollup).toEqual({ weight: "weight" });
+    const unit = pack.relations?.find((r) => r.id === "accountable_unit");
+    expect(unit).toMatchObject({ field: "unit", inherits_down: "part_of" });
+    const contributes = pack.relations?.find((r) => r.id === "contributes_to");
+    expect(contributes?.instance_fields?.weight).toBeDefined();
     const appliesTo = pack.relations?.find((r) => r.id === "applies_to");
     expect(appliesTo?.inherits).toEqual(["check", "review_question"]);
     const governedBy = pack.relations?.find((r) => r.id === "governed_by");
     expect(governedBy?.writes).toEqual({ at: "in_progress", from_inherits: "applies_to" });
 
-    const kpi = pack.types.find((t) => t.id === "kpi_objective");
+    const kpi = pack.types.find((t) => t.id === "kpi");
     expect(kpi?.spawns).toEqual({
       on: "checkin_due",
       template: "checkin_template",
@@ -313,10 +331,21 @@ describe("the fit packs (TE-0323)", () => {
     });
 
     const approvals = pack.transitions.filter(
-      (t) => t.action === "approve_plan" && t.by === "human",
+      (t) => t.action === "approve_plan" && t.to === "active",
     );
-    expect(approvals.some((t) => t.types?.includes("cycle") && t.to === "active")).toBe(true);
-    expect(approvals.some((t) => t.types?.includes("initiative") && t.to === "open")).toBe(true);
+    expect(approvals.some((t) => t.by === "human" && t.types?.includes("cycle"))).toBe(true);
+    const unitApproval = approvals.find((t) => t.by === "unit_approver");
+    expect(unitApproval?.types).toEqual(expect.arrayContaining(["goal", "kpi"]));
+    expect(
+      pack.transitions.some(
+        (t) => t.action === "approve_plan" && t.by === "human" && t.types?.includes("initiative") && t.to === "open",
+      ),
+    ).toBe(true);
+
+    const views = pack.views?.map((v) => v.id) ?? [];
+    expect(views).toEqual(
+      expect.arrayContaining(["strategy", "org", "initiatives", "people", "scorecard"]),
+    );
   });
 
   it("every '# GAP: <id>' in the strategy pack has a row in docs/STRATEGY-PACK-FIT.md", () => {

@@ -10,26 +10,45 @@ Use this script after `te demo strategy --reset` prints the team page link.
 2. Say that every person and number is fictional.
 3. Open the team page link in a browser.
 
+### Show the org layer
+
+1. Open the `org` view — the org chart.
+2. Show Fableline corporate at the root.
+3. Show the North and Gulf branches under it.
+4. Open the `people` view.
+5. Show that each person names a unit and a manager.
+
 ### Show the strategy tree
 
-1. Open the board.
+1. Open the `strategy` view — the tree.
 2. Open `ST-0001`, the Fableline 2026 cycle.
-3. Show the three pillars under it.
+3. Show the three weighted pillars under it.
 4. Open `ST-0100`, the city-pilot pillar.
-5. Show objective `ST-0200` under the pillar.
-6. Show KPI objectives `ST-0300` and `ST-0301` under the objective.
-7. Open initiative `ST-0400`.
-8. Show its parent chain back to the cycle.
+5. Show strategic goal `ST-0200` under the pillar.
+6. Show goals `ST-0300` and `ST-0301` under the strategic goal.
+7. Open goal `ST-0300`.
+8. Open its kpi `ST-0310` — the measure: baseline, target, unit, observed value.
+9. Open branch goal `ST-0305` under the North unit.
+10. Show its kpi `ST-0315` and its `contributes_to` edge to `ST-0300` with its weight.
+11. Open initiative `ST-0400`.
+12. Show its parent chain back to the cycle.
 
-### Show ownership and execution
+### Show the branch view
 
-1. Open KPI objective `ST-0300`.
-2. Show that Mira Venn owns it.
-3. Show the baseline, target, unit and observed value.
-4. Open initiative `ST-0400`.
-5. Show `executor: agent`.
-6. Open initiative `ST-0401`.
-7. Show `executor: human`.
+1. Call the `strategy` view with `unit=ST-0602` (the North branch).
+2. Show that the tree now holds only the North branch's part, with progress.
+3. Call it again with `unit=ST-0603` for the Gulf branch.
+4. Open the `initiatives` board — lanes are the accountable units.
+5. Open the `scorecard` view — the kpis with value vs target.
+
+### Live moment — the branch head approves a goal
+
+1. Open goal `ST-0304`, the drafted Gulf city-pilots goal.
+2. Say that it answers to the Gulf branch unit.
+3. Approve it `as` Omar Farsi (`ST-9007`), the Gulf unit's approver.
+4. Show that the goal is now active.
+5. Optional counter-proof: try to approve a drafted goal `as` a person of
+   another unit — the kernel refuses.
 
 ### Live moment — the agent records a check-in
 
@@ -51,10 +70,13 @@ Use this script after `te demo strategy --reset` prints the team page link.
 
 ### Close the demo
 
-1. Say that the human gate stayed with the human.
+1. Say that the human gate stayed with the human — and the branch gate
+   stayed with the branch.
 2. Say that the agent did the measurement work.
-3. Say that the same engine carried the tree, the owners, the evidence and the approval.
-4. Open `README.md` if the audience asks which strategy constructs are still kernel gaps.
+3. Say that the same engine carried the org layer, the tree, the owners,
+   the evidence, the views and the approvals.
+4. Open `README.md` if the audience asks which strategy constructs are
+   still kernel gaps.
 
 ## العربية
 
@@ -66,26 +88,45 @@ Use this script after `te demo strategy --reset` prints the team page link.
 2. قل إن كل شخص وكل رقم افتراضي.
 3. افتح رابط صفحة الفريق في متصفح.
 
+### اعرض الطبقة التنظيمية
+
+1. افتح عرض `org` — المخطط التنظيمي.
+2. اعرض المؤسسة الأم في الجذر.
+3. اعرض الفرعين الشمالي والخليج تحتها.
+4. افتح عرض `people`.
+5. اعرض أن كل شخص يذكر وحدة ومديرًا.
+
 ### اعرض شجرة الاستراتيجية
 
-1. افتح اللوحة.
+1. افتح عرض `strategy` — الشجرة.
 2. افتح `ST-0001`، دورة فابللاين لعام 2026.
-3. اعرض الركائز الثلاث تحتها.
+3. اعرض الركائز الثلاث الموزونة تحتها.
 4. افتح `ST-0100`، ركيزة المشاريع التجريبية في المدن.
-5. اعرض الهدف `ST-0200` تحت الركيزة.
-6. اعرض هدفي مؤشر الأداء `ST-0300` و`ST-0301` تحت الهدف.
-7. افتح المبادرة `ST-0400`.
-8. اعرض سلسلة الآباء منها إلى الدورة.
+5. اعرض الهدف الاستراتيجي `ST-0200` تحت الركيزة.
+6. اعرض الهدفين `ST-0300` و`ST-0301` تحت الهدف الاستراتيجي.
+7. افتح الهدف `ST-0300`.
+8. افتح مؤشرات `ST-0310` — المقياس: الأساس، والهدف، والوحدة، والقيمة المرصودة.
+9. افتح هدف الفرع `ST-0305` تحت وحدة الشمال.
+10. اعرض مؤشرات `ST-0315` وحافته `contributes_to` إلى `ST-0300` مع وزنها.
+11. افتح المبادرة `ST-0400`.
+12. اعرض سلسلة الآباء منها إلى الدورة.
 
-### اعرض الملكية والتنفيذ
+### اعرض عرض الفرع
 
-1. افتح هدف مؤشر الأداء `ST-0300`.
-2. اعرض أن ميرا فين تملكه.
-3. اعرض قيمة الأساس، والهدف، والوحدة، والقيمة المرصودة.
-4. افتح المبادرة `ST-0400`.
-5. اعرض `executor: agent`.
-6. افتح المبادرة `ST-0401`.
-7. اعرض `executor: human`.
+1. نادِ عرض `strategy` مع `unit=ST-0602` (الفرع الشمالي).
+2. اعرض أن الشجرة تحمل الآن جزء الفرع الشمالي فقط، مع التقدم.
+3. نادِه مجددًا مع `unit=ST-0603` لفرع الخليج.
+4. افتح لوحة `initiatives` — المسارات هي الوحدات المسؤولة.
+5. افتح عرض `scorecard` — المؤشرات مع القيمة مقابل الهدف.
+
+### اللحظة المباشرة — رئيس الفرع يعتمد هدفًا
+
+1. افتح الهدف `ST-0304`، هدف الخليج المسودة للمشاريع التجريبية.
+2. قل إنه يجيب إلى وحدة فرع الخليج.
+3. اعتمده `as` عمر فارس (`ST-9007`)، معتمد وحدة الخليج.
+4. اعرض أن الهدف أصبح نشطًا.
+5. اختياري — إثبات معاكس: حاول اعتماد هدف مسودة `as` شخص من وحدة
+   أخرى — ترفضه النواة.
 
 ### اللحظة المباشرة — الوكيل يسجل متابعة
 
@@ -111,7 +152,8 @@ Use this script after `te demo strategy --reset` prints the team page link.
 
 ### اختم العرض
 
-1. قل إن بوابة الإنسان بقيت مع الإنسان.
+1. قل إن بوابة الإنسان بقيت مع الإنسان — وبوابة الفرع بقيت مع الفرع.
 2. قل إن الوكيل نفذ عمل القياس.
-3. قل إن المحرك نفسه حمل الشجرة، والملاك، والدليل، والاعتماد.
+3. قل إن المحرك نفسه حمل الطبقة التنظيمية، والشجرة، والملاك، والدليل،
+   والعروض، والاعتمادات.
 4. افتح `README.md` إذا سأل الجمهور عن بنى الاستراتيجية التي ما زالت فجوات في النواة.

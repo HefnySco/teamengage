@@ -1,16 +1,32 @@
-# Strategy demo pack (TE-0493) — one company strategy cycle written new
-# for the current TeamEngage kernel. It is not a port of any earlier
-# strategy system. The pack uses the kernel's generic work lifecycle so an
-# initiative or a check-in can move through claim, work, review and human
-# accept with no strategy code in the kernel.
+# Strategy demo pack v0.2 (TE-0545 / SV9) — one company strategy cycle with
+# an org layer, written on the SV1–SV6 kernel constructs. It is not a port of
+# any earlier strategy system. The pack uses the kernel's generic work
+# lifecycle so an initiative or a check-in can move through claim, work,
+# review and human accept with no strategy code in the kernel.
 #
-# The intended tree starts cycle ← pillar ← strategic_objective. A KPI
-# objective sits under a strategic objective or a pillar. An initiative serves
-# a strategic objective or a KPI objective. A check-in belongs to a KPI
-# objective or an initiative. A node names its parent in `parent`. `scope` repeats the ancestor ids a
-# guideline applies to, because inherited checks do not walk the tree yet.
+# The org layer: org_unit is an entity — part_of_unit is its tree and its
+# `approvers` field lists the persons who may approve for it. person is an
+# entity — member_of names its unit, reports_to its manager.
+#
+# The strategy tree is cycle → pillar → strategic_goal → goal → initiative;
+# a kpi sits under a goal or a strategic_goal and a check-in sits under a
+# goal, a kpi or an initiative. `part_of` declares the shape per source
+# type, rolls state up and pauses parts; `rollup.weight` makes the pillar
+# weights count in cycle progress. The branch is a dimension, not a tree:
+# `accountable_unit` names the org_unit a node answers to and
+# `inherits_down` gives a node with no own unit the nearest ancestor's.
+# `contributes_to` links a branch goal to the corporate goal it feeds, with
+# a weight on the edge. A goal or a kpi approves through `by:
+# unit_approver` — the unit's approvers decide, and the transition records
+# who.
+#
+# goal and kpi are separate types (the human's final decision): a goal is
+# the plain outcome — it carries no measure fields. A kpi is the measure —
+# it sits under a goal or a strategic_goal, carries the measure block
+# (target_value, baseline_value, measure_unit, direction, cadence,
+# next_checkin and the observed kpi_value series) and spawns the check-ins.
 name: strategy
-version: "0.1.0"
+version: "0.2.0"
 meta: { title: { en: "Strategy", ar: "الاستراتيجية" } }
 
 phases: [draft, ready, in_progress, in_review, done, closed]
@@ -50,6 +66,7 @@ capabilities: [planner, coder, reviewer, ops]
 
 types:
   - id: cycle
+    class: container
     display: { kind: plan, label: { en: "cycle", ar: "دورة" }, color: primary }
     claimable: false
     container: true
@@ -60,6 +77,7 @@ types:
     initial: drafted
     note: "one company strategy period — the human approves it before it becomes active"
   - id: pillar
+    class: container
     display: { kind: plan, label: { en: "pillar", ar: "ركيزة" }, color: primary }
     claimable: false
     container: true
@@ -68,29 +86,43 @@ types:
     sections: [Focus, Measures]
     statuses: [drafted, active, paused, review, achieved, abandoned]
     initial: drafted
-    note: "a weighted strategy pillar under the cycle"
-  - id: strategic_objective
-    display: { kind: feature, label: { en: "objective", ar: "هدف" }, color: info }
+    note: "a weighted strategy pillar under the cycle — its weight shapes the roll-up"
+  - id: strategic_goal
+    class: container
+    display: { kind: plan, label: { en: "strategic goal", ar: "هدف استراتيجي" }, color: info }
     claimable: false
     container: true
-    files: "objectives/strategic/*.objective.md"
+    files: "strategic_goals/*.strategic_goal.md"
     keys: [id]
     sections: [Outcome, Measures]
     statuses: [drafted, active, paused, review, achieved, abandoned]
     initial: drafted
     note: "a strategic outcome under one pillar"
-  - id: kpi_objective
+  - id: goal
+    class: container
+    display: { kind: feature, label: { en: "goal", ar: "هدف" }, color: info }
+    claimable: false
+    container: true
+    files: "goals/*.goal.md"
+    keys: [id]
+    sections: [Outcome, Measures]
+    statuses: [drafted, active, paused, review, achieved, abandoned]
+    initial: drafted
+    note: "one plain goal under a strategic goal — no measure fields; its kpi children carry the measures and the accountable unit approves it"
+  - id: kpi
+    class: container
     display: { kind: feature, label: { en: "KPI", ar: "مؤشر أداء" }, color: info }
     claimable: false
     container: true
-    files: "objectives/kpi/*.kpi.md"
+    files: "kpis/*.kpi.md"
     keys: [id]
     sections: [Definition, Movement]
     statuses: [drafted, active, paused, review, achieved, abandoned]
     initial: drafted
     spawns: { on: checkin_due, template: checkin_template, memory: last_checkin_spawn_at }
-    note: "a measurable objective — owner, target, cadence and observed value"
+    note: "a measurable indicator under a goal or a strategic goal — owner, target, cadence and observed value; it spawns the check-ins"
   - id: initiative
+    class: work
     display: { kind: task, label: { en: "initiative", ar: "مبادرة" } }
     claimable: true
     files: "initiatives/*.initiative.md"
@@ -100,6 +132,7 @@ types:
     initial: drafted
     note: "the claimable unit of strategy execution — its executor is agent or human"
   - id: checkin
+    class: work
     display: { kind: task, label: { en: "check-in", ar: "متابعة دورية" } }
     claimable: true
     files: "checkins/*.checkin.md"
@@ -107,16 +140,27 @@ types:
     sections: [Results, Learnings]
     statuses: [drafted, open, paused, executing, waiting, review, achieved, abandoned]
     initial: drafted
-    note: "one period's evidence and narrative for a KPI or initiative"
+    note: "one period's evidence and narrative for a goal or an initiative"
+  - id: org_unit
+    class: entity
+    display: { kind: idea, label: { en: "org unit", ar: "وحدة تنظيمية" }, color: secondary }
+    claimable: false
+    files: "org/units/*.unit.md"
+    keys: [id, name]
+    statuses: [active]
+    initial: active
+    note: "a company unit — corporate, a branch or a department; its approvers approve its goals"
   - id: person
+    class: entity
     display: { kind: idea, label: { en: "person", ar: "شخص" }, color: secondary }
     claimable: false
     files: "org/persons/*.person.md"
     keys: [id, name]
     statuses: [active]
     initial: active
-    note: "a fictional company person a KPI owner resolves to"
+    note: "a fictional company person — a member of a unit, possibly a manager"
   - id: guideline
+    class: entity
     display: { kind: idea, label: { en: "guideline", ar: "قاعدة إرشادية" }, color: secondary }
     claimable: false
     files: "guidelines/*.guideline.md"
@@ -126,24 +170,49 @@ types:
     note: "a standing strategy rule whose check and review question inherit into scope"
 
 relations:
-  # The one tree edge. The kernel rolls child state up and pauses parts
-  # with a paused parent. It cannot say which source type may sit under
-  # which target type, so the tree shape above is convention only.
-  # GAP: gap-tree-shape — relation endpoints need source types, unions and depth rules with write-time checks; validation rules can only report simple one-target cases.
-  #   source_types:
-  #     pillar: [cycle]
-  #     strategic_objective: [pillar]
-  #     kpi_objective: [strategic_objective, pillar]
-  #     initiative: [strategic_objective, kpi_objective]
-  #     checkin: [kpi_objective, initiative]
+  # The one strategy tree edge. `shape` is the tree-shape rule (SV2): each
+  # source type names the target types it may sit under — pillar under
+  # cycle, strategic_goal under pillar, goal under strategic_goal, kpi
+  # under a goal or a strategic_goal, initiative under goal, check-in
+  # under a goal, a kpi or an initiative. A source type the map does not
+  # name keeps the relation's `to` rule. `rollup.weight` (SV4) reads the
+  # child's `weight` field — the pillar weights shape the cycle's weighted
+  # progress.
   - id: part_of
     field: parent
-    to: [cycle, pillar, strategic_objective, kpi_objective, initiative]
+    to: [cycle, pillar, strategic_goal, goal, kpi, initiative]
     child: container
     acyclic: true
     rolls_up: true
     pauses: true
-    note: "the strategy tree — pillar to cycle, objective to pillar, initiative to objective, check-in to its subject"
+    rollup: { weight: weight }
+    shape:
+      pillar: [cycle]
+      strategic_goal: [pillar]
+      goal: [strategic_goal]
+      kpi: [goal, strategic_goal]
+      initiative: [goal]
+      checkin: [goal, kpi, initiative]
+    note: "the strategy tree — the shape rules above are checked at write time"
+  # The org tree — a unit's parent unit. same_type: a sub-unit of its own
+  # type; no roll-up, the org chart carries no work state.
+  - id: part_of_unit
+    field: part_of_unit
+    to: [org_unit]
+    child: same_type
+    acyclic: true
+    note: "the org chart — corporate at the root, branches under it"
+  - id: member_of
+    field: member_of
+    to: [org_unit]
+    effect: none
+    note: "the unit a person belongs to"
+  - id: reports_to
+    field: reports_to
+    to: [person]
+    effect: none
+    acyclic: true
+    note: "the person's manager — a person reports to at most one"
   - id: needs
     field: depends_on
     acyclic: true
@@ -168,21 +237,43 @@ relations:
     effect: none
     resolve: keys
     context: { show: [name], on: [brief] }
-    note: "the KPI owner string resolves against the person documents"
-  # `scope` is how an initiative or check-in says which cycle, pillar or
-  # objective it serves. The duplication is deliberate in this spike:
-  # K-f inheritance reads resolved refs, not child-edge ancestors.
-  # GAP: gap-transitive-scope — inherited checks need a transitive tree scope so scope does not repeat ancestor ids by hand.
-  #   inherits_scope: {through: part_of, direction: descendants}
+    note: "the goal or pillar owner string resolves against the person documents"
+  # The branch dimension (SV3 + SV5). `unit` names the org_unit a node
+  # answers to; inherits_down gives a node with no own unit every tree
+  # ancestor part_of admits plus the nearest ancestor's stored refs — so
+  # a check-in under a branch goal answers to the branch without a
+  # hand-written copy. unit_approver transitions read this effective
+  # value: the unit's `approvers` decide.
+  - id: accountable_unit
+    field: unit
+    to: [org_unit]
+    effect: none
+    inherits_down: part_of
+    note: "the org unit a node answers to — inherited down the strategy tree"
+  # A branch goal's weighted contribution to a corporate goal — the
+  # branch-to-corporate cascade. The weight rides on the edge object.
+  - id: contributes_to
+    field: contributes_to
+    to: [goal]
+    effect: none
+    instance_fields:
+      weight: { kind: number, min: 0, max: 100 }
+    note: "a branch goal feeds a corporate goal — weight is the edge's contribution share"
+  # `scope` is how a node says which containers it serves. With
+  # inherits_down a node with no own scope takes every strategy-tree
+  # ancestor the `to` list admits — the transitive scope the old pack
+  # repeated by hand. A stored `scope` still wins when a node needs a
+  # narrower set.
   - id: in_scope
     field: scope
-    to: [cycle, pillar, strategic_objective, kpi_objective]
+    to: [cycle, pillar, strategic_goal, goal]
     effect: none
     resolve: keys
-    note: "the containers this node serves — the inheritance scope for guidelines"
+    inherits_down: part_of
+    note: "the containers this node serves — inherited from the tree when unset"
   - id: applies_to
     field: applies_to
-    to: [cycle, pillar, strategic_objective, kpi_objective]
+    to: [cycle, pillar, strategic_goal, goal]
     effect: none
     instance_fields:
       paths: { kind: string }
@@ -227,15 +318,26 @@ conditions:
 # only their strategy labels, statuses and type scopes.
 transitions:
   - { action: propose, from: [drafted], by: any }
-  # Human approval gates: the cycle and every initiative leave draft only
-  # through the human. The same gate also approves the supporting pillars,
-  # objectives, check-ins and guidelines in this small demo model.
+  # Approval gates. The cycle, pillars and strategic goals approve through
+  # the human — they are the corporate plan. A goal or a kpi approves
+  # through its accountable unit (SV5): `te approve <node> --as
+  # <approver>` names one of the unit's `approvers`; a person of another
+  # unit is refused. A node with no effective unit falls back to plain
+  # human approval.
   - {
       action: approve_plan,
       from: [drafted],
       to: active,
       by: human,
-      types: [cycle, pillar, strategic_objective, kpi_objective],
+      types: [cycle, pillar, strategic_goal],
+    }
+  - {
+      action: approve_plan,
+      from: [drafted],
+      to: active,
+      by: unit_approver,
+      unit: accountable_unit,
+      types: [goal, kpi],
     }
   - { action: approve_plan, from: [drafted], to: open, by: human, types: [initiative] }
   - { action: approve_plan, from: [drafted], to: open, by: human_or_daemon, types: [checkin] }
@@ -389,7 +491,7 @@ transitions:
       from: non_terminal,
       to: abandoned,
       by: human,
-      types: [cycle, pillar, strategic_objective, kpi_objective, initiative, checkin],
+      types: [cycle, pillar, strategic_goal, goal, kpi, initiative, checkin],
     }
   - { action: drop, from: non_terminal, to: superseded, by: human, types: [guideline] }
   - { action: supersede, from: [active], to: superseded, by: human, types: [guideline] }
@@ -398,14 +500,14 @@ transitions:
       from: { not: [achieved] },
       to: achieved,
       by: human,
-      types: [cycle, pillar, strategic_objective, kpi_objective, initiative, checkin],
+      types: [cycle, pillar, strategic_goal, goal, kpi, initiative, checkin],
     }
   - {
       action: hold,
       from: [drafted, active, review],
       to: paused,
       by: human,
-      types: [cycle, pillar, strategic_objective, kpi_objective],
+      types: [cycle, pillar, strategic_goal, goal, kpi],
     }
   - {
       action: hold,
@@ -419,7 +521,7 @@ transitions:
       from: [paused],
       to: active,
       by: human,
-      types: [cycle, pillar, strategic_objective, kpi_objective],
+      types: [cycle, pillar, strategic_goal, goal, kpi],
     }
   - { action: unhold, from: [paused], to: open, by: human, types: [initiative, checkin] }
   - {
@@ -427,7 +529,7 @@ transitions:
       from: [active, paused, achieved],
       to: drafted,
       by: human,
-      types: [cycle, pillar, strategic_objective, kpi_objective, guideline],
+      types: [cycle, pillar, strategic_goal, goal, kpi, guideline],
     }
   - {
       action: to_draft,
@@ -451,7 +553,7 @@ transitions:
       from: non_terminal,
       to: achieved,
       by: daemon,
-      types: [cycle, pillar, strategic_objective, kpi_objective],
+      types: [cycle, pillar, strategic_goal, goal, kpi],
     }
   - { action: undrop, from: [abandoned], to: open, by: human, types: [initiative, checkin] }
   - {
@@ -459,7 +561,7 @@ transitions:
       from: [abandoned],
       to: drafted,
       by: human,
-      types: [cycle, pillar, strategic_objective, kpi_objective],
+      types: [cycle, pillar, strategic_goal, goal, kpi],
     }
   - { action: undrop, from: [superseded], to: drafted, by: human, types: [guideline] }
   - { action: drop_orphan_claim, from: terminal, by: daemon, when: [claimed] }
@@ -520,21 +622,29 @@ fields_passthrough: true
 
 node_fields:
   name: { kind: string, optional: true, label: { en: "name", ar: "الاسم" } }
-  # Pillar weight is stored data. The kernel's child roll-up still counts
-  # every non-container descendant alike, so this weight does not shape
-  # cycle progress yet.
-  # GAP: gap-weighted-rollup — roll-up progress and state need contribution weights read from the child or the edge.
-  #   rollup: {weight: weight, aggregate: weighted_progress}
+  # Pillar weight is real roll-up data now: part_of declares
+  # rollup.weight, so the cycle's progress counts each pillar's subtree
+  # by this weight.
   weight: { kind: number, min: 0, max: 100, optional: true, label: { en: "weight", ar: "الوزن" } }
+  # The branch dimension — the org_unit the node answers to. A node with
+  # no own unit inherits the nearest ancestor's through accountable_unit.
+  unit: { kind: ref, optional: true, label: { en: "accountable unit", ar: "الوحدة المسؤولة" } }
   owner: { kind: string, optional: true, label: { en: "owner", ar: "المالك" } }
-  # A KPI target is numeric in this demo. Real strategies also carry
-  # percentage, currency, boolean and ranked targets; one field name cannot
-  # change shape by metric kind or node type today.
-  # GAP: gap-per-type-fields — field shapes need a per-type or discriminated form for heterogeneous KPI values.
-  #   value_shape: {discriminated_by: unit, shapes: {number: number, percent: number, boolean: boolean, rank: int}}
+  # The org chart — a unit's parent unit and the persons who approve for
+  # it; a person's unit and manager.
+  part_of_unit: { kind: ref, optional: true, label: { en: "part of unit", ar: "تابع لوحدة" } }
+  approvers: { kind: array, items: string, optional: true, label: { en: "approvers", ar: "المعتمدون" } }
+  member_of: { kind: ref, optional: true, label: { en: "member of", ar: "عضو في" } }
+  reports_to: { kind: ref, optional: true, label: { en: "reports to", ar: "يتبع" } }
+  # A branch goal's weighted contribution to a corporate goal — edge
+  # objects {to: <goal>, weight: <0-100>}.
+  contributes_to: { kind: array, items: ref, optional: true, label: { en: "contributes to", ar: "يسهم في" } }
+  # The kpi's measure block — a goal never carries these; the kpi type
+  # owns them. GAP: gap-per-type-fields — a measure value is still one numeric shape; percentage, currency, boolean and ranked measures share target_value/baseline_value and measure_unit carries the meaning.
+  #   value_shape: {discriminated_by: measure_unit, shapes: {number: number, percent: number, boolean: boolean, rank: int}}
   target_value: { kind: number, optional: true, label: { en: "target value", ar: "القيمة المستهدفة" } }
   baseline_value: { kind: number, optional: true, label: { en: "baseline value", ar: "قيمة الأساس" } }
-  unit: { kind: string, optional: true, label: { en: "unit", ar: "الوحدة" } }
+  measure_unit: { kind: string, optional: true, label: { en: "measure unit", ar: "وحدة القياس" } }
   direction: { kind: enum, values: [increase, decrease, maintain], optional: true, label: { en: "direction", ar: "الاتجاه" } }
   # The kernel can store target and observed value, but cannot derive the
   # attainment ratio or weighted score from them.
@@ -561,9 +671,10 @@ node_fields:
     label: { en: "next check-in", ar: "المتابعة التالية" }
     drives: { flags: { checkin_due: 0d }, recur: { field: cadence } }
   cadence: { kind: string, optional: true, label: { en: "cadence", ar: "الإيقاع" } }
-  # The recurrence itself is a landed kernel construct. What it cannot do
-  # is interpolate this KPI or its cycle into the spawned check-in's
-  # parent/scope fields; the spawn only adds a relates line back here.
+  # The kpi's check-in recurrence. The recurrence itself is a landed
+  # kernel construct. What it cannot do is interpolate this kpi into the
+  # spawned check-in's parent/scope fields; the spawn only adds a relates
+  # line back here.
   # GAP: gap-spawn-parent — spawn templates need source-node interpolation and a child edge to the spawning node.
   #   template_context: {parent: source.id, scope: source.scope}
   checkin_template: { kind: object, optional: true, label: { en: "check-in template", ar: "قالب المتابعة" } }
@@ -574,7 +685,7 @@ node_fields:
     optional: true
     label: { en: "period end", ar: "نهاية الفترة" }
     drives: { flags: { checkin_late: 0d } }
-  # The observed KPI value has time and history, but no period key. A
+  # The observed kpi value has time and history, but no period key. A
   # sighting cannot say which check-in period it belongs to except by its
   # timestamp.
   # GAP: gap-period-keyed-observed — observed values need a dimension key such as period, beside the edge key and time series.
@@ -672,13 +783,13 @@ observed:
       local: true,
       note: "claim holder heartbeat — session last_seen (daemon memory)",
     }
-  # The KPI value is a bounded observed series. Its freshness cadence is
-  # per node through review_every; the series carries the trend.
+  # The measured kpi's value is a bounded observed series. Its freshness
+  # cadence is per node through review_every; the series carries the trend.
   kpi_value:
     {
       max_age_field: review_every,
       history: { keep: 12 },
-      note: "latest measured KPI value plus its bounded trend",
+      note: "latest observed kpi value plus its bounded trend",
     }
   initiative_health:
     {
@@ -687,17 +798,57 @@ observed:
       note: "latest initiative health sighting plus a short trend",
     }
 
+# SV6: the pack's query shapes. `strategy` is the corporate tree — a
+# `unit=<org_unit>` filter keeps one branch's part of it; `org` is the org
+# chart; `initiatives` boards work by accountable unit; `people` lists the
+# org; `scorecard` lists the kpis with value vs target.
+views:
+  - id: strategy
+    kind: tree
+    types: [cycle, pillar, strategic_goal, goal, kpi, initiative, checkin]
+    edge: part_of
+    root: cycle
+    columns: [unit, owner]
+    note: "the strategy tree — filter unit=<org_unit> shows one branch's part with progress"
+  - id: org
+    kind: tree
+    types: [org_unit]
+    edge: part_of_unit
+    root: org_unit
+    columns: [approvers]
+    note: "the org chart — corporate at the root, branches under it"
+  - id: initiatives
+    kind: board
+    types: [initiative]
+    lanes: [accountable_unit]
+    columns: [owner, executor]
+    note: "initiatives by phase, lane per accountable unit — the branch board"
+  - id: people
+    kind: list
+    types: [person]
+    columns: [name, member_of, reports_to]
+    note: "the org's people — unit and manager per person"
+  - id: scorecard
+    kind: scorecard
+    types: [kpi]
+    columns: [owner, target_value, baseline_value, measure_unit, direction]
+    note: "the kpis — baseline, target and unit per measure"
+
 glossary:
   - { word: cycle, text: "one company strategy period" }
   - { word: pillar, text: "a weighted strategy theme under the cycle" }
-  - { word: strategic_objective, text: "an outcome the strategy wants" }
-  - { word: kpi_objective, text: "an objective measured by a target and observed values" }
+  - { word: strategic_goal, text: "a strategic outcome under one pillar" }
+  - { word: goal, text: "a plain goal under a strategic goal — its kpi children carry the measures" }
+  - { word: kpi, text: "a measurable indicator under a goal or a strategic goal — target, cadence and observed value" }
   - { word: initiative, text: "the executable piece of work an agent or a human performs" }
   - { word: checkin, text: "one period's evidence, value and narrative" }
   - { word: guideline, text: "a standing rule whose check applies in scope" }
+  - { word: org_unit, text: "a company unit — corporate, a branch or a department; its approvers approve its goals" }
+  - { word: person, text: "a company person — member of a unit, possibly a manager" }
   - { word: executor, text: "the actor kind that must execute an initiative" }
-  - { word: weight, text: "the pillar's relative importance in the cycle" }
-  - { word: kpi_value, text: "the latest observed KPI value and its bounded trend" }
+  - { word: weight, text: "the pillar's relative importance in the cycle, or a branch goal's contribution share" }
+  - { word: unit, text: "the org unit a node answers to — inherited down the tree when unset" }
+  - { word: kpi_value, text: "the latest observed kpi value and its bounded trend" }
 
 ui:
   action_groups: [triage, claim, work, review, life, file, danger, restore, dispatch]
