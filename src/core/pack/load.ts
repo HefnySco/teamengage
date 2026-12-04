@@ -839,7 +839,7 @@ export function validatePack(raw: unknown, path: string): Pack {
   ]);
   const viewIds = new Set<string>();
   for (const view of pack.views ?? []) {
-    if (/[\/\\:]/.test(view.id) || view.id === "..") {
+    if (/[/\\:]/.test(view.id) || view.id === "..") {
       fail(path, `view '${view.id}' has a bad id — no slash, backslash or colon`);
     }
     if (viewIds.has(view.id)) fail(path, `duplicate view id '${view.id}'`);
