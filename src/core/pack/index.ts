@@ -7,6 +7,7 @@ export {
   CHILD_KINDS,
   KERNEL_SYNCED_RECORDS,
   PackSpec,
+  TYPE_CLASSES,
   type KernelPhase,
   type Gate,
   type Condition,
@@ -21,6 +22,7 @@ export {
   type FieldSpec,
   type ObservedSpec,
   type DateDrivesSpec,
+  type TypeClass,
   CONTEXT_SURFACES,
   type ContextSurface,
 } from "./schema.js";
@@ -53,6 +55,7 @@ export {
   phaseOf,
   flagOf,
   typeSpec,
+  typeClass,
   typeFieldSpec,
   phaseStatus,
   type Pack,

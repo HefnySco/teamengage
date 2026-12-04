@@ -1,6 +1,6 @@
 import { PACK, ReviewFinding, type Status } from "../core/model/item.js";
-import { KERNEL_PHASES, STATUS_FLAGS } from "../core/pack/schema.js";
-import { deliveryType, phaseStatus, typeSpec } from "../core/pack/load.js";
+import { KERNEL_PHASES, STATUS_FLAGS, type TypeClass } from "../core/pack/schema.js";
+import { deliveryType, phaseStatus, typeClass as packTypeClass, typeSpec } from "../core/pack/load.js";
 import { relationFields, soleRelation } from "../core/model/refs.js";
 import { REVIEW_MODE } from "../core/dispatch/selector.js";
 import type { Action } from "../core/state/machine.js";
@@ -47,6 +47,9 @@ export const isClaimableType = (type: string | undefined): boolean =>
 export const CLAIMABLE_TYPES = new Set(PACK.types.filter((t) => t.claimable).map((t) => t.id));
 export const isProblemType = (type: string | undefined): boolean =>
   type !== undefined && typeSpec(PACK, type)?.problem === true;
+/** the type's resolved class — entity | container | work | record (TE-0537 / SV1) */
+export const typeClass = (type: string | undefined): TypeClass | undefined =>
+  type === undefined ? undefined : packTypeClass(PACK, type);
 /** the problem type — a domain named after it marks a fix (isProblemItem) */
 export const PROBLEM_TYPE = PACK.types.find((t) => t.problem)?.id ?? "";
 

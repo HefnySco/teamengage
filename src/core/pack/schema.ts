@@ -197,6 +197,18 @@ export const CHILD_KINDS = ["same_type", "container"] as const;
 export type ChildKind = (typeof CHILD_KINDS)[number];
 
 /**
+ * The class a node type belongs to (TE-0537 / SV1): `entity` is reference
+ * data — a branch, a person, an asset, a site — with no work lifecycle;
+ * `container` rolls its state up from the nodes under it; `work` runs the
+ * full claim → submit → review → accept machine; `record` is a captured
+ * document. A type that declares no `class` derives one from its flags at
+ * pack load, so every pack written before the class existed loads
+ * unchanged.
+ */
+export const TYPE_CLASSES = ["entity", "container", "work", "record"] as const;
+export type TypeClass = (typeof TYPE_CLASSES)[number];
+
+/**
  * A discussion document's distilled layer — the fixed `## ` sections, in
  * template order (TE-0156). The kernel owns the names: the renderer
  * emits them for a discuss kind and the record/brief readers find them.
@@ -487,6 +499,11 @@ export type ValidationRuleSpec = z.infer<typeof ValidationRuleSpec>;
 
 const TypeSpec = z.object({
   id: z.string().min(1),
+  /** TE-0537 / SV1: the type's class — entity, container, work or record.
+   *  Absent derives from the type's flags at pack load (container →
+   *  container, claimable → work, reusable → entity, source → record,
+   *  anything else → entity), so pre-class packs load unchanged. */
+  class: z.enum(TYPE_CLASSES).optional(),
   /** an actor may take it — claim leads to in_progress */
   claimable: z.boolean().optional(),
   /** a captured document — never claimed, derives done from its referrers */

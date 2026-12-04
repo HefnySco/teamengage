@@ -173,7 +173,9 @@ describe("availableActions drives the whole bar (TE-0278)", () => {
     for (const st of ["draft", "ready", "in_review", "done", "dropped"] as const) {
       const task = controlsFor(meta(st));
       const epic = controlsFor(meta(st, { type: "epic" }));
-      expect(epic, `epic/${st}`).toEqual(task);
+      // TE-0537 / SV1: dispatch is for work — a container draws every
+      // button a task does except push to dispatch
+      expect(epic, `epic/${st}`).toEqual(task.filter((x) => !x.startsWith("dispatch_push:")));
     }
     // idea and discussion hold only ready/done/dropped — their buttons
     // differ from a task's at draft and at ready

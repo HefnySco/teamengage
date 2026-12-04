@@ -78,6 +78,19 @@ export const typeKind = (t) => typeOf(t)?.display?.kind ?? t;
 export const typeLabel = (t) => typeOf(t)?.display?.label ?? typeOf(t)?.display?.kind ?? t ?? "";
 export const typeTint = (t) => `text-${typeOf(t)?.display?.color ?? "secondary"}`;
 export const typeFlag = (t, f) => Boolean(typeOf(t)?.[f]);
+// the type's class — entity | container | work | record (SV1). The pack
+// payload carries the resolved class; the flag walk covers a payload
+// without one so a stale daemon still answers
+export const typeClass = (t) => {
+  const spec = typeOf(t);
+  if (!spec) return undefined;
+  if (spec.class) return spec.class;
+  if (spec.container) return "container";
+  if (spec.claimable) return "work";
+  if (spec.reusable) return "entity";
+  if (spec.source) return "record";
+  return "entity";
+};
 export const typeStatuses = (t) => typeOf(t)?.statuses ?? statuses();
 export const typeForKind = (kind, packName) =>
   (packName ? [packOf(packName)] : [primaryPack(), ...Object.values(PACKS)])

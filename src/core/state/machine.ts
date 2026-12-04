@@ -28,6 +28,7 @@ import {
   parseToType,
   phaseOf as packPhaseOf,
   STATUS_FLAGS,
+  typeClass as packTypeClass,
 } from "../pack/index.js";
 import type { Condition, Gate, LocalizedText, Pack, PackRelation, PackTransition } from "../pack/index.js";
 import type { IndexedItem, InheritedProjection } from "../index/index.js";
@@ -962,6 +963,12 @@ function apply(
       if (ts?.claimable === false) {
         throw new ClaimRefusedError(ts.note ?? `${meta.type} cannot be claimed`);
       }
+      // TE-0537 / SV1: the type class is the claim gate too — entity and
+      // container types take no work claims whatever their flags say
+      const tclass = packTypeClass(pack, meta.type);
+      if (tclass === "entity" || tclass === "container") {
+        throw new ClaimRefusedError(`${meta.type} is class '${tclass}' — it takes no claims`);
+      }
       if (meta.archived) throw new InvalidTransitionError("cannot claim: item is archived — unarchive first", from, "claim");
       if (actor.kind === "daemon") throw new ForbiddenError("daemon cannot claim");
       if (ctx.planHold) {
@@ -1746,6 +1753,16 @@ function apply(
       if (!fromAllowed(pack, e, from)) fail(from, action.type);
       if (needs(e, "unreviewed") && !holds(pack, "unreviewed", meta, action, actor, ctx)) {
         throw new InvalidTransitionError("cannot dispatch_push: already reviewed", from, action.type);
+      }
+      // TE-0537 / SV1: dispatch is for work — entity and container types
+      // never enter the launcher queue
+      const pclass = packTypeClass(pack, meta.type);
+      if (pclass === "entity" || pclass === "container") {
+        throw new InvalidTransitionError(
+          `cannot dispatch_push: ${meta.type} is class '${pclass}'`,
+          from,
+          action.type,
+        );
       }
       out.meta.dispatch_push = { at: stamp, by: actor.session };
       out.events.push(ev(actor, stamp, meta.id, "dispatch_push", from, from));

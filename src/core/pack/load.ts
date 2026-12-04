@@ -13,6 +13,7 @@ import {
   type PackFrom,
   type PackRelation,
   type PackTransition,
+  type TypeClass,
 } from "./schema.js";
 
 /** The pack is missing, malformed or inconsistent — the daemon refuses to start. */
@@ -116,6 +117,33 @@ export function flagOf(pack: Pack, id: string) {
 /** The type spec for an id — undefined for an undeclared id. */
 export function typeSpec(pack: Pack, id: string) {
   return pack.types.find((t) => t.id === id);
+}
+
+/**
+ * TE-0537 / SV1: the class a type runs as when the pack declares none —
+ * read off the flags every pack already carries: a container rolls its
+ * state up from its parts, a claimable type runs the work machine, a
+ * reusable node is shared reference data (entity), a source is a captured
+ * document (record), and anything else is standing reference data.
+ */
+function deriveTypeClass(t: Pack["types"][number]): TypeClass {
+  if (t.container) return "container";
+  if (t.claimable) return "work";
+  if (t.reusable) return "entity";
+  if (t.source) return "record";
+  return "entity";
+}
+
+/**
+ * The resolved class of a type (TE-0537 / SV1) — the declared `class`
+ * wins; a type loaded before the class existed carries the derived one
+ * validatePack wrote back, and this falls back to the flags for a spec
+ * that never saw validation. Undefined for an undeclared type.
+ */
+export function typeClass(pack: Pack, id: string): TypeClass | undefined {
+  const t = typeSpec(pack, id);
+  if (!t) return undefined;
+  return t.class ?? deriveTypeClass(t);
 }
 
 /**
@@ -1247,6 +1275,12 @@ export function validatePack(raw: unknown, path: string): Pack {
         if (!typeSet.has(v)) fail(path, `field '${fname}' has value '${v}' outside types`);
       }
     }
+  }
+
+  // TE-0537 / SV1: every type carries its resolved class — a declared one
+  // wins, the flags derive the rest, so /api/pack and the web read one word
+  for (const t of pack.types) {
+    t.class ??= deriveTypeClass(t);
   }
 
   validatePackSkills(pack, path);

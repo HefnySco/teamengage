@@ -2652,10 +2652,10 @@ const TeamSummary = ({ sessions, dispatch, items, onTold, acts }) => {
     typeof entry === "string" ? { id: entry, mode: "" } : entry,
   );
   const matchedItems = dispatch?.matched ?? [];
-  // the tiles count exactly what the board's columns do: claimable and
-  // reusable items (the board's work-card set), one column per status
+  // the tiles count exactly what the board's columns do: work-class items
+  // plus reusable ones (the board's work-card set), one column per status
   const work = (items ?? []).filter(
-    (i) => pack.typeFlag(i.type, "claimable") || pack.typeFlag(i.type, "reusable"),
+    (i) => pack.typeClass(i.type) === "work" || pack.typeFlag(i.type, "reusable"),
   );
   const recent = (i, ms) => {
     const t = Date.parse(i.finished_at ?? i.updated ?? "");
@@ -3021,7 +3021,7 @@ const Team = () => {
   // filter suggestions — the pool is what the selector can reach: task-type
   // items for ids/domains, epics+features for plan: subtrees
   const tasks = (items ?? []).filter(
-    (i) => !i.archived && (pack.typeFlag(i.type, "claimable") || pack.typeFlag(i.type, "reusable")),
+    (i) => !i.archived && (pack.typeClass(i.type) === "work" || pack.typeFlag(i.type, "reusable")),
   );
   const plans = (items ?? []).filter(
     (i) => !i.archived && (pack.typeFlag(i.type, "container") || pack.kindIs(i.type, T.feature)),
@@ -4087,7 +4087,7 @@ const Board = ({ onOpen }) => {
   const inAi = aiFilter ? inStar.filter((i) => i.ai_review?.verdict === aiFilter) : inStar;
   // plans live on the plans page, ideas on the ideas page, discussions on the
   // discussions page, features on their own views — the board is work cards only
-  const noIdeas = inAi.filter((i) => pack.typeFlag(i.type, "claimable") || pack.typeFlag(i.type, "reusable"));
+  const noIdeas = inAi.filter((i) => pack.typeClass(i.type) === "work" || pack.typeFlag(i.type, "reusable"));
   // "found problems" mirrors the plans chip: found_by/found_here links AND
   // bug items (type bug or #bug) sitting inside a plan's subtree
   const byIdMap = new Map(data.map((i) => [i.id, i]));
