@@ -140,11 +140,19 @@ describe("te machines", () => {
     try {
       await expect(capture(() => machinesCmd(["list"], home))).rejects.toThrow("no workspace registered");
       await expect(capture(() => envCmd([], home))).rejects.toThrow("no workspace registered");
+      await expect(capture(() => machinesCmd(["probe", "--env", "work"], home))).rejects.toThrow("no workspace registered");
+      await expect(capture(() => machinesCmd(["note", "lap", "keep the fan on"], home))).rejects.toThrow("no workspace registered");
       const { code, text } = await capture(() => machinesCmd(["list", "--ws", "ws"], home));
       expect(code).toBe(0);
       expect(text).toContain("lap  dev");
       const env = await capture(() => envCmd(["--ws", "ws"], home));
       expect(env.code).toBe(0);
+      const probe = await capture(() => machinesCmd(["probe", "--env", "work", "--ws", "ws"], home));
+      expect(probe.code).toBe(0);
+      expect(probe.text).toContain("lap --ssh--> rpi5  not_expected");
+      const note = await capture(() => machinesCmd(["note", "lap", "keep the fan on", "--ws", "ws"], home));
+      expect(note.code).toBe(0);
+      expect(note.text).toContain("note added to machines/lap.machine.md");
     } finally {
       ctx.workspaces.delete("ws2");
     }
