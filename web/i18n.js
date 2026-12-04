@@ -687,6 +687,13 @@ export const UI_STRINGS = {
   full: { en: "full", ar: "كامل" },
   created: { en: "created", ar: "الإنشاء" },
   adviceGroup: { en: "advice group", ar: "مجموعة نصيحة" },
+  filterRows: { en: "filter rows…", ar: "رشّح الصفوف…" },
+  viewEmpty: { en: "the view is empty", ar: "العرض فارغ" },
+  noRowsMatch: { en: "no row matches", ar: "لا صف يطابق" },
+  viewNotRendered: { en: "this view kind has no screen yet", ar: "لا توجد شاشة لهذا النوع من العروض بعد" },
+  expand: { en: "expand", ar: "وسّع" },
+  collapse: { en: "collapse", ar: "اطوِ" },
+  viewProgress: { en: "{done} of {total} leaves done", ar: "{done} من {total} الأوراق منجزة" },
 };
 
 const hasBrowser = typeof window !== "undefined" && typeof document !== "undefined" && typeof location !== "undefined";

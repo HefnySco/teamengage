@@ -7,6 +7,8 @@ import { actionControls } from "./item-actions.js";
 import * as pack from "./pack.js";
 import { adviceGroups, adviceRecHit, batchBody, batchRecs, defaultChecked, lastRunAt, rowApply, rowLabel, staleRun } from "./advice.js";
 import { trustSuggestionCard, trustRuleCheckCard } from "./decision-card.js";
+import { TreeView } from "./views/tree.js";
+import { ListView } from "./views/list.js";
 import { confirmDialog, promptDialog, toast, DialogHost } from "./dialogs.js";
 import { glyph, RefreshBtn, SearchBox, PageToolbar, matchQuery } from "./page-tools.js";
 import { lang, localizePackData, localizedHtml, onLang, pickLang, t, tf, tk, tt } from "./i18n.js";
@@ -8661,6 +8663,20 @@ const Advice = ({ onOpen }) => {
 };
 
 const routes = { inbox: Inbox, board: Board, team: Team, plans: Plans, ideas: Ideas, discussions: Discussions, graph: Graph, diagrams: Diagrams, activity: Activity, metrics: Metrics, sync: Sync, ops: Ops, domains: Domains, artifacts: Artifacts, glossary: Glossary, advice: Advice, archive: Archive };
+
+// TE-0543 / SV7 — one generic screen per pack-declared view: #/v/<id>
+// reads /api/view/<id> and hands the answer to the tree or list module
+// by kind; board keeps its own screen for now
+const PackView = ({ id, onOpen }) => {
+  const { data, err, reload } = useApi(`/api/view/${encodeURIComponent(id)}`, [id]);
+  if (err) return html`<div class="alert alert-danger small m-2">${err.message}</div>`;
+  if (!data) return html`<p class="text-secondary p-2">loading…</p>`;
+  const kind = data.view?.kind;
+  if (kind === "tree") return html`<${TreeView} data=${data} onOpen=${onOpen} reload=${reload} />`;
+  if (kind === "list" || kind === "scorecard")
+    return html`<${ListView} data=${data} spec=${pack.viewSpec(id)} onOpen=${onOpen} reload=${reload} />`;
+  return html`<p class="text-secondary p-2">${t("viewNotRendered")}</p>`;
+};
 const App = () => {
   const [r, setR] = useState(route());
   usePack(); // a pack refresh re-renders — the new vocabulary lands live
@@ -8673,7 +8689,8 @@ const App = () => {
   const [name, itemId] = r.split("/");
   // a known route name wins even with a second segment (#/graph/<plan>) —
   // only unknown names like `item/<id>` fall through to the item page
-  const View = routes[name] ?? (itemId ? ItemView : Inbox);
+  const isPackView = name === "v" && itemId;
+  const View = isPackView ? PackView : routes[name] ?? (itemId ? ItemView : Inbox);
   useEffect(() => markNavActive());
   const onOpen = (id) => nav(`item/${id}`);
   const withFolders = ["board", "plans", "ideas", "discussions"].includes(name) && !(name === "discussions" && itemId);
@@ -8690,9 +8707,13 @@ const App = () => {
 // TE-0370: the default bar is the small first screen — inbox, plans, advice;
 // every other route starts hidden in the ⋯ menu. a stored te.nav.hidden
 // still wins, so a human who arranged the bar keeps it
-const routeLabel = (r) => tk(r === "archive" ? "archivePage" : r);
+const routeLabel = (r) => (r.startsWith("v/") ? r.slice(2) : tk(r === "archive" ? "archivePage" : r));
 const NAV_PINNED_DEFAULT = ["inbox", "plans", "advice"];
-const navHiddenDefault = () => Object.keys(routes).filter((r) => !NAV_PINNED_DEFAULT.includes(r));
+// TE-0543 / SV7 — pack-declared tree/list views join the nav as `v/<id>`
+// entries; the other kinds stay off the bar until their screens land
+const viewRoutes = () =>
+  pack.viewsOf().filter((v) => v.kind === "tree" || v.kind === "list").map((v) => `v/${v.id}`);
+const navHiddenDefault = () => [...Object.keys(routes), ...viewRoutes()].filter((r) => !NAV_PINNED_DEFAULT.includes(r));
 function navHidden() {
   try {
     const h = JSON.parse(localStorage.getItem("te.nav.hidden") ?? "null");
@@ -8719,8 +8740,8 @@ function setNavBadge(r, key, v) {
 }
 
 function markNavActive() {
-  const [name] = route().split("/");
-  const r = routes[name] ? name : "items";
+  const [name, sub] = route().split("/");
+  const r = routes[name] ? name : name === "v" && sub ? `v/${sub}` : "items";
   document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("on", a.dataset.r === r));
   const more = document.getElementById("nav-more-btn");
   if (more) more.classList.toggle("on", navHidden().includes(r));
@@ -8728,7 +8749,7 @@ function markNavActive() {
 
 function renderNav() {
   const hidden = new Set(navHidden());
-  const names = Object.keys(routes);
+  const names = [...Object.keys(routes), ...viewRoutes()];
   document.getElementById("nav").innerHTML = names
     .filter((r) => !hidden.has(r))
     .map(
@@ -8791,6 +8812,7 @@ document.addEventListener("click", (e) => {
 });
 renderNav();
 onLang(renderNav);
+pack.onPack(renderNav); // a pack refresh can add or rename view entries
 document.getElementById("theme-toggle").onclick = () => {
   const el = document.documentElement;
   const next = el.dataset.theme === "dark" ? "light" : "dark";

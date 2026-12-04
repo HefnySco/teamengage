@@ -145,3 +145,12 @@ export const fieldIds = (name) => Object.fromEntries(fieldValues(name).map((v) =
 // the kernel's finding checklist states — F.done, F.skipped
 export const findingIds = () =>
   Object.fromEntries((KERNEL.finding_states ?? []).map((s) => [s, s]));
+
+// TE-0543 / SV7 — the pack-declared views every surface routes to
+// `#/v/<id>`: each spec in declared order, tagged with its owning pack.
+// /api/view/<id> answers the data; these helpers answer the declaration.
+export const viewsOf = () =>
+  Object.entries(PACKS).flatMap(([name, p]) =>
+    (p.views ?? []).map((v) => ({ ...v, pack: name })),
+  );
+export const viewSpec = (id) => viewsOf().find((v) => v.id === id);

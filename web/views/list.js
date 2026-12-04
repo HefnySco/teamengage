@@ -1,0 +1,82 @@
+// TE-0543 / SV7 — the generic list screen: /api/view/<id> answers flat
+// rows (id, title, status, phase plus one values entry per declared
+// column). This module renders them as a table with a filter box and a
+// sortable header per column; scorecard views share the same row shape
+// and render here too.
+import { useMemo, useState } from "preact/hooks";
+import { html, PageToolbar } from "../app.js";
+import { matchQuery } from "../page-tools.js";
+import { t } from "../i18n.js";
+import { rowHay, StatusBadge, TypeChip, valueText } from "./common.js";
+
+const FIXED = ["id", "title", "status", "type", "phase"];
+
+const cellOf = (row, key) =>
+  FIXED.includes(key) ? row[key] : row.values?.[key];
+
+/** Column sort: nulls always last, numbers numerically, the rest as text. */
+const compareCells = (a, b) => {
+  if (a === null || a === undefined) return b === null || b === undefined ? 0 : 1;
+  if (b === null || b === undefined) return -1;
+  if (typeof a === "number" && typeof b === "number") return a - b;
+  return String(a).localeCompare(String(b), undefined, { numeric: true });
+};
+
+const sortRows = (rows, sort) => {
+  if (!sort) return rows;
+  const dir = sort.dir;
+  return [...rows].sort((ra, rb) => {
+    const d = compareCells(cellOf(ra, sort.key), cellOf(rb, sort.key));
+    return d === 0 ? compareCells(ra.id, rb.id) : d * dir;
+  });
+};
+
+const Cell = ({ row, col, onOpen }) => {
+  if (col === "status") return html`<${StatusBadge} status=${row.status} />`;
+  if (col === "type") return html`<${TypeChip} type=${row.type} />`;
+  if (col === "id")
+    return html`<a href=${"#/item/" + row.id} class="te-view-link" onClick=${(e) => { e.preventDefault(); e.stopPropagation(); onOpen(row.id); }}>${row.id}</a>`;
+  return valueText(cellOf(row, col));
+};
+
+export const ListView = ({ data, spec, onOpen, reload }) => {
+  const [q, setQ] = useState("");
+  const [sort, setSort] = useState(null); // {key, dir}
+  const rows = data?.rows ?? [];
+  // the declaration's column order wins; a missing spec falls back to the
+  // keys the first rows carry (same insertion order the engine wrote)
+  const columns = useMemo(() => {
+    const seen = [...(spec?.columns ?? [])];
+    for (const r of rows) for (const k of Object.keys(r.values ?? {})) if (!seen.includes(k)) seen.push(k);
+    return seen.filter((c) => !FIXED.includes(c));
+  }, [spec, data]);
+  const heads = ["id", "title", "status", "type", ...columns];
+  const shown = useMemo(
+    () => sortRows(rows.filter((r) => matchQuery(rowHay(r), q)), sort),
+    [rows, q, sort],
+  );
+  const toggleSort = (key) =>
+    setSort((cur) => (cur?.key === key ? { key, dir: -cur.dir } : { key, dir: 1 }));
+  const arrow = (key) => (sort?.key === key ? (sort.dir > 0 ? " ↑" : " ↓") : "");
+  return html`
+    <div class="d-flex align-items-center gap-2 mb-2 flex-wrap">
+      <h2 class="h5 mb-0 me-2"><code>${data?.view?.id ?? ""}</code></h2>
+      <${PageToolbar} refresh=${reload} query=${q} onQuery=${setQ} placeholder=${t("filterRows")} />
+      <span class="text-secondary small ms-auto">${shown.length} / ${rows.length}</span>
+    </div>
+    ${!rows.length && html`<p class="text-secondary">${t("viewEmpty")}</p>`}
+    ${rows.length > 0 && !shown.length && html`<p class="text-secondary">${t("noRowsMatch")}</p>`}
+    ${shown.length > 0 && html`<div class="table-responsive"><table class="table table-sm align-middle">
+      <thead><tr>
+        ${heads.map((h) => html`<th key=${h} class="text-nowrap">
+          <a href="#" class="te-view-sort" onClick=${(e) => { e.preventDefault(); toggleSort(h); }}>${h}${arrow(h)}</a>
+        </th>`)}
+      </tr></thead>
+      <tbody>
+        ${shown.map((r) => html`<tr key=${r.id} class="te-view-row" onClick=${() => onOpen(r.id)}>
+          ${heads.map((h) => html`<td key=${h} class="small">${h === "title" ? html`<span>${r.title}</span>` : html`<${Cell} row=${r} col=${h} onOpen=${onOpen} />`}</td>`)}
+        </tr>`)}
+      </tbody>
+    </table></div>`}
+  `;
+};
