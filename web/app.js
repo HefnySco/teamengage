@@ -9,6 +9,7 @@ import { adviceGroups, adviceRecHit, batchBody, batchRecs, defaultChecked, lastR
 import { trustSuggestionCard, trustRuleCheckCard } from "./decision-card.js";
 import { TreeView } from "./views/tree.js";
 import { ListView } from "./views/list.js";
+import { BoardView } from "./views/board.js";
 import { confirmDialog, promptDialog, toast, DialogHost } from "./dialogs.js";
 import { glyph, RefreshBtn, SearchBox, PageToolbar, matchQuery } from "./page-tools.js";
 import { lang, localizePackData, localizedHtml, onLang, pickLang, t, tf, tk, tt } from "./i18n.js";
@@ -8317,10 +8318,9 @@ const Advice = ({ onOpen }) => {
 const routes = { inbox: Inbox, board: Board, team: Team, discussions: Discussions, graph: Graph, diagrams: Diagrams, activity: Activity, metrics: Metrics, sync: Sync, ops: Ops, domains: Domains, artifacts: Artifacts, glossary: Glossary, advice: Advice, archive: Archive };
 
 // TE-0543 / SV7 — one generic screen per pack-declared view: #/v/<id>
-// reads /api/view/<id> and hands the answer to the tree or list module
-// by kind; board keeps its own screen for now. TE-0544 exports it: the
-// discussions page wraps it with the capture form the generic list
-// does not own.
+// reads /api/view/<id> and hands the answer to the tree, list or board
+// module by kind. TE-0544 exports it: the discussions page wraps it with
+// the capture form the generic list does not own.
 export const PackView = ({ id, onOpen }) => {
   const { data, err, reload } = useApi(`/api/view/${encodeURIComponent(id)}`, [id]);
   if (err) return html`<div class="alert alert-danger small m-2">${err.message}</div>`;
@@ -8329,6 +8329,7 @@ export const PackView = ({ id, onOpen }) => {
   if (kind === "tree") return html`<${TreeView} data=${data} onOpen=${onOpen} reload=${reload} />`;
   if (kind === "list" || kind === "scorecard")
     return html`<${ListView} data=${data} spec=${pack.viewSpec(id)} onOpen=${onOpen} reload=${reload} />`;
+  if (kind === "board") return html`<${BoardView} data=${data} onOpen=${onOpen} reload=${reload} />`;
   return html`<p class="text-secondary p-2">${t("viewNotRendered")}</p>`;
 };
 const App = () => {
@@ -8371,11 +8372,11 @@ const App = () => {
 const routeLabel = (r) => tk(r.startsWith("v/") ? r.slice(2) : r === "archive" ? "archivePage" : r);
 const NAV_PINNED_DEFAULT = ["inbox", "v/plans", "advice"];
 // TE-0543 / SV7 — pack-declared tree/list views join the nav as `v/<id>`
-// entries; the other kinds stay off the bar until their screens land.
+// entries; TE-0554 / SV11 adds board now that its screen landed.
 // TE-0544 / SV8: a view id that is also a routes name (discussions — its
 // detail page stays bespoke) keeps the route's own entry instead.
 const viewRoutes = () =>
-  pack.viewsOf().filter((v) => (v.kind === "tree" || v.kind === "list") && !(v.id in routes)).map((v) => `v/${v.id}`);
+  pack.viewsOf().filter((v) => ["tree", "list", "board"].includes(v.kind) && !(v.id in routes)).map((v) => `v/${v.id}`);
 const navHiddenDefault = () => [...Object.keys(routes), ...viewRoutes()].filter((r) => !NAV_PINNED_DEFAULT.includes(r));
 function navHidden() {
   try {
