@@ -754,6 +754,94 @@ export function useApi(path, deps = []) {
   return { data, err, reload };
 }
 
+// ---- shared /api/inbox store (TE-0551) --------------------------------------
+// The inbox reply used to be fetched once per caller per event — the floor
+// snapshot, the inbox page, the advice page and the nav badge each pulled
+// the whole payload. Now one debounced fetch per event burst feeds every
+// subscriber, pages without a subscriber (the ops floor asks on demand)
+// share the same in-flight request, and the badge reads /api/inbox/counts.
+const INBOX_EVENT_MS = 300;
+const INBOX_MAX_WAIT_MS = 1000; // a steady event stream still refreshes this often
+const inboxBus = (() => {
+  let data = null;
+  let err = null;
+  let inflight = null;
+  let timer = 0;
+  let first = 0;
+  let lastFocusFetch = 0;
+  const subs = new Set();
+  const emit = () => subs.forEach((f) => f());
+  const load = () => {
+    clearTimeout(timer);
+    timer = 0;
+    first = 0;
+    if (!inflight) {
+      inflight = api("/api/inbox")
+        .then(
+          (d) => {
+            data = d;
+            err = null;
+            emit();
+            return d;
+          },
+          (e) => {
+            err = e;
+            emit();
+            return null; // never rejects — callers read err/data like useApi
+          },
+        )
+        .finally(() => {
+          inflight = null;
+        });
+    }
+    return inflight;
+  };
+  onEvent(() => {
+    if (!subs.size) return; // no inbox page open — on-demand callers fetch themselves
+    const now = Date.now();
+    if (!first) first = now;
+    clearTimeout(timer);
+    timer = setTimeout(
+      () => {
+        timer = 0;
+        first = 0;
+        load();
+      },
+      Math.max(0, Math.min(INBOX_EVENT_MS, first + INBOX_MAX_WAIT_MS - now)),
+    );
+  });
+  const onVisible = () => {
+    if (document.hidden || !subs.size) return;
+    const now = Date.now();
+    if (now - lastFocusFetch < 5_000) return;
+    lastFocusFetch = now;
+    load();
+  };
+  addEventListener("focus", onVisible);
+  document.addEventListener("visibilitychange", onVisible);
+  return {
+    get data() {
+      return data;
+    },
+    get err() {
+      return err;
+    },
+    subscribe(fn) {
+      subs.add(fn);
+      if (subs.size === 1) load(); // a page opening refetches, like useApi did
+      return () => subs.delete(fn);
+    },
+    reload: load,
+  };
+})();
+
+/** /api/inbox through the shared store — one fetch per event burst for every subscriber. */
+export function useInbox() {
+  const [, setV] = useState(0);
+  useEffect(() => inboxBus.subscribe(() => setV((v) => v + 1)), []);
+  return { data: inboxBus.data, err: inboxBus.err, reload: inboxBus.reload };
+}
+
 
 const FOLDER_ITEM_MIME = "application/x-te-item";
 
@@ -1024,7 +1112,7 @@ const FolderMoveDialog = ({ set, selected, onClose, onMove }) => {
             <div class="folder-move-list" id=${listId} role="listbox" aria-label=${tk("folders")}>
               ${rows.map((row, index) => html`
                 <div key=${row.folder ?? "root"} id=${`${listId}-${index}`} role="option" aria-selected=${index === activeRow}
-                  class=${`folder-move-option ${index === activeRow ? "active" : ""}`}
+                  class=${`folder-move-option${index === activeRow ? " active" : ""}`}
                   style=${{ paddingInlineStart: `${0.5 + row.depth * 1.1}rem` }}
                   tabIndex=${-1} onMouseEnter=${() => setActive(index)} onClick=${() => choose(row.folder)}>
                   <${FolderIcon} /> <span>${row.label}</span>
@@ -1179,7 +1267,7 @@ export const FolderSidebar = () => {
     const total = folderDescendantCount(set, node.id);
     const active = filter?.set === set.key && filter.folder === node.id;
     return html`
-      <div class=${`folder-row ${active ? "active" : ""}`} key=${node.id} style=${{ paddingInlineStart: `${0.45 + depth * 1.05}rem` }}
+      <div class=${`folder-row${active ? " active" : ""}`} key=${node.id} style=${{ paddingInlineStart: `${0.45 + depth * 1.05}rem` }}
         role="button" tabIndex=${0} title=${`${node.name} — ${total} ${tk("items")}`}
         onClick=${() => chooseFilter(set, node)}
         onKeyDown=${(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), chooseFilter(set, node))}
@@ -1217,7 +1305,7 @@ export const FolderSidebar = () => {
           <span class="folder-count">${allCount}</span>
           <button type="button" class="icon-btn ms-auto" title=${tk("newFolder")} onClick=${() => createFolder(set)}>+</button>
         </div>
-        <div class=${`folder-row folder-unfiled ${filter?.set === set.key && filter.folder === "root" ? "active" : ""}`}
+        <div class=${`folder-row folder-unfiled${filter?.set === set.key && filter.folder === "root" ? " active" : ""}`}
           role="button" tabIndex=${0} title=${`${tk("unfiled")} — ${rootCount} ${tk("items")}`}
           onClick=${() => chooseFilter(set)}
           onKeyDown=${(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), chooseFilter(set))}
@@ -1357,7 +1445,7 @@ const TellBox = ({ id, messages, onTell, compact }) => {
 
 // quiet domain tag: grey chip, the domain colour shrunk to a 6px dot;
 // pass onClick to make it a filter control (board cards + filter row)
-const DomainTags = ({ ds, onClick, active }) => {
+export const DomainTags = ({ ds, onClick, active }) => {
   const shown = (ds ?? []).slice(0, 2);
   return html`<span class="d-inline-flex gap-1 align-items-center">
     ${shown.map((d) => html`<span key=${d}
@@ -2497,7 +2585,16 @@ function useFloorSnapshot() {
   const seq = useRef(0);
   const reload = () => {
     const n = ++seq.current;
-    return Promise.all([api("/api/sessions"), api("/api/dispatch"), api("/api/inbox")]).then(
+    return Promise.all([
+      api("/api/sessions"),
+      api("/api/dispatch"),
+      // TE-0551: the shared inbox store — a null means the fetch failed, so
+      // reject like a failed api() call did and keep the last good snapshot
+      inboxBus.reload().then((d) => {
+        if (d === null) throw new Error("inbox fetch failed");
+        return d;
+      }),
+    ]).then(
       ([sessions, dispatch, inbox]) => {
         if (n === seq.current) setSnap({ sessions, dispatch, inbox });
       },
@@ -3160,8 +3257,107 @@ const Team = () => {
     />`;
 };
 
+// TE-0551: the found-problems list — the inbox reply carries counts by
+// kind and severity; the rows page in from /api/findings (kind/severity/q
+// filters, FINDINGS_PAGE a page) instead of arriving whole in /api/inbox.
+const FINDINGS_PAGE = 500;
+const FindingsFeed = ({ counts, query, byId, onOpen, idCell, effSort, onCount }) => {
+  const [kind, setKind] = useState("");
+  const [sev, setSev] = useState("");
+  const [dq, setDq] = useState(query); // the page search, debounced before it hits the API
+  const [rows, setRows] = useState(null);
+  const [total, setTotal] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const seq = useRef(0);
+  useEffect(() => {
+    const timer = setTimeout(() => setDq(query), 300);
+    return () => clearTimeout(timer);
+  }, [query]);
+  const params = [
+    kind ? `kind=${encodeURIComponent(kind)}` : "",
+    sev ? `severity=${encodeURIComponent(sev)}` : "",
+    dq ? `q=${encodeURIComponent(dq)}` : "",
+  ]
+    .filter(Boolean)
+    .join("&");
+  useEffect(() => {
+    const n = ++seq.current;
+    setLoading(true);
+    const p = new URLSearchParams(params);
+    p.set("limit", String(FINDINGS_PAGE));
+    api(`/api/findings?${p}`).then(
+      (d) => {
+        if (n !== seq.current) return;
+        setRows(d.findings ?? []);
+        setTotal(d.total ?? null);
+        setLoading(false);
+      },
+      (e) => {
+        if (n !== seq.current) return;
+        toast(e.message);
+        setLoading(false);
+      },
+    );
+  }, [params]);
+  // report the displayed row count so the page's "shown of total" stays honest
+  useEffect(() => onCount?.(rows?.length ?? 0), [rows]);
+  const more = () => {
+    const n = seq.current;
+    setLoading(true);
+    const p = new URLSearchParams(params);
+    p.set("limit", String(FINDINGS_PAGE));
+    p.set("offset", String(rows?.length ?? 0));
+    api(`/api/findings?${p}`).then(
+      (d) => {
+        if (n !== seq.current) return;
+        setRows((r) => [...(r ?? []), ...(d.findings ?? [])]);
+        setTotal(d.total ?? null);
+        setLoading(false);
+      },
+      (e) => {
+        if (n !== seq.current) return;
+        toast(e.message);
+        setLoading(false);
+      },
+    );
+  };
+  const findingItem = (f) =>
+    byId[f.item] ?? { id: f.item ?? "", title: f.message ?? f.path ?? "" };
+  const shown =
+    effSort && rows ? [...rows].sort((a, b) => SORTS[effSort](findingItem(a), findingItem(b))) : rows;
+  const kinds = Object.entries(counts?.by_kind ?? {}).sort((a, b) => b[1] - a[1]);
+  const sevs = Object.entries(counts?.by_severity ?? {}).sort((a, b) => b[1] - a[1]);
+  return html`
+    <div class="d-flex align-items-center gap-1 flex-wrap small mb-1">
+      <select class="form-select form-select-sm w-auto py-0" value=${kind} onChange=${(e) => setKind(e.target.value)} title=${t("filter by kind", "رشّح حسب النوع")}>
+        <option value="">${t("all kinds", "كل الأنواع")}</option>
+        ${kinds.map(([k, n]) => html`<option key=${k} value=${k}>${k} (${n})</option>`)}
+      </select>
+      <select class="form-select form-select-sm w-auto py-0" value=${sev} onChange=${(e) => setSev(e.target.value)} title=${t("filter by severity", "رشّح حسب الخطورة")}>
+        <option value="">${t("all severities", "كل مستويات الخطورة")}</option>
+        ${sevs.map(([s, n]) => html`<option key=${s} value=${s}>${s} (${n})</option>`)}
+      </select>
+      <span class="text-secondary">${rows === null ? t("loading…") : `${rows.length}${total !== null ? ` / ${total}` : ""}`}</span>
+      ${rows !== null && total !== null && rows.length < total && html`
+        <button class="btn btn-sm btn-outline-secondary py-0" disabled=${loading} onClick=${more}>${t("show more", "عرض المزيد")}</button>`}
+    </div>
+    ${shown?.map(
+      (f, i) => html`
+        <div class="triage-li" key=${i}>
+          ${f.item ? idCell(f.item) : html`<span class="id text-secondary" title=${f.path}>${f.path ?? ""}</span>`}
+          <span class="triage-sev ${f.severity === "error" ? "err" : ""}">${f.severity ?? "warning"}</span>
+          <span class="t text-secondary" title=${f.message}><${LinkedText} text=${f.message} onOpen=${onOpen} /></span>
+          <span></span>
+          ${ageCell(f.item ? byId[f.item] : null)}
+          <span class="acts">${f.item && html`<button class="btn btn-sm py-0 text-secondary" onClick=${() => onOpen(f.item)}>${t("open")}</button>`}</span>
+        </div>`,
+    )}
+    ${rows !== null && !rows.length && html`<div class="triage-li text-secondary small">${t("no findings match", "لا نتائج مطابقة")}</div>`}
+  `;
+};
+
 const Inbox = ({ onOpen }) => {
-  const { data, reload } = useApi("/api/inbox");
+  const { data, reload } = useInbox();
   const { data: digest, reload: reloadDigest } = useApi("/api/digest");
   const { data: adviceData, reload: reloadAdvice } = useApi("/api/advice");
   // the inbox lists ids; the item list supplies titles, projects and files to search
@@ -3172,6 +3368,7 @@ const Inbox = ({ onOpen }) => {
   const [sugSel, setSugSel] = useState(0); // highlighted suggestion row
   const [sugOff, setSugOff] = useState(false); // Esc dismisses until the query changes
   const [sugFocus, setSugFocus] = useState(false); // dropdown only while the input is focused
+  const [findingsShown, setFindingsShown] = useState(0); // rows the findings feed drew — TE-0551
   // folded inbox sections, remembered per tab — {groupKey: true} means closed
   const [fold, setFold] = useState(() => {
     try {
@@ -3241,7 +3438,6 @@ const Inbox = ({ onOpen }) => {
     decisions: (x) => byId[x.item] ?? { id: x.item },
     claims: (c) => byId[c.item] ?? { id: c.item },
     trust: (x) => ({ id: "trust", title: x.text }),
-    findings: (f) => byId[f.item] ?? { id: f.item ?? "", title: f.message ?? f.path ?? "" },
     digest_finished: (x) => byId[x.id] ?? { id: x.id, title: x.title },
     digest_stuck: (x) => byId[x.id] ?? { id: x.id, title: x.title },
     digest_waits: (x) => byId[x.id] ?? { id: x.id, title: x.title },
@@ -3264,7 +3460,6 @@ const Inbox = ({ onOpen }) => {
     promotions: sortRows("promotions", (data.promotions ?? []).filter((x) => hit(x.id, x.line, x.to, x.domain))),
     decisions: sortRows("decisions", (data.decisions ?? []).filter((x) => hit(x.item, x.id, x.title))),
     claims: sortRows("claims", data.claims.filter((c) => hit(c.item, c.holder, c.machine))),
-    findings: sortRows("findings", data.findings.filter((f) => hit(f.item, f.path, f.message, f.kind))),
     digest_finished: sortRows("digest_finished", digestFinished.filter((x) => hit(x.id, x.title, x.what, x.why))),
     digest_stuck: sortRows("digest_stuck", digestStuck.filter((x) => hit(x.id, x.title, x.what, x.why))),
     digest_waits: sortRows("digest_waits", digestWaits.filter((x) => hit(x.id, x.title, x.what, x.why))),
@@ -3280,7 +3475,7 @@ const Inbox = ({ onOpen }) => {
       ].filter((x) => hit(x.advice?.action ?? "", x.text, x.rule_text)),
     ),
   };
-  const total = data.questions.length + data.drafts.length + data.reviews.length + (data.attention?.length ?? 0) + (data.drop_flags?.length ?? 0) + data.claims.length + data.findings.length + (data.peer_questions?.length ?? 0) + (data.promotions?.length ?? 0) + (data.pending_lessons?.length ?? 0) + (data.lesson_promotions?.length ?? 0) + (data.decisions?.length ?? 0) + (data.trust_suggestions?.length ?? 0) + (data.trust_rule_checks?.length ?? 0);
+  const total = data.questions.length + data.drafts.length + data.reviews.length + (data.attention?.length ?? 0) + (data.drop_flags?.length ?? 0) + data.claims.length + (data.finding_counts?.total ?? 0) + (data.peer_questions?.length ?? 0) + (data.promotions?.length ?? 0) + (data.pending_lessons?.length ?? 0) + (data.lesson_promotions?.length ?? 0) + (data.decisions?.length ?? 0) + (data.trust_suggestions?.length ?? 0) + (data.trust_rule_checks?.length ?? 0);
   // TE-0370: the top line's three counts — decisions that wait (the inbox's
   // decision cards; the plain lists on an older daemon), advice groups
   // ready, and top-level plans with work in flight
@@ -3292,7 +3487,7 @@ const Inbox = ({ onOpen }) => {
   const plansN = (all ?? []).filter(
     (i) => pack.typeFlag(i.type, "container") && !i.archived && i.plan_state === S.in_progress && !(i.parent && knownIds.has(i.parent)),
   ).length;
-  const shown = Object.values(view).reduce((n, a) => n + a.length, 0);
+  const shown = Object.values(view).reduce((n, a) => n + a.length, 0) + findingsShown;
   // every item the inbox lists, deduped — the pool the search filters and the
   // suggestion dropdown's @agent / #domain counts draw from
   const poolIds = [
@@ -3306,7 +3501,6 @@ const Inbox = ({ onOpen }) => {
       ...(data.promotions ?? []).map((x) => x.id),
       ...(data.decisions ?? []).map((x) => x.item),
       ...data.claims.map((c) => c.item),
-      ...data.findings.map((f) => f.item).filter(Boolean),
       ...digestFinished.map((x) => x.id),
       ...digestStuck.map((x) => x.id),
       ...digestWaits.map((x) => x.id),
@@ -3625,17 +3819,11 @@ const Inbox = ({ onOpen }) => {
     {
       key: "findings",
       label: t("Findings"),
-      rows: view.findings.map(
-        (f, i) => html`
-          <div class="triage-li" key=${i}>
-            ${f.item ? idCell(f.item) : html`<span class="id text-secondary" title=${f.path}>${f.path ?? ""}</span>`}
-            <span class="triage-sev ${f.severity === "error" ? "err" : ""}">${f.severity ?? "warning"}</span>
-            <span class="t text-secondary" title=${f.message}><${LinkedText} text=${f.message} onOpen=${onOpen} /></span>
-            <span></span>
-            ${ageCell(f.item ? byId[f.item] : null)}
-            <span class="acts">${f.item && html`<button class="btn btn-sm py-0 text-secondary" onClick=${() => onOpen(f.item)}>open</button>`}</span>
-          </div>`,
-      ),
+      // TE-0551: counts come with the inbox; the rows page in on demand
+      n: data.finding_counts?.total ?? 0,
+      rows: [
+        html`<${FindingsFeed} key="findings-feed" counts=${data.finding_counts} query=${q} byId=${byId} onOpen=${onOpen} idCell=${idCell} effSort=${effSort} onCount=${setFindingsShown} />`,
+      ],
     },
     {
       key: "drafts",
@@ -3672,7 +3860,7 @@ const Inbox = ({ onOpen }) => {
       label: t("Waits for you"),
       rows: view.digest_waits.map((r) => digestRow(r, byId[r.id]?.status ?? "")),
     },
-  ].map((g) => ({ ...g, n: g.rows.length }));
+  ].map((g) => ({ ...g, n: g.n ?? g.rows.length }));
   // when the picked group runs empty (or never had anything) fall back to all
   const effKind = (kind === "updated" && updatedItems.length > 0) || groups.some((g) => g.key === kind && g.n > 0) ? kind : "all";
   const shownGroups = groups.filter((g) => g.n > 0 && (effKind === "all" || g.key === effKind));
@@ -6538,9 +6726,10 @@ function refreshSyncBadge(g) {
   const n = (g?.behind ?? 0) + (g?.ahead ?? 0) + (g?.changes?.length ?? 0);
   setNavBadge("sync", "badge", n ? (g.behind ? `↓${g.behind}` : "●") : "");
 }
-// nav count on "inbox": everything waiting on the human
+// nav count on "inbox": everything waiting on the human — TE-0551: the
+// counts-only route, so the badge never pulls the inbox payload
 function refreshInboxBadge(d) {
-  const n = ["questions", "drafts", "reviews", "attention", "drop_flags", "claims", "findings", "promotions", "trust_suggestions", "trust_rule_checks"].reduce((s, k) => s + (d?.[k]?.length ?? 0), 0);
+  const n = ["questions", "drafts", "reviews", "attention", "drop_flags", "claims", "findings", "promotions", "trust_suggestions", "trust_rule_checks"].reduce((s, k) => s + (d?.[k] ?? 0), 0);
   setNavBadge("inbox", "count", n || "");
 }
 // nav badge on "ops": live jobs (running, waiting, failed) — warning like sync
@@ -6550,7 +6739,7 @@ function refreshOpsBadge(jobs) {
 }
 const pollNavBadges = () => {
   api("/api/plans-git").then(refreshSyncBadge).catch(() => {});
-  api("/api/inbox").then(refreshInboxBadge).catch(() => {});
+  api("/api/inbox/counts").then(refreshInboxBadge).catch(() => {});
   api("/api/ops/jobs").then(refreshOpsBadge).catch(() => {});
 };
 setTimeout(pollNavBadges, 500);
@@ -8108,7 +8297,7 @@ const Glossary = ({ id }) => {
 // risk is low; 'apply N' fires one POST /api/batch for the checked lines.
 const Advice = ({ onOpen }) => {
   const { data, reload } = useApi("/api/advice");
-  const { data: inbox, reload: reloadInbox } = useApi("/api/inbox");
+  const { data: inbox, reload: reloadInbox } = useInbox();
   const { data: ws } = useApi("/api/workspace");
   // the item set the search covers — suggestion pool and the items the
   // advice records sit on
@@ -8323,13 +8512,18 @@ const routes = { inbox: Inbox, board: Board, team: Team, discussions: Discussion
 // the capture form the generic list does not own.
 export const PackView = ({ id, onOpen }) => {
   const { data, err, reload } = useApi(`/api/view/${encodeURIComponent(id)}`, [id]);
+  const { data: ws } = useApi("/api/workspace", [id]);
+  const searchCtx = useMemo(
+    () => ({ maxAttempts: ws?.max_attempts, staleMs: parseDurMs(ws?.stale_after) ?? STALE_MS }),
+    [ws?.max_attempts, ws?.stale_after],
+  );
   if (err) return html`<div class="alert alert-danger small m-2">${err.message}</div>`;
   if (!data) return html`<p class="text-secondary p-2">loading…</p>`;
   const kind = data.view?.kind;
-  if (kind === "tree") return html`<${TreeView} data=${data} onOpen=${onOpen} reload=${reload} />`;
+  if (kind === "tree") return html`<${TreeView} data=${data} onOpen=${onOpen} reload=${reload} searchCtx=${searchCtx} />`;
   if (kind === "list" || kind === "scorecard")
-    return html`<${ListView} data=${data} spec=${pack.viewSpec(id)} onOpen=${onOpen} reload=${reload} />`;
-  if (kind === "board") return html`<${BoardView} data=${data} onOpen=${onOpen} reload=${reload} />`;
+    return html`<${ListView} data=${data} spec=${pack.viewSpec(id)} onOpen=${onOpen} reload=${reload} searchCtx=${searchCtx} />`;
+  if (kind === "board") return html`<${BoardView} data=${data} onOpen=${onOpen} reload=${reload} searchCtx=${searchCtx} />`;
   return html`<p class="text-secondary p-2">${t("viewNotRendered")}</p>`;
 };
 const App = () => {

@@ -1,0 +1,77 @@
+import { describe, it, expect } from "vitest";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+
+// TE-0551 — the shared /api/inbox store in web/app.js: one debounced fetch
+// per event burst feeds every subscriber, so a burst of events costs at
+// most one /api/inbox request per page, and the nav badge reads the
+// counts-only route. jsdom is not a dependency, so this is a source check
+// like test/page-*.test.ts; it lives under src/daemon/api because that is
+// the task's declared test path.
+const here = dirname(fileURLToPath(import.meta.url));
+const app = readFileSync(join(here, "../../../web/app.js"), "utf8");
+
+// `const Name = ` … up to the next top-level `const`/`function` — a loose
+// slice big enough for contains-checks on a component (page-refresh.test.ts)
+const block = (src: string, name: string) => {
+  const start = src.indexOf(`const ${name} = `);
+  if (start < 0) throw new Error(`${name} not found`);
+  const rest = src.slice(start);
+  const end = rest.slice(1).search(/\n(?:const [A-Z][A-Za-z]*|function [a-zA-Z])/);
+  return end < 0 ? rest : rest.slice(0, end + 1);
+};
+
+describe("TE-0551: shared /api/inbox store — one fetch per event burst", () => {
+  it("the whole page makes exactly one /api/inbox call, inside the bus", () => {
+    const calls = app.match(/api\("\/api\/inbox"\)/g) ?? [];
+    expect(calls).toHaveLength(1);
+    expect(block(app, "inboxBus")).toContain('api("/api/inbox")');
+  });
+
+  it("an event burst collapses into one trailing debounced fetch", () => {
+    const bus = block(app, "inboxBus");
+    expect(bus).toContain("INBOX_EVENT_MS");
+    expect(bus).toContain("INBOX_MAX_WAIT_MS");
+    // every event clears the pending timer, so only the last schedules a load
+    expect(bus).toContain("clearTimeout(timer)");
+    expect(bus).toContain("setTimeout(");
+    // a steady stream still refreshes within the max-wait cap
+    expect(bus).toMatch(/first \+ INBOX_MAX_WAIT_MS - now/);
+    // and only while a page subscribes — the ops floor fetches on demand
+    expect(bus).toContain("if (!subs.size) return");
+  });
+
+  it("concurrent subscribers share one in-flight request", () => {
+    const bus = block(app, "inboxBus");
+    expect(bus).toContain("if (!inflight)");
+    expect(bus).toContain("return inflight");
+  });
+
+  it("the inbox page and the ops floor both read through useInbox()", () => {
+    const uses = app.match(/= useInbox\(\)/g) ?? [];
+    expect(uses.length).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe("TE-0551: badge and findings feed use the small routes", () => {
+  it("the nav badge polls /api/inbox/counts and sums plain counts", () => {
+    expect(app).toContain('api("/api/inbox/counts")');
+    const start = app.indexOf("function refreshInboxBadge");
+    const badge = app.slice(start, app.indexOf("\n}", start));
+    expect(badge).toContain("?? 0");
+    expect(badge).not.toContain(".length");
+  });
+
+  it("the findings feed pages /api/findings with kind/severity/q/offset/limit", () => {
+    const feed = block(app, "FindingsFeed");
+    expect(feed).toContain("/api/findings?");
+    expect(feed).toContain("kind=");
+    expect(feed).toContain("severity=");
+    expect(feed).toContain('p.set("limit"');
+    expect(feed).toContain('p.set("offset"');
+    // counts drive the filter options — no full list is fetched up front
+    expect(feed).toContain("counts?.by_kind");
+    expect(feed).toContain("counts?.by_severity");
+  });
+});

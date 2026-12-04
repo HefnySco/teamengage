@@ -64,12 +64,14 @@ describe("machine-wide prefix collision", () => {
 
       const auth = { authorization: `Bearer ${info.token}` };
       for (const workspace of ["one", "two"]) {
-        const res = await fetch(`http://127.0.0.1:${info.port}/api/inbox?ws=${workspace}`, {
+        // TE-0551: the inbox carries finding counts only — the list lives
+        // on /api/findings now (machine findings merge into every ws reply)
+        const res = await fetch(`http://127.0.0.1:${info.port}/api/findings?ws=${workspace}`, {
           headers: auth,
         });
         expect(res.status).toBe(200);
-        const inbox = (await res.json()) as { findings?: Array<{ kind: string; message: string }> };
-        const collisions = (inbox.findings ?? []).filter((f) =>
+        const findings = (await res.json()) as Array<{ kind: string; message: string }>;
+        const collisions = findings.filter((f) =>
           f.message.includes("ID prefix 'TG'"),
         );
         expect(collisions).toHaveLength(1);

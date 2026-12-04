@@ -559,7 +559,7 @@ export async function statusCmd(args: string[], home?: string): Promise<number> 
     accept_waiting?: Array<{ id: string; deps: string[] }>;
     claims: Array<{ item: string }>;
     drop_flags: Array<{ id: string; by: string }>;
-    findings: Array<{ severity: string }>;
+    finding_counts?: { total?: number };
     load_errors?: Record<string, string>;
   };
   const allErrors = { ...loadErrors, ...(i.load_errors ?? {}) };
@@ -578,7 +578,7 @@ export async function statusCmd(args: string[], home?: string): Promise<number> 
       `accept waits: ${(i.accept_waiting ?? []).map((x) => `${x.id} (needs ${x.deps.join(", ")})`).join(", ") || "-"}`,
       `drop flags: ${(i.drop_flags ?? []).map((f) => `${f.id} (${f.by})`).join(", ") || "-"}`,
       `conflicted claims: ${i.claims.map((c) => c.item).join(", ") || "-"}`,
-      `findings: ${i.findings.length}`,
+      `findings: ${i.finding_counts?.total ?? 0}`,
     ].join("\n") + "\n",
   );
   const h = (await daemonApi("GET", `/api/handoff?${wsQ(args)}`, undefined, home)) as {

@@ -170,6 +170,79 @@ const cardSummary = (it: IndexedItem): string | undefined => {
   return undefined;
 };
 
+/**
+ * TE-0551: the item-derived inbox sections — the same filters /api/inbox
+ * applies, shared with /api/inbox/counts so the badge's numbers can never
+ * drift from the list's. Async sections (cards' advice, lessons, trust,
+ * findings, decisions) stay in the routes that need them.
+ */
+const inboxSections = (ops: WorkspaceOps) => {
+  const items = [...ops.index.items.values()]
+    .filter((i) => !i.meta.archived)
+    .sort((a, b) => compareIds(a.meta.id, b.meta.id));
+  // idea and discussion drafts are triaged on their own pages, not here
+  const drafts = items.filter(
+    (i) => i.meta.status === DRAFT_STATUS && !isSourceType(i.meta.type),
+  );
+  // TE-0259: any open non-peer question is the human's — a released
+  // claim (waiting → ready) must not hide it from the inbox
+  const questions = items.filter(
+    (i) =>
+      i.meta.question &&
+      i.meta.question.to !== "peer" &&
+      !isTerminal(i.meta.status),
+  );
+  const peerQuestions = items.filter((i) => i.meta.question?.to === "peer");
+  const reviews = items.filter((i) => i.meta.status === REVIEW_STATUS);
+  const dropFlags = items.filter((i) => i.meta.drop_request);
+  // TE-0457: one entry per armed attention flag per non-archived item.
+  // TE-0459: a reminder stays visible in every live status; dropped is
+  // the one stored status that never surfaces it.
+  const attention = items.flatMap((i) =>
+    i.meta.status === DROPPED_STATUS
+      ? []
+      : ops.index.attentionFlags(i).map((a) => {
+          const note = (i.meta as Record<string, unknown>).remind_note;
+          return {
+            id: i.meta.id,
+            flag: a.flag,
+            field: a.field,
+            date: a.date,
+            type: i.meta.type,
+            ...(a.field === "remind_at" && typeof note === "string" && note ? { note } : {}),
+          };
+        }),
+  );
+  // TE-0194: an in_review item whose dependencies are not done yet
+  // refuses accept (unless --force); auto-accept skips it until they land
+  const acceptWaiting = reviews
+    .map((i) => ({ id: i.meta.id, deps: ops.acceptBlockedDeps(i) }))
+    .filter((x) => x.deps.length);
+  // TE-0237: items kept out of auto-dispatch — an agent-set block
+  // names the session that self-ejected (by + actor: "agent"); only
+  // 'te dispatch unblock' lifts any of them
+  const dispatchBlocks = items.filter((i) => i.meta.dispatch_blocked);
+  // TE-0160: promoted discussion lines waiting for the human's OK
+  const promotions = items.flatMap((i) =>
+    ((i.meta.promotions as Array<Record<string, unknown>> | undefined) ?? [])
+      .filter((p) => p.state === PROMO_PENDING)
+      .map((p) => ({ id: i.meta.id, ...p })),
+  );
+  return {
+    items,
+    drafts,
+    questions,
+    peerQuestions,
+    reviews,
+    dropFlags,
+    attention,
+    acceptWaiting,
+    claims: [...ops.index.claims.values()].filter((c) => c.conflicted),
+    dispatchBlocks,
+    promotions,
+  };
+};
+
 const execFileAsync = promisify(execFile);
 
 /**
@@ -944,9 +1017,42 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
     }
   });
 
+  /**
+   * TE-0551: the full findings list — kind/severity/q filters and
+   * limit+offset paging. Without paging params the reply stays the bare
+   * array it always was; with them it is { findings, total, offset, limit }
+   * so the found-problems view can page a 3k-row list instead of the inbox
+   * carrying it whole.
+   */
   app.get("/api/findings", async (req, reply) => {
     try {
-      return [...(ctx.machineFindings ?? []), ...(await opsFor(ctx, wsOf(req.query)).findings())];
+      const q = (req.query ?? {}) as Record<string, string | undefined>;
+      const csv = (v?: string) =>
+        (v ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+      const intParam = (v?: string) => {
+        if (v === undefined || v === "") return undefined;
+        const n = Number(v);
+        return Number.isInteger(n) && n >= 0 ? n : undefined;
+      };
+      const ops = opsFor(ctx, wsOf(req.query));
+      let list = [...(ctx.machineFindings ?? []), ...(await ops.findings())];
+      const kinds = csv(q.kind);
+      const severities = csv(q.severity);
+      if (kinds.length) list = list.filter((f) => kinds.includes(f.kind));
+      if (severities.length) list = list.filter((f) => severities.includes(f.severity));
+      const words = (q.q ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+      if (words.length)
+        list = list.filter((f) =>
+          words.every((w) =>
+            `${f.item ?? ""} ${f.path ?? ""} ${f.message} ${f.kind}`.toLowerCase().includes(w),
+          ),
+        );
+      const offset = intParam(q.offset);
+      const limit = intParam(q.limit);
+      if (offset === undefined && limit === undefined) return list;
+      const start = offset ?? 0;
+      const end = limit === undefined ? undefined : start + limit;
+      return { findings: list.slice(start, end), total: list.length, offset: start, limit: limit ?? null };
     } catch (e) {
       return sendErr(reply, e);
     }
@@ -1013,27 +1119,22 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
     }
   });
 
-  /** Everything with turn=human: drafts, questions, reviews, stale/conflicted claims, findings. */
+  /** Everything with turn=human: drafts, questions, reviews, stale/conflicted claims — findings arrive as counts (TE-0551). */
   app.get("/api/inbox", async (req, reply) => {
     try {
       const ops = opsFor(ctx, wsOf(req.query));
-      const items = [...ops.index.items.values()]
-        .filter((i) => !i.meta.archived)
-        .sort((a, b) => compareIds(a.meta.id, b.meta.id));
-      // idea and discussion drafts are triaged on their own pages, not here
-      const drafts = items.filter(
-        (i) => i.meta.status === DRAFT_STATUS && !isSourceType(i.meta.type),
-      );
-      // TE-0259: any open non-peer question is the human's — a released
-      // claim (waiting → ready) must not hide it from the inbox
-      const questions = items.filter(
-        (i) =>
-          i.meta.question &&
-          i.meta.question.to !== "peer" &&
-          !isTerminal(i.meta.status),
-      );
-      const reviews = items.filter((i) => i.meta.status === REVIEW_STATUS);
-      const dropFlags = items.filter((i) => i.meta.drop_request);
+      const {
+        drafts,
+        questions,
+        peerQuestions,
+        reviews,
+        dropFlags,
+        attention,
+        acceptWaiting,
+        claims,
+        dispatchBlocks,
+        promotions,
+      } = inboxSections(ops);
       // TE-0363: one decision card per entry of the four decide lists —
       // decisionCard() is the same pure function the web inbox draws from
       const advice = await ops.adviceCurrent();
@@ -1050,71 +1151,47 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
           summary: cardSummary(i),
           review: i.meta.ai_review,
         });
+      // TE-0551: the findings payload was ~90% of this reply on large
+      // workspaces — the inbox carries counts by kind and severity, the
+      // full list stays on /api/findings behind paging
+      const findingList = [...(ctx.machineFindings ?? []), ...(await ops.findings())];
+      const findingsByKind: Record<string, number> = {};
+      const findingsBySeverity: Record<string, number> = {};
+      for (const f of findingList) {
+        findingsByKind[f.kind] = (findingsByKind[f.kind] ?? 0) + 1;
+        findingsBySeverity[f.severity] = (findingsBySeverity[f.severity] ?? 0) + 1;
+      }
       return {
         drafts: drafts.map((i) => i.meta.id),
         questions: questions.map((i) => ({ id: i.meta.id, question: i.meta.question })),
-        peer_questions: items
-          .filter((i) => i.meta.question?.to === "peer")
-          .map((i) => ({ id: i.meta.id, question: i.meta.question })),
+        peer_questions: peerQuestions.map((i) => ({ id: i.meta.id, question: i.meta.question })),
         reviews: reviews.map((i) => i.meta.id),
-        // TE-0457: one entry per armed attention flag per non-archived item.
-        // TE-0459: a reminder stays visible in every live status; dropped is
-        // the one stored status that never surfaces it.
-        attention: items.flatMap((i) =>
-          i.meta.status === DROPPED_STATUS
-            ? []
-            : ops.index.attentionFlags(i).map((a) => {
-                const note = (i.meta as Record<string, unknown>).remind_note;
-                return {
-                  id: i.meta.id,
-                  flag: a.flag,
-                  field: a.field,
-                  date: a.date,
-                  type: i.meta.type,
-                  ...(a.field === "remind_at" && typeof note === "string" && note ? { note } : {}),
-                };
-              }),
-        ),
+        attention,
         cards: [
           ...drafts.map((i) => cardOf(i, DRAFT_STATUS as CardKind)),
           ...questions.map((i) => cardOf(i, "question")),
           ...reviews.map((i) => cardOf(i, REVIEW_ACTION as CardKind)),
           ...dropFlags.map((i) => cardOf(i, "drop_flag")),
         ],
-        // TE-0194: an in_review item whose dependencies are not done yet
-        // refuses accept (unless --force); auto-accept skips it until they land
-        accept_waiting: items
-          .filter((i) => i.meta.status === REVIEW_STATUS)
-          .map((i) => ({ id: i.meta.id, deps: ops.acceptBlockedDeps(i) }))
-          .filter((x) => x.deps.length),
-        claims: [...ops.index.claims.values()].filter((c) => c.conflicted),
-        drop_flags: dropFlags
-          .map((i) => ({
-            id: i.meta.id,
-            status: i.meta.status,
-            by: i.meta.drop_request!.by,
-            reason: i.meta.drop_request!.reason,
-            at: i.meta.drop_request!.at,
-          })),
-        // TE-0237: items kept out of auto-dispatch — an agent-set block
-        // names the session that self-ejected (by + actor: "agent"); only
-        // 'te dispatch unblock' lifts any of them
-        dispatch_blocks: items
-          .filter((i) => i.meta.dispatch_blocked)
-          .map((i) => ({
-            id: i.meta.id,
-            status: i.meta.status,
-            by: i.meta.dispatch_blocked!.by,
-            actor: i.meta.dispatch_blocked!.actor,
-            reason: i.meta.dispatch_blocked!.reason,
-            at: i.meta.dispatch_blocked!.at,
-          })),
+        accept_waiting: acceptWaiting,
+        claims,
+        drop_flags: dropFlags.map((i) => ({
+          id: i.meta.id,
+          status: i.meta.status,
+          by: i.meta.drop_request!.by,
+          reason: i.meta.drop_request!.reason,
+          at: i.meta.drop_request!.at,
+        })),
+        dispatch_blocks: dispatchBlocks.map((i) => ({
+          id: i.meta.id,
+          status: i.meta.status,
+          by: i.meta.dispatch_blocked!.by,
+          actor: i.meta.dispatch_blocked!.actor,
+          reason: i.meta.dispatch_blocked!.reason,
+          at: i.meta.dispatch_blocked!.at,
+        })),
         // TE-0160: promoted discussion lines waiting for the human's OK
-        promotions: items.flatMap((i) =>
-          ((i.meta.promotions as Array<Record<string, unknown>> | undefined) ?? [])
-            .filter((p) => p.state === PROMO_PENDING)
-            .map((p) => ({ id: i.meta.id, ...p })),
-        ),
+        promotions,
         // TE-0182: agent lessons waiting for the human's OK
         pending_lessons: await ops.pendingLessons(),
         // TE-0369: trust cards — rule suggestions after a long followed run,
@@ -1123,7 +1200,11 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         trust_rule_checks: await ops.trustRuleChecks(),
         // TE-0430: lessons repeated enough to suggest a guideline draft
         lesson_promotions: await ops.lessonPromotions(),
-        findings: [...(ctx.machineFindings ?? []), ...(await ops.findings())],
+        finding_counts: {
+          total: findingList.length,
+          by_kind: findingsByKind,
+          by_severity: findingsBySeverity,
+        },
         // TE-0164: orphan decisions — picks nothing executed (see
         // WorkspaceOps.orphanDecisions for the settle rules)
         decisions: ops.orphanDecisions(),
@@ -1132,6 +1213,41 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         ...(ctx.loadErrors?.size
           ? { load_errors: Object.fromEntries(ctx.loadErrors) }
           : {}),
+      };
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+
+  /**
+   * TE-0551: the inbox's counts without its payload — the nav badge polls
+   * this instead of /api/inbox so a badge refresh never pays for cards,
+   * advice or the findings list. Same section filters as /api/inbox.
+   */
+  app.get("/api/inbox/counts", async (req, reply) => {
+    try {
+      const ops = opsFor(ctx, wsOf(req.query));
+      const s = inboxSections(ops);
+      const findings = [...(ctx.machineFindings ?? []), ...(await ops.findings())];
+      return {
+        drafts: s.drafts.length,
+        questions: s.questions.length,
+        peer_questions: s.peerQuestions.length,
+        reviews: s.reviews.length,
+        attention: s.attention.length,
+        accept_waiting: s.acceptWaiting.length,
+        claims: s.claims.length,
+        drop_flags: s.dropFlags.length,
+        dispatch_blocks: s.dispatchBlocks.length,
+        promotions: s.promotions.length,
+        pending_lessons: (await ops.pendingLessons()).length,
+        trust_suggestions: (await ops.trustSuggestions()).length,
+        trust_rule_checks: (await ops.trustRuleChecks()).length,
+        lesson_promotions: (await ops.lessonPromotions()).length,
+        findings: findings.length,
+        decisions: ops.orphanDecisions().length,
+        cards:
+          s.drafts.length + s.questions.length + s.reviews.length + s.dropFlags.length,
       };
     } catch (e) {
       return sendErr(reply, e);

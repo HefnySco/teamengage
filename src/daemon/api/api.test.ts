@@ -234,8 +234,84 @@ describe("REST API (DM-0005)", () => {
     expect(f.status).toBe(200);
     const inbox = await api("/api/inbox");
     expect(inbox.status).toBe(200);
-    const data = (await inbox.json()) as { drafts: string[]; findings: unknown[] };
-    expect(Array.isArray(data.findings)).toBe(true);
+    const data = (await inbox.json()) as {
+      drafts: string[];
+      finding_counts: { total: number; by_kind: Record<string, number>; by_severity: Record<string, number> };
+    };
+    // TE-0551: the inbox carries finding counts, not the list
+    expect(data.finding_counts.total).toBeGreaterThanOrEqual(0);
+    expect(Object.values(data.finding_counts.by_kind).reduce((a, b) => a + b, 0)).toBe(
+      data.finding_counts.total,
+    );
+    expect(Object.values(data.finding_counts.by_severity).reduce((a, b) => a + b, 0)).toBe(
+      data.finding_counts.total,
+    );
+  });
+
+  it("TE-0551: /api/findings filters by kind/severity/q and pages with a total", async () => {
+    const all = (await (await api("/api/findings")).json()) as Array<{
+      kind: string;
+      severity: string;
+      item?: string;
+      path?: string;
+      message: string;
+    }>;
+    expect(Array.isArray(all)).toBe(true);
+    const kind = all[0]?.kind ?? "check";
+    const sev = all[0]?.severity ?? "warning";
+    const byKind = (await (await api(`/api/findings?kind=${kind}`)).json()) as typeof all;
+    expect(byKind.length).toBe(all.filter((f) => f.kind === kind).length);
+    expect(byKind.every((f) => f.kind === kind)).toBe(true);
+    const bySev = (await (await api(`/api/findings?severity=${sev}`)).json()) as typeof all;
+    expect(bySev.every((f) => f.severity === sev)).toBe(true);
+    // paging: limit+offset answer an envelope with the filtered total
+    const page = (await (
+      await api("/api/findings?limit=1&offset=0")
+    ).json()) as { findings: typeof all; total: number; offset: number; limit: number };
+    expect(page.total).toBe(all.length);
+    expect(page.findings).toHaveLength(Math.min(1, all.length));
+    expect(page.offset).toBe(0);
+    const rest = (await (
+      await api("/api/findings?limit=500&offset=1")
+    ).json()) as { findings: typeof all; total: number };
+    expect(rest.total).toBe(all.length);
+    expect(page.findings.length + rest.findings.length).toBe(
+      Math.min(all.length, 501),
+    );
+    // q: every word must hit item/path/message/kind
+    if (all.length) {
+      const word = all[0].message.split(/\s+/).find((w) => w.length > 3)!;
+      const hit = (await (await api(`/api/findings?q=${encodeURIComponent(word)}`)).json()) as typeof all;
+      expect(hit.length).toBeGreaterThan(0);
+      expect(hit.every((f) => `${f.item ?? ""} ${f.path ?? ""} ${f.message} ${f.kind}`.toLowerCase().includes(word.toLowerCase()))).toBe(true);
+    }
+  });
+
+  it("TE-0551: /api/inbox/counts answers the badge numbers without the payload", async () => {
+    const inbox = (await (await api("/api/inbox")).json()) as {
+      drafts: unknown[];
+      questions: unknown[];
+      reviews: unknown[];
+      peer_questions?: unknown[];
+      attention?: unknown[];
+      claims: unknown[];
+      drop_flags?: unknown[];
+      promotions?: unknown[];
+      cards: unknown[];
+      finding_counts?: { total: number };
+    };
+    const counts = (await (await api("/api/inbox/counts")).json()) as Record<string, number>;
+    expect(counts.drafts).toBe(inbox.drafts.length);
+    expect(counts.questions).toBe(inbox.questions.length);
+    expect(counts.reviews).toBe(inbox.reviews.length);
+    expect(counts.peer_questions).toBe(inbox.peer_questions?.length ?? 0);
+    expect(counts.attention).toBe(inbox.attention?.length ?? 0);
+    expect(counts.claims).toBe(inbox.claims.length);
+    expect(counts.drop_flags).toBe(inbox.drop_flags?.length ?? 0);
+    expect(counts.promotions).toBe(inbox.promotions?.length ?? 0);
+    expect(counts.cards).toBe(inbox.cards.length);
+    // the findings count matches the inbox's finding_counts.total
+    if (inbox.finding_counts) expect(counts.findings).toBe(inbox.finding_counts.total);
   });
 
   it("TE-0363: /api/inbox returns one decision card per draft, question, review and drop flag", async () => {
