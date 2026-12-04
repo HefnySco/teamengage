@@ -964,6 +964,14 @@ const RelationSpec = z.object({
       from_inherits: z.string().min(1),
     })
     .optional(),
+  /** TE-0538 / SV2: the tree-shape rule — per source type, the target
+   *  types an edge through this relation may name (the `to` vocabulary:
+   *  a bare type of this pack or `pack:type`). A write that adds a ref
+   *  for a listed source type is refused when the target's type is not
+   *  admitted, with the allowed types named in the refusal; `te validate`
+   *  reports a stored break as a finding. A source type the map does not
+   *  name keeps the relation's `to` rule. */
+  shape: z.record(z.string().min(1), z.array(z.string().min(1)).min(1)).optional(),
   /** TE-0540 / SV4: weighted roll-up on a tree (child) relation —
    *  `weight` names the field carrying each child's contribution
    *  weight: the stored edge object's own value first, then the child

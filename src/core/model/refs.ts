@@ -156,6 +156,30 @@ export function targetAllowed(
 }
 
 /**
+ * TE-0538 / SV2: the tree-shape rule on a relation — `shape` maps a source
+ * type to the target types it may point at. Returns undefined when the
+ * map does not govern this source type (the relation's `to` rule stands,
+ * unchanged); otherwise whether the resolved node's pack and type are
+ * admitted — entries take the `to` vocabulary, a bare type of the
+ * relation's own pack or `pack:type`.
+ */
+export function shapeAllowed(
+  rel: PackRelation,
+  selfPack: string,
+  sourceType: string,
+  node: { pack?: string; type: string } | undefined,
+): boolean | undefined {
+  const allowed = rel.shape?.[sourceType];
+  if (allowed === undefined) return undefined;
+  if (!node) return false;
+  const nodePack = node.pack ?? selfPack;
+  return allowed.some((entry) => {
+    const q = parseToType(entry);
+    return node.type === q.type && nodePack === (q.pack ?? selfPack);
+  });
+}
+
+/**
  * One `resolve` candidate (TE-0396 / K-f): `key` is the string the
  * `to` types' keys match against; `path` is the remainder after
  * `extract.before`'s delimiter — the path-scope part an `inherits`

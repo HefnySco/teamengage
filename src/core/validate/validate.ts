@@ -1,6 +1,6 @@
 import { isStale } from "../model/claim.js";
 import { PACK, TIERS } from "../model/item.js";
-import { relationRefs } from "../model/refs.js";
+import { relationRefs, shapeAllowed } from "../model/refs.js";
 import { parseItemRef, parseTargetRef } from "../address/refs.js";
 import { targetsOverlap, type Roots } from "../claims/claims.js";
 import { depSatisfied, type Index, type IndexedItem } from "../index/index.js";
@@ -79,6 +79,7 @@ export type FindingKind =
   | "check"
   | "ops_probe"
   | "cardinality"
+  | "shape_break"
   | "type_field"
   | "required_field"
   | "date_value"
@@ -262,6 +263,49 @@ export function cardinalityFindings(pack: Pack, index: Index): Finding[] {
           item: target,
           message: `'${rel.id}' allows ${tmax} edge(s) on one target — ${holders.length} land on ${target} (${holders.join(", ")})`,
         });
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Tree-shape violations in the loaded graph (TE-0538 / SV2): a relation's
+ * `shape` map binds each listed source type to its allowed target types —
+ * a stored edge that breaks it is a finding, never a rewrite. A source
+ * type the map does not name keeps the relation's `to` rule and reports
+ * nothing here; a relation without `shape` behaves exactly as before.
+ * Only local refs judge — a cross-workspace edge is that workspace's
+ * finding.
+ */
+export function shapeFindings(index: Index): Finding[] {
+  const out: Finding[] = [];
+  for (const it of index.items.values()) {
+    const pack = index.packOf(it);
+    if (!pack) continue;
+    for (const rel of pack.relations ?? []) {
+      if (rel.shape === undefined) continue;
+      const allowed = rel.shape[it.meta.type];
+      if (allowed === undefined) continue;
+      for (const ref of relationRefs(it.meta, rel)) {
+        let p;
+        try {
+          p = parseItemRef(ref);
+        } catch {
+          continue; // bad ref → dangling_ref finding, not a shape break
+        }
+        if (p.workspace) continue;
+        const node = index.items.get(p.id);
+        if (!node) continue; // missing target → dangling_ref finding
+        if (shapeAllowed(rel, pack.name, it.meta.type, { pack: node.pack ?? index.pack, type: node.meta.type }) === false) {
+          out.push({
+            severity: "error",
+            kind: "shape_break",
+            item: it.meta.id,
+            path: it.path,
+            message: `${it.meta.id} field '${rel.field}' edge '${ref}' names a '${node.meta.type}' — '${it.meta.type}' allows only ${allowed.join(", ")} ('${rel.id}' shape)`,
+          });
+        }
       }
     }
   }
@@ -873,6 +917,10 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
   // TE-0296 / C9: a cardinality violation arriving through sync — a
   // finding, never a silent rewrite
   for (const v of cardinalityFindings(PACK, index)) f(v);
+
+  // TE-0538 / SV2: a stored edge that breaks its relation's shape map —
+  // the same report-only pattern; each node answers against its own pack
+  for (const v of shapeFindings(index)) f(v);
 
   // TE-0308 / K2: a stored field outside its type's declared set, or a
   // required field the item lacks — the same report-only pattern

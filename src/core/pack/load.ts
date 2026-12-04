@@ -584,6 +584,30 @@ export function validatePack(raw: unknown, path: string): Pack {
         fail(path, `relation '${r.id}' resolves against type '${ty}' which declares no keys`);
       }
     }
+    // TE-0538 / SV2: a shape key names a source type of this pack — the
+    // node carrying the field; each value entry takes the `to`
+    // vocabulary, a bare type checked locally and `pack:type` deferred to
+    // registry validation
+    for (const [stype, targets] of Object.entries(r.shape ?? {})) {
+      if (!typeSet.has(stype)) {
+        fail(path, `relation '${r.id}' shape names undeclared source type '${stype}'`);
+      }
+      for (const ty of targets) {
+        const q = parseToType(ty);
+        if (q.pack !== undefined) {
+          if (q.pack === "" || q.type === "" || q.type.includes(":")) {
+            fail(
+              path,
+              `relation '${r.id}' shape targets malformed type '${ty}' — expected 'type' or 'pack:type'`,
+            );
+          }
+          continue;
+        }
+        if (!typeSet.has(ty)) {
+          fail(path, `relation '${r.id}' shape targets undeclared type '${ty}'`);
+        }
+      }
+    }
     // TE-0396 / K-f: every name `inherits` projects must be a declared
     // pack field; a bare `exempts` id names a relation of this pack —
     // the `pack:<id>` form resolves at registry validation like a `to`
@@ -1390,6 +1414,25 @@ export function validateRegistry(
           throw new PackError(
             `pack ${p.name}: relation '${r.id}' resolves against '${entry}' which declares no keys`,
           );
+        }
+      }
+      // TE-0538 / SV2: a shape value's `pack:type` entry resolves the same
+      // way a `to` entry does — the pack must resolve and the type exist
+      for (const targets of Object.values(r.shape ?? {})) {
+        for (const entry of targets) {
+          const q = parseToType(entry);
+          if (q.pack === undefined) continue; // a bare type was checked locally
+          const target = resolving.get(q.pack);
+          if (!target) {
+            throw new PackError(
+              `pack ${p.name}: relation '${r.id}' shape targets unknown pack '${q.pack}'`,
+            );
+          }
+          if (!typeSpec(target, q.type)) {
+            throw new PackError(
+              `pack ${p.name}: relation '${r.id}' shape targets undeclared type '${entry}'`,
+            );
+          }
         }
       }
       // TE-0396 / K-f: a `pack:<id>` exempts resolves like a `to` entry —

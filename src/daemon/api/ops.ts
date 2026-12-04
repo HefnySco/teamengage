@@ -82,7 +82,7 @@ import {
   taskFolderOf,
   type Pack,
 } from "../../core/pack/index.js";
-import { metaRefs } from "../../core/model/refs.js";
+import { edgeRef, metaRefs, shapeAllowed } from "../../core/model/refs.js";
 import { KERNEL_PHASES, DISCUSSION_SECTIONS, KERNEL_NODE_SECTIONS } from "../../core/pack/schema.js";
 import { kindOf } from "../../core/files/template.js";
 import {
@@ -5423,6 +5423,34 @@ export class WorkspaceOps {
       }
       batchTitles.set(key, i);
     }
+    // TE-0538 / SV2: a relation's shape map refuses a wrong-typed edge at
+    // propose — `#N` refs resolve to the batch item's declared type
+    const baseResolve = this.shapeRefResolver();
+    const batchResolve = (ref: string) => {
+      const m = /^#(\d+)$/.exec(ref.trim());
+      if (m) {
+        const d = enriched[Number(m[1])];
+        return d ? { type: d.type ?? DEFAULT_TYPE } : undefined;
+      }
+      return baseResolve(ref);
+    };
+    for (const [i, d] of enriched.entries()) {
+      const ty = d.type ?? DEFAULT_TYPE;
+      const writes: Record<string, unknown> = {};
+      if (d.parent) writes.parent = d.parent;
+      if (d.depends_on?.length) writes.depends_on = d.depends_on;
+      if (d.relates?.length) writes.relates = d.relates;
+      if (d.found_by?.length) writes.found_by = d.found_by;
+      if (d.feature) writes.feature = d.feature;
+      for (const [k, v] of Object.entries(d.fields ?? {})) writes[k] = v;
+      this.assertRelationShape(
+        this.packForType(ty),
+        ty,
+        writes,
+        batchResolve,
+        `propose item ${i} '${d.title}'`,
+      );
+    }
     const r = await this.store.createItems(
       // `type` after the spread: a caller may send the key with undefined
       // (the REST route does), which would otherwise erase the default
@@ -8321,6 +8349,21 @@ export class WorkspaceOps {
     }
     if (change.relates) this.assertRefs(id, change.relates);
     if (change.found_by) this.assertFoundBy(id, change.found_by);
+    // TE-0538 / SV2: a relation's shape map refuses a wrong-typed edge —
+    // the reply names the allowed target types
+    const shapeWrites: Record<string, unknown> = {};
+    if (change.depends_on) shapeWrites.depends_on = change.depends_on;
+    if (change.parent) shapeWrites.parent = change.parent;
+    if (change.feature) shapeWrites.feature = change.feature;
+    if (change.relates) shapeWrites.relates = change.relates;
+    if (change.found_by) shapeWrites.found_by = change.found_by;
+    this.assertRelationShape(
+      this.index.packOf(existing) ?? PACK,
+      existing.meta.type,
+      shapeWrites,
+      this.shapeRefResolver(),
+      `edit ${id}`,
+    );
     for (const t of change.targets ?? []) parseTargetRef(t); // throws on a bad ref
     // TE-0342: a checks or touches change is checked against the item's
     // resulting checks+touches — the same rules propose enforces, so a
@@ -8347,22 +8390,43 @@ export class WorkspaceOps {
 
   /** Human: replace an item's depends_on (any status). Refs + cycles checked here. */
   async setDepends(id: string, dependsOn: string[]) {
-    this.item(id);
+    const it = this.item(id);
     this.assertDeps(id, dependsOn);
+    this.assertRelationShape(
+      this.index.packOf(it) ?? PACK,
+      it.meta.type,
+      { depends_on: dependsOn },
+      this.shapeRefResolver(),
+      `setDepends ${id}`,
+    );
     return this.store.setDepends(id, dependsOn, this.actorFor("human"));
   }
 
   /** Human: replace an item's relates (any status). Reference-only refs checked here. */
   async setRelates(id: string, relates: string[]) {
-    this.item(id);
+    const it = this.item(id);
     this.assertRefs(id, relates);
+    this.assertRelationShape(
+      this.index.packOf(it) ?? PACK,
+      it.meta.type,
+      { relates },
+      this.shapeRefResolver(),
+      `setRelates ${id}`,
+    );
     return this.store.setRelates(id, relates, this.actorFor("human"));
   }
 
   /** Human: replace an item's found_by (any status). Reference only — checked here. */
   async setFoundBy(id: string, foundBy: string[]) {
-    this.item(id);
+    const it = this.item(id);
     this.assertFoundBy(id, foundBy);
+    this.assertRelationShape(
+      this.index.packOf(it) ?? PACK,
+      it.meta.type,
+      { found_by: foundBy },
+      this.shapeRefResolver(),
+      `setFoundBy ${id}`,
+    );
     return this.store.setFoundBy(id, foundBy, this.actorFor("human"));
   }
 
@@ -8448,6 +8512,72 @@ export class WorkspaceOps {
   }
 
   /**
+   * TE-0538 / SV2: resolve a stored ref to the target node's {pack, type}
+   * for the shape check — a local id reads this index, a `ws:` ref reads
+   * the linked workspace's index; undefined when the ref cannot be judged
+   * here (a missing node is the existence checks' finding, not a shape
+   * break).
+   */
+  private shapeRefResolver(): (ref: string) => { pack?: string; type: string } | undefined {
+    const wsName = this.wsr.ws.config.name;
+    return (ref) => {
+      let p;
+      try {
+        p = parseItemRef(ref);
+      } catch {
+        return undefined;
+      }
+      if (p.workspace !== undefined && p.workspace !== wsName) {
+        const fi = this.links?.index(p.workspace);
+        const n = fi?.get(p.id);
+        return n ? { pack: n.pack ?? fi?.pack, type: n.meta.type } : undefined;
+      }
+      const n = this.index.get(p.id);
+      return n ? { pack: n.pack ?? this.index.pack, type: n.meta.type } : undefined;
+    };
+  }
+
+  /** The pack a type belongs to — the loaded pack declaring it, else the module pack. */
+  private packForType(type: string): Pack {
+    return this.index.loadedPacks().find((p) => typeSpec(p, type) !== undefined) ?? PACK;
+  }
+
+  /**
+   * TE-0538 / SV2: a relation's `shape` map refuses a write that would put
+   * a wrong-typed target under a listed source type — the refusal names
+   * the allowed target types. Only a (relation, source type) pair the map
+   * governs is checked; every other pair keeps the relation's `to` rule.
+   * `writes` maps field name → the value being stored; `resolve` turns a
+   * stored ref into the target's {pack, type}.
+   */
+  private assertRelationShape(
+    pack: Pack,
+    sourceType: string,
+    writes: Record<string, unknown>,
+    resolve: (ref: string) => { pack?: string; type: string } | undefined,
+    what: string,
+  ): void {
+    for (const rel of pack.relations ?? []) {
+      const allowed = rel.shape?.[sourceType];
+      const raw = writes[rel.field];
+      if (allowed === undefined || raw === undefined) continue;
+      const refs = (Array.isArray(raw) ? raw : [raw])
+        .map(edgeRef)
+        .filter((x): x is string => typeof x === "string");
+      for (const ref of refs) {
+        const node = resolve(ref);
+        if (node === undefined) continue;
+        if (shapeAllowed(rel, pack.name, sourceType, node) === false) {
+          throw new ValidationError(
+            `${what}: '${rel.field}' ref '${ref}' targets '${node.type}' — ` +
+              `'${sourceType}' may only point at ${allowed.join(", ")} ('${rel.id}' shape)`,
+          );
+        }
+      }
+    }
+  }
+
+  /**
    * Parent refs: must parse, exist (local index or a linked workspace), and
    * not make `id` its own ancestor — walking the new parent's ancestor
    * chain (local + linked) must never reach `id`.
@@ -8520,8 +8650,17 @@ export class WorkspaceOps {
    * ancestor cycles — including chains that cross a linked workspace.
    */
   async setParent(id: string, parent: string | undefined) {
-    this.item(id);
-    if (parent !== undefined) this.assertParent(id, parent);
+    const it = this.item(id);
+    if (parent !== undefined) {
+      this.assertParent(id, parent);
+      this.assertRelationShape(
+        this.index.packOf(it) ?? PACK,
+        it.meta.type,
+        { parent },
+        this.shapeRefResolver(),
+        `setParent ${id}`,
+      );
+    }
     return this.store.setParent(id, parent, this.actorFor("human"));
   }
 
@@ -8540,6 +8679,13 @@ export class WorkspaceOps {
         );
       }
       this.assertFeature(feature);
+      this.assertRelationShape(
+        this.index.packOf(it) ?? PACK,
+        it.meta.type,
+        { feature },
+        this.shapeRefResolver(),
+        `setFeature ${id}`,
+      );
     }
     return this.store.setFeature(id, feature, this.actorFor("human"));
   }
