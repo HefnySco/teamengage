@@ -3,6 +3,7 @@ import YAML, { type Document as YamlDocument } from "yaml";
 import { existsSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Index, type IndexedItem } from "../../core/index/index.js";
+import { ChangeLog, itemSnapshotSignature } from "../../core/index/changes.js";
 import {
   acceptingFolderSet,
   folderCycle,
@@ -140,8 +141,20 @@ export class PlansStore {
   private events!: EventLog;
   private mail!: MailStore;
   private ready = false;
-  /** Called for each committed event (SSE fan-out; meta is the item's new meta). */
-  onEvent?: (ev: Event, meta?: ItemMeta) => void;
+  /**
+   * Called for each committed event (SSE fan-out; meta is the item's new meta).
+   * `delta` is the workspace change the write produced (LC1): the version
+   * after it and every item id that moved — undefined for events fired
+   * outside the write queue.
+   */
+  onEvent?: (ev: Event, meta?: ItemMeta, delta?: { version: number; ids: string[] }) => void;
+  /**
+   * LC1 (TE-0566): the workspace version log — survives reindex() so a
+   * pull's delta still answers `?since=` against the same numbering.
+   */
+  readonly changes = new ChangeLog();
+  /** events queued inside a write job, flushed with the job's delta */
+  private pendingEvents: { ev: Event; meta?: ItemMeta }[] = [];
   /**
    * Called after every file the store writes or deletes (absolute path;
    * content=null for deletes) — the watcher subscribes so daemon writes
@@ -164,7 +177,14 @@ export class PlansStore {
   ) {}
 
   async init(): Promise<void> {
-    this.index = await Index.load(this.ws.plansDir, undefined, undefined, undefined, this.clock);
+    this.index = await Index.load(
+      this.ws.plansDir,
+      undefined,
+      undefined,
+      undefined,
+      this.clock,
+      this.changes,
+    );
     this.index.setReviewUnblocks(this.ws.config.review_unblocks);
     // the is:stuck search flag reads the same numbers the web's isStuck does
     this.index.maxAttempts = this.ws.config.max_attempts;
@@ -244,7 +264,7 @@ export class PlansStore {
         action: "tell",
         note: `${msg.id} ${msg.priority}${msg.session ? ` → ${msg.session}` : ""} — ${m.text.slice(0, 120)}`,
       });
-      this.onEvent?.(ev);
+      this.queueEvent(ev);
       await this.commitPaths(
         [this.mail.relFile(), join("events", this.machine, eventFileName(ev.ts))],
         `te: tell ${m.item} ${msg.id} by ${actor.session}`,
@@ -290,7 +310,7 @@ export class PlansStore {
           action: "mail",
           note: `${out.map((m) => m.id).join(", ")} delivered via ${via}`,
         });
-        this.onEvent?.(ev);
+        this.queueEvent(ev);
         await this.commitPaths(
           [this.mail.relFile(), join("events", this.machine, eventFileName(ev.ts))],
           `te: mail delivered to ${session.id}`,
@@ -334,7 +354,7 @@ export class PlansStore {
         action: "ack",
         note: `${mid} — ${reply.slice(0, 120)}`,
       });
-      this.onEvent?.(ev);
+      this.queueEvent(ev);
       await this.commitPaths(
         [this.mail.relFile(), join("events", this.machine, eventFileName(ev.ts))],
         `te: ack ${mid} by ${session.id}`,
@@ -346,10 +366,31 @@ export class PlansStore {
   /** Re-read every plan file from disk (after a pull changed many at once). */
   reindex(): Promise<void> {
     return (async () => {
-      this.index = await Index.load(this.ws.plansDir, undefined, undefined, undefined, this.clock);
+      const prev = this.index as Index | undefined;
+      this.index = await Index.load(
+        this.ws.plansDir,
+        undefined,
+        undefined,
+        undefined,
+        this.clock,
+        this.changes,
+      );
       this.index.setReviewUnblocks(this.ws.config.review_unblocks);
       this.index.maxAttempts = this.ws.config.max_attempts;
       this.index.staleAfterMs = parseDuration(this.ws.config.stale_after);
+      // LC1: the fresh index seeded its change signatures silently at load
+      // — diff it against the index it replaced so a pull's changes land
+      // in the same delta stream `?since=` reads
+      const changed: string[] = [];
+      const removed: string[] = [];
+      for (const [id, it] of this.index.items) {
+        const old = prev?.items.get(id);
+        if (!old || itemSnapshotSignature(old) !== itemSnapshotSignature(it)) changed.push(id);
+      }
+      for (const id of prev?.items.keys() ?? []) {
+        if (!this.index.items.has(id)) removed.push(id);
+      }
+      this.changes.commit({ changed, removed });
       // TE-0299: drafts arriving through a pull get the same one-time move
       const migrated = this.promoteSourceDrafts().catch((err: Error) =>
         process.stderr.write(`teamengaged: lifecycle migration failed: ${err.message}\n`),
@@ -366,15 +407,38 @@ export class PlansStore {
   enqueue<T>(job: () => Promise<T>): Promise<T> {
     const wrapped = async () => {
       this.inQueue = true;
+      const versionBefore = this.changes.current;
       try {
         return await job();
       } finally {
         this.inQueue = false;
+        this.flushEvents(versionBefore);
       }
     };
     const run = this.tail.then(wrapped, wrapped);
     this.tail = run.catch(() => {});
     return run;
+  }
+
+  /**
+   * LC1: queue an event for the SSE fan-out. Events fire when the write
+   * queue job ends, not where they are appended — the delta they carry
+   * ({version, ids}) only exists once the job's index updates derive.
+   */
+  private queueEvent(ev: Event, meta?: ItemMeta): void {
+    this.pendingEvents.push({ ev, meta });
+  }
+
+  /** Fire the queued events with the delta the job produced (LC1). */
+  private flushEvents(versionBefore: number): void {
+    const pending = this.pendingEvents.splice(0);
+    if (!pending.length) return;
+    const d = this.changes.since(versionBefore);
+    const delta = {
+      version: this.changes.current,
+      ids: d.full ? [] : [...new Set([...d.changed, ...d.removed])],
+    };
+    for (const p of pending) this.onEvent?.(p.ev, p.meta, delta);
   }
 
   private async assertReady(): Promise<void> {
@@ -587,7 +651,7 @@ export class PlansStore {
         // else it lingers untracked and never syncs
         eventFiles.add(join("events", this.machine, eventFileName(full.ts)));
         events.push(full);
-        this.onEvent?.(full, newMeta);
+        this.queueEvent(full, newMeta);
       }
 
       await this.commitPaths(
@@ -1363,7 +1427,7 @@ ${renderRecordLine(MOVE_STREAM, {
           commit: result.commit,
         },
       });
-      this.onEvent?.(ev, meta);
+      this.queueEvent(ev, meta);
 
       await this.commitPaths(
         [it.path, verifyRel, join("events", this.machine, eventFileName(ev.ts))],
@@ -1482,7 +1546,7 @@ ${renderRecordLine(MOVE_STREAM, {
         from: it.meta.status,
         note: [it.meta.title, reason].filter(Boolean).join(" — "),
       });
-      this.onEvent?.(full);
+      this.queueEvent(full);
       await this.commitPaths(
         [join("events", this.machine, eventFileName(full.ts)), ...(ignored.length ? ["workspace.yaml"] : [])],
         `te: ${id} deleted by ${actor.session}`,

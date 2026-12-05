@@ -79,12 +79,14 @@ class PublishingEventLog extends EventLog {
     dir: string,
     machine: string,
     private bus: EventBus,
+    /** LC1: the {ws, version, ids} envelope stamped on each published event */
+    private extra?: (e: Event) => Record<string, unknown>,
   ) {
     super(dir, machine);
   }
   override async append(ev: Omit<Event, "seq" | MachineField> & { ts?: string }): Promise<Event> {
     const full = await super.append(ev);
-    this.bus.publish(full);
+    this.bus.publish(full, this.extra?.(full));
     return full;
   }
 }
@@ -92,7 +94,18 @@ class PublishingEventLog extends EventLog {
 /** A fresh JobStore per call: its EventLog reads the current seq from the file, so ops events never collide with the store's own writer. */
 export function jobStore(wsr: WorkspaceRuntime, ctx: DaemonCtx): JobStore {
   return new JobStore(wsr.ws.root, wsr.ws.plansDir, wsr.store.machine, {
-    events: new PublishingEventLog(join(wsr.ws.plansDir, "events"), wsr.store.machine, ctx.bus),
+    events: new PublishingEventLog(
+      join(wsr.ws.plansDir, "events"),
+      wsr.store.machine,
+      ctx.bus,
+      // LC1: ops events carry the workspace version too — ids names the
+      // event's own item when it has one
+      (e) => ({
+        ws: wsr.ws.name,
+        version: wsr.store.changes.current,
+        ids: e.item ? [e.item] : [],
+      }),
+    ),
     onFileWrite: wsr.store.onFileWrite,
     clock: wsr.store.clock,
   });

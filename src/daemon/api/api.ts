@@ -448,12 +448,174 @@ export async function daemonRestartState(ctx: DaemonCtx): Promise<DaemonRestartS
   return { restartable: true, unit };
 }
 
+/**
+ * The /api/items row shape — shared by the full list and the LC1 delta
+ * (`?since=` and the write replies' `items`). Derived flags, overlap and
+ * feature quality are index-only scans; `has_simple` costs one small file
+ * read per item that lacks both cheaper signals.
+ */
+async function itemRows(ops: WorkspaceOps, items: IndexedItem[]) {
+  const overlap = await ops.overlapMap();
+  // derived feature statuses plus the TE-0254 quality roll-up — index-only
+  // scans for the whole list, no check or runtime command runs
+  const hasFeatures = items.some((i) => i.meta.type === FEATURE_TYPE);
+  const featStatus = hasFeatures ? await ops.featureStatusMap() : new Map<string, string>();
+  const featQuality = new Map(
+    items
+      .filter((i) => i.meta.type === FEATURE_TYPE)
+      .map((i) => [i.meta.id, featureQuality(i, ops.index.items)]),
+  );
+  // GL-0345: the human's short lines ride the list so a row can show
+  // `what` without fetching every brief
+  const fhLineOf = (it: (typeof items)[number], key: "what" | "how") =>
+    it.sections
+      .find((s) => s.heading.toLowerCase() === "for the human")
+      ?.body.match(new RegExp(`^- ${key}:\\s*(.+)$`, "m"))?.[1]
+      ?.trim() || undefined;
+  // TE-0366: a companion .simple.md or a non-empty ## Simple section —
+  // the list carries the flag so a page can count items with no simple text.
+  // Overlay mode keeps the section in the task file, not the record — one
+  // small read per item that lacks both cheaper signals.
+  const overlay = ops.wsr.ws.config.mode === "overlay";
+  const wsRoot = ops.wsr.ws.root;
+  const hasSimple = (it: (typeof items)[number]) => {
+    if (it.meta.simple_source) return true;
+    if (it.sections.some((s) => s.heading.toLowerCase() === "simple" && /\S/.test(s.body))) return true;
+    if (!overlay || !it.meta.source) return false;
+    try {
+      const abs = join(wsRoot, it.meta.source);
+      return existsSync(abs) && Boolean(sectionBody(readFileSync(abs, "utf8"), "Simple")?.trim());
+    } catch {
+      return false;
+    }
+  };
+  return items.map((i) => ({
+    ...i.meta,
+    what: fhLineOf(i, "what"),
+    how: fhLineOf(i, "how"),
+    has_simple: hasSimple(i),
+    claim: i.claim ? { ...i.claim, dead: ops.claimDead(i.claim) } : i.claim,
+    blocked: i.blocked,
+    paused: i.paused,
+    paused_by: i.paused_by,
+    ready: i.ready,
+    turn: i.turn,
+    auto_accept_at: ops.autoAcceptAt(i),
+    auto_accept_rule: ops.autoAcceptRuleLabel(i),
+    verified: ops.verifiedBadge(i).ok,
+    ...(isContainerType(i.meta.type)
+      ? {
+          plan_state: i.plan_state,
+          plan_progress: i.plan_progress,
+          plan_problems: i.plan_problems,
+        }
+      : {}),
+    // TE-0540 / SV4: the weighted share of done leaves — pack-aware,
+    // so containers of any pack carry it (not only kernel container types)
+    ...(i.rollup_progress !== undefined ? { rollup_progress: i.rollup_progress } : {}),
+    ...(isSourceType(i.meta.type)
+      ? {
+          idea_state: i.idea_state,
+          idea_progress: i.idea_progress,
+          idea_refs: i.idea_refs,
+          idea_superseded: i.idea_superseded,
+        }
+      : {}),
+    ...(i.meta.type === FEATURE_TYPE
+      ? {
+          feature_status: featStatus.get(i.meta.id),
+          feature_progress: i.feature_progress,
+          feature_plans: i.feature_plans,
+          feature_quality: featQuality.get(i.meta.id),
+        }
+      : {}),
+    found_here: i.found_here,
+    ...(overlap.has(i.meta.id) ? { overlap: overlap.get(i.meta.id) } : {}),
+  }));
+}
+
+/**
+ * LC1 (TE-0566): the {version, items, removed} fields for the delta a
+ * write produced since `before` — `items` are the same rows /api/items
+ * serves, limited to the ids that changed. A `full` flag appears only if
+ * the change log's window could not cover the write.
+ */
+async function deltaExtra(ops: WorkspaceOps, before: number): Promise<Record<string, unknown>> {
+  const d = ops.store.changes.since(before);
+  const changed = d.full
+    ? []
+    : d.changed
+        .map((id) => ops.index.get(id))
+        .filter((it): it is IndexedItem => it !== undefined);
+  return {
+    version: ops.store.changes.current,
+    items: await itemRows(ops, changed),
+    removed: d.full ? [] : d.removed,
+    ...(d.full ? { full: true } : {}),
+  };
+}
+
+/**
+ * Merge the delta fields into a route's usual reply object. The route's
+ * own fields always win — a reply that already carries `items` (the
+ * domain routes' affected ids), `removed` (lesson delete's line text) or
+ * `version` (an item file version) keeps its meaning; the delta then
+ * lands under the ?since= names (`changed`, `removed_ids`, `ws_version`).
+ */
+function mergeDelta(result: unknown, extra: Record<string, unknown>): unknown {
+  if (result === null || typeof result !== "object" || Array.isArray(result)) {
+    return { result, ...extra };
+  }
+  const out = { ...(result as Record<string, unknown>) };
+  const fallback: Record<string, string> = {
+    items: "changed",
+    removed: "removed_ids",
+    version: "ws_version",
+    full: "full_delta",
+  };
+  for (const [key, value] of Object.entries(extra)) {
+    if (!(key in out)) {
+      out[key] = value;
+    } else {
+      const alt = fallback[key] ?? `${key}_delta`;
+      if (!(alt in out)) out[alt] = value;
+    }
+  }
+  return out;
+}
+
+/** Run a human write, then answer its usual reply plus the LC1 delta. */
+async function deltaReply(
+  ops: WorkspaceOps,
+  fn: () => Promise<unknown>,
+): Promise<unknown> {
+  const before = ops.store.changes.current;
+  const result = await fn();
+  return mergeDelta(result, await deltaExtra(ops, before));
+}
+
 export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
   // ---- reads --------------------------------------------------------------
   app.get("/api/items", async (req, reply) => {
     try {
       const q = req.query as Record<string, string>;
       const ops = opsFor(ctx, q.ws);
+      // LC1: ?since=<version> answers the delta a client holding that
+      // version still needs — {version, changed, removed}, or {full:true}
+      // when the window no longer reaches back (reload once). Filters do
+      // not apply to a delta: the client already holds the filtered set.
+      if (q.since !== undefined) {
+        const since = Number(q.since);
+        if (!Number.isInteger(since) || since < 0) {
+          throw new ValidationError(`since must be a non-negative integer version — got '${q.since}'`);
+        }
+        const d = ops.store.changes.since(since);
+        if (d.full) return { full: true, version: d.version };
+        const changed = d.changed
+          .map((id) => ops.index.get(id))
+          .filter((it): it is IndexedItem => it !== undefined);
+        return { version: d.version, changed: await itemRows(ops, changed), removed: d.removed };
+      }
       const items = ops.query({
         status: q.status as never,
         type: q.type,
@@ -471,83 +633,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         set: q.set || undefined,
         unfiled: q.unfiled === undefined ? undefined : q.unfiled === "true",
       });
-      const overlap = await ops.overlapMap();
-      // derived feature statuses plus the TE-0254 quality roll-up — index-only
-      // scans for the whole list, no check or runtime command runs
-      const hasFeatures = items.some((i) => i.meta.type === FEATURE_TYPE);
-      const featStatus = hasFeatures ? await ops.featureStatusMap() : new Map<string, string>();
-      const featQuality = new Map(
-        items
-          .filter((i) => i.meta.type === FEATURE_TYPE)
-          .map((i) => [i.meta.id, featureQuality(i, ops.index.items)]),
-      );
-      // GL-0345: the human's short lines ride the list so a row can show
-      // `what` without fetching every brief
-      const fhLineOf = (it: (typeof items)[number], key: "what" | "how") =>
-        it.sections
-          .find((s) => s.heading.toLowerCase() === "for the human")
-          ?.body.match(new RegExp(`^- ${key}:\\s*(.+)$`, "m"))?.[1]
-          ?.trim() || undefined;
-      // TE-0366: a companion .simple.md or a non-empty ## Simple section —
-      // the list carries the flag so a page can count items with no simple text.
-      // Overlay mode keeps the section in the task file, not the record — one
-      // small read per item that lacks both cheaper signals.
-      const overlay = ops.wsr.ws.config.mode === "overlay";
-      const wsRoot = ops.wsr.ws.root;
-      const hasSimple = (it: (typeof items)[number]) => {
-        if (it.meta.simple_source) return true;
-        if (it.sections.some((s) => s.heading.toLowerCase() === "simple" && /\S/.test(s.body))) return true;
-        if (!overlay || !it.meta.source) return false;
-        try {
-          const abs = join(wsRoot, it.meta.source);
-          return existsSync(abs) && Boolean(sectionBody(readFileSync(abs, "utf8"), "Simple")?.trim());
-        } catch {
-          return false;
-        }
-      };
-      return items.map((i) => ({
-        ...i.meta,
-        what: fhLineOf(i, "what"),
-        how: fhLineOf(i, "how"),
-        has_simple: hasSimple(i),
-        claim: i.claim ? { ...i.claim, dead: ops.claimDead(i.claim) } : i.claim,
-        blocked: i.blocked,
-        paused: i.paused,
-        paused_by: i.paused_by,
-        ready: i.ready,
-        turn: i.turn,
-        auto_accept_at: ops.autoAcceptAt(i),
-        auto_accept_rule: ops.autoAcceptRuleLabel(i),
-        verified: ops.verifiedBadge(i).ok,
-        ...(isContainerType(i.meta.type)
-          ? {
-              plan_state: i.plan_state,
-              plan_progress: i.plan_progress,
-              plan_problems: i.plan_problems,
-            }
-          : {}),
-        // TE-0540 / SV4: the weighted share of done leaves — pack-aware,
-        // so containers of any pack carry it (not only kernel container types)
-        ...(i.rollup_progress !== undefined ? { rollup_progress: i.rollup_progress } : {}),
-        ...(isSourceType(i.meta.type)
-          ? {
-              idea_state: i.idea_state,
-              idea_progress: i.idea_progress,
-              idea_refs: i.idea_refs,
-              idea_superseded: i.idea_superseded,
-            }
-          : {}),
-        ...(i.meta.type === FEATURE_TYPE
-          ? {
-              feature_status: featStatus.get(i.meta.id),
-              feature_progress: i.feature_progress,
-              feature_plans: i.feature_plans,
-              feature_quality: featQuality.get(i.meta.id),
-            }
-          : {}),
-        found_here: i.found_here,
-        ...(overlap.has(i.meta.id) ? { overlap: overlap.get(i.meta.id) } : {}),
-      }));
+      return await itemRows(ops, items);
     } catch (e) {
       return sendErr(reply, e);
     }
@@ -567,7 +653,8 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
   app.post("/api/folders/mkdir", async (req, reply) => {
     try {
       const b = FolderMkdirPost.parse(req.body ?? {});
-      return await opsFor(ctx, wsOf(req.query)).createFolder(b, "human");
+      const ops = opsFor(ctx, wsOf(req.query));
+      return await deltaReply(ops, () => ops.createFolder(b, "human"));
     } catch (e) {
       return sendErr(reply, e);
     }
@@ -576,7 +663,8 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
   app.post("/api/folders/rename", async (req, reply) => {
     try {
       const b = FolderRenamePost.parse(req.body ?? {});
-      return await opsFor(ctx, wsOf(req.query)).renameFolder(b.id, b.name, "human");
+      const ops = opsFor(ctx, wsOf(req.query));
+      return await deltaReply(ops, () => ops.renameFolder(b.id, b.name, "human"));
     } catch (e) {
       return sendErr(reply, e);
     }
@@ -585,7 +673,8 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
   app.post("/api/folders/mv", async (req, reply) => {
     try {
       const b = FolderMovePost.parse(req.body ?? {});
-      return await opsFor(ctx, wsOf(req.query)).folderMove(b.ids, b.to, "human");
+      const ops = opsFor(ctx, wsOf(req.query));
+      return await deltaReply(ops, () => ops.folderMove(b.ids, b.to, "human"));
     } catch (e) {
       return sendErr(reply, e);
     }
@@ -594,7 +683,8 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
   app.post("/api/folders/rm", async (req, reply) => {
     try {
       const b = FolderRmPost.parse(req.body ?? {});
-      return await opsFor(ctx, wsOf(req.query)).deleteFolder(b.id, "human");
+      const ops = opsFor(ctx, wsOf(req.query));
+      return await deltaReply(ops, () => ops.deleteFolder(b.id, "human"));
     } catch (e) {
       return sendErr(reply, e);
     }
@@ -791,6 +881,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
     try {
       const { id } = IdParam.parse(req.params);
       const ops = opsFor(ctx, wsOf(req.query));
+      const before = ops.store.changes.current;
       const body = VerifyPost.parse(req.body ?? {});
       const session = body.session ? ctx.sessions.get(body.session) : undefined;
       const stored = await ops.verifyResult(id, body, session ?? "human");
@@ -824,7 +915,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
           });
         }
       }
-      return stored;
+      return mergeDelta(stored, await deltaExtra(ops, before));
     } catch (e) {
       return sendErr(reply, e);
     }
@@ -837,6 +928,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       const { id } = IdParam.parse(req.params);
       const wsr = wsrFor(ctx, wsOf(req.query));
       const ops = new WorkspaceOps(wsr, ctx.sessions, wsr.links, ctx.home);
+      const before = ops.store.changes.current;
       const body = TellPost.parse(req.body ?? {});
       const r = await ops.tell(id.toUpperCase(), "human", body.text, { priority: body.priority });
       // TE-0289: an urgent message goes out now — the dispatcher stops and
@@ -844,7 +936,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       if (r.priority === "urgent") {
         void ctx.dispatchers?.get(wsr.ws.name)?.mailSweep();
       }
-      return r;
+      return mergeDelta(r, await deltaExtra(ops, before));
     } catch (e) {
       return sendErr(reply, e);
     }
@@ -946,7 +1038,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
     try {
       const b = (req.body ?? {}) as { apply?: boolean };
       const ops = opsFor(ctx, wsOf(req.query));
-      return await ops.artifactsImport(b.apply === true, "human");
+      return await deltaReply(ops, () => ops.artifactsImport(b.apply === true, "human"));
     } catch (e) {
       return sendErr(reply, e);
     }
@@ -1301,6 +1393,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         stop?: unknown;
       };
       const d = dispatcherFor(wsOf(req.query));
+      const before = opsFor(ctx, wsOf(req.query)).store.changes.current;
       const rawMax = body.max_issues !== undefined ? body.max_issues : body.max_sessions;
       let maxIssues: number | undefined;
       if (rawMax !== undefined) {
@@ -1400,7 +1493,8 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       if (d.isEnabled()) {
         d.tick();
       }
-      return d.status();
+      const ops = opsFor(ctx, wsOf(req.query));
+      return mergeDelta(d.status(), await deltaExtra(ops, before));
     } catch (e) {
       return sendErr(reply, e);
     }
@@ -1417,11 +1511,15 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
           throw new ForbiddenError("dispatch levers are human-only");
         }
         const { id } = IdParam.parse(req.params);
-        const d = dispatcherFor(wsOf(req.query));
-        if (lever === "push") await d.pushItem(id.toUpperCase());
-        else await d.unpushItem(id.toUpperCase());
-        if (d.isEnabled()) d.tick();
-        return d.status();
+        const ws = wsOf(req.query);
+        const d = dispatcherFor(ws);
+        const ops = opsFor(ctx, ws);
+        return await deltaReply(ops, async () => {
+          if (lever === "push") await d.pushItem(id.toUpperCase());
+          else await d.unpushItem(id.toUpperCase());
+          if (d.isEnabled()) d.tick();
+          return d.status();
+        });
       } catch (e) {
         return sendErr(reply, e);
       }
@@ -1459,7 +1557,8 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         throw new ForbiddenError("discover is human-only");
       }
       const d = dispatcherFor(wsOf(req.query));
-      return await d.discoverOrphans();
+      const ops = opsFor(ctx, wsOf(req.query));
+      return await deltaReply(ops, () => d.discoverOrphans());
     } catch (e) {
       return sendErr(reply, e);
     }
@@ -1586,7 +1685,9 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       const ops = opsFor(ctx, wsOf(req.query));
       const { pullPlans } = await import("../sync/sync.js");
       const b = (req.body ?? {}) as { remote?: string; stash?: boolean };
-      return await pullPlans(ops.wsr, b.remote || undefined, { stash: b.stash === true });
+      return await deltaReply(ops, () =>
+        pullPlans(ops.wsr, b.remote || undefined, { stash: b.stash === true }),
+      );
     } catch (e) {
       return sendErr(reply, e);
     }
@@ -1596,7 +1697,9 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       const ops = opsFor(ctx, wsOf(req.query));
       const { syncNow } = await import("../sync/sync.js");
       const b = (req.body ?? {}) as { remote?: string; message?: string };
-      return await syncNow(ops.wsr, String(b.message ?? ""), b.remote || undefined);
+      return await deltaReply(ops, () =>
+        syncNow(ops.wsr, String(b.message ?? ""), b.remote || undefined),
+      );
     } catch (e) {
       return sendErr(reply, e);
     }
@@ -1640,14 +1743,18 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
                   { home: ctx.home, dryRun: true },
                 ),
               };
-        return {
-          released: [],
-          saved: [],
-          problems: [],
-          plans,
-          code: await syncCode(ops.wsr, { home: ctx.home, dryRun: true }),
-        };
+        return mergeDelta(
+          {
+            released: [],
+            saved: [],
+            problems: [],
+            plans,
+            code: await syncCode(ops.wsr, { home: ctx.home, dryRun: true }),
+          },
+          await deltaExtra(ops, ops.store.changes.current),
+        );
       }
+      const before = ops.store.changes.current;
       const released: string[] = [];
       const saved: string[] = [];
       const problems: string[] = [];
@@ -1680,7 +1787,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         plans = { error: (e as Error).message };
       }
       const code = await syncCode(ops.wsr, { home: ctx.home });
-      return { released, saved, problems, plans, code };
+      return mergeDelta({ released, saved, problems, plans, code }, await deltaExtra(ops, before));
     } catch (e) {
       return sendErr(reply, e);
     }
@@ -1689,9 +1796,8 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
     try {
       const ops = opsFor(ctx, wsOf(req.query));
       const { commitPlans } = await import("../sync/sync.js");
-      return await commitPlans(
-        ops.wsr,
-        String(((req.body ?? {}) as { message?: string }).message ?? ""),
+      return await deltaReply(ops, () =>
+        commitPlans(ops.wsr, String(((req.body ?? {}) as { message?: string }).message ?? "")),
       );
     } catch (e) {
       return sendErr(reply, e);
@@ -1702,7 +1808,9 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       const ops = opsFor(ctx, wsOf(req.query));
       const { commitAndPushPlans } = await import("../sync/sync.js");
       const b = (req.body ?? {}) as { message?: string; remote?: string };
-      return await commitAndPushPlans(ops.wsr, String(b.message ?? ""), b.remote || undefined);
+      return await deltaReply(ops, () =>
+        commitAndPushPlans(ops.wsr, String(b.message ?? ""), b.remote || undefined),
+      );
     } catch (e) {
       return sendErr(reply, e);
     }
@@ -1820,7 +1928,8 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
           folder: d.folder === undefined ? undefined : String(d.folder),
         };
       });
-      return await opsFor(ctx, wsOf(req.query)).propose(items, "human");
+      const ops = opsFor(ctx, wsOf(req.query));
+      return await deltaReply(ops, () => ops.propose(items, "human"));
     } catch (e) {
       return sendErr(reply, e);
     }
@@ -1835,7 +1944,8 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       const { verdict } = z
         .object({ verdict: z.enum(["approved", "rejected"]) })
         .parse(req.body ?? {});
-      return await opsFor(ctx, wsOf(req.query)).settlePromotion(id.toUpperCase(), n, verdict);
+      const ops = opsFor(ctx, wsOf(req.query));
+      return await deltaReply(ops, () => ops.settlePromotion(id.toUpperCase(), n, verdict));
     } catch (e) {
       return sendErr(reply, e);
     }
@@ -1865,21 +1975,24 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
               Object.entries(b.sections as Record<string, unknown>).map(([k, v]) => [k, String(v)]),
             )
           : undefined;
-      return await opsFor(ctx, wsOf(req.query)).capture("human", {
-        title: b.title === undefined ? "" : String(b.title),
-        project: b.project === undefined ? undefined : String(b.project),
-        summary: b.summary === undefined ? undefined : String(b.summary),
-        sections,
-        participants: list("participants"),
-        relates: list(RELATES_FIELD),
-        transcript_text: b.transcript_text === undefined ? undefined : String(b.transcript_text),
-        transcript_path: b.transcript_path === undefined ? undefined : String(b.transcript_path),
-        domains: list("domains"),
-        folder: b.folder === undefined ? undefined : String(b.folder),
-        redact: b.redact === true,
-        sensitive: b.sensitive === true,
-        keep_raw: b.keep_raw === true,
-      });
+      const ops = opsFor(ctx, wsOf(req.query));
+      return await deltaReply(ops, () =>
+        ops.capture("human", {
+          title: b.title === undefined ? "" : String(b.title),
+          project: b.project === undefined ? undefined : String(b.project),
+          summary: b.summary === undefined ? undefined : String(b.summary),
+          sections,
+          participants: list("participants"),
+          relates: list(RELATES_FIELD),
+          transcript_text: b.transcript_text === undefined ? undefined : String(b.transcript_text),
+          transcript_path: b.transcript_path === undefined ? undefined : String(b.transcript_path),
+          domains: list("domains"),
+          folder: b.folder === undefined ? undefined : String(b.folder),
+          redact: b.redact === true,
+          sensitive: b.sensitive === true,
+          keep_raw: b.keep_raw === true,
+        }),
+      );
     } catch (e) {
       return sendErr(reply, e);
     }
@@ -1974,6 +2087,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
           count: plan.items.length,
         };
       }
+      const before = ops.store.changes.current;
       const r = await ops.store.importItems(
         plan.items.map((i) => ({
           id: i.suggestedId,
@@ -1991,7 +2105,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         })),
         { kind: "human", session: "human", machine: ops.wsr.store.machine },
       );
-      return { apply: true, ...r, ambiguities: plan.ambiguities };
+      return mergeDelta({ apply: true, ...r, ambiguities: plan.ambiguities }, await deltaExtra(ops, before));
     } catch (e) {
       return sendErr(reply, e);
     }
@@ -2056,17 +2170,22 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         throw new TeError("USAGE", "batch lesson_merge needs at least one {id, option} pair");
       }
       const ops = opsFor(ctx, wsOf(req.query));
-      if (b.op === "lesson_accept" || b.op === "lesson_merge" || b.op === "lesson_drop") {
-        return await ops.batchLesson(b.op, {
-          ids: Array.isArray(b.ids) ? b.ids.map(String) : [],
-          pairs,
-        });
+      const op = b.op;
+      if (op === "lesson_accept" || op === "lesson_merge" || op === "lesson_drop") {
+        return await deltaReply(ops, () =>
+          ops.batchLesson(op, {
+            ids: Array.isArray(b.ids) ? b.ids.map(String) : [],
+            pairs,
+          }),
+        );
       }
-      return await ops.batch(b.op, {
-        ids: Array.isArray(b.ids) ? b.ids.map(String) : [],
-        plan: typeof b.plan === "string" ? b.plan : undefined,
-        pairs,
-      });
+      return await deltaReply(ops, () =>
+        ops.batch(op, {
+          ids: Array.isArray(b.ids) ? b.ids.map(String) : [],
+          plan: typeof b.plan === "string" ? b.plan : undefined,
+          pairs,
+        }),
+      );
     } catch (e) {
       return sendErr(reply, e);
     }
@@ -2089,7 +2208,8 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         throw new ForbiddenError("processing decisions is human-only");
       }
       const { id } = req.params as { id: string };
-      return await opsFor(ctx, wsOf(req.query)).processDecision(id.toUpperCase());
+      const ops = opsFor(ctx, wsOf(req.query));
+      return await deltaReply(ops, () => ops.processDecision(id.toUpperCase()));
     } catch (e) {
       return sendErr(reply, e);
     }
@@ -2118,9 +2238,9 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         project: String(a.project ?? ""),
         risk: String(a.risk ?? ""),
       };
-      return await opsFor(ctx, wsOf(req.query)).trustDecision(
-        kind as "on" | "snooze" | "keep" | "off",
-        advice,
+      const ops = opsFor(ctx, wsOf(req.query));
+      return await deltaReply(ops, () =>
+        ops.trustDecision(kind as "on" | "snooze" | "keep" | "off", advice),
       );
     } catch (e) {
       return sendErr(reply, e);
@@ -2135,7 +2255,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       try {
         const { id } = IdParam.parse(req.params);
         const ops = opsFor(ctx, wsOf(req.query));
-        return await fn(ops, id.toUpperCase(), (req.body ?? {}) as Record<string, unknown>);
+        return await deltaReply(ops, () => fn(ops, id.toUpperCase(), (req.body ?? {}) as Record<string, unknown>));
       } catch (e) {
         return sendErr(reply, e);
       }
@@ -2354,7 +2474,9 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       url: path,
       handler: async (req, reply) => {
         try {
-          return await fn(opsFor(ctx, wsOf(req.query)), req);
+          const ops = opsFor(ctx, wsOf(req.query));
+          const run = () => fn(ops, req);
+          return method === "POST" ? await deltaReply(ops, run) : await run();
         } catch (e) {
           return sendErr(reply, e);
         }
@@ -2396,7 +2518,10 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       if (!b.domain || !Number.isInteger(b.line) || (b.line as number) < 1) {
         throw new TeError("USAGE", "lesson delete needs {domain, line} (1-based)");
       }
-      return await opsFor(ctx, wsOf(req.query)).deleteLesson(b.domain, b.line as number);
+      const domain = b.domain;
+      const line = b.line as number;
+      const ops = opsFor(ctx, wsOf(req.query));
+      return await deltaReply(ops, () => ops.deleteLesson(domain, line));
     } catch (e) {
       return sendErr(reply, e);
     }
@@ -2415,7 +2540,8 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       if (!Number.isInteger(n) || n < 1 || !verdict) {
         throw new TeError("USAGE", "lesson settle needs a pending n and {verdict: approved|rejected, drop?}");
       }
-      return await opsFor(ctx, wsOf(req.query)).settleLesson(n, verdict, b.drop);
+      const ops = opsFor(ctx, wsOf(req.query));
+      return await deltaReply(ops, () => ops.settleLesson(n, verdict, b.drop));
     } catch (e) {
       return sendErr(reply, e);
     }
@@ -2435,7 +2561,9 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       if (!b.domain?.trim() || !Number.isInteger(line) || line < 1 || !verdict) {
         throw new TeError("USAGE", "lesson promote needs {domain, line, verdict: approved|rejected}");
       }
-      return await opsFor(ctx, wsOf(req.query)).promoteLesson(b.domain, line, verdict);
+      const domain = b.domain;
+      const ops = opsFor(ctx, wsOf(req.query));
+      return await deltaReply(ops, () => ops.promoteLesson(domain, line, verdict));
     } catch (e) {
       return sendErr(reply, e);
     }
@@ -2455,12 +2583,18 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       if (!b.id || !b.line || !b.correct) {
         throw new TeError("USAGE", "supersede needs {id, line, correct[, stream, reason]}");
       }
-      return await opsFor(ctx, wsOf(req.query)).supersede(b.id, "human", {
-        stream: b.stream,
-        line: b.line,
-        correct: b.correct,
-        reason: b.reason,
-      });
+      const id = b.id;
+      const line = b.line;
+      const correct = b.correct;
+      const ops = opsFor(ctx, wsOf(req.query));
+      return await deltaReply(ops, () =>
+        ops.supersede(id, "human", {
+          stream: b.stream,
+          line,
+          correct,
+          reason: b.reason,
+        }),
+      );
     } catch (e) {
       return sendErr(reply, e);
     }
@@ -2483,7 +2617,10 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
     try {
       const b = req.body as { old?: string; new?: string };
       if (!b.old || !b.new) throw new TeError("USAGE", "renumber needs {old,new}");
-      return await opsFor(ctx, wsOf(req.query)).renumber(b.old, b.new);
+      const oldId = b.old;
+      const newId = b.new;
+      const ops = opsFor(ctx, wsOf(req.query));
+      return await deltaReply(ops, () => ops.renumber(oldId, newId));
     } catch (e) {
       return sendErr(reply, e);
     }

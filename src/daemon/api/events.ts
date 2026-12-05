@@ -15,7 +15,9 @@ export function eventId(e: Event): string {
 
 export class EventBus {
   private clients = new Set<FastifyReply>();
-  private buffer: Event[] = [];
+  /** LC1: the published event plus the envelope extras (ws/version/ids)
+   *  the caller stamped on it — replayed entries keep the same extras */
+  private buffer: { e: Event; extra?: Record<string, unknown> }[] = [];
 
   constructor(private bufferSize = 2000) {
     // heartbeat: a silent stream looks idle to NATs and proxies, and a
@@ -34,10 +36,11 @@ export class EventBus {
     beat.unref();
   }
 
-  publish(e: Event): void {
-    this.buffer.push(e);
+  publish(e: Event, extra?: Record<string, unknown>): void {
+    const entry = { e, extra };
+    this.buffer.push(entry);
     if (this.buffer.length > this.bufferSize) this.buffer.splice(0, this.buffer.length - this.bufferSize);
-    for (const reply of this.clients) this.send(reply, e);
+    for (const reply of this.clients) this.send(reply, entry);
   }
 
   /** Other findings/notifications the inbox should react to. */
@@ -47,8 +50,10 @@ export class EventBus {
     }
   }
 
-  private send(reply: FastifyReply, e: Event): void {
-    reply.raw.write(`id: ${eventId(e)}\ndata: ${JSON.stringify(e)}\n\n`);
+  private send(reply: FastifyReply, entry: { e: Event; extra?: Record<string, unknown> }): void {
+    reply.raw.write(
+      `id: ${eventId(entry.e)}\ndata: ${JSON.stringify({ ...entry.e, ...entry.extra })}\n\n`,
+    );
   }
 
   /** Attach an SSE client; replays events after Last-Event-ID when given,
@@ -61,12 +66,12 @@ export class EventBus {
     });
     reply.raw.write("retry: 3000\n\n");
     if (lastEventId) {
-      const i = this.buffer.findIndex((e) => eventId(e) === lastEventId);
-      for (const e of this.buffer.slice(i === -1 ? this.buffer.length : i + 1)) {
-        this.send(reply, e);
+      const i = this.buffer.findIndex((entry) => eventId(entry.e) === lastEventId);
+      for (const entry of this.buffer.slice(i === -1 ? this.buffer.length : i + 1)) {
+        this.send(reply, entry);
       }
     } else if (replay > 0) {
-      for (const e of this.buffer.slice(-replay)) this.send(reply, e);
+      for (const entry of this.buffer.slice(-replay)) this.send(reply, entry);
     }
     this.clients.add(reply);
     reply.raw.on("close", () => this.clients.delete(reply));

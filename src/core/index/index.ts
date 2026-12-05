@@ -52,6 +52,7 @@ import { SYSTEM_CLOCK, type Clock } from "../clock/clock.js";
 import { attentionFlags as deriveAttentionFlags, dateFlags, type DateAttention } from "../clock/dates.js";
 import { latestFolderMove, type FolderMove } from "../files/records.js";
 import { FolderNode } from "./folders.js";
+import { itemChangeSignature, type ChangeLog } from "./changes.js";
 
 /**
  * The pack's declared edges and lifecycle states, resolved once at module
@@ -720,6 +721,23 @@ export class Index {
    */
   revision = 0;
 
+  /**
+   * LC1 (TE-0566): the workspace change log — every derive() that changed
+   * an item commits one delta so `GET /api/items?since=` and the write
+   * replies can answer with just what moved. Absent in standalone indexes
+   * (CLI scans, linked workspaces): no tracking, no signature cost.
+   */
+  readonly changes?: ChangeLog;
+  /** item ids whose own record changed since the last committed delta */
+  private dirtyChanged = new Set<string>();
+  /** item ids removed since the last committed delta */
+  private dirtyRemoved = new Set<string>();
+  /** per-item derived signature at the last derive — ripple detection */
+  private lastSigs = new Map<string, string>();
+  /** false until the first derive seeds the signature baseline (a load is
+   *  not a change) */
+  private sigsSeeded = false;
+
   /** see workspace.yaml review_unblocks; set by the store from the config */
   reviewUnblocks = true;
   /** see workspace.yaml max_attempts / stale_after — set by the store from
@@ -738,7 +756,10 @@ export class Index {
     private packs?: Map<string, Pack>,
     /** TE-0398 / G1: the Clock date-driven flags derive from */
     private clock: Clock = SYSTEM_CLOCK,
-  ) {}
+    changes?: ChangeLog,
+  ) {
+    this.changes = changes;
+  }
 
   /** The pack names this index resolves nodes against — registry order. */
   get packNames(): string[] {
@@ -754,6 +775,9 @@ export class Index {
     packs?: Map<string, Pack>,
     /** TE-0398 / G1: the Clock date-driven flags derive from */
     clock: Clock = SYSTEM_CLOCK,
+    /** LC1: the workspace change log deltas commit into — the daemon's
+     *  store shares one across reindexes; absent for standalone scans */
+    changes?: ChangeLog,
   ): Promise<Index> {
     // TE-0324 / K-d: no explicit binding → the workspace's own pack list
     // (workspace.yaml `packs:`) builds and validates the registry once;
@@ -767,7 +791,7 @@ export class Index {
         packs = reg.packs;
       }
     }
-    const idx = new Index(plansDir, depStatus, pack, packs, clock);
+    const idx = new Index(plansDir, depStatus, pack, packs, clock, changes);
     const itemsDir = join(plansDir, "items");
     if (existsSync(itemsDir)) {
       const files: string[] = [];
@@ -970,6 +994,7 @@ export class Index {
           stored_fields: storedFields,
           invalid: flag,
         });
+        this.dirtyChanged.add(id);
         if (flag) this.invalidFiles.set(file, flag);
       }
     }
@@ -1022,6 +1047,7 @@ export class Index {
         stored_fields: storedFields,
         invalid: flag,
       });
+      this.dirtyChanged.add(id);
       if (flag) this.invalidFiles.set(file, flag);
     } catch (e) {
       this.invalidFiles.set(file, (e as Error).message);
@@ -1164,6 +1190,7 @@ export class Index {
       date_flags: [],
       invalid: flag,
     });
+    this.dirtyChanged.add(id);
     if (flag) this.invalidFiles.set(abs, flag);
     if (!deferDerive) this.derive();
   }
@@ -1172,6 +1199,8 @@ export class Index {
   setClaim(claim: Claim | null, item?: string): void {
     if (claim) this.claims.set(claim.item, claim);
     else if (item) this.claims.delete(item);
+    const cid = claim?.item ?? item;
+    if (cid) this.dirtyChanged.add(cid);
     this.derive();
   }
 
@@ -1181,6 +1210,7 @@ export class Index {
     for (const [id, it] of this.items) {
       if (it.path === rel) {
         this.items.delete(id);
+        this.dirtyRemoved.add(id);
         break;
       }
     }
@@ -1727,6 +1757,37 @@ export class Index {
         }
       }
     }
+    this.commitChanges();
+  }
+
+  /**
+   * LC1 (TE-0566): commit this derive's delta to the workspace ChangeLog —
+   * the ids the mutators marked plus every item whose derived signature
+   * moved (a dep closing flips a dependent's `ready` without its file
+   * changing, and the delta must still name it). The first derive only
+   * seeds the signatures: the load baseline is not a change.
+   */
+  private commitChanges(): void {
+    const log = this.changes;
+    if (!log) return;
+    const seeded = this.sigsSeeded;
+    const cur = new Map<string, string>();
+    for (const [id, it] of this.items) cur.set(id, itemChangeSignature(it));
+    const changed = new Set(this.dirtyChanged);
+    const removed = new Set(this.dirtyRemoved);
+    if (seeded) {
+      for (const [id, sig] of cur) {
+        if (this.lastSigs.get(id) !== sig) changed.add(id);
+      }
+      for (const id of this.lastSigs.keys()) {
+        if (!cur.has(id)) removed.add(id);
+      }
+    }
+    this.lastSigs = cur;
+    this.sigsSeeded = true;
+    this.dirtyChanged.clear();
+    this.dirtyRemoved.clear();
+    if (seeded) log.commit({ changed: [...changed], removed: [...removed] });
   }
 
   /** Change the review_unblocks rule and re-derive blocked/ready. */

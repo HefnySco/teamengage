@@ -219,8 +219,14 @@ async function main(): Promise<number | undefined> {
       // TE-0324 / K-d: the workspace's pack registry is loaded and validated
       // inside Index.load — surface what the workspace actually runs on
       process.stdout.write(`teamengaged: workspace '${name}' packs: ${store.idx.packNames.join(", ")}\n`);
-      store.onEvent = (ev, meta) => {
-        ctx.bus.publish(ev);
+      store.onEvent = (ev, meta, delta) => {
+        // LC1: every event carries the workspace version and the item ids
+        // the write changed — the web store delta-fetches on these
+        ctx.bus.publish(ev, {
+          ws: name,
+          version: delta?.version ?? store.changes.current,
+          ids: delta?.ids ?? (ev.item ? [ev.item] : []),
+        });
         // GL-0327: decision events alert the human through notify: rules
         const kind = notifyKind(ev, meta, ws.config.max_attempts);
         if (kind)
