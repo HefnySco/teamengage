@@ -1,0 +1,3 @@
+view discussions (list) pack=teamengage
+- VW-0010 ready (ready) — VW-0010 title project=delta domains=ops
+- VW-0011 done (done) — VW-0011 title project=epsilon domains=ops, docs

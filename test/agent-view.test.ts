@@ -271,7 +271,7 @@ describe("GET /api/view/<id> (TE-0542 / SV6)", () => {
   });
 });
 
-describe("GET /api/view-screen/<id> (TE-0578 / PS4)", () => {
+describe("GET /api/view-screen/<id> and /agent/view compatibility (TE-0578 / PS4)", () => {
   it("serves the view's screen module read-only behind the UI token", async () => {
     const res = await api("/api/view-screen/hello-screen");
     expect(res.status).toBe(200);

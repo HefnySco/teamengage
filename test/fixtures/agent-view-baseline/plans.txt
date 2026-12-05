@@ -1,0 +1,6 @@
+view plans (tree) pack=teamengage
+- VW-0001 in_progress (in_progress) — VW-0001 title progress 2/4 project=alpha domains=kernel tier=— depends_on=
+  - VW-0002 done (done) — VW-0002 title project=alpha domains=web tier=light depends_on=VW-0003 title [VW-0003]
+  - VW-0003 ready (ready) — VW-0003 title project=beta domains=web, packs tier=heavy depends_on=
+  - VW-0004 in_progress (in_progress) — VW-0004 title project=beta domains=kernel tier=— depends_on=
+  - VW-0005 done (done) — VW-0005 title project=alpha domains=web tier=— depends_on=
