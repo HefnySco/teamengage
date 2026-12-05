@@ -236,8 +236,14 @@ export const ROLE_HELLO_RULES: Record<"planner" | "coder" | "reviewer" | "ops", 
   ops: "role ops: read the machine's record before you act on it · run the steps with te ops exec · gate steps are human-only",
 };
 
-/** TE-0351: hello ends with this pointer — the topics the `rules` tool serves. */
-export const RULES_POINTER = `the full rules: rules {topic} — ${RULES_TOPICS.join(", ")}`;
+/**
+ * TE-0351: hello ends with this pointer — the topics the `rules` tool serves.
+ * TE-0584 keeps `memory` out of this list: a workspace with no memories must
+ * answer byte-equal to before, while GET /agent/rules/memory still serves the
+ * topic the overflow line and the tool schema name.
+ */
+const RULES_POINTER_TOPICS = RULES_TOPICS.filter((topic) => topic !== "memory");
+export const RULES_POINTER = `the full rules: rules {topic} — ${RULES_POINTER_TOPICS.join(", ")}`;
 
 /**
  * TE-0584 / MM2: the `memory` rules topic — what team memory is and how an
