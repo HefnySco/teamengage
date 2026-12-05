@@ -1,7 +1,7 @@
 import YAML from "yaml";
 import { execFileSync } from "node:child_process";
 import { readFile, readdir, unlink, mkdir } from "node:fs/promises";
-import { readFileSync, statSync, existsSync, readdirSync, mkdirSync, writeFileSync } from "node:fs";
+import { readFileSync, statSync, existsSync, readdirSync, mkdirSync, writeFileSync, realpathSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { homedir } from "node:os";
 import { join, resolve, sep, isAbsolute, relative, dirname, basename } from "node:path";
@@ -2127,7 +2127,24 @@ export class WorkspaceOps {
       : { repo: undefined, path: see };
     const base = repo ? this.repoDir(repo) : this.wsr.ws.plansDir;
     if (!base) return { rule };
-    const text = await readFile(join(base, path), "utf8").catch(() => undefined);
+    // TE-0611: confine the see: file to the selected root — a lexical
+    // resolve refuses `..` escapes and absolute paths, and a realpath
+    // compare refuses a symlink inside the root that points outside it.
+    // A refused path is withheld like a missing file.
+    const root = resolve(base);
+    const file = resolve(root, path);
+    let confined = file !== root && file.startsWith(root + sep);
+    if (confined) {
+      try {
+        const realRoot = realpathSync(root);
+        const realFile = realpathSync(file);
+        confined = realFile !== realRoot && realFile.startsWith(realRoot + sep);
+      } catch {
+        confined = false;
+      }
+    }
+    if (!confined) return { rule };
+    const text = await readFile(file, "utf8").catch(() => undefined);
     if (text === undefined) return { rule };
     const all = text.replace(/\r\n/g, "\n").split("\n");
     while (all.length && !all[all.length - 1].trim()) all.pop();

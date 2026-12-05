@@ -232,6 +232,54 @@ describe("rules in the brief (TE-0606 / RL2)", () => {
     expect(missing.status).toBe(404);
   });
 
+  it("a see: path cannot escape its repository root (TE-0611)", async () => {
+    const root = join(home, "ws");
+    writeFileSync(join(root, "outside-plans.md"), "OUTSIDE-PLANS-SECRET\n");
+    writeFileSync(join(home, "abs-secret.md"), "ABS-SECRET\n");
+    const rule = (see: string) =>
+      `escape rule (for kind:rule; machines:[ghost-box]; see:${see})`;
+    await appendLesson(plans, "escape", "seed@test#0", rule("../outside-plans.md"), NOW(), {
+      machine: "test",
+    });
+    await appendLesson(
+      plans,
+      "escape",
+      "seed@test#0",
+      rule(join(home, "abs-secret.md")),
+      NOW(),
+      { machine: "test" },
+    );
+    await appendLesson(plans, "escape", "seed@test#0", rule("self:../abs-secret.md"), NOW(), {
+      machine: "test",
+    });
+    await appendLesson(
+      plans,
+      "escape",
+      "seed@test#0",
+      rule("self:.teamengage/rule-details/fx-rule.md"),
+      NOW(),
+      { machine: "test" },
+    );
+    const t = await hello("rb-escape");
+    // #escape:1 — `..` out of the plans repo; #escape:2 — absolute path;
+    // #escape:3 — `repo:path` escaping the named repo root. None may serve.
+    for (const [ref, secret] of [
+      ["%23escape:1", "OUTSIDE-PLANS-SECRET"],
+      ["%23escape:2", "ABS-SECRET"],
+      ["%23escape:3", "ABS-SECRET"],
+    ] as const) {
+      const r = await call("GET", `/agent/rule/${ref}`, { token: t });
+      expect(r.status).toBe(200);
+      expect(r.text).not.toContain(secret);
+      expect(r.text).toContain("file not found");
+    }
+    // #escape:4 — a repo:path inside the named root still serves
+    const ok = await call("GET", "/agent/rule/%23escape:4", { token: t });
+    expect(ok.status).toBe(200);
+    expect(ok.text).toContain("see line 1");
+    expect(ok.text).not.toContain("file not found");
+  });
+
   it("the claim records the served rules; a review brief marks what changed since", async () => {
     const coder = await hello("rb-claim");
     const claim = await call("POST", "/agent/claim/RB-0005", { token: coder });
