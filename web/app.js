@@ -8670,7 +8670,7 @@ export const PackView = ({ id, onOpen }) => {
   if (kind === "list" || kind === "scorecard")
     return html`<${ListView} data=${data} spec=${pack.viewSpec(id)} onOpen=${onOpen} reload=${reload} searchCtx=${searchCtx} />`;
   if (kind === "board") return html`<${BoardView} data=${data} onOpen=${onOpen} reload=${reload} searchCtx=${searchCtx} />`;
-  return html`<p class="text-secondary p-2">${t("viewNotRendered")}</p>`;
+  return html`<p class="text-secondary p-2">${tk("viewNotRendered")}</p>`;
 };
 const App = () => {
   const [r, setR] = useState(route());

@@ -6,7 +6,7 @@
 // actions the item admits. Scorecard views share the row shape.
 import { useMemo, useState } from "preact/hooks";
 import { html, PageToolbar, useFolders, useFolderFilter, itemInFolderFilter, clearFolderFilter } from "../app.js";
-import { t } from "../i18n.js";
+import { t, tk } from "../i18n.js";
 import { Windowed } from "./window.js";
 import {
   RowBadges,
@@ -116,7 +116,7 @@ export const ListView = ({ data, spec, onOpen, reload, searchCtx }) => {
   return html`
     <div class="d-flex align-items-center gap-2 mb-2 flex-wrap">
       <h2 class="h5 mb-0 me-2"><code>${data?.view?.id ?? ""}</code></h2>
-      <${PageToolbar} refresh=${reload} query=${q} onQuery=${setQ} placeholder=${t("filterRows")}>
+      <${PageToolbar} refresh=${reload} query=${q} onQuery=${setQ} placeholder=${tk("filterRows")}>
         <${StatusChips} statuses=${statuses} selected=${statusSel} onToggle=${toggleStatus} />
         <button type="button" class="btn btn-sm btn-outline-secondary" title="show finished rows"
           onClick=${() => setShowDone((v) => !v)}>${showDone ? "–" : "+"} ${t("finished")}</button>
@@ -125,8 +125,8 @@ export const ListView = ({ data, spec, onOpen, reload, searchCtx }) => {
         onClick=${clearFolderFilter}>${folderActive.label} ×</button>`}
       <span class="text-secondary small ms-auto">${shown.length} / ${rows.length}</span>
     </div>
-    ${!rows.length && html`<p class="text-secondary">${t("viewEmpty")}</p>`}
-    ${rows.length > 0 && !shown.length && html`<p class="text-secondary">${t("noRowsMatch")}</p>`}
+    ${!rows.length && html`<p class="text-secondary">${tk("viewEmpty")}</p>`}
+    ${rows.length > 0 && !shown.length && html`<p class="text-secondary">${tk("noRowsMatch")}</p>`}
     ${shown.length > 0 && html`<div class="table-responsive"><table class="table table-sm align-middle">
       <thead><tr>
         ${heads.map((h) => html`<th key=${h} class="text-nowrap">

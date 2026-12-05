@@ -7,7 +7,8 @@
 // onOpen the other pages use.
 import { useMemo, useState } from "preact/hooks";
 import { html, ItemKindIcon, PageToolbar, useFolders, useFolderFilter, itemInFolderFilter, clearFolderFilter } from "../app.js";
-import { t } from "../i18n.js";
+import { t, tk } from "../i18n.js";
+import * as pack from "../pack.js";
 import { Windowed } from "./window.js";
 import {
   RowBadges,
@@ -16,6 +17,7 @@ import {
   TypeChip,
   ViewRowActions,
   matchViewQuery,
+  quietColumns,
   rowStatuses,
   treeFinished,
   valueEntries,
@@ -46,7 +48,16 @@ const filterTree = (nodes, keep) =>
     .map((n) => ({ ...n, children: filterTree(n.children, keep) }))
     .filter((n) => keep(n) || n.children.length > 0);
 
-const TreeRow = ({ f, closed, onToggle, onOpen, reload, mref }) => {
+/** A row with a plan state shows its plan chip (derived from its parts); any other row shows its status once. */
+const RowStatus = ({ node }) => {
+  if (node.plan_state) return "";
+  const label = String(pack.statusLabel(node.status)).toLowerCase();
+  const phaseShown = node.phase && node.phase !== node.status && String(node.phase).toLowerCase() !== label;
+  return html`<${StatusBadge} status=${node.status} />
+    ${phaseShown ? html`<span class="badge text-bg-light border small" title="phase">${node.phase}</span>` : ""}`;
+};
+
+const TreeRow = ({ f, closed, onToggle, onOpen, reload, mref, quiet }) => {
   const { node, depth } = f;
   const kids = node.children ?? [];
   const shut = closed.has(node.id);
@@ -61,10 +72,9 @@ const TreeRow = ({ f, closed, onToggle, onOpen, reload, mref }) => {
       <a href=${"#/item/" + node.id} class="te-view-link fw-medium" onClick=${(e) => { e.preventDefault(); e.stopPropagation(); onOpen(node.id); }}>${node.id}</a>
       <span class="text-secondary small">${node.title}</span>
       <${TypeChip} type=${node.type} />
-      <${StatusBadge} status=${node.status} />
-      ${node.phase ? html`<span class="badge text-bg-light border small">${node.phase}</span>` : ""}
+      <${RowStatus} node=${node} />
       <${RowBadges} row=${node} progress=${node.progress} />
-      ${valueEntries(node).map(([k, v]) =>
+      ${valueEntries(node, quiet).map(([k, v]) =>
         html`<span key=${k} class="badge text-bg-secondary border small" title=${k}>${k}: <${ValueCell} value=${v} col=${k} onOpen=${onOpen} /></span>`)}
       <${ViewRowActions} row=${node} reload=${reload} />
     </div>
@@ -103,7 +113,10 @@ export const TreeView = ({ data, onOpen, reload, searchCtx }) => {
     () => (folderActive ? allRoots.filter((r) => itemInFolderFilter(folderData, folderActive, r.id)) : allRoots),
     [allRoots, folderActive, folderData],
   );
-  const statuses = useMemo(() => rowStatuses(allNodes(folderRoots)), [folderRoots]);
+  const everyNode = useMemo(() => allNodes(folderRoots), [folderRoots]);
+  const statuses = useMemo(() => rowStatuses(everyNode), [everyNode]);
+  // a column with one value (or none) on the whole forest prints no chip
+  const quiet = useMemo(() => quietColumns(everyNode), [everyNode]);
   const toggleStatus = (s) =>
     setStatusSel((cur) => {
       const next = new Set(cur);
@@ -129,20 +142,20 @@ export const TreeView = ({ data, onOpen, reload, searchCtx }) => {
   return html`
     <div class="d-flex align-items-center gap-2 mb-2 flex-wrap">
       <h2 class="h5 mb-0 me-2"><code>${data?.view?.id ?? ""}</code></h2>
-      <${PageToolbar} refresh=${reload} query=${q} onQuery=${setQ} placeholder=${t("filterRows")}>
+      <${PageToolbar} refresh=${reload} query=${q} onQuery=${setQ} placeholder=${tk("filterRows")}>
         <${StatusChips} statuses=${statuses} selected=${statusSel} onToggle=${toggleStatus} />
         <button type="button" class="btn btn-sm btn-outline-secondary" title="show finished plans"
           onClick=${() => setShowDone((v) => !v)}>${showDone ? "–" : "+"} ${t("finished")}</button>
-        <button type="button" class="btn btn-sm btn-outline-secondary" onClick=${() => setClosed(new Set(ids))}>${t("collapseAll")}</button>
-        <button type="button" class="btn btn-sm btn-outline-secondary" onClick=${() => setClosed(new Set())}>${t("expandAll")}</button>
+        <button type="button" class="btn btn-sm btn-outline-secondary" onClick=${() => setClosed(new Set(ids))}>${tk("collapseAll")}</button>
+        <button type="button" class="btn btn-sm btn-outline-secondary" onClick=${() => setClosed(new Set())}>${tk("expandAll")}</button>
       </${PageToolbar}>
       ${folderActive && html`<button class="btn btn-sm btn-outline-info py-0" title=${folderActive.label}
         onClick=${clearFolderFilter}>${folderActive.label} ×</button>`}
       <span class="text-secondary small ms-auto">${ids.length}</span>
     </div>
-    ${!roots.length && html`<p class="text-secondary">${t("viewEmpty")}</p>`}
+    ${!roots.length && html`<p class="text-secondary">${tk("viewEmpty")}</p>`}
     <${Windowed} items=${flat} estimate=${30} first=${40} overscan=${10}>
-      ${(f, i, rowRef) => html`<${TreeRow} key=${f.key} f=${f} closed=${closed} onToggle=${toggle} onOpen=${onOpen} reload=${reload} mref=${rowRef} />`}
+      ${(f, i, rowRef) => html`<${TreeRow} key=${f.key} f=${f} closed=${closed} onToggle=${toggle} onOpen=${onOpen} reload=${reload} mref=${rowRef} quiet=${quiet} />`}
     </${Windowed}>
   `;
 };

@@ -23,7 +23,9 @@ import { setPackData } from "../web/pack.js";
 import {
   isFinishedRow,
   matchViewQuery,
+  quietColumns,
   rowActionSet,
+  valueEntries,
   rowStatuses,
   StatusChips,
 } from "../web/views/common.js";
@@ -231,5 +233,34 @@ describe("rowActionSet (TE-0556)", () => {
     const row = { id: "T-1", type: "task", status: "active" };
     expect(rowActionSet(row, []).remove).toBe(true);
     expect(rowActionSet({ ...row, claim: { holder: "a@h#s" } }, []).remove).toBe(false);
+  });
+
+  it("delete hides on finished and archived rows — they are history", () => {
+    expect(rowActionSet({ id: "T-1", type: "task", status: "achieved" }, []).remove).toBe(false);
+    expect(rowActionSet({ id: "T-2", type: "task", status: "dropped" }, []).remove).toBe(false);
+    expect(rowActionSet({ id: "T-3", type: "task", status: "active", archived: true }, []).remove).toBe(false);
+  });
+});
+
+describe("quiet columns on the generic tree", () => {
+  const rows = [
+    { id: "T-1", values: { project: "p", tier: null, owner: "ann" } },
+    { id: "T-2", values: { project: "p", tier: "", owner: "bob" } },
+    { id: "T-3", values: { project: "p", tier: [], owner: null } },
+  ];
+
+  it("a column with one value on every row, or no value at all, is quiet", () => {
+    expect([...quietColumns(rows)].sort()).toEqual(["project", "tier"]);
+  });
+
+  it("one row keeps all its columns", () => {
+    expect(quietColumns(rows.slice(0, 1)).size).toBe(0);
+  });
+
+  it("valueEntries drops quiet and empty values only when given the quiet set", () => {
+    const quiet = quietColumns(rows);
+    expect(valueEntries(rows[0], quiet)).toEqual([["owner", "ann"]]);
+    expect(valueEntries(rows[2], quiet)).toEqual([]);
+    expect(valueEntries(rows[0]).map(([k]) => k)).toEqual(["project", "tier", "owner"]);
   });
 });

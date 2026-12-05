@@ -105,9 +105,32 @@ export const badgeColumns = () => {
   return out;
 };
 
-/** Declared-column entries minus the badge-covered ones. */
-export const valueEntries = (row) =>
-  Object.entries(row.values ?? {}).filter(([k]) => !badgeColumns().has(k));
+/** An empty column value — null, an empty string or an empty list prints nothing worth a chip. */
+export const isEmptyValue = (v) =>
+  v === null || v === undefined || v === "" || (Array.isArray(v) && v.length === 0);
+
+/**
+ * Columns that tell the reader nothing on this screen: every row holds the
+ * same value, or no row holds one. A tree of one project need not print
+ * "project: X" on 400 rows. A screen of one row keeps all its columns.
+ */
+export const quietColumns = (rows) => {
+  const out = new Set();
+  const list = rows ?? [];
+  if (list.length < 2) return out;
+  const keys = new Set(list.flatMap((r) => Object.keys(r.values ?? {})));
+  for (const k of keys) {
+    const seen = new Set(list.map((r) => JSON.stringify(isEmptyValue(r.values?.[k]) ? null : r.values[k])));
+    if (seen.size === 1) out.add(k);
+  }
+  return out;
+};
+
+/** Declared-column entries minus the badge-covered ones, and — when given — the quiet and empty ones. */
+export const valueEntries = (row, quiet) =>
+  Object.entries(row.values ?? {}).filter(
+    ([k, v]) => !badgeColumns().has(k) && (!quiet || (!quiet.has(k) && !isEmptyValue(v))),
+  );
 
 /* ---- ref cells (TE-0561 / OR2) ---------------------------------------------- */
 
@@ -327,8 +350,8 @@ const useRowActions = (row) => {
 /**
  * The action set a generic row offers, as data — approve on drafts,
  * approve-all-draft-parts on a plan with draft parts, the graph on
- * containers/plans, the star the kernel admits and delete while nothing
- * holds a claim. Pure so tests pin the set without a DOM.
+ * containers/plans, the star the kernel admits and delete on a live row
+ * that nothing holds a claim on. Pure so tests pin the set without a DOM.
  */
 export const rowActionSet = (row, actions) => {
   const list = actions ?? [];
@@ -338,7 +361,9 @@ export const rowActionSet = (row, actions) => {
   const draftIds = row.draft_children?.length ? row.draft_children : draftKids.map((c) => c.id);
   const approveParts = !isDraftRow(row) && draftIds.length > 0 ? { ids: draftIds, kids: draftKids } : undefined;
   const graph = pack.typeFlag(row.type, "container") || Boolean(row.plan_state);
-  return { approve, approveParts, graph, star: starable, remove: !row.claim };
+  // delete only on live rows: a finished row is history — archive is its way out
+  const remove = !row.claim && !pack.isTerminal(row.status) && !row.archived;
+  return { approve, approveParts, graph, star: starable, remove };
 };
 
 /**

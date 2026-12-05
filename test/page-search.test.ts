@@ -103,8 +103,8 @@ describe("page search (TE-0451): every page mounts the toolbar search", () => {
 
   // the generic screens name the empty state through i18n keys instead
   it("the generic views say when nothing matches", () => {
-    expect(block(listSrc, "ListView")).toContain('t("noRowsMatch")');
-    expect(block(listSrc, "ListView")).toContain('t("viewEmpty")');
+    expect(block(listSrc, "ListView")).toContain('tk("noRowsMatch")');
+    expect(block(listSrc, "ListView")).toContain('tk("viewEmpty")');
   });
 
   it("advice batches the visible rows only", () => {

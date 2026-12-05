@@ -7,7 +7,7 @@
 // the bespoke board uses — no new CSS.
 import { useMemo, useState } from "preact/hooks";
 import { html, PageToolbar, useFolders, useFolderFilter, itemInFolderFilter, clearFolderFilter } from "../app.js";
-import { t } from "../i18n.js";
+import { tk } from "../i18n.js";
 import { Windowed } from "./window.js";
 import {
   RowBadges,
@@ -76,13 +76,13 @@ export const BoardView = ({ data, onOpen, reload, searchCtx }) => {
   return html`
     <div class="d-flex align-items-center gap-2 mb-2 flex-wrap">
       <h2 class="h5 mb-0 me-2"><code>${data?.view?.id ?? ""}</code></h2>
-      <${PageToolbar} refresh=${reload} query=${q} onQuery=${setQ} placeholder=${t("filterRows")} />
+      <${PageToolbar} refresh=${reload} query=${q} onQuery=${setQ} placeholder=${tk("filterRows")} />
       ${folderActive && html`<button class="btn btn-sm btn-outline-info py-0" title=${folderActive.label}
         onClick=${clearFolderFilter}>${folderActive.label} ×</button>`}
       <span class="text-secondary small ms-auto">${total}</span>
     </div>
-    ${!groups.length && html`<p class="text-secondary">${t("viewEmpty")}</p>`}
-    ${groups.length > 0 && !total && html`<p class="text-secondary">${t("noRowsMatch")}</p>`}
+    ${!groups.length && html`<p class="text-secondary">${tk("viewEmpty")}</p>`}
+    ${groups.length > 0 && !total && html`<p class="text-secondary">${tk("noRowsMatch")}</p>`}
     ${shown.length > 0 && html`<div class="board-cols">
       ${shown.map((g) => {
         const count = g.lanes.reduce((n, l) => n + l.rows.length, 0);
