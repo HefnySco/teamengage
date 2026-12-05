@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -662,6 +662,13 @@ describe("pack UI API (TE-0394)", () => {
     shipped.statuses.push({ id: "triaged", phase: "ready", display: { label: "triaged!", color: "info" } });
     shipped.turn.agent.push("triaged");
     writeFileSync(join(plans, "packs", "teamengage", "pack.yaml"), YAML.stringify(shipped));
+    // TE-0579: the pack's plans view names screens/plans.js — the fixture
+    // pack folder must carry it or pack load refuses the missing screen
+    mkdirSync(join(plans, "packs", "teamengage", "screens"), { recursive: true });
+    copyFileSync(
+      join(dirname(fileURLToPath(import.meta.url)), "..", "..", "packs", "teamengage", "screens", "plans.js"),
+      join(plans, "packs", "teamengage", "screens", "plans.js"),
+    );
     for (const a of [
       ["init", "-b", "main"],
       ["config", "user.email", "t@t"],

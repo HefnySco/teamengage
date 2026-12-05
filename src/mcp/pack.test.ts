@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import YAML from "yaml";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -49,6 +49,13 @@ beforeAll(async () => {
   packYaml.fields.tier.values.push("ultra");
   mkdirSync(join(root, "packs", "teamengage"), { recursive: true });
   writeFileSync(join(root, "packs", "teamengage", "pack.yaml"), YAML.stringify(packYaml));
+  // TE-0579: the pack's plans view names screens/plans.js — the fixture
+  // pack folder must carry it or pack load refuses the missing screen
+  mkdirSync(join(root, "packs", "teamengage", "screens"), { recursive: true });
+  copyFileSync(
+    fileURLToPath(new URL("../packs/teamengage/screens/plans.js", import.meta.url)),
+    join(root, "packs", "teamengage", "screens", "plans.js"),
+  );
 
   const ws = resolveWorkspace(root, { home });
   const ctx: DaemonCtx = {

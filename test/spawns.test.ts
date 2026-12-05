@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
 import YAML from "yaml";
 import { validatePack, type Pack } from "../src/core/pack/load.js";
@@ -69,6 +69,13 @@ async function fixtureWorkspace(opts: { frontmatter?: Record<string, unknown>; b
   (raw as { name: string }).name = "timepack";
   mkdirSync(join(root, "packs", "timepack"), { recursive: true });
   writeFileSync(join(root, "packs", "timepack", "pack.yaml"), YAML.stringify(raw));
+  // TE-0579: the pack's plans view names screens/plans.js — the fixture
+  // pack folder must carry it or pack load refuses the missing screen
+  mkdirSync(join(root, "packs", "timepack", "screens"), { recursive: true });
+  copyFileSync(
+    join(dirname(PACK_PATH), "screens", "plans.js"),
+    join(root, "packs", "timepack", "screens", "plans.js"),
+  );
   mkdirSync(join(plans, "items", "WS"), { recursive: true });
   writeFileSync(join(plans, "items", "WS", "WS-0001.md"), scheduleFrontmatter(opts.frontmatter));
   execFileSync("git", ["init", "-b", "main"], { cwd: plans });
@@ -103,7 +110,7 @@ function scheduleMeta(overrides: Record<string, unknown> = {}): ItemMeta {
 function fixturePack(): Pack {
   const raw = rawPack();
   (raw as { name: string }).name = "timepack";
-  return validatePack(raw, "fixture pack");
+  return validatePack(raw, PACK_PATH);
 }
 
 describe("validatePack spawns rules (TE-0460)", () => {
@@ -120,26 +127,26 @@ describe("validatePack spawns rules (TE-0460)", () => {
   it("refuses a spawns flag no date field drives", () => {
     const raw = rawPack();
     scheduleSpec(raw).spawns = { on: "sparkle", template: "template", memory: "last_spawn_at" };
-    expect(() => validatePack(raw, "fixture pack")).toThrow(/no date field drives that flag/);
+    expect(() => validatePack(raw, PACK_PATH)).toThrow(/no date field drives that flag/);
   });
 
   it("refuses a memory field that is not a date", () => {
     const raw = rawPack();
     scheduleSpec(raw).spawns = { on: "fire", template: "template", memory: "cadence" };
-    expect(() => validatePack(raw, "fixture pack")).toThrow(/must be a date/);
+    expect(() => validatePack(raw, PACK_PATH)).toThrow(/must be a date/);
   });
 
   it("refuses a template field that is not an object", () => {
     const raw = rawPack();
     scheduleSpec(raw).spawns = { on: "fire", template: "cadence", memory: "last_spawn_at" };
-    expect(() => validatePack(raw, "fixture pack")).toThrow(/must be an object/);
+    expect(() => validatePack(raw, PACK_PATH)).toThrow(/must be an object/);
   });
 
   it("refuses a recur field reference naming no string field", () => {
     const raw = rawPack();
     const nf = (raw.node_fields as Record<string, Record<string, unknown>>).next_fire;
     (nf.drives as Record<string, unknown>).recur = { field: "missing" };
-    expect(() => validatePack(raw, "fixture pack")).toThrow(/not in the pack fields map/);
+    expect(() => validatePack(raw, PACK_PATH)).toThrow(/not in the pack fields map/);
   });
 });
 

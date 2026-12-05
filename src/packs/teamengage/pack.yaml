@@ -567,6 +567,8 @@ views:
     edge: contains
     root: epic
     columns: [project, domains, tier, depends_on]
+    screen: screens/plans.js
+    kit: 1
     note: "the plan forest — epics root it, every claimable type nests under its parent"
   - id: ideas
     kind: list

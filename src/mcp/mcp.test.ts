@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { z } from "zod";
 import YAML from "yaml";
 import {
+  copyFileSync,
   mkdtempSync,
   rmSync,
   mkdirSync,
@@ -86,6 +87,13 @@ beforeAll(async () => {
   writeFileSync(
     join(root, "packs", "teamengage", "pack.yaml"),
     YAML.stringify(packYaml),
+  );
+  // TE-0579: the pack's plans view names screens/plans.js — the fixture
+  // pack folder must carry it or pack load refuses the missing screen
+  mkdirSync(join(root, "packs", "teamengage", "screens"), { recursive: true });
+  copyFileSync(
+    fileURLToPath(new URL("../packs/teamengage/screens/plans.js", import.meta.url)),
+    join(root, "packs", "teamengage", "screens", "plans.js"),
   );
   execFileSync("git", ["init", "-b", "main"], { cwd: plans });
   execFileSync("git", ["config", "user.email", "t@t"], { cwd: plans });

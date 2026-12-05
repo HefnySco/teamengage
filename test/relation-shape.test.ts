@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
 import YAML from "yaml";
 import { loadPack, resolvePackPath, validatePack, validateRegistry, PackError } from "../src/core/pack/load.js";
@@ -50,7 +50,7 @@ function shapedRaw(): RawPack {
 
 describe("validatePack — relation shape (TE-0538)", () => {
   it("accepts a shape map keyed on declared source types", () => {
-    const pack = validatePack(shapedRaw(), "fixture pack");
+    const pack = validatePack(shapedRaw(), PACK_PATH);
     expect(pack.relations?.find((r) => r.id === "parent")?.shape).toEqual({
       task: ["epic"],
       bug: ["epic", "task"],
@@ -60,25 +60,25 @@ describe("validatePack — relation shape (TE-0538)", () => {
   it("refuses a shape key that is not a declared type", () => {
     const raw = shapedRaw();
     parentRelation(raw).shape = { goblin: ["epic"] };
-    expect(() => validatePack(raw, "fixture pack")).toThrow(/shape names undeclared source type 'goblin'/);
+    expect(() => validatePack(raw, PACK_PATH)).toThrow(/shape names undeclared source type 'goblin'/);
   });
 
   it("refuses a shape target that is not a declared type", () => {
     const raw = shapedRaw();
     parentRelation(raw).shape = { task: ["goblin"] };
-    expect(() => validatePack(raw, "fixture pack")).toThrow(/shape targets undeclared type 'goblin'/);
+    expect(() => validatePack(raw, PACK_PATH)).toThrow(/shape targets undeclared type 'goblin'/);
   });
 
   it("refuses a malformed pack:type shape entry", () => {
     const raw = shapedRaw();
     parentRelation(raw).shape = { task: [":epic"] };
-    expect(() => validatePack(raw, "fixture pack")).toThrow(/shape targets malformed type/);
+    expect(() => validatePack(raw, PACK_PATH)).toThrow(/shape targets malformed type/);
   });
 
   it("registry validation resolves a shape pack:type entry", () => {
     const raw = shapedRaw();
     parentRelation(raw).shape = { task: ["shapepack:epic"] };
-    const pack = validatePack(raw, "fixture pack");
+    const pack = validatePack(raw, PACK_PATH);
     // the kernel pack's dormant `apps:`/`ops:` refs resolve through
     // alsoResolve — the same list loadWorkspacePacks hands the registry
     // (`touches` context shows `installed_on`, an ops relation)
@@ -92,7 +92,7 @@ describe("validatePack — relation shape (TE-0538)", () => {
   it("registry validation refuses a shape entry naming an unknown pack", () => {
     const raw = shapedRaw();
     parentRelation(raw).shape = { task: ["nosuchpack:epic"] };
-    const pack = validatePack(raw, "fixture pack");
+    const pack = validatePack(raw, PACK_PATH);
     const dormant = [loadPack(resolvePackPath("apps")), loadPack(resolvePackPath("ops"))];
     expect(() => validateRegistry([pack], { alsoResolve: dormant })).toThrow(PackError);
     expect(() => validateRegistry([pack], { alsoResolve: dormant })).toThrow(/shape targets unknown pack 'nosuchpack'/);
@@ -124,6 +124,13 @@ beforeAll(async () => {
   mkdirSync(join(plans, "claims"), { recursive: true });
   mkdirSync(join(root, "packs", "shapepack"), { recursive: true });
   writeFileSync(join(root, "packs", "shapepack", "pack.yaml"), YAML.stringify(shapedRaw()));
+  // TE-0579: the pack's plans view names screens/plans.js — the fixture
+  // pack folder must carry it or pack load refuses the missing screen
+  mkdirSync(join(root, "packs", "shapepack", "screens"), { recursive: true });
+  copyFileSync(
+    join(dirname(PACK_PATH), "screens", "plans.js"),
+    join(root, "packs", "shapepack", "screens", "plans.js"),
+  );
   writeFileSync(
     join(plans, "workspace.yaml"),
     "name: ws\nprefix: WS\npacks: [shapepack]\nresources: {}\n",

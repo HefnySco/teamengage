@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
 import YAML from "yaml";
 import { validatePack, type Pack } from "../src/core/pack/load.js";
@@ -63,7 +63,7 @@ function fixtureRaw(): RawPack {
 }
 
 function fixturePack(): Pack {
-  return validatePack(fixtureRaw(), "fixture pack");
+  return validatePack(fixtureRaw(), PACK_PATH);
 }
 
 function heldItem(): ItemMeta {
@@ -106,6 +106,13 @@ async function fixtureWorkspace(opts: { secondDueRow?: boolean; noAuto?: boolean
   }
   mkdirSync(join(root, "packs", "timepack"), { recursive: true });
   writeFileSync(join(root, "packs", "timepack", "pack.yaml"), YAML.stringify(raw));
+  // TE-0579: the pack's plans view names screens/plans.js — the fixture
+  // pack folder must carry it or pack load refuses the missing screen
+  mkdirSync(join(root, "packs", "timepack", "screens"), { recursive: true });
+  copyFileSync(
+    join(dirname(PACK_PATH), "screens", "plans.js"),
+    join(root, "packs", "timepack", "screens", "plans.js"),
+  );
   mkdirSync(join(plans, "items", "WS"), { recursive: true });
   writeFileSync(
     join(plans, "items", "WS", "WS-0001.md"),
@@ -132,21 +139,21 @@ describe("validatePack auto rules (TE-0456)", () => {
     const raw = fixtureRaw();
     const row = raw.transitions.find((t) => t.auto === true)!;
     row.by = "agent";
-    expect(() => validatePack(raw, "fixture pack")).toThrow(/auto transitions need by: daemon/);
+    expect(() => validatePack(raw, PACK_PATH)).toThrow(/auto transitions need by: daemon/);
   });
 
   it("refuses auto on a by: human transition", () => {
     const raw = fixtureRaw();
     const row = raw.transitions.find((t) => t.auto === true)!;
     row.by = "human";
-    expect(() => validatePack(raw, "fixture pack")).toThrow(/auto transitions need by: daemon/);
+    expect(() => validatePack(raw, PACK_PATH)).toThrow(/auto transitions need by: daemon/);
   });
 
   it("refuses auto without a when clause", () => {
     const raw = fixtureRaw();
     const row = raw.transitions.find((t) => t.auto === true)!;
     delete row.when;
-    expect(() => validatePack(raw, "fixture pack")).toThrow(/auto without a when clause/);
+    expect(() => validatePack(raw, PACK_PATH)).toThrow(/auto without a when clause/);
   });
 });
 
@@ -178,7 +185,7 @@ describe("the automatic-transition probe (TE-0456)", () => {
       when: ["due"],
       auto: true,
     });
-    const pack = validatePack(raw, "fixture pack");
+    const pack = validatePack(raw, PACK_PATH);
     const clock = new FakeClock("2026-11-29T02:00:00.001Z");
 
     const hit = dueAutoTransition(heldItem(), daemon, { now: clock.iso() }, pack);

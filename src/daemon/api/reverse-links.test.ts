@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -72,6 +72,13 @@ beforeAll(async () => {
   }
   const packPath = join(root, "packs", "fixture", "pack.yaml");
   writeFileSync(packPath, YAML.stringify(raw));
+  // TE-0579: the pack's plans view names screens/plans.js — the fixture
+  // pack folder must carry it or pack load refuses the missing screen
+  mkdirSync(join(root, "packs", "fixture", "screens"), { recursive: true });
+  copyFileSync(
+    join(here, "..", "..", "packs", "teamengage", "screens", "plans.js"),
+    join(root, "packs", "fixture", "screens", "plans.js"),
+  );
 
   item(plans, "EP-0001", "epic", "unit one");
   item(plans, "EP-0002", "epic", "unit two");

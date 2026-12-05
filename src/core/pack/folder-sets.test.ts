@@ -24,7 +24,7 @@ describe("folder sets in pack schema (TE-0526)", () => {
         show: ["ui", "docs"],
       },
     ];
-    const pack = validatePack(raw, "test-pack");
+    const pack = validatePack(raw, resolvePackPath("teamengage"));
     expect(pack.folder_sets?.[0]?.id).toBe("work");
     expect(pack.folder_sets?.[0]?.accepts).toEqual(["task", "idea"]);
   });
@@ -32,7 +32,7 @@ describe("folder sets in pack schema (TE-0526)", () => {
   it.each(["date", "observed", "relation"])("refuses the stateful field kind %s", (kind) => {
     const raw = rawPack();
     raw.folder_sets = [{ id: "work", accepts: ["task"], fields: { bad: { kind } } }];
-    expect(() => validatePack(raw, "test-pack")).toThrow(/not descriptive/);
+    expect(() => validatePack(raw, resolvePackPath("teamengage"))).toThrow(/not descriptive/);
   });
 
   it("refuses a required flag on a folder field", () => {
@@ -40,7 +40,7 @@ describe("folder sets in pack schema (TE-0526)", () => {
     raw.folder_sets = [
       { id: "work", accepts: ["task"], fields: { bad: { kind: "text", required: ["done"] } } },
     ];
-    expect(() => validatePack(raw, "test-pack")).toThrow();
+    expect(() => validatePack(raw, resolvePackPath("teamengage"))).toThrow();
   });
 
   it("refuses one type in two sets of one pack", () => {
@@ -49,15 +49,15 @@ describe("folder sets in pack schema (TE-0526)", () => {
       { id: "work", accepts: ["task"] },
       { id: "other", accepts: ["task"] },
     ];
-    expect(() => validatePack(raw, "test-pack")).toThrow(/one set only/);
+    expect(() => validatePack(raw, resolvePackPath("teamengage"))).toThrow(/one set only/);
   });
 
   it("refuses an undeclared bare type and a malformed pack:type entry", () => {
     const raw = rawPack();
     raw.folder_sets = [{ id: "work", accepts: ["not_a_type"] }];
-    expect(() => validatePack(raw, "test-pack")).toThrow(/undeclared type/);
+    expect(() => validatePack(raw, resolvePackPath("teamengage"))).toThrow(/undeclared type/);
     raw.folder_sets = [{ id: "work", accepts: [":task"] }];
-    expect(() => validatePack(raw, "test-pack")).toThrow(/malformed type/);
+    expect(() => validatePack(raw, resolvePackPath("teamengage"))).toThrow(/malformed type/);
   });
 
   it("validateRegistry resolves pack:type accepts and refuses cross-pack duplicate ownership", () => {

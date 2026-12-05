@@ -149,6 +149,15 @@ beforeAll(async () => {
     },
   ];
   generated.set(join("packs", "teamengage", "pack.yaml"), YAML.stringify(packYaml));
+  // TE-0579: the pack's plans view names screens/plans.js — the fixture
+  // pack folder must carry it or pack load refuses the missing screen
+  generated.set(
+    join("packs", "teamengage", "screens", "plans.js"),
+    readFileSync(
+      fileURLToPath(new URL("../packs/teamengage/screens/plans.js", import.meta.url)),
+      "utf8",
+    ),
+  );
   const ctxLinks = Array.from(
     { length: 110 },
     (_, i) => `FA-${String((i % 4) + 1).padStart(4, "0")}`,

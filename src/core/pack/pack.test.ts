@@ -917,26 +917,26 @@ describe("validatePack", () => {
   it("rejects a status on an unknown phase", () => {
     const r = raw();
     (r.statuses as Array<{ phase: string }>)[0].phase = "limbo";
-    expect(() => validatePack(r, "test.yaml")).toThrow(PackError);
-    expect(() => validatePack(r, "test.yaml")).toThrow(/unknown phase 'limbo'/);
+    expect(() => validatePack(r, resolvePackPath())).toThrow(PackError);
+    expect(() => validatePack(r, resolvePackPath())).toThrow(/unknown phase 'limbo'/);
   });
 
   it("rejects a transition to an undeclared status", () => {
     const r = raw();
     (r.transitions as Array<{ to?: string }>)[0].to = "nowhere";
-    expect(() => validatePack(r, "test.yaml")).toThrow(/undeclared status 'nowhere'/);
+    expect(() => validatePack(r, resolvePackPath())).toThrow(/undeclared status 'nowhere'/);
   });
 
   it("rejects a transition from an undeclared status", () => {
     const r = raw();
     (r.transitions as Array<{ from: unknown }>)[0].from = ["nowhere"];
-    expect(() => validatePack(r, "test.yaml")).toThrow(/undeclared status 'nowhere'/);
+    expect(() => validatePack(r, resolvePackPath())).toThrow(/undeclared status 'nowhere'/);
   });
 
   it("rejects a phase outside the kernel lifecycle", () => {
     const r = raw();
     (r.phases as string[]).push("limbo");
-    expect(() => validatePack(r, "test.yaml")).toThrow(/unknown phase 'limbo'/);
+    expect(() => validatePack(r, resolvePackPath())).toThrow(/unknown phase 'limbo'/);
   });
 
   it("rejects a closed status without closed_as", () => {
@@ -945,13 +945,13 @@ describe("validatePack", () => {
       (s) => s.id === "dropped",
     )!;
     delete dropped.closed_as;
-    expect(() => validatePack(r, "test.yaml")).toThrow(/closed_as/);
+    expect(() => validatePack(r, resolvePackPath())).toThrow(/closed_as/);
   });
 
   it("accepts action labels and falls back to the kernel verb without one (TE-0421)", () => {
     const r = raw();
     r.ui = { ...(r.ui as Record<string, unknown>), actions: { claim: "weigh", submit: "table" } };
-    const p = validatePack(r, "test.yaml");
+    const p = validatePack(r, resolvePackPath());
     expect(actionLabel(p, "claim")).toBe("weigh");
     expect(actionLabel(p, "submit")).toBe("table");
     expect(actionLabel(p, "review")).toBe("review");
@@ -961,7 +961,7 @@ describe("validatePack", () => {
   it("rejects an action label for an undeclared transition action (TE-0421)", () => {
     const r = raw();
     r.ui = { ...(r.ui as Record<string, unknown>), actions: { weigh: "weigh" } };
-    expect(() => validatePack(r, "test.yaml")).toThrow(/ui\.actions names undeclared transition action 'weigh'/);
+    expect(() => validatePack(r, resolvePackPath())).toThrow(/ui\.actions names undeclared transition action 'weigh'/);
   });
 
   it("accepts localized display strings and still accepts plain strings (TE-0506)", () => {
@@ -976,7 +976,7 @@ describe("validatePack", () => {
     const fields = r.fields as Record<string, Record<string, unknown>>;
     fields.title = { ...(fields.title ?? { kind: "string" }), label: { en: "title", ar: "العنوان" } };
 
-    const p = validatePack(r, "test.yaml");
+    const p = validatePack(r, resolvePackPath());
     expect(p.meta?.title).toEqual({ en: "TeamEngage", ar: "تيم إنغيج" });
     expect(p.statuses[0].display?.label).toEqual({ en: "draft", ar: "مسودة" });
     expect(p.statuses[1].display?.label).toBe("ready");
@@ -994,7 +994,7 @@ describe("validatePack", () => {
       const r = raw();
       const statusRows = r.statuses as Array<{ display?: Record<string, unknown> }>;
       statusRows[0].display = { ...(statusRows[0].display ?? {}), label };
-      expect(() => validatePack(r, "test.yaml")).toThrow(PackError);
+      expect(() => validatePack(r, resolvePackPath())).toThrow(PackError);
     }
   });
 
@@ -1004,8 +1004,8 @@ describe("validatePack", () => {
       (x) => x.action === "approve_plan",
     )!;
     t.ui = { label: "approve", sparkle: "yes" };
-    expect(() => validatePack(r, "test.yaml")).toThrow(PackError);
-    expect(() => validatePack(r, "test.yaml")).toThrow(/unrecognized key|sparkle/);
+    expect(() => validatePack(r, resolvePackPath())).toThrow(PackError);
+    expect(() => validatePack(r, resolvePackPath())).toThrow(/unrecognized key|sparkle/);
   });
 
   it("rejects a ui hint naming an undeclared type or status (TE-0278)", () => {
@@ -1014,9 +1014,9 @@ describe("validatePack", () => {
       (x) => x.action === "approve_plan",
     )!;
     t.ui = { label: "approve", types: ["goblin"] };
-    expect(() => validatePack(r, "test.yaml")).toThrow(/ui hint names undeclared type 'goblin'/);
+    expect(() => validatePack(r, resolvePackPath())).toThrow(/ui hint names undeclared type 'goblin'/);
     t.ui = { label: "approve", statuses: ["limbo"] };
-    expect(() => validatePack(r, "test.yaml")).toThrow(/ui hint names undeclared status 'limbo'/);
+    expect(() => validatePack(r, resolvePackPath())).toThrow(/ui hint names undeclared status 'limbo'/);
   });
 
   it("rejects a turn table that drops a status", () => {
@@ -1024,35 +1024,35 @@ describe("validatePack", () => {
     (r.turn as { agent: string[] }).agent = (r.turn as { agent: string[] }).agent.filter(
       (s) => s !== "done",
     );
-    expect(() => validatePack(r, "test.yaml")).toThrow(/no turn list/);
+    expect(() => validatePack(r, resolvePackPath())).toThrow(/no turn list/);
   });
 
   it("rejects an allocating relation carrying another edge property (TE-0273)", () => {
     const r = raw();
     const uses = (r.relations as Array<Record<string, unknown>>).find((x) => x.id === "uses")!;
     uses.blocks = { satisfied_by: ["done"] };
-    expect(() => validatePack(r, "test.yaml")).toThrow(/allocates/);
+    expect(() => validatePack(r, resolvePackPath())).toThrow(/allocates/);
   });
 
   it("rejects an allocating relation naming a non-reusable type (TE-0273)", () => {
     const r = raw();
     const uses = (r.relations as Array<Record<string, unknown>>).find((x) => x.id === "uses")!;
     uses.to = ["task"];
-    expect(() => validatePack(r, "test.yaml")).toThrow(/non-reusable/);
+    expect(() => validatePack(r, resolvePackPath())).toThrow(/non-reusable/);
   });
 
   it("rejects an allocating relation reading an undeclared capacity field (TE-0273)", () => {
     const r = raw();
     const uses = (r.relations as Array<Record<string, unknown>>).find((x) => x.id === "uses")!;
     uses.allocates = { capacity: "nowhere" };
-    expect(() => validatePack(r, "test.yaml")).toThrow(/undeclared field 'nowhere'/);
+    expect(() => validatePack(r, resolvePackPath())).toThrow(/undeclared field 'nowhere'/);
   });
 
   it("rejects an allocating relation whose capacity field is not numeric (TE-0273)", () => {
     const r = raw();
     const uses = (r.relations as Array<Record<string, unknown>>).find((x) => x.id === "uses")!;
     uses.allocates = { capacity: "title" };
-    expect(() => validatePack(r, "test.yaml")).toThrow(/not int or number/);
+    expect(() => validatePack(r, resolvePackPath())).toThrow(/not int or number/);
   });
 
   it("rejects a transition landing a lifecycle-bound type outside its statuses (TE-0299)", () => {
@@ -1062,7 +1062,7 @@ describe("validatePack", () => {
       (x) => x.action === "to_draft",
     )!;
     delete t.types;
-    expect(() => validatePack(r, "test.yaml")).toThrow(
+    expect(() => validatePack(r, resolvePackPath())).toThrow(
       /lands type '(idea|discussion)' on 'draft' — outside its declared statuses/,
     );
   });
@@ -1071,19 +1071,19 @@ describe("validatePack", () => {
     const r = raw();
     const idea = (r.types as Array<Record<string, unknown>>).find((t) => t.id === "idea")!;
     idea.statuses = ["ready", "limbo"];
-    expect(() => validatePack(r, "test.yaml")).toThrow(/declares undeclared status 'limbo'/);
+    expect(() => validatePack(r, resolvePackPath())).toThrow(/declares undeclared status 'limbo'/);
   });
 
   it("rejects statuses and initial declared apart (TE-0299)", () => {
     const r = raw();
     const idea = (r.types as Array<Record<string, unknown>>).find((t) => t.id === "idea")!;
     delete idea.initial;
-    expect(() => validatePack(r, "test.yaml")).toThrow(/declares statuses but no initial/);
+    expect(() => validatePack(r, resolvePackPath())).toThrow(/declares statuses but no initial/);
     idea.initial = "draft";
-    expect(() => validatePack(r, "test.yaml")).toThrow(/initial 'draft' is outside its declared statuses/);
+    expect(() => validatePack(r, resolvePackPath())).toThrow(/initial 'draft' is outside its declared statuses/);
     const task = (r.types as Array<Record<string, unknown>>).find((t) => t.id === "task")!;
     task.initial = "ready";
-    expect(() => validatePack(r, "test.yaml")).toThrow(/initial without statuses/);
+    expect(() => validatePack(r, resolvePackPath())).toThrow(/initial without statuses/);
   });
 
   it("every shipped type declares a field set and required names sit inside it (TE-0308 / K2)", () => {
@@ -1105,7 +1105,7 @@ describe("validatePack", () => {
       }
     }
     // the acceptance path itself — the shipped pack parses unchanged
-    expect(() => validatePack(r, "test.yaml")).not.toThrow();
+    expect(() => validatePack(r, resolvePackPath())).not.toThrow();
   });
 
   it("rejects a type field name outside the pack fields map (TE-0308 / K2)", () => {
@@ -1113,7 +1113,7 @@ describe("validatePack", () => {
     const task = (r.types as Array<Record<string, unknown>>).find((t) => t.id === "task")!;
     task.fields = ["id", "nowhere"];
     task.required = ["id"];
-    expect(() => validatePack(r, "test.yaml")).toThrow(
+    expect(() => validatePack(r, resolvePackPath())).toThrow(
       /type 'task' field 'nowhere' is not in the pack fields map/,
     );
   });
@@ -1122,14 +1122,14 @@ describe("validatePack", () => {
     const r = raw();
     const task = (r.types as Array<Record<string, unknown>>).find((t) => t.id === "task")!;
     task.required = [...(task.required as string[]), "capacity"]; // resource's field — not task's
-    expect(() => validatePack(r, "test.yaml")).toThrow(
+    expect(() => validatePack(r, resolvePackPath())).toThrow(
       /type 'task' requires 'capacity' — outside its declared field set/,
     );
     const noSet = raw();
     const idea = (noSet.types as Array<Record<string, unknown>>).find((t) => t.id === "idea")!;
     delete idea.fields;
     idea.required = ["id"];
-    expect(() => validatePack(noSet, "test.yaml")).toThrow(
+    expect(() => validatePack(noSet, resolvePackPath())).toThrow(
       /type 'idea' declares required without a field set/,
     );
   });
@@ -1138,15 +1138,15 @@ describe("validatePack", () => {
     const r = raw();
     const task = (r.types as Array<Record<string, unknown>>).find((t) => t.id === "task")!;
     task.sections = ["Options", "Weighing"];
-    expect(() => validatePack(r, "test.yaml")).not.toThrow();
+    expect(() => validatePack(r, resolvePackPath())).not.toThrow();
     task.sections = ["Options", "options"];
-    expect(() => validatePack(r, "test.yaml")).toThrow(/declares node section 'options' twice/);
+    expect(() => validatePack(r, resolvePackPath())).toThrow(/declares node section 'options' twice/);
     task.sections = ["walkthrough"]; // the machine writes it at submit
-    expect(() => validatePack(r, "test.yaml")).toThrow(
+    expect(() => validatePack(r, resolvePackPath())).toThrow(
       /node section 'walkthrough' collides with a kernel-owned heading/,
     );
     task.sections = ["Evidence"]; // the evidence record stream's section
-    expect(() => validatePack(r, "test.yaml")).toThrow(
+    expect(() => validatePack(r, resolvePackPath())).toThrow(
       /node section 'Evidence' collides with a kernel-owned heading/,
     );
   });
@@ -1159,7 +1159,7 @@ describe("validatePack", () => {
       optional: true,
       local: true,
     };
-    const p = validatePack(r, "test.yaml");
+    const p = validatePack(r, resolvePackPath());
     expect(isLocalRecord(p, "run_log")).toBe(true);
     expect(isLocalRecord(p, "event")).toBe(false);
     expect(isLocalRecord(p, "undeclared")).toBe(false);
@@ -1177,8 +1177,8 @@ describe("validatePack", () => {
       const rec = records.find((x) => x.id === id) ?? { id };
       if (!records.includes(rec)) records.push(rec);
       rec.local = true;
-      expect(() => validatePack(r, "test.yaml")).toThrow(PackError);
-      expect(() => validatePack(r, "test.yaml")).toThrow(
+      expect(() => validatePack(r, resolvePackPath())).toThrow(PackError);
+      expect(() => validatePack(r, resolvePackPath())).toThrow(
         new RegExp(`record '${id}' is stored on the synced side`),
       );
     }
@@ -1202,7 +1202,7 @@ describe("validatePack", () => {
     };
     // a `when` row may name a declared condition
     (r.transitions as Array<Record<string, unknown>>)[0].when = ["has_q"];
-    const p = validatePack(r, "test.yaml");
+    const p = validatePack(r, resolvePackPath());
     expect(conditionHolds(p.conditions!.has_q, { question: { text: "?" } })).toBe(true);
     expect(conditionHolds(p.conditions!.has_q, {})).toBe(false);
     expect(conditionHolds(p.conditions!.no_review, {})).toBe(true);
@@ -1218,27 +1218,27 @@ describe("validatePack", () => {
   it("rejects a declared condition on an undeclared field (TE-0309)", () => {
     const r = raw();
     r.conditions = { bogus: { field: "nowhere", present: true } };
-    expect(() => validatePack(r, "test.yaml")).toThrow(/undeclared field 'nowhere'/);
+    expect(() => validatePack(r, resolvePackPath())).toThrow(/undeclared field 'nowhere'/);
   });
 
   it("rejects a condition name declared in the pack and implemented in code (TE-0309)", () => {
     const r = raw();
     r.conditions = { deps_done: { field: "title", present: true } };
-    expect(() => validatePack(r, "test.yaml")).toThrow(/implemented in code/);
+    expect(() => validatePack(r, resolvePackPath())).toThrow(/implemented in code/);
   });
 
   it("rejects a condition clause without exactly one operator, or a path off a non-object field (TE-0309)", () => {
     const r = raw();
     r.conditions = { bad: { field: "title", present: true, equals: "x" } };
-    expect(() => validatePack(r, "test.yaml")).toThrow(/exactly one of present\/absent\/equals\/in/);
+    expect(() => validatePack(r, resolvePackPath())).toThrow(/exactly one of present\/absent\/equals\/in/);
     r.conditions = { bad: { field: "title.x", equals: "y" } };
-    expect(() => validatePack(r, "test.yaml")).toThrow(/not an object field/);
+    expect(() => validatePack(r, resolvePackPath())).toThrow(/not an object field/);
   });
 
   it("rejects a `when` naming a condition nobody declares (TE-0309)", () => {
     const r = raw();
     (r.transitions as Array<Record<string, unknown>>)[0].when = ["no_such_condition"];
-    expect(() => validatePack(r, "test.yaml")).toThrow(/unknown condition 'no_such_condition'/);
+    expect(() => validatePack(r, resolvePackPath())).toThrow(/unknown condition 'no_such_condition'/);
   });
 
   it("accepts an observed instance field and refuses observed together with pin on one field (TE-0326 / K-a)", () => {
@@ -1252,7 +1252,7 @@ describe("validatePack", () => {
       state: { kind: "enum", values: ["up", "down"], observed: { max_age: "30d", local: true } },
       pinned_at: { kind: "int" },
     };
-    const p = validatePack(r, "test.yaml");
+    const p = validatePack(r, resolvePackPath());
     expect(edgeObservedSpec(p, "relates", "version")?.max_age).toBe("24h");
     expect(isLocalEdgeObserved(p, "relates", "version")).toBe(false);
     expect(isLocalEdgeObserved(p, "relates", "state")).toBe(true);
@@ -1269,8 +1269,8 @@ describe("validatePack", () => {
     rel2.instance_fields = {
       version: { kind: "string", pin: "version", observed: { max_age: "24h" } },
     };
-    expect(() => validatePack(r2, "test.yaml")).toThrow(PackError);
-    expect(() => validatePack(r2, "test.yaml")).toThrow(/both pin and observed/);
+    expect(() => validatePack(r2, resolvePackPath())).toThrow(PackError);
+    expect(() => validatePack(r2, resolvePackPath())).toThrow(/both pin and observed/);
   });
 
   it("accepts one history bound on an observed declaration and refuses two bounds or a count under two (TE-0399 / G3)", () => {
@@ -1280,22 +1280,22 @@ describe("validatePack", () => {
       window: { max_age: "24h", history: { keep_for: "7d" } },
       plain: { max_age: "24h" },
     };
-    const p = validatePack(r, "test.yaml");
+    const p = validatePack(r, resolvePackPath());
     expect(p.observed?.series?.history).toEqual({ keep: 5 });
     expect(p.observed?.window?.history).toEqual({ keep_for: "7d" });
     expect(p.observed?.plain?.history).toBeUndefined();
 
     const both = raw();
     both.observed = { series: { max_age: "24h", history: { keep: 5, keep_for: "7d" } } };
-    expect(() => validatePack(both, "test.yaml")).toThrow(/one bound/);
+    expect(() => validatePack(both, resolvePackPath())).toThrow(/one bound/);
 
     const neither = raw();
     neither.observed = { series: { max_age: "24h", history: {} } };
-    expect(() => validatePack(neither, "test.yaml")).toThrow(/one bound/);
+    expect(() => validatePack(neither, resolvePackPath())).toThrow(/one bound/);
 
     const tiny = raw();
     tiny.observed = { series: { max_age: "24h", history: { keep: 1 } } };
-    expect(() => validatePack(tiny, "test.yaml")).toThrow();
+    expect(() => validatePack(tiny, resolvePackPath())).toThrow();
   });
 
   it("rejects a match key naming an observed instance field — the value is not on the edge object (TE-0326 / K-a)", () => {
@@ -1314,8 +1314,8 @@ describe("validatePack", () => {
         phase: { kind: "enum", values: ["prebuild", "postbuild"], observed: { max_age: "1h" } },
       },
     });
-    expect(() => validatePack(r, "test.yaml")).toThrow(PackError);
-    expect(() => validatePack(r, "test.yaml")).toThrow(
+    expect(() => validatePack(r, resolvePackPath())).toThrow(PackError);
+    expect(() => validatePack(r, resolvePackPath())).toThrow(
       /matches on observed instance field 'phase'/,
     );
   });

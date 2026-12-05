@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { foldersCmd } from "./folders.js";
 import { PlansStore } from "../../daemon/store/store.js";
 import { resolveWorkspace } from "../../core/config/config.js";
@@ -67,6 +67,13 @@ beforeAll(async () => {
   writeFileSync(
     join(root, "packs", "teamengage", "pack.yaml"),
     `${packText}\nfolder_sets:\n  - id: work\n    accepts: [task, idea]\n  - id: discussion_folders\n    accepts: [discussion]\n    show: [ui]\n  - id: plan_folders\n    accepts: [epic]\n    show: [ui, docs]\n`,
+  );
+  // TE-0579: the pack's plans view names screens/plans.js — the fixture
+  // pack folder must carry it or pack load refuses the missing screen
+  mkdirSync(join(root, "packs", "teamengage", "screens"), { recursive: true });
+  copyFileSync(
+    join(dirname(resolvePackPath("teamengage")), "screens", "plans.js"),
+    join(root, "packs", "teamengage", "screens", "plans.js"),
   );
   writeFileSync(
     join(plans, "workspace.yaml"),

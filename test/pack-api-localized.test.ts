@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -41,6 +41,13 @@ beforeAll(async () => {
   approve.ui = { label: { en: "approve", ar: "اعتمد" }, icon: "check", group: "triage" };
   shipped.fields.title = { ...(shipped.fields.title ?? { kind: "string" }), label: { en: "title", ar: "العنوان" } };
   writeFileSync(join(plans, "packs", "teamengage", "pack.yaml"), YAML.stringify(shipped));
+  // TE-0579: the pack's plans view names screens/plans.js — the fixture
+  // pack folder must carry it or pack load refuses the missing screen
+  mkdirSync(join(plans, "packs", "teamengage", "screens"), { recursive: true });
+  copyFileSync(
+    join(dirname(fileURLToPath(import.meta.url)), "..", "src", "packs", "teamengage", "screens", "plans.js"),
+    join(plans, "packs", "teamengage", "screens", "plans.js"),
+  );
   for (const args of [
     ["init", "-b", "main"],
     ["config", "user.email", "t@t"],

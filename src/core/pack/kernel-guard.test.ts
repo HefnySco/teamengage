@@ -76,6 +76,8 @@ const ALLOW: Record<string, Set<string>> = {
   "src/core/ops/trans.ts": new Set(["job", "machine"]),
   "src/daemon/api/opsapi.ts": new Set(["playbook", "machine", "waiting", "failed", "passed", "installed_on"]),
   "web/ops-floor.js": new Set(["review"]),
+  // metrics panel column keys — wire labels on the counts view, not stored statuses
+  "web/kit/counts.js": new Set(["done", "in_review"]),
 };
 
 /**
