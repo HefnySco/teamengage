@@ -8,6 +8,7 @@
 import { useMemo, useState } from "preact/hooks";
 import { html, PageToolbar, useFolders, useFolderFilter, itemInFolderFilter, clearFolderFilter } from "../app.js";
 import { t } from "../i18n.js";
+import { Windowed } from "./window.js";
 import {
   RowBadges,
   StatusBadge,
@@ -18,8 +19,8 @@ import {
   ValueCell,
 } from "./common.js";
 
-const BoardCard = ({ row, onOpen, reload }) => html`
-  <div class="card bcard p-2" onClick=${() => onOpen(row.id)}>
+const BoardCard = ({ row, onOpen, reload, mref }) => html`
+  <div class="card bcard p-2" ref=${mref} onClick=${() => onOpen(row.id)}>
     <div class="d-flex align-items-center gap-1 flex-wrap">
       <a href=${"#/item/" + row.id} class="id" onClick=${(e) => { e.preventDefault(); e.stopPropagation(); onOpen(row.id); }}>${row.id}</a>
       <${TypeChip} type=${row.type} />
@@ -38,7 +39,9 @@ const BoardCard = ({ row, onOpen, reload }) => html`
 /** One lane's cards, led by a label when the lane has a name (or there is more than one). */
 const LaneRows = ({ lane, rows, showLabel, onOpen, reload }) => html`
   ${showLabel && html`<div class="small fw-semibold text-secondary pt-1">${lane ?? "—"} <span class="text-body-tertiary">${rows.length}</span></div>`}
-  ${rows.map((r) => html`<${BoardCard} key=${r.id} row=${r} onOpen=${onOpen} reload=${reload} />`)}`;
+  <${Windowed} items=${rows} estimate=${60} first=${40} overscan=${8}>
+    ${(r, i, rowRef) => html`<${BoardCard} key=${r.id} row=${r} onOpen=${onOpen} reload=${reload} mref=${rowRef} />`}
+  </${Windowed}>`;
 
 export const BoardView = ({ data, onOpen, reload, searchCtx }) => {
   const [q, setQ] = useState("");

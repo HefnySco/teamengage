@@ -10,12 +10,14 @@ import { trustSuggestionCard, trustRuleCheckCard } from "./decision-card.js";
 import { TreeView } from "./views/tree.js";
 import { ListView } from "./views/list.js";
 import { BoardView } from "./views/board.js";
+import { Windowed } from "./views/window.js";
 import { confirmDialog, promptDialog, toast, DialogHost } from "./dialogs.js";
 import { glyph, RefreshBtn, SearchBox, PageToolbar, matchQuery } from "./page-tools.js";
 import { initItemStore, itemStore, useItems } from "./store.js";
 import { lang, localizePackData, localizedHtml, onLang, pickLang, t, tf, tk, tt } from "./i18n.js";
 import { h, render } from "preact";
-import { useState, useEffect, useLayoutEffect, useRef, useMemo, useId } from "preact/hooks";
+import { memo } from "preact/compat";
+import { useState, useEffect, useLayoutEffect, useRef, useMemo, useId, useCallback } from "preact/hooks";
 import htm from "htm";
 
 // every page mounts them through PageToolbar now — re-exported for the
@@ -1106,12 +1108,18 @@ export const FolderItemCheck = ({ i }) => {
     onClick=${(e) => e.stopPropagation()} onChange=${() => selection.toggle(i)} />`;
 };
 
+// one shared dragstart keeps the props referentially stable — the memoized
+// board card (TE-0568) can only skip unchanged rows when every prop is
+const folderItemDragStart = (e) => {
+  const payload = e.currentTarget.dataset.dragItem;
+  if (!payload) return;
+  e.dataTransfer.setData(FOLDER_ITEM_MIME, payload);
+  e.dataTransfer.effectAllowed = "move";
+};
 export const folderDragProps = (i) => ({
   draggable: true,
-  onDragStart: (e) => {
-    e.dataTransfer.setData(FOLDER_ITEM_MIME, JSON.stringify({ id: i.id, title: i.title ?? i.id, type: i.type }));
-    e.dataTransfer.effectAllowed = "move";
-  },
+  onDragStart: folderItemDragStart,
+  "data-drag-item": JSON.stringify({ id: i.id, title: i.title ?? i.id, type: i.type }),
 });
 
 const FolderMoveDialog = ({ set, selected, onClose, onMove }) => {
@@ -4267,6 +4275,59 @@ const NewIdea = ({ projects, onClose, onCreated }) => {
     </div>`;
 };
 
+// one board card — memoized so a store delta repaints only the rows whose
+// item object actually changed; ctx carries the page-level callbacks and
+// data, rebuilt only when they really change (TE-0568 / LC3)
+const BoardCard = memo(({ i, s, ctx, mref }) => {
+  const { onOpen, archive, dispatch, reloadDispatch, reload, sessRole, setDomain, domain } = ctx;
+  return html`
+    <div class="card bcard p-2" ref=${mref} onClick=${() => onOpen(i.id)} ...${folderDragProps(i)}>
+      <div class="d-flex align-items-center gap-1 flex-wrap">
+        <${ItemKindIcon} i=${i} /><${FolderItemCheck} i=${i} /><span class="id">${i.id}${i.unblocks_on === UB.done ? html` <span title="key task: dependents wait for its acceptance">🔑</span>` : ""}</span>
+        <${TierChip} t=${i.tier} />
+        ${pack.kindIs(i.type, T.feature) && html`<span class="plan-chip ps-active" title=${`feature ${i.feature_status ?? "planned"} — ${i.feature_quality?.headline ?? ""} · completion ${i.feature_quality?.completion ?? "?"}, correctness ${i.feature_quality?.correctness ?? "?"}, activity ${i.feature_quality?.activity ?? "?"} · ${i.feature_progress?.done ?? 0}/${i.feature_progress?.total ?? 0} parts done across ${(i.feature_plans ?? []).length} plan(s)`}>feat ${i.feature_quality?.headline ?? i.feature_status ?? ""} ${i.feature_progress?.done ?? 0}/${i.feature_progress?.total ?? 0}</span>`}
+        <span class="ms-auto d-flex align-items-center gap-1">
+          ${pack.phaseIs(s, PH.done) && !i.claim && html`<button class="icon-btn" title="archive"
+            onClick=${(e) => {
+              e.stopPropagation(); // don't open the item
+              archive([i.id]);
+            }}><${ArchiveIcon} /></button>`}
+          <${DispatchFilterBtn} i=${i} dispatch=${dispatch} reload=${reloadDispatch} />
+          <${StarBtn} i=${i} reload=${reload} />
+        </span>
+      </div>
+      <div class="bcard-title">${i.title}</div>
+      ${i.what && html`<div class="bcard-what small text-secondary" title=${i.how ? `how: ${i.how}` : ""}>${i.what}</div>`}
+      ${((i.domains ?? []).length > 0 || i.claim || i.blocked || i.ai_review || i.updated || i.created) && html`
+        <div class="bcard-meta d-flex align-items-center gap-1 flex-wrap">
+          <${DomainTags} ds=${i.domains} onClick=${setDomain} active=${domain} />
+          ${i.blocked && html`<span>blocked</span>`}
+          ${i.dispatch_push && html`<span title=${`queued for dispatch — ${pack.phaseIs(i.status, PH.in_review) ? "a one-shot review pick admits it past the filter; the spawned review clears the flag" : "a work pick admits it past the filter until a claim clears it"}`}>queued</span>`}
+          ${i.paused && html`<span title=${`paused — plan ${i.paused_by} is on hold`}>paused</span>`}
+          ${i.status === S.hold && i.ready_at && html`<span class="badge text-bg-secondary" title=${`delayed until ${new Date(i.ready_at).toLocaleString()} — the daemon resumes it then`}>until ${new Date(i.ready_at).toLocaleString()}</span>`}
+          ${(i.overlap ?? []).length > 0 && html`<span class="badge text-bg-warning"
+            title=${`Touches overlap — warning only:\n${i.overlap.map((o) => `${o.id}: ${o.paths.join(", ")}`).join("\n")}`}
+            onClick=${(e) => { e.stopPropagation(); onOpen(i.overlap[0].id); }}>overlap</span>`}
+          ${i.ai_review && html`<span class="badge text-bg-${i.ai_review.verdict === "ok" ? "success" : "danger"}"
+            title=${`AI review: ${i.ai_review.verdict} — ${i.ai_review.reviewed_by}${i.ai_review.needs_human ? "\nflagged for your call — never auto-accepted" : ""}${i.ai_review.summary ? `\n${i.ai_review.summary}` : ""}${i.ai_review.note ? `\n${i.ai_review.note}` : ""} (${ago(i.ai_review.reviewed_at)} ago)`}>
+            AI ${i.ai_review.verdict === "ok" ? "✓" : "✗"}${i.ai_review.needs_human ? " ⚑" : ""}</span>`}
+          ${i.verified && html`<span class="badge text-bg-success"
+            title="every check has a passed te verify result">✓ verified</span>`}
+          ${i.auto_accept_at && html`<span class="badge text-bg-warning" title=${`autonomy: solo — the daemon accepts this at ${new Date(i.auto_accept_at).toLocaleString()} unless you act (stop it on the item page)`}>⏱ ${untilText(i.auto_accept_at)}</span>`}
+          <span class="d-inline-flex align-items-center gap-1 ms-auto">
+            ${i.claim && html`
+              <span class="av" title=${`${i.claim.holder}@${i.claim.machine}${sessRole.get(i.claim.holder) ? ` · role ${sessRole.get(i.claim.holder)}` : ""} · claimed ${ago(i.claim.claimed_at)} ago`}>${(i.claim.holder[0] ?? "?").toUpperCase()}</span>
+              ${i.claim.conflicted && html`<span class="text-danger">conflict</span>`}
+              ${i.claim.unsynced && html`<span class="text-warning-emphasis">unsynced</span>`}
+              ${staleClaim(i.claim) && html`<span class="text-warning-emphasis">stale</span>`}
+            `}
+            ${(i.updated ?? i.created) && html`<span title=${`updated ${i.updated ?? i.created}`}>${ago(i.updated ?? i.created)}</span>`}
+          </span>
+        </div>`}
+    </div>
+  `;
+});
+
 const Board = ({ onOpen }) => {
   const { data, reload } = useItems();
   const { data: ws, reload: reloadWs } = useApi("/api/workspace");
@@ -4318,13 +4379,17 @@ const Board = ({ onOpen }) => {
   const [sugSel, setSugSel] = useState(0); // highlighted suggestion row
   const [sugOff, setSugOff] = useState(false); // Esc dismisses until the query changes
   const [sugFocus, setSugFocus] = useState(false); // dropdown only while the input is focused
-  const setDomain = (d) => {
+  // terminal columns (done, dropped) start collapsed — the header keeps the
+  // count, the cards mount on open; useCallback/useMemo keep the card ctx
+  // stable so memoized rows skip unchanged work (TE-0568 / LC3)
+  const [openCols, setOpenCols] = useState(() => new Set());
+  const setDomain = useCallback((d) => {
     const v = d === domain ? "" : d; // clicking the active domain clears it
     setDomainState(v);
     saveSearch("te.board.domain", v);
-  };
+  }, [domain]);
   // done cards get an archive button; the column header archives all shown
-  const archive = async (ids) => {
+  const archive = useCallback(async (ids) => {
     for (const id of ids) {
       try {
         itemStore.applyWrite(await post(`/api/items/${id}/archive`, { reason: "archived from the board" }));
@@ -4333,7 +4398,26 @@ const Board = ({ onOpen }) => {
       }
     }
     reload();
-  };
+  }, [reload]);
+  // useApi hands a fresh reload closure every render — pin the latest in a
+  // ref so the card ctx (and every memoized card) stays stable
+  const reloadDispatchRef = useRef(reloadDispatch);
+  reloadDispatchRef.current = reloadDispatch;
+  const stableReloadDispatch = useCallback(() => reloadDispatchRef.current(), []);
+  const sessRole = useMemo(() => new Map((sessions ?? []).map((s) => [s.id, s.role])), [sessions]);
+  const cardCtx = useMemo(
+    () => ({
+      onOpen,
+      archive,
+      dispatch,
+      reloadDispatch: stableReloadDispatch,
+      reload: itemStore.reload,
+      sessRole,
+      setDomain,
+      domain,
+    }),
+    [onOpen, archive, dispatch, stableReloadDispatch, sessRole, setDomain, domain],
+  );
   if (!data) return html`<p class="text-secondary">loading…</p>`;
   const words = q.toLowerCase().split(/\s+/).filter(Boolean);
   const inDomain = domain ? data.filter((i) => (i.domains ?? []).includes(domain)) : data;
@@ -4405,7 +4489,9 @@ const Board = ({ onOpen }) => {
     saveSearch("te.board.ai", v);
   };
   const eff = SORTS[sort] ? sort : "created-asc";
-  const sessRole = new Map((sessions ?? []).map((s) => [s.id, s.role]));
+  // any active search or filter expands the terminal columns — a hit in
+  // done/dropped must never hide behind the collapsed header
+  const filtering = Boolean(words.length || domain || starredOnly || aiFilter || foundOnly || statusF);
   const domEntries = Object.entries(domainCounts).sort((a, b) => b[1] - a[1]);
   const domTag = ([d, n]) => html`
     <span key=${d} class="triage-tag clickable ${domain === d ? "on" : ""}" title="show only #${d} (click again to clear)"
@@ -4477,16 +4563,36 @@ const Board = ({ onOpen }) => {
       ${pack.statuses().map((s) => {
         const items = hits.filter((i) => i.status === s);
         if (SORTS[eff]) items.sort(SORTS[eff]);
-        // empty columns collapse to a thin strip (mockup sample 3)
+        const terminal = pack.isTerminal(s);
+        // empty columns collapse to a thin strip (mockup sample 3); terminal
+        // columns (done, dropped) start collapsed the same way — the header
+        // keeps the count and the click mounts the windowed cards. An
+        // active search or filter always expands them so hits never hide.
         if (items.length === 0) return html`
           <div class="board-col collapsed" key=${s}>
             <div class="col-hd"><${InboxStatus} s=${s} label=${s.replace("_", " ")} /> <span class="n">0</span></div>
+          </div>`;
+        if (terminal && !filtering && !openCols.has(s)) return html`
+          <div class="board-col collapsed te-col-shut" key=${s}>
+            <div class="col-hd" role="button" title=${`open — ${items.length} ${s.replace("_", " ")} item(s)`}
+              onClick=${() => setOpenCols((cur) => new Set(cur).add(s))}>
+              <${InboxStatus} s=${s} label=${s.replace("_", " ")} /> <span class="n">${items.length}</span>
+            </div>
           </div>`;
         return html`
           <div class="board-col" key=${s}>
             <div class="col-hd">
               <${InboxStatus} s=${s} label=${s.replace("_", " ")} />
               <span class="n">${items.length}</span>
+              ${terminal && html`<button class="icon-btn" title="collapse this column"
+                onClick=${(e) => {
+                  e.stopPropagation();
+                  setOpenCols((cur) => {
+                    const n = new Set(cur);
+                    n.delete(s);
+                    return n;
+                  });
+                }}><span aria-hidden="true">–</span></button>`}
               ${pack.phaseIs(s, PH.done) && items.some((i) => !i.claim) && html`<button class="icon-btn ms-auto"
                 title="archive every done card shown (respects the search)"
                 onClick=${async () => {
@@ -4495,54 +4601,9 @@ const Board = ({ onOpen }) => {
                 }}><${ArchiveIcon} /></button>`}
             </div>
             <div class="col-body">
-              ${items.map(
-                (i) => html`
-                  <div class="card bcard p-2" key=${i.id} onClick=${() => onOpen(i.id)} ...${folderDragProps(i)}>
-                    <div class="d-flex align-items-center gap-1 flex-wrap">
-                      <${ItemKindIcon} i=${i} /><${FolderItemCheck} i=${i} /><span class="id">${i.id}${i.unblocks_on === UB.done ? html` <span title="key task: dependents wait for its acceptance">🔑</span>` : ""}</span>
-                      <${TierChip} t=${i.tier} />
-                      ${pack.kindIs(i.type, T.feature) && html`<span class="plan-chip ps-active" title=${`feature ${i.feature_status ?? "planned"} — ${i.feature_quality?.headline ?? ""} · completion ${i.feature_quality?.completion ?? "?"}, correctness ${i.feature_quality?.correctness ?? "?"}, activity ${i.feature_quality?.activity ?? "?"} · ${i.feature_progress?.done ?? 0}/${i.feature_progress?.total ?? 0} parts done across ${(i.feature_plans ?? []).length} plan(s)`}>feat ${i.feature_quality?.headline ?? i.feature_status ?? ""} ${i.feature_progress?.done ?? 0}/${i.feature_progress?.total ?? 0}</span>`}
-                      <span class="ms-auto d-flex align-items-center gap-1">
-                        ${pack.phaseIs(s, PH.done) && !i.claim && html`<button class="icon-btn" title="archive"
-                          onClick=${(e) => {
-                            e.stopPropagation(); // don't open the item
-                            archive([i.id]);
-                          }}><${ArchiveIcon} /></button>`}
-                        <${DispatchFilterBtn} i=${i} dispatch=${dispatch} reload=${reloadDispatch} />
-                        <${StarBtn} i=${i} reload=${reload} />
-                      </span>
-                    </div>
-                    <div class="bcard-title">${i.title}</div>
-                    ${i.what && html`<div class="bcard-what small text-secondary" title=${i.how ? `how: ${i.how}` : ""}>${i.what}</div>`}
-                    ${((i.domains ?? []).length > 0 || i.claim || i.blocked || i.ai_review || i.updated || i.created) && html`
-                      <div class="bcard-meta d-flex align-items-center gap-1 flex-wrap">
-                        <${DomainTags} ds=${i.domains} onClick=${setDomain} active=${domain} />
-                        ${i.blocked && html`<span>blocked</span>`}
-                        ${i.dispatch_push && html`<span title=${`queued for dispatch — ${pack.phaseIs(i.status, PH.in_review) ? "a one-shot review pick admits it past the filter; the spawned review clears the flag" : "a work pick admits it past the filter until a claim clears it"}`}>queued</span>`}
-                        ${i.paused && html`<span title=${`paused — plan ${i.paused_by} is on hold`}>paused</span>`}
-                        ${i.status === S.hold && i.ready_at && html`<span class="badge text-bg-secondary" title=${`delayed until ${new Date(i.ready_at).toLocaleString()} — the daemon resumes it then`}>until ${new Date(i.ready_at).toLocaleString()}</span>`}
-                        ${(i.overlap ?? []).length > 0 && html`<span class="badge text-bg-warning"
-                          title=${`Touches overlap — warning only:\n${i.overlap.map((o) => `${o.id}: ${o.paths.join(", ")}`).join("\n")}`}
-                          onClick=${(e) => { e.stopPropagation(); onOpen(i.overlap[0].id); }}>overlap</span>`}
-                        ${i.ai_review && html`<span class="badge text-bg-${i.ai_review.verdict === "ok" ? "success" : "danger"}"
-                          title=${`AI review: ${i.ai_review.verdict} — ${i.ai_review.reviewed_by}${i.ai_review.needs_human ? "\nflagged for your call — never auto-accepted" : ""}${i.ai_review.summary ? `\n${i.ai_review.summary}` : ""}${i.ai_review.note ? `\n${i.ai_review.note}` : ""} (${ago(i.ai_review.reviewed_at)} ago)`}>
-                          AI ${i.ai_review.verdict === "ok" ? "✓" : "✗"}${i.ai_review.needs_human ? " ⚑" : ""}</span>`}
-                        ${i.verified && html`<span class="badge text-bg-success"
-                          title="every check has a passed te verify result">✓ verified</span>`}
-                        ${i.auto_accept_at && html`<span class="badge text-bg-warning" title=${`autonomy: solo — the daemon accepts this at ${new Date(i.auto_accept_at).toLocaleString()} unless you act (stop it on the item page)`}>⏱ ${untilText(i.auto_accept_at)}</span>`}
-                        <span class="d-inline-flex align-items-center gap-1 ms-auto">
-                          ${i.claim && html`
-                            <span class="av" title=${`${i.claim.holder}@${i.claim.machine}${sessRole.get(i.claim.holder) ? ` · role ${sessRole.get(i.claim.holder)}` : ""} · claimed ${ago(i.claim.claimed_at)} ago`}>${(i.claim.holder[0] ?? "?").toUpperCase()}</span>
-                            ${i.claim.conflicted && html`<span class="text-danger">conflict</span>`}
-                            ${i.claim.unsynced && html`<span class="text-warning-emphasis">unsynced</span>`}
-                            ${staleClaim(i.claim) && html`<span class="text-warning-emphasis">stale</span>`}
-                          `}
-                          ${(i.updated ?? i.created) && html`<span title=${`updated ${i.updated ?? i.created}`}>${ago(i.updated ?? i.created)}</span>`}
-                        </span>
-                      </div>`}
-                  </div>
-                `,
-              )}
+              <${Windowed} items=${items} estimate=${110} first=${24} overscan=${6}>
+                ${(i, idx, rowRef) => html`<${BoardCard} key=${i.id} i=${i} s=${s} ctx=${cardCtx} mref=${rowRef} />`}
+              </${Windowed}>
             </div>
           </div>
         `;

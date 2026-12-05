@@ -8,6 +8,7 @@
 import { useMemo, useState } from "preact/hooks";
 import { html, ItemKindIcon, PageToolbar, useFolders, useFolderFilter, itemInFolderFilter, clearFolderFilter } from "../app.js";
 import { t } from "../i18n.js";
+import { Windowed } from "./window.js";
 import {
   RowBadges,
   StatusBadge,
@@ -45,10 +46,11 @@ const filterTree = (nodes, keep) =>
     .map((n) => ({ ...n, children: filterTree(n.children, keep) }))
     .filter((n) => keep(n) || n.children.length > 0);
 
-const TreeNode = ({ node, depth, closed, onToggle, onOpen, reload }) => {
+const TreeRow = ({ f, closed, onToggle, onOpen, reload, mref }) => {
+  const { node, depth } = f;
   const kids = node.children ?? [];
   const shut = closed.has(node.id);
-  return html`<div>
+  return html`<div ref=${mref}>
     <div class="d-flex align-items-center gap-1 py-1 flex-wrap te-view-row" style=${{ paddingInlineStart: `${depth * 1.25}rem` }}
       onClick=${() => onOpen(node.id)}>
       ${kids.length
@@ -66,8 +68,20 @@ const TreeNode = ({ node, depth, closed, onToggle, onOpen, reload }) => {
         html`<span key=${k} class="badge text-bg-secondary border small" title=${k}>${k}: <${ValueCell} value=${v} col=${k} onOpen=${onOpen} /></span>`)}
       <${ViewRowActions} row=${node} reload=${reload} />
     </div>
-    ${!shut && kids.map((k) => html`<${TreeNode} key=${k.id} node=${k} depth=${depth + 1} closed=${closed} onToggle=${onToggle} onOpen=${onOpen} reload=${reload} />`)}
   </div>`;
+};
+
+/** The forest flattened to visible rows in display order — collapsed subtrees drop out, so windowing sees exactly what would paint. */
+const flatRows = (roots, closed) => {
+  const out = [];
+  const walk = (nodes, depth) => {
+    for (const n of nodes ?? []) {
+      out.push({ node: n, depth, key: n.id });
+      if (!closed.has(n.id)) walk(n.children, depth + 1);
+    }
+  };
+  walk(roots, 0);
+  return out;
 };
 
 export const TreeView = ({ data, onOpen, reload, searchCtx }) => {
@@ -104,6 +118,7 @@ export const TreeView = ({ data, onOpen, reload, searchCtx }) => {
     return showDone ? tree : tree.filter((r) => !treeFinished(r));
   }, [folderRoots, q, statusSel, showDone, searchCtx]);
   const ids = useMemo(() => allNodeIds(roots), [roots]);
+  const flat = useMemo(() => flatRows(roots, closed), [roots, closed]);
   const toggle = (id) =>
     setClosed((cur) => {
       const next = new Set(cur);
@@ -126,6 +141,8 @@ export const TreeView = ({ data, onOpen, reload, searchCtx }) => {
       <span class="text-secondary small ms-auto">${ids.length}</span>
     </div>
     ${!roots.length && html`<p class="text-secondary">${t("viewEmpty")}</p>`}
-    ${roots.map((n) => html`<${TreeNode} key=${n.id} node=${n} depth=${0} closed=${closed} onToggle=${toggle} onOpen=${onOpen} reload=${reload} />`)}
+    <${Windowed} items=${flat} estimate=${30} first=${40} overscan=${10}>
+      ${(f, i, rowRef) => html`<${TreeRow} key=${f.key} f=${f} closed=${closed} onToggle=${toggle} onOpen=${onOpen} reload=${reload} mref=${rowRef} />`}
+    </${Windowed}>
   `;
 };

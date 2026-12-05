@@ -7,6 +7,7 @@
 import { useMemo, useState } from "preact/hooks";
 import { html, PageToolbar, useFolders, useFolderFilter, itemInFolderFilter, clearFolderFilter } from "../app.js";
 import { t } from "../i18n.js";
+import { Windowed } from "./window.js";
 import {
   RowBadges,
   StatusBadge,
@@ -55,6 +56,10 @@ const Cell = ({ row, col, onOpen }) => {
     return html`<a href=${"#/item/" + row.id} class="te-view-link" onClick=${(e) => { e.preventDefault(); e.stopPropagation(); onOpen(row.id); }}>${row.id}</a>`;
   return html`<${ValueCell} value=${cellOf(row, col)} col=${col} onOpen=${onOpen} />`;
 };
+
+// the windowed spacer as a table row — one cell spanning every column
+const tablePad = (h, key, cols) =>
+  html`<tr key=${key} class="te-win-space"><td colspan=${cols} style=${{ height: `${h}px` }}></td></tr>`;
 
 export const ListView = ({ data, spec, onOpen, reload, searchCtx }) => {
   const [q, setQ] = useState("");
@@ -130,12 +135,15 @@ export const ListView = ({ data, spec, onOpen, reload, searchCtx }) => {
         <th></th>
       </tr></thead>
       <tbody>
-        ${shown.map((r) => html`<tr key=${r.id} class="te-view-row" onClick=${() => onOpen(r.id)}>
-          ${heads.map((h) => html`<td key=${h} class="small">${h === "title"
-            ? html`<div>${r.title}</div><${RowBadges} row=${r} />`
-            : html`<${Cell} row=${r} col=${h} onOpen=${onOpen} />`}</td>`)}
-          <td class="text-nowrap"><${ViewRowActions} row=${r} reload=${reload} /></td>
-        </tr>`)}
+        <${Windowed} items=${shown} estimate=${34} first=${40} overscan=${10}
+          pad=${(h, key) => tablePad(h, key, heads.length + 1)}>
+          ${(r, i, rowRef) => html`<tr key=${r.id} ref=${rowRef} class="te-view-row" onClick=${() => onOpen(r.id)}>
+            ${heads.map((h) => html`<td key=${h} class="small">${h === "title"
+              ? html`<div>${r.title}</div><${RowBadges} row=${r} />`
+              : html`<${Cell} row=${r} col=${h} onOpen=${onOpen} />`}</td>`)}
+            <td class="text-nowrap"><${ViewRowActions} row=${r} reload=${reload} /></td>
+          </tr>`}
+        </${Windowed}>
       </tbody>
     </table></div>`}
   `;

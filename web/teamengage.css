@@ -388,6 +388,23 @@
   max-height: calc(100vh - 14rem);
   overflow-y: auto;
 }
+/* TE-0568 / LC3 — windowed views: pads hold the scrollbar height for the
+   rows not in the DOM; the table pad is a full-width cell, the block pad
+   a plain flex-safe div */
+.te-win-space {
+  flex: 0 0 auto;
+}
+.te-win-space > td {
+  padding: 0;
+  border: 0;
+}
+/* a collapsed terminal column still opens on click — say so */
+.te-col-shut .col-hd {
+  cursor: pointer;
+}
+.te-col-shut .col-hd:hover {
+  color: var(--bs-primary);
+}
 .bcard {
   cursor: pointer;
 }
