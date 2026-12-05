@@ -38,6 +38,8 @@ const MEMORY_HELP = `te memory — the records every agent remembers: lessons, p
   te memory edit <n> <text…>           rewrite a pending proposal's text
   te memory retire <id> <reason…>      stop delivering a record — it stays
                                        readable, marked retired
+  te memory confirm <#domain:n>        re-confirm a preference/fact past
+                                       review — clears (unconfirmed)
   --ws <name>        pick a workspace
   --json             machine-readable output
 `;
@@ -218,6 +220,21 @@ export async function memoryCmd(args: string[], home?: string): Promise<number> 
           home,
         )) as { id?: string };
         process.stdout.write(`${r.id ?? id} retired\n`);
+        return 0;
+      }
+      case "confirm": {
+        const id = pos[0];
+        if (!id) {
+          process.stderr.write("usage: te memory confirm <#domain:n> [--ws w]\n");
+          return 2;
+        }
+        const r = (await daemonApi(
+          "POST",
+          `/api/memory/confirm${wsQ(rest)}`,
+          { id },
+          home,
+        )) as { id?: string };
+        process.stdout.write(`${r.id ?? id} confirmed\n`);
         return 0;
       }
       default:

@@ -512,6 +512,8 @@ export interface MemoryRecordView {
   at: string;
   /** the retire reason — present only on a retired record */
   retired?: string;
+  /** TE-0587 / MM5: a preference/fact past memory_review_after — delivered marked (unconfirmed) */
+  unconfirmed?: boolean;
   /** stored → live text when a supersede chain changed the record */
   diff?: { from: string; to: string };
 }
@@ -878,7 +880,10 @@ interface FindingsState {
   adjacencyBuilt: boolean;
   opsDocs?: { key: string; findings: Finding[] };
   probe?: { key: string; findings: Finding[] };
-  lessons?: { key: string; rows: { ref: string; at: number; text: string; path: string }[] };
+  lessons?: {
+    key: string;
+    rows: { ref: string; at: number; text: string; path: string; kind: string }[];
+  };
   doneBranch?: { key: string; findings: Finding[] };
   plansRepoRoot?: string | null;
   plansRepoRootSig?: string;
@@ -944,6 +949,23 @@ function webBundleStamp(): string {
     return `${distM}:${newest}`;
   } catch {
     return "";
+  }
+}
+
+/**
+ * A workspace's memory_review_after as ms (TE-0587 / MM5) — the config
+ * key rides the schema as string|number: 0 (or a 0-length duration)
+ * disables the (unconfirmed) mark and the memory_review finding; an
+ * absent or unparsable value defaults to 60d. Any workspace config can
+ * answer — a memory_from link's own setting governs its memories.
+ */
+function memoryReviewAfterMsOf(raw: unknown): number {
+  if (raw === 0 || raw === "0") return 0;
+  try {
+    const ms = parseDuration(String(raw ?? "60d"));
+    return ms > 0 ? ms : 0;
+  } catch {
+    return 60 * 86_400_000;
   }
 }
 
@@ -1789,6 +1811,16 @@ export class WorkspaceOps {
     const retired = rec.fields.retired !== undefined ? String(rec.fields.retired) : undefined;
     const stored = lessonBodyRest(rec.body);
     const live = lessonBodyRest(liveBody(rec));
+    // TE-0587 / MM5: review_by = confirm date + memory_review_after —
+    // past it the record still delivers, marked (unconfirmed)
+    const reviewMs = this.memoryReviewAfterMs();
+    const atMs = Date.parse(rec.at);
+    const unconfirmed =
+      reviewMs > 0 &&
+      (kind === "preference" || kind === "fact") &&
+      retired === undefined &&
+      Number.isFinite(atMs) &&
+      this.clock.now() - atMs > reviewMs;
     return {
       id: `#${domain}:${n}`,
       domain,
@@ -1800,6 +1832,7 @@ export class WorkspaceOps {
       ...(see !== undefined ? { see } : {}),
       at: rec.at,
       ...(retired !== undefined ? { retired } : {}),
+      ...(unconfirmed ? { unconfirmed: true } : {}),
       ...(stored !== live ? { diff: { from: stored, to: live } } : {}),
     };
   }
@@ -1911,6 +1944,38 @@ export class WorkspaceOps {
       data: { id: r, reason: why },
     });
     return { id: r, retired: why };
+  }
+
+  /**
+   * The human confirms a memory past its review_by (TE-0587 / MM5): the
+   * record's confirm date moves to now — the same write a submit's
+   * lessons_used does — clearing the (unconfirmed) mark and the
+   * memory_review finding. Preferences and facts only: domain lessons
+   * keep the lessons_used/stale rule.
+   */
+  async confirmMemory(id: string) {
+    const ref = id.trim();
+    const entry = await this.recordEntryByRef(ref);
+    if (!entry) throw new NotFoundError(`no memory '${id}'`);
+    if (entry.rec.fields.retired !== undefined) {
+      throw new InvalidTransitionError(`record ${ref} is already retired`);
+    }
+    const kind = String(entry.rec.fields.kind ?? "lesson");
+    if (kind !== "preference" && kind !== "fact") {
+      throw new ValidationError(`memory confirm applies to preferences and facts — ${ref} is a ${kind}`);
+    }
+    const ok = await updateLesson(this.wsr.ws.plansDir, entry.domain, entry.n, "human", this.clock.iso(), {
+      machine: this.wsr.store.machine,
+    });
+    if (!ok) throw new NotFoundError(`no memory '${id}'`);
+    await this.store.logEvent({
+      ts: this.clock.iso(),
+      actor: "human",
+      action: "memory_confirm",
+      note: ref,
+      data: { id: ref },
+    });
+    return { id: ref };
   }
 
   /**
@@ -2184,6 +2249,15 @@ export class WorkspaceOps {
     }
   }
 
+  /**
+   * The workspace's memory_review_after as ms (TE-0587 / MM5) — 0 when
+   * the check is off; the (unconfirmed) mark and the memory_review
+   * finding both read it.
+   */
+  private memoryReviewAfterMs(): number {
+    return memoryReviewAfterMsOf(this.wsr.ws.config.memory_review_after);
+  }
+
   /** The machine-local lesson-shown counters (TE-0429). */
   private lessonShownStore(): LessonShownStore {
     return new LessonShownStore({
@@ -2221,8 +2295,10 @@ export class WorkspaceOps {
    * the same rows the stale_lesson and unused_lesson findings and the
    * te metrics lessons table read (TE-0429).
    */
-  private async liveLessons(): Promise<{ ref: string; at: number; text: string; path: string }[]> {
-    const lessons: { ref: string; at: number; text: string; path: string }[] = [];
+  private async liveLessons(): Promise<
+    { ref: string; at: number; text: string; path: string; kind: string }[]
+  > {
+    const lessons: { ref: string; at: number; text: string; path: string; kind: string }[] = [];
     for (const f of await readdir(join(this.wsr.ws.plansDir, "lessons")).catch(() => [] as string[])) {
       if (!f.endsWith(".md")) continue;
       const domain = f.slice(0, -3);
@@ -2235,6 +2311,7 @@ export class WorkspaceOps {
           at,
           text: (body.includes(" — ") ? body.slice(body.lastIndexOf(" — ") + 3) : body).slice(0, 120),
           path: join("lessons", f),
+          kind: String(rec.fields.kind ?? "lesson"),
         });
       }
     }
@@ -2249,10 +2326,15 @@ export class WorkspaceOps {
    */
   private async memoriesInPlansDir(
     plansDir: string,
-    config: MemoryMatchConfig,
+    config: MemoryMatchConfig & { memory_review_after?: unknown },
     identity: MemoryIdentity,
   ): Promise<SessionMemory[]> {
     const out: SessionMemory[] = [];
+    // TE-0587 / MM5: review_by = the record's confirm date + this
+    // workspace's memory_review_after — past it the memory still delivers,
+    // marked (unconfirmed), until the human confirms or drops it
+    const reviewMs = memoryReviewAfterMsOf(config.memory_review_after);
+    const now = this.clock.now();
     for (const f of await readdir(join(plansDir, "lessons")).catch(() => [] as string[])) {
       if (!f.endsWith(".md")) continue;
       const domain = normalizeDomain(f.slice(0, -3));
@@ -2264,12 +2346,15 @@ export class WorkspaceOps {
         // answer keeps the memory undelivered here
         const scope = rec.fields.scope as LessonScope | undefined;
         if (!scopeMatches(scope, scopeTargetOfIdentity(identity, config))) continue;
+        const at = Date.parse(rec.at);
+        const unconfirmed = reviewMs > 0 && Number.isFinite(at) && now - at > reviewMs;
         out.push({
           id: rec.id,
           kind,
           text: lessonTextOf(liveBody(rec)),
           at: rec.at,
           domain,
+          ...(unconfirmed ? { unconfirmed: true } : {}),
         });
       }
     }
@@ -4288,11 +4373,12 @@ export class WorkspaceOps {
   /** The ValidateOpts findings() reports under — file readers injected. */
   private findingsOpts(
     plansRepoRoot: string | null,
-    lessons?: { ref: string; at: number; text: string; path: string }[],
+    lessons?: { ref: string; at: number; text: string; path: string; kind: string }[],
     lessonUse?: Map<string, { shown: number; at?: number }>,
     lessonUnusedAfterMs?: number,
   ): ValidateOpts {
     const lessonsStaleAfterMs = this.lessonsStaleAfterMs();
+    const memoryReviewAfterMs = this.memoryReviewAfterMs();
     return {
       now: this.clock.now(),
       staleAfterMs: parseDuration(this.wsr.ws.config.stale_after),
@@ -4304,6 +4390,7 @@ export class WorkspaceOps {
       plansRepoRoot,
       ...(lessons ? { lessons } : {}),
       ...(lessonsStaleAfterMs !== undefined ? { lessonsStaleAfterMs } : {}),
+      ...(memoryReviewAfterMs > 0 ? { memoryReviewAfterMs } : {}),
       ...(lessonUse ? { lessonUse } : {}),
       ...(lessonUnusedAfterMs !== undefined ? { lessonUnusedAfterMs } : {}),
     };
@@ -4459,7 +4546,7 @@ export class WorkspaceOps {
   private async liveLessonsCached(
     st: FindingsState,
     fileSig: string,
-  ): Promise<{ ref: string; at: number; text: string; path: string }[]> {
+  ): Promise<{ ref: string; at: number; text: string; path: string; kind: string }[]> {
     if (st.lessons?.key !== fileSig) {
       st.lessons = { key: fileSig, rows: await this.liveLessons() };
     }

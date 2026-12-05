@@ -2625,6 +2625,25 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       return sendErr(reply, e);
     }
   });
+  // TE-0587 / MM5: the human re-confirms a memory past its review_by —
+  // the confirm date moves to now, clearing the (unconfirmed) mark and
+  // the memory_review finding. Human-only like retire.
+  app.post("/api/memory/confirm", async (req, reply) => {
+    try {
+      if (req.headers["x-te-session"]) {
+        throw new ForbiddenError("confirming a memory is human-only — a session's lessons_used moves the date instead");
+      }
+      const b = (req.body ?? {}) as { id?: string };
+      if (!b.id?.trim()) {
+        throw new TeError("USAGE", "memory confirm needs {id} — #domain:n");
+      }
+      const id = b.id;
+      const ops = opsFor(ctx, wsOf(req.query));
+      return await deltaReply(ops, () => ops.confirmMemory(id));
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
   // TE-0430: the human's answer to a lesson promote card — approved writes
   // guidelines/<slug>.guideline.md in state proposed, rejected dismisses
   // the suggestion for good. Human-only: the daemon suggests, it never

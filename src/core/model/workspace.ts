@@ -363,6 +363,14 @@ export const WorkspaceConfig = z
      */
     lesson_promote_after: z.number().int().min(1).default(3),
     /**
+     * TE-0587 / MM5: a preference or fact whose confirm date is older than
+     * this is still delivered — marked (unconfirmed) — and gets one inbox
+     * finding: the human confirms it (the confirm date moves, as a
+     * submit's lessons_used does) or drops it. Domain lessons keep
+     * lessons_stale_after. `0` turns the check off.
+     */
+    memory_review_after: z.union([z.string(), z.number()]).default("60d"),
+    /**
      * submit: the most files outside the task's Touches a submit may
      * declare (TE-0183). Each needs extra_touches_reason and must not sit
      * inside another live claim; the human judges them at acceptance.

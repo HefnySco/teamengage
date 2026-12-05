@@ -2859,7 +2859,7 @@ const Team = () => {
 // kind and severity; the rows page in from /api/findings (kind/severity/q
 // filters, FINDINGS_PAGE a page) instead of arriving whole in /api/inbox.
 const FINDINGS_PAGE = 500;
-const FindingsFeed = ({ counts, query, byId, onOpen, idCell, effSort, onCount }) => {
+const FindingsFeed = ({ counts, query, byId, onOpen, idCell, effSort, onCount, onAct }) => {
   const [kind, setKind] = useState("");
   const [sev, setSev] = useState("");
   const [dq, setDq] = useState(query); // the page search, debounced before it hits the API
@@ -2942,17 +2942,34 @@ const FindingsFeed = ({ counts, query, byId, onOpen, idCell, effSort, onCount })
       ${rows !== null && total !== null && rows.length < total && html`
         <button class="btn btn-sm btn-outline-secondary py-0" disabled=${loading} onClick=${more}>${t("show more", "عرض المزيد")}</button>`}
     </div>
-    ${shown?.map(
-      (f, i) => html`
+    ${shown?.map((f, i) => {
+      // TE-0587 / MM5: a memory_review finding names its record ref — the
+      // row offers the two remedies: confirm (moves the confirm date) or
+      // drop (deletes the lesson line)
+      const memRef = f.kind === "memory_review" ? /^#([A-Za-z0-9_-]+):(\d+)$/.exec(f.ref ?? "") : null;
+      return html`
         <div class="triage-li" key=${i}>
           ${f.item ? idCell(f.item) : html`<span class="id text-secondary" title=${f.path}>${f.path ?? ""}</span>`}
           <span class="triage-sev ${f.severity === "error" ? "err" : ""}">${f.severity ?? "warning"}</span>
           <span class="t text-secondary" title=${f.message}><${LinkedText} text=${f.message} onOpen=${onOpen} /></span>
           <span></span>
           ${ageCell(f.item ? byId[f.item] : null)}
-          <span class="acts">${f.item && html`<button class="btn btn-sm py-0 text-secondary" onClick=${() => onOpen(f.item)}>${t("open")}</button>`}</span>
-        </div>`,
-    )}
+          <span class="acts">
+            ${memRef && html`
+              <button class="btn btn-sm py-0" title="confirm — the confirm date moves to now; the mark and this finding clear" onClick=${async () => {
+                await post("/api/memory/confirm", { id: f.ref }).catch((e) => toast(e.message));
+                onAct?.();
+              }}>confirm</button>
+              <button class="btn btn-sm py-0 text-danger" title="drop — the memory's line is deleted" onClick=${async () => {
+                if (await confirmDialog(tt`drop memory ${f.ref}?`, tt`"${f.message}" — the record's line is deleted.`, { ok: t("drop"), danger: true })) {
+                  await post("/api/lessons/delete", { domain: memRef[1], line: Number(memRef[2]) }).catch((e) => toast(e.message));
+                  onAct?.();
+                }
+              }}>drop</button>`}
+            ${f.item && html`<button class="btn btn-sm py-0 text-secondary" onClick=${() => onOpen(f.item)}>${t("open")}</button>`}
+          </span>
+        </div>`;
+    })}
     ${rows !== null && !rows.length && html`<div class="triage-li text-secondary small">${t("no findings match", "لا نتائج مطابقة")}</div>`}
   `;
 };
@@ -3432,7 +3449,7 @@ const Inbox = ({ onOpen }) => {
       // TE-0551: counts come with the inbox; the rows page in on demand
       n: data.finding_counts?.total ?? 0,
       rows: [
-        html`<${FindingsFeed} key="findings-feed" counts=${data.finding_counts} query=${q} byId=${byId} onOpen=${onOpen} idCell=${idCell} effSort=${effSort} onCount=${setFindingsShown} />`,
+        html`<${FindingsFeed} key="findings-feed" counts=${data.finding_counts} query=${q} byId=${byId} onOpen=${onOpen} idCell=${idCell} effSort=${effSort} onCount=${setFindingsShown} onAct=${reload} />`,
       ],
     },
     {
@@ -4375,6 +4392,16 @@ const Domains = () => {
       toast(e.message);
     }
   };
+  // MM5: confirm moves a past-review memory's confirm date — the
+  // (unconfirmed) mark and the inbox finding clear
+  const confirmRecord = async (rec) => {
+    try {
+      await post("/api/memory/confirm", { id: rec.id });
+      loadLessons();
+    } catch (e) {
+      toast(e.message);
+    }
+  };
   const call = async (path, body) => {
     try {
       const r = await post(path, body);
@@ -4468,8 +4495,9 @@ const Domains = () => {
                   ? Object.entries(rec.scope).filter(([, ids]) => ids?.length).map(([a, ids]) => `${a}:${ids.join(",")}`).join(" ")
                   : "";
                 return html`<div key=${rec.id} class="d-flex gap-2 align-items-baseline mt-1">
-                  <span class="text-secondary text-nowrap">${rec.id} ${rec.kind} v${rec.version}${scope ? ` (${scope})` : ""}${rec.see ? ` see:${rec.see}` : ""}${rec.retired ? html` <span class="badge text-bg-danger">retired: ${rec.retired}</span>` : ""}</span>
+                  <span class="text-secondary text-nowrap">${rec.id} ${rec.kind} v${rec.version}${scope ? ` (${scope})` : ""}${rec.see ? ` see:${rec.see}` : ""}${rec.retired ? html` <span class="badge text-bg-danger">retired: ${rec.retired}</span>` : ""}${rec.unconfirmed ? html` <span class="badge text-bg-warning" title="past review — still delivered, marked (unconfirmed); confirm or drop">unconfirmed</span>` : ""}</span>
                   <span class="flex-grow-1" class=${rec.retired ? "text-secondary" : ""}>${rec.text}</span>
+                  ${rec.unconfirmed && html`<button class="btn btn-sm btn-link py-0" title="confirm — the confirm date moves to now; the mark and the inbox finding clear" onClick=${() => confirmRecord(rec)}>confirm</button>`}
                   ${!rec.retired && html`<button class="btn btn-sm btn-link py-0 text-danger" title="retire — never delivered again; ${rec.id} still prints marked retired" onClick=${() => retireRecord(rec)}>retire</button>`}
                 </div>`;
               })}

@@ -531,6 +531,12 @@ export interface SessionMemory {
    * `memory_from:` — local memories carry none and print no mark.
    */
   source?: string;
+  /**
+   * TE-0587 / MM5: the memory's confirm date is older than the workspace's
+   * memory_review_after — it is still delivered, marked (unconfirmed),
+   * until the human confirms or drops it.
+   */
+  unconfirmed?: boolean;
 }
 
 /** The workspace config slices the audience match reads. */
@@ -722,6 +728,7 @@ export function memoryLine(m: SessionMemory): string {
   const marks = [
     m.domain && m.domain !== "_team" ? `#${m.domain}` : undefined,
     m.source ? `@${m.source}` : undefined,
+    m.unconfirmed ? "unconfirmed" : undefined,
   ].filter((x): x is string => Boolean(x));
   return `  - ${m.kind}: ${text}${marks.length ? ` (${marks.join(" ")})` : ""}`;
 }

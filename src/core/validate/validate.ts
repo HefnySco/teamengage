@@ -120,6 +120,10 @@ export type FindingKind =
   // lesson use (TE-0429): a lesson no brief showed inside
   // lesson_unused_after — info, the fix is drop or app-bind
   | "unused_lesson"
+  // memory review (TE-0587 / MM5): a preference or fact past
+  // memory_review_after — still delivered, marked (unconfirmed), the
+  // human confirms or drops it
+  | "memory_review"
   // overlay mode (item-file tracking)
   | "untracked_task_file"
   | "missing_source"
@@ -140,6 +144,8 @@ export interface Finding {
   owner?: "human" | "agent";
   /** the one-line remedy, when a finding knows it */
   fix?: string;
+  /** the record ref a finding names (`#domain:n`), when it has one — the inbox's action buttons read it */
+  ref?: string;
   message: string;
 }
 
@@ -166,10 +172,15 @@ export interface ValidateOpts {
    *  dir so the read stays hermetic. */
   daemonHome?: string;
   /** TE-0406: live lesson records (ref = `#domain:n`, at = confirm ms) —
-   *  each one older than lessonsStaleAfterMs reports stale_lesson */
-  lessons?: { ref: string; at: number; text: string; path?: string }[];
+   *  each one older than lessonsStaleAfterMs reports stale_lesson.
+   *  TE-0587: `kind` marks preference/fact memories — they answer to
+   *  memoryReviewAfterMs instead of the lesson staleness rule */
+  lessons?: { ref: string; at: number; text: string; path?: string; kind?: string }[];
   /** TE-0406: workspace lessons_stale_after as ms — absent disables the check */
   lessonsStaleAfterMs?: number;
+  /** TE-0587 / MM5: workspace memory_review_after as ms — absent or 0
+   *  disables the memory_review finding and the (unconfirmed) mark */
+  memoryReviewAfterMs?: number;
   /** TE-0429: use per lesson ref — `at` is the last shown ms; a ref with
    *  no entry was never shown. A lesson whose last show (or, never shown,
    *  its confirm date) is older than lessonUnusedAfterMs reports
@@ -1365,9 +1376,12 @@ export function workspaceFindings(index: Index, opts: ValidateOpts, ctx: ScanCtx
 
   // TE-0406: memory hygiene — a lesson no submit confirmed inside
   // lessons_stale_after is stale; the finding names the fix (confirm it
-  // through a submit's lessons_used, or supersede it)
+  // through a submit's lessons_used, or supersede it). TE-0587 / MM5:
+  // preferences and facts keep their own review_by rule instead — the
+  // memory_review finding below asks the human to confirm or drop them.
   if (opts.lessons && opts.lessonsStaleAfterMs) {
     for (const l of opts.lessons) {
+      if (l.kind === "preference" || l.kind === "fact") continue;
       const age = now - l.at;
       if (!Number.isFinite(age) || age <= opts.lessonsStaleAfterMs) continue;
       f({
@@ -1377,6 +1391,27 @@ export function workspaceFindings(index: Index, opts: ValidateOpts, ctx: ScanCtx
         owner: "human",
         fix: `confirm ${l.ref} through a submit's lessons_used, or supersede it`,
         message: `lesson ${l.ref} '${l.text}' is ${Math.floor(age / 86_400_000)}d stale — confirm it or supersede it`,
+      });
+    }
+  }
+
+  // TE-0587 / MM5: a preference or fact confirmed longer than
+  // memory_review_after ago is still delivered — the memory: block marks
+  // it (unconfirmed) — and the inbox asks once per memory: confirm moves
+  // the confirm date (te memory confirm), drop removes it
+  if (opts.lessons && opts.memoryReviewAfterMs) {
+    for (const l of opts.lessons) {
+      if (l.kind !== "preference" && l.kind !== "fact") continue;
+      const age = now - l.at;
+      if (!Number.isFinite(age) || age <= opts.memoryReviewAfterMs) continue;
+      f({
+        severity: "warning",
+        kind: "memory_review",
+        path: l.path,
+        owner: "human",
+        ref: l.ref,
+        fix: `te memory confirm ${l.ref} — or drop the memory`,
+        message: `memory ${l.ref} '${l.text}' is ${Math.floor(age / 86_400_000)}d past review — confirm it or drop it`,
       });
     }
   }
