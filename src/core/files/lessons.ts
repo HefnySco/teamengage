@@ -23,6 +23,9 @@ import type { Record as KernelRecord, RecordBasisKind } from "../model/record.js
 
 const MARK = "- ";
 
+/** The domain-free lesson file — team memory with no domain (TE-0583). */
+export const TEAM_LESSON_DOMAIN = "_team";
+
 function fileFor(plansDir: string, domain: string): string {
   return join(plansDir, "lessons", `${normalizeDomain(domain)}.md`);
 }
@@ -43,7 +46,9 @@ export async function readLessons(plansDir: string, domain: string): Promise<str
 /** The typed lesson records of one domain — supersede marks resolved. */
 export async function lessonRecords(plansDir: string, domain: string): Promise<KernelRecord[]> {
   try {
-    return readRecords("lesson", await fs.readFile(fileFor(plansDir, domain), "utf8"));
+    return readRecords("lesson", await fs.readFile(fileFor(plansDir, domain), "utf8")).map((rec) =>
+      lessonRecordMemory(rec, domain),
+    );
   } catch {
     return [];
   }
@@ -61,6 +66,7 @@ export async function liveLessonEntries(
   domain: string,
 ): Promise<{ n: number; rec: KernelRecord }[]> {
   return readRecords("lesson", await storedLessons(plansDir, domain))
+    .map((rec) => lessonRecordMemory(rec, domain))
     .map((rec, i) => ({ n: i + 1, rec }))
     .filter(({ rec }) => !(rec.fields.correction === true && rec.fields.supersedes_id !== undefined));
 }
@@ -77,7 +83,7 @@ export async function liveLessonRecords(plansDir: string, domain: string): Promi
 export function liveLessonLine(rec: KernelRecord): string {
   const prov = provenanceParts(rec, true);
   return (
-    liveBody(rec).replace(/^-\s+/, "") +
+    stripLessonMemory(liveBody(rec)).replace(/^-\s+/, "") +
     (prov.length ? ` (${prov.join(", ")})` : "") +
     correctionsMark(rec)
   );
@@ -145,7 +151,8 @@ export interface LessonProvenance {
 /**
  * Append one `- <date> <session> — <text>` line; creates file + dir as
  * needed. A lesson is a record (TE-0387 / K4): the line lands through the
- * kernel append path with its actor and basis on the trailer.
+ * kernel append path with its actor and basis on the trailer. `memory`
+ * (TE-0583) stamps the kind/audience suffix inside the lesson text.
  */
 export async function appendLesson(
   plansDir: string,
@@ -154,6 +161,7 @@ export async function appendLesson(
   text: string,
   now: string,
   prov: LessonProvenance = {},
+  memory?: LessonMemoryInput,
 ): Promise<void> {
   const file = fileFor(plansDir, domain);
   await fs.mkdir(join(plansDir, "lessons"), { recursive: true });
@@ -169,7 +177,7 @@ export async function appendLesson(
     at: now,
     actor: { session, machine: prov.machine ?? "unknown" },
     basis: prov.basis,
-    body: text,
+    body: memory === undefined ? text : appendLessonMemory(text, memory),
     fields: { domain: normalizeDomain(domain) },
   });
   await fs.writeFile(file, head + out);
@@ -252,7 +260,13 @@ export async function updateLesson(
  * normalize equal are the same lesson.
  */
 export function lessonKey(line: string): string {
-  const body = stripLessonScope(stripTrailer(line).trim().replace(/^[-*]\s*/, ""));
+  const body = stripLessonMemory(
+    stripLessonScope(
+      stripTrailer(line)
+        .trim()
+        .replace(/^[-*]\s*/, ""),
+    ),
+  );
   const text = body.includes(" — ") ? body.slice(body.lastIndexOf(" — ") + 3) : body;
   return text.trim().toLowerCase().replace(/\s+/g, " ");
 }
@@ -325,6 +339,154 @@ export function appendLessonScope(text: string, scope: LessonScope | undefined):
 }
 
 /**
+ * A lesson record's kind and audience (TE-0583). `kind` is `lesson`
+ * (default), `preference` or `fact`; `audience` lists the roles, models
+ * and agent kinds the memory is for — an empty audience reaches everyone.
+ * Like the TE-0428 scope, the metadata lives inside the lesson text as a
+ * ` (kind:preference; roles:[planner]; models:[opus]; kinds:[devin])`
+ * suffix, so the file, the record trailer and the pending queue keep their
+ * shape. Old lines carry no suffix and read as kind lesson, audience {}.
+ */
+export const LESSON_KINDS = ["lesson", "preference", "fact"] as const;
+export type LessonKind = (typeof LESSON_KINDS)[number];
+export const LESSON_ROLES = ["planner", "coder", "reviewer", "ops"] as const;
+export type LessonRole = (typeof LESSON_ROLES)[number];
+
+export interface LessonAudience {
+  roles?: string[];
+  models?: string[];
+  /** agent kinds, as named by workspace `agent_kinds` */
+  kinds?: string[];
+}
+
+/** What a writer may hand the memory suffix — every part optional. */
+export interface LessonMemoryInput {
+  kind?: string;
+  audience?: LessonAudience;
+}
+
+/** A record's resolved memory fields — `kind` is never empty. */
+export interface LessonMemory {
+  kind: string;
+  audience: LessonAudience;
+}
+
+const MEMORY_ID = /^[a-zA-Z0-9_.-]+$/;
+const MEMORY_SEGMENT = /^(kind|roles|models|kinds)\s*:\s*(.+)$/i;
+
+function memoryIdList(raw: string): string[] | undefined {
+  let v = raw.trim();
+  if (v.startsWith("[") && v.endsWith("]")) v = v.slice(1, -1);
+  const ids = [
+    ...new Set(
+      v
+        .split(",")
+        .map((x) => x.trim().toLowerCase())
+        .filter(Boolean),
+    ),
+  ];
+  if (!ids.length || ids.some((x) => !MEMORY_ID.test(x))) return undefined;
+  return ids;
+}
+
+/** The first ` (…)` span that parses as a memory suffix. */
+function lessonMemoryMatch(
+  text: string,
+): { index: number; length: number; memory: LessonMemoryInput } | undefined {
+  for (const m of text.matchAll(/\s*\(([^()]*)\)/g)) {
+    const memory: LessonMemoryInput = {};
+    const audience: LessonAudience = {};
+    let ok = true;
+    let seen = 0;
+    for (const seg of m[1].split(";")) {
+      const kv = MEMORY_SEGMENT.exec(seg.trim());
+      if (!kv) {
+        ok = false;
+        break;
+      }
+      const key = kv[1].toLowerCase();
+      const value = kv[2].trim();
+      if (key === "kind") {
+        if (!/^[a-zA-Z][a-zA-Z0-9_-]*$/.test(value)) {
+          ok = false;
+          break;
+        }
+        memory.kind = value.toLowerCase();
+      } else {
+        const ids = memoryIdList(value);
+        if (!ids) {
+          ok = false;
+          break;
+        }
+        audience[key as "roles" | "models" | "kinds"] = ids;
+      }
+      seen += 1;
+    }
+    if (ok && seen) {
+      if (audience.roles?.length || audience.models?.length || audience.kinds?.length) {
+        memory.audience = audience;
+      }
+      return { index: m.index, length: m[0].length, memory };
+    }
+  }
+  return undefined;
+}
+
+/** The memory metadata a lesson text carries — undefined when it has no suffix. */
+export function parseLessonMemory(text: string): LessonMemoryInput | undefined {
+  return lessonMemoryMatch(text)?.memory;
+}
+
+/** The text without its memory suffix — unchanged when it carries none. */
+export function stripLessonMemory(text: string): string {
+  const m = lessonMemoryMatch(text);
+  if (!m) return text;
+  return (text.slice(0, m.index) + text.slice(m.index + m.length)).trimEnd();
+}
+
+/** ` (kind:…; roles:[…]; models:[…]; kinds:[…])` — "" for a default lesson. */
+export function lessonMemorySuffix(memory: LessonMemoryInput | undefined): string {
+  const parts: string[] = [];
+  const kind = memory?.kind?.trim().toLowerCase();
+  if (kind && kind !== "lesson") parts.push(`kind:${kind}`);
+  for (const key of ["roles", "models", "kinds"] as const) {
+    const ids = memory?.audience?.[key];
+    if (ids?.length) parts.push(`${key}:[${ids.join(",")}]`);
+  }
+  return parts.length ? ` (${parts.join("; ")})` : "";
+}
+
+/** The lesson text with its memory suffix applied — a suffix already there is replaced. */
+export function appendLessonMemory(text: string, memory: LessonMemoryInput | undefined): string {
+  return stripLessonMemory(text) + lessonMemorySuffix(memory);
+}
+
+/** The record's kind/audience fields — defaults fill what the line does not store. */
+export function lessonMemoryOf(text: string): LessonMemory {
+  const stored = parseLessonMemory(text);
+  const audience: LessonAudience = {};
+  for (const key of ["roles", "models", "kinds"] as const) {
+    const ids = stored?.audience?.[key];
+    if (ids?.length) audience[key] = ids;
+  }
+  return { kind: stored?.kind ?? "lesson", audience };
+}
+
+/** Stamp a lesson record's domain and resolved kind/audience onto its fields (TE-0583). */
+function lessonRecordMemory(rec: KernelRecord, domain: string): KernelRecord {
+  const memory = lessonMemoryOf(liveBody(rec));
+  return {
+    ...rec,
+    fields: {
+      ...rec.fields,
+      domain: normalizeDomain(domain),
+      kind: memory.kind,
+      audience: memory.audience,
+    },
+  };
+}
+
+/**
  * Every live lesson bound to an app or a machine, across all domain files
  * (TE-0428) — brief selects the ones the item's Touches/targets name.
  */
@@ -348,9 +510,13 @@ export async function scopedLessonEntries(
   return out;
 }
 
-/** The bare lesson text of a stored line (or live body): `- <date> <session> — ` prefix off. */
+/** The bare lesson text of a stored line (or live body): `- <date> <session> — ` prefix and memory suffix off. */
 export function lessonTextOf(line: string): string {
-  const body = stripTrailer(line).trim().replace(/^[-*]\s*/, "");
+  const body = stripLessonMemory(
+    stripTrailer(line)
+      .trim()
+      .replace(/^[-*]\s*/, ""),
+  );
   return body.includes(" — ") ? body.slice(body.lastIndexOf(" — ") + 3).trim() : body;
 }
 

@@ -8,7 +8,8 @@ import { readdirSync, readFileSync, existsSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CONTEXT_MAX_LINES } from "../files/repo-context.js";
-import { recordOfDecision } from "../files/records.js";
+import { recordOfDecision, stripTrailer } from "../files/records.js";
+import { LESSON_KINDS, LESSON_ROLES, lessonTextOf, parseLessonMemory } from "../files/lessons.js";
 import { missingGitattributesLines } from "../files/gitattributes.js";
 import { sectionBody } from "../files/source.js";
 import {
@@ -107,6 +108,8 @@ export type FindingKind =
   // lessons_stale_after, and two live decisions marked conflicts_with
   | "stale_lesson"
   | "conflicting_decisions"
+  // lesson memory (TE-0583): a kind or audience role outside the vocabulary
+  | "lesson_memory"
   // lesson use (TE-0429): a lesson no brief showed inside
   // lesson_unused_after — info, the fix is drop or app-bind
   | "unused_lesson"
@@ -1099,6 +1102,59 @@ export function claimOverlapFindings(index: Index, roots?: Roots): Finding[] {
 }
 
 /**
+ * TE-0583: a lesson line's memory suffix must name a known kind and known
+ * audience roles. The check reads the stored files directly — a bad value
+ * is a finding naming the `#domain:n` line, never a rewrite.
+ */
+function lessonMemoryFindings(index: Index): Finding[] {
+  const out: Finding[] = [];
+  const dir = join(index.plansDir, "lessons");
+  let files: string[] = [];
+  try {
+    files = readdirSync(dir)
+      .filter((f) => f.endsWith(".md"))
+      .sort();
+  } catch {
+    return out;
+  }
+  for (const f of files) {
+    const domain = f.slice(0, -3);
+    const path = join("lessons", f);
+    let n = 0;
+    for (const raw of readFileSync(join(dir, f), "utf8").split("\n")) {
+      if (!raw.startsWith("- ")) continue;
+      n += 1;
+      const memory = parseLessonMemory(stripTrailer(raw));
+      if (!memory) continue;
+      const ref = `#${domain}:${n}`;
+      const text = lessonTextOf(raw).slice(0, 80);
+      if (memory.kind !== undefined && !(LESSON_KINDS as readonly string[]).includes(memory.kind)) {
+        out.push({
+          severity: "warning",
+          kind: "lesson_memory",
+          path,
+          owner: "human",
+          fix: `correct ${ref} to kind ${LESSON_KINDS.join(", ")}`,
+          message: `lesson ${ref} '${text}' has unknown kind '${memory.kind}' — expected ${LESSON_KINDS.join(", ")}`,
+        });
+      }
+      for (const role of memory.audience?.roles ?? []) {
+        if ((LESSON_ROLES as readonly string[]).includes(role)) continue;
+        out.push({
+          severity: "warning",
+          kind: "lesson_memory",
+          path,
+          owner: "human",
+          fix: `correct ${ref} to roles ${LESSON_ROLES.join(", ")}`,
+          message: `lesson ${ref} '${text}' has unknown role '${role}' — expected ${LESSON_ROLES.join(", ")}`,
+        });
+      }
+    }
+  }
+  return out;
+}
+
+/**
  * The workspace-level trailer findings — context cards, review_models,
  * the web bundle stamp, .gitattributes, AGENTS.md drift, lesson hygiene
  * and decision conflicts. None of them is per-item, so the daemon
@@ -1190,6 +1246,10 @@ export function workspaceFindings(index: Index, opts: ValidateOpts, ctx: ScanCtx
       });
     }
   }
+
+  // TE-0583: a lesson memory suffix naming an unknown kind or role — the
+  // finding names the `#domain:n` line so the human can correct it
+  findings.push(...lessonMemoryFindings(index));
 
   // TE-0406: memory hygiene — a lesson no submit confirmed inside
   // lessons_stale_after is stale; the finding names the fix (confirm it

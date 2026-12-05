@@ -1,8 +1,16 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { mkdtempSync, rmSync, readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { appendLesson, readLessons, removeLesson } from "./lessons.js";
+import {
+  TEAM_LESSON_DOMAIN,
+  appendLesson,
+  lessonRecords,
+  liveLessonEntries,
+  liveLessonLine,
+  readLessons,
+  removeLesson,
+} from "./lessons.js";
 
 let dir: string;
 beforeAll(() => {
@@ -55,5 +63,71 @@ describe("shared lessons per domain (GL-0322)", () => {
     ]);
     expect(await removeLesson(dir, "simulation", 5)).toBeNull();
     expect(await removeLesson(dir, "nothing", 1)).toBeNull();
+  });
+});
+
+describe("lesson memory fields (TE-0583)", () => {
+  it("kind and audience round-trip through the lesson record", async () => {
+    await appendLesson(
+      dir,
+      "memory",
+      "agent-mem@test#1",
+      "Opus plans and designs; cheaper models code",
+      "2026-12-05T03:00:00Z",
+      { machine: "test" },
+      { kind: "preference", audience: { roles: ["planner"], models: ["opus"] } },
+    );
+    const file = readFileSync(join(dir, "lessons", "memory.md"), "utf8");
+    expect(file).toContain("(kind:preference; roles:[planner]; models:[opus])");
+
+    const recs = await lessonRecords(dir, "memory");
+    expect(recs).toHaveLength(1);
+    expect(recs[0].fields.kind).toBe("preference");
+    expect(recs[0].fields.audience).toEqual({ roles: ["planner"], models: ["opus"] });
+
+    const live = (await liveLessonEntries(dir, "memory"))[0].rec;
+    expect(live.fields.kind).toBe("preference");
+    expect(liveLessonLine(live)).toBe(
+      "2026-12-05 agent-mem@test#1 — Opus plans and designs; cheaper models code",
+    );
+  });
+
+  it("an old lesson line reads kind lesson with an empty audience and stays byte-equal", async () => {
+    const file = join(dir, "lessons", "legacy.md");
+    mkdirSync(join(dir, "lessons"), { recursive: true });
+    const before = "# lessons — #legacy\n\n- 2026-01-01 old@host#1 — a plain lesson\n";
+    writeFileSync(file, before);
+    const recs = await lessonRecords(dir, "legacy");
+    expect(recs).toHaveLength(1);
+    expect(recs[0].fields.kind).toBe("lesson");
+    expect(recs[0].fields.audience).toEqual({});
+    expect(readFileSync(file)).toEqual(Buffer.from(before));
+  });
+
+  it("a domain-free memory is stored in lessons/_team.md and reads back", async () => {
+    await appendLesson(
+      dir,
+      TEAM_LESSON_DOMAIN,
+      "agent-team@test#1",
+      "Opus plans and designs; cheaper models code",
+      "2026-12-05T04:00:00Z",
+      { machine: "test" },
+      {
+        kind: "preference",
+        audience: { roles: ["planner"], models: ["opus"], kinds: ["devin"] },
+      },
+    );
+    const file = readFileSync(join(dir, "lessons", "_team.md"), "utf8");
+    expect(file).toContain("# lessons — #_team");
+    expect(file).toContain("kinds:[devin]");
+    const recs = await lessonRecords(dir, TEAM_LESSON_DOMAIN);
+    expect(recs).toHaveLength(1);
+    expect(recs[0].fields.domain).toBe("_team");
+    expect(recs[0].fields.kind).toBe("preference");
+    expect(recs[0].fields.audience).toEqual({
+      roles: ["planner"],
+      models: ["opus"],
+      kinds: ["devin"],
+    });
   });
 });

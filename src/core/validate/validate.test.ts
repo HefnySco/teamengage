@@ -425,6 +425,38 @@ describe("validate", () => {
     rmSync(d, { recursive: true, force: true });
   });
 
+  it("TE-0583: lesson_memory — an unknown kind or role names the lesson line", async () => {
+    const d = mkdtempSync(join(tmpdir(), "te-lmem-"));
+    const p = join(d, ".teamengage");
+    mkdirSync(join(p, "items", "GL"), { recursive: true });
+    mkdirSync(join(p, "lessons"), { recursive: true });
+    writeFileSync(
+      join(p, "items", "GL", "GL-0001.md"),
+      "---\nid: GL-0001\ntype: task\ntitle: x\nstatus: ready\nversion: 1\n---\n",
+    );
+    writeFileSync(
+      join(p, "lessons", "bad.md"),
+      [
+        "# lessons — #bad",
+        "",
+        "- 2026-01-01 agent — a good memory (kind:preference; roles:[planner]; models:[opus])",
+        "- 2026-01-02 agent — a bad memory (kind:weird; roles:[boss])",
+        "",
+      ].join("\n"),
+    );
+    const idx = await Index.load(p);
+    const findings = validate(idx, { webDir: null }).filter((f) => f.kind === "lesson_memory");
+    expect(findings).toHaveLength(2);
+    for (const f of findings) {
+      expect(f.severity).toBe("warning");
+      expect(f.path).toBe(join("lessons", "bad.md"));
+      expect(f.message).toContain("#bad:2");
+    }
+    expect(findings.some((f) => f.message.includes("kind 'weird'"))).toBe(true);
+    expect(findings.some((f) => f.message.includes("role 'boss'"))).toBe(true);
+    rmSync(d, { recursive: true, force: true });
+  });
+
   it("runs on 500 items in < 200ms (median of 5)", async () => {
     const big = mkdtempSync(join(tmpdir(), "te-bigv-"));
     const bp = join(big, ".teamengage", "items", "GL");
