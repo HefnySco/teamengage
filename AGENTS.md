@@ -314,7 +314,14 @@ run:
   advisor: claude -p "$TE_PROMPT" --model sonnet --permission-mode acceptEdits   # te advise --run writes the daily advice
   pruner: claude -p "$TE_PROMPT" --model sonnet --permission-mode acceptEdits    # te prune --run writes done-item digests
   exclude_domains: [android]    # domains this machine never runs — a permanent admission gate
+  nice: 10                      # CPU priority for agent processes — 0 = normal priority
 ```
+
+`nice` is optional (default 10): every agent process `te run` and the
+daemon dispatcher start runs under `nice -n <value>`, so builds and test
+suites yield CPU to the daemon and the desktop. Set `nice: 0` to start
+agents at normal priority; on a platform with no `nice` the agents start
+as before and one note is logged.
 
 `exclude_domains` is optional: an item tagged with a listed domain is
 refused by admission on this machine, whatever the dispatch filter says —

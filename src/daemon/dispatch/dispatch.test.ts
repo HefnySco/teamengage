@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, statSync }
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
-import { Dispatcher, isLegacyTeRunCommand, scanProcesses, stripIdeEnv, type DispatchLifeSignOptions } from "./dispatch.js";
+import { Dispatcher, buildSpawnScript, isLegacyTeRunCommand, scanProcesses, stripIdeEnv, type DispatchLifeSignOptions } from "./dispatch.js";
+import { RunConfig } from "../../core/model/workspace.js";
 import { resolveWorkspace, type LoadedWorkspace } from "../../core/config/config.js";
 import { PlansStore } from "../store/store.js";
 import { SessionRegistry, pidAlive } from "../sessions/sessions.js";
@@ -158,10 +159,11 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
     const d = dispatcher(wsr);
     d.tick();
     await untilEvent("dispatch_start", 1);
-    // the echo must flush into the piped log before status sees it
+    // the echo must flush into the piped log before status sees it — wait
+    // for the agent's own line: the daemon's spawn warning is a last_line too
     const deadline = Date.now() + 5000;
     let running = d.status().running;
-    while (!running[0]?.last_line && Date.now() < deadline) {
+    while (!/^L/.test(running[0]?.last_line ?? "") && Date.now() < deadline) {
       await sleep(40);
       running = d.status().running;
     }
@@ -3515,5 +3517,40 @@ describe("spawned agents get TE_URL (TE-0519)", () => {
       await handle.close();
       rmSync(serverHome, { recursive: true, force: true });
     }
+  });
+});
+
+describe("spawned agents run at a lower CPU priority (TE-0571)", () => {
+  it("run.nice defaults to 10 and 0 turns it off", () => {
+    expect(RunConfig.parse({}).nice).toBe(10);
+    expect(RunConfig.parse({ nice: 0 }).nice).toBe(0);
+    expect(RunConfig.parse({ nice: 19 }).nice).toBe(19);
+  });
+
+  it("the built spawn script wraps the command in nice -n 10 by default", () => {
+    expect(buildSpawnScript("devin -p --model swe-2-high --", "run", 10)).toBe(
+      `nice -n 10 bash -c 'devin -p --model swe-2-high -- "$TE_PROMPT"'`,
+    );
+    // a dispatch command ending in a prompt flag gets the same wrap
+    expect(buildSpawnScript("devin -p --", "dispatch", 10)).toBe(
+      `nice -n 10 bash -c 'devin -p -- "$TE_PROMPT"'`,
+    );
+    // a command that places $TE_PROMPT itself is wrapped unchanged
+    expect(buildSpawnScript('devin -p "$TE_PROMPT" --model x', "run", 10)).toBe(
+      `nice -n 10 bash -c 'devin -p "$TE_PROMPT" --model x'`,
+    );
+    // compound commands keep their shell meaning inside the nested bash
+    expect(buildSpawnScript("while :; do :; done", "dispatch", 10)).toBe(
+      `nice -n 10 bash -c 'while :; do :; done'`,
+    );
+    // a single quote inside the command survives the wrap
+    expect(buildSpawnScript("echo 'hi there'", "run", 10)).toBe(
+      `nice -n 10 bash -c 'echo '\\''hi there'\\'' "$TE_PROMPT"'`,
+    );
+  });
+
+  it("nice 0 starts the agent with no nice", () => {
+    expect(buildSpawnScript("devin -p --", "run", 0)).toBe('devin -p -- "$TE_PROMPT"');
+    expect(buildSpawnScript("devin -p --", "dispatch", 0)).toBe('devin -p -- "$TE_PROMPT"');
   });
 });

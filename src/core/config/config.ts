@@ -1,4 +1,5 @@
 import { readFileSync, existsSync, readdirSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { homedir, hostname } from "node:os";
 import { join, resolve, isAbsolute, basename, dirname, sep } from "node:path";
 import YAML from "yaml";
@@ -63,6 +64,7 @@ export const MACHINE_RUN_TEMPLATE = `# te run: the agent CLIs this machine start
 #   reviewer_resume_command: claude -r {conversation} -p --permission-mode acceptEdits
 #   concurrency: 1
 #   fix_rounds: 1
+#   nice: 10               # TE-0571: CPU priority for agent processes — 0 = off
 `;
 
 /** `~/.teamengage/machine.yaml`; defaults to the OS hostname. */
@@ -70,6 +72,21 @@ export function loadMachineConfig(home?: string): MachineConfig {
   const path = join(teHome(home), "machine.yaml");
   if (!existsSync(path)) return MachineConfig.parse({ name: hostname() });
   return loadYamlFile(path, MachineConfig);
+}
+
+/**
+ * TE-0571: does this machine have `nice`? POSIX yes; a Windows git-bash
+ * usually does not. Probed once per process through the same `bash -c`
+ * the spawns use, so the answer matches what the spawn script will find.
+ */
+let niceProbe: boolean | undefined;
+export function niceCommandAvailable(): boolean {
+  if (niceProbe === undefined) {
+    niceProbe =
+      process.platform !== "win32" &&
+      spawnSync("bash", ["-c", "command -v nice >/dev/null"], { stdio: "ignore" }).status === 0;
+  }
+  return niceProbe;
 }
 
 /** `~/.teamengage/workspaces.yaml` — the per-machine registry. */

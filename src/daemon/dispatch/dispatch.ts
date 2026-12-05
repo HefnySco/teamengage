@@ -29,7 +29,7 @@ import {
   effectiveDispatchMaxIssues,
   WorkspaceOps,
 } from "../api/ops.js";
-import { loadMachineConfig } from "../../core/config/config.js";
+import { loadMachineConfig, niceCommandAvailable } from "../../core/config/config.js";
 import { ForbiddenError, NotFoundError, ValidationError } from "../../core/model/errors.js";
 import { RunConfig, parseDuration, type DispatchAgent } from "../../core/model/workspace.js";
 import type { Tier } from "../../core/model/item.js";
@@ -292,12 +292,23 @@ export function stripIdeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return out;
 }
 
-function buildSpawnScript(command: string, source: "dispatch" | "run"): string {
-  if (command.includes("TE_PROMPT")) return command;
-  if (source === "run" || PROMPT_ARG_TAIL_RE.test(command)) {
-    return `${command} "$TE_PROMPT"`;
+/** POSIX single-quote — the only safe way to nest a script in `bash -c '…'`. */
+function shQuote(script: string): string {
+  return `'${script.replace(/'/g, `'\\''`)}'`;
+}
+
+export function buildSpawnScript(command: string, source: "dispatch" | "run", nice = 0): string {
+  let script = command;
+  if (!command.includes("TE_PROMPT")) {
+    script =
+      source === "run" || PROMPT_ARG_TAIL_RE.test(command)
+        ? `${command} "$TE_PROMPT"`
+        : command;
   }
-  return command;
+  // TE-0571: agents yield CPU. nice wraps a nested bash so compound
+  // commands (`while …; do`, `a && b`) keep their shell meaning; the
+  // inner bash still expands $TE_PROMPT from the inherited env.
+  return nice > 0 ? `nice -n ${nice} bash -c ${shQuote(script)}` : script;
 }
 
 /** A process found in /proc — TE_* markers identify a spawned agent. */
@@ -479,6 +490,9 @@ export class Dispatcher {
   private conversationProbing = new Set<string>();
   /** TE-0289: items mid stop+resume — the next sweep skips them */
   private resumeInFlight = new Set<string>();
+  /** TE-0571: run.nice resolved once — {value: nice to apply, unavailable: configured but no nice} */
+  private niceSetting?: { value: number; unavailable: boolean };
+  private niceUnavailableNoted = false;
   private enabled: boolean;
   private maxIssues: number;
   private filter: DispatchFilter;
@@ -2221,6 +2235,28 @@ export class Dispatcher {
       });
   }
 
+  /**
+   * TE-0571: the nice value every spawned agent gets — run.nice from
+   * machine.yaml (default 10, 0 = off), applied only where `nice` exists.
+   * Resolved once; `unavailable` tells the caller to log the one note.
+   */
+  private spawnNice(): { value: number; unavailable: boolean } {
+    if (!this.niceSetting) {
+      let configured = 10;
+      try {
+        configured = RunConfig.parse(loadMachineConfig(this.home).run ?? {}).nice ?? 10;
+      } catch {
+        configured = 10;
+      }
+      const available = niceCommandAvailable();
+      this.niceSetting = {
+        value: configured > 0 && available ? configured : 0,
+        unavailable: configured > 0 && !available,
+      };
+    }
+    return this.niceSetting;
+  }
+
   private spawnChildProcess(
     pick: Pick,
     role: "coder" | "reviewer",
@@ -2250,7 +2286,14 @@ export class Dispatcher {
     const name = agentName(cmdSpec.command);
     // TE-0289: a resume spawn passes the message itself, not the te-work prompt
     const prompt = opts.prompt ?? promptFor(pick.mode, pick.id, name, base, token);
-    const script = buildSpawnScript(cmdSpec.command, cmdSpec.source);
+    const nice = this.spawnNice();
+    if (nice.unavailable && !this.niceUnavailableNoted) {
+      this.niceUnavailableNoted = true;
+      out.write(
+        "[teamengage] note: run.nice is set but 'nice' is not available on this platform — agents start at normal priority\n",
+      );
+    }
+    const script = buildSpawnScript(cmdSpec.command, cmdSpec.source, nice.value);
     const { ACP_BACKEND: _acp, AI_AGENT: _ai, ...cleanEnv } = stripIdeEnv(process.env);
 
     let child: ChildProcess;

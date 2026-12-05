@@ -455,6 +455,12 @@ export const RunConfig = z.object({
   reviewer_resume_command: z.string().min(1).optional(),
   /** agents running at once */
   concurrency: z.number().int().min(1).default(1),
+  /**
+   * TE-0571: nice value for spawned agent processes — agents yield CPU to
+   * the daemon and the desktop. Default 10; 0 starts them at normal
+   * priority. Ignored on a platform with no `nice`.
+   */
+  nice: z.number().int().min(0).max(19).default(10),
   /** times the coder is sent back to fix an `issues` review before the human decides */
   fix_rounds: z.number().int().min(0).default(1),
   /**

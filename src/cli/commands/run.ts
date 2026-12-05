@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { createWriteStream, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { daemonApi, ensureDaemon } from "../client.js";
-import { loadMachineConfig, teHome } from "../../core/config/config.js";
+import { loadMachineConfig, niceCommandAvailable, teHome } from "../../core/config/config.js";
 import { RunConfig, parseDuration } from "../../core/model/workspace.js";
 import type { Tier } from "../../core/model/item.js";
 import { SYSTEM_CLOCK } from "../../core/clock/clock.js";
@@ -65,6 +65,7 @@ Configure the agents for this machine in ~/.teamengage/machine.yaml:
     reviewer: claude -p "$TE_PROMPT" --model sonnet --permission-mode acceptEdits --allowedTools Bash Read Edit Write Glob Grep
     concurrency: 1      # agents at once
     fix_rounds: 1       # issues review → coder fixes, this many times
+    nice: 10            # CPU priority for agents — 0 = normal priority
 
 Each command gets the prompt as its last argument (or wherever it says
 "$TE_PROMPT"; $TE_ITEM and $TE_MODE are set too), runs in the task folder,
@@ -138,6 +139,12 @@ export async function runCmd(args: string[], home?: string): Promise<number> {
   }
   const dry = flag(args, "--dry-run");
   const watch = flag(args, "--watch");
+  // TE-0571: agents yield CPU — run.nice (default 10, 0 = off); no `nice` = off
+  const niceAvailable = niceCommandAvailable();
+  const nice = cfg.nice > 0 && niceAvailable ? cfg.nice : 0;
+  if (cfg.nice > 0 && !niceAvailable) {
+    process.stderr.write("te run: 'nice' is not available on this platform — agents start at normal priority\n");
+  }
   const maxTasks = opt(args, "--max") ? Number(opt(args, "--max")) : Infinity;
   const filterExpr = opt(args, "--filter") ?? "";
   let filter: DispatchFilter | undefined;
@@ -243,7 +250,12 @@ export async function runCmd(args: string[], home?: string): Promise<number> {
     const prompt = promptFor(p.mode, p.id, name, base, s.token);
     const log = join(logDir, `${p.id}-${p.mode}-${Date.now()}.log`);
     const out = createWriteStream(log);
-    const script = cmd.includes("TE_PROMPT") ? cmd : `${cmd} "$TE_PROMPT"`;
+    const inner = cmd.includes("TE_PROMPT") ? cmd : `${cmd} "$TE_PROMPT"`;
+    // TE-0571: run.nice lowers the agent's CPU priority — 0 or no `nice` = off.
+    // The nested bash keeps compound commands working, as in the dispatcher's
+    // buildSpawnScript; the inner bash expands $TE_PROMPT from the env.
+    const script =
+      nice > 0 ? `nice -n ${nice} bash -c '${inner.replace(/'/g, `'\\''`)}'` : inner;
     const child = spawn("bash", ["-c", script], {
       cwd: ws.root,
       env: {
