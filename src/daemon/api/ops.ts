@@ -200,6 +200,7 @@ import {
   settlePendingLesson,
   touchPendingLesson,
   updateLesson,
+  type LessonAudience,
 } from "../../core/files/lessons.js";
 import {
   appendCorrectionToDoc,
@@ -217,9 +218,14 @@ import {
   stripTrailer,
 } from "../../core/files/records.js";
 import {
+  memoryAudienceMatches,
+  memoryBlockLines,
+  memoryIdentityOf,
   rankContext,
   CONTEXT_TIER,
   type ContextCandidate,
+  type MemoryIdentity,
+  type SessionMemory,
 } from "../../core/index/context.js";
 import { whyLines, type WhyView } from "../../core/index/why.js";
 import type { Record as KernelRecord } from "../../core/model/record.js";
@@ -1856,6 +1862,46 @@ export class WorkspaceOps {
       }
     }
     return lessons;
+  }
+
+  /**
+   * TE-0584 / MM2: the approved preferences and facts whose audience reaches
+   * this identity — the team memory hello/start deliver in the `memory:`
+   * block and GET /agent/memory lists in full. Live lesson records only: a
+   * pending memory stays invisible until the human approves it, and kind
+   * `lesson` records stay in the brief as before.
+   */
+  async sessionMemories(identity: MemoryIdentity = {}): Promise<SessionMemory[]> {
+    const plansDir = this.wsr.ws.plansDir;
+    const out: SessionMemory[] = [];
+    for (const f of await readdir(join(plansDir, "lessons")).catch(() => [] as string[])) {
+      if (!f.endsWith(".md")) continue;
+      const domain = normalizeDomain(f.slice(0, -3));
+      for (const { rec } of await liveLessonEntries(plansDir, domain)) {
+        const kind = String(rec.fields.kind ?? "lesson");
+        if (kind !== "preference" && kind !== "fact") continue;
+        const audience = (rec.fields.audience ?? {}) as LessonAudience;
+        if (!memoryAudienceMatches(audience, identity, this.wsr.ws.config)) continue;
+        out.push({
+          kind,
+          text: lessonTextOf(liveBody(rec)),
+          at: rec.at,
+          domain,
+        });
+      }
+    }
+    return out;
+  }
+
+  /**
+   * The `memory:` block lines for a session — [] when no approved memory's
+   * audience reaches it, so a workspace with no memories replies byte-equal
+   * to before (TE-0584).
+   */
+  async memoryBlock(session?: Session | null): Promise<string[]> {
+    return memoryBlockLines(
+      await this.sessionMemories(memoryIdentityOf(session ?? undefined)),
+    );
   }
 
   async brief(id: string) {

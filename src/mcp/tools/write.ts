@@ -409,6 +409,9 @@ export function registerWriteTools(
         }
         const s = binding.session;
         const lines = [sessionLine(s, binding)];
+        // TE-0584 / MM2: the approved memories whose audience reaches this
+        // session — the same block hello carries, right under the session line
+        lines.push(...(await o.memoryBlock(s)));
         let id = item;
         if (!id) {
           if (!pick) return errText("USAGE", "start needs item or pick");

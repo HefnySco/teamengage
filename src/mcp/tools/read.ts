@@ -219,6 +219,7 @@ export const RULES_TOPICS = [
   "roles",
   "autonomy",
   "layers",
+  "memory",
 ] as const;
 
 /**
@@ -237,6 +238,23 @@ export const ROLE_HELLO_RULES: Record<"planner" | "coder" | "reviewer" | "ops", 
 
 /** TE-0351: hello ends with this pointer — the topics the `rules` tool serves. */
 export const RULES_POINTER = `the full rules: rules {topic} — ${RULES_TOPICS.join(", ")}`;
+
+/**
+ * TE-0584 / MM2: the `memory` rules topic — what team memory is and how an
+ * agent proposes one. Every memory is human-approved before a session sees it.
+ */
+export const MEMORY_RULES = `MEMORY — the team's approved preferences and facts
+  A memory is a short record the human approved: a preference (how the team
+  should work) or a fact (a true statement about the project or tools). Each
+  memory may name an audience — roles, models, agent kinds; an empty audience
+  reaches every session. Matching memories print as the memory: block after
+  the rules line at hello/start — at most 12 lines and 1500 characters, then
+  one 'N more — GET /agent/memory' line. GET /agent/memory?role=&model=&agent=&kind=
+  prints the full matching list for any identity.
+  Propose one with remember {text, kind, audience?, domain?} — it lands in
+  the pending queue and no session sees it until the human approves, edits or
+  drops it. Agents never write lessons files themselves.
+  Domain lessons are not memory — they keep arriving in the brief as today.`;
 
 /** `<plans>/archive/items/<PREFIX>/<ID>.md` — the cold archive path DESIGN §17 fixes. */
 function archiveRelPathOf(id: string): string {
@@ -975,13 +993,20 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
             `resumable: ${resumable.map((c) => c.item).join(", ")} — dead claims of your agent name, not adopted; claim one only if it is yours to continue`,
           );
         }
+        // TE-0584 / MM2: the approved memories whose audience reaches this
+        // session — after the rules line on a first hello, at the end on a
+        // repeat; [] when none match, so the reply stays byte-equal
+        const memLines = await ops.memoryBlock(session);
         if (firstHello) {
           lines.push(...handoffLines(await handoffStatus(ops.wsr)));
           lines.push(
             session.role
               ? (ROLE_HELLO_RULES[session.role as keyof typeof ROLE_HELLO_RULES] ?? HELLO_RULES)
               : HELLO_RULES,
+            ...memLines,
           );
+        } else {
+          lines.push(...memLines);
         }
         if (session.role === "planner") {
           const vet = [...ops.index.items.values()].filter(
@@ -1434,16 +1459,19 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
     "rules",
     {
       description:
-        "Protocol rules. topic = a guide section, or general for active workspace rules.",
+        "Protocol rules. topic = a guide section, general for active workspace rules, memory for team memory.",
       inputSchema: { topic: z.enum(RULES_TOPICS).optional() },
     },
-    ({ topic }) => {
+    async ({ topic }) => {
       try {
         const ops = opsFor(binding, ctx);
         if ("content" in ops) return ops;
         if (!topic) {
           const lines = [HELLO_RULES, TIER_RULES, ROLE_RULES];
           if (ops.wsr.ws.config.autonomy === "solo") lines.push(SOLO_RULES);
+          // TE-0584 / MM2: the session's matching memory block rides the
+          // bare rules reply the same way it rides hello and start
+          lines.push(...(await ops.memoryBlock(binding.session)));
           return okText(lines.join("\n"));
         }
         // tiers/roles/autonomy serve the hello rule lines; the rest are
@@ -1452,6 +1480,7 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
         if (topic === "roles") return okText(ROLE_RULES);
         if (topic === "autonomy") return okText(SOLO_RULES);
         if (topic === "layers") return okText(LAYER_RULES);
+        if (topic === "memory") return okText(MEMORY_RULES);
         if (topic === "general") {
           return okText(generalRulesTopic(loadGeneralRules(taskFolderOf(ops.wsr.ws.plansDir))));
         }

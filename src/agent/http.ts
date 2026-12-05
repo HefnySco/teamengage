@@ -25,6 +25,7 @@ import { PACK } from "../core/model/item.js";
 import { errFrom, errText, okText, type ToolResult } from "../mcp/format.js";
 import { writeResultRecord, type ResultWriteHost } from "../core/verify/results.js";
 import { appDiff, appMatrix } from "../daemon/api/opsapi.js";
+import { memoryListLines, type MemoryIdentity } from "../core/index/context.js";
 
 /**
  * Plain-HTTP agent interface (DESIGN §7): any local AI that can run `curl`
@@ -865,6 +866,63 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: DaemonCtx): void 
       );
     });
 
+    /**
+     * TE-0584 / MM2: GET /agent/memory — the full matching memory list the
+     * `memory:` block's overflow line names. The identity comes from the
+     * query (role, model, agent, kind) with the session's declared values as
+     * fallback; no identity matches only the empty-audience memories.
+     */
+    scope.get("/agent/memory", async (req, reply) => {
+      const q = (req.query ?? {}) as Record<string, unknown>;
+      const str = (k: string) => {
+        const v = q[k];
+        return typeof v === "string" && v.trim() ? v.trim() : undefined;
+      };
+      const token = req.headers[SESSION_HEADER];
+      const s = typeof token === "string" ? sessions.get(token) : undefined;
+      const binding: AgentBinding = s?.binding ?? {};
+      const wsr = pickWorkspace(binding, ctx, str("ws"));
+      if ("content" in wsr) {
+        return send(
+          reply,
+          statusOf(wsr),
+          wsr.content.map((c) => c.text).join("\n"),
+          s?.binding,
+          "memory",
+          meterIn(req),
+        );
+      }
+      try {
+        const sess = s?.binding.session;
+        const ops = new WorkspaceOps(wsr, ctx.sessions, wsr.links, ctx.home);
+        const identity: MemoryIdentity = {
+          role: str("role") ?? sess?.role,
+          model: str("model") ?? sess?.model,
+          agent: str("agent") ?? sess?.agent,
+          kind: str("kind"),
+        };
+        const lines = memoryListLines(await ops.sessionMemories(identity));
+        return send(
+          reply,
+          200,
+          lines.length ? lines.join("\n") : "no matching memories",
+          s?.binding,
+          "memory",
+          meterIn(req),
+        );
+      } catch (e) {
+        const r = errFrom(e);
+        return send(
+          reply,
+          statusOf(r),
+          r.content.map((c) => c.text).join("\n"),
+          s?.binding,
+          "memory",
+          meterIn(req),
+        );
+      }
+    });
+
     /** Query args coerced, then the JSON body on top; a path <id> feeds both id and start's item. */
     const mergeArgs = (req: FastifyRequest, id?: string): Record<string, unknown> => {
       const raw: Record<string, unknown> = {};
@@ -1106,7 +1164,12 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: DaemonCtx): void 
           tool,
           meterIn(req),
         );
-      const parsed = z.object(t.shape).safeParse(mergeArgs(req, id));
+      // TE-0584: /agent/rules/<topic> — the path id is the topic, not an item
+      const args = mergeArgs(req, id);
+      if (tool === "rules" && args.topic === undefined && args.id !== undefined) {
+        args.topic = args.id;
+      }
+      const parsed = z.object(t.shape).safeParse(args);
       if (!parsed.success) {
         const why = parsed.error.issues
           .map((i) => `${i.path.join(".") || "body"}: ${i.message}`)

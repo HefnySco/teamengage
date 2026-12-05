@@ -1,6 +1,8 @@
 import { touchesOverlap, type Touch } from "./overlap.js";
 import { digestFieldsOf, liveBody, liveRecords } from "../files/records.js";
 import { DIGEST_SECTION, DIGEST_STREAM, type DigestFields } from "../model/record.js";
+import type { LessonAudience } from "../files/lessons.js";
+import { agentKind, agentModel } from "../metrics/metrics.js";
 import type { Pack } from "../pack/index.js";
 import { readResultRecordsSync, resultStreamOf } from "../verify/results.js";
 
@@ -338,4 +340,155 @@ export function shortMachineMatrix(
       `${tokenPart(row.machine, "?")}:${tokenPart(row.role, "-")}/${tokenPart(row.version, "?")}/${tokenPart(row.result, "?")}${differs.has(i) ? "≠" : ""}`,
   );
   return `matrix=${tokens.join(" ")}`;
+}
+
+/* --- team memory delivery (TE-0584 / MM2) --------------------------------- */
+
+/**
+ * Who a memory's audience is matched against — a session's declared role,
+ * model and agent, or the identity GET /agent/memory's query names. `kind`
+ * is an explicit agent kind that wins over the agent-name resolution.
+ */
+export interface MemoryIdentity {
+  role?: string;
+  model?: string;
+  /** the agent name — resolves the agent_models family and the agent_kinds kind */
+  agent?: string;
+  kind?: string;
+}
+
+/** A session as a memory identity — its declared role, model and agent name. */
+export function memoryIdentityOf(
+  session: { role?: string; model?: string; agent?: string } | undefined,
+): MemoryIdentity {
+  if (!session) return {};
+  return { role: session.role, model: session.model, agent: session.agent };
+}
+
+/** One approved memory ready for delivery — kind, bare text, confirm stamp, source domain. */
+export interface SessionMemory {
+  kind: string;
+  text: string;
+  /** the record's confirm date — ISO, newer sorts first */
+  at: string;
+  /** the lessons file's domain — "_team" is the domain-free team memory */
+  domain?: string;
+}
+
+/** The workspace config slices the audience match reads. */
+export interface MemoryMatchConfig {
+  agent_kinds?: Record<string, string[]>;
+  agent_models?: Record<string, string[]>;
+}
+
+/** Id tokens of a model or audience entry — `claude-opus-5-5` → {claude, opus, 5}. */
+function modelTokens(id: string): Set<string> {
+  return new Set(id.toLowerCase().split(/[-_./\s]+/).filter(Boolean));
+}
+
+/**
+ * Does one audience `models` entry name this session? An entry matches the
+ * declared model id exactly, the agent_models family the agent name maps
+ * to, or a family whose every token the model id carries — `opus` reaches
+ * `claude-opus-5-5`, `swe-2` reaches `swe-2-flash`.
+ */
+function memoryModelMatch(
+  entry: string,
+  model: string | undefined,
+  family: string | undefined,
+): boolean {
+  const e = entry.toLowerCase();
+  if (family !== undefined && e === family.toLowerCase()) return true;
+  if (model === undefined) return false;
+  const m = model.toLowerCase();
+  if (e === m) return true;
+  const want = [...modelTokens(e)];
+  if (!want.length) return false;
+  const have = modelTokens(m);
+  return want.every((t) => have.has(t));
+}
+
+/**
+ * TE-0584 / MM2: does a lesson record's audience reach this identity? An
+ * empty audience reaches everyone; each declared list must contain the
+ * identity's value — role, model (id or agent_models family) or agent kind.
+ */
+export function memoryAudienceMatches(
+  audience: LessonAudience | undefined,
+  identity: MemoryIdentity,
+  config?: MemoryMatchConfig,
+): boolean {
+  const a = audience ?? {};
+  if (a.roles?.length) {
+    const role = identity.role?.toLowerCase();
+    if (!role || !a.roles.some((r) => r.toLowerCase() === role)) return false;
+  }
+  if (a.models?.length) {
+    const family = identity.agent
+      ? agentModel(identity.agent, config?.agent_models)?.toLowerCase()
+      : undefined;
+    if (!a.models.some((m) => memoryModelMatch(m, identity.model, family))) return false;
+  }
+  if (a.kinds?.length) {
+    const kind = (
+      identity.kind ??
+      (identity.agent ? agentKind(identity.agent, config?.agent_kinds) : undefined)
+    )?.toLowerCase();
+    if (!kind || !a.kinds.some((k) => k.toLowerCase() === kind)) return false;
+  }
+  return true;
+}
+
+/** The memory block's hard limits — 12 lines and 1500 characters (TE-0584). */
+export const MEMORY_BLOCK_MAX_LINES = 12;
+export const MEMORY_BLOCK_MAX_CHARS = 1500;
+
+/** One memory as a list line — `  - <kind>: <text> (#domain)`; _team carries no tag. */
+export function memoryLine(m: SessionMemory): string {
+  const text = m.text.replace(/\s+/g, " ").trim();
+  const tag = m.domain && m.domain !== "_team" ? ` (#${m.domain})` : "";
+  return `  - ${m.kind}: ${text}${tag}`;
+}
+
+/** Preferences first, then facts — newest confirm date first inside each kind. */
+export function sortSessionMemories(memories: SessionMemory[]): SessionMemory[] {
+  const rank = (kind: string) => (kind === "preference" ? 0 : 1);
+  return [...memories].sort(
+    (a, b) =>
+      rank(a.kind) - rank(b.kind) ||
+      b.at.localeCompare(a.at) ||
+      a.text.localeCompare(b.text),
+  );
+}
+
+/**
+ * The `memory:` block hello, start and the rules tool carry (TE-0584):
+ * preferences first, then facts, newest confirm date first. Past
+ * MEMORY_BLOCK_MAX_LINES lines or MEMORY_BLOCK_MAX_CHARS characters one
+ * `N more — GET /agent/memory` line names the full matching list.
+ */
+export function memoryBlockLines(memories: SessionMemory[]): string[] {
+  const sorted = sortSessionMemories(memories);
+  if (!sorted.length) return [];
+  const render = (items: SessionMemory[], more: number) => [
+    "memory:",
+    ...items.map(memoryLine),
+    ...(more > 0 ? [`${more} more — GET /agent/memory`] : []),
+  ];
+  const fits = (lines: string[]) =>
+    lines.length <= MEMORY_BLOCK_MAX_LINES &&
+    lines.join("\n").length <= MEMORY_BLOCK_MAX_CHARS;
+  // the largest prefix that fits — with the overflow line reserved while
+  // memories remain, so the reply never passes the limits
+  for (let n = sorted.length; n >= 0; n--) {
+    const lines = render(sorted.slice(0, n), sorted.length - n);
+    if (fits(lines)) return lines;
+  }
+  return render([], sorted.length);
+}
+
+/** The uncapped list GET /agent/memory prints — same lines, no limit. */
+export function memoryListLines(memories: SessionMemory[]): string[] {
+  const sorted = sortSessionMemories(memories);
+  return sorted.length ? ["memory:", ...sorted.map(memoryLine)] : [];
 }
