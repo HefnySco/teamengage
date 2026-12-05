@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -78,6 +78,25 @@ describe("pack view screens (TE-0578 / PS4)", () => {
       expect(() =>
         validatePack(rawWithView({ screen: "/etc/passwd" }), join(dir, "pack.yaml")),
       ).toThrow(/absolute/);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("a symlinked screen that points outside the pack folder is a pack load error", () => {
+    const { dir, cleanup } = packDir();
+    try {
+      const outsideDir = mkdtempSync(join(tmpdir(), "te-pack-outside-"));
+      const outside = join(outsideDir, "outside.js");
+      writeFileSync(outside, "export default () => null;\n");
+      symlinkSync(outside, join(dir, "screens", "linked.js"));
+      try {
+        expect(() =>
+          validatePack(rawWithView({ screen: "screens/linked.js" }), join(dir, "pack.yaml")),
+        ).toThrow(/view 'tasks'.*escapes the pack folder through a symlink/);
+      } finally {
+        rmSync(outsideDir, { recursive: true, force: true });
+      }
     } finally {
       cleanup();
     }

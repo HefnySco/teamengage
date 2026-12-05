@@ -9,7 +9,7 @@
 // `fallback(error)` builds that pair.
 import { Component } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import { html, withWorkspace } from "./kit/index.js";
+import { html, withWorkspace } from "./index.js";
 
 /** The daemon URL a view's screen module answers at — the workspace
  *  query rides along like every /api call. */

@@ -1,4 +1,4 @@
-import { statSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { isAbsolute, resolve, sep } from "node:path";
 import type { PackViewSpec } from "./schema.js";
 import type { Pack } from "./load.js";
@@ -35,6 +35,14 @@ export function screenPathProblem(packDir: string, screen: string): string | und
   }
   try {
     if (!statSync(file).isFile()) return `screen '${screen}' is not a file`;
+    // Lexical containment is not enough: a symlink inside the pack can
+    // point outside it. Compare real paths after the existence check so
+    // the served module cannot escape the pack folder through one.
+    const realRoot = realpathSync(root);
+    const realFile = realpathSync(file);
+    if (realFile !== realRoot && !realFile.startsWith(realRoot + sep)) {
+      return `screen '${screen}' escapes the pack folder through a symlink`;
+    }
   } catch {
     return `screen '${screen}' does not exist in the pack folder`;
   }

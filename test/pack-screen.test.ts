@@ -1,6 +1,8 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { h, render } from "preact";
-import { PackScreen, packScreenUrl } from "../web/pack-screen.js";
+import { PackScreen, packScreenUrl } from "../web/kit/pack-screen.js";
+import { PackViewBody } from "../web/kit/pack-view.js";
+import { setPackData } from "../web/pack.js";
 import * as kit from "../web/kit/index.js";
 import { FakeDocument, FakeElement, type FakeNode } from "./fake-dom.js";
 
@@ -66,6 +68,39 @@ describe("PackScreen host (TE-0578 / PS4)", () => {
     expect(seen?.kit).toBe(kit);
     expect(typeof (seen?.kit as typeof kit).html).toBe("function");
     expect(typeof (seen?.kit as typeof kit).useState).toBe("function");
+  });
+
+  it("PackView mounts the pack screen for a view that declares screen", async () => {
+    setPackData({
+      primary: "teamengage",
+      packs: {
+        teamengage: {
+          views: [{ id: "hello-screen", kind: "list", screen: "screens/hello.js" }],
+          statuses: [],
+          types: [],
+        },
+      },
+      kernel: { finding_states: [] },
+    });
+    const viewData = { view: { id: "hello-screen", kind: "list", pack: "teamengage" }, filter: {}, roots: [] };
+    const useApi = (path: string) =>
+      path.startsWith("/api/view/")
+        ? { data: viewData, err: null, reload }
+        : { data: {}, err: null, reload };
+    render(
+      h(PackViewBody as never, {
+        id: "hello-screen",
+        onOpen,
+        useApi,
+        screenLoad: async () => ({ default: HelloScreen }),
+      }),
+      host as never,
+    );
+    await tick();
+    await tick();
+    expect(text(host)).toContain("screen for hello-screen");
+    expect(all(host).some((el) => el.getAttribute("class") === "hello-screen")).toBe(true);
+    expect(text(host)).not.toContain("generic screen");
   });
 
   it("a screen whose module fails to load shows the fallback with the error", async () => {
