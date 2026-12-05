@@ -49,8 +49,7 @@ The `pack:` line of the brief states the pack, the type, the status →
 phase and the actions this session can call. Do not infer the pack or
 the type from a word such as "task" or "project" — send the id and read
 the brief. Call only the `actions:` ids — never a status name. Each id
-gets its own brief; do not reuse a status or field name from another
-item.
+gets its own brief.
 
 ## 2. Work — inside `**Touches:**` only
 
@@ -74,9 +73,7 @@ item.
   and dropped → `think <id> {option, verdict, reason}` (lands in
   `## Thoughts`, brief shows the rejected ones); a mockup → `attach`;
   messages from the human → `mail`/`ack`. All in MORE.md.
-- A rule about how the team works → `POST /agent/remember`
-  `{text, kind?, domain?, scope?}` — the human approves it; not only the
-  agent's local memory.
+- A team-work rule → `POST /agent/remember` `{text, kind?, domain?, scope?}` — not only local memory.
 
 ## 3. Unsure? Ask — don't guess
 
@@ -93,7 +90,7 @@ With `"to":"peer"` it stays in_progress and a peer answers first
 Go through `## Acceptance` one item at a time and actually run each
 check. A `## Checks` section → run `te verify <id>` first; submit is
 refused while a check is missing, failed or stale at the repo HEAD —
-`unverified_reason` only when a check genuinely cannot run here.
+`unverified_reason` only when a check cannot run here.
 
 ```bash
 curl -s -X POST $B/submit/GL-0019 -H "$H" -d '{
@@ -118,7 +115,7 @@ curl -s -X POST $B/submit/GL-0019 -H "$H" -d '{
   files outside Touches).
 - Every cited commit must exist where you claim it is — `git cat-file -e
   <sha>` in each repo. You never push: a reviewer on another machine
-  needs a patch path (`git format-patch`/`git bundle`) in `notes`.
+  needs a patch path in `notes`.
 - Needed retries (an `issues` verdict or a handoff)? Submit must answer
   the harvest question first: `lesson {"text": "…", "domain": "…"}` —
   what cost you time, or what surprised you. `"none"` is a legal
