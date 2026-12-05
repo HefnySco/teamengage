@@ -92,8 +92,10 @@ te ui
 ```
 
 "0 items" at startup is expected — the seeds live in type folders and the
-board shows the full tree. Walk the org chart (`org` view: corporate, two
-branches, eight people) then ST-0001 → pillars → strategic goals → goals →
+board shows the full tree. Walk the org chart (`org` view: corporate,
+two branches and a department, each with head, member count and
+supervisors; eight people with job titles, managers and emails) then
+ST-0001 → pillars → strategic goals → goals →
 kpis → initiatives (agent vs human `executor:`). Branch goals carry `unit:`
 and `contributes_to:` edges; `strategy?unit=ST-0602` shows one branch's
 part. The live moments: the Gulf branch head approves drafted goal

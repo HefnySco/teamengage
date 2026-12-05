@@ -56,7 +56,8 @@ describe("brief pack line (TE-0518)", () => {
     expect(line).toContain("status: open → ready");
     expect(line).toContain("claim=start");
     expect(line).toContain("flag_drop");
-    expect(reply.lines.some((l) => l.startsWith("fields: "))).toBe(false);
+    // TE-0562: every strategy type declares its field set — the brief offers it
+    expect(reply.lines.some((l) => l.startsWith("fields: "))).toBe(true);
     expect(reply.sections.find((s) => s.name === "pack")?.lines).toContain(line);
   });
 

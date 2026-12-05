@@ -4,9 +4,14 @@
 # lifecycle so an initiative or a check-in can move through claim, work,
 # review and human accept with no strategy code in the kernel.
 #
-# The org layer: org_unit is an entity — part_of_unit is its tree and its
-# `approvers` field lists the persons who may approve for it. person is an
-# entity — member_of names its unit, reports_to its manager.
+# The org layer: org_unit is an entity — part_of_unit is its tree,
+# unit_kind says company/branch/department/group, head names the person
+# who leads it, positions lists the job titles it offers and its
+# `approvers` field lists the persons who may approve for it. person is
+# an entity — member_of names its unit (the edge carries the job_title
+# held there and the since date), reports_to its manager and supervises
+# the units the person leads; each unit's members, supervisors and
+# direct reports read back through the declared reverse facets.
 #
 # The strategy tree is cycle → pillar → strategic_goal → goal → initiative;
 # a kpi sits under a goal or a strategic_goal and a check-in sits under a
@@ -75,6 +80,7 @@ types:
     sections: [Situation, Scorecard]
     statuses: [drafted, active, paused, review, achieved, abandoned]
     initial: drafted
+    fields: [id, type, title, status, project, domains, priority, version, created, updated, legacy_id, imported_from, source, simple_source, relates, found_by, supersedes, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, unit, owner, scope, starts_on, ends_on, target_date]
     note: "one company strategy period — the human approves it before it becomes active"
   - id: pillar
     class: container
@@ -86,6 +92,7 @@ types:
     sections: [Focus, Measures]
     statuses: [drafted, active, paused, review, achieved, abandoned]
     initial: drafted
+    fields: [id, type, title, status, project, domains, priority, version, created, updated, legacy_id, imported_from, source, simple_source, relates, found_by, supersedes, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, parent, unit, owner, weight, scope, target_date]
     note: "a weighted strategy pillar under the cycle — its weight shapes the roll-up"
   - id: strategic_goal
     class: container
@@ -97,6 +104,7 @@ types:
     sections: [Outcome, Measures]
     statuses: [drafted, active, paused, review, achieved, abandoned]
     initial: drafted
+    fields: [id, type, title, status, project, domains, priority, version, created, updated, legacy_id, imported_from, source, simple_source, relates, found_by, supersedes, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, parent, unit, owner, scope, target_date]
     note: "a strategic outcome under one pillar"
   - id: goal
     class: container
@@ -108,6 +116,7 @@ types:
     sections: [Outcome, Measures]
     statuses: [drafted, active, paused, review, achieved, abandoned]
     initial: drafted
+    fields: [id, type, title, status, project, domains, priority, version, created, updated, legacy_id, imported_from, source, simple_source, relates, found_by, supersedes, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, parent, unit, owner, scope, target_date, contributes_to]
     note: "one plain goal under a strategic goal — no measure fields; its kpi children carry the measures and the accountable unit approves it"
   - id: kpi
     class: container
@@ -120,6 +129,7 @@ types:
     statuses: [drafted, active, paused, review, achieved, abandoned]
     initial: drafted
     spawns: { on: checkin_due, template: checkin_template, memory: last_checkin_spawn_at }
+    fields: [id, type, title, status, project, domains, priority, version, created, updated, legacy_id, imported_from, source, simple_source, relates, found_by, supersedes, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, parent, unit, owner, scope, target_date, next_checkin, cadence, review_every, baseline_value, target_value, measure_unit, direction, checkin_template, last_checkin_spawn_at]
     note: "a measurable indicator under a goal or a strategic goal — owner, target, cadence and observed value; it spawns the check-ins"
   - id: initiative
     class: work
@@ -130,6 +140,7 @@ types:
     sections: [Plan, Outcome]
     statuses: [drafted, open, paused, executing, waiting, review, achieved, abandoned]
     initial: drafted
+    fields: [id, type, title, status, project, domains, priority, version, created, updated, legacy_id, imported_from, source, simple_source, relates, found_by, supersedes, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, parent, unit, owner, executor, scope, check, review_question, governed_by, waivers, depends_on, starts_on, ends_on, target_date]
     note: "the claimable unit of strategy execution — its executor is agent or human"
   - id: checkin
     class: work
@@ -140,6 +151,7 @@ types:
     sections: [Results, Learnings]
     statuses: [drafted, open, paused, executing, waiting, review, achieved, abandoned]
     initial: drafted
+    fields: [id, type, title, status, project, domains, priority, version, created, updated, legacy_id, imported_from, source, simple_source, relates, found_by, supersedes, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, parent, unit, owner, scope, check, review_question, governed_by, waivers, depends_on, period_start, period_end]
     note: "one period's evidence and narrative for a goal or an initiative"
   - id: org_unit
     class: entity
@@ -147,9 +159,11 @@ types:
     claimable: false
     files: "org/units/*.unit.md"
     keys: [id, name]
+    sections: [Vision, Mission]
     statuses: [active]
     initial: active
-    note: "a company unit — corporate, a branch or a department; its approvers approve its goals"
+    fields: [id, type, title, status, project, domains, priority, version, created, updated, legacy_id, imported_from, source, simple_source, relates, found_by, supersedes, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, name, unit_kind, head, positions, color, part_of_unit, approvers]
+    note: "a company unit — company, branch, department or group; its head leads it, its approvers approve its goals"
   - id: person
     class: entity
     display: { kind: idea, label: { en: "person", ar: "شخص" }, color: secondary }
@@ -158,7 +172,8 @@ types:
     keys: [id, name]
     statuses: [active]
     initial: active
-    note: "a fictional company person — a member of a unit, possibly a manager"
+    fields: [id, type, title, status, project, domains, priority, version, created, updated, legacy_id, imported_from, source, simple_source, relates, found_by, supersedes, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, name, member_of, reports_to, supervises, job_title, email, since]
+    note: "a fictional company person — a member of a unit with a job title, possibly a manager or supervisor"
   - id: guideline
     class: entity
     display: { kind: idea, label: { en: "guideline", ar: "قاعدة إرشادية" }, color: secondary }
@@ -167,6 +182,7 @@ types:
     keys: [id]
     statuses: [drafted, active, superseded]
     initial: drafted
+    fields: [id, type, title, status, project, domains, priority, version, created, updated, legacy_id, imported_from, source, simple_source, relates, found_by, supersedes, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, applies_to, check, review_question]
     note: "a standing strategy rule whose check and review question inherit into scope"
 
 relations:
@@ -202,17 +218,39 @@ relations:
     child: same_type
     acyclic: true
     note: "the org chart — corporate at the root, branches under it"
+  # The unit a person belongs to — a single edge object carrying the job
+  # title held there and the start date. `members` reads the unit's
+  # roster back on the unit node.
   - id: member_of
     field: member_of
     to: [org_unit]
     effect: none
-    note: "the unit a person belongs to"
+    reverse: { id: members, label: "Members" }
+    instance_fields:
+      job_title: { kind: string, label: { en: "job title", ar: "المسمى الوظيفي" } }
+      since: { kind: string, label: { en: "since", ar: "منذ" } }
+    note: "the unit a person belongs to — the edge carries the job title held there and the start date"
   - id: reports_to
     field: reports_to
     to: [person]
     effect: none
     acyclic: true
-    note: "the person's manager — a person reports to at most one"
+    reverse: { id: reports, label: "Direct reports" }
+    note: "the person's manager — a person reports to at most one; `reports` reads the direct reports back"
+  # The units a person supervises — heads and leads. `supervisors`
+  # reads the unit's supervisors back on the unit node.
+  - id: supervises
+    field: supervises
+    to: [org_unit]
+    effect: none
+    reverse: { id: supervisors, label: "Supervisors" }
+    note: "the org units a person supervises — a unit's supervisors are its leaders"
+  # The person who heads a unit — a plain reference edge, no reverse.
+  - id: head
+    field: head
+    to: [person]
+    effect: none
+    note: "the person who heads the unit"
   - id: needs
     field: depends_on
     acyclic: true
@@ -636,6 +674,21 @@ node_fields:
   approvers: { kind: array, items: string, optional: true, label: { en: "approvers", ar: "المعتمدون" } }
   member_of: { kind: ref, optional: true, label: { en: "member of", ar: "عضو في" } }
   reports_to: { kind: ref, optional: true, label: { en: "reports to", ar: "يتبع" } }
+  # OR3 — the org model. A unit's kind in the chart, the person who heads
+  # it, the job titles it offers and a card tint; the units a person
+  # supervises; a person's job title, email and start date.
+  unit_kind:
+    kind: enum
+    values: [company, branch, department, group]
+    optional: true
+    label: { en: "unit kind", ar: "نوع الوحدة" }
+  head: { kind: ref, optional: true, label: { en: "head", ar: "الرئيس" } }
+  positions: { kind: array, items: string, optional: true, label: { en: "positions", ar: "المناصب" } }
+  color: { kind: string, optional: true, label: { en: "color", ar: "اللون" } }
+  supervises: { kind: array, items: ref, optional: true, label: { en: "supervises", ar: "يشرف على" } }
+  job_title: { kind: string, optional: true, label: { en: "job title", ar: "المسمى الوظيفي" } }
+  email: { kind: string, optional: true, label: { en: "email", ar: "البريد الإلكتروني" } }
+  since: { kind: string, optional: true, label: { en: "since", ar: "منذ" } }
   # A branch goal's weighted contribution to a corporate goal — edge
   # objects {to: <goal>, weight: <0-100>}.
   contributes_to: { kind: array, items: ref, optional: true, label: { en: "contributes to", ar: "يسهم في" } }
@@ -815,8 +868,8 @@ views:
     types: [org_unit]
     edge: part_of_unit
     root: org_unit
-    columns: [approvers]
-    note: "the org chart — corporate at the root, branches under it"
+    columns: ["head", "#~members", "~supervisors"]
+    note: "the org chart — corporate at the root; each unit shows its head, member count and supervisors"
   - id: initiatives
     kind: board
     types: [initiative]
@@ -826,8 +879,8 @@ views:
   - id: people
     kind: list
     types: [person]
-    columns: [name, member_of, reports_to]
-    note: "the org's people — unit and manager per person"
+    columns: [name, job_title, member_of, member_of.job_title, reports_to, "~reports", email]
+    note: "the org's people — job title, unit by name with the title held there, manager, direct reports and email"
   - id: scorecard
     kind: scorecard
     types: [kpi]
@@ -843,8 +896,11 @@ glossary:
   - { word: initiative, text: "the executable piece of work an agent or a human performs" }
   - { word: checkin, text: "one period's evidence, value and narrative" }
   - { word: guideline, text: "a standing rule whose check applies in scope" }
-  - { word: org_unit, text: "a company unit — corporate, a branch or a department; its approvers approve its goals" }
-  - { word: person, text: "a company person — member of a unit, possibly a manager" }
+  - { word: org_unit, text: "a company unit — company, branch, department or group; its head leads it and its approvers approve its goals" }
+  - { word: person, text: "a company person — member of a unit with a job title, reports to a manager, may supervise units" }
+  - { word: member_of, text: "the unit a person belongs to — the edge carries the job title held there and the start date" }
+  - { word: supervises, text: "the org units a person supervises — heads and leads" }
+  - { word: reports, text: "a person's direct reports — the reverse of reports_to" }
   - { word: executor, text: "the actor kind that must execute an initiative" }
   - { word: weight, text: "the pillar's relative importance in the cycle, or a branch goal's contribution share" }
   - { word: unit, text: "the org unit a node answers to — inherited down the tree when unset" }

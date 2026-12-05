@@ -13,10 +13,14 @@ Use this script after `te demo strategy --reset` prints the team page link.
 ### Show the org layer
 
 1. Open the `org` view — the org chart.
-2. Show Fableline corporate at the root.
-3. Show the North and Gulf branches under it.
-4. Open the `people` view.
-5. Show that each person names a unit and a manager.
+2. Show Fableline corporate at the root — kind company, head Lina Saeed,
+   member count and supervisors on the row.
+3. Show the Corporate practices department and the North and Gulf
+   branches under it — each a different `unit_kind`.
+4. Open the corporate unit — its Vision and Mission sections.
+5. Open the `people` view.
+6. Show that each person names a unit by name with the job title held
+   there, a manager, direct reports and an email.
 
 ### Show the strategy tree
 
@@ -91,10 +95,11 @@ Use this script after `te demo strategy --reset` prints the team page link.
 ### اعرض الطبقة التنظيمية
 
 1. افتح عرض `org` — المخطط التنظيمي.
-2. اعرض المؤسسة الأم في الجذر.
-3. اعرض الفرعين الشمالي والخليج تحتها.
-4. افتح عرض `people`.
-5. اعرض أن كل شخص يذكر وحدة ومديرًا.
+2. اعرض المؤسسة الأم في الجذر — نوعها شركة، ورئيسها لينا سيد، وعدد أعضائها ومشرفيها في الصف.
+3. اعرض قسم ممارسات المؤسسة والفرعين الشمالي والخليج تحتها — لكل منها `unit_kind` مختلف.
+4. افتح الوحدة المؤسسية — قسما الرؤية والرسالة فيها.
+5. افتح عرض `people`.
+6. اعرض أن كل شخص يذكر وحدته بالاسم مع المسمى الوظيفي فيها، ومديره، ومرؤوسيه المباشرين، وبريده الإلكتروني.
 
 ### اعرض شجرة الاستراتيجية
 
