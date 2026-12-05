@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach } from "vitest";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, statSync } from "node:fs";
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, statSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
@@ -57,6 +57,7 @@ interface SeedItem {
   submittedModel?: string;
   uses?: string[];
   capacity?: number;
+  targets?: string[];
   aiReview?: { verdict: "ok" | "issues"; summary: string; note?: string };
 }
 
@@ -92,12 +93,15 @@ async function makeWs(
     const modelYaml = item.submittedModel ? `submitted_model: ${item.submittedModel}\n` : "";
     const usesYaml = item.uses?.length ? `uses: [${item.uses.join(", ")}]\n` : "";
     const capacityYaml = item.capacity ? `capacity: ${item.capacity}\n` : "";
+    const targetsYaml = item.targets?.length
+      ? `targets: [${item.targets.map((target) => JSON.stringify(target)).join(", ")}]\n`
+      : "";
     const reviewYaml = item.aiReview
       ? `ai_review:\n  verdict: ${item.aiReview.verdict}\n  summary: "${item.aiReview.summary}"\n${item.aiReview.note ? `  note: "${item.aiReview.note}"\n` : ""}  reviewed_by: rev@test#1111\n  reviewed_at: "2026-11-23T00:00:00.000Z"\n`
       : "";
     writeFileSync(
       join(plans, "items", prefix, `${item.id}.md`),
-      `---\nid: ${item.id}\ntype: ${item.type ?? "task"}\ntitle: ${item.id}\nstatus: ${item.status ?? "ready"}\n${parentYaml}${domainsYaml}${tierYaml}${attemptsYaml}${modelYaml}${usesYaml}${capacityYaml}${reviewYaml}version: 1\n---\n\n## Summary\nx\n`,
+      `---\nid: ${item.id}\ntype: ${item.type ?? "task"}\ntitle: ${item.id}\nstatus: ${item.status ?? "ready"}\n${parentYaml}${domainsYaml}${tierYaml}${attemptsYaml}${modelYaml}${usesYaml}${capacityYaml}${targetsYaml}${reviewYaml}version: 1\n---\n\n## Summary\nx\n`,
     );
   }
   execFileSync("git", ["init", "-b", "main"], { cwd: plans });
@@ -110,6 +114,20 @@ async function makeWs(
   await store.init();
   return { ws, store };
 }
+
+const initGitRepo = (dir: string): string => {
+  mkdirSync(dir, { recursive: true });
+  execFileSync("git", ["init", "-b", "main"], { cwd: dir });
+  execFileSync("git", ["config", "user.email", "t@t"], { cwd: dir });
+  execFileSync("git", ["config", "user.name", "t"], { cwd: dir });
+  writeFileSync(join(dir, "a.txt"), "base\n");
+  execFileSync("git", ["add", "-A"], { cwd: dir });
+  execFileSync("git", ["commit", "-m", "init"], { cwd: dir });
+  return dir;
+};
+
+const gitOut = (cwd: string, args: string[]): string =>
+  execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 
 let lifeClockBase = Date.now();
 const newLifeClock = () => new FakeClock((lifeClockBase += 60_000));
@@ -2112,6 +2130,99 @@ describe("per-item stop lever (TE-0230)", () => {
     expect(events.filter((e) => e.kind === "dispatch_start")).toHaveLength(1);
     d.stopAll();
   });
+
+  it("stop one of two running items, keeps its WIP on the te branch and can block it", async () => {
+    const codeRepo = initGitRepo(join(home, `code-${Math.random().toString(36).slice(2, 7)}`));
+    const wsr = await makeWs(
+      `  code: { kind: git, path: ${codeRepo}, base: main }\ndispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 2\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
+      [
+        { id: "WS-0001", status: "ready", targets: ["@code"] },
+        { id: "WS-0002", status: "ready" },
+      ],
+    );
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const d = dispatcher(wsr);
+    d.tick();
+    await untilEvent("dispatch_start", 1);
+    expect(String(events.find((e) => e.kind === "dispatch_start")?.data.id)).toBe("WS-0001");
+
+    expect(ops.index.get("WS-0001")!.meta.targets).toEqual(["@code"]);
+    expect(wsr.ws.resources.has("code")).toBe(true);
+    // the first child's claim frees pendingClaim so the second item can start
+    const agentA = await ops.hello("agent-a");
+    const claimA = await ops.claim("WS-0001", agentA.session);
+    const wtA = claimA.claim.paths?.code;
+    expect(wtA).toBeTruthy();
+    writeFileSync(join(wtA as string, "wip.txt"), "keep me\n");
+
+    d.tick();
+    await untilEvent("dispatch_start", 2);
+    const running = d.status().running;
+    expect(running.map((r) => r.id).sort()).toEqual(["WS-0001", "WS-0002"]);
+    const pidA = running.find((r) => r.id === "WS-0001")!.pid;
+    const pidB = running.find((r) => r.id === "WS-0002")!.pid;
+
+    await d.stopItem("WS-0001", false, "needs human");
+    const waitDead = async (pid: number) => {
+      const deadline = Date.now() + 4000;
+      while (pidAlive(pid) && Date.now() < deadline) await sleep(20);
+      expect(pidAlive(pid)).toBe(false);
+    };
+    await waitDead(pidA);
+    expect(pidAlive(pidB)).toBe(true);
+    expect(d.status().running.map((r) => r.id)).toEqual(["WS-0002"]);
+
+    const afterA = ops.index.get("WS-0001")!;
+    expect(afterA.claim).toBeDefined();
+    expect(afterA.meta.status).toBe("in_progress");
+    expect(afterA.meta.dispatch_blocked?.reason).toBe("needs human");
+    expect(events.some((e) => e.kind === "dispatch_stop" && e.data.id === "WS-0001" && e.data.block === "needs human")).toBe(true);
+
+    const branch = gitOut(wtA as string, ["branch", "--show-current"]);
+    expect(branch).toMatch(/^te\/WS-0001-/);
+    expect(gitOut(wtA as string, ["status", "--porcelain"])).toBe("");
+    expect(gitOut(wtA as string, ["log", "-1", "--format=%s"])).toBe("wip: uncommitted work on WS-0001");
+    expect(readFileSync(join(wtA as string, "wip.txt"), "utf8")).toBe("keep me\n");
+    d.stopAll();
+  });
+
+  it("stop --release frees the claim after the WIP commit and leaves the item ready", async () => {
+    const codeRepo = initGitRepo(join(home, `code-${Math.random().toString(36).slice(2, 7)}`));
+    const wsr = await makeWs(
+      `  code: { kind: git, path: ${codeRepo}, base: main }\ndispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
+      [{ id: "WS-0001", status: "ready", targets: ["@code"] }],
+    );
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const d = dispatcher(wsr);
+    d.tick();
+    await untilEvent("dispatch_start", 1);
+    const agent = await ops.hello("agent-release");
+    const claim = await ops.claim("WS-0001", agent.session);
+    const wt = claim.claim.paths?.code;
+    expect(wt).toBeTruthy();
+    writeFileSync(join(wt as string, "wip.txt"), "keep me too\n");
+
+    await d.stopItem("WS-0001", true);
+    const after = ops.index.get("WS-0001")!;
+    expect(after.claim).toBeUndefined();
+    expect(after.meta.status).toBe("ready");
+    expect(after.meta.dispatch_blocked).toBeUndefined();
+    expect(existsSync(wt as string)).toBe(false);
+
+    const branches = gitOut(codeRepo, [
+      "for-each-ref",
+      "--format=%(refname:short)",
+      "refs/heads/te/WS-0001-*",
+    ])
+      .split("\n")
+      .filter(Boolean);
+    expect(branches).toHaveLength(1);
+    expect(gitOut(codeRepo, ["log", "-1", "--format=%s", branches[0]])).toBe(
+      "wip: uncommitted work on WS-0001",
+    );
+    expect(gitOut(codeRepo, ["show", `${branches[0]}:wip.txt`])).toBe("keep me too");
+    d.stopAll();
+  });
 });
 
 describe("forced lever CLI (TE-0209)", () => {
@@ -2180,6 +2291,51 @@ describe("forced lever CLI (TE-0209)", () => {
       await handle.close();
       rmSync(cliHome, { recursive: true, force: true });
     }
+  });
+
+  it("te dispatch stop on an item with no running agent exits 1 and names the item", async () => {
+    const { startDaemon } = await import("../server/server.js");
+    const { registerApiRoutes } = await import("../api/api.js");
+    const { EventBus } = await import("../api/events.js");
+    const { dispatchCmd } = await import("../../cli/commands/dispatch.js");
+
+    const cliHome = mkdtempSync(join(tmpdir(), "te-dispatch-stop-"));
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: false\n  max_issues: 1\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
+    );
+    const d = dispatcher(wsr);
+    const ctx = {
+      home: cliHome,
+      machine: "test",
+      workspaces: new Map([["ws", wsr]]),
+      sessions,
+      bus: new EventBus(),
+      dispatchers: new Map([["ws", d]]),
+    };
+    const handle = await startDaemon({
+      home: cliHome,
+      port: 0,
+      health: () => ({ machine: "test", workspaces: ["ws"] }),
+      register: async (app) => {
+        registerApiRoutes(app, ctx);
+      },
+    });
+    const errChunks: string[] = [];
+    const origErr = process.stderr.write.bind(process.stderr);
+    process.stderr.write = ((chunk: string | Uint8Array) => {
+      errChunks.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
+      return true;
+    }) as typeof process.stderr.write;
+    try {
+      expect(await dispatchCmd(["stop", "WS-0001"], cliHome)).toBe(1);
+    } finally {
+      process.stderr.write = origErr;
+      d.stopAll();
+      await handle.close();
+      rmSync(cliHome, { recursive: true, force: true });
+    }
+    expect(errChunks.join("")).toContain("WS-0001");
+    expect(errChunks.join("")).toContain("no running dispatch");
   });
 });
 

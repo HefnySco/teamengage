@@ -326,7 +326,7 @@ export async function dispatchCmd(args: string[], home?: string): Promise<number
       return 0;
     } catch (e) {
       process.stderr.write(`te dispatch ${sub}: ${(e as Error).message}\n`);
-      return 2;
+      return sub === "stop" && (e as { status?: number }).status === 404 ? 1 : 2;
     }
   }
 
