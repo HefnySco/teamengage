@@ -6,7 +6,7 @@
 // row badges and the actions the item admits. Same column/card classes
 // the bespoke board uses — no new CSS.
 import { useMemo, useState } from "preact/hooks";
-import { html, loadSearch, SmartSearch, RowBadges, StatusBadge, TypeChip, ViewRowActions } from "../kit/index.js";
+import { html, loadSearch, SmartSearch, RowBadges, StatusBadge, TypeChip, ViewRowActions, useFolders, useFolderFilter, itemInFolderFilter, clearFolderFilter } from "../kit/index.js";
 import { tk } from "../i18n.js";
 import { Windowed } from "./window.js";
 import {
@@ -42,6 +42,13 @@ const LaneRows = ({ lane, rows, showLabel, onOpen, reload }) => html`
 export const BoardView = ({ data, onOpen, reload, searchCtx, searchKey }) => {
   const [q, setQ] = useState(() => loadSearch(searchKey ?? ""));
   const groups = data?.groups ?? [];
+  // TE-0544 / SV8 — the folder sidebar filters this view when its page
+  // name is the view id (or its #/v/<id> route), same rule as tree/list
+  const { data: folderData } = useFolders();
+  const folderFilter = useFolderFilter();
+  const viewId = data?.view?.id;
+  const folderActive =
+    folderFilter && (folderFilter.page === viewId || folderFilter.page === `v/${viewId}`) ? folderFilter : null;
   const shown = useMemo(
     () =>
       groups
@@ -50,12 +57,16 @@ export const BoardView = ({ data, onOpen, reload, searchCtx, searchKey }) => {
           lanes: g.lanes
             .map((l) => ({
               ...l,
-              rows: l.rows.filter((r) => matchViewQuery(r, q, searchCtx)),
+              rows: l.rows.filter(
+                (r) =>
+                  (!folderActive || itemInFolderFilter(folderData, folderActive, r.id)) &&
+                  matchViewQuery(r, q, searchCtx),
+              ),
             }))
-            .filter((l) => l.rows.length > 0 || !q),
+            .filter((l) => l.rows.length > 0 || (!q && !folderActive)),
         }))
         .filter((g) => g.lanes.length > 0),
-    [groups, q, searchCtx],
+    [groups, q, folderActive, folderData, searchCtx],
   );
   const total = shown.reduce((n, g) => n + g.lanes.reduce((m, l) => m + l.rows.length, 0), 0);
   // Enter opens the item when the query hits exactly one row
@@ -73,6 +84,8 @@ export const BoardView = ({ data, onOpen, reload, searchCtx, searchKey }) => {
       <${SmartSearch} refresh=${reload} query=${q} onQuery=${setQ} storageKey=${searchKey}
         pool=${pool} placeholder=${tk("filterRows")}
         onEnter=${() => queryHits.length === 1 && onOpen(queryHits[0].id)} />
+      ${folderActive && html`<button class="btn btn-sm btn-outline-info py-0" title=${folderActive.label}
+        onClick=${clearFolderFilter}>${folderActive.label} ×</button>`}
       <span class="text-secondary small ms-auto">${total}</span>
     </div>
     ${!groups.length && html`<p class="text-secondary">${tk("viewEmpty")}</p>`}

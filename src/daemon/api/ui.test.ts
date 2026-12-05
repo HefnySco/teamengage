@@ -585,20 +585,6 @@ describe("web view wiring (TE-0266)", () => {
   const webSrc = ["app.js", "advice.js", "discussions.js", "dialogs.js", "markdown.js", "ops-floor.js", "views/common.js", "views/list.js", "views/tree.js"]
     .map((f) => readFileSync(join(repoRoot, "web", f), "utf8"))
     .join("\n");
-  const boardViewSrc = readFileSync(join(repoRoot, "web", "views", "board.js"), "utf8");
-
-  it("the board does not mount the folder controls", () => {
-    const boardStart = appSrc.indexOf("const Board = ");
-    const boardEnd = appSrc.indexOf("// ---- shared plan/idea bits", boardStart);
-    const boardSrc = appSrc.slice(boardStart, boardEnd > boardStart ? boardEnd : undefined);
-    for (const marker of ["FolderItemCheck", "folderDragProps", "useFolderFilter", "itemInFolderFilter"]) {
-      expect(boardSrc, marker).not.toContain(marker);
-      expect(boardViewSrc, marker).not.toContain(marker);
-    }
-    const withFolders = /const withFolders = \[([^\]]+)\]/.exec(appSrc);
-    expect(withFolders, "withFolders list not found").not.toBeNull();
-    expect(withFolders![1]).not.toContain('"board"');
-  });
 
   it("every hash route maps to a defined component; an item id falls back to ItemView", () => {
     const routesBlock = /const routes = \{([^}]+)\}/.exec(appSrc);
