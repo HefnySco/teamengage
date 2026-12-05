@@ -1529,9 +1529,9 @@ const Seat = ({ e, docs, questionIds, tiers, verdict, onLog, onStop, onTold }) =
       <div class="of-who">
         <span class="of-nm">${s.agent}</span>
         <span class="of-lb">${s.machine}</span>
-        ${s.model && html`<span class="of-model">${s.model}</span>`}
         ${s.mail ? html`<span class="badge text-bg-info" title="unacked mail for this session">✉ ${s.mail}</span>` : ""}
       </div>
+      ${s.model && html`<div class="of-modelrow"><span class="of-model">${s.model}</span></div>`}
       <${DocTray}
         loc=${"seat:" + s.id}
         docs=${gone ? [] : docs.map((d) => (tiers?.has(d.id) ? { ...d, tier: tiers.get(d.id) } : d))}

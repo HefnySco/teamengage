@@ -1623,10 +1623,14 @@ a.met-num { cursor: pointer; text-decoration: underline dotted; text-underline-o
 .of-seat:not(.of-gone):hover .of-deskcard { border-color: color-mix(in srgb, var(--ac) 55%, transparent); transform: translateY(-2px); }
 .of-seat.of-gone .of-deskcard { border-style: dashed; background: transparent; box-shadow: none; }
 .of-who { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.of-who .of-nm { font-weight: 600; font-size: 12.5px; white-space: nowrap; }
+.of-who .of-nm { font-weight: 600; font-size: 12.5px; white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .of-who .of-lb { color: var(--of-dim); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.of-who .of-model {
-  margin-left: auto;
+.of-who .badge { flex: none; }
+.of-modelrow { display: flex; justify-content: flex-end; margin-top: 4px; min-width: 0; }
+.of-modelrow .of-model {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 9.5px;
   font-family: var(--bs-font-monospace);
   color: var(--ac);

@@ -347,6 +347,29 @@ describe("seat card layout (TE-0464)", () => {
   });
 });
 
+describe("seat agent chip layout (TE-0596)", () => {
+  it("puts the model chip on a second row after the agent and machine row", () => {
+    const app = readFileSync(join(here, "../web/app.js"), "utf8");
+    const start = app.indexOf("const Seat =");
+    const end = app.indexOf("// a room's floor log", start);
+    const seat = app.slice(start, end);
+    const who = /<div class="of-who">[\s\S]*?<\/div>/.exec(seat)?.[0] ?? "";
+    expect(who).toContain("of-nm");
+    expect(who).toContain("of-lb");
+    expect(who).toContain("text-bg-info");
+    expect(who).not.toContain("of-model");
+    expect(seat).toContain('<div class="of-modelrow"><span class="of-model">');
+  });
+
+  it("keeps long names, the mail badge and the model chip inside the card", () => {
+    const css = readFileSync(join(here, "../web/teamengage.css"), "utf8");
+    expect(css).toMatch(/\.of-modelrow\s*\{[^}]*justify-content:\s*flex-end/);
+    expect(css).toMatch(/\.of-modelrow \.of-model\s*\{[^}]*max-width:\s*100%[^}]*overflow:\s*hidden[^}]*text-overflow:\s*ellipsis/);
+    expect(css).toMatch(/\.of-who \.of-nm\s*\{[^}]*min-width:\s*0[^}]*overflow:\s*hidden[^}]*text-overflow:\s*ellipsis/);
+    expect(css).toMatch(/\.of-who \.badge\s*\{[^}]*flex:\s*none/);
+  });
+});
+
 describe("seatReviewing (TE-0241)", () => {
   it("is true only for a reviewer seat holding a review-mode card", () => {
     expect(seatReviewing("reviewer", [{ id: "GL-1", mode: "review" }])).toBe(true);
