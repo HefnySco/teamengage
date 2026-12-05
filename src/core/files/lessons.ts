@@ -10,7 +10,7 @@ import {
   stripTrailer,
   trailerOf,
 } from "./records.js";
-import { NotFoundError } from "../model/errors.js";
+import { NotFoundError, ValidationError } from "../model/errors.js";
 import type { Record as KernelRecord, RecordBasisKind } from "../model/record.js";
 
 /**
@@ -55,13 +55,14 @@ export async function lessonRecords(plansDir: string, domain: string): Promise<K
 }
 
 /**
- * The domain's live lesson records with their line number (TE-0406):
+ * Every record entry of a domain with its line number (TE-0607 / RL3):
  * `n` is the 1-based `- ` line index — the same `n` updateLesson,
- * removeLesson and the `drop:<line>` argument take, so a `#domain:n`
- * reference resolves on it. A matched correction folds into its target
- * and keeps no `n` of its own; an unmatched one keeps its own line.
+ * removeLesson, retireLesson and the `drop:<line>` argument take, so a
+ * `#domain:n` reference resolves on it. A matched correction folds into
+ * its target and keeps no `n` of its own; an unmatched one keeps its
+ * own line. Retired records stay listed — `fields.retired` marks them.
  */
-export async function liveLessonEntries(
+export async function lessonEntries(
   plansDir: string,
   domain: string,
 ): Promise<{ n: number; rec: KernelRecord }[]> {
@@ -69,6 +70,24 @@ export async function liveLessonEntries(
     .map((rec) => lessonRecordMemory(rec, domain))
     .map((rec, i) => ({ n: i + 1, rec }))
     .filter(({ rec }) => !(rec.fields.correction === true && rec.fields.supersedes_id !== undefined));
+}
+
+/**
+ * The domain's live lesson records with their line number (TE-0406):
+ * `n` is the 1-based `- ` line index — the same `n` updateLesson,
+ * removeLesson and the `drop:<line>` argument take, so a `#domain:n`
+ * reference resolves on it. A matched correction folds into its target
+ * and keeps no `n` of its own; an unmatched one keeps its own line.
+ * TE-0607 / RL3: a retired record is never live — it keeps its stored
+ * line and its `n`, but no delivery path reads it.
+ */
+export async function liveLessonEntries(
+  plansDir: string,
+  domain: string,
+): Promise<{ n: number; rec: KernelRecord }[]> {
+  return (await lessonEntries(plansDir, domain)).filter(
+    ({ rec }) => rec.fields.retired === undefined,
+  );
 }
 
 /**
@@ -262,9 +281,11 @@ export async function updateLesson(
 export function lessonKey(line: string): string {
   const body = stripLessonMemory(
     stripLessonScope(
-      stripTrailer(line)
-        .trim()
-        .replace(/^[-*]\s*/, ""),
+      stripLessonRetired(
+        stripTrailer(line)
+          .trim()
+          .replace(/^[-*]\s*/, ""),
+      ),
     ),
   );
   const text = body.includes(" — ") ? body.slice(body.lastIndexOf(" — ") + 3) : body;
@@ -686,13 +707,16 @@ export function lessonMemoryOf(text: string): LessonMemory {
   return { kind: stored?.kind ?? "lesson", audience };
 }
 
-/** Stamp a lesson record's domain, kind/audience, see and scope onto its fields (TE-0583 / TE-0605 / TE-0606). */
+/** Stamp a lesson record's domain, kind/audience, see, scope and retired mark onto its fields (TE-0583 / TE-0605 / TE-0606 / TE-0607). */
 function lessonRecordMemory(rec: KernelRecord, domain: string): KernelRecord {
   const body = liveBody(rec);
   const memory = lessonMemoryOf(body);
   const selector = parseLessonSelector(body);
   const scope = selector?.scope;
   const hasScope = scope !== undefined && LESSON_SCOPE_AXES.some((a) => scope[a]?.length);
+  // the retired mark rides the stored line — a superseded record's live
+  // body comes from its correction, so read the mark off rec.body itself
+  const retired = lessonRetiredOf(rec.body);
   return {
     ...rec,
     fields: {
@@ -702,6 +726,7 @@ function lessonRecordMemory(rec: KernelRecord, domain: string): KernelRecord {
       audience: memory.audience,
       ...(selector?.see !== undefined ? { see: selector.see } : {}),
       ...(hasScope ? { scope } : {}),
+      ...(retired !== undefined ? { retired } : {}),
     },
   };
 }
@@ -731,6 +756,121 @@ export async function scopedLessonEntries(
     }
   }
   return out;
+}
+
+/* --- retire and selector input (TE-0607 / RL3) ------------------------------ */
+
+/**
+ * The retired mark (RL3): a record the human retired keeps its stored
+ * line — the mark and the reason ride the text as a trailing
+ * ` (retired: <reason>)` group after the selector suffix. It is never
+ * delivered; GET /agent/rule/<id> still prints the record with the mark.
+ */
+const RETIRED_TAIL = /\s*\(retired:\s*(.+)\)\s*$/;
+
+/** The retire reason a lesson text carries — undefined when it is live. */
+export function lessonRetiredOf(text: string): string | undefined {
+  const m = RETIRED_TAIL.exec(stripTrailer(text).trimEnd());
+  return m ? m[1].trim() : undefined;
+}
+
+/** The text without its retired mark — unchanged when it carries none. */
+export function stripLessonRetired(text: string): string {
+  return text.replace(RETIRED_TAIL, "").trimEnd();
+}
+
+/**
+ * Retire lesson record `n` (1-based `- ` line index, the `#domain:n`
+ * ref's n): the line stays in the file with ` (retired: <reason>)`
+ * appended after its selector suffix, ahead of the provenance trailer.
+ * Returns the record's id form `#domain:n`, or null when there is no
+ * such line. Retiring twice keeps the first mark — the stored bytes
+ * already carry it.
+ */
+export async function retireLesson(
+  plansDir: string,
+  domain: string,
+  n: number,
+  reason: string,
+): Promise<string | null> {
+  const file = fileFor(plansDir, domain);
+  let text: string;
+  try {
+    text = await fs.readFile(file, "utf8");
+  } catch {
+    return null;
+  }
+  const lines = text.split("\n");
+  let seen = 0;
+  const idx = lines.findIndex((l) => l.startsWith(MARK) && ++seen === n);
+  if (idx < 0) return null;
+  const why = reason.trim().replace(/[\r\n]+/g, " ");
+  if (lessonRetiredOf(lines[idx]) !== undefined) return `#${normalizeDomain(domain)}:${n}`;
+  // the mark lands at the end of the body — ahead of the te:rec trailer
+  const mark = ` (retired: ${why})`;
+  const m = /(\s*<!--\s*te:rec\s+.*?-->\s*)$/.exec(lines[idx]);
+  lines[idx] = m
+    ? `${lines[idx].slice(0, m.index).trimEnd()}${mark} ${m[1].trim()}`
+    : `${lines[idx].trimEnd()}${mark}`;
+  await fs.writeFile(file, lines.join("\n"));
+  return `#${normalizeDomain(domain)}:${n}`;
+}
+
+/**
+ * A remember call's selector input (RL3): the {kind, see, scope} a
+ * POST /agent/remember body carries, checked against the one selector
+ * grammar — unknown axes, bad ids and a malformed see: path refuse
+ * with VALIDATION instead of landing a record that reads back wrong.
+ */
+export function lessonSelectorInput(raw: {
+  kind?: unknown;
+  see?: unknown;
+  scope?: unknown;
+}): LessonSelector | undefined {
+  let kind: string | undefined;
+  if (raw.kind !== undefined) {
+    const k = String(raw.kind).trim().toLowerCase();
+    if (!/^[a-zA-Z][a-zA-Z0-9_-]*$/.test(k)) {
+      throw new ValidationError(`remember kind '${raw.kind}' is not a record kind`);
+    }
+    kind = k;
+  }
+  let see: string | undefined;
+  if (raw.see !== undefined) {
+    const s = String(raw.see).trim();
+    if (!SELECTOR_GLOB.test(s)) {
+      throw new ValidationError(`remember see '${raw.see}' is not a detail path`);
+    }
+    see = s;
+  }
+  const scope: LessonScope = {};
+  if (raw.scope !== undefined) {
+    if (typeof raw.scope !== "object" || raw.scope === null || Array.isArray(raw.scope)) {
+      throw new ValidationError("remember scope must be an object of axis → ids");
+    }
+    for (const [axis, value] of Object.entries(raw.scope as Record<string, unknown>)) {
+      if (!(LESSON_SCOPE_AXES as readonly string[]).includes(axis)) {
+        throw new ValidationError(`remember scope: unknown axis '${axis}'`);
+      }
+      const ids = (Array.isArray(value) ? value : [value])
+        .map((x) => String(x).trim())
+        .filter(Boolean);
+      const glob = axis === "repos" || axis === "paths";
+      const ok = glob ? SELECTOR_GLOB : SELECTOR_ID;
+      for (const id of ids) {
+        if (!ok.test(id) || /\s/.test(id)) {
+          throw new ValidationError(`remember scope.${axis}: bad id '${id}'`);
+        }
+      }
+      if (ids.length) {
+        (scope as Record<string, string[]>)[axis] = [...new Set(ids)];
+      }
+    }
+  }
+  if (kind === undefined && see === undefined && !LESSON_SCOPE_AXES.some((a) => scope[a]?.length)) {
+    return undefined;
+  }
+  return { ...(kind !== undefined ? { kind } : {}), ...(see !== undefined ? { see } : {}), scope };
 }
 
 /* --- rules (TE-0606 / RL2) -------------------------------------------------- */
@@ -780,14 +920,42 @@ export function parseRuleRef(ref: string): { domain: string; n: number } | undef
   return m ? { domain: m[1], n: Number(m[2]) } : undefined;
 }
 
-/** The bare lesson text of a stored line (or live body): prefix and selector suffix off. */
+/** The bare lesson text of a stored line (or live body): prefix, selector suffix and retired mark off. */
 export function lessonTextOf(line: string): string {
   const body = stripLessonSelector(
-    stripTrailer(line)
-      .trim()
-      .replace(/^[-*]\s*/, ""),
+    stripLessonRetired(
+      stripTrailer(line)
+        .trim()
+        .replace(/^[-*]\s*/, ""),
+    ),
   );
   return body.includes(" — ") ? body.slice(body.lastIndexOf(" — ") + 3).trim() : body;
+}
+
+/**
+ * A stored record body's payload — the text after the `- <date> <session>
+ * — ` prefix, trailer off (RL3). A supersede quotes this span: it is what
+ * the correction's `of` names and what its `correct` replaces.
+ */
+export function lessonBodyRest(body: string): string {
+  const b = stripLessonRetired(
+    stripTrailer(body).trim().replace(/^-\s+/, ""),
+  );
+  const m = /^(\d{4}-\d{2}-\d{2}|unknown)\s+\S+\s+—\s+/.exec(b);
+  return m ? b.slice(m[0].length) : b;
+}
+
+/**
+ * The compare key a remember duplicate check uses (RL3): selector suffix,
+ * retired mark and trailer off, then lowercase with whitespace collapsed.
+ * Unlike lessonKey it never drops a ` — ` clause — a proposal's own text
+ * may hold one.
+ */
+export function memoryTextKey(text: string): string {
+  return stripLessonSelector(stripLessonRetired(stripTrailer(text)))
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, " ");
 }
 
 /**
@@ -905,6 +1073,7 @@ export async function settleLessonSighting(
 export interface PendingLesson {
   n: number;
   domain: string;
+  /** the bare text — a remember proposal's selector rides the fields below */
   text: string;
   by: string;
   at: string;
@@ -913,6 +1082,15 @@ export interface PendingLesson {
   /** open = waits on the human's OK (the stored spelling was renamed in
    *  TE-0390 — a pack status shares the old one) */
   state: "open" | "approved" | "rejected";
+  /** TE-0607 / RL3: the record kind a remember proposal carries — lesson,
+   *  preference, fact or rule; absent on lesson-tool candidates */
+  kind?: string;
+  /** the optional see: detail path a remember proposal carries */
+  see?: string;
+  /** the scope axes a remember proposal carries */
+  scope?: LessonScope;
+  /** the `#domain:n` record a remember proposal updates on approve */
+  supersedes?: string;
 }
 
 const PENDING_FILE = ".pending.json";
@@ -970,6 +1148,20 @@ export async function settlePendingLesson(
 /** One pending candidate by n, or undefined. */
 export async function pendingLesson(plansDir: string, n: number): Promise<PendingLesson | undefined> {
   return (await readAllPending(plansDir)).find((x) => x.n === n && x.state === "open");
+}
+
+/** Rewrite an open candidate's text in place (TE-0607 / RL3 `memory edit`). */
+export async function updatePendingLessonText(
+  plansDir: string,
+  n: number,
+  text: string,
+): Promise<PendingLesson | undefined> {
+  const all = await readAllPending(plansDir);
+  const p = all.find((x) => x.n === n && x.state === "open");
+  if (!p) return undefined;
+  p.text = text;
+  await writeAllPending(plansDir, all);
+  return p;
 }
 
 /**

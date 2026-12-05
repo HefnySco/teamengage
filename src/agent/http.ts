@@ -324,6 +324,17 @@ const ResultPost = z.object({
   ws: z.string().optional(),
 });
 
+/** TE-0607 / RL3: POST /agent/remember — propose a memory record of any kind. */
+const RememberPost = z.object({
+  text: z.string().min(1),
+  kind: z.string().optional(),
+  domain: z.string().optional(),
+  see: z.string().optional(),
+  scope: z.unknown().optional(),
+  supersedes: z.string().optional(),
+  ws: z.string().optional(),
+});
+
 /** The rule proposal call — HTTP only, like advise. */
 async function ruleCall(
   binding: AgentBinding,
@@ -420,6 +431,37 @@ async function resultCall(
       `result ${appRef} ${a.verdict} on ${a.machine} — build ${a.artifact_hash}\n` +
         `proof ${r.record.fields.proof} — source ${r.record.basis.ref}\n` +
         `last good build on ${a.machine}: ${r.last_good ?? "none"}`,
+    );
+  } catch (e) {
+    return errFrom(e);
+  }
+}
+
+/**
+ * TE-0607 / RL3: the remember call — an agent proposes a lesson,
+ * preference, fact or rule. No claim is needed; the proposal waits in
+ * the pending queue and is never live before the human approves.
+ */
+async function rememberCall(
+  binding: AgentBinding,
+  ctx: DaemonCtx,
+  a: z.infer<typeof RememberPost>,
+): Promise<ToolResult> {
+  if (!binding.session) return errText("NO_SESSION", "call hello first");
+  const wsr = pickWorkspace(binding, ctx, a.ws);
+  if ("content" in wsr) return wsr;
+  try {
+    const ops = new WorkspaceOps(wsr, ctx.sessions, wsr.links, ctx.home);
+    const r = await ops.remember(binding.session, {
+      text: a.text,
+      ...(a.kind !== undefined ? { kind: a.kind } : {}),
+      ...(a.domain !== undefined ? { domain: a.domain } : {}),
+      ...(a.see !== undefined ? { see: a.see } : {}),
+      ...(a.scope !== undefined ? { scope: a.scope as never } : {}),
+      ...(a.supersedes !== undefined ? { supersedes: a.supersedes } : {}),
+    });
+    return okText(
+      `remembered ${r.kind} candidate #${r.pending} for #${r.domain} — it waits for the human's approval`,
     );
   } catch (e) {
     return errFrom(e);
@@ -616,7 +658,13 @@ export function agentGuideSections(base: string): Record<AgentGuideTopic, string
      claim — the spotter is rarely the holder.
      Lessons that helped: submit's lessons_used (['#dom:n'] or the lesson
      text) moves each one's confirm date — stale lessons drop out of
-     brief and surface in te validate.`,
+     brief and surface in te validate.
+     Propose a lesson, preference, fact or rule with POST /agent/remember
+     {text, kind?, domain?, scope?, see?, supersedes?} — no claim needed;
+     it waits in the pending queue and is never live before the human
+     approves. supersedes names a #domain:n record it becomes the next
+     version of. A text equal to a live or pending record is refused
+     with that record's id.`,
     authoring: `AUTHORING\n${guideIndent(AUTHORING_RULES)}`,
     writing: `WRITING\n${guideIndent(WRITING_RULES)}`,
     session: `SESSION
@@ -738,8 +786,13 @@ ${rows.join("\n")}
   result   machine, artifact_hash, verdict,  store an app works|fails result on a machine and build;
            proof?, item?                     proof is required — HTTP only, no MCP tool
   apps     mode?, a?, b?, ws?                read an app matrix or two-machine diff as JSON — HTTP only, no MCP tool
+  remember text, kind?, domain?, scope?,     propose a lesson|preference|fact|rule record — it waits
+           see?, supersedes?, ws?            in the pending queue for the human's OK; supersedes
+                                              names a #domain:n record it becomes the next version of
+                                              — HTTP only, no MCP tool
   rules    item?                             the live rules matching an item+session — the brief block's overflow list
-  rule     <id>                               one rule's text and its see: file (≤120 lines)
+  rule     <id>                               one rule's text and its see: file (≤120 lines); a retired
+                                              rule prints with its (retired: reason) mark
 
 ${s.ops}
 
@@ -1146,6 +1199,33 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: DaemonCtx): void 
           meterIn(req),
         );
       }
+      if (tool === "remember") {
+        // TE-0607 / RL3: propose a memory record — HTTP only, like advise,
+        // so the MCP tools/list budget does not grow for it.
+        const parsed = RememberPost.safeParse(mergeArgs(req, id));
+        if (!parsed.success) {
+          const why = parsed.error.issues
+            .map((i) => `${i.path.join(".") || "body"}: ${i.message}`)
+            .join("; ");
+          return send(
+            reply,
+            400,
+            `ERROR USAGE: remember — ${why} (args: text, kind?, domain?, scope?, see?, supersedes?, ws?)`,
+            s.binding,
+            tool,
+            meterIn(req),
+          );
+        }
+        const r = await rememberCall(s.binding, ctx, parsed.data);
+        return send(
+          reply,
+          statusOf(r),
+          r.content.map((c) => c.text).join("\n"),
+          s.binding,
+          tool,
+          meterIn(req),
+        );
+      }
       if (tool === "advise") {
         // TE-0362: a recommendation the session stores on an item that
         // waits for the human — HTTP only, no MCP tool (TE-0352 keeps
@@ -1321,7 +1401,10 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: DaemonCtx): void 
             meterIn(req),
           );
         }
-        const lines = [`${d.rule.id} v${d.rule.version} — ${d.rule.text}`];
+        const lines = [
+          `${d.rule.id} v${d.rule.version} — ${d.rule.text}` +
+            (d.rule.retired !== undefined ? ` (retired: ${d.rule.retired})` : ""),
+        ];
         if (d.rule.see) {
           if (d.see) {
             lines.push(

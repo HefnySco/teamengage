@@ -1301,7 +1301,8 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         // TE-0160: promoted discussion lines waiting for the human's OK
         promotions,
         // TE-0182: agent lessons waiting for the human's OK
-        pending_lessons: await ops.pendingLessons(),
+        // TE-0607 / RL3: remember proposals carry kind, scope, version and diff
+        pending_lessons: await ops.pendingLessonViews(),
         // TE-0369: trust cards — rule suggestions after a long followed run,
         // and the keep-or-off question after an override on a ruled type
         trust_suggestions: await ops.trustSuggestions(),
@@ -2562,13 +2563,64 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         throw new ForbiddenError("settling a lesson is human-only — agents flag it in a note instead");
       }
       const n = Number((req.params as { n?: string }).n);
-      const b = (req.body ?? {}) as { verdict?: string; drop?: number };
+      const b = (req.body ?? {}) as { verdict?: string; drop?: number; reason?: string };
       const verdict = b.verdict === "approved" ? "approved" : b.verdict === "rejected" ? "rejected" : null;
       if (!Number.isInteger(n) || n < 1 || !verdict) {
-        throw new TeError("USAGE", "lesson settle needs a pending n and {verdict: approved|rejected, drop?}");
+        throw new TeError("USAGE", "lesson settle needs a pending n and {verdict: approved|rejected, drop?, reason?}");
       }
       const ops = opsFor(ctx, wsOf(req.query));
-      return await deltaReply(ops, () => ops.settleLesson(n, verdict, b.drop));
+      return await deltaReply(ops, () => ops.settleLesson(n, verdict, b.drop, b.reason));
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+  // TE-0607 / RL3: the memory lifecycle — list pending proposals and
+  // stored records, show one with its diff, edit a proposal's text,
+  // retire a record. All human-only: agents propose through
+  // POST /agent/remember, they never settle.
+  route("GET", "/api/memory", async (ops, req) => {
+    const q = req.query as { kind?: string };
+    const kind = typeof q.kind === "string" && q.kind.trim() ? q.kind.trim().toLowerCase() : undefined;
+    return {
+      pending: await ops.pendingLessonViews(),
+      records: await ops.memoryRecords(kind),
+    };
+  });
+  route("GET", "/api/memory/show", async (ops, req) => {
+    const q = req.query as { id?: string };
+    if (!q.id?.trim()) throw new TeError("USAGE", "memory show needs ?id=<id>");
+    const view = await ops.memoryShow(q.id);
+    if (!view) throw new NotFoundError(`no memory '${q.id}'`);
+    return view;
+  });
+  app.post("/api/memory/edit", async (req, reply) => {
+    try {
+      if (req.headers["x-te-session"]) {
+        throw new ForbiddenError("editing a memory proposal is human-only");
+      }
+      const b = (req.body ?? {}) as { n?: number; text?: string };
+      if (!Number.isInteger(b.n) || (b.n as number) < 1 || typeof b.text !== "string") {
+        throw new TeError("USAGE", "memory edit needs {n, text}");
+      }
+      const ops = opsFor(ctx, wsOf(req.query));
+      return await deltaReply(ops, () => ops.editPendingLesson(b.n as number, b.text as string));
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+  app.post("/api/memory/retire", async (req, reply) => {
+    try {
+      if (req.headers["x-te-session"]) {
+        throw new ForbiddenError("retiring a memory record is human-only");
+      }
+      const b = (req.body ?? {}) as { id?: string; reason?: string };
+      if (!b.id?.trim() || typeof b.reason !== "string") {
+        throw new TeError("USAGE", "memory retire needs {id, reason}");
+      }
+      const id = b.id;
+      const reason = b.reason;
+      const ops = opsFor(ctx, wsOf(req.query));
+      return await deltaReply(ops, () => ops.retireRecord(id, reason));
     } catch (e) {
       return sendErr(reply, e);
     }

@@ -3336,17 +3336,25 @@ const Inbox = ({ onOpen }) => {
             }}>reject</button>`,
         ),
       ).concat(
-        (view.pending_lessons ?? []).map((x) =>
-          html`<div class="triage-li" key=${"lesson-" + x.n}>
+        (view.pending_lessons ?? []).map((x) => {
+          // TE-0607 / RL3: a remember proposal carries kind, scope, see and —
+          // for a supersedes — the target record's next version and diff
+          const scope = x.scope
+            ? Object.entries(x.scope).filter(([, ids]) => ids?.length).map(([a, ids]) => `${a}:${ids.join(",")}`).join(" ")
+            : "";
+          const kindLine = `${x.kind ?? "lesson"}${scope ? ` (${scope})` : ""}${x.see ? ` see:${x.see}` : ""}`;
+          const verLine = x.update ? `→ ${x.update.id} v${x.update.version}` : "v1";
+          return html`<div class="triage-li" key=${"lesson-" + x.n}>
             <span class="id-cell d-flex align-items-center gap-1">${x.source ? html`<a class="item id" onClick=${() => onOpen(x.source)}>${x.source}</a>` : html`<span class="item id text-secondary">#${x.domain}</span>`}</span>
             <${InboxStatus} s=${S.ready} />
             <span class="t" title=${x.text}>${x.text.length > 120 ? `${x.text.slice(0, 120)}…` : x.text}
-              <span class="text-secondary"> · lesson — offered by <b class=${whoCls(x.by)}>${x.by}</b> ${ago(x.at)} ago</span></span>
+              <span class="text-secondary"> · ${kindLine} ${verLine} — offered by <b class=${whoCls(x.by)}>${x.by}</b> ${ago(x.at)} ago</span>
+              ${x.update && html`<span class="d-block small text-secondary">was: ${x.update.from}</span>`}</span>
             <${DomainTags} ds=${[x.domain]} />
             <span class="ages"></span>
             <span class="acts">
-              <button class="btn btn-sm py-0 btn-primary" title="write it into lessons/${x.domain}.md" onClick=${async () => {
-                if (!(await confirmDialog(tt`accept lesson #${x.n} for #${x.domain}?`, tt`"${x.text}" → a new line in lessons/${x.domain}.md`, { ok: t("accept") }))) return;
+              <button class="btn btn-sm py-0 btn-primary" title="write it into lessons/${x.domain}.md${x.update ? ` — becomes ${x.update.id} v${x.update.version}` : ""}" onClick=${async () => {
+                if (!(await confirmDialog(tt`accept lesson #${x.n} for #${x.domain}?`, x.update ? tt`"${x.text}" → ${x.update.id} becomes v${x.update.version}` : tt`"${x.text}" → a new line in lessons/${x.domain}.md`, { ok: t("accept") }))) return;
                 const dropRaw = await promptDialog(t("is the file full (over the cap)?"), { label: t("line number the new lesson replaces — empty = just append") });
                 if (dropRaw === null) return;
                 const drop = dropRaw.trim() === "" ? undefined : Number(dropRaw);
@@ -3354,15 +3362,23 @@ const Inbox = ({ onOpen }) => {
                 await post(`/api/lessons/pending/${x.n}`, { verdict: "approved", ...(drop !== undefined ? { drop } : {}) }).catch((e) => toast(e.message));
                 reload();
               }}>accept</button>
+              <button class="btn btn-sm py-0" title="edit the proposal's text before deciding" onClick=${async () => {
+                const v = await promptDialog(tt`edit lesson #${x.n}`, { label: t("new text"), value: x.text });
+                if (v === null || !v.trim() || v === x.text) return;
+                await post(`/api/memory/edit`, { n: x.n, text: v }).catch((e) => toast(e.message));
+                reload();
+              }}>edit</button>
               <button class="btn btn-sm py-0 text-danger" title="reject — nothing is written" onClick=${async () => {
+                const reason = await promptDialog(tt`reject lesson #${x.n}?`, { label: t("reason (optional)") });
+                if (reason === null) return;
                 if (await confirmDialog(tt`reject lesson #${x.n}?`, tt`"${x.text}" — nothing is written to lessons/${x.domain}.md.`, { ok: t("reject"), danger: true })) {
-                  await post(`/api/lessons/pending/${x.n}`, { verdict: "rejected" }).catch((e) => toast(e.message));
+                  await post(`/api/lessons/pending/${x.n}`, { verdict: "rejected", ...(reason.trim() ? { reason: reason.trim() } : {}) }).catch((e) => toast(e.message));
                   reload();
                 }
               }}>reject</button>
             </span>
-          </div>`,
-        ),
+          </div>`;
+        }),
       ).concat(
         // TE-0430: a lesson repeated enough to suggest a guideline — the OK
         // writes guidelines/<slug>.guideline.md in state proposed
@@ -4322,11 +4338,15 @@ const Domains = () => {
   const [sugg, setSugg] = useState(null);
   const [pick, setPick] = useState({});
   const [lessons, setLessons] = useState(null);
+  const [records, setRecords] = useState(null);
   const [openLessons, setOpenLessons] = useState(null);
   const [q, setQ] = useState("");
   const loadLessons = async () => {
     try {
       setLessons(await api("/api/lessons"));
+      // TE-0607 / RL3: the typed records (kind/scope/version, retire mark)
+      const m = await api("/api/memory");
+      setRecords(m.records ?? []);
     } catch (e) {
       toast(e.message);
     }
@@ -4337,6 +4357,19 @@ const Domains = () => {
   const delLesson = async (domain, n) => {
     try {
       await post("/api/lessons/delete", { domain, line: n });
+      loadLessons();
+    } catch (e) {
+      toast(e.message);
+    }
+  };
+  // RL3: retire keeps the record's line but stops every delivery
+  const retireRecord = async (rec) => {
+    const reason = await promptDialog(tt`retire ${rec.id}?`, {
+      label: t("reason — the record stays stored, marked retired, and is never delivered"),
+    });
+    if (reason === null || !reason.trim()) return;
+    try {
+      await post("/api/memory/retire", { id: rec.id, reason: reason.trim() });
       loadLessons();
     } catch (e) {
       toast(e.message);
@@ -4414,8 +4447,8 @@ const Domains = () => {
           <td class="small"><span class="editable" onClick=${() => edit(r, "keywords", "Keywords (comma separated)")}>${(r.keywords ?? []).join(", ") || html`<span class="text-secondary">add…</span>`}</span></td>
           <td class="text-end">${r.count}${r.archived ? html`<span class="text-secondary small"> +${r.archived} archived</span>` : ""}</td>
           <td class="text-end">${r.open}</td>
-          <td class="text-end">${(lessons?.[r.name] ?? []).length > 0
-            ? html`<a onClick=${() => setOpenLessons(openLessons === r.name ? null : r.name)} title="lessons agents shared for this domain">${lessons[r.name].length}</a>`
+          <td class="text-end">${((lessons?.[r.name] ?? []).length + (records ?? []).filter((x) => x.domain === r.name).length) > 0
+            ? html`<a onClick=${() => setOpenLessons(openLessons === r.name ? null : r.name)} title="records agents share for this domain">${(records ?? []).filter((x) => x.domain === r.name).length || (lessons?.[r.name] ?? []).length}</a>`
             : ""}</td>
           <td class="text-end text-nowrap">
             <input type="color" class="domain-color" value=${toHexColor(r.color ?? fallbackColor(r.name))}
@@ -4428,7 +4461,20 @@ const Domains = () => {
         </tr>`,
         openLessons === r.name && html`<tr key=${r.name + "-lessons"}>
           <td colspan="7" class="small">
-            <b class="text-secondary">lessons for #${r.name}</b> <span class="text-secondary">— shared by agents; brief shows the newest 10</span>
+            ${(records ?? []).filter((x) => x.domain === r.name).length > 0 && html`
+              <b class="text-secondary">records for #${r.name}</b> <span class="text-secondary">— lessons, preferences, facts, rules; brief shows the live ones</span>
+              ${(records ?? []).filter((x) => x.domain === r.name).map((rec) => {
+                const scope = rec.scope
+                  ? Object.entries(rec.scope).filter(([, ids]) => ids?.length).map(([a, ids]) => `${a}:${ids.join(",")}`).join(" ")
+                  : "";
+                return html`<div key=${rec.id} class="d-flex gap-2 align-items-baseline mt-1">
+                  <span class="text-secondary text-nowrap">${rec.id} ${rec.kind} v${rec.version}${scope ? ` (${scope})` : ""}${rec.see ? ` see:${rec.see}` : ""}${rec.retired ? html` <span class="badge text-bg-danger">retired: ${rec.retired}</span>` : ""}</span>
+                  <span class="flex-grow-1" class=${rec.retired ? "text-secondary" : ""}>${rec.text}</span>
+                  ${!rec.retired && html`<button class="btn btn-sm btn-link py-0 text-danger" title="retire — never delivered again; ${rec.id} still prints marked retired" onClick=${() => retireRecord(rec)}>retire</button>`}
+                </div>`;
+              })}
+            `}
+            <b class="text-secondary">${(records ?? []).some((x) => x.domain === r.name) ? "live lesson lines" : "lessons"} for #${r.name}</b> <span class="text-secondary">— shared by agents; brief shows the newest 10</span>
             ${(lessons?.[r.name] ?? []).map((l, i) => html`<div key=${i} class="d-flex gap-2 align-items-baseline mt-1">
               <span class="flex-grow-1">${l}</span>
               <button class="btn btn-sm btn-link py-0 text-danger" title="delete this lesson" onClick=${() => delLesson(r.name, i + 1)}>×</button>

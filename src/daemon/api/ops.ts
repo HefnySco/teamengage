@@ -182,16 +182,25 @@ import {
 import {
   appendLesson,
   appendLessonCorrection,
+  appendLessonSelector,
+  LESSON_KINDS,
   LESSON_SCOPE_AXES,
+  lessonBodyRest,
   lessonCandidateCounts,
+  lessonEntries,
   lessonKey,
   lessonRecordVersion,
   lessonRecords,
+  lessonRetiredOf,
+  lessonSelectorInput,
+  lessonSelectorSuffix,
   lessonTextOf,
   liveLessonEntries,
   liveLessonLine,
   liveLessons,
+  memoryTextKey,
   noteLessonSighting,
+  parseLessonSelector,
   parseRuleRef,
   pendingLesson,
   pendingLessons,
@@ -199,13 +208,18 @@ import {
   readLessonSightings,
   recordPendingLesson,
   removeLesson,
+  retireLesson,
   RULE_KIND,
   ruleEntries,
   settleLessonSighting,
   settlePendingLesson,
+  TEAM_LESSON_DOMAIN,
   touchPendingLesson,
   updateLesson,
+  updatePendingLessonText,
+  type LessonSelector,
   type LessonScope,
+  type PendingLesson,
 } from "../../core/files/lessons.js";
 import {
   appendCorrectionToDoc,
@@ -481,6 +495,39 @@ export interface LessonPromotion {
   /** the newest sighting's timestamp */
   at: string;
 }
+
+/** TE-0607 / RL3: one lesson-file record's row — live or retired. */
+export interface MemoryRecordView {
+  /** the `#domain:n` ref */
+  id: string;
+  domain: string;
+  n: number;
+  kind: string;
+  version: number;
+  /** the live text — bare, selector suffix off */
+  text: string;
+  scope?: LessonScope;
+  see?: string;
+  at: string;
+  /** the retire reason — present only on a retired record */
+  retired?: string;
+  /** stored → live text when a supersede chain changed the record */
+  diff?: { from: string; to: string };
+}
+
+/** TE-0607 / RL3: a pending candidate with its display fields resolved. */
+export interface PendingLessonView extends PendingLesson {
+  kind: string;
+  scope?: LessonScope;
+  see?: string;
+  /** the record a supersedes proposal updates on approve — its next version */
+  update?: { id: string; version: number; from: string; to: string };
+}
+
+/** TE-0607 / RL3: `te memory show` — a stored record or a pending proposal. */
+export type MemoryShowView =
+  | { record: MemoryRecordView; pending?: undefined }
+  | { pending: PendingLesson | PendingLessonView; record?: undefined };
 
 /** TE-0369: one keep-or-off card — an override landed on a type that has a rule. */
 export interface TrustRuleCheck {
@@ -1513,12 +1560,18 @@ export class WorkspaceOps {
    * `- date session — text` line under the candidate's own author; reject
    * only marks the candidate. When the domain is at the lessons_max cap
    * the approve needs `drop` — the number of the existing line to remove
-   * so the new one fits.
+   * so the new one fits. TE-0607 / RL3: a remember proposal carries its
+   * kind/see/scope fields onto the stored line's selector suffix, and a
+   * proposal with `supersedes` lands as a correction on the named record
+   * — the next version of the same `#domain:n` id, never a new line.
    */
-  async settleLesson(n: number, verdict: "approved" | "rejected", drop?: number) {
+  async settleLesson(n: number, verdict: "approved" | "rejected", drop?: number, reason?: string) {
     const plansDir = this.wsr.ws.plansDir;
     const p = await pendingLesson(plansDir, n);
     if (!p) throw new NotFoundError(`no pending lesson #${n}`);
+    if (verdict === "approved" && p.supersedes !== undefined) {
+      return this.approveLessonUpdate(p, reason);
+    }
     if (verdict === "approved") {
       const cap = this.wsr.ws.config.lessons_max;
       const count = (await readLessons(plansDir, p.domain)).length;
@@ -1531,7 +1584,7 @@ export class WorkspaceOps {
         const removed = await removeLesson(plansDir, p.domain, drop);
         if (removed === null) throw new NotFoundError(`no lesson ${drop} for #${p.domain}`);
       }
-      await appendLesson(plansDir, p.domain, p.by, p.text, this.clock.iso(), {
+      await appendLesson(plansDir, p.domain, p.by, this.pendingBody(p), this.clock.iso(), {
         machine: this.wsr.store.machine,
         basis: p.source
           ? { kind: "item", ref: p.source }
@@ -1546,10 +1599,317 @@ export class WorkspaceOps {
       actor: "human",
       ...(p.source ? { item: p.source } : {}),
       action: "lesson_settle",
-      note: `#${p.domain} lesson candidate #${n} ${verdict}`,
-      data: { n, domain: p.domain, verdict, by: p.by, at: p.at },
+      note: `#${p.domain} lesson candidate #${n} ${verdict}${reason?.trim() ? ` — ${reason.trim()}` : ""}`,
+      data: { n, domain: p.domain, verdict, by: p.by, at: p.at, ...(reason?.trim() ? { reason: reason.trim() } : {}) },
     });
     return { pending: n, verdict, domain: p.domain, line: settled?.text };
+  }
+
+  /** The stored line's body for an approved candidate — text plus its selector suffix. */
+  private pendingBody(p: PendingLesson): string {
+    return appendLessonSelector(p.text, this.pendingSelector(p));
+  }
+
+  /** The selector a pending candidate's fields declare — undefined when it carries none. */
+  private pendingSelector(p: PendingLesson): LessonSelector | undefined {
+    const kind = p.kind !== undefined && p.kind !== "lesson" ? p.kind : undefined;
+    const scope = p.scope !== undefined && LESSON_SCOPE_AXES.some((a) => p.scope![a]?.length) ? p.scope : {};
+    if (kind === undefined && p.see === undefined && !Object.keys(scope).length) return undefined;
+    return { ...(kind !== undefined ? { kind } : {}), ...(p.see !== undefined ? { see: p.see } : {}), scope };
+  }
+
+  /**
+   * Approve a remember proposal that supersedes a stored record (RL3):
+   * the proposal's text and selector become the record's next version —
+   * a correction line appended to the target's own domain file, so the
+   * `#domain:n` id and its version chain stay. The proposal's declared
+   * kind/see/scope replace the target's; an absent axis keeps the
+   * target's. A retired target stays retired.
+   */
+  private async approveLessonUpdate(p: PendingLesson, reason?: string) {
+    const plansDir = this.wsr.ws.plansDir;
+    const target = await this.recordEntryByRef(p.supersedes!);
+    if (!target) {
+      throw new NotFoundError(`no record '${p.supersedes}' to update — it may have been removed`);
+    }
+    if (target.rec.fields.retired !== undefined) {
+      throw new InvalidTransitionError(`record ${p.supersedes} is retired — unretire is not supported; propose a new record instead`);
+    }
+    const targetSel = parseLessonSelector(liveBody(target.rec));
+    const scope: LessonScope = { ...(targetSel?.scope ?? {}) };
+    for (const axis of LESSON_SCOPE_AXES) {
+      const ids = p.scope?.[axis];
+      if (ids !== undefined) {
+        if (ids.length) scope[axis] = [...ids] as never;
+        else delete scope[axis];
+      }
+    }
+    const kind = p.kind !== undefined && p.kind !== "lesson" ? p.kind : targetSel?.kind;
+    const see = p.see ?? targetSel?.see;
+    let correct = p.text.trim().replace(/\s*\n\s*/g, " ") + lessonSelectorSuffix({ kind, see, scope });
+    const retired = lessonRetiredOf(target.rec.body);
+    if (retired !== undefined) correct += ` (retired: ${retired})`;
+    const of = lessonBodyRest(target.rec.body);
+    if (of.includes('"')) {
+      throw new ValidationError(`record ${p.supersedes} text contains a quote — the supersede line cannot name it; retire it and propose a new record`);
+    }
+    // the correction format splits correct/reason at the last " — " — a
+    // proposal text holding one would land truncated as the live value
+    if (p.text.includes(" — ")) {
+      throw new ValidationError(`proposal #${p.n} text holds " — " — the supersede format cannot carry it; edit the proposal or retire ${p.supersedes} and propose a new record`);
+    }
+    const now = this.clock.iso();
+    const body = correctionBody(of, correct, reason?.trim() || undefined, "human", now);
+    await appendLessonCorrection(plansDir, target.domain, body, {
+      at: now,
+      actor: { session: "human", machine: this.wsr.store.machine },
+      basis: { kind: "record", ref: `pending-lesson:${p.n}` },
+    });
+    const settled = await settlePendingLesson(plansDir, p.n, "approved");
+    await this.store.logEvent({
+      ts: now,
+      actor: "human",
+      action: "lesson_settle",
+      note: `#${p.domain} lesson candidate #${p.n} approved — ${p.supersedes} → v${lessonRecordVersion(target.rec) + 1}`,
+      data: { n: p.n, domain: p.domain, verdict: "approved", by: p.by, at: p.at, supersedes: p.supersedes },
+    });
+    return { pending: p.n, verdict: "approved" as const, domain: p.domain, line: settled?.text, updated: p.supersedes };
+  }
+
+  /**
+   * An agent proposes a memory record of any kind (TE-0607 / RL3):
+   * POST /agent/remember lands it in the pending-lesson queue — never
+   * live before the human approves. No claim is needed; the proposing
+   * session is recorded as the candidate's author. A text equal to a
+   * live or pending record is refused with that record's id.
+   */
+  async remember(
+    session: Session,
+    a: {
+      text: string;
+      kind?: string;
+      domain?: string;
+      see?: string;
+      scope?: LessonScope;
+      supersedes?: string;
+    },
+  ) {
+    const plansDir = this.wsr.ws.plansDir;
+    const body = a.text.trim().replace(/\s*\n\s*/g, " ");
+    if (!body) throw new TeError("USAGE", "remember needs a text");
+    const kind = (a.kind ?? "lesson").trim().toLowerCase();
+    if (!(LESSON_KINDS as readonly string[]).includes(kind)) {
+      throw new ValidationError(`remember kind '${a.kind}' — one of ${LESSON_KINDS.join(", ")}`);
+    }
+    const d = normalizeDomain(a.domain ?? TEAM_LESSON_DOMAIN);
+    if (d !== TEAM_LESSON_DOMAIN && !(await this.knownDomains()).has(d)) {
+      throw new InvalidTransitionError(
+        `remember: unknown domain '${d}' — define it first (domains page or a domains: tag on an item)`,
+      );
+    }
+    const selector = lessonSelectorInput({
+      kind: kind === "lesson" ? undefined : kind,
+      see: a.see,
+      scope: a.scope,
+    });
+    let supersedes: string | undefined;
+    if (a.supersedes !== undefined) {
+      const ref = a.supersedes.trim();
+      const target = await this.recordEntryByRef(ref);
+      if (!target) throw new NotFoundError(`remember supersedes: no record '${ref}'`);
+      if (target.rec.fields.retired !== undefined) {
+        throw new InvalidTransitionError(`remember supersedes: record ${ref} is retired`);
+      }
+      supersedes = `#${target.domain}:${target.n}`;
+    }
+    // a text equal to a live or pending record is refused with that id
+    const key = memoryTextKey(body);
+    for (const f of await readdir(join(plansDir, "lessons")).catch(() => [] as string[])) {
+      if (!f.endsWith(".md")) continue;
+      const dom = f.slice(0, -3);
+      for (const { n, rec } of await lessonEntries(plansDir, dom)) {
+        if (rec.fields.retired !== undefined) continue;
+        if (memoryTextKey(lessonTextOf(liveBody(rec))) === key) {
+          throw new ConflictError(`remember: duplicate of #${dom}:${n}`);
+        }
+      }
+    }
+    for (const p of await pendingLessons(plansDir)) {
+      if (memoryTextKey(p.text) === key) {
+        throw new ConflictError(`remember: duplicate of pending lesson #${p.n}`);
+      }
+    }
+    const now = this.clock.iso();
+    const n = await recordPendingLesson(plansDir, {
+      domain: d,
+      text: body,
+      by: session.id,
+      at: now,
+      kind,
+      ...(selector?.see !== undefined ? { see: selector.see } : {}),
+      ...(selector !== undefined && LESSON_SCOPE_AXES.some((x) => selector.scope[x]?.length)
+        ? { scope: selector.scope }
+        : {}),
+      ...(supersedes !== undefined ? { supersedes } : {}),
+    });
+    await this.store.logEvent({
+      ts: now,
+      actor: session.id,
+      session: session.id,
+      action: "remember",
+      note: `#${d} ${kind} candidate #${n}`,
+      data: { n, domain: d, kind, ...(supersedes !== undefined ? { supersedes } : {}) },
+    });
+    return { pending: n, domain: d, kind };
+  }
+
+  /** The `#domain:n` (or `domain:n`) record a ref names — retired included. */
+  private async recordEntryByRef(
+    ref: string,
+  ): Promise<{ domain: string; n: number; rec: KernelRecord } | undefined> {
+    const parts = parseRuleRef(ref);
+    if (!parts) return undefined;
+    const domain = normalizeDomain(parts.domain);
+    for (const { n, rec } of await lessonEntries(this.wsr.ws.plansDir, domain)) {
+      if (n === parts.n) return { domain, n, rec };
+    }
+    return undefined;
+  }
+
+  /** One record's view for `te memory show` / the domains page — diff included when superseded. */
+  private memoryRecordView(
+    domain: string,
+    n: number,
+    rec: KernelRecord,
+  ): MemoryRecordView {
+    const kind = String(rec.fields.kind ?? "lesson");
+    const scope = rec.fields.scope as LessonScope | undefined;
+    const see = rec.fields.see !== undefined ? String(rec.fields.see) : undefined;
+    const retired = rec.fields.retired !== undefined ? String(rec.fields.retired) : undefined;
+    const stored = lessonBodyRest(rec.body);
+    const live = lessonBodyRest(liveBody(rec));
+    return {
+      id: `#${domain}:${n}`,
+      domain,
+      n,
+      kind,
+      version: lessonRecordVersion(rec),
+      text: lessonTextOf(liveBody(rec)),
+      ...(scope !== undefined && LESSON_SCOPE_AXES.some((a) => scope[a]?.length) ? { scope } : {}),
+      ...(see !== undefined ? { see } : {}),
+      at: rec.at,
+      ...(retired !== undefined ? { retired } : {}),
+      ...(stored !== live ? { diff: { from: stored, to: live } } : {}),
+    };
+  }
+
+  /** Every lesson-file record — live and retired — for `te memory list` and the domains page. */
+  async memoryRecords(kind?: string): Promise<MemoryRecordView[]> {
+    const plansDir = this.wsr.ws.plansDir;
+    const out: MemoryRecordView[] = [];
+    for (const f of await readdir(join(plansDir, "lessons")).catch(() => [] as string[])) {
+      if (!f.endsWith(".md")) continue;
+      const domain = f.slice(0, -3);
+      for (const { n, rec } of await lessonEntries(plansDir, domain)) {
+        const view = this.memoryRecordView(domain, n, rec);
+        if (kind === undefined || view.kind === kind) out.push(view);
+      }
+    }
+    return out;
+  }
+
+  /** Pending candidates with their display fields resolved — the inbox card and `te memory list` read this. */
+  async pendingLessonViews(): Promise<PendingLessonView[]> {
+    const out: PendingLessonView[] = [];
+    for (const p of await pendingLessons(this.wsr.ws.plansDir)) {
+      const sel = parseLessonSelector(p.text);
+      const kind = p.kind ?? sel?.kind ?? "lesson";
+      const scope = p.scope ?? sel?.scope;
+      const see = p.see ?? sel?.see;
+      let update: PendingLessonView["update"];
+      if (p.supersedes !== undefined) {
+        const target = await this.recordEntryByRef(p.supersedes);
+        if (target) {
+          update = {
+            id: `#${target.domain}:${target.n}`,
+            version: lessonRecordVersion(target.rec) + 1,
+            from: lessonTextOf(liveBody(target.rec)),
+            to: p.text,
+          };
+        }
+      }
+      out.push({
+        ...p,
+        kind,
+        ...(scope !== undefined && LESSON_SCOPE_AXES.some((a) => scope[a]?.length) ? { scope } : {}),
+        ...(see !== undefined ? { see } : {}),
+        ...(update !== undefined ? { update } : {}),
+      });
+    }
+    return out;
+  }
+
+  /**
+   * `te memory show <id>`: a `#domain:n` record prints its kind, version,
+   * scope, see and text — plus the `- old` / `+ new` diff when a
+   * supersede chain changed it — or a pending candidate's proposal.
+   */
+  async memoryShow(id: string): Promise<MemoryShowView | undefined> {
+    const ref = id.trim();
+    if (/^\d+$/.test(ref)) {
+      const p = await pendingLesson(this.wsr.ws.plansDir, Number(ref));
+      if (!p) return undefined;
+      const view = (await this.pendingLessonViews()).find((x) => x.n === p.n);
+      return { pending: view ?? p };
+    }
+    const entry = await this.recordEntryByRef(ref);
+    if (!entry) return undefined;
+    return { record: this.memoryRecordView(entry.domain, entry.n, entry.rec) };
+  }
+
+  /** The human edits a pending candidate's text before settling it (RL3). */
+  async editPendingLesson(n: number, text: string) {
+    const plansDir = this.wsr.ws.plansDir;
+    const body = text.trim().replace(/\s*\n\s*/g, " ");
+    if (!body) throw new ValidationError("memory edit needs a non-empty text");
+    const p0 = await pendingLesson(plansDir, n);
+    if (!p0) throw new NotFoundError(`no pending lesson #${n}`);
+    const p = await updatePendingLessonText(plansDir, n, body);
+    if (!p) throw new NotFoundError(`no pending lesson #${n}`);
+    await this.store.logEvent({
+      ts: this.clock.iso(),
+      actor: "human",
+      action: "lesson_edit",
+      note: `#${p.domain} lesson candidate #${n} edited`,
+      data: { n, domain: p.domain },
+    });
+    return { pending: n, text: body };
+  }
+
+  /**
+   * The human retires a record (RL3): the stored line keeps its bytes
+   * plus the ` (retired: <reason>)` mark — it is never delivered again,
+   * and GET /agent/rule/<id> still prints it marked retired.
+   */
+  async retireRecord(id: string, reason: string) {
+    const ref = id.trim();
+    const why = reason.trim();
+    if (!why) throw new ValidationError("memory retire needs a reason");
+    const entry = await this.recordEntryByRef(ref);
+    if (!entry) throw new NotFoundError(`no record '${id}'`);
+    if (entry.rec.fields.retired !== undefined) {
+      throw new InvalidTransitionError(`record ${ref} is already retired`);
+    }
+    const r = await retireLesson(this.wsr.ws.plansDir, entry.domain, entry.n, why);
+    if (r === null) throw new NotFoundError(`no record '${id}'`);
+    await this.store.logEvent({
+      ts: this.clock.iso(),
+      actor: "human",
+      action: "memory_retire",
+      note: `${r} — ${why}`,
+      data: { id: r, reason: why },
+    });
+    return { id: r, retired: why };
   }
 
   /**
@@ -2086,16 +2446,23 @@ export class WorkspaceOps {
     return (await this.ruleRows()).map(({ scope: _scope, ...r }) => r);
   }
 
-  /** The live rule a `#domain:n` ref names — undefined when it is gone. */
-  async ruleByRef(ref: string): Promise<(ServedRule & { scope: LessonScope }) | undefined> {
+  /**
+   * The rule a `#domain:n` ref names — undefined when it is gone.
+   * TE-0607 / RL3: a retired rule still resolves — `retired` carries its
+   * reason so GET /agent/rule/<id> can print the mark.
+   */
+  async ruleByRef(
+    ref: string,
+  ): Promise<(ServedRule & { scope: LessonScope; retired?: string }) | undefined> {
     const parts = parseRuleRef(ref);
     if (!parts) return undefined;
     const domain = normalizeDomain(parts.domain);
-    for (const { n, rec } of await liveLessonEntries(this.wsr.ws.plansDir, domain)) {
+    for (const { n, rec } of await lessonEntries(this.wsr.ws.plansDir, domain)) {
       if (n !== parts.n || rec.fields.kind !== RULE_KIND) continue;
       const id = `#${domain}:${n}`;
       const version = lessonRecordVersion(rec);
       const scope = (rec.fields.scope as LessonScope | undefined) ?? {};
+      const retired = rec.fields.retired;
       return {
         id,
         version,
@@ -2105,6 +2472,7 @@ export class WorkspaceOps {
         axes: LESSON_SCOPE_AXES.filter((a) => scope[a]?.length).length,
         scope,
         ...(rec.fields.see !== undefined ? { see: String(rec.fields.see) } : {}),
+        ...(retired !== undefined ? { retired: String(retired) } : {}),
       };
     }
     return undefined;
@@ -2115,7 +2483,7 @@ export class WorkspaceOps {
    * file — a plans-repo path or `repo:path` — capped at 120 lines.
    */
   async ruleDetail(ref: string): Promise<
-    | { rule: ServedRule; see?: { path: string; lines: string[]; total: number } }
+    | { rule: ServedRule & { retired?: string }; see?: { path: string; lines: string[]; total: number } }
     | undefined
   > {
     const rule = await this.ruleByRef(ref);
