@@ -235,6 +235,7 @@ const USAGE_ALL = `te — every command
   discuss save <file> --title <t> [--project p] [--summary s] [--redact|--sensitive]
              save a chat as a discussion (JSONL → Markdown; secret-scanned)
   mcp        stdio MCP shim (auto-starts the daemon)
+             mcp --human            the human seat: dispatch levers, status, answer (teamengage-human)
              mcp --print-config <profile>   print the IDE mcpServers block for a profile
   agents-md [--global [--install]|--check] [--ws <name>]
              print the short agent protocol snippet; --global prints the IDE

@@ -46,7 +46,7 @@ If `te` is not on PATH, use the absolute path to the binary or
 ## Tool profiles
 
 An MCP connection serves one tool profile: `core`, `coder`, `reviewer`,
-`planner`, `ops` or `full`. The profile is chosen when the client
+`planner`, `ops`, `human` or `full`. The profile is chosen when the client
 connects and never changes inside the session (clients cache `tools/list`;
 `notifications/tools/list_changed` is not reliable across them).
 
@@ -78,6 +78,22 @@ IDE. One block per role:
 | Claude Code (`.mcp.json`) | the `mcpServers` block above |
 | Devin (`.devin/config.json`) | same server entry, or `"env": { "TE_MCP_PROFILE": "coder" }` |
 | Direct streamable HTTP | `http://127.0.0.1:4747/mcp?profile=coder` |
+
+### The human seat
+
+A chat agent with no shell can still reach the human's levers through the
+`human` profile: `te mcp --human` (the IDE block `te mcp --print-config
+human` prints as server `teamengage-human`, so it can sit next to the
+agent server in one `mcpServers` block). Its tools are the dispatch report
+and controls (`dispatch_report`, `dispatch_stop`, `dispatch_pause`,
+`dispatch_resume`, `dispatch_block`, `dispatch_unblock`), the inbox
+`status`, and `answer`.
+
+The seat answers as the human: it mints no agent session (`hello` and
+`start` refuse), and every call that carries an agent session token is
+refused `ERROR UNAUTHORIZED`. It is the MCP equivalent of the human-only
+`POST /api/dispatch` levers — use it when the human asks a chat agent to
+watch or steer dispatch.
 
 A call to a tool outside the profile returns `ERROR NOT_IN_PROFILE`,
 names the profiles that have it and shows the `args` line that selects

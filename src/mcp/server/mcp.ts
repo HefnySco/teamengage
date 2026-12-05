@@ -17,6 +17,7 @@ import { idPrefix, isItemId } from "../../core/address/refs.js";
 import { repoSkillsDir, workspacePackSkillSources } from "../../cli/commands/skills.js";
 import { SERVER_INFO } from "../server-info.js";
 import { READY_STATUS, REVIEW_ACTION } from "../pack.js";
+import { registerHumanTools } from "../tools/human.js";
 
 /**
  * Sent at initialize — MCP clients put it in the agent's system prompt.
@@ -60,6 +61,12 @@ export interface AgentBinding {
    * session's meter on the first call after binding.
    */
   protocolPending?: ProtocolMeter;
+  /**
+   * TE-0592: the connection presented an agent session token
+   * (`x-te-session` on a /mcp request). The human-seat tools refuse once
+   * this is set — the seat answers as the human or not at all.
+   */
+  agentSession?: boolean;
 }
 
 /* --- Tool profiles (TE-0315, epic TE-0312) -------------------------------- */
@@ -152,6 +159,22 @@ export const TOOL_PROFILES = {
     "flag_drop",
     "dispatch_block",
     "why",
+  ],
+  /**
+   * TE-0592: the human seat — a chat agent with no shell reaches the
+   * human's levers. The profile mints no agent session (hello/start
+   * refuse below) and its tools refuse any call that carries an agent
+   * session token, so the seat always answers as the human.
+   */
+  human: [
+    "dispatch_report",
+    "dispatch_stop",
+    "dispatch_pause",
+    "dispatch_resume",
+    "dispatch_block",
+    "dispatch_unblock",
+    "status",
+    "answer",
   ],
   /**
    * TE-0353: the default for a connection that names no profile — the tools
@@ -249,6 +272,7 @@ const sessions = new Map<
     server: McpServer;
     hiddenTools: Set<string>;
     profile?: McpRole;
+    binding: AgentBinding;
   }
 >();
 
@@ -471,6 +495,16 @@ function registerSkills(server: McpServer, binding: AgentBinding): void {
   });
 }
 
+/**
+ * TE-0592: on the human profile no call may mint an agent session — the
+ * seat answers as the human or not at all. `start` is already hidden there;
+ * `hello` stays callable as an alias on every profile, so both are refused
+ * by name.
+ */
+const HUMAN_SESSION_TOOLS = new Set(["hello", "start"]);
+const HUMAN_SESSION_REFUSAL =
+  "the human profile serves the human seat only — it mints no agent session";
+
 export function createMcpServer(
   deps: McpDeps,
   profile?: McpRole,
@@ -496,7 +530,12 @@ export function createMcpServer(
     // TE-0352: a twin's old name stays callable one version as a hidden
     // alias — its reply ends with the line naming the replacing call, and
     // the tools/list filter (on the transport) keeps it out of the list.
-    const inner = TOOL_ALIASES[name] ? withAliasNote(name, handler) : handler;
+    const aliased = TOOL_ALIASES[name] ? withAliasNote(name, handler) : handler;
+    // TE-0592: the human seat never mints an agent session
+    const inner =
+      profile === "human" && HUMAN_SESSION_TOOLS.has(name)
+        ? () => errText("UNAUTHORIZED", HUMAN_SESSION_REFUSAL)
+        : aliased;
     const tool = registerTool(name, meta, async (args: never, extra: never) => {
       // TE-0358: the daemon meters its own protocol cost — characters the
       // call took in and the reply sent back, per tool, per session. Calls
@@ -527,6 +566,9 @@ export function createMcpServer(
     return tool;
   }) as unknown as McpServer["registerTool"];
   deps.tools(server, binding, deps.ctx);
+  // TE-0592: the human-seat tools register only on the human profile —
+  // every agent profile (full included) never lists them
+  if (profile === "human") registerHumanTools(server, binding, deps.ctx);
   // TE-0353: `tools` lists the profiles a reconnect may select — a meta
   // tool on the profiles themselves, registered here so the `core`
   // profile's discovery path works on every connection that has it.
@@ -730,6 +772,10 @@ export function registerMcpRoutes(app: FastifyInstance, deps: McpDeps): void {
       let entry = sessionId ? sessions.get(sessionId) : undefined;
       const rpc = req.body as RpcBody;
 
+      // TE-0592: an agent session token on a human-seat connection poisons
+      // it — the human tools refuse from then on
+      if (req.headers["x-te-session"] && entry) entry.binding.agentSession = true;
+
       if (entry?.hiddenTools.size && rpc && !Array.isArray(rpc) && rpc.method === "tools/call") {
         // TE-0315: a tool this profile hides answers with the profiles that
         // have it — never the SDK's bare "Tool X disabled". (A batched call
@@ -769,6 +815,7 @@ export function registerMcpRoutes(app: FastifyInstance, deps: McpDeps): void {
         const profile = wanted !== "full" ? (wanted as McpRole) : undefined;
         const { server, binding, hiddenTools } = createMcpServer(deps, profile);
         binding.clientPid = clientPidOf(req);
+        if (req.headers["x-te-session"]) binding.agentSession = true;
         const transport = new StreamableHTTPServerTransport({
           sessionIdGenerator: () => randomUUID(),
         });
@@ -818,7 +865,7 @@ export function registerMcpRoutes(app: FastifyInstance, deps: McpDeps): void {
           }
         };
         await server.connect(transport);
-        entry = { transport, server, hiddenTools, profile };
+        entry = { transport, server, hiddenTools, profile, binding };
         // session id is assigned when the transport processes the initialize
         reply.hijack();
         await transport.handleRequest(req.raw, reply.raw, req.body);

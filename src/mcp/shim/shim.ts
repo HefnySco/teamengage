@@ -167,6 +167,8 @@ function profileOf(args: string[]): string | undefined {
         throw new Error(`--profile needs a name — have: ${MCP_PROFILE_NAMES.join(", ")}`);
       }
     } else if (a.startsWith("--profile=")) raw = a.slice("--profile=".length);
+    // TE-0592: the human seat — same profile as --profile human
+    else if (a === "--human") raw = "human";
   }
   if (raw === undefined) return undefined;
   const p = raw.toLowerCase();
@@ -182,8 +184,18 @@ function profileOf(args: string[]): string | undefined {
  * docs/AGENTS-SETUP.md shows for each role.
  */
 export function mcpConfigBlock(profile: McpProfile): string {
+  // TE-0592: the human seat gets its own server name so it can sit next to
+  // the agent server in one mcpServers block
+  const human = profile === "human";
   return JSON.stringify(
-    { mcpServers: { teamengage: { command: "te", args: ["mcp", "--profile", profile] } } },
+    {
+      mcpServers: {
+        [human ? "teamengage-human" : "teamengage"]: {
+          command: "te",
+          args: human ? ["mcp", "--human"] : ["mcp", "--profile", profile],
+        },
+      },
+    },
     null,
     2,
   );

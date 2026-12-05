@@ -176,7 +176,7 @@ const cardSummary = (it: IndexedItem): string | undefined => {
  * drift from the list's. Async sections (cards' advice, lessons, trust,
  * findings, decisions) stay in the routes that need them.
  */
-const inboxSections = (ops: WorkspaceOps) => {
+export const inboxSections = (ops: WorkspaceOps) => {
   const items = [...ops.index.items.values()]
     .filter((i) => !i.meta.archived)
     .sort((a, b) => compareIds(a.meta.id, b.meta.id));

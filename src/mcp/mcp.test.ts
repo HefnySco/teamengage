@@ -819,17 +819,22 @@ describe("MCP tool profiles (TE-0315)", () => {
   it("each profile serves exactly its table, every table name is a real tool, and ?profile=full lists all tools", async () => {
     // the shared client connected with ?profile=full — it must see every tool
     const { tools: all } = await client.listTools();
-    const allNames = new Set(all.map((t) => t.name));
+    // TE-0592: the human-seat tools register only on the human profile —
+    // `full` never lists them, so "a real tool" means served by some profile
+    const served = new Set(all.map((t) => t.name));
     for (const [profile, list] of Object.entries(TOOL_PROFILES)) {
-      for (const n of list) {
-        expect(allNames.has(n), `profile '${profile}' names unknown tool '${n}'`).toBe(true);
-      }
       const c = await profileClient(`prof-${profile}`, profile);
       try {
         const { tools } = await c.listTools();
         expect(tools.map((t) => t.name).sort()).toEqual([...list].sort());
+        for (const t of tools) served.add(t.name);
       } finally {
         await c.close();
+      }
+    }
+    for (const [profile, list] of Object.entries(TOOL_PROFILES)) {
+      for (const n of list) {
+        expect(served.has(n), `profile '${profile}' names unknown tool '${n}'`).toBe(true);
       }
     }
   });
@@ -915,7 +920,7 @@ describe("lean default profile (TE-0353)", () => {
     try {
       const r = await c.callTool({ name: "tools", arguments: {} });
       const t = text(r as never);
-      for (const p of ["coder", "reviewer", "planner", "ops", "full"]) {
+      for (const p of ["coder", "reviewer", "planner", "ops", "human", "full"]) {
         expect(t).toContain(`profile ${p}`);
       }
       expect(t).toContain("profile core (10) (this connection)");
@@ -1005,8 +1010,11 @@ describe("rules tool topics (TE-0319)", () => {
     for (const topic of RULES_TOPICS) expect(t).toContain(topic);
   });
 
-  it("rules is in every profile — coder, reviewer, planner, ops and full", () => {
-    expect(profilesHaving("rules")).toEqual([...Object.keys(TOOL_PROFILES), "full"]);
+  it("rules is in every agent profile — the human seat has its own set (TE-0592)", () => {
+    expect(profilesHaving("rules")).toEqual([
+      ...Object.keys(TOOL_PROFILES).filter((p) => p !== "human"),
+      "full",
+    ]);
   });
 });
 

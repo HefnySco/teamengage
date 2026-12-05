@@ -1198,6 +1198,10 @@ export function registerWriteTools(
     },
   );
 
+  // TE-0592: on the human profile the human-seat dispatch_block (the
+  // dispatch lever in tools/human.ts) owns the name — the agent
+  // self-eject verb is not served there
+  if (binding.profile !== "human")
   server.registerTool(
     "dispatch_block",
     {
