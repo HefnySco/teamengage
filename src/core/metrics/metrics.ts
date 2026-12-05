@@ -7,7 +7,7 @@ import {
 } from "./protocol.js";
 
 /** The pack action that records a review verdict — the peer_reviewer gate's action. */
-const REVIEW_ACTION = PACK.transitions.find((t) => t.by === "peer_reviewer")?.action ?? "";
+export const REVIEW_ACTION = PACK.transitions.find((t) => t.by === "peer_reviewer")?.action ?? "";
 
 /**
  * Derived metrics from the merged event log (GL-0317). Nothing is stored —

@@ -1665,6 +1665,17 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
     }
   });
 
+  /** TE-0595: per-item event stamps behind the metrics counts panel — the page windows them locally. */
+  app.get("/api/metrics/counts", async (req, reply) => {
+    try {
+      const q = req.query as Record<string, string>;
+      const ops = opsFor(ctx, q.ws);
+      return await ops.metricsCounts();
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+
   /** Daily digest (GL-0320): finished / stuck / waits-for-you since ?since= ISO ts or the last human event. */
   app.get("/api/digest", async (req, reply) => {
     try {

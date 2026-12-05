@@ -5809,6 +5809,23 @@ export class WorkspaceOps {
   }
 
   /**
+   * TE-0595: the metrics page's counts panel — per-item event timestamps
+   * (processed / done / submitted) replayed from the log. The page turns
+   * them into the local-day windows and applies the inbox search grammar
+   * itself, so the endpoint ships raw stamps, not pre-bucketed counts.
+   */
+  async metricsCounts() {
+    const { readAllEventsCached: readAllEvents } = await import("../../core/events/log.js");
+    const { deriveCounts } = await import("../../core/metrics/counts.js");
+    const r = await readAllEvents(join(this.wsr.ws.plansDir, "events"));
+    const counts = deriveCounts(r.events);
+    return {
+      items: Object.fromEntries([...counts.entries()].map(([id, c]) => [id, c])),
+      warnings: r.warnings,
+    };
+  }
+
+  /**
    * Daily digest (GL-0320): finished / stuck / waits-for-you since the last
    * human action — or since an ISO ts the caller passes. Read-only.
    */

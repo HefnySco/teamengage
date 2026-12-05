@@ -18,6 +18,7 @@ export * from "./icons.js";
 export * from "./badges.js";
 export * from "./fold.js";
 export * from "./search.js";
+export * from "./counts.js";
 export * from "./duration.js";
 
 // the toolbar and store pieces that already lived in their own modules —

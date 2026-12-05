@@ -26,7 +26,7 @@ import {
   ItemKindIcon, KIND_MARK_SVG, BulbIcon, isProblemMeta,
   StarBtn, StarIcon, STAR_TEXT, nextStarColor,
   TrashIcon, DomainTags, SORTS, SortSeg,
-  SmartSearch, matchItem, loadSearch, saveSearch,
+  SmartSearch, matchItem, loadSearch, saveSearch, countPanel,
   parseDurMs, STALE_MS,
 } from "./kit/index.js";
 import { glyph, matchQuery } from "./page-tools.js";
@@ -4066,8 +4066,34 @@ const ProtoItemRow = ({ i, onOpen }) => {
     </td></tr>`}`;
 };
 
+// TE-0595: the items behind one counts-panel number — the id opens the
+// item page, the stamp is the item's latest event inside that window
+const MetCountDrill = ({ items, byId, onOpen, label }) =>
+  html`<div class="met-drill">
+    <div class="small text-secondary mb-1">${label} — ${items.length} item${items.length === 1 ? "" : "s"}</div>
+    <div class="table-responsive"><table class="table table-sm align-middle mb-0">
+      <thead><tr><th>item</th><th>status</th><th>title</th><th class="text-end">when</th></tr></thead>
+      <tbody>
+        ${items.map((c) => {
+          const i = byId.get(c.id);
+          return html`<tr key=${c.id}>
+            <td><a class="item id" onClick=${() => onOpen(c.id)}>${c.id}</a></td>
+            <td>${i?.status && html`<${Badge} s=${i.status} />`}</td>
+            <td>${i?.title ?? ""}</td>
+            <td class="text-end small text-secondary">${ago(c.ts)} ago</td>
+          </tr>`;
+        })}
+      </tbody></table></div>
+    </div>`;
+
 const Metrics = ({ onOpen }) => {
   const { data: m, reload } = useApi("/api/metrics");
+  // TE-0595: the counts panel — per-item event stamps from the log,
+  // windowed in local time and filtered by the inbox search grammar
+  const { data: allItems } = useItems("all");
+  const { data: counts } = useApi("/api/metrics/counts");
+  const [cq, setCQ] = useState(() => loadSearch("te.metrics.counts.q"));
+  const [countDrill, setCountDrill] = useState(null); // {row, win} — the open counts cell
   const [openRow, setOpenRow] = useState(null);
   // the number being drilled into: which section / row / field + its items
   const [drill, setDrill] = useState(null);
@@ -4156,7 +4182,47 @@ const Metrics = ({ onOpen }) => {
     (m.reviewers ?? []).filter((r) => rowHit(r.model)).length +
     (proto?.roles ?? []).filter(protoHit).length +
     (proto?.kinds ?? []).filter(protoHit).length;
+  // TE-0595: the counts panel — windows and the inbox grammar live in the
+  // kit (countPanel); each number drills to the items behind it
+  const panel = countPanel(counts?.items, allItems ?? [], cq);
+  const panelById = new Map((allItems ?? []).map((i) => [i.id, i]));
+  const countCellOpen = (row, win) => countDrill?.row === row.key && countDrill?.win === win.key;
+  const toggleCountCell = (row, win) =>
+    setCountDrill(countCellOpen(row, win) ? null : { row: row.key, win: win.key });
+  const openCountCell = countDrill
+    ? panel.rows
+        .find((r) => r.key === countDrill.row)
+        ?.cells.find((c) => c.key === countDrill.win)
+    : undefined;
+  const countsPanel = html`<div class="card card-body py-2 px-3 mb-3">
+    <div class="d-flex align-items-center gap-2 flex-wrap mb-2">
+      <span class="fw-semibold small">counts</span>
+      <${SmartSearch} bare
+        query=${cq}
+        onQuery=${setCQ}
+        storageKey="te.metrics.counts.q"
+        pool=${allItems ?? []}
+        wrapStyle=${{ flex: "1", minWidth: "12rem", maxWidth: "24rem" }}
+        placeholder="search id, title… · @agent #domain is:flag"
+      />
+      <span class="text-secondary small">processed · done · in review, per window</span>
+    </div>
+    <div class="table-responsive"><table class="table table-sm align-middle mb-0">
+      <thead><tr><th></th>${panel.windows.map((w) => html`<th key=${w.key} class="text-end">${w.label}</th>`)}</tr></thead>
+      <tbody>
+        ${panel.rows.map((row) => html`
+          <tr key=${row.key}>
+            <td>${row.label}${row.now !== undefined && html` <span class="badge text-bg-secondary" title="items in review now">${row.now} now</span>`}</td>
+            ${row.cells.map((cell) => html`<td key=${cell.key} class="text-end">${cell.items.length
+              ? html`<a class="met-num" title="the items behind this number" onClick=${() => toggleCountCell(row, cell)}>${cell.items.length}</a>`
+              : 0}</td>`)}
+          </tr>
+          ${countDrill?.row === row.key && openCountCell && html`<tr key=${`${row.key}-drill`}><td colspan=${panel.windows.length + 1} class="met-drill-cell"><${MetCountDrill} items=${openCountCell.items} byId=${panelById} onOpen=${onOpen} label=${`${row.label} · ${openCountCell.label}`} /></td></tr>`}`)}
+      </tbody>
+    </table></div>
+  </div>`;
   return html`
+    ${countsPanel}
     <div class="d-flex align-items-center gap-3 mb-3 flex-wrap">
       <h2 class="h4 mb-0">Metrics</h2>
       <${PageToolbar} refresh=${reload} query=${q} onQuery=${setQ} placeholder="filter table rows…" />
