@@ -6,7 +6,7 @@
 // row badges and the actions the item admits. Same column/card classes
 // the bespoke board uses — no new CSS.
 import { useMemo, useState } from "preact/hooks";
-import { html, PageToolbar, RowBadges, StatusBadge, TypeChip, ViewRowActions, useFolders, useFolderFilter, itemInFolderFilter, clearFolderFilter } from "../kit/index.js";
+import { html, loadSearch, SmartSearch, RowBadges, StatusBadge, TypeChip, ViewRowActions, useFolders, useFolderFilter, itemInFolderFilter, clearFolderFilter } from "../kit/index.js";
 import { tk } from "../i18n.js";
 import { Windowed } from "./window.js";
 import {
@@ -39,8 +39,8 @@ const LaneRows = ({ lane, rows, showLabel, onOpen, reload }) => html`
     ${(r, i, rowRef) => html`<${BoardCard} key=${r.id} row=${r} onOpen=${onOpen} reload=${reload} mref=${rowRef} />`}
   </${Windowed}>`;
 
-export const BoardView = ({ data, onOpen, reload, searchCtx }) => {
-  const [q, setQ] = useState("");
+export const BoardView = ({ data, onOpen, reload, searchCtx, searchKey }) => {
+  const [q, setQ] = useState(() => loadSearch(searchKey ?? ""));
   const groups = data?.groups ?? [];
   // TE-0544 / SV8 — the folder sidebar filters this view when its page
   // name is the view id (or its #/v/<id> route), same rule as tree/list
@@ -69,10 +69,21 @@ export const BoardView = ({ data, onOpen, reload, searchCtx }) => {
     [groups, q, folderActive, folderData, searchCtx],
   );
   const total = shown.reduce((n, g) => n + g.lanes.reduce((m, l) => m + l.rows.length, 0), 0);
+  // Enter opens the item when the query hits exactly one row
+  const pool = useMemo(
+    () => groups.flatMap((g) => g.lanes.flatMap((l) => l.rows)),
+    [groups],
+  );
+  const queryHits = useMemo(
+    () => pool.filter((r) => matchViewQuery(r, q, searchCtx)),
+    [pool, q, searchCtx],
+  );
   return html`
     <div class="d-flex align-items-center gap-2 mb-2 flex-wrap">
       <h2 class="h5 mb-0 me-2"><code>${data?.view?.id ?? ""}</code></h2>
-      <${PageToolbar} refresh=${reload} query=${q} onQuery=${setQ} placeholder=${tk("filterRows")} />
+      <${SmartSearch} refresh=${reload} query=${q} onQuery=${setQ} storageKey=${searchKey}
+        pool=${pool} placeholder=${tk("filterRows")}
+        onEnter=${() => queryHits.length === 1 && onOpen(queryHits[0].id)} />
       ${folderActive && html`<button class="btn btn-sm btn-outline-info py-0" title=${folderActive.label}
         onClick=${clearFolderFilter}>${folderActive.label} ×</button>`}
       <span class="text-secondary small ms-auto">${total}</span>

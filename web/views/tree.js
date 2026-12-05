@@ -6,7 +6,7 @@
 // item admits. Clicking a node opens its item page through the same
 // onOpen the other pages use.
 import { useMemo, useState } from "preact/hooks";
-import { html, ItemKindIcon, PageToolbar, RowBadges, StatusBadge, StatusChips, TypeChip, ViewRowActions, useFolders, useFolderFilter, itemInFolderFilter, clearFolderFilter } from "../kit/index.js";
+import { html, ItemKindIcon, loadSearch, RowBadges, SmartSearch, StatusBadge, StatusChips, TypeChip, ViewRowActions, useFolders, useFolderFilter, itemInFolderFilter, clearFolderFilter } from "../kit/index.js";
 import { t, tk } from "../i18n.js";
 import * as pack from "../pack.js";
 import { Windowed } from "./window.js";
@@ -89,10 +89,10 @@ const flatRows = (roots, closed) => {
   return out;
 };
 
-export const TreeView = ({ data, onOpen, reload, searchCtx }) => {
+export const TreeView = ({ data, onOpen, reload, searchCtx, searchKey }) => {
   // closed holds collapsed node ids — the forest starts fully expanded
   const [closed, setClosed] = useState(() => new Set());
-  const [q, setQ] = useState("");
+  const [q, setQ] = useState(() => loadSearch(searchKey ?? ""));
   const [statusSel, setStatusSel] = useState(() => new Set());
   const [showDone, setShowDone] = useState(false);
   // TE-0544 / SV8 — the folder sidebar filters this view when its page
@@ -127,6 +127,11 @@ export const TreeView = ({ data, onOpen, reload, searchCtx }) => {
   }, [folderRoots, q, statusSel, showDone, searchCtx]);
   const ids = useMemo(() => allNodeIds(roots), [roots]);
   const flat = useMemo(() => flatRows(roots, closed), [roots, closed]);
+  // Enter opens the item when the query hits exactly one node
+  const queryHits = useMemo(
+    () => everyNode.filter((n) => matchViewQuery(n, q, searchCtx)),
+    [everyNode, q, searchCtx],
+  );
   const toggle = (id) =>
     setClosed((cur) => {
       const next = new Set(cur);
@@ -137,13 +142,15 @@ export const TreeView = ({ data, onOpen, reload, searchCtx }) => {
   return html`
     <div class="d-flex align-items-center gap-2 mb-2 flex-wrap">
       <h2 class="h5 mb-0 me-2"><code>${data?.view?.id ?? ""}</code></h2>
-      <${PageToolbar} refresh=${reload} query=${q} onQuery=${setQ} placeholder=${tk("filterRows")}>
+      <${SmartSearch} refresh=${reload} query=${q} onQuery=${setQ} storageKey=${searchKey}
+        pool=${everyNode} placeholder=${tk("filterRows")}
+        onEnter=${() => queryHits.length === 1 && onOpen(queryHits[0].id)}>
         <${StatusChips} statuses=${statuses} selected=${statusSel} onToggle=${toggleStatus} />
         <button type="button" class="btn btn-sm btn-outline-secondary" title="show finished plans"
           onClick=${() => setShowDone((v) => !v)}>${showDone ? "–" : "+"} ${t("finished")}</button>
         <button type="button" class="btn btn-sm btn-outline-secondary" onClick=${() => setClosed(new Set(ids))}>${tk("collapseAll")}</button>
         <button type="button" class="btn btn-sm btn-outline-secondary" onClick=${() => setClosed(new Set())}>${tk("expandAll")}</button>
-      </${PageToolbar}>
+      </${SmartSearch}>
       ${folderActive && html`<button class="btn btn-sm btn-outline-info py-0" title=${folderActive.label}
         onClick=${clearFolderFilter}>${folderActive.label} ×</button>`}
       <span class="text-secondary small ms-auto">${ids.length}</span>

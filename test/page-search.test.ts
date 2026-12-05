@@ -45,10 +45,12 @@ describe("page search (TE-0451): every page mounts the toolbar search", () => {
     expect(ROUTES.length).toBe(15);
   });
 
-  it.each(ROUTES)("#/%s renders PageToolbar with a search handler", (route, comp) => {
+  it.each(ROUTES)("#/%s renders the toolbar search", (route, comp) => {
     const b = toolbarBlock(route, comp);
-    expect(b, `${TOOLBAR_OWNER[route] ?? comp} mounts PageToolbar`).toContain("<${PageToolbar}");
-    expect(b, `${TOOLBAR_OWNER[route] ?? comp} hands a query to PageToolbar`).toMatch(/onQuery=/);
+    // TE-0576: SmartSearch mounts PageToolbar inside the kit — either name
+    // in the page source means refresh + search + suggestions are wired
+    expect(b, `${TOOLBAR_OWNER[route] ?? comp} mounts the search toolbar`).toMatch(/<\$\{(?:PageToolbar|SmartSearch)\}/);
+    expect(b, `${TOOLBAR_OWNER[route] ?? comp} hands a query to the toolbar`).toMatch(/onQuery=/);
   });
 
   // every ops sub-view owns a query and hands it to the shared tabs bar —
@@ -121,11 +123,18 @@ describe("page search (TE-0451): every page mounts the toolbar search", () => {
   });
 });
 
-describe("rich search (TE-0462): Inbox and Board use the shared search language", () => {
-  // TE-0544: the plans page is the generic tree view now — its rich-search
-  // grammar went with it; inbox and board keep the shared handler
-  it.each(["Inbox", "Board"])("%s handles suggestion keys through the shared handler", (comp) => {
-    expect(block(app, comp), comp).toContain("searchSugKeyDown(e, sug, sel, applySug, setSugSel");
+describe("rich search (TE-0462, TE-0576): the pages mount the kit SmartSearch", () => {
+  // TE-0576: inbox, board, graph and advice mount the kit's SmartSearch —
+  // the @agent/#domain/is:flag dropdown, the arrow/enter/esc keys and the
+  // session memory live in web/kit/search.js, not in per-page copies
+  it.each(["Inbox", "Board", "Graph", "Advice", "Archive"])("%s mounts SmartSearch", (comp) => {
+    expect(block(app, comp), comp).toContain("<${SmartSearch");
+  });
+
+  it("the dropdown key handling lives only in the kit", () => {
+    for (const name of ["searchSugKeyDown", "SearchSug", "sugSel", "sugOff", "sugFocus"]) {
+      expect(app, `${name} must live in web/kit/search.js only`).not.toContain(name);
+    }
   });
 });
 

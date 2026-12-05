@@ -28,6 +28,7 @@ import {
   ItemKindIcon, KIND_MARK_SVG, BulbIcon, isProblemMeta,
   StarBtn, StarIcon, STAR_TEXT, nextStarColor,
   TrashIcon, DomainTags, SORTS, SortSeg,
+  SmartSearch, matchItem, loadSearch, saveSearch,
 } from "./kit/index.js";
 import { glyph, matchQuery } from "./page-tools.js";
 import { lang, localizePackData, onLang, pickLang, t, tf, tk, tt } from "./i18n.js";
@@ -233,22 +234,13 @@ const route = () => location.hash.replace(/^#\/?/, "").split("?")[0] || "inbox";
 // ---- shared bits ------------------------------------------------------------
 const STALE_MS = 24 * 3600 * 1000;
 const staleClaim = (c) => !c.conflicted && Date.now() - Date.parse(c.last_seen ?? c.claimed_at) > STALE_MS;
-const staleClaimMs = (c, ms) => !c.conflicted && Date.now() - Date.parse(c.last_seen ?? c.claimed_at) > ms;
 // duration strings like the workspace config's ("24h", "30m", "7d") — same units as parseDuration
 const parseDurMs = (s) => {
   const m = /^(\d+(?:\.\d+)?)(ms|s|m|h|d)$/.exec((s ?? "").trim());
   return m ? Number(m[1]) * { ms: 1, s: 1e3, m: 6e4, h: 36e5, d: 864e5 }[m[2]] : undefined;
 };
-// "stuck" (GL-0319): open work that needs a look — failed past max_attempts,
-// on hold, or a claim whose holder went quiet past stale_after
-const isStuck = (i, ctx = {}) =>
-  Boolean(
-    !doneish(i.status) &&
-      !i.archived &&
-      ((ctx.maxAttempts !== undefined && (i.attempts ?? 0) >= ctx.maxAttempts) ||
-        pack.flagOf(i.status) === "pauses" ||
-        (i.claim && staleClaimMs(i.claim, ctx.staleMs ?? STALE_MS))),
-  );
+// "stuck" (GL-0319) is an is:flag in the kit grammar now (web/kit/search.js —
+// isStuckRow) — the board's is:stuck and the views' share the one table
 // domain colours and the pack glossary live in the kit (web/kit/domains.js,
 // web/kit/glossary.js) — app.js reads domainColors/fallbackColor/glossText
 // and the refresh hooks through the kit import above
@@ -519,21 +511,10 @@ const FlagIcon = () => glyph([
 ]);
 // ---- item-kind icons: one icon in front of every item id ---------------------
 // itemKind, the glyph paths, ItemKindIcon and KIND_MARK_SVG live in the kit
-// (web/kit/kind.js) — app.js imports ItemKindIcon/KIND_MARK_SVG/BulbIcon
-// suggestion dropdown under a search box — @agents, #domains, is:flags.
-// mousedown+preventDefault keeps the input focused while a pick is applied
-const SearchSug = ({ sug, sel, onPick }) => html`
-  <div class="sug">
-    <div class="hd">${sug.title}</div>
-    ${sug.items.map(
-      (s, n) => html`<div class="it ${n === sel ? "sel" : ""}" key=${s.insert}
-        onMouseDown=${(e) => {
-          e.preventDefault();
-          onPick(s.insert);
-        }}>${s.body}</div>`,
-    )}
-    <div class="ft">↑↓ select · ↩ apply · esc dismiss</div>
-  </div>`;
+// (web/kit/kind.js) — app.js imports ItemKindIcon/KIND_MARK_SVG/BulbIcon.
+// The search control and its suggestion dropdown, the is:flag grammar and
+// the dropdown key handling live in the kit too (web/kit/search.js —
+// SmartSearch/matchItem) since TE-0576.
 
 // IDs (XX-0000) inside free text become item links
 const ID_TOKEN = /\b([A-Z][A-Z0-9]*-\d+)\b/;
@@ -2571,9 +2552,6 @@ const Team = () => {
   const [maxInput, setMaxInput] = useState(String(serverMax));
   const [filterChips, setFilterChips] = useState([]);
   const [filterText, setFilterText] = useState(serverFilter);
-  const [sugSel, setSugSel] = useState(0); // highlighted suggestion row
-  const [sugOff, setSugOff] = useState(false); // Esc dismisses until the text changes
-  const [sugFocus, setSugFocus] = useState(false); // dropdown only while the input is focused
 
   useEffect(() => {
     if (dispatch) setMaxInput(String(dispatch.max_issues ?? dispatch.max_sessions ?? 2));
@@ -2776,47 +2754,19 @@ const Team = () => {
   const plans = (items ?? []).filter(
     (i) => !i.archived && (pack.typeFlag(i.type, "container") || pack.kindIs(i.type, T.feature)),
   );
-  const { def: sugDef, tok: filterTok } = filterSug(filterText, tasks, plans);
-  const sug = sugFocus && !sugOff ? sugDef : null;
-  const sel = sug ? Math.min(sugSel, sug.items.length - 1) : 0;
-  const applySug = (insert) => {
-    const rest = filterText.slice(0, filterText.length - filterTok.length);
+  // a suggestion pick: a chip token becomes a filter chip, anything else
+  // (an 'asText' plan id, a keyword) stays in the text — the kit's
+  // SmartSearch owns the dropdown state and the arrow/enter/esc keys
+  const onFilterPick = (insert, tok, item) => {
+    const rest = filterText.slice(0, filterText.length - tok.length);
     const clean = insert.trim();
-    const asText = sug?.items.some((i) => i.insert === insert && i.asText);
-    if (isChipToken(clean) && !asText) {
+    if (isChipToken(clean) && !item?.asText) {
       if (!filterChips.some((c) => c.toUpperCase() === clean.toUpperCase())) {
         setFilterChips([...filterChips, clean]);
       }
       setFilterText(rest);
     } else {
       setFilterText(rest + insert + " ");
-    }
-  };
-  const setFilterDraft = (v) => {
-    setFilterText(v);
-    setSugOff(false); // a new token reopens a dismissed dropdown
-  };
-  const onFilterKey = (e) => {
-    if (sug) {
-      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-        e.preventDefault();
-        setSugSel((s) => (s + (e.key === "ArrowDown" ? 1 : -1) + sug.items.length) % sug.items.length);
-        return;
-      }
-      if (e.key === "Enter" || e.key === "Tab") {
-        e.preventDefault();
-        applySug(sug.items[sel].insert);
-        return;
-      }
-      if (e.key === "Escape") {
-        e.preventDefault();
-        setSugOff(true);
-        return;
-      }
-    }
-    if (e.key === "Enter") {
-      e.preventDefault();
-      applyDraft();
     }
   };
 
@@ -2881,18 +2831,17 @@ const Team = () => {
                   type="button" class="filter-chip-x" title=${`remove ${c} from the filter`}
                   onClick=${() => removeChip(c)}>×</button></span>`,
             )}
-            <input
-              type="text"
+            <${SmartSearch} bare
+              query=${filterText}
+              onQuery=${setFilterText}
+              suggest=${(v) => filterSug(v, tasks, plans)}
+              onPick=${onFilterPick}
+              onEnter=${applyDraft}
               class="of-ftext"
               placeholder="TE-0001, #web:ready, plan:PL-1032, -TE-0002"
               aria-label="Dispatch selector filter"
-              value=${filterText}
-              onInput=${(e) => setFilterDraft(e.target.value)}
-              onFocus=${() => setSugFocus(true)}
-              onBlur=${() => setSugFocus(false)}
-              onKeyDown=${onFilterKey}
+              wrapStyle=${{ flex: "1", minWidth: "9rem" }}
             />
-            ${sug && html`<${SearchSug} sug=${sug} sel=${sel} onPick=${applySug} />`}
           </div>
           ${(draftFilter || serverFilter) &&
           html`<button class="btn btn-sm btn-outline-secondary" type="button" title="clear filter — nothing new starts; running tasks finish" onClick=${clearFilter}>Clear</button>`}
@@ -3024,9 +2973,6 @@ const Inbox = ({ onOpen }) => {
   const [q, setQ] = useState(() => loadSearch("te.inbox.q"));
   const [kind, setKind] = useState("all");
   const [sort, setSortState] = useState(() => loadSearch("te.inbox.sort"));
-  const [sugSel, setSugSel] = useState(0); // highlighted suggestion row
-  const [sugOff, setSugOff] = useState(false); // Esc dismisses until the query changes
-  const [sugFocus, setSugFocus] = useState(false); // dropdown only while the input is focused
   const [findingsShown, setFindingsShown] = useState(0); // rows the findings feed drew — TE-0551
   // folded inbox sections, remembered per tab — {groupKey: true} means closed
   const [fold, setFold] = useState(() => {
@@ -3078,7 +3024,7 @@ const Inbox = ({ onOpen }) => {
   const words = q.toLowerCase().split(/\s+/).filter(Boolean);
   const hit = (id, ...extra) =>
     !words.length ||
-    matches(byId[id] ?? { id }, words, { byId }) ||
+    matchItem(byId[id] ?? { id }, words, { byId }) ||
     words.every((w) => extra.filter(Boolean).join(" ").toLowerCase().includes(w));
   // rows of different shapes share the board's comparators: each maps to its
   // item (a finding with none gets a pseudo-item so it still orders by name);
@@ -3171,11 +3117,6 @@ const Inbox = ({ onOpen }) => {
     .filter((id) => hit(id))
     .map((id) => byId[id] ?? { id })
     .sort((a, b) => touched(a).localeCompare(touched(b)) || a.id.localeCompare(b.id, undefined, { numeric: true }));
-  const setSearch = (v) => {
-    setQ(v);
-    saveSearch("te.inbox.q", v);
-    setSugOff(false); // a new token reopens a dismissed dropdown
-  };
   const setSort = (v) => {
     setSortState(v);
     saveSearch("te.inbox.sort", v);
@@ -3200,11 +3141,8 @@ const Inbox = ({ onOpen }) => {
     reload();
   };
   const empty = !total;
-  // same search language as the board: @agent, #domain, is:flag, plus plain words
-  const { def: sugDef, tok } = searchSug(q, poolIds.map((id) => byId[id] ?? { id }));
-  const applySug = (insert) => setSearch(q.slice(0, q.length - tok.length) + insert + " ");
-  const sug = sugFocus && !sugOff ? sugDef : null;
-  const sel = sug ? Math.min(sugSel, sug.items.length - 1) : 0;
+  // the suggestion pool and the @agent/#domain/is:flag dropdown come from the
+  // kit's SmartSearch — same search language as the board
 
   // one dense line per thing that needs you; actions reveal on hover
   const idCell = (id) => html`
@@ -3544,23 +3482,17 @@ const Inbox = ({ onOpen }) => {
   return html`
     <div class="d-flex align-items-center gap-3 mb-3 flex-wrap">
       <h2 class="h4 mb-0">Inbox</h2>
-      <${PageToolbar}
+      <${SmartSearch}
         refresh=${() => Promise.all([reload(), reloadDigest(), reloadAdvice(), reloadAll(), refreshDomains()])}
         query=${q}
-        onQuery=${setSearch}
+        onQuery=${setQ}
+        storageKey="te.inbox.q"
+        pool=${poolIds.map((id) => byId[id] ?? { id })}
         style=${{ maxWidth: "24rem" }}
         placeholder="search id, title, text… · @agent #domain is:flag"
-        onKeyDown=${(e) => searchSugKeyDown(e, sug, sel, applySug, setSugSel, () => {
+        onEnter=${() => {
           if (updatedItems.length === 1) onOpen(updatedItems[0].id);
-        })}
-        onEscape=${() => {
-          if (!sug) return false;
-          setSugOff(true); // first Esc closes the dropdown; a second clears the query
-          return true;
         }}
-        onFocus=${() => setSugFocus(true)}
-        onBlur=${() => setSugFocus(false)}
-        suggestions=${sug && html`<${SearchSug} sug=${sug} sel=${sel} onPick=${applySug} />`}
       >
         ${acceptables.length > 0 && html`<button class="btn btn-sm btn-success" title="accept every ok-reviewed submission in view — issues, needs_human and unreviewed stay" onClick=${acceptAll}>accept all ${acceptables.length}</button>`}
         ${words.length > 0 && html`<span class="text-secondary small">${shown} of ${total + digestTotal}${updatedItems.length === 1 ? " — Enter opens it" : ""}</span>`}
@@ -3618,142 +3550,9 @@ const Inbox = ({ onOpen }) => {
 const countWord = (n, one, many) => `${n} ${lang() === "ar" ? t(one) : n === 1 ? one : many}`;
 
 // ---- Board (UI-0004) ---------------------------------------------------------
-// remembered per browser tab, so coming back from an item keeps the search
-const loadSearch = (key) => {
-  try {
-    return sessionStorage.getItem(key) ?? "";
-  } catch {
-    return "";
-  }
-};
-const saveSearch = (key, q) => {
-  try {
-    sessionStorage.setItem(key, q);
-  } catch {
-    /* storage blocked — search just isn't remembered */
-  }
-};
-// is:flag search filters — name → [description for the dropdown, item predicate]
-const flagFilters = () => ({
-  starred: ["only starred cards", (i) => Boolean(i.star_color)],
-  claimed: ["an agent holds a claim", (i) => Boolean(i.claim)],
-  unclaimed: ["nobody holds it", (i) => !i.claim],
-  blocked: ["waiting on dependencies", (i) => Boolean(i.blocked)],
-  "ai-ok": ["AI review approved", (i) => i.ai_review?.verdict === "ok"],
-  "ai-flagged": ["AI review flagged issues", (i) => Boolean(i.ai_review) && i.ai_review.verdict !== "ok"],
-  plan: [`${pack.typeLabel(T.epic)} — a plan with parts`, (i) => pack.typeFlag(i.type, "container")],
-  idea: [`${pack.typeLabel(T.idea)} — a source document, never claimed`, (i) => pack.kindIs(i.type, T.idea)],
-  feature: [`${pack.typeLabel(T.feature)} — a delivery grouping, never claimed`, (i) => pack.kindIs(i.type, T.feature)],
-  stuck: ["at max attempts, on hold, or a stale claim", (i, ctx) => isStuck(i, ctx)],
-});
-// every word must appear in id, title, project or source path. @word filters the
-// claim holder's name, is:flag a boolean trait, in:<id> the plan subtree; a
-// lone @ or # is not a filter. ctx: {byId (Map|object), maxAttempts, staleMs}.
-const matches = (i, words, ctx) => {
-  const hay = [i.id, i.title, i.project, i.legacy_id, i.source, ...(i.domains ?? []).map((d) => `#${d} ${d}`)]
-    .filter(Boolean)
-    .join(" ")
-    .toLowerCase();
-  const parentOf = (p) => (ctx?.byId?.get ? ctx.byId.get(p) : ctx?.byId?.[p]);
-  return words.every((w) => {
-    if (w === "@" || w === "#") return true;
-    if (w[0] === "@") {
-      // holders look like agent@machine#session — "@devin" is the agent devin only
-      // (name boundary), "@devin@mhef" narrows by machine prefix
-      const x = w.slice(1);
-      const h = (i.claim?.holder ?? "").toLowerCase();
-      return x.includes("@") ? h.startsWith(x) : h.startsWith(x + "@");
-    }
-    if (w.startsWith("is:")) return flagFilters()[w.slice(3)]?.[1](i, ctx) ?? true;
-    if (w.startsWith("in:")) {
-      // inside a plan's subtree — the plan itself and anything under it
-      const want = w.slice(3).toUpperCase();
-      if (i.id === want) return true;
-      const seen = new Set([i.id]);
-      let p = i.parent;
-      while (p && !seen.has(p)) {
-        if (p.toUpperCase() === want) return true;
-        seen.add(p);
-        p = parentOf(p)?.parent;
-      }
-      return false;
-    }
-    return hay.includes(w);
-  });
-};
-// search suggestions under a query box — the word being typed picks the
-// dropdown: @ → claim holders, # → domains, is: → flags. `pool` is the item
-// set the page searches (board: everything; inbox: only what it lists), so
-// the counts beside each suggestion reflect what the search will hit.
-const searchSug = (q, pool) => {
-  const agents = {};
-  for (const i of pool) {
-    if (!i.claim) continue;
-    const name = i.claim.holder.split("@")[0]; // holder is agent@machine#session
-    (agents[name] ??= { name, machine: i.claim.machine, n: 0 }).n++;
-  }
-  const domainCounts = {};
-  for (const i of pool) for (const d of i.domains ?? []) domainCounts[d] = (domainCounts[d] ?? 0) + 1;
-  const tok = q.slice(q.lastIndexOf(" ") + 1).toLowerCase();
-  let def = null;
-  if (tok[0] === "@") {
-    const w = tok.slice(1);
-    const items = Object.values(agents)
-      .filter((a) => a.name.toLowerCase().includes(w))
-      .sort((a, b) => b.n - a.n || a.name.localeCompare(b.name))
-      .map((a) => ({
-        insert: `@${a.name}`,
-        body: html`<span class="av">${a.name[0].toUpperCase()}</span
-          ><span><b>${a.name}</b> <span class="text-secondary">@${a.machine}</span></span
-          ><span class="ms-auto text-secondary">${a.n} claimed</span>`,
-      }));
-    items.push({
-      insert: "is:unclaimed",
-      body: html`<span class="av">∅</span><span class="text-secondary">unclaimed</span><span class="ms-auto text-secondary">${pool.filter((i) => !i.claim).length}</span>`,
-    });
-    def = { title: t("agents"), items };
-  } else if (tok[0] === "#") {
-    const w = tok.slice(1);
-    def = {
-      title: t("domains"),
-      items: Object.entries(domainCounts)
-        .filter(([d]) => d.includes(w))
-        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-        .map(([d, n]) => ({
-          insert: `#${d}`,
-          body: html`<i class="dot" style=${`--c:${domainColors[d] ?? fallbackColor(d)}`}></i><b>#${d}</b><span class="ms-auto text-secondary">${n}</span>`,
-        })),
-    };
-  } else if (tok.startsWith("is:")) {
-    const w = tok.slice(3);
-    def = {
-      title: t("flags"),
-      items: Object.entries(flagFilters())
-        .filter(([f]) => f.includes(w))
-        .map(([f, [desc]]) => ({
-          insert: `is:${f}`,
-          body: html`<b>is:${f}</b> <span class="text-secondary">${desc}</span>`,
-        })),
-    };
-  }
-  if (def && !def.items.length) def = null;
-  return { def, tok };
-};
-const searchSugKeyDown = (e, sug, sel, applySug, setSugSel, onEnter) => {
-  if (sug) {
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-      e.preventDefault();
-      setSugSel((s) => (s + (e.key === "ArrowDown" ? 1 : -1) + sug.items.length) % sug.items.length);
-      return;
-    }
-    if (e.key === "Enter" || e.key === "Tab") {
-      e.preventDefault();
-      applySug(sug.items[sel].insert);
-      return;
-    }
-  }
-  if (e.key === "Enter") onEnter?.();
-};
+// remembered per browser tab, so coming back from an item keeps the search —
+// loadSearch/saveSearch and the one query grammar (matchItem: words, @holder,
+// #domain, is:flag, in:<plan>) come from the kit since TE-0576
 // the sort table and the order control live in the kit (web/kit/sort.js) —
 // SORTS and SortSeg are imported above
 
@@ -3922,9 +3721,6 @@ const Board = ({ onOpen }) => {
     }, 250);
     return () => clearTimeout(t);
   }, [deep, q, domain]);
-  const [sugSel, setSugSel] = useState(0); // highlighted suggestion row
-  const [sugOff, setSugOff] = useState(false); // Esc dismisses until the query changes
-  const [sugFocus, setSugFocus] = useState(false); // dropdown only while the input is focused
   // terminal columns (done, dropped) start collapsed — the header keeps the
   // count, the cards mount on open; useCallback/useMemo keep the card ctx
   // stable so memoized rows skip unchanged work (TE-0568 / LC3)
@@ -4003,23 +3799,12 @@ const Board = ({ onOpen }) => {
   const mctx = { byId: byIdMap, maxAttempts: ws?.max_attempts, staleMs: parseDurMs(ws?.stale_after) ?? STALE_MS };
   const boardFolderFilter = folderFilter?.page === "board" ? folderFilter : null;
   const inFolder = boardFolderFilter ? inStatus.filter((i) => itemInFolderFilter(folderData, boardFolderFilter, i.id)) : inStatus;
-  const hits = words.length ? inFolder.filter((i) => matches(i, words, mctx)) : inFolder;
+  const hits = words.length ? inFolder.filter((i) => matchItem(i, words, mctx)) : inFolder;
   const foundCount = data.filter(foundMatch).length;
 
   const domainCounts = {};
   for (const i of data) for (const d of i.domains ?? []) domainCounts[d] = (domainCounts[d] ?? 0) + 1;
   const untagged = data.filter((i) => !(i.domains ?? []).length).length;
-  // search suggestions: the word being typed picks the dropdown —
-  // @ → claim holders, # → domains, is: → flags
-  const { def: sugDef, tok } = searchSug(q, data);
-  const applySug = (insert) => setSearch(q.slice(0, q.length - tok.length) + insert + " ");
-  const sug = sugFocus && !sugOff ? sugDef : null;
-  const sel = sug ? Math.min(sugSel, sug.items.length - 1) : 0;
-  const setSearch = (v) => {
-    setQ(v);
-    saveSearch("te.board.q", v);
-    setSugOff(false); // a new token reopens a dismissed dropdown
-  };
   const setSort = (v) => {
     setSortState(v);
     saveSearch("te.board.sort", v);
@@ -4045,24 +3830,18 @@ const Board = ({ onOpen }) => {
   return html`
     <div class="d-flex align-items-center gap-3 mb-3 flex-wrap">
       <h2 class="h4 mb-0">Board</h2>
-      <${PageToolbar}
+      <${SmartSearch}
         refresh=${() => Promise.all([reload(), reloadWs(), reloadSessions(), reloadDispatch(), reloadFolders(), refreshDomains()])}
         query=${q}
-        onQuery=${setSearch}
+        onQuery=${setQ}
+        storageKey="te.board.q"
+        pool=${data}
         style=${{ maxWidth: "24rem" }}
         placeholder="search id, title, file… · @agent #domain is:flag"
-        onKeyDown=${(e) => searchSugKeyDown(e, sug, sel, applySug, setSugSel, () => {
+        onEnter=${() => {
           if (hits.length === 1) onOpen(hits[0].id);
-        })}
-        onEscape=${() => {
-          if (!sug) return false;
-          setSugOff(true); // first Esc closes the dropdown; a second clears the query
-          return true;
         }}
-        onFocus=${() => setSugFocus(true)}
-        onBlur=${() => setSugFocus(false)}
         autofocus
-        suggestions=${sug && html`<${SearchSug} sug=${sug} sel=${sel} onPick=${applySug} />`}
       />
       <button class="btn btn-sm ${deep ? "btn-primary" : "btn-outline-secondary"}" title="deep search — match words inside finished items, decisions and lessons (searches the whole bank, not just these cards)" onClick=${() => setDeep(!deep)}>deep</button>
       <button class="btn btn-sm btn-outline-warning" title="capture a thought as an idea — a source document an agent can plan from; lands as a draft" onClick=${() => setIdeaOpen(true)}><${BulbIcon} /></button>
@@ -4162,17 +3941,14 @@ const Board = ({ onOpen }) => {
 // TE-0544 / SV8 — the plans and ideas pages are the pack-declared `plans`
 // tree and `ideas` list views now (#/plans, #/ideas resolve through
 // pack.viewSpec to the generic screens in web/views/). What stays here is
-// what other pages still use: PlanBar on the item page's feature block,
-// doneish in the inbox/board filters, the idea-state chips on ItemView.
+// what other pages still use: PlanBar on the item page's feature block and
+// the idea-state chips on ItemView.
 const PlanBar = ({ p }) => {
   const total = p?.total ?? 0;
   const pct = total ? Math.round(((p?.done ?? 0) * 100) / total) : 0;
   return html`<div class="progress flex-shrink-0" style=${{ width: "6rem", height: "0.45rem" }} title="${p?.done ?? 0}/${total} parts finished">
     <div class="progress-bar bg-success" style=${{ width: `${pct}%` }}></div></div>`;
 };
-// doneish: a status that counts as finished — tasks done/dropped, plans
-// themselves fully completed. Shared with the inbox/board filters.
-const doneish = (s) => pack.isTerminal(s);
 
 // ---- Metrics (GL-0319) ---------------------------------------------------------
 // agent/tier scorecard from /api/metrics, each with a share-of-items donut
@@ -4444,7 +4220,7 @@ const Archive = ({ onOpen }) => {
   if (!data) return html`<p class="text-secondary">loading…</p>`;
   const words = q.toLowerCase().split(/\s+/).filter(Boolean);
   const arcById = new Map(data.map((i) => [i.id, i]));
-  const hits = (words.length ? data.filter((i) => matches(i, words, { byId: arcById })) : data).sort((a, b) =>
+  const hits = (words.length ? data.filter((i) => matchItem(i, words, { byId: arcById })) : data).sort((a, b) =>
     (b.archived_at ?? "").localeCompare(a.archived_at ?? ""),
   );
   const unarchive = async (id) => {
@@ -4457,8 +4233,9 @@ const Archive = ({ onOpen }) => {
   return html`
     <div class="d-flex align-items-center gap-3 mb-3 flex-wrap">
       <h2 class="h4 mb-0">Archive</h2>
-      <${PageToolbar} refresh=${reload} query=${q} onQuery=${setQ}
-        style=${{ maxWidth: "24rem" }} placeholder="search id, title, project, file…" />
+      <${SmartSearch} refresh=${reload} query=${q} onQuery=${setQ}
+        pool=${data}
+        style=${{ maxWidth: "24rem" }} placeholder="search id, title, project, file… · @agent #domain is:flag" />
       <span class="text-secondary small">${hits.length} of ${data.length} archived</span>
     </div>
     ${data.length === 0 && html`<p class="text-secondary">nothing archived — use "archive" on an item page</p>`}
@@ -4703,12 +4480,6 @@ const Graph = ({ onOpen, id }) => {
   const [kinds, setKinds] = useState({}); // id → kind, for the node tooltips
   const [count, setCount] = useState(null);
 
-  // search suggestions — the same dropdown the board and the inbox show;
-  // the kernel matcher bakes '#domain' into the search words, so the domain
-  // list is the one token a user cannot guess freehand
-  const [sugFocus, setSugFocus] = useState(false);
-  const [sugOff, setSugOff] = useState(false);
-  const [sugSel, setSugSel] = useState(0);
   // scope zoom: { id, depth } — the graph becomes the node's neighbourhood,
   // depth hops over deps (both directions) and parent/children. Set by
   // Ctrl/middle-click on a node; × on the scope chip returns to the wide view
@@ -4746,15 +4517,9 @@ const Graph = ({ onOpen, id }) => {
     }
   };
   // the same search language as the board: @agent, #domain, is:flag,
-  // in:<plan> and plain words — the kernel's matchesItem applies them
-  const { def: sugDef, tok: sugTok } = searchSug(f.q, pool ?? []);
-  const sug = sugFocus && !sugOff ? sugDef : null;
-  const sel = sug ? Math.min(sugSel, sug.items.length - 1) : 0;
-  const applySug = (insert) => update({ q: f.q.slice(0, f.q.length - sugTok.length) + insert + " " });
-  const onQuery = (v) => {
-    update({ q: v });
-    setSugOff(false); // a new token reopens a dismissed dropdown
-  };
+  // in:<plan> and plain words — the kernel's matchesItem applies them;
+  // the kit's SmartSearch owns the dropdown and its keys
+  const onQuery = (v) => update({ q: v });
   // redraw once typing pauses — mermaid layout is too slow for every keystroke
   useEffect(() => {
     const t = setTimeout(() => setApplied(f), f.q === applied.q ? 0 : 350);
@@ -4914,17 +4679,9 @@ const Graph = ({ onOpen, id }) => {
   return html`
     <div class="d-flex align-items-center gap-2 mb-3 flex-wrap">
       <h2 class="h4 mb-0 me-2" title="click a node to open it — Ctrl+click or middle-click focuses the graph around it">Graph</h2>
-      <${PageToolbar} refresh=${refresh} query=${f.q} onQuery=${onQuery}
-        style=${{ maxWidth: "22rem" }} placeholder="search id, title, project, file… · @agent #domain is:flag"
-        onKeyDown=${(e) => searchSugKeyDown(e, sug, sel, applySug, setSugSel)}
-        onEscape=${() => {
-          if (!sug) return false;
-          setSugOff(true); // first Esc closes the dropdown; a second clears the query
-          return true;
-        }}
-        onFocus=${() => setSugFocus(true)}
-        onBlur=${() => setSugFocus(false)}
-        suggestions=${sug && html`<${SearchSug} sug=${sug} sel=${sel} onPick=${applySug} />`} />
+      <${SmartSearch} refresh=${refresh} query=${f.q} onQuery=${onQuery}
+        pool=${pool ?? []}
+        style=${{ maxWidth: "22rem" }} placeholder="search id, title, project, file… · @agent #domain is:flag" />
       ${id && html`<span class="badge text-bg-secondary" title="graph scoped to this plan and its parts">
         plan ${id} <a href="#/graph" class="text-reset ms-1 text-decoration-none" title="back to the full graph">×</a></span>`}
       ${focus && html`
@@ -7999,10 +7756,6 @@ const Advice = ({ onOpen }) => {
   // the last apply reply — its skipped items stay on the page until the next
   const [applied, setApplied] = useState(null);
   const [q, setQ] = useState("");
-  // search suggestions — the same dropdown the board, inbox and plans show
-  const [sugFocus, setSugFocus] = useState(false);
-  const [sugOff, setSugOff] = useState(false);
-  const [sugSel, setSugSel] = useState(0);
   if (!data) return html`<p class="text-secondary">loading…</p>`;
   const groups = adviceGroups(data);
   const checked = (rec) => over[rec.item] ?? defaultChecked(rec);
@@ -8022,8 +7775,8 @@ const Advice = ({ onOpen }) => {
         w === "@" ||
         w === "#" ||
         (grammarWord(w)
-          ? i !== undefined && matches(i, [w], mctx)
-          : (i !== undefined && matches(i, [w], mctx)) || adviceRecHit(rec, w)),
+          ? i !== undefined && matchItem(i, [w], mctx)
+          : (i !== undefined && matchItem(i, [w], mctx)) || adviceRecHit(rec, w)),
     );
   };
   const unadvised = (inbox?.cards ?? []).filter((c) => !advised.has(c.id) && recHit({ ...c, item: c.id }));
@@ -8031,14 +7784,6 @@ const Advice = ({ onOpen }) => {
   // reason; a group's records shrink to the visible rows, so a batch
   // button counts and acts on them only
   const shown = groups.map((g) => ({ ...g, records: g.records.filter(recHit) })).filter((g) => g.records.length);
-  const { def: sugDef, tok } = searchSug(q, items ?? []);
-  const sug = sugFocus && !sugOff ? sugDef : null;
-  const sel = sug ? Math.min(sugSel, sug.items.length - 1) : 0;
-  const applySug = (insert) => setSearch(q.slice(0, q.length - tok.length) + insert + " ");
-  const setSearch = (v) => {
-    setQ(v);
-    setSugOff(false); // a new token reopens a dismissed dropdown
-  };
   const apply = async (g, op) => {
     const body = batchBody(g, checked, op);
     const r = await post("/api/batch", body).catch((e) => (toast(e.message), null));
@@ -8081,17 +7826,9 @@ const Advice = ({ onOpen }) => {
   return html`
     <div class="d-flex align-items-center gap-3 mb-2 flex-wrap">
       <h2 class="h4 mb-0">Advice</h2>
-      <${PageToolbar} refresh=${() => Promise.all([reload(), reloadInbox()])} query=${q} onQuery=${setSearch}
-        placeholder="filter id / title / reason… · @agent #domain is:flag"
-        onKeyDown=${(e) => searchSugKeyDown(e, sug, sel, applySug, setSugSel)}
-        onEscape=${() => {
-          if (!sug) return false;
-          setSugOff(true); // first Esc closes the dropdown; a second clears the query
-          return true;
-        }}
-        onFocus=${() => setSugFocus(true)}
-        onBlur=${() => setSugFocus(false)}
-        suggestions=${sug && html`<${SearchSug} sug=${sug} sel=${sel} onPick=${applySug} />`} />
+      <${SmartSearch} refresh=${() => Promise.all([reload(), reloadInbox()])} query=${q} onQuery=${setQ}
+        pool=${items ?? []}
+        placeholder="filter id / title / reason… · @agent #domain is:flag" />
       <span class="text-secondary small">
         ${lastRun ? html`last run ${ago(lastRun)} ago — ${new Date(lastRun).toLocaleString()}` : "no advice run yet"}
       </span>
@@ -8212,10 +7949,10 @@ export const PackView = ({ id, onOpen }) => {
   if (err) return html`<div class="alert alert-danger small m-2">${err.message}</div>`;
   if (!data) return html`<p class="text-secondary p-2">loading…</p>`;
   const kind = data.view?.kind;
-  if (kind === "tree") return html`<${TreeView} data=${data} onOpen=${onOpen} reload=${reload} searchCtx=${searchCtx} />`;
+  if (kind === "tree") return html`<${TreeView} data=${data} onOpen=${onOpen} reload=${reload} searchCtx=${searchCtx} searchKey=${`view:${id}`} />`;
   if (kind === "list" || kind === "scorecard")
-    return html`<${ListView} data=${data} spec=${pack.viewSpec(id)} onOpen=${onOpen} reload=${reload} searchCtx=${searchCtx} />`;
-  if (kind === "board") return html`<${BoardView} data=${data} onOpen=${onOpen} reload=${reload} searchCtx=${searchCtx} />`;
+    return html`<${ListView} data=${data} spec=${pack.viewSpec(id)} onOpen=${onOpen} reload=${reload} searchCtx=${searchCtx} searchKey=${`view:${id}`} />`;
+  if (kind === "board") return html`<${BoardView} data=${data} onOpen=${onOpen} reload=${reload} searchCtx=${searchCtx} searchKey=${`view:${id}`} />`;
   return html`<p class="text-secondary p-2">${tk("viewNotRendered")}</p>`;
 };
 const App = () => {

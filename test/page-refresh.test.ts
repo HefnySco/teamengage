@@ -43,6 +43,10 @@ const ROUTES: Array<[string, string, string]> = [
   ["archive", "Archive", app],
 ];
 
+// TE-0576: SmartSearch renders PageToolbar inside the kit, so a page that
+// mounts either one shows refresh first — the regex accepts both names
+const TOOLBAR = /<\$\{(?:PageToolbar|SmartSearch)\}/;
+
 describe("page refresh (TE-0450): every page mounts the toolbar refresh", () => {
   it("the routes table still lists the 15 routes the toolbar covers", () => {
     const routes = block(app, "routes");
@@ -53,20 +57,20 @@ describe("page refresh (TE-0450): every page mounts the toolbar refresh", () => 
     expect(routes).toMatch(/\bdiscussions:/);
   });
 
-  it.each(ROUTES)("#/%s mounts PageToolbar in its component", (_route, comp, src) => {
-    expect(block(src, comp)).toContain("<${PageToolbar}");
+  it.each(ROUTES)("#/%s mounts the toolbar in its component", (_route, comp, src) => {
+    expect(block(src, comp)).toMatch(TOOLBAR);
   });
 
   // the same place on each page: the toolbar (refresh first inside it) sits
   // right after the page heading — nothing but whitespace in between
   it.each(ROUTES)("#/%s shows refresh as the first toolbar control", (_route, comp, src) => {
-    expect(block(src, comp)).toMatch(/<\/h2>\s*<\$\{PageToolbar\}/);
+    expect(block(src, comp)).toMatch(/<\/h2>\s*<\$\{(?:PageToolbar|SmartSearch)\}/);
   });
 
   it("discussions and ops show refresh first too", () => {
     // TE-0544: the discussions list is the pack-declared view — its
-    // toolbar is the generic ListView's
-    expect(block(listSrc, "ListView")).toMatch(/<\/h2>\s*<\$\{PageToolbar\}/);
+    // toolbar is the generic ListView's (SmartSearch since TE-0576)
+    expect(block(listSrc, "ListView")).toMatch(/<\/h2>\s*<\$\{(?:PageToolbar|SmartSearch)\}/);
     expect(block(app, "OpsTabs")).toMatch(/<\/h2>\s*<\$\{PageToolbar\}/);
   });
 
@@ -80,8 +84,8 @@ describe("page refresh (TE-0450): every page mounts the toolbar refresh", () => 
     }
   });
 
-  it("discussions mounts PageToolbar on the list and the discussion view", () => {
-    expect(block(listSrc, "ListView")).toContain("<${PageToolbar}");
+  it("discussions mounts the toolbar on the list and the discussion view", () => {
+    expect(block(listSrc, "ListView")).toMatch(TOOLBAR);
     expect(block(disc, "DiscussionView")).toContain("<${PageToolbar}");
   });
 

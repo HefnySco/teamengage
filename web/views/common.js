@@ -7,7 +7,7 @@
 // The shared controls themselves — StatusBadge/TypeChip/StatusChips,
 // RowBadges, the row actions — live in the screen kit (web/kit/) since
 // TE-0575; screens import them from ../kit/index.js.
-import { html } from "../kit/index.js";
+import { html, matchSearch } from "../kit/index.js";
 import * as pack from "../pack.js";
 
 /** One column value → text: lists join, objects stringify, nulls print an em dash. */
@@ -162,69 +162,23 @@ export const ValueCell = ({ value, col, onOpen }) =>
   </span>`;
 
 /* ---- query grammar -------------------------------------------------------- */
+// TE-0576 / PS2 — the grammar itself (words, @holder, #domain, is:flag,
+// in:<plan>) lives in the kit's matchSearch; this module keeps only the
+// view-local haystack (rowHay) and the finished-row test. is:stuck and
+// the flag table moved to web/kit/search.js with it.
 
-const STALE_MS = 24 * 3600 * 1000;
 const phaseIndex = (row) => {
   const phases = pack.primaryPack()?.phases ?? [];
   return phases.indexOf(row.phase ?? pack.phaseOf(row.status));
 };
-const phaseAt = (index) => pack.primaryPack()?.phases?.[index];
-const isFinishedRow = (row) => phaseIndex(row) >= 4 || pack.isTerminal(row.status);
-export { isFinishedRow };
-
-const staleClaim = (claim, staleMs) =>
-  !claim?.conflicted &&
-  Date.now() - Date.parse(claim?.last_seen ?? claim?.claimed_at ?? "") > staleMs;
-
-/** is:stuck — open work past max attempts, on a pausing status, or a stale claim. */
-const isStuckRow = (row, ctx = {}) =>
-  Boolean(
-    !pack.isTerminal(row.status) &&
-      !row.archived &&
-      ((ctx.maxAttempts !== undefined && (row.attempts ?? 0) >= ctx.maxAttempts) ||
-        pack.flagOf(row.status) === "pauses" ||
-        (row.claim && staleClaim(row.claim, ctx.staleMs ?? STALE_MS))),
-  );
-
-/** The is:flag tests the generic screens know — unknown flags stay ignored like the old grammar. */
-const flagTest = (row, name, ctx) => {
-  const flags = {
-    starred: (r) => Boolean(r.star_color || r.starred),
-    claimed: (r) => Boolean(r.claim),
-    unclaimed: (r) => !r.claim,
-    blocked: (r) => Boolean(r.blocked),
-    paused: (r) => Boolean(r.paused),
-    plan: (r) => pack.typeFlag(r.type, "container"),
-    source: (r) => pack.typeFlag(r.type, "source"),
-    stuck: (r) => isStuckRow(r, ctx),
-  };
-  const donePhase = phaseAt(4);
-  const closedPhase = phaseAt(5);
-  if (donePhase) flags[donePhase] = (r) => phaseIndex(r) === 4;
-  if (closedPhase) flags[closedPhase] = (r) => phaseIndex(r) === 5;
-  return flags[name]?.(row) ?? true;
-};
+export const isFinishedRow = (row) => phaseIndex(row) >= 4 || pack.isTerminal(row.status);
 
 /**
- * The generic view filter: plain words hit rowHay, @holder narrows the
- * claim, #domain names a tag, and is:flag runs the shared flag tests —
- * is:stuck included. ctx carries {maxAttempts, staleMs} off /api/workspace.
+ * The generic view filter: the shared grammar (matchSearch) over rowHay —
+ * plain words, @holder, #domain, is:flags and in:<plan>. ctx carries
+ * {maxAttempts, staleMs} off /api/workspace for is:stuck.
  */
-export const matchViewQuery = (row, query, ctx) => {
-  const words = (query ?? "").toLowerCase().split(/\s+/).filter(Boolean);
-  if (!words.length) return true;
-  const hay = rowHay(row).toLowerCase();
-  const holder = (row.claim?.holder ?? "").toLowerCase();
-  return words.every((w) => {
-    if (w === "@" || w === "#") return true;
-    if (w.startsWith("is:")) return flagTest(row, w.slice(3), ctx);
-    if (w.startsWith("@")) {
-      const x = w.slice(1);
-      return x.includes("@") ? holder.startsWith(x) : holder.startsWith(`${x}@`);
-    }
-    return hay.includes(w);
-  });
-};
+export const matchViewQuery = (row, query, ctx) => matchSearch(row, query, { ...ctx, hay: rowHay });
 
 /** Unique row statuses in pack order, then alpha — the filter chips' set. */
 export const rowStatuses = (rows) => {

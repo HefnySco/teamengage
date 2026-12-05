@@ -5,7 +5,7 @@
 // filter chips, a finished-rows toggle, sortable headers and the row
 // actions the item admits. Scorecard views share the row shape.
 import { useMemo, useState } from "preact/hooks";
-import { html, PageToolbar, RowBadges, StatusBadge, StatusChips, TypeChip, ViewRowActions, useFolders, useFolderFilter, itemInFolderFilter, clearFolderFilter } from "../kit/index.js";
+import { html, loadSearch, RowBadges, SmartSearch, StatusBadge, StatusChips, TypeChip, ViewRowActions, useFolders, useFolderFilter, itemInFolderFilter, clearFolderFilter } from "../kit/index.js";
 import { t, tk } from "../i18n.js";
 import { Windowed } from "./window.js";
 import {
@@ -56,8 +56,8 @@ const Cell = ({ row, col, onOpen }) => {
 const tablePad = (h, key, cols) =>
   html`<tr key=${key} class="te-win-space"><td colspan=${cols} style=${{ height: `${h}px` }}></td></tr>`;
 
-export const ListView = ({ data, spec, onOpen, reload, searchCtx }) => {
-  const [q, setQ] = useState("");
+export const ListView = ({ data, spec, onOpen, reload, searchCtx, searchKey }) => {
+  const [q, setQ] = useState(() => loadSearch(searchKey ?? ""));
   const [sort, setSort] = useState(null); // {key, dir}
   const [statusSel, setStatusSel] = useState(() => new Set());
   const [showDone, setShowDone] = useState(false);
@@ -108,14 +108,21 @@ export const ListView = ({ data, spec, onOpen, reload, searchCtx }) => {
   const toggleSort = (key) =>
     setSort((cur) => (cur?.key === key ? { key, dir: -cur.dir } : { key, dir: 1 }));
   const arrow = (key) => (sort?.key === key ? (sort.dir > 0 ? " ↑" : " ↓") : "");
+  // Enter opens the item when the query hits exactly one row
+  const queryHits = useMemo(
+    () => folderRows.filter((r) => matchViewQuery(r, q, searchCtx)),
+    [folderRows, q, searchCtx],
+  );
   return html`
     <div class="d-flex align-items-center gap-2 mb-2 flex-wrap">
       <h2 class="h5 mb-0 me-2"><code>${data?.view?.id ?? ""}</code></h2>
-      <${PageToolbar} refresh=${reload} query=${q} onQuery=${setQ} placeholder=${tk("filterRows")}>
+      <${SmartSearch} refresh=${reload} query=${q} onQuery=${setQ} storageKey=${searchKey}
+        pool=${folderRows} placeholder=${tk("filterRows")}
+        onEnter=${() => queryHits.length === 1 && onOpen(queryHits[0].id)}>
         <${StatusChips} statuses=${statuses} selected=${statusSel} onToggle=${toggleStatus} />
         <button type="button" class="btn btn-sm btn-outline-secondary" title="show finished rows"
           onClick=${() => setShowDone((v) => !v)}>${showDone ? "–" : "+"} ${t("finished")}</button>
-      </${PageToolbar}>
+      </${SmartSearch}>
       ${folderActive && html`<button class="btn btn-sm btn-outline-info py-0" title=${folderActive.label}
         onClick=${clearFolderFilter}>${folderActive.label} ×</button>`}
       <span class="text-secondary small ms-auto">${shown.length} / ${rows.length}</span>
