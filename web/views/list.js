@@ -5,15 +5,10 @@
 // filter chips, a finished-rows toggle, sortable headers and the row
 // actions the item admits. Scorecard views share the row shape.
 import { useMemo, useState } from "preact/hooks";
-import { html, PageToolbar, useFolders, useFolderFilter, itemInFolderFilter, clearFolderFilter } from "../app.js";
+import { html, PageToolbar, RowBadges, StatusBadge, StatusChips, TypeChip, ViewRowActions, useFolders, useFolderFilter, itemInFolderFilter, clearFolderFilter } from "../kit/index.js";
 import { t, tk } from "../i18n.js";
 import { Windowed } from "./window.js";
 import {
-  RowBadges,
-  StatusBadge,
-  StatusChips,
-  TypeChip,
-  ViewRowActions,
   badgeColumns,
   isFinishedRow,
   matchViewQuery,

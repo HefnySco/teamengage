@@ -1,0 +1,26 @@
+// TE-0575 / PS1 — the screen kit: one module every screen (the generic
+// views and, later, pack screens) imports for the controls they share.
+// Bumped major.minor; pack screens declare the major they need (PS4).
+// Nothing here imports app.js — app.js renders into the DOM at load, so
+// the kit stays import-safe for node tests (the i18n.js convention).
+export const KIT_VERSION = "1.0";
+
+export * from "./html.js";
+export * from "./events.js";
+export * from "./net.js";
+export * from "./domains.js";
+export * from "./glossary.js";
+export * from "./folders.js";
+export * from "./kind.js";
+export * from "./star.js";
+export * from "./sort.js";
+export * from "./icons.js";
+export * from "./badges.js";
+export * from "./fold.js";
+
+// the toolbar and store pieces that already lived in their own modules —
+// re-exported so a screen needs this one import for the whole surface
+export { glyph, RefreshBtn, SearchBox, PageToolbar, matchQuery } from "../page-tools.js";
+export { initItemStore, itemStore, useItems } from "../store.js";
+export { t, tk, tt, tf, lang, isRtl, onLang, pickLang, setLang } from "../i18n.js";
+export { confirmDialog, promptDialog, toast } from "../dialogs.js";

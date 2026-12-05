@@ -1,27 +1,9 @@
 import { describe, it, expect, vi } from "vitest";
 
-// TE-0561 / OR2 — ref columns in the generic views. common.js and
-// list.js import ../app.js for their components; the mock keeps the
-// real htm binding so the components still produce inspectable vnodes.
-vi.mock("../web/app.js", async () => {
-  const { h } = await import("preact");
-  const htm = (await import("htm")).default;
-  return {
-    api: vi.fn(),
-    post: vi.fn(),
-    nav: vi.fn(),
-    html: htm.bind(h),
-    DomainTags: () => null,
-    StarBtn: () => null,
-    TrashIcon: () => null,
-    ItemKindIcon: () => null,
-    PageToolbar: ({ children }) => children,
-    useFolders: () => ({ data: undefined }),
-    useFolderFilter: () => null,
-    itemInFolderFilter: () => true,
-    clearFolderFilter: () => {},
-  };
-});
+// TE-0561 / OR2 — ref columns in the generic views. Since TE-0575 the
+// shared controls live in web/kit/ — node-safe like pack.js, so the real
+// kit loads; the preact/hooks mock below keeps hook components callable
+// without a DOM or a renderer.
 
 // ListView is a hook component — the mock answers each hook once so the
 // call returns the rendered vnode tree without a DOM or a renderer

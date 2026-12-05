@@ -12,31 +12,42 @@ import { ListView } from "./views/list.js";
 import { BoardView } from "./views/board.js";
 import { Windowed } from "./views/window.js";
 import { confirmDialog, promptDialog, toast, DialogHost } from "./dialogs.js";
-import { glyph, RefreshBtn, SearchBox, PageToolbar, matchQuery } from "./page-tools.js";
-import { initItemStore, itemStore, useItems } from "./store.js";
-import { lang, localizePackData, localizedHtml, onLang, pickLang, t, tf, tk, tt } from "./i18n.js";
-import { h, render } from "preact";
+import {
+  html, RefreshBtn, SearchBox, PageToolbar, itemStore, initItemStore, useItems,
+  api, post, nav, withWorkspace, getWorkspace, setWorkspace, resolveWorkspaceReady,
+  authBanner, uiPort, wsStoreKey, searchParams,
+  onEvent, emitEvent as notify,
+  domainColors, fallbackColor, toHexColor, useDomains, refreshDomains,
+  glossText, useGlossary, refreshGlossary,
+  FolderIcon, FolderOpenIcon, FOLDER_ITEM_MIME,
+  folderUiSets, folderTypeAccepted, folderSetTitle, folderNodeMap, folderChildrenMap,
+  folderPathNodes, folderItemLocation, folderSetItemIds, folderDescendantCount,
+  folderTreeRows, folderSetByKey, folderSetForType, folderRouteForSet,
+  setFolderFilter, clearFolderFilter, useFolders, useFolderSelection, useFolderFilter,
+  itemInFolderFilter, FolderItemCheck, folderDragProps,
+  ItemKindIcon, KIND_MARK_SVG, BulbIcon, isProblemMeta,
+  StarBtn, StarIcon, STAR_TEXT, nextStarColor,
+  TrashIcon, DomainTags, SORTS, SortSeg,
+} from "./kit/index.js";
+import { glyph, matchQuery } from "./page-tools.js";
+import { lang, localizePackData, onLang, pickLang, t, tf, tk, tt } from "./i18n.js";
+import { render } from "preact";
 import { memo } from "preact/compat";
 import { useState, useEffect, useLayoutEffect, useRef, useMemo, useId, useCallback } from "preact/hooks";
-import htm from "htm";
 
 // every page mounts them through PageToolbar now — re-exported for the
 // sibling web modules (discussions.js) like the rest of the shared surface
-export { RefreshBtn, SearchBox, PageToolbar, itemStore };
-export const html = localizedHtml(htm.bind(h));
+export {
+  RefreshBtn, SearchBox, PageToolbar, itemStore, html, api, post, nav, withWorkspace,
+  StarBtn, StarIcon, STAR_TEXT, ItemKindIcon, KIND_MARK_SVG, TrashIcon, DomainTags,
+  itemInFolderFilter, useFolders, useFolderSelection, useFolderFilter, clearFolderFilter,
+  FolderItemCheck, folderDragProps,
+};
 
 // ---- auth: `?token=` / `#t=<token>` from `te ui` → cookie, then strip ------
-// cookie scope ignores the port, so the live and test daemons need distinct
-// cookie names even though both are on 127.0.0.1
-const uiPort = location.port || (location.protocol === "https:" ? "443" : "80");
-const wsStoreKey = `te.ws.${uiPort}`;
-const hashParams = () => {
-  const raw = location.hash.replace(/^#\/?/, "");
-  const at = raw.indexOf("?");
-  return new URLSearchParams(at < 0 ? "" : raw.slice(at + 1));
-};
-const searchParams = () => new URLSearchParams(location.search);
-let activeWorkspace = searchParams().get("ws") ?? hashParams().get("ws") ?? localStorage.getItem(wsStoreKey) ?? "";
+// uiPort/wsStoreKey/hashParams/searchParams/activeWorkspace live in the kit
+// (web/kit/net.js) — the workspace bootstrap below drives them through
+// getWorkspace/setWorkspace and resolves workspaceReady when done
 const qParams = searchParams();
 const qTok = qParams.get("token") ??
   /[#&]t=([^&]+)/.exec(location.hash)?.[1];
@@ -47,32 +58,13 @@ if (qTok) {
   history.replaceState(null, "", location.pathname + (q ? `?${q}` : "") + location.hash.replace(/[#&]t=[^&]+/, "").replace(/^#&/, "#"));
 }
 
-// a stale te_token_<port> cookie (e.g. an older daemon's token) 401s every
-// call — say so instead of pages sitting on "loading…" forever
-const authBanner = () => {
-  if (document.getElementById("te-auth-banner")) return;
-  const d = document.createElement("div");
-  d.id = "te-auth-banner";
-  d.className = "alert alert-danger py-2 small";
-  d.textContent = t("session expired — the daemon has a different token; reopen the UI with `te ui`");
-  document.getElementById("te-app")?.prepend(d);
-};
-let resolveWorkspaceReady;
-const workspaceReady = new Promise((resolve) => {
-  resolveWorkspaceReady = resolve;
-});
-export const withWorkspace = (path) => {
-  if (!activeWorkspace) return path;
-  const at = path.indexOf("?");
-  const base = at < 0 ? path : path.slice(0, at);
-  const params = new URLSearchParams(at < 0 ? "" : path.slice(at + 1));
-  if (!params.has("ws")) params.set("ws", activeWorkspace);
-  const q = params.toString();
-  return base + (q ? `?${q}` : "");
-};
+// api/post/nav/withWorkspace/authBanner and the workspace-ready gate live
+// in the kit (web/kit/net.js) — app.js only owns the bootstrap that picks
+// the workspace and resolves the gate
 const writeWorkspaceUrl = () => {
   const params = searchParams();
-  if (activeWorkspace) params.set("ws", activeWorkspace);
+  const ws = getWorkspace();
+  if (ws) params.set("ws", ws);
   else params.delete("ws");
   let hash = location.hash;
   const raw = hash.replace(/^#\/?/, "");
@@ -108,12 +100,12 @@ const renderWorkspacePicker = (rows) => {
     option.title = row.root ?? row.name;
     select.appendChild(option);
   }
-  select.value = activeWorkspace;
+  select.value = getWorkspace();
   select.disabled = rows.length === 1;
   select.onchange = (e) => {
     const next = e.target.value;
-    if (!next || next === activeWorkspace) return;
-    activeWorkspace = next;
+    if (!next || next === getWorkspace()) return;
+    setWorkspace(next);
     localStorage.setItem(wsStoreKey, next);
     writeWorkspaceUrl();
     location.reload();
@@ -147,8 +139,8 @@ const loadWorkspaces = async () => {
   }
   try {
     if (rows.length) {
-      if (!rows.some((w) => w.name === activeWorkspace)) activeWorkspace = rows[0].name;
-      localStorage.setItem(wsStoreKey, activeWorkspace);
+      if (!rows.some((w) => w.name === getWorkspace())) setWorkspace(rows[0].name);
+      localStorage.setItem(wsStoreKey, getWorkspace());
       writeWorkspaceUrl();
       renderWorkspacePicker(rows);
     }
@@ -157,24 +149,10 @@ const loadWorkspaces = async () => {
   }
 };
 void loadWorkspaces();
-export const api = async (path, init) => {
-  await workspaceReady;
-  const res = await fetch(withWorkspace(path), {
-    ...init,
-    // no content-type on a bodyless request — Fastify refuses an empty
-    // application/json body with FST_ERR_CTP_EMPTY_JSON_BODY before routing
-    headers: { ...(init?.body ? { "content-type": "application/json" } : {}), ...(init?.headers ?? {}) },
-  });
-  if (res.status === 401) authBanner();
-  if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
-  return res.json();
-};
-export const post = (path, body) => api(path, { method: "POST", body: JSON.stringify(body ?? {}) });
 
 // ---- SSE-driven store ------------------------------------------------------
-const listeners = new Set();
-const onEvent = (fn) => (listeners.add(fn), () => listeners.delete(fn));
-const notify = (e) => listeners.forEach((f) => f(e));
+// the listener registry lives in the kit (web/kit/events.js): onEvent is
+// imported, emitEvent arrives here as notify so kit modules share the bus
 // one socket per browser, shared across tabs: every EventSource holds a
 // connection forever, and ~6 of them fill the per-origin pool — a new tab's
 // API fetches then queue forever ("loading…" that never ends). The lock
@@ -229,7 +207,7 @@ if (eventBus && navigator.locks) {
   openSocket();
 }
 // TE-0567: the shared item store rides the same event stream
-initItemStore({ api, onEvent, workspace: () => activeWorkspace });
+initItemStore({ api, onEvent, workspace: getWorkspace });
 
 // TE-0394 / K6: the lifecycle's statuses, labels and badge classes come
 // from GET /api/pack — pack.statuses(), pack.statusLabel(), pack.statusBadge().
@@ -250,7 +228,6 @@ const untilText = (ts) => {
   return `in ${ago(new Date(Date.now() - s * 1000).toISOString())}`;
 };
 
-export const nav = (route) => (location.hash = "#/" + route);
 const route = () => location.hash.replace(/^#\/?/, "").split("?")[0] || "inbox";
 
 // ---- shared bits ------------------------------------------------------------
@@ -272,65 +249,9 @@ const isStuck = (i, ctx = {}) =>
         pack.flagOf(i.status) === "pauses" ||
         (i.claim && staleClaimMs(i.claim, ctx.staleMs ?? STALE_MS))),
   );
-// domain colours, fetched once and refreshed on change (chips everywhere use them)
-let domainColors = {};
-const domainListeners = new Set();
-const refreshDomains = () =>
-  api("/api/domains")
-    .then((rows) => {
-      domainColors = Object.fromEntries(rows.map((r) => [r.name, r.color]));
-      domainListeners.forEach((f) => f(rows));
-    })
-    .catch(() => {});
-refreshDomains();
-const fallbackColor = (name) => {
-  let h = 0;
-  for (const c of name) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-  return `hsl(${h % 360} 55% 45%)`;
-};
-// <input type=color> needs #rrggbb — canvas resolves hsl()/named colours for us
-const colorCtx = document.createElement("canvas").getContext("2d");
-const toHexColor = (css) => {
-  colorCtx.fillStyle = "#888888";
-  colorCtx.fillStyle = css;
-  return colorCtx.fillStyle;
-};
-function useDomains() {
-  const [rows, setRows] = useState(null);
-  useEffect(() => {
-    domainListeners.add(setRows);
-    refreshDomains();
-    return () => domainListeners.delete(setRows);
-  }, []);
-  return rows;
-}
-// TE-0367 — the pack glossary: one STE sentence per tool word the UI shows.
-// A shared module store like domainColors — the glossary page lists it and
-// the chips read their tooltip off it; refetched on each socket resync.
-let glossaryEntries = [];
-const glossaryListeners = new Set();
-const refreshGlossary = () =>
-  api("/api/glossary")
-    .then((r) => {
-      glossaryEntries = Object.entries(r.packs ?? {}).flatMap(([pack, list]) =>
-        (list ?? []).map((e) => ({ ...e, pack })),
-      );
-      glossaryListeners.forEach((f) => f(glossaryEntries));
-    })
-    .catch(() => {});
-refreshGlossary();
-onEvent((m) => {
-  if (m.kind === "socket_sync") refreshGlossary();
-});
-const glossText = (word) => glossaryEntries.find((e) => e.word === word)?.text;
-function useGlossary() {
-  const [rows, setRows] = useState(glossaryEntries);
-  useEffect(() => {
-    glossaryListeners.add(setRows);
-    return () => glossaryListeners.delete(setRows);
-  }, []);
-  return rows;
-}
+// domain colours and the pack glossary live in the kit (web/kit/domains.js,
+// web/kit/glossary.js) — app.js reads domainColors/fallbackColor/glossText
+// and the refresh hooks through the kit import above
 
 // TE-0394 / K6 — GET /api/pack: the workspace's display vocabulary —
 // labels, colour tokens, icons, phases and the action bar's group order.
@@ -362,9 +283,7 @@ const refreshPackIds = () => {
 };
 pack.onPack(refreshPackIds);
 refreshPackIds();
-const problemTypeId = () => pack.types().find((t) => pack.typeFlag(t, "problem"));
-// the pack's problem rule: a problem type, or a domain named after one
-const isProblemMeta = (type, domains) => pack.typeFlag(type, "problem") || (domains ?? []).includes(problemTypeId());
+// problemTypeId/isProblemMeta live in the kit (web/kit/kind.js) — imported above
 const opsStatuses = () => (pack.packOf("ops")?.statuses ?? []).map((s) => s.id);
 // live ops jobs = every ops status on the in_progress phase
 const opsLive = () => opsStatuses().filter((s) => pack.phaseOf(s) === PH.in_progress);
@@ -500,43 +419,9 @@ const GraphIcon = () => html`
     <path d="M4.9 4.6 11.3 7.5M4.9 11.4l6.4-2.9" stroke="currentColor" stroke-width="1.1" fill="none"/>
     <circle cx="3.5" cy="3.5" r="2.2"/><circle cx="13" cy="8" r="2.2"/><circle cx="3.5" cy="12.5" r="2.2"/>
   </svg>`;
-export const TrashIcon = () => html`
-  <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
-    <path d="M5.5 5.5A.5.5 0 0 1 6 6v6a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5m2.5 0a.5.5 0 0 1 .5.5v6a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5m3 .5a.5.5 0 0 0-1 0v6a.5.5 0 0 0 1 0z"/>
-    <path d="M14.5 3a1 1 0 0 1-1 1H13v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V4h-.5a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1H6a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1h3.5a1 1 0 0 1 1 1zM4.118 4 4 4.059V13a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V4.059L11.882 4zM2.5 3h11V2h-11z"/>
-  </svg>`;
-const StarIcon = ({ filled }) => html`
-  <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
-    ${filled
-      ? html`<path d="M3.612 15.443c-.386.198-.824-.149-.746-.592l.83-4.73L.173 6.765c-.329-.314-.158-.888.283-.95l4.898-.696L7.538.792c.197-.39.73-.39.927 0l2.184 4.327 4.898.696c.441.062.612.636.282.95l-3.522 3.356.83 4.73c.078.443-.36.79-.746.592L8 13.187l-4.389 2.256z"/>`
-      : html`<path d="M2.866 14.85c-.078.444.36.791.746.593l4.39-2.256 4.389 2.256c.386.198.824-.149.746-.592l-.83-4.73 3.522-3.356c.33-.314.16-.888-.282-.95l-4.898-.696L8.465.792a.513.513 0 0 0-.927 0L5.354 5.12l-4.898.696c-.441.062-.612.636-.283.95l3.523 3.356-.83 4.73zm4.905-2.767-3.686 1.894.694-3.957a.56.56 0 0 0-.163-.505L1.71 6.745l4.052-.576a.53.53 0 0 0 .393-.288L8 2.223l1.847 3.658a.53.53 0 0 0 .393.288l4.052.575-2.906 2.77a.56.56 0 0 0-.163.506l.694 3.957-3.686-1.894a.5.5 0 0 0-.461 0z"/>`}
-  </svg>`;
-// the ★ flips through the bootstrap colours; undefined means unstarred
-const STAR_CYCLE = ["yellow", "red", "green", "blue"];
-const STAR_TEXT = { yellow: "text-warning", red: "text-danger", green: "text-success", blue: "text-primary" };
-const nextStarColor = (c) => STAR_CYCLE[STAR_CYCLE.indexOf(c) + 1]; // unset → yellow; blue → undefined (unstar)
-// a ★ flips none → yellow → red → green → blue → none — every list.
-// Optimistic: the shared store shows the new colour before the write
-// answers; a failure rolls the row back and toasts (TE-0567)
-const toggleStar = async (i) => {
-  const next = nextStarColor(i.star_color);
-  const undo = itemStore.update(i.id, { star_color: next ?? null });
-  try {
-    itemStore.applyWrite(await post(`/api/items/${i.id}/${next ? "star" : "unstar"}`, next ? { color: next } : {}));
-  } catch (e) {
-    undo();
-    toast(tt`${i.id}: ${e.message}`);
-  }
-};
-// always rendered — the empty star holds the slot so rows stay aligned
-export const StarBtn = ({ i }) => html`
-  <button class="icon-btn ${i.star_color ? `on ${STAR_TEXT[i.star_color]}` : ""}"
-    title=${i.star_color ? `starred ${i.star_color} — click to flip, ends on unstar` : "star — bookmark this task"}
-    onClick=${(e) => {
-      e.stopPropagation(); // don't open the item
-      toggleStar(i);
-    }}><${StarIcon} filled=${Boolean(i.star_color)} /></button>`;
-
+// TrashIcon, StarIcon/STAR_TEXT/StarBtn and the star cycle live in the kit
+// (web/kit/icons.js, web/kit/star.js) — the rows below read them through
+// the kit import above
 // ---- dispatch filter toggle (board cards) -----------------------------------
 // a funnel next to the star on ready/in_review cards: click adds the item id
 // to the dispatch filter (the selector the dispatcher matches against), click
@@ -605,12 +490,6 @@ const XCircleIcon = () => glyph([
   "M4.646 4.646a.5.5 0 0 1 .708 0L8 7.293l2.646-2.647a.5.5 0 0 1 .708.708L8.707 8l2.647 2.646a.5.5 0 0 1-.708.708L8 8.707l-2.646 2.647a.5.5 0 0 1-.708-.708L7.293 8 4.646 5.354a.5.5 0 0 1 0-.708",
 ]);
 const XIcon = () => glyph(["M2.146 2.854a.5.5 0 1 1 .708-.708L8 7.293l5.146-5.147a.5.5 0 0 1 .708.708L8.707 8l5.147 5.146a.5.5 0 0 1-.708.708L8 8.707l-5.146 5.147a.5.5 0 0 1-.708-.708L7.293 8z"]);
-const FolderIcon = () => glyph([
-  "M.54 3.87 1 5.83v7.313A1.15 1.15 0 0 0 2.15 14.3h11.7A1.15 1.15 0 0 0 15 13.14V5.83a1.15 1.15 0 0 0-1.15-1.15H8.41L7.1 3.37a1.15 1.15 0 0 0-.82-.34H2.15A1.15 1.15 0 0 0 .54 3.87zm1.61.16h4.13l1.31 1.31c.17.17.4.26.63.26h5.63v7.55H2.15z",
-]);
-const FolderOpenIcon = () => glyph([
-  "M8.41 4.68H2.15v8.46h11.7V5.83H8.22l-.18-.14zM7.1 3.37a1.15 1.15 0 0 0-.82-.34H2.15A1.15 1.15 0 0 0 1 4.18v8.96A1.15 1.15 0 0 0 2.15 14.3h11.7A1.15 1.15 0 0 0 15 13.14V5.83a1.15 1.15 0 0 0-1.15-1.15H8.41z",
-]);
 const PartOfIcon = () => glyph([
   "M6 3.5A1.5 1.5 0 0 1 7.5 2h1A1.5 1.5 0 0 1 10 3.5v1A1.5 1.5 0 0 1 8.5 6h-1A1.5 1.5 0 0 1 6 4.5zM1.5 10A1.5 1.5 0 0 1 3 8.5h1A1.5 1.5 0 0 1 5.5 10v1A1.5 1.5 0 0 1 4 12.5H3A1.5 1.5 0 0 1 1.5 11zm9 0A1.5 1.5 0 0 1 12 8.5h1a1.5 1.5 0 0 1 1.5 1.5v1A1.5 1.5 0 0 1 13 12.5h-1a1.5 1.5 0 0 1-1.5-1.5zM8 6v2.5H4.5v-1h2.75V6zm.75 2.5v-1H11V9h-2.25z",
 ]);
@@ -633,82 +512,14 @@ const RobotIcon = () => glyph([
   "M6 12.5a.5.5 0 0 1 .5-.5h3a.5.5 0 0 1 0 1h-3a.5.5 0 0 1-.5-.5M3 8.062C3 6.76 4.235 5.765 5.53 5.886a26.6 26.6 0 0 0 4.94 0C11.765 5.765 13 6.76 13 8.062v1.157a.93.93 0 0 1-.765.935c-.845.147-2.34.346-4.235.346s-3.39-.2-4.235-.346A.93.93 0 0 1 3 9.219zm4.542-.827a.25.25 0 0 0-.217.068l-.92.9a25 25 0 0 1-1.871-.183.25.25 0 0 0-.068.495c.55.076 1.232.149 2.02.193a.25.25 0 0 0 .189-.071l.754-.736.847 1.71a.25.25 0 0 0 .404.062l.932-.97a25 25 0 0 0 1.922-.188.25.25 0 0 0-.068-.495c-.538.074-1.207.145-1.98.189a.25.25 0 0 0-.166.076l-.754.785-.842-1.7a.25.25 0 0 0-.182-.135",
   "M8.5 1.866a1 1 0 1 0-1 0V3h-2A4.5 4.5 0 0 0 1 7.5V8a1 1 0 0 0-1 1v2a1 1 0 0 0 1 1v1a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-1a1 1 0 0 0 1-1V9a1 1 0 0 0-1-1v-.5A4.5 4.5 0 0 0 10.5 3h-2zM14 7.5V13a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V7.5A3.5 3.5 0 0 1 5.5 4h5A3.5 3.5 0 0 1 14 7.5",
 ]);
-const BULB_PATHS = [
-  "M2 6a6 6 0 1 1 10.174 4.31c-.203.196-.359.4-.453.619l-.762 1.769A.5.5 0 0 1 10.5 13h-5a.5.5 0 0 1-.46-.302l-.761-1.77a1.9 1.9 0 0 0-.453-.618A5.98 5.98 0 0 1 2 6m3 8.5a.5.5 0 0 1 .5-.5h5a.5.5 0 0 1 0 1l-.224.447a1 1 0 0 1-.894.553H6.618a1 1 0 0 1-.894-.553L5.5 15a.5.5 0 0 1-.5-.5",
-];
-const BulbIcon = () => glyph(BULB_PATHS);
+// BULB_PATHS/BulbIcon moved to the kit (web/kit/kind.js) — BulbIcon is
+// imported back for the idea-capture button below
 const FlagIcon = () => glyph([
   "M14.778.085A.5.5 0 0 1 15 .5V8a.5.5 0 0 1-.314.464L14.5 8l.186.464-.003.001-.006.003-.023.009a12 12 0 0 1-.397.15c-.264.095-.631.223-1.047.35-.816.252-1.879.523-2.71.523-.847 0-1.548-.28-2.158-.525l-.028-.01C7.68 8.71 7.14 8.5 6.5 8.5c-.7 0-1.638.23-2.437.477A20 20 0 0 0 3 9.342V15.5a.5.5 0 0 1-1 0V.5a.5.5 0 0 1 1 0v.282c.226-.079.496-.17.79-.26C4.606.272 5.67 0 6.5 0c.84 0 1.524.277 2.121.519l.043.018C9.286.788 9.828 1 10.5 1c.7 0 1.638-.23 2.437-.477a20 20 0 0 0 1.349-.476l.019-.007.004-.002h.001",
 ]);
 // ---- item-kind icons: one icon in front of every item id ---------------------
-// the kind an item is shown as: plan (epic), discussion, idea, feature,
-// bug (a task tagged #bug) or task. Works on both shapes — item pages carry
-// meta.type/meta.domains, index rows carry type/domains.
-const itemKind = (i) => {
-  const meta = i?.meta ?? i ?? {};
-  const t = meta.type;
-  // a problem-type item or a task tagged #bug — the same rule the graph
-  // renderer uses (src/core/mermaid/mermaid.ts itemKind)
-  if (isProblemMeta(t, meta.domains)) return pack.typeKind(problemTypeId());
-  return pack.typeKind(t) ?? pack.typeKind(T.task);
-};
-const BUG_PATHS = [
-  "M4.355.522a.5.5 0 0 1 .623.333l.291.956A4.992 4.992 0 0 1 8 1c1.007 0 1.946.298 2.731.811l.29-.956a.5.5 0 0 1 .957.29l-.41 1.352A4.985 4.985 0 0 1 13 6h.5a.5.5 0 0 0 .5-.5V5a.5.5 0 0 1 1 0v.5A1.5 1.5 0 0 1 13.5 7H13v1h1.5a.5.5 0 0 1 0 1H13v1h.5a1.5 1.5 0 0 1 1.5 1.5v.5a.5.5 0 1 1-1 0v-.5a.5.5 0 0 0-.5-.5H13a5 5 0 0 1-10 0h-.5a.5.5 0 0 0-.5.5v.5a.5.5 0 1 1-1 0v-.5A1.5 1.5 0 0 1 2.5 10H3V9H1.5a.5.5 0 0 1 0-1H3V7h-.5A1.5 1.5 0 0 1 1 5.5V5a.5.5 0 0 1 1 0v.5a.5.5 0 0 0 .5.5H3c0-1.364.547-2.601 1.432-3.503l-.41-1.352a.5.5 0 0 1 .333-.623zM4 7v4a4 4 0 0 0 3.5 3.97V7H4zm4.5 0v7.97A4 4 0 0 0 12 11V7H8.5zM12 6a3.988 3.988 0 0 0-1.334-2.982A3.983 3.983 0 0 0 8 2a3.983 3.983 0 0 0-2.667 1.018A3.988 3.988 0 0 0 4 6h8z",
-];
-const BugIcon = () => glyph(BUG_PATHS);
-const DOC_PATHS = [
-  "M5.5 7a.5.5 0 0 0 0 1h5a.5.5 0 0 0 0-1h-5zM5 9.5a.5.5 0 0 1 .5-.5h5a.5.5 0 0 1 0 1h-5a.5.5 0 0 1-.5-.5zm0 2a.5.5 0 0 1 .5-.5h2a.5.5 0 0 1 0 1h-2a.5.5 0 0 1-.5-.5z",
-  "M14 14V4.5L9.5 0H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2zM9.5 3A1.5 1.5 0 0 0 11 4.5h2V14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1h5.5v2z",
-];
-const DocIcon = () => glyph(DOC_PATHS);
-// the plan glyph is a hierarchy tree (bootstrap diagram-3): one box on top,
-// three below. The graph shows the same shape — the graph view swaps
-// mermaid's 📋 text marker for this icon after render (KIND_MARK_SVG).
-const PLAN_PATHS = [
-  "M6 3.5A1.5 1.5 0 0 1 7.5 2h1A1.5 1.5 0 0 1 10 3.5v1A1.5 1.5 0 0 1 8.5 6v1H14a.5.5 0 0 1 .5.5v1a.5.5 0 0 1-1 0V8h-5v.5a.5.5 0 0 1-1 0V8h-5v.5a.5.5 0 0 1-1 0v-1A.5.5 0 0 1 2 7h5.5V6A1.5 1.5 0 0 1 6 4.5v-1zM8.5 5a.5.5 0 0 0 .5-.5v-1a.5.5 0 0 0-.5-.5h-1a.5.5 0 0 0-.5.5v1a.5.5 0 0 0 .5.5h1zM0 11.5A1.5 1.5 0 0 1 1.5 10h1A1.5 1.5 0 0 1 4 11.5v1A1.5 1.5 0 0 1 2.5 14h-1A1.5 1.5 0 0 1 0 12.5v-1zm1.5-.5a.5.5 0 0 0-.5.5v1a.5.5 0 0 0 .5.5h1a.5.5 0 0 0 .5-.5v-1a.5.5 0 0 0-.5-.5h-1zm4.5.5A1.5 1.5 0 0 1 7.5 10h1a1.5 1.5 0 0 1 1.5 1.5v1A1.5 1.5 0 0 1 8.5 14h-1A1.5 1.5 0 0 1 6 12.5v-1zm1.5-.5a.5.5 0 0 0-.5.5v1a.5.5 0 0 0 .5.5h1a.5.5 0 0 0 .5-.5v-1a.5.5 0 0 0-.5-.5h-1zm4.5.5a1.5 1.5 0 0 1 1.5-1.5h1a1.5 1.5 0 0 1 1.5 1.5v1a1.5 1.5 0 0 1-1.5 1.5h-1a1.5 1.5 0 0 1-1.5-1.5v-1zm1.5-.5a.5.5 0 0 0-.5.5v1a.5.5 0 0 0 .5.5h1a.5.5 0 0 0 .5-.5v-1a.5.5 0 0 0-.5-.5h-1z",
-];
-const PlanIcon = () => glyph(PLAN_PATHS);
-
-const CHAT_PATHS = [
-  "M14 1a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H4.414A2 2 0 0 0 3 11.586l-2 2V2a1 1 0 0 1 1-1h12zM2 0a2 2 0 0 0-2 2v12.793a.5.5 0 0 0 .854.353l2.853-2.853A1 1 0 0 1 4.414 12H14a2 2 0 0 0 2-2V2a2 2 0 0 0-2-2H2z",
-  "M3 3.5a.5.5 0 0 1 .5-.5h9a.5.5 0 0 1 0 1h-9a.5.5 0 0 1-.5-.5zM3 6a.5.5 0 0 1 .5-.5h9a.5.5 0 0 1 0 1h-9A.5.5 0 0 1 3 6zm0 2.5a.5.5 0 0 1 .5-.5h5a.5.5 0 0 1 0 1h-5a.5.5 0 0 1-.5-.5z",
-];
-const ChatIcon = () => glyph(CHAT_PATHS);
-const STARS_PATHS = [
-  "M7.657 6.247c.11-.33.576-.33.686 0l.645 1.937a2.89 2.89 0 0 0 1.829 1.828l1.936.645c.33.11.33.576 0 .686l-1.937.645a2.89 2.89 0 0 0-1.828 1.829l-.645 1.936a.361.361 0 0 1-.686 0l-.645-1.937a2.89 2.89 0 0 0-1.828-1.828l-1.937-.645a.361.361 0 0 1 0-.686l1.937-.645a2.89 2.89 0 0 0 1.828-1.828l.645-1.937zM3.794 1.148a.217.217 0 0 1 .412 0l.387 1.162c.173.518.579.924 1.097 1.097l1.162.387a.217.217 0 0 1 0 .412l-1.162.387A1.734 1.734 0 0 0 4.593 5.69l-.387 1.162a.217.217 0 0 1-.412 0L3.407 5.69A1.734 1.734 0 0 0 2.31 4.593l-1.162-.387a.217.217 0 0 1 0-.412l1.162-.387A1.734 1.734 0 0 0 3.407 2.31l.387-1.162zM10.863.099a.145.145 0 0 1 .274 0l.258.774c.115.346.386.617.732.732l.774.258a.145.145 0 0 1 0 .274l-.774.258a1.156 1.156 0 0 0-.732.732l-.258.774a.145.145 0 0 1-.274 0l-.258-.774a1.156 1.156 0 0 0-.732-.732L9.1 2.137a.145.145 0 0 1 0-.274l.774-.258c.346-.115.617-.386.732-.732L10.863.1z",
-];
-const StarsIcon = () => glyph(STARS_PATHS);
-// inline-svg markup of a glyph, for embedding inside mermaid's HTML node
-// labels — sized in em so it follows the label's font size. The inline
-// fill+stroke win over mermaid's `.node path { fill: dark; stroke: grey }`
-// rule — currentColor then resolves to the label's own text colour
-const svgMark = (paths) =>
-  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" style="width:1em;height:1em;vertical-align:-0.125em">' +
-  paths.map((d) => '<path style="fill:currentColor;stroke:none" d="' + d + '"/>').join("") +
-  "</svg>";
-// the graph's text markers (mermaid.ts KIND_MARK) → the same glyph the item
-// rows show, so the graph and the item pages draw one icon set
-const KIND_MARK_SVG = {
-  "📄": svgMark(DOC_PATHS),
-  "📋": svgMark(PLAN_PATHS),
-  "💡": svgMark(BULB_PATHS),
-  "💬": svgMark(CHAT_PATHS),
-  "✨": svgMark(STARS_PATHS),
-  "🐞": svgMark(BUG_PATHS),
-};
-const KIND_ICON = { bug: BugIcon, task: DocIcon, plan: PlanIcon, idea: BulbIcon, discuss: ChatIcon, feature: StarsIcon };
-export const ItemKindIcon = ({ i }) => {
-  const k = itemKind(i);
-  const Ico = KIND_ICON[k] ?? DocIcon;
-  // the pack's display data: label + note + glossary text, the kind's own
-  // colour token for the icon tint
-  const tip = [
-    isProblemMeta(i?.type, i?.domains) ? `${pack.typeLabel(i?.type)} tagged #${problemTypeId()}` : pack.typeLabel(i?.type),
-    pack.typeOf(i?.type)?.note,
-    glossText(i?.type),
-  ].filter(Boolean).join("\n");
-  return html`<span class="kind-ico flex-shrink-0 ${pack.typeTint(pack.typeForKind(k))}" title=${tip}><${Ico} /></span>`;
-};
+// itemKind, the glyph paths, ItemKindIcon and KIND_MARK_SVG live in the kit
+// (web/kit/kind.js) — app.js imports ItemKindIcon/KIND_MARK_SVG/BulbIcon
 // suggestion dropdown under a search box — @agents, #domains, is:flags.
 // mousedown+preventDefault keeps the input focused while a pick is applied
 const SearchSug = ({ sug, sel, onPick }) => html`
@@ -905,222 +716,9 @@ export function useInbox() {
 }
 
 
-const FOLDER_ITEM_MIME = "application/x-te-item";
-
-const folderNodesOf = (set) => {
-  const { folders: nodes } = set ?? {};
-  return nodes ?? [];
-};
-const folderTypeName = (entry) => entry.split(":").pop();
-const folderTypeAccepted = (set, type) =>
-  (set?.accepts ?? []).some((entry) => folderTypeName(entry) === type);
-const folderSetTitle = (set) => {
-  const labels = [...new Set((set?.accepts ?? []).map((entry) => pack.typeLabel(folderTypeName(entry))).filter(Boolean))];
-  return `${labels.length ? labels.join(" / ") : (set?.set ?? "").replaceAll("_", " ")} ${tk("folders")}`;
-};
-const folderNodeMap = (set) => new Map(folderNodesOf(set).map((node) => [node.id, node]));
-const folderChildrenMap = (set) => {
-  const out = new Map();
-  for (const node of folderNodesOf(set)) {
-    const key = node.parent ?? "";
-    if (!out.has(key)) out.set(key, []);
-    out.get(key).push(node);
-  }
-  return out;
-};
-const folderPathNodes = (set, id) => {
-  const byId = folderNodeMap(set);
-  const out = [];
-  for (let cur = id, seen = new Set(); cur && !seen.has(cur);) {
-    seen.add(cur);
-    const node = byId.get(cur);
-    if (!node) break;
-    out.unshift(node);
-    cur = node.parent;
-  }
-  return out;
-};
-const folderItemLocation = (set, id) => {
-  for (const node of folderNodesOf(set)) {
-    if ((node.items ?? []).some((item) => item.id === id)) return node.id;
-  }
-  if ((set?.root_items ?? []).some((item) => item.id === id)) return undefined;
-  return null;
-};
-const folderSetItemIds = (set) => [
-  ...folderNodesOf(set).flatMap((node) => (node.items ?? []).map((item) => item.id)),
-  ...(set?.root_items ?? []).map((item) => item.id),
-];
-const folderDescendantCount = (set, id) => {
-  const children = folderChildrenMap(set);
-  const walk = (node) => (node.items?.length ?? 0) + (children.get(node.id) ?? []).reduce((n, child) => n + walk(child), 0);
-  const node = folderNodeMap(set).get(id);
-  return node ? walk(node) : 0;
-};
-const folderTreeRows = (set) => {
-  const children = folderChildrenMap(set);
-  const rows = [];
-  const walk = (parent, depth, path) => {
-    for (const node of children.get(parent ?? "") ?? []) {
-      const rowPath = [...path, node.name];
-      rows.push({ node, depth, path: rowPath });
-      walk(node.id, depth + 1, rowPath);
-    }
-  };
-  walk(undefined, 0, []);
-  return rows;
-};
-const folderSetByKey = (data, key) => (data?.sets ?? []).find((set) => set.key === key);
-const folderUiSets = (data) => (data?.sets ?? []).filter((set) => (set.show ?? []).includes("ui"));
-const folderSetForType = (data, type) => folderUiSets(data).find((set) => folderTypeAccepted(set, type));
-const folderTypeHasUiSet = (data, type) => Boolean(folderSetForType(data, type));
-const folderRouteForSet = (set) => {
-  const types = (set?.accepts ?? []).map(folderTypeName);
-  if (types.some((type) => pack.kindIs(type, T.discussion))) return "discussions";
-  if (types.some((type) => pack.kindIs(type, T.idea))) return "ideas";
-  if (types.some((type) => pack.kindIs(type, T.epic))) return "plans";
-  return "board";
-};
-const folderWithin = (set, location, root) => {
-  const byId = folderNodeMap(set);
-  for (let cur = location, seen = new Set(); cur && !seen.has(cur);) {
-    if (cur === root) return true;
-    seen.add(cur);
-    cur = byId.get(cur)?.parent;
-  }
-  return false;
-};
-export const itemInFolderFilter = (data, filter, id) => {
-  if (!filter) return true;
-  const set = folderSetByKey(data, filter.set);
-  if (!set) return false;
-  const location = folderItemLocation(set, id);
-  return filter.folder === "root" ? location === undefined : location !== undefined && location !== null && folderWithin(set, location, filter.folder);
-};
-
-let folderData = null;
-let folderDataError = null;
-let folderFetch = null;
-let folderFetchAt = 0;
-let folderFetchSeq = 0;
-const folderDataListeners = new Set();
-const refreshFolders = (force = false) => {
-  if (!force && folderFetch) return folderFetch;
-  if (!force && folderData && Date.now() - folderFetchAt < 5_000) return Promise.resolve(folderData);
-  folderFetchAt = Date.now();
-  const seq = ++folderFetchSeq;
-  const request = api("/api/folders").then(
-    (data) => {
-      if (seq === folderFetchSeq) {
-        folderData = data;
-        folderDataError = null;
-        folderDataListeners.forEach((f) => f());
-      }
-      return data;
-    },
-    (err) => {
-      if (seq === folderFetchSeq) {
-        folderDataError = err;
-        folderDataListeners.forEach((f) => f());
-      }
-      throw err;
-    },
-  ).finally(() => {
-    if (folderFetch === request) folderFetch = null;
-  });
-  folderFetch = request;
-  return request;
-};
-void refreshFolders(true).catch(() => {});
-export function useFolders() {
-  const [data, setData] = useState(folderData);
-  const [err, setErr] = useState(folderDataError);
-  useEffect(() => {
-    const update = () => {
-      setData(folderData);
-      setErr(folderDataError);
-    };
-    folderDataListeners.add(update);
-    refreshFolders().catch(() => {});
-    const off = onEvent(() => refreshFolders().catch(() => {}));
-    return () => {
-      folderDataListeners.delete(update);
-      off();
-    };
-  }, []);
-  return { data, err, reload: () => refreshFolders(true) };
-}
-
-let folderSelection = new Map();
-const folderSelectionListeners = new Set();
-const emitFolderSelection = () => folderSelectionListeners.forEach((f) => f());
-const toggleFolderSelection = (item) => {
-  const next = new Map(folderSelection);
-  if (next.has(item.id)) next.delete(item.id);
-  else next.set(item.id, { id: item.id, title: item.title ?? item.id, type: item.type });
-  folderSelection = next;
-  emitFolderSelection();
-};
-const clearFolderSelection = () => {
-  if (!folderSelection.size) return;
-  folderSelection = new Map();
-  emitFolderSelection();
-};
-export function useFolderSelection() {
-  const [, setVersion] = useState(0);
-  useEffect(() => {
-    const update = () => setVersion((v) => v + 1);
-    folderSelectionListeners.add(update);
-    return () => folderSelectionListeners.delete(update);
-  }, []);
-  return {
-    selected: [...folderSelection.values()],
-    has: (id) => folderSelection.has(id),
-    toggle: toggleFolderSelection,
-    clear: clearFolderSelection,
-  };
-}
-
-let folderFilterState = null;
-const folderFilterListeners = new Set();
-const setFolderFilter = (next) => {
-  folderFilterState = next;
-  folderFilterListeners.forEach((f) => f());
-};
-const clearFolderFilter = () => setFolderFilter(null);
-export function useFolderFilter() {
-  const [filter, setFilter] = useState(folderFilterState);
-  useEffect(() => {
-    const update = () => setFilter(folderFilterState);
-    folderFilterListeners.add(update);
-    return () => folderFilterListeners.delete(update);
-  }, []);
-  return filter;
-}
-export { clearFolderFilter };
-
-export const FolderItemCheck = ({ i }) => {
-  const { data } = useFolders();
-  const selection = useFolderSelection();
-  if (!folderTypeHasUiSet(data, i.type)) return null;
-  return html`<input type="checkbox" class="folder-item-check" aria-label=${`${tk("selectForMove")} ${i.id}`}
-    title=${`${tk("selectForMove")} — ${i.id}`} checked=${selection.has(i.id)}
-    onClick=${(e) => e.stopPropagation()} onChange=${() => selection.toggle(i)} />`;
-};
-
-// one shared dragstart keeps the props referentially stable — the memoized
-// board card (TE-0568) can only skip unchanged rows when every prop is
-const folderItemDragStart = (e) => {
-  const payload = e.currentTarget.dataset.dragItem;
-  if (!payload) return;
-  e.dataTransfer.setData(FOLDER_ITEM_MIME, payload);
-  e.dataTransfer.effectAllowed = "move";
-};
-export const folderDragProps = (i) => ({
-  draggable: true,
-  onDragStart: folderItemDragStart,
-  "data-drag-item": JSON.stringify({ id: i.id, title: i.title ?? i.id, type: i.type }),
-});
+// the folder helpers, the /api/folders store, the filter/selection
+// singletons, FolderItemCheck and folderDragProps live in the kit
+// (web/kit/folders.js) — app.js imports them
 
 const FolderMoveDialog = ({ set, selected, onClose, onMove }) => {
   const [query, setQuery] = useState("");
@@ -1513,19 +1111,7 @@ const TellBox = ({ id, messages, onTell, compact }) => {
   `;
 };
 
-// quiet domain tag: grey chip, the domain colour shrunk to a 6px dot;
-// pass onClick to make it a filter control (board cards + filter row)
-export const DomainTags = ({ ds, onClick, active }) => {
-  const shown = (ds ?? []).slice(0, 2);
-  return html`<span class="d-inline-flex gap-1 align-items-center">
-    ${shown.map((d) => html`<span key=${d}
-      class="triage-tag ${onClick ? "clickable" : ""} ${active === d ? "on" : ""}"
-      title=${onClick ? `show only #${d} (click again to clear)` : `#${d}`}
-      style=${`--c:${domainColors[d] ?? fallbackColor(d)}`}
-      onClick=${onClick ? (e) => { e.stopPropagation(); onClick(d); } : undefined}><i></i>${d}</span>`)}
-    ${(ds ?? []).length > shown.length && html`<span class="triage-tag">+${ds.length - shown.length}</span>`}
-  </span>`;
-};
+// DomainTags lives in the kit (web/kit/domains.js) — imported above
 
 // status as a coloured dot + text — the only place colour carries meaning
 const InboxStatus = ({ s, c, label }) => html`
@@ -4168,48 +3754,8 @@ const searchSugKeyDown = (e, sug, sel, applySug, setSugSel, onEnter) => {
   }
   if (e.key === "Enter") onEnter?.();
 };
-// board card order: created = creation date, updated = last touched (updated, else created), name = title — id breaks ties
-const byId = (a, b) => a.id.localeCompare(b.id, undefined, { numeric: true });
-const byCreated = (a, b) => (a.created ?? "").localeCompare(b.created ?? "") || byId(a, b);
-const byUpdated = (a, b) => (b.updated ?? b.created ?? "").localeCompare(a.updated ?? a.created ?? "") || byId(a, b);
-// plans carry plan_progress, ideas carry idea_progress — same done/total shape
-const progressOf = (i) => i.plan_progress ?? i.idea_progress;
-const pctDone = (i) => {
-  const t = progressOf(i)?.total ?? 0;
-  return t ? (progressOf(i)?.done ?? 0) / t : 0;
-};
-const SORTS = {
-  "created-asc": byCreated,
-  "created-desc": (a, b) => byCreated(b, a),
-  "updated-desc": byUpdated,
-  "updated-asc": (a, b) => byUpdated(b, a),
-  "name-asc": (a, b) => (a.title ?? "").localeCompare(b.title ?? "") || byId(a, b),
-  "name-desc": (a, b) => (b.title ?? "").localeCompare(a.title ?? "") || byId(a, b),
-  "completion-desc": (a, b) => pctDone(b) - pctDone(a) || byId(a, b),
-  "completion-asc": (a, b) => pctDone(a) - pctDone(b) || byId(a, b),
-  "size-desc": (a, b) => (progressOf(b)?.total ?? 0) - (progressOf(a)?.total ?? 0) || byId(a, b),
-  "size-asc": (a, b) => (progressOf(a)?.total ?? 0) - (progressOf(b)?.total ?? 0) || byId(a, b),
-};
-// fields that read most naturally biggest-first — the first click gives desc
-const DESC_FIRST = new Set(["updated", "completion", "size"]);
-// the order control — one button per field; clicking the active field flips
-// its direction. Shared by the board (cards inside each column), the inbox
-// (rows inside each group) and plans; an empty eff means "keep the server's
-// order". `fields` picks which buttons show (plans swap in completion/size).
-const SortSeg = ({ eff, onSort, title, fields = [["created", "created"], ["updated", "updated"], ["name", "AZ"]] }) => {
-  const btn = (field, rawLabel) => {
-    const label = rawLabel === "AZ" ? rawLabel : t(rawLabel);
-    const on = eff.startsWith(field);
-    const desc = eff.endsWith("desc");
-    const text =
-      field === "name" && on ? (desc ? "Z→A" : "A→Z")
-      : on ? `${label} ${desc ? "↓" : "↑"}`
-      : label;
-    const next = !on ? `${field}-${DESC_FIRST.has(field) ? "desc" : "asc"}` : desc ? `${field}-asc` : `${field}-desc`;
-    return html`<button class="btn btn-outline-secondary${on ? " active" : ""}" title=${title} onClick=${() => onSort(next)}>${text}</button>`;
-  };
-  return html`<span class="btn-group btn-group-sm" role="group">${fields.map(([f, l]) => btn(f, l))}</span>`;
-};
+// the sort table and the order control live in the kit (web/kit/sort.js) —
+// SORTS and SortSeg are imported above
 
 // ---- new idea — the human captures a thought as a source document ----------
 // same propose pipeline agents use; it lands as a draft (approve to triage)

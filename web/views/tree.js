@@ -6,16 +6,11 @@
 // item admits. Clicking a node opens its item page through the same
 // onOpen the other pages use.
 import { useMemo, useState } from "preact/hooks";
-import { html, ItemKindIcon, PageToolbar, useFolders, useFolderFilter, itemInFolderFilter, clearFolderFilter } from "../app.js";
+import { html, ItemKindIcon, PageToolbar, RowBadges, StatusBadge, StatusChips, TypeChip, ViewRowActions, useFolders, useFolderFilter, itemInFolderFilter, clearFolderFilter } from "../kit/index.js";
 import { t, tk } from "../i18n.js";
 import * as pack from "../pack.js";
 import { Windowed } from "./window.js";
 import {
-  RowBadges,
-  StatusBadge,
-  StatusChips,
-  TypeChip,
-  ViewRowActions,
   matchViewQuery,
   quietColumns,
   rowStatuses,

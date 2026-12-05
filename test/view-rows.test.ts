@@ -1,33 +1,17 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect } from "vitest";
 
 // TE-0556 — the generic view screens' row furniture, status chips,
-// finished toggle and is: grammar. web/views/common.js imports
-// ../app.js for its components, and app.js renders into the DOM at
-// import time — the mock keeps the real htm binding so the components
-// still produce inspectable vnodes, and stubs the api/nav surface.
-vi.mock("../web/app.js", async () => {
-  const { h } = await import("preact");
-  const htm = (await import("htm")).default;
-  return {
-    api: vi.fn(),
-    post: vi.fn(),
-    nav: vi.fn(),
-    html: htm.bind(h),
-    DomainTags: () => null,
-    StarBtn: () => null,
-    TrashIcon: () => null,
-  };
-});
-
+// finished toggle and is: grammar. Since TE-0575 the shared controls
+// (StatusChips, rowActionSet, …) live in web/kit/ — node-safe like
+// pack.js, so they load for real and still produce inspectable vnodes.
 import { setPackData } from "../web/pack.js";
+import { rowActionSet, StatusChips } from "../web/kit/index.js";
 import {
   isFinishedRow,
   matchViewQuery,
   quietColumns,
-  rowActionSet,
-  valueEntries,
   rowStatuses,
-  StatusChips,
+  valueEntries,
 } from "../web/views/common.js";
 
 // the smallest pack payload the helpers read: phases order the finished

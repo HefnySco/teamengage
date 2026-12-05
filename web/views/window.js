@@ -13,7 +13,7 @@
 // the list view passes a table-row pad. `children` is called once per
 // rendered row with (item, index, refCallback); the ref measures the row.
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { html } from "../app.js";
+import { html } from "../kit/index.js";
 
 const rowKey = (items, i) => {
   const it = items[i];

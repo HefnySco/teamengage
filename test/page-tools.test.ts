@@ -31,11 +31,16 @@ describe("matchQuery (TE-0449): the plain page-search matcher", () => {
     expect(matchQuery("the toolbar", "tools")).toBe(false);
   });
 
-  it("app.js imports the shared parts — no second copy stays", () => {
-    const app = readFileSync(join(here, "../web/app.js"), "utf8");
-    expect(app).toMatch(/import\s*\{[^}]*\bRefreshBtn\b[^}]*\bSearchBox\b[^}]*\bPageToolbar\b[^}]*\bmatchQuery\b[^}]*\}\s*from\s*"\.\/page-tools\.js"/);
-    for (const name of ["RefreshBtn", "SearchBox", "RefreshIcon", "PageToolbar"]) {
-      expect(app, `${name} must live in web/page-tools.js only`).not.toMatch(new RegExp(`const ${name}\\s*=`));
+  it("the kit re-exports the shared parts — no second copy stays", () => {
+    // TE-0575: screens take the toolbar parts through web/kit/index.js,
+    // which re-exports them from web/page-tools.js — the one definition
+    const kit = readFileSync(join(here, "../web/kit/index.js"), "utf8");
+    expect(kit).toMatch(/export\s*\{[^}]*\bRefreshBtn\b[^}]*\bSearchBox\b[^}]*\bPageToolbar\b[^}]*\bmatchQuery\b[^}]*\}\s*from\s*"\.\.\/page-tools\.js"/);
+    for (const file of ["../web/app.js", "../web/kit/index.js", "../web/views/common.js", "../web/views/tree.js", "../web/views/list.js", "../web/views/board.js"]) {
+      const src = readFileSync(join(here, file), "utf8");
+      for (const name of ["RefreshBtn", "SearchBox", "RefreshIcon", "PageToolbar"]) {
+        expect(src, `${name} must live in web/page-tools.js only`).not.toMatch(new RegExp(`const ${name}\\s*=`));
+      }
     }
   });
 });

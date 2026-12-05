@@ -6,14 +6,10 @@
 // row badges and the actions the item admits. Same column/card classes
 // the bespoke board uses — no new CSS.
 import { useMemo, useState } from "preact/hooks";
-import { html, PageToolbar, useFolders, useFolderFilter, itemInFolderFilter, clearFolderFilter } from "../app.js";
+import { html, PageToolbar, RowBadges, StatusBadge, TypeChip, ViewRowActions, useFolders, useFolderFilter, itemInFolderFilter, clearFolderFilter } from "../kit/index.js";
 import { tk } from "../i18n.js";
 import { Windowed } from "./window.js";
 import {
-  RowBadges,
-  StatusBadge,
-  TypeChip,
-  ViewRowActions,
   matchViewQuery,
   valueEntries,
   ValueCell,
