@@ -1,5 +1,6 @@
-import { join, relative } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { readdir, readFile } from "node:fs/promises";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import YAML from "yaml";
 import { writeFileAtomic } from "../store/atomic.js";
 import {
@@ -754,6 +755,140 @@ async function listRemotes(repo: string): Promise<Array<{ name: string; fetchUrl
   return [...out.values()];
 }
 
+// ---- plans-git status cache (TE-0570) --------------------------------------
+// /api/plans-git runs on every nav-badge poll; with no repo change the answer
+// cannot differ, so the status is cached on a filesystem signature — HEAD,
+// index, packed-refs and every loose ref (TE-0548's trick) plus the scope
+// tree's mtimes — and a repeat call spawns no git at all.
+
+interface PlansGitCacheEntry {
+  key: string;
+  repo: string;
+  /** absolute dir the tree signature covers (repo + scope) */
+  scopeDir: string;
+  status: PlansGitStatus;
+}
+
+const plansGitCache = new Map<string, PlansGitCacheEntry>();
+
+function statMtime(path: string): string {
+  try {
+    return String(statSync(path).mtimeMs);
+  } catch {
+    return "-";
+  }
+}
+
+/**
+ * `path:mtime:size` for every file under `dir`, minus the dirs the status
+ * porcelain never reports (.git, the claim worktrees under the root,
+ * plansDir/worktrees, .playwright-mcp) and the machine-state logs — the
+ * append-only event log and the ops job/lock records. Their per-write
+ * churn would bust the cache on every daemon event while the files stay
+ * listed as changed anyway and ride along into the next commit.
+ */
+function plansTreeSignature(dir: string, wsr: WorkspaceRuntime): string {
+  const root = resolve(wsr.ws.root);
+  const skipDirs = new Set(
+    [
+      join(wsr.ws.plansDir, "worktrees"),
+      join(wsr.ws.plansDir, "events"),
+      join(wsr.ws.plansDir, "ops/jobs"),
+      join(wsr.ws.plansDir, "ops/locks"),
+      join(wsr.ws.root, ".playwright-mcp"),
+    ].map((p) => resolve(p)),
+  );
+  const parts: string[] = [];
+  const walk = (d: string): void => {
+    let entries;
+    try {
+      entries = readdirSync(d, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      if (e.name === ".git") continue;
+      const p = join(d, e.name);
+      if (e.isDirectory()) {
+        if (skipDirs.has(resolve(p))) continue;
+        // .teNNNN-work claim worktrees agents make under the workspace root
+        if (resolve(d) === root && /^\.te.*-work$/.test(e.name)) continue;
+        walk(p);
+      } else if (e.isFile()) {
+        const rel = relative(dir, p);
+        try {
+          const st = statSync(p);
+          parts.push(`${rel}:${st.mtimeMs}:${st.size}`);
+        } catch {
+          parts.push(`${rel}:gone`);
+        }
+      }
+    }
+  };
+  walk(dir);
+  return parts.sort().join("|");
+}
+
+/** HEAD + index + packed-refs + loose refs as mtimes — the git half of the cache key. */
+function plansGitDirKey(repo: string): string {
+  const dotgit = join(repo, ".git");
+  let gitDir: string | undefined;
+  try {
+    if (statSync(dotgit).isDirectory()) gitDir = dotgit;
+    else {
+      const m = /^gitdir:\s*(.+)$/m.exec(readFileSync(dotgit, "utf8"));
+      if (m) gitDir = resolve(repo, m[1].trim());
+    }
+  } catch {
+    /* no .git — the status call itself reports not-a-repo */
+  }
+  if (!gitDir) return "nogit";
+  let commonDir = gitDir;
+  try {
+    const cd = readFileSync(join(gitDir, "commondir"), "utf8").trim();
+    if (cd) commonDir = resolve(gitDir, cd);
+  } catch {
+    /* a plain checkout has no commondir file */
+  }
+  const parts = [
+    statMtime(join(gitDir, "HEAD")),
+    statMtime(join(gitDir, "index")),
+    // remotes and the branch upstream live in config — `git remote add`
+    // moves no ref, so without it a cached status misses the new remote
+    statMtime(join(gitDir, "config")),
+    statMtime(join(commonDir, "config")),
+    statMtime(join(commonDir, "packed-refs")),
+  ];
+  const refsDir = join(commonDir, "refs");
+  const refs: string[] = [];
+  const walkRefs = (d: string): void => {
+    let entries;
+    try {
+      entries = readdirSync(d, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      const p = join(d, e.name);
+      if (e.isDirectory()) walkRefs(p);
+      else refs.push(`${relative(refsDir, p)}=${statMtime(p)}`);
+    }
+  };
+  walkRefs(refsDir);
+  refs.sort();
+  parts.push(refs.join(","));
+  return parts.join("|");
+}
+
+function plansStatusKey(repo: string, scopeDir: string, wsr: WorkspaceRuntime): string {
+  return `${plansGitDirKey(repo)}#${plansTreeSignature(scopeDir, wsr)}`;
+}
+
+/** Cached statuses are shared — hand every caller its own copy (markFetched mutates). */
+function clonePlansGitStatus(st: PlansGitStatus): PlansGitStatus {
+  return { ...st, remotes: st.remotes.map((r) => ({ ...r })), changes: st.changes.map((c) => ({ ...c })) };
+}
+
 /**
  * Status of the task folder: branch, every remote with ahead/behind, and
  * uncommitted changes. `fetch`: true = all remotes, a name = only that one.
@@ -762,11 +897,19 @@ export async function plansGitStatus(
   wsr: WorkspaceRuntime,
   opts: { fetch?: boolean | string } = {},
 ): Promise<PlansGitStatus> {
+  // a repeat call with no repo change answers from the mtime cache — no git
+  // process at all. `fetch` always runs: it is the call that may move the
+  // refs the cache keys on.
+  const cached = opts.fetch ? undefined : plansGitCache.get(wsr.ws.plansDir);
+  if (cached && plansStatusKey(cached.repo, cached.scopeDir, wsr) === cached.key) {
+    return clonePlansGitStatus(cached.status);
+  }
   const repo = await plansRepoTop(wsr);
   // overlay: the task folder (root) is inside the repo. Standard layout: the
   // plans dir is its own repo and the root sits outside it — scope to plans.
   const rel = relative(repo, wsr.ws.root);
   const scope = (rel.startsWith("..") ? relative(repo, wsr.ws.plansDir) : rel) || ".";
+  const scopeDir = resolve(repo, scope);
   const branch = (await git(repo, ["rev-parse", "--abbrev-ref", "HEAD"]).catch(() => "")).trim() || undefined;
   const upstream = await upstreamRef(repo);
   const defaultRemote = upstream ? upstream.slice(0, upstream.indexOf("/")) : undefined;
@@ -802,7 +945,17 @@ export async function plansGitStatus(
     .split("\n")
     .filter(Boolean)
     .map((l) => ({ status: l.slice(0, 2).trim(), path: l.slice(3) }));
-  return { repo, scope, branch, upstream, defaultRemote, remotes, ahead: up?.ahead ?? 0, behind: up?.behind ?? 0, changes, machine: wsr.store.machine };
+  const status: PlansGitStatus = { repo, scope, branch, upstream, defaultRemote, remotes, ahead: up?.ahead ?? 0, behind: up?.behind ?? 0, changes, machine: wsr.store.machine };
+  if (!opts.fetch) {
+    // key after the reads: `git status` can refresh .git/index mid-call
+    plansGitCache.set(wsr.ws.plansDir, {
+      key: plansStatusKey(repo, scopeDir, wsr),
+      repo,
+      scopeDir,
+      status: clonePlansGitStatus(status),
+    });
+  }
+  return status;
 }
 
 function pickRemote(st: PlansGitStatus, name?: string): PlansRemote {
@@ -947,7 +1100,14 @@ export async function pullPlans(
 
 /** Commit every change inside the task folder (nothing outside it); returns how many. */
 async function commitTaskFolder(wsr: WorkspaceRuntime, st: PlansGitStatus, message: string): Promise<number> {
-  if (!st.changes.length) return 0;
+  // pathspec: never sweep machine-local dirs (.teNNNN-work worktrees,
+  // worktrees/, .playwright-mcp/) or changes outside the task folder
+  const spec = [st.scope, ...localDirExcludes(wsr, st.repo)];
+  const dirtyCount = async () =>
+    (await git(st.repo, ["status", "--porcelain", "--untracked-files=all", "--", ...spec])).split("\n").filter(Boolean).length;
+  // TE-0570: st.changes may be a cache hit — recount live so a change the
+  // status signature skips (an event-log append) still commits
+  if (!(await dirtyCount())) return 0;
   // TE-0461/TE-0513: never sweep a corrupt item record into a commit — a
   // merge that left markers or duplicated frontmatter keys is repaired
   // first (the pulled copy wins); only what cannot be repaired refuses
@@ -957,12 +1117,9 @@ async function commitTaskFolder(wsr: WorkspaceRuntime, st: PlansGitStatus, messa
       `task folder holds corrupt item record(s) that could not be repaired — resolve them in a terminal (git conflict markers or duplicate frontmatter keys): ${corrupt.unrepairable.join(", ")}`,
     );
   }
-  // pathspec: never sweep machine-local dirs (.teNNNN-work worktrees,
-  // worktrees/, .playwright-mcp/) or changes outside the task folder
-  const spec = [st.scope, ...localDirExcludes(wsr, st.repo)];
   // a repair may have left the folder clean — recount before committing,
   // an empty `git commit` surfaces as a bare GIT error (TE-0513)
-  const dirty = (await git(st.repo, ["status", "--porcelain", "--untracked-files=all", "--", ...spec])).split("\n").filter(Boolean).length;
+  const dirty = await dirtyCount();
   if (!dirty) return 0;
   await git(st.repo, ["add", "-A", "--", ...spec]);
   const d = new Date();

@@ -6822,7 +6822,10 @@ function refreshOpsBadge(jobs) {
 const pollNavBadges = () => {
   api("/api/plans-git").then(refreshSyncBadge).catch(() => {});
   api("/api/inbox/counts").then(refreshInboxBadge).catch(() => {});
-  api("/api/ops/jobs").then(refreshOpsBadge).catch(() => {});
+  // LC5: the ops payload is ~120 KB — fetch it only while an ops page is
+  // open, never after an event on the board or any other page
+  const r = route();
+  if (r === "ops" || r.startsWith("ops/")) api("/api/ops/jobs").then(refreshOpsBadge).catch(() => {});
 };
 setTimeout(pollNavBadges, 500);
 setInterval(pollNavBadges, 60_000);
