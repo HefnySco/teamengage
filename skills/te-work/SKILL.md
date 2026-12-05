@@ -27,10 +27,8 @@ echo "$R"                     # "token <T>", then session, claim paths, the brie
 T=$(echo "$R" | sed -n 's/^token //p'); H="X-TE-Session: $T"
 ```
 
-- A named task → `"item":"<id>"`. "Do the next one" → `"pick":true` and
-  no item. A legacy file name → the id is its `te:` line.
-- Started by `te run`? You have a session: `H="X-TE-Session:
-  $TE_SESSION"`, send only `{"item":"$TE_ITEM"}`.
+- Task id → `"item":"<id>"`; "do the next" → `"pick":true`; legacy file → its `te:` id.
+- `te run`: `H="X-TE-Session: $TE_SESSION"`; send `{"item":"$TE_ITEM"}`.
 - `ERROR CLAIM_REFUSED` → the reply still opens with the session line —
   do not work the item (who may hold it, takeovers: MORE.md).
 - A resume or takeover puts `## Handoff` / `## Review` first — read them
@@ -73,8 +71,7 @@ item.
   and dropped → `think <id> {option, verdict, reason}` (lands in
   `## Thoughts`); a mockup → `attach`;
   messages from the human → `mail`/`ack`. All in MORE.md.
-- Follow the rules: block in the brief — a served rule is a limit. A rule
-  you think is wrong → `ask`, not around it.
+- Follow the brief's rules: block — a served rule is a limit; a wrong rule → `ask`.
 - Team-work rules → `POST /agent/remember` `{text, kind?, domain?, scope?}` — human approves.
 
 ## 3. Unsure? Ask — don't guess
