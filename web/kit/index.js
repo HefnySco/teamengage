@@ -25,3 +25,8 @@ export { glyph, RefreshBtn, SearchBox, PageToolbar, matchQuery } from "../page-t
 export { initItemStore, itemStore, useItems } from "../store.js";
 export { t, tk, tt, tf, lang, isRtl, onLang, pickLang, setLang } from "../i18n.js";
 export { confirmDialog, promptDialog, toast } from "../dialogs.js";
+
+// preact hooks for pack screens (TE-0578 / PS4): a screen module is served
+// raw — never bundled — so it cannot import preact itself; the kit object
+// the host passes carries the hooks a screen component needs
+export { useState, useEffect, useMemo, useRef, useCallback, useLayoutEffect } from "preact/hooks";

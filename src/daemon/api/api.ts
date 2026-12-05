@@ -774,7 +774,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       const { primary, packs } = loadWorkspacePacks(ops.wsr.ws.plansDir);
       const out: Record<string, unknown> = {};
       for (const [name, pack] of packs) {
-        const { statusIds: _statusIds, terminal: _terminal, ...spec } = pack;
+        const { statusIds: _statusIds, terminal: _terminal, dir: _dir, ...spec } = pack;
         out[name] = spec;
       }
       return { primary, packs: out, kernel: { finding_states: FINDING_STATES } };
@@ -791,6 +791,22 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       const { id } = req.params as { id: string };
       const q = req.query as { ws?: string; filter?: unknown };
       return opsFor(ctx, q.ws).view(id, q.filter).data;
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+
+  // TE-0578 / PS4: a view's pack screen module — read-only JS the web
+  // dynamic-imports; the same UI token guards it like every /api route
+  app.get("/api/view-screen/:id", async (req, reply) => {
+    try {
+      const { id } = req.params as { id: string };
+      const q = req.query as { ws?: string };
+      const { text } = opsFor(ctx, q.ws).viewScreen(id);
+      return reply
+        .type("text/javascript; charset=utf-8")
+        .header("cache-control", "no-cache")
+        .send(text);
     } catch (e) {
       return sendErr(reply, e);
     }

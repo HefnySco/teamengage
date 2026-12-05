@@ -15,6 +15,7 @@ import {
   type PackTransition,
   type TypeClass,
 } from "./schema.js";
+import { screenPathProblem, WEB_KIT_MAJOR } from "./screens.js";
 
 /** model/refs.js ITEM_REF_RE inlined — refs.ts already imports this module, so importing it back would close a cycle. */
 const VIEW_ROOT_REF_RE = /^([a-z][a-z0-9_-]*:)?[A-Z][A-Z0-9]*-[0-9]+$/;
@@ -100,6 +101,10 @@ export interface Pack extends PackSpec {
   statusIds: string[];
   /** statuses marked terminal */
   terminal: Set<string>;
+  /** the folder the pack.yaml lives in — a view's `screen:` module
+   *  resolves inside it (TE-0578 / PS4); /api/pack strips it before
+   *  serving the spec to the web */
+  dir?: string;
 }
 
 /** The status spec for an id — undefined for an undeclared id. */
@@ -943,6 +948,19 @@ export function validatePack(raw: unknown, path: string): Pack {
         fail(path, `view '${view.id}' filter reads undeclared field '${key}'`);
       }
     }
+    // TE-0578 / PS4: a view's own screen — the module must exist inside
+    // the pack folder and its kit major must match the web kit's, so a
+    // screen written for another kit major refuses at load, naming the view
+    if (view.screen !== undefined) {
+      const problem = screenPathProblem(dirname(path), view.screen);
+      if (problem !== undefined) fail(path, `view '${view.id}' — ${problem}`);
+    }
+    if (view.kit !== undefined && view.kit !== WEB_KIT_MAJOR) {
+      fail(
+        path,
+        `view '${view.id}' needs screen kit major ${view.kit} — this tool ships kit major ${WEB_KIT_MAJOR}`,
+      );
+    }
   }
 
   // TE-0309 / K2: declared field conditions — a `when` name the pack
@@ -1492,7 +1510,7 @@ export function validatePack(raw: unknown, path: string): Pack {
   }
 
   validatePackSkills(pack, path);
-  return { ...pack, statusIds, terminal };
+  return { ...pack, statusIds, terminal, dir: dirname(path) };
 }
 
 /**

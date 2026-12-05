@@ -18,6 +18,7 @@ import { registerApiRoutes } from "../src/daemon/api/api.js";
 import { registerMcpRoutes } from "../src/mcp/server/mcp.js";
 import { registerReadTools } from "../src/mcp/tools/read.js";
 import { registerWriteTools } from "../src/mcp/tools/write.js";
+import { WEB_KIT_MAJOR } from "../src/core/pack/index.js";
 
 /**
  * TE-0542 / SV6: pack views end to end. The fixture workspace ships its
@@ -30,6 +31,15 @@ let home: string;
 let daemon: DaemonHandle;
 let client: Client;
 let token: string;
+
+// TE-0578 / PS4: the fixture pack ships one view with its own screen —
+// the module the daemon serves at /api/view-screen/<id>
+const SCREEN_JS = [
+  "export default function Hello({ data, kit }) {",
+  '  return kit.html`<div class="hello-screen">${data.view.id}</div>`;',
+  "}",
+  "",
+].join("\n");
 
 const url = (p: string) => `${daemon.url}${p}`;
 
@@ -97,8 +107,18 @@ beforeAll(async () => {
       types: ["task"],
       columns: ["unit", "priority"],
     },
+    {
+      id: "hello-screen",
+      kind: "list",
+      types: ["task"],
+      columns: ["unit"],
+      screen: "screens/hello.js",
+      kit: WEB_KIT_MAJOR,
+    },
   ];
   writeFileSync(join(root, "packs", "teamengage", "pack.yaml"), YAML.stringify(packYaml));
+  mkdirSync(join(root, "packs", "teamengage", "screens"), { recursive: true });
+  writeFileSync(join(root, "packs", "teamengage", "screens", "hello.js"), SCREEN_JS);
 
   const item = (id: string, type: string, status: string, extra = "") =>
     writeFileSync(
@@ -248,5 +268,41 @@ describe("GET /api/view/<id> (TE-0542 / SV6)", () => {
     const res = await api("/api/view/ghost");
     expect(res.status).toBe(404);
     expect(JSON.stringify(await res.json())).toContain("plan-tree");
+  });
+});
+
+describe("GET /api/view-screen/<id> (TE-0578 / PS4)", () => {
+  it("serves the view's screen module read-only behind the UI token", async () => {
+    const res = await api("/api/view-screen/hello-screen");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toContain("javascript");
+    expect(await res.text()).toBe(SCREEN_JS);
+  });
+
+  it("refuses without the token, for a view without a screen, and for an unknown view", async () => {
+    const anon = await fetch(url("/api/view-screen/hello-screen"));
+    expect(anon.status).toBe(401);
+    expect((await api("/api/view-screen/task-list")).status).toBe(404);
+    expect((await api("/api/view-screen/ghost")).status).toBe(404);
+  });
+
+  it("/agent/view output is byte-identical for every declared view", async () => {
+    for (const id of ["plan-tree", "task-board", "scorecard", "task-list", "hello-screen"]) {
+      const r = await call(`/agent/view/${id}`);
+      expect(r.status).toBe(200);
+      expect(r.text).toMatchSnapshot(id);
+    }
+  });
+
+  it("/api/view and /api/pack carry the declaration without leaking the pack dir", async () => {
+    const view = await (await api("/api/view/hello-screen")).json();
+    expect(view.view).toEqual({ id: "hello-screen", kind: "list", pack: "teamengage" });
+    const packRes = await (await api("/api/pack")).json();
+    const spec = packRes.packs.teamengage.views.find(
+      (v: { id: string }) => v.id === "hello-screen",
+    );
+    expect(spec.screen).toBe("screens/hello.js");
+    expect(spec.kit).toBe(WEB_KIT_MAJOR);
+    expect(packRes.packs.teamengage.dir).toBeUndefined();
   });
 });

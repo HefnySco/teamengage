@@ -79,6 +79,7 @@ import {
   loadPack,
   loadWorkspacePacks,
   observedSpec,
+  packScreenFile,
   phaseOf,
   renderView,
   taskFolderOf,
@@ -3359,6 +3360,26 @@ export class WorkspaceOps {
     const resolved = findView(packs, id);
     if (!resolved) throw unknownViewError(packs, id);
     return renderView(this.index, packs, resolved, filter);
+  }
+
+  /**
+   * TE-0578 / PS4: a view's pack screen module, read-only — the web
+   * dynamic-imports it. An unknown view refuses like view() does; a view
+   * without `screen:` (or whose file left the pack folder) is a 404.
+   */
+  viewScreen(id: string): { file: string; text: string } {
+    const packs = this.index.loadedPacks();
+    const resolved = findView(packs, id);
+    if (!resolved) throw unknownViewError(packs, id);
+    const file = packScreenFile(resolved.pack, resolved.view);
+    if (file === undefined) {
+      throw new NotFoundError(
+        resolved.view.screen === undefined
+          ? `view '${id}' declares no screen`
+          : `view '${id}' screen '${resolved.view.screen}' is not in the pack folder`,
+      );
+    }
+    return { file, text: readFileSync(file, "utf8") };
   }
 
   graph(opts: MermaidOpts): string {

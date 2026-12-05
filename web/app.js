@@ -10,6 +10,7 @@ import { trustSuggestionCard, trustRuleCheckCard } from "./decision-card.js";
 import { TreeView } from "./views/tree.js";
 import { ListView } from "./views/list.js";
 import { BoardView } from "./views/board.js";
+import { PackScreen } from "./pack-screen.js";
 import { Windowed } from "./views/window.js";
 import { confirmDialog, promptDialog, toast, DialogHost } from "./dialogs.js";
 import {
@@ -30,6 +31,8 @@ import {
   TrashIcon, DomainTags, SORTS, SortSeg,
   SmartSearch, matchItem, loadSearch, saveSearch,
 } from "./kit/index.js";
+// the whole kit namespace — a pack screen's `kit` prop (TE-0578 / PS4)
+import * as kitNs from "./kit/index.js";
 import { glyph, matchQuery } from "./page-tools.js";
 import { lang, localizePackData, onLang, pickLang, t, tf, tk, tt } from "./i18n.js";
 import { render } from "preact";
@@ -7946,14 +7949,24 @@ export const PackView = ({ id, onOpen }) => {
     () => ({ maxAttempts: ws?.max_attempts, staleMs: parseDurMs(ws?.stale_after) ?? STALE_MS }),
     [ws?.max_attempts, ws?.stale_after],
   );
+  const spec = pack.viewSpec(id);
   if (err) return html`<div class="alert alert-danger small m-2">${err.message}</div>`;
   if (!data) return html`<p class="text-secondary p-2">loading…</p>`;
   const kind = data.view?.kind;
-  if (kind === "tree") return html`<${TreeView} data=${data} onOpen=${onOpen} reload=${reload} searchCtx=${searchCtx} searchKey=${`view:${id}`} />`;
-  if (kind === "list" || kind === "scorecard")
-    return html`<${ListView} data=${data} spec=${pack.viewSpec(id)} onOpen=${onOpen} reload=${reload} searchCtx=${searchCtx} searchKey=${`view:${id}`} />`;
-  if (kind === "board") return html`<${BoardView} data=${data} onOpen=${onOpen} reload=${reload} searchCtx=${searchCtx} searchKey=${`view:${id}`} />`;
-  return html`<p class="text-secondary p-2">${tk("viewNotRendered")}</p>`;
+  const generic =
+    kind === "tree"
+      ? html`<${TreeView} data=${data} onOpen=${onOpen} reload=${reload} searchCtx=${searchCtx} searchKey=${`view:${id}`} />`
+      : kind === "list" || kind === "scorecard"
+        ? html`<${ListView} data=${data} spec=${spec} onOpen=${onOpen} reload=${reload} searchCtx=${searchCtx} searchKey=${`view:${id}`} />`
+        : kind === "board"
+          ? html`<${BoardView} data=${data} onOpen=${onOpen} reload=${reload} searchCtx=${searchCtx} searchKey=${`view:${id}`} />`
+          : html`<p class="text-secondary p-2">${tk("viewNotRendered")}</p>`;
+  // TE-0578 / PS4: a view that names `screen:` renders its pack module;
+  // a load or render failure falls back to the generic screen above with
+  // one line naming the error
+  if (!spec?.screen) return generic;
+  return html`<${PackScreen} id=${id} data=${data} onOpen=${onOpen} reload=${reload} kit=${kitNs}
+    fallback=${(e) => html`<div class="m-2"><p class="alert alert-warning small mb-1">${t("the pack screen failed — showing the generic view", "فشلت شاشة الحزمة — يتم عرض العرض العام")}: ${String(e?.message ?? e)}</p>${generic}</div>`} />`;
 };
 const App = () => {
   const [r, setR] = useState(route());

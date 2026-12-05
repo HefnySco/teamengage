@@ -1851,3 +1851,56 @@ The mechanical rules stay conservative:
    chars. Below that, the digest plus pointers can cost as much as the record
    they replace. The mechanical pass still runs because it is cheap and often
    finds nothing.
+
+## 18. Pack screens (TE-0578 / PS4)
+
+A pack view can name its own screen. Two optional fields on a `views:` entry
+in pack.yaml carry the declaration:
+
+```yaml
+views:
+  - id: plans
+    kind: tree
+    screen: screens/plans.js   # a JS module inside the pack folder
+    kit: 1                     # the screen-kit major the module needs
+```
+
+**Pack load checks both.** `screen` must resolve to a regular file inside the
+pack folder — an absolute path or a `..` escape is a pack load error naming
+the view, and so is a missing file. `kit` must equal the major half of
+`KIT_VERSION` in `web/kit/index.js` (today `1`); a mismatch is a pack load
+error naming the view. `WEB_KIT_MAJOR` in `src/core/pack/screens.ts` is the
+kernel-side copy of that major and a unit test pins the two together, so a
+kit bump cannot drift from the check.
+
+**The daemon serves the module read-only.** `GET /api/view-screen/<id>`
+answers the declared file's text as `text/javascript`, behind the same UI
+token as every `/api` route. It re-checks the path at serve time, so a file
+deleted after pack load answers 404 instead of a stale path. `/agent/view`
+and `/api/view` are untouched — agents and API callers keep reading the
+same query-shape data; only the web screen changes.
+
+**The web renders it as a component.** `PackView` (`web/app.js`) reads the
+declaration through `/api/pack` (`pack.viewSpec(id).screen`). When present,
+`web/pack-screen.js` dynamic-imports the module and renders its default
+export as a component with `{ data, onOpen, reload, kit }`:
+
+- `data` — the `/api/view/<id>` answer (the same object the generic
+  screens read: `view`, `filter`, `roots`/`rows`/`groups`);
+- `onOpen(id)` — open an item's page;
+- `reload()` — refetch the view data;
+- `kit` — the whole screen kit namespace (`web/kit/index.js`), including
+  `html`, the shared controls and the preact hooks. A served module is
+  never bundled, so it cannot import preact or the kit itself — everything
+  it needs arrives through this one argument.
+
+**Failure falls back.** A view with no `screen:`, a module that fails to
+load, a module with no default export, or a screen that throws while
+rendering all show the generic tree, list or board — with one warning line
+that names the error. A render throw is caught by an error boundary around
+the screen component; a load failure is caught by the host's import.
+
+Screens are pack data, not kernel code: they live next to `pack.yaml`
+(e.g. `src/packs/<pack>/screens/`), the PS3 guard test scans them like the
+generic views, and the trust rules for screens shipped by packs the
+workspace does not ship are a later decision (PS7).

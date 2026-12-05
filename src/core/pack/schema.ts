@@ -1155,6 +1155,12 @@ const PackViewSpec = z
     lanes: z.array(z.string().min(1)).min(1).optional(),
     /** default field filter — request `filter` entries merge over it */
     filter: z.record(z.unknown()).optional(),
+    /** a JS module inside the pack folder the web renders for this view
+     *  instead of the generic screen (TE-0578 / PS4) — e.g. screens/plans.js */
+    screen: z.string().min(1).optional(),
+    /** the screen-kit major the module needs — pack load refuses a
+     *  mismatch with the web kit's KIT_VERSION major */
+    kit: z.number().int().positive().optional(),
     note: z.string().optional(),
   })
   .strict();
