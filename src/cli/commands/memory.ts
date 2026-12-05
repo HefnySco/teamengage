@@ -1,4 +1,19 @@
+import { readdir } from "node:fs/promises";
+import { join } from "node:path";
 import { daemonApi } from "../client.js";
+import { resolveWorkspace } from "../../core/config/config.js";
+import { liveBody } from "../../core/files/records.js";
+import {
+  TEAM_LESSON_DOMAIN,
+  lessonEntries,
+  lessonTextOf,
+  memoryTextKey,
+  pendingLessons,
+  recordPendingLesson,
+  type PendingLesson,
+} from "../../core/files/lessons.js";
+import { memoryReviewAfterMsOf, planMemoryImport, type MemoryProposal } from "../../import/memory.js";
+import { scanFolder } from "../../import/scan.js";
 
 /**
  * `te memory` (TE-0607 / RL3) — the human's seat over every memory
@@ -40,6 +55,9 @@ const MEMORY_HELP = `te memory — the records every agent remembers: lessons, p
                                        readable, marked retired
   te memory confirm <#domain:n>        re-confirm a preference/fact past
                                        review — clears (unconfirmed)
+  te memory import <dir> [--apply]     read Claude Code memory files —
+                                       dry run prints the proposals,
+                                       --apply queues them for the human
   --ws <name>        pick a workspace
   --json             machine-readable output
 `;
@@ -51,6 +69,9 @@ interface PendingView {
   text: string;
   by: string;
   at: string;
+  source?: string;
+  /** TE-0588 / MM6: the review date an imported project memory carries */
+  review_by?: string;
   scope?: Record<string, string[]>;
   see?: string;
   supersedes?: string;
@@ -88,6 +109,8 @@ function printPending(p: PendingView): string {
   const bits = [`pending #${p.domain}:${p.n}`, p.kind, `by ${p.by}`];
   if (p.supersedes) bits.push(`→ ${p.update ? `${p.update.id} v${p.update.version}` : p.supersedes}`);
   if (p.see) bits.push(`see:${p.see}`);
+  if (p.review_by) bits.push(`review_by ${p.review_by}`);
+  if (p.source) bits.push(`from ${p.source}`);
   return `${bits.join(" ")} ${p.text}${scopeText(p.scope)}`;
 }
 
@@ -222,6 +245,8 @@ export async function memoryCmd(args: string[], home?: string): Promise<number> 
         process.stdout.write(`${r.id ?? id} retired\n`);
         return 0;
       }
+      case "import":
+        return await memoryImport(rest, home);
       case "confirm": {
         const id = pos[0];
         if (!id) {
@@ -246,4 +271,105 @@ export async function memoryCmd(args: string[], home?: string): Promise<number> 
     process.stderr.write(`te memory ${sub}: ${err.message}\n`);
     return 1;
   }
+}
+
+/** The workspace's plans dir + config — the daemon names the workspace, the CLI reads its files. */
+async function memoryWorkspace(
+  args: string[],
+  home?: string,
+): Promise<{ plansDir: string; reviewAfterMs: number }> {
+  const wsc = (await daemonApi(
+    "GET",
+    `/api/workspace${opt(args, "--ws") ? `?ws=${encodeURIComponent(opt(args, "--ws")!)}` : ""}`,
+    undefined,
+    home,
+  )) as { root: string };
+  const ws = resolveWorkspace(wsc.root, { home });
+  return { plansDir: ws.plansDir, reviewAfterMs: memoryReviewAfterMsOf(ws.config.memory_review_after) };
+}
+
+/** Live records and open proposals keyed by memory text — the duplicate check remember() runs. */
+async function memoryTextIndex(plansDir: string): Promise<Map<string, string>> {
+  const keys = new Map<string, string>();
+  for (const p of await pendingLessons(plansDir)) {
+    keys.set(memoryTextKey(p.text), `pending #${p.n}`);
+  }
+  for (const f of await readdir(join(plansDir, "lessons")).catch(() => [] as string[])) {
+    if (!f.endsWith(".md")) continue;
+    const domain = f.slice(0, -3);
+    for (const { n, rec } of await lessonEntries(plansDir, domain)) {
+      if (rec.fields.retired !== undefined) continue;
+      keys.set(memoryTextKey(lessonTextOf(liveBody(rec))), `#${domain}:${n}`);
+    }
+  }
+  return keys;
+}
+
+const preview = (text: string) => (text.length > 80 ? `${text.slice(0, 80)}…` : text);
+
+/**
+ * `te memory import <dir> [--apply] [--ws w]` (TE-0588 / MM6): read memory
+ * files in the Claude Code format and plan the team-memory proposals they
+ * become. Dry run is the default — it prints what would be proposed and
+ * changes nothing; --apply queues each proposal in the pending queue for
+ * the human, with its kind, source file and (for project memories) a
+ * review_by date.
+ */
+async function memoryImport(args: string[], home?: string): Promise<number> {
+  // --apply is a flag, not a value option — find the dir without skipping it
+  const dir = args.find(
+    (a, i) =>
+      !a.startsWith("--") && args[i - 1] !== "--ws" && args[i - 1] !== "--json",
+  );
+  if (!dir) {
+    process.stderr.write("usage: te memory import <dir> [--apply] [--ws <name>]\n");
+    return 2;
+  }
+  // the review_after setting only shapes the printed review_by date — a
+  // dry run still works with no daemon; --apply needs the workspace anyway
+  let reviewAfterMs = memoryReviewAfterMsOf(undefined);
+  try {
+    reviewAfterMs = (await memoryWorkspace(args, home)).reviewAfterMs;
+  } catch {
+    /* no daemon or no workspace — the default 60d review horizon applies */
+  }
+  const plan = planMemoryImport(await scanFolder(dir), { reviewAfterMs });
+  const extras = (p: MemoryProposal) =>
+    `${p.reviewBy ? ` review_by ${p.reviewBy}` : ""} ← ${p.file}`;
+  if (!flag(args, "--apply")) {
+    process.stdout.write(`dry run — ${plan.proposals.length} proposal(s) from ${dir}:\n`);
+    for (const p of plan.proposals) {
+      process.stdout.write(`  + ${p.kind} "${preview(p.text)}"${extras(p)}\n`);
+    }
+    for (const s of plan.skipped) {
+      process.stdout.write(`  skip ${s.file} — ${s.reason}\n`);
+    }
+    return 0;
+  }
+  const { plansDir } = await memoryWorkspace(args, home);
+  const texts = await memoryTextIndex(plansDir);
+  const now = new Date().toISOString();
+  for (const p of plan.proposals) {
+    const dup = texts.get(memoryTextKey(p.text));
+    if (dup) {
+      process.stdout.write(`  skip ${p.file} — duplicate of ${dup}\n`);
+      continue;
+    }
+    const entry = {
+      domain: TEAM_LESSON_DOMAIN,
+      text: p.text,
+      by: "memory-import",
+      at: now,
+      kind: p.kind,
+      source: p.file,
+      ...(p.reviewBy ? { review_by: p.reviewBy } : {}),
+    } as unknown as Omit<PendingLesson, "n" | "state">;
+    const n = await recordPendingLesson(plansDir, entry);
+    texts.set(memoryTextKey(p.text), `pending #${n}`);
+    process.stdout.write(`  pending #${TEAM_LESSON_DOMAIN}:${n} ${p.kind} "${preview(p.text)}"${extras(p)}\n`);
+  }
+  for (const s of plan.skipped) {
+    process.stdout.write(`  skip ${s.file} — ${s.reason}\n`);
+  }
+  return 0;
 }

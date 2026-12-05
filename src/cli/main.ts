@@ -187,8 +187,9 @@ const USAGE_ALL = `te — every command
   prune [(<ID> | --plan <ID> | --older <dur>)] [--apply] [--json]
                    move mechanical done-item records to the archive (dry run unless --apply)
   advise [--run] [--ws w]         the daily advice — what to accept, approve, drop, answer; --run starts the advisor agent
-  memory list|show|approve|drop|edit|retire [args] [--ws w] [--json]
-                   the memory records — lessons, preferences, facts, rules (te memory help)
+  memory list|show|approve|drop|edit|retire|import [args] [--ws w] [--json]
+                   the memory records — lessons, preferences, facts, rules;
+                   memory import reads agent memory files into the pending queue (te memory help)
   vision [--json]                 every feature's quality + the graph's missing links (read-only)
   dispatch on|off|set|status|pause|resume|block|unblock|push|unpush|reset|stop
                    [--max n] [--filter expr] [--kill] [--now] [--release] [--ws w]

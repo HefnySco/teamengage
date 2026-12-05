@@ -172,6 +172,15 @@ with the same text wins over the linked one. A `memory_from:` name with no
 `links:` path — or a path that does not resolve to a workspace — prints one
 warning line at hello and is skipped, never an error.
 
+**Importing agent memory files** — `te memory import <dir>` reads memory
+files in the Claude Code format (frontmatter `name`, `description`,
+`metadata.type` of user|feedback|project|reference) and plans the team
+memory they become: feedback → preference, user/reference/project → fact,
+the body the text cut to 300 characters, the source file named, a project
+memory carrying a review_by date. Dry run prints the proposals; `--apply`
+queues them in the pending queue for the human — nothing goes live
+unapproved.
+
 ### 4.1 Addressing objects
 
 Every object has a stable address; references are flexible:

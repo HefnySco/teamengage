@@ -113,6 +113,10 @@ folders list <set>` prints the ids; `query`/`search` take `folder=`,
 `set=` and `unfiled` to narrow by filing; an epic files under
 `plan_folders`). Write every field in STE.
 
+A rule about how the team works → `POST /agent/remember`
+`{text, kind?, domain?, scope?}` — the human approves it; never write
+rule text into a task file.
+
 ## 7. After proposing
 
 Everything lands as a **draft** — tell the human the ids and the order

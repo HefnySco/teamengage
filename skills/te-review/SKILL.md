@@ -113,6 +113,7 @@ curl -s -X POST $B/review/GL-0019 -H "$H" \
 - `lesson` — required on `issues`: `{"text": "…", "domain": "…"}`
   answers "What cost you time, or what surprised you?" — `"none"` is a
   legal answer; a real one waits for the human as a pending lesson.
+- Team-work rule → `POST /agent/remember` `{text, kind?, domain?, scope?}`.
 - `ok` — verified, ready for the human. Under `autonomy: solo` an `ok`
   **auto-accepts** after `auto_accept_after` — give it only when you
   traced every acceptance item (and every implied requirement) to code

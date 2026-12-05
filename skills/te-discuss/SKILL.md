@@ -97,6 +97,16 @@ curl -s -X POST $B/promote -H "$H" -d '{
   names the discussion as its source.
 - Either way `## Actions` links the result. Never promote by hand.
 
+A guideline for every agent — a preference or fact with an audience
+(roles, models, kinds) — is a **memory**, not a lesson line:
+`POST /agent/remember`, naming the discussion in the text.
+
+```bash
+curl -s -X POST $B/remember -H "$H" -d '{"text":"always clear latched events on restart (DISC-0003)","kind":"preference","domain":"mavlink","scope":{"roles":["coder"]}}'
+```
+
+Same pending queue; `te memory` approves. Empty `scope` reaches everyone.
+
 ## Never
 
 - claim a discussion (refused — discussions are sources);
