@@ -175,12 +175,14 @@ describe("te memory import (TE-0588 / MM6)", () => {
     expect(text).toContain("review_by");
   });
 
-  it("te agents-md output and the te-discuss skill name /agent/remember", () => {
+  it("te agents-md output and the skills name /agent/remember", () => {
     expect(agentsMdText("http://127.0.0.1:4747")).toContain("/agent/remember");
-    const skill = readFileSync(
-      join(dirname(fileURLToPath(import.meta.url)), "..", "skills", "te-discuss", "SKILL.md"),
-      "utf8",
-    );
-    expect(skill).toContain("/agent/remember");
+    for (const skillName of ["te-discuss", "te-work", "te-plan", "te-review"]) {
+      const skill = readFileSync(
+        join(dirname(fileURLToPath(import.meta.url)), "..", "skills", skillName, "SKILL.md"),
+        "utf8",
+      );
+      expect(skill).toContain("/agent/remember");
+    }
   });
 });

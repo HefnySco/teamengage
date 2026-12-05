@@ -74,6 +74,9 @@ item.
   and dropped → `think <id> {option, verdict, reason}` (lands in
   `## Thoughts`, brief shows the rejected ones); a mockup → `attach`;
   messages from the human → `mail`/`ack`. All in MORE.md.
+- A rule about how the team works → `POST /agent/remember`
+  `{text, kind?, domain?, scope?}` — the human approves it; not only the
+  agent's local memory.
 
 ## 3. Unsure? Ask — don't guess
 
