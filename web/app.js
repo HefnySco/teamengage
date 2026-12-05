@@ -3635,9 +3635,9 @@ const NewIdea = ({ projects, onClose, onCreated }) => {
 const BoardCard = memo(({ i, s, ctx, mref }) => {
   const { onOpen, archive, dispatch, reloadDispatch, reload, sessRole, setDomain, domain } = ctx;
   return html`
-    <div class="card bcard p-2" ref=${mref} onClick=${() => onOpen(i.id)} ...${folderDragProps(i)}>
+    <div class="card bcard p-2" ref=${mref} onClick=${() => onOpen(i.id)}>
       <div class="d-flex align-items-center gap-1 flex-wrap">
-        <${ItemKindIcon} i=${i} /><${FolderItemCheck} i=${i} /><span class="id">${i.id}${i.unblocks_on === UB.done ? html` <span title="key task: dependents wait for its acceptance">🔑</span>` : ""}</span>
+        <${ItemKindIcon} i=${i} /><span class="id">${i.id}${i.unblocks_on === UB.done ? html` <span title="key task: dependents wait for its acceptance">🔑</span>` : ""}</span>
         <${TierChip} t=${i.tier} />
         ${pack.kindIs(i.type, T.feature) && html`<span class="plan-chip ps-active" title=${`feature ${i.feature_status ?? "planned"} — ${i.feature_quality?.headline ?? ""} · completion ${i.feature_quality?.completion ?? "?"}, correctness ${i.feature_quality?.correctness ?? "?"}, activity ${i.feature_quality?.activity ?? "?"} · ${i.feature_progress?.done ?? 0}/${i.feature_progress?.total ?? 0} parts done across ${(i.feature_plans ?? []).length} plan(s)`}>feat ${i.feature_quality?.headline ?? i.feature_status ?? ""} ${i.feature_progress?.done ?? 0}/${i.feature_progress?.total ?? 0}</span>`}
         <span class="ms-auto d-flex align-items-center gap-1">
@@ -3688,8 +3688,6 @@ const Board = ({ onOpen }) => {
   const { data: sessions, reload: reloadSessions } = useApi("/api/sessions");
   // the dispatch filter string — the funnel toggle on ready/in_review cards
   const { data: dispatch, reload: reloadDispatch } = useApi("/api/dispatch");
-  const { data: folderData, reload: reloadFolders } = useFolders();
-  const folderFilter = useFolderFilter();
   const [ideaOpen, setIdeaOpen] = useState(false);
   const [q, setQ] = useState(() => loadSearch("te.board.q"));
   const [domain, setDomainState] = useState(() => loadSearch("te.board.domain"));
@@ -3806,9 +3804,7 @@ const Board = ({ onOpen }) => {
       )
     : inFound;
   const mctx = { byId: byIdMap, maxAttempts: ws?.max_attempts, staleMs: parseDurMs(ws?.stale_after) ?? STALE_MS };
-  const boardFolderFilter = folderFilter?.page === "board" ? folderFilter : null;
-  const inFolder = boardFolderFilter ? inStatus.filter((i) => itemInFolderFilter(folderData, boardFolderFilter, i.id)) : inStatus;
-  const hits = words.length ? inFolder.filter((i) => matchItem(i, words, mctx)) : inFolder;
+  const hits = words.length ? inStatus.filter((i) => matchItem(i, words, mctx)) : inStatus;
   const foundCount = data.filter(foundMatch).length;
 
   const domainCounts = {};
@@ -3840,7 +3836,7 @@ const Board = ({ onOpen }) => {
     <div class="d-flex align-items-center gap-3 mb-3 flex-wrap">
       <h2 class="h4 mb-0">Board</h2>
       <${SmartSearch}
-        refresh=${() => Promise.all([reload(), reloadWs(), reloadSessions(), reloadDispatch(), reloadFolders(), refreshDomains()])}
+        refresh=${() => Promise.all([reload(), reloadWs(), reloadSessions(), reloadDispatch(), refreshDomains()])}
         query=${q}
         onQuery=${setQ}
         storageKey="te.board.q"
@@ -8067,7 +8063,7 @@ const App = () => {
   useEffect(() => markNavActive());
   const onOpen = (id) => nav(`item/${id}`);
   const pageName = name === "v" ? itemId : name;
-  const withFolders = ["board", "plans", "ideas", "discussions"].includes(pageName) && !(name === "discussions" && itemId);
+  const withFolders = ["plans", "ideas", "discussions"].includes(pageName) && !(name === "discussions" && itemId);
   return html`<div class=${withFolders ? "folder-shell" : ""}>
     ${withFolders && html`<${FolderSidebar} />`}
     <div class=${withFolders ? "folder-page" : ""}>${viewId ? html`<${PackView} id=${viewId} onOpen=${onOpen} />` : html`<${View} onOpen=${onOpen} id=${itemId} />`}</div>
