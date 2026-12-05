@@ -32,8 +32,7 @@ T=$(echo "$R" | sed -n 's/^token //p'); H="X-TE-Session: $T"
 - Started by `te run`? You have a session: `H="X-TE-Session:
   $TE_SESSION"`, send only `{"item":"$TE_ITEM"}`.
 - `ERROR CLAIM_REFUSED` → the reply still opens with the session line —
-  do not work the item. Who may hold it, stale claims, takeovers:
-  MORE.md.
+  do not work the item (who may hold it, takeovers: MORE.md).
 - A resume or takeover puts `## Handoff` / `## Review` first — read them
   before anything else; earlier attempts ruled things out there.
 - `plans behind … — STOP` → ask the human to pull the plans repo.
@@ -49,7 +48,8 @@ The `pack:` line of the brief states the pack, the type, the status →
 phase and the actions this session can call. Do not infer the pack or
 the type from a word such as "task" or "project" — send the id and read
 the brief. Call only the `actions:` ids — never a status name. Each id
-gets its own brief.
+gets its own brief; do not reuse a status or field name from another
+item.
 
 ## 2. Work — inside `**Touches:**` only
 
@@ -71,9 +71,9 @@ gets its own brief.
 
 - A finding the task file should keep → `note`; an option you weighed
   and dropped → `think <id> {option, verdict, reason}` (lands in
-  `## Thoughts`, brief shows the rejected ones); a mockup → `attach`;
+  `## Thoughts`); a mockup → `attach`;
   messages from the human → `mail`/`ack`. All in MORE.md.
-- A team-work rule → `POST /agent/remember` `{text, kind?, domain?, scope?}` — not only local memory.
+- Team-work rules → `POST /agent/remember` `{text, kind?, domain?, scope?}` — human approves.
 
 ## 3. Unsure? Ask — don't guess
 
@@ -81,16 +81,15 @@ gets its own brief.
 curl -s -X POST $B/ask/GL-0019 -H "$H" -d '{"question":"Reset dedup on restart too, or only de_mavlink?","options":["both","de_mavlink only"]}'
 ```
 
-The item goes to `waiting` — stop working on it and tell the human.
-With `"to":"peer"` it stays in_progress and a peer answers first
-(MORE.md).
+It goes to `waiting` — stop and tell the human. `"to":"peer"` stays
+in_progress; a peer answers first (MORE.md).
 
 ## 4. Prove it, then submit
 
 Go through `## Acceptance` one item at a time and actually run each
 check. A `## Checks` section → run `te verify <id>` first; submit is
 refused while a check is missing, failed or stale at the repo HEAD —
-`unverified_reason` only when a check cannot run here.
+`unverified_reason` only when a check genuinely cannot run here.
 
 ```bash
 curl -s -X POST $B/submit/GL-0019 -H "$H" -d '{
@@ -115,7 +114,7 @@ curl -s -X POST $B/submit/GL-0019 -H "$H" -d '{
   files outside Touches).
 - Every cited commit must exist where you claim it is — `git cat-file -e
   <sha>` in each repo. You never push: a reviewer on another machine
-  needs a patch path in `notes`.
+  needs a patch path (`git format-patch`/`git bundle`) in `notes`.
 - Needed retries (an `issues` verdict or a handoff)? Submit must answer
   the harvest question first: `lesson {"text": "…", "domain": "…"}` —
   what cost you time, or what surprised you. `"none"` is a legal
@@ -126,9 +125,8 @@ verify → say so in `notes` (and why); never claim it passed.
 
 ## 5. Stuck? Stop and hand off — don't spiral
 
-The same error twice after a "fix", many calls since the last real
-progress, a third new approach → STOP and hand the task to a fresh
-session:
+Same error twice after a "fix", many calls since real progress, a third
+new approach → STOP: hand the task to a fresh session:
 
 ```bash
 curl -s -X POST $B/handoff/GL-0019 -H "$H" -d '{
@@ -148,8 +146,8 @@ don't claim it again in the same session. Can't finish but not stuck →
 - mark a task done, approve, or accept — the human does;
 - review your own submission — second opinions only;
 - `git push`, or move files (into `done/` or anywhere);
-- `git reset --hard`, `git reset HEAD^`, or any command that drops or
-  rewrites commits — `git revert` / file-level `git restore`, or `ask`;
+- `git reset --hard`/`HEAD^` or any command that drops or rewrites
+  commits — `git revert` / file-level `git restore`, or `ask`;
 - edit files under `Tasks/.teamengage/` or a task's `te:` line;
 - start without a claim, or keep working after `ask` until it is
   answered;
