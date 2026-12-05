@@ -3411,9 +3411,9 @@ export class WorkspaceOps {
     if (!changes) {
       const key = this.findingsCacheKey();
       if (st.result && st.legacyKey === key) return st.result;
-      st.legacyKey = key;
       const out = await this.assembleFindings(st, null, fileSig, bucket);
       st.result = out;
+      st.legacyKey = key;
       st.seeded = true;
       return out;
     }
@@ -3440,6 +3440,11 @@ export class WorkspaceOps {
       dirty = d.full ? null : new Set([...d.changed, ...d.removed]);
     }
     if (dirty && epochChanged) dirty = null;
+
+    const out = await this.assembleFindings(st, dirty, fileSig, bucket);
+    // the input signatures move only after a successful assembly — a throw
+    // must leave the cache keyed on the version it actually reflects, or
+    // the next call would serve the stale result as current
     st.version = changes.current;
     st.fileSig = fileSig;
     st.bucket = bucket;
@@ -3447,8 +3452,6 @@ export class WorkspaceOps {
     st.packSig = packSig;
     st.extraSig = extraSig;
     st.index = idx;
-
-    const out = await this.assembleFindings(st, dirty, fileSig, bucket);
     st.result = out;
     st.seeded = true;
     return out;

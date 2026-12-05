@@ -207,4 +207,32 @@ describe("incremental findings (TE-0569)", () => {
       await expectIncrementalEqualsFull(`step ${step}`);
     }
   });
+
+  it("a failed assembly leaves the cache on the old version — the next call recomputes", async () => {
+    // TE-0573: findings() must not stamp the new ChangeLog version before
+    // assembleFindings succeeds, or a throw would let the next call serve
+    // the stale result as if the new version were processed
+    await ops.findings();
+    const seeded = await ops.findings();
+    // a write the next pass must see: WS-0099 depends on a missing id
+    writeItem("WS-0099", { status: "ready", depends_on: ["WS-9999"] });
+    await ops.index.upsertFile(itemPath("WS-0099"));
+    const opsAny = ops as unknown as { deadClaimFindings: () => Finding[] };
+    const orig = opsAny.deadClaimFindings;
+    opsAny.deadClaimFindings = () => {
+      throw new Error("injected findings failure");
+    };
+    try {
+      await expect(ops.findings()).rejects.toThrow("injected findings failure");
+    } finally {
+      opsAny.deadClaimFindings = orig;
+    }
+    const findings = await ops.findings();
+    const full = await fullFindings();
+    expect(
+      findings,
+      "findings() served the pre-write cache after a failed assembly",
+    ).toEqual(full);
+    expect(findings, "the write produced no finding change — test proves nothing").not.toEqual(seeded);
+  });
 });
