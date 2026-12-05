@@ -257,9 +257,11 @@ export const MEMORY_RULES = `MEMORY — the team's approved preferences and fact
   the rules line at hello/start — at most 12 lines and 1500 characters, then
   one 'N more — GET /agent/memory' line. GET /agent/memory?role=&model=&agent=&kind=
   prints the full matching list for any identity.
-  Propose one with remember {text, kind, audience?, domain?} — it lands in
-  the pending queue and no session sees it until the human approves, edits or
-  drops it. Agents never write lessons files themselves.
+  Propose one today through the human: use ask on the item, or lesson
+  {text, domain?, apps?, machines?} with the memory text and audience in
+  plain words. The human turns it into a preference or fact; no session sees
+  it before the human approves it. POST /agent/remember is planned work —
+  do not call it before it exists. Agents never write lessons files themselves.
   Domain lessons are not memory — they keep arriving in the brief as today.`;
 
 /** `<plans>/archive/items/<PREFIX>/<ID>.md` — the cold archive path DESIGN §17 fixes. */
