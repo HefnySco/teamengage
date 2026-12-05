@@ -281,6 +281,7 @@ import {
 } from "../../core/validate/validate.js";
 import { validationRuleFindings } from "../../core/validate/rules.js";
 import { directorySignature } from "../../core/ops/doccache.js";
+import { knownAppNames, scopeAppNames } from "../../core/ops/apps.js";
 import { loadPlaybooks, playbookFindings } from "../../core/ops/playbook.js";
 import {
   loadMachines,
@@ -2404,7 +2405,12 @@ export class WorkspaceOps {
       repos: [...new Set(touches.map((t) => t.repo).filter(Boolean))],
       paths: touches,
       domains: it.meta.domains ?? [],
-      apps: (it.resolved?.touches ?? []).flatMap((r) => r.nodes),
+      // TE-0612 / RL6: each resolved app id plus its declared aliases —
+      // a selector may name the App either way
+      apps: scopeAppNames(
+        this.wsr.ws.root,
+        (it.resolved?.touches ?? []).flatMap((r) => r.nodes),
+      ),
       machines: (it.meta.targets ?? [])
         .map((t) => {
           try {
@@ -4293,6 +4299,7 @@ export class WorkspaceOps {
       roots: resourceRoots(this.wsr.ws),
       contextDir: join(this.wsr.ws.root, "repos"),
       repoNames: [...resolveRepoDirs(this.wsr.ws, this.home).keys()],
+      appNames: knownAppNames(this.wsr.ws.root),
       reviewModels: this.wsr.ws.config.review_models,
       plansRepoRoot,
       ...(lessons ? { lessons } : {}),

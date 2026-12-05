@@ -1,5 +1,6 @@
 import { scanDocumentFiles } from "../files/documents.js";
 import { ValidationError } from "../model/errors.js";
+import { cachedDocuments, documentTreeSignature } from "./doccache.js";
 import { workspacePack } from "./machine.js";
 import { PlaybookStep, type Playbook } from "./playbook.js";
 
@@ -40,6 +41,15 @@ const appDocumentType = (pack: ReturnType<typeof workspacePack>) => {
 export function loadApps(root: string): LoadedApp[] {
   const pack = workspacePack(root, "apps");
   const type = appDocumentType(pack);
+  const sig = documentTreeSignature(root, type.files ?? "");
+  return cachedDocuments(`apps:${root}`, pack, sig, () => scanApps(root, pack, type));
+}
+
+function scanApps(
+  root: string,
+  pack: ReturnType<typeof workspacePack>,
+  type: ReturnType<typeof appDocumentType>,
+): LoadedApp[] {
   const out: LoadedApp[] = [];
   for (const scanned of scanDocumentFiles(root, pack, type)) {
     const rel = scanned.file;
@@ -129,4 +139,42 @@ export function hookSteps(root: string, playbook: Playbook): PlaybookStep[] | un
   const pre = playbook.hooks.filter((h) => h.phase === phases.before).map(expand);
   const post = playbook.hooks.filter((h) => h.phase === phases.after).map(expand);
   return [...pre, ...playbook.steps, ...post];
+}
+
+/**
+ * TE-0612 / RL6: the names a scope selector's `apps` axis may use — an
+ * App's node id and each alias its document declares, keyed by the
+ * lowercased id. Workspaces with no apps folder (or an unreadable apps
+ * pack) answer an empty map — matching behaves as before.
+ */
+export function appNameIndex(root: string): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  let apps: LoadedApp[];
+  try {
+    apps = loadApps(root);
+  } catch {
+    return out;
+  }
+  for (const app of apps) {
+    if (app.error !== undefined) continue;
+    out.set(app.id.toLowerCase(), [app.id, ...(app.aliases ?? [])]);
+  }
+  return out;
+}
+
+/**
+ * The `apps` axis names an item's resolved Touches answer to (RL6):
+ * each app node id plus the aliases its document declares — a selector
+ * entry written as an alias matches the same App as the id. A node id
+ * no App document claims keeps its own id.
+ */
+export function scopeAppNames(root: string, nodeIds: string[]): string[] {
+  if (!nodeIds.length) return [];
+  const index = appNameIndex(root);
+  return nodeIds.flatMap((id) => index.get(id.toLowerCase()) ?? [id]);
+}
+
+/** Every name an App answers to — ids and aliases — for the validate apps check (RL6). */
+export function knownAppNames(root: string): string[] {
+  return [...appNameIndex(root).values()].flat();
 }

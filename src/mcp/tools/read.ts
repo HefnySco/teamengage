@@ -44,6 +44,7 @@ import {
   type ServedRule,
 } from "../../core/index/context.js";
 import type { Touch } from "../../core/index/overlap.js";
+import { scopeAppNames } from "../../core/ops/apps.js";
 import { kebab } from "../../core/ops/machine.js";
 import { parseDuration } from "../../core/model/workspace.js";
 import { PACK } from "../../core/model/item.js";
@@ -808,7 +809,12 @@ export async function briefReply(
       })
       .filter((t) => t.path !== "" && t.path !== "TBD");
     const itemScope = {
-      apps: (it.resolved?.touches ?? []).flatMap((r) => r.nodes),
+      // TE-0612 / RL6: each resolved app id plus its declared aliases —
+      // a selector may name the App either way
+      apps: scopeAppNames(
+        ops.wsr.ws.root,
+        (it.resolved?.touches ?? []).flatMap((r) => r.nodes),
+      ),
       machines: (b.targets ?? [])
         .map((t) => ops.wsr.ws.config.targets[t.resource]?.machine)
         .filter((x): x is string => Boolean(x))

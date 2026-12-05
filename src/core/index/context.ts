@@ -155,9 +155,10 @@ export function touchPathWords(touches: Touch[]): Set<string> {
 
 /**
  * TE-0428: the entities an item names — the apps its Touches resolve to
- * and the machines its targets declare — the two keys a scoped lesson
- * binds on. Ids compare case-insensitively. TE-0605 / RL1 widened it to
- * the item's full scope target: Touches repos and paths, domains.
+ * (each id plus its declared aliases, TE-0612 / RL6) and the machines
+ * its targets declare — the two keys a scoped lesson binds on. Ids
+ * compare case-insensitively. TE-0605 / RL1 widened it to the item's
+ * full scope target: Touches repos and paths, domains.
  */
 export interface ContextScope {
   apps: string[];

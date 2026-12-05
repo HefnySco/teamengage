@@ -182,6 +182,10 @@ export interface ValidateOpts {
    *  selector's repos glob, or a paths entry's `repo:` qualifier, that
    *  matches none reports a finding. Absent skips the repo checks. */
   repoNames?: string[];
+  /** TE-0612 / RL6: every name the workspace's Apps answer to — node ids
+   *  and aliases. A lesson selector's apps entry matching none reports a
+   *  finding. Absent skips the apps check. */
+  appNames?: string[];
 }
 
 /** The text `te agents-md` prints for this machine's daemon — null while no
@@ -1162,6 +1166,9 @@ function lessonMemoryFindings(index: Index, opts: ValidateOpts): Finding[] {
     return out;
   }
   const repoNames = opts.repoNames ?? [];
+  // TE-0612 / RL6: an apps entry must name an App id or alias — a typo'd
+  // name silently never matches
+  const appNames = new Set((opts.appNames ?? []).map((n) => n.toLowerCase()));
   for (const f of files) {
     const domain = f.slice(0, -3);
     const path = join("lessons", f);
@@ -1224,6 +1231,19 @@ function lessonMemoryFindings(index: Index, opts: ValidateOpts): Finding[] {
             owner: "human",
             fix: `name a repo of the workspace or drop the qualifier`,
             message: `lesson ${ref} '${text}' paths entry '${entry}' names repo glob '${repo}' that matches no repo of the workspace`,
+          });
+        }
+      }
+      if (appNames.size) {
+        for (const entry of selector?.scope.apps ?? []) {
+          if (appNames.has(entry.toLowerCase())) continue;
+          out.push({
+            severity: "warning",
+            kind: "lesson_memory",
+            path,
+            owner: "human",
+            fix: `name an app id or alias of the workspace or drop the axis`,
+            message: `lesson ${ref} '${text}' apps entry '${entry}' is no app id or alias`,
           });
         }
       }
