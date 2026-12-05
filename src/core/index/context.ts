@@ -373,6 +373,11 @@ export interface SessionMemory {
   at: string;
   /** the lessons file's domain — "_team" is the domain-free team memory */
   domain?: string;
+  /**
+   * TE-0586 / MM4: the linked workspace name a memory was read from via
+   * `memory_from:` — local memories carry none and print no mark.
+   */
+  source?: string;
 }
 
 /** The workspace config slices the audience match reads. */
@@ -443,11 +448,14 @@ export function memoryAudienceMatches(
 export const MEMORY_BLOCK_MAX_LINES = 12;
 export const MEMORY_BLOCK_MAX_CHARS = 1500;
 
-/** One memory as a list line — `  - <kind>: <text> (#domain)`; _team carries no tag. */
+/** One memory as a list line — `  - <kind>: <text> (#domain @source)`; _team carries no domain tag. */
 export function memoryLine(m: SessionMemory): string {
   const text = m.text.replace(/\s+/g, " ").trim();
-  const tag = m.domain && m.domain !== "_team" ? ` (#${m.domain})` : "";
-  return `  - ${m.kind}: ${text}${tag}`;
+  const marks = [
+    m.domain && m.domain !== "_team" ? `#${m.domain}` : undefined,
+    m.source ? `@${m.source}` : undefined,
+  ].filter((x): x is string => Boolean(x));
+  return `  - ${m.kind}: ${text}${marks.length ? ` (${marks.join(" ")})` : ""}`;
 }
 
 /** Preferences first, then facts — newest confirm date first inside each kind. */

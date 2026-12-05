@@ -413,6 +413,12 @@ export const WorkspaceConfig = z
       .default({}),
     /** linked workspaces: name → workspace root path. */
     links: z.record(z.string(), z.string()).default({}),
+    /**
+     * TE-0586 / MM4: names from `links:` whose approved memories this
+     * workspace also delivers in the `memory:` block, marked with the
+     * source workspace. Read-only — memories are never written back.
+     */
+    memory_from: z.array(z.string()).default([]),
   })
   .passthrough();
 export type WorkspaceConfig = z.infer<typeof WorkspaceConfig>;

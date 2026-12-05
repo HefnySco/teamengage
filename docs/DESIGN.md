@@ -157,10 +157,20 @@ resources:
   wiki: { kind: url, url: https://cloud.ardupilot.org/ }
 links: # other workspaces this one may reference
   mcp: ~/code/mcp
+memory_from: [mcp] # linked workspaces whose approved memories this one also delivers
 ```
 
 Paths are per machine: if the laptop keeps a repo elsewhere, `~/.teamengage/workspaces.yaml`
 on the laptop may override any resource `path`.
+
+**Team memory across workspaces** — `memory_from:` names entries of `links:`
+whose approved preferences and facts join this workspace's `memory:` block,
+each line marked `@<link name>` so the source is visible. The read is
+read-only: a linked workspace's memory is never written from here, a pending
+memory stays invisible until its own human approves it, and a local memory
+with the same text wins over the linked one. A `memory_from:` name with no
+`links:` path — or a path that does not resolve to a workspace — prints one
+warning line at hello and is skipped, never an error.
 
 ### 4.1 Addressing objects
 

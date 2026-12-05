@@ -818,6 +818,22 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: DaemonCtx): void 
       JSON.stringify(req.query ?? {}).length + JSON.stringify(req.body ?? {}).length;
 
     /**
+     * TE-0586 / MM4: the `memory_from:` entries that cannot be read — one
+     * warning line each, reported once on the hello that opens the
+     * session (and on start's implicit hello). A warning never fails the
+     * call; the missing source is skipped.
+     */
+    const memoryWarnings = (binding: AgentBinding): string[] => {
+      const wsr = binding.wsr;
+      if (!wsr) return [];
+      try {
+        return new WorkspaceOps(wsr, ctx.sessions, wsr.links, ctx.home).memoryFromWarnings();
+      } catch {
+        return [];
+      }
+    };
+
+    /**
      * TE-0358: a sessioned GET /agent is the HTTP tools/list — the agent
      * reads the tool catalog; its size goes on the session's meter.
      */
@@ -856,10 +872,11 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: DaemonCtx): void 
       if (r.isError || !binding.session) return send(reply, statusOf(r), r.content[0].text);
       const token = randomBytes(18).toString("base64url");
       sessions.set(token, { binding, tools });
+      const warns = memoryWarnings(binding);
       return send(
         reply,
         200,
-        `token ${token}\n${r.content.map((c) => c.text).join("\n")}`,
+        `token ${token}\n${warns.length ? `${warns.join("\n")}\n` : ""}${r.content.map((c) => c.text).join("\n")}`,
         binding,
         "hello",
         meterIn(req),
@@ -965,10 +982,11 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: DaemonCtx): void 
           }
           const fresh = randomBytes(18).toString("base64url");
           sessions.set(fresh, { binding, tools });
+          const warns = memoryWarnings(binding);
           return send(
             reply,
             statusOf(r),
-            `token ${fresh}\n${r.content.map((c) => c.text).join("\n")}`,
+            `token ${fresh}\n${warns.length ? `${warns.join("\n")}\n` : ""}${r.content.map((c) => c.text).join("\n")}`,
             binding,
             "start",
             meterIn(req),

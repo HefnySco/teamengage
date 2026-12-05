@@ -225,6 +225,7 @@ import {
   CONTEXT_TIER,
   type ContextCandidate,
   type MemoryIdentity,
+  type MemoryMatchConfig,
   type SessionMemory,
 } from "../../core/index/context.js";
 import { whyLines, type WhyView } from "../../core/index/why.js";
@@ -286,6 +287,7 @@ import {
 } from "../sync/sync.js";
 import {
   loadMachineConfig,
+  resolveWorkspace,
   resourceRoots,
   resolveRepoDir,
   resolveRepoDirs,
@@ -1865,14 +1867,16 @@ export class WorkspaceOps {
   }
 
   /**
-   * TE-0584 / MM2: the approved preferences and facts whose audience reaches
-   * this identity — the team memory hello/start deliver in the `memory:`
-   * block and GET /agent/memory lists in full. Live lesson records only: a
-   * pending memory stays invisible until the human approves it, and kind
-   * `lesson` records stay in the brief as before.
+   * The approved preferences and facts one plans dir delivers to this
+   * identity — the read MM2 made local, shared with MM4's linked
+   * workspaces. `config` is the workspace's own, so a linked memory's
+   * audience resolves against its home workspace's agent tables.
    */
-  async sessionMemories(identity: MemoryIdentity = {}): Promise<SessionMemory[]> {
-    const plansDir = this.wsr.ws.plansDir;
+  private async memoriesInPlansDir(
+    plansDir: string,
+    config: MemoryMatchConfig,
+    identity: MemoryIdentity,
+  ): Promise<SessionMemory[]> {
     const out: SessionMemory[] = [];
     for (const f of await readdir(join(plansDir, "lessons")).catch(() => [] as string[])) {
       if (!f.endsWith(".md")) continue;
@@ -1881,13 +1885,88 @@ export class WorkspaceOps {
         const kind = String(rec.fields.kind ?? "lesson");
         if (kind !== "preference" && kind !== "fact") continue;
         const audience = (rec.fields.audience ?? {}) as LessonAudience;
-        if (!memoryAudienceMatches(audience, identity, this.wsr.ws.config)) continue;
+        if (!memoryAudienceMatches(audience, identity, config)) continue;
         out.push({
           kind,
           text: lessonTextOf(liveBody(rec)),
           at: rec.at,
           domain,
         });
+      }
+    }
+    return out;
+  }
+
+  /**
+   * TE-0586 / MM4: the `memory_from:` links that resolve — each named
+   * workspace's plans dir and config, read-only. A name missing from
+   * `links:` or a path that does not resolve is skipped here; hello
+   * reports it once through memoryFromWarnings. Memories are never
+   * written back to a linked workspace.
+   */
+  private memoryFromLinks(): { name: string; plansDir: string; config: WorkspaceConfig }[] {
+    const cfg = this.wsr.ws.config;
+    const out: { name: string; plansDir: string; config: WorkspaceConfig }[] = [];
+    for (const name of cfg.memory_from) {
+      const root = cfg.links[name];
+      if (root === undefined) continue;
+      try {
+        const linked = resolveWorkspace(root, { home: this.home });
+        out.push({ name, plansDir: linked.plansDir, config: linked.config });
+      } catch {
+        /* missing link path — warned at hello, skipped */
+      }
+    }
+    return out;
+  }
+
+  /**
+   * TE-0586 / MM4: one warning line per `memory_from:` entry that cannot
+   * be read — a name with no `links:` path, or a path that does not
+   * resolve to a workspace. Hello prints these once; the entry is
+   * skipped, never an error.
+   */
+  memoryFromWarnings(): string[] {
+    const cfg = this.wsr.ws.config;
+    const out: string[] = [];
+    for (const name of cfg.memory_from) {
+      const root = cfg.links[name];
+      if (root === undefined) {
+        out.push(`warning: memory_from '${name}' has no links: entry — skipped`);
+        continue;
+      }
+      try {
+        resolveWorkspace(root, { home: this.home });
+      } catch {
+        out.push(`warning: memory_from '${name}' — '${root}' is not a workspace — skipped`);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * TE-0584 / MM2 + TE-0586 / MM4: the approved preferences and facts
+   * whose audience reaches this identity — the team memory hello/start
+   * deliver in the `memory:` block and GET /agent/memory lists in full,
+   * plus the `memory_from:` linked workspaces' memories marked with
+   * their source name. Live lesson records only: a pending memory stays
+   * invisible until the human approves it, and kind `lesson` records
+   * stay in the brief as before. A local memory with the same text wins
+   * over a linked one.
+   */
+  async sessionMemories(identity: MemoryIdentity = {}): Promise<SessionMemory[]> {
+    const out = await this.memoriesInPlansDir(
+      this.wsr.ws.plansDir,
+      this.wsr.ws.config,
+      identity,
+    );
+    const seen = new Set(out.map((m) => m.text.replace(/\s+/g, " ").trim()));
+    for (const link of this.memoryFromLinks()) {
+      for (const m of await this.memoriesInPlansDir(link.plansDir, link.config, identity)) {
+        const key = m.text.replace(/\s+/g, " ").trim();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({ ...m, source: link.name });
       }
     }
     return out;
