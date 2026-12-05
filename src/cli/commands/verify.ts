@@ -2,8 +2,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { daemonApi } from "../client.js";
 import { resolveRepoDirs, resolveWorkspace, teHome } from "../../core/config/config.js";
-import { runChecks, type CheckRun } from "../../core/verify/verify.js";
-import type { Check } from "../../core/model/item.js";
+import { runChecks, type CheckRun, type RunnableCheck } from "../../core/verify/verify.js";
 
 /**
  * `te verify <ID>` (GL-0357 + GL-0358): run the item's ## Checks — each
@@ -20,7 +19,7 @@ interface BriefItem {
 }
 interface Brief {
   item: BriefItem;
-  checks?: Check[];
+  checks?: RunnableCheck[];
   /** TE-0396 / K-f: checks a waiver keeps off the item — shown, never run */
   checks_waived?: { name: string; source: string; title?: string; reason?: string }[];
   targets?: { resource: string; path?: string }[];
@@ -68,7 +67,15 @@ export async function verifyCmd(args: string[], home?: string): Promise<number> 
     // a foreign claim's paths do not exist here
     const dirs: Record<string, string> = {};
     for (const [name, r] of lw.resources) if (r.path) dirs[name] = r.path;
-    for (const [n, p] of resolveRepoDirs(lw)) dirs[n] ??= p;
+    const repoDirs = resolveRepoDirs(lw);
+    for (const [n, p] of repoDirs) dirs[n] ??= p;
+    // TE-0608 / RL4: the base ref each repo's changed_only check merges
+    // against — a git resource's declared base, main for repos:-only names
+    const baseRefs: Record<string, string> = {};
+    for (const [name, r] of lw.resources) {
+      if (r.config.kind === "git") baseRefs[name] = r.config.base;
+    }
+    for (const n of repoDirs.keys()) baseRefs[n] ??= "main";
     const claim = brief.item.claim;
     if (claim && !claim.dead && claim.machine === wsc.machine) {
       for (const [r, p] of Object.entries(claim.paths ?? {})) if (p) dirs[r] = p;
@@ -81,6 +88,7 @@ export async function verifyCmd(args: string[], home?: string): Promise<number> 
       dirs,
       default_dir,
       logsDir: join(teHome(home), "verify-logs"),
+      base_refs: baseRefs,
     });
     // post one result per check — a check that could not run posts nothing
     const posted: string[] = [];
@@ -103,6 +111,16 @@ export async function verifyCmd(args: string[], home?: string): Promise<number> 
     }
     if (json) return console.log(JSON.stringify({ item: id, results, waived }, null, 2)), results.every((r) => r.passed) ? 0 : 1;
     for (const r of results) console.log(fmt(r));
+    // TE-0608 / RL4: a failed rule check prints the rule id and text
+    // before its script output
+    for (const r of results) {
+      if (r.passed || r.rule_id === undefined || r.error) continue;
+      console.log(`rule ${r.rule_id} — ${r.rule_text ?? ""}`);
+      const tail = r.output.replace(/\n+$/, "").split("\n").slice(-20);
+      // the header already leads short outputs — do not print it twice
+      if (tail[0]?.startsWith(`rule ${r.rule_id}`)) tail.shift();
+      for (const line of tail) console.log(line);
+    }
     for (const w of waived) console.log(`${w.name}: waived — ${w.reason ?? "no reason"}`);
     const failed = results.filter((r) => !r.passed).length;
     console.log(`${id}: ${results.length - failed}/${results.length} checks passed`);

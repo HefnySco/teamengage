@@ -1,4 +1,4 @@
-import { promises as fs } from "node:fs";
+import { promises as fs, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { normalizeDomain } from "../domains/domains.js";
 import {
@@ -86,6 +86,36 @@ export async function liveLessonEntries(
   domain: string,
 ): Promise<{ n: number; rec: KernelRecord }[]> {
   return (await lessonEntries(plansDir, domain)).filter(
+    ({ rec }) => rec.fields.retired === undefined,
+  );
+}
+
+/**
+ * Synchronous twin of lessonEntries (TE-0608 / RL4): the verify badge
+ * path has no await, and a rule's check list must be computable there.
+ */
+export function lessonEntriesSync(
+  plansDir: string,
+  domain: string,
+): { n: number; rec: KernelRecord }[] {
+  let text = "";
+  try {
+    text = readFileSync(fileFor(plansDir, domain), "utf8");
+  } catch {
+    return [];
+  }
+  return readRecords("lesson", text)
+    .map((rec) => lessonRecordMemory(rec, domain))
+    .map((rec, i) => ({ n: i + 1, rec }))
+    .filter(({ rec }) => !(rec.fields.correction === true && rec.fields.supersedes_id !== undefined));
+}
+
+/** The live (non-retired) twin of lessonEntriesSync. */
+export function liveLessonEntriesSync(
+  plansDir: string,
+  domain: string,
+): { n: number; rec: KernelRecord }[] {
+  return lessonEntriesSync(plansDir, domain).filter(
     ({ rec }) => rec.fields.retired === undefined,
   );
 }
@@ -333,11 +363,15 @@ export interface LessonScope {
 /** The record kind a selector may carry — lesson metadata, not a match axis. */
 export type LessonSelectorKind = string;
 
-/** What one parsed suffix yields — the record kind, an optional see: file and the scope axes. */
+/** What one parsed suffix yields — the record kind, an optional see: file, an optional check: name and quiet mark, and the scope axes. */
 export interface LessonSelector {
   kind?: LessonSelectorKind;
   /** a detail file the record points at — a path in the plans repo or `repo:path` (RL2) */
   see?: string;
+  /** a workspace `rule_checks` entry the record enforces (RL4) */
+  check?: string;
+  /** the record is enforced by its check, not printed in the rules: block (RL4) */
+  quiet?: boolean;
   scope: LessonScope;
 }
 
@@ -378,10 +412,12 @@ function selectorIdList(raw: string, glob: boolean): string[] | undefined {
  */
 function selectorGroupBody(
   body: string,
-): { kind?: string; see?: string; scope: LessonScope } | undefined {
+): { kind?: string; see?: string; check?: string; quiet?: boolean; scope: LessonScope } | undefined {
   const scope: LessonScope = {};
   let kind: string | undefined;
   let see: string | undefined;
+  let check: string | undefined;
+  let quiet: boolean | undefined;
   let seen = 0;
   for (const rawSeg of body.split(";")) {
     const seg = rawSeg.trim();
@@ -400,6 +436,14 @@ function selectorGroupBody(
       // one detail path — no list, no spaces (TE-0606 / RL2)
       if (!SELECTOR_GLOB.test(value)) return undefined;
       see = value;
+    } else if (key === "check") {
+      // one rule_checks name — same compact shape as see: (TE-0608 / RL4)
+      if (!SELECTOR_GLOB.test(value)) return undefined;
+      check = value;
+    } else if (key === "quiet") {
+      // a boolean mark — anything else leaves the group prose (RL4)
+      if (value !== "true" && value !== "false") return undefined;
+      quiet = value === "true";
     } else if ((LESSON_SCOPE_AXES as readonly string[]).includes(key)) {
       const axis = key as LessonScopeAxis;
       const glob = axis === "repos" || axis === "paths";
@@ -413,13 +457,13 @@ function selectorGroupBody(
     }
     seen += 1;
   }
-  return seen ? { kind, see, scope } : undefined;
+  return seen ? { kind, see, check, quiet, scope } : undefined;
 }
 
 /** The first ` (for …)` span that parses as a selector. */
 function lessonSelectorGroupMatch(
   text: string,
-): { index: number; length: number; kind?: string; see?: string; scope: LessonScope } | undefined {
+): { index: number; length: number; kind?: string; see?: string; check?: string; quiet?: boolean; scope: LessonScope } | undefined {
   for (const m of text.matchAll(/\s*\(for\s+([^()]*)\)/g)) {
     const parsed = selectorGroupBody(m[1]);
     if (parsed) {
@@ -523,7 +567,7 @@ function lessonMemoryMatch(
  */
 export function lessonSelectorOf(
   text: string,
-): { kind?: string; see?: string; scope: LessonScope; spans: { index: number; length: number }[] } | undefined {
+): { kind?: string; see?: string; check?: string; quiet?: boolean; scope: LessonScope; spans: { index: number; length: number }[] } | undefined {
   const group = lessonSelectorGroupMatch(text);
   const tail = lessonMemoryMatch(text);
   // the tail can never be the group's own span — its content starts "for "
@@ -552,7 +596,9 @@ export function lessonSelectorOf(
   merge(group?.scope);
   const kind = group?.kind ?? tail?.kind;
   const see = group?.see;
-  return { kind, see, scope, spans };
+  const check = group?.check;
+  const quiet = group?.quiet;
+  return { kind, see, check, quiet, scope, spans };
 }
 
 /** The selector a lesson text carries — kind, see and scope, no spans. */
@@ -562,6 +608,8 @@ export function parseLessonSelector(text: string): LessonSelector | undefined {
   return {
     kind: sel.kind,
     ...(sel.see !== undefined ? { see: sel.see } : {}),
+    ...(sel.check !== undefined ? { check: sel.check } : {}),
+    ...(sel.quiet !== undefined ? { quiet: sel.quiet } : {}),
     scope: sel.scope,
   };
 }
@@ -631,6 +679,9 @@ export function lessonSelectorSuffix(sel: LessonSelector | undefined): string {
   if (kind && kind !== "lesson") parts.push(`kind:${kind}`);
   const see = sel?.see?.trim();
   if (see) parts.push(`see:${see}`);
+  const check = sel?.check?.trim();
+  if (check) parts.push(`check:${check}`);
+  if (sel?.quiet === true) parts.push("quiet:true");
   for (const axis of LESSON_SCOPE_AXES) {
     const ids = sel?.scope[axis];
     if (ids?.length) parts.push(`${axis}:[${ids.join(",")}]`);
@@ -657,7 +708,9 @@ export function appendLessonSelector(text: string, sel: LessonSelector | undefin
   }
   const kind = sel?.kind ?? cur?.kind;
   const see = sel?.see ?? cur?.see;
-  return stripLessonSelector(text) + lessonSelectorSuffix({ kind, see, scope });
+  const check = sel?.check ?? cur?.check;
+  const quiet = sel?.quiet !== undefined ? sel.quiet : cur?.quiet;
+  return stripLessonSelector(text) + lessonSelectorSuffix({ kind, see, check, quiet, scope });
 }
 
 /** The lesson text with its scope suffix applied — a suffix already there is replaced per axis. */
@@ -690,9 +743,11 @@ export function appendLessonMemory(text: string, memory: LessonMemoryInput | und
   }
   const kind = memory?.kind?.trim().toLowerCase();
   const see = cur?.see;
+  const check = cur?.check;
+  const quiet = cur?.quiet;
   return (
     stripLessonSelector(text) +
-    lessonSelectorSuffix({ kind: kind === "lesson" ? undefined : kind, see, scope })
+    lessonSelectorSuffix({ kind: kind === "lesson" ? undefined : kind, see, check, quiet, scope })
   );
 }
 
@@ -725,6 +780,8 @@ function lessonRecordMemory(rec: KernelRecord, domain: string): KernelRecord {
       kind: memory.kind,
       audience: memory.audience,
       ...(selector?.see !== undefined ? { see: selector.see } : {}),
+      ...(selector?.check !== undefined ? { check: selector.check } : {}),
+      ...(selector?.quiet !== undefined ? { quiet: selector.quiet } : {}),
       ...(hasScope ? { scope } : {}),
       ...(retired !== undefined ? { retired } : {}),
     },
@@ -907,6 +964,28 @@ export async function ruleEntries(plansDir: string): Promise<RuleEntry[]> {
   for (const f of files.filter((x) => x.endsWith(".md"))) {
     const domain = f.slice(0, -3);
     for (const { n, rec } of await liveLessonEntries(plansDir, domain)) {
+      if (rec.fields.kind !== RULE_KIND) continue;
+      out.push({ domain, n, rec });
+    }
+  }
+  return out;
+}
+
+/**
+ * Synchronous twin of ruleEntries (TE-0608 / RL4) — same rows, same
+ * order, for callers that cannot await (the verify badge path).
+ */
+export function ruleEntriesSync(plansDir: string): RuleEntry[] {
+  const out: RuleEntry[] = [];
+  let files: string[] = [];
+  try {
+    files = readdirSync(join(plansDir, "lessons"));
+  } catch {
+    return out;
+  }
+  for (const f of files.filter((x) => x.endsWith(".md"))) {
+    const domain = f.slice(0, -3);
+    for (const { n, rec } of liveLessonEntriesSync(plansDir, domain)) {
       if (rec.fields.kind !== RULE_KIND) continue;
       out.push({ domain, n, rec });
     }

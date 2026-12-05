@@ -211,6 +211,7 @@ import {
   retireLesson,
   RULE_KIND,
   ruleEntries,
+  ruleEntriesSync,
   settleLessonSighting,
   settlePendingLesson,
   TEAM_LESSON_DOMAIN,
@@ -633,6 +634,12 @@ export interface BriefCheck extends Check {
   inherited_from?: string;
   /** its title for display */
   inherited_title?: string;
+  /** TE-0608 / RL4: a rule-carried check exports TE_BASE (the merge base) to its script */
+  changed_only?: boolean;
+  /** TE-0608 / RL4: the enforcing rule's `#domain:n` id */
+  rule_id?: string;
+  /** TE-0608 / RL4: the enforcing rule's text — printed before a failed check's output */
+  rule_text?: string;
 }
 
 /** A check a waiver keeps off the item — brief and `te verify` show it as waived (TE-0396 / K-f). */
@@ -690,6 +697,57 @@ const titleKey = (title: string): string =>
     .replace(/^\s*task-\d+[\s\-—–:]*/, "")
     .replace(/^\s*bug\s*:/, "")
     .replace(/[\s\p{P}\p{S}]+/gu, "");
+
+/** One `rule_checks:` entry's run spec (TE-0608 / RL4). */
+type RuleCheckSpec = WorkspaceConfig["rule_checks"][string];
+
+/**
+ * TE-0608 / RL4: the checks the item's matched rules enforce. Each rule
+ * row carries its `check:<name>` selector key; the workspace
+ * `rule_checks` map gives the run spec. A rule's `repos` axis narrows
+ * the item's Touches repos — the check runs once per selected repo (a
+ * multi-repo item gets `<name>@<repo>` names), once repo-less when the
+ * item touches no repo. `taken` seeds the file checks' names; a name
+ * collision suffixes the rule id.
+ */
+function expandRuleChecks(
+  rules: (ServedRule & { scope?: LessonScope })[],
+  target: ScopeTarget,
+  ruleChecks: WorkspaceConfig["rule_checks"],
+  taken: Set<string>,
+): BriefCheck[] {
+  const out: BriefCheck[] = [];
+  const itemRepos = target.repos ?? [];
+  for (const r of rules) {
+    const checkName = r.check;
+    if (!checkName) continue;
+    const spec: RuleCheckSpec | undefined = ruleChecks[checkName];
+    if (!spec) continue;
+    if (!scopeMatches(r.scope ?? {}, target)) continue;
+    const scopeRepos = r.scope?.repos;
+    const repos = itemRepos.filter(
+      (repo) =>
+        !scopeRepos?.length ||
+        scopeMatches({ repos: scopeRepos }, { repos: [repo] }),
+    );
+    for (const repo of repos.length ? repos : [undefined]) {
+      let name = repos.length > 1 ? `${checkName}@${repo}` : checkName;
+      if (taken.has(name)) name = `${name} (${r.id})`;
+      if (taken.has(name)) continue;
+      taken.add(name);
+      out.push({
+        name,
+        ...(repo !== undefined ? { repo } : {}),
+        run: spec.run,
+        ...(spec.timeout !== undefined ? { timeout: spec.timeout } : {}),
+        ...(spec.changed_only === true ? { changed_only: true } : {}),
+        rule_id: r.id,
+        rule_text: r.text,
+      });
+    }
+  }
+  return out;
+}
 
 /**
  * A decision's ` (by <session>@<machine>, of <item>)` for brief — the
@@ -2449,43 +2507,51 @@ export class WorkspaceOps {
 
   /* --- rules in the brief (TE-0606 / RL2) --------------------------------- */
 
+  /** One stored rule record as a served-rule row — the async and sync readers share it (RL4). */
+  private ruleRow(e: {
+    domain: string;
+    n: number;
+    rec: KernelRecord;
+  }): ServedRule & { scope: LessonScope } {
+    const id = `#${e.domain}:${e.n}`;
+    const version = lessonRecordVersion(e.rec);
+    const scope = (e.rec.fields.scope as LessonScope | undefined) ?? {};
+    const check = e.rec.fields.check;
+    return {
+      id,
+      version,
+      hashKey: `${id}@${version}`,
+      text: lessonTextOf(liveBody(e.rec)),
+      at: e.rec.at,
+      axes: LESSON_SCOPE_AXES.filter((a) => scope[a]?.length).length,
+      scope,
+      ...(e.rec.fields.see !== undefined ? { see: String(e.rec.fields.see) } : {}),
+      ...(typeof check === "string" && check ? { check } : {}),
+      ...(e.rec.fields.quiet === true ? { quiet: true } : {}),
+    };
+  }
+
   /** One live rule with its parsed scope — the selection's working row. */
   private async ruleRows(): Promise<(ServedRule & { scope: LessonScope })[]> {
     const out: (ServedRule & { scope: LessonScope })[] = [];
     for (const e of await ruleEntries(this.wsr.ws.plansDir)) {
-      const id = `#${e.domain}:${e.n}`;
-      const version = lessonRecordVersion(e.rec);
-      const scope = (e.rec.fields.scope as LessonScope | undefined) ?? {};
-      out.push({
-        id,
-        version,
-        hashKey: `${id}@${version}`,
-        text: lessonTextOf(liveBody(e.rec)),
-        at: e.rec.at,
-        axes: LESSON_SCOPE_AXES.filter((a) => scope[a]?.length).length,
-        scope,
-        ...(e.rec.fields.see !== undefined ? { see: String(e.rec.fields.see) } : {}),
-      });
+      out.push(this.ruleRow(e));
     }
     return out;
   }
 
+  /** The sync twin of ruleRows (TE-0608 / RL4) — the verify badge path cannot await. */
+  private ruleRowsSync(): (ServedRule & { scope: LessonScope })[] {
+    return ruleEntriesSync(this.wsr.ws.plansDir).map((e) => this.ruleRow(e));
+  }
+
   /**
-   * The scope target a rule selection answers (RL2): the item's Touches
-   * give the repos/paths axes, its resolved touches the apps, its targets
-   * the machines and its domains the domains — the same item axes the
-   * scoped lessons read — and the session's identity adds role, model and
-   * agent kind through RL1's scopeTargetOfIdentity.
+   * The item-side axes of a rule scope target — the Touches give the
+   * repos/paths axes, resolved touches the apps, targets the machines and
+   * domains the domains (the same item axes the scoped lessons read).
+   * Shared by the async and sync paths.
    */
-  private async ruleScopeTarget(
-    it: IndexedItem,
-    session?: Session | null,
-  ): Promise<ScopeTarget> {
-    const touches = await this.touchesOf(it);
-    const sessionAxes = scopeTargetOfIdentity(
-      memoryIdentityOf(session ?? undefined),
-      this.wsr.ws.config,
-    );
+  private ruleScopeTargetBase(it: IndexedItem, touches: Touch[]): ScopeTarget {
     return {
       repos: [...new Set(touches.map((t) => t.repo).filter(Boolean))],
       paths: touches,
@@ -2506,8 +2572,33 @@ export class WorkspaceOps {
         })
         .filter((x): x is string => Boolean(x))
         .map(kebab),
-      ...sessionAxes,
     };
+  }
+
+  /**
+   * The scope target a rule selection answers (RL2): the item's axes
+   * plus the session's identity — role, model and agent kind through
+   * RL1's scopeTargetOfIdentity.
+   */
+  private async ruleScopeTarget(
+    it: IndexedItem,
+    session?: Session | null,
+  ): Promise<ScopeTarget> {
+    const touches = await this.touchesOf(it);
+    const sessionAxes = scopeTargetOfIdentity(
+      memoryIdentityOf(session ?? undefined),
+      this.wsr.ws.config,
+    );
+    return { ...this.ruleScopeTargetBase(it, touches), ...sessionAxes };
+  }
+
+  /**
+   * The item-side scope target for a rule's check (TE-0608 / RL4): no
+   * session axes — a rule check enforces on the item, so a selector that
+   * declares a role/model/kind axis never matches here.
+   */
+  private ruleScopeTargetSync(it: IndexedItem): ScopeTarget {
+    return this.ruleScopeTargetBase(it, this.touchesOfSync(it));
   }
 
   /**
@@ -3674,6 +3765,15 @@ export class WorkspaceOps {
    * never a broken index.
    */
   private async checksOf(it: IndexedItem): Promise<{ checks: BriefCheck[]; error?: string }> {
+    const base = await this.fileChecksOf(it);
+    // TE-0608 / RL4: the checks the item's matched rules enforce sit
+    // beside its own and the inherited ones — same verify/submit path.
+    const ruleChecks = await this.ruleChecksOf(it, new Set(base.checks.map((c) => c.name)));
+    return { ...base, checks: [...base.checks, ...ruleChecks] };
+  }
+
+  /** The item's file-carried checks — its own `## Checks` plus inherited projections (K-f). */
+  private async fileChecksOf(it: IndexedItem): Promise<{ checks: BriefCheck[]; error?: string }> {
     const inherited = this.inheritedChecksOf(it);
     if (this.wsr.ws.config.mode === "overlay" && it.meta.source) {
       const found = await resolveSource(this.wsr.ws.root, it.meta.id, it.meta.source);
@@ -3685,6 +3785,31 @@ export class WorkspaceOps {
       }
     }
     return { checks: [...(it.checks ?? []), ...inherited] };
+  }
+
+  /**
+   * TE-0608 / RL4: the checks the item's matched rules enforce — one per
+   * rule × repo the rule's `repos` axis selects among the item's
+   * Touches. `taken` holds the file checks' names so a rule check never
+   * shadows one; a collision suffixes the rule id instead.
+   */
+  private async ruleChecksOf(it: IndexedItem, taken: Set<string>): Promise<BriefCheck[]> {
+    const rows = (await this.ruleRows()).filter((r) => r.check !== undefined);
+    if (!rows.length) return [];
+    const target = await this.ruleScopeTarget(it);
+    return expandRuleChecks(rows, target, this.wsr.ws.config.rule_checks, taken);
+  }
+
+  /** The sync twin of ruleChecksOf — the verify badge path cannot await (RL4). */
+  private ruleChecksSyncOf(it: IndexedItem, taken: Set<string>): BriefCheck[] {
+    const rows = this.ruleRowsSync().filter((r) => r.check !== undefined);
+    if (!rows.length) return [];
+    return expandRuleChecks(
+      rows,
+      this.ruleScopeTargetSync(it),
+      this.wsr.ws.config.rule_checks,
+      taken,
+    );
   }
 
   /**
@@ -3779,6 +3904,12 @@ export class WorkspaceOps {
 
   /** checksOf for sync callers — the recorded source file only (no walk). */
   private checksSyncOf(it: IndexedItem): Check[] {
+    const base = this.fileChecksSyncOf(it);
+    return [...base, ...this.ruleChecksSyncOf(it, new Set(base.map((c) => c.name)))];
+  }
+
+  /** The sync twin of fileChecksOf. */
+  private fileChecksSyncOf(it: IndexedItem): BriefCheck[] {
     const inherited = this.inheritedChecksOf(it);
     if (this.wsr.ws.config.mode === "overlay" && it.meta.source) {
       try {
@@ -4386,6 +4517,8 @@ export class WorkspaceOps {
       contextDir: join(this.wsr.ws.root, "repos"),
       repoNames: [...resolveRepoDirs(this.wsr.ws, this.home).keys()],
       appNames: knownAppNames(this.wsr.ws.root),
+      // TE-0608 / RL4: a selector's check:<name> must name a rule_checks entry
+      ruleCheckNames: Object.keys(this.wsr.ws.config.rule_checks),
       reviewModels: this.wsr.ws.config.review_models,
       plansRepoRoot,
       ...(lessons ? { lessons } : {}),
@@ -4984,6 +5117,8 @@ export class WorkspaceOps {
         version: r.version,
         text: r.text,
         ...(r.see !== undefined ? { see: r.see } : {}),
+        ...(r.check !== undefined ? { check: r.check } : {}),
+        ...(r.quiet === true ? { quiet: true } : {}),
       }));
     }
     const roots = resourceRoots(this.wsr.ws);
@@ -9788,8 +9923,12 @@ export class WorkspaceOps {
     // resulting checks+touches — the same rules propose enforces, so a
     // fault never lands only to be reported by validate later
     if (change.checks !== undefined || change.touches !== undefined) {
+      // TE-0608 / RL4: rule-carried checks are daemon-synthesized, not
+      // file content — checkFaults judges the file's own checks only.
       const checks =
-        change.checks === undefined ? (await this.checksOf(existing)).checks : (change.checks ?? []);
+        change.checks === undefined
+          ? (await this.checksOf(existing)).checks.filter((c) => c.rule_id === undefined)
+          : (change.checks ?? []);
       const touches =
         change.touches === undefined
           ? await this.touchesOf(existing)

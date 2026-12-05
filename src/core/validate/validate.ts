@@ -197,6 +197,10 @@ export interface ValidateOpts {
    *  and aliases. A lesson selector's apps entry matching none reports a
    *  finding. Absent skips the apps check. */
   appNames?: string[];
+  /** TE-0608 / RL4: the workspace `rule_checks` names — a selector's
+   *  `check:<name>` naming none reports a finding. Absent skips the
+   *  check-name check. */
+  ruleCheckNames?: string[];
 }
 
 /** The text `te agents-md` prints for this machine's daemon — null while no
@@ -1128,7 +1132,7 @@ export function claimOverlapFindings(index: Index, roots?: Roots): Finding[] {
 }
 
 /** The keys a ` (for …)` selector group may carry — `kind`, `see` (RL2) plus the scope axes. */
-const LESSON_SELECTOR_KEYS = new Set<string>(["kind", "see", ...LESSON_SCOPE_AXES]);
+const LESSON_SELECTOR_KEYS = new Set<string>(["kind", "see", "check", "quiet", ...LESSON_SCOPE_AXES]);
 
 /**
  * The axis keys of one ` (for …)` group body — undefined when any `;`
@@ -1257,6 +1261,22 @@ function lessonMemoryFindings(index: Index, opts: ValidateOpts): Finding[] {
             message: `lesson ${ref} '${text}' apps entry '${entry}' is no app id or alias`,
           });
         }
+      }
+      // TE-0608 / RL4: a check:<name> selector must name a rule_checks
+      // entry — a typo'd name silently enforces nothing
+      if (
+        selector?.check !== undefined &&
+        opts.ruleCheckNames !== undefined &&
+        !opts.ruleCheckNames.includes(selector.check)
+      ) {
+        out.push({
+          severity: "warning",
+          kind: "lesson_memory",
+          path,
+          owner: "human",
+          fix: `add rule_checks.${selector.check} to workspace.yaml or drop check:`,
+          message: `lesson ${ref} '${text}' check '${selector.check}' has no rule_checks entry`,
+        });
       }
       const memory = parseLessonMemory(body);
       if (!memory) continue;

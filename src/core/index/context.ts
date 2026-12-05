@@ -632,6 +632,10 @@ export interface ServedRule {
   axes: number;
   /** the optional see: detail file */
   see?: string;
+  /** TE-0608 / RL4: the workspace `rule_checks` name this rule enforces */
+  check?: string;
+  /** TE-0608 / RL4: enforced by the check — kept out of the rules: block */
+  quiet?: boolean;
   /** review briefs: what changed since the claim, when it did */
   changed?: string;
 }
@@ -646,6 +650,9 @@ export interface ClaimServedRule {
   version: number;
   text: string;
   see?: string;
+  /** TE-0608 / RL4: the rule_checks name and quiet mark the claim served */
+  check?: string;
+  quiet?: boolean;
 }
 
 /** A claim's served rules — [] for claims written before RL2 or without rules. */
@@ -683,20 +690,26 @@ export function rulesBlockLines(
   itemId: string,
   head = "rules:",
 ): string[] {
-  if (!rules.length) return [];
+  // TE-0608 / RL4: a quiet rule that names a check is enforced, not
+  // printed — the block counts it on one line instead.
+  const hidden = (r: ServedRule) => r.quiet === true && r.check !== undefined;
+  const shown = rules.filter((r) => !hidden(r));
+  const enforced = rules.length - shown.length;
+  if (!shown.length && !enforced) return [];
   const render = (items: ServedRule[], more: number) => [
     head,
     ...items.map(ruleLine),
+    ...(enforced > 0 ? [`${enforced} more rules are enforced by checks`] : []),
     ...(more > 0 ? [`${more} more — GET /agent/rules?item=${itemId}`] : []),
   ];
   const fits = (lines: string[]) =>
     lines.length <= RULE_BLOCK_MAX_LINES &&
     lines.join("\n").length <= RULE_BLOCK_MAX_CHARS;
-  for (let n = rules.length; n >= 0; n--) {
-    const lines = render(rules.slice(0, n), rules.length - n);
+  for (let n = shown.length; n >= 0; n--) {
+    const lines = render(shown.slice(0, n), shown.length - n);
     if (fits(lines)) return lines;
   }
-  return render([], rules.length);
+  return render([], shown.length);
 }
 
 /**

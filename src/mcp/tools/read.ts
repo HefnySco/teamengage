@@ -643,6 +643,9 @@ export async function briefReply(
         at: "",
         axes: 0,
         ...(cur?.see ?? s.see ? { see: cur?.see ?? s.see } : {}),
+        // TE-0608 / RL4: a quiet rule stays out of the block even here
+        ...(cur?.check ?? s.check ? { check: cur?.check ?? s.check } : {}),
+        ...((cur?.quiet ?? s.quiet) === true ? { quiet: true } : {}),
         ...(changed ? { changed } : {}),
       };
     });
@@ -703,7 +706,7 @@ export async function briefReply(
     const clines = ["checks (te verify runs them):"];
     for (const c of b.checks) {
       clines.push(
-        `  - ${c.name}: ${c.run ?? "(no run)"}${c.repo ? ` [${c.repo}]` : ""}${c.timeout ? ` (timeout ${c.timeout}s)` : ""}${c.expect_exit !== undefined ? ` (expect exit ${c.expect_exit})` : ""}${c.inherited_from ? ` — inherited from ${c.inherited_title ?? c.inherited_from}` : ""}`,
+        `  - ${c.name}: ${c.run ?? "(no run)"}${c.repo ? ` [${c.repo}]` : ""}${c.timeout ? ` (timeout ${c.timeout}s)` : ""}${c.expect_exit !== undefined ? ` (expect exit ${c.expect_exit})` : ""}${c.inherited_from ? ` — inherited from ${c.inherited_title ?? c.inherited_from}` : ""}${c.rule_id ? ` — rule ${c.rule_id}` : ""}`,
       );
     }
     // TE-0396 / K-f: a waived projection shows the waiver's reason

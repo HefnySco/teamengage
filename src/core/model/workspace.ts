@@ -411,6 +411,31 @@ export const WorkspaceConfig = z
      * mirrors.
      */
     mirror_remotes: z.array(z.string()).default([]),
+    /**
+     * TE-0608 / RL4: the named checks a rule's `check:<name>` selector
+     * enforces. A rule record carrying `check:style` adds the `style`
+     * check — this entry's `run` script — to every item its scope
+     * matches, running once per touched repo the scope selects. The
+     * check is submitted and verified exactly like an item's own
+     * `## Checks` entry.
+     */
+    rule_checks: z
+      .record(
+        z.string(),
+        z.object({
+          /** the bash script the check runs in each repo checkout */
+          run: z.string(),
+          /** per-check timeout in seconds (same unit as Check.timeout) */
+          timeout: z.number().int().positive().optional(),
+          /**
+           * pass TE_BASE to the script — the merge base of the item
+           * branch against its base ref, so the script can check only
+           * the changed files
+           */
+          changed_only: z.boolean().optional(),
+        }),
+      )
+      .default({}),
     /** Ops deploy slots (DESIGN §14): id → host/service/env + read-only probe */
     targets: z.record(z.string(), TargetConfig).default({}),
     /** attached files (`## Artifacts`): max_mb caps one file's size (attach refuses bigger) */
