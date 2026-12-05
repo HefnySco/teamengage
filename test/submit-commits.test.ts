@@ -71,6 +71,9 @@ beforeAll(async () => {
   item("WS-0300", "ready", "**Touches:** code: src/x.ts\n");
   item("WS-0301", "ready", "**Touches:** code: src/y.ts\n");
   item("WS-0302", "ready", "**Touches:** code: a.ts; code2: b.ts\n");
+  item("WS-0303", "ready", "**Touches:** code: src/z.ts\n");
+  item("WS-0304", "ready", "**Touches:** code: src/w.ts\n");
+  item("WS-0305", "ready", "**Touches:** code: src/v.ts\n");
 
   execFileSync("git", ["init", "-b", "main"], { cwd: plans });
   execFileSync("git", ["config", "user.email", "t@t"], { cwd: plans });
@@ -122,5 +125,43 @@ describe("submit commit evidence — bare shas resolve to repo@sha (TE-0552)", (
       ops.submit("WS-0302", s, { commits: [codeSha.slice(0, 7)], summary: "the change" }),
     ).rejects.toThrow(/several repos/);
     expect(wsr.store.idx.get("WS-0302")!.meta.status).not.toBe("in_review");
+  });
+});
+
+describe("submit commit evidence — tagged repo@sha is verified (TE-0613)", () => {
+  it("a tagged sha the named repo holds is accepted", async () => {
+    const s = sessions.hello("holder-4");
+    await ops.claim("WS-0303", s);
+    const r = await ops.submit("WS-0303", s, {
+      commits: [`code@${codeSha}`],
+      summary: "the change landed on the code repo",
+    });
+    expect(r.meta.status).toBe("in_review");
+    const it = wsr.store.idx.get("WS-0303")!;
+    const ev = it.sections.find((x) => x.heading.toLowerCase() === "evidence")?.body ?? "";
+    expect(ev).toContain(`- commit code@${codeSha}`);
+  });
+
+  it("a tagged sha the named repo does not hold is refused naming the commit", async () => {
+    const s = sessions.hello("holder-5");
+    await ops.claim("WS-0304", s);
+    const bad = "f".repeat(40);
+    await expect(
+      ops.submit("WS-0304", s, { commits: [`code@${bad}`], summary: "the change" }),
+    ).rejects.toThrow(new RegExp(`code@${bad}`));
+    expect(wsr.store.idx.get("WS-0304")!.meta.status).not.toBe("in_review");
+  });
+
+  it("a `+ sha` extra the named repo does not hold is refused too", async () => {
+    const s = sessions.hello("holder-6");
+    await ops.claim("WS-0305", s);
+    const bad = "e".repeat(40);
+    await expect(
+      ops.submit("WS-0305", s, {
+        commits: [`code@${codeSha} + ${bad}`],
+        summary: "the change",
+      }),
+    ).rejects.toThrow(new RegExp(`code@${bad}`));
+    expect(wsr.store.idx.get("WS-0305")!.meta.status).not.toBe("in_review");
   });
 });

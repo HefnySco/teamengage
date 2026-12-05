@@ -5677,6 +5677,33 @@ export class WorkspaceOps {
       if (!c) continue;
       const tagged = /^(\S+@)([0-9a-fA-F]{7,40})\b([\s\S]*)$/.exec(c);
       if (tagged) {
+        // TE-0613: a tagged repo@sha is not trusted — when the named repo
+        // has a local checkout, every cited sha (the head plus `+ sha`
+        // extras) must rev-parse there, or accept later finds no work.
+        const repoName = tagged[1].slice(0, -1);
+        const dir = this.repoDir(repoName);
+        if (dir && (await isRepo(dir))) {
+          const shas = [
+            tagged[2].toLowerCase(),
+            ...[...tagged[3].matchAll(/\+\s*([0-9a-fA-F]{7,40})\b/g)].map((m) =>
+              m[1].toLowerCase(),
+            ),
+          ];
+          for (const sha of shas) {
+            // `rev-parse --verify` alone accepts any well-formed hex — the
+            // `^{commit}` peel makes git resolve the object, so a sha the
+            // repo does not hold fails here instead of at accept.
+            const found = await revParse(dir, `${sha}^{commit}`).then(
+              () => true,
+              () => false,
+            );
+            if (!found) {
+              throw new ValidationError(
+                `submit: commit ${repoName}@${sha} is not in ${repoName} — check the sha`,
+              ).withNext(`submit ${id} {commits: ["${repoName}@<sha>"]}`);
+            }
+          }
+        }
         out.push(`${tagged[1]}${tagged[2].toLowerCase()}${tagged[3]}`);
         continue;
       }
@@ -5690,7 +5717,9 @@ export class WorkspaceOps {
       const sha = bare[1].toLowerCase();
       const hits: string[] = [];
       for (const r of repos) {
-        const found = await revParse(r.dir, sha).then(
+        // `^{commit}` peel: plain `rev-parse --verify` accepts any
+        // well-formed hex, object or not (TE-0613)
+        const found = await revParse(r.dir, `${sha}^{commit}`).then(
           () => true,
           () => false,
         );
