@@ -49,7 +49,9 @@ const latest = (tsList, since) => {
 export const countPanel = (counts, items, query, now = new Date()) => {
   const list = items ?? [];
   const byId = new Map(list.map((i) => [i.id, i]));
-  const reviewPhase = (pack.primaryPack()?.phases ?? [])[3];
+  // the review phase by name — a pack may order its phases differently
+  const phases = pack.primaryPack()?.phases ?? [];
+  const reviewPhase = phases.includes("in_review") ? "in_review" : undefined;
   const q = query ?? "";
   const hit = (id) => matchItem(byId.get(id) ?? { id }, q, { byId });
   const entries = Object.entries(counts ?? {});

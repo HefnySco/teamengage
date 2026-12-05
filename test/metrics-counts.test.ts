@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { setPackData } from "../web/pack.js";
+import { packData, setPackData } from "../web/pack.js";
 import { deriveCounts } from "../src/core/metrics/counts.js";
 import { countPanel, countWindows } from "../web/kit/counts.js";
 import type { Event } from "../src/core/model/event.js";
@@ -166,6 +166,48 @@ describe("countPanel search", () => {
       NOW,
     );
     expect(cell(panel, "processed", 4)).toEqual(["TE-4"]);
+  });
+});
+
+describe("countPanel in-review phase lookup", () => {
+  it("counts the phase named in_review even when it is not the fourth slot", () => {
+    // a pack whose phase order puts in_review last — a fixed index would
+    // read 'done' as the review phase and count done items instead
+    const saved = packData();
+    setPackData({
+      primary: "beta",
+      packs: {
+        beta: {
+          name: "beta",
+          phases: ["draft", "ready", "in_progress", "done", "closed", "in_review"],
+          statuses: [
+            { id: "draft", phase: "draft" },
+            { id: "in_progress", phase: "in_progress" },
+            { id: "done", phase: "done", terminal: true },
+            { id: "in_review", phase: "in_review" },
+            { id: "dropped", phase: "closed", terminal: true },
+          ],
+          types: [{ id: "task", claimable: true }],
+        },
+      },
+      kernel: { finding_states: [] },
+    });
+    try {
+      const counts = {
+        "TE-A": { processed: [], done: [], submitted: [iso(12, 5, 9)] },
+        "TE-B": { processed: [], done: [], submitted: [iso(12, 5, 9)] },
+      };
+      const items = [
+        { id: "TE-A", title: "in review", status: "in_review", type: "task", domains: [] },
+        { id: "TE-B", title: "done", status: "done", type: "task", domains: [] },
+      ];
+      const panel = countPanel(counts as never, items as never, "", NOW);
+      // TE-B sits on 'done' — the phase a fixed index 3 would mistake for review
+      expect(cell(panel, "in_review", 0)).toEqual(["TE-A"]);
+      expect(panel.rows.find((r) => r.key === "in_review")!.now).toBe(1);
+    } finally {
+      setPackData(saved);
+    }
   });
 });
 
