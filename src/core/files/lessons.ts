@@ -372,14 +372,18 @@ export interface LessonMemory {
 }
 
 const MEMORY_ID = /^[a-zA-Z0-9_.-]+$/;
-const MEMORY_SEGMENT = /^(kind|roles|models|kinds)\s*:\s*(.+)$/i;
+// the writer emits `key:value` with no space around the colon — a prose
+// parenthetical like "(kind: fast)" does not parse as a memory segment
+const MEMORY_SEGMENT = /^(kind|roles|models|kinds):(\S.*)$/i;
 
 function memoryIdList(raw: string): string[] | undefined {
-  let v = raw.trim();
-  if (v.startsWith("[") && v.endsWith("]")) v = v.slice(1, -1);
+  const v = raw.trim();
+  // the writer always brackets the list — "(roles: planner)" prose stays text
+  if (!v.startsWith("[") || !v.endsWith("]")) return undefined;
   const ids = [
     ...new Set(
       v
+        .slice(1, -1)
         .split(",")
         .map((x) => x.trim().toLowerCase())
         .filter(Boolean),
@@ -389,47 +393,48 @@ function memoryIdList(raw: string): string[] | undefined {
   return ids;
 }
 
-/** The first ` (…)` span that parses as a memory suffix. */
+/** A memory suffix lives at the end of the lesson text — the last ` (…)` span. */
+const MEMORY_TAIL = /\s*\(([^()]*)\)\s*$/;
+
+/** The trailing ` (…)` span that parses as a memory suffix. */
 function lessonMemoryMatch(
   text: string,
 ): { index: number; length: number; memory: LessonMemoryInput } | undefined {
-  for (const m of text.matchAll(/\s*\(([^()]*)\)/g)) {
-    const memory: LessonMemoryInput = {};
-    const audience: LessonAudience = {};
-    let ok = true;
-    let seen = 0;
-    for (const seg of m[1].split(";")) {
-      const kv = MEMORY_SEGMENT.exec(seg.trim());
-      if (!kv) {
+  const m = MEMORY_TAIL.exec(text);
+  if (!m) return undefined;
+  const memory: LessonMemoryInput = {};
+  const audience: LessonAudience = {};
+  let ok = true;
+  let seen = 0;
+  for (const seg of m[1].split(";")) {
+    const kv = MEMORY_SEGMENT.exec(seg.trim());
+    if (!kv) {
+      ok = false;
+      break;
+    }
+    const key = kv[1].toLowerCase();
+    const value = kv[2].trim();
+    if (key === "kind") {
+      if (!/^[a-zA-Z][a-zA-Z0-9_-]*$/.test(value)) {
         ok = false;
         break;
       }
-      const key = kv[1].toLowerCase();
-      const value = kv[2].trim();
-      if (key === "kind") {
-        if (!/^[a-zA-Z][a-zA-Z0-9_-]*$/.test(value)) {
-          ok = false;
-          break;
-        }
-        memory.kind = value.toLowerCase();
-      } else {
-        const ids = memoryIdList(value);
-        if (!ids) {
-          ok = false;
-          break;
-        }
-        audience[key as "roles" | "models" | "kinds"] = ids;
+      memory.kind = value.toLowerCase();
+    } else {
+      const ids = memoryIdList(value);
+      if (!ids) {
+        ok = false;
+        break;
       }
-      seen += 1;
+      audience[key as "roles" | "models" | "kinds"] = ids;
     }
-    if (ok && seen) {
-      if (audience.roles?.length || audience.models?.length || audience.kinds?.length) {
-        memory.audience = audience;
-      }
-      return { index: m.index, length: m[0].length, memory };
-    }
+    seen += 1;
   }
-  return undefined;
+  if (!ok || !seen) return undefined;
+  if (audience.roles?.length || audience.models?.length || audience.kinds?.length) {
+    memory.audience = audience;
+  }
+  return { index: m.index, length: m[0].length, memory };
 }
 
 /** The memory metadata a lesson text carries — undefined when it has no suffix. */

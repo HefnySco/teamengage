@@ -104,6 +104,35 @@ describe("lesson memory fields (TE-0583)", () => {
     expect(readFileSync(file)).toEqual(Buffer.from(before));
   });
 
+  it("prose parentheticals on an old line are not read as a memory suffix", async () => {
+    const file = join(dir, "lessons", "legacy-prose.md");
+    mkdirSync(join(dir, "lessons"), { recursive: true });
+    writeFileSync(
+      file,
+      [
+        "# lessons — #legacy-prose",
+        "",
+        "- 2026-01-01 old@host#1 — retry with backoff when the port is busy (kind: fast)",
+        "- 2026-01-02 old@host#1 — ask the planner first (roles: planner)",
+        "- 2026-01-03 old@host#1 — the reviewer signs off (roles:planner)",
+        "- 2026-01-04 old@host#1 — note (kind:preference) mid-line stays text",
+        "",
+      ].join("\n"),
+    );
+    const recs = await lessonRecords(dir, "legacy-prose");
+    expect(recs).toHaveLength(4);
+    for (const rec of recs) {
+      expect(rec.fields.kind).toBe("lesson");
+      expect(rec.fields.audience).toEqual({});
+    }
+    const lines = (await liveLessonEntries(dir, "legacy-prose")).map((e) => liveLessonLine(e.rec));
+    expect(lines[0]).toContain("(kind: fast)");
+    expect(lines[1]).toContain("(roles: planner)");
+    expect(lines[2]).toContain("(roles:planner)");
+    expect(lines[3]).toContain("(kind:preference)");
+    expect(lines[3]).toContain("mid-line stays text");
+  });
+
   it("a domain-free memory is stored in lessons/_team.md and reads back", async () => {
     await appendLesson(
       dir,
