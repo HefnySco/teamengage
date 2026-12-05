@@ -1,7 +1,8 @@
 import { touchesOverlap, type Touch } from "./overlap.js";
 import { digestFieldsOf, liveBody, liveRecords } from "../files/records.js";
 import { DIGEST_SECTION, DIGEST_STREAM, type DigestFields } from "../model/record.js";
-import type { LessonAudience } from "../files/lessons.js";
+import { globToRegExp } from "../files/source.js";
+import type { LessonAudience, LessonScope } from "../files/lessons.js";
 import { agentKind, agentModel } from "../metrics/metrics.js";
 import type { Pack } from "../pack/index.js";
 import { readResultRecordsSync, resultStreamOf } from "../verify/results.js";
@@ -154,32 +155,180 @@ export function touchPathWords(touches: Touch[]): Set<string> {
 /**
  * TE-0428: the entities an item names — the apps its Touches resolve to
  * and the machines its targets declare — the two keys a scoped lesson
- * binds on. Ids compare case-insensitively.
+ * binds on. Ids compare case-insensitively. TE-0605 / RL1 widened it to
+ * the item's full scope target: Touches repos and paths, domains.
  */
 export interface ContextScope {
   apps: string[];
   machines: string[];
+  /** repo names the item's Touches carry (bare-path Touches add none) */
+  repos?: string[];
+  /** the item's Touches as repo+path pairs — the paths axis matches these */
+  paths?: Touch[];
+  domains?: string[];
 }
 
 /**
- * TE-0428: does a lesson's scope name an entity the item carries — and
- * why. Returns the brief reason tag ('for app <id>' / 'for machine <id>'
- * — both when both match), undefined when the lesson does not apply.
- * A scoped lesson outranks a domain-only one by construction: the caller
- * lists the scope matches first.
+ * What one scope selector matches against (TE-0605 / RL1): an item's
+ * Touches (repos and paths), domains, apps and machines for claim/brief
+ * scope; a session's role, model and kind for memory delivery. Every
+ * field is optional — an axis the target cannot answer never matches a
+ * selector that declares it.
+ */
+export interface ScopeTarget {
+  repos?: string[];
+  /** Touches path globs — a `repo:`-prefixed selector entry narrows to one repo */
+  paths?: Touch[];
+  domains?: string[];
+  apps?: string[];
+  machines?: string[];
+  role?: string;
+  model?: string;
+  /** the agent_models family the session's agent name maps to */
+  modelFamily?: string;
+  /** the effective agent kind — an explicit kind wins over agent_kinds */
+  kind?: string;
+}
+
+/** Glob match — `ci` folds case (names and ids), paths stay sensitive. */
+function scopeGlobMatch(pattern: string, value: string, ci = true): boolean {
+  const re = globToRegExp(pattern);
+  return ci ? new RegExp(re.source, "i").test(value) : re.test(value);
+}
+
+/** `repo:glob` qualifier split — the repo part may itself be a glob. */
+function scopePathEntry(entry: string): { repo?: string; glob: string } {
+  const m = /^([^\s/:][^:]*):(.*)$/.exec(entry);
+  return m ? { repo: m[1], glob: m[2] } : { glob: entry };
+}
+
+/**
+ * A concrete sample of a Touches path glob — Touches are globs
+ * (src/daemon/…), a selector entry is a glob too, and glob-vs-glob has
+ * no cheap exact test. Star and question-mark sample as `x`, a doubled
+ * star with its slash collapses to `x/`, so a recursive hpp glob samples
+ * like `src/x/x.hpp` and a leading-double-star selector reaches it.
+ */
+function touchPathSample(path: string): string {
+  return path
+    .replace(/\*\*\//g, "x/")
+    .replace(/\*\*/g, "x")
+    .replace(/\*/g, "x")
+    .replace(/\?/g, "x");
+}
+
+/** The first selector entry that hits the target on one axis — for the reason tag. */
+function scopeAxisHit(
+  entries: string[] | undefined,
+  hit: (entry: string) => boolean,
+): string | undefined {
+  return entries?.find(hit);
+}
+
+/** Per-axis hits of a selector against a target — empty when nothing matches. */
+export function scopeAxisHits(
+  selector: LessonScope,
+  target: ScopeTarget,
+): { axis: keyof LessonScope; entry: string }[] {
+  const out: { axis: keyof LessonScope; entry: string }[] = [];
+  const repos = target.repos ?? [];
+  const paths = target.paths ?? [];
+  const domains = target.domains ?? [];
+  const apps = target.apps ?? [];
+  const machines = target.machines ?? [];
+  const eq = (list: string[]) => (entry: string) =>
+    list.some((v) => v.toLowerCase() === entry.toLowerCase());
+  const checks: {
+    axis: keyof LessonScope;
+    hit: (entry: string) => boolean;
+  }[] = [
+    {
+      axis: "repos",
+      hit: (e) => repos.some((r) => scopeGlobMatch(e, r)),
+    },
+    {
+      axis: "paths",
+      hit: (e) => {
+        const { repo, glob } = scopePathEntry(e);
+        return paths.some(
+          (t) =>
+            (repo === undefined || scopeGlobMatch(repo, t.repo)) &&
+            scopeGlobMatch(glob, touchPathSample(t.path), false),
+        );
+      },
+    },
+    { axis: "domains", hit: eq(domains) },
+    { axis: "apps", hit: eq(apps) },
+    { axis: "machines", hit: eq(machines) },
+    {
+      axis: "roles",
+      hit: (e) =>
+        target.role !== undefined &&
+        e.toLowerCase() === target.role.toLowerCase(),
+    },
+    {
+      axis: "models",
+      hit: (e) => memoryModelMatch(e, target.model, target.modelFamily),
+    },
+    {
+      axis: "kinds",
+      hit: (e) =>
+        target.kind !== undefined &&
+        e.toLowerCase() === target.kind.toLowerCase(),
+    },
+  ];
+  for (const { axis, hit } of checks) {
+    const entry = scopeAxisHit(selector[axis], hit);
+    if (entry !== undefined) out.push({ axis, entry });
+  }
+  return out;
+}
+
+/**
+ * TE-0605 / RL1: the one match function — a selector matches a target
+ * when every axis it declares hits. An axis left undeclared (or an empty
+ * list) matches anything; a target that cannot answer a declared axis
+ * (no role for a roles-scoped memory, no Touches for a paths-scoped
+ * lesson) does not match.
+ */
+export function scopeMatches(selector: LessonScope | undefined, target: ScopeTarget): boolean {
+  if (!selector) return true;
+  for (const axis of Object.keys(selector) as (keyof LessonScope)[]) {
+    const entries = selector[axis];
+    if (!entries?.length) continue;
+    if (!scopeAxisHits({ [axis]: entries } as LessonScope, target).length) return false;
+  }
+  return true;
+}
+
+/** The brief reason's axis word — every axis name minus its plural s. */
+const scopeAxisLabel = (axis: keyof LessonScope): string => axis.replace(/s$/, "");
+
+/**
+ * TE-0428 / TE-0605: does a lesson's scope name an entity the item
+ * carries — and why. Every axis the scope declares must match the item's
+ * target; the reason names each matched axis ('for app <id>', 'for repo
+ * <glob>', …). Undefined when the lesson does not apply — the caller
+ * lists the scope matches first, so a scoped lesson outranks a
+ * domain-only one by construction.
  */
 export function lessonScopeReason(
   item: ContextScope,
-  scope: { apps?: string[]; machines?: string[] },
+  scope: LessonScope | undefined,
 ): string | undefined {
-  const apps = new Set(item.apps.map((x) => x.toLowerCase()));
-  const machines = new Set(item.machines.map((x) => x.toLowerCase()));
-  const app = scope.apps?.find((a) => apps.has(a.toLowerCase()));
-  const machine = scope.machines?.find((m) => machines.has(m.toLowerCase()));
-  if (!app && !machine) return undefined;
-  return [app && `for app ${app}`, machine && `for machine ${machine}`]
-    .filter(Boolean)
-    .join(", ");
+  if (!scope) return undefined;
+  const target: ScopeTarget = {
+    repos: item.repos,
+    paths: item.paths,
+    domains: item.domains,
+    apps: item.apps,
+    machines: item.machines,
+  };
+  if (!scopeMatches(scope, target)) return undefined;
+  const hits = scopeAxisHits(scope, target);
+  return hits.length
+    ? hits.map((h) => `for ${scopeAxisLabel(h.axis)} ${h.entry}`).join(", ")
+    : undefined;
 }
 
 /** Count of significant words two texts share. */
@@ -367,6 +516,8 @@ export function memoryIdentityOf(
 
 /** One approved memory ready for delivery — kind, bare text, confirm stamp, source domain. */
 export interface SessionMemory {
+  /** the record's stable id when the stream carries one (TE-0605 / RL1) */
+  id?: string;
   kind: string;
   text: string;
   /** the record's confirm date — ISO, newer sorts first */
@@ -414,34 +565,43 @@ function memoryModelMatch(
 }
 
 /**
- * TE-0584 / MM2: does a lesson record's audience reach this identity? An
- * empty audience reaches everyone; each declared list must contain the
- * identity's value — role, model (id or agent_models family) or agent kind.
+ * The scope target a session identity answers (TE-0605 / RL1): role,
+ * model and the agent_models family / agent_kinds kind its agent name
+ * resolves to — an explicit `kind` wins over the resolution, as before.
+ */
+export function scopeTargetOfIdentity(
+  identity: MemoryIdentity,
+  config?: MemoryMatchConfig,
+): ScopeTarget {
+  return {
+    role: identity.role,
+    model: identity.model,
+    modelFamily: identity.agent
+      ? agentModel(identity.agent, config?.agent_models)
+      : undefined,
+    kind:
+      identity.kind ??
+      (identity.agent ? agentKind(identity.agent, config?.agent_kinds) : undefined),
+  };
+}
+
+/**
+ * TE-0584 / MM2, TE-0605 / RL1: does a lesson record's audience reach this
+ * identity? An empty audience reaches everyone; each declared list must
+ * contain the identity's value — role, model (id or agent_models family)
+ * or agent kind. The match is `scopeMatches` on the session axes.
  */
 export function memoryAudienceMatches(
   audience: LessonAudience | undefined,
   identity: MemoryIdentity,
   config?: MemoryMatchConfig,
 ): boolean {
-  const a = audience ?? {};
-  if (a.roles?.length) {
-    const role = identity.role?.toLowerCase();
-    if (!role || !a.roles.some((r) => r.toLowerCase() === role)) return false;
+  const selector: LessonScope = {};
+  for (const key of ["roles", "models", "kinds"] as const) {
+    const ids = audience?.[key];
+    if (ids?.length) selector[key] = ids;
   }
-  if (a.models?.length) {
-    const family = identity.agent
-      ? agentModel(identity.agent, config?.agent_models)?.toLowerCase()
-      : undefined;
-    if (!a.models.some((m) => memoryModelMatch(m, identity.model, family))) return false;
-  }
-  if (a.kinds?.length) {
-    const kind = (
-      identity.kind ??
-      (identity.agent ? agentKind(identity.agent, config?.agent_kinds) : undefined)
-    )?.toLowerCase();
-    if (!kind || !a.kinds.some((k) => k.toLowerCase() === kind)) return false;
-  }
-  return true;
+  return scopeMatches(selector, scopeTargetOfIdentity(identity, config));
 }
 
 /** The memory block's hard limits — 12 lines and 1500 characters (TE-0584). */

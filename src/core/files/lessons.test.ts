@@ -5,12 +5,23 @@ import { join } from "node:path";
 import {
   TEAM_LESSON_DOMAIN,
   appendLesson,
+  appendLessonCorrection,
+  appendLessonMemory,
+  appendLessonScope,
+  appendLessonSelector,
   lessonRecords,
+  lessonScopeSuffix,
+  lessonSelectorSuffix,
   liveLessonEntries,
   liveLessonLine,
+  parseLessonMemory,
+  parseLessonScope,
+  parseLessonSelector,
   readLessons,
   removeLesson,
+  stripLessonSelector,
 } from "./lessons.js";
+import { correctionBody } from "./records.js";
 
 let dir: string;
 beforeAll(() => {
@@ -78,7 +89,7 @@ describe("lesson memory fields (TE-0583)", () => {
       { kind: "preference", audience: { roles: ["planner"], models: ["opus"] } },
     );
     const file = readFileSync(join(dir, "lessons", "memory.md"), "utf8");
-    expect(file).toContain("(kind:preference; roles:[planner]; models:[opus])");
+    expect(file).toContain("(for kind:preference; roles:[planner]; models:[opus])");
 
     const recs = await lessonRecords(dir, "memory");
     expect(recs).toHaveLength(1);
@@ -158,5 +169,146 @@ describe("lesson memory fields (TE-0583)", () => {
       models: ["opus"],
       kinds: ["devin"],
     });
+  });
+});
+
+describe("the unified scope selector (TE-0605 / RL1)", () => {
+  it("the two legacy suffix forms read byte-identical with the same meaning", async () => {
+    const file = join(dir, "lessons", "selector-legacy.md");
+    mkdirSync(join(dir, "lessons"), { recursive: true });
+    const before = [
+      "# lessons — #selector-legacy",
+      "",
+      "- 2026-01-01 old@host#1 — app and machine bound (for apps:alpha,beta; machines:m-1)",
+      "- 2026-01-02 old@host#1 — a planner preference (kind:preference; roles:[planner]; models:[opus]; kinds:[devin])",
+      "- 2026-01-03 old@host#1 — prose stays (for example) and (kind: fast)",
+      "",
+    ].join("\n");
+    writeFileSync(file, before);
+    expect(readFileSync(file, "utf8")).toBe(before);
+
+    const recs = await lessonRecords(dir, "selector-legacy");
+    expect(recs).toHaveLength(3);
+    expect(recs[0].fields.scope).toEqual({ apps: ["alpha", "beta"], machines: ["m-1"] });
+    expect(recs[1].fields.kind).toBe("preference");
+    expect(recs[1].fields.audience).toEqual({
+      roles: ["planner"],
+      models: ["opus"],
+      kinds: ["devin"],
+    });
+    expect(recs[1].fields.scope).toEqual({
+      roles: ["planner"],
+      models: ["opus"],
+      kinds: ["devin"],
+    });
+    // prose parentheticals are not selectors — no scope, kind lesson
+    expect(recs[2].fields.scope).toBeUndefined();
+    expect(recs[2].fields.kind).toBe("lesson");
+    expect((await liveLessonEntries(dir, "selector-legacy")).map((e) => liveLessonLine(e.rec))[2])
+      .toContain("(for example)");
+  });
+
+  it("parsers read both forms to the same selector", () => {
+    const legacyScope = "note (for apps:a,b; machines:m)";
+    const legacyMemory = "note (kind:preference; roles:[planner]; models:[opus]; kinds:[devin])";
+    expect(parseLessonScope(legacyScope)).toEqual({ apps: ["a", "b"], machines: ["m"] });
+    expect(parseLessonMemory(legacyMemory)).toEqual({
+      kind: "preference",
+      audience: { roles: ["planner"], models: ["opus"], kinds: ["devin"] },
+    });
+    // the same selector in the one new shape
+    const unified =
+      "note (for kind:preference; apps:[a,b]; machines:[m]; roles:[planner]; models:[opus]; kinds:[devin])";
+    expect(parseLessonSelector(unified)).toEqual({
+      kind: "preference",
+      scope: {
+        apps: ["a", "b"],
+        machines: ["m"],
+        roles: ["planner"],
+        models: ["opus"],
+        kinds: ["devin"],
+      },
+    });
+    expect(parseLessonMemory(unified)).toEqual(parseLessonMemory(legacyMemory));
+    expect(parseLessonScope(unified)).toEqual({
+      apps: ["a", "b"],
+      machines: ["m"],
+      roles: ["planner"],
+      models: ["opus"],
+      kinds: ["devin"],
+    });
+  });
+
+  it("the writer emits the one selector shape and it round-trips", () => {
+    const sel = {
+      kind: "preference",
+      scope: {
+        repos: ["droneengage_*"],
+        paths: ["**/*.hpp"],
+        domains: ["web"],
+        apps: ["selfapp"],
+        machines: ["m1"],
+        roles: ["planner"],
+        models: ["opus"],
+        kinds: ["devin"],
+      },
+    };
+    const suffix = lessonSelectorSuffix(sel);
+    expect(suffix).toBe(
+      " (for kind:preference; repos:[droneengage_*]; paths:[**/*.hpp]; domains:[web]; apps:[selfapp]; machines:[m1]; roles:[planner]; models:[opus]; kinds:[devin])",
+    );
+    expect(parseLessonSelector(`note${suffix}`)).toEqual(sel);
+    expect(stripLessonSelector(`note${suffix}`)).toBe("note");
+    // scope-only and memory-only writers share the same shape
+    expect(lessonScopeSuffix({ apps: ["a"], machines: ["m"] })).toBe(" (for apps:[a]; machines:[m])");
+    expect(parseLessonScope(`note (for apps:[a]; machines:[m])`)).toEqual({
+      apps: ["a"],
+      machines: ["m"],
+    });
+  });
+
+  it("appending merges per axis and preserves kind", () => {
+    const scoped = appendLessonScope("note", { apps: ["selfapp"] });
+    expect(scoped).toBe("note (for apps:[selfapp])");
+    const withRoles = appendLessonSelector(scoped, {
+      scope: { roles: ["planner"] },
+    });
+    expect(withRoles).toBe("note (for apps:[selfapp]; roles:[planner])");
+    // the memory append keeps the item axes and replaces the audience axes
+    const remembered = appendLessonMemory(withRoles, {
+      kind: "fact",
+      audience: { models: ["opus"] },
+    });
+    expect(remembered).toBe("note (for kind:fact; apps:[selfapp]; models:[opus])");
+    expect(parseLessonMemory(remembered)).toEqual({
+      kind: "fact",
+      audience: { models: ["opus"] },
+    });
+  });
+
+  it("a supersede keeps the record id", async () => {
+    await appendLesson(
+      dir,
+      "sup-id",
+      "agent-sup@test#1",
+      "the old wrong lesson",
+      "2026-12-06T01:00:00Z",
+    );
+    const before = (await liveLessonEntries(dir, "sup-id"))[0].rec;
+    const body = correctionBody(
+      "the old wrong lesson",
+      "the corrected lesson",
+      undefined,
+      "test",
+      "2026-12-06T02:00:00Z",
+    );
+    await appendLessonCorrection(dir, "sup-id", body, {
+      at: "2026-12-06T02:00:00Z",
+      actor: { session: "agent-fix@test#2", machine: "test" },
+    });
+    const after = (await liveLessonEntries(dir, "sup-id"))[0].rec;
+    expect(after.id).toBe(before.id);
+    expect(after.id).toMatch(/^lesson:1$/);
+    expect(liveLessonLine(after)).toContain("the corrected lesson");
   });
 });

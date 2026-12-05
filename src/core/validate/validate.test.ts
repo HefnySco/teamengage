@@ -457,6 +457,44 @@ describe("validate", () => {
     rmSync(d, { recursive: true, force: true });
   });
 
+  it("TE-0605: lesson_memory — unknown axis and unmatched repos globs name the line", async () => {
+    const d = mkdtempSync(join(tmpdir(), "te-lsel-"));
+    const p = join(d, ".teamengage");
+    mkdirSync(join(p, "items", "GL"), { recursive: true });
+    mkdirSync(join(p, "lessons"), { recursive: true });
+    writeFileSync(
+      join(p, "items", "GL", "GL-0001.md"),
+      "---\nid: GL-0001\ntype: task\ntitle: x\nstatus: ready\nversion: 1\n---\n",
+    );
+    writeFileSync(
+      join(p, "lessons", "sel.md"),
+      [
+        "# lessons — #sel",
+        "",
+        "- 2026-01-01 agent — scoped to nothing real (for bogus:[x]; apps:[selfapp])",
+        "- 2026-01-02 agent — repo glob misses (for repos:[ghost_*])",
+        "- 2026-01-03 agent — path qualifier misses (for paths:[ghost:src/**])",
+        "- 2026-01-04 agent — a good selector (for repos:[teamengage]; paths:[teamengage:src/**]; apps:[selfapp])",
+        "- 2026-01-05 agent — prose (for example) stays quiet",
+        "",
+      ].join("\n"),
+    );
+    const idx = await Index.load(p);
+    const findings = validate(idx, {
+      webDir: null,
+      repoNames: ["teamengage", "droneengage_mavlink"],
+    }).filter((f) => f.kind === "lesson_memory");
+    expect(findings).toHaveLength(3);
+    const byLine = (n: number) =>
+      findings.filter((f) => f.message.includes(`#sel:${n}`));
+    expect(byLine(1).some((f) => f.message.includes("unknown selector axis 'bogus'"))).toBe(true);
+    expect(byLine(2).some((f) => f.message.includes("repos glob 'ghost_*'"))).toBe(true);
+    expect(byLine(3).some((f) => f.message.includes("repo glob 'ghost'"))).toBe(true);
+    expect(byLine(4)).toHaveLength(0);
+    expect(byLine(5)).toHaveLength(0);
+    rmSync(d, { recursive: true, force: true });
+  });
+
   it("runs on 500 items in < 200ms (median of 5)", async () => {
     const big = mkdtempSync(join(tmpdir(), "te-bigv-"));
     const bp = join(big, ".teamengage", "items", "GL");

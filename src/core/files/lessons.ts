@@ -83,7 +83,7 @@ export async function liveLessonRecords(plansDir: string, domain: string): Promi
 export function liveLessonLine(rec: KernelRecord): string {
   const prov = provenanceParts(rec, true);
   return (
-    stripLessonMemory(liveBody(rec)).replace(/^-\s+/, "") +
+    stripLessonSelector(liveBody(rec)).replace(/^-\s+/, "") +
     (prov.length ? ` (${prov.join(", ")})` : "") +
     correctionsMark(rec)
   );
@@ -272,80 +272,143 @@ export function lessonKey(line: string): string {
 }
 
 /**
- * A lesson's optional scope (TE-0428): app ids and machine ids the lesson
- * is bound to. The scope lands inside the lesson text as a
- * ` (for apps:a,b; machines:m)` suffix — the file, the record trailer and
+ * A lesson's scope selector (TE-0605 / RL1): the one shape every lesson,
+ * preference, fact or rule record carries — repos (names or globs), paths
+ * (globs matched against the paths in Touches, an optional `repo:` prefix
+ * narrows to one repo), domains (extra domains beside the file the record
+ * is in), apps, machines, roles, models and kinds (agent kinds). Each axis
+ * is optional; an empty axis matches anything; a record matches when every
+ * axis it declares matches. The selector lands inside the lesson text as a
+ * ` (for kind:…; repos:[…]; …)` suffix — the file, the record trailer and
  * the pending queue carry no new shape; unscoped lessons read as before.
  */
+export const LESSON_SCOPE_AXES = [
+  "repos",
+  "paths",
+  "domains",
+  "apps",
+  "machines",
+  "roles",
+  "models",
+  "kinds",
+] as const;
+export type LessonScopeAxis = (typeof LESSON_SCOPE_AXES)[number];
+
 export interface LessonScope {
+  /** repo names or globs — matched against the item's Touches repos */
+  repos?: string[];
+  /** path globs — matched against the item's Touches paths; `repo:glob` narrows to one repo */
+  paths?: string[];
+  /** extra domains beside the file the record is in */
+  domains?: string[];
   apps?: string[];
   machines?: string[];
+  roles?: string[];
+  models?: string[];
+  /** agent kinds, as named by workspace `agent_kinds` */
+  kinds?: string[];
+}
+
+/** The record kind a selector may carry — lesson metadata, not a match axis. */
+export type LessonSelectorKind = string;
+
+/** What one parsed suffix yields — the scope axes plus the record kind. */
+export interface LessonSelector {
+  kind?: LessonSelectorKind;
+  scope: LessonScope;
+}
+
+const SELECTOR_KEY = /^[A-Za-z]+\s*:\s*/;
+// id axes take bare ids; glob axes (repos, paths) also take `*`, `?`, `/`
+// and bracket classes — entries never hold whitespace, `,`, `;` or parens
+const SELECTOR_ID = /^[a-zA-Z0-9_.-]+$/;
+const SELECTOR_GLOB = /^[^\s,;()[\]]+$/;
+
+/** One axis's value — `[a,b]` list or bare `a,b`; undefined when malformed. */
+function selectorIdList(raw: string, glob: boolean): string[] | undefined {
+  const v = raw.trim();
+  const inner =
+    v.startsWith("[") && v.endsWith("]") ? v.slice(1, -1) : v;
+  const ids = [
+    ...new Set(
+      inner
+        .split(",")
+        .map((x) => x.trim())
+        .filter(Boolean),
+    ),
+  ];
+  if (!ids.length) return undefined;
+  const ok = glob ? SELECTOR_GLOB : SELECTOR_ID;
+  for (const id of ids) {
+    if (!ok.test(id)) return undefined;
+    if (/\s/.test(id)) return undefined;
+  }
+  return ids;
 }
 
 /**
- * Parse a text's ` (for apps:…; machines:…)` scope — the first ` (for …)`
- * group whose every `;` segment is a `kind:csv` list of bare ids. A
- * ` (for …)` that is plain prose (a lesson literally saying "for example")
- * does not qualify and stays text.
+ * Parse the body of one ` (for …)` group — every `;` segment must be a
+ * `key:value` pair whose key is `kind` or a known scope axis, or the whole
+ * group is prose and stays text. `kind` takes a bare word with no space
+ * after the colon (the writer's shape — "(for kind: fast)" prose stays
+ * text); list axes take `[a,b]` or bare `a,b`.
  */
-export function parseLessonScope(text: string): LessonScope | undefined {
-  return lessonScopeMatch(text)?.scope;
+function selectorGroupBody(
+  body: string,
+): { kind?: string; scope: LessonScope } | undefined {
+  const scope: LessonScope = {};
+  let kind: string | undefined;
+  let seen = 0;
+  for (const rawSeg of body.split(";")) {
+    const seg = rawSeg.trim();
+    if (!SELECTOR_KEY.test(seg)) return undefined;
+    const kv = /^([A-Za-z]+)\s*:\s*(.+)$/.exec(seg);
+    if (!kv) return undefined;
+    const key = kv[1].toLowerCase();
+    const value = kv[2].trim();
+    if (key === "kind") {
+      // no space after the colon — "(for kind: fast)" is prose
+      if (!/^kind:\S/.test(seg) || !/^[a-zA-Z][a-zA-Z0-9_-]*$/.test(value)) {
+        return undefined;
+      }
+      kind = value.toLowerCase();
+    } else if ((LESSON_SCOPE_AXES as readonly string[]).includes(key)) {
+      const axis = key as LessonScopeAxis;
+      const glob = axis === "repos" || axis === "paths";
+      const ids = selectorIdList(value, glob);
+      if (!ids) return undefined;
+      const axisKey = axis as keyof LessonScope;
+      const prev = scope[axisKey] as string[] | undefined;
+      scope[axisKey] = [...new Set([...(prev ?? []), ...ids])] as never;
+    } else {
+      return undefined;
+    }
+    seen += 1;
+  }
+  return seen ? { kind, scope } : undefined;
 }
 
-/** The first ` (for …)` span that parses as a scope. */
-function lessonScopeMatch(
+/** The first ` (for …)` span that parses as a selector. */
+function lessonSelectorGroupMatch(
   text: string,
-): { index: number; length: number; scope: LessonScope } | undefined {
+): { index: number; length: number; kind?: string; scope: LessonScope } | undefined {
   for (const m of text.matchAll(/\s*\(for\s+([^()]*)\)/g)) {
-    const scope: LessonScope = {};
-    let ok = true;
-    for (const seg of m[1].split(";")) {
-      const kv = /^(apps|machines)\s*:\s*(.+)$/i.exec(seg.trim());
-      const ids = kv?.[2]
-        .split(",")
-        .map((x) => x.trim())
-        .filter(Boolean);
-      if (!kv || !ids?.length || ids.some((x) => !/^[a-zA-Z0-9_.-]+$/.test(x))) {
-        ok = false;
-        break;
-      }
-      scope[kv[1].toLowerCase() as "apps" | "machines"] = ids;
-    }
-    if (ok && (scope.apps?.length || scope.machines?.length)) {
-      return { index: m.index, length: m[0].length, scope };
+    const parsed = selectorGroupBody(m[1]);
+    if (parsed) {
+      return { index: m.index, length: m[0].length, ...parsed };
     }
   }
   return undefined;
-}
-
-/** The text without its scope suffix — unchanged when it carries none. */
-export function stripLessonScope(text: string): string {
-  const m = lessonScopeMatch(text);
-  if (!m) return text;
-  return (text.slice(0, m.index) + text.slice(m.index + m.length)).trimEnd();
-}
-
-/** ` (for apps:a,b; machines:m)` — "" on an empty scope. */
-export function lessonScopeSuffix(scope: LessonScope | undefined): string {
-  const parts: string[] = [];
-  if (scope?.apps?.length) parts.push(`apps:${scope.apps.join(",")}`);
-  if (scope?.machines?.length) parts.push(`machines:${scope.machines.join(",")}`);
-  return parts.length ? ` (for ${parts.join("; ")})` : "";
-}
-
-/** The lesson text with its scope suffix applied — a suffix already there is replaced. */
-export function appendLessonScope(text: string, scope: LessonScope | undefined): string {
-  return stripLessonScope(text) + lessonScopeSuffix(scope);
 }
 
 /**
  * A lesson record's kind and audience (TE-0583). `kind` is `lesson`
  * (default), `preference` or `fact`; `audience` lists the roles, models
  * and agent kinds the memory is for — an empty audience reaches everyone.
- * Like the TE-0428 scope, the metadata lives inside the lesson text as a
- * ` (kind:preference; roles:[planner]; models:[opus]; kinds:[devin])`
- * suffix, so the file, the record trailer and the pending queue keep their
- * shape. Old lines carry no suffix and read as kind lesson, audience {}.
+ * TE-0605 / RL1: both now ride the one ` (for …)` selector — roles, models
+ * and kinds are its session axes. Old lines carry the memory suffix
+ * `(kind:…; roles:[…]; models:[…]; kinds:[…])` with no `for` and read with
+ * the same meaning.
  */
 export const LESSON_KINDS = ["lesson", "preference", "fact"] as const;
 export type LessonKind = (typeof LESSON_KINDS)[number];
@@ -396,74 +459,201 @@ function memoryIdList(raw: string): string[] | undefined {
 /** A memory suffix lives at the end of the lesson text — the last ` (…)` span. */
 const MEMORY_TAIL = /\s*\(([^()]*)\)\s*$/;
 
-/** The trailing ` (…)` span that parses as a memory suffix. */
+/** The trailing ` (…)` span that parses as a legacy memory suffix (TE-0583). */
 function lessonMemoryMatch(
   text: string,
-): { index: number; length: number; memory: LessonMemoryInput } | undefined {
+): { index: number; length: number; kind?: string; audience: LessonAudience } | undefined {
   const m = MEMORY_TAIL.exec(text);
   if (!m) return undefined;
-  const memory: LessonMemoryInput = {};
   const audience: LessonAudience = {};
-  let ok = true;
+  let kind: string | undefined;
   let seen = 0;
   for (const seg of m[1].split(";")) {
     const kv = MEMORY_SEGMENT.exec(seg.trim());
-    if (!kv) {
-      ok = false;
-      break;
-    }
+    if (!kv) return undefined;
     const key = kv[1].toLowerCase();
     const value = kv[2].trim();
     if (key === "kind") {
-      if (!/^[a-zA-Z][a-zA-Z0-9_-]*$/.test(value)) {
-        ok = false;
-        break;
-      }
-      memory.kind = value.toLowerCase();
+      if (!/^[a-zA-Z][a-zA-Z0-9_-]*$/.test(value)) return undefined;
+      kind = value.toLowerCase();
     } else {
       const ids = memoryIdList(value);
-      if (!ids) {
-        ok = false;
-        break;
-      }
+      if (!ids) return undefined;
       audience[key as "roles" | "models" | "kinds"] = ids;
     }
     seen += 1;
   }
-  if (!ok || !seen) return undefined;
-  if (audience.roles?.length || audience.models?.length || audience.kinds?.length) {
-    memory.audience = audience;
-  }
-  return { index: m.index, length: m[0].length, memory };
+  if (!seen) return undefined;
+  return { index: m.index, length: m[0].length, kind, audience };
 }
 
-/** The memory metadata a lesson text carries — undefined when it has no suffix. */
+/**
+ * The one selector a lesson text carries (TE-0605 / RL1): the ` (for …)`
+ * group plus the legacy memory tail, merged — ids union per axis. The
+ * tail only parses at the end of the text, the group anywhere. Undefined
+ * when the text carries neither form.
+ */
+export function lessonSelectorOf(
+  text: string,
+): { kind?: string; scope: LessonScope; spans: { index: number; length: number }[] } | undefined {
+  const group = lessonSelectorGroupMatch(text);
+  const tail = lessonMemoryMatch(text);
+  // the tail can never be the group's own span — its content starts "for "
+  const spans = [group, tail]
+    .filter((x): x is NonNullable<typeof x> => x !== undefined)
+    .map(({ index, length }) => ({ index, length }));
+  if (!spans.length) return undefined;
+  const scope: LessonScope = {};
+  const merge = (src: LessonScope | undefined) => {
+    if (!src) return;
+    for (const axis of LESSON_SCOPE_AXES) {
+      const ids = src[axis];
+      if (!ids?.length) continue;
+      const cur = (scope[axis] ??= []);
+      for (const id of ids) if (!cur.includes(id)) cur.push(id);
+    }
+  };
+  // the legacy tail reads first so the `for` group wins a shared axis
+  if (tail) {
+    merge({
+      roles: tail.audience.roles,
+      models: tail.audience.models,
+      kinds: tail.audience.kinds,
+    });
+  }
+  merge(group?.scope);
+  const kind = group?.kind ?? tail?.kind;
+  return { kind, scope, spans };
+}
+
+/** The selector a lesson text carries — kind and scope, no spans. */
+export function parseLessonSelector(text: string): LessonSelector | undefined {
+  const sel = lessonSelectorOf(text);
+  if (!sel) return undefined;
+  return { kind: sel.kind, scope: sel.scope };
+}
+
+/** The scope axes a lesson text carries — undefined when it declares none. */
+export function parseLessonScope(text: string): LessonScope | undefined {
+  const scope = parseLessonSelector(text)?.scope;
+  return scope && LESSON_SCOPE_AXES.some((a) => scope[a]?.length) ? scope : undefined;
+}
+
+/** The text without its selector suffix(es) — unchanged when it carries none. */
+export function stripLessonSelector(text: string): string {
+  const sel = lessonSelectorOf(text);
+  if (!sel) return text;
+  let out = text;
+  for (const { index, length } of [...sel.spans].sort((a, b) => b.index - a.index)) {
+    out = (out.slice(0, index) + out.slice(index + length)).trimEnd();
+  }
+  return out;
+}
+
+/**
+ * The memory metadata a lesson text carries — undefined when it has no
+ * kind and no audience axes. Reads both the legacy `(kind:…; roles:[…])`
+ * tail and the ` (for …)` selector (TE-0605).
+ */
 export function parseLessonMemory(text: string): LessonMemoryInput | undefined {
-  return lessonMemoryMatch(text)?.memory;
+  const sel = lessonSelectorOf(text);
+  if (!sel) return undefined;
+  const audience: LessonAudience = {};
+  for (const key of ["roles", "models", "kinds"] as const) {
+    const ids = sel.scope[key];
+    if (ids?.length) audience[key] = ids;
+  }
+  if (sel.kind === undefined && !audience.roles?.length && !audience.models?.length && !audience.kinds?.length) {
+    return undefined;
+  }
+  return { kind: sel.kind, ...(audience.roles || audience.models || audience.kinds ? { audience } : {}) };
+}
+
+/** The text without its ` (for …)` selector group — the legacy tail stays. */
+export function stripLessonScope(text: string): string {
+  const group = lessonSelectorGroupMatch(text);
+  if (!group) return text;
+  return (text.slice(0, group.index) + text.slice(group.index + group.length)).trimEnd();
 }
 
 /** The text without its memory suffix — unchanged when it carries none. */
 export function stripLessonMemory(text: string): string {
-  const m = lessonMemoryMatch(text);
-  if (!m) return text;
-  return (text.slice(0, m.index) + text.slice(m.index + m.length)).trimEnd();
+  const sel = lessonSelectorOf(text);
+  if (!sel) return text;
+  // the legacy tail only — a ` (for …)` group is the scope's business
+  const tail = lessonMemoryMatch(text);
+  if (!tail) return text;
+  return (text.slice(0, tail.index) + text.slice(tail.index + tail.length)).trimEnd();
 }
 
-/** ` (kind:…; roles:[…]; models:[…]; kinds:[…])` — "" for a default lesson. */
-export function lessonMemorySuffix(memory: LessonMemoryInput | undefined): string {
+/**
+ * The canonical selector suffix — ` (for kind:…; repos:[…]; paths:[…];
+ * domains:[…]; apps:[…]; machines:[…]; roles:[…]; models:[…]; kinds:[…])`,
+ * empty axes omitted, "" when nothing is declared. One writer for every
+ * record kind (TE-0605 / RL1).
+ */
+export function lessonSelectorSuffix(sel: LessonSelector | undefined): string {
   const parts: string[] = [];
-  const kind = memory?.kind?.trim().toLowerCase();
+  const kind = sel?.kind?.trim().toLowerCase();
   if (kind && kind !== "lesson") parts.push(`kind:${kind}`);
+  for (const axis of LESSON_SCOPE_AXES) {
+    const ids = sel?.scope[axis];
+    if (ids?.length) parts.push(`${axis}:[${ids.join(",")}]`);
+  }
+  return parts.length ? ` (for ${parts.join("; ")})` : "";
+}
+
+/** ` (for apps:[…]; machines:[…])` — "" on an empty scope. */
+export function lessonScopeSuffix(scope: LessonScope | undefined): string {
+  return lessonSelectorSuffix({ scope: scope ?? {} });
+}
+
+/** The lesson text with its selector applied — declared axes replace, the rest keep. */
+export function appendLessonSelector(text: string, sel: LessonSelector | undefined): string {
+  const cur = lessonSelectorOf(text);
+  const scope: LessonScope = { ...(cur?.scope ?? {}) };
+  if (sel?.scope) {
+    for (const axis of LESSON_SCOPE_AXES) {
+      if (!(axis in sel.scope)) continue;
+      const ids = sel.scope[axis];
+      if (ids?.length) scope[axis] = [...ids];
+      else delete scope[axis];
+    }
+  }
+  const kind = sel?.kind ?? cur?.kind;
+  return stripLessonSelector(text) + lessonSelectorSuffix({ kind, scope });
+}
+
+/** The lesson text with its scope suffix applied — a suffix already there is replaced per axis. */
+export function appendLessonScope(text: string, scope: LessonScope | undefined): string {
+  return appendLessonSelector(text, { scope: scope ?? {} });
+}
+
+/** ` (for kind:…; roles:[…]; models:[…]; kinds:[…])` — "" for a default lesson. */
+export function lessonMemorySuffix(memory: LessonMemoryInput | undefined): string {
+  const scope: LessonScope = {};
   for (const key of ["roles", "models", "kinds"] as const) {
     const ids = memory?.audience?.[key];
-    if (ids?.length) parts.push(`${key}:[${ids.join(",")}]`);
+    if (ids?.length) scope[key] = [...ids];
   }
-  return parts.length ? ` (${parts.join("; ")})` : "";
+  const kind = memory?.kind?.trim().toLowerCase();
+  return lessonSelectorSuffix({ kind: kind === "lesson" ? undefined : kind, scope });
 }
 
-/** The lesson text with its memory suffix applied — a suffix already there is replaced. */
+/** The lesson text with its memory suffix applied — the audience axes replace, other axes keep. */
 export function appendLessonMemory(text: string, memory: LessonMemoryInput | undefined): string {
-  return stripLessonMemory(text) + lessonMemorySuffix(memory);
+  const cur = lessonSelectorOf(text);
+  const scope: LessonScope = { ...(cur?.scope ?? {}) };
+  if (memory !== undefined) {
+    // the audience is replaced as a group — an absent axis clears, like the old suffix
+    for (const key of ["roles", "models", "kinds"] as const) {
+      const ids = memory.audience?.[key];
+      if (ids?.length) scope[key] = [...ids];
+      else delete scope[key];
+    }
+  }
+  const kind = memory?.kind?.trim().toLowerCase();
+  return stripLessonSelector(text) + lessonSelectorSuffix({ kind: kind === "lesson" ? undefined : kind, scope });
 }
 
 /** The record's kind/audience fields — defaults fill what the line does not store. */
@@ -477,9 +667,11 @@ export function lessonMemoryOf(text: string): LessonMemory {
   return { kind: stored?.kind ?? "lesson", audience };
 }
 
-/** Stamp a lesson record's domain and resolved kind/audience onto its fields (TE-0583). */
+/** Stamp a lesson record's domain, kind/audience and scope onto its fields (TE-0583 / TE-0605). */
 function lessonRecordMemory(rec: KernelRecord, domain: string): KernelRecord {
   const memory = lessonMemoryOf(liveBody(rec));
+  const scope = parseLessonSelector(liveBody(rec))?.scope;
+  const hasScope = scope !== undefined && LESSON_SCOPE_AXES.some((a) => scope[a]?.length);
   return {
     ...rec,
     fields: {
@@ -487,6 +679,7 @@ function lessonRecordMemory(rec: KernelRecord, domain: string): KernelRecord {
       domain: normalizeDomain(domain),
       kind: memory.kind,
       audience: memory.audience,
+      ...(hasScope ? { scope } : {}),
     },
   };
 }
@@ -515,9 +708,9 @@ export async function scopedLessonEntries(
   return out;
 }
 
-/** The bare lesson text of a stored line (or live body): `- <date> <session> — ` prefix and memory suffix off. */
+/** The bare lesson text of a stored line (or live body): prefix and selector suffix off. */
 export function lessonTextOf(line: string): string {
-  const body = stripLessonMemory(
+  const body = stripLessonSelector(
     stripTrailer(line)
       .trim()
       .replace(/^[-*]\s*/, ""),

@@ -200,7 +200,7 @@ import {
   settlePendingLesson,
   touchPendingLesson,
   updateLesson,
-  type LessonAudience,
+  type LessonScope,
 } from "../../core/files/lessons.js";
 import {
   appendCorrectionToDoc,
@@ -218,10 +218,11 @@ import {
   stripTrailer,
 } from "../../core/files/records.js";
 import {
-  memoryAudienceMatches,
   memoryBlockLines,
   memoryIdentityOf,
   rankContext,
+  scopeMatches,
+  scopeTargetOfIdentity,
   CONTEXT_TIER,
   type ContextCandidate,
   type MemoryIdentity,
@@ -1884,9 +1885,13 @@ export class WorkspaceOps {
       for (const { rec } of await liveLessonEntries(plansDir, domain)) {
         const kind = String(rec.fields.kind ?? "lesson");
         if (kind !== "preference" && kind !== "fact") continue;
-        const audience = (rec.fields.audience ?? {}) as LessonAudience;
-        if (!memoryAudienceMatches(audience, identity, config)) continue;
+        // TE-0605 / RL1: the record's whole selector — roles, models and
+        // kinds are its session axes; an item axis a session cannot
+        // answer keeps the memory undelivered here
+        const scope = rec.fields.scope as LessonScope | undefined;
+        if (!scopeMatches(scope, scopeTargetOfIdentity(identity, config))) continue;
         out.push({
+          id: rec.id,
           kind,
           text: lessonTextOf(liveBody(rec)),
           at: rec.at,
@@ -3746,6 +3751,7 @@ export class WorkspaceOps {
       staleAfterMs: parseDuration(this.wsr.ws.config.stale_after),
       roots: resourceRoots(this.wsr.ws),
       contextDir: join(this.wsr.ws.root, "repos"),
+      repoNames: [...resolveRepoDirs(this.wsr.ws, this.home).keys()],
       reviewModels: this.wsr.ws.config.review_models,
       plansRepoRoot,
       ...(lessons ? { lessons } : {}),

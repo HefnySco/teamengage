@@ -150,7 +150,7 @@ describe("the lesson call's scope (TE-0428)", () => {
     const settled = await o.settleLesson(p!.n, "approved");
     expect(settled.domain).toBe("scoped");
     const file = readFileSync(join(plans, "lessons", "scoped.md"), "utf8");
-    expect(file).toContain("stale on a branch switch (for apps:selfapp; machines:m1)");
+    expect(file).toContain("stale on a branch switch (for apps:[selfapp]; machines:[m1])");
   });
 
   it("an unknown app or machine id is refused with the call that lists the ids", async () => {
@@ -259,6 +259,6 @@ describe("the harvest question's scope (TE-0428)", () => {
     expect(r.status).toBe(200);
     const p = (await ops().pendingLessons()).find((x) => x.text.includes("reboots during the nightly"));
     expect(p).toBeDefined();
-    expect(p!.text).toContain("(for machines:m1)");
+    expect(p!.text).toContain("(for machines:[m1])");
   });
 });

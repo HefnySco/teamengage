@@ -35,6 +35,7 @@ import { liveRecords, recordView, streamOfSection } from "../../core/files/recor
 import { DIGEST_SECTION, DIGEST_STREAM } from "../../core/model/record.js";
 import { liveLessonLine, scopedLessonEntries } from "../../core/files/lessons.js";
 import { digestOfItem, digestOutcomeOfItem, lessonScopeReason } from "../../core/index/context.js";
+import type { Touch } from "../../core/index/overlap.js";
 import { kebab } from "../../core/ops/machine.js";
 import { parseDuration } from "../../core/model/workspace.js";
 import { PACK } from "../../core/model/item.js";
@@ -729,12 +730,25 @@ export async function briefReply(
   > => {
     const entries = await scopedLessonEntries(ops.wsr.ws.plansDir);
     if (!entries.length) return [];
+    // TE-0605 / RL1: the item's full scope target — Touches give the
+    // repos and paths axes, meta.domains the domains axis
+    const touches: Touch[] = (it.meta.touches ?? [])
+      .map((s) => {
+        const i = s.indexOf(":");
+        return i < 0
+          ? { repo: "", path: s.trim() }
+          : { repo: s.slice(0, i).trim(), path: s.slice(i + 1).trim() };
+      })
+      .filter((t) => t.path !== "" && t.path !== "TBD");
     const itemScope = {
       apps: (it.resolved?.touches ?? []).flatMap((r) => r.nodes),
       machines: (b.targets ?? [])
         .map((t) => ops.wsr.ws.config.targets[t.resource]?.machine)
         .filter((x): x is string => Boolean(x))
         .map(kebab),
+      repos: [...new Set(touches.map((t) => t.repo).filter(Boolean))],
+      paths: touches,
+      domains: it.meta.domains ?? [],
     };
     let staleAfter: number | undefined;
     try {

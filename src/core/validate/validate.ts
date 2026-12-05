@@ -9,9 +9,16 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CONTEXT_MAX_LINES } from "../files/repo-context.js";
 import { recordOfDecision, stripTrailer } from "../files/records.js";
-import { LESSON_KINDS, LESSON_ROLES, lessonTextOf, parseLessonMemory } from "../files/lessons.js";
+import {
+  LESSON_KINDS,
+  LESSON_ROLES,
+  LESSON_SCOPE_AXES,
+  lessonTextOf,
+  parseLessonMemory,
+  parseLessonSelector,
+} from "../files/lessons.js";
 import { missingGitattributesLines } from "../files/gitattributes.js";
-import { sectionBody } from "../files/source.js";
+import { globToRegExp, sectionBody } from "../files/source.js";
 import {
   KERNEL_PHASES,
   parseToType,
@@ -171,6 +178,10 @@ export interface ValidateOpts {
   /** TE-0429: workspace lesson_unused_after as ms — absent defaults to
    *  60d, 0 disables the check */
   lessonUnusedAfterMs?: number;
+  /** TE-0605 / RL1: workspace repo names (resolveRepoDirs keys) — a lesson
+   *  selector's repos glob, or a paths entry's `repo:` qualifier, that
+   *  matches none reports a finding. Absent skips the repo checks. */
+  repoNames?: string[];
 }
 
 /** The text `te agents-md` prints for this machine's daemon — null while no
@@ -1101,12 +1112,45 @@ export function claimOverlapFindings(index: Index, roots?: Roots): Finding[] {
   return findings;
 }
 
+/** The keys a ` (for …)` selector group may carry — `kind` plus the scope axes. */
+const LESSON_SELECTOR_KEYS = new Set<string>(["kind", ...LESSON_SCOPE_AXES]);
+
 /**
- * TE-0583: a lesson line's memory suffix must name a known kind and known
- * audience roles. The check reads the stored files directly — a bad value
- * is a finding naming the `#domain:n` line, never a rewrite.
+ * The axis keys of one ` (for …)` group body — undefined when any `;`
+ * segment is not `key:`-shaped, which makes the whole group prose. A
+ * group whose every segment is key-shaped but names an unknown axis is
+ * a selector typo, not prose — the caller reports it.
  */
-function lessonMemoryFindings(index: Index): Finding[] {
+function selectorGroupKeys(body: string): string[] | undefined {
+  const keys: string[] = [];
+  for (const seg of body.split(";")) {
+    const m = /^\s*([A-Za-z]+)\s*:/.exec(seg);
+    if (!m) return undefined;
+    keys.push(m[1].toLowerCase());
+  }
+  return keys.length ? keys : undefined;
+}
+
+/** Case-insensitive glob match against the workspace's repo names. */
+function repoGlobHit(pattern: string, repoNames: string[]): boolean {
+  const re = globToRegExp(pattern);
+  return repoNames.some((n) => new RegExp(re.source, "i").test(n));
+}
+
+/** The `repo:` qualifier of a paths selector entry — undefined on a bare glob. */
+function pathEntryRepo(entry: string): string | undefined {
+  const m = /^([^\s/:][^:]*):(.*)$/.exec(entry);
+  return m?.[1];
+}
+
+/**
+ * TE-0583 + TE-0605 / RL1: a lesson line's selector must name a known
+ * kind, known audience roles and known axes, and its repos globs (the
+ * `repos` axis and a `paths` entry's `repo:` qualifier) must match a
+ * repo of the workspace. The check reads the stored files directly — a
+ * bad value is a finding naming the `#domain:n` line, never a rewrite.
+ */
+function lessonMemoryFindings(index: Index, opts: ValidateOpts): Finding[] {
   const out: Finding[] = [];
   const dir = join(index.plansDir, "lessons");
   let files: string[] = [];
@@ -1117,6 +1161,7 @@ function lessonMemoryFindings(index: Index): Finding[] {
   } catch {
     return out;
   }
+  const repoNames = opts.repoNames ?? [];
   for (const f of files) {
     const domain = f.slice(0, -3);
     const path = join("lessons", f);
@@ -1124,20 +1169,66 @@ function lessonMemoryFindings(index: Index): Finding[] {
     for (const raw of readFileSync(join(dir, f), "utf8").split("\n")) {
       if (!raw.startsWith("- ")) continue;
       n += 1;
-      const memory = parseLessonMemory(stripTrailer(raw));
-      if (!memory) continue;
       const ref = `#${domain}:${n}`;
       const text = lessonTextOf(raw).slice(0, 80);
-      if (memory.kind !== undefined && !(LESSON_KINDS as readonly string[]).includes(memory.kind)) {
+      const body = stripTrailer(raw);
+      // unknown selector axes — a ` (for …)` group that is key-shaped
+      // throughout but names an axis the selector does not know
+      for (const m of body.matchAll(/\s*\(for\s+([^()]*)\)/g)) {
+        const keys = selectorGroupKeys(m[1]);
+        if (!keys) continue;
+        for (const key of keys) {
+          if (LESSON_SELECTOR_KEYS.has(key)) continue;
+          out.push({
+            severity: "warning",
+            kind: "lesson_memory",
+            path,
+            owner: "human",
+            fix: `use one of ${[...LESSON_SELECTOR_KEYS].join(", ")}`,
+            message: `lesson ${ref} '${text}' has unknown selector axis '${key}' — expected ${[...LESSON_SELECTOR_KEYS].join(", ")}`,
+          });
+        }
+      }
+      const selector = parseLessonSelector(body);
+      if (selector?.kind !== undefined && !(LESSON_KINDS as readonly string[]).includes(selector.kind)) {
         out.push({
           severity: "warning",
           kind: "lesson_memory",
           path,
           owner: "human",
           fix: `correct ${ref} to kind ${LESSON_KINDS.join(", ")}`,
-          message: `lesson ${ref} '${text}' has unknown kind '${memory.kind}' — expected ${LESSON_KINDS.join(", ")}`,
+          message: `lesson ${ref} '${text}' has unknown kind '${selector.kind}' — expected ${LESSON_KINDS.join(", ")}`,
         });
       }
+      // a repos glob, or a paths entry's repo qualifier, must name a
+      // repo the workspace resolves — a typo'd glob silently never matches
+      if (repoNames.length) {
+        for (const glob of selector?.scope.repos ?? []) {
+          if (repoGlobHit(glob, repoNames)) continue;
+          out.push({
+            severity: "warning",
+            kind: "lesson_memory",
+            path,
+            owner: "human",
+            fix: `name a repo of the workspace or drop the axis`,
+            message: `lesson ${ref} '${text}' repos glob '${glob}' matches no repo of the workspace`,
+          });
+        }
+        for (const entry of selector?.scope.paths ?? []) {
+          const repo = pathEntryRepo(entry);
+          if (repo === undefined || repoGlobHit(repo, repoNames)) continue;
+          out.push({
+            severity: "warning",
+            kind: "lesson_memory",
+            path,
+            owner: "human",
+            fix: `name a repo of the workspace or drop the qualifier`,
+            message: `lesson ${ref} '${text}' paths entry '${entry}' names repo glob '${repo}' that matches no repo of the workspace`,
+          });
+        }
+      }
+      const memory = parseLessonMemory(body);
+      if (!memory) continue;
       for (const role of memory.audience?.roles ?? []) {
         if ((LESSON_ROLES as readonly string[]).includes(role)) continue;
         out.push({
@@ -1247,9 +1338,10 @@ export function workspaceFindings(index: Index, opts: ValidateOpts, ctx: ScanCtx
     }
   }
 
-  // TE-0583: a lesson memory suffix naming an unknown kind or role — the
-  // finding names the `#domain:n` line so the human can correct it
-  findings.push(...lessonMemoryFindings(index));
+  // TE-0583 + TE-0605: a lesson selector naming an unknown kind, role or
+  // axis — or a repos glob no workspace repo matches — the finding names
+  // the `#domain:n` line so the human can correct it
+  findings.push(...lessonMemoryFindings(index, opts));
 
   // TE-0406: memory hygiene — a lesson no submit confirmed inside
   // lessons_stale_after is stale; the finding names the fix (confirm it
