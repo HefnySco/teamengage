@@ -153,3 +153,22 @@ describe("declared reverse facets", () => {
     expect(empty?.values).toMatchObject({ "~members": [], "#~members": 0 });
   });
 });
+
+describe("a pack with no reverse declaration", () => {
+  const noReverse = validatePack(
+    {
+      ...RAW,
+      relations: RAW.relations.map(({ reverse: _reverse, ...rel }) => rel),
+      views: [],
+    },
+    "fixture/pack.yaml",
+  );
+  const noReverseRegistry = validateRegistry([noReverse]);
+
+  it("leaves linked_from unset on every node — the derive skips entirely", () => {
+    const idx = new Index("<no-plans>", undefined, "fixture", noReverseRegistry);
+    for (const n of fixture()) idx.items.set(n.meta.id, n);
+    idx.setClaim(null); // run derive
+    for (const it of idx.items.values()) expect(it.linked_from).toBeUndefined();
+  });
+});
