@@ -114,8 +114,9 @@ folders list <set>` prints the ids; `query`/`search` take `folder=`,
 `plan_folders`). Write every field in STE.
 
 A rule about how the team works → `POST /agent/remember`
-`{text, kind?, domain?, scope?}` — the human approves it; never write
-rule text into a task file.
+`{text, kind: "rule", domain?, scope?}` — the human approves it. Never
+write rule text or rule names into a task; the brief's rules: block
+comes from approved records, not task files.
 
 ## 7. After proposing
 

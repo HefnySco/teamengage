@@ -88,6 +88,9 @@ a plausible default is usually worse than a loud error), the whole path
 scope (outside Touches is `issues` UNLESS declared — `outside scope:`
 lines in `## Evidence` are the submitter's ≤2 declared paths; say ok or
 not for each).
+- The brief's rules: block is part of the review — check the diff
+  against each served rule. A breach is a should finding that names the
+  rule id; a rule changed after the claim is a note, not a finding.
 
 What you cannot verify is a finding, not a skip — say so rather than
 passing silently (`unverifiable: …`, `needs_human`; MORE.md). A cited

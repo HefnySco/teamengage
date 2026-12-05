@@ -73,6 +73,8 @@ item.
   and dropped → `think <id> {option, verdict, reason}` (lands in
   `## Thoughts`); a mockup → `attach`;
   messages from the human → `mail`/`ack`. All in MORE.md.
+- Follow the rules: block in the brief — a served rule is a limit. A rule
+  you think is wrong → `ask`, not around it.
 - Team-work rules → `POST /agent/remember` `{text, kind?, domain?, scope?}` — human approves.
 
 ## 3. Unsure? Ask — don't guess

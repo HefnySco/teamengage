@@ -866,6 +866,48 @@ typos teach nobody. `brief` shows the lessons of the item's domains,
 newest first, at most ten. The human deletes single lines on the domains
 page — agents cannot (FORBIDDEN).
 
+### Rules — scoped limits delivered at claim
+
+A **rule** is a lesson record of kind `rule`. It is a short limit, not a
+procedure: a **skill** is a procedure an agent loads when a task names it,
+while a rule is matched by scope and arrives in the brief. A task file
+never holds rule text or rule names.
+
+- **Scope selector.** One ` (for …)` selector carries the optional axes
+  `repos`, `paths`, `domains`, `apps`, `machines`, `roles`, `models` and
+  `kinds`; an empty axis matches anything, and every declared axis must
+  match. The item side answers Touches repos and paths, domains, apps and
+  machines; the session side answers role, model and agent kind. The same
+  `scopeMatches` function serves lessons, memories and rules.
+- **Delivery at claim.** The brief selects the live rules whose scope
+  matches the item and session and prints a `rules:` block — one
+  `<id> v<n> — <text>` line each, narrower scope first, capped at 15 lines
+  and 1500 characters. Past the cap, one line names
+  `GET /agent/rules?item=<id>`; `GET /agent/rule/<id>` prints the text and
+  its `see:` detail file, capped at 120 lines. The claim records the served
+  ids and versions. A review brief marks a rule changed since the claim;
+  a breach of a served rule is a should finding that names the rule id,
+  while a rule changed after the claim is a note, not a finding.
+- **Session dedupe.** The daemon keeps the hash of the rule set it last
+  printed to each session. A repeat brief with the same set prints
+  `rules: unchanged (<hash>)` instead of the lines; any change prints the
+  block again.
+- **Versions, supersede and retire.** A rule keeps its `#domain:n` id; a
+  `supersedes` proposal becomes the next version of that id after the
+  human approves it. `te memory retire <id> <reason>` keeps the record with
+  a retired mark: it is never delivered, but `GET /agent/rule/<id>` still
+  prints it marked retired. `POST /agent/remember` queues every kind of
+  record — including `kind:"rule"` — and nothing goes live before the
+  human approves it.
+- **Rule checks.** A selector `check:<name>` binds the rule to the
+  workspace `rule_checks.<name>` entry (`{run, timeout?, changed_only?}`).
+  Every matching item gets that check once per repo the scope selects;
+  `te verify` and `submit` gate on it like a task-file check. A failed rule
+  check prints the rule id and text before the script output.
+  `changed_only: true` exports `TE_BASE`, the merge base of the item
+  branch. A `quiet:true` rule with a check stays out of the `rules:` block;
+  the block counts it on one `N more rules are enforced by checks` line.
+
 Plus a generated instruction snippet (`teamengage agents-md`) to drop into
 `AGENTS.md` / `CLAUDE.md` / `GEMINI.md`: "call `hello`, then `next`, always
 `claim` before editing code, work only in returned worktrees, `ask` instead of
