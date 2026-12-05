@@ -12,6 +12,7 @@ import { ListView } from "./views/list.js";
 import { BoardView } from "./views/board.js";
 import { confirmDialog, promptDialog, toast, DialogHost } from "./dialogs.js";
 import { glyph, RefreshBtn, SearchBox, PageToolbar, matchQuery } from "./page-tools.js";
+import { initItemStore, itemStore, useItems } from "./store.js";
 import { lang, localizePackData, localizedHtml, onLang, pickLang, t, tf, tk, tt } from "./i18n.js";
 import { h, render } from "preact";
 import { useState, useEffect, useLayoutEffect, useRef, useMemo, useId } from "preact/hooks";
@@ -19,7 +20,7 @@ import htm from "htm";
 
 // every page mounts them through PageToolbar now — re-exported for the
 // sibling web modules (discussions.js) like the rest of the shared surface
-export { RefreshBtn, SearchBox, PageToolbar };
+export { RefreshBtn, SearchBox, PageToolbar, itemStore };
 export const html = localizedHtml(htm.bind(h));
 
 // ---- auth: `?token=` / `#t=<token>` from `te ui` → cookie, then strip ------
@@ -225,6 +226,8 @@ if (eventBus && navigator.locks) {
 } else {
   openSocket();
 }
+// TE-0567: the shared item store rides the same event stream
+initItemStore({ api, onEvent, workspace: () => activeWorkspace });
 
 // TE-0394 / K6: the lifecycle's statuses, labels and badge classes come
 // from GET /api/pack — pack.statuses(), pack.statusLabel(), pack.statusBadge().
@@ -510,23 +513,26 @@ const StarIcon = ({ filled }) => html`
 const STAR_CYCLE = ["yellow", "red", "green", "blue"];
 const STAR_TEXT = { yellow: "text-warning", red: "text-danger", green: "text-success", blue: "text-primary" };
 const nextStarColor = (c) => STAR_CYCLE[STAR_CYCLE.indexOf(c) + 1]; // unset → yellow; blue → undefined (unstar)
-// a ★ flips none → yellow → red → green → blue → none — every list
-const toggleStar = async (i, reload) => {
+// a ★ flips none → yellow → red → green → blue → none — every list.
+// Optimistic: the shared store shows the new colour before the write
+// answers; a failure rolls the row back and toasts (TE-0567)
+const toggleStar = async (i) => {
   const next = nextStarColor(i.star_color);
+  const undo = itemStore.update(i.id, { star_color: next ?? null });
   try {
-    await post(`/api/items/${i.id}/${next ? "star" : "unstar"}`, next ? { color: next } : {});
+    itemStore.applyWrite(await post(`/api/items/${i.id}/${next ? "star" : "unstar"}`, next ? { color: next } : {}));
   } catch (e) {
+    undo();
     toast(tt`${i.id}: ${e.message}`);
   }
-  reload?.();
 };
 // always rendered — the empty star holds the slot so rows stay aligned
-export const StarBtn = ({ i, reload }) => html`
+export const StarBtn = ({ i }) => html`
   <button class="icon-btn ${i.star_color ? `on ${STAR_TEXT[i.star_color]}` : ""}"
     title=${i.star_color ? `starred ${i.star_color} — click to flip, ends on unstar` : "star — bookmark this task"}
     onClick=${(e) => {
       e.stopPropagation(); // don't open the item
-      toggleStar(i, reload);
+      toggleStar(i);
     }}><${StarIcon} filled=${Boolean(i.star_color)} /></button>`;
 
 // ---- dispatch filter toggle (board cards) -----------------------------------
@@ -727,6 +733,38 @@ const LinkedText = ({ text, onOpen }) =>
         : p,
     )}`;
 
+// one refetch per event burst, not one per event — a burst of N events
+// still costs one fetch per concerned path (TE-0567)
+const API_EVENT_MS = 300;
+const API_EVENT_MAX_WAIT_MS = 1000;
+const SYNC_KINDS = new Set(["socket_sync", "watch", "reconcile"]);
+const OPS_ACTION = /^ops\./;
+const ITEM_ROUTE = /^\/api\/items\/([^/?]+)/;
+// which SSE messages concern a useApi path: item routes follow their id,
+// ops routes follow ops.* actions, collection routes follow item writes —
+// a star click no longer reloads every open page
+const eventConcerns = (path) => {
+  const item = ITEM_ROUTE.exec(path)?.[1]?.toUpperCase();
+  if (item && /^[A-Z][A-Z0-9]*-\d+$/.test(item)) {
+    return (m) => {
+      if (SYNC_KINDS.has(m.kind)) return true;
+      const d = m.data ?? {};
+      if (m.kind !== "event") return false;
+      if (d.item === item || (d.ids ?? []).includes(item)) return true;
+      // unscoped writes (batch, import) name no ids — they can touch any item
+      return !(d.ids ?? []).length && !OPS_ACTION.test(String(d.action ?? ""));
+    };
+  }
+  const ops = /^\/api\/ops\//.test(path); // regex, not a call path — the route scan reads quoted literals
+  const sessionPath = /\/api\/(sessions|dispatch|inbox)/.test(path);
+  return (m) => {
+    if (SYNC_KINDS.has(m.kind)) return true;
+    if (m.kind === "event") return ops ? OPS_ACTION.test(String(m.data?.action ?? "")) : !OPS_ACTION.test(String(m.data?.action ?? ""));
+    if (ops) return false;
+    if (m.kind === "session_start" || m.kind === "session_end" || m.kind.startsWith("dispatch_")) return sessionPath;
+    return true; // auto_*, peer_timeout, notify… — let every page refresh
+  };
+};
 export function useApi(path, deps = []) {
   const [data, setData] = useState(null);
   const [err, setErr] = useState(null);
@@ -744,8 +782,23 @@ export function useApi(path, deps = []) {
     const onVisible = () => document.hidden || throttled();
     addEventListener("focus", throttled);
     document.addEventListener("visibilitychange", onVisible);
-    const off = onEvent(() => reload());
+    const concerns = eventConcerns(path);
+    let timer = 0;
+    let first = 0;
+    const fire = () => {
+      timer = 0;
+      first = 0;
+      reload();
+    };
+    const off = onEvent((m) => {
+      if (!concerns(m)) return;
+      const now = Date.now();
+      if (!first) first = now;
+      clearTimeout(timer);
+      timer = setTimeout(fire, Math.max(0, Math.min(API_EVENT_MS, first + API_EVENT_MAX_WAIT_MS - now)));
+    });
     return () => {
+      clearTimeout(timer);
       off();
       removeEventListener("focus", throttled);
       document.removeEventListener("visibilitychange", onVisible);
@@ -1161,7 +1214,7 @@ export const FolderSidebar = () => {
         groups.get(key).push(id);
       }
       for (const [folder, ids] of groups) {
-        await post("/api/folders/mv", { ids, to: folder });
+        itemStore.applyWrite(await post("/api/folders/mv", { ids, to: folder }));
       }
       await reload();
       toast(tk("moveUndone"), "success");
@@ -1172,7 +1225,9 @@ export const FolderSidebar = () => {
   const moveItems = async (ids, to, set) => {
     const before = new Map(ids.map((id) => [id, folderItemLocation(set, id) ?? "root"]));
     try {
-      await post("/api/folders/mv", { ids, to: to ?? "root" });
+      // the reply's {version, items, removed} moves the rows in the shared
+      // store at once — the plans view follows without a page reload
+      itemStore.applyWrite(await post("/api/folders/mv", { ids, to: to ?? "root" }));
       selection.clear();
       await reload();
       const targetName = to === undefined ? tk("unfiled") : folderNodeMap(set).get(to)?.name ?? to;
@@ -2910,7 +2965,7 @@ const Team = () => {
   // one snapshot for the floor and the controls — see useFloorSnapshot
   const { sessions, dispatch, inbox, reload: reloadFloor } = useFloorSnapshot();
   const reloadDispatch = reloadFloor;
-  const { data: items, reload: reloadItems } = useApi("/api/items");
+  const { data: items, reload: reloadItems } = useItems();
   // TE-0410 — the soft restart's eligibility: the restart button shows why
   // it is off when the daemon does not run under the teamengaged unit
   const { data: daemonInfo, reload: reloadDaemon } = useApi("/api/daemon");
@@ -3371,7 +3426,7 @@ const Inbox = ({ onOpen }) => {
   const { data: digest, reload: reloadDigest } = useApi("/api/digest");
   const { data: adviceData, reload: reloadAdvice } = useApi("/api/advice");
   // the inbox lists ids; the item list supplies titles, projects and files to search
-  const { data: all, reload: reloadAll } = useApi("/api/items?archived=all");
+  const { data: all, reload: reloadAll } = useItems("all");
   const [q, setQ] = useState(() => loadSearch("te.inbox.q"));
   const [kind, setKind] = useState("all");
   const [sort, setSortState] = useState(() => loadSearch("te.inbox.sort"));
@@ -3532,7 +3587,11 @@ const Inbox = ({ onOpen }) => {
     saveSearch("te.inbox.sort", v);
   };
   const act = async (id, action, body) => {
-    await post(`/api/items/${id}/${action}`, body).catch((e) => toast(e.message));
+    try {
+      itemStore.applyWrite(await post(`/api/items/${id}/${action}`, body));
+    } catch (e) {
+      toast(e.message);
+    }
     reload();
   };
   // a cancelled prompt (null) aborts the action — only OK fires it
@@ -4209,7 +4268,7 @@ const NewIdea = ({ projects, onClose, onCreated }) => {
 };
 
 const Board = ({ onOpen }) => {
-  const { data, reload } = useApi("/api/items");
+  const { data, reload } = useItems();
   const { data: ws, reload: reloadWs } = useApi("/api/workspace");
   const { data: sessions, reload: reloadSessions } = useApi("/api/sessions");
   // the dispatch filter string — the funnel toggle on ready/in_review cards
@@ -4268,7 +4327,7 @@ const Board = ({ onOpen }) => {
   const archive = async (ids) => {
     for (const id of ids) {
       try {
-        await post(`/api/items/${id}/archive`, { reason: "archived from the board" });
+        itemStore.applyWrite(await post(`/api/items/${id}/archive`, { reason: "archived from the board" }));
       } catch (e) {
         toast(tt`${id}: ${e.message}`);
       }
@@ -4773,7 +4832,7 @@ const Metrics = ({ onOpen }) => {
 // ---- Archive -------------------------------------------------------------------
 // archived items keep their status; they only leave the board, inbox, graph and next
 const Archive = ({ onOpen }) => {
-  const { data, reload } = useApi("/api/items?archived=true");
+  const { data, reload } = useItems("archived");
   const [q, setQ] = useState("");
   if (!data) return html`<p class="text-secondary">loading…</p>`;
   const words = q.toLowerCase().split(/\s+/).filter(Boolean);
@@ -4782,8 +4841,11 @@ const Archive = ({ onOpen }) => {
     (b.archived_at ?? "").localeCompare(a.archived_at ?? ""),
   );
   const unarchive = async (id) => {
-    await post(`/api/items/${id}/unarchive`).catch((e) => toast(e.message));
-    reload();
+    try {
+      itemStore.applyWrite(await post(`/api/items/${id}/unarchive`));
+    } catch (e) {
+      toast(e.message);
+    }
   };
   return html`
     <div class="d-flex align-items-center gap-3 mb-3 flex-wrap">
@@ -5015,7 +5077,7 @@ const MiniMap = ({ view, svg, zoom }) => {
 };
 const Graph = ({ onOpen, id }) => {
   const domains = useDomains();
-  const { data: pool } = useApi("/api/items"); // suggestion pool — the item set the search covers
+  const { data: pool } = useItems(); // suggestion pool — the item set the search covers
   const blank = { q: "", status: "", domain: "", linked: false, max: 80 };
   // q / status / domain / linked, remembered per tab like the board search;
   // a plan-scoped graph (id) starts blank — a stored filter would hide the subtree
@@ -5033,7 +5095,7 @@ const Graph = ({ onOpen, id }) => {
   const [src, setSrc] = useState("");
   const [kinds, setKinds] = useState({}); // id → kind, for the node tooltips
   const [count, setCount] = useState(null);
-  const [drafts, setDrafts] = useState([]);
+
   // search suggestions — the same dropdown the board and the inbox show;
   // the kernel matcher bakes '#domain' into the search words, so the domain
   // list is the one token a user cannot guess freehand
@@ -5127,21 +5189,13 @@ const Graph = ({ onOpen, id }) => {
     };
   }, [applied, id, focus, tick]);
   // drafts currently on screen → approve buttons in the corner panel;
-  // node ids in the mermaid source look like GL_0013
-  useEffect(() => {
+  // node ids in the mermaid source look like GL_0013 — the shared item
+  // store answers what ?status=draft used to fetch (TE-0567)
+  const drafts = useMemo(() => {
     const shown = new Set([...src.matchAll(/[A-Z][A-Z0-9]*_\d+/g)].map((m) => m[0].replace("_", "-")));
-    if (!shown.size) {
-      setDrafts([]);
-      return;
-    }
-    let live = true;
-    api("/api/items?status=draft").then((items) => {
-      if (live) setDrafts(items.filter((i) => shown.has(i.id)));
-    });
-    return () => {
-      live = false;
-    };
-  }, [src]);
+    if (!shown.size || !pool) return [];
+    return pool.filter((i) => i.status === S.draft && shown.has(i.id));
+  }, [src, pool]);
   const act = async (itemId, action, body) => {
     await post(`/api/items/${itemId}/${action}`, body).catch((e) => toast(e.message));
     setApplied((a) => ({ ...a })); // refetch — the node redraws / drops off the filter
@@ -6047,7 +6101,11 @@ const ItemView = ({ id }) => {
     ? "walkthrough" // what the submitter says they changed — the review starts here
     : b.source?.simple?.text || sec("simple") ? "simple" : "technical");
   const act = async (action, body) => {
-    await post(`/api/items/${id}/${action}`, body).catch((e) => toast(e.message));
+    try {
+      itemStore.applyWrite(await post(`/api/items/${id}/${action}`, body));
+    } catch (e) {
+      toast(e.message);
+    }
     reload();
   };
   // the answer the human gave on this item (its latest decision) - changeable until the item is closed
@@ -8107,7 +8165,7 @@ const DG_PART_EXTRA = { blocked: "blocked", attempts: "failed attempts" };
 const dgPartLabel = (k) => (pack.statusOf(k) ? pack.statusLabel(k).replaceAll("_", " ") : DG_PART_EXTRA[k] ?? k);
 
 const Diagrams = () => {
-  const { data: items, reload } = useApi("/api/items");
+  const { data: items, reload } = useItems();
   useDomains(); // keeps domainColors warm for the node fills
   const [minW, setMinW] = useState(1);
   const [hideIso, setHideIso] = useState(false);
@@ -8325,7 +8383,7 @@ const Advice = ({ onOpen }) => {
   const { data: ws } = useApi("/api/workspace");
   // the item set the search covers — suggestion pool and the items the
   // advice records sit on
-  const { data: items } = useApi("/api/items");
+  const { data: items } = useItems();
   // the human's checkbox overrides; a line not in it uses its risk default
   const [over, setOver] = useState({});
   // the last apply reply — its skipped items stay on the page until the next

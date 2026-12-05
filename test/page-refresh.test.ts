@@ -102,11 +102,11 @@ describe("page refresh (TE-0450): every page mounts the toolbar refresh", () => 
     expect(tools).toContain("<${RefreshBtn}");
   });
 
-  // the fetch coverage, checked on two pages: every useApi reload the
-  // component destructures must sit inside its toolbar refresh prop
+  // the fetch coverage, checked on two pages: every useApi/useItems reload
+  // the component destructures must sit inside its toolbar refresh prop
   const reloadAliases = (b: string) => {
     const names = new Set<string>();
-    for (const m of b.matchAll(/const\s*\{[^}]*\}\s*=\s*useApi\(/g)) {
+    for (const m of b.matchAll(/const\s*\{[^}]*\}\s*=\s*(?:useApi|useItems)\(/g)) {
       const alias = /reload\s*:\s*(\w+)/.exec(m[0]);
       if (alias) names.add(alias[1]);
       else if (/\breload\b/.test(m[0])) names.add("reload");
@@ -123,7 +123,7 @@ describe("page refresh (TE-0450): every page mounts the toolbar refresh", () => 
     // first `}` ends it
     const expr = /refresh=\$\{([^}]*)\}/.exec(b)?.[1] ?? "";
     const aliases = [...reloadAliases(b)];
-    expect(aliases.length, `${comp} reads no useApi`).toBeGreaterThan(0);
+    expect(aliases.length, `${comp} reads no useApi/useItems`).toBeGreaterThan(0);
     for (const name of aliases) {
       expect(expr, `${comp} refresh must call ${name}`).toContain(name);
     }

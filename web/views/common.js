@@ -5,7 +5,7 @@
 // DOM-free like pack.js so tests can exercise the formatting and the
 // query grammar without a browser.
 import { useEffect, useState } from "preact/hooks";
-import { api, DomainTags, html, nav, post, StarBtn, TrashIcon } from "../app.js";
+import { api, DomainTags, html, itemStore, nav, post, StarBtn, TrashIcon } from "../app.js";
 import { confirmDialog, promptDialog, toast } from "../dialogs.js";
 import * as pack from "../pack.js";
 
@@ -351,7 +351,7 @@ export const ViewRowActions = ({ row, reload }) => {
   const acts = rowActionSet(row, actions);
   const act = async (action, body) => {
     try {
-      await post(`/api/items/${row.id}/${action}`, body);
+      itemStore.applyWrite(await post(`/api/items/${row.id}/${action}`, body));
     } catch (e) {
       toast(e.message);
       return;
@@ -380,7 +380,7 @@ export const ViewRowActions = ({ row, reload }) => {
     const reason = await promptDialog("delete reason", { label: "reason (optional)" });
     if (reason === null) return;
     try {
-      await post(`/api/items/${row.id}/delete`, { reason });
+      itemStore.applyWrite(await post(`/api/items/${row.id}/delete`, { reason }));
       await reload?.();
     } catch (err) {
       toast(err.message);
