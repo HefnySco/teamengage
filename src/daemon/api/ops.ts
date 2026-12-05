@@ -224,7 +224,31 @@ import { whyLines, type WhyView } from "../../core/index/why.js";
 import type { Record as KernelRecord } from "../../core/model/record.js";
 import { readRepoContext, writeRepoContext } from "../../core/files/repo-context.js";
 import { git, isRepo, revParse, commitFiles as gitCommitFiles } from "../../resources/git/git.js";
-import { validate, conflictingDecisionIds, defaultWebDir, type Finding } from "../../core/validate/validate.js";
+import {
+  conflictingDecisionIds,
+  defaultWebDir,
+  prefixFindings,
+  itemLinkFindings,
+  folderReferenceFindings,
+  claimFindings,
+  itemTargetFindings,
+  cardinalityFindings,
+  shapeFindings,
+  typeFieldFindings,
+  dateFieldFindings,
+  resolveFindings,
+  twinItemFindings,
+  simpleFindings,
+  claimOverlapFindings,
+  workspaceFindings,
+  validationNodesOf,
+  scanCtx,
+  folderSignature,
+  type Finding,
+  type ScanCtx,
+  type ValidateOpts,
+} from "../../core/validate/validate.js";
+import { validationRuleFindings } from "../../core/validate/rules.js";
 import { directorySignature } from "../../core/ops/doccache.js";
 import { loadPlaybooks, playbookFindings } from "../../core/ops/playbook.js";
 import { loadMachines, machineFindings, targetMachineFindings } from "../../core/ops/machine.js";
@@ -749,8 +773,75 @@ export function dispatchNowRunItems(home: string | undefined, workspace: string)
   return ids;
 }
 
-/** TE-0550: last findings() per workspace runtime — see WorkspaceOps.findings. */
-const findingsCache = new WeakMap<WorkspaceRuntime, { key: string; findings: Finding[] }>();
+/**
+ * LC4 (TE-0569): the per-workspace findings state. opsFor() builds a fresh
+ * WorkspaceOps per request, so the state keys on the runtime, not the
+ * instance. Per-item findings are cached by section and recomputed only
+ * for the ids a write delta names plus their referrers; the workspace-wide
+ * sections recompute on every pass (they are cheap) and the expensive
+ * file/git readers keep their own signatures.
+ */
+interface FindingsState {
+  /** ChangeLog version the per-item caches reflect (-1 = never assembled) */
+  version: number;
+  /** TE-0550 whole-key — the fallback for indexes without a ChangeLog */
+  legacyKey?: string;
+  /** the last assembled array — served while every input signature holds */
+  result?: Finding[];
+  fileSig?: string;
+  bucket?: number;
+  folderSig?: string;
+  packSig?: string;
+  extraSig?: string;
+  /** the Index the per-item caches were computed against — a reindex
+   *  swaps the object, and its non-item inputs (decisions, source files)
+   *  leave no ChangeLog delta, so a swap is an epoch like a folder edit */
+  index?: Index;
+  seeded: boolean;
+  /** per-item findings by section — section name → item id → findings */
+  sections: Map<string, Map<string, Finding[]>>;
+  /** ref adjacency for neighbour expansion: named id → ids that name it */
+  referrers: Map<string, Set<string>>;
+  /** item id → the local ref ids it names (depends_on/parent/relates) */
+  outRefs: Map<string, string[]>;
+  adjacencyBuilt: boolean;
+  opsDocs?: { key: string; findings: Finding[] };
+  probe?: { key: string; findings: Finding[] };
+  lessons?: { key: string; rows: { ref: string; at: number; text: string; path: string }[] };
+  doneBranch?: { key: string; findings: Finding[] };
+  plansRepoRoot?: string | null;
+  plansRepoRootSig?: string;
+}
+
+const findingsStates = new WeakMap<WorkspaceRuntime, FindingsState>();
+
+/** The per-item finding sections, in the order validate() emits them. */
+const ITEM_SECTIONS = [
+  "link",
+  "refs",
+  "target",
+  "type",
+  "date",
+  "simple",
+  "check",
+  "spawn",
+] as const;
+
+/** The local item ids one item's depends_on/parent/relates name — the refs
+ *  the per-item findings read (cross-workspace and malformed refs skipped). */
+function itemRefIds(it: IndexedItem): string[] {
+  const out: string[] = [];
+  const refs = [...it.meta.depends_on, ...(it.meta.parent ? [it.meta.parent] : []), ...it.meta.relates];
+  for (const ref of refs) {
+    try {
+      const p = parseItemRef(ref);
+      if (!p.workspace) out.push(p.id);
+    } catch {
+      /* bad ref → the item's own dangling_ref finding */
+    }
+  }
+  return out;
+}
 
 /** `mtime:size` of one file, "-" when absent — the fileSig shape pack/load uses. */
 function fileStamp(path: string): string {
@@ -3286,37 +3377,110 @@ export class WorkspaceOps {
   }
 
   /**
-   * TE-0550: the findings list is cached per workspace — opsFor() builds a
-   * fresh WorkspaceOps per request, so the cache keys on the runtime, not
-   * the instance. findingsCacheKey() names every input that can change the
-   * list; a one-minute clock bucket bounds the time-based rules (stale
-   * claims, stale lessons, dead claims) and everything the key cannot see
-   * (probe rows, machine-local stores).
+   * LC4 (TE-0569): the findings list is incremental per workspace —
+   * opsFor() builds a fresh WorkspaceOps per request, so the state keys
+   * on the runtime, not the instance. A write delta names the changed
+   * item ids; their findings plus their referrers' (depends_on, parent,
+   * relates — the refs the per-item sections read) recompute, everything
+   * else is served from the per-section cache. The workspace-wide
+   * sections (claims, twins, rules, ops documents, git, lessons) are
+   * cheap enough to recompute on every pass or carry their own file
+   * signatures; a one-minute clock bucket still bounds the time-based
+   * rules. An index without a ChangeLog falls back to the TE-0550
+   * whole-key cache.
    */
   async findings(): Promise<Finding[]> {
-    const key = this.findingsCacheKey();
-    const hit = findingsCache.get(this.wsr);
-    if (hit?.key === key) return hit.findings;
-    const out = await this.computeFindings();
-    findingsCache.set(this.wsr, { key, findings: out });
+    const idx = this.index;
+    const st = this.findingsState();
+    const bucket = Math.floor(this.clock.now() / 60_000);
+    const sigParts = this.findingsFileSignatureParts();
+    const fileSig = sigParts.join(";");
+    const packSig = `${sigParts[1]};${sigParts[2]}`;
+    const folderSig = folderSignature(idx);
+    // inputs outside the index and the item deltas: the claim set, the
+    // event tree, the overlay's own findings and the index-level knobs
+    // the finding sections read (review_unblocks, attempts, stale_after)
+    const extraSig = [
+      this.claimsSignature(),
+      eventsSignature(join(this.wsr.ws.plansDir, "events")),
+      JSON.stringify(this.wsr.overlay?.findings() ?? null),
+      `${idx.reviewUnblocks}:${idx.maxAttempts}:${idx.staleAfterMs}`,
+    ].join("|");
+    const changes = idx.changes;
+
+    if (!changes) {
+      const key = this.findingsCacheKey();
+      if (st.result && st.legacyKey === key) return st.result;
+      st.legacyKey = key;
+      const out = await this.assembleFindings(st, null, fileSig, bucket);
+      st.result = out;
+      st.seeded = true;
+      return out;
+    }
+
+    const indexSwapped = st.seeded && st.index !== idx;
+    const epochChanged =
+      indexSwapped || (st.seeded && (st.folderSig !== folderSig || st.packSig !== packSig));
+    if (
+      st.result &&
+      st.version === changes.current &&
+      st.fileSig === fileSig &&
+      st.bucket === bucket &&
+      st.extraSig === extraSig &&
+      !epochChanged
+    ) {
+      return st.result;
+    }
+
+    let dirty: Set<string> | null;
+    if (!st.seeded) {
+      dirty = null;
+    } else {
+      const d = changes.since(st.version);
+      dirty = d.full ? null : new Set([...d.changed, ...d.removed]);
+    }
+    if (dirty && epochChanged) dirty = null;
+    st.version = changes.current;
+    st.fileSig = fileSig;
+    st.bucket = bucket;
+    st.folderSig = folderSig;
+    st.packSig = packSig;
+    st.extraSig = extraSig;
+    st.index = idx;
+
+    const out = await this.assembleFindings(st, dirty, fileSig, bucket);
+    st.result = out;
+    st.seeded = true;
     return out;
   }
 
+  private findingsState(): FindingsState {
+    let st = findingsStates.get(this.wsr);
+    if (!st) {
+      st = {
+        version: -1,
+        seeded: false,
+        sections: new Map(),
+        referrers: new Map(),
+        outRefs: new Map(),
+        adjacencyBuilt: false,
+      };
+      findingsStates.set(this.wsr, st);
+    }
+    return st;
+  }
+
   /**
-   * What can change findings(): index writes, the claim set, the event tree,
-   * overlay findings, the clock bucket — and every file input the key cannot
-   * see through the index: lessons, ops documents (machines/envs/playbooks),
+   * What can change findings() on an index without a ChangeLog: revision,
+   * the claim set, the event tree, overlay findings, the clock bucket —
+   * and every file input the index cannot see: lessons, ops documents,
    * repo context cards, pack overrides, probe rows, the observed stores,
    * AGENTS.md/.gitattributes, daemon.json and the web bundle stamp.
    */
   private findingsCacheKey(): string {
-    const claims = [...this.index.claims.values()]
-      .map((c) => `${c.item}:${c.holder}:${c.machine}:${c.last_seen}:${c.conflicted ? 1 : 0}`)
-      .sort()
-      .join(";");
     return [
       this.index.revision,
-      claims,
+      this.claimsSignature(),
       eventsSignature(join(this.wsr.ws.plansDir, "events")),
       JSON.stringify(this.wsr.overlay?.findings() ?? null),
       this.findingsFileSignature(),
@@ -3324,13 +3488,24 @@ export class WorkspaceOps {
     ].join("|");
   }
 
+  /** The claim set's signature — holder, machine, last_seen, conflicted. */
+  private claimsSignature(): string {
+    return [...this.index.claims.values()]
+      .map((c) => `${c.item}:${c.holder}:${c.machine}:${c.last_seen}:${c.conflicted ? 1 : 0}`)
+      .sort()
+      .join(";");
+  }
+
   /**
-   * Stat signature of the files computeFindings() reads outside the index —
-   * a change to any of them must bust the findings cache, not wait out the
-   * clock bucket (a probe row or a lesson edit is a finding input, not a
-   * time-based rule).
+   * Stat signature of the files findings() reads outside the index —
+   * a change to any of them must bust the caches that key on it, not
+   * wait out the clock bucket.
    */
   private findingsFileSignature(): string {
+    return this.findingsFileSignatureParts().join(";");
+  }
+
+  private findingsFileSignatureParts(): string[] {
     const plansDir = this.wsr.ws.plansDir;
     const root = this.wsr.ws.root;
     const teDir = teHome(this.home);
@@ -3349,14 +3524,194 @@ export class WorkspaceOps {
       fileStamp(join(taskRoot, ".gitattributes")),
       fileStamp(join(teDir, "daemon.json")),
       webBundleStamp(),
-    ].join(";");
+    ];
   }
 
-  private async computeFindings(): Promise<Finding[]> {
-    // claims whose holder session ended on this machine strand their item
-    // (in_progress forever, invisible to next) — a day-late stale_claim is
-    // not enough, so warn now: take it over (claim) or release it
-    const dead: Finding[] = [...this.index.claims.values()]
+  /**
+   * Assemble the findings list: the cheap workspace-wide sections fresh,
+   * the per-item sections from the cache after recomputing `dirty`
+   * (null = every item). Order matches validate() + the TE-0550 tail.
+   */
+  private async assembleFindings(
+    st: FindingsState,
+    dirty: Set<string> | null,
+    fileSig: string,
+    bucket: number,
+  ): Promise<Finding[]> {
+    const idx = this.index;
+    const ctx = scanCtx(idx, this.findingsOpts(null));
+    this.updateItemFindings(st, dirty, ctx);
+
+    // the file/git readers keep their own signatures inside the pass
+    const plansRepoRoot = await this.plansRepoRootCached(st, fileSig);
+    const lessons = await this.liveLessonsCached(st, fileSig);
+    const lessonUse = new Map<string, { shown: number; at?: number }>();
+    const lessonUnusedAfterMs = this.lessonUnusedAfterMs();
+    if (lessonUnusedAfterMs > 0) {
+      for (const [key, obs] of this.lessonShownStore().list()) {
+        const at = Date.parse(obs.observed_at);
+        lessonUse.set(lessonShownRef(key), {
+          shown: obs.value.shown,
+          ...(Number.isFinite(at) ? { at } : {}),
+        });
+      }
+    }
+    const opts = this.findingsOpts(plansRepoRoot, lessons, lessonUse, lessonUnusedAfterMs);
+
+    return [
+      ...prefixFindings(idx, ctx),
+      ...this.emitItemSection(st, "link"),
+      ...this.emitItemSection(st, "refs"),
+      ...claimFindings(idx, ctx),
+      ...this.emitItemSection(st, "target"),
+      ...cardinalityFindings(PACK, idx),
+      ...shapeFindings(idx),
+      ...this.emitItemSection(st, "type"),
+      ...this.emitItemSection(st, "date"),
+      ...resolveFindings(idx),
+      ...validationRuleFindings(idx.loadedPacks(), validationNodesOf(idx)),
+      ...twinItemFindings(idx),
+      ...this.emitItemSection(st, "simple"),
+      ...claimOverlapFindings(idx, opts.roots),
+      ...workspaceFindings(idx, opts, ctx),
+      ...this.deadClaimFindings(),
+      ...this.opsDocFindings(st, fileSig),
+      ...(this.wsr.overlay?.findings() ?? []),
+      ...this.emitItemSection(st, "check"),
+      ...this.probeFindingsCached(st, fileSig),
+      ...this.emitItemSection(st, "spawn"),
+      ...(await this.doneBranchFindingsCached(st, fileSig, bucket)),
+    ];
+  }
+
+  /** The ValidateOpts findings() reports under — file readers injected. */
+  private findingsOpts(
+    plansRepoRoot: string | null,
+    lessons?: { ref: string; at: number; text: string; path: string }[],
+    lessonUse?: Map<string, { shown: number; at?: number }>,
+    lessonUnusedAfterMs?: number,
+  ): ValidateOpts {
+    const lessonsStaleAfterMs = this.lessonsStaleAfterMs();
+    return {
+      now: this.clock.now(),
+      staleAfterMs: parseDuration(this.wsr.ws.config.stale_after),
+      roots: resourceRoots(this.wsr.ws),
+      contextDir: join(this.wsr.ws.root, "repos"),
+      reviewModels: this.wsr.ws.config.review_models,
+      plansRepoRoot,
+      ...(lessons ? { lessons } : {}),
+      ...(lessonsStaleAfterMs !== undefined ? { lessonsStaleAfterMs } : {}),
+      ...(lessonUse ? { lessonUse } : {}),
+      ...(lessonUnusedAfterMs !== undefined ? { lessonUnusedAfterMs } : {}),
+    };
+  }
+
+  /**
+   * Recompute the per-item sections for the dirty ids and their
+   * referrers, then drop the cache entries of removed ids. `dirty` null
+   * rebuilds every item (first pass, folder/pack epoch change, a
+   * ChangeLog `full` answer).
+   */
+  private updateItemFindings(st: FindingsState, dirty: Set<string> | null, ctx: ScanCtx): void {
+    const idx = this.index;
+    if (!st.adjacencyBuilt || dirty === null) {
+      st.referrers.clear();
+      st.outRefs.clear();
+      for (const id of idx.items.keys()) this.refreshItemRefs(st, id);
+      st.adjacencyBuilt = true;
+    } else {
+      for (const id of dirty) this.refreshItemRefs(st, id);
+    }
+
+    let recompute: Set<string>;
+    if (dirty === null) {
+      recompute = new Set(idx.items.keys());
+    } else {
+      recompute = new Set(dirty);
+      for (const id of dirty) {
+        for (const r of st.referrers.get(id) ?? []) recompute.add(r);
+      }
+    }
+    const existing = [...recompute].filter((id) => idx.items.has(id));
+    const idSet = new Set(existing);
+    const removed = [...recompute].filter((id) => !idx.items.has(id));
+    for (const name of ITEM_SECTIONS) {
+      const m = st.sections.get(name);
+      if (!m) continue;
+      for (const id of existing) m.delete(id);
+      for (const id of removed) m.delete(id);
+    }
+
+    const item = (id: string) => idx.items.get(id)!;
+    this.fillItemSection(
+      st,
+      "link",
+      existing.flatMap((id) => itemLinkFindings(idx, item(id), ctx)),
+    );
+    this.fillItemSection(st, "refs", folderReferenceFindings(idx, idSet));
+    this.fillItemSection(
+      st,
+      "target",
+      existing.flatMap((id) => itemTargetFindings(item(id))),
+    );
+    this.fillItemSection(st, "type", typeFieldFindings(idx, idSet));
+    this.fillItemSection(st, "date", dateFieldFindings(idx, idSet));
+    this.fillItemSection(
+      st,
+      "simple",
+      existing.flatMap((id) => simpleFindings(item(id), ctx)),
+    );
+    this.fillItemSection(st, "check", this.checkFindings(idSet));
+    this.fillItemSection(st, "spawn", this.spawnTemplateFindings(idSet));
+  }
+
+  /** Rebuild one item's out-refs and its place in the referrer sets. */
+  private refreshItemRefs(st: FindingsState, id: string): void {
+    for (const t of st.outRefs.get(id) ?? []) {
+      const s = st.referrers.get(t);
+      if (s) {
+        s.delete(id);
+        if (!s.size) st.referrers.delete(t);
+      }
+    }
+    const it = this.index.items.get(id);
+    const refs = it ? itemRefIds(it) : [];
+    st.outRefs.set(id, refs);
+    for (const t of refs) {
+      let s = st.referrers.get(t);
+      if (!s) st.referrers.set(t, (s = new Set()));
+      s.add(id);
+    }
+  }
+
+  /** Merge one section's fresh findings into the per-item cache. */
+  private fillItemSection(st: FindingsState, name: string, findings: Finding[]): void {
+    let m = st.sections.get(name);
+    if (!m) st.sections.set(name, (m = new Map()));
+    for (const f of findings) {
+      if (!f.item) continue;
+      const l = m.get(f.item) ?? [];
+      l.push(f);
+      m.set(f.item, l);
+    }
+  }
+
+  /** One section's cached findings in index order — validate()'s order. */
+  private emitItemSection(st: FindingsState, name: string): Finding[] {
+    const m = st.sections.get(name);
+    if (!m?.size) return [];
+    const out: Finding[] = [];
+    for (const it of this.index.items.values()) {
+      const f = m.get(it.meta.id);
+      if (f) out.push(...f);
+    }
+    return out;
+  }
+
+  /** claims whose holder session ended on this machine — warn now, not
+   *  after the stale_after day (dead claims refresh every pass). */
+  private deadClaimFindings(): Finding[] {
+    return [...this.index.claims.values()]
       .filter((c) => {
         if (!this.claimDead(c)) return false;
         const st = this.index.items.get(c.item)?.meta.status;
@@ -3368,60 +3723,77 @@ export class WorkspaceOps {
         item: c.item,
         message: `claim by ${c.holder} — its session ended; another agent can take it over (claim), or release it`,
       }));
+  }
+
+  /** The ops document findings — machines/envs/playbooks/targets/trans —
+   *  cached on the file signature: they read no item state. */
+  private opsDocFindings(st: FindingsState, fileSig: string): Finding[] {
+    if (st.opsDocs?.key === fileSig) return st.opsDocs.findings;
     const machines = loadMachines(this.wsr.ws.root);
     const machineIds = new Set(machines.flatMap((m) => (m.machine ? [m.machine.id] : [])));
-    const ops = [
+    const findings = [
       ...playbookFindings(loadPlaybooks(this.wsr.ws.root), this.wsr.ws.config.targets),
       ...machineFindings(machines),
       ...envFindings(loadEnvs(this.wsr.ws.root), machineIds),
       ...targetMachineFindings(this.wsr.ws.config.targets, machines),
       ...transFindings(this.wsr.ws.root, machineIds),
     ];
-    // SC-11: the plans git repo root — null when the plans dir is no repo
-    const plansRepoRoot = await git(this.wsr.ws.plansDir, ["rev-parse", "--show-toplevel"])
-      .then((t) => t.trim())
-      .catch(() => null);
-    // TE-0406: a live lesson older than lessons_stale_after is stale — the
-    // finding names the confirm (lessons_used on a submit) or supersede fix.
-    // TE-0429: a lesson no brief showed inside lesson_unused_after reports
-    // unused_lesson — the use map comes from the machine-local counters
-    const lessonsStaleAfterMs = this.lessonsStaleAfterMs();
-    const lessonUnusedAfterMs = this.lessonUnusedAfterMs();
-    const lessons =
-      lessonsStaleAfterMs !== undefined || lessonUnusedAfterMs > 0 ? await this.liveLessons() : [];
-    const lessonUse = new Map<string, { shown: number; at?: number }>();
-    if (lessonUnusedAfterMs > 0) {
-      for (const [key, obs] of this.lessonShownStore().list()) {
-        const at = Date.parse(obs.observed_at);
-        lessonUse.set(lessonShownRef(key), {
-          shown: obs.value.shown,
-          ...(Number.isFinite(at) ? { at } : {}),
-        });
-      }
+    st.opsDocs = { key: fileSig, findings };
+    return findings;
+  }
+
+  /** Probe down alerts — cached on the file signature (probe rows live
+   *  under ops-probes/, inside it). */
+  private probeFindingsCached(st: FindingsState, fileSig: string): Finding[] {
+    if (st.probe?.key === fileSig) return st.probe.findings;
+    const findings = this.probeFindings();
+    st.probe = { key: fileSig, findings };
+    return findings;
+  }
+
+  /** liveLessons() cached on the file signature — the lessons dir is
+   *  inside it. */
+  private async liveLessonsCached(
+    st: FindingsState,
+    fileSig: string,
+  ): Promise<{ ref: string; at: number; text: string; path: string }[]> {
+    if (st.lessons?.key !== fileSig) {
+      st.lessons = { key: fileSig, rows: await this.liveLessons() };
     }
-    return [
-      ...validate(this.index, {
-        now: this.clock.now(),
-        staleAfterMs: parseDuration(this.wsr.ws.config.stale_after),
-        roots: resourceRoots(this.wsr.ws),
-        contextDir: join(this.wsr.ws.root, "repos"),
-        reviewModels: this.wsr.ws.config.review_models,
-        plansRepoRoot,
-        // TE-0429: lessons serves the stale and the unused checks alike
-        lessons,
-        ...(lessonsStaleAfterMs !== undefined ? { lessonsStaleAfterMs } : {}),
-        // ops resolves the knob itself — 0 reaches validate as off
-        lessonUse,
-        lessonUnusedAfterMs,
-      }),
-      ...dead,
-      ...ops,
-      ...(this.wsr.overlay?.findings() ?? []),
-      ...this.checkFindings(),
-      ...this.probeFindings(),
-      ...this.spawnTemplateFindings(),
-      ...(await this.doneBranchFindings()),
-    ];
+    return st.lessons.rows;
+  }
+
+  /** SC-11: the plans git repo root — null when the plans dir is no repo.
+   *  Cached on the file signature: it only moves when the tree does. */
+  private async plansRepoRootCached(st: FindingsState, fileSig: string): Promise<string | null> {
+    if (st.plansRepoRootSig !== fileSig) {
+      st.plansRepoRoot = await git(this.wsr.ws.plansDir, ["rev-parse", "--show-toplevel"])
+        .then((t) => t.trim())
+        .catch(() => null);
+      st.plansRepoRootSig = fileSig;
+    }
+    return st.plansRepoRoot ?? null;
+  }
+
+  /** Done items whose work branches still have commits outside their base
+   *  branch — the git scan is the expensive part, so it caches on the
+   *  done-set, the file signature and the clock bucket. */
+  private async doneBranchFindingsCached(
+    st: FindingsState,
+    fileSig: string,
+    bucket: number,
+  ): Promise<Finding[]> {
+    const doneSig = JSON.stringify(
+      [...this.index.items.values()]
+        .filter((i) => i.meta.status === DONE_STATUS)
+        .map((i) => [i.meta.id, i.meta.status])
+        .sort(),
+    );
+    const key = `${doneSig}|${fileSig}|${bucket}`;
+    if (st.doneBranch?.key !== key) {
+      st.doneBranch = { key, findings: await this.doneBranchFindings() };
+    }
+    return st.doneBranch.findings;
   }
 
   /**
@@ -3453,10 +3825,11 @@ export class WorkspaceOps {
    * duplicate check name. Cached per file by mtime — findings() runs on
    * every request and must not re-read unchanged task files.
    */
-  private checkFindings(): Finding[] {
+  private checkFindings(ids?: ReadonlySet<string>): Finding[] {
     const out: Finding[] = [];
     const overlay = this.wsr.ws.config.mode === "overlay";
     for (const it of this.index.items.values()) {
+      if (ids && !ids.has(it.meta.id)) continue;
       const file =
         overlay && it.meta.source
           ? join(this.wsr.ws.root, it.meta.source)
@@ -5894,9 +6267,10 @@ export class WorkspaceOps {
    * validation stays propose's own; these cover the shape faults propose
    * would refuse so the human sees them before the cadence fires.
    */
-  spawnTemplateFindings(): Finding[] {
+  spawnTemplateFindings(ids?: ReadonlySet<string>): Finding[] {
     const out: Finding[] = [];
     for (const it of this.index.items.values()) {
+      if (ids && !ids.has(it.meta.id)) continue;
       const pack = this.index.packOf(it);
       if (!pack) continue;
       const spec = typeSpec(pack, it.meta.type)?.spawns;

@@ -11,11 +11,25 @@ import { CONTEXT_MAX_LINES } from "../files/repo-context.js";
 import { recordOfDecision } from "../files/records.js";
 import { missingGitattributesLines } from "../files/gitattributes.js";
 import { sectionBody } from "../files/source.js";
-import { KERNEL_PHASES, parseToType, phaseOf, taskFolderOf, typeFieldSpec, typeSpec, type Pack } from "../pack/index.js";
+import {
+  KERNEL_PHASES,
+  parseToType,
+  phaseOf,
+  taskFolderOf,
+  typeFieldSpec,
+  typeSpec,
+  type Pack,
+} from "../pack/index.js";
 import { teHome } from "../config/config.js";
 import { agentsMdStatus, agentsMdText } from "../files/template.js";
 import { validationRuleFindings } from "./rules.js";
-import { acceptingFolderSet, folderCycle, folderNameKey, folderSetKey } from "../index/folders.js";
+import {
+  acceptingFolderSet,
+  folderCycle,
+  folderNameKey,
+  folderSetKey,
+  type FolderNode,
+} from "../index/folders.js";
 import { folderRefsInText } from "../files/folder-refs.js";
 
 /** Plan-graph health check (DESIGN CR-0009). Feeds the human inbox + `te validate`. */
@@ -297,7 +311,12 @@ export function shapeFindings(index: Index): Finding[] {
         if (p.workspace) continue;
         const node = index.items.get(p.id);
         if (!node) continue; // missing target → dangling_ref finding
-        if (shapeAllowed(rel, pack.name, it.meta.type, { pack: node.pack ?? index.pack, type: node.meta.type }) === false) {
+        if (
+          shapeAllowed(rel, pack.name, it.meta.type, {
+            pack: node.pack ?? index.pack,
+            type: node.meta.type,
+          }) === false
+        ) {
           out.push({
             severity: "error",
             kind: "shape_break",
@@ -324,9 +343,10 @@ export function shapeFindings(index: Index): Finding[] {
  * set too, so a mistyped field name surfaces. Report-only: nothing is
  * refused, nothing is rewritten — the stored file keeps every key.
  */
-export function typeFieldFindings(index: Index): Finding[] {
+export function typeFieldFindings(index: Index, ids?: ReadonlySet<string>): Finding[] {
   const out: Finding[] = [];
   for (const it of index.items.values()) {
+    if (ids && !ids.has(it.meta.id)) continue;
     const pack = index.packOf(it);
     if (!pack) continue;
     const { fields: set, required } = typeFieldSpec(pack, it.meta.type);
@@ -373,7 +393,7 @@ export function typeFieldFindings(index: Index): Finding[] {
  * warning — the item loads, the date simply drives no flag. Report-only;
  * the stored value is never rewritten and nothing is refused.
  */
-export function dateFieldFindings(index: Index): Finding[] {
+export function dateFieldFindings(index: Index, ids?: ReadonlySet<string>): Finding[] {
   const out: Finding[] = [];
   const bad = (it: { meta: { id: string }; path: string }, field: string, v: unknown) =>
     out.push({
@@ -399,6 +419,7 @@ export function dateFieldFindings(index: Index): Finding[] {
     return list;
   };
   for (const it of index.items.values()) {
+    if (ids && !ids.has(it.meta.id)) continue;
     const pack = index.packOf(it);
     if (!pack) continue;
     const stored = it.meta as unknown as Record<string, unknown>;
@@ -432,7 +453,12 @@ export function dateFieldFindings(index: Index): Finding[] {
   return out;
 }
 
-function unresolvedResolveFix(index: Index, sourcePack: Pack | undefined, rel: string, key: string): string | undefined {
+function unresolvedResolveFix(
+  index: Index,
+  sourcePack: Pack | undefined,
+  rel: string,
+  key: string,
+): string | undefined {
   if (!sourcePack) return undefined;
   const spec = (sourcePack.relations ?? []).find((r) => r.id === rel);
   const rs = typeof spec?.resolve === "object" ? spec.resolve : undefined;
@@ -442,7 +468,10 @@ function unresolvedResolveFix(index: Index, sourcePack: Pack | undefined, rel: s
     const targetPack =
       q.pack === undefined
         ? sourcePack
-        : index.packOf({ pack: q.pack, meta: { type: q.type } as IndexedItem["meta"] } as IndexedItem);
+        : index.packOf({
+            pack: q.pack,
+            meta: { type: q.type } as IndexedItem["meta"],
+          } as IndexedItem);
     const keys = targetPack ? typeSpec(targetPack, q.type)?.keys : undefined;
     if (keys?.includes("aliases")) return `add '${key}' to the aliases of the right ${q.type} node`;
   }
@@ -614,48 +643,44 @@ export function conflictingDecisionIds(index: Index): Map<string, string[]> {
 }
 
 /**
- * Folder references in item text (TE-0530 / F5). Overlay items keep their
- * human text in the source file, so both the stored sections and the
- * recorded sources are scanned. Code is literal text and never a reference.
+ * LC4 (TE-0569): the inputs the finding sections share — the clock values
+ * the time-based rules read and the folder node map the filing checks
+ * read. The daemon builds one per findings() pass and hands it to the
+ * per-item sections, so an incremental scan pays for it once.
  */
-export function folderReferenceFindings(index: Index): Finding[] {
-  const out: Finding[] = [];
-  const folderIds = new Set([...index.folders.keys()].map((id) => id.toLowerCase()));
-  const taskRoot = taskFolderOf(index.plansDir);
-  for (const it of index.items.values()) {
-    const refs = new Set<string>();
-    const scan = (text: string | undefined) => {
-      for (const ref of folderRefsInText(text ?? "")) refs.add(ref);
-    };
-    scan(it.meta.title);
-    scan(it.preamble);
-    for (const section of it.sections) scan(section.body);
-    for (const source of new Set([it.meta.source, it.meta.simple_source].filter((x): x is string => typeof x === "string"))) {
-      try {
-        const abs = join(taskRoot, source);
-        if (existsSync(abs)) scan(readFileSync(abs, "utf8"));
-      } catch {
-        /* unreadable source — the overlay findings report it */
-      }
-    }
-    for (const ref of refs) {
-      if (folderIds.has(ref)) continue;
-      out.push({
-        severity: "warning",
-        kind: "missing_folder",
-        item: it.meta.id,
-        path: it.path,
-        message: `${it.meta.id} references missing folder ${ref}`,
-      });
-    }
-  }
-  return out;
+export interface ScanCtx {
+  now: number;
+  staleMs: number;
+  folderNodes: Map<string, FolderNode>;
+  /** taskFolderOf(index.plansDir) — resolved once, not per item */
+  taskRoot: string;
 }
 
-export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
+/** Build the ScanCtx validate() and the daemon's incremental scan share. */
+export function scanCtx(index: Index, opts: ValidateOpts = {}): ScanCtx {
+  return {
+    now: opts.now ?? Date.now(),
+    staleMs: opts.staleAfterMs ?? 86_400_000,
+    folderNodes: new Map([...index.folders.entries()].map(([id, f]) => [id, f.node])),
+    taskRoot: taskFolderOf(index.plansDir),
+  };
+}
+
+/**
+ * LC4 (TE-0569): a signature of the folder set — a folder edit can move
+ * any item's filing or folder-ref findings, so the daemon's incremental
+ * scan treats a change here as an epoch and rebuilds every item.
+ */
+export function folderSignature(index: Index): string {
+  return JSON.stringify([...index.folders.entries()].map(([id, f]) => [id, f.node, f.path]));
+}
+
+/**
+ * The findings no single item owns — bad files, duplicate ids, the folder
+ * tree's own faults and dependency cycles. Recomputed on every pass.
+ */
+export function prefixFindings(index: Index, ctx: ScanCtx): Finding[] {
   const findings: Finding[] = [];
-  const now = opts.now ?? Date.now();
-  const staleMs = opts.staleAfterMs ?? 86_400_000;
   const f = (x: Finding) => findings.push(x);
 
   for (const [path, message] of index.invalidFiles) {
@@ -673,7 +698,7 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
 
   // TE-0526: folder trees and filings are organization only. Bad data is a
   // finding, never a load failure.
-  const folderNodes = new Map([...index.folders.entries()].map(([id, f]) => [id, f.node]));
+  const folderNodes = ctx.folderNodes;
   const seenFolderCycles = new Set<string>();
   for (const folder of folderNodes.values()) {
     if (folder.parent !== undefined) {
@@ -732,118 +757,179 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
     });
   }
 
-  for (const it of index.items.values()) {
-    const id = it.meta.id;
-    if (it.filing && it.filing.set !== "none") {
-      const packs = index.loadedPacks();
-      const nodePack = it.pack ?? index.pack ?? packs[0]?.name ?? "teamengage";
-      const accepting = acceptingFolderSet(packs, nodePack, it.meta.type);
-      if (!accepting || accepting.key !== it.filing.set) {
+  return findings;
+}
+
+/**
+ * LC4 (TE-0569): the link findings one item owns — filing set checks,
+ * reference existence, dependency status findings. They read the item,
+ * its refs' targets and the folder set, so the daemon's incremental
+ * scan recomputes them for a changed id and its referrers only.
+ */
+export function itemLinkFindings(index: Index, it: IndexedItem, ctx: ScanCtx): Finding[] {
+  const findings: Finding[] = [];
+  const f = (x: Finding) => findings.push(x);
+  const folderNodes = ctx.folderNodes;
+  const id = it.meta.id;
+  if (it.filing && it.filing.set !== "none") {
+    const packs = index.loadedPacks();
+    const nodePack = it.pack ?? index.pack ?? packs[0]?.name ?? "teamengage";
+    const accepting = acceptingFolderSet(packs, nodePack, it.meta.type);
+    if (!accepting || accepting.key !== it.filing.set) {
+      f({
+        severity: "error",
+        kind: "bad_filing",
+        item: id,
+        path: it.path,
+        message: `${id} is filed in '${it.filing.set}', which does not accept type '${it.meta.type}'`,
+      });
+    } else if (it.filing.folder !== undefined) {
+      const folder = folderNodes.get(it.filing.folder);
+      if (!folder) {
+        f({
+          severity: "error",
+          kind: "missing_folder",
+          item: id,
+          path: it.path,
+          message: `${id} is filed in missing folder ${it.filing.folder}`,
+        });
+      } else if (folderSetKey(folder.pack, folder.set) !== it.filing.set) {
         f({
           severity: "error",
           kind: "bad_filing",
           item: id,
           path: it.path,
-          message: `${id} is filed in '${it.filing.set}', which does not accept type '${it.meta.type}'`,
-        });
-      } else if (it.filing.folder !== undefined) {
-        const folder = folderNodes.get(it.filing.folder);
-        if (!folder) {
-          f({
-            severity: "error",
-            kind: "missing_folder",
-            item: id,
-            path: it.path,
-            message: `${id} is filed in missing folder ${it.filing.folder}`,
-          });
-        } else if (folderSetKey(folder.pack, folder.set) !== it.filing.set) {
-          f({
-            severity: "error",
-            kind: "bad_filing",
-            item: id,
-            path: it.path,
-            message: `${id} is filed in folder ${folder.id} from another set`,
-          });
-        }
-      }
-    }
-    for (const ref of [
-      ...it.meta.depends_on,
-      ...(it.meta.parent ? [it.meta.parent] : []),
-      ...it.meta.relates,
-    ]) {
-      let parsed;
-      try {
-        parsed = parseItemRef(ref);
-      } catch {
-        f({
-          severity: "error",
-          kind: "dangling_ref",
-          item: id,
-          path: it.path,
-          message: `bad reference '${ref}'`,
-        });
-        continue;
-      }
-      if (parsed.workspace) continue; // cross-workspace refs checked with links loaded
-      if (!index.items.has(parsed.id)) {
-        f({
-          severity: "warning",
-          kind: "dangling_ref",
-          item: id,
-          path: it.path,
-          message: `${id} references missing item ${parsed.id}`,
-        });
-      }
-    }
-    // started (or submitted) while a dependency is no longer in review/done —
-    // e.g. the dependency was rejected after this one began on top of it
-    if (STARTED_STATUSES.has(it.meta.status)) {
-      const back = it.meta.depends_on.filter((d) => {
-        try {
-          const p = parseItemRef(d);
-          const dep = p.workspace ? undefined : index.items.get(p.id);
-          return dep && !depSatisfied(dep.meta.status, index.reviewUnblocks, dep.meta.unblocks_on);
-        } catch {
-          return false;
-        }
-      });
-      if (back.length > 0) {
-        f({
-          severity: "warning",
-          kind: "started_on_open_dep",
-          item: id,
-          path: it.path,
-          message: `${id} is ${it.meta.status} but its dependency ${back.join(", ")} is not done or in review (rejected?) — check the work built on it`,
-        });
-      }
-    }
-    if (DONE_STATUSES.has(it.meta.status)) {
-      const open = it.meta.depends_on.filter((d) => {
-        try {
-          const p = parseItemRef(d);
-          const dep = p.workspace ? undefined : index.items.get(p.id);
-          return dep && !PACK.terminal.has(dep.meta.status);
-        } catch {
-          return false;
-        }
-      });
-      if (open.length > 0) {
-        f({
-          severity: "warning",
-          kind: "done_with_open_deps",
-          item: id,
-          path: it.path,
-          message: `${id} is done but depends on unfinished: ${open.join(", ")}`,
+          message: `${id} is filed in folder ${folder.id} from another set`,
         });
       }
     }
   }
+  for (const ref of [
+    ...it.meta.depends_on,
+    ...(it.meta.parent ? [it.meta.parent] : []),
+    ...it.meta.relates,
+  ]) {
+    let parsed;
+    try {
+      parsed = parseItemRef(ref);
+    } catch {
+      f({
+        severity: "error",
+        kind: "dangling_ref",
+        item: id,
+        path: it.path,
+        message: `bad reference '${ref}'`,
+      });
+      continue;
+    }
+    if (parsed.workspace) continue; // cross-workspace refs checked with links loaded
+    if (!index.items.has(parsed.id)) {
+      f({
+        severity: "warning",
+        kind: "dangling_ref",
+        item: id,
+        path: it.path,
+        message: `${id} references missing item ${parsed.id}`,
+      });
+    }
+  }
+  // started (or submitted) while a dependency is no longer in review/done —
+  // e.g. the dependency was rejected after this one began on top of it
+  if (STARTED_STATUSES.has(it.meta.status)) {
+    const back = it.meta.depends_on.filter((d) => {
+      try {
+        const p = parseItemRef(d);
+        const dep = p.workspace ? undefined : index.items.get(p.id);
+        return dep && !depSatisfied(dep.meta.status, index.reviewUnblocks, dep.meta.unblocks_on);
+      } catch {
+        return false;
+      }
+    });
+    if (back.length > 0) {
+      f({
+        severity: "warning",
+        kind: "started_on_open_dep",
+        item: id,
+        path: it.path,
+        message: `${id} is ${it.meta.status} but its dependency ${back.join(", ")} is not done or in review (rejected?) — check the work built on it`,
+      });
+    }
+  }
+  if (DONE_STATUSES.has(it.meta.status)) {
+    const open = it.meta.depends_on.filter((d) => {
+      try {
+        const p = parseItemRef(d);
+        const dep = p.workspace ? undefined : index.items.get(p.id);
+        return dep && !PACK.terminal.has(dep.meta.status);
+      } catch {
+        return false;
+      }
+    });
+    if (open.length > 0) {
+      f({
+        severity: "warning",
+        kind: "done_with_open_deps",
+        item: id,
+        path: it.path,
+        message: `${id} is done but depends on unfinished: ${open.join(", ")}`,
+      });
+    }
+  }
+  return findings;
+}
 
-  // TE-0530 / F5: a text reference keeps the stable folder id, so rename and
-  // move never break it; a deleted folder is a finding.
-  for (const v of folderReferenceFindings(index)) f(v);
+/**
+ * Folder references in item text (TE-0530 / F5). Overlay items keep their
+ * human text in the source file, so both the stored sections and the
+ * recorded sources are scanned. Code is literal text and never a reference.
+ * `ids` narrows the scan to those items — the daemon's incremental pass.
+ */
+export function folderReferenceFindings(index: Index, ids?: ReadonlySet<string>): Finding[] {
+  const out: Finding[] = [];
+  const folderIds = new Set([...index.folders.keys()].map((id) => id.toLowerCase()));
+  const taskRoot = taskFolderOf(index.plansDir);
+  for (const it of index.items.values()) {
+    if (ids && !ids.has(it.meta.id)) continue;
+    const refs = new Set<string>();
+    const scan = (text: string | undefined) => {
+      for (const ref of folderRefsInText(text ?? "")) refs.add(ref);
+    };
+    scan(it.meta.title);
+    scan(it.preamble);
+    for (const section of it.sections) scan(section.body);
+    for (const source of new Set(
+      [it.meta.source, it.meta.simple_source].filter((x): x is string => typeof x === "string"),
+    )) {
+      try {
+        const abs = join(taskRoot, source);
+        if (existsSync(abs)) scan(readFileSync(abs, "utf8"));
+      } catch {
+        /* unreadable source — the overlay findings report it */
+      }
+    }
+    for (const ref of refs) {
+      if (folderIds.has(ref)) continue;
+      out.push({
+        severity: "warning",
+        kind: "missing_folder",
+        item: it.meta.id,
+        path: it.path,
+        message: `${it.meta.id} references missing folder ${ref}`,
+      });
+    }
+  }
+  return out;
+}
 
+/**
+ * The claim findings — missing/done/conflicted/stale/review-waiting/
+ * unsynced claims. They read the claim set and each claimed item's
+ * status, so the daemon recomputes them on every pass: claims are few.
+ */
+export function claimFindings(index: Index, ctx: ScanCtx): Finding[] {
+  const findings: Finding[] = [];
+  const f = (x: Finding) => findings.push(x);
+  const { now, staleMs } = ctx;
   for (const claim of index.claims.values()) {
     const it = index.items.get(claim.item);
     if (!it) {
@@ -897,51 +983,50 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
       });
     }
   }
+  return findings;
+}
 
-  // targets that escape their resource root are dangerous — a rollback on
-  // ssh would run rm -rf outside the declared path
-  for (const it of index.items.values()) {
-    for (const t of it.meta.targets ?? []) {
-      try {
-        parseTargetRef(t);
-      } catch {
-        f({
-          severity: "error",
-          kind: "bad_target",
-          item: it.meta.id,
-          path: it.path,
-          message: `${it.meta.id} target '${t}' is invalid or escapes the resource root`,
-        });
-        continue;
-      }
+/**
+ * The target findings one item owns — targets that escape their resource
+ * root are dangerous: a rollback on ssh would run rm -rf outside the
+ * declared path.
+ */
+export function itemTargetFindings(it: IndexedItem): Finding[] {
+  const findings: Finding[] = [];
+  const f = (x: Finding) => findings.push(x);
+  for (const t of it.meta.targets ?? []) {
+    try {
+      parseTargetRef(t);
+    } catch {
+      f({
+        severity: "error",
+        kind: "bad_target",
+        item: it.meta.id,
+        path: it.path,
+        message: `${it.meta.id} target '${t}' is invalid or escapes the resource root`,
+      });
+      continue;
     }
   }
+  return findings;
+}
 
-  // TE-0296 / C9: a cardinality violation arriving through sync — a
-  // finding, never a silent rewrite
-  for (const v of cardinalityFindings(PACK, index)) f(v);
-
-  // TE-0538 / SV2: a stored edge that breaks its relation's shape map —
-  // the same report-only pattern; each node answers against its own pack
-  for (const v of shapeFindings(index)) f(v);
-
-  // TE-0308 / K2: a stored field outside its type's declared set, or a
-  // required field the item lacks — the same report-only pattern
-  for (const v of typeFieldFindings(index)) f(v);
-
-  // TE-0398 / G1: a date value that does not parse — a finding; the item
-  // loads and the date simply drives no flag
-  for (const v of dateFieldFindings(index)) f(v);
-
-  // TE-0327 / K-b: a resolve-relation string naming no node, or several —
-  // a finding, never a silent pick, never a stored rewrite
-  for (const v of resolveFindings(index)) f(v);
-
-  // TE-0474 / K9-1: pack-declared semantic rules. Document paths are
-  // reported relative to the task folder (`ops/x`, `machines/y`), not with
-  // the index's `../` escape from the plans dir; workspace collections
-  // report workspace.yaml itself.
-  const validationNodes = [...index.duplicateNodes, ...index.items.values()].map((it) => ({
+// TE-0296 / C9: a cardinality violation arriving through sync — a
+// finding, never a silent rewrite
+// TE-0538 / SV2: a stored edge that breaks its relation's shape map —
+// the same report-only pattern; each node answers against its own pack
+// TE-0308 / K2: a stored field outside its type's declared set, or a
+// required field the item lacks — the same report-only pattern
+// TE-0398 / G1: a date value that does not parse — a finding; the item
+// loads and the date simply drives no flag
+// TE-0327 / K-b: a resolve-relation string naming no node, or several —
+// a finding, never a silent pick, never a stored rewrite
+// TE-0474 / K9-1: pack-declared semantic rules. Document paths are
+// reported relative to the task folder (`ops/x`, `machines/y`), not with
+// the index's `../` escape from the plans dir; workspace collections
+// report workspace.yaml itself.
+export function validationNodesOf(index: Index) {
+  return [...index.duplicateNodes, ...index.items.values()].map((it) => ({
     id: it.meta.id,
     type: it.meta.type,
     pack: it.pack ?? index.pack,
@@ -950,50 +1035,56 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
       : it.path.replace(/^(?:\.\.\/)+/, ""),
     fields: it.meta as unknown as Record<string, unknown>,
   }));
-  for (const v of validationRuleFindings(index.loadedPacks(), validationNodes)) f(v);
+}
 
-  // TE-0348: the twins an id-collision repair leaves — two open items of
-  // one project sharing a title; report, never merge
-  for (const v of twinItemFindings(index)) f(v);
-
-  // TE-0366: the plain-word layer needs a simple text to lead the item page
-  // with. A draft or an item in review without one gets an info line that
-  // names the simple call — it never blocks.
+/**
+ * TE-0366: the plain-word layer needs a simple text to lead the item page
+ * with. A draft or an item in review without one gets an info line that
+ * names the simple call — it never blocks. Reads the item's own record
+ * and recorded source file, so the daemon recomputes it per changed id.
+ */
+export function simpleFindings(it: IndexedItem, ctx: ScanCtx): Finding[] {
+  const findings: Finding[] = [];
+  const f = (x: Finding) => findings.push(x);
   const DRAFT_PHASE = PRE_WORK_PHASES[0];
-  const taskRoot = taskFolderOf(index.plansDir);
-  for (const it of index.items.values()) {
-    const phase = phaseOf(PACK, it.meta.status);
-    if (phase !== DRAFT_PHASE && phase !== REVIEW_PHASE) continue;
-    let hasSimple =
-      Boolean(it.meta.simple_source) ||
-      it.sections.some((s) => s.heading.toLowerCase() === "simple" && /\S/.test(s.body));
-    // overlay mode: the ## Simple section lives in the task file, not the
-    // record — read the recorded source path (a move shows as missing_source)
-    if (!hasSimple && it.meta.source) {
-      try {
-        const abs = join(taskRoot, it.meta.source);
-        if (existsSync(abs))
-          hasSimple = Boolean(sectionBody(readFileSync(abs, "utf8"), "Simple")?.trim());
-      } catch {
-        /* unreadable source — the overlay findings report it */
-      }
+  const taskRoot = ctx.taskRoot;
+  const phase = phaseOf(PACK, it.meta.status);
+  if (phase !== DRAFT_PHASE && phase !== REVIEW_PHASE) return findings;
+  let hasSimple =
+    Boolean(it.meta.simple_source) ||
+    it.sections.some((s) => s.heading.toLowerCase() === "simple" && /\S/.test(s.body));
+  // overlay mode: the ## Simple section lives in the task file, not the
+  // record — read the recorded source path (a move shows as missing_source)
+  if (!hasSimple && it.meta.source) {
+    try {
+      const abs = join(taskRoot, it.meta.source);
+      if (existsSync(abs))
+        hasSimple = Boolean(sectionBody(readFileSync(abs, "utf8"), "Simple")?.trim());
+    } catch {
+      /* unreadable source — the overlay findings report it */
     }
-    if (hasSimple) continue;
-    f({
-      severity: "info",
-      kind: "simple_missing",
-      item: it.meta.id,
-      path: it.path,
-      owner: "agent",
-      fix: `simple ${it.meta.id} {text}`,
-      message: `${it.meta.id} is ${it.meta.status} and has no simple text — the advisor writes it: simple ${it.meta.id} {text}`,
-    });
   }
+  if (hasSimple) return findings;
+  f({
+    severity: "info",
+    kind: "simple_missing",
+    item: it.meta.id,
+    path: it.path,
+    owner: "agent",
+    fix: `simple ${it.meta.id} {text}`,
+    message: `${it.meta.id} is ${it.meta.status} and has no simple text — the advisor writes it: simple ${it.meta.id} {text}`,
+  });
+  return findings;
+}
 
+/** Claims whose declared targets overlap — pairwise over the claim set. */
+export function claimOverlapFindings(index: Index, roots?: Roots): Finding[] {
+  const findings: Finding[] = [];
+  const f = (x: Finding) => findings.push(x);
   const claims = [...index.claims.values()].filter((c) => !c.conflicted);
   for (let i = 0; i < claims.length; i++) {
     for (let j = i + 1; j < claims.length; j++) {
-      const o = targetsOverlap(claims[i].targets, claims[j].targets, opts.roots);
+      const o = targetsOverlap(claims[i].targets, claims[j].targets, roots);
       if (o.overlap) {
         f({
           severity: "error",
@@ -1004,6 +1095,19 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
       }
     }
   }
+  return findings;
+}
+
+/**
+ * The workspace-level trailer findings — context cards, review_models,
+ * the web bundle stamp, .gitattributes, AGENTS.md drift, lesson hygiene
+ * and decision conflicts. None of them is per-item, so the daemon
+ * recomputes them on every pass.
+ */
+export function workspaceFindings(index: Index, opts: ValidateOpts, ctx: ScanCtx): Finding[] {
+  const findings: Finding[] = [];
+  const f = (x: Finding) => findings.push(x);
+  const { now, taskRoot } = ctx;
 
   // GL-0355: repos/<repo>.context.md — one context card per repo, ≤80 lines
   if (opts.contextDir) {
@@ -1071,7 +1175,7 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
   // TE-0354: a task-folder AGENTS.md that drifted from te agents-md's
   // output — a stale or full copy of the protocol teaches every session an
   // outdated flow
-  const agentsMdPath = join(taskFolderOf(index.plansDir), "AGENTS.md");
+  const agentsMdPath = join(taskRoot, "AGENTS.md");
   if (existsSync(agentsMdPath)) {
     const st = agentsMdStatus(
       readFileSync(agentsMdPath, "utf8"),
@@ -1152,6 +1256,27 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
     }
   }
 
+  return findings;
+}
+
+export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
+  const ctx = scanCtx(index, opts);
+  const findings: Finding[] = [];
+  findings.push(...prefixFindings(index, ctx));
+  for (const it of index.items.values()) findings.push(...itemLinkFindings(index, it, ctx));
+  findings.push(...folderReferenceFindings(index));
+  findings.push(...claimFindings(index, ctx));
+  for (const it of index.items.values()) findings.push(...itemTargetFindings(it));
+  findings.push(...cardinalityFindings(PACK, index));
+  findings.push(...shapeFindings(index));
+  findings.push(...typeFieldFindings(index));
+  findings.push(...dateFieldFindings(index));
+  findings.push(...resolveFindings(index));
+  findings.push(...validationRuleFindings(index.loadedPacks(), validationNodesOf(index)));
+  findings.push(...twinItemFindings(index));
+  for (const it of index.items.values()) findings.push(...simpleFindings(it, ctx));
+  findings.push(...claimOverlapFindings(index, opts.roots));
+  findings.push(...workspaceFindings(index, opts, ctx));
   return findings;
 }
 
