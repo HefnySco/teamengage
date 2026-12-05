@@ -1390,6 +1390,15 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       return sendErr(reply, e);
     }
   });
+  // TE-0590: the read-only report — same openness as status; it starts
+  // nothing and writes no dispatch state
+  app.get("/api/dispatch/report", async (req, reply) => {
+    try {
+      return dispatcherFor(wsOf(req.query)).report();
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
   app.post("/api/dispatch", async (req, reply) => {
     try {
       if (req.headers["x-te-session"]) {
@@ -1499,12 +1508,29 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         } else if (action === "reset") {
           await d.resetItem(itemId);
         } else {
-          // TE-0230: stop kills one running child; release frees its claim
+          // TE-0230: stop kills one running child; release frees its claim.
+          // TE-0591: block carries the dispatch-block reason in the same call.
           const release = (spec as { release?: unknown }).release;
           if (release !== undefined && typeof release !== "boolean") {
             throw new ValidationError("stop.release must be a boolean");
           }
-          await d.stopItem(itemId, release ?? false);
+          const block = (spec as { block?: unknown }).block;
+          const blockReason = (spec as { reason?: unknown }).reason;
+          let blockText: string | undefined;
+          if (block === undefined || block === false) {
+            blockText = undefined;
+          } else if (typeof block === "string") {
+            if (!block.trim()) throw new ValidationError("stop.block must be a non-empty reason");
+            blockText = block.trim();
+          } else if (block === true) {
+            if (typeof blockReason !== "string" || !blockReason.trim()) {
+              throw new ValidationError("stop.reason must be a non-empty string when stop.block is true");
+            }
+            blockText = blockReason.trim();
+          } else {
+            throw new ValidationError("stop.block must be a reason string or true with stop.reason");
+          }
+          await d.stopItem(itemId, release ?? false, blockText);
         }
       }
       if (d.isEnabled()) {

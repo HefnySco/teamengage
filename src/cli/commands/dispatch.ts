@@ -6,6 +6,7 @@ const DISPATCH_HELP = `te dispatch — the daemon's per-item agent launcher
   te dispatch set [--max <n>] [--filter <expr>]    update max issues or filter
   te dispatch off                                  stop starting new items
   te dispatch status                               live state — issues, filter, matches, runs
+  te dispatch report [--json]                      what each agent does now, next picks, human waits
 
 Forced levers (human only):
   te dispatch pause [--kill] [reason]              stop new starts; --kill stops running children too
@@ -16,7 +17,7 @@ Forced levers (human only):
                                                  --now starts it on the next tick even past max_issues
   te dispatch unpush <id>                          clear a pushed item
   te dispatch reset <id>                           clear the item's tried/fix/failure memory
-  te dispatch stop <id> [--release]                stop one running child; --release frees its claim
+  te dispatch stop <id> [--release] [--block [reason]]  stop one running child, keep its WIP; --release frees its claim; --block also blocks it
 
 Options:
   --max <n>        max active local issues (dispatches + live local in_progress claims)
@@ -51,6 +52,126 @@ interface DispatchStatusResponse {
   failures: Record<string, number>;
   why_idle?: string | null;
   paused?: string | null;
+}
+
+interface DispatchReportResponse {
+  generated_at: string;
+  workspace: string;
+  enabled: boolean;
+  paused: string | null;
+  max_issues: number;
+  online_issues: number;
+  cap_over: boolean;
+  live_sessions: number;
+  filter: string;
+  agents_ready: boolean;
+  why_idle: string | null;
+  warnings: string[];
+  running: Array<{
+    id: string;
+    title: string;
+    mode: string;
+    role: string;
+    agent?: string;
+    model?: string;
+    pid: number;
+    started_at: string;
+    elapsed_ms: number;
+    last_activity_at?: string;
+    last_activity_age_ms?: number;
+    last_line?: string;
+    files_changed: Array<{ resource: string; branch?: string; files: string[] }>;
+    last_check: { check: string; passed: boolean; at: string; commit: string; actor?: string } | null;
+    attempts: number;
+    max_attempts: number;
+    stuck: boolean;
+    stuck_reasons: string[];
+    now?: boolean;
+  }>;
+  next: Array<{ id: string; mode: string; title: string; agent?: string; model?: string; reasons?: string[] }>;
+  waiting_human: Array<{ id: string; title: string; kind: string; detail: string }>;
+  failures: Record<string, number>;
+  item_failures: Array<{ id: string; failures: number }>;
+  blocks: Array<{ id: string; reason: string; at: string; by?: string }>;
+  agents: Array<{ role: string; tier?: string; command: string }>;
+}
+
+function elapsedText(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m${String(s % 60).padStart(2, "0")}s`;
+  return `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}m`;
+}
+
+function ageText(ms: number | undefined): string {
+  if (ms === undefined) return "unknown";
+  return `${elapsedText(ms)} ago`;
+}
+
+/** TE-0590: the STE text form of GET /api/dispatch/report — one block per agent. */
+function formatReport(report: DispatchReportResponse): string {
+  const state = `${report.enabled ? "on" : "off"}${report.paused !== null ? ` · paused${report.paused ? `: ${report.paused}` : ""}` : ""}`;
+  const head =
+    `dispatch report · ${report.workspace} · ${state} · issues ${report.online_issues}/${report.max_issues}` +
+    `${report.filter ? ` · filter: ${report.filter}` : ""}\n`;
+  const out: string[] = [head];
+  if (!report.running.length) {
+    out.push("agents: none running\n");
+  } else {
+    out.push(`agents (${report.running.length}):\n`);
+    for (const run of report.running) {
+      const who = [run.agent, run.model].filter(Boolean).join(" · ");
+      out.push(
+        `  ${run.id} "${run.title}" — ${run.role} · ${run.mode}${run.now ? " --now" : ""}` +
+          `${who ? ` · ${who}` : ""} · pid ${run.pid} · elapsed ${elapsedText(run.elapsed_ms)}` +
+          ` · last activity ${ageText(run.last_activity_age_ms)}\n`,
+      );
+      if (run.last_line) out.push(`    last: ${run.last_line}\n`);
+      for (const changed of run.files_changed) {
+        const shown = changed.files.slice(0, 8);
+        const more = changed.files.length - shown.length;
+        out.push(
+          `    files${changed.branch ? ` (${changed.branch})` : ""}: ${changed.resource}: ` +
+            `${shown.join(", ")}${more > 0 ? ` +${more} more` : ""}\n`,
+        );
+      }
+      if (run.last_check) {
+        out.push(
+          `    check: ${run.last_check.check} — ${run.last_check.passed ? "ok" : "not ok"}` +
+            ` · ${run.last_check.at}${run.last_check.actor ? ` · ${run.last_check.actor}` : ""}\n`,
+        );
+      }
+      out.push(`    attempts ${run.attempts}/${run.max_attempts}\n`);
+      if (run.stuck) {
+        for (const reason of run.stuck_reasons) out.push(`    STUCK: ${reason}\n`);
+      }
+    }
+  }
+  if (report.next.length) {
+    out.push(`next (${report.next.length}):\n`);
+    report.next.forEach((pick, i) => {
+      const who = [pick.agent, pick.model].filter(Boolean).join(" · ");
+      out.push(
+        `  ${i + 1}. ${pick.id} "${pick.title}" — ${pick.mode}${who ? ` · ${who}` : ""}` +
+          `${pick.reasons?.length ? ` — ${pick.reasons.join("; ")}` : ""}\n`,
+      );
+    });
+  }
+  if (report.waiting_human.length) {
+    out.push(`waiting on you (${report.waiting_human.length}):\n`);
+    for (const wait of report.waiting_human) {
+      out.push(`  ${wait.id} "${wait.title}" — ${wait.kind}: ${wait.detail}\n`);
+    }
+  }
+  const failureBits = Object.entries(report.failures).map(([role, n]) => `${role} ${n}`);
+  for (const item of report.item_failures) failureBits.push(`${item.id} ${item.failures}`);
+  if (failureBits.length) out.push(`failures: ${failureBits.join(" · ")}\n`);
+  for (const block of report.blocks) {
+    out.push(`block: ${block.id} — ${block.reason}${block.by ? ` (by ${block.by})` : ""}\n`);
+  }
+  if (report.why_idle) out.push(`idle: ${report.why_idle}\n`);
+  return out.join("");
 }
 
 function readOption(args: string[], flagName: string): { present: boolean; value?: string } {
@@ -110,10 +231,32 @@ export async function dispatchCmd(args: string[], home?: string): Promise<number
     return 0;
   }
 
+  // TE-0590: the read-only report — GET /api/dispatch/report, STE text or --json
+  if (sub === "report") {
+    try {
+      const report = (await daemonApi(
+        "GET",
+        `/api/dispatch/report${wsQuery}`,
+        undefined,
+        home,
+      )) as DispatchReportResponse;
+      if (args.includes("--json")) {
+        process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+      } else {
+        process.stdout.write(formatReport(report));
+      }
+      return 0;
+    } catch (e) {
+      process.stderr.write(`te dispatch report: ${(e as Error).message}\n`);
+      return 2;
+    }
+  }
+
   // TE-0209: forced correction levers — positional args after the flags
+  const valueFlags = new Set(["--ws"]);
   const positional = args.slice(1).filter((a, i, arr) => {
-    if (a === "--ws") return false;
-    if (i > 0 && arr[i - 1] === "--ws") return false;
+    if (valueFlags.has(a)) return false;
+    if (i > 0 && valueFlags.has(arr[i - 1])) return false;
     return !a.startsWith("--");
   });
   if (
@@ -162,8 +305,16 @@ export async function dispatchCmd(args: string[], home?: string): Promise<number
         confirm = `${id} unpushed`;
       } else if (sub === "stop") {
         const release = args.includes("--release");
-        payload = { stop: { id, release } };
-        confirm = `${id} stopped${release ? " — claim released" : ""}`;
+        const block = args.includes("--block");
+        const reason = positional.slice(1).join(" ").trim();
+        if (block && !reason) {
+          process.stderr.write('te dispatch stop --block: pass a reason — stop <id> --block "why"\n');
+          return 2;
+        }
+        payload = {
+          stop: { id, release, ...(block ? { block: true, reason } : {}) },
+        };
+        confirm = `${id} stopped${release ? " — claim released" : ""}${block ? ` — blocked: ${reason}` : ""}`;
       } else {
         payload = { reset: { id } };
         confirm = `${id} dispatch memory cleared`;

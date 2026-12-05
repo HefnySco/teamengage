@@ -5018,6 +5018,43 @@ export class WorkspaceOps {
     return { merged: true };
   }
 
+  /**
+   * TE-0590: the files each of the item's claim worktrees changed — the
+   * uncommitted paths of `git status` plus the files the worktree's branch
+   * carries over its base (`base...HEAD`). Read-only git probes; a path
+   * that is gone, remote (host:path) or not a git repo contributes nothing.
+   */
+  branchChangedFiles(it: IndexedItem): { resource: string; branch?: string; files: string[] }[] {
+    const out: { resource: string; branch?: string; files: string[] }[] = [];
+    for (const [resource, dir] of Object.entries(it.claim?.paths ?? {})) {
+      if (!dir || dir.includes(":")) continue;
+      if (!existsSync(join(dir, ".git"))) continue;
+      const files = new Set<string>();
+      const status = this.gitProbe(dir, ["status", "--porcelain", "--untracked-files=all"]);
+      for (const line of (status ?? "").split("\n")) {
+        if (!line.trim()) continue;
+        const path = line.slice(3);
+        const arrow = path.indexOf(" -> ");
+        const name = (arrow >= 0 ? path.slice(arrow + 4) : path).replace(/^"|"$/g, "");
+        if (name) files.add(name);
+      }
+      const branch = this.gitProbe(dir, ["branch", "--show-current"]) || undefined;
+      const base = this.waitBaseRef(resource, dir);
+      if (base) {
+        const diff = this.gitProbe(dir, ["diff", "--name-only", `${base}...HEAD`]);
+        for (const name of (diff ?? "").split("\n")) {
+          if (name.trim()) files.add(name.trim());
+        }
+      }
+      out.push({
+        resource,
+        ...(branch ? { branch } : {}),
+        files: [...files].sort().slice(0, 100),
+      });
+    }
+    return out;
+  }
+
   /** TE-0483: the live admission answer for one waited-on item id. */
   waitState(ref: string): WaitState {
     let id: string;

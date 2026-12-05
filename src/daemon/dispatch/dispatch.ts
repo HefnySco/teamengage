@@ -29,14 +29,17 @@ import {
   effectiveDispatchMaxIssues,
   WorkspaceOps,
 } from "../api/ops.js";
-import { loadMachineConfig, niceCommandAvailable } from "../../core/config/config.js";
+import { loadMachineConfig, niceCommandAvailable, resolveRepoDir, resolveRepoDirs } from "../../core/config/config.js";
+import { parseTargetRef } from "../../core/address/refs.js";
 import { ForbiddenError, NotFoundError, ValidationError } from "../../core/model/errors.js";
 import { RunConfig, parseDuration, type DispatchAgent } from "../../core/model/workspace.js";
 import type { Tier } from "../../core/model/item.js";
 import {
   actorOfCommand,
   agentName,
+  commandModel,
   listDispatchCandidates,
+  matchesDispatchFilter,
   REVIEW_MODE,
   parseDispatchFilter,
   pickNext,
@@ -60,6 +63,8 @@ import {
   STOPPED_TEXT,
   isTerminal,
 } from "../pack.js";
+import { itemOfWorkBranch, repoForResource, worktreePath } from "../effects/effects.js";
+import { git, isDirty, isRepo } from "../../resources/git/git.js";
 
 export interface RunningDispatch {
   id: string;
@@ -82,6 +87,81 @@ export interface RunningDispatch {
   /** TE-0484: the run was started by `push --now` — one deliberate run over the cap */
   now?: boolean;
 }
+
+/** TE-0590: one running agent's block in the dispatch report. */
+export interface DispatchReportAgent {
+  id: string;
+  title: string;
+  mode: Mode;
+  role: "coder" | "reviewer";
+  agent?: string;
+  model?: string;
+  pid: number;
+  started_at: string;
+  elapsed_ms: number;
+  /** newest of the dispatcher life sign, the claim's last_seen and the log mtime */
+  last_activity_at?: string;
+  last_activity_age_ms?: number;
+  last_line?: string;
+  files_changed: Array<{ resource: string; branch?: string; files: string[] }>;
+  last_check: {
+    check: string;
+    passed: boolean;
+    at: string;
+    commit: string;
+    actor?: string;
+  } | null;
+  attempts: number;
+  max_attempts: number;
+  stuck: boolean;
+  stuck_reasons: string[];
+  now?: boolean;
+}
+
+/** TE-0590: one item dispatch would start next — the pickNext answer. */
+export interface DispatchReportNext {
+  id: string;
+  mode: Mode;
+  title: string;
+  agent?: string;
+  model?: string;
+  reasons?: string[];
+}
+
+/** TE-0590: an item that waits on the human. The draft kind spells itself
+ *  through DRAFT_STATUS — the kernel guard bans the pack literal here. */
+export interface DispatchReportWait {
+  id: string;
+  title: string;
+  kind: "question" | "accept" | typeof DRAFT_STATUS | "drop";
+  detail: string;
+}
+
+/** TE-0590: GET /api/dispatch/report — read-only; it starts nothing. */
+export interface DispatchReport {
+  generated_at: string;
+  workspace: string;
+  enabled: boolean;
+  paused: string | null;
+  max_issues: number;
+  online_issues: number;
+  cap_over: boolean;
+  live_sessions: number;
+  filter: string;
+  agents_ready: boolean;
+  why_idle: string | null;
+  warnings: string[];
+  running: DispatchReportAgent[];
+  next: DispatchReportNext[];
+  waiting_human: DispatchReportWait[];
+  failures: Record<string, number>;
+  item_failures: Array<{ id: string; failures: number }>;
+  blocks: Array<{ id: string; reason: string; at: string; by?: string }>;
+  agents: DispatchAgent[];
+}
+
+/** TE-0590: no activity past this marks a running agent stuck (report default). */
+const REPORT_STUCK_AFTER_MS = 20 * 60_000;
 
 export interface DispatchUpdate {
   enabled?: boolean;
@@ -138,6 +218,9 @@ interface ActiveChild extends RunningDispatch {
   activityIoDeltaBytes?: number;
   /** TE-0473: the newest stuck state — transitions emit one dispatch_life event */
   possiblyStuck?: boolean;
+  /** TE-0590: the agent CLI name and model this run was spawned with — the report reads them */
+  agent?: string;
+  model?: string;
 }
 
 interface ResolvedCommand {
@@ -768,21 +851,84 @@ export class Dispatcher {
   }
 
   /**
+   * TE-0591: a stopped item's uncommitted work becomes a WIP commit on its
+   * te/<id> branch before the child goes away. Claim worktrees come first;
+   * a worktree:false resource or a plain repos: checkout counts only when
+   * it already sits on this item's branch — dispatch never switches a
+   * shared checkout onto one.
+   */
+  private async commitStoppedWork(id: string, ops: WorkspaceOps): Promise<void> {
+    const it = ops.index.get(id);
+    const claim = it?.claim;
+    if (!it || !claim) return;
+    const dirs = new Set<string>();
+    const addDir = (dir: string | undefined) => {
+      if (dir !== undefined) dirs.add(dir);
+    };
+    for (const target of claim.targets) {
+      const { resource } = parseTargetRef(target);
+      const resourceConfig = this.wsr.ws.resources.get(resource);
+      if (!resourceConfig || resourceConfig.config.kind !== "git") continue;
+      if (resourceConfig.config.worktree === false) {
+        addDir(claim.paths?.[resource] ?? resourceConfig.path);
+        continue;
+      }
+      const repo = await repoForResource(this.wsr.ws, resource, this.home);
+      if (repo && (await isRepo(repo))) {
+        addDir(claim.paths?.[resource] ?? worktreePath(this.wsr.ws, id, resource));
+      }
+    }
+    for (const dir of Object.values(claim.paths ?? {})) addDir(dir);
+    const repoDirs = resolveRepoDirs(this.wsr.ws, this.home);
+    for (const touch of it.meta.touches ?? []) {
+      const repoName = touch.includes(":") ? touch.slice(0, touch.indexOf(":")) : touch;
+      if (repoName) addDir(resolveRepoDir(this.wsr.ws, repoName, repoDirs, this.home));
+    }
+    const seen = new Set<string>();
+    for (const dir of dirs) await this.commitItemBranchWork(id, dir, seen);
+  }
+
+  private async commitItemBranchWork(id: string, dir: string, seen: Set<string>): Promise<void> {
+    if (!isAbsolute(dir)) return;
+    let real: string;
+    try {
+      real = realpathSync(dir);
+    } catch {
+      return;
+    }
+    if (seen.has(real)) return;
+    seen.add(real);
+    if (!(await isRepo(real)) || !(await isDirty(real))) return;
+    const branch = (await git(real, ["branch", "--show-current"]).catch(() => "")).trim();
+    if (itemOfWorkBranch(branch) !== id) return;
+    await git(real, ["add", "-A"]);
+    await git(real, ["commit", "-q", "-m", `wip: uncommitted work on ${id}`]);
+  }
+
+  /**
    * TE-0230: stop one active child — the per-item version of pause --kill.
    * A spawned child gets child.kill(); a rediscovered orphan has no
    * ChildProcess handle, so its pid gets SIGTERM. The minted session is
    * closed, a pending claim on the item is cleared and the item's version
    * goes into triedVersions so the next tick does not restart it. With
    * release=true the item's claim is freed too — only while it holds one
-   * in a status release accepts (in_progress/waiting).
+   * in a status release accepts (in_progress/waiting). TE-0591: block also
+   * writes dispatch_blocked with the reason in the same call.
    */
-  async stopItem(id: string, release = false): Promise<void> {
+  async stopItem(id: string, release = false, block?: string): Promise<void> {
     const active = this.children.get(id);
     if (!active) throw new NotFoundError(`no running dispatch for '${id}'`);
+    const blockReason = block?.trim();
+    if (block !== undefined && !blockReason) {
+      throw new ValidationError("stop.block must be a non-empty reason");
+    }
+    const ops = new WorkspaceOps(this.wsr, this.sessions, this.wsr.links, this.home);
+    // the WIP commit runs before the kill: a commit that cannot be made
+    // leaves the child alive and the work untouched for a retry
+    await this.commitStoppedWork(id, ops);
     this.children.delete(id);
     if (this.pendingClaim === id) this.pendingClaim = undefined;
     this.killMarkedTree(id, active);
-    const ops = new WorkspaceOps(this.wsr, this.sessions, this.wsr.links, this.home);
     const it = ops.index.get(id);
     const canRelease =
       release &&
@@ -791,6 +937,7 @@ export class Dispatcher {
       (it.meta.status === PROGRESS_STATUS || it.meta.status === AWAIT_STATUS);
     try {
       if (canRelease) await ops.release(id, "human");
+      if (blockReason) await this.blockItem(id, blockReason);
     } finally {
       // the tried marker lands after the release — release bumps the
       // version and collectBoard drops a marker that names a stale one
@@ -803,8 +950,10 @@ export class Dispatcher {
           : Promise.resolve();
       void cleanup.finally(() => this.persist());
       if (active.sessionId) this.sessions.disconnect(active.sessionId);
-      this.emit("dispatch_stop", { id, pid: active.pid, release });
-      this.persistLever("dispatch_stop", release ? "stopped + claim released" : STOPPED_TEXT, id);
+      this.emit("dispatch_stop", { id, pid: active.pid, release, ...(blockReason ? { block: blockReason } : {}) });
+      const note = [release ? "stopped + claim released" : STOPPED_TEXT];
+      if (blockReason) note.push(`blocked: ${blockReason}`);
+      this.persistLever("dispatch_stop", note.join(" · "), id);
     }
   }
 
@@ -1047,17 +1196,26 @@ export class Dispatcher {
     }
   }
 
-  private collectBoard(ops: WorkspaceOps): {
+  private collectBoard(ops: WorkspaceOps, reapAdopted = true): {
     items: RunItem[];
     ready: string[];
     onlineIds: Set<string>;
     tried: Set<string>;
   } {
-    this.reapAdoptedChildren();
+    // TE-0590: the report reads state only — it skips the reap, which
+    // deletes dead children and persists failure memory
+    if (reapAdopted) this.reapAdoptedChildren();
     const machine = this.wsr.store.machine;
     const now = this.clock.now();
     const windowMs = this.liveWindowMs();
-    const onlineIds = new Set<string>(this.children.keys());
+    const onlineIds = new Set<string>();
+    for (const [id, entry] of this.children) {
+      // without the reap a dead orphan still sits in the map — count it
+      // online only while its pid probe says it lives, same rule the reap uses
+      if (reapAdopted || entry.child !== undefined || entry.pid <= 0 || pidAlive(entry.pid)) {
+        onlineIds.add(id);
+      }
+    }
     if (this.pendingClaim) onlineIds.add(this.pendingClaim);
     const tried = new Set<string>();
     const items: RunItem[] = [];
@@ -1203,32 +1361,7 @@ export class Dispatcher {
           })
         : [];
     const statusNow = this.clock.now();
-    const running: RunningDispatch[] = [...this.children.values()].map((entry) => {
-      const known = entry.log ?? this.latestLogPath(entry.id);
-      const log = known !== undefined && existsSync(known) ? known : undefined;
-      const rawLastLine = log === undefined ? "" : this.lastLogLine(log);
-      const lastLifeAt = this.lifeActivityAt(entry, statusNow);
-      const lastLifeAgeMs = Math.max(0, statusNow - lastLifeAt);
-      return {
-        id: entry.id,
-        mode: entry.mode,
-        role: entry.role,
-        pid: entry.pid,
-        started_at: entry.started_at,
-        has_log: log !== undefined,
-        // a heartbeat already replaces the agent's text while it is silent —
-        // recompute its ages at the status read so the seat card never shows
-        // a stale "0s ago" for the next minute
-        last_line: rawLastLine.startsWith("[teamengage] life ")
-          ? this.lifeLine(entry, statusNow).slice(0, 160)
-          : rawLastLine,
-        last_life_sign_at: new Date(lastLifeAt).toISOString(),
-        last_life_sign_age_ms: lastLifeAgeMs,
-        possibly_stuck: lastLifeAgeMs >= this.lifeStuckAfterMs,
-        ...(entry.conversation ? { conversation: entry.conversation } : {}),
-        ...(entry.now ? { now: true } : {}),
-      };
-    });
+    const running = this.runningViews(statusNow);
     const agentsReady = Boolean(resolved.coders.length || resolved.reviewers.length);
     // TE-0206: a starved dispatcher is never silent — name why nothing starts
     let whyIdle: string | null = null;
@@ -1275,6 +1408,347 @@ export class Dispatcher {
       agents_ready: agentsReady,
       failures: Object.fromEntries(this.failures),
       events: this.eventLog.slice(-10),
+    };
+  }
+
+  /** The status() running rows — shared with the TE-0590 report. */
+  private runningViews(now: number): RunningDispatch[] {
+    return [...this.children.values()].map((entry) => {
+      const known = entry.log ?? this.latestLogPath(entry.id);
+      const log = known !== undefined && existsSync(known) ? known : undefined;
+      const rawLastLine = log === undefined ? "" : this.lastLogLine(log);
+      const lastLifeAt = this.lifeActivityAt(entry, now);
+      const lastLifeAgeMs = Math.max(0, now - lastLifeAt);
+      return {
+        id: entry.id,
+        mode: entry.mode,
+        role: entry.role,
+        pid: entry.pid,
+        started_at: entry.started_at,
+        has_log: log !== undefined,
+        // a heartbeat already replaces the agent's text while it is silent —
+        // recompute its ages at the status read so the seat card never shows
+        // a stale "0s ago" for the next minute
+        last_line: rawLastLine.startsWith("[teamengage] life ")
+          ? this.lifeLine(entry, now).slice(0, 160)
+          : rawLastLine,
+        last_life_sign_at: new Date(lastLifeAt).toISOString(),
+        last_life_sign_age_ms: lastLifeAgeMs,
+        possibly_stuck: lastLifeAgeMs >= this.lifeStuckAfterMs,
+        ...(entry.conversation ? { conversation: entry.conversation } : {}),
+        ...(entry.now ? { now: true } : {}),
+      };
+    });
+  }
+
+  /**
+   * TE-0590: the read-only dispatch report behind GET /api/dispatch/report
+   * and `te dispatch report`. It reads the same board, admission and pick
+   * rules status()/tick() use, but starts nothing and persists nothing —
+   * collectBoard runs without the orphan reap.
+   */
+  report(opts: { stuckAfterMs?: number } = {}): DispatchReport {
+    const stuckAfterMs = opts.stuckAfterMs ?? REPORT_STUCK_AFTER_MS;
+    const now = this.clock.now();
+    const machine = this.wsr.store.machine;
+    const ops = new WorkspaceOps(this.wsr, this.sessions, this.wsr.links, this.home);
+    const resolved = this.resolveCommands();
+    // collectBoard garbage-collects fixes/triedVersions as it reads — keep
+    // the report read-only by restoring both maps afterwards
+    const fixesBefore = new Map(this.fixes);
+    const triedVersionsBefore = new Map(this.triedVersions);
+    const { items, ready, onlineIds, tried } = this.collectBoard(ops, false);
+    this.fixes = fixesBefore;
+    this.triedVersions = triedVersionsBefore;
+    // tick() drops a stale pendingClaim before reading the board — the
+    // report computes the same answer without writing it back
+    let pendingClaim = this.pendingClaim;
+    if (pendingClaim) {
+      const pendingItem = ops.index.get(pendingClaim);
+      if (
+        !this.children.has(pendingClaim) ||
+        pendingItem?.claim != null ||
+        pendingItem?.meta.status !== READY_STATUS
+      ) {
+        onlineIds.delete(pendingClaim);
+        pendingClaim = undefined;
+      }
+    }
+    const itemById = new Map(items.map((item) => [item.id, item]));
+    const agents = this.effectiveAgents(resolved);
+    const agentsReady = Boolean(resolved.coders.length || resolved.reviewers.length);
+    const maxAttempts = this.wsr.ws.config.max_attempts;
+    const roleFallback = (role: "coder" | "reviewer") => {
+      const first = (role === "reviewer" ? resolved.reviewers : resolved.coders)[0];
+      return first ? agentName(first.command) : undefined;
+    };
+
+    // the same liveness rule reapAdoptedChildren applies — a dead orphan
+    // still in the map is not a running agent
+    const liveEntries = [...this.children.values()].filter(
+      (entry) => entry.child !== undefined || entry.pid <= 0 || pidAlive(entry.pid),
+    );
+    const views = new Map(this.runningViews(now).map((view) => [view.id, view]));
+    const running: DispatchReportAgent[] = liveEntries.map((entry) => {
+      const view = views.get(entry.id);
+      const indexed = ops.index.get(entry.id);
+      const meta = indexed?.meta;
+      // last activity: the newest of the dispatcher life sign, the claim's
+      // last_seen and the run log's mtime — daemon calls and agent output
+      // both count as life
+      const activityCandidates = [this.lifeActivityAt(entry, now)];
+      const claimSeen = Date.parse(indexed?.claim?.last_seen ?? "");
+      if (Number.isFinite(claimSeen)) activityCandidates.push(claimSeen);
+      const log = entry.log ?? this.latestLogPath(entry.id);
+      if (log !== undefined && existsSync(log)) {
+        try {
+          activityCandidates.push(statSync(log).mtimeMs);
+        } catch {
+          // gone between the checks — the other candidates still answer
+        }
+      }
+      const lastActivityAt = Math.max(...activityCandidates);
+      const lastActivityAgeMs = Math.max(0, now - lastActivityAt);
+      const startedMs = Date.parse(entry.started_at);
+      const elapsedMs = Number.isFinite(startedMs) ? Math.max(0, now - startedMs) : 0;
+      const attempts = meta?.attempts ?? 0;
+      const stuckReasons: string[] = [];
+      if (lastActivityAgeMs > stuckAfterMs) {
+        stuckReasons.push(
+          `no activity for ${lifeAgeText(lastActivityAgeMs)} (limit ${lifeAgeText(stuckAfterMs)})`,
+        );
+      }
+      if (attempts >= maxAttempts) {
+        stuckReasons.push(`attempts ${attempts} ≥ max_attempts ${maxAttempts}`);
+      }
+      const results = indexed ? ops.verifyOf(indexed) : [];
+      const lastCheck = results.reduce<(typeof results)[number] | undefined>(
+        (best, r) => (best === undefined || r.at > best.at ? r : best),
+        undefined,
+      );
+      const agent =
+        entry.agent ??
+        (entry.command !== undefined ? agentName(entry.command) : roleFallback(entry.role));
+      const model =
+        entry.model ?? (entry.command !== undefined ? commandModel(entry.command) : undefined);
+      return {
+        id: entry.id,
+        title: meta?.title ?? entry.id,
+        mode: entry.mode,
+        role: entry.role,
+        ...(agent ? { agent } : {}),
+        ...(model ? { model } : {}),
+        pid: entry.pid,
+        started_at: entry.started_at,
+        elapsed_ms: elapsedMs,
+        last_activity_at: new Date(lastActivityAt).toISOString(),
+        last_activity_age_ms: lastActivityAgeMs,
+        last_line: view?.last_line,
+        files_changed: indexed ? ops.branchChangedFiles(indexed) : [],
+        last_check: lastCheck
+          ? {
+              check: lastCheck.check,
+              passed: lastCheck.passed,
+              at: lastCheck.at,
+              commit: lastCheck.commit,
+              ...(lastCheck.actor ? { actor: lastCheck.actor } : {}),
+            }
+          : null,
+        attempts,
+        max_attempts: maxAttempts,
+        stuck: stuckReasons.length > 0,
+        stuck_reasons: stuckReasons,
+        ...(entry.now ? { now: true } : {}),
+      };
+    });
+
+    // the next picks — the same pickNext loop tick() runs, on copies so
+    // nothing starts and no fix/tried counter moves
+    const runCfg = RunConfig.parse({
+      ...(resolved.coders[0] ? { coder: resolved.coders[0].command } : {}),
+      ...(resolved.reviewers[0] ? { reviewer: resolved.reviewers[0].command } : {}),
+      concurrency: Math.max(1, this.maxIssues),
+      fix_rounds: resolved.fixRounds,
+    });
+    const fixesSim = new Map(this.fixes);
+    const runningModes = new Map<string, Mode>();
+    for (const entry of liveEntries) runningModes.set(entry.id, entry.mode);
+    const simOnline = new Set(onlineIds);
+    const state: RunState = {
+      running: runningModes,
+      fixes: fixesSim,
+      tried,
+      pendingClaim,
+      started: 0,
+    };
+    const admission = this.admissionCtx(resolved, ops);
+    const next: DispatchReportNext[] = [];
+    const pushNext = (pick: Pick): boolean => {
+      const cmdSpec = this.commandForActor(
+        pick.mode === REVIEW_MODE ? resolved.reviewers : resolved.coders,
+        pick.actor,
+      );
+      if (!cmdSpec) return false;
+      const model = commandModel(cmdSpec.command);
+      next.push({
+        id: pick.id,
+        mode: pick.mode,
+        title: itemById.get(pick.id)?.title ?? "",
+        agent: agentName(cmdSpec.command),
+        ...(model ? { model } : {}),
+        ...(pick.reasons?.length ? { reasons: pick.reasons } : {}),
+      });
+      return true;
+    };
+    // the next picks — the same pickNext loop `te run --dry-run` prints,
+    // seeded with the live children so the cap answer stays dispatch's own:
+    // a simulated work pick does not set pendingClaim (the dry loop does
+    // not either) — the claim lands seconds later and frees the next pick
+    while (next.length < 3 && simOnline.size < this.maxIssues) {
+      const pick = pickNext(
+        runCfg,
+        state,
+        items,
+        ready,
+        machine,
+        Infinity,
+        undefined,
+        this.filter,
+        admission,
+      );
+      if (!pick || !pushNext(pick)) break;
+      simOnline.add(pick.id);
+      state.running.set(pick.id, pick.mode);
+      if (pick.mode === "work") state.started++;
+    }
+    // TE-0484: a pending --now push starts past the cap on the next tick —
+    // it belongs to "next" even when the cap is already full
+    if (this.pushNow.size > 0 && next.length < 3) {
+      const candidates = listDispatchCandidates(
+        runCfg,
+        { fixes: fixesSim, tried },
+        items,
+        ready,
+        machine,
+        undefined,
+        this.filter,
+        admission,
+      );
+      const byId = new Map(candidates.map((candidate) => [candidate.id, candidate]));
+      for (const id of this.pushNow) {
+        if (next.length >= 3) break;
+        if (state.running.has(id) || simOnline.has(id)) continue;
+        const candidate = byId.get(id);
+        if (!candidate || (candidate.admission && !candidate.admission.ok)) continue;
+        const pick: Pick = {
+          id: candidate.id,
+          mode: candidate.mode,
+          reasons: candidate.admission?.reasons,
+          actor: candidate.admission?.actor,
+        };
+        if (!pushNext(pick)) continue;
+        simOnline.add(id);
+        state.running.set(id, pick.mode);
+      }
+    }
+
+    // what waits on the human — questions and accept waits always count;
+    // a draft counts only when the dispatch filter names it
+    const itemsByIdUpper = new Map(items.map((item) => [item.id.toUpperCase(), item]));
+    const filterModes: Mode[] = ["work", "fix", "resume", "takeover", REVIEW_MODE];
+    const inFilter = (item: RunItem) =>
+      filterModes.some((mode) => matchesDispatchFilter(this.filter, item, mode, itemsByIdUpper));
+    const waitingHuman: DispatchReportWait[] = [];
+    for (const item of items) {
+      const base = { id: item.id, title: item.title };
+      const peerQuestion = ops.index.get(item.id)?.meta.question?.to === "peer";
+      if (item.question && !peerQuestion) {
+        waitingHuman.push({ ...base, kind: "question", detail: item.question.text });
+      } else if (item.status === REVIEW_STATUS && item.ai_review) {
+        waitingHuman.push({
+          ...base,
+          kind: "accept",
+          detail: `${item.ai_review.verdict}${item.ai_review.needs_human ? " · needs human" : ""}`,
+        });
+      } else if (item.status === DRAFT_STATUS && inFilter(item)) {
+        waitingHuman.push({ ...base, kind: DRAFT_STATUS, detail: "draft waits for approve" });
+      } else if (item.drop_request) {
+        waitingHuman.push({
+          ...base,
+          kind: "drop",
+          detail: `drop requested by ${item.drop_request.by}${item.drop_request.reason ? `: ${item.drop_request.reason}` : ""}`,
+        });
+      }
+    }
+
+    // why nothing starts — the same chain status() reports
+    const matched =
+      resolved.coders.length || resolved.reviewers.length
+        ? listDispatchCandidates(
+            runCfg,
+            { fixes: this.fixes, tried },
+            items,
+            ready,
+            machine,
+            undefined,
+            this.filter,
+            admission,
+          )
+        : [];
+    let whyIdle: string | null = null;
+    if (this.pausedReason !== undefined)
+      whyIdle = `paused${this.pausedReason ? `: ${this.pausedReason}` : ""}`;
+    else if (!this.enabled) whyIdle = "disabled";
+    else if (!agentsReady) whyIdle = "no_agents";
+    else if (onlineIds.size >= this.maxIssues) whyIdle = "cap";
+    else if (!this.filter.raw) whyIdle = "no_filter";
+    else if (!matched.length) {
+      const unfiltered = listDispatchCandidates(
+        runCfg,
+        { fixes: this.fixes, tried },
+        items,
+        ready,
+        machine,
+        undefined,
+        undefined,
+      );
+      whyIdle = unfiltered.length ? "filter" : "no_match";
+    } else if (!matched.some((c) => c.admission?.ok !== false)) {
+      whyIdle = "admission";
+    } else if (this.pendingClaim) whyIdle = "backlog";
+
+    const blocks: DispatchReport["blocks"] = [];
+    for (const item of items) {
+      if (!item.dispatch_blocked) continue;
+      const meta = ops.index.get(item.id)?.meta;
+      blocks.push({
+        id: item.id,
+        reason: item.dispatch_blocked.reason,
+        at: item.dispatch_blocked.at,
+        ...(meta?.dispatch_blocked?.by ? { by: meta.dispatch_blocked.by } : {}),
+      });
+    }
+
+    return {
+      generated_at: new Date(now).toISOString(),
+      workspace: this.wsr.ws.name,
+      enabled: this.enabled,
+      paused: this.pausedReason !== undefined ? this.pausedReason : null,
+      max_issues: this.maxIssues,
+      online_issues: onlineIds.size,
+      cap_over: onlineIds.size >= this.maxIssues,
+      live_sessions: this.sessions.list().length,
+      filter: this.filter.raw,
+      agents_ready: agentsReady,
+      why_idle: whyIdle,
+      warnings: [...this.configWarnings],
+      running,
+      next,
+      waiting_human: waitingHuman,
+      failures: Object.fromEntries(this.failures),
+      item_failures: [...this.itemFailures].map(([id, failures]) => ({ id, failures })),
+      blocks,
+      agents,
     };
   }
 
@@ -2139,6 +2613,11 @@ export class Dispatcher {
       this.mintedIds.add(session.id);
       this.persist();
       if (p.token) rebind?.(p.token, session, this.wsr);
+      // TE-0590: recover the configured agent/model an orphan runs — its
+      // argv still names the agent CLI through a bash -c wrapper
+      const matchedSpec = [...resolved.coders, ...resolved.reviewers].find((entry) =>
+        cmdlineMatchesAgent(cmdline ?? "", new Set([agentName(entry.command)])),
+      );
       this.children.set(item, {
         id: item,
         mode: p.mode ?? "work",
@@ -2153,6 +2632,10 @@ export class Dispatcher {
         log: this.latestLogPath(item),
         // TE-0289: the whole argv — a `bash -c` wrapper still names its agent
         command: cmdline?.split("\0").filter(Boolean).join(" "),
+        agent: matchedSpec ? agentName(matchedSpec.command) : agent,
+        ...(matchedSpec && commandModel(matchedSpec.command)
+          ? { model: commandModel(matchedSpec.command) }
+          : {}),
         ...(wasNowRun ? { now: true } : {}),
       });
       this.emit("dispatch_discover", {
@@ -2191,6 +2674,7 @@ export class Dispatcher {
   ): void {
     const role: "coder" | "reviewer" = pick.mode === REVIEW_MODE ? "reviewer" : "coder";
     const startedAt = this.clock.iso();
+    const model = commandModel(cmdSpec.command);
     const activeEntry: ActiveChild = {
       id: pick.id,
       mode: pick.mode,
@@ -2198,6 +2682,9 @@ export class Dispatcher {
       pid: 0,
       started_at: startedAt,
       run: this.runTag,
+      // TE-0590: the report names the agent and model without re-parsing argv
+      agent: agentName(cmdSpec.command),
+      ...(model ? { model } : {}),
       ...(now ? { now: true } : {}),
     };
     this.children.set(pick.id, activeEntry);
