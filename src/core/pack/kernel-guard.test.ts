@@ -58,6 +58,12 @@ const ALLOW: Record<string, Set<string>> = {
   "src/daemon/sync/sync.ts": new Set(["machine"]), // machine field in the claim wire record
   "src/mcp/pack.ts": new Set(["idea"]), // display-kind render bucket, not an item-type test
 
+  // TE-0606 / RL2: the lesson-record kind `rule` and the /agent/rules wire
+  // topic share the teamengage pack's `.rule.md` type spelling — kernel
+  // lesson vocabulary and a route name, not the pack's document type
+  "src/core/files/lessons.ts": new Set(["rule"]),
+  "src/agent/http.ts": new Set(["rule"]),
+
   // pre-existing pack-coupled CLI nouns outside this daemon-scoped change — documented debt, not new hidden forms
   "src/cli/commands/prune.ts": new Set(["task", "bug", "spike"]), // legacy fixed prune set outside this daemon-scoped change
   "src/cli/commands/schedule.ts": new Set(["schedule"]), // pre-existing type spelling outside this daemon-scoped change

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { touchesOverlap, type Touch } from "./overlap.js";
 import { digestFieldsOf, liveBody, liveRecords } from "../files/records.js";
 import { DIGEST_SECTION, DIGEST_STREAM, type DigestFields } from "../model/record.js";
@@ -602,6 +603,112 @@ export function memoryAudienceMatches(
     if (ids?.length) selector[key] = ids;
   }
   return scopeMatches(selector, scopeTargetOfIdentity(identity, config));
+}
+
+/* --- rules in the brief (TE-0606 / RL2) ------------------------------------ */
+
+/**
+ * One live rule a brief serves — a lesson record of kind `rule` whose
+ * scope matched the item and the session. `id` is the `#domain:n` ref,
+ * `version` the supersede-chain count plus one.
+ */
+export interface ServedRule {
+  id: string;
+  version: number;
+  /** the dedupe key — `id@version`, what rulesSetHash folds */
+  hashKey: string;
+  /** the rule's bare text — selector suffix already off */
+  text: string;
+  /** the record's confirm stamp — ISO, newer sorts first */
+  at: string;
+  /** declared scope axes — more means narrower, sorts first */
+  axes: number;
+  /** the optional see: detail file */
+  see?: string;
+  /** review briefs: what changed since the claim, when it did */
+  changed?: string;
+}
+
+/**
+ * The served-rules record a claim carries (RL2): the id, version, text
+ * and see: of every rule the brief served at claim time — the review
+ * brief reads it back to mark what changed since.
+ */
+export interface ClaimServedRule {
+  id: string;
+  version: number;
+  text: string;
+  see?: string;
+}
+
+/** A claim's served rules — [] for claims written before RL2 or without rules. */
+export function claimRulesOf(claim: unknown): ClaimServedRule[] {
+  const raw = (claim as { rules?: unknown } | null | undefined)?.rules;
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (r): r is ClaimServedRule =>
+      typeof r === "object" &&
+      r !== null &&
+      typeof (r as ClaimServedRule).id === "string" &&
+      typeof (r as ClaimServedRule).version === "number" &&
+      typeof (r as ClaimServedRule).text === "string",
+  );
+}
+
+/** The rules block's hard limits — 15 lines and 1500 characters (RL2). */
+export const RULE_BLOCK_MAX_LINES = 15;
+export const RULE_BLOCK_MAX_CHARS = 1500;
+
+/** One rule as a list line — `  - <id> v<n> — <text>` plus a change mark. */
+export function ruleLine(r: ServedRule): string {
+  const text = r.text.replace(/\s+/g, " ").trim();
+  return `  - ${r.id} v${r.version} — ${text}${r.changed ? ` (${r.changed})` : ""}`;
+}
+
+/**
+ * The `rules:` block a brief prints (RL2): one line per served rule,
+ * narrower scope first. Past RULE_BLOCK_MAX_LINES lines or
+ * RULE_BLOCK_MAX_CHARS characters one `N more — GET /agent/rules?item=<id>`
+ * line names the full matching list — the same fold the memory block uses.
+ */
+export function rulesBlockLines(
+  rules: ServedRule[],
+  itemId: string,
+  head = "rules:",
+): string[] {
+  if (!rules.length) return [];
+  const render = (items: ServedRule[], more: number) => [
+    head,
+    ...items.map(ruleLine),
+    ...(more > 0 ? [`${more} more — GET /agent/rules?item=${itemId}`] : []),
+  ];
+  const fits = (lines: string[]) =>
+    lines.length <= RULE_BLOCK_MAX_LINES &&
+    lines.join("\n").length <= RULE_BLOCK_MAX_CHARS;
+  for (let n = rules.length; n >= 0; n--) {
+    const lines = render(rules.slice(0, n), rules.length - n);
+    if (fits(lines)) return lines;
+  }
+  return render([], rules.length);
+}
+
+/**
+ * The session dedupe stamp (RL2): a short hash of the served set —
+ * `id@version` pairs in print order. The same set in the next brief of
+ * the session prints `rules: unchanged (<hash>)` instead.
+ */
+export function rulesSetHash(rules: { hashKey: string }[]): string {
+  const canon = rules.map((r) => r.hashKey).join("\n");
+  return createHash("sha256").update(canon).digest("hex").slice(0, 12);
+}
+
+/** The uncapped list GET /agent/rules?item=<id> prints — same lines, no limit. */
+export function rulesListLines(rules: ServedRule[], itemId: string): string[] {
+  if (!rules.length) return [`no rules match ${itemId}`];
+  return [
+    `rules for ${itemId}:`,
+    ...rules.map((r) => ruleLine({ ...r, changed: undefined })),
+  ];
 }
 
 /** The memory block's hard limits — 12 lines and 1500 characters (TE-0584). */

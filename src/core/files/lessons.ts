@@ -312,9 +312,11 @@ export interface LessonScope {
 /** The record kind a selector may carry — lesson metadata, not a match axis. */
 export type LessonSelectorKind = string;
 
-/** What one parsed suffix yields — the scope axes plus the record kind. */
+/** What one parsed suffix yields — the record kind, an optional see: file and the scope axes. */
 export interface LessonSelector {
   kind?: LessonSelectorKind;
+  /** a detail file the record points at — a path in the plans repo or `repo:path` (RL2) */
+  see?: string;
   scope: LessonScope;
 }
 
@@ -355,9 +357,10 @@ function selectorIdList(raw: string, glob: boolean): string[] | undefined {
  */
 function selectorGroupBody(
   body: string,
-): { kind?: string; scope: LessonScope } | undefined {
+): { kind?: string; see?: string; scope: LessonScope } | undefined {
   const scope: LessonScope = {};
   let kind: string | undefined;
+  let see: string | undefined;
   let seen = 0;
   for (const rawSeg of body.split(";")) {
     const seg = rawSeg.trim();
@@ -372,6 +375,10 @@ function selectorGroupBody(
         return undefined;
       }
       kind = value.toLowerCase();
+    } else if (key === "see") {
+      // one detail path — no list, no spaces (TE-0606 / RL2)
+      if (!SELECTOR_GLOB.test(value)) return undefined;
+      see = value;
     } else if ((LESSON_SCOPE_AXES as readonly string[]).includes(key)) {
       const axis = key as LessonScopeAxis;
       const glob = axis === "repos" || axis === "paths";
@@ -385,13 +392,13 @@ function selectorGroupBody(
     }
     seen += 1;
   }
-  return seen ? { kind, scope } : undefined;
+  return seen ? { kind, see, scope } : undefined;
 }
 
 /** The first ` (for …)` span that parses as a selector. */
 function lessonSelectorGroupMatch(
   text: string,
-): { index: number; length: number; kind?: string; scope: LessonScope } | undefined {
+): { index: number; length: number; kind?: string; see?: string; scope: LessonScope } | undefined {
   for (const m of text.matchAll(/\s*\(for\s+([^()]*)\)/g)) {
     const parsed = selectorGroupBody(m[1]);
     if (parsed) {
@@ -410,7 +417,7 @@ function lessonSelectorGroupMatch(
  * `(kind:…; roles:[…]; models:[…]; kinds:[…])` with no `for` and read with
  * the same meaning.
  */
-export const LESSON_KINDS = ["lesson", "preference", "fact"] as const;
+export const LESSON_KINDS = ["lesson", "preference", "fact", "rule"] as const;
 export type LessonKind = (typeof LESSON_KINDS)[number];
 export const LESSON_ROLES = ["planner", "coder", "reviewer", "ops"] as const;
 export type LessonRole = (typeof LESSON_ROLES)[number];
@@ -495,7 +502,7 @@ function lessonMemoryMatch(
  */
 export function lessonSelectorOf(
   text: string,
-): { kind?: string; scope: LessonScope; spans: { index: number; length: number }[] } | undefined {
+): { kind?: string; see?: string; scope: LessonScope; spans: { index: number; length: number }[] } | undefined {
   const group = lessonSelectorGroupMatch(text);
   const tail = lessonMemoryMatch(text);
   // the tail can never be the group's own span — its content starts "for "
@@ -523,14 +530,19 @@ export function lessonSelectorOf(
   }
   merge(group?.scope);
   const kind = group?.kind ?? tail?.kind;
-  return { kind, scope, spans };
+  const see = group?.see;
+  return { kind, see, scope, spans };
 }
 
-/** The selector a lesson text carries — kind and scope, no spans. */
+/** The selector a lesson text carries — kind, see and scope, no spans. */
 export function parseLessonSelector(text: string): LessonSelector | undefined {
   const sel = lessonSelectorOf(text);
   if (!sel) return undefined;
-  return { kind: sel.kind, scope: sel.scope };
+  return {
+    kind: sel.kind,
+    ...(sel.see !== undefined ? { see: sel.see } : {}),
+    scope: sel.scope,
+  };
 }
 
 /** The scope axes a lesson text carries — undefined when it declares none. */
@@ -596,6 +608,8 @@ export function lessonSelectorSuffix(sel: LessonSelector | undefined): string {
   const parts: string[] = [];
   const kind = sel?.kind?.trim().toLowerCase();
   if (kind && kind !== "lesson") parts.push(`kind:${kind}`);
+  const see = sel?.see?.trim();
+  if (see) parts.push(`see:${see}`);
   for (const axis of LESSON_SCOPE_AXES) {
     const ids = sel?.scope[axis];
     if (ids?.length) parts.push(`${axis}:[${ids.join(",")}]`);
@@ -621,7 +635,8 @@ export function appendLessonSelector(text: string, sel: LessonSelector | undefin
     }
   }
   const kind = sel?.kind ?? cur?.kind;
-  return stripLessonSelector(text) + lessonSelectorSuffix({ kind, scope });
+  const see = sel?.see ?? cur?.see;
+  return stripLessonSelector(text) + lessonSelectorSuffix({ kind, see, scope });
 }
 
 /** The lesson text with its scope suffix applied — a suffix already there is replaced per axis. */
@@ -653,7 +668,11 @@ export function appendLessonMemory(text: string, memory: LessonMemoryInput | und
     }
   }
   const kind = memory?.kind?.trim().toLowerCase();
-  return stripLessonSelector(text) + lessonSelectorSuffix({ kind: kind === "lesson" ? undefined : kind, scope });
+  const see = cur?.see;
+  return (
+    stripLessonSelector(text) +
+    lessonSelectorSuffix({ kind: kind === "lesson" ? undefined : kind, see, scope })
+  );
 }
 
 /** The record's kind/audience fields — defaults fill what the line does not store. */
@@ -667,10 +686,12 @@ export function lessonMemoryOf(text: string): LessonMemory {
   return { kind: stored?.kind ?? "lesson", audience };
 }
 
-/** Stamp a lesson record's domain, kind/audience and scope onto its fields (TE-0583 / TE-0605). */
+/** Stamp a lesson record's domain, kind/audience, see and scope onto its fields (TE-0583 / TE-0605 / TE-0606). */
 function lessonRecordMemory(rec: KernelRecord, domain: string): KernelRecord {
-  const memory = lessonMemoryOf(liveBody(rec));
-  const scope = parseLessonSelector(liveBody(rec))?.scope;
+  const body = liveBody(rec);
+  const memory = lessonMemoryOf(body);
+  const selector = parseLessonSelector(body);
+  const scope = selector?.scope;
   const hasScope = scope !== undefined && LESSON_SCOPE_AXES.some((a) => scope[a]?.length);
   return {
     ...rec,
@@ -679,6 +700,7 @@ function lessonRecordMemory(rec: KernelRecord, domain: string): KernelRecord {
       domain: normalizeDomain(domain),
       kind: memory.kind,
       audience: memory.audience,
+      ...(selector?.see !== undefined ? { see: selector.see } : {}),
       ...(hasScope ? { scope } : {}),
     },
   };
@@ -701,11 +723,61 @@ export async function scopedLessonEntries(
   for (const f of files.filter((x) => x.endsWith(".md"))) {
     const domain = f.slice(0, -3);
     for (const { n, rec } of await liveLessonEntries(plansDir, domain)) {
+      // TE-0606 / RL2: a rule is delivered in the brief's rules: block,
+      // never as a domain lesson
+      if (rec.fields.kind === RULE_KIND) continue;
       const scope = parseLessonScope(liveBody(rec));
       if (scope) out.push({ domain, n, rec, scope });
     }
   }
   return out;
+}
+
+/* --- rules (TE-0606 / RL2) -------------------------------------------------- */
+
+/** The record kind a rule carries — `kind:rule` inside the ` (for …)` selector. */
+export const RULE_KIND = "rule";
+
+/** A rule's version — 1 plus its supersede chain length (a correction bumps it). */
+export function lessonRecordVersion(rec: KernelRecord): number {
+  const n = rec.fields.corrections;
+  return (typeof n === "number" && n > 0 ? n : 0) + 1;
+}
+
+/** One live rule record with its `#domain:n` ref parts. */
+export interface RuleEntry {
+  domain: string;
+  n: number;
+  rec: KernelRecord;
+}
+
+/**
+ * Every live rule record across the domain files (the domain-free
+ * `_team.md` included) — a record whose kind is `rule`. Pending
+ * candidates never appear: only an approved, stored line is a rule.
+ */
+export async function ruleEntries(plansDir: string): Promise<RuleEntry[]> {
+  const out: RuleEntry[] = [];
+  let files: string[] = [];
+  try {
+    files = await fs.readdir(join(plansDir, "lessons"));
+  } catch {
+    return out;
+  }
+  for (const f of files.filter((x) => x.endsWith(".md"))) {
+    const domain = f.slice(0, -3);
+    for (const { n, rec } of await liveLessonEntries(plansDir, domain)) {
+      if (rec.fields.kind !== RULE_KIND) continue;
+      out.push({ domain, n, rec });
+    }
+  }
+  return out;
+}
+
+/** The `#domain:n` parts a rule ref carries — `#team:3`, `team:3` both parse. */
+export function parseRuleRef(ref: string): { domain: string; n: number } | undefined {
+  const m = /^#?([A-Za-z0-9_-]+):(\d+)$/.exec(ref.trim());
+  return m ? { domain: m[1], n: Number(m[2]) } : undefined;
 }
 
 /** The bare lesson text of a stored line (or live body): prefix and selector suffix off. */

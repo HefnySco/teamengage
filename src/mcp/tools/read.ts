@@ -34,7 +34,15 @@ import { resultWhyLines } from "../../core/verify/results.js";
 import { liveRecords, recordView, streamOfSection } from "../../core/files/records.js";
 import { DIGEST_SECTION, DIGEST_STREAM } from "../../core/model/record.js";
 import { liveLessonLine, scopedLessonEntries } from "../../core/files/lessons.js";
-import { digestOfItem, digestOutcomeOfItem, lessonScopeReason } from "../../core/index/context.js";
+import {
+  claimRulesOf,
+  digestOfItem,
+  digestOutcomeOfItem,
+  lessonScopeReason,
+  rulesBlockLines,
+  rulesSetHash,
+  type ServedRule,
+} from "../../core/index/context.js";
 import type { Touch } from "../../core/index/overlap.js";
 import { kebab } from "../../core/ops/machine.js";
 import { parseDuration } from "../../core/model/workspace.js";
@@ -417,6 +425,7 @@ export async function briefReply(
   b: BriefResult,
   more?: string,
   session?: Session,
+  opts?: { full?: boolean },
 ): Promise<{
   sections: BriefSection[];
   lines: string[];
@@ -603,6 +612,64 @@ export async function briefReply(
     ]);
   if (it.meta.domains.length)
     push("domains", [`domains: ${it.meta.domains.map((d) => `#${d}`).join(" ")}`]);
+  // TE-0606 / RL2: the rules block — an in_review item shows the rules
+  // the claim served the coder, each marked when it changed since (a
+  // breach of a served rule is the reviewer's should finding); any
+  // other brief selects the live rules matching this item and session.
+  // The session dedupe prints 'rules: unchanged (<hash>)' while the set
+  // holds — the set hash rides the section digest the brief send records.
+  const REVIEW_RULES_HEAD =
+    "rules served at claim (a breach of a served rule is a should finding naming the rule id; a rule changed after the claim is a note, not a finding):";
+  const servedAtClaim = claimRulesOf(it.claim);
+  let rulesLines: string[] | undefined;
+  let rulesDigest: string | undefined;
+  if (it.meta.status === REVIEW_STATUS && servedAtClaim.length) {
+    const live = new Map((await ops.liveRules()).map((r) => [r.id, r]));
+    const rows: ServedRule[] = servedAtClaim.map((s) => {
+      const cur = live.get(s.id);
+      const version = cur?.version ?? s.version;
+      const changed =
+        cur === undefined
+          ? "removed since claim"
+          : cur.version !== s.version || cur.text !== s.text
+            ? `changed since claim — served v${s.version}`
+            : undefined;
+      return {
+        id: s.id,
+        version,
+        hashKey: `${s.id}@${version}`,
+        text: cur?.text ?? s.text,
+        at: "",
+        axes: 0,
+        ...(cur?.see ?? s.see ? { see: cur?.see ?? s.see } : {}),
+        ...(changed ? { changed } : {}),
+      };
+    });
+    rulesLines = rulesBlockLines(rows, it.meta.id, REVIEW_RULES_HEAD);
+    rulesDigest = sectionDigest(rulesLines);
+  } else {
+    const served = await ops.rulesForItem(it, session);
+    if (served.length) {
+      const setHash = rulesSetHash(served);
+      const prevHash =
+        session && !opts?.full
+          ? ctx.sessions.briefSent(session.id, it.meta.id)?.digests.get("rules")
+          : undefined;
+      rulesLines =
+        prevHash === setHash
+          ? [`rules: unchanged (${setHash})`]
+          : rulesBlockLines(served, it.meta.id);
+      rulesDigest = setHash;
+    }
+  }
+  if (rulesLines?.length) {
+    headSecs.push({
+      name: "rules",
+      heading: "## rules",
+      lines: rulesLines,
+      digest: rulesDigest!,
+    });
+  }
   const planLines: string[] = [];
   if (b.plan_goal) planLines.push(`plan goal: ${b.plan_goal}`);
   // TE-0179: the full parent-plan context, not only the goal line
@@ -1139,7 +1206,9 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
             );
           }
         }
-        const { sections, lines, lessons } = await briefReply(ops, ctx, b, more, binding.session);
+        const { sections, lines, lessons } = await briefReply(
+          ops, ctx, b, more, binding.session, { full: full === true },
+        );
         const sessionId = binding.session?.id;
         // TE-0429: count the lessons the reply actually printed — once
         // per session, so a repeat brief of the same lines does not recount
@@ -1157,8 +1226,12 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
         if (!prev) return note(lines.join("\n"));
         // a repeat read — re-send only the sections that changed. The item
         // line carries the version, so a version bump alone is a change.
+        // TE-0606 / RL2: the rules section always re-prints — it carries
+        // either the block or the 'rules: unchanged (<hash>)' marker.
         const changed = sections.filter(
-          (s) => s.name !== "header" && prev.digests.get(s.name) !== s.digest,
+          (s) =>
+            s.name !== "header" &&
+            (s.name === "rules" || prev.digests.get(s.name) !== s.digest),
         );
         if (prev.version === it.meta.version && !changed.length) {
           return note(`${it.meta.id} unchanged since v${it.meta.version} — brief full:true resends all`);

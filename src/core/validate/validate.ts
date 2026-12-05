@@ -1112,8 +1112,8 @@ export function claimOverlapFindings(index: Index, roots?: Roots): Finding[] {
   return findings;
 }
 
-/** The keys a ` (for …)` selector group may carry — `kind` plus the scope axes. */
-const LESSON_SELECTOR_KEYS = new Set<string>(["kind", ...LESSON_SCOPE_AXES]);
+/** The keys a ` (for …)` selector group may carry — `kind`, `see` (RL2) plus the scope axes. */
+const LESSON_SELECTOR_KEYS = new Set<string>(["kind", "see", ...LESSON_SCOPE_AXES]);
 
 /**
  * The axis keys of one ` (for …)` group body — undefined when any `;`

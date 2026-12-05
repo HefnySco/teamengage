@@ -182,20 +182,25 @@ import {
 import {
   appendLesson,
   appendLessonCorrection,
+  LESSON_SCOPE_AXES,
   lessonCandidateCounts,
   lessonKey,
+  lessonRecordVersion,
   lessonRecords,
   lessonTextOf,
   liveLessonEntries,
   liveLessonLine,
   liveLessons,
   noteLessonSighting,
+  parseRuleRef,
   pendingLesson,
   pendingLessons,
   readLessons,
   readLessonSightings,
   recordPendingLesson,
   removeLesson,
+  RULE_KIND,
+  ruleEntries,
   settleLessonSighting,
   settlePendingLesson,
   touchPendingLesson,
@@ -227,6 +232,9 @@ import {
   type ContextCandidate,
   type MemoryIdentity,
   type MemoryMatchConfig,
+  type ClaimServedRule,
+  type ScopeTarget,
+  type ServedRule,
   type SessionMemory,
 } from "../../core/index/context.js";
 import { whyLines, type WhyView } from "../../core/index/why.js";
@@ -260,7 +268,12 @@ import {
 import { validationRuleFindings } from "../../core/validate/rules.js";
 import { directorySignature } from "../../core/ops/doccache.js";
 import { loadPlaybooks, playbookFindings } from "../../core/ops/playbook.js";
-import { loadMachines, machineFindings, targetMachineFindings } from "../../core/ops/machine.js";
+import {
+  loadMachines,
+  machineFindings,
+  targetMachineFindings,
+  kebab,
+} from "../../core/ops/machine.js";
 import { envFindings, loadEnvs } from "../../core/ops/env.js";
 import { transFindings } from "../../core/ops/trans.js";
 import { probeHistory, probeStats } from "../../core/ops/probe.js";
@@ -1988,6 +2001,146 @@ export class WorkspaceOps {
     );
   }
 
+  /* --- rules in the brief (TE-0606 / RL2) --------------------------------- */
+
+  /** One live rule with its parsed scope — the selection's working row. */
+  private async ruleRows(): Promise<(ServedRule & { scope: LessonScope })[]> {
+    const out: (ServedRule & { scope: LessonScope })[] = [];
+    for (const e of await ruleEntries(this.wsr.ws.plansDir)) {
+      const id = `#${e.domain}:${e.n}`;
+      const version = lessonRecordVersion(e.rec);
+      const scope = (e.rec.fields.scope as LessonScope | undefined) ?? {};
+      out.push({
+        id,
+        version,
+        hashKey: `${id}@${version}`,
+        text: lessonTextOf(liveBody(e.rec)),
+        at: e.rec.at,
+        axes: LESSON_SCOPE_AXES.filter((a) => scope[a]?.length).length,
+        scope,
+        ...(e.rec.fields.see !== undefined ? { see: String(e.rec.fields.see) } : {}),
+      });
+    }
+    return out;
+  }
+
+  /**
+   * The scope target a rule selection answers (RL2): the item's Touches
+   * give the repos/paths axes, its resolved touches the apps, its targets
+   * the machines and its domains the domains — the same item axes the
+   * scoped lessons read — and the session's identity adds role, model and
+   * agent kind through RL1's scopeTargetOfIdentity.
+   */
+  private async ruleScopeTarget(
+    it: IndexedItem,
+    session?: Session | null,
+  ): Promise<ScopeTarget> {
+    const touches = await this.touchesOf(it);
+    const sessionAxes = scopeTargetOfIdentity(
+      memoryIdentityOf(session ?? undefined),
+      this.wsr.ws.config,
+    );
+    return {
+      repos: [...new Set(touches.map((t) => t.repo).filter(Boolean))],
+      paths: touches,
+      domains: it.meta.domains ?? [],
+      apps: (it.resolved?.touches ?? []).flatMap((r) => r.nodes),
+      machines: (it.meta.targets ?? [])
+        .map((t) => {
+          try {
+            return this.wsr.ws.config.targets[parseTargetRef(t).resource]?.machine;
+          } catch {
+            return undefined;
+          }
+        })
+        .filter((x): x is string => Boolean(x))
+        .map(kebab),
+      ...sessionAxes,
+    };
+  }
+
+  /**
+   * The live rules whose scope matches this item and session (RL2):
+   * narrower scope first (more declared axes), then newest. Every match
+   * comes back — the brief block caps the print, GET /agent/rules?item=
+   * lists them all.
+   */
+  async rulesForItem(
+    it: IndexedItem,
+    session?: Session | null,
+  ): Promise<ServedRule[]> {
+    const target = await this.ruleScopeTarget(it, session);
+    return (await this.ruleRows())
+      .filter((r) => scopeMatches(r.scope, target))
+      .sort(
+        (a, b) =>
+          b.axes - a.axes ||
+          Date.parse(b.at) - Date.parse(a.at) ||
+          a.id.localeCompare(b.id),
+      )
+      .map(({ scope: _scope, ...r }) => r);
+  }
+
+  /** Every live rule, unfiltered — the review brief's changed marks read this. */
+  async liveRules(): Promise<ServedRule[]> {
+    return (await this.ruleRows()).map(({ scope: _scope, ...r }) => r);
+  }
+
+  /** The live rule a `#domain:n` ref names — undefined when it is gone. */
+  async ruleByRef(ref: string): Promise<(ServedRule & { scope: LessonScope }) | undefined> {
+    const parts = parseRuleRef(ref);
+    if (!parts) return undefined;
+    const domain = normalizeDomain(parts.domain);
+    for (const { n, rec } of await liveLessonEntries(this.wsr.ws.plansDir, domain)) {
+      if (n !== parts.n || rec.fields.kind !== RULE_KIND) continue;
+      const id = `#${domain}:${n}`;
+      const version = lessonRecordVersion(rec);
+      const scope = (rec.fields.scope as LessonScope | undefined) ?? {};
+      return {
+        id,
+        version,
+        hashKey: `${id}@${version}`,
+        text: lessonTextOf(liveBody(rec)),
+        at: rec.at,
+        axes: LESSON_SCOPE_AXES.filter((a) => scope[a]?.length).length,
+        scope,
+        ...(rec.fields.see !== undefined ? { see: String(rec.fields.see) } : {}),
+      };
+    }
+    return undefined;
+  }
+
+  /**
+   * GET /agent/rule/<id> (RL2): the rule's text plus its see: detail
+   * file — a plans-repo path or `repo:path` — capped at 120 lines.
+   */
+  async ruleDetail(ref: string): Promise<
+    | { rule: ServedRule; see?: { path: string; lines: string[]; total: number } }
+    | undefined
+  > {
+    const rule = await this.ruleByRef(ref);
+    if (!rule) return undefined;
+    const see = rule.see;
+    if (!see) return { rule };
+    const { repo, path } = see.includes(":")
+      ? { repo: see.slice(0, see.indexOf(":")), path: see.slice(see.indexOf(":") + 1) }
+      : { repo: undefined, path: see };
+    const base = repo ? this.repoDir(repo) : this.wsr.ws.plansDir;
+    if (!base) return { rule };
+    const text = await readFile(join(base, path), "utf8").catch(() => undefined);
+    if (text === undefined) return { rule };
+    const all = text.replace(/\r\n/g, "\n").split("\n");
+    while (all.length && !all[all.length - 1].trim()) all.pop();
+    return {
+      rule,
+      see: {
+        path: see,
+        lines: all.slice(0, 120),
+        total: all.length,
+      },
+    };
+  }
+
   async brief(id: string) {
     const it = this.item(id);
     const source = await this.source(it);
@@ -2315,6 +2468,9 @@ export class WorkspaceOps {
       if (!f.endsWith(".md")) continue;
       const domain = f.slice(0, -3);
       for (const { n, rec } of await liveLessonEntries(this.wsr.ws.plansDir, domain)) {
+        // TE-0606 / RL2: a rule is delivered in the brief's rules: block,
+        // never as a ranked domain lesson
+        if (rec.fields.kind === RULE_KIND) continue;
         const at = Date.parse(rec.at);
         if (
           lessonsStaleAfterMs !== undefined &&
@@ -4338,6 +4494,19 @@ export class WorkspaceOps {
     this.assertAdmission(it, session);
     claim.targets = it.meta.targets;
     claim.paths = await plannedPaths(this.wsr.ws, id, it.meta.targets);
+    // TE-0606 / RL2: the claim records the rules the brief serves this
+    // session — id, version, text and see: — so the review brief can mark
+    // what changed since the claim. The claim file is the claim event's
+    // record; a claim with no matching rules carries no rules key.
+    const servedRules = await this.rulesForItem(it, session);
+    if (servedRules.length) {
+      (claim as Claim & { rules?: ClaimServedRule[] }).rules = servedRules.map((r) => ({
+        id: r.id,
+        version: r.version,
+        text: r.text,
+        ...(r.see !== undefined ? { see: r.see } : {}),
+      }));
+    }
     const roots = resourceRoots(this.wsr.ws);
     const overlapCheck = this.overlapGuard(it.meta, roots, id);
     const r = await this.store.perform(

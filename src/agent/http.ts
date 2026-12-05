@@ -25,7 +25,7 @@ import { PACK } from "../core/model/item.js";
 import { errFrom, errText, okText, type ToolResult } from "../mcp/format.js";
 import { writeResultRecord, type ResultWriteHost } from "../core/verify/results.js";
 import { appDiff, appMatrix } from "../daemon/api/opsapi.js";
-import { memoryListLines, type MemoryIdentity } from "../core/index/context.js";
+import { memoryListLines, rulesListLines, type MemoryIdentity } from "../core/index/context.js";
 
 /**
  * Plain-HTTP agent interface (DESIGN §7): any local AI that can run `curl`
@@ -738,6 +738,8 @@ ${rows.join("\n")}
   result   machine, artifact_hash, verdict,  store an app works|fails result on a machine and build;
            proof?, item?                     proof is required — HTTP only, no MCP tool
   apps     mode?, a?, b?, ws?                read an app matrix or two-machine diff as JSON — HTTP only, no MCP tool
+  rules    item?                             the live rules matching an item+session — the brief block's overflow list
+  rule     <id>                               one rule's text and its see: file (≤120 lines)
 
 ${s.ops}
 
@@ -1211,6 +1213,139 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: DaemonCtx): void 
         meterIn(req),
       );
     };
+    /**
+     * TE-0606 / RL2: GET /agent/rules?item=<id> — the full matching rule
+     * list the brief block's overflow line names: the same selection the
+     * brief runs (item + session scope), with no line cap. Without `item`
+     * the call is the rules topic's bare reply, exactly as before RL2.
+     * GET /agent/rule/<id> prints one rule's text and its see: detail
+     * file — a plans-repo path or `repo:path` — at most 120 lines.
+     */
+    scope.get("/agent/rules", async (req, reply) => {
+      const q = (req.query ?? {}) as Record<string, unknown>;
+      const str = (k: string) => {
+        const v = q[k];
+        return typeof v === "string" && v.trim() ? v.trim() : undefined;
+      };
+      const token = req.headers[SESSION_HEADER];
+      const s = typeof token === "string" ? sessions.get(token) : undefined;
+      const itemRef = str("item");
+      if (itemRef === undefined) {
+        if (!s) {
+          return send(
+            reply,
+            401,
+            `ERROR NO_SESSION: POST /agent/hello first, then send ${SESSION_HEADER}`,
+          );
+        }
+        const t = s.tools.get("rules");
+        if (!t) {
+          return send(
+            reply,
+            404,
+            `ERROR NOT_FOUND: no tool 'rules' (see GET /agent)`,
+            s.binding,
+            "rules",
+            meterIn(req),
+          );
+        }
+        const r = await t.handler(mergeArgs(req), {});
+        return send(
+          reply,
+          statusOf(r),
+          r.content.map((c) => c.text).join("\n"),
+          s.binding,
+          "rules",
+          meterIn(req),
+        );
+      }
+      const wsr = pickWorkspace(s?.binding ?? {}, ctx, str("ws"), itemRef);
+      if ("content" in wsr) {
+        return send(
+          reply,
+          statusOf(wsr),
+          wsr.content.map((c) => c.text).join("\n"),
+          s?.binding,
+          "rules",
+          meterIn(req),
+        );
+      }
+      try {
+        const ops = new WorkspaceOps(wsr, ctx.sessions, wsr.links, ctx.home);
+        const it = ops.item(itemRef);
+        const lines = rulesListLines(
+          await ops.rulesForItem(it, s?.binding.session),
+          it.meta.id,
+        );
+        return send(reply, 200, lines.join("\n"), s?.binding, "rules", meterIn(req));
+      } catch (e) {
+        const r = errFrom(e);
+        return send(
+          reply,
+          statusOf(r),
+          r.content.map((c) => c.text).join("\n"),
+          s?.binding,
+          "rules",
+          meterIn(req),
+        );
+      }
+    });
+
+    scope.get("/agent/rule/:id", async (req, reply) => {
+      const { id } = req.params as { id: string };
+      const q = (req.query ?? {}) as Record<string, unknown>;
+      const ws = typeof q.ws === "string" && q.ws.trim() ? q.ws.trim() : undefined;
+      const token = req.headers[SESSION_HEADER];
+      const s = typeof token === "string" ? sessions.get(token) : undefined;
+      const wsr = pickWorkspace(s?.binding ?? {}, ctx, ws);
+      if ("content" in wsr) {
+        return send(
+          reply,
+          statusOf(wsr),
+          wsr.content.map((c) => c.text).join("\n"),
+          s?.binding,
+          "rule",
+          meterIn(req),
+        );
+      }
+      try {
+        const ops = new WorkspaceOps(wsr, ctx.sessions, wsr.links, ctx.home);
+        const d = await ops.ruleDetail(id);
+        if (!d) {
+          return send(
+            reply,
+            404,
+            `ERROR NOT_FOUND: no rule '${id}'`,
+            s?.binding,
+            "rule",
+            meterIn(req),
+          );
+        }
+        const lines = [`${d.rule.id} v${d.rule.version} — ${d.rule.text}`];
+        if (d.rule.see) {
+          if (d.see) {
+            lines.push(
+              `see: ${d.see.path} (${d.see.total} lines${d.see.total > d.see.lines.length ? ` — first ${d.see.lines.length} shown` : ""})`,
+              ...d.see.lines,
+            );
+          } else {
+            lines.push(`see: ${d.rule.see} — file not found`);
+          }
+        }
+        return send(reply, 200, lines.join("\n"), s?.binding, "rule", meterIn(req));
+      } catch (e) {
+        const r = errFrom(e);
+        return send(
+          reply,
+          statusOf(r),
+          r.content.map((c) => c.text).join("\n"),
+          s?.binding,
+          "rule",
+          meterIn(req),
+        );
+      }
+    });
+
     scope.get("/agent/:tool", call);
     scope.post("/agent/:tool", call);
     scope.get("/agent/:tool/:id", call);
