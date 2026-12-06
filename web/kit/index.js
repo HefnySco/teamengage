@@ -3,7 +3,7 @@
 // Bumped major.minor; pack screens declare the major they need (PS4).
 // Nothing here imports app.js — app.js renders into the DOM at load, so
 // the kit stays import-safe for node tests (the i18n.js convention).
-export const KIT_VERSION = "1.1";
+export const KIT_VERSION = "1.2";
 
 export * from "./html.js";
 export * from "./events.js";
@@ -20,6 +20,8 @@ export * from "./fold.js";
 export * from "./search.js";
 export * from "./counts.js";
 export * from "./duration.js";
+export * from "./grid.js";
+export * from "./problems.js";
 
 // the toolbar and store pieces that already lived in their own modules —
 // re-exported so a screen needs this one import for the whole surface

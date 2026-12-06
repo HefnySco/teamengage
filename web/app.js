@@ -26,6 +26,7 @@ import {
   ItemKindIcon, KIND_MARK_SVG, BulbIcon, isProblemMeta,
   StarBtn, StarIcon, STAR_TEXT, nextStarColor,
   TrashIcon, DomainTags, SORTS, SortSeg,
+  Badge, ProblemRow, PlanProblems,
   SmartSearch, matchItem, loadSearch, saveSearch, countPanel,
   parseDurMs, STALE_MS,
 } from "./kit/index.js";
@@ -292,7 +293,9 @@ const DomainChip = ({ d, onClick, onRemove, active }) => html`
 const DomainChips = ({ ds, onClick, active }) =>
   (ds ?? []).length ? html`<span class="d-inline-flex flex-wrap gap-1">${ds.map((d) => html`<${DomainChip} key=${d} d=${d} onClick=${onClick} active=${active === d} />`)}</span>` : null;
 
-const Badge = ({ s }) => html`<span class="badge ${pack.statusBadge(s)}" title=${glossText(s)}>${pack.statusLabel(s)}</span>`;
+// the titled status badge, the problem chip/row and the lazy
+// plan-problems control live in the kit (web/kit/badges.js,
+// web/kit/problems.js — TE-0618 / PG1) — imported above
 
 // item tier flag — light/standard/heavy = the minimum agent level that may
 // claim it; a one-letter chip so a full ready column still scans
@@ -332,54 +335,9 @@ const ideaStateOf = (status, statuses) => {
   else if (pack.phaseIs(status, PH.done) || (total > 0 && done === total)) state = S.done;
   return { state, done, total };
 };
-// ---- found problems — open/done problem counts on a plan (from the index), shown as a chip
-const ProblemChip = ({ p, on, onToggle }) => {
-  if (!p || p.open + p.done === 0) return null;
-  return html`<span class="plan-chip ${p.open > 0 ? "ps-problem" : "ps-done"}${onToggle ? " clickable" : ""}${on ? " on" : ""}"
-    title="problems found in this plan: ${p.open} open, ${p.done} done${onToggle ? (on ? " — click to fold the list" : " — click to list them") : ""}"
-    onClick=${onToggle ? (e) => { e.stopPropagation(); onToggle(); } : null}>problems ${p.open} open / ${p.done} done</span>`;
-};
-// one problem inside the expandable list — id, status, title; opens the item
-const ProblemRow = ({ i, onOpen }) => html`
-  <div class="d-flex align-items-center gap-2 py-1 plan-li prob-li" style=${{ cursor: "pointer" }}
-    onClick=${(e) => {
-      e.stopPropagation(); // don't also trigger the host row/card's own open
-      onOpen(i.id);
-    }}>
-    <span style=${{ width: "1rem", textAlign: "center" }} title="problem found in this plan">!</span>
-    <span class="id text-nowrap">${i.id}</span>
-    <${Badge} s=${i.status} />
-    <span class="text-truncate" title=${i.title}>${i.title}</span>
-  </div>`;
-// the shared plan-problems control: the chip plus its expandable list — the
-// same on every surface (plans tree, board card, item page). The list drops
-// to a full-width line under the chip (the host row needs flex-wrap); the
-// first expand fetches the same set plan_problems counts
-const PlanProblems = ({ id, p, onOpen }) => {
-  const [on, setOn] = useState(false);
-  const [rows, setRows] = useState(undefined);
-  if (!p || p.open + p.done === 0) return null;
-  const toggle = () => {
-    setOn(!on);
-    if (!on && rows === undefined)
-      api(`/api/items/${id}/problems`).then(
-        (r) => setRows(r.problems ?? []),
-        (e) => {
-          toast(tt`${id}: ${e.message}`);
-          setRows([]);
-        },
-      );
-  };
-  return html`
-    <${ProblemChip} p=${p} on=${on} onToggle=${toggle} />
-    ${on && html`<div class="prob-list" onClick=${(e) => e.stopPropagation()}>
-      ${rows === undefined
-        ? html`<div class="prob-li text-secondary">…</div>`
-        : rows.length === 0
-          ? html`<div class="prob-li text-secondary">none left</div>`
-          : rows.map((r) => html`<${ProblemRow} key=${r.id} i=${r} onOpen=${onOpen} />`)}
-    </div>`}`;
-};
+// ---- found problems — ProblemChip/ProblemRow/PlanProblems moved to the
+// screen kit (web/kit/problems.js, TE-0618 / PG1) so pack screens mount
+// the same control; app.js imports ProblemRow/PlanProblems above
 const hasFound = (i) => (i.found_by ?? []).length > 0 || (i.found_here ?? []).length > 0;
 
 const PlanBadge = ({ i }) => {

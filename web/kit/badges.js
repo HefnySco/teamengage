@@ -12,6 +12,12 @@ import * as pack from "../pack.js";
 import { DomainTags } from "./domains.js";
 import { StarBtn } from "./star.js";
 import { TrashIcon } from "./icons.js";
+import { glossText } from "./glossary.js";
+
+// the titled status mark app.js has always used — StatusBadge below is the
+// quiet variant the generic rows carry; this one keeps the glossary tooltip
+export const Badge = ({ s }) =>
+  html`<span class="badge ${pack.statusBadge(s)}" title=${glossText(s)}>${pack.statusLabel(s)}</span>`;
 
 export const StatusBadge = ({ status }) =>
   html`<span class=${`badge ${pack.statusBadge(status)}`}>${pack.statusLabel(status)}</span>`;
