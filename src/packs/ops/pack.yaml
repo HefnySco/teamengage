@@ -166,7 +166,7 @@ types:
         step_specs,
         steps,
       ]
-    required: [id, machine, playbook, target, status, started, steps]
+    required: [id, machine, playbook, status, started, steps]
   - id: step
     claimable: false
     note: "one step of a job — the spec (kind, run, timeout) plus the run state"
@@ -213,10 +213,11 @@ types:
     document: { id_case: kebab }
     statuses: [active]
     initial: active
-    keys: [id]
+    keys: [id, aliases]
     fields:
       [
         id,
+        aliases,
         title,
         host,
         mount,
@@ -792,6 +793,7 @@ fields:
   rollback_of: { kind: ref, optional: true }
   rollback_job: { kind: ref, optional: true }
   # machine node fields
+  aliases: { kind: array, items: string, optional: true }
   host: { kind: string, optional: true }
   mount: { kind: string, optional: true }
   hostnames: { kind: array, items: string, optional: true }

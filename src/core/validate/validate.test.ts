@@ -262,9 +262,10 @@ describe("validate", () => {
       ["GL-0006", "spike"],
       ["GL-0007", "epic"],
     ] as const) {
+      const kernelWritten = type === "epic" ? "" : "governed_by: [GD-0001]\ndeliveries: [{feature: FT-0001, added: 1, updated: 2}]\n";
       mk(
         n,
-        `---\nid: ${n}\ntype: ${type}\ntitle: x\nstatus: ready\nversion: 1\ncreated: 2026-01-01T00:00:00Z\ndepends_on: []\ntouches: ['self: src/**']\n---\n`,
+        `---\nid: ${n}\ntype: ${type}\ntitle: x\nstatus: ready\nversion: 1\ncreated: 2026-01-01T00:00:00Z\ndepends_on: []\ntouches: ['self: src/**']\n${kernelWritten}---\n`,
       );
     }
     // a feature still may not carry Touches — the delivery-record rule stays

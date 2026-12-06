@@ -589,6 +589,9 @@ export function twinItemFindings(index: Index): Finding[] {
   for (const it of index.items.values()) {
     const pack = index.packOf(it);
     if (!pack || pack.terminal.has(it.meta.status)) continue;
+    // Twin detection is for project work items. Ops job/step documents have
+    // no project field; repeated retries legitimately carry the same title.
+    if (!typeSpec(pack, it.meta.type)?.fields?.includes("project")) continue;
     const normalizedTitle = titleKey(it.meta.title ?? "");
     if (!normalizedTitle) continue;
     const key = `${it.meta.project ?? ""}\n${normalizedTitle}`;

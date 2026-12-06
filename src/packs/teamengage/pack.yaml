@@ -68,33 +68,33 @@ types:
     claimable: false
     container: true
     note: "epics are plans — claim their tasks"
-    fields: [id, type, title, status, project, domains, targets, depends_on, touches, parent, feature, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, unblocks_on, archived, archived_at, finished_at, tier, dispatch_blocked, dispatch_push, authored_tier, vetted_by, drop_request, star_color, starred, starred_at, remind_at, remind_note]
+    fields: [id, type, title, status, project, domains, targets, depends_on, touches, parent, feature, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, unblocks_on, archived, archived_at, finished_at, tier, dispatch_blocked, dispatch_push, authored_tier, vetted_by, drop_request, star_color, starred, starred_at, remind_at, remind_note, waivers]
     required: [id, type, title, status, version, created]
   - id: task
     display: {kind: task}
     claimable: true
-    fields: [id, type, title, status, project, domains, targets, depends_on, touches, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, uses, ready_at, remind_at, remind_note]
+    fields: [id, type, title, status, project, domains, targets, depends_on, touches, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, uses, ready_at, remind_at, remind_note, governed_by, deliveries]
     required: [id, type, title, status, version, created]
   - id: bug
     display: {kind: bug, color: danger}
     claimable: true
     problem: true
-    fields: [id, type, title, status, project, domains, targets, depends_on, touches, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, uses, ready_at, remind_at, remind_note]
+    fields: [id, type, title, status, project, domains, targets, depends_on, touches, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, uses, ready_at, remind_at, remind_note, governed_by, deliveries]
     required: [id, type, title, status, version, created]
   - id: wish
     display: {kind: task}
     claimable: true
-    fields: [id, type, title, status, project, domains, targets, depends_on, touches, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, uses, ready_at, remind_at, remind_note]
+    fields: [id, type, title, status, project, domains, targets, depends_on, touches, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, uses, ready_at, remind_at, remind_note, governed_by, deliveries]
     required: [id, type, title, status, version, created]
   - id: spike
     display: {kind: task}
     claimable: true
-    fields: [id, type, title, status, project, domains, targets, depends_on, touches, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, uses, ready_at, remind_at, remind_note]
+    fields: [id, type, title, status, project, domains, targets, depends_on, touches, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, uses, ready_at, remind_at, remind_note, governed_by, deliveries]
     required: [id, type, title, status, version, created]
   - id: review
     display: {kind: task}
     claimable: true
-    fields: [id, type, title, status, project, domains, targets, depends_on, touches, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, uses, ready_at, remind_at, remind_note]
+    fields: [id, type, title, status, project, domains, targets, depends_on, touches, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, uses, ready_at, remind_at, remind_note, governed_by, deliveries]
     required: [id, type, title, status, version, created]
   - id: idea
     display: {kind: idea, color: warning}
@@ -454,6 +454,10 @@ fields:
   # edge objects `{to, version}` the kernel writes at claim; the pin is
   # the version in force while the item is worked
   governed_by:      {kind: array, items: ref, optional: true}
+  # TE-0368: one entry per accepted merge — `{resource, repo, branch,
+  # merge_commit, at}`; the kernel writes it at accept and sync reads it
+  # to tell merged-but-not-pushed work apart from pushed work
+  deliveries:       {kind: array, items: object, optional: true}
   # App-context vocabulary (K-c): `show` entries on the touches relation
   # name these — each renders the resolved App node's stored value; items
   # never store them

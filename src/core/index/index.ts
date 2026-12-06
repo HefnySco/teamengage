@@ -971,10 +971,7 @@ export class Index {
         const flag = lifecycleFlag(meta as ItemMeta, p);
         const rel = `workspace.yaml#${key}/${id}`;
         const existing = this.items.get(id);
-        if (existing && existing.path !== rel && !this.duplicates.includes(id)) {
-          this.duplicates.push(id);
-          this.duplicateNodes.push(existing);
-        }
+        if (existing && existing.path !== rel) this.recordNodeCollision(existing, meta, p);
         this.items.set(id, {
           meta: meta as ItemMeta,
           pack: packName,
@@ -1023,10 +1020,7 @@ export class Index {
       const flag = lifecycleFlag(meta as ItemMeta, p);
       const id = meta.id as string;
       const existing = this.items.get(id);
-      if (existing && existing.path !== rel && !this.duplicates.includes(id)) {
-        this.duplicates.push(id);
-        this.duplicateNodes.push(existing);
-      }
+      if (existing && existing.path !== rel) this.recordNodeCollision(existing, meta, p);
       this.items.set(id, {
         meta: meta as ItemMeta,
         pack: packName,
@@ -1495,15 +1489,16 @@ export class Index {
     const usesResolve = packs.some((p) => (p.relations ?? []).some((r) => r.resolve !== undefined));
     const usesKeys = packs.some((p) => p.types.some((t) => t.keys !== undefined));
     if (usesResolve && usesKeys) {
-      const keyMap = new Map<string, Set<string>>(); // lowercased key → node ids
-      for (const it of this.items.values()) {
+      const keyMap = new Map<string, IndexedItem[]>(); // lowercased key → nodes
+      for (const it of [...this.items.values(), ...this.duplicateNodes]) {
         const p = this.packOf(it);
         if (!p) continue;
         for (const key of keyValues(p, it.meta)) {
           const l = key.toLowerCase();
-          let ids = keyMap.get(l);
-          if (!ids) keyMap.set(l, (ids = new Set()));
-          ids.add(it.meta.id);
+          let nodes = keyMap.get(l);
+          if (!nodes) keyMap.set(l, (nodes = []));
+          if (!nodes.some((n) => n.path === it.path && n.pack === it.pack && n.meta.type === it.meta.type))
+            nodes.push(it);
         }
       }
       for (const it of this.items.values()) {
@@ -1515,14 +1510,11 @@ export class Index {
           if (!entries.length) continue;
           const out: ResolvedRef[] = [];
           for (const e of entries) {
-            const nodes = [...(keyMap.get(e.key.toLowerCase()) ?? [])]
-              .filter((nid) => {
-                const node = this.items.get(nid);
-                return (
-                  node !== undefined &&
-                  targetAllowed(rel, p.name, { pack: node.pack ?? this.pack, type: node.meta.type })
-                );
-              })
+            const nodes = (keyMap.get(e.key.toLowerCase()) ?? [])
+              .filter((node) =>
+                targetAllowed(rel, p.name, { pack: node.pack ?? this.pack, type: node.meta.type }),
+              )
+              .map((node) => node.meta.id)
               .sort(compareIds);
             out.push({ key: e.key, nodes, ...(e.path !== undefined ? { path: e.path } : {}) });
           }
@@ -1854,6 +1846,31 @@ export class Index {
       if (st !== undefined && FLIGHT_PHASES.has(phaseOf(PACK, st) ?? "")) return true;
     }
     return false;
+  }
+
+  /**
+   * Record an overwritten same-id node. Document and collection nodes keep
+   * type-level uniqueness (docs/OPS.md): a non-claimable node of one type may
+   * share an id with a non-claimable node of another type. The overwritten
+   * node still feeds key resolution through duplicateNodes; only collisions
+   * involving a claimable item, or two nodes of one type, use the global
+   * duplicate_id finding.
+   */
+  private recordNodeCollision(
+    existing: IndexedItem,
+    incoming: Record<string, unknown>,
+    incomingPack: Pack,
+  ): void {
+    const id = String(incoming.id);
+    const existingPack = this.packOf(existing);
+    const existingSpec = existingPack ? typeSpec(existingPack, existing.meta.type) : undefined;
+    const incomingSpec = typeSpec(incomingPack, String(incoming.type));
+    const crossTypeDocuments =
+      existingSpec?.claimable === false &&
+      incomingSpec?.claimable === false &&
+      (existingPack?.name !== incomingPack.name || existing.meta.type !== incoming.type);
+    if (!crossTypeDocuments && !this.duplicates.includes(id)) this.duplicates.push(id);
+    this.duplicateNodes.push(existing);
   }
 
   /**

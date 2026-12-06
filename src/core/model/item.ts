@@ -372,6 +372,12 @@ const ITEM_META_OBJECT = z
      */
     governed_by: z.array(z.union([ItemRef, z.record(z.string(), z.unknown())])).optional(),
     /**
+     * One entry per accepted merge (TE-0368): `{resource, repo, branch,
+     * merge_commit, at}` written by the kernel at accept. Sync reads it
+     * to report merged-but-not-pushed work.
+     */
+    deliveries: z.array(z.record(z.string(), z.unknown())).optional(),
+    /**
      * App-context vocabulary (TE-0329 / K-c): the teamengage `touches`
      * relation's context `show` names `repo`/`build` — pack-field entries
      * read off the resolved App node. Declared here so the names sit in

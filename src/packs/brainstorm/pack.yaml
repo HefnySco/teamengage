@@ -263,6 +263,7 @@ fields:
   touches:          {kind: array, items: string, optional: true}
   waivers:          {kind: array, items: ref, optional: true}
   governed_by:      {kind: array, items: ref, optional: true}
+  deliveries:       {kind: array, items: object, optional: true}
   repo:             {kind: string, optional: true}
   build:            {kind: string, optional: true}
 fields_passthrough: true
