@@ -7,6 +7,7 @@ import { MIME } from "./ui.js";
 import { z } from "zod";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { DaemonCtx, WorkspaceRuntime } from "../server/context.js";
+import { workspaceSelectError } from "../server/context.js";
 import { WorkspaceOps } from "./ops.js";
 import { registerOpsApiRoutes } from "./opsapi.js";
 import { TeError, NotFoundError, ForbiddenError, ValidationError, ConflictError } from "../../core/model/errors.js";
@@ -93,11 +94,7 @@ function wsrFor(ctx: DaemonCtx, ws?: string): WorkspaceRuntime {
   let wsr: WorkspaceRuntime | undefined;
   if (ws) wsr = ctx.workspaces.get(ws);
   else if (ctx.workspaces.size === 1) wsr = ctx.workspaces.values().next().value;
-  if (!wsr) {
-    throw new NotFoundError(
-      ws ? `workspace '${ws}' not registered` : "no workspace registered on this machine",
-    );
-  }
+  if (!wsr) throw workspaceSelectError(ctx, ws);
   return wsr;
 }
 
@@ -1641,11 +1638,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       name = ctx.workspaces.keys().next().value;
       wsr = name ? ctx.workspaces.get(name) : undefined;
     }
-    if (!wsr || !name) {
-      throw new NotFoundError(
-        ws ? `workspace '${ws}' not registered` : "no workspace registered on this machine",
-      );
-    }
+    if (!wsr || !name) throw workspaceSelectError(ctx, ws);
     const d = ctx.dispatchers?.get(name);
     if (!d) throw new NotFoundError(`no dispatch for workspace '${name}'`);
     return d;
@@ -2173,7 +2166,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         : ctx.workspaces.size === 1
           ? ctx.workspaces.values().next().value
           : undefined;
-      if (!wsr) throw new NotFoundError("no workspace registered on this machine");
+      if (!wsr) throw workspaceSelectError(ctx, wsOf(req.query));
       const { syncStatus } = await import("../sync/sync.js");
       return await syncStatus(wsr);
     } catch (e) {

@@ -1,4 +1,5 @@
 import type { LoadedWorkspace } from "../../core/config/config.js";
+import { NotFoundError } from "../../core/model/errors.js";
 import type { PlansStore } from "../store/store.js";
 import type { PlansWatcher } from "../watch/watch.js";
 import type { OverlayTracker } from "../overlay/tracker.js";
@@ -32,4 +33,18 @@ export interface DaemonCtx {
   bus: EventBus;
   /** per-workspace agent launcher (GL-0328) — absent in tests that build ctx by hand */
   dispatchers?: Map<string, Dispatcher>;
+}
+
+/**
+ * The error a workspace-scoped route throws when the caller's `ws` does not
+ * resolve. With several registered workspaces a bare "no workspace" line
+ * misleads — the names exist, the caller must pick one with --ws.
+ */
+export function workspaceSelectError(ctx: DaemonCtx, ws?: string): NotFoundError {
+  if (ws) return new NotFoundError(`workspace '${ws}' not registered`);
+  if (ctx.workspaces.size === 0) return new NotFoundError("no workspace registered on this machine");
+  const names = [...ctx.workspaces.keys()].sort().join(", ");
+  return new NotFoundError(
+    `${ctx.workspaces.size} workspaces registered (${names}) — add --ws <name> to pick one`,
+  );
 }

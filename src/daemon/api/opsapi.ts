@@ -53,6 +53,7 @@ import { loadPack, resolveWorkspacePackPath } from "../../core/pack/index.js";
 import { tierRank } from "../../core/model/item.js";
 import type { DaemonCtx } from "../server/context.js";
 import type { WorkspaceRuntime } from "../server/context.js";
+import { workspaceSelectError } from "../server/context.js";
 import type { Session } from "../../core/model/session.js";
 import { lastGoodBuild, readResultRecords, resultNode } from "../../core/verify/results.js";
 
@@ -1225,7 +1226,7 @@ const wsOf = (q: unknown) => (q as { ws?: string }).ws;
 
 function opsWsr(ctx: DaemonCtx, ws?: string): WorkspaceRuntime {
   const wsr = ws ? ctx.workspaces.get(ws) : ctx.workspaces.size === 1 ? ctx.workspaces.values().next().value : undefined;
-  if (!wsr) throw new NotFoundError(ws ? `workspace '${ws}' not registered` : "no workspace registered on this machine");
+  if (!wsr) throw workspaceSelectError(ctx, ws);
   return wsr;
 }
 

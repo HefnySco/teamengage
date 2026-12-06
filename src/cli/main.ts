@@ -136,6 +136,10 @@ the loop
   te accept <ID>         take the work (merges its branch)
   te reject <ID> [why]   send it back to the holder (--release: free the claim → ready)
 
+workspaces
+  --ws <name>            pick the workspace — required once more than one is registered;
+                         the error names the registered workspaces when it is missing
+
 two machines (home ↔ work)
   te sync                pull + push the plans and the code
   te sync --leave        before you go: hand this machine's tasks over, then sync
