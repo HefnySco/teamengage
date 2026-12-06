@@ -64,6 +64,13 @@ const ALLOW: Record<string, Set<string>> = {
   "src/core/files/lessons.ts": new Set(["rule"]),
   "src/agent/http.ts": new Set(["rule"]),
 
+  // TE-0593 / DC4: the mandate record's own lifecycle (proposed/active) and
+  // the 'hold' power name collide with pack status spellings — mandate
+  // vocabulary is kernel-owned, stored in mandates/*.json, pack-free
+  "src/core/mandate/mandate.ts": new Set(["proposed", "active", "hold"]),
+  "src/daemon/mandate/mandates.ts": new Set(["proposed", "active"]),
+  "src/daemon/api/ops.ts": new Set(["active", "hold"]),
+
   // pre-existing pack-coupled CLI nouns outside this daemon-scoped change — documented debt, not new hidden forms
   "src/cli/commands/prune.ts": new Set(["task", "bug", "spike"]), // legacy fixed prune set outside this daemon-scoped change
   "src/cli/commands/schedule.ts": new Set(["schedule"]), // pre-existing type spelling outside this daemon-scoped change

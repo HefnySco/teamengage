@@ -1,0 +1,218 @@
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { resolveWorkspace } from "../src/core/config/config.js";
+import { PlansStore } from "../src/daemon/store/store.js";
+import { SessionRegistry } from "../src/daemon/sessions/sessions.js";
+import { EventBus } from "../src/daemon/api/events.js";
+import { registerApiRoutes } from "../src/daemon/api/api.js";
+import { startDaemon, type DaemonHandle } from "../src/daemon/server/server.js";
+import type { DaemonCtx } from "../src/daemon/server/context.js";
+
+/**
+ * TE-0593 (DC4) — mandates end to end: propose is inert until the human
+ * confirms, every powered human-seat action carrying the id is checked
+ * against state/powers/scope and counted, a budget stop ends the mandate
+ * and posts its one inbox line, and every use writes 'under M-NNNN' into
+ * the item's Log.
+ */
+
+let home: string;
+let root: string;
+let plans: string;
+let daemon: DaemonHandle;
+
+const itemText = (id: string, status: string) => `---
+id: ${id}
+type: task
+title: ${id} title
+status: ${status}
+version: 1
+---
+
+## Summary
+${id} summary.
+
+## Acceptance
+- [ ] it works
+`;
+
+const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
+  fetch(`${daemon.url}${path}`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${daemon.token}`,
+      "content-type": "application/json",
+      ...headers,
+    },
+    body: JSON.stringify(body),
+  });
+const get = (path: string) =>
+  fetch(`${daemon.url}${path}`, { headers: { authorization: `Bearer ${daemon.token}` } });
+
+beforeAll(async () => {
+  home = mkdtempSync(join(tmpdir(), "te-mandate-"));
+  root = join(home, "ws");
+  plans = join(root, ".teamengage");
+  mkdirSync(join(plans, "items", "WS"), { recursive: true });
+  writeFileSync(
+    join(plans, "workspace.yaml"),
+    "name: ws\nprefix: WS\npacks: [teamengage]\n",
+  );
+  writeFileSync(join(plans, "items", "WS", "WS-0701.md"), itemText("WS-0701", "draft"));
+  writeFileSync(join(plans, "items", "WS", "WS-0702.md"), itemText("WS-0702", "draft"));
+  writeFileSync(join(plans, "items", "WS", "WS-0703.md"), itemText("WS-0703", "ready"));
+  writeFileSync(join(plans, "items", "WS", "WS-0704.md"), itemText("WS-0704", "in_review"));
+
+  for (const args of [
+    ["init", "-b", "main"],
+    ["config", "user.email", "t@t"],
+    ["config", "user.name", "t"],
+  ] as const)
+    execFileSync("git", [...args], { cwd: plans });
+  execFileSync("git", ["add", "-A"], { cwd: plans });
+  execFileSync("git", ["commit", "-m", "init"], { cwd: plans });
+
+  const ws = resolveWorkspace(root, { home });
+  const store = new PlansStore(ws, "test");
+  await store.init();
+  const ctx: DaemonCtx = {
+    home,
+    machine: "test",
+    workspaces: new Map([["ws", { ws, store }]]),
+    sessions: new SessionRegistry("test"),
+    bus: new EventBus(),
+  };
+  daemon = await startDaemon({
+    home,
+    register: (app) => registerApiRoutes(app, ctx),
+  });
+}, 30_000);
+
+afterAll(async () => {
+  await daemon.close();
+  rmSync(home, { recursive: true, force: true });
+});
+
+const errText = async (res: Response) => {
+  const j = (await res.json()) as { error?: string; message?: string };
+  return `${j.error ?? ""} ${j.message ?? ""}`;
+};
+
+describe("mandates (TE-0593)", () => {
+  it("refuses drop/delete/rollback/push as powers at propose", async () => {
+    for (const power of ["drop", "delete", "rollback", "push"]) {
+      const res = await post("/api/mandates", {
+        request: "try",
+        scope: "*",
+        powers: [power],
+      });
+      expect(res.status).toBe(400);
+      expect(await errText(res)).toContain("never grantable");
+    }
+  });
+
+  it("a proposed mandate is unusable until the human confirms; confirm is human-only", async () => {
+    const proposed = await post("/api/mandates", {
+      request: "approve the flux drafts",
+      scope: "WS-0701 WS-0703",
+      powers: ["approve", "hold"],
+      budget: { max_runs: 2 },
+    });
+    expect(proposed.status).toBe(200);
+    const { mandate } = (await proposed.json()) as { mandate: { id: string; state: string } };
+    expect(mandate.id).toBe("M-0001");
+    expect(mandate.state).toBe("proposed");
+
+    // an agent session header cannot confirm — the human's lever only
+    const agentConfirm = await post(`/api/mandates/${mandate.id}/confirm`, {}, {
+      "x-te-session": "agent@box#1234",
+    });
+    expect(agentConfirm.status).toBe(403);
+
+    // but the mandate id already names it in refusals
+    const early = await post("/api/items/WS-0701/approve", { mandate: mandate.id });
+    expect(early.status).toBe(403);
+    const earlyErr = await errText(early);
+    expect(earlyErr).toContain(mandate.id);
+    expect(earlyErr).toContain("proposed");
+
+    const confirm = await post(`/api/mandates/${mandate.id}/confirm`, {});
+    expect(confirm.status).toBe(200);
+    expect(((await confirm.json()) as { mandate: { state: string } }).mandate.state).toBe("active");
+  });
+
+  it("refuses a power the mandate does not grant and an item outside its scope", async () => {
+    // accept is not in M-0001's powers — the refusal names the mandate
+    const noPower = await post("/api/items/WS-0704/accept", { mandate: "M-0001" });
+    expect(noPower.status).toBe(403);
+    const noPowerErr = await errText(noPower);
+    expect(noPowerErr).toContain("M-0001");
+    expect(noPowerErr).toContain("accept");
+
+    // WS-0702 is outside scope 'WS-0701 WS-0703'
+    const outOfScope = await post("/api/items/WS-0702/approve", { mandate: "M-0001" });
+    expect(outOfScope.status).toBe(403);
+    const scopeErr = await errText(outOfScope);
+    expect(scopeErr).toContain("M-0001");
+    expect(scopeErr).toContain("scope");
+
+    // a mandate id on an action no mandate powers is refused outright
+    const unpowered = await post("/api/items/WS-0702/drop", { mandate: "M-0001" });
+    expect(unpowered.status).toBe(403);
+    const unpoweredErr = await errText(unpowered);
+    expect(unpoweredErr).toContain("M-0001");
+    expect(unpoweredErr).toContain("drop");
+  });
+
+  it("runs powered actions under the mandate, logs 'under M-NNNN', and the budget stop ends it with one inbox line", async () => {
+    const approve = await post("/api/items/WS-0701/approve", { mandate: "M-0001" });
+    expect(approve.status).toBe(200);
+    expect(((await approve.json()) as { meta: { status: string } }).meta.status).toBe("ready");
+
+    const hold = await post("/api/items/WS-0703/hold", { mandate: "M-0001", reason: "wait" });
+    expect(hold.status).toBe(200);
+    expect(((await hold.json()) as { meta: { status: string } }).meta.status).toBe("hold");
+
+    // max_runs 2 is spent — the mandate ended on the second use
+    const show = (await (await get("/api/mandates/M-0001")).json()) as {
+      state: string;
+      runs: number;
+      notice?: string;
+      ended_reason?: string;
+    };
+    expect(show.state).toBe("ended");
+    expect(show.runs).toBe(2);
+    expect(show.ended_reason).toContain("max_runs");
+    expect(show.notice).toContain("M-0001");
+
+    // the item log carries the 'under M-NNNN' line for each use
+    const log = readFileSync(join(plans, "items", "WS", "WS-0701.md"), "utf8");
+    expect(log).toContain("under M-0001");
+    const holdLog = readFileSync(join(plans, "items", "WS", "WS-0703.md"), "utf8");
+    expect(holdLog).toContain("under M-0001");
+
+    // one inbox line — the notice — until the human acks it
+    const inbox = async () =>
+      ((await (await get("/api/inbox")).json()) as {
+        mandates?: Array<{ id: string; notice?: string; state: string }>;
+      }).mandates ?? [];
+    let mandates = await inbox();
+    expect(mandates.map((m) => m.id)).toEqual(["M-0001"]);
+    expect(mandates[0].notice).toContain("M-0001");
+
+    // an ended mandate refuses further use, naming itself and the budget stop
+    const after = await post("/api/items/WS-0701/hold", { mandate: "M-0001" });
+    expect(after.status).toBe(403);
+    const afterErr = await errText(after);
+    expect(afterErr).toContain("M-0001");
+    expect(afterErr).toContain("ended");
+
+    const ack = await post("/api/mandates/M-0001/ack", {});
+    expect(ack.status).toBe(200);
+    mandates = await inbox();
+    expect(mandates).toEqual([]);
+  });
+});

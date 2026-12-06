@@ -5,11 +5,12 @@ import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { MIME } from "./ui.js";
 import { z } from "zod";
-import type { FastifyInstance, FastifyReply } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { DaemonCtx, WorkspaceRuntime } from "../server/context.js";
 import { WorkspaceOps } from "./ops.js";
 import { registerOpsApiRoutes } from "./opsapi.js";
 import { TeError, NotFoundError, ForbiddenError, ValidationError, ConflictError } from "../../core/model/errors.js";
+import type { MandateBudget, MandateStop } from "../../core/mandate/mandate.js";
 import { readTeTag, toSourcePath, globToRegExp, sectionBody, stripFrontmatter } from "../../core/files/source.js";
 import { compareIds } from "../../core/address/refs.js";
 import { featureQuality } from "../../core/index/feature.js";
@@ -228,6 +229,9 @@ export const inboxSections = (ops: WorkspaceOps) => {
       .filter((p) => p.state === PROMO_PENDING)
       .map((p) => ({ id: i.meta.id, ...p })),
   );
+  // TE-0593: proposed mandates waiting on confirm, and auto-end notices
+  // a budget stop posted — the mandate's own inbox section
+  const mandates = ops.mandates.inboxMandates();
   return {
     items,
     drafts,
@@ -240,6 +244,7 @@ export const inboxSections = (ops: WorkspaceOps) => {
     claims: [...ops.index.claims.values()].filter((c) => c.conflicted),
     dispatchBlocks,
     promotions,
+    mandates,
   };
 };
 
@@ -1242,6 +1247,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         claims,
         dispatchBlocks,
         promotions,
+        mandates,
       } = inboxSections(ops);
       // TE-0363: one decision card per entry of the four decide lists —
       // decisionCard() is the same pure function the web inbox draws from
@@ -1322,6 +1328,8 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         ...(ctx.loadErrors?.size
           ? { load_errors: Object.fromEntries(ctx.loadErrors) }
           : {}),
+        // TE-0593: proposed mandates and budget-stop notices
+        mandates,
       };
     } catch (e) {
       return sendErr(reply, e);
@@ -1349,6 +1357,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         drop_flags: s.dropFlags.length,
         dispatch_blocks: s.dispatchBlocks.length,
         promotions: s.promotions.length,
+        mandates: s.mandates.length,
         pending_lessons: (await ops.pendingLessons()).length,
         trust_suggestions: (await ops.trustSuggestions()).length,
         trust_rule_checks: (await ops.trustRuleChecks()).length,
@@ -1362,6 +1371,105 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       return sendErr(reply, e);
     }
   });
+
+  // ---- mandates (TE-0593 / DC4): propose is open, the lifecycle levers
+  // are the human's — an agent session header is refused on them --------
+  app.get("/api/mandates", async (req, reply) => {
+    try {
+      const ops = opsFor(ctx, wsOf(req.query));
+      return { mandates: ops.mandates.list() };
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+  app.get("/api/mandates/:id", async (req, reply) => {
+    try {
+      const { id } = IdParam.parse(req.params);
+      const ops = opsFor(ctx, wsOf(req.query));
+      return ops.mandates.require(id);
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+  app.post("/api/mandates", async (req, reply) => {
+    try {
+      const body = (req.body ?? {}) as {
+        request?: unknown;
+        scope?: unknown;
+        powers?: unknown;
+        budget?: unknown;
+        stop?: unknown;
+        escalate?: unknown;
+      };
+      const str = (v: unknown): string => {
+        if (typeof v !== "string" || !v.trim()) {
+          throw new ValidationError("mandate needs request, scope and powers");
+        }
+        return v.trim();
+      };
+      const list = (v: unknown, field: string): string[] | undefined => {
+        if (v === undefined) return undefined;
+        const arr = Array.isArray(v) ? v : typeof v === "string" ? v.split(",") : null;
+        if (!arr) throw new ValidationError(`mandate.${field} must be a list`);
+        return arr.map((x) => String(x).trim()).filter(Boolean);
+      };
+      const obj = (v: unknown, field: string): Record<string, unknown> | undefined => {
+        if (v === undefined) return undefined;
+        if (!v || typeof v !== "object" || Array.isArray(v)) {
+          throw new ValidationError(`mandate.${field} must be an object`);
+        }
+        return v as Record<string, unknown>;
+      };
+      const powers = list(body.powers, "powers");
+      if (!powers?.length) throw new ValidationError("mandate.powers must name at least one power");
+      const session = req.headers["x-te-session"];
+      const ops = opsFor(ctx, wsOf(req.query));
+      const m = ops.mandatePropose(
+        {
+          request: str(body.request),
+          scope: str(body.scope),
+          powers,
+          ...(obj(body.budget, "budget")
+            ? { budget: obj(body.budget, "budget") as MandateBudget }
+            : {}),
+          ...(obj(body.stop, "stop") ? { stop: obj(body.stop, "stop") as MandateStop } : {}),
+          ...(list(body.escalate, "escalate") ? { escalate: list(body.escalate, "escalate")! } : {}),
+        },
+        {
+          session: typeof session === "string" && session ? session : "human",
+          machine: ops.store.machine,
+        },
+      );
+      return { mandate: m };
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+  // literal paths — the web-route guard scans app.post("…") strings
+  const mandateRoute =
+    (
+      lever: "confirm" | "pause" | "resume" | "end" | "ack",
+      run: (ops: WorkspaceOps, id: string, reason?: string) => unknown,
+    ) =>
+    async (req: FastifyRequest, reply: FastifyReply) => {
+      try {
+        if (req.headers["x-te-session"]) {
+          throw new ForbiddenError(`mandate ${lever} is human-only`);
+        }
+        const { id } = IdParam.parse(req.params);
+        const ops = opsFor(ctx, wsOf(req.query));
+        const body = (req.body ?? {}) as { reason?: unknown };
+        const reason = typeof body.reason === "string" ? body.reason : undefined;
+        return { mandate: run(ops, id, reason) };
+      } catch (e) {
+        return sendErr(reply, e);
+      }
+    };
+  app.post("/api/mandates/:id/confirm", mandateRoute("confirm", (ops, id) => ops.mandateConfirm(id)));
+  app.post("/api/mandates/:id/pause", mandateRoute("pause", (ops, id) => ops.mandatePause(id)));
+  app.post("/api/mandates/:id/resume", mandateRoute("resume", (ops, id) => ops.mandateResume(id)));
+  app.post("/api/mandates/:id/end", mandateRoute("end", (ops, id, reason) => ops.mandateEnd(id, reason)));
+  app.post("/api/mandates/:id/ack", mandateRoute("ack", (ops, id) => ops.mandateAck(id)));
 
   // ---- dispatch (GL-0328): status is open; on/off is the human's ---------
   const dispatcherFor = (ws?: string) => {
@@ -1487,14 +1595,25 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
           throw new ValidationError(`${field} must be {id} — a string item id`);
         }
         const itemId = (spec as { id: string }).id;
+        // TE-0593: block/unblock are mandate powers too — the spec may
+        // carry the mandate id the kernel then checks and counts
+        const mandate = (spec as { mandate?: unknown }).mandate;
+        if (mandate !== undefined && typeof mandate !== "string") {
+          throw new ValidationError(`${field}.mandate must be a string`);
+        }
+        const mandateId =
+          typeof mandate === "string" && mandate.trim() ? mandate.trim().toUpperCase() : undefined;
+        if (mandateId !== undefined && action !== "block" && action !== "unblock") {
+          throw new ForbiddenError(`mandate ${mandateId} grants no power for '${action}'`);
+        }
         if (action === "block") {
           const reason = (spec as { reason?: unknown }).reason;
           if (typeof reason !== "string" || !reason.trim()) {
             throw new ValidationError("block.reason must be a non-empty string");
           }
-          await d.blockItem(itemId, reason);
+          await d.blockItem(itemId, reason, mandateId);
         } else if (action === "unblock") {
-          await d.unblockItem(itemId);
+          await d.unblockItem(itemId, mandateId);
         } else if (action === "push") {
           // TE-0236: queue one item for dispatch — beats the filter, one-shot
           // TE-0484: --now starts it on the next tick even past max_issues
@@ -2301,31 +2420,49 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
     }
   });
 
+  // TE-0593: the human-seat actions a mandate can power — approve, answer,
+  // accept, reject, hold (+ dispatch block/unblock through /api/dispatch).
+  // A mandate id on any other action is refused, naming the mandate.
+  const MANDATE_ACT_ACTIONS = new Set(["approve", "answer", "accept", "reject", HOLD_STATUS]);
+
   const act = (
     path: string,
-    fn: (ops: WorkspaceOps, id: string, body: Record<string, unknown>) => Promise<unknown>,
+    fn: (
+      ops: WorkspaceOps,
+      id: string,
+      body: Record<string, unknown>,
+      mandate?: string,
+    ) => Promise<unknown>,
   ) =>
     app.post(`/api/items/:id/${path}`, async (req, reply) => {
       try {
         const { id } = IdParam.parse(req.params);
         const ops = opsFor(ctx, wsOf(req.query));
-        return await deltaReply(ops, () => fn(ops, id.toUpperCase(), (req.body ?? {}) as Record<string, unknown>));
+        const body = (req.body ?? {}) as Record<string, unknown>;
+        const mandate =
+          typeof body.mandate === "string" && body.mandate.trim()
+            ? body.mandate.trim().toUpperCase()
+            : undefined;
+        if (mandate !== undefined && !MANDATE_ACT_ACTIONS.has(path)) {
+          throw new ForbiddenError(`mandate ${mandate} grants no power for '${path}'`);
+        }
+        return await deltaReply(ops, () => fn(ops, id.toUpperCase(), body, mandate));
       } catch (e) {
         return sendErr(reply, e);
       }
     });
 
   // TE-0541 / SV5: `as` names the approving person on a unit_approver row
-  act("approve", (ops, id, b) => ops.approve(id, b.as ? String(b.as) : undefined));
-  act("answer", (ops, id, b) => ops.answer(id, String(b.text ?? b.title ?? "answered")));
+  act("approve", (ops, id, b, m) => ops.approve(id, b.as ? String(b.as) : undefined, m));
+  act("answer", (ops, id, b, m) => ops.answer(id, String(b.text ?? b.title ?? "answered"), m));
   // TE-0176: the review card's send-back — the issues verdict with the
   // human as actor; no separate decide endpoint (review picks are gone)
   act("send_back", (ops, id, b) => ops.sendBack(id, b.reason ? String(b.reason) : undefined));
   act("change_answer", (ops, id, b) => ops.changeAnswer(id, String(b.text ?? "")));
-  act("accept", (ops, id, b) => ops.accept(id, "human", b.force === true));
+  act("accept", (ops, id, b, m) => ops.accept(id, "human", b.force === true, m));
   act("withdraw", (ops, id) => ops.withdraw(id, "human"));
-  act("reject", (ops, id, b) =>
-    ops.reject(id, b.reason ? String(b.reason) : undefined, b.release === true),
+  act("reject", (ops, id, b, m) =>
+    ops.reject(id, b.reason ? String(b.reason) : undefined, b.release === true, m),
   );
   act("drop", (ops, id, b) => ops.drop(id, b.reason ? String(b.reason) : undefined));
   act("unflag", (ops, id) => ops.unflagDrop(id));
@@ -2450,7 +2587,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
     });
     return { meta };
   });
-  act(HOLD_STATUS, (ops, id, b) => ops.hold(id, b.reason ? String(b.reason) : undefined));
+  act(HOLD_STATUS, (ops, id, b, m) => ops.hold(id, b.reason ? String(b.reason) : undefined, m));
   act("delay", (ops, id, b) =>
     b.clear === true ? clearDelayItem(ops, id) : delayItem(ops, id, String(b.ready_at ?? "")),
   );

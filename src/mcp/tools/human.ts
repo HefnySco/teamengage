@@ -270,4 +270,121 @@ export function registerHumanTools(server: McpServer, binding: AgentBinding, ctx
       }
     },
   );
+
+  // ---- mandates (TE-0593 / DC4): the human's lifecycle levers ------------
+
+  const mandateOps = (ws?: string): WorkspaceOps | ToolResult => {
+    const w = pickWorkspace(binding, ctx, ws);
+    if (isErr(w)) return w;
+    return new WorkspaceOps(w, ctx.sessions, w.links, ctx.home);
+  };
+  const mandateId = (raw: string) => raw.trim().toUpperCase();
+
+  server.registerTool(
+    "mandate_list",
+    {
+      description: "Every mandate record (M-NNNN) — state, scope, powers, budget and use count.",
+      inputSchema: { ws: z.string().optional() },
+    },
+    ({ ws }) => {
+      const no = seatCheck(binding);
+      if (no) return no;
+      try {
+        const o = mandateOps(ws);
+        if (isErr(o)) return o;
+        const list = o.mandates.list();
+        if (!list.length) return okText("no mandates");
+        return okText(
+          list
+            .map(
+              (m) =>
+                `${m.id} [${m.state}] ${m.request} — scope '${m.scope}', powers ${m.powers.join(",")}, ` +
+                `used ${m.runs} run(s)` +
+                `${m.ended_reason ? `, ended: ${m.ended_reason}` : ""}` +
+                `${m.notice ? `, notice: ${m.notice}` : ""}`,
+            )
+            .join("\n"),
+        );
+      } catch (e) {
+        return errFrom(e);
+      }
+    },
+  );
+
+  server.registerTool(
+    "mandate_show",
+    {
+      description: "One mandate record in full — the JSON the file holds.",
+      inputSchema: { id: z.string(), ws: z.string().optional() },
+    },
+    ({ id, ws }) => {
+      const no = seatCheck(binding);
+      if (no) return no;
+      try {
+        const o = mandateOps(ws);
+        if (isErr(o)) return o;
+        return okText(JSON.stringify(o.mandates.require(mandateId(id)), null, 2));
+      } catch (e) {
+        return errFrom(e);
+      }
+    },
+  );
+
+  const mandateLever = (
+    name: "mandate_confirm" | "mandate_pause" | "mandate_resume" | "mandate_end" | "mandate_ack",
+    description: string,
+    run: (o: WorkspaceOps, id: string, reason?: string) => unknown,
+  ) =>
+    server.registerTool(
+      name,
+      {
+        description,
+        inputSchema: {
+          id: z.string(),
+          reason: z.string().optional(),
+          ws: z.string().optional(),
+        },
+      },
+      ({ id, reason, ws }) => {
+        const no = seatCheck(binding);
+        if (no) return no;
+        try {
+          const o = mandateOps(ws);
+          if (isErr(o)) return o;
+          const m = run(o, mandateId(id), reason?.trim() || undefined) as {
+            id: string;
+            state: string;
+          };
+          return okText(`${m.id} → ${m.state}`);
+        } catch (e) {
+          return errFrom(e);
+        }
+      },
+    );
+
+  mandateLever(
+    "mandate_confirm",
+    "Confirm a proposed mandate — it becomes active and its budget clock starts. The human's call only.",
+    (o, id) => o.mandateConfirm(id),
+  );
+  mandateLever(
+    "mandate_pause",
+    "Pause an active mandate — mandated actions refuse while paused.",
+    (o, id) => o.mandatePause(id),
+  );
+  mandateLever(
+    "mandate_resume",
+    "Resume a paused mandate.",
+    (o, id) => o.mandateResume(id),
+  );
+  mandateLever(
+    "mandate_end",
+    "End a mandate for good — every further mandated action is refused naming it.",
+    (o, id, reason) => o.mandateEnd(id, reason),
+  );
+  mandateLever(
+    "mandate_ack",
+    "Acknowledge a mandate's inbox notice (a budget stop's one line) — clears it from the inbox.",
+    (o, id) => o.mandateAck(id),
+  );
 }

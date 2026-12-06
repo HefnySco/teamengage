@@ -36,6 +36,7 @@ import { verifyCmd } from "./commands/verify.js";
 import { metricsCmd } from "./commands/metrics.js";
 import { visionCmd } from "./commands/vision.js";
 import { dispatchCmd } from "./commands/dispatch.js";
+import { mandateCmd } from "./commands/mandate.js";
 import { scheduleCmd } from "./commands/schedule.js";
 import { demoCmd } from "./commands/demo.js";
 import { foldersCmd } from "./commands/folders.js";
@@ -194,6 +195,8 @@ const USAGE_ALL = `te — every command
   dispatch on|off|set|status|pause|resume|block|unblock|push|unpush|reset|stop
                    [--max n] [--filter expr] [--kill] [--now] [--release] [--ws w]
                    the daemon's agent launcher; dispatch --help explains the forced levers
+  mandate list|show|propose|confirm|pause|resume|end|ack
+                   M-NNNN records — scoped powers an agent may use on seat actions once the human confirms
   schedule new|list|pause         recurring work — the daemon spawns a fresh item each cadence (TE-0460)
   discover [--ws w]               reattach orphaned agent processes after a restart (TE-0219)
   approve | accept | claim | release <ID> [note]
@@ -354,6 +357,8 @@ async function main(argv: string[]): Promise<number> {
       return visionCmd(rest, home);
     case "dispatch":
       return dispatchCmd(rest, home);
+    case "mandate":
+      return mandateCmd(rest, home);
     case "discover":
       return discoverCmd(rest, home);
     case SCHEDULE_CMD:

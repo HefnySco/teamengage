@@ -253,7 +253,8 @@ export async function dispatchCmd(args: string[], home?: string): Promise<number
   }
 
   // TE-0209: forced correction levers — positional args after the flags
-  const valueFlags = new Set(["--ws"]);
+  // TE-0593: --mandate rides block/unblock (the two mandate powers here)
+  const valueFlags = new Set(["--ws", "--mandate"]);
   const positional = args.slice(1).filter((a, i, arr) => {
     if (valueFlags.has(a)) return false;
     if (i > 0 && valueFlags.has(arr[i - 1])) return false;
@@ -270,6 +271,15 @@ export async function dispatchCmd(args: string[], home?: string): Promise<number
     sub === "stop"
   ) {
     const kill = args.includes("--kill");
+    const mandateOpt = readOption(args, "--mandate");
+    const mandate =
+      mandateOpt.present && mandateOpt.value?.trim()
+        ? { mandate: mandateOpt.value.trim().toUpperCase() }
+        : {};
+    if (mandateOpt.present && sub !== "block" && sub !== "unblock") {
+      process.stderr.write(`te dispatch ${sub}: --mandate only rides block/unblock\n`);
+      return 2;
+    }
     let payload: Record<string, unknown>;
     let confirm: string;
     if (sub === "pause") {
@@ -291,10 +301,10 @@ export async function dispatchCmd(args: string[], home?: string): Promise<number
           process.stderr.write('te dispatch block: pass a reason — block <id> "why"\n');
           return 2;
         }
-        payload = { block: { id, reason } };
+        payload = { block: { id, reason, ...mandate } };
         confirm = `${id} blocked from dispatch: ${reason}`;
       } else if (sub === "unblock") {
-        payload = { unblock: { id } };
+        payload = { unblock: { id, ...mandate } };
         confirm = `${id} unblocked`;
       } else if (sub === "push") {
         const now = args.includes("--now");

@@ -1576,4 +1576,59 @@ export function registerWriteTools(
       }
     },
   );
+
+  // TE-0593 / DC4: an agent proposes a mandate — scope, powers, budget and
+  // stop rules in one record. It is only a proposal: nothing runs under it
+  // until the human confirms (te mandate confirm, the inbox card, or the
+  // human MCP). drop/delete/rollback/push are never grantable.
+  server.registerTool(
+    "mandate_propose",
+    {
+      description:
+        "Propose a mandate (M-NNNN) — the human's request turned into scope (a dispatch " +
+        "selector), powers (approve, answer, accept, reject, hold, block, unblock), budget " +
+        "(max_runs/max_hours/max_cost) and stop rules. Inert until the human confirms it; " +
+        "every refusal names the mandate. drop/delete/rollback/push can never be powers.",
+      inputSchema: {
+        request: z.string().min(1),
+        scope: z.string().min(1),
+        powers: z.array(z.string()).min(1),
+        budget: z
+          .object({
+            max_runs: z.number().int().positive().optional(),
+            max_hours: z.number().positive().optional(),
+            max_cost: z.number().positive().optional(),
+          })
+          .optional(),
+        stop: z.object({ no_progress: z.number().int().positive().optional() }).optional(),
+        escalate: z.array(z.string()).optional(),
+        ws: z.string().optional(),
+      },
+    },
+    async ({ request, scope, powers, budget, stop, escalate, ws }) => {
+      try {
+        const s = session();
+        if (isToolResult(s)) return s;
+        const o = opsFor(binding, ctx, ws);
+        if (isToolResult(o)) return o;
+        const m = o.mandatePropose(
+          {
+            request,
+            scope,
+            powers,
+            ...(budget ? { budget } : {}),
+            ...(stop ? { stop } : {}),
+            ...(escalate ? { escalate } : {}),
+          },
+          { session: s.id, machine: s.machine },
+        );
+        return okText(
+          `${m.id} proposed — inert until the human confirms it ` +
+            `(te mandate confirm ${m.id}); scope '${m.scope}', powers ${m.powers.join(",")}`,
+        );
+      } catch (e) {
+        return errFrom(e);
+      }
+    },
+  );
 }

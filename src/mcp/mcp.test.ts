@@ -179,6 +179,7 @@ describe("MCP tools (MC-0001/2/3)", () => {
         "lesson",
         "log",
         "mail",
+        "mandate_propose",
         "mkdir",
         "mv",
         "note",

@@ -142,11 +142,21 @@ import {
 } from "../../core/model/actor.js";
 import {
   admit,
+  matchesDispatchFilter,
+  parseDispatchFilter,
   type AdmissionContext,
   type Mode,
   type RunItem,
   type WaitState,
 } from "../../core/dispatch/selector.js";
+import { MandateBook } from "../mandate/mandates.js";
+import {
+  mandateRefusal,
+  type Mandate,
+  type MandateBudget,
+  type MandatePower,
+  type MandateStop,
+} from "../../core/mandate/mandate.js";
 import type { Claim } from "../../core/model/claim.js";
 import type { ItemMetrics } from "../../core/metrics/metrics.js";
 import type { SessionProtocolUsage } from "../../core/metrics/protocol.js";
@@ -2264,6 +2274,149 @@ export class WorkspaceOps {
     const it = this.index.get(id);
     if (!it) throw new NotFoundError(`item ${id} not found`).withNext(`query {status:"${READY_STATUS}"}`);
     return it;
+  }
+
+  // ---- mandates (TE-0593 / DC4) ------------------------------------------
+
+  private _mandates?: MandateBook;
+  /** The workspace's mandate records — mandates/M-NNNN.json in the plans repo. */
+  get mandates(): MandateBook {
+    return (this._mandates ??= new MandateBook(this.wsr.ws.plansDir, this.clock));
+  }
+
+  /**
+   * The item as the mandate scope match sees it: id, status, title, parent
+   * and domains only. `type` stays off so a bare-id or domain clause can
+   * name any node (a plan: clause still scopes a plan's tasks through the
+   * parent chain), and `dispatch_push` stays off — a pushed item must
+   * never bypass a mandate's scope.
+   */
+  private mandateRunItem(it: IndexedItem): RunItem {
+    const meta = it.meta;
+    return {
+      id: meta.id,
+      status: meta.status,
+      title: meta.title,
+      parent: meta.parent,
+      domains: meta.domains,
+    };
+  }
+
+  /** Does the mandate's scope selector cover this item? */
+  private mandateInScope(m: Mandate, itemId: string): boolean {
+    const it = this.index.get(itemId);
+    if (!it) return false;
+    const itemsById = new Map<string, RunItem>();
+    for (const x of this.index.items.values()) {
+      itemsById.set(x.meta.id.toUpperCase(), this.mandateRunItem(x));
+    }
+    try {
+      return matchesDispatchFilter(
+        parseDispatchFilter(m.scope),
+        this.mandateRunItem(it),
+        "work",
+        itemsById,
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * The kernel check every human-seat action carrying a mandate id passes
+   * first (TE-0593): the mandate must exist, be active, grant the action's
+   * power, not escalate it and cover the item — every refusal names the
+   * mandate. Returns the mandate on allow so the caller can record the use.
+   */
+  mandateCheck(
+    mandateId: string | undefined,
+    itemId: string,
+    power: MandatePower,
+  ): Mandate | undefined {
+    const raw = mandateId?.trim();
+    if (!raw) return undefined;
+    const m = this.mandates.require(raw);
+    const id = itemId.toUpperCase();
+    const inScope = m.state === "active" ? this.mandateInScope(m, id) : false;
+    const refusal = mandateRefusal(m, power, inScope, id);
+    if (refusal) throw new ForbiddenError(refusal);
+    return m;
+  }
+
+  /**
+   * After a mandated action landed: count the use (a budget breach ends the
+   * mandate inside recordUse), write the 'under M-NNNN' item-log line and,
+   * on a budget stop, the event the inbox notice comes from.
+   */
+  async mandateUsed(m: Mandate | undefined, itemId: string, power: MandatePower): Promise<void> {
+    if (!m) return;
+    const id = itemId.toUpperCase();
+    let ended: string | null = null;
+    try {
+      ({ ended } = this.mandates.recordUse(m.id, { item: id, action: power }));
+    } catch (e) {
+      // the mandate ended between check and record — the action already
+      // landed under it; the use count is moot on an ended mandate
+      if (!(e instanceof ConflictError)) throw e;
+    }
+    await this.store.annotate(id, {
+      heading: "Log",
+      lines: [`- ${this.clock.iso()} human ${power} under ${m.id}`],
+    });
+    if (ended !== null) {
+      await this.store.logEvent({
+        ts: this.clock.iso(),
+        actor: "human",
+        action: "mandate_end",
+        note: `${m.id} ended — ${ended}`,
+        data: { mandate: m.id, reason: ended },
+      });
+    }
+  }
+
+  /** The 'under M-NNNN' log line without a use count — cascade children of
+   *  one mandated action (an epic approve's draft children). */
+  async mandateNote(m: Mandate | undefined, itemId: string, power: MandatePower): Promise<void> {
+    if (!m) return;
+    await this.store.annotate(itemId.toUpperCase(), {
+      heading: "Log",
+      lines: [`- ${this.clock.iso()} human ${power} under ${m.id}`],
+    });
+  }
+
+  // ---- mandate lifecycle (the human's levers; agents only propose) ------
+
+  mandatePropose(
+    input: {
+      request: string;
+      scope: string;
+      powers: string[];
+      budget?: MandateBudget;
+      stop?: MandateStop;
+      escalate?: string[];
+    },
+    by: { session: string; machine: string },
+  ): Mandate {
+    // the scope must parse as a dispatch selector before it is stored —
+    // a mandate that cannot say what it covers is refused at propose
+    parseDispatchFilter(input.scope.trim());
+    return this.mandates.propose(input, by);
+  }
+
+  mandateConfirm(id: string): Mandate {
+    return this.mandates.confirm(id);
+  }
+  mandatePause(id: string): Mandate {
+    return this.mandates.pause(id);
+  }
+  mandateResume(id: string): Mandate {
+    return this.mandates.resume(id);
+  }
+  mandateEnd(id: string, reason?: string): Mandate {
+    return this.mandates.end(id, reason);
+  }
+  mandateAck(id: string): Mandate {
+    return this.mandates.ack(id);
   }
 
   /**
@@ -8691,12 +8844,15 @@ export class WorkspaceOps {
   async approve(
     id: string,
     as?: string,
+    mandate?: string,
   ): Promise<PerformResult & { skipped_children?: { id: string; reason: string }[] }> {
     const it = this.item(id);
+    const m = this.mandateCheck(mandate, id, "approve");
     const r = await this.humanPerform(id, {
       type: "approve_plan",
       ...(as ? { as } : {}),
     });
+    await this.mandateUsed(m, id, "approve");
     if (!isContainerType(it.meta.type)) return r;
     // TE-0555: the cascade skips a draft child that refuses — `as` may not
     // be one of its unit's approvers — and the reply names each skip with
@@ -8706,10 +8862,12 @@ export class WorkspaceOps {
       const c = this.index.get(cid);
       if (!c || c.meta.status !== DRAFT_STATUS) continue;
       try {
+        const cm = this.mandateCheck(mandate, cid, "approve");
         await this.humanPerform(cid, {
           type: "approve_plan",
           ...(as ? { as } : {}),
         });
+        await this.mandateNote(cm, cid, "approve");
       } catch (e) {
         skipped.push({ id: cid, reason: e instanceof Error ? e.message : String(e) });
       }
@@ -8723,7 +8881,8 @@ export class WorkspaceOps {
     return allocateId("D", [...this.index.decisions.keys(), ...remote]);
   }
 
-  async answer(id: string, decisionTitle: string) {
+  async answer(id: string, decisionTitle: string, mandate?: string) {
+    const m = this.mandateCheck(mandate, id, "answer");
     const before = this.item(id);
     const meta = before.meta as unknown as Record<string, unknown>;
     const waitsOn = storedWaitsOn(meta);
@@ -8744,6 +8903,7 @@ export class WorkspaceOps {
         metaPatch: { waits_on: undefined, wait_option: undefined },
       });
     }
+    await this.mandateUsed(m, id, "answer");
     return r;
   }
 
@@ -8913,8 +9073,10 @@ export class WorkspaceOps {
     id: string,
     by: "human" | "daemon" = "human",
     force = false,
+    mandate?: string,
   ): Promise<{ meta: unknown; merged: unknown[]; bounced?: string[] }> {
     const it = this.item(id);
+    const mandateRec = this.mandateCheck(mandate, id, "accept");
     // refuse early — never merge work for an item that isn't in_review
     if (it.meta.status !== REVIEW_STATUS) {
       throw new InvalidTransitionError(
@@ -9014,17 +9176,20 @@ export class WorkspaceOps {
     if (claim) await cleanupWork(this.wsr.ws, id, claim, { home: this.home });
     // snapshots are evidence for review only — expire them once accepted
     await cleanupSnapshots(this.wsr.ws, id, this.home).catch(() => {});
+    if (by === "human") await this.mandateUsed(mandateRec, id, "accept");
     return { ...r, merged };
   }
 
-  async reject(id: string, reason?: string, release = false) {
+  async reject(id: string, reason?: string, release = false, mandate?: string) {
     const it = this.item(id);
+    const m = this.mandateCheck(mandate, id, "reject");
     const claim = it.claim;
     const r = await this.humanPerform(id, {
       type: "reject",
       reason,
       release,
     });
+    await this.mandateUsed(m, id, "reject");
     // release: the transition deleted the claim — tear the worktree down
     // too. Branches stay, so the next claim resumes the same work.
     if (claim && r.meta.status === READY_STATUS) {
@@ -9057,11 +9222,14 @@ export class WorkspaceOps {
   }
 
   /** Human: park a draft/ready item — agents can't see or claim it. */
-  async hold(id: string, reason?: string) {
-    return this.humanPerform(id, {
+  async hold(id: string, reason?: string, mandate?: string) {
+    const m = this.mandateCheck(mandate, id, "hold");
+    const r = await this.humanPerform(id, {
       type: HOLD_ACTION,
       reason,
     } as Action);
+    await this.mandateUsed(m, id, "hold");
+    return r;
   }
 
   /** Human: release a hold → ready. */

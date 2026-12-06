@@ -3048,6 +3048,7 @@ const Inbox = ({ onOpen }) => {
     reviews: (id) => byId[id] ?? { id },
     drop_flags: (x) => byId[x.id] ?? { id: x.id },
     promotions: (x) => byId[x.id] ?? { id: x.id },
+    mandates: (x) => ({ id: x.id, title: x.request }),
     pending_lessons: (x) => ({ id: `#${x.domain}`, title: x.text }),
     lesson_promotions: (x) => ({ id: x.ref, title: x.text }),
     decisions: (x) => byId[x.item] ?? { id: x.item },
@@ -3073,6 +3074,8 @@ const Inbox = ({ onOpen }) => {
     reviews: sortRows("reviews", data.reviews.filter((id) => hit(id))),
     drop_flags: sortRows("drop_flags", (data.drop_flags ?? []).filter((x) => hit(x.id, x.by, x.reason))),
     promotions: sortRows("promotions", (data.promotions ?? []).filter((x) => hit(x.id, x.line, x.to, x.domain))),
+    // TE-0593: proposed mandates wait on confirm; a budget stop's notice waits on ack
+    mandates: sortRows("mandates", (data.mandates ?? []).filter((x) => hit(x.id, x.request, x.scope, x.notice, x.ended_reason))),
     decisions: sortRows("decisions", (data.decisions ?? []).filter((x) => hit(x.item, x.id, x.title))),
     claims: sortRows("claims", data.claims.filter((c) => hit(c.item, c.holder, c.machine))),
     digest_finished: sortRows("digest_finished", digestFinished.filter((x) => hit(x.id, x.title, x.what, x.why))),
@@ -3090,7 +3093,7 @@ const Inbox = ({ onOpen }) => {
       ].filter((x) => hit(x.advice?.action ?? "", x.text, x.rule_text)),
     ),
   };
-  const total = data.questions.length + data.drafts.length + data.reviews.length + (data.attention?.length ?? 0) + (data.drop_flags?.length ?? 0) + data.claims.length + (data.finding_counts?.total ?? 0) + (data.peer_questions?.length ?? 0) + (data.promotions?.length ?? 0) + (data.pending_lessons?.length ?? 0) + (data.lesson_promotions?.length ?? 0) + (data.decisions?.length ?? 0) + (data.trust_suggestions?.length ?? 0) + (data.trust_rule_checks?.length ?? 0);
+  const total = data.questions.length + data.drafts.length + data.reviews.length + (data.attention?.length ?? 0) + (data.drop_flags?.length ?? 0) + data.claims.length + (data.finding_counts?.total ?? 0) + (data.peer_questions?.length ?? 0) + (data.promotions?.length ?? 0) + (data.pending_lessons?.length ?? 0) + (data.lesson_promotions?.length ?? 0) + (data.decisions?.length ?? 0) + (data.trust_suggestions?.length ?? 0) + (data.trust_rule_checks?.length ?? 0) + (data.mandates?.length ?? 0);
   // TE-0370: the top line's three counts — decisions that wait (the inbox's
   // decision cards; the plain lists on an older daemon), advice groups
   // ready, and top-level plans with work in flight
@@ -3424,6 +3427,43 @@ const Inbox = ({ onOpen }) => {
           </div>`,
         ),
       ),
+    },
+    // TE-0593 / DC4 — mandates: a proposal waits on the human's confirm,
+    // a budget stop's notice waits on ack. Neither is an item — the row
+    // names the M-id and the request in the human's words.
+    {
+      key: "mandates",
+      label: t("Mandates"),
+      rows: (view.mandates ?? []).map((x) => {
+        const proposed = x.state === "proposed";
+        const acts = proposed
+          ? html`<button class="btn btn-sm py-0 btn-primary" title="confirm — the mandate becomes active and its budget clock starts" onClick=${async () => {
+              if (await confirmDialog(tt`confirm ${x.id}?`, tt`${x.request} — scope '${x.scope}', powers ${x.powers.join(",")}. It can then power human-seat actions under that scope until its budget or you end it.`, { ok: t("confirm") })) {
+                await post(`/api/mandates/${x.id}/confirm`, {}).catch((e) => toast(e.message));
+                reload();
+              }
+            }}>confirm</button>
+            <button class="btn btn-sm py-0 text-danger" title="end the proposal — it is refused, never usable" onClick=${async () => {
+              if (await confirmDialog(tt`end ${x.id}?`, tt`the proposal is refused — ${x.request}`, { ok: t("end"), danger: true })) {
+                await post(`/api/mandates/${x.id}/end`, { reason: "rejected at the inbox" }).catch((e) => toast(e.message));
+                reload();
+              }
+            }}>end</button>`
+          : html`<button class="btn btn-sm py-0 btn-outline-secondary" title="acknowledge — the notice leaves the inbox" onClick=${async () => {
+              await post(`/api/mandates/${x.id}/ack`, {}).catch((e) => toast(e.message));
+              reload();
+            }}>ack</button>`;
+        return html`
+          <div class="triage-li" key=${"mandate-" + x.id}>
+            <span class="id-cell d-flex align-items-center gap-1"><span class="item id">${x.id}</span></span>
+            <${InboxStatus} c=${proposed ? "var(--bs-warning)" : "var(--bs-danger)"} label=${proposed ? "proposed" : "ended"} />
+            <span class="t" title=${x.request}>${x.request}
+              <span class="text-secondary"> · scope '${x.scope}' · powers ${x.powers.join(",")}${x.runs ? ` · used ${x.runs}` : ""}${x.notice ? ` · ${x.notice}` : ""}${x.ended_reason ? ` · ${x.ended_reason}` : ""}</span></span>
+            <span></span>
+            <span class="ages"></span>
+            <span class="acts">${acts}</span>
+          </div>`;
+      }),
     },
     // TE-0164 — orphan decisions: a pick like "create follow-up task" only
     // writes the D-record; the row stays until follow-through is recorded or
@@ -6308,7 +6348,7 @@ function refreshSyncBadge(g) {
 // nav count on "inbox": everything waiting on the human — TE-0551: the
 // counts-only route, so the badge never pulls the inbox payload
 function refreshInboxBadge(d) {
-  const n = ["questions", "drafts", "reviews", "attention", "drop_flags", "claims", "findings", "promotions", "trust_suggestions", "trust_rule_checks"].reduce((s, k) => s + (d?.[k] ?? 0), 0);
+  const n = ["questions", "drafts", "reviews", "attention", "drop_flags", "claims", "findings", "promotions", "trust_suggestions", "trust_rule_checks", "mandates"].reduce((s, k) => s + (d?.[k] ?? 0), 0);
   setNavBadge("inbox", "count", n || "");
 }
 // nav badge on "ops": live jobs (running, waiting, failed) — warning like sync

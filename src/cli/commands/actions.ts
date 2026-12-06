@@ -25,6 +25,24 @@ const wsQ = (args: string[]) => {
   return w ? `?ws=${encodeURIComponent(w)}` : "";
 };
 
+/** TE-0593: `--mandate M-NNNN` rides the body of a powered human action —
+ *  the daemon's mandateCheck decides whether it may. */
+const mandateBody = (args: string[]) => {
+  const m = opt(args, "--mandate");
+  return m?.trim() ? { mandate: m.trim().toUpperCase() } : {};
+};
+/** args minus the `--mandate <id>` pair — positional() eats the word after
+ *  every --flag, so a boolean flag before --mandate would leak the id into
+ *  the positionals; the pair leaves before it runs. */
+const withoutMandate = (args: string[]) => {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--mandate") i++;
+    else out.push(args[i]);
+  }
+  return out;
+};
+
 async function act(
   action: string,
   args: string[],
@@ -67,26 +85,32 @@ async function each(
  *  refusal. `--as` names the approving person on a unit_approver row. */
 export const approveCmd = (args: string[], home?: string) => {
   const as = opt(args, "--as");
-  return each("approve", args, home, as ? { as } : {});
+  return each("approve", withoutMandate(args), home, {
+    ...(as ? { as } : {}),
+    ...mandateBody(args),
+  });
 };
-/** `te accept <ID> [--force]` — --force accepts while dependencies are still open (TE-0194). */
+/** `te accept <ID> [--force] [--mandate M-NNNN]` — --force accepts while dependencies are still open (TE-0194). */
 export const acceptCmd = (args: string[], home?: string) =>
-  each("accept", args, home, args.includes("--force") ? { force: true } : {});
+  each("accept", withoutMandate(args), home, {
+    ...(args.includes("--force") ? { force: true } : {}),
+    ...mandateBody(args),
+  });
 export const humanClaimCmd = (args: string[], home?: string) => act("claim", args, {}, home);
 
 export async function answerCmd(args: string[], home?: string): Promise<number> {
-  const pos = positional(args);
+  const pos = positional(withoutMandate(args));
   const [id, ...rest] = pos;
   const text = opt(args, "--option") ?? rest.join(" ");
   if (!id || !text) {
     process.stderr.write("usage: te answer <ID> <text>\n");
     return 2;
   }
-  return act("answer", args, { text }, home);
+  return act("answer", withoutMandate(args), { text, ...mandateBody(args) }, home);
 }
 
 export async function rejectCmd(args: string[], home?: string): Promise<number> {
-  const pos = positional(args);
+  const pos = positional(withoutMandate(args));
   const [id, ...rest] = pos;
   if (!id) {
     process.stderr.write("usage: te reject <ID> [reason] [--release]\n");
@@ -94,8 +118,12 @@ export async function rejectCmd(args: string[], home?: string): Promise<number> 
   }
   return act(
     "reject",
-    args,
-    { reason: rest.join(" "), ...(args.includes("--release") ? { release: true } : {}) },
+    withoutMandate(args),
+    {
+      reason: rest.join(" "),
+      ...(args.includes("--release") ? { release: true } : {}),
+      ...mandateBody(args),
+    },
     home,
   );
 }
@@ -195,12 +223,15 @@ export async function foundByCmd(args: string[], home?: string): Promise<number>
 
 /** `te hold <ID> [reason]` — park a draft/ready item; agents can't see or claim it. */
 export async function holdCmd(args: string[], home?: string): Promise<number> {
-  const [id, ...rest] = positional(args);
+  const [id, ...rest] = positional(withoutMandate(args));
   if (!id) {
     process.stderr.write("usage: te hold <ID> [reason]\n");
     return 2;
   }
-  return act(HOLD_ACTION, args, { reason: rest.join(" ") }, home);
+  return act(HOLD_ACTION, withoutMandate(args), {
+    reason: rest.join(" "),
+    ...mandateBody(args),
+  }, home);
 }
 
 /**

@@ -94,6 +94,7 @@ export const TOOL_PROFILES = {
     "mail",
     "propose",
     "flag_drop",
+    "mandate_propose",
   ],
   reviewer: [
     "start",
@@ -141,6 +142,7 @@ export const TOOL_PROFILES = {
     "lesson",
     "repo_context",
     "why",
+    "mandate_propose",
   ],
   ops: [
     "start",
@@ -159,6 +161,7 @@ export const TOOL_PROFILES = {
     "flag_drop",
     "dispatch_block",
     "why",
+    "mandate_propose",
   ],
   /**
    * TE-0592: the human seat — a chat agent with no shell reaches the
@@ -175,6 +178,13 @@ export const TOOL_PROFILES = {
     "dispatch_unblock",
     "status",
     "answer",
+    "mandate_list",
+    "mandate_show",
+    "mandate_confirm",
+    "mandate_pause",
+    "mandate_resume",
+    "mandate_end",
+    "mandate_ack",
   ],
   /**
    * TE-0353: the default for a connection that names no profile — the tools

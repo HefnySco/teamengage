@@ -40,7 +40,7 @@ import { BRIEF_BUDGET } from "./format.js";
 const BUDGET = {
   // TE-0352: 31 visible tools (9 names kept as hidden one-version aliases) —
   // measured 2026-11-29: 16,069 chars (TE-0356's repeat-read words included)
-  tools_list: 21114, // TE-0527: the four folder write tools plus the folder filters — measured 20,108
+  tools_list: 22596, // TE-0593: mandate_propose joins the write tools — measured 21,520
   tools_list_core: 4963, // TE-0542: the view tool joins core — measured 4,727
   tool_descriptions: 6000, // descriptions total, chars — measured 5,893 (TE-0406's conflict description)
   instructions: 1086, // MCP_INSTRUCTIONS, chars — measured 1,034

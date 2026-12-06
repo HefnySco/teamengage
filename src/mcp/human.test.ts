@@ -41,6 +41,13 @@ const HUMAN_TOOLS = [
   "dispatch_resume",
   "dispatch_stop",
   "dispatch_unblock",
+  "mandate_ack",
+  "mandate_confirm",
+  "mandate_end",
+  "mandate_list",
+  "mandate_pause",
+  "mandate_resume",
+  "mandate_show",
   "status",
 ];
 

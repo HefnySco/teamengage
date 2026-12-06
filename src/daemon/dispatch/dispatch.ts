@@ -789,25 +789,30 @@ export class Dispatcher {
     if (this.enabled) this.tick();
   }
 
-  /** Persisted block — the human's version of the per-item breaker. */
-  async blockItem(id: string, reason: string): Promise<void> {
+  /** Persisted block — the human's version of the per-item breaker.
+   *  TE-0593: carries the mandate id when a mandate powers the block. */
+  async blockItem(id: string, reason: string, mandate?: string): Promise<void> {
     const ops = new WorkspaceOps(this.wsr, this.sessions, this.wsr.links, this.home);
     const it = ops.index.get(id);
     if (!it) throw new NotFoundError(`no item '${id}'`);
+    const m = ops.mandateCheck(mandate, id, "block");
     await ops.store.perform(it.meta.id, it.meta.version, this.humanActor(), {
       type: "dispatch_block",
       reason,
     });
+    await ops.mandateUsed(m, id, "block");
     this.emit("dispatch_block", { id, reason });
   }
 
-  async unblockItem(id: string): Promise<void> {
+  async unblockItem(id: string, mandate?: string): Promise<void> {
     const ops = new WorkspaceOps(this.wsr, this.sessions, this.wsr.links, this.home);
     const it = ops.index.get(id);
     if (!it) throw new NotFoundError(`no item '${id}'`);
+    const m = ops.mandateCheck(mandate, id, "unblock");
     await ops.store.perform(it.meta.id, it.meta.version, this.humanActor(), {
       type: "dispatch_unblock",
     });
+    await ops.mandateUsed(m, id, "unblock");
     this.emit("dispatch_unblock", { id });
   }
 

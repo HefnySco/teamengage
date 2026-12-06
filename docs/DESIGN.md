@@ -1965,3 +1965,45 @@ Screens are pack data, not kernel code: they live next to `pack.yaml`
 (e.g. `src/packs/<pack>/screens/`), the PS3 guard test scans them like the
 generic views, and the trust rules for screens shipped by packs the
 workspace does not ship are a later decision (PS7).
+
+## 19. Mandates — scoped human-seat power (TE-0593 / DC4)
+
+A **mandate** (M-NNNN) turns a text request into a standing grant: a scope
+selector, a set of powers, a budget and stop rules. An agent proposes one
+(`mandate_propose` MCP tool, or `te mandate propose`); it is inert until
+the human confirms it (`te mandate confirm`, the inbox card, or the human
+MCP `mandate_confirm`). From then on, a human-seat action that carries the
+mandate id is checked by the kernel before it runs — every refusal names
+the mandate.
+
+**The record** lives in the plans repo at `mandates/M-NNNN.json`
+(`src/daemon/mandate/mandates.ts`, schema in `src/core/mandate/mandate.ts`)
+so it syncs between machines like every other shared record. Fields: the
+request in the human's words, `scope` (a dispatch selector — `plan:TE-0574
+-TE-0581`, `#domain`, an id pattern, `*` for all), `powers`, `budget`
+(`max_runs`, `max_hours` from confirm, `max_cost`), `stop` (`no_progress`,
+declared for the steward to enforce), `escalate` (powers or `all` that
+always go to the human), and the lifecycle counters (`runs`, `cost`,
+`state`, `notice`).
+
+**The powers** are the human-seat levers: `approve`, `answer`, `accept`,
+`reject`, `hold`, and dispatch `block`/`unblock`. `drop`, `delete`,
+`rollback` and `push` are never grantable — refused at propose, not at
+use. An action with no power mapping that carries a mandate id is refused.
+
+**The check** (`WorkspaceOps.mandateCheck`) runs inside the human action
+path: the mandate must exist, be `active`, grant the power, not escalate
+it, and its scope must match the item — the same selector grammar the
+dispatcher uses, minus `type` and `dispatch_push` so no node bypasses the
+scope and a bare id can name any record. `plan:` scopes a plan's tasks
+through the parent chain; the plan node itself is named by id. On allow,
+the action runs and `mandateUsed` counts it, writes the `under M-NNNN`
+line into the item's Log, and — when a budget cap is crossed — ends the
+mandate in the same write and posts its one-line notice to the inbox
+(`mandates` section, acknowledged by `mandate_ack`).
+
+**The surfaces:** `/api/mandates` (list/show/propose; the lifecycle levers
+confirm/pause/resume/end/ack refuse an `x-te-session` header — human
+only), `--mandate M-NNNN` on `te approve|answer|accept|reject|hold` and
+`te dispatch block|unblock`, the `mandate_*` human MCP tools, the
+`mandates` group on the web inbox, and `te mandate` for the human.
