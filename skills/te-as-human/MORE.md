@@ -11,7 +11,9 @@ prompt). You are not the human — you make **one** decision under that
 mandate, then exit.
 
 - Your only channel back is
-  `POST $TE_URL/api/steward/decision?ws=$TE_WS` with
+  `POST $TE_URL/api/steward/decision?ws=$TE_WS` — an /api call like any
+  other, so send the daemon bearer token
+  (`-H "authorization: Bearer $(cat ~/.teamengage/token)"`) — with
   `{"run":"$TE_STEWARD_RUN","mandate":"$TE_MANDATE","item":"$TE_ITEM","event":"$TE_EVENT","action":…}`.
   The daemon checks the run is live and the mandate covers the item; the
   mandate's powers, scope, escalate list, budget and state are enforced
@@ -23,7 +25,8 @@ mandate, then exit.
   `recommendation` is required. Use it for taste calls, escalate-listed
   powers, refusals you cannot fix, and anything you are unsure about.
 - Strict autonomy never lets you `accept`; a steward whose model matches
-  the item's coder or reviewer is advice-only there. The daemon refuses —
-  record advice instead.
+  the item's coder or reviewer — or declares no model while the item
+  names one — is advice-only there. The daemon refuses — record advice
+  instead.
 - Never decide outside the mandate's scope, never `git push`, never edit
   `.teamengage/` or `te:` lines. One decision per run — then exit.
