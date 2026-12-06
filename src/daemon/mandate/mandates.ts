@@ -159,6 +159,30 @@ export class MandateBook {
   }
 
   /**
+   * The budget stop found before a use: an active mandate whose cap is
+   * already crossed (max_hours ran out between actions, say) ends here —
+   * the same write recordUse makes when a use crosses the cap, minus the
+   * use count. The caller refuses the action naming the mandate.
+   */
+  budgetEnd(id: string, breach: string): Mandate {
+    const m = this.require(id);
+    if (m.state !== "active") return m;
+    return this.endByBudget(m, breach);
+  }
+
+  private endByBudget(m: Mandate, breach: string): Mandate {
+    const next: Mandate = {
+      ...m,
+      state: "ended",
+      ended_at: this.clock.iso(),
+      ended_reason: `budget: ${breach}`,
+      notice: `mandate ${m.id} ended — ${breach}`,
+    };
+    this.write(next);
+    return next;
+  }
+
+  /**
    * Count one mandated action. When the write crosses a budget cap the
    * mandate ends in the same write — `ended` carries the breach reason the
    * caller posts to the inbox, and `notice` holds the one inbox line.
@@ -178,13 +202,10 @@ export class MandateBook {
     };
     const breach = mandateBudgetBreach(next, this.clock.now());
     if (breach !== null) {
-      next.state = "ended";
-      next.ended_at = this.clock.iso();
-      next.ended_reason = `budget: ${breach}`;
-      next.notice = `mandate ${m.id} ended — ${breach}`;
+      return { mandate: this.endByBudget(next, breach), ended: breach };
     }
     this.write(next);
-    return { mandate: next, ended: breach };
+    return { mandate: next, ended: null };
   }
 
   /** Mandates the inbox carries: a proposal waiting on the human, or an

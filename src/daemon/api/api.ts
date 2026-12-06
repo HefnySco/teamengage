@@ -599,6 +599,20 @@ async function deltaReply(
   return mergeDelta(result, await deltaExtra(ops, before));
 }
 
+/**
+ * TE-0593: a mandated use may report its cost — the body's `cost` field,
+ * a non-negative number the mandate's max_cost cap accumulates. Absent
+ * means the use reports none.
+ */
+function mandateCostOf(body: Record<string, unknown>): number | undefined {
+  const cost = body.cost;
+  if (cost === undefined) return undefined;
+  if (typeof cost !== "number" || !Number.isFinite(cost) || cost < 0) {
+    throw new ValidationError("cost must be a non-negative number");
+  }
+  return cost;
+}
+
 export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
   // ---- reads --------------------------------------------------------------
   app.get("/api/items", async (req, reply) => {
@@ -1606,14 +1620,18 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         if (mandateId !== undefined && action !== "block" && action !== "unblock") {
           throw new ForbiddenError(`mandate ${mandateId} grants no power for '${action}'`);
         }
+        const cost =
+          action === "block" || action === "unblock"
+            ? mandateCostOf(spec as Record<string, unknown>)
+            : undefined;
         if (action === "block") {
           const reason = (spec as { reason?: unknown }).reason;
           if (typeof reason !== "string" || !reason.trim()) {
             throw new ValidationError("block.reason must be a non-empty string");
           }
-          await d.blockItem(itemId, reason, mandateId);
+          await d.blockItem(itemId, reason, mandateId, cost);
         } else if (action === "unblock") {
-          await d.unblockItem(itemId, mandateId);
+          await d.unblockItem(itemId, mandateId, cost);
         } else if (action === "push") {
           // TE-0236: queue one item for dispatch — beats the filter, one-shot
           // TE-0484: --now starts it on the next tick even past max_issues
@@ -2453,16 +2471,28 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
     });
 
   // TE-0541 / SV5: `as` names the approving person on a unit_approver row
-  act("approve", (ops, id, b, m) => ops.approve(id, b.as ? String(b.as) : undefined, m));
-  act("answer", (ops, id, b, m) => ops.answer(id, String(b.text ?? b.title ?? "answered"), m));
+  act("approve", (ops, id, b, m) =>
+    ops.approve(id, b.as ? String(b.as) : undefined, m, mandateCostOf(b)),
+  );
+  act("answer", (ops, id, b, m) =>
+    ops.answer(id, String(b.text ?? b.title ?? "answered"), m, mandateCostOf(b)),
+  );
   // TE-0176: the review card's send-back — the issues verdict with the
   // human as actor; no separate decide endpoint (review picks are gone)
   act("send_back", (ops, id, b) => ops.sendBack(id, b.reason ? String(b.reason) : undefined));
   act("change_answer", (ops, id, b) => ops.changeAnswer(id, String(b.text ?? "")));
-  act("accept", (ops, id, b, m) => ops.accept(id, "human", b.force === true, m));
+  act("accept", (ops, id, b, m) =>
+    ops.accept(id, "human", b.force === true, m, mandateCostOf(b)),
+  );
   act("withdraw", (ops, id) => ops.withdraw(id, "human"));
   act("reject", (ops, id, b, m) =>
-    ops.reject(id, b.reason ? String(b.reason) : undefined, b.release === true, m),
+    ops.reject(
+      id,
+      b.reason ? String(b.reason) : undefined,
+      b.release === true,
+      m,
+      mandateCostOf(b),
+    ),
   );
   act("drop", (ops, id, b) => ops.drop(id, b.reason ? String(b.reason) : undefined));
   act("unflag", (ops, id) => ops.unflagDrop(id));
@@ -2587,7 +2617,9 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
     });
     return { meta };
   });
-  act(HOLD_STATUS, (ops, id, b, m) => ops.hold(id, b.reason ? String(b.reason) : undefined, m));
+  act(HOLD_STATUS, (ops, id, b, m) =>
+    ops.hold(id, b.reason ? String(b.reason) : undefined, m, mandateCostOf(b)),
+  );
   act("delay", (ops, id, b) =>
     b.clear === true ? clearDelayItem(ops, id) : delayItem(ops, id, String(b.ready_at ?? "")),
   );

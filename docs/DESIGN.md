@@ -1996,11 +1996,15 @@ path: the mandate must exist, be `active`, grant the power, not escalate
 it, and its scope must match the item — the same selector grammar the
 dispatcher uses, minus `type` and `dispatch_push` so no node bypasses the
 scope and a bare id can name any record. `plan:` scopes a plan's tasks
-through the parent chain; the plan node itself is named by id. On allow,
-the action runs and `mandateUsed` counts it, writes the `under M-NNNN`
-line into the item's Log, and — when a budget cap is crossed — ends the
-mandate in the same write and posts its one-line notice to the inbox
-(`mandates` section, acknowledged by `mandate_ack`).
+through the parent chain; the plan node itself is named by id. The budget
+gates the action, not the count after it: a cap already crossed (hours
+ran out between actions, cost already spent) ends the mandate inside
+`mandateCheck` and refuses the use naming it. On allow, the action runs
+and `mandateUsed` counts it — a use may report `cost`, which accumulates
+into the `max_cost` cap — writes the `under M-NNNN` line into the item's
+Log, and — when the use itself crosses a cap — ends the mandate in the
+same write and posts its one-line notice to the inbox (`mandates`
+section, acknowledged by `mandate_ack`).
 
 **The surfaces:** `/api/mandates` (list/show/propose; the lifecycle levers
 confirm/pause/resume/end/ack refuse an `x-te-session` header — human

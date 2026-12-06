@@ -215,4 +215,106 @@ describe("mandates (TE-0593)", () => {
     mandates = await inbox();
     expect(mandates).toEqual([]);
   });
+
+  it("a max_hours cap crossed before the action refuses it, ends the mandate and posts the inbox line", async () => {
+    const proposed = await post("/api/mandates", {
+      request: "approve the last draft within the hour",
+      scope: "WS-0702",
+      powers: ["approve"],
+      budget: { max_hours: 1 },
+    });
+    expect(proposed.status).toBe(200);
+    const { mandate } = (await proposed.json()) as { mandate: { id: string } };
+    expect(mandate.id).toBe("M-0002");
+    expect((await post(`/api/mandates/${mandate.id}/confirm`, {})).status).toBe(200);
+
+    // age the mandate past its cap — the record file is the truth the
+    // kernel reads on every check, so writing it back is the clock moving
+    const file = join(plans, "mandates", "M-0002.json");
+    const rec = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+    rec.confirmed_at = new Date(Date.now() - 2 * 3_600_000).toISOString();
+    writeFileSync(file, `${JSON.stringify(rec, null, 2)}\n`);
+
+    const res = await post("/api/items/WS-0702/approve", { mandate: "M-0002" });
+    expect(res.status).toBe(403);
+    const err = await errText(res);
+    expect(err).toContain("M-0002");
+    expect(err).toContain("max_hours");
+
+    // the action never ran — no use counted, the item still draft
+    const show = (await (await get("/api/mandates/M-0002")).json()) as {
+      state: string;
+      runs: number;
+      ended_reason?: string;
+      notice?: string;
+    };
+    expect(show.state).toBe("ended");
+    expect(show.runs).toBe(0);
+    expect(show.ended_reason).toContain("max_hours");
+    expect(show.notice).toContain("M-0002");
+    expect(readFileSync(join(plans, "items", "WS", "WS-0702.md"), "utf8")).toContain(
+      "status: draft",
+    );
+
+    const inbox = async () =>
+      ((await (await get("/api/inbox")).json()) as {
+        mandates?: Array<{ id: string; notice?: string; state: string }>;
+      }).mandates ?? [];
+    expect((await inbox()).map((m) => m.id)).toContain("M-0002");
+    expect((await post("/api/mandates/M-0002/ack", {})).status).toBe(200);
+  });
+
+  it("a use's reported cost feeds max_cost — the cap ends the mandate and the next use is refused", async () => {
+    const proposed = await post("/api/mandates", {
+      request: "hold things while the budget lasts",
+      scope: "WS-0701 WS-0702",
+      powers: ["hold"],
+      budget: { max_cost: 5 },
+    });
+    expect(proposed.status).toBe(200);
+    const { mandate } = (await proposed.json()) as { mandate: { id: string } };
+    expect(mandate.id).toBe("M-0003");
+    expect((await post(`/api/mandates/${mandate.id}/confirm`, {})).status).toBe(200);
+
+    // a use under the cap keeps the mandate active and banks its cost
+    const under = await post("/api/items/WS-0702/hold", {
+      mandate: "M-0003",
+      reason: "cheap",
+      cost: 3,
+    });
+    expect(under.status).toBe(200);
+    let show = (await (await get("/api/mandates/M-0003")).json()) as {
+      state: string;
+      cost: number;
+      runs: number;
+    };
+    expect(show.state).toBe("active");
+    expect(show.cost).toBe(3);
+    expect(show.runs).toBe(1);
+
+    // the use that crosses the cap lands, then ends the mandate on the write
+    const over = await post("/api/items/WS-0701/hold", {
+      mandate: "M-0003",
+      reason: "dear",
+      cost: 4,
+    });
+    expect(over.status).toBe(200);
+    show = (await (await get("/api/mandates/M-0003")).json()) as typeof show & {
+      ended_reason?: string;
+      notice?: string;
+    };
+    expect(show.state).toBe("ended");
+    expect(show.cost).toBe(7);
+    expect(show.ended_reason).toContain("max_cost");
+    expect(show.notice).toContain("M-0003");
+
+    // the next use is refused before it runs, naming the mandate
+    const refused = await post("/api/items/WS-0701/hold", { mandate: "M-0003" });
+    expect(refused.status).toBe(403);
+    const err = await errText(refused);
+    expect(err).toContain("M-0003");
+    expect(err).toContain("ended");
+
+    expect((await post("/api/mandates/M-0003/ack", {})).status).toBe(200);
+  });
 });

@@ -151,6 +151,7 @@ import {
 } from "../../core/dispatch/selector.js";
 import { MandateBook } from "../mandate/mandates.js";
 import {
+  mandateBudgetBreach,
   mandateRefusal,
   type Mandate,
   type MandateBudget,
@@ -2326,13 +2327,15 @@ export class WorkspaceOps {
    * The kernel check every human-seat action carrying a mandate id passes
    * first (TE-0593): the mandate must exist, be active, grant the action's
    * power, not escalate it and cover the item — every refusal names the
-   * mandate. Returns the mandate on allow so the caller can record the use.
+   * mandate. A budget cap already crossed ends the mandate here and refuses
+   * the use, so an expired mandate never runs one more action. Returns the
+   * mandate on allow so the caller can record the use.
    */
-  mandateCheck(
+  async mandateCheck(
     mandateId: string | undefined,
     itemId: string,
     power: MandatePower,
-  ): Mandate | undefined {
+  ): Promise<Mandate | undefined> {
     const raw = mandateId?.trim();
     if (!raw) return undefined;
     const m = this.mandates.require(raw);
@@ -2340,20 +2343,38 @@ export class WorkspaceOps {
     const inScope = m.state === "active" ? this.mandateInScope(m, id) : false;
     const refusal = mandateRefusal(m, power, inScope, id);
     if (refusal) throw new ForbiddenError(refusal);
+    const breach = mandateBudgetBreach(m, this.clock.now());
+    if (breach !== null) {
+      this.mandates.budgetEnd(m.id, breach);
+      await this.store.logEvent({
+        ts: this.clock.iso(),
+        actor: "human",
+        action: "mandate_end",
+        note: `${m.id} ended — ${breach}`,
+        data: { mandate: m.id, reason: `budget: ${breach}` },
+      });
+      throw new ForbiddenError(`mandate ${m.id} budget reached — ${breach}`);
+    }
     return m;
   }
 
   /**
-   * After a mandated action landed: count the use (a budget breach ends the
-   * mandate inside recordUse), write the 'under M-NNNN' item-log line and,
+   * After a mandated action landed: count the use — `cost` is the use's
+   * reported spend, which the max_cost cap reads (a budget breach ends the
+   * mandate inside recordUse) — write the 'under M-NNNN' item-log line and,
    * on a budget stop, the event the inbox notice comes from.
    */
-  async mandateUsed(m: Mandate | undefined, itemId: string, power: MandatePower): Promise<void> {
+  async mandateUsed(
+    m: Mandate | undefined,
+    itemId: string,
+    power: MandatePower,
+    cost?: number,
+  ): Promise<void> {
     if (!m) return;
     const id = itemId.toUpperCase();
     let ended: string | null = null;
     try {
-      ({ ended } = this.mandates.recordUse(m.id, { item: id, action: power }));
+      ({ ended } = this.mandates.recordUse(m.id, { item: id, action: power, cost }));
     } catch (e) {
       // the mandate ended between check and record — the action already
       // landed under it; the use count is moot on an ended mandate
@@ -8845,14 +8866,15 @@ export class WorkspaceOps {
     id: string,
     as?: string,
     mandate?: string,
+    cost?: number,
   ): Promise<PerformResult & { skipped_children?: { id: string; reason: string }[] }> {
     const it = this.item(id);
-    const m = this.mandateCheck(mandate, id, "approve");
+    const m = await this.mandateCheck(mandate, id, "approve");
     const r = await this.humanPerform(id, {
       type: "approve_plan",
       ...(as ? { as } : {}),
     });
-    await this.mandateUsed(m, id, "approve");
+    await this.mandateUsed(m, id, "approve", cost);
     if (!isContainerType(it.meta.type)) return r;
     // TE-0555: the cascade skips a draft child that refuses — `as` may not
     // be one of its unit's approvers — and the reply names each skip with
@@ -8862,7 +8884,7 @@ export class WorkspaceOps {
       const c = this.index.get(cid);
       if (!c || c.meta.status !== DRAFT_STATUS) continue;
       try {
-        const cm = this.mandateCheck(mandate, cid, "approve");
+        const cm = await this.mandateCheck(mandate, cid, "approve");
         await this.humanPerform(cid, {
           type: "approve_plan",
           ...(as ? { as } : {}),
@@ -8881,8 +8903,8 @@ export class WorkspaceOps {
     return allocateId("D", [...this.index.decisions.keys(), ...remote]);
   }
 
-  async answer(id: string, decisionTitle: string, mandate?: string) {
-    const m = this.mandateCheck(mandate, id, "answer");
+  async answer(id: string, decisionTitle: string, mandate?: string, cost?: number) {
+    const m = await this.mandateCheck(mandate, id, "answer");
     const before = this.item(id);
     const meta = before.meta as unknown as Record<string, unknown>;
     const waitsOn = storedWaitsOn(meta);
@@ -8903,7 +8925,7 @@ export class WorkspaceOps {
         metaPatch: { waits_on: undefined, wait_option: undefined },
       });
     }
-    await this.mandateUsed(m, id, "answer");
+    await this.mandateUsed(m, id, "answer", cost);
     return r;
   }
 
@@ -9074,9 +9096,10 @@ export class WorkspaceOps {
     by: "human" | "daemon" = "human",
     force = false,
     mandate?: string,
+    cost?: number,
   ): Promise<{ meta: unknown; merged: unknown[]; bounced?: string[] }> {
     const it = this.item(id);
-    const mandateRec = this.mandateCheck(mandate, id, "accept");
+    const mandateRec = await this.mandateCheck(mandate, id, "accept");
     // refuse early — never merge work for an item that isn't in_review
     if (it.meta.status !== REVIEW_STATUS) {
       throw new InvalidTransitionError(
@@ -9176,20 +9199,20 @@ export class WorkspaceOps {
     if (claim) await cleanupWork(this.wsr.ws, id, claim, { home: this.home });
     // snapshots are evidence for review only — expire them once accepted
     await cleanupSnapshots(this.wsr.ws, id, this.home).catch(() => {});
-    if (by === "human") await this.mandateUsed(mandateRec, id, "accept");
+    if (by === "human") await this.mandateUsed(mandateRec, id, "accept", cost);
     return { ...r, merged };
   }
 
-  async reject(id: string, reason?: string, release = false, mandate?: string) {
+  async reject(id: string, reason?: string, release = false, mandate?: string, cost?: number) {
     const it = this.item(id);
-    const m = this.mandateCheck(mandate, id, "reject");
+    const m = await this.mandateCheck(mandate, id, "reject");
     const claim = it.claim;
     const r = await this.humanPerform(id, {
       type: "reject",
       reason,
       release,
     });
-    await this.mandateUsed(m, id, "reject");
+    await this.mandateUsed(m, id, "reject", cost);
     // release: the transition deleted the claim — tear the worktree down
     // too. Branches stay, so the next claim resumes the same work.
     if (claim && r.meta.status === READY_STATUS) {
@@ -9222,13 +9245,13 @@ export class WorkspaceOps {
   }
 
   /** Human: park a draft/ready item — agents can't see or claim it. */
-  async hold(id: string, reason?: string, mandate?: string) {
-    const m = this.mandateCheck(mandate, id, "hold");
+  async hold(id: string, reason?: string, mandate?: string, cost?: number) {
+    const m = await this.mandateCheck(mandate, id, "hold");
     const r = await this.humanPerform(id, {
       type: HOLD_ACTION,
       reason,
     } as Action);
-    await this.mandateUsed(m, id, "hold");
+    await this.mandateUsed(m, id, "hold", cost);
     return r;
   }
 
