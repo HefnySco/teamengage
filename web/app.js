@@ -26,7 +26,7 @@ import {
   ItemKindIcon, KIND_MARK_SVG, BulbIcon, isProblemMeta,
   StarBtn, StarIcon, STAR_TEXT, nextStarColor,
   TrashIcon, DomainTags, SORTS, SortSeg,
-  Badge, ProblemRow, PlanProblems,
+  Badge, ProblemRow, ItemPlanProblems,
   SmartSearch, matchItem, loadSearch, saveSearch, countPanel,
   parseDurMs, STALE_MS,
 } from "./kit/index.js";
@@ -337,7 +337,7 @@ const ideaStateOf = (status, statuses) => {
 };
 // ---- found problems — ProblemChip/ProblemRow/PlanProblems moved to the
 // screen kit (web/kit/problems.js, TE-0618 / PG1) so pack screens mount
-// the same control; app.js imports ProblemRow/PlanProblems above
+// the same control; app.js imports ProblemRow/ItemPlanProblems above
 const hasFound = (i) => (i.found_by ?? []).length > 0 || (i.found_here ?? []).length > 0;
 
 const PlanBadge = ({ i }) => {
@@ -5904,7 +5904,7 @@ ${b.deps.length > 0 && html`
       ${pack.typeFlag(it.meta.type, "container")
         ? html`<span class="plan-chip ${PLAN_CHIP[it.plan_state] ?? "ps-draft"}" title=${`plan ${it.plan_state} — derived from its parts`}>${(it.plan_state ?? "").replace("_", " ")}</span>`
         : html`<${Badge} s=${st} />`}
-      ${pack.typeFlag(it.meta.type, "container") && html`<${PlanBadge} i=${it} /><${PlanProblems} id=${it.meta.id} p=${it.plan_problems} onOpen=${(pid) => nav(`item/${pid}`)} />`}
+      ${pack.typeFlag(it.meta.type, "container") && html`<${PlanBadge} i=${it} /><${ItemPlanProblems} it=${it} onOpen=${(pid) => nav(`item/${pid}`)} />`}
       <a class="small text-nowrap" onClick=${toggleWhy} title="who set this value, when, and on what basis">why</a>
       ${pack.kindIs(it.meta.type, T.idea) && html`<span class="badge badge-idea" title=${pack.typeOf(T.idea)?.note}>${pack.typeLabel(it.meta.type)}</span>`}
       ${it.meta.archived && html`<span class="badge text-bg-secondary">archived</span>`}

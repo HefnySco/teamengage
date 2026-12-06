@@ -191,4 +191,34 @@ describe("problems controls on the screen kit (TE-0618 / PG1)", () => {
     render(h(kit.PlanProblems as never, { id: "TE-1", p: { open: 0, done: 0 }, onOpen: () => {} }) as never, host as never);
     expect(all(host)).toHaveLength(0);
   });
+
+  it("the item page header mounts ItemPlanProblems only on container items", async () => {
+    // app.js cannot be imported in vitest — it renders at module load. The
+    // header's container branch mounts the kit component, so the source
+    // check pins the wiring and the mount below proves the behaviour:
+    // a container item gets the chip + lazy list, any other type gets none
+    const here = dirname(fileURLToPath(import.meta.url));
+    const app = readFileSync(join(here, "..", "web", "app.js"), "utf8");
+    expect(app).toContain("<${ItemPlanProblems}");
+
+    const opened: string[] = [];
+    const plan = { meta: { id: "TE-1", type: "epic" }, plan_problems: { open: 2, done: 0 } };
+    render(h(kit.ItemPlanProblems as never, { it: plan, onOpen: (id: string) => opened.push(id) }) as never, host as never);
+    const chip = must(all(host).find(byClass("plan-chip")));
+    expect(chip.textContent).toBe("problems 2 open / 0 done");
+
+    chip.fire("click"); // first open fetches the problem rows once
+    await tick();
+    expect(fetches.filter((u) => u.includes("/api/items/TE-1/problems"))).toHaveLength(1);
+    const rows = all(host).filter(byClass("prob-li"));
+    expect(rows).toHaveLength(2);
+    must(rows[0]).fire("click");
+    expect(opened).toEqual(["TE-9"]);
+
+    host = new FakeElement("div", doc);
+    const task = { meta: { id: "TE-2", type: "task" }, plan_problems: { open: 3, done: 0 } };
+    render(h(kit.ItemPlanProblems as never, { it: task, onOpen: () => {} }) as never, host as never);
+    expect(all(host)).toHaveLength(0); // not a container — no problems control
+    expect(fetches.filter((u) => u.includes("/problems"))).toHaveLength(1); // and no fetch
+  });
 });

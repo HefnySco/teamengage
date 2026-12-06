@@ -7,6 +7,7 @@
 import { useState } from "preact/hooks";
 import { html } from "./html.js";
 import { api } from "./net.js";
+import * as pack from "../pack.js";
 import { toast } from "../dialogs.js";
 import { tt } from "../i18n.js";
 import { Badge } from "./badges.js";
@@ -58,4 +59,13 @@ export const PlanProblems = ({ id, p, onOpen }) => {
           ? html`<div class="prob-li text-secondary">none left</div>`
           : rows.map((r) => html`<${ProblemRow} key=${r.id} i=${r} onOpen=${onOpen} />`)}
     </div>`}`;
+};
+// the item page header's problems control: PlanProblems for a container
+// item only — the same gate the header's container branch makes, so a pack
+// screen (and the mount test) exercises the identical check. `it` is the
+// item detail ({ meta: { id, type }, plan_problems }); flat list rows work
+// too (id/type at the top level, like PlanBadge reads them)
+export const ItemPlanProblems = ({ it, onOpen }) => {
+  if (!pack.typeFlag(it.meta?.type ?? it.type, "container")) return null;
+  return html`<${PlanProblems} id=${it.id ?? it.meta?.id} p=${it.plan_problems} onOpen=${onOpen} />`;
 };
