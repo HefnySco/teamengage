@@ -3049,6 +3049,8 @@ const Inbox = ({ onOpen }) => {
     drop_flags: (x) => byId[x.id] ?? { id: x.id },
     promotions: (x) => byId[x.id] ?? { id: x.id },
     mandates: (x) => ({ id: x.id, title: x.request }),
+    steward_decisions: (x) =>
+      x.item ? (byId[x.item] ?? { id: x.item }) : { id: `steward-${x.at}`, title: x.title ?? "" },
     pending_lessons: (x) => ({ id: `#${x.domain}`, title: x.text }),
     lesson_promotions: (x) => ({ id: x.ref, title: x.text }),
     decisions: (x) => byId[x.item] ?? { id: x.item },
@@ -3066,6 +3068,7 @@ const Inbox = ({ onOpen }) => {
   const digestStuck = digest?.stuck ?? [];
   const digestWaits = digest?.waits ?? [];
   const digestTotal = digestFinished.length + digestStuck.length + digestWaits.length;
+  const stewardTotal = data.steward_decisions?.length ?? 0;
   const view = {
     questions: sortRows("questions", data.questions.filter((x) => hit(x.id, x.question?.text))),
     peer_questions: sortRows("peer_questions", (data.peer_questions ?? []).filter((x) => hit(x.id, x.question?.text, x.question?.asked_by))),
@@ -3076,6 +3079,11 @@ const Inbox = ({ onOpen }) => {
     promotions: sortRows("promotions", (data.promotions ?? []).filter((x) => hit(x.id, x.line, x.to, x.domain))),
     // TE-0593: proposed mandates wait on confirm; a budget stop's notice waits on ack
     mandates: sortRows("mandates", (data.mandates ?? []).filter((x) => hit(x.id, x.request, x.scope, x.notice, x.ended_reason))),
+    // TE-0594: the steward's recorded decisions — a log, not a to-do list
+    steward_decisions: sortRows(
+      "steward_decisions",
+      (data.steward_decisions ?? []).filter((x) => hit(x.item, x.title, x.mandate, x.decision, x.event, x.recommendation, x.model)),
+    ),
     decisions: sortRows("decisions", (data.decisions ?? []).filter((x) => hit(x.item, x.id, x.title))),
     claims: sortRows("claims", data.claims.filter((c) => hit(c.item, c.holder, c.machine))),
     digest_finished: sortRows("digest_finished", digestFinished.filter((x) => hit(x.id, x.title, x.what, x.why))),
@@ -3465,6 +3473,25 @@ const Inbox = ({ onOpen }) => {
           </div>`;
       }),
     },
+    // TE-0594 / DC5 — steward decisions: the record of what the steward
+    // did under each mandate. Read-only — the act already happened; the
+    // row names the item, the decision, the mandate and the recommendation.
+    {
+      key: "steward_decisions",
+      label: t("Steward decisions"),
+      rows: view.steward_decisions.map((x) =>
+        html`
+          <div class="triage-li" key=${"steward-" + x.at + "-" + (x.item ?? "")}>
+            <span class="id-cell d-flex align-items-center gap-1">${x.item ? html`<a class="item id" onClick=${() => onOpen(x.item)}>${x.item}</a>` : html`<span class="item id">—</span>`}</span>
+            <${InboxStatus} c="var(--bs-info)" label=${x.decision ?? "decision"} />
+            <span class="t" title=${x.recommendation ?? x.title ?? ""}>${x.title ?? x.item ?? "—"}
+              <span class="text-secondary"> · ${x.decision ?? "?"}${x.mandate ? ` under ${x.mandate}` : ""}${x.event ? ` · ${x.event}` : ""}${x.recommendation ? ` — ${x.recommendation}` : ""}${x.model ? ` · ${x.model}` : ""}${x.at ? ` · ${ago(x.at)} ago` : ""}</span></span>
+            <span></span>
+            <span class="ages"></span>
+            <span class="acts"></span>
+          </div>`,
+      ),
+    },
     // TE-0164 — orphan decisions: a pick like "create follow-up task" only
     // writes the D-record; the row stays until follow-through is recorded or
     // the human marks it processed
@@ -3561,9 +3588,9 @@ const Inbox = ({ onOpen }) => {
         }}
       >
         ${acceptables.length > 0 && html`<button class="btn btn-sm btn-success" title="accept every ok-reviewed submission in view — issues, needs_human and unreviewed stay" onClick=${acceptAll}>accept all ${acceptables.length}</button>`}
-        ${words.length > 0 && html`<span class="text-secondary small">${shown} of ${total + digestTotal}${updatedItems.length === 1 ? " — Enter opens it" : ""}</span>`}
+        ${words.length > 0 && html`<span class="text-secondary small">${shown} of ${total + digestTotal + stewardTotal}${updatedItems.length === 1 ? " — Enter opens it" : ""}</span>`}
         <${SortSeg} eff=${effSort} onSort=${setSort} title="order rows inside each group" />
-        ${(!empty || digestTotal > 0) && html`
+        ${(!empty || digestTotal > 0 || stewardTotal > 0) && html`
         <span class="btn-group btn-group-sm ms-auto" role="group">
           <button class="btn btn-outline-secondary${effKind === "all" ? " active" : ""}" onClick=${() => setKind("all")}>All ${shown}</button>
           ${groups.map(

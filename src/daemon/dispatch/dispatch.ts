@@ -53,6 +53,7 @@ import {
   type RunState,
 } from "../../core/dispatch/selector.js";
 import type { Actor } from "../../core/model/actor.js";
+import type { Mandate } from "../../core/mandate/mandate.js";
 import { EventLog } from "../../core/events/log.js";
 import {
   AWAIT_STATUS,
@@ -163,6 +164,34 @@ export interface DispatchReport {
 /** TE-0590: no activity past this marks a running agent stuck (report default). */
 const REPORT_STUCK_AFTER_MS = 20 * 60_000;
 
+/**
+ * TE-0594: one steward run per item per event kind per this window — the
+ * debounce that keeps a persisting condition (an open question, a stuck
+ * run) from waking the steward every tick.
+ */
+export const STEWARD_DEBOUNCE_MS = 15 * 60_000;
+
+/** TE-0594: the event kinds a steward run answers. */
+export type StewardEventKind = "question" | "review" | "draft" | "failed" | "stuck";
+
+/** TE-0594: a live steward run — what /api/steward/decision validates against. */
+export interface StewardRun {
+  id: string;
+  mandate: string;
+  item: string;
+  kind: StewardEventKind;
+  agent?: string;
+  model?: string;
+  pid: number;
+  started_at: string;
+}
+
+interface StewardChild extends StewardRun {
+  child?: ChildProcess;
+  command?: string;
+  log?: string;
+}
+
 export interface DispatchUpdate {
   enabled?: boolean;
   max_issues?: number;
@@ -186,6 +215,8 @@ interface DispatchPersistedState {
   push_now?: string[];
   /** TE-0484: item ids whose live child is a --now run — the claim cap guard reads this */
   now_runs?: string[];
+  /** TE-0594: "<item>:<kind>" → clock ms of the last steward run it woke */
+  steward_seen?: Record<string, number>;
 }
 
 interface ActiveChild extends RunningDispatch {
@@ -240,6 +271,8 @@ interface ResolvedCommands {
   /** machine.yaml run.coder_resume_command / reviewer_resume_command (TE-0289) */
   coderResume?: string;
   reviewerResume?: string;
+  /** machine.yaml run.steward — the decision-point agent (TE-0594) */
+  steward?: string;
 }
 
 const LEGACY_TE_RUN_RE = /(?:^|\s|\/)(?:te|teamengage)\s+run(?:\s|$)/;
@@ -569,6 +602,11 @@ export class Dispatcher {
   /** set by the pause lever (TE-0209) — reported through status().why_idle */
   pausedReason?: string;
   private eventLog: Array<{ kind: string; at: string; data: Record<string, unknown> }> = [];
+  /** TE-0594: "<item>:<kind>" → clock ms of the last steward run it woke */
+  private stewardSeen = new Map<string, number>();
+  /** TE-0594: live steward runs by run id — one per mandate at a time */
+  private stewardRuns = new Map<string, StewardChild>();
+  private stewardSeq = 0;
   /** TE-0289: items whose conversation probe is running */
   private conversationProbing = new Set<string>();
   /** TE-0289: items mid stop+resume — the next sweep skips them */
@@ -629,6 +667,7 @@ export class Dispatcher {
         [this.triedVersions, saved.tried_versions],
         [this.itemFailures, saved.item_failures],
         [this.retryUntil, saved.retry_until],
+        [this.stewardSeen, saved.steward_seen],
       ] as const) {
         for (const [id, count] of Object.entries(savedCounts ?? {})) {
           if (typeof count === "number" && Number.isFinite(count)) map.set(id, count);
@@ -688,6 +727,7 @@ export class Dispatcher {
       minted_ids: [...this.mintedIds],
       retry_until: Object.fromEntries(this.retryUntil),
       push_now: [...this.pushNow],
+      steward_seen: Object.fromEntries(this.stewardSeen),
       // the claim cap guard reads this — a --now run's own claim is the one
       // deliberate overrun; every other dispatch claim still stops at the cap
       now_runs: [...this.children.values()].filter((e) => e.now).map((e) => e.id),
@@ -752,6 +792,9 @@ export class Dispatcher {
       }
     }
     this.children.clear();
+    // TE-0594: steward runs are short decision calls — they stop with the team
+    for (const run of this.stewardRuns.values()) run.child?.kill();
+    this.stewardRuns.clear();
     this.pendingClaim = undefined;
     // TE-0484: drop the now_runs claim exemptions with the children they name
     this.persist();
@@ -1073,6 +1116,7 @@ export class Dispatcher {
       defaultConcurrency: defaultDispatchConcurrency(this.home),
       ...(runCfg.coder_resume_command ? { coderResume: runCfg.coder_resume_command } : {}),
       ...(runCfg.reviewer_resume_command ? { reviewerResume: runCfg.reviewer_resume_command } : {}),
+      ...(runCfg.steward ? { steward: runCfg.steward } : {}),
     };
   }
 
@@ -1949,7 +1993,9 @@ export class Dispatcher {
     void this.mailSweep();
     if (!this.enabled || this.pausedReason !== undefined) return;
     const resolved = this.resolveCommands();
-    if (!resolved.coders.length && !resolved.reviewers.length) return;
+    // TE-0594: a steward-only machine still sweeps decision points — the
+    // pick loop below breaks on the first empty command pool
+    if (!resolved.coders.length && !resolved.reviewers.length && !resolved.steward) return;
 
     const ops = new WorkspaceOps(this.wsr, this.sessions, this.wsr.links, this.home);
     if (this.pendingClaim) {
@@ -2023,6 +2069,9 @@ export class Dispatcher {
     // TE-0484: --now pushes start past the cap — each was a deliberate human
     // act; every non-cap admission refusal still applies to them
     this.startNowPushes(runCfg, state, items, ready, admission, resolved, ops, onlineIds);
+    // TE-0594: decision points inside an active mandate's scope wake the
+    // steward — debounced, one run at a time per mandate
+    this.stewardSweep(resolved, ops, items);
   }
 
   /**
@@ -2944,6 +2993,290 @@ export class Dispatcher {
    * block write: a stale version just leaves the flag, which only admits
    * the same review pick again anyway.
    */
+  // ---- steward (TE-0594 / DC5) --------------------------------------------
+
+  /**
+   * TE-0594: the live steward run /api/steward/decision validates against.
+   * Undefined once the child exited — the exit handler drops the entry, and
+   * a dead pid answers undefined even before the next tick reaps it.
+   */
+  stewardRun(runId: string): StewardRun | undefined {
+    const run = this.stewardRuns.get(runId.trim());
+    if (!run) return undefined;
+    if (run.pid > 0 && !pidAlive(run.pid)) return undefined;
+    return run;
+  }
+
+  /** TE-0594: a steward already running for this mandate — one at a time. */
+  private stewardBusy(mandateId: string): boolean {
+    for (const run of this.stewardRuns.values()) {
+      if (run.mandate !== mandateId) continue;
+      if (run.pid <= 0 || pidAlive(run.pid)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * TE-0594: the decision-point sweep. Dispatch stays deterministic — it
+   * only notices events; the steward LLM makes the call. An event wakes a
+   * run only inside an active mandate's scope, at most once per item per
+   * kind per STEWARD_DEBOUNCE_MS, and at most one run per mandate at a
+   * time. A draft counts only for a mandate that grants approve; a
+   * question only when it is not a peer question.
+   */
+  private stewardSweep(resolved: ResolvedCommands, ops: WorkspaceOps, items: RunItem[]): void {
+    const command = resolved.steward;
+    if (!command) return;
+    const mandates = ops.mandates.list().filter((m) => m.state === "active");
+    if (!mandates.length) return;
+    const now = this.clock.now();
+    // the scope match sees the same stripped RunItem mandateCheck builds —
+    // no type, no dispatch_push — prefilled so plan: clauses resolve
+    const scopeItems = new Map<string, RunItem>();
+    for (const x of ops.index.items.values()) {
+      const meta = x.meta;
+      scopeItems.set(meta.id.toUpperCase(), {
+        id: meta.id,
+        status: meta.status,
+        title: meta.title,
+        parent: meta.parent,
+        domains: meta.domains,
+      });
+    }
+    const scoped = mandates.map((m) => {
+      try {
+        return { mandate: m, filter: parseDispatchFilter(m.scope) };
+      } catch {
+        return { mandate: m, filter: undefined };
+      }
+    });
+    const covers = (filter: DispatchFilter | undefined, itemId: string): boolean => {
+      const item = scopeItems.get(itemId.toUpperCase());
+      if (!item) return false;
+      try {
+        return matchesDispatchFilter(filter, item, "work", scopeItems);
+      } catch {
+        return false;
+      }
+    };
+
+    const itemById = new Map(items.map((i) => [i.id, i]));
+    const candidates: Array<{ itemId: string; kind: StewardEventKind; detail: string }> = [];
+    for (const item of items) {
+      const meta = ops.index.get(item.id)?.meta;
+      if (!meta || meta.archived || isTerminal(item.status)) continue;
+      const question = meta.question;
+      if (question && question.to !== "peer") {
+        candidates.push({ itemId: item.id, kind: "question", detail: question.text });
+      }
+      if (item.status === REVIEW_STATUS && item.ai_review) {
+        const rv = item.ai_review;
+        candidates.push({
+          itemId: item.id,
+          kind: "review",
+          detail: `${rv.verdict}${rv.summary ? ` — ${rv.summary}` : ""}`,
+        });
+      }
+      if (item.status === DRAFT_STATUS) {
+        candidates.push({ itemId: item.id, kind: "draft", detail: "draft waits for the human's approve" });
+      }
+      if (item.dispatch_blocked) {
+        candidates.push({ itemId: item.id, kind: "failed", detail: item.dispatch_blocked.reason });
+      }
+    }
+    // "marked stuck by the report" — the same no-activity threshold report() uses
+    for (const entry of this.children.values()) {
+      if (!itemById.has(entry.id)) continue;
+      const age = now - this.lifeActivityAt(entry, now);
+      if (age > REPORT_STUCK_AFTER_MS) {
+        candidates.push({
+          itemId: entry.id,
+          kind: "stuck",
+          detail: `no activity for ${lifeAgeText(age)}`,
+        });
+      }
+    }
+
+    for (const c of candidates) {
+      const seenKey = `${c.itemId}:${c.kind}`;
+      const last = this.stewardSeen.get(seenKey);
+      if (last !== undefined && now - last < STEWARD_DEBOUNCE_MS) continue;
+      const covering = scoped.filter(
+        ({ mandate, filter }) =>
+          (c.kind !== "draft" || mandate.powers.includes("approve")) &&
+          covers(filter, c.itemId),
+      );
+      if (!covering.length) continue;
+      const pick = covering.find(({ mandate }) => !this.stewardBusy(mandate.id));
+      if (!pick) continue;
+      this.startSteward(pick.mandate, c, command);
+      this.stewardSeen.set(seenKey, now);
+      this.persist();
+    }
+  }
+
+  /**
+   * TE-0594: spawn the steward for one event. It is not a work child — no
+   * TE_ITEM/TE_MODE/TE_ROLE/TE_SESSION, so the orphan scan and the claim
+   * machinery never see it; its only channel back is /api/steward/decision
+   * under its run id.
+   */
+  private startSteward(
+    mandate: Mandate,
+    event: { itemId: string; kind: StewardEventKind; detail: string },
+    command: string,
+  ): void {
+    const runId = `steward-${mandate.id}-${event.itemId}-${event.kind}-${++this.stewardSeq}`;
+    // baseUrl is the bound port set right after listen; before that use the
+    // port this daemon means to bind (or its last recorded one), never a guess
+    const port = this.preferredPort ?? readDaemonInfo(this.home)?.port ?? (Number(process.env.TE_PORT) || 0);
+    const base = this.baseUrl ?? `http://127.0.0.1:${port}`;
+    const prompt = this.stewardPrompt(runId, mandate, event, base);
+    const logDir = join(this.home, "runs", this.wsr.ws.name);
+    mkdirSync(logDir, { recursive: true });
+    const log = join(logDir, `steward-${runId}-${this.clock.now()}.log`);
+    const out = createWriteStream(log);
+    out.on("error", () => {});
+    const protectionWarning = daemonChildrenProtectionWarning(this.home);
+    if (protectionWarning) out.write(`[teamengage] WARNING: ${protectionWarning}\n`);
+    const nice = this.spawnNice();
+    if (nice.unavailable && !this.niceUnavailableNoted) {
+      this.niceUnavailableNoted = true;
+      out.write(
+        "[teamengage] note: run.nice is set but 'nice' is not available on this platform — agents start at normal priority\n",
+      );
+    }
+    const script = buildSpawnScript(command, "run", nice.value);
+    const { ACP_BACKEND: _acp, AI_AGENT: _ai, ...cleanEnv } = stripIdeEnv(process.env);
+    let child: ChildProcess;
+    try {
+      child = spawn("bash", ["-c", script], {
+        cwd: this.wsr.ws.root,
+        env: {
+          ...cleanEnv,
+          TE_PROMPT: prompt,
+          TE_URL: base,
+          TE_WS: this.wsr.ws.name,
+          TE_MANDATE: mandate.id,
+          TE_EVENT: event.kind,
+          TE_STEWARD_RUN: runId,
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+      });
+    } catch (e) {
+      out.close();
+      this.emit("steward_fail", { run: runId, mandate: mandate.id, item: event.itemId, error: (e as Error).message });
+      return;
+    }
+    const model = commandModel(command);
+    const entry: StewardChild = {
+      id: runId,
+      mandate: mandate.id,
+      item: event.itemId,
+      kind: event.kind,
+      agent: agentName(command),
+      ...(model ? { model } : {}),
+      pid: child.pid ?? 0,
+      started_at: this.clock.iso(),
+      child,
+      command,
+      log,
+    };
+    this.stewardRuns.set(runId, entry);
+    child.stdout?.pipe(out);
+    child.stderr?.pipe(out);
+    this.emit("steward_start", {
+      run: runId,
+      mandate: mandate.id,
+      item: event.itemId,
+      kind: event.kind,
+      command,
+      agent: entry.agent,
+      ...(entry.model ? { model: entry.model } : {}),
+      pid: child.pid ?? 0,
+      log,
+    });
+    child.on("error", (err) => {
+      this.stewardRuns.delete(runId);
+      this.emit("steward_fail", { run: runId, mandate: mandate.id, item: event.itemId, error: err.message });
+    });
+    child.on("exit", (code) => {
+      this.stewardRuns.delete(runId);
+      this.emit("steward_exit", { run: runId, mandate: mandate.id, item: event.itemId, kind: event.kind, code });
+    });
+  }
+
+  /**
+   * TE-0594: the steward's prompt — the event, the mandate, the item facts,
+   * the dispatch report slice and the te-as-human rules, scoped to one
+   * decision through /api/steward/decision.
+   */
+  private stewardPrompt(
+    runId: string,
+    mandate: Mandate,
+    event: { itemId: string; kind: StewardEventKind; detail: string },
+    base: string,
+  ): string {
+    const ops = new WorkspaceOps(this.wsr, this.sessions, this.wsr.links, this.home);
+    const meta = ops.index.get(event.itemId)?.meta;
+    const facts: string[] = [];
+    if (meta) {
+      facts.push(`status ${meta.status}${meta.type ? ` · type ${meta.type}` : ""}`);
+      if (meta.question) {
+        facts.push(
+          `question: ${meta.question.text}${meta.question.context ? ` — ${meta.question.context}` : ""}`,
+        );
+      }
+      if (meta.ai_review) {
+        const rv = meta.ai_review;
+        facts.push(
+          `review ${rv.verdict}${rv.summary ? `: ${rv.summary}` : ""}${rv.note ? ` (note: ${rv.note})` : ""}`,
+        );
+      }
+      if (meta.dispatch_blocked) facts.push(`dispatch_blocked: ${meta.dispatch_blocked.reason}`);
+      if (meta.submitted_model) facts.push(`submitted_model ${meta.submitted_model}`);
+      if (meta.ai_review?.reviewer_model) facts.push(`reviewer_model ${meta.ai_review.reviewer_model}`);
+    }
+    // the report slice — this item's rows plus the board's idle answer
+    const rep = this.report();
+    const reportSlice = {
+      why_idle: rep.why_idle,
+      paused: rep.paused,
+      running: rep.running.filter((r) => r.id === event.itemId),
+      waiting_human: rep.waiting_human.filter((w) => w.id === event.itemId),
+      item_failures: rep.item_failures.filter((f) => f.id === event.itemId),
+      blocks: rep.blocks.filter((b) => b.id === event.itemId),
+    };
+    const wsQ = `ws=${encodeURIComponent(this.wsr.ws.name)}`;
+    return [
+      `You are the steward for TeamEngage workspace '${this.wsr.ws.name}' — you make ONE decision under mandate ${mandate.id} and then exit. Follow the te-as-human skill's human-seat rules, scoped to this mandate only.`,
+      ``,
+      `TE_URL=${base} · TE_WS=${this.wsr.ws.name} · TE_MANDATE=${mandate.id} · TE_ITEM=${event.itemId} · TE_EVENT=${event.kind} · TE_STEWARD_RUN=${runId}`,
+      ``,
+      `MANDATE ${mandate.id}: "${mandate.request}"`,
+      `  scope '${mandate.scope}' · powers: ${mandate.powers.join(", ")} · escalate: ${mandate.escalate.length ? mandate.escalate.join(", ") : "—"}`,
+      `  budget: runs ${mandate.runs}${mandate.budget.max_runs !== undefined ? `/${mandate.budget.max_runs}` : ""} · cost ${mandate.cost}${mandate.budget.max_cost !== undefined ? `/${mandate.budget.max_cost}` : ""}`,
+      ``,
+      `EVENT ${event.kind}: ${event.detail}`,
+      `ITEM ${event.itemId}${meta?.title ? ` "${meta.title}"` : ""}${facts.length ? ` — ${facts.join(" · ")}` : ""}`,
+      ``,
+      `DISPATCH REPORT (this item and the board's idle answer):`,
+      "```json",
+      JSON.stringify(reportSlice, null, 2),
+      "```",
+      ``,
+      `HOW TO DECIDE:`,
+      `1. Read the full brief first: curl -s -H "authorization: Bearer $(cat ~/.teamengage/token)" "${base}/api/items/${event.itemId}?${wsQ}"`,
+      `2. Make at most ONE decision — POST ${base}/api/steward/decision?${wsQ} with {"run":"${runId}","mandate":"${mandate.id}","item":"${event.itemId}","event":"${event.kind}","action":"<action>","text":"…","recommendation":"…","cost":0}`,
+      `   - a powered action: approve, answer, accept, reject or hold. The daemon checks the mandate (state, scope, powers, escalate, budget) and the steward rules — strict autonomy never accepts, and a steward whose model matches the item's coder or reviewer gets advice only. "text" carries the answer text, the reject reason or the hold reason.`,
+      `   - "advice" or "escalate" records a recommendation for the human's inbox steward list — use it for taste decisions, escalate-listed powers, refusals you cannot fix, or when you are unsure. "recommendation" is required there.`,
+      `3. Then exit. Never git push, never edit .teamengage/ or te: lines, never decide anything outside this mandate's scope.`,
+      ``,
+      `Final reply: exactly one line — "${event.itemId} steward: <what you decided>".`,
+    ].join("\n");
+  }
+
   private clearReviewPush(itemId: string): void {
     const ops = new WorkspaceOps(this.wsr, this.sessions, this.wsr.links, this.home);
     const it = ops.index.get(itemId);

@@ -70,6 +70,12 @@ const ALLOW: Record<string, Set<string>> = {
   "src/core/mandate/mandate.ts": new Set(["proposed", "active", "hold"]),
   "src/daemon/mandate/mandates.ts": new Set(["proposed", "active"]),
   "src/daemon/api/ops.ts": new Set(["active", "hold"]),
+  // TE-0594 / DC5: the steward's powered-action set names the mandate
+  // 'hold' power; the sweep reads the mandate's 'active' state and its
+  // event kinds spell the decision points they watch — steward
+  // vocabulary, kernel-owned like the mandate record's own
+  "src/daemon/api/api.ts": new Set(["hold"]),
+  "src/daemon/dispatch/dispatch.ts": new Set(["active", "draft", "failed", "review"]),
 
   // pre-existing pack-coupled CLI nouns outside this daemon-scoped change — documented debt, not new hidden forms
   "src/cli/commands/prune.ts": new Set(["task", "bug", "spike"]), // legacy fixed prune set outside this daemon-scoped change

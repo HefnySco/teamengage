@@ -17,11 +17,22 @@ interface DigestLine {
   title: string;
   why?: string;
 }
+interface StewardDecision {
+  at: string;
+  item?: string;
+  title?: string;
+  mandate?: string;
+  event?: string;
+  decision?: string;
+  recommendation?: string;
+  model?: string;
+}
 interface Digest {
   since: string;
   finished: { plan?: string; items: DigestLine[] }[];
   stuck: DigestLine[];
   waits: DigestLine[];
+  steward?: StewardDecision[];
 }
 
 const printLines = (label: string, rows: DigestLine[]) => {
@@ -58,5 +69,25 @@ export async function digestCmd(args: string[], home?: string): Promise<number> 
   printLines("stuck", d.stuck);
   process.stdout.write("\n");
   printLines("waits for you", d.waits);
+  // TE-0594: the steward's decisions in the window
+  const steward = d.steward ?? [];
+  process.stdout.write("\nsteward decisions\n");
+  if (!steward.length) {
+    process.stdout.write("  nothing there\n");
+  } else {
+    for (const s of steward) {
+      const what = [
+        s.decision,
+        s.mandate ? `under ${s.mandate}` : undefined,
+        s.event ? `(${s.event})` : undefined,
+        s.recommendation ? `— ${s.recommendation}` : undefined,
+      ]
+        .filter(Boolean)
+        .join(" ");
+      process.stdout.write(
+        `  ${s.at.slice(0, 16).replace("T", " ")}  ${s.item ?? "?"}${s.title ? ` ${s.title}` : ""}  ${what}\n`,
+      );
+    }
+  }
   return 0;
 }

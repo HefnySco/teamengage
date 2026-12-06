@@ -31,7 +31,21 @@ export interface Digest {
   finished: { plan?: string; items: DigestLine[] }[];
   stuck: DigestLine[];
   waits: DigestLine[];
+  /** TE-0594: the steward's decisions inside the window, oldest first */
+  steward: StewardDecision[];
   warnings: string[];
+}
+
+/** TE-0594: one steward_decision event, flattened for the digest and CLI. */
+export interface StewardDecision {
+  at: string;
+  item?: string;
+  title?: string;
+  mandate?: string;
+  event?: string;
+  decision?: string;
+  recommendation?: string;
+  model?: string;
 }
 
 /** Live statuses — everything the pack does not mark terminal. */
@@ -123,5 +137,27 @@ export function buildDigest(
   }
   stuck.sort((a, b) => a.id.localeCompare(b.id));
   waits.sort((a, b) => a.id.localeCompare(b.id));
-  return { since, finished, stuck, waits, warnings: [] };
+
+  // TE-0594: every steward decision in the window — the mandate id rides
+  // along so the human can audit which mandate authorized the act
+  const str = (v: unknown): string | undefined =>
+    typeof v === "string" && v ? v : undefined;
+  const steward: StewardDecision[] = [];
+  for (const e of events) {
+    if (e.action !== "steward_decision" || e.ts < since) continue;
+    const d = (e.data ?? {}) as Record<string, unknown>;
+    const item = e.item ?? str(d.item);
+    steward.push({
+      at: e.ts,
+      ...(item ? { item } : {}),
+      ...(item && items.get(item) ? { title: items.get(item)!.meta.title } : {}),
+      ...(str(d.mandate) ? { mandate: str(d.mandate) } : {}),
+      ...(str(d.event) ? { event: str(d.event) } : {}),
+      ...(str(d.decision) ? { decision: str(d.decision) } : {}),
+      ...(str(d.recommendation) ? { recommendation: str(d.recommendation) } : {}),
+      ...(str(d.model) ? { model: str(d.model) } : {}),
+    });
+  }
+  steward.sort((a, b) => a.at.localeCompare(b.at));
+  return { since, finished, stuck, waits, steward, warnings: [] };
 }

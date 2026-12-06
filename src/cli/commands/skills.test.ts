@@ -197,8 +197,15 @@ function readFileSyncSafe(p: string): string {
 describe("repo skills size budget", () => {
   const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
   const realSkills = join(repoRoot, "skills");
+  // TE-0594: te-as-human gained the steward-seat pointer — a middle size
   const budget = (name: string) =>
-    name === "te-work" || name === "te-review" ? 8_000 : name === "te-plan" ? 7_000 : 5_000;
+    name === "te-work" || name === "te-review"
+      ? 8_000
+      : name === "te-plan"
+        ? 7_000
+        : name === "te-as-human"
+          ? 5_500
+          : 5_000;
 
   for (const skill of repoSkills(realSkills)) {
     it(`${skill}/SKILL.md fits its budget`, () => {

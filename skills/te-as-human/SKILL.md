@@ -7,7 +7,8 @@ description: Sit in the human seat for a named scope — drive a task (and its b
 
 **Shared rules — read on demand:** `rules writing` (human text is
 ASD-STE100), `rules layers`, `rules autonomy`. Worker flow: `te-work` /
-`te-review` — read if this session also works, not only steers.
+`te-review` — read if this session also works, not only steers. Woken as
+the steward (one decision under a mandate): `MORE.md`.
 
 You run the `te` CLI — the human seat, no session token — and own each
 call. `te advise` stores a recommendation per waiting item.

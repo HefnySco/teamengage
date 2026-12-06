@@ -2441,6 +2441,45 @@ export class WorkspaceOps {
   }
 
   /**
+   * TE-0594: the inbox's steward decisions — the newest `steward_decision`
+   * events, newest first. The event log is the record: a decision is a
+   * fact that happened, not state to keep elsewhere.
+   */
+  async stewardDecisions(limit = 20): Promise<
+    Array<{
+      at: string;
+      item?: string;
+      mandate?: string;
+      event?: string;
+      decision?: string;
+      recommendation?: string;
+      model?: string;
+      run?: string;
+    }>
+  > {
+    const { readAllEventsCached } = await import("../../core/events/log.js");
+    const { events } = await readAllEventsCached(join(this.wsr.ws.plansDir, "events"));
+    return events
+      .filter((e) => e.action === "steward_decision")
+      .sort((a, b) => (a.ts < b.ts ? 1 : -1))
+      .slice(0, limit)
+      .map((e) => {
+        const d = (e.data ?? {}) as Record<string, unknown>;
+        const str = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+        return {
+          at: e.ts,
+          ...(e.item ? { item: e.item } : {}),
+          ...(str(d.mandate) ? { mandate: str(d.mandate) } : {}),
+          ...(str(d.event) ? { event: str(d.event) } : {}),
+          ...(str(d.decision) ? { decision: str(d.decision) } : {}),
+          ...(str(d.recommendation) ? { recommendation: str(d.recommendation) } : {}),
+          ...(str(d.model) ? { model: str(d.model) } : {}),
+          ...(e.session ? { run: e.session } : {}),
+        };
+      });
+  }
+
+  /**
    * The pack a node's record streams resolve on (TE-0452): the indexed
    * node's own pack — a node of a second pack carries the streams its
    * pack declares. An id the index does not carry (a #domain, a D-NNNN)

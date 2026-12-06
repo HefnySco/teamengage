@@ -1344,6 +1344,9 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
           : {}),
         // TE-0593: proposed mandates and budget-stop notices
         mandates,
+        // TE-0594: the steward's recorded decisions, newest first —
+        // powered acts and advice/escalate recommendations alike
+        steward_decisions: await ops.stewardDecisions(),
       };
     } catch (e) {
       return sendErr(reply, e);
@@ -1484,6 +1487,132 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
   app.post("/api/mandates/:id/resume", mandateRoute("resume", (ops, id) => ops.mandateResume(id)));
   app.post("/api/mandates/:id/end", mandateRoute("end", (ops, id, reason) => ops.mandateEnd(id, reason)));
   app.post("/api/mandates/:id/ack", mandateRoute("ack", (ops, id) => ops.mandateAck(id)));
+
+  // ---- steward (TE-0594 / DC5): the decision-point agent's one call -----
+  // The run id must name a live steward run the dispatcher spawned for this
+  // mandate and item; powered actions then go through the same human-seat
+  // ops the human's own routes use, so mandateCheck enforces state, scope,
+  // powers, escalate and budget inside each op. The steward-only gates —
+  // strict autonomy never accepts, and a steward whose model matches the
+  // item's coder or reviewer gets advice only — refuse here first.
+  app.post("/api/steward/decision", async (req, reply) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const runId = typeof body.run === "string" ? body.run.trim() : "";
+      const mandateId = typeof body.mandate === "string" ? body.mandate.trim().toUpperCase() : "";
+      const itemId = typeof body.item === "string" ? body.item.trim().toUpperCase() : "";
+      const action = typeof body.action === "string" ? body.action.trim().toLowerCase() : "";
+      if (!runId || !mandateId || !itemId || !action) {
+        throw new ValidationError("steward decision needs {run, mandate, item, action}");
+      }
+      const q = wsOf(req.query);
+      const wsr = wsrFor(ctx, q);
+      const d = ctx.dispatchers?.get(wsr.ws.name);
+      const run = d?.stewardRun(runId);
+      if (!run) throw new ForbiddenError(`no live steward run '${runId}'`);
+      if (run.mandate !== mandateId || run.item !== itemId) {
+        throw new ForbiddenError(
+          `steward run '${runId}' covers ${run.mandate}/${run.item}, not ${mandateId}/${itemId}`,
+        );
+      }
+      const ops = opsFor(ctx, q);
+      const it = ops.item(itemId);
+      if (!ops.mandates.get(mandateId)) throw new NotFoundError(`no mandate '${mandateId}'`);
+      const event =
+        typeof body.event === "string" && body.event.trim() ? body.event.trim() : run.kind;
+      const text =
+        typeof body.text === "string" && body.text.trim() ? body.text.trim() : undefined;
+      const recommendation =
+        typeof body.recommendation === "string" && body.recommendation.trim()
+          ? body.recommendation.trim()
+          : undefined;
+      const cost = mandateCostOf(body);
+
+      const record = async (decision: string) => {
+        await wsr.store.logEvent({
+          ts: wsr.store.clock.iso(),
+          actor: "steward",
+          session: runId,
+          item: itemId,
+          action: "steward_decision",
+          note: `${mandateId} ${decision} on ${itemId} (event ${event})`,
+          data: {
+            mandate: mandateId,
+            item: itemId,
+            event,
+            decision,
+            model: run.model ?? null,
+            recommendation: recommendation ?? null,
+            run: runId,
+          },
+        });
+      };
+
+      const STEWARD_POWERS = new Set(["approve", "answer", "accept", "reject", "hold"]);
+      if (STEWARD_POWERS.has(action)) {
+        if (action === "answer" && !text) {
+          throw new ValidationError("an answer decision needs {text}");
+        }
+        if (action === "accept") {
+          // TE-0594: strict autonomy never lets the steward accept — it
+          // writes advice for the human instead; and a steward on the same
+          // model as the item's coder or reviewer is advice-only there too
+          if (wsr.ws.config.autonomy === "strict") {
+            throw new ForbiddenError(
+              `steward '${runId}' never accepts under strict autonomy — record advice instead`,
+            );
+          }
+          const coderModel = it.meta.submitted_model;
+          const reviewerModel = it.meta.ai_review?.reviewer_model;
+          if (
+            run.model &&
+            ((coderModel && run.model === coderModel) ||
+              (reviewerModel && run.model === reviewerModel))
+          ) {
+            throw new ForbiddenError(
+              `steward model '${run.model}' matches the item's coder or reviewer — accept is advice-only for it`,
+            );
+          }
+        }
+        const result = await deltaReply(ops, () => {
+          switch (action) {
+            case "approve":
+              return ops.approve(itemId, undefined, mandateId, cost);
+            case "answer":
+              return ops.answer(itemId, text ?? "", mandateId, cost);
+            case "accept":
+              return ops.accept(itemId, "human", body.force === true, mandateId, cost);
+            case "reject":
+              return ops.reject(itemId, text, body.release === true, mandateId, cost);
+            case "hold":
+              return ops.hold(itemId, text, mandateId, cost);
+            default:
+              throw new ValidationError(`unknown steward action '${action}'`);
+          }
+        });
+        await record(action);
+        return { ok: true, decision: { run: runId, mandate: mandateId, item: itemId, event, action }, result };
+      }
+      if (action === "advice" || action === "escalate") {
+        if (!recommendation) {
+          throw new ValidationError(`a ${action} decision needs {recommendation}`);
+        }
+        await ops.store.annotate(itemId, {
+          heading: "Log",
+          lines: [
+            `- ${wsr.store.clock.iso()} steward ${action} under ${mandateId}${recommendation ? `: ${recommendation}` : ""}`,
+          ],
+        });
+        await record(action);
+        return { ok: true, decision: { run: runId, mandate: mandateId, item: itemId, event, action, recommendation } };
+      }
+      throw new ValidationError(
+        `unknown steward action '${action}' — approve, answer, accept, reject, hold, advice or escalate`,
+      );
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
 
   // ---- dispatch (GL-0328): status is open; on/off is the human's ---------
   const dispatcherFor = (ws?: string) => {

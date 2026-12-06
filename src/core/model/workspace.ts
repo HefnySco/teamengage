@@ -483,6 +483,16 @@ export const RunConfig = z.object({
    */
   pruner: z.string().min(1).optional(),
   /**
+   * TE-0594: dispatch wakes this command at decision points inside an
+   * active mandate's scope — a question, a review verdict, an approvable
+   * draft, a twice-failed or report-stuck item. The steward makes one
+   * human-seat decision under the mandate id and exits. Unset: no steward
+   * runs. Its declared model must differ from the coder's and the
+   * reviewer's on an item it accepts — a same-model steward gets advice
+   * rights only, and strict autonomy never lets it accept.
+   */
+  steward: z.string().min(1).optional(),
+  /**
    * TE-0289: restart a running coder with a queued message — the dispatcher
    * stops the child and runs this command with `{conversation}` replaced by
    * the recorded agent conversation id and the message as the prompt, e.g.
