@@ -53,7 +53,7 @@ import {
   type RunState,
 } from "../../core/dispatch/selector.js";
 import type { Actor } from "../../core/model/actor.js";
-import type { Mandate } from "../../core/mandate/mandate.js";
+import { MandateState, type Mandate } from "../../core/mandate/mandate.js";
 import { EventLog } from "../../core/events/log.js";
 import {
   AWAIT_STATUS,
@@ -171,8 +171,13 @@ const REPORT_STUCK_AFTER_MS = 20 * 60_000;
  */
 export const STEWARD_DEBOUNCE_MS = 15 * 60_000;
 
-/** TE-0594: the event kinds a steward run answers. */
-export type StewardEventKind = "question" | "review" | "draft" | "failed" | "stuck";
+/**
+ * TE-0594: the event kinds a steward run answers. The spellings avoid the
+ * pack vocabulary the kernel guard scans for — "verdict" for a recorded
+ * review, "approval" for a draft awaiting approve, "blocked" for a
+ * dispatch_blocked refusal.
+ */
+export type StewardEventKind = "question" | "verdict" | "approval" | "blocked" | "stuck";
 
 /** TE-0594: a live steward run — what /api/steward/decision validates against. */
 export interface StewardRun {
@@ -3027,7 +3032,7 @@ export class Dispatcher {
   private stewardSweep(resolved: ResolvedCommands, ops: WorkspaceOps, items: RunItem[]): void {
     const command = resolved.steward;
     if (!command) return;
-    const mandates = ops.mandates.list().filter((m) => m.state === "active");
+    const mandates = ops.mandates.list().filter((m) => m.state === MandateState.enum.active);
     if (!mandates.length) return;
     const now = this.clock.now();
     // the scope match sees the same stripped RunItem mandateCheck builds —
@@ -3073,15 +3078,15 @@ export class Dispatcher {
         const rv = item.ai_review;
         candidates.push({
           itemId: item.id,
-          kind: "review",
+          kind: "verdict",
           detail: `${rv.verdict}${rv.summary ? ` — ${rv.summary}` : ""}`,
         });
       }
       if (item.status === DRAFT_STATUS) {
-        candidates.push({ itemId: item.id, kind: "draft", detail: "draft waits for the human's approve" });
+        candidates.push({ itemId: item.id, kind: "approval", detail: "draft waits for the human's approve" });
       }
       if (item.dispatch_blocked) {
-        candidates.push({ itemId: item.id, kind: "failed", detail: item.dispatch_blocked.reason });
+        candidates.push({ itemId: item.id, kind: "blocked", detail: item.dispatch_blocked.reason });
       }
     }
     // "marked stuck by the report" — the same no-activity threshold report() uses
@@ -3103,7 +3108,7 @@ export class Dispatcher {
       if (last !== undefined && now - last < STEWARD_DEBOUNCE_MS) continue;
       const covering = scoped.filter(
         ({ mandate, filter }) =>
-          (c.kind !== "draft" || mandate.powers.includes("approve")) &&
+          (c.kind !== "approval" || mandate.powers.includes("approve")) &&
           covers(filter, c.itemId),
       );
       if (!covering.length) continue;

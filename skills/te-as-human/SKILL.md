@@ -7,8 +7,8 @@ description: Sit in the human seat for a named scope — drive a task (and its b
 
 **Shared rules — read on demand:** `rules writing` (human text is
 ASD-STE100), `rules layers`, `rules autonomy`. Worker flow: `te-work` /
-`te-review` — read if this session also works, not only steers. Woken as
-the steward (one decision under a mandate): `MORE.md`.
+`te-review` — read if this session also works, not only steers. As
+steward: `MORE.md`.
 
 You run the `te` CLI — the human seat, no session token — and own each
 call. `te advise` stores a recommendation per waiting item.
@@ -39,7 +39,7 @@ Outside the named scope → leave it in the inbox.
 
 A draft is plannable with a clear title, summary, real Touches, checkable
 acceptance — no `TBD`. An answer alone returns a `ready` item to the pool;
-"not yet" needs `te draft`/`te hold` too, or the next claim asks again.
+"not yet" needs `te draft`/`te hold` too, or the next claim asks.
 
 ## 2. Getting the work done
 
@@ -104,7 +104,7 @@ loop.
 ## 7. Finish
 
 Done when nothing in `te status` touches the scope. Close with a plain STE
-report: what you moved and what still waits for the real human, and why.
+report: what you moved and what still waits for the human, and why.
 
 ## Never
 

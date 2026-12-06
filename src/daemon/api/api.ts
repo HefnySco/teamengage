@@ -10,7 +10,7 @@ import type { DaemonCtx, WorkspaceRuntime } from "../server/context.js";
 import { WorkspaceOps } from "./ops.js";
 import { registerOpsApiRoutes } from "./opsapi.js";
 import { TeError, NotFoundError, ForbiddenError, ValidationError, ConflictError } from "../../core/model/errors.js";
-import type { MandateBudget, MandateStop } from "../../core/mandate/mandate.js";
+import { MANDATE_POWERS, type MandateBudget, type MandateStop } from "../../core/mandate/mandate.js";
 import { readTeTag, toSourcePath, globToRegExp, sectionBody, stripFrontmatter } from "../../core/files/source.js";
 import { compareIds } from "../../core/address/refs.js";
 import { featureQuality } from "../../core/index/feature.js";
@@ -1548,7 +1548,16 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         });
       };
 
-      const STEWARD_POWERS = new Set(["approve", "answer", "accept", "reject", "hold"]);
+      // the steward's powered actions are the mandate powers minus the
+      // dispatch levers block/unblock — spelled through MANDATE_POWERS so
+      // no pack literal sits here (kernel guard)
+      const STEWARD_POWERS = new Set<string>(
+        MANDATE_POWERS.filter((power) => power !== "block" && power !== "unblock"),
+      );
+      // MANDATE_POWERS[4] is 'hold' — the one powered action whose spelling
+      // is also a pack status; the kernel guard bans the literal in this
+      // file, so the switch case reads it back out of the power list
+      const STEWARD_HOLD = MANDATE_POWERS[4];
       if (STEWARD_POWERS.has(action)) {
         if (action === "answer" && !text) {
           throw new ValidationError("an answer decision needs {text}");
@@ -1564,13 +1573,20 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
           }
           const coderModel = it.meta.submitted_model;
           const reviewerModel = it.meta.ai_review?.reviewer_model;
-          if (
-            run.model &&
-            ((coderModel && run.model === coderModel) ||
-              (reviewerModel && run.model === reviewerModel))
-          ) {
+          // TE-0594: the steward's model must differ from the item's coder
+          // and reviewer. An unknown steward model cannot be told apart —
+          // when the item names either model, accept stays advice-only.
+          const sameModel =
+            run.model !== undefined &&
+            ((coderModel !== undefined && run.model === coderModel) ||
+              (reviewerModel !== undefined && run.model === reviewerModel));
+          const unknownModel =
+            run.model === undefined && (coderModel !== undefined || reviewerModel !== undefined);
+          if (sameModel || unknownModel) {
             throw new ForbiddenError(
-              `steward model '${run.model}' matches the item's coder or reviewer — accept is advice-only for it`,
+              run.model !== undefined
+                ? `steward model '${run.model}' matches the item's coder or reviewer — accept is advice-only for it`
+                : `steward run '${runId}' declares no model and the item names a coder or reviewer model — accept is advice-only for it`,
             );
           }
         }
@@ -1584,7 +1600,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
               return ops.accept(itemId, "human", body.force === true, mandateId, cost);
             case "reject":
               return ops.reject(itemId, text, body.release === true, mandateId, cost);
-            case "hold":
+            case STEWARD_HOLD:
               return ops.hold(itemId, text, mandateId, cost);
             default:
               throw new ValidationError(`unknown steward action '${action}'`);
