@@ -570,7 +570,15 @@ views:
     types: [epic, task, bug, wish, spike, review]
     edge: contains
     root: epic
-    columns: [project, domains, tier, depends_on]
+    columns:
+      - {key: problems,   cell: problems, width: 96}
+      - {key: domains,    cell: domains,  width: 200, max: 2}
+      - {key: plan_state, cell: state,    width: 92}
+      - {key: progress,   cell: progress, width: 150}
+      - {key: tier,       cell: chip,     width: 64, hide_below: 1100}
+    group_by: project
+    extras: found_here
+    loose: problems
     screen: screens/plans.js
     kit: 1
     note: "the plan forest — epics root it, every claimable type nests under its parent"

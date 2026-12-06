@@ -1,4 +1,4 @@
-import { KERNEL_PHASES, type PackRelation, type PackViewSpec } from "./schema.js";
+import { KERNEL_PHASES, type PackRelation, type PackViewColumnSpec, type PackViewSpec } from "./schema.js";
 import { parseToType, phaseOf, typeSpec, type Pack } from "./load.js";
 import { edgeRef, ITEM_REF_RE, relationRefs } from "../model/refs.js";
 import { compareIds, parseItemRef } from "../address/refs.js";
@@ -319,6 +319,14 @@ export function viewCandidates(
 
 /* ---- shared row shape ---------------------------------------------------- */
 
+export interface ViewFoundProblem {
+  id: string;
+  title: string;
+  status: string;
+  type: string;
+  found_by: string[];
+}
+
 export interface ViewRow {
   id: string;
   type: string;
@@ -347,6 +355,8 @@ export interface ViewRow {
   plan_state?: IndexedItem["plan_state"];
   plan_progress?: IndexedItem["plan_progress"];
   plan_problems?: IndexedItem["plan_problems"];
+  /** `extras: found_here` — the same problem set `plan_problems` counts */
+  found?: ViewFoundProblem[];
   rollup_progress?: IndexedItem["rollup_progress"];
   idea_state?: IndexedItem["idea_state"];
   idea_progress?: IndexedItem["idea_progress"];
@@ -383,10 +393,100 @@ function draftChildrenOf(src: ViewSource, it: IndexedItem): string[] | undefined
   return ids.length ? ids : undefined;
 }
 
-function rowOf(src: ViewSource, it: IndexedItem, columns?: string[]): ViewRow {
+/** Child-edge descendants through the indexed children lists — cycle safe. */
+function descendantIds(src: ViewSource, id: string): string[] {
+  const seen = new Set([id]);
+  const out: string[] = [];
+  const stack = [...(src.items.get(id)?.children ?? [])];
+  for (let cid = stack.pop(); cid !== undefined; cid = stack.pop()) {
+    if (seen.has(cid)) continue;
+    seen.add(cid);
+    out.push(cid);
+    stack.push(...(src.items.get(cid)?.children ?? []));
+  }
+  return out;
+}
+
+/** The pack's problem rule: a problem-flagged type, or a domain named after one. */
+function isProblemItem(src: ViewSource, it: IndexedItem): boolean {
+  const p = src.packOf(it);
+  if (!p) return false;
+  if (typeSpec(p, it.meta.type)?.problem === true) return true;
+  return (it.meta.domains ?? []).some((d) => typeSpec(p, d)?.problem === true);
+}
+
+const phaseName = (src: ViewSource, it: IndexedItem): string | undefined => {
+  const p = src.packOf(it);
+  return p ? phaseOf(p, it.meta.status) : undefined;
+};
+
+/** The pack relations that carry the problem-origin edge. */
+const problemOriginRelations = (p: Pack): PackRelation[] =>
+  (p.relations ?? []).filter((r) => r.derives === "found_here");
+
+/** Refs through every problem-origin relation the item's pack declares. */
+function problemOriginRefs(src: ViewSource, it: IndexedItem): string[] {
+  const p = src.packOf(it);
+  if (!p) return [];
+  return problemOriginRelations(p).flatMap((r) => relationRefs(it.meta, r));
+}
+
+/** True when the item has a ref through any child relation its pack declares. */
+function hasChildRef(src: ViewSource, it: IndexedItem): boolean {
+  const p = src.packOf(it);
+  if (!p) return false;
+  return (p.relations ?? [])
+    .filter((r) => r.child !== undefined)
+    .some((r) => relationRefs(it.meta, r).length > 0);
+}
+
+/** The same problem set `plan_problems` counts: found under the container
+ *  or a part, plus problem items that are parts; closed rows stay out. */
+function foundProblemsOf(src: ViewSource, it: IndexedItem): ViewFoundProblem[] | undefined {
+  const p = src.packOf(it);
+  if (!p || typeSpec(p, it.meta.type)?.container !== true) return undefined;
+  const ids = new Set<string>();
+  for (const nid of [it.meta.id, ...descendantIds(src, it.meta.id)]) {
+    const n = src.items.get(nid);
+    if (!n) continue;
+    for (const f of n.found_here ?? []) ids.add(f.id);
+    if (nid !== it.meta.id && isProblemItem(src, n)) ids.add(nid);
+  }
+  const rows = [...ids]
+    .map((pid) => src.items.get(pid))
+    .filter((x): x is IndexedItem => x !== undefined)
+    .filter((x) => phaseName(src, x) !== KERNEL_PHASES[5])
+    .map((x) => ({
+      id: x.meta.id,
+      title: x.meta.title,
+      status: x.meta.status,
+      type: x.meta.type,
+      found_by: problemOriginRefs(src, x),
+    }));
+  rows.sort((a, b) => {
+    const ai = src.items.get(a.id);
+    const bi = src.items.get(b.id);
+    const ad = ai !== undefined && phaseName(src, ai) === KERNEL_PHASES[4] ? 1 : 0;
+    const bd = bi !== undefined && phaseName(src, bi) === KERNEL_PHASES[4] ? 1 : 0;
+    return ad - bd || compareIds(a.id, b.id);
+  });
+  return rows;
+}
+
+const columnKey = (col: PackViewColumnSpec): string => (typeof col === "string" ? col : col.key);
+const extrasOf = (view: PackViewSpec): string[] =>
+  view.extras === undefined ? [] : Array.isArray(view.extras) ? view.extras : [view.extras];
+
+function rowOf(
+  src: ViewSource,
+  it: IndexedItem,
+  columns?: PackViewColumnSpec[],
+  opts: { foundHere?: boolean } = {},
+): ViewRow {
   const p = src.packOf(it);
   const participants = participantsOf(it);
   const draftChildren = draftChildrenOf(src, it);
+  const found = opts.foundHere ? foundProblemsOf(src, it) : undefined;
   const row: ViewRow = {
     id: it.meta.id,
     type: it.meta.type,
@@ -412,6 +512,7 @@ function rowOf(src: ViewSource, it: IndexedItem, columns?: string[]): ViewRow {
     ...(it.plan_state !== undefined ? { plan_state: it.plan_state } : {}),
     ...(it.plan_progress !== undefined ? { plan_progress: it.plan_progress } : {}),
     ...(it.plan_problems !== undefined ? { plan_problems: it.plan_problems } : {}),
+    ...(found !== undefined ? { found } : {}),
     ...(it.rollup_progress !== undefined ? { rollup_progress: it.rollup_progress } : {}),
     ...(it.idea_state !== undefined ? { idea_state: it.idea_state } : {}),
     ...(it.idea_progress !== undefined ? { idea_progress: it.idea_progress } : {}),
@@ -422,12 +523,37 @@ function rowOf(src: ViewSource, it: IndexedItem, columns?: string[]): ViewRow {
   };
   if (columns?.length) {
     const values: Record<string, unknown> = {};
-    for (const col of columns) {
+    for (const specCol of columns) {
+      const col = columnKey(specCol);
       const reverse = reverseColumnId(col);
       if (reverse !== undefined) {
         const refs = it.linked_from?.[reverse.id]?.refs ?? [];
         values[col] = reverse.count ? refs.length : refs.map((r) => r.id);
         continue;
+      }
+      // derived row keys are presentation aliases, but a stored pack field
+      // of the same name still wins — the old string-column semantics
+      if (p?.fields?.[col] === undefined) {
+        if (col === "problems" || col === "plan_problems") {
+          values[col] = it.plan_problems ?? null;
+          continue;
+        }
+        if (col === "plan_state") {
+          values[col] = it.plan_state ?? null;
+          continue;
+        }
+        if (col === "plan_progress" || col === "progress") {
+          values[col] = it.plan_progress ?? null;
+          continue;
+        }
+        if (col === "status" || col === "phase" || col === "title" || col === "id" || col === "type") {
+          values[col] = col === "status" ? it.meta.status
+            : col === "phase" ? (p ? phaseOf(p, it.meta.status) : null)
+            : col === "title" ? it.meta.title
+            : col === "id" ? it.meta.id
+            : it.meta.type;
+          continue;
+        }
       }
       // TE-0561 / OR2: `<field>.<instance>` reads the base ref field —
       // consumers take the attribute off each entry's edge object; an
@@ -576,7 +702,7 @@ function buildTree(
   for (const it of candidates) {
     const p = src.packOf(it);
     nodes.set(it.meta.id, {
-      ...rowOf(src, it, view.columns),
+      ...rowOf(src, it, view.columns, { foundHere: extrasOf(view).includes("found_here") }),
       ...(p ? { pack: p.name } : {}),
       children: [],
     });
@@ -593,6 +719,8 @@ export interface ViewData {
   roots?: ViewTreeNode[];
   rows?: ViewRow[];
   groups?: { phase: string; lanes: { lane: string | null; rows: ViewRow[] }[] }[];
+  /** `loose: problems` — problem items with no parent and no found_by */
+  loose?: ViewRow[];
 }
 
 export interface ViewAnswer {
@@ -688,6 +816,20 @@ function rowLine(row: ViewRow): string {
   return `- ${row.id} ${row.status}${row.phase ? ` (${row.phase})` : ""} — ${row.title}${cols ? ` ${cols}` : ""}`;
 }
 
+/** `loose: problems` — problem items in the view scope that no plan owns:
+ *  no parent edge and no problem-origin edge. Closed rows stay out. */
+function looseProblemRows(
+  src: ViewSource,
+  resolved: ResolvedView,
+  candidates: IndexedItem[],
+): ViewRow[] {
+  return candidates
+    .filter((it) => isProblemItem(src, it))
+    .filter((it) => phaseName(src, it) !== KERNEL_PHASES[5])
+    .filter((it) => !hasChildRef(src, it) && problemOriginRefs(src, it).length === 0)
+    .map((it) => rowOf(src, it, resolved.view.columns, { foundHere: extrasOf(resolved.view).includes("found_here") }));
+}
+
 /**
  * Resolve and render one view. `filter` is the raw request value —
  * JSON string, `key=value` pairs or a record; the pack's declared
@@ -703,6 +845,7 @@ export function renderView(
   const request = parseViewFilter(filterInput);
   const filter = effectiveFilter(view, request);
   const candidates = viewCandidates(src, resolved, filter);
+  const loose = view.loose === "problems" ? looseProblemRows(src, resolved, candidates) : undefined;
   const packsByName = new Map(packs.map((p) => [p.name, p]));
   const header = `view ${view.id} (${view.kind}) pack=${pack.name}` +
     (Object.keys(filter).length ? ` filter=${JSON.stringify(filter)}` : "");
@@ -745,7 +888,7 @@ export function renderView(
     const roots = assembleTree(src, build, rootIds);
     const lines = [header, ...(roots.length ? treeLines(roots) : ["- (empty)"])];
     return {
-      data: { view: { id: view.id, kind: view.kind, pack: pack.name }, filter, roots },
+      data: { view: { id: view.id, kind: view.kind, pack: pack.name }, filter, roots, ...(loose ? { loose } : {}) },
       text: lines.join("\n"),
     };
   }
@@ -759,7 +902,7 @@ export function renderView(
     for (const it of candidates) {
       const p = src.packOf(it);
       const phase = (p ? phaseOf(p, it.meta.status) : undefined) ?? "";
-      const row = rowOf(src, it, view.columns);
+      const row = rowOf(src, it, view.columns, { foundHere: extrasOf(view).includes("found_here") });
       let lanes = groups.get(phase);
       if (!lanes) groups.set(phase, (lanes = new Map<string | null, ViewRow[]>()));
       const lane = view.lanes?.length
@@ -789,17 +932,17 @@ export function renderView(
     }
     if (!out.length) lines.push("- (empty)");
     return {
-      data: { view: { id: view.id, kind: view.kind, pack: pack.name }, filter, groups: out },
+      data: { view: { id: view.id, kind: view.kind, pack: pack.name }, filter, groups: out, ...(loose ? { loose } : {}) },
       text: lines.join("\n"),
     };
   }
 
   // list and scorecard share the row shape — scorecard's columns carry the
   // value-vs-target fields the pack declares
-  const rows = candidates.map((it) => rowOf(src, it, view.columns));
+  const rows = candidates.map((it) => rowOf(src, it, view.columns, { foundHere: extrasOf(view).includes("found_here") }));
   const lines = [header, ...(rows.length ? rows.map(rowLine) : ["- (empty)"])];
   return {
-    data: { view: { id: view.id, kind: view.kind, pack: pack.name }, filter, rows },
+    data: { view: { id: view.id, kind: view.kind, pack: pack.name }, filter, rows, ...(loose ? { loose } : {}) },
     text: lines.join("\n"),
   };
 }

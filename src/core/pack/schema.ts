@@ -1131,6 +1131,41 @@ export type FolderSetSpec = z.infer<typeof FolderSetSpec>;
 export type FolderFieldSpec = z.infer<typeof FolderFieldSpec>;
 
 /**
+ * TE-0620 / PG3: the cell types a grid column may ask the screen kit for.
+ * They are presentation vocabulary only — the kernel stores no screen
+ * pixels and no pack names here.
+ */
+export const VIEW_CELL_TYPES = [
+  "ref",
+  "text",
+  "chip",
+  "state",
+  "progress",
+  "domains",
+  "problems",
+  "actions",
+] as const;
+export type ViewCellType = (typeof VIEW_CELL_TYPES)[number];
+
+/** A view column: a bare field key (the old form, cell `text`), or the
+ *  grid declaration a pack screen reads — key, cell type, width and the
+ *  optional responsive limits. Width validation lives in validatePack so
+ *  the refusal names the view id. */
+const PackViewColumnSpec = z.union([
+  z.string().min(1),
+  z
+    .object({
+      key: z.string().min(1),
+      cell: z.string().min(1),
+      width: z.number().int(),
+      max: z.number().int().positive().optional(),
+      hide_below: z.number().int().positive().optional(),
+    })
+    .strict(),
+]);
+export type PackViewColumnSpec = z.infer<typeof PackViewColumnSpec>;
+
+/**
  * TE-0542 / SV6: a named query shape a pack offers its readers — list,
  * tree, board or scorecard. The block carries the parameters a surface
  * needs and nothing about pixels: `types` scopes the nodes, `edge` names
@@ -1150,7 +1185,13 @@ const PackViewSpec = z
     /** tree root — a declared type selector or a node id */
     root: z.string().min(1).optional(),
     /** fields a row or scorecard prints, in order */
-    columns: z.array(z.string().min(1)).min(1).optional(),
+    columns: z.array(PackViewColumnSpec).min(1).optional(),
+    /** optional row grouping field — the screen prints one header per value */
+    group_by: z.string().min(1).optional(),
+    /** extra row data the view builder adds — today only `found_here` */
+    extras: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]).optional(),
+    /** extra rows outside the tree — today only `problems` */
+    loose: z.string().min(1).optional(),
     /** board lanes — field names or relation ids */
     lanes: z.array(z.string().min(1)).min(1).optional(),
     /** default field filter — request `filter` entries merge over it */

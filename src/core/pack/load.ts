@@ -9,6 +9,7 @@ import {
   KERNEL_PHASES,
   KERNEL_SYNCED_RECORDS,
   PackSpec,
+  VIEW_CELL_TYPES,
   type FieldConditionSpec,
   type PackFrom,
   type PackRelation,
@@ -896,32 +897,39 @@ export function validatePack(raw: unknown, path: string): Pack {
         fail(path, `view '${view.id}' root '${view.root}' is neither a declared type nor a node id`);
       }
     }
-    for (const col of view.columns ?? []) {
-      const reverseId = col.startsWith("#~")
-        ? col.slice(2)
-        : col.startsWith("~")
-          ? col.slice(1)
+    // derived row data a grid column may name even though it is not a
+    // stored pack field — the row builder owns these keys (TE-0620 / PG3)
+    const DERIVED_ROW_KEYS = new Set([
+      "problems", "plan_problems", "plan_state", "plan_progress", "progress",
+      "status", "phase", "title", "id", "type",
+    ]);
+    const validateColumnKey = (key: string, label: string) => {
+      if (DERIVED_ROW_KEYS.has(key)) return;
+      const reverseId = key.startsWith("#~")
+        ? key.slice(2)
+        : key.startsWith("~")
+          ? key.slice(1)
           : undefined;
       if (reverseId !== undefined) {
         if (!revIds.has(reverseId)) {
-          fail(path, `view '${view.id}' column '${col}' names undeclared reverse '${reverseId}'`);
+          fail(path, `view '${view.id}' ${label} '${key}' names undeclared reverse '${reverseId}'`);
         }
-        continue;
+        return;
       }
-      if (pack.fields[col]) continue;
+      if (pack.fields[key]) return;
       // TE-0561 / OR2: `<ref field>.<instance field>` — the column reads an
       // edge attribute off the ref field's stored edge objects
-      const dot = col.indexOf(".");
+      const dot = key.indexOf(".");
       if (dot > 0) {
-        const base = col.slice(0, dot);
-        const attr = col.slice(dot + 1);
+        const base = key.slice(0, dot);
+        const attr = key.slice(dot + 1);
         const f = pack.fields[base];
         if (f === undefined) {
-          fail(path, `view '${view.id}' column '${col}' — '${base}' is not in the pack fields map`);
+          fail(path, `view '${view.id}' ${label} '${key}' — '${base}' is not in the pack fields map`);
         }
         const refKind = f.kind === "ref" || (f.kind === "array" && f.items === "ref");
         if (!refKind) {
-          fail(path, `view '${view.id}' column '${col}' — '${base}' is not a ref field`);
+          fail(path, `view '${view.id}' ${label} '${key}' — '${base}' is not a ref field`);
         }
         const attrs = new Set(
           (pack.relations ?? [])
@@ -931,12 +939,32 @@ export function validatePack(raw: unknown, path: string): Pack {
         if (!attrs.has(attr)) {
           fail(
             path,
-            `view '${view.id}' column '${col}' — no relation on '${base}' declares instance field '${attr}'`,
+            `view '${view.id}' ${label} '${key}' — no relation on '${base}' declares instance field '${attr}'`,
           );
         }
-        continue;
+        return;
       }
-      fail(path, `view '${view.id}' column '${col}' is not in the pack fields map`);
+      fail(path, `view '${view.id}' ${label} '${key}' is not in the pack fields map`);
+    };
+    for (const col of view.columns ?? []) {
+      if (typeof col !== "string") {
+        if (!VIEW_CELL_TYPES.includes(col.cell as (typeof VIEW_CELL_TYPES)[number])) {
+          fail(path, `view '${view.id}' column '${col.key}' has bad cell type '${col.cell}'`);
+        }
+        if (col.width < 16) {
+          fail(path, `view '${view.id}' column '${col.key}' width ${col.width} is under 16`);
+        }
+      }
+      validateColumnKey(typeof col === "string" ? col : col.key, "column");
+    }
+    if (view.group_by !== undefined) validateColumnKey(view.group_by, "group_by");
+    for (const extra of Array.isArray(view.extras) ? view.extras : [view.extras]) {
+      if (extra !== undefined && extra !== "found_here") {
+        fail(path, `view '${view.id}' extras entry '${extra}' is unknown — expected found_here`);
+      }
+    }
+    if (view.loose !== undefined && view.loose !== "problems") {
+      fail(path, `view '${view.id}' loose '${view.loose}' is unknown — expected problems`);
     }
     for (const lane of view.lanes ?? []) {
       if (!pack.fields[lane] && !relIds.has(lane)) {

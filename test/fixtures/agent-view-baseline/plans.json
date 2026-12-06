@@ -1,0 +1,163 @@
+{
+  "view": {
+    "id": "plans",
+    "kind": "tree",
+    "pack": "teamengage"
+  },
+  "filter": {},
+  "roots": [
+    {
+      "id": "VW-0001",
+      "type": "epic",
+      "title": "VW-0001 title",
+      "status": "in_progress",
+      "phase": "in_progress",
+      "project": "alpha",
+      "domains": [
+        "kernel"
+      ],
+      "depends_on": [],
+      "blocked": false,
+      "paused": false,
+      "ready": false,
+      "plan_state": "in_progress",
+      "plan_progress": {
+        "done": 2,
+        "total": 4
+      },
+      "plan_problems": {
+        "open": 1,
+        "done": 0
+      },
+      "rollup_progress": {
+        "done": 2,
+        "total": 4
+      },
+      "values": {
+        "project": "alpha",
+        "domains": [
+          "kernel"
+        ],
+        "tier": null,
+        "depends_on": []
+      },
+      "pack": "teamengage",
+      "children": [
+        {
+          "id": "VW-0002",
+          "type": "task",
+          "title": "VW-0002 title",
+          "status": "done",
+          "phase": "done",
+          "project": "alpha",
+          "domains": [
+            "web"
+          ],
+          "depends_on": [
+            "VW-0003"
+          ],
+          "blocked": true,
+          "paused": false,
+          "ready": false,
+          "values": {
+            "project": "alpha",
+            "domains": [
+              "web"
+            ],
+            "tier": "light",
+            "depends_on": [
+              {
+                "ref": "VW-0003",
+                "id": "VW-0003",
+                "name": "VW-0003 title"
+              }
+            ]
+          },
+          "pack": "teamengage",
+          "children": []
+        },
+        {
+          "id": "VW-0003",
+          "type": "task",
+          "title": "VW-0003 title",
+          "status": "ready",
+          "phase": "ready",
+          "project": "beta",
+          "domains": [
+            "web",
+            "packs"
+          ],
+          "depends_on": [],
+          "blocked": false,
+          "paused": false,
+          "ready": true,
+          "values": {
+            "project": "beta",
+            "domains": [
+              "web",
+              "packs"
+            ],
+            "tier": "heavy",
+            "depends_on": []
+          },
+          "pack": "teamengage",
+          "children": []
+        },
+        {
+          "id": "VW-0004",
+          "type": "bug",
+          "title": "VW-0004 title",
+          "status": "in_progress",
+          "phase": "in_progress",
+          "project": "beta",
+          "domains": [
+            "kernel"
+          ],
+          "depends_on": [],
+          "blocked": false,
+          "paused": false,
+          "ready": false,
+          "values": {
+            "project": "beta",
+            "domains": [
+              "kernel"
+            ],
+            "tier": null,
+            "depends_on": []
+          },
+          "pack": "teamengage",
+          "children": []
+        },
+        {
+          "id": "VW-0005",
+          "type": "wish",
+          "title": "VW-0005 title",
+          "status": "done",
+          "phase": "done",
+          "project": "alpha",
+          "domains": [
+            "web"
+          ],
+          "depends_on": [],
+          "blocked": false,
+          "paused": false,
+          "ready": false,
+          "values": {
+            "project": "alpha",
+            "domains": [
+              "web"
+            ],
+            "tier": null,
+            "depends_on": []
+          },
+          "pack": "teamengage",
+          "children": []
+        }
+      ],
+      "progress": {
+        "done": 2,
+        "total": 4
+      }
+    }
+  ]
+}

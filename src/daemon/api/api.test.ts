@@ -1349,6 +1349,56 @@ describe("plan problems list", () => {
   });
 });
 
+describe("plans view grid data (TE-0620 / PG3)", () => {
+  it("nodes carry the same found set as /problems, and loose carries only parentless unowned problems", async () => {
+    const wsr = ctx.workspaces.get("ws")!;
+    const store = wsr.store;
+    const human = { kind: "human" as const, session: "human", machine: "test" };
+    const { ids } = await store.createItems(
+      [
+        { type: "epic", title: "pg3 plan" }, // 0
+        { type: "task", title: "pg3 part", parent: "#0" }, // 1
+        { type: "bug", title: "pg3 found problem", found_by: ["#1"] }, // 2
+        { type: "bug", title: "pg3 bug part", parent: "#0" }, // 3
+        { type: "bug", title: "pg3 loose problem" }, // 4
+        { type: "bug", title: "pg3 owned problem", found_by: ["#1"] }, // 5
+      ],
+      human,
+    );
+    const [plan, part, found, bugPart, loose, owned] = ids;
+
+    const res = await api("/api/view/plans");
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    const walk = (nodes: Array<Record<string, unknown>>): Record<string, unknown> | undefined => {
+      for (const n of nodes) {
+        if (n.id === plan) return n;
+        const hit = walk((n.children as Array<Record<string, unknown>> | undefined) ?? []);
+        if (hit) return hit;
+      }
+      return undefined;
+    };
+    const node = walk(data.roots);
+    expect(node).toBeDefined();
+    expect(node!.found).toBeDefined();
+
+    const problemRes = await api(`/api/items/${plan}/problems`);
+    expect(problemRes.status).toBe(200);
+    const problemBody = await problemRes.json();
+    expect((node!.found as Array<{ id: string }>).map((p) => p.id)).toEqual(
+      problemBody.problems.map((p: { id: string }) => p.id),
+    );
+    const foundRows = node!.found as Array<{ id: string; found_by?: string[] }>;
+    expect(foundRows.map((p) => p.id).sort()).toEqual([found, bugPart, owned].sort());
+    expect(foundRows.find((p) => p.id === found)?.found_by).toEqual([part]);
+
+    const looseIds = (data.loose as Array<{ id: string }>).map((p) => p.id);
+    expect(looseIds).toContain(loose);
+    expect(looseIds).not.toContain(owned);
+    expect(looseIds).not.toContain(bugPart);
+  });
+});
+
 describe("autonomy: solo", () => {
   it("follow-ups land ready, ok reviews auto-accept after the delay; strict is unchanged", async () => {
     const { WorkspaceOps } = await import("./ops.js");

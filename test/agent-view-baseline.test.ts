@@ -42,6 +42,9 @@ async function call(path: string): Promise<{ status: number; text: string }> {
   return { status: res.status, text: await res.text() };
 }
 
+const api = (path: string) =>
+  fetch(url(path), { headers: { authorization: `Bearer ${daemon.token}` } });
+
 /** frontmatter fields, one `key: value` or block list per line group */
 function item(
   id: string,
@@ -76,10 +79,20 @@ beforeAll(async () => {
   mkdirSync(join(plans, "items", "VW"), { recursive: true });
   writeFileSync(
     join(plans, "workspace.yaml"),
-    // packs: [teamengage] alone takes the shipped-pack shortcut — the
-    // pack file is the tool's own src/packs/teamengage/pack.yaml, views
-    // and all, unmodified
-    "name: ws\nprefix: VW\npacks: [teamengage]\nresources:\n  self: { kind: git, path: ., worktree: false }\n",
+    // naming ops too puts pack loading on the registry path — the frozen
+    // pre-change workspace pack below wins over the shipped pack, so this
+    // test keeps measuring the old string-columns shape after the shipped
+    // pack gains object columns (TE-0620 / PG3)
+    "name: ws\nprefix: VW\npacks: [teamengage, ops]\nresources:\n  self: { kind: git, path: ., worktree: false }\n",
+  );
+  mkdirSync(join(root, "packs", "teamengage", "screens"), { recursive: true });
+  writeFileSync(
+    join(root, "packs", "teamengage", "pack.yaml"),
+    readFileSync(join(BASELINE_DIR, "pack.yaml"), "utf8"),
+  );
+  writeFileSync(
+    join(root, "packs", "teamengage", "screens", "plans.js"),
+    readFileSync(join(BASELINE_DIR, "screens", "plans.js"), "utf8"),
   );
 
   // every type the pack's views read: the plans tree (epic root, task /
@@ -152,10 +165,8 @@ beforeAll(async () => {
   });
   token = /^token (\S+)/m.exec(await hello.text())![1];
 
-  // the view ids the shipped pack declares — every view of the pack
-  const packPath = fileURLToPath(
-    new URL("../src/packs/teamengage/pack.yaml", import.meta.url),
-  );
+  // the view ids the frozen pre-change pack declares — every view of the pack
+  const packPath = join(BASELINE_DIR, "pack.yaml");
   const packYaml = YAML.parse(readFileSync(packPath, "utf8"));
   viewIds = packYaml.views.map((v: { id: string }) => v.id);
   expect(viewIds.length).toBeGreaterThan(0);
@@ -179,5 +190,20 @@ describe("GET /agent/view/<id> byte-equality with the af23d7c baseline (TE-0578 
       const baseline = readFileSync(join(BASELINE_DIR, `${id}.txt`), "utf8");
       expect(r.text).toBe(baseline);
     }
+  });
+});
+
+describe("GET /api/view/plans string-column compatibility (TE-0620 / PG3)", () => {
+  it("answers the same JSON data for a pack whose columns are strings", async () => {
+    const res = await api("/api/view/plans");
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    if (CAPTURE_DIR !== undefined) {
+      mkdirSync(CAPTURE_DIR, { recursive: true });
+      writeFileSync(join(CAPTURE_DIR, "plans.json"), `${JSON.stringify(data, null, 2)}\n`);
+      return;
+    }
+    const baseline = JSON.parse(readFileSync(join(BASELINE_DIR, "plans.json"), "utf8"));
+    expect(data).toEqual(baseline);
   });
 });
