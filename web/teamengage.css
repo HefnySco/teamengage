@@ -2497,3 +2497,148 @@ details.sum-raw > summary:hover { color: var(--bs-body-color); }
     margin-bottom: 1rem;
   }
 }
+
+/* ---- screen kit grid rows (TE-0619 / PG2) — one aligned row control ----
+   .te-grid is the track; GridHeader and GridRow compute the same
+   grid-template-columns inline so every row's cells line up. A row never
+   wraps; the "rest" column (the title) is the only one that yields. */
+.te-grid {
+  display: grid;
+  column-gap: 0.75rem;
+  align-items: center;
+  padding: 0 0.75rem;
+  box-sizing: border-box;
+  min-width: 0;
+}
+.te-grid-head {
+  height: 2.5rem;
+  background: var(--bs-tertiary-bg);
+  border-top: 1px solid var(--bs-border-color);
+  border-bottom: 1px solid var(--bs-border-color);
+  font-size: 0.8rem;
+  color: var(--bs-secondary-color);
+}
+.te-grid-head-cell {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.te-grid-row {
+  min-height: 2.375rem;
+  border-bottom: 1px solid var(--bs-border-color-translucent);
+  font-size: 0.85rem;
+}
+.te-grid-row.te-grid-clickable {
+  cursor: pointer;
+}
+.te-grid-cell {
+  min-width: 0;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.te-grid-cell-state,
+.te-grid-cell-progress,
+.te-grid-cell-actions {
+  justify-content: flex-end;
+}
+.te-grid-ref {
+  font-family: ui-monospace, monospace;
+  font-size: 0.78rem;
+  color: var(--bs-primary-text-emphasis);
+  white-space: nowrap;
+}
+.te-grid-text {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.te-grid-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 1.15rem;
+  padding: 0 0.4rem;
+  border-radius: 0.25rem;
+  font-size: 0.68rem;
+  color: var(--bs-secondary-color);
+  background: var(--bs-secondary-bg);
+  border: 1px solid var(--bs-border-color);
+  white-space: nowrap;
+}
+/* state: the struck text of a dropped row */
+.te-grid-row.is-dropped .plan-chip,
+.te-grid-row.is-dropped .badge {
+  text-decoration: line-through;
+  opacity: 0.65;
+}
+/* progress: bar + done/total; the dropped row's bar goes grey */
+.te-grid-progress {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  min-width: 0;
+}
+.te-grid-bar {
+  flex: 1;
+  height: 0.375rem;
+  border-radius: 0.1875rem;
+  background: var(--bs-secondary-bg);
+  border: 1px solid var(--bs-border-color-translucent);
+  overflow: hidden;
+}
+.te-grid-bar i {
+  display: block;
+  height: 100%;
+  background: var(--bs-success);
+}
+.te-grid-row.is-dropped .te-grid-bar i {
+  background: var(--bs-secondary);
+}
+.te-grid-count {
+  font-size: 0.72rem;
+  color: var(--bs-secondary-color);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.te-grid-domains {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.te-grid-more {
+  font-size: 0.72rem;
+  color: var(--bs-secondary-color);
+}
+/* problems fallback dot — PlanProblems (PG1) replaces it when present */
+.te-grid-dot {
+  width: 0.45rem;
+  height: 0.45rem;
+  border-radius: 50%;
+  background: var(--bs-border-color);
+  flex: none;
+}
+.te-grid-dot-open {
+  background: var(--bs-danger);
+}
+.te-grid-act {
+  border: 0;
+  background: transparent;
+  color: var(--bs-tertiary-color);
+  cursor: pointer;
+  font-size: 0.95rem;
+  line-height: 1;
+  padding: 0.15rem 0.3rem;
+  border-radius: 0.25rem;
+}
+.te-grid-act:hover {
+  background: var(--bs-secondary-bg);
+  color: var(--bs-body-color);
+}
