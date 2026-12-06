@@ -407,4 +407,52 @@ describe("te dispatch report (TE-0590)", () => {
     d.report();
     expect(existsSync(statePath) ? readFileSync(statePath) : null).toEqual(before);
   }, 30_000);
+
+  it("TE-0614: closed items with stale metadata stay out of waits, failures and blocks", async () => {
+    // persisted failure memory for one closed and one open item — the
+    // report must name only the open one
+    mkdirSync(join(home, "dispatch"), { recursive: true });
+    writeFileSync(
+      join(home, "dispatch", "ws.json"),
+      JSON.stringify({
+        enabled: true,
+        item_failures: { "WS-0005": 1, "WS-0006": 1 },
+      }),
+    );
+    const wsr = await makeWs(`dispatch:\n  enabled: true\n  filter: "*"\n`, [
+      { id: "WS-0001", status: "ready", question: { text: "which port?" } },
+      { id: "WS-0002", status: "done", question: { text: "answered already" } },
+      {
+        id: "WS-0003",
+        status: "dropped",
+        dispatchBlocked: { reason: "two failed runs", at: "2026-12-01T00:00:00.000Z" },
+        dropRequest: { by: "agent@test#1234", at: "2026-12-01T00:00:00.000Z" },
+      },
+      {
+        id: "WS-0004",
+        status: "ready",
+        dispatchBlocked: { reason: "two failed runs", at: "2026-12-01T00:00:00.000Z" },
+      },
+      {
+        id: "WS-0005",
+        status: "done",
+        dispatchBlocked: { reason: "two failed runs", at: "2026-12-01T00:00:00.000Z" },
+      },
+      { id: "WS-0006", status: "ready" },
+    ]);
+    const d = dispatcher(wsr);
+
+    const report = d.report();
+    const waitIds = report.waiting_human.map((w) => w.id);
+    expect(waitIds).toContain("WS-0001");
+    expect(waitIds).not.toContain("WS-0002");
+    expect(waitIds).not.toContain("WS-0003");
+    const blockIds = report.blocks.map((b) => b.id);
+    expect(blockIds).toContain("WS-0004");
+    expect(blockIds).not.toContain("WS-0003");
+    expect(blockIds).not.toContain("WS-0005");
+    const failureIds = report.item_failures.map((f) => f.id);
+    expect(failureIds).toContain("WS-0006");
+    expect(failureIds).not.toContain("WS-0005");
+  });
 });

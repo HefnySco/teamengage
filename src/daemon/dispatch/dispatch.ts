@@ -1665,6 +1665,9 @@ export class Dispatcher {
       filterModes.some((mode) => matchesDispatchFilter(this.filter, item, mode, itemsByIdUpper));
     const waitingHuman: DispatchReportWait[] = [];
     for (const item of items) {
+      // TE-0614: a closed item keeps stale question/drop metadata — it
+      // waits on nobody
+      if (isTerminal(item.status)) continue;
       const base = { id: item.id, title: item.title };
       const peerQuestion = ops.index.get(item.id)?.meta.question?.to === "peer";
       if (item.question && !peerQuestion) {
@@ -1724,6 +1727,8 @@ export class Dispatcher {
 
     const blocks: DispatchReport["blocks"] = [];
     for (const item of items) {
+      // TE-0614: a closed item keeps stale block metadata — nothing waits on it
+      if (isTerminal(item.status)) continue;
       if (!item.dispatch_blocked) continue;
       const meta = ops.index.get(item.id)?.meta;
       blocks.push({
@@ -1751,7 +1756,13 @@ export class Dispatcher {
       next,
       waiting_human: waitingHuman,
       failures: Object.fromEntries(this.failures),
-      item_failures: [...this.itemFailures].map(([id, failures]) => ({ id, failures })),
+      // TE-0614: failure counts on a closed item are history, not a live failure
+      item_failures: [...this.itemFailures]
+        .filter(([id]) => {
+          const item = itemById.get(id);
+          return item === undefined || !isTerminal(item.status);
+        })
+        .map(([id, failures]) => ({ id, failures })),
       blocks,
       agents,
     };
