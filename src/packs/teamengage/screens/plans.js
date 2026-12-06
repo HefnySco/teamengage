@@ -1,21 +1,27 @@
-// TE-0579 / PS5 — the plans screen: the plan forest on the screen kit.
-// The daemon serves this file read-only at /api/view-screen/plans and the
-// web dynamic-imports it, so it is one self-contained ES module — no
+// TE-0579 / PS5 — the plans screen: the plan forest on the screen kit,
+// rebuilt on the shared grid rows (TE-0621 / PG4). The daemon serves
+// this file read-only at /api/view-screen/plans and the web
+// dynamic-imports it, so it is one self-contained ES module — no
 // imports. Everything it renders comes through the `kit` prop
 // (web/kit/index.js): SmartSearch owns the query box and grammar,
 // SortSeg/SORTS the order control, useFoldState the remembered folds,
-// RowBadges the claim/dep/domain/plan-chip/progress furniture and
-// ViewRowActions the approve/approve-parts/graph/star/delete set — the
-// same controls the generic views mount. The model is the plans page
-// from before TE-0544 (git show 848daa8^:web/app.js, section Plans):
-// roots newest first, tasks before sub-plans under each plan, roots open
-// and sub-plans folded at start, a remembered done-plans toggle, archive
-// finished in view, one status mark per row.
+// GridHeader/GridRow draw the aligned columns the pack's view declares
+// (web/kit/grid.js — a "custom" cell lets the screen own fold, kind, id,
+// title, problems and actions) and ViewRowActions the
+// approve/approve-parts/graph/star/delete set — the same controls the
+// generic views mount. Under each open plan the found-problems group
+// (extras: found_here) lists, after the original parts, the problems the
+// plan found that are not already its parts — each with "found by". The
+// model is the plans page from before TE-0544 (git show
+// 848daa8^:web/app.js, section Plans): roots newest first, tasks before
+// sub-plans under each plan, roots open and sub-plans folded at start, a
+// remembered done-plans toggle, archive finished in view, one status
+// mark per row.
 
 const byId = (a, b) => String(a.id).localeCompare(String(b.id), undefined, { numeric: true });
 
-// a node carrying a plan state is a container — the same mark RowBadges
-// reads to print the plan chip; every other row is a leaf part
+// a node carrying a plan state is a container — the same mark the state
+// cell reads to print the plan chip; every other row is a leaf part
 const isPlanNode = (n) => n.plan_state !== undefined;
 
 // the pack's two closed phases are the finished marks (dropped sits on
@@ -36,25 +42,17 @@ const valueText = (v) => {
   return String(v);
 };
 
-// columns the badge row already prints — domains and the depends_on
-// arrows (the blocking relation's field in this pack); every other
-// declared column still gets a chip unless it is quiet
-const BADGE_COLUMNS = new Set(["domains", "depends_on"]);
 const isEmptyValue = (v) =>
   v === null || v === undefined || v === "" || (Array.isArray(v) && v.length === 0);
 
-// a column with one value (or none) on every row tells the reader
-// nothing — project: teamengage and tier: — must not print a chip per row
-const quietColumns = (nodes) => {
+// a column with one value (or none) on every row in view tells the
+// reader nothing — it leaves the grid entirely, so project: teamengage
+// and an empty tier never print a cell per row. The set reads the rows
+// in view (the same set Enter and archive use), never the finished
+// plans hidden behind the done-plans toggle.
+const quietColumns = (rows) => {
   const out = new Set();
-  const list = [];
-  const walk = (ns) => {
-    for (const n of ns ?? []) {
-      list.push(n);
-      walk(n.children);
-    }
-  };
-  walk(nodes);
+  const list = rows ?? [];
   if (list.length < 2) return out;
   const keys = new Set(list.flatMap((n) => Object.keys(n.values ?? {})));
   for (const k of keys) {
@@ -65,11 +63,6 @@ const quietColumns = (nodes) => {
   }
   return out;
 };
-
-const valueEntries = (row, quiet) =>
-  Object.entries(row.values ?? {}).filter(
-    ([k, v]) => !BADGE_COLUMNS.has(k) && (!quiet || (!quiet.has(k) && !isEmptyValue(v))),
-  );
 
 // the haystack the shared grammar searches — id, title, status, kind,
 // claim, domains, deps and every declared column value
@@ -94,6 +87,27 @@ const rowHay = (n) =>
     .filter((x) => x !== undefined && x !== null && x !== "")
     .join(" ");
 
+// the plans view's declared columns when the pack spec cannot be read —
+// the same list pack.yaml's views.plans carries, so the screen still
+// lines up on an older kit that has no viewSpec
+const FALLBACK_COLUMNS = [
+  { key: "problems", cell: "problems", width: 96 },
+  { key: "domains", cell: "domains", width: 200, max: 2 },
+  { key: "plan_state", cell: "state", width: 92 },
+  { key: "progress", cell: "progress", width: 150 },
+  { key: "tier", cell: "chip", width: 64, hide_below: 1100 },
+];
+
+// a header label out of a column key — plan_state → "Plan state"
+const columnLabel = (key) => {
+  const s = String(key ?? "").replaceAll("_", " ");
+  return s ? s[0].toUpperCase() + s.slice(1) : s;
+};
+const capFirst = (s) => {
+  const v = String(s ?? "");
+  return v ? v[0].toUpperCase() + v.slice(1) : v;
+};
+
 // the whole screen closes over the kit it was built with — the host hands
 // one stable kit object, so the components below are created once and keep
 // their hook state across renders (a component type rebuilt per render
@@ -111,9 +125,10 @@ const buildScreen = (kit) => {
     useFolderFilter,
     itemInFolderFilter,
     clearFolderFilter,
-    RowBadges,
+    GridHeader,
+    GridRow,
+    viewSpec,
     ViewRowActions,
-    StatusBadge,
     ItemKindIcon,
     FolderItemCheck,
     folderDragProps,
@@ -128,85 +143,6 @@ const buildScreen = (kit) => {
     tk,
     tt,
   } = kit;
-
-  // a plan row shows its plan chip and progress (RowBadges reads
-  // plan_state/plan_progress); any other row shows its status once —
-  // never both marks on one row
-  const RowStatus = ({ node }) =>
-    node.plan_state ? null : html`<${StatusBadge} status=${node.status} />`;
-
-  const ValueCell = ({ value, onOpen }) =>
-    html`<span class="d-inline-flex flex-wrap align-items-center gap-1">
-      ${(Array.isArray(value) ? value : [value]).map((e, i) =>
-        isViewRef(e)
-          ? e.id !== undefined
-            ? html`<a
-                key=${i}
-                href=${"#/item/" + e.id}
-                class="te-view-link"
-                title=${e.ref}
-                onClick=${(ev) => {
-                  ev.preventDefault();
-                  ev.stopPropagation();
-                  onOpen?.(e.id);
-                }}
-                >${e.name ?? e.ref}</a
-              >`
-            : html`<span key=${i} class="text-secondary"
-                >${e.ref} <span class="badge text-bg-warning border">unresolved</span></span
-              >`
-          : html`<span key=${i}>${valueText(e)}</span>`,
-      )}
-    </span>`;
-
-  const PlanRow = ({ node, depth, c }) => {
-    const isPlan = isPlanNode(node);
-    const open = isPlan && c.openOf(node, depth);
-    const kids = node.children ?? [];
-    const shown = c.words.length ? kids.filter(c.subtreeMatches) : kids;
-    return html`<div>
-      <div
-        class="d-flex align-items-center gap-2 py-1 border-bottom plan-li flex-wrap"
-        style=${{ paddingLeft: `${depth * 1.25}rem`, cursor: "pointer" }}
-        onClick=${() => c.onOpen(node.id)}
-        ...${folderDragProps(node)}
-      >
-        <span
-          style=${{ width: "1rem", textAlign: "center", flexShrink: 0 }}
-          title=${isPlan ? (open ? t("collapse") : t("expand")) : ""}
-          onClick=${(e) => {
-            if (!isPlan) return;
-            e.stopPropagation(); // fold, don't open the item
-            c.toggleFold(node, depth);
-          }}
-          >${isPlan ? (open ? "▾" : "▸") : "·"}</span
-        >
-        <${ItemKindIcon} i=${node} />
-        <${FolderItemCheck} i=${node} />
-        <a
-          href=${"#/item/" + node.id}
-          class="id text-nowrap te-view-link"
-          onClick=${(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            c.onOpen(node.id);
-          }}
-          >${node.id}</a
-        >
-        <span class=${isPlan ? "fw-semibold" : ""}>${node.title}</span>
-        <${RowStatus} node=${node} />
-        <${RowBadges} row=${node} progress=${node.progress} />
-        ${valueEntries(node, c.quiet).map(
-          ([k, v]) =>
-            html`<span key=${k} class="badge text-bg-secondary border small" title=${k}
-              >${k}: <${ValueCell} value=${v} onOpen=${c.onOpen}
-            /></span>`,
-        )}
-        <${ViewRowActions} row=${node} reload=${c.reload} />
-      </div>
-      ${open && shown.map((child) => html`<${PlanRow} key=${child.id} node=${child} depth=${depth + 1} c=${c} />`)}
-    </div>`;
-  };
 
   // a plan counts fully completed when it and every descendant sit on a
   // finished mark — the hide applies to root rows only, like the old page
@@ -306,7 +242,6 @@ const buildScreen = (kit) => {
       walk(forest);
       return out;
     }, [forest]);
-    const quiet = useMemo(() => quietColumns(everyNode), [everyNode]);
 
     const folderActive =
       folderFilter && (folderFilter.page === viewId || folderFilter.page === `v/${viewId}`)
@@ -327,8 +262,8 @@ const buildScreen = (kit) => {
       [folderRoots, showDone, words.length, matchSet],
     );
 
-    // the nodes the current root filters leave in view — Enter's single hit
-    // and the archive set both read this set
+    // the nodes the current root filters leave in view — Enter's single hit,
+    // the archive set and the quiet columns all read this set
     const viewNodes = useMemo(() => {
       const out = [];
       const walk = (n) => {
@@ -339,6 +274,7 @@ const buildScreen = (kit) => {
       visible.forEach(walk);
       return out;
     }, [visible, words.length, matchSet]);
+    const quiet = useMemo(() => quietColumns(viewNodes), [viewNodes]);
 
     // Enter opens the item when the query hits exactly one node
     const queryHits = useMemo(() => {
@@ -354,10 +290,33 @@ const buildScreen = (kit) => {
     );
     const titleOf = useMemo(() => new Map(everyNode.map((n) => [n.id, n.title])), [everyNode]);
 
+    // every node's descendant ids — the found group lists only problems
+    // that are not already parts of the plan
+    const descendantIds = useMemo(() => {
+      const m = new Map();
+      const walk = (n) => {
+        const ids = new Set();
+        const stack = [...(n.children ?? [])];
+        for (let c = stack.pop(); c !== undefined; c = stack.pop()) {
+          if (ids.has(c.id)) continue;
+          ids.add(c.id);
+          stack.push(...(c.children ?? []));
+        }
+        m.set(n.id, ids);
+        (n.children ?? []).forEach(walk);
+      };
+      forest.forEach(walk);
+      return m;
+    }, [forest]);
+
     // roots open and sub-plans folded at start; an explicit fold choice
     // (remembered by useFoldState) wins, and a live search opens the path
     const openOf = (n, depth) => fold.folds[n.id] ?? (depth === 0 || words.length > 0);
     const toggleFold = (n, depth) => fold.setOpen(n.id, !openOf(n, depth));
+    // the problems chip opens the plan — it never folds one shut
+    const openPlan = (n, depth) => {
+      if (!openOf(n, depth)) fold.setOpen(n.id, true);
+    };
     const planIds = useMemo(() => everyNode.filter(isPlanNode).map((n) => n.id), [everyNode]);
     const expandAll = () => fold.setAll(planIds.map((id) => [id, true]));
     const collapseAll = () => fold.setAll(planIds.map((id) => [id, false]));
@@ -385,7 +344,254 @@ const buildScreen = (kit) => {
       reload?.();
     };
 
-    const c = { words, openOf, toggleFold, subtreeMatches, onOpen, reload, quiet };
+    const c = { words, openOf, toggleFold, openPlan, subtreeMatches, onOpen, reload };
+
+    // ---- the grid ----------------------------------------------------------
+    //
+    // columns = the screen's own furniture (fold, kind, id, title, actions)
+    // around the columns the pack's view declares. The problems column is
+    // the screen's own cell: it shows the open count and opens the plan's
+    // found group — the declared "problems" cell type maps onto it here.
+    // A declared column that is quiet on the rows in view leaves the grid.
+
+    const spec = viewSpec?.(viewId);
+    const declaredColumns = (spec?.columns?.length ? spec.columns : FALLBACK_COLUMNS)
+      .map((col) => (typeof col === "string" ? { key: col, cell: "text" } : { ...col }))
+      .map((col) => ({ label: columnLabel(col.key), ...col }))
+      .filter((col) => !quiet.has(col.key));
+
+    // the row object a GridRow reads: the node plus the declared column
+    // values lifted to top level where a cell looks (tier lives only in
+    // values; progress keeps the tree's own leaf count)
+    const gridRowOf = (node, depth) => {
+      const row = { ...node, _depth: depth };
+      for (const [k, v] of Object.entries(node.values ?? {})) if (row[k] === undefined) row[k] = v;
+      return row;
+    };
+
+    const foldCell = ({ row }) => {
+      if (!isPlanNode(row))
+        return html`<span
+          class="te-grid-fold"
+          style=${{ width: "1rem", textAlign: "center", flex: "none" }}
+          >·</span
+        >`;
+      const open = c.openOf(row, row._depth);
+      return html`<span
+        class="te-grid-fold"
+        style=${{ width: "1rem", textAlign: "center", flex: "none", cursor: "pointer" }}
+        title=${open ? t("collapse") : t("expand")}
+        onClick=${(e) => {
+          e.stopPropagation(); // fold, don't open the item
+          c.toggleFold(row, row._depth);
+        }}
+        >${open ? "▾" : "▸"}</span
+      >`;
+    };
+
+    const idCell = ({ row }) =>
+      html`<a
+        href=${"#/item/" + row.id}
+        class="id text-nowrap te-view-link"
+        title=${row.id}
+        style=${{ overflow: "hidden", textOverflow: "ellipsis" }}
+        onClick=${(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          c.onOpen(row.id);
+        }}
+        >${row.id}</a
+      >`;
+
+    const titleCell = ({ row }) => {
+      const foundBy = row._foundBy;
+      return html`<${FolderItemCheck} i=${row} /><span
+          class=${`te-grid-text${isPlanNode(row) ? " fw-semibold" : ""}`}
+          title=${row.title ?? ""}
+          >${row.title}</span
+        >${
+          foundBy?.length
+            ? html`<span
+                style=${{
+                  color: "var(--bs-danger-text-emphasis)",
+                  fontSize: "0.75rem",
+                  whiteSpace: "nowrap",
+                  flex: "none",
+                }}
+                >${t("found by", "وجد بواسطة")} ${foundBy.join(", ")}</span
+              >`
+            : null
+        }`;
+    };
+
+    // the problems column: the open count as a chip — a click opens the
+    // plan so its found group shows; no open problems, no click
+    const problemsCell = ({ row }) => {
+      const p = row.plan_problems ?? row.problems;
+      const open = p?.open ?? 0;
+      const done = p?.done ?? 0;
+      if (!p || open + done === 0) return html`<span class="text-secondary">·</span>`;
+      if (open === 0)
+        return html`<span class="plan-chip ps-done" title=${`${done} done`}>${done} done</span>`;
+      return html`<span
+        class="plan-chip ps-problem clickable"
+        title=${`${open} open problem${open === 1 ? "" : "s"} — open the plan`}
+        onClick=${(e) => {
+          e.stopPropagation();
+          c.openPlan(row, row._depth);
+        }}
+        >! ${open} open</span
+      >`;
+    };
+
+    const columns = [
+      { key: "_fold", cell: "custom", width: 16, label: "", render: foldCell },
+      {
+        key: "_kind",
+        cell: "custom",
+        width: 16,
+        label: "",
+        render: ({ row }) => html`<${ItemKindIcon} i=${row} />`,
+      },
+      { key: "id", cell: "custom", width: 76, label: "ID", render: idCell },
+      {
+        key: "title",
+        cell: "custom",
+        width: "rest",
+        label: capFirst(tk("plan")),
+        render: titleCell,
+      },
+      ...declaredColumns.map((col) =>
+        col.cell === "problems" ? { ...col, cell: "custom", render: problemsCell } : col,
+      ),
+      {
+        key: "_acts",
+        cell: "custom",
+        width: 32,
+        label: "",
+        render: ({ row }) => html`<${ViewRowActions} row=${row} reload=${reload} />`,
+      },
+    ];
+
+    // ---- found problems ----------------------------------------------------
+
+    // the problems a plan found that are not already its parts — the
+    // group's "NOT IN ITS ORIGINAL PARTS" rule; a live search keeps only
+    // the found rows that hit the same grammar
+    const foundInView = (node) => {
+      const list = node.found;
+      if (!list?.length) return [];
+      const parts = descendantIds.get(node.id);
+      const rows = parts?.size ? list.filter((f) => !parts.has(f.id)) : list;
+      if (!words.length) return rows;
+      const mctx = { hay: rowHay, byId: byIdMap };
+      return rows.filter((f) => matchSearch({ ...f, parent: node.id }, q, mctx));
+    };
+
+    const foundGroupHeader = (node, depth, found) => {
+      const isDone = (f) => isFinishedRow({ status: f.status });
+      const done = found.filter(isDone).length;
+      const open = found.length - done;
+      return html`<div
+        key=${`${node.id}/__found`}
+        class="te-found-group"
+        style=${{
+          display: "flex",
+          alignItems: "center",
+          gap: "0.5rem",
+          height: "2rem",
+          paddingLeft: `${0.75 + depth * 1.25}rem`,
+          paddingRight: "0.75rem",
+          background: "var(--bs-danger-bg-subtle)",
+          color: "var(--bs-danger-text-emphasis)",
+          borderBottom: "1px solid var(--bs-danger-border-subtle)",
+          fontSize: "0.75rem",
+          fontWeight: 600,
+          letterSpacing: "0.02em",
+        }}
+      >
+        ${t("found during this plan", "مشكلات وُجدت أثناء هذه الخطة")}<span
+          style=${{ fontWeight: 400, color: "var(--bs-secondary-color)" }}
+          >${[open ? tt`${open} open` : "", done ? tt`${done} done` : ""]
+            .filter(Boolean)
+            .join(" · ")}</span
+        >
+      </div>`;
+    };
+
+    const foundRowVdom = (plan, f, depth) => {
+      const row = {
+        id: f.id,
+        type: f.type,
+        title: f.title,
+        status: f.status,
+        domains: [],
+        _depth: depth,
+        _foundBy: f.found_by,
+      };
+      const gr = html`<${GridRow}
+        key=${`${plan.id}/${f.id}`}
+        class="plan-li te-found-row"
+        columns=${columns}
+        row=${row}
+        depth=${depth}
+        onOpen=${c.onOpen}
+        rowProps=${folderDragProps(row)}
+      />`;
+      // a done problem is dimmed — history inside the plan's story
+      return isFinishedRow(row)
+        ? html`<div key=${`${plan.id}/${f.id}-dim`} class="te-found-done" style=${{ opacity: 0.6 }}>
+            ${gr}
+          </div>`
+        : gr;
+    };
+
+    // one node's grid rows: the row itself, then — while the plan is
+    // open — its parts first and the found group last
+    const rowsFor = (node, depth) => {
+      const out = [
+        html`<${GridRow}
+          key=${node.id}
+          class="plan-li"
+          columns=${columns}
+          row=${gridRowOf(node, depth)}
+          depth=${depth}
+          onOpen=${c.onOpen}
+          rowProps=${folderDragProps(node)}
+        />`,
+      ];
+      if (!isPlanNode(node) || !c.openOf(node, depth)) return out;
+      const kids = node.children ?? [];
+      const shown = c.words.length ? kids.filter(c.subtreeMatches) : kids;
+      for (const child of shown) out.push(...rowsFor(child, depth + 1));
+      const found = foundInView(node);
+      if (found.length) {
+        out.push(foundGroupHeader(node, depth + 1, found));
+        for (const f of found) out.push(foundRowVdom(node, f, depth + 1));
+      }
+      return out;
+    };
+
+    // group_by: project — the project prints once in a group header, and
+    // only when the rows in view hold more than one project
+    const specGroupBy = spec?.group_by;
+    const rowGroups = useMemo(() => {
+      if (specGroupBy !== "project") return [{ project: undefined, rows: visible }];
+      const order = [];
+      const map = new Map();
+      for (const r of visible) {
+        const p = r.project ?? r.values?.project ?? "";
+        if (!map.has(p)) {
+          map.set(p, []);
+          order.push(p);
+        }
+        map.get(p).push(r);
+      }
+      return order.length > 1
+        ? order.map((p) => ({ project: p, rows: map.get(p) }))
+        : [{ project: undefined, rows: visible }];
+    }, [visible, specGroupBy]);
+
     return html`
       <div class="d-flex align-items-center gap-2 mb-2 flex-wrap">
         <h2 class="h4 mb-0 me-2">${tk("plans")}</h2>
@@ -443,7 +649,32 @@ const buildScreen = (kit) => {
         <span class="text-secondary small ms-auto">${visible.length} of ${forest.length} ${tk("plans")}</span>
       </div>
       <div class="card card-body py-1 dense">
-        ${visible.map((r) => html`<${PlanRow} key=${r.id} node=${r} depth=${0} c=${c} />`)}
+        <${GridHeader} columns=${columns} />
+        ${rowGroups.map(
+          (g) =>
+            html`<div key=${g.project ?? "_all"}>
+              ${
+                g.project !== undefined &&
+                html`<div
+                  class="te-project-group"
+                  style=${{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "0.5rem",
+                    height: "1.75rem",
+                    padding: "0 0.75rem",
+                    fontSize: "0.75rem",
+                    color: "var(--bs-secondary-color)",
+                    borderBottom: "1px solid var(--bs-border-color-translucent)",
+                  }}
+                >
+                  ${t("project", "المشروع")} <b>${g.project || "—"}</b> · ${g.rows.length}
+                  ${tk("plans")}
+                </div>`
+              }
+              ${g.rows.flatMap((r) => rowsFor(r, 0))}
+            </div>`,
+        )}
         ${
           !visible.length &&
           html`<div class="text-secondary py-2">

@@ -18,6 +18,10 @@ import * as pack from "../pack.js";
 // here touches kitNs during module evaluation.
 import * as kitNs from "./index.js";
 
+// the pack view spec a screen reads for its declared columns/group_by —
+// a served screen cannot import web/pack.js itself, so the kit carries it
+export { viewSpec } from "../pack.js";
+
 // ---- columns ---------------------------------------------------------------
 
 /**
@@ -183,6 +187,9 @@ const GridCell = ({ row, col, onOpen, onActions }) => {
       return html`<${ProblemsCell} row=${row} col=${col} onOpen=${onOpen} />`;
     case "actions":
       return html`<${ActionsCell} row=${row} onActions=${onActions} />`;
+    case "custom":
+      // the screen owns this cell — col.render({row, col, onOpen, onActions})
+      return col.render ? col.render({ row, col, onOpen, onActions }) : null;
     default:
       // an unknown cell type falls back to text — the column still lines up
       return html`<${TextCell} row=${row} col=${col} />`;
@@ -213,6 +220,7 @@ export const GridHeader = ({ columns, viewportWidth, class: cls }) => {
  * reads plan_state/status, progress plan_progress/progress, domains
  * domains, problems plan_problems). `depth` indents the whole row;
  * `onOpen(id)` fires on row click; `onActions(row, event)` on the ⋮.
+ * `rowProps` spreads onto the row element (folder drag attributes).
  */
 export const GridRow = ({
   columns,
@@ -222,6 +230,7 @@ export const GridRow = ({
   onActions,
   viewportWidth,
   class: cls,
+  rowProps,
 }) => {
   const vw = useViewportWidth(viewportWidth);
   const cols = gridColumns(columns, vw);
@@ -233,6 +242,7 @@ export const GridRow = ({
       paddingLeft: `${0.75 + depth * 1.25}rem`,
     }}
     role="row"
+    ...${rowProps}
     onClick=${onOpen ? () => onOpen(row?.id ?? row) : undefined}
   >
     ${cols.map((c) => html`<span key=${c.key} class=${`te-grid-cell te-grid-cell-${c.cell}`}><${GridCell} row=${row} col=${c} onOpen=${onOpen} onActions=${onActions} /></span>`)}
