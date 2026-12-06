@@ -265,6 +265,18 @@ export const itemStore = {
   reload: () => loadFull(),
   update,
   applyWrite,
+  /* One kernel item action — POST /api/items/<id>/<name> and fold the
+   * LC1 delta reply into the store, the write path screens share
+   * (TE-0622 / PG5: a pack screen's 'file under plan…' goes through this,
+   * never a raw /api/items call of its own). */
+  action: async (id, name, body) => {
+    const reply = await deps.api(`/api/items/${encodeURIComponent(id)}/${name}`, {
+      method: "POST",
+      body: JSON.stringify(body ?? {}),
+    });
+    applyWrite(reply);
+    return reply;
+  },
 };
 
 const pick = (all, kind) => {

@@ -11,7 +11,14 @@
 // approve/approve-parts/graph/star/delete set — the same controls the
 // generic views mount. Under each open plan the found-problems group
 // (extras: found_here) lists, after the original parts, the problems the
-// plan found that are not already its parts — each with "found by". The
+// plan found that are not already its parts — each with "found by".
+// TE-0622 / PG5 adds the is:problems filter: a toolbar button toggles the
+// shared grammar word, a done plan with an open problem stays in view,
+// each plan's original parts fold into one summary line with a 'show
+// parts' link while the found problems show in full, and a 'Not in any
+// plan' group (the view's loose: problems rows) lists the parentless
+// problems — its rows offer 'file under plan…' through the reparent
+// action. The
 // model is the plans page from before TE-0544 (git show
 // 848daa8^:web/app.js, section Plans): roots newest first, tasks before
 // sub-plans under each plan, roots open and sub-plans folded at start, a
@@ -138,7 +145,9 @@ const buildScreen = (kit) => {
     queryWords,
     post,
     confirmDialog,
+    promptDialog,
     toast,
+    itemStore,
     t,
     tk,
     tt,
@@ -166,6 +175,10 @@ const buildScreen = (kit) => {
     const [showDone, setShowDoneState] = useState(() => loadSearch("te.plans.done") === "1");
     const [sort, setSortState] = useState(() => loadSearch("te.plans.sort"));
     const fold = useFoldState(viewId);
+    // PG5: the plans whose original parts the user unfolded while
+    // is:problems folds them into the summary line — in-memory like the
+    // fold choices are not (a reload re-folds, same as a fresh visit)
+    const [partsOpen, setPartsOpen] = useState(() => new Set());
     const effSort = SORTS[sort] ? sort : "created-desc";
     const setShowDone = (v) => {
       setShowDoneState(v);
@@ -213,6 +226,10 @@ const buildScreen = (kit) => {
     );
 
     const words = queryWords(q);
+    // PG5: the is:problems grammar word — the toolbar button toggles it;
+    // while it is in the query the screen folds parts and lists the
+    // loose problems after the plans
+    const problemsOn = words.includes("is:problems");
     // a node matches when it or any descendant hits the shared grammar —
     // ancestors stay so the match is reachable; in:<plan> walks the parent
     // chain through byIdMap
@@ -257,9 +274,11 @@ const buildScreen = (kit) => {
     const visible = useMemo(
       () =>
         folderRoots.filter(
-          (r) => (showDone || !fullyCompleted(r)) && (!words.length || subtreeMatches(r)),
+          // is:problems keeps a finished plan whose problems are still
+          // open — the done-plans toggle does not gate the filter
+          (r) => (showDone || problemsOn || !fullyCompleted(r)) && (!words.length || subtreeMatches(r)),
         ),
-      [folderRoots, showDone, words.length, matchSet],
+      [folderRoots, showDone, problemsOn, words.length, matchSet],
     );
 
     // the nodes the current root filters leave in view — Enter's single hit,
@@ -308,6 +327,64 @@ const buildScreen = (kit) => {
       forest.forEach(walk);
       return m;
     }, [forest]);
+
+    // ---- is:problems (PG5) -------------------------------------------------
+    //
+    // every open problem the forest's found lists or the view's loose
+    // rows carry — the toolbar count. found already holds each problem
+    // once per plan (found_here plus problem parts), so the id set
+    // dedupes what plan_problems would double-count across plans
+    const openProblemIds = useMemo(() => {
+      const ids = new Set();
+      for (const n of everyNode)
+        for (const f of n.found ?? [])
+          if (!isFinishedRow({ status: f.status })) ids.add(f.id);
+      for (const l of data?.loose ?? []) if (!isFinishedRow(l)) ids.add(l.id);
+      return ids;
+    }, [everyNode, data]);
+
+    // the loose problems the live query keeps — is:problems already
+    // drops the finished ones, other words narrow further
+    const looseInView = useMemo(() => {
+      if (!problemsOn) return [];
+      const mctx = { hay: rowHay, byId: byIdMap };
+      return (data?.loose ?? []).filter((r) => matchSearch(r, q, mctx));
+    }, [data, problemsOn, q, byIdMap]);
+
+    // the toolbar button toggles the grammar word itself — the search
+    // box shows 'is:problems' and every is: rule applies
+    const toggleProblems = () => {
+      const rest = queryWords(q).filter((w) => w !== "is:problems");
+      const next = problemsOn ? rest.join(" ") : [...rest, "is:problems"].join(" ");
+      setQ(next);
+      saveSearch(searchKey, next);
+    };
+    const toggleParts = (id) => {
+      const next = new Set(partsOpen);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      setPartsOpen(next);
+    };
+
+    // 'file under plan…' on a loose problem — the same reparent action
+    // the item page's parent field posts; a reload moves the row under
+    // the plan (it is no longer loose)
+    const fileUnderPlan = async (row) => {
+      const v = await promptDialog(`${row.id} — ${t("file under plan…", "إيداع تحت خطة…")}`, {
+        label: tk("plan"),
+        placeholder: "TE-0000",
+      });
+      if (v === null) return;
+      const parent = String(v).trim().toUpperCase();
+      if (!parent) return;
+      try {
+        await itemStore.action(row.id, "reparent", { parent });
+      } catch (e) {
+        toast(e.message);
+        return;
+      }
+      reload?.();
+    };
 
     // roots open and sub-plans folded at start; an explicit fold choice
     // (remembered by useFoldState) wins, and a live search opens the path
@@ -421,6 +498,21 @@ const buildScreen = (kit) => {
                 >${t("found by", "وجد بواسطة")} ${foundBy.join(", ")}</span
               >`
             : null
+        }${
+          // PG5: a loose problem's row offers 'file under plan…' — it
+          // sets the parent through the reparent action, then reloads
+          row._loose
+            ? html`<button
+                type="button"
+                class="btn btn-sm btn-outline-secondary"
+                style=${{ flex: "none", fontSize: "0.75rem", whiteSpace: "nowrap" }}
+                onClick=${(e) => {
+                  e.stopPropagation();
+                  fileUnderPlan(row);
+                }}
+                >${t("file under plan…", "إيداع تحت خطة…")}</button
+              >`
+            : null
         }`;
     };
 
@@ -476,21 +568,24 @@ const buildScreen = (kit) => {
     // ---- found problems ----------------------------------------------------
 
     // the problems a plan found that are not already its parts — the
-    // group's "NOT IN ITS ORIGINAL PARTS" rule; a live search keeps only
-    // the found rows that hit the same grammar
-    const foundInView = (node) => {
+    // group's "NOT IN ITS ORIGINAL PARTS" rule; foundParts is the full
+    // set, foundInView keeps only the rows the live query hits
+    const foundParts = (node) => {
       const list = node.found;
       if (!list?.length) return [];
       const parts = descendantIds.get(node.id);
-      const rows = parts?.size ? list.filter((f) => !parts.has(f.id)) : list;
+      return parts?.size ? list.filter((f) => !parts.has(f.id)) : list;
+    };
+    const foundInView = (node) => {
+      const rows = foundParts(node);
       if (!words.length) return rows;
       const mctx = { hay: rowHay, byId: byIdMap };
       return rows.filter((f) => matchSearch({ ...f, parent: node.id }, q, mctx));
     };
+    const isDoneFound = (f) => isFinishedRow({ status: f.status });
 
-    const foundGroupHeader = (node, depth, found) => {
-      const isDone = (f) => isFinishedRow({ status: f.status });
-      const done = found.filter(isDone).length;
+    const foundGroupHeader = (node, depth, found, hiddenDone = 0) => {
+      const done = found.filter(isDoneFound).length;
       const open = found.length - done;
       return html`<div
         key=${`${node.id}/__found`}
@@ -512,7 +607,11 @@ const buildScreen = (kit) => {
       >
         ${t("found during this plan", "مشكلات وُجدت أثناء هذه الخطة")}<span
           style=${{ fontWeight: 400, color: "var(--bs-secondary-color)" }}
-          >${[open ? tt`${open} open` : "", done ? tt`${done} done` : ""]
+          >${[
+            open ? tt`${open} open` : "",
+            done ? tt`${done} done` : "",
+            hiddenDone ? tt`${hiddenDone} done (hidden)` : "",
+          ]
             .filter(Boolean)
             .join(" · ")}</span
         >
@@ -546,8 +645,56 @@ const buildScreen = (kit) => {
         : gr;
     };
 
+    // PG5: the folded original parts — one summary line ('5 original
+    // parts · 4 done') with a 'show parts' link that unfolds them for
+    // this plan; while unfolded the same line offers 'hide parts'
+    const partsSummaryLine = (node, depth) => {
+      const kids = node.children ?? [];
+      if (!kids.length) return null;
+      const done = kids.filter(isFinishedRow).length;
+      const open = partsOpen.has(node.id);
+      return html`<div
+        key=${`${node.id}/__parts`}
+        class="te-parts-summary"
+        style=${{
+          display: "flex",
+          alignItems: "center",
+          gap: "0.5rem",
+          height: "2rem",
+          paddingLeft: `${1.75 + depth * 1.25}rem`,
+          paddingRight: "0.75rem",
+          fontSize: "0.85rem",
+          color: "var(--bs-secondary-color)",
+          borderBottom: "1px solid var(--bs-border-color-translucent)",
+        }}
+      >
+        <span style=${{ color: "var(--bs-tertiary-color)" }}>▸</span>
+        ${kids.length} ${
+          kids.length === 1
+            ? t("original part", "جزء أصلي")
+            : t("original parts", "أجزاء أصلية")
+        } · ${
+          done === kids.length
+            ? t("all done", "الكل منجز")
+            : `${done} ${t("done", "منجز")}`
+        }
+        <a
+          href="#"
+          style=${{ fontSize: "0.75rem" }}
+          onClick=${(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            toggleParts(node.id);
+          }}
+          >${open ? t("hide parts", "إخفاء الأجزاء") : t("show parts", "إظهار الأجزاء")}</a
+        >
+      </div>`;
+    };
+
     // one node's grid rows: the row itself, then — while the plan is
-    // open — its parts first and the found group last
+    // open — its parts first and the found group last. Under is:problems
+    // the original parts fold into the summary line; the parts the query
+    // still keeps (the ones that are problems themselves) show in full
     const rowsFor = (node, depth) => {
       const out = [
         html`<${GridRow}
@@ -562,14 +709,39 @@ const buildScreen = (kit) => {
       ];
       if (!isPlanNode(node) || !c.openOf(node, depth)) return out;
       const kids = node.children ?? [];
-      const shown = c.words.length ? kids.filter(c.subtreeMatches) : kids;
+      const partsShown = problemsOn && partsOpen.has(node.id);
+      // the summary line stays while the parts are unfolded — its link
+      // then reads 'hide parts'
+      if (problemsOn) {
+        const summary = partsSummaryLine(node, depth);
+        if (summary) out.push(summary);
+      }
+      const shown =
+        partsShown || !c.words.length ? kids : kids.filter(c.subtreeMatches);
       for (const child of shown) out.push(...rowsFor(child, depth + 1));
       const found = foundInView(node);
       if (found.length) {
-        out.push(foundGroupHeader(node, depth + 1, found));
+        const all = foundParts(node);
+        const hiddenDone = all.filter(isDoneFound).length - found.filter(isDoneFound).length;
+        out.push(foundGroupHeader(node, depth + 1, found, hiddenDone));
         for (const f of found) out.push(foundRowVdom(node, f, depth + 1));
       }
       return out;
+    };
+
+    // a loose problem's grid row — the same columns; _loose marks it so
+    // the title cell offers 'file under plan…'
+    const looseRowVdom = (f) => {
+      const row = { ...f, _depth: 0, _loose: true };
+      return html`<${GridRow}
+        key=${`loose/${f.id}`}
+        class="plan-li te-loose-row"
+        columns=${columns}
+        row=${row}
+        depth=${0}
+        onOpen=${c.onOpen}
+        rowProps=${folderDragProps(row)}
+      />`;
     };
 
     // group_by: project — the project prints once in a group header, and
@@ -617,6 +789,17 @@ const buildScreen = (kit) => {
           }
           <button
             type="button"
+            class="btn btn-sm ${problemsOn ? "btn-danger" : "btn-outline-danger"}"
+            title=${t(
+              "only the plans with open problems, plus the problems in no plan",
+              "الخطط التي لها مشكلات مفتوحة فقط، والمشكلات التي ليست في خطة",
+            )}
+            onClick=${toggleProblems}
+          >! ${t("open problems", "مشكلات مفتوحة")} · ${openProblemIds.size}${
+            problemsOn ? " ×" : ""
+          }</button>
+          <button
+            type="button"
             class="btn btn-sm ${showDone ? "btn-primary" : "btn-outline-secondary"}"
             title=${tk("alsoFinishedPlans")}
             onClick=${() => setShowDone(!showDone)}
@@ -646,7 +829,16 @@ const buildScreen = (kit) => {
             ${folderActive.label} ×
           </button>`
         }
-        <span class="text-secondary small ms-auto">${visible.length} of ${forest.length} ${tk("plans")}</span>
+        <span class="text-secondary small ms-auto"
+          >${visible.length} of ${forest.length} ${tk("plans")}${
+            problemsOn
+              ? ` · ${openProblemIds.size} ${t("open problems", "مشكلات مفتوحة")} · ${looseInView.length} ${t(
+                  "outside any plan",
+                  "خارج أي خطة",
+                )}`
+              : ""
+          }</span
+        >
       </div>
       <div class="card card-body py-1 dense">
         <${GridHeader} columns=${columns} />
@@ -676,7 +868,41 @@ const buildScreen = (kit) => {
             </div>`,
         )}
         ${
+          // PG5: the loose problems — no parent and no found_by — get
+          // their own group after the plans while is:problems is on
+          problemsOn &&
+          looseInView.length > 0 &&
+          html`<div
+              class="te-loose-group"
+              style=${{
+                display: "flex",
+                alignItems: "center",
+                gap: "0.625rem",
+                height: "2rem",
+                marginTop: "0.75rem",
+                padding: "0 0.75rem",
+                background: "var(--bs-danger-bg-subtle)",
+                color: "var(--bs-danger-text-emphasis)",
+                borderTop: "1px solid var(--bs-border-color)",
+                borderBottom: "1px solid var(--bs-danger-border-subtle)",
+                fontSize: "0.75rem",
+                fontWeight: 600,
+                letterSpacing: "0.02em",
+              }}
+            >
+              ${t("not in any plan", "ليست في أي خطة")}<span
+                style=${{ fontWeight: 400, color: "var(--bs-secondary-color)" }}
+                >· ${t(
+                  "problems with no parent and no found by link — pick a plan to file them under",
+                  "مشكلات بلا أب وبلا رابط وُجدت بواسطة — اختر خطة لإيداعها تحتها",
+                )}</span
+              >
+            </div>
+            ${looseInView.map((f) => looseRowVdom(f))}`
+        }
+        ${
           !visible.length &&
+          !looseInView.length &&
           html`<div class="text-secondary py-2">
             ${tk("noPlans")}${words.length ? ` — ${tk("noRowsMatch")}` : ""}
           </div>`

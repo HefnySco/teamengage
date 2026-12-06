@@ -137,6 +137,10 @@ export class FakeElement extends FakeNode {
     }
     return e;
   }
+  /** Real elements take programmatic focus (dialog autofocus); the fake
+   * records nothing — the call itself is what the code under test needs. */
+  focus(): void {}
+  blur(): void {}
 }
 
 export class FakeDocument {

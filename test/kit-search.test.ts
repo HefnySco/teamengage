@@ -8,6 +8,7 @@ import {
   queryWords,
   saveSearch,
   searchEscape,
+  searchFlags,
   searchKeyDown,
   searchSug,
 } from "../web/kit/search.js";
@@ -34,6 +35,7 @@ setPackData({
       types: [
         { id: "epic", container: true, claimable: true },
         { id: "task", claimable: true },
+        { id: "bug", problem: true, claimable: true },
         { id: "idea", source: true },
       ],
     },
@@ -83,6 +85,18 @@ describe("matchSearch — the one query grammar (TE-0576)", () => {
     expect(matchSearch(item({ type: "epic" }), "is:plan")).toBe(true);
     expect(matchSearch(item({ type: "idea" }), "is:source")).toBe(true);
     expect(matchSearch(item(), "is:bogus")).toBe(true); // unknown flags stay ignored
+  });
+
+  it("is:problems — open problems on the row, or the row is one (TE-0622)", () => {
+    expect(matchSearch(item({ plan_problems: { open: 2, done: 1 } }), "is:problems")).toBe(true);
+    expect(matchSearch(item({ plan_problems: { open: 0, done: 3 } }), "is:problems")).toBe(false);
+    expect(matchSearch(item(), "is:problems")).toBe(false);
+    // the row itself is an open problem: a problem-flagged type off the
+    // done and closed phases — a finished problem stays out
+    expect(matchSearch(item({ type: "bug" }), "is:problems")).toBe(true);
+    expect(matchSearch(item({ type: "bug", status: "achieved" }), "is:problems")).toBe(false);
+    expect(matchSearch(item({ type: "bug", status: "dropped" }), "is:problems")).toBe(false);
+    expect(matchSearch(item({ type: "task" }), "is:problems")).toBe(false);
   });
 
   it("in:<id> keeps the row inside that plan's subtree", () => {
@@ -140,6 +154,14 @@ describe("searchSug — the dropdown's contents (TE-0576)", () => {
     const inserts = def.items.map((s) => s.insert);
     expect(inserts).toContain("is:stuck");
     expect(inserts).toContain("is:starred");
+  });
+
+  it("is:problems shows in the suggestions with its description (TE-0622)", () => {
+    const { def } = searchSug("is:prob", pool);
+    expect(def.items.map((s) => s.insert)).toContain("is:problems");
+    const [desc] = searchFlags().problems;
+    expect(typeof desc).toBe("string");
+    expect(desc.length).toBeGreaterThan(0);
   });
 });
 

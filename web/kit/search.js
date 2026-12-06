@@ -65,6 +65,23 @@ const isStuckRow = (row, ctx = {}) =>
         (row.claim && staleClaim(row.claim, ctx.staleMs ?? STALE_MS))),
   );
 
+/* is:problems (TE-0622 / PG5) — a row matches when it has open problems
+ * (plan_problems.open > 0, the same set the problems chip counts) or is
+ * itself an open problem item: a problem-flagged type or a domain named
+ * after one, sitting off the pack's done and closed phases. */
+const hasOpenProblems = (r) => (r.plan_problems?.open ?? r.problems?.open ?? 0) > 0;
+const isProblemRow = (r) =>
+  pack.typeFlag(r.type, "problem") ||
+  (r.domains ?? []).some((d) => pack.typeFlag(d, "problem"));
+const problemRowOpen = (r) => {
+  const phases = pack.phaseMap();
+  const phase = r.phase ?? pack.phaseOf(r.status);
+  return (
+    (phases.done === undefined || phase !== phases.done) &&
+    (phases.closed === undefined || phase !== phases.closed)
+  );
+};
+
 /**
  * The one is:flag table — name → [dropdown description, row predicate].
  * The union of what the board and the generic views knew: starred, claim
@@ -91,6 +108,10 @@ export const searchFlags = () => {
     feature: [`${pack.typeLabel(tids.feature)} — a delivery grouping, never claimed`, (r) => pack.kindIs(r.type, tids.feature)],
     source: ["a source-type document", (r) => pack.typeFlag(r.type, "source")],
     stuck: ["at max attempts, on hold, or a stale claim", (r, ctx) => isStuckRow(r, ctx)],
+    problems: [
+      "plans with open problems, or open problem items",
+      (r) => hasOpenProblems(r) || (isProblemRow(r) && problemRowOpen(r)),
+    ],
     ...(donePhase ? { [donePhase]: [donePhase, (r) => phaseIndex(r) === 4] } : {}),
     ...(closedPhase ? { [closedPhase]: [closedPhase, (r) => phaseIndex(r) === 5] } : {}),
   };
