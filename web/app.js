@@ -1753,6 +1753,7 @@ const AskPop = ({ d, onDone, onClose }) => {
   const busy = Boolean(st?.run) && !advice;
   const recommend = async () => {
     setNote(null);
+    setDismissed(false); // a Cancel must not leave the button dead (TE-0637 review)
     const r = await post(`/api/items/${d.id}/recommend`, {}).catch((e) => {
       toast(e.message);
       return null;
@@ -8518,14 +8519,31 @@ function markNavActive() {
   if (more) more.classList.toggle("on", navHidden().includes(r));
 }
 
+// te.nav.order holds every nav name in display order — the bar and the
+// ⋯ menu read the same sequence, each filtered by the hidden set. A
+// route absent from the stored order (a new page) appends at the end.
+function navOrder() {
+  const names = [...Object.keys(routes), ...viewRoutes(), ...focusRoutes()];
+  try {
+    const saved = JSON.parse(localStorage.getItem("te.nav.order") ?? "null");
+    if (Array.isArray(saved)) {
+      const kept = saved.filter((r) => names.includes(r));
+      return [...kept, ...names.filter((r) => !kept.includes(r))];
+    }
+  } catch {
+    // a bad stored order is ignored — the declared order shows
+  }
+  return names;
+}
+
 function renderNav() {
   const hidden = new Set(navHidden());
-  const names = [...Object.keys(routes), ...viewRoutes(), ...focusRoutes()];
+  const names = navOrder();
   document.getElementById("nav").innerHTML = names
     .filter((r) => !hidden.has(r))
     .map(
       (r) =>
-        `<a href="#/${r}" data-r="${r}" class="nav-link d-flex align-items-center gap-1 small fw-medium">${routeLabel(r)}<span class="nav-x" data-x="${r}" title="${t("hide — moves to the ⋯ menu")}">×</span></a>`,
+        `<a href="#/${r}" data-r="${r}" draggable="true" class="nav-link d-flex align-items-center gap-1 small fw-medium" title="${t("drag to reorder — × hides into the ⋯ menu")}">${routeLabel(r)}<span class="nav-x" data-x="${r}" title="${t("hide — moves to the ⋯ menu")}">×</span></a>`,
     )
     .join("");
   const hid = names.filter((r) => hidden.has(r));
@@ -8534,7 +8552,7 @@ function renderNav() {
        <div class="sug nav-menu"${navMenuOpen ? "" : " hidden"}>${hid
          .map(
            (r) =>
-             `<div class="it" data-goto="${r}"><span class="flex-grow-1">${routeLabel(r)}</span>${navMenuBadges[r] ? `<span class="nav-mi-badge">${navMenuBadges[r]}</span>` : ""}<span class="nav-pin" data-pin="${r}" title="${t("show in the top bar")}">←</span></div>`,
+             `<div class="it" data-goto="${r}" draggable="true" title="${t("drag to reorder or onto a bar tab")}"><span class="flex-grow-1">${routeLabel(r)}</span>${navMenuBadges[r] ? `<span class="nav-mi-badge">${navMenuBadges[r]}</span>` : ""}<span class="nav-pin" data-pin="${r}" title="${t("show in the top bar")}">←</span></div>`,
          )
          .join("")}</div>`
     : "";
@@ -8581,6 +8599,122 @@ document.addEventListener("click", (e) => {
     renderNav();
   }
 });
+
+// ---- drag to reorder --------------------------------------------------
+// a tab dropped on a tab reorders the bar; a tab dropped on ⋯ or a menu
+// row hides at that slot; a menu row dropped on a tab pins it there.
+// While a drag holds, renderNav never runs — it would detach the source
+// element and cancel the drag.
+let navDrag = null;
+const navEl = document.getElementById("nav");
+const navMoreEl = document.getElementById("nav-more");
+const clearDropMarks = () =>
+  document
+    .querySelectorAll(".nav-drop-l,.nav-drop-r,.nav-drop-t,.nav-drop-b")
+    .forEach((e) => e.classList.remove("nav-drop-l", "nav-drop-r", "nav-drop-t", "nav-drop-b"));
+const navDragEnd = () => {
+  navDrag = null;
+  clearDropMarks();
+  document.querySelectorAll(".nav-dragging").forEach((e) => e.classList.remove("nav-dragging"));
+};
+// move r in the stored order to before/after target (no target → the
+// end); hide decides the zone it lands in
+const navMove = (r, target, after, hide) => {
+  const order = navOrder().filter((x) => x !== r);
+  const i = target === undefined ? order.length : order.indexOf(target) + (after ? 1 : 0);
+  order.splice(i < 0 ? order.length : i, 0, r);
+  localStorage.setItem("te.nav.order", JSON.stringify(order));
+  const hidden = navHidden().filter((x) => x !== r);
+  if (hide) hidden.push(r);
+  localStorage.setItem("te.nav.hidden", JSON.stringify(hidden));
+  renderNav();
+};
+
+navEl.addEventListener("dragstart", (e) => {
+  const a = e.target.closest("a[data-r]");
+  if (!a) return;
+  navDrag = a.dataset.r;
+  e.dataTransfer.effectAllowed = "move";
+  e.dataTransfer.setData("text/plain", navDrag); // firefox needs the data
+  a.classList.add("nav-dragging");
+});
+navEl.addEventListener("dragend", navDragEnd);
+navEl.addEventListener("dragleave", (e) => {
+  if (!navEl.contains(e.relatedTarget)) clearDropMarks();
+});
+navEl.addEventListener("dragover", (e) => {
+  if (!navDrag) return;
+  const a = e.target.closest("a[data-r]");
+  if (a && a.dataset.r !== navDrag) {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    const after = e.clientX > a.getBoundingClientRect().left + a.offsetWidth / 2;
+    clearDropMarks();
+    a.classList.add(after ? "nav-drop-r" : "nav-drop-l");
+  } else if (!a) {
+    e.preventDefault(); // the bar's empty space takes the tab at the end
+    clearDropMarks();
+  }
+});
+navEl.addEventListener("drop", (e) => {
+  if (!navDrag) return;
+  e.preventDefault();
+  const a = e.target.closest("a[data-r]");
+  if (a && a.dataset.r !== navDrag) {
+    const after = e.clientX > a.getBoundingClientRect().left + a.offsetWidth / 2;
+    navMove(navDrag, a.dataset.r, after, false);
+  } else if (!a) {
+    navMove(navDrag, undefined, false, false);
+  }
+  navDragEnd();
+});
+
+navMoreEl.addEventListener("dragstart", (e) => {
+  const row = e.target.closest("[data-goto]");
+  if (!row) return;
+  navDrag = row.dataset.goto;
+  e.dataTransfer.effectAllowed = "move";
+  e.dataTransfer.setData("text/plain", navDrag);
+  row.classList.add("nav-dragging");
+});
+navMoreEl.addEventListener("dragend", navDragEnd);
+navMoreEl.addEventListener("dragover", (e) => {
+  if (!navDrag) return;
+  const row = e.target.closest("[data-goto]");
+  if (row && row.dataset.goto !== navDrag) {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    const after = e.clientY > row.getBoundingClientRect().top + row.offsetHeight / 2;
+    clearDropMarks();
+    row.classList.add(after ? "nav-drop-b" : "nav-drop-t");
+    return;
+  }
+  if (e.target.closest("#nav-more-btn") || e.target.closest(".nav-menu")) {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    // hovering ⋯ opens the menu without a render — renderNav would
+    // detach the dragged element and cancel the drag
+    const menu = navMoreEl.querySelector(".nav-menu");
+    if (menu?.hasAttribute("hidden")) {
+      navMenuOpen = true;
+      menu.removeAttribute("hidden");
+    }
+  }
+});
+navMoreEl.addEventListener("drop", (e) => {
+  if (!navDrag) return;
+  const row = e.target.closest("[data-goto]");
+  if (row && row.dataset.goto !== navDrag) {
+    e.preventDefault();
+    const after = e.clientY > row.getBoundingClientRect().top + row.offsetHeight / 2;
+    navMove(navDrag, row.dataset.goto, after, true);
+  } else if (e.target.closest("#nav-more-btn") || e.target.closest(".nav-menu")) {
+    e.preventDefault();
+    navMove(navDrag, undefined, false, true); // hides at the menu's tail
+  }
+  navDragEnd();
+});
+
 renderNav();
 onLang(renderNav);
 pack.onPack(renderNav); // a pack refresh can add or rename view entries
