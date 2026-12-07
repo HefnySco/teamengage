@@ -64,11 +64,14 @@ const line = (m: MandateView): string => {
   ]
     .filter(Boolean)
     .join(" ");
+  const stop =
+    m.stop?.no_progress !== undefined ? `  stop: no_progress≤${m.stop.no_progress}` : "";
   return (
     `${m.id} [${m.state}] ${m.request}\n` +
     `  scope: ${m.scope}  powers: ${m.powers.join(",")}` +
     `${m.escalate?.length ? `  escalate: ${m.escalate.join(",")}` : ""}` +
-    `${budget ? `  budget: ${budget}` : ""}  used: ${m.runs} run(s), cost ${m.cost}` +
+    `${budget ? `  budget: ${budget}` : ""}${stop}` +
+    `  used: ${m.runs} run(s), cost ${m.cost}` +
     `${m.ended_reason ? `  ended: ${m.ended_reason}` : ""}\n`
   );
 };

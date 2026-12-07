@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveWorkspace } from "../src/core/config/config.js";
+import { mandateShowCmd } from "../src/cli/commands/mandate.js";
 import { PlansStore } from "../src/daemon/store/store.js";
 import { SessionRegistry } from "../src/daemon/sessions/sessions.js";
 import { EventBus } from "../src/daemon/api/events.js";
@@ -100,6 +101,20 @@ const errText = async (res: Response) => {
   const j = (await res.json()) as { error?: string; message?: string };
   return `${j.error ?? ""} ${j.message ?? ""}`;
 };
+
+async function captureStdout(fn: () => Promise<number>): Promise<{ code: number; text: string }> {
+  const origOut = process.stdout.write;
+  let text = "";
+  process.stdout.write = ((chunk: unknown) => {
+    text += String(chunk);
+    return true;
+  }) as typeof process.stdout.write;
+  try {
+    return { code: await fn(), text };
+  } finally {
+    process.stdout.write = origOut;
+  }
+}
 
 describe("mandates (TE-0593)", () => {
   it("refuses drop/delete/rollback/push as powers at propose", async () => {
@@ -316,5 +331,26 @@ describe("mandates (TE-0593)", () => {
     expect(err).toContain("ended");
 
     expect((await post("/api/mandates/M-0003/ack", {})).status).toBe(200);
+  });
+
+  it("te mandate show lists escalate, max_hours and no_progress in its text output", async () => {
+    const proposed = await post("/api/mandates", {
+      request: "show every limit it carries",
+      scope: "*",
+      powers: ["approve", "hold"],
+      budget: { max_hours: 3 },
+      stop: { no_progress: 2 },
+      escalate: ["hold"],
+    });
+    expect(proposed.status).toBe(200);
+    const { mandate } = (await proposed.json()) as { mandate: { id: string } };
+    expect(mandate.id).toBe("M-0004");
+
+    const { code, text } = await captureStdout(() => mandateShowCmd([mandate.id], home));
+    expect(code).toBe(0);
+    expect(text).toContain(mandate.id);
+    expect(text).toContain("escalate: hold");
+    expect(text).toContain("hours≤3");
+    expect(text).toContain("no_progress≤2");
   });
 });

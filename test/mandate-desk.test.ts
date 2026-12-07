@@ -161,11 +161,13 @@ describe("mandate desk — TE-0638 hardening", () => {
     expect(desk).toContain("mandate.escalate.join");
     expect(desk).toContain("mandate.budget?.max_hours");
     expect(desk).toContain("mandate.stop?.no_progress");
-    // te mandate show already prints all three (src/cli/commands/mandate.ts)
+    // te mandate show prints all three — the runtime check lives in
+    // test/mandate.test.ts ("te mandate show lists …"); here the source
+    // must show the stop rule reaching the printed line, not just parsing
     const cli = readFileSync(join(here, "../src/cli/commands/mandate.ts"), "utf8");
-    expect(cli).toContain("max_hours");
-    expect(cli).toContain("no_progress");
-    expect(cli).toContain("escalate");
+    expect(cli).toContain("hours≤");
+    expect(cli).toContain("escalate: ");
+    expect(cli).toContain("stop: no_progress≤");
   });
 
   it("the live row shows powers, the escalate list and hours left", () => {
