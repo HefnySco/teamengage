@@ -1,0 +1,4 @@
+name: demo_focus
+prefix: FS
+packs: [teamengage, focus]
+resources: {}

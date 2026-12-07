@@ -41,6 +41,18 @@ const STRATEGY_PATH = join(
   "pack.yaml",
 );
 const STRATEGY_FIT_PATH = join(HERE, "..", "..", "..", "docs", "STRATEGY-PACK-FIT.md");
+const FOCUS_PATH = join(
+  HERE,
+  "..",
+  "..",
+  "..",
+  "demos",
+  "focus",
+  "packs",
+  "focus",
+  "pack.yaml",
+);
+const FOCUS_WS_PATH = join(HERE, "..", "..", "..", "demos", "focus", "workspace.yaml");
 
 /** a pack.yaml text with every '# GAP:' line removed */
 function stripGaps(text: string): string {
@@ -67,6 +79,15 @@ function loadStrategyPack(): { pack: Pack; text: string; path: string } {
     pack: validatePack(YAML.parse(stripGaps(text)), STRATEGY_PATH),
     text,
     path: STRATEGY_PATH,
+  };
+}
+
+function loadFocusPack(): { pack: Pack; text: string; path: string } {
+  const text = readFileSync(FOCUS_PATH, "utf8");
+  return {
+    pack: validatePack(YAML.parse(stripGaps(text)), FOCUS_PATH),
+    text,
+    path: FOCUS_PATH,
   };
 }
 
@@ -353,6 +374,99 @@ describe("the fit packs (TE-0323)", () => {
     for (const id of gapIds(readFileSync(STRATEGY_PATH, "utf8"))) {
       expect(fitText, `strategy: ${id}`).toContain(id);
     }
+  });
+
+  it("the focus demo pack passes validatePack and declares the Focus lifecycle", () => {
+    const { pack } = loadFocusPack();
+    expect(pack.name).toBe("focus");
+    expect(validateRegistry([pack]).get("focus")).toBeDefined();
+    // TE-0629: the tagline is the plain string "Focus" — one word in every UI
+    expect(pack.meta?.tagline).toBe("Focus");
+    // no in_review anywhere — the human reviews their own work
+    expect(pack.statuses.map((s) => s.id)).toEqual([
+      "draft",
+      "ready",
+      "in_progress",
+      "waiting",
+      "done",
+      "dropped",
+    ]);
+    expect(pack.phases).not.toContain("in_review");
+    expect(pack.statuses.find((s) => s.id === "waiting")?.flag).toBe("awaiting");
+    // every status sits on exactly one turn list — all of them the human's
+    expect(pack.turn.human).toEqual(pack.statuses.map((s) => s.id));
+    expect(pack.turn.agent).toEqual([]);
+    for (const id of ["item", "note", "routine", "task", "schedule"]) {
+      expect(pack.types.find((t) => t.id === id), id).toBeDefined();
+    }
+    // the compat shells carry the shim spellings the write path re-reads —
+    // `task` the full lifecycle, `schedule` the routine's three statuses
+    expect(pack.types.find((t) => t.id === "task")?.statuses).toEqual([
+      "draft",
+      "ready",
+      "in_progress",
+      "waiting",
+      "done",
+      "dropped",
+    ]);
+    expect(pack.types.find((t) => t.id === "schedule")?.statuses).toEqual([
+      "ready",
+      "done",
+      "dropped",
+    ]);
+    expect(pack.types.find((t) => t.id === "item")?.claimable).toBe(true);
+    expect(pack.types.find((t) => t.id === "note")?.claimable).toBe(false);
+    expect(pack.types.find((t) => t.id === "routine")?.claimable).toBe(false);
+    // the routine spawns one fresh item per cadence, like the PMO checkup
+    expect(pack.types.find((t) => t.id === "routine")?.spawns).toEqual({
+      on: "fire",
+      template: "template",
+      memory: "last_spawn_at",
+    });
+    expect(pack.node_fields?.next_fire?.drives?.recur).toEqual({ field: "cadence" });
+    // the TE-0628 next-pick order for Focus
+    expect(pack.now).toEqual([
+      "overdue",
+      "due_today",
+      "waiting_on_me_oldest",
+      "fits_minutes",
+      "parked_started",
+      "age",
+    ]);
+  });
+
+  it("the focus pack lets the human walk an item through every status", () => {
+    const { pack } = loadFocusPack();
+    // the write path re-reads a document node's frontmatter `type:` — the
+    // shim spellings (`task`, `schedule`) must admit the same rows as the
+    // document types, the PMO demo's [project, task] pattern
+    const rows = pack.transitions.filter(
+      (t) => t.types?.includes("item") && t.types.includes("task"),
+    );
+    const lands = (action: string, to: string | undefined) =>
+      rows.some((t) => t.action === action && (to === undefined || t.to === to));
+    // inbox → to do → doing → waiting → done, plus dropped and the way back
+    expect(lands("approve_plan", "ready")).toBe(true);
+    expect(lands("claim", "in_progress")).toBe(true);
+    expect(lands("release", "ready")).toBe(true);
+    expect(lands("ask", "waiting")).toBe(true);
+    expect(lands("answer", "in_progress")).toBe(true);
+    expect(lands("complete", "done")).toBe(true);
+    expect(lands("drop", "dropped")).toBe(true);
+    expect(lands("to_draft", "draft")).toBe(true);
+    expect(lands("undrop", "draft")).toBe(true);
+    // no row passes through in_review and none is agent-gated — the human
+    // is the only actor, so every item row's gate admits a human call
+    for (const t of rows) {
+      expect(t.by, `${t.action}`).not.toBe("agent");
+      expect(t.by, `${t.action}`).not.toBe("daemon");
+    }
+  });
+
+  it("the focus demo workspace binds teamengage primary and focus second", () => {
+    const ws = YAML.parse(readFileSync(FOCUS_WS_PATH, "utf8")) as Record<string, unknown>;
+    expect(ws.packs).toEqual(["teamengage", "focus"]);
+    expect(ws.name).toBe("demo_focus");
   });
 
   it("the apps pack's cross-pack edges resolve in the registry with teamengage and ops", () => {

@@ -1,0 +1,217 @@
+# Focus demo pack — a personal "what do I do now" tool for one person.
+# Types: item (the capture), note (a quick note) and routine (a recurring
+# spawn, like the PMO checkup). The human is the only person in the loop:
+# every status move is a human-gated kernel action and no transition ever
+# passes through in_review. Status ids reuse the kernel spellings so the
+# state machine, turns and the TE-0630 focus endpoint work unchanged; the
+# display labels carry the Focus words.
+#
+# Mixed-pack note (same gap demos/pmo/README.md names): the document files
+# carry `type: task|idea|schedule` — a primary-pack spelling — so a
+# primary-schema re-read of the file stays valid; the files glob still
+# exposes the live node as `item`/`note`/`routine`. The narrow `task`
+# shell type exists for the same reason: the routine's spawn template
+# names `task`, the only type a mixed-pack workspace may spawn.
+name: focus
+version: "0.1.0"
+
+meta:
+  title: Focus
+  # a plain string on purpose — the product name is "Focus" in every UI,
+  # including the Arabic one (TE-0629)
+  tagline: Focus
+
+# The kernel lifecycle minus in_review — the human reviews their own work,
+# so the phase is never declared and no status sits on it.
+phases: [draft, ready, in_progress, done, closed]
+
+statuses:
+  - {id: draft,       phase: draft,       display: {label: "inbox"}}
+  - {id: ready,       phase: ready,       display: {label: "to do"}}
+  - {id: in_progress, phase: in_progress, display: {label: "doing"}}
+  - {id: waiting,     phase: in_progress, flag: awaiting, display: {label: "waiting"}}
+  - {id: done,        phase: done,   terminal: true, display: {label: "done"}}
+  - {id: dropped,     phase: closed, terminal: true, closed_as: dropped, display: {label: "dropped"}}
+
+# The human moves everything — every status sits on the human's turn.
+turn:
+  human: [draft, ready, in_progress, waiting, done, dropped]
+  agent: []
+
+actors: [agent, human, daemon]
+
+types:
+  - id: item                        # one captured thing to do or answer
+    display: {kind: task, label: "item"}
+    claimable: true                  # the human "focuses" it — the claim is theirs
+    # captures/, not items/ — items/ is the kernel's own item-file scan
+    files: 'captures/*.item.md'
+    keys: [id]
+    statuses: [draft, ready, in_progress, waiting, done, dropped]
+    initial: draft                   # a one-line capture lands in the inbox
+    fields: [id, type, title, status, version, created, updated, finished_at, question, for, role, size, due, started]
+    required: [id, title]
+    note: "a capture — title only is a valid item; for/role/size/due are all optional"
+  - id: note                        # a quick note — never worked
+    display: {kind: idea, label: "note"}
+    claimable: false
+    files: 'notes/*.note.md'
+    keys: [id]
+    statuses: [ready]
+    initial: ready
+    fields: [id, type, title, status, version, created, updated, finished_at]
+    required: [id, title]
+  - id: routine                     # a recurring spawn — one fresh item per cadence
+    display: {kind: task, label: "routine", color: info}
+    claimable: false
+    files: 'routines/*.routine.md'
+    keys: [id]
+    statuses: [ready, done, dropped]
+    initial: ready
+    spawns: {on: fire, template: template, memory: last_spawn_at}
+    fields: [id, type, title, status, version, created, updated, finished_at, next_fire, cadence, template, last_spawn_at]
+    required: [id, title, next_fire, cadence, template]
+    note: "a routine — the daemon spawns one fresh task each time the cadence fires"
+  - id: task                        # compatibility shell for the mixed-pack re-read gap
+    display: {label: {en: "task", ar: "مهمة"}}
+    claimable: true
+    # the full Focus lifecycle — at write time a document node's meta.type
+    # is the file's shim value, so every status an item row can land on
+    # must sit inside this set (TE-0299 lifecycle bound)
+    statuses: [draft, ready, in_progress, waiting, done, dropped]
+    initial: ready
+    fields: [id, type, title, status, version]
+    required: [id, title, status]
+  - id: schedule                    # compatibility shell — the routine's shim value
+    display: {label: {en: "schedule", ar: "جدول"}}
+    claimable: false
+    statuses: [ready, done, dropped]
+    initial: ready
+    fields: [id, type, title, status, version]
+    required: [id, title, status]
+
+# The question an `ask` leaves on a waiting item — the focus endpoint writes
+# "waiting on <name>" into it and `for` names the person.
+conditions:
+  open_question: {field: question, present: true}
+
+# The human is the only actor. Only kernel action names execute; the Focus
+# words live in the ui hints and the status labels. `claim` is the "focus"
+# lever — the human claims their own item; `release` parks it back to "to
+# do"; `ask`/`answer` carry the waiting leg; `complete`, `drop`,
+# `to_draft` and `undrop` cover done, dropped and the way back.
+#
+# Every row names the shim type beside the document type: at index and
+# probe time a node's meta.type is `item`/`routine`, but the write path
+# re-reads the file's frontmatter `type:` — `task`/`schedule` — so both
+# spellings must admit the row (the PMO demo's [project, task] pattern).
+transitions:
+  - {action: approve_plan, from: [draft],               to: ready,       by: human, types: [item, task], ui:
+      {label: {en: "to do — move it out of the inbox", ar: "إلى المهام — أخرجه من الوارد"}, group: triage, icon: check, variant: primary}}
+  - {action: claim,        from: [ready],               to: in_progress, by: human, when: [unclaimed], types: [item, task], ui:
+      {label: {en: "focus — start it now", ar: "ركّز — ابدأ الآن"}, group: claim, icon: play, variant: primary}}
+  - {action: release,      from: [in_progress, waiting], to: ready,      by: holder_or_daemon, types: [item, task], ui:
+      {label: {en: "park — back to to do, marked started", ar: "أوقف — عودة إلى المهام"}, group: claim, icon: pause, variant: outline-secondary}}
+  - {action: ask,          from: [in_progress],         to: waiting,     by: holder, types: [item, task], ui:
+      {label: {en: "waiting — parked on someone else", ar: "انتظار — متوقف على شخص آخر"}, group: life, icon: clock}}
+  - {action: answer,       from: [waiting],             to: in_progress, by: human, types: [item, task]}
+  # the question belongs to the item — a non-waiting item with an open
+  # question is answered without a status move
+  - {action: answer,       from: {not: [waiting, done, dropped]}, by: human, when: [open_question], types: [item, task]}
+  - {action: complete,     from: non_terminal,         to: done,        by: human, types: [item, task, routine, schedule], ui:
+      {label: {en: "done — finish it now", ar: "منجز — أنهِه الآن"}, group: life, icon: checksquare, variant: outline-success,
+       prompt: {title: "done", label: "note (optional)", field: "note"}}}
+  - {action: drop,         from: non_terminal,         to: dropped,     by: human, types: [item, task, routine, schedule], ui:
+      {label: {en: "drop — let it go", ar: "استبعد — تجاهله"}, group: danger, icon: x, variant: outline-danger, prompt: "drop reason"}}
+  - {action: to_draft,     from: [ready, in_progress, waiting, done], to: draft, by: human, types: [item, task], ui:
+      [{statuses: [ready, in_progress, waiting], label: {en: "back to inbox", ar: "عودة إلى الوارد"}, group: triage, icon: undo, variant: outline-secondary, prompt: "why back to inbox? (optional)"},
+       {statuses: [done], label: {en: "reopen — back to inbox", ar: "أعد فتحه — عودة إلى الوارد"}, group: triage, icon: undo, variant: outline-secondary, prompt: "reopen — why back to inbox? (optional)"}]}
+  - {action: undrop,       from: [dropped],            to: draft,       by: human, types: [item, task], ui:
+      {label: {en: "undrop — bring it back to the inbox", ar: "استرجاع — أعده إلى الوارد"}, group: restore, icon: undo, variant: outline-primary}}
+  - {action: undrop,       from: [dropped],            to: ready,       by: human, types: [routine, schedule], ui:
+      {label: {en: "undrop — resume the routine", ar: "استرجاع — أعد روتين العمل"}, group: restore, icon: undo, variant: outline-primary}}
+
+ui:
+  action_groups: [triage, claim, life, danger, restore]
+  actions:
+    approve_plan: "to do — إلى المهام"
+    claim: "focus — تركيز"
+    release: "park — إيقاف"
+    ask: "wait — انتظار"
+    answer: "answer — جواب"
+    complete: "done — إنهاء"
+    drop: "drop — استبعاد"
+    to_draft: "inbox — إلى الوارد"
+    undrop: "restore — استرجاع"
+
+# The TE-0628 next-pick order for Focus (DISC-15): what is overdue or due
+# today first, then what waits on me longest, then what fits the minutes
+# I have, then parked half-done work, then plain age.
+now: [overdue, due_today, waiting_on_me_oldest, fits_minutes, parked_started, age]
+
+# The item frontmatter. `fields:` carries the shared document base;
+# `node_fields:` carries the Focus words — `for` (who it is for / who it
+# waits on), `role`, `size` and `due` — plus the routine's spawn fields.
+# All four capture fields are optional: a one-line capture with only a
+# title is valid.
+fields:
+  id:            {kind: string}
+  type:          {kind: string, optional: true}
+  title:         {kind: string, optional: true}
+  status:        {kind: enum, values_ref: statuses, default: draft}
+  version:       {kind: int, min: 1, default: 1}
+  created:       {kind: date, optional: true}
+  updated:       {kind: date, optional: true}
+  finished_at:   {kind: string, optional: true}
+  question:      {kind: object, optional: true}
+
+node_fields:
+  # a plain name — "me" or absent means the item waits on the human; any
+  # other name takes it out of the human's Now? pick entirely
+  for:     {kind: string, optional: true, label: {en: "for", ar: "لـ"}}
+  role:    {kind: enum, values: [support, analyst, ba, answers], optional: true,
+           label: {en: "role", ar: "الدور"}}
+  size:    {kind: enum, values: ["5m", "30m", "2h"], optional: true,
+           label: {en: "size", ar: "الحجم"}}
+  due:     {kind: date, optional: true,
+           drives: {flags: {overdue: {offset: "0d", attention: true}}},
+           label: {en: "due", ar: "الاستحقاق"}}
+  # the "parked half done" mark the focus endpoint writes on park
+  started: {kind: boolean, optional: true, label: {en: "started", ar: "بدأ"}}
+  # the routine's own words — next_fire is the seed date; its drives arm
+  # `fire` and `recur` reads the cadence off the node itself; template is
+  # the item the daemon spawns; last_spawn_at is the exactly-once witness
+  next_fire:     {kind: date, optional: true, drives: {flags: {fire: "0d"}, recur: {field: cadence}}}
+  cadence:       {kind: string, optional: true}
+  template:      {kind: object, optional: true}
+  last_spawn_at: {kind: date, optional: true}
+
+fields_passthrough: true
+
+# The record streams the lifecycle writes: every transition emits an event,
+# log lines land on the node's Log section, and `answer` records a decision.
+records:
+  - {id: event,    correctable: false, storage: {kind: file, path: "events/{machine}/{month}.jsonl"}, fields: [action, from, to, note]}
+  - {id: log,      storage: {kind: section, section: Log}}
+  - {id: decision, storage: {kind: file, path: "decisions/{id}.md"}, fields: [title, question, processed, conflicts_with]}
+
+# SV10: the pack's query shapes — the same standard screens the other
+# demos use, tuned to the Focus vocabulary.
+views:
+  - id: today
+    kind: list
+    types: [item]
+    columns: [status, for, role, size, due]
+    note: "today — the open items; /api/now answers the one pick (overdue, due today, waiting on you, fits your minutes)"
+  - id: by_role
+    kind: board
+    types: [item]
+    lanes: [role]
+    columns: [size, due]
+    note: "the board — one lane per role: support, analyst, ba, answers"
+  - id: waiting
+    kind: list
+    types: [item]
+    filter: {status: waiting}
+    columns: [for, role, size, due, updated]
+    note: "waiting items by age — `for` names who each one waits on"
