@@ -10,6 +10,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { DaemonCtx, WorkspaceRuntime } from "../server/context.js";
 import { workspaceSelectError } from "../server/context.js";
 import { WorkspaceOps } from "./ops.js";
+import { deskFor } from "./recommend.js";
 import { registerOpsApiRoutes } from "./opsapi.js";
 import { TeError, NotFoundError, ForbiddenError, ValidationError, ConflictError } from "../../core/model/errors.js";
 import { MANDATE_POWERS, type MandateBudget, type MandateStop } from "../../core/mandate/mandate.js";
@@ -1905,6 +1906,30 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       throw new ValidationError(
         `unknown steward action '${action}' — approve, answer, accept, reject, hold, advice or escalate`,
       );
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+
+  // ---- recommend (TE-0637): the your-desk advisor run --------------------
+  // GET reports the live run and the fresh answer advice; POST starts the
+  // advisor once (run.advisor, run.reviewer fallback) or answers with the
+  // advice that already stands. The human's OK on the popover is the only
+  // path that posts the answer.
+  app.get("/api/items/:id/recommend", async (req, reply) => {
+    try {
+      const { id } = IdParam.parse(req.params);
+      const ops = opsFor(ctx, wsOf(req.query));
+      return await deskFor(ctx).status(ops.wsr, ops, id.toUpperCase());
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+  app.post("/api/items/:id/recommend", async (req, reply) => {
+    try {
+      const { id } = IdParam.parse(req.params);
+      const ops = opsFor(ctx, wsOf(req.query));
+      return await deskFor(ctx).start(ops.wsr, ops, id.toUpperCase());
     } catch (e) {
       return sendErr(reply, e);
     }

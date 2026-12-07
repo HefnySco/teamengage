@@ -981,8 +981,8 @@ const FolderItemTrail = ({ it }) => {
 // ---- Inbox (UI-0002) --------------------------------------------------------
 // answer a waiting item's question: an option button (or typing) only fills
 // the answer; nothing is sent until "answer" is pressed and confirmed
-const AnswerBox = ({ id, opts, onAnswer }) => {
-  const [text, setText] = useState("");
+const AnswerBox = ({ id, opts, onAnswer, initial }) => {
+  const [text, setText] = useState(initial ?? "");
   const submit = async () => {
     const answer = text.trim();
     if (answer && (await confirmDialog(t("answer this question"), tt`Answer ${id ?? "this question"} with:\n\n${answer}`, { ok: t("answer") }))) onAnswer(answer);
@@ -1714,17 +1714,87 @@ const PopHead = ({ d, kind, onClose }) => html`<div class="of-phead">
   <button class="of-popx" title="close" onClick=${onClose}>×</button>
 </div>`;
 
-// an ask card's popover: the question text, its context, and the AnswerBox
-// — the same confirm-then-post flow the item page runs
-const AskPop = ({ d, onDone, onClose }) => html`<div class="of-pop" data-pop=${d.id}>
+// TE-0637 — the recommend flow on an ask card: 'recommend' asks the
+// daemon's advisor for one answer (POST /api/items/<id>/recommend); while
+// its run works the popover shows 'thinking…' and polls GET for the advice
+// record. Fresh answer advice (<24 h) shows at once — no run starts. OK
+// posts the advised text as the answer, Edit hands it to the AnswerBox,
+// Cancel drops the panel — nothing posts without the human's click.
+const AskPop = ({ d, onDone, onClose }) => {
+  const [st, setSt] = useState(null); // {run, advice} | null while loading
+  const [dismissed, setDismissed] = useState(false);
+  const [editText, setEditText] = useState(null);
+  const [note, setNote] = useState(null);
+  const hadRun = useRef(false);
+  const load = useCallback(
+    () =>
+      api(`/api/items/${d.id}/recommend`).then(setSt, () =>
+        setSt({ run: null, advice: null }),
+      ),
+    [d.id],
+  );
+  useEffect(() => {
+    load();
+  }, [load]);
+  useEffect(() => {
+    if (st?.run) hadRun.current = true;
+    else if (hadRun.current && !st?.advice) {
+      hadRun.current = false;
+      setNote(t("the advisor did not answer — try again"));
+    }
+  }, [st]);
+  useEffect(() => {
+    if (!st?.run || st.advice) return;
+    const iv = setInterval(load, 2500);
+    return () => clearInterval(iv);
+  }, [st?.run, st?.advice, load]);
+  const advice = st?.advice;
+  const busy = Boolean(st?.run) && !advice;
+  const recommend = async () => {
+    setNote(null);
+    const r = await post(`/api/items/${d.id}/recommend`, {}).catch((e) => {
+      toast(e.message);
+      return null;
+    });
+    if (r) setSt(r);
+  };
+  const okAnswer = async () => {
+    const text = (advice?.option ?? "").trim();
+    if (!text) return;
+    if (
+      await confirmDialog(t("answer this question"), tt`Answer ${d.id} with:\n\n${text}`, {
+        ok: t("answer"),
+      })
+    ) {
+      await post(`/api/items/${d.id}/answer`, { text }).catch((e) => toast(e.message));
+      onDone();
+    }
+  };
+  return html`<div class="of-pop" data-pop=${d.id}>
   <${PopHead} d=${d} kind=${t("question")} onClose=${onClose} />
   <div class="my-2 md-view" dangerouslySetInnerHTML=${{ __html: markdownToHtml(d.question?.text ?? "") }} />
   ${d.question?.context && html`<div class="of-pc">${d.question.context}</div>`}
-  <${AnswerBox} id=${d.id} opts=${d.question?.options} onAnswer=${async (text) => {
-    await post(`/api/items/${d.id}/answer`, { text }).catch((e) => toast(e.message));
-    onDone();
-  }} />
+  ${advice && !dismissed
+    ? html`<div class="of-rec">
+        <div class="of-rec-ans">${advice.option}</div>
+        ${advice.reason && html`<div class="of-rec-why">${advice.reason}</div>`}
+        <div class="d-flex gap-2 mt-2">
+          <button class="btn btn-sm btn-primary" onClick=${okAnswer}>OK</button>
+          <button class="btn btn-sm btn-outline-secondary" onClick=${() => { setEditText(advice.option ?? ""); setDismissed(true); }}>Edit</button>
+          <button class="btn btn-sm btn-outline-secondary" onClick=${() => setDismissed(true)}>Cancel</button>
+        </div>
+      </div>`
+    : html`<div class="d-flex gap-2 flex-wrap align-items-center mb-2">
+        <button class="btn btn-sm btn-outline-primary" disabled=${busy || st === null} onClick=${recommend}>recommend</button>
+        ${busy && html`<span class="small text-secondary">thinking…</span>`}
+        ${note && html`<span class="small text-secondary">${note}</span>`}
+      </div>
+      <${AnswerBox} key=${editText ?? ""} id=${d.id} opts=${d.question?.options} initial=${editText ?? undefined} onAnswer=${async (text) => {
+        await post(`/api/items/${d.id}/answer`, { text }).catch((e) => toast(e.message));
+        onDone();
+      }} />`}
 </div>`;
+};
 
 // an accept card's popover: title and AI review fetched with the item, the
 // unmet deps derive() attached, then confirmed accept / reject — accept

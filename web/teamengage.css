@@ -1878,6 +1878,11 @@ button.of-more:hover, button.of-more:focus-visible, button.of-more.on { color: v
 .of-pop .of-pv-ok { color: var(--bs-success); }
 .of-pop .of-pv-issues { color: var(--bs-danger); }
 .of-pop .of-pd { margin-top: 6px; font-size: 11px; color: var(--bs-warning); }
+/* TE-0637 — the recommend panel on an ask popover: the advised answer,
+   its why, and the OK / Edit / Cancel row */
+.of-pop .of-rec { margin-top: 8px; padding: 8px 10px; border: 1px solid var(--of-line); border-radius: 8px; background: var(--of-docbg); }
+.of-pop .of-rec-ans { font-size: 12px; }
+.of-pop .of-rec-why { margin-top: 4px; font-size: 11px; color: var(--of-dim); }
 
 /* TE-0232 — the "+N more" popover's card list: the covered queue items in a
    wrapping row, each with its levers on show */
