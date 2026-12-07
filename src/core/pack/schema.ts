@@ -1193,13 +1193,20 @@ export type PackViewColumnSpec = z.infer<typeof PackViewColumnSpec>;
  * relations, and `filter` the pack's default field filter. The agent and
  * API surfaces answer the same compact text/JSON.
  */
+/** A gantt bar's date source — one date field, or an ordered list of
+ *  date fields where the first value that is set wins. A name may be a
+ *  declared `kind: date` pack field or a kernel date (`created`,
+ *  `updated`). */
+const GanttDateFields = z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]);
+
 const PackViewSpec = z
   .object({
     id: z.string().min(1),
-    kind: z.enum(["list", "tree", "board", "scorecard"]),
+    kind: z.enum(["list", "tree", "board", "scorecard", "gantt"]),
     /** node types the view reads — bare ids of this pack or `pack:type` */
     types: z.array(z.string().min(1)).min(1).optional(),
-    /** the relation the view walks — bare id of this pack or `pack:id` */
+    /** the relation the view walks — bare id of this pack or `pack:id`;
+     *  on a gantt the bars nest under their parent */
     edge: z.string().min(1).optional(),
     /** tree root — a declared type selector or a node id */
     root: z.string().min(1).optional(),
@@ -1207,6 +1214,17 @@ const PackViewSpec = z
     columns: z.array(PackViewColumnSpec).min(1).optional(),
     /** optional row grouping field — the screen prints one header per value */
     group_by: z.string().min(1).optional(),
+    /** gantt only: the bar's start date field(s) — first set value wins */
+    start: GanttDateFields.optional(),
+    /** gantt only: the bar's end date field(s) — first set value wins;
+     *  an end with no start renders as a milestone point */
+    end: GanttDateFields.optional(),
+    /** gantt only: an array-of-object field whose entries draw milestone
+     *  diamonds — each entry's date comes from the field's `drives.member` */
+    milestones: z.string().min(1).optional(),
+    /** gantt only: a relation id whose edges become finish-to-start
+     *  links — bare id of this pack or `pack:id` */
+    deps: z.string().min(1).optional(),
     /** extra row data the view builder adds — today only `found_here` */
     extras: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]).optional(),
     /** extra rows outside the tree — today only `problems` */

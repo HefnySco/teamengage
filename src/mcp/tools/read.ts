@@ -1369,7 +1369,7 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
     "view",
     {
       description:
-        "A pack-declared view (list/tree/board/scorecard) as compact text — /agent/view/<id>.",
+        "A pack-declared view (list/tree/board/scorecard/gantt) as compact text — /agent/view/<id>.",
       inputSchema: {
         view: z.string().optional(),
         id: z.string().optional(),

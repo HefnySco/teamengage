@@ -626,14 +626,14 @@ export interface ViewTreeNode extends ViewRow {
   children: ViewTreeNode[];
 }
 
-/** The relation a view walks — `pack:id` resolves in that pack, bare in the view's own. */
-export function viewEdge(
+/** A relation id a view names — `pack:id` resolves in that pack, bare in the view's own. */
+function viewRelation(
   packs: Pack[],
   resolved: ResolvedView,
+  id: string,
 ): { pack: Pack; relation: PackRelation } | undefined {
-  const { pack, view } = resolved;
-  if (view.edge === undefined) return undefined;
-  const q = parseToType(view.edge);
+  const { pack } = resolved;
+  const q = parseToType(id);
   if (q.pack === undefined) {
     const relation = (pack.relations ?? []).find((r) => r.id === q.type);
     return relation ? { pack, relation } : undefined;
@@ -641,6 +641,16 @@ export function viewEdge(
   const target = packs.find((p) => p.name === q.pack);
   const relation = (target?.relations ?? []).find((r) => r.id === q.type);
   return target && relation ? { pack: target, relation } : undefined;
+}
+
+/** The relation a view walks — `pack:id` resolves in that pack, bare in the view's own. */
+export function viewEdge(
+  packs: Pack[],
+  resolved: ResolvedView,
+): { pack: Pack; relation: PackRelation } | undefined {
+  const { view } = resolved;
+  if (view.edge === undefined) return undefined;
+  return viewRelation(packs, resolved, view.edge);
 }
 
 /** The local node id a stored ref names — foreign-workspace refs never resolve here. */
@@ -711,6 +721,133 @@ function buildTree(
   return { nodes, childrenOf, parentOf, orphaned };
 }
 
+/* ---- gantt ----------------------------------------------------------------- */
+
+/**
+ * One milestone diamond on a bar — a dated entry of the view's
+ * `milestones` array-of-object field. The stored entry's members ride
+ * verbatim; `date` is the normalized ISO of the `drives.member` value.
+ * The flags an entry arms land on the bar's `date_flags` — the item's
+ * union — so a screen marking one entry reads its stored members.
+ */
+export interface ViewGanttMilestone {
+  date: string;
+  [member: string]: unknown;
+}
+
+/**
+ * A gantt bar — the shared row shape plus its time data. `milestone`
+ * marks an end with no start: one point on the axis. `children` nests
+ * the edge relation's children under their parent bar. `date_flags` is
+ * the flag set the Clock derived for the node at index time, so a
+ * screen marks late work without its own date logic.
+ */
+export interface ViewGanttBar extends ViewRow {
+  /** the bar's start as ISO; `start_field` names the spec entry that won */
+  start?: string;
+  start_field?: string;
+  /** the bar's end as ISO; `end_field` names the spec entry that won */
+  end?: string;
+  end_field?: string;
+  /** an end with no start — a milestone point on the axis */
+  milestone?: boolean;
+  /** the date flags the Clock set on the node (e.g. overdue) */
+  date_flags?: string[];
+  /** dated entries of the view's `milestones` field */
+  points?: ViewGanttMilestone[];
+  children?: ViewGanttBar[];
+}
+
+/** A finish-to-start link a gantt's `deps` relation draws — `from` ends before `to` begins. */
+export interface ViewGanttLink {
+  from: string;
+  to: string;
+}
+
+const asFieldList = (v: PackViewSpec["start"]): string[] =>
+  v === undefined ? [] : Array.isArray(v) ? v : [v];
+
+/** A stored date value → normalized ISO; undefined when it does not parse. */
+const ganttDateIso = (v: unknown): string | undefined => {
+  const t =
+    typeof v === "number"
+      ? v
+      : v instanceof Date
+        ? v.getTime()
+        : typeof v === "string"
+          ? Date.parse(v)
+          : Number.NaN;
+  return Number.isNaN(t) ? undefined : new Date(t).toISOString();
+};
+
+/** The ordered `start`/`end` spec — the first field whose stored value parses wins. */
+function ganttDateOf(
+  it: IndexedItem,
+  spec: PackViewSpec["start"],
+): { iso: string; field: string } | undefined {
+  for (const f of asFieldList(spec)) {
+    const iso = ganttDateIso((it.meta as unknown as Record<string, unknown>)[f]);
+    if (iso !== undefined) return { iso, field: f };
+  }
+  return undefined;
+}
+
+/** The dated entries of the view's `milestones` field — each entry's date comes off `drives.member`. */
+function ganttPoints(pack: Pack, view: PackViewSpec, it: IndexedItem): ViewGanttMilestone[] {
+  const field = view.milestones;
+  if (field === undefined) return [];
+  const member = pack.fields[field]?.drives?.member;
+  if (member === undefined) return [];
+  const list = (it.meta as unknown as Record<string, unknown>)[field];
+  if (!Array.isArray(list)) return [];
+  const out: ViewGanttMilestone[] = [];
+  for (const entry of list) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const iso = ganttDateIso((entry as Record<string, unknown>)[member]);
+    if (iso === undefined) continue;
+    out.push({ ...(entry as Record<string, unknown>), date: iso });
+  }
+  return out;
+}
+
+/** Bar order — earliest start first; an end-only point keys on its end; a points-only row sorts last. */
+const barKey = (b: ViewGanttBar): string => b.start ?? b.end ?? "￿";
+const barCmp = (a: ViewGanttBar, b: ViewGanttBar): number =>
+  barKey(a).localeCompare(barKey(b)) || compareIds(a.id, b.id);
+
+/** The bar count a band header prints — nested children included. */
+const countBars = (bars: ViewGanttBar[]): number =>
+  bars.reduce((n, b) => n + 1 + countBars(b.children ?? []), 0);
+
+/** A compact date for the text line — date-only when the ISO is a bare day. */
+const shortDate = (iso: string | undefined): string =>
+  iso === undefined ? "—" : iso.endsWith("T00:00:00.000Z") ? iso.slice(0, 10) : iso;
+
+/** One compact text line per bar, children indented — the same shape rowLine prints. */
+function ganttLines(
+  bar: ViewGanttBar,
+  depth: number,
+  depsOf: Map<string, string[]>,
+): string[] {
+  const cols = columnText(bar);
+  const span =
+    bar.milestone === true
+      ? `◆ ${shortDate(bar.end)}`
+      : bar.start !== undefined || bar.end !== undefined
+        ? `${bar.start !== undefined ? shortDate(bar.start) : ""}→${bar.end !== undefined ? shortDate(bar.end) : ""}`
+        : "";
+  const flags = bar.date_flags?.length ? ` flags=${bar.date_flags.join(",")}` : "";
+  const deps = depsOf.get(bar.id)?.length ? ` deps=${depsOf.get(bar.id)!.join(",")}` : "";
+  const points = bar.points?.length
+    ? ` points=${bar.points.map((p) => shortDate(p.date)).join(",")}`
+    : "";
+  const lines = [
+    `${indent(depth)}- ${bar.id} ${bar.status}${bar.phase ? ` (${bar.phase})` : ""} — ${bar.title}${span ? ` ${span}` : ""}${flags}${deps}${points}${cols ? ` ${cols}` : ""}`,
+  ];
+  for (const k of bar.children ?? []) lines.push(...ganttLines(k, depth + 1, depsOf));
+  return lines;
+}
+
 /* ---- render ---------------------------------------------------------------- */
 
 export interface ViewData {
@@ -719,6 +856,14 @@ export interface ViewData {
   roots?: ViewTreeNode[];
   rows?: ViewRow[];
   groups?: { phase: string; lanes: { lane: string | null; rows: ViewRow[] }[] }[];
+  /** gantt: the root bars — children nest under `children` when the view walks an edge */
+  bars?: ViewGanttBar[];
+  /** gantt with `group_by`: one band per value; bars nest inside their band */
+  bands?: { band: string; bars: ViewGanttBar[] }[];
+  /** gantt `deps` edges as finish-to-start links — both ends are bars */
+  links?: ViewGanttLink[];
+  /** gantt: candidate nodes carrying no date — listed, never dropped */
+  unscheduled?: ViewRow[];
   /** `loose: problems` — problem items with no parent and no found_by */
   loose?: ViewRow[];
 }
@@ -933,6 +1078,168 @@ export function renderView(
     if (!out.length) lines.push("- (empty)");
     return {
       data: { view: { id: view.id, kind: view.kind, pack: pack.name }, filter, groups: out, ...(loose ? { loose } : {}) },
+      text: lines.join("\n"),
+    };
+  }
+
+  if (view.kind === "gantt") {
+    const edge = view.edge !== undefined ? viewEdge(packs, resolved) : undefined;
+    if (view.edge !== undefined && !edge) {
+      throw new ValidationError(`view '${view.id}' edge '${view.edge}' does not resolve`);
+    }
+    const deps = view.deps !== undefined ? viewRelation(packs, resolved, view.deps) : undefined;
+    if (view.deps !== undefined && !deps) {
+      throw new ValidationError(`view '${view.id}' deps '${view.deps}' does not resolve`);
+    }
+
+    // scheduled nodes become bars — a node with no start, no end and no
+    // milestone dates is not dropped, it lands in the unscheduled list
+    const bars = new Map<string, ViewGanttBar>();
+    const unscheduled: ViewRow[] = [];
+    const rowOpts = { foundHere: extrasOf(view).includes("found_here") };
+    for (const it of candidates) {
+      const start = ganttDateOf(it, view.start);
+      const end = ganttDateOf(it, view.end);
+      const p = src.packOf(it);
+      const points = p !== undefined ? ganttPoints(p, view, it) : [];
+      const base = rowOf(src, it, view.columns, rowOpts);
+      if (start === undefined && end === undefined && points.length === 0) {
+        unscheduled.push(base);
+        continue;
+      }
+      bars.set(it.meta.id, {
+        ...base,
+        ...(start ? { start: start.iso, start_field: start.field } : {}),
+        ...(end ? { end: end.iso, end_field: end.field } : {}),
+        ...(end !== undefined && start === undefined ? { milestone: true } : {}),
+        ...(it.date_flags?.length ? { date_flags: [...it.date_flags] } : {}),
+        ...(points.length ? { points } : {}),
+        children: [],
+      });
+    }
+
+    // finish-to-start links: an item's deps refs name its predecessors —
+    // both ends must be bars or the link has nothing to draw between
+    const links: ViewGanttLink[] = [];
+    const depsOf = new Map<string, string[]>();
+    if (deps !== undefined) {
+      const seen = new Set<string>();
+      for (const it of candidates) {
+        if (!bars.has(it.meta.id)) continue;
+        for (const ref of relationRefs(it.meta, deps.relation)) {
+          const from = localRefId(ref);
+          if (from === undefined || from === it.meta.id || !bars.has(from)) continue;
+          const key = `${from}→${it.meta.id}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          links.push({ from, to: it.meta.id });
+          const preds = depsOf.get(it.meta.id) ?? [];
+          preds.push(from);
+          depsOf.set(it.meta.id, preds);
+        }
+      }
+    }
+
+    // edge nesting — a scheduled node nests under its first in-scope
+    // parent that is a bar too
+    const parentOf = new Map<string, string>();
+    const childrenOf = new Map<string, string[]>();
+    if (edge !== undefined) {
+      for (const it of candidates) {
+        if (!bars.has(it.meta.id)) continue;
+        for (const ref of relationRefs(it.meta, edge.relation)) {
+          const pid = localRefId(ref);
+          if (pid !== undefined && pid !== it.meta.id && bars.has(pid)) {
+            parentOf.set(it.meta.id, pid);
+            const kids = childrenOf.get(pid) ?? [];
+            kids.push(it.meta.id);
+            childrenOf.set(pid, kids);
+            break;
+          }
+        }
+      }
+    }
+
+    // group_by bands every bar by its column value — the same text a
+    // declared column prints ("—" when the value is unset)
+    const bandOfId = new Map<string, string>();
+    if (view.group_by !== undefined) {
+      const key = view.group_by;
+      for (const it of candidates) {
+        if (!bars.has(it.meta.id)) continue;
+        const r = rowOf(src, it, [key]);
+        bandOfId.set(it.meta.id, columnValueText(key, r.values?.[key]));
+      }
+    }
+
+    // assemble nested bars under the roots in scope — a data cycle leaves
+    // a node under no root; it surfaces as a root rather than dropping
+    const assemble = (
+      rootIds: string[],
+      inScope: (id: string) => boolean,
+    ): ViewGanttBar[] => {
+      const rendered = new Set<string>();
+      const visit = (id: string, stack: Set<string>): ViewGanttBar | undefined => {
+        const bar = bars.get(id);
+        if (!bar || !inScope(id) || stack.has(id) || rendered.has(id)) return undefined;
+        stack.add(id);
+        const kids = (childrenOf.get(id) ?? [])
+          .map((k) => visit(k, stack))
+          .filter((k): k is ViewGanttBar => k !== undefined);
+        stack.delete(id);
+        kids.sort(barCmp);
+        rendered.add(id);
+        return { ...bar, children: kids };
+      };
+      const out = rootIds
+        .map((id) => visit(id, new Set()))
+        .filter((b): b is ViewGanttBar => b !== undefined);
+      const leftovers = [...bars.keys()]
+        .filter((id) => inScope(id) && !rendered.has(id))
+        .sort(compareIds);
+      out.push(
+        ...leftovers
+          .map((id) => visit(id, new Set()))
+          .filter((b): b is ViewGanttBar => b !== undefined),
+      );
+      out.sort(barCmp);
+      return out;
+    };
+
+    const lines = [header];
+    let bands: { band: string; bars: ViewGanttBar[] }[] | undefined;
+    let roots: ViewGanttBar[] | undefined;
+    if (view.group_by !== undefined) {
+      const bandNames = [...new Set(bandOfId.values())].sort((a, b) => a.localeCompare(b));
+      bands = bandNames.map((band) => {
+        const inBand = (id: string) => bandOfId.get(id) === band;
+        const roots = [...bars.keys()].filter(
+          (id) => inBand(id) && (!parentOf.has(id) || !inBand(parentOf.get(id)!)),
+        );
+        return { band, bars: assemble(roots, inBand) };
+      });
+      for (const b of bands) {
+        lines.push(`${b.band} (${countBars(b.bars)})`);
+        for (const bar of b.bars) lines.push(...ganttLines(bar, 1, depsOf));
+      }
+    } else {
+      roots = assemble([...bars.keys()].filter((id) => !parentOf.has(id)), () => true);
+      for (const bar of roots) lines.push(...ganttLines(bar, 0, depsOf));
+    }
+    if (unscheduled.length) {
+      lines.push(`unscheduled (${unscheduled.length})`);
+      for (const r of unscheduled) lines.push(`  ${rowLine(r)}`);
+    }
+    if (!bars.size && !unscheduled.length) lines.push("- (empty)");
+    return {
+      data: {
+        view: { id: view.id, kind: view.kind, pack: pack.name },
+        filter,
+        ...(bands ? { bands } : { bars: roots ?? [] }),
+        links,
+        unscheduled,
+        ...(loose ? { loose } : {}),
+      },
       text: lines.join("\n"),
     };
   }

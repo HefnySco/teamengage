@@ -135,12 +135,15 @@ describe("views in the pack schema (TE-0542 / SV6)", () => {
     expect(() => validatePack(raw, "alpha")).toThrow(/needs columns/);
   });
 
-  it("refuses a view kind outside list|tree|board|scorecard", () => {
+  it("accepts kind gantt; an unknown kind is refused naming all five kinds (TE-0553)", () => {
     const raw = YAML.parse(FIXTURE_YAML);
-    raw.views = [{ id: "x", kind: "gantt", types: ["task"] }];
+    raw.fields.starts_on = { kind: "date", optional: true };
+    raw.views = [{ id: "x", kind: "gantt", types: ["task"], start: "starts_on", end: "created" }];
+    expect(() => validatePack(raw, "alpha")).not.toThrow();
+    raw.views = [{ id: "x", kind: "spiral", types: ["task"] }];
     expect(() => validatePack(raw, "alpha")).toThrow(PackError);
     expect(() => validatePack(raw, "alpha")).toThrow(
-      /Expected 'list' \| 'tree' \| 'board' \| 'scorecard'/,
+      /Expected 'list' \| 'tree' \| 'board' \| 'scorecard' \| 'gantt'/,
     );
   });
 
@@ -438,6 +441,198 @@ views:
     // the declared pair still loads
     raw.views[0].columns = ["member_of.job_title"];
     expect(() => validatePack(raw, "beta")).not.toThrow();
+  });
+});
+
+describe("gantt views (TE-0640 / G1)", () => {
+  const GANTT_YAML = `name: gantt
+version: "0.1.0"
+phases: [draft, ready, in_progress, done, closed]
+statuses:
+  - {id: draft, phase: draft}
+  - {id: open, phase: ready}
+  - {id: active, phase: in_progress}
+  - {id: achieved, phase: done, terminal: true}
+  - {id: dropped, phase: closed, terminal: true, closed_as: dropped}
+turn: {human: [draft, open], agent: [active, achieved, dropped]}
+actors: [agent, human, daemon]
+types:
+  - {id: item}
+relations:
+  - {id: part_of, field: parent, to: [item], child: same_type, acyclic: true}
+  - {id: needs, field: needs, to: [item], effect: none}
+fields:
+  title: {kind: string}
+  parent: {kind: ref, optional: true}
+  needs: {kind: array, items: ref, optional: true}
+  starts_on: {kind: date, optional: true}
+  due: {kind: date, optional: true, drives: {flags: {overdue: "0d"}}}
+  milestones: {kind: array, items: object, optional: true, drives: {member: due, flags: {ms_late: "0d"}}}
+  site: {kind: string, optional: true}
+transitions:
+  - {action: open, from: [draft], to: open, by: any}
+views:
+  - id: plan
+    kind: gantt
+    types: [item]
+    edge: part_of
+    deps: needs
+    start: [starts_on, created]
+    end: [due]
+    milestones: milestones
+    columns: [site]
+  - id: by-site
+    kind: gantt
+    types: [item]
+    edge: part_of
+    start: starts_on
+    end: due
+    group_by: site
+`;
+
+  const gPack: Pack = validatePack(YAML.parse(GANTT_YAML), "gantt");
+
+  const gItems: IndexedItem[] = [
+    item("I-0001", "item", "active", { starts_on: "2026-01-01", due: "2026-02-01", site: "alpha" }),
+    item("I-0002", "item", "open", {
+      created: "2026-01-10",
+      due: "2026-03-01",
+      site: "alpha",
+      parent: "I-0001",
+      needs: ["I-0001"],
+    }),
+    // end and no start — a milestone point
+    item("I-0003", "item", "open", { due: "2026-04-01", site: "gamma" }),
+    // no dates at all — lands in unscheduled, never dropped
+    item("I-0004", "item", "open", { site: "alpha" }),
+    // milestone entries only — still a dated row
+    item("I-0005", "item", "active", {
+      milestones: [{ due: "2020-01-15", label: "mid" }],
+      site: "beta",
+    }),
+    // scheduled but banded away from its parent — a root in its own band
+    item("I-0006", "item", "open", {
+      starts_on: "2026-01-05",
+      due: "2026-02-20",
+      site: "beta",
+      parent: "I-0001",
+    }),
+  ];
+  gItems[0]!.date_flags = ["overdue"];
+
+  const gSrc: ViewSource = {
+    items: new Map(gItems.map((it) => [it.meta.id, it])),
+    packOf: () => gPack,
+  };
+  const gResolved = (id: string): ResolvedView => {
+    const r = findView([gPack], id);
+    if (!r) throw new Error(`fixture view '${id}' missing`);
+    return r;
+  };
+
+  it("refuses a gantt with no date source and undeclared field/relation names", () => {
+    const raw = YAML.parse(GANTT_YAML);
+    raw.views = [{ id: "x", kind: "gantt", types: ["item"] }];
+    expect(() => validatePack(raw, "gantt")).toThrow(/needs a start or an end/);
+    raw.views = [{ id: "x", kind: "gantt", types: ["item"], start: "ghost" }];
+    expect(() => validatePack(raw, "gantt")).toThrow(/not in the pack fields map/);
+    raw.views = [{ id: "x", kind: "gantt", types: ["item"], start: "site" }];
+    expect(() => validatePack(raw, "gantt")).toThrow(/not a date field/);
+    raw.views = [{ id: "x", kind: "gantt", types: ["item"], end: "created", milestones: "ghost" }];
+    expect(() => validatePack(raw, "gantt")).toThrow(/not in the pack fields map/);
+    raw.views = [{ id: "x", kind: "gantt", types: ["item"], end: "created", milestones: "site" }];
+    expect(() => validatePack(raw, "gantt")).toThrow(/not an array-of-object/);
+    raw.fields.plain_objs = { kind: "array", items: "object", optional: true };
+    raw.views = [{ id: "x", kind: "gantt", types: ["item"], end: "created", milestones: "plain_objs" }];
+    expect(() => validatePack(raw, "gantt")).toThrow(/drives\.member/);
+    raw.views = [{ id: "x", kind: "gantt", types: ["item"], end: "created", deps: "ghost" }];
+    expect(() => validatePack(raw, "gantt")).toThrow(/undeclared relation/);
+    raw.views = [{ id: "x", kind: "list", types: ["item"], start: "created" }];
+    expect(() => validatePack(raw, "gantt")).toThrow(/gantt-only/);
+  });
+
+  it("validateRegistry resolves a pack: deps across the registry", () => {
+    const raw = YAML.parse(GANTT_YAML);
+    raw.views[0].deps = "ghostpack:needs";
+    const p = validatePack(raw, "gantt");
+    expect(() => validateRegistry([p])).toThrow(/deps unknown pack/);
+    const ok = YAML.parse(GANTT_YAML);
+    ok.views[0].deps = "gantt:needs";
+    expect(() => validateRegistry([validatePack(ok, "gantt")])).not.toThrow();
+  });
+
+  it("gantt: bars, fallback start, milestone point, unscheduled, links and flags", () => {
+    const r = renderView(gSrc, [gPack], gResolved("plan"), undefined);
+    expect(r.text).toContain("view plan (gantt) pack=gantt");
+    // root bars in start order — I-0002 and I-0006 nest under I-0001
+    const roots = r.data.bars ?? [];
+    expect(roots.map((b) => b.id)).toEqual(["I-0001", "I-0003", "I-0005"]);
+    const i1 = roots[0]!;
+    expect(i1.start).toBe("2026-01-01T00:00:00.000Z");
+    expect(i1.start_field).toBe("starts_on");
+    expect(i1.end).toBe("2026-02-01T00:00:00.000Z");
+    expect(i1.date_flags).toEqual(["overdue"]);
+    expect(i1.children?.map((c) => c.id)).toEqual(["I-0006", "I-0002"]);
+    // I-0002 fell back to created — its starts_on is unset
+    const i2 = i1.children?.[1];
+    expect(i2?.id).toBe("I-0002");
+    expect(i2?.start).toBe("2026-01-10T00:00:00.000Z");
+    expect(i2?.start_field).toBe("created");
+    // an end with no start is a milestone point
+    const i3 = roots.find((b) => b.id === "I-0003");
+    expect(i3?.milestone).toBe(true);
+    expect(i3?.end).toBe("2026-04-01T00:00:00.000Z");
+    expect(i3?.start).toBeUndefined();
+    // a milestone-only node is a dated row, not unscheduled
+    const i5 = roots.find((b) => b.id === "I-0005");
+    expect(i5?.points?.[0]?.date).toBe("2020-01-15T00:00:00.000Z");
+    expect(i5?.points?.[0]?.label).toBe("mid");
+    expect(i5?.points?.[0]?.due).toBe("2020-01-15");
+    // deps edges become finish-to-start links
+    expect(r.data.links).toEqual([{ from: "I-0001", to: "I-0002" }]);
+    // a node with no dates is not dropped
+    expect(r.data.unscheduled?.map((x) => x.id)).toEqual(["I-0004"]);
+    // the text prints one compact line per bar — the same nodes the JSON carries
+    expect(r.text).toContain("- I-0001 active (in_progress) — title I-0001 2026-01-01→2026-02-01 flags=overdue site=alpha");
+    expect(r.text).toContain("  - I-0006 open (ready) — title I-0006 2026-01-05→2026-02-20 site=beta");
+    expect(r.text).toContain("  - I-0002 open (ready) — title I-0002 2026-01-10→2026-03-01 deps=I-0001 site=alpha");
+    expect(r.text).toContain("- I-0003 open (ready) — title I-0003 ◆ 2026-04-01 site=gamma");
+    expect(r.text).toContain("- I-0005 active (in_progress) — title I-0005 points=2020-01-15 site=beta");
+    expect(r.text).toContain("unscheduled (1)");
+    expect(r.text).toContain("- I-0004 open (ready) — title I-0004 site=alpha");
+    const textIds = [...r.text.matchAll(/^\s*- ([A-Z]-\d{4}) /gm)].map((m) => m[1]);
+    const jsonIds = [
+      ...(function flat(bars: typeof roots): string[] {
+        return bars.flatMap((b) => [b.id, ...flat(b.children ?? [])]);
+      })(roots),
+      ...(r.data.unscheduled ?? []).map((x) => x.id),
+    ];
+    expect(textIds.sort()).toEqual(jsonIds.sort());
+  });
+
+  it("gantt: group_by gives one band per value and edge nests inside the band", () => {
+    const r = renderView(gSrc, [gPack], gResolved("by-site"), undefined);
+    const bands = r.data.bands ?? [];
+    expect(bands.map((b) => b.band)).toEqual(["alpha", "beta", "gamma"]);
+    const alpha = bands[0]!;
+    // I-0002's parent is a bar in the same band — it nests under it
+    expect(alpha.bars.map((b) => b.id)).toEqual(["I-0001"]);
+    // I-0002 has no starts_on — under by-site's scalar start it is an
+    // end-only milestone point banded with its parent
+    expect(alpha.bars[0]?.children.map((c) => c.id)).toEqual(["I-0002"]);
+    const beta = bands[1]!;
+    // I-0006's parent sits in another band — it is a root of its own
+    expect(beta.bars.map((b) => b.id)).toEqual(["I-0006"]);
+    expect(beta.bars[0]?.children).toEqual([]);
+    const gamma = bands[2]!;
+    expect(gamma.bars[0]?.id).toBe("I-0003");
+    expect(gamma.bars[0]?.milestone).toBe(true);
+    // unscheduled rows stay a flat list under the bands — by-site declares
+    // no milestones field, so milestone-only I-0005 carries no dates here
+    expect(r.data.unscheduled?.map((x) => x.id)).toEqual(["I-0004", "I-0005"]);
+    expect(r.text).toContain("alpha (2)");
+    expect(r.text).toContain("beta (1)");
+    expect(r.text).toContain("unscheduled (2)");
   });
 });
 

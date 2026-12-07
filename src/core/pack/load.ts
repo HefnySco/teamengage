@@ -867,6 +867,59 @@ export function validatePack(raw: unknown, path: string): Pack {
     if (view.kind === "scorecard" && view.columns === undefined) {
       fail(path, `view '${view.id}' is a scorecard — it needs columns`);
     }
+    // TE-0640 / G1: gantt keys — start/end/milestones/deps belong to the
+    // gantt kind alone; a gantt needs a date source, every date field
+    // resolves (a declared kind:date field or a kernel date), milestones
+    // needs an array-of-object field whose drives.member names the entry
+    // date, and deps names a relation like edge does
+    const KERNEL_VIEW_DATES = new Set(["created", "updated"]);
+    if (view.kind === "gantt") {
+      if (view.start === undefined && view.end === undefined) {
+        fail(path, `view '${view.id}' is a gantt — it needs a start or an end date field`);
+      }
+      const dateSpec = (value: string | string[], label: string) => {
+        for (const f of Array.isArray(value) ? value : [value]) {
+          if (KERNEL_VIEW_DATES.has(f)) continue;
+          const spec = pack.fields[f];
+          if (spec === undefined) {
+            fail(path, `view '${view.id}' ${label} '${f}' is not in the pack fields map`);
+          } else if (spec.kind !== "date") {
+            fail(path, `view '${view.id}' ${label} '${f}' is not a date field`);
+          }
+        }
+      };
+      if (view.start !== undefined) dateSpec(view.start, "start");
+      if (view.end !== undefined) dateSpec(view.end, "end");
+      if (view.milestones !== undefined) {
+        const spec = pack.fields[view.milestones];
+        if (spec === undefined) {
+          fail(path, `view '${view.id}' milestones '${view.milestones}' is not in the pack fields map`);
+        } else if (spec.kind !== "array" || spec.items !== "object") {
+          fail(path, `view '${view.id}' milestones '${view.milestones}' is not an array-of-object field`);
+        } else if (spec.drives?.member === undefined) {
+          fail(
+            path,
+            `view '${view.id}' milestones '${view.milestones}' declares no drives.member for the entry date`,
+          );
+        }
+      }
+      if (view.deps !== undefined) {
+        const q = parseToType(view.deps);
+        if (q.pack !== undefined) {
+          if (q.pack === "" || q.type === "" || q.type.includes(":")) {
+            fail(path, `view '${view.id}' deps '${view.deps}' is malformed — expected 'id' or 'pack:id'`);
+          }
+        } else if (!relIds.has(q.type)) {
+          fail(path, `view '${view.id}' deps '${view.deps}' is an undeclared relation`);
+        }
+      }
+    } else {
+      for (const key of ["start", "end", "milestones", "deps"] as const) {
+        if (view[key] !== undefined) {
+          fail(path, `view '${view.id}' — '${key}' is a gantt-only key`);
+        }
+      }
+    }
     for (const entry of view.types ?? []) {
       const q = parseToType(entry);
       if (q.pack !== undefined) {
@@ -1787,6 +1840,19 @@ export function validateRegistry(
           }
           if (!(target.relations ?? []).some((r) => r.id === q.type)) {
             throw new PackError(`pack ${p.name}: view '${view.id}' walks undeclared relation '${view.edge}'`);
+          }
+        }
+      }
+      // TE-0640 / G1: a gantt's deps resolves `pack:` across the registry like edge
+      if (view.deps !== undefined) {
+        const q = parseToType(view.deps);
+        if (q.pack !== undefined) {
+          const target = resolving.get(q.pack);
+          if (!target) {
+            throw new PackError(`pack ${p.name}: view '${view.id}' deps unknown pack '${q.pack}'`);
+          }
+          if (!(target.relations ?? []).some((r) => r.id === q.type)) {
+            throw new PackError(`pack ${p.name}: view '${view.id}' deps undeclared relation '${view.deps}'`);
           }
         }
       }
