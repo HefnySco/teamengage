@@ -228,7 +228,11 @@ views:
     kind: list
     types: [item]
     columns: [status, for, role, size, due]
-    note: "today — the open items; /api/now answers the one pick (overdue, due today, waiting on you, fits your minutes)"
+    # the view filter is equality-only and the spec has no sort — the
+    # screen module computes due/overdue, doing and waiting-3d+ itself
+    screen: screens/today.js
+    kit: 1
+    note: "today — due today and overdue, doing, waiting untouched 3+ days; /api/now answers the one pick"
   - id: by_role
     kind: board
     types: [item]
@@ -240,4 +244,7 @@ views:
     types: [item]
     filter: {status: waiting}
     columns: [for, role, size, due, updated]
+    # the spec has no sort key — the screen orders by waiting age
+    screen: screens/waiting.js
+    kit: 1
     note: "waiting items by age — `for` names who each one waits on"

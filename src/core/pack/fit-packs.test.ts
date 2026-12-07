@@ -433,6 +433,15 @@ describe("the fit packs (TE-0323)", () => {
       "parked_started",
       "age",
     ]);
+    // TE-0629 review fix: the view filter is equality-only and the spec
+    // has no sort — today and waiting name pack screens that compute the
+    // date math and the age order themselves; by_role stays a board
+    const view = (id: string) => pack.views?.find((v) => v.id === id);
+    expect(view("today")?.screen).toBe("screens/today.js");
+    expect(view("today")?.kit).toBe(1);
+    expect(view("waiting")?.screen).toBe("screens/waiting.js");
+    expect(view("waiting")?.kit).toBe(1);
+    expect(view("by_role")?.screen).toBeUndefined();
   });
 
   it("the focus pack lets the human walk an item through every status", () => {
