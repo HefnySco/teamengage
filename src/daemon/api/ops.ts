@@ -4733,6 +4733,7 @@ export class WorkspaceOps {
       // TE-0608 / RL4: a selector's check:<name> must name a rule_checks entry
       ruleCheckNames: Object.keys(this.wsr.ws.config.rule_checks),
       reviewModels: this.wsr.ws.config.review_models,
+      daemonHome: this.home,
       plansRepoRoot,
       ...(lessons ? { lessons } : {}),
       ...(lessonsStaleAfterMs !== undefined ? { lessonsStaleAfterMs } : {}),
