@@ -32,7 +32,11 @@
 # next_checkin and the observed kpi_value series) and spawns the check-ins.
 name: strategy
 version: "0.2.0"
-meta: { title: { en: "Strategy", ar: "الاستراتيجية" } }
+meta:
+  title: { en: "Strategy", ar: "الاستراتيجية" }
+  # a plain string on purpose — the product name is "Compass" in every UI,
+  # including the Arabic one (same shape as the focus pack tagline)
+  tagline: Compass
 
 phases: [draft, ready, in_progress, in_review, done, closed]
 
