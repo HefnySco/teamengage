@@ -1482,7 +1482,7 @@ const Seat = ({ e, docs, questionIds, tiers, verdict, onLog, onStop, onTold }) =
   const meta = gone
     ? e.keep?.why === "holding"
       ? `left holding ${e.keep.ids.join(", ")}`
-      : e.keep?.why === "failed"
+      : e.keep?.why === "dispatch_fail"
         ? "run failed"
         : `left ${ago(new Date(gone).toISOString())} ago`
     : waiting

@@ -539,8 +539,8 @@ describe("goneChair (TE-0635)", () => {
   it("a session whose dispatch run failed keeps its chair as 'run failed'", () => {
     const s = session({ label: "GL-0200", holding: [] });
     // the fail lands a beat after the session's last poll — inside the window
-    expect(goneChair(s, [fail("GL-0200", "2026-12-07T10:00:05.000Z")], GONE)).toEqual({ why: "failed" });
-    expect(goneChair(s, [fail("GL-0200", "2026-12-07T09:59:45.000Z")], GONE)).toEqual({ why: "failed" });
+    expect(goneChair(s, [fail("GL-0200", "2026-12-07T10:00:05.000Z")], GONE)).toEqual({ why: "dispatch_fail" });
+    expect(goneChair(s, [fail("GL-0200", "2026-12-07T09:59:45.000Z")], GONE)).toEqual({ why: "dispatch_fail" });
     // a fail for another item does not count
     expect(goneChair(s, [fail("GL-9999", "2026-12-07T10:00:05.000Z")], GONE)).toBe(null);
     // an old fail belongs to an earlier run of the same item

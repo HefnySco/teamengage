@@ -164,7 +164,7 @@ const GONE_FAIL_SPAN_MS = 90_000;
  * @param {(id:string)=>{holder?:string}|null|undefined} claimOf item id →
  *   its claim — undefined when the item is not in the loaded list, so an
  *   unverifiable claim keeps its watch
- * @returns {{why:'holding',ids:string[]}|{why:'failed'}|null}
+ * @returns {{why:'holding',ids:string[]}|{why:'dispatch_fail'}|null}
  */
 export function goneChair(s, dispatchEvents, goneAt, claimOf) {
   const held = (s?.holding ?? []).filter((id) => {
@@ -180,7 +180,7 @@ export function goneChair(s, dispatchEvents, goneAt, claimOf) {
     if (Number.isNaN(at)) return true;
     return at >= goneAt - GONE_FAIL_SLACK_MS && at <= goneAt + GONE_FAIL_SPAN_MS;
   });
-  return failed ? { why: "failed" } : null;
+  return failed ? { why: "dispatch_fail" } : null;
 }
 
 /**
