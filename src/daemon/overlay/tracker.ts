@@ -70,7 +70,16 @@ export class OverlayTracker {
   }
 
   private async doRescan(): Promise<void> {
-    const scan = await scanTaskTree(this.store.ws.root, this.store.ws.config.ignore);
+    // a pack type's `files:` glob names document files in the task folder
+    // (persons, projects, assets — the way .app.md/.rule.md are skipped in
+    // scanTaskTree, but read from the loaded packs so pack-local types are
+    // covered without a hardcoded list)
+    const docGlobs = this.store.idx
+      .loadedPacks()
+      .flatMap((p) => p.types)
+      .map((t) => t.files)
+      .filter((g): g is string => g !== undefined);
+    const scan = await scanTaskTree(this.store.ws.root, [...this.store.ws.config.ignore, ...docGlobs]);
     const items = [...this.store.idx.items.values()].map((i) => ({
       id: i.meta.id,
       source: i.meta.source,
