@@ -28,6 +28,7 @@
     "mcp:meter": "tsc && node scripts/mcp-meter.mjs",
     "test:e2e": "TEAMENGAGE_HOME=\"$(mktemp -d)/home\" node --experimental-strip-types test/e2e/run.ts",
     "parity": "bash scripts/parity.sh",
+    "parity:fast": "bash scripts/parity-fast.sh",
     "daemon": "node dist/daemon/main.js",
     "autorun": "bash scripts/service.sh install",
     "restart": "bash scripts/service.sh restart",

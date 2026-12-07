@@ -467,11 +467,27 @@ Every change to the TeamEngage kernel must keep one gate green:
 `npm run parity` runs typecheck, lint, the unit tests, the
 characterization tests, the build and the e2e harness, in that order,
 and prints a PASS/FAIL line for each part. A task that changes the
-kernel must show a green `npm run parity` in its evidence before it
-goes to review — this is the rule that no feature gets lost.
+kernel — `src/core`, `src/daemon`, `src/mcp`, `src/agent` — must show a
+green `npm run parity` in its evidence before it goes to review — this
+is the rule that no feature gets lost.
 `scripts/pre-push` runs the same gate as a git pre-push hook; install
 it once per clone with
 `cp scripts/pre-push "$(git rev-parse --git-path hooks)/pre-push"`.
+
+Other tasks use the fast gate `npm run parity:fast`: typecheck, lint
+and the unit tests related to the changed files (vitest `--changed`
+against the merge base; the full unit suite runs when no base is
+found). No build, no characterization, no e2e — it is the default
+check for a normal task. A nightly full `npm run parity` keeps the
+whole gate honest: the human adds it once as a schedule node —
+
+```bash
+te schedule new nightly-parity.yaml    # template: te schedule --help shape
+```
+
+with `cadence: 24h` and a template item whose check runs
+`npm run parity`. The daemon spawns one run per cadence; nothing in
+`.teamengage/` is edited by hand.
 
 ## Updating the tool later
 
