@@ -2586,6 +2586,15 @@ details.sum-raw > summary:hover { color: var(--bs-body-color); }
   white-space: nowrap;
   min-width: 0;
 }
+/* a title that wraps to at most two lines — the row grows a little so
+   the fixed right-hand columns (actions included) keep their room */
+.te-grid-clamp {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  white-space: normal;
+}
 .te-grid-chip {
   display: inline-flex;
   align-items: center;

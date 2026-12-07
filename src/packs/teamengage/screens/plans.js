@@ -483,7 +483,7 @@ const buildScreen = (kit) => {
     const titleCell = ({ row }) => {
       const foundBy = row._foundBy;
       return html`<${FolderItemCheck} i=${row} /><span
-          class=${`te-grid-text${isPlanNode(row) ? " fw-semibold" : ""}`}
+          class=${`te-grid-text te-grid-clamp${isPlanNode(row) ? " fw-semibold" : ""}`}
           title=${row.title ?? ""}
           >${row.title}</span
         >${
@@ -559,7 +559,9 @@ const buildScreen = (kit) => {
       {
         key: "_acts",
         cell: "custom",
-        width: 32,
+        // the row's full action set is the star plus up to three icon
+        // buttons — about 7.4rem; a narrower track clips them
+        width: 124,
         label: "",
         render: ({ row }) => html`<${ViewRowActions} row=${row} reload=${reload} />`,
       },
