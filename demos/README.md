@@ -124,6 +124,17 @@ te validate                              # clean — no errors
 te demo pmo --reset
 ```
 
+### focus — one person's "what do I do now" (no agents)
+
+```bash
+te demo focus --reset
+# run the printed demo shell export line, then:
+te ui                                    # the Focus screen: capture box, Now? answer, focus mode
+te now                                   # the one pick and the reason (ITM-0002 on the seed dates)
+```
+
+See [focus/README.md](focus/README.md) for the seed and the script.
+
 ### Stop one demo completely
 
 There is no `--stop` flag — kill the demo instance's pid, or just

@@ -14,7 +14,11 @@ plain HTTP.
 | `te-ops/` | Run an ops playbook as an agent: start a job, `te ops exec`, post evidence, stop at gates. |
 | `te-advise/` | Write the daily advice: read the inbox, store one recommendation per waiting item — never decides. |
 | `te-discuss/` | Save a chat as a discussion, plan from saved discussions with `relates`, promote guidelines with `promote`. |
+| `te-prune/` | Write the digest of each done item so `te prune --run` can archive its mechanical records. |
 | `te-as-human/` | Sit in the human seat for a named scope: approve, answer, accept, reject — drive a task or a plan tree to done. |
 
-Install by symlinking these folders into the agent's skills directory
-(`~/.claude/skills/`, `~/.config/devin/skills/`).
+Install with `te skills --install`: it links (never copies) each folder into
+every detected agent skills directory (`~/.claude/skills/`,
+`~/.config/devin/skills/`, `~/.codeium/windsurf/`). `te skills --check`
+reports a copied or stale skill. A pack can ship its own skills;
+`te skills --install --ws <name>` links those into that workspace only.

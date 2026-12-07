@@ -14,6 +14,12 @@ Plans are Markdown files in a git repo. Agents never edit plan state
 directly — every state change goes through a single local daemon that
 serializes writes, enforces claims, and records events.
 
+The kernel is domain-neutral: an agent proposes, a second model reviews,
+the human (or a mandate the human confirmed) decides, and every step lands
+in an audit trail. A **pack** gives the kernel a domain — types, statuses,
+actions, views, screens and skills (§12). Code work is the built-in
+`teamengage` pack; the repo also ships strategy, PMO and Focus packs.
+
 ```
  agents (CLI processes on this machine)
    ├── plain HTTP   ──► /agent/*        (curl; no setup)
@@ -48,7 +54,13 @@ Three entry points ship from `package.json` `bin`:
 |---|---|---|
 | `te`, `teamengage` | `src/cli/main.ts` | Human CLI; thin client over HTTP |
 | `teamengaged` | `src/daemon/main.ts` | The daemon — does everything |
-| `te mcp` | `src/mcp/shim/shim.ts` | stdio→HTTP MCP shim for IDEs |
+| `te mcp` | `src/mcp/shim/shim.ts` | stdio→HTTP MCP shim for IDEs (`--human` for the human-seat tools) |
+| `te-pmo` | `src/cli/pmo.ts` | the `te` CLI bound to a second, persistent instance (PMO pack) |
+
+`TEAMENGAGE_HOME` and `TE_PORT` select an **instance**: its own home
+(registry, token, machine.yaml), daemon and port. `te demo <name>` and
+`te-pmo` both use this — a demo or a second product variant never touches
+the real `~/.teamengage` or port 4747.
 
 ### 2.1 Daemon lifecycle
 
@@ -86,9 +98,12 @@ Route registration then layers the interfaces on one Fastify app
 `registerEventRoutes` (SSE), `registerUiRoutes` (static web UI),
 `registerAgentRoutes` (plain-HTTP agent API), `registerMcpRoutes` (MCP).
 
-A 60-second timer runs `WorkspaceOps.autoAccept()` per workspace — in
-`solo` autonomy this accepts submissions whose `ok` peer review has aged
-past `auto_accept_after`.
+A 60-second sweep runs per workspace. It accepts submissions whose `ok`
+peer review has aged past `auto_accept_after` (`solo` autonomy only),
+performs pack-declared automatic transitions whose conditions turned true,
+releases `ready_at` delays, surfaces due reminders (`remind_at`) in the
+inbox, spawns the next item of each due schedule, and releases claims with
+no live holder after `auto_release_after` (default 2 h, `0` = off).
 
 ### 2.2 CLI and shim auto-start
 
@@ -102,9 +117,13 @@ therefore "just works" — no service is strictly required.
 
 ```
 ~/.teamengage/                     per machine, NEVER synced
-  machine.yaml                     name + run: { coder, reviewer, ... }
+  machine.yaml                     name + run: { coder, reviewer, advisor,
+                                   steward, pruner, nice, exclude_domains, ... }
   workspaces.yaml                  registry: name → root path (+ path overrides)
   daemon.json, token               pid/port/token (0600)
+  runs/                            dispatch run logs (the team page log tail)
+  transcripts/                     saved agent transcripts
+  demo-homes/<name>/, demos/<name>/  isolated demo instances (te demo)
   clones/<ws>/<res>/               managed clones of url-type git resources
   snapshots/<item>/<ts>/           pre-claim snapshots of ssh/folder targets
 
@@ -116,6 +135,12 @@ therefore "just works" — no service is strictly required.
   items/<PREFIX>/<ID>.md           item meta (frontmatter) + sections
   claims/<ID>.yaml                 one file per live claim
   decisions/D-NNNN.md              answered questions
+  lessons/                         memory records: lessons, preferences,
+                                   facts, rules (approved by the human)
+  advice/                          the advisor's recommendations
+  mandates/M-NNNN.json             human-seat mandates (§10.2)
+  messages/                        mail to a claim holder (te tell)
+  verify/                          te verify results per item and HEAD
   events/<machine>/<YYYY-MM>.jsonl append-only event log, one stream per
                                    machine so merges never conflict
   worktrees/                       agent worktrees (gitignored, local)
@@ -144,15 +169,21 @@ the store bumps on every write.
 
 Item types: `epic` (a plan — parents children, never claimable), `task`,
 `bug`, `wish`, `spike`, `review`, and `idea` (a source document — plan
-*from* it, never claim it).
+*from* it, never claim it). A pack adds its own types and gives each a
+type class (entity, container, work, record) that the kernel acts on.
+
+Done items stay cheap: an agent writes a short **digest** (`te prune
+--run` starts `run.pruner`), then `te prune` moves the mechanical records
+to an archive. `brief` serves the digest; `more=history` reads the archive.
 
 ### 3.2 Claim
 
 `claims/<ID>.yaml` records: item, holder session (`agent@machine#hex`),
 machine, resolved per-resource paths, `created`/`last_seen`, sync flag.
-Claims **never expire**: after `stale_after` (default 24 h) with no
-activity they show as *stale* in the human inbox but stay held until
-released. Claiming never touches the item file — one reason sync merges
+A claim whose holder session is still live never expires: after
+`stale_after` (default 24 h) with no activity it shows as *stale* in the
+human inbox. A claim with **no** live holder is released after
+`auto_release_after` (default 2 h; `0` turns this off). Claiming never touches the item file — one reason sync merges
 stay clean.
 
 ### 3.3 Events
@@ -288,6 +319,17 @@ interface. Both surfaces reuse the same handlers:
   makes the session dead and its claims rebindable; transport close or
   `bye` does it cleanly).
 
+Agents start with one call, `start` (`POST /agent/start` or the MCP
+tool): it registers the session, claims the item and returns the token,
+the claim paths and the brief. `hello` stays as an alias. The brief header
+states the item's pack, type, kernel phase and allowed actions, and lists
+the approved rules and memories that match the task (one line each,
+detail on request).
+
+The **human-seat** tools (`src/mcp/tools/human.ts`: dispatch levers,
+status, answer, mandates) are a separate MCP profile (`te mcp --human`),
+kept apart from the agent tools so an agent session never sees them.
+
 Responses are compact text: `claimed WS-0001 v2`, or
 `ERROR <CODE>: msg` mapped to HTTP status (`CONFLICT`→409, `USAGE`→400,
 `NO_SESSION`→401, `FORBIDDEN`→403…). `brief` is the only verbose tool —
@@ -349,10 +391,65 @@ Machines share only the **plans repo**, through its own git remote.
 first** (they unblock the human), then fixes for `issues` verdicts, then
 resumes of this-machine coder claims, then new `ready` work. It spawns
 the CLI with a generated prompt (`promptFor`) that points it at
-`127.0.0.1:4747/agent` — the agents perform hello/claim/submit/review
+`127.0.0.1:4747/agent` — the agents perform start/submit/review
 themselves over plain HTTP, so the same locks and rules apply as in a
 hand-started session. `te run` stops when only the human can move things;
 `te run --watch` + `te wait --notify` keep it running and ping the human.
+
+Three more roles in `run:` are started on demand, each with a model that
+must differ from the model that submitted the item:
+
+| Role | Started by | Does |
+|---|---|---|
+| `advisor` | `te advise --run`; the team page's **recommend** button | writes one recommendation per waiting item (or for one question); never decides |
+| `pruner` | `te prune --run` | writes done-item digests before the prune |
+| `steward` | dispatch, under an active mandate | makes one human-seat decision (§10.2) |
+
+Agent processes start under `nice -n <run.nice>` (default 10) with the
+IDE-integration environment variables removed.
+
+### 10.1 Dispatch
+
+`src/daemon/dispatch/` runs the same loop inside the daemon, so agents work
+with no terminal open. It is off until the human turns it on. Admission
+checks each pick: the live limit (`max_issues`), the selector filter
+(`src/core/dispatch/selector.ts` — ids, `plan:<ID>` subtrees, `#domain`,
+`-ID` exclusions), blocks, two prior failures, `exclude_domains` on this
+machine, and whether a reviewer model differs from the coder's. A refusal
+carries its reason to the team page. State (on/off, limit, filter, pause,
+pushes, failures) persists across restarts; `te discover` re-attaches
+agents that kept running. `te dispatch report` answers "what does each
+agent do now, and why is dispatch idle".
+
+The team page (`web/ops-floor.js` `derive()` + `OpsFloor` in
+`web/app.js`) draws the same state: one seat per live session, the
+dispatch desk with its queue, the human's desk with questions and
+accepts. A seat outlives its session only for a reason — the session left
+holding a claim, or its run failed.
+
+### 10.2 Mandates and the steward
+
+A mandate (`src/core/mandate/mandate.ts`, stored as `mandates/M-NNNN`)
+lets an agent use human-seat actions inside limits the human confirmed:
+
+- **request** — the human's words; **scope** — a dispatch selector;
+- **powers** — a subset of `approve answer accept reject hold block
+  unblock`. `drop delete rollback push` are refused at propose;
+- **escalate** — powers (or `all`) that still go to the human;
+- **budget** — `max_runs`, `max_hours`, `max_cost`; **stop** —
+  `no_progress` holds an item that keeps coming back;
+- **state** — proposed → active ⇄ paused → ended.
+
+While a mandate is active, dispatch watches its scope for decision points
+(`question`, `verdict`, `approval`, `blocked`, `stuck`) and starts
+`run.steward` once per point with a prompt that carries the mandate, the
+item facts and the dispatch report slice. The steward posts one decision
+to `/api/steward/decision`; the kernel checks state, scope, powers,
+escalate and budget, and refuses the rest with a reason. A steward whose
+model matches the item's coder or reviewer may only advise. Each action is
+logged "under M-NNNN"; a budget stop ends the mandate and posts one inbox
+line. The team page's **act as me** form proposes and confirms a mandate
+in one step.
 
 ## 11. Enforcement in depth
 
@@ -369,7 +466,41 @@ Instructions are soft; three layers make rules hard to bypass
 - **The watchers** still report whatever slips through (untracked files,
   duplicate `te:` tags, vanished sources).
 
-## 12. Source map
+## 12. Packs
+
+A pack (`pack.yaml`, loaded by `src/core/pack/load.ts`) declares a domain
+on the kernel:
+
+- **types** with a type class (entity, container, work, record),
+  **statuses** mapped to kernel phases, and the **actions** allowed in
+  each;
+- **views** as query shapes (board, tree, list) that generic screens
+  render, and optional own **screens** on the shared screen kit;
+- **folder sets** (folder trees for items, ideas, discussions, plans),
+  automatic **transitions**, **attention** flags and a **Now?** rule (the
+  human next-pick, `te now`);
+- display strings in English and Arabic, a tagline under the logo, and its
+  own **skills**, linked into that workspace only.
+
+Several packs run on one machine. Items route by ID prefix, each brief
+states the pack, type, phase and actions, and the kernel guard
+(`src/core/pack/kernel-guard.test.ts`) keeps pack words out of kernel code. See
+`docs/KERNEL.md` and `docs/MULTI-PACK.md`.
+
+## 13. Memory and rules
+
+Lessons, preferences, facts and rules are records under `lessons/`. An
+agent proposes one (`/agent/remember`, or a repeated lesson becomes a
+guideline proposal); the human approves, edits, retires or drops it
+(`te memory`, the inbox). Each record carries a kind, an audience and one
+scope selector (domain, repo, app, path). At claim the brief lists the
+matching ones — one line each, detail on request, no repeats — on every
+machine that shares the plans repo, and from linked workspaces. A rule can
+carry a check that enforces it at submit. Old records ask the human to
+confirm them after a review-by date; `te memory import` reads agent memory
+files into the pending queue.
+
+## 14. Source map
 
 | Path | Contents |
 |---|---|
@@ -382,6 +513,11 @@ Instructions are soft; three layers make rules hard to bypass
 | `src/core/events/` | Per-machine append-only JSONL log |
 | `src/core/config/` | `~/.teamengage` config, workspace.yaml loading, links |
 | `src/core/{validate,mermaid,domains}` | Consistency findings, graph rendering, domain tags |
+| `src/core/pack/` | Pack schema and loader: types, statuses, actions, views, screens, folder sets, glossary, kernel guard |
+| `src/core/mandate/` | Mandate record, powers and the check on every mandated action |
+| `src/core/dispatch/` | The dispatch selector (filter and mandate scope) |
+| `src/core/{ops,observed}` | Ops playbooks, jobs, probes, apps and observed machine facts |
+| `src/core/{clock,now,metrics,verify,workflow}` | Time source, the human next-pick, scorecards, `## Checks` runner, transitions |
 | `src/daemon/store/` | PlansStore (single-writer queue, CAS, commits) + atomic write |
 | `src/daemon/watch/` | Plans dir watcher (human edits, invalid files, claim changes) |
 | `src/daemon/overlay/` | Task-folder tracker (moves, findings) |
@@ -390,17 +526,21 @@ Instructions are soft; three layers make rules hard to bypass
 | `src/daemon/sessions/` | Session registry, pid-liveness, rebind |
 | `src/daemon/effects/` | Effect executor: worktrees, clones, ssh/folder snapshots, merges |
 | `src/daemon/links/` | Cross-workspace references |
+| `src/daemon/dispatch/` | Dispatch launcher: admission, caps, run logs, steward runs, persisted state |
+| `src/daemon/mandate/` | Mandate store and lifecycle |
 | `src/daemon/sync/` | Plans-repo fetch/push, remote-claim check, `te sync` code sync, handoff |
-| `src/mcp/` | MCP server on `/mcp`, tool registrations, stdio shim, output format |
+| `src/mcp/` | MCP server on `/mcp`, agent and human-seat tool registrations, stdio shim, output format |
+| `src/packs/` | Built-in packs: `teamengage` (tasks), `ops`, `apps`, `brainstorm` |
 | `src/agent/http.ts` | Plain-HTTP agent API reusing the same tool handlers |
-| `src/cli/` | `te` commands: daemon client, init/import/run/guard/domains/actions/read |
+| `src/cli/` | `te` and `te-pmo` commands: daemon client, init/import/run/guard/dispatch/mandate/advise/prune/demo/… |
 | `src/resources/git/` | git subprocess wrapper: worktrees, merges, fetch, contains |
 | `src/import/` | Legacy Markdown task-folder importer |
-| `web/` | Preact+htm SPA (no build framework; esbuild bundle), served by the daemon |
-| `skills/` | Agent skill packs: te-work, te-review, te-plan, te-tag, te-analysis |
+| `web/` | Preact+htm SPA (no build framework; esbuild bundle), served by the daemon; `web/kit/` is the shared screen kit pack screens build on; EN/AR strings in `web/i18n.js` |
+| `skills/` | Agent skills: te-work, te-review, te-plan, te-tag, te-analysis, te-discuss, te-ops, te-advise, te-prune, te-as-human |
+| `demos/` | Demo workspaces for `te demo`: tasks, strategy, pmo, focus |
 | `team/` | `te run` setup docs and prompts |
 
-## 13. Technology choices (and why)
+## 15. Technology choices (and why)
 
 - **TypeScript / Node ≥ 22**, ESM, `tsc` build; `vitest` tests sit next to
   sources (`*.test.ts`).
