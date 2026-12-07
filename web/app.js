@@ -29,6 +29,7 @@ import {
   TrashIcon, DomainTags, SORTS, SortSeg,
   Badge, ProblemRow, ItemPlanProblems,
   SmartSearch, matchItem, loadSearch, saveSearch, countPanel,
+  FilterEditor, pickFilterToken, splitFilter, composeFilter, canonicalFilter, FILTER_SEP,
   parseDurMs, STALE_MS,
 } from "./kit/index.js";
 import { glyph, matchQuery } from "./page-tools.js";
@@ -1841,17 +1842,36 @@ const AcceptPop = ({ d, onDone, onClose }) => {
 // decisions sit under the desk. The powers list mirrors MANDATE_POWERS in
 // src/core/mandate/mandate.ts — drop, delete, rollback and push are never
 // grantable, so the form never offers them.
+// TE-0638: the scope field is the dispatch filter's own FilterEditor
+// (kit/filter.js — chips plus SmartSearch suggestions), the form also
+// sends escalate, budget.max_hours and stop.no_progress, live rows show
+// powers/escalate/hours-left, and with no run.steward on the machine the
+// button stays off with the fix line — a live mandate then reads
+// 'no steward — idle'.
 const MANDATE_POWERS_UI = ["approve", "answer", "accept", "reject", "hold", "block", "unblock"];
 const MANDATE_POWERS_DEFAULT = ["answer", "approve"];
+// TE-0638: the copyable run.steward example the no-steward note offers —
+// the same line MACHINE_RUN_TEMPLATE comments into a fresh machine.yaml
+const MANDATE_STEWARD_EXAMPLE = 'steward: claude -p "$TE_PROMPT" --model sonnet --permission-mode acceptEdits';
 
-const MandateDesk = ({ filter, steward, onDone }) => {
+const MandateDesk = ({ filter, steward, stewardCmd, items, onDone }) => {
   const [mandates, setMandates] = useState(null);
   const [form, setForm] = useState(false);
   const [request, setRequest] = useState("");
-  const [scope, setScope] = useState("");
+  // the scope is the dispatch filter's own control — chips plus text,
+  // seeded from the current dispatch filter when the form opens
+  const [scopeChips, setScopeChips] = useState([]);
+  const [scopeText, setScopeText] = useState("");
   const [powers, setPowers] = useState(() => new Set(MANDATE_POWERS_DEFAULT));
+  const [escalate, setEscalate] = useState(() => new Set());
   const [maxRuns, setMaxRuns] = useState("");
+  const [maxHours, setMaxHours] = useState("");
+  const [noProgress, setNoProgress] = useState("2");
   const [busy, setBusy] = useState(false);
+  // TE-0638: an active mandate does nothing without run.steward — dispatch
+  // has no agent to start; the desk says so instead of proposing into a void
+  const stewardSet = Boolean(stewardCmd);
+  const { tasks: sugTasks, plans: sugPlans } = sugPools(items);
   const load = () =>
     api("/api/mandates")
       .then((d) => setMandates(d?.mandates ?? []))
@@ -1871,28 +1891,67 @@ const MandateDesk = ({ filter, steward, onDone }) => {
       else n.add(p);
       return n;
     });
+  const toggleEscalate = (p) =>
+    setEscalate((s) => {
+      const n = new Set(s);
+      if (p === "all") {
+        // 'all' covers every power — it stands alone in the set
+        return n.has("all") ? new Set() : new Set(["all"]);
+      }
+      n.delete("all");
+      if (n.has(p)) n.delete(p);
+      else n.add(p);
+      return n;
+    });
   const openForm = () => {
     setRequest("");
-    setScope(filter ?? "");
+    const s = splitFilter(filter ?? "");
+    setScopeChips(s.chips);
+    setScopeText(s.text);
     setPowers(new Set(MANDATE_POWERS_DEFAULT));
+    setEscalate(new Set());
     setMaxRuns("");
+    setMaxHours("");
+    setNoProgress("2");
     setForm(true);
   };
+  const scopePick = (insert, tok, item) =>
+    pickFilterToken(
+      insert,
+      tok,
+      item,
+      { chips: scopeChips, text: scopeText },
+      ({ chips, text }) => {
+        setScopeChips(chips);
+        setScopeText(text);
+      },
+    );
   const submit = async () => {
     const p = [...powers];
-    if (!request.trim() || !scope.trim() || !p.length) {
+    const scope = composeFilter(scopeChips, scopeText).trim();
+    if (!request.trim() || !scope || !p.length) {
       toast(tk("mandateNeedsFields"));
       return;
     }
     setBusy(true);
     try {
-      const body = { request: request.trim(), scope: scope.trim(), powers: p };
+      const body = { request: request.trim(), scope, powers: p };
+      const budget = {};
       const runs = parseInt(maxRuns, 10);
-      if (Number.isFinite(runs) && runs > 0) body.budget = { max_runs: runs };
+      if (Number.isFinite(runs) && runs > 0) budget.max_runs = runs;
+      const hours = Number(maxHours);
+      if (maxHours.trim() !== "" && Number.isFinite(hours) && hours > 0) budget.max_hours = hours;
+      if (Object.keys(budget).length) body.budget = budget;
+      const np = parseInt(noProgress, 10);
+      if (Number.isFinite(np) && np > 0) body.stop = { no_progress: np };
+      if (escalate.size) body.escalate = [...escalate];
       const { mandate } = await post("/api/mandates", body);
+      const esc = mandate.escalate?.length ? `\nescalate: ${mandate.escalate.join(", ")}` : "";
+      const mh = mandate.budget?.max_hours ? `\nmax hours: ${mandate.budget.max_hours}` : "";
+      const npd = mandate.stop?.no_progress ? `\nno progress: ${mandate.stop.no_progress}` : "";
       const ok = await confirmDialog(
         tt`act as me — confirm ${mandate.id}?`,
-        tt`${mandate.request}\nscope '${mandate.scope}'\npowers: ${mandate.powers.join(", ")}${mandate.budget?.max_runs ? `\nmax runs: ${mandate.budget.max_runs}` : ""}\n\nit can then do those human-seat actions inside that scope until its budget ends or you end it.`,
+        tt`${mandate.request}\nscope '${mandate.scope}'\npowers: ${mandate.powers.join(", ")}${mandate.budget?.max_runs ? `\nmax runs: ${mandate.budget.max_runs}` : ""}${mh}${npd}${esc}\n\nit can then do those human-seat actions inside that scope until its budget ends or you end it.`,
         { ok: t("confirm") },
       );
       if (ok) await post(`/api/mandates/${mandate.id}/confirm`, {});
@@ -1919,18 +1978,48 @@ const MandateDesk = ({ filter, steward, onDone }) => {
       await lever(m, "end", { reason: "ended at your desk" });
     }
   };
+  const copyStewardExample = async () => {
+    try {
+      await navigator.clipboard.writeText(MANDATE_STEWARD_EXAMPLE);
+      toast(tk("mandateCopied"), "success");
+    } catch {
+      toast(tk("mandateCopyFailed"), "warning");
+    }
+  };
+  // hours left on a max_hours budget — the clock runs from confirmed_at;
+  // a still-proposed mandate shows the cap itself
+  const hoursLeft = (m) => {
+    const cap = m.budget?.max_hours;
+    if (cap === undefined) return null;
+    if (!m.confirmed_at) return cap;
+    return Math.max(0, cap - (Date.now() - Date.parse(m.confirmed_at)) / 3_600_000);
+  };
   return html`<div class="of-mand">
-    <div class="d-flex align-items-center gap-2">
-      <button class="btn btn-sm btn-outline-primary" onClick=${() => (form ? setForm(false) : openForm())}>${form ? t("close") : tk("actAsMe")}</button>
+    <div class="d-flex align-items-center gap-2 flex-wrap">
+      <button class="btn btn-sm btn-outline-primary" disabled=${!stewardSet} title=${stewardSet ? undefined : tk("mandateNoSteward")} onClick=${() => (form ? setForm(false) : openForm())}>${form ? t("close") : tk("actAsMe")}</button>
       ${live.length ? html`<span class="of-sub">${live.length} ${tk("mandateLive")}</span>` : ""}
     </div>
+    ${!stewardSet &&
+    html`<div class="of-sub of-nosteward">${tk("mandateNoSteward")}</div>
+    <code class="of-steward-ex" title=${tk("mandateCopyExample")} onClick=${copyStewardExample}>${MANDATE_STEWARD_EXAMPLE}</code>`}
     ${form &&
     html`<div class="of-pop of-mform">
       <div class="of-phead"><b>${tk("actAsMe")}</b><span class="of-kd">${tk("actAsMeHint")}</span></div>
       <div class="of-ml">${tk("mandateRequest")}</div>
       <input class="form-control form-control-sm" value=${request} placeholder=${tk("mandateRequestPlaceholder")} onInput=${(e) => setRequest(e.target.value)} />
       <div class="of-ml">${tk("mandateScope")}</div>
-      <input class="form-control form-control-sm" value=${scope} placeholder="TE-0636, plan:TE-0626, #web…" onInput=${(e) => setScope(e.target.value)} />
+      <${FilterEditor}
+        chips=${scopeChips}
+        text=${scopeText}
+        onChips=${setScopeChips}
+        onText=${setScopeText}
+        suggest=${(v) => filterSug(v, sugTasks, sugPlans)}
+        onPick=${scopePick}
+        onEnter=${submit}
+        placeholder="TE-0636, plan:TE-0626, #web…"
+        ariaLabel="mandate scope"
+        wrapStyle=${{ flex: "1", minWidth: "9rem" }}
+      />
       <div class="of-ml">${tk("mandatePowers")}</div>
       <div class="of-mpows">
         ${MANDATE_POWERS_UI.map(
@@ -1938,8 +2027,20 @@ const MandateDesk = ({ filter, steward, onDone }) => {
             html`<label key=${p} class="of-mpow"><input type="checkbox" checked=${powers.has(p)} onChange=${() => togglePower(p)} /> ${p}</label>`,
         )}
       </div>
+      <div class="of-ml">${tk("mandateEscalate")}</div>
+      <div class="of-mpows">
+        <label class="of-mpow"><input type="checkbox" checked=${escalate.has("all")} onChange=${() => toggleEscalate("all")} /> ${t("all")}</label>
+        ${[...powers].map(
+          (p) =>
+            html`<label key=${p} class="of-mpow"><input type="checkbox" disabled=${escalate.has("all")} checked=${escalate.has(p)} onChange=${() => toggleEscalate(p)} /> ${p}</label>`,
+        )}
+      </div>
       <div class="of-ml">${tk("mandateMaxRuns")}</div>
       <input class="form-control form-control-sm of-mruns" type="number" min="1" value=${maxRuns} placeholder="∞" onInput=${(e) => setMaxRuns(e.target.value)} />
+      <div class="of-ml">${tk("mandateMaxHours")}</div>
+      <input class="form-control form-control-sm of-mruns" type="number" min="0" step="0.5" value=${maxHours} placeholder="∞" onInput=${(e) => setMaxHours(e.target.value)} />
+      <div class="of-ml">${tk("mandateNoProgress")}</div>
+      <input class="form-control form-control-sm of-mruns" type="number" min="1" value=${noProgress} onInput=${(e) => setNoProgress(e.target.value)} />
       <div class="d-flex gap-2 mt-2">
         <button class="btn btn-sm btn-primary" disabled=${busy} onClick=${submit}>${tk("mandateProposeConfirm")}</button>
       </div>
@@ -1950,6 +2051,9 @@ const MandateDesk = ({ filter, steward, onDone }) => {
           <b>${m.id}</b>
           <span class="of-mtext">${m.request}</span>
           <span class="of-kd">${m.scope} · ${m.state} · ${m.runs}${m.budget?.max_runs ? "/" + m.budget.max_runs : ""} ${tk("mandateRuns")}</span>
+          <span class="of-kd of-mdetail">
+            powers: ${m.powers.join(", ")} · escalate: ${m.escalate?.length ? m.escalate.join(", ") : "—"}${hoursLeft(m) !== null ? html` · ${hoursLeft(m).toFixed(1)}h ${tk("mandateHoursLeft")}` : ""}${stewardSet ? "" : html` · ${tk("mandateNoStewardIdle")}`}
+          </span>
           <span class="of-macts">
             ${m.state === "active" && html`<button class="btn btn-sm btn-outline-secondary py-0" onClick=${() => lever(m, "pause")}>${t("pause")}</button>`}
             ${m.state === "paused" && html`<button class="btn btn-sm btn-outline-secondary py-0" onClick=${() => lever(m, "resume")}>${t("resume")}</button>`}
@@ -1976,7 +2080,7 @@ const MandateDesk = ({ filter, steward, onDone }) => {
 // the human's desk: a person figure (not a projection) with the questions
 // and the in_review items that wait for an accept, with counts. A card's ⚡
 // toggles its popover; onDone reloads the floor after an action (TE-0231)
-const YourDesk = ({ you, onDone, filter, steward }) => {
+const YourDesk = ({ you, onDone, filter, steward, stewardCmd, items }) => {
   const nq = you.filter((a) => a.mode === "ask").length;
   const na = you.length - nq;
   const [open, setOpen] = useState(null); // id of the card whose popover shows
@@ -2016,7 +2120,7 @@ const YourDesk = ({ you, onDone, filter, steward }) => {
         ? html`<b>${nq}</b> question${nq === 1 ? "" : "s"} · <b>${na}</b> to accept`
         : "all clear"}
     </div>
-    <${MandateDesk} filter=${filter} steward=${steward} onDone=${onDone} />
+    <${MandateDesk} filter=${filter} steward=${steward} stewardCmd=${stewardCmd} items=${items} onDone=${onDone} />
   </div>`;
 };
 
@@ -2254,7 +2358,7 @@ const OpsFloor = ({ sessions, dispatch, inbox, tiers, items, onDispatch, onDone,
             onDispatch=${onDispatch}
             onQueue=${onQueue}
           />`}
-          <${YourDesk} you=${you} onDone=${onDone} filter=${dispatch?.filter ?? ""} steward=${inbox?.steward_decisions ?? []} />
+          <${YourDesk} you=${you} onDone=${onDone} filter=${dispatch?.filter ?? ""} steward=${inbox?.steward_decisions ?? []} stewardCmd=${dispatch?.steward ?? null} items=${items} />
         </div>
         <${FloorRoom}
           room="rev"
@@ -2283,39 +2387,10 @@ const OpsFloor = ({ sessions, dispatch, inbox, tiers, items, onDispatch, onDone,
 };
 
 // ---- dispatch filter editor (team page) ------------------------------------
-// the selector text splits into two draft fields: bare positive id patterns
-// (TE-0001, SE-01xx) become removable chips; everything else — #domains,
-// plan:/in: targets, :status suffixes, -exclusions — stays in the text field.
-const FILTER_SEP = /[\s,]+/;
-// chip-eligible: only id-pattern characters and no '-'/'#'/':'/'plan' opener
-const isChipToken = (t) => /^[A-Za-z0-9*?_-]+$/.test(t) && !t.startsWith("-");
-const isPlanOpener = (t) => {
-  const b = t.startsWith("-") ? t.slice(1).toLowerCase() : t.toLowerCase();
-  return b === "plan" || b === "plan:" || b === "in:";
-};
-const splitFilter = (raw) => {
-  const words = (raw ?? "").split(FILTER_SEP).filter(Boolean);
-  const chips = [];
-  const rest = [];
-  for (let i = 0; i < words.length; i++) {
-    const w = words[i];
-    if (isPlanOpener(w)) {
-      rest.push(w);
-      if (i + 1 < words.length) rest.push(words[++i]);
-      continue;
-    }
-    (isChipToken(w) ? chips : rest).push(w);
-  }
-  return { chips, text: rest.join(" ") };
-};
-const composeFilter = (chips, text) =>
-  [...new Set(chips), ...(text ?? "").split(FILTER_SEP).filter(Boolean)].join(", ");
-// same filter through the same split always lands on one canonical string —
-// the dirty check compares canonical forms, not the user's keystrokes
-const canonicalFilter = (raw) => {
-  const s = splitFilter(raw);
-  return composeFilter(s.chips, s.text);
-};
+// the selector grammar — FILTER_SEP, isChipToken, isPlanOpener, splitFilter,
+// composeFilter, canonicalFilter, pickFilterToken and the FilterEditor
+// control itself — lives in the screen kit (web/kit/filter.js, TE-0638);
+// the mandate scope field mounts the same control.
 // suggestion rows for the filter box, driven by the token being typed —
 // mirrors the selector grammar: -exclusions, #domains, plan:/in: subtrees,
 // :status suffixes and plain task ids
@@ -2404,6 +2479,18 @@ const filterSug = (q, tasks, plans) => {
   if (def && !def.items.length) def = null;
   return { def, tok };
 };
+
+// the suggestion pools filterSug draws from — the dispatch console and the
+// mandate scope field share them (TE-0638): task-type items for ids/domains,
+// epics+features for plan: subtrees
+const sugPools = (items) => ({
+  tasks: (items ?? []).filter(
+    (i) => !i.archived && (pack.typeClass(i.type) === "work" || pack.typeFlag(i.type, "reusable")),
+  ),
+  plans: (items ?? []).filter(
+    (i) => !i.archived && (pack.typeFlag(i.type, "container") || pack.kindIs(i.type, T.feature)),
+  ),
+});
 
 // the ops floor needs sessions, dispatch and inbox from the same moment: three
 // independent useApi fetches land one by one, and a render between them shows
@@ -2800,8 +2887,6 @@ const Team = () => {
     sendDispatch({ max_issues: validMax, filter: "" });
   };
 
-  const removeChip = (chip) => setFilterChips(filterChips.filter((c) => c !== chip));
-
   // the console stepper moves the draft max by one — Apply still sends it,
   // exactly like typing the number; a broken draft falls back to the server
   // value instead of jumping to 1
@@ -2941,29 +3026,23 @@ const Team = () => {
     dispatch != null &&
     (Number(maxInput) !== serverMax || draftFilter !== canonicalFilter(serverFilter));
 
-  // filter suggestions — the pool is what the selector can reach: task-type
-  // items for ids/domains, epics+features for plan: subtrees
-  const tasks = (items ?? []).filter(
-    (i) => !i.archived && (pack.typeClass(i.type) === "work" || pack.typeFlag(i.type, "reusable")),
-  );
-  const plans = (items ?? []).filter(
-    (i) => !i.archived && (pack.typeFlag(i.type, "container") || pack.kindIs(i.type, T.feature)),
-  );
+  // filter suggestions — see sugPools; filterSug owns the grammar
+  const { tasks, plans } = sugPools(items);
   // a suggestion pick: a chip token becomes a filter chip, anything else
-  // (an 'asText' plan id, a keyword) stays in the text — the kit's
-  // SmartSearch owns the dropdown state and the arrow/enter/esc keys
-  const onFilterPick = (insert, tok, item) => {
-    const rest = filterText.slice(0, filterText.length - tok.length);
-    const clean = insert.trim();
-    if (isChipToken(clean) && !item?.asText) {
-      if (!filterChips.some((c) => c.toUpperCase() === clean.toUpperCase())) {
-        setFilterChips([...filterChips, clean]);
-      }
-      setFilterText(rest);
-    } else {
-      setFilterText(rest + insert + " ");
-    }
-  };
+  // (an 'asText' plan id, a keyword) stays in the text — pickFilterToken
+  // owns the rule; the kit's SmartSearch owns the dropdown state and the
+  // arrow/enter/esc keys
+  const onFilterPick = (insert, tok, item) =>
+    pickFilterToken(
+      insert,
+      tok,
+      item,
+      { chips: filterChips, text: filterText },
+      ({ chips, text }) => {
+        setFilterChips(chips);
+        setFilterText(text);
+      },
+    );
 
   return html`
     <div class="d-flex align-items-center gap-3 mb-3 flex-wrap">
@@ -3021,24 +3100,18 @@ const Team = () => {
             <button type="button" title="one issue more" aria-label="increase max issues" onClick=${() => stepMaxIssues(1)}>+</button>
           </span>
           <span class="of-lbl">filter</span>
-          <div class="of-fbar">
-            ${filterChips.map(
-              (c) => html`<span class="filter-chip" key=${c}>${c}<button
-                  type="button" class="filter-chip-x" title=${`remove ${c} from the filter`}
-                  onClick=${() => removeChip(c)}>×</button></span>`,
-            )}
-            <${SmartSearch} bare
-              query=${filterText}
-              onQuery=${setFilterText}
-              suggest=${(v) => filterSug(v, tasks, plans)}
-              onPick=${onFilterPick}
-              onEnter=${applyDraft}
-              class="of-ftext"
-              placeholder="TE-0001, #web:ready, plan:PL-1032, -TE-0002"
-              aria-label="Dispatch selector filter"
-              wrapStyle=${{ flex: "1", minWidth: "9rem" }}
-            />
-          </div>
+          <${FilterEditor}
+            chips=${filterChips}
+            text=${filterText}
+            onChips=${setFilterChips}
+            onText=${setFilterText}
+            suggest=${(v) => filterSug(v, tasks, plans)}
+            onPick=${onFilterPick}
+            onEnter=${applyDraft}
+            placeholder="TE-0001, #web:ready, plan:PL-1032, -TE-0002"
+            ariaLabel="Dispatch selector filter"
+            wrapStyle=${{ flex: "1", minWidth: "9rem" }}
+          />
           ${(draftFilter || serverFilter) &&
           html`<button class="btn btn-sm btn-outline-secondary" type="button" title="clear filter — nothing new starts; running tasks finish" onClick=${clearFilter}>Clear</button>`}
           <button

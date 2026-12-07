@@ -725,6 +725,16 @@ export const UI_STRINGS = {
   mandateNeedsFields: { en: "a mandate needs a request, a scope and at least one power", ar: "يحتاج التوكيل إلى طلب ونطاق وصلاحية واحدة على الأقل" },
   mandateLive: { en: "live", ar: "نشط" },
   mandateRuns: { en: "runs", ar: "تشغيلات" },
+  // TE-0638 — the steward gate, the scope editor and the full mandate fields
+  mandateNoSteward: { en: "no steward — set run.steward in ~/.teamengage/machine.yaml", ar: "لا وكيل قرارات — عيّن run.steward في ~/.teamengage/machine.yaml" },
+  mandateNoStewardIdle: { en: "no steward — idle", ar: "لا وكيل — خامل" },
+  mandateCopyExample: { en: "click to copy", ar: "انقر للنسخ" },
+  mandateCopied: { en: "copied", ar: "نُسخ" },
+  mandateCopyFailed: { en: "copy failed — select the line by hand", ar: "فشل النسخ — حدّد السطر يدويًا" },
+  mandateEscalate: { en: "escalate — always ask you first", ar: "صعّد — اسألني دائمًا أولًا" },
+  mandateMaxHours: { en: "max hours", ar: "أقصى ساعات" },
+  mandateNoProgress: { en: "stop after this many no-progress returns", ar: "أوقف بعد هذا العدد من مرات غياب التقدم" },
+  mandateHoursLeft: { en: "left", ar: "متبقٍ" },
 };
 
 const hasBrowser = typeof window !== "undefined" && typeof document !== "undefined" && typeof location !== "undefined";

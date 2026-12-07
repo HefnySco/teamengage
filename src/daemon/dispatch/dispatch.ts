@@ -1460,6 +1460,9 @@ export class Dispatcher {
       running,
       agents,
       agents_ready: agentsReady,
+      // TE-0638: machine.yaml run.steward — the command or null; the your-desk
+      // mandate form reads it to say when no steward can act on a mandate
+      steward: resolved.steward ?? null,
       failures: Object.fromEntries(this.failures),
       events: this.eventLog.slice(-10),
     };

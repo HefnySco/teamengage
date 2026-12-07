@@ -2792,3 +2792,21 @@ details.sum-raw > summary:hover { color: var(--bs-body-color); }
 .of-mdec { margin-top: 6px; font-size: 11px; color: var(--of-dim); }
 .of-mdec-row { padding: 2px 0; }
 .of-mdec-row a { color: inherit; }
+/* TE-0638 — the no-steward note and its copyable example line, the scope
+   editor inside the form, and the live row's powers/escalate detail line */
+.of-nosteward { margin-top: 4px; }
+.of-steward-ex {
+  display: inline-block;
+  margin-top: 2px;
+  padding: 2px 6px;
+  border: 1px solid var(--of-line);
+  border-radius: 6px;
+  background: var(--of-glass2);
+  font: 11px var(--bs-font-monospace);
+  color: var(--bs-body-color);
+  cursor: copy;
+  user-select: all;
+}
+.of-steward-ex:hover { border-color: var(--bs-primary); }
+.of-mform .of-fbar { margin-top: 3px; }
+.of-mrow .of-mdetail { flex-basis: 100%; }

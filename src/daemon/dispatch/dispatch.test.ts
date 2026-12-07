@@ -515,6 +515,19 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
     expect(start?.data.command).toBe("true #");
   });
 
+  it("status reports run.steward — the command or null (TE-0638)", async () => {
+    const wsr = await makeWs(`dispatch:\n  enabled: true\n  filter: "*"\n`);
+    const d = dispatcher(wsr);
+    expect(d.status().steward).toBeNull();
+
+    mkdirSync(join(home, ".teamengage"), { recursive: true });
+    writeFileSync(
+      join(home, ".teamengage", "machine.yaml"),
+      `name: test\nrun:\n  steward: 'true #'\n`,
+    );
+    expect(d.status().steward).toBe("true #");
+  });
+
   it("machine.yaml run.exclude_domains refuses excluded items whatever the filter says (TE-0248)", async () => {
     mkdirSync(join(home, ".teamengage"), { recursive: true });
     writeFileSync(
