@@ -7,7 +7,8 @@
   "bin": {
     "te": "./dist/cli/main.js",
     "teamengage": "./dist/cli/main.js",
-    "teamengaged": "./dist/daemon/main.js"
+    "teamengaged": "./dist/daemon/main.js",
+    "te-pmo": "./dist/cli/pmo.js"
   },
   "engines": {
     "node": ">=22"
