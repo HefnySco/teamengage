@@ -4,13 +4,18 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>TeamEngage</title>
+    <script>window.__TE_TAGLINE__ = __TE_TAGLINE_JSON__;</script>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="stylesheet" href="/assets/app.css" />
   </head>
   <body>
     <nav class="navbar sticky-top border-bottom bg-body-tertiary px-3 py-0">
       <span class="navbar-brand fw-semibold me-4 py-0 d-flex align-items-center gap-2">
-        <img src="/favicon.svg" alt="" width="24" height="24" /><span>TeamEngage&nbsp;<span class="text-secondary fw-normal" style="font-size:.7rem">__TE_VERSION__</span></span>
+        <img src="/favicon.svg" alt="" width="24" height="24" />
+        <span class="d-flex flex-column">
+          <span>TeamEngage&nbsp;<span class="text-secondary fw-normal" style="font-size:.7rem">__TE_VERSION__</span></span>
+          <span id="te-tagline" class="te-tagline"></span>
+        </span>
       </span>
       <div id="nav" class="nav nav-underline align-self-stretch flex-nowrap gap-3"></div>
       <div id="nav-more" class="nav nav-underline position-relative align-self-stretch flex-nowrap ms-3"></div>

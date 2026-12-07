@@ -985,6 +985,18 @@ describe("validatePack", () => {
     expect(p.fields.title.label).toEqual({ en: "title", ar: "العنوان" });
   });
 
+  it("accepts meta.tagline as LocalizedText, with or without it (TE-0625)", () => {
+    const r = raw();
+    r.meta = { title: "TeamEngage", tagline: { en: "Forge", ar: "سندان" } };
+    expect(validatePack(r, resolvePackPath()).meta?.tagline).toEqual({ en: "Forge", ar: "سندان" });
+    const plain = raw();
+    plain.meta = { title: "TeamEngage", tagline: "Forge" };
+    expect(validatePack(plain, resolvePackPath()).meta?.tagline).toBe("Forge");
+    const none = raw();
+    none.meta = { title: "TeamEngage" };
+    expect(validatePack(none, resolvePackPath()).meta?.tagline).toBeUndefined();
+  });
+
   it("rejects malformed localized display strings (TE-0506)", () => {
     for (const label of [
       { en: "draft" },

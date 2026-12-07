@@ -79,6 +79,25 @@ export const CONDITIONS = [
 export type Condition = (typeof CONDITIONS)[number];
 
 /**
+ * TE-0628: the kernel rank rules a pack may list under `now:` — the
+ * human next-pick's ordered vocabulary. `overdue`/`due_today` read the
+ * same-named date-driven flags (or a `due` field); `waiting_on_me_oldest`
+ * reads the awaiting flag with no other person named in `for`;
+ * `fits_minutes` reads the item's `size`; `parked_started` reads a
+ * started mark on a parked/pre-work status; `age` is the oldest-first
+ * fallback.
+ */
+export const NOW_RULES = [
+  "overdue",
+  "due_today",
+  "waiting_on_me_oldest",
+  "fits_minutes",
+  "parked_started",
+  "age",
+] as const;
+export type NowRule = (typeof NOW_RULES)[number];
+
+/**
  * One clause of a declared field condition (TE-0309 / K2): `field` names
  * the node's stored field — a dotted path walks an object field — and the
  * clause carries exactly one operator: `present` (the field carries a
@@ -1214,6 +1233,9 @@ export const PackSpec = z.object({
   meta: z
     .object({
       title: LocalizedText,
+      /** TE-0625: the product-variant brand line under the logo — per
+       *  instance, resolved by the daemon from the served workspaces' packs */
+      tagline: LocalizedText.optional(),
     })
     .strict()
     .optional(),
@@ -1261,6 +1283,12 @@ export const PackSpec = z.object({
   ui: PackUiSpec.optional(),
   /** TE-0393 / K6: the importer's filename-prefix/folder-word maps */
   import: ImportSpec.optional(),
+  /**
+   * TE-0628: the human next-pick's ordered rank rules. Absent means the
+   * kernel default order (overdue, due_today, waiting_on_me_oldest,
+   * parked_started, age); each entry names one NOW_RULES member.
+   */
+  now: z.array(z.enum(NOW_RULES)).min(1).optional(),
 });
 export type PackSpec = z.infer<typeof PackSpec>;
 export type FieldSpec = PackSpec["fields"][string];

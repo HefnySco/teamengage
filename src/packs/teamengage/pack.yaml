@@ -8,6 +8,10 @@
 name: teamengage
 version: "0.1.0"
 
+meta:
+  title: TeamEngage
+  tagline: Forge
+
 # SE-0073: the fixed lifecycle. Every type uses a subset of these phases;
 # a phase may hold more than one named status (hold/waiting sit on
 # ready/in_progress as flags). closed keeps the reason in closed_as —

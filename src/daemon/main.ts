@@ -341,7 +341,7 @@ async function main(): Promise<number | undefined> {
     register: async (app) => {
       registerApiRoutes(app, ctx);
       registerEventRoutes(app, ctx.bus);
-      registerUiRoutes(app);
+      registerUiRoutes(app, ctx);
       registerAgentRoutes(app, ctx);
       registerMcpRoutes(app, {
         ctx,

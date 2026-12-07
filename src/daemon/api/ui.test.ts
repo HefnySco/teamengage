@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { copyFileSync, mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import YAML from "yaml";
 import { startDaemon, type DaemonHandle } from "../server/server.js";
-import { registerUiRoutes } from "./ui.js";
+import { registerUiRoutes, resolveTagline } from "./ui.js";
 import { registerApiRoutes } from "./api.js";
 import { PlansStore } from "../store/store.js";
 import { PlansWatcher } from "../watch/watch.js";
@@ -242,7 +242,7 @@ describe("ops UI API (GL-0276)", () => {
     };
     ctx2 = ctx;
     await watcher.start();
-    daemon2 = await startDaemon({ home: home2, register: (app) => { registerUiRoutes(app); registerApiRoutes(app, ctx); } });
+    daemon2 = await startDaemon({ home: home2, register: (app) => { registerUiRoutes(app, ctx); registerApiRoutes(app, ctx); } });
   }, 30_000);
 
   afterAll(async () => {
@@ -688,7 +688,7 @@ describe("pack UI API (TE-0394)", () => {
       sessions: new SessionRegistry("test"),
       bus: new EventBus(),
     };
-    daemon3 = await startDaemon({ home: home3, register: (app) => { registerUiRoutes(app); registerApiRoutes(app, ctx); } });
+    daemon3 = await startDaemon({ home: home3, register: (app) => { registerUiRoutes(app, ctx); registerApiRoutes(app, ctx); } });
   }, 30_000);
 
   afterAll(async () => {
@@ -727,5 +727,88 @@ describe("pack UI API (TE-0394)", () => {
     expect(webPack.phaseOf("triaged")).toBe("ready");
     expect(webPack.actionGroups()).toContain("dispatch");
     expect(webPack.typeKind("epic")).toBe("plan");
+  });
+});
+
+// TE-0625: the instance tagline — meta.tagline on the served workspaces'
+// packs, resolved once at start and embedded in the page for the header
+// and the tab title. A stub ctx feeds resolveTagline directly; a real
+// daemon proves the served HTML carries the literal.
+describe("instance tagline (TE-0625)", () => {
+  const stubCtx = (...packs: { name: string; tagline?: unknown }[]): DaemonCtx =>
+    ({
+      workspaces: new Map(
+        packs.map((p, i) => [
+          `ws${i}`,
+          { store: { idx: { loadedPacks: () => [{ name: p.name, meta: { title: "T", tagline: p.tagline } }] } } },
+        ]),
+      ),
+    }) as never;
+
+  it("resolveTagline: no ctx and no tagline answer undefined", () => {
+    expect(resolveTagline(undefined)).toBeUndefined();
+    expect(resolveTagline(stubCtx({ name: "teamengage" }))).toBeUndefined();
+    expect(resolveTagline(stubCtx({ name: "a" }, { name: "b" }))).toBeUndefined();
+  });
+
+  it("resolveTagline: one pack's tagline is the instance tagline", () => {
+    expect(resolveTagline(stubCtx({ name: "teamengage", tagline: "Forge" }))).toBe("Forge");
+    expect(
+      resolveTagline(stubCtx({ name: "pmo", tagline: { en: "Bridge", ar: "جسر" } })),
+    ).toEqual({ en: "Bridge", ar: "جسر" });
+  });
+
+  it("resolveTagline: agreeing packs answer the shared tagline, silently", () => {
+    const spy = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      expect(
+        resolveTagline(stubCtx({ name: "a", tagline: "Forge" }, { name: "b", tagline: "Forge" })),
+      ).toBe("Forge");
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("resolveTagline: disagreeing packs keep the first registered workspace and log one note", () => {
+    const spy = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      expect(
+        resolveTagline(
+          stubCtx(
+            { name: "teamengage", tagline: "Forge" },
+            { name: "pmo", tagline: "Bridge" },
+            { name: "other", tagline: "Else" },
+          ),
+        ),
+      ).toBe("Forge");
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(String(spy.mock.calls[0][0])).toMatch(/meta\.tagline/);
+      expect(String(spy.mock.calls[0][0])).toContain("Forge");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("the served page embeds the tagline literal — and null without one", async () => {
+    const home4 = mkdtempSync(join(tmpdir(), "te-ui-tagline-"));
+    const home5 = mkdtempSync(join(tmpdir(), "te-ui-notagline-"));
+    const withTagline = stubCtx({ name: "teamengage", tagline: "Forge" });
+    const d1 = await startDaemon({ home: home4, register: (app) => registerUiRoutes(app, withTagline) });
+    const d2 = await startDaemon({ home: home5, register: (app) => registerUiRoutes(app) });
+    try {
+      const html1 = await (await fetch(`${d1.url}/ui?token=${d1.token}`)).text();
+      expect(html1).toContain('window.__TE_TAGLINE__ = "Forge";');
+      expect(html1).toContain('id="te-tagline"');
+      expect(html1).not.toContain("__TE_TAGLINE_JSON__");
+      const html2 = await (await fetch(`${d2.url}/ui?token=${d2.token}`)).text();
+      expect(html2).toContain("window.__TE_TAGLINE__ = null;");
+      expect(html2).toContain('id="te-tagline"');
+    } finally {
+      await d1.close();
+      await d2.close();
+      rmSync(home4, { recursive: true, force: true });
+      rmSync(home5, { recursive: true, force: true });
+    }
   });
 });

@@ -2680,3 +2680,15 @@ details.sum-raw > summary:hover { color: var(--bs-body-color); }
   background: var(--bs-secondary-bg);
   color: var(--bs-body-color);
 }
+
+/* TE-0625: the instance tagline under the TeamEngage name — small muted
+   brand line; empty (no meta.tagline) renders nothing */
+.te-tagline {
+  color: var(--bs-secondary-color);
+  font-weight: 400;
+  font-size: 0.7rem;
+  line-height: 1.15;
+}
+.te-tagline:empty {
+  display: none;
+}

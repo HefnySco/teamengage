@@ -960,7 +960,14 @@ export const localizePackData = (data, lang = activeLang) => {
       name,
       {
         ...pack,
-        meta: pack.meta?.title === undefined ? pack.meta : { ...pack.meta, title: pickLang(pack.meta.title, lang) },
+        meta:
+          pack.meta === undefined
+            ? pack.meta
+            : {
+                ...pack.meta,
+                title: pickLang(pack.meta.title, lang),
+                tagline: pack.meta.tagline === undefined ? undefined : pickLang(pack.meta.tagline, lang),
+              },
         statuses: (pack.statuses ?? []).map((s) => ({ ...s, display: localizeLabel(s.display, lang) })),
         types: (pack.types ?? []).map((type) => ({ ...type, display: localizeLabel(type.display, lang) })),
         fields: localizeFields(pack.fields, lang),
@@ -1015,3 +1022,19 @@ persistLang();
 applyDocumentLang();
 installRtlShim();
 installLanguageControl();
+
+// TE-0625: the instance tagline — the daemon embeds the served packs'
+// meta.tagline once at start (window.__TE_TAGLINE__, null when absent).
+// pickLang follows the UI language; no tagline means no line and the tab
+// title stays plain "TeamEngage" — never a meta.title fallback.
+if (hasBrowser) {
+  const instanceTagline = window.__TE_TAGLINE__ ?? null;
+  const renderInstanceTagline = () => {
+    const text = instanceTagline === null ? "" : pickLang(instanceTagline);
+    const el = document.getElementById("te-tagline");
+    if (el) el.textContent = text;
+    document.title = text ? `TeamEngage · ${text}` : "TeamEngage";
+  };
+  renderInstanceTagline();
+  onLang(renderInstanceTagline);
+}
