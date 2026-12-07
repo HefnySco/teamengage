@@ -1756,10 +1756,153 @@ const AcceptPop = ({ d, onDone, onClose }) => {
   </div>`;
 };
 
+// TE-0636 — the human-seat lever on your desk. 'act as me' opens a small
+// form: the request in the human's words, a scope that starts at the
+// current dispatch filter, the grantable powers as checkboxes and an
+// optional max-runs cap. Submit proposes through POST /api/mandates, then
+// the shared confirm dialog — which lists the powers — is the human's
+// confirm for POST /api/mandates/<id>/confirm; a declined confirm leaves
+// the proposal in the inbox like any other. Live mandates show id, scope
+// and runs used/max with pause/resume and end, and the newest steward
+// decisions sit under the desk. The powers list mirrors MANDATE_POWERS in
+// src/core/mandate/mandate.ts — drop, delete, rollback and push are never
+// grantable, so the form never offers them.
+const MANDATE_POWERS_UI = ["approve", "answer", "accept", "reject", "hold", "block", "unblock"];
+const MANDATE_POWERS_DEFAULT = ["answer", "approve"];
+
+const MandateDesk = ({ filter, steward, onDone }) => {
+  const [mandates, setMandates] = useState(null);
+  const [form, setForm] = useState(false);
+  const [request, setRequest] = useState("");
+  const [scope, setScope] = useState("");
+  const [powers, setPowers] = useState(() => new Set(MANDATE_POWERS_DEFAULT));
+  const [maxRuns, setMaxRuns] = useState("");
+  const [busy, setBusy] = useState(false);
+  const load = () =>
+    api("/api/mandates")
+      .then((d) => setMandates(d?.mandates ?? []))
+      .catch((e) => toast(e.message));
+  useEffect(() => {
+    void load();
+  }, []);
+  const refresh = () => {
+    void load();
+    onDone?.();
+  };
+  const live = (mandates ?? []).filter((m) => m.state === "active" || m.state === "paused");
+  const togglePower = (p) =>
+    setPowers((s) => {
+      const n = new Set(s);
+      if (n.has(p)) n.delete(p);
+      else n.add(p);
+      return n;
+    });
+  const openForm = () => {
+    setRequest("");
+    setScope(filter ?? "");
+    setPowers(new Set(MANDATE_POWERS_DEFAULT));
+    setMaxRuns("");
+    setForm(true);
+  };
+  const submit = async () => {
+    const p = [...powers];
+    if (!request.trim() || !scope.trim() || !p.length) {
+      toast(tk("mandateNeedsFields"));
+      return;
+    }
+    setBusy(true);
+    try {
+      const body = { request: request.trim(), scope: scope.trim(), powers: p };
+      const runs = parseInt(maxRuns, 10);
+      if (Number.isFinite(runs) && runs > 0) body.budget = { max_runs: runs };
+      const { mandate } = await post("/api/mandates", body);
+      const ok = await confirmDialog(
+        tt`act as me — confirm ${mandate.id}?`,
+        tt`${mandate.request}\nscope '${mandate.scope}'\npowers: ${mandate.powers.join(", ")}${mandate.budget?.max_runs ? `\nmax runs: ${mandate.budget.max_runs}` : ""}\n\nit can then do those human-seat actions inside that scope until its budget ends or you end it.`,
+        { ok: t("confirm") },
+      );
+      if (ok) await post(`/api/mandates/${mandate.id}/confirm`, {});
+      setForm(false);
+      refresh();
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const lever = async (m, action, body) => {
+    await post(`/api/mandates/${m.id}/${action}`, body ?? {}).catch((e) => toast(e.message));
+    refresh();
+  };
+  const endMandate = async (m) => {
+    if (
+      await confirmDialog(
+        tt`end ${m.id}?`,
+        tt`${m.request} — scope '${m.scope}'. The mandate stops and its steward runs end with it.`,
+        { ok: t("end"), danger: true },
+      )
+    ) {
+      await lever(m, "end", { reason: "ended at your desk" });
+    }
+  };
+  return html`<div class="of-mand">
+    <div class="d-flex align-items-center gap-2">
+      <button class="btn btn-sm btn-outline-primary" onClick=${() => (form ? setForm(false) : openForm())}>${form ? t("close") : tk("actAsMe")}</button>
+      ${live.length ? html`<span class="of-sub">${live.length} ${tk("mandateLive")}</span>` : ""}
+    </div>
+    ${form &&
+    html`<div class="of-pop of-mform">
+      <div class="of-phead"><b>${tk("actAsMe")}</b><span class="of-kd">${tk("actAsMeHint")}</span></div>
+      <div class="of-ml">${tk("mandateRequest")}</div>
+      <input class="form-control form-control-sm" value=${request} placeholder=${tk("mandateRequestPlaceholder")} onInput=${(e) => setRequest(e.target.value)} />
+      <div class="of-ml">${tk("mandateScope")}</div>
+      <input class="form-control form-control-sm" value=${scope} placeholder="TE-0636, plan:TE-0626, #web…" onInput=${(e) => setScope(e.target.value)} />
+      <div class="of-ml">${tk("mandatePowers")}</div>
+      <div class="of-mpows">
+        ${MANDATE_POWERS_UI.map(
+          (p) =>
+            html`<label key=${p} class="of-mpow"><input type="checkbox" checked=${powers.has(p)} onChange=${() => togglePower(p)} /> ${p}</label>`,
+        )}
+      </div>
+      <div class="of-ml">${tk("mandateMaxRuns")}</div>
+      <input class="form-control form-control-sm of-mruns" type="number" min="1" value=${maxRuns} placeholder="∞" onInput=${(e) => setMaxRuns(e.target.value)} />
+      <div class="d-flex gap-2 mt-2">
+        <button class="btn btn-sm btn-primary" disabled=${busy} onClick=${submit}>${tk("mandateProposeConfirm")}</button>
+      </div>
+    </div>`}
+    ${live.map(
+      (m) =>
+        html`<div class="of-mrow" key=${m.id}>
+          <b>${m.id}</b>
+          <span class="of-mtext">${m.request}</span>
+          <span class="of-kd">${m.scope} · ${m.state} · ${m.runs}${m.budget?.max_runs ? "/" + m.budget.max_runs : ""} ${tk("mandateRuns")}</span>
+          <span class="of-macts">
+            ${m.state === "active" && html`<button class="btn btn-sm btn-outline-secondary py-0" onClick=${() => lever(m, "pause")}>${t("pause")}</button>`}
+            ${m.state === "paused" && html`<button class="btn btn-sm btn-outline-secondary py-0" onClick=${() => lever(m, "resume")}>${t("resume")}</button>`}
+            <button class="btn btn-sm btn-outline-danger py-0" onClick=${() => endMandate(m)}>${t("end")}</button>
+          </span>
+        </div>`,
+    )}
+    ${(steward ?? []).length > 0 &&
+    html`<div class="of-mdec">
+      ${steward
+        .slice(0, 3)
+        .map(
+          (d, i) =>
+            html`<div class="of-mdec-row" key=${i}>
+              ${d.item ? html`<a href=${"#/item/" + d.item} target="_blank" rel="noopener">${d.item}</a> ` : ""}<b>${d.mandate ?? "?"}</b>
+              ${d.decision ?? ""}${d.recommendation ? ` — ${d.recommendation}` : ""}
+              <span class="of-kd">${ago(d.at)} ago</span>
+            </div>`,
+        )}
+    </div>`}
+  </div>`;
+};
+
 // the human's desk: a person figure (not a projection) with the questions
 // and the in_review items that wait for an accept, with counts. A card's ⚡
 // toggles its popover; onDone reloads the floor after an action (TE-0231)
-const YourDesk = ({ you, onDone }) => {
+const YourDesk = ({ you, onDone, filter, steward }) => {
   const nq = you.filter((a) => a.mode === "ask").length;
   const na = you.length - nq;
   const [open, setOpen] = useState(null); // id of the card whose popover shows
@@ -1799,6 +1942,7 @@ const YourDesk = ({ you, onDone }) => {
         ? html`<b>${nq}</b> question${nq === 1 ? "" : "s"} · <b>${na}</b> to accept`
         : "all clear"}
     </div>
+    <${MandateDesk} filter=${filter} steward=${steward} onDone=${onDone} />
   </div>`;
 };
 
@@ -2031,7 +2175,7 @@ const OpsFloor = ({ sessions, dispatch, inbox, tiers, onDispatch, onDone, onStop
             onDispatch=${onDispatch}
             onQueue=${onQueue}
           />`}
-          <${YourDesk} you=${you} onDone=${onDone} />
+          <${YourDesk} you=${you} onDone=${onDone} filter=${dispatch?.filter ?? ""} steward=${inbox?.steward_decisions ?? []} />
         </div>
         <${FloorRoom}
           room="rev"

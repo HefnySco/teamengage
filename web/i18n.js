@@ -713,6 +713,18 @@ export const UI_STRINGS = {
   focusRemember: { en: "Anything to remember?", ar: "هل من شيء تتذكره؟" },
   focusRememberPlaceholder: { en: "a note for later — optional", ar: "ملاحظة لاحقًا — اختياري" },
   focusRememberSkip: { en: "Skip", ar: "تخطَّ" },
+  // TE-0636 — the your-desk mandate controls
+  actAsMe: { en: "act as me", ar: "تصرف نيابة عني" },
+  actAsMeHint: { en: "a mandate — an agent may do these human-seat actions inside the scope", ar: "توكيل — يجوز لوكيل أن يقوم بهذه إجراءات المقعد البشري داخل النطاق" },
+  mandateRequest: { en: "request", ar: "الطلب" },
+  mandateRequestPlaceholder: { en: "what may the agent do for you?", ar: "ماذا يجوز للوكيل أن يفعل لك؟" },
+  mandateScope: { en: "scope", ar: "النطاق" },
+  mandatePowers: { en: "powers", ar: "الصلاحيات" },
+  mandateMaxRuns: { en: "max runs", ar: "أقصى عدد تشغيلات" },
+  mandateProposeConfirm: { en: "propose + confirm", ar: "اقترح وأكّد" },
+  mandateNeedsFields: { en: "a mandate needs a request, a scope and at least one power", ar: "يحتاج التوكيل إلى طلب ونطاق وصلاحية واحدة على الأقل" },
+  mandateLive: { en: "live", ar: "نشط" },
+  mandateRuns: { en: "runs", ar: "تشغيلات" },
 };
 
 const hasBrowser = typeof window !== "undefined" && typeof document !== "undefined" && typeof location !== "undefined";

@@ -2753,3 +2753,37 @@ details.sum-raw > summary:hover { color: var(--bs-body-color); }
 .te-focus-card-actions .btn {
   min-width: 9rem;
 }
+
+/* TE-0636 — the mandate controls on your desk: the act-as-me form, the
+   live mandate rows and the newest steward decisions under the desk */
+.of-mand { margin-top: 8px; width: 100%; text-align: left; }
+.of-mand .of-sub { margin-top: 0; text-align: left; }
+.of-mform .of-ml {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--of-dim);
+  margin-top: 8px;
+}
+.of-mform input { margin-top: 3px; }
+.of-mpows { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 5px; }
+.of-mpow { font-size: 11px; display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.of-mruns { max-width: 90px; }
+.of-mrow {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+  padding: 5px 8px;
+  border: 1px solid var(--of-line);
+  border-radius: 8px;
+  font-size: 11px;
+}
+.of-mrow b { font: 600 11px/1 var(--bs-font-monospace); }
+.of-mrow .of-mtext { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.of-mrow .of-macts { display: inline-flex; gap: 4px; flex: none; }
+.of-mdec { margin-top: 6px; font-size: 11px; color: var(--of-dim); }
+.of-mdec-row { padding: 2px 0; }
+.of-mdec-row a { color: inherit; }
