@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 // web/ops-floor.js is a plain ES module (no types) — vitest imports it as-is
-import { derive, dispatchMood, feed, goneChair, isReviewerSession, sessionKind, seatLoad, seatMood, seatReviewing, verdictMarks } from "../web/ops-floor.js";
+import { derive, dispatchMood, feed, goneChair, goneFailEvents, isReviewerSession, OFFICE_GONE_MS, OFFICE_LEFT_MS, sessionKind, seatLoad, seatMood, seatReviewing, sweepGone, verdictMarks } from "../web/ops-floor.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -567,6 +567,121 @@ describe("goneChair (TE-0635)", () => {
     expect(seat).not.toMatch(/ago\(gone\)/);
     expect(seat).toContain("left holding");
     expect(seat).toContain("run failed");
+  });
+});
+
+describe("sweepGone (TE-0635)", () => {
+  const T0 = Date.parse("2026-12-07T10:00:00.000Z");
+  const LEFT = OFFICE_LEFT_MS;
+  const GONE = OFFICE_GONE_MS;
+
+  it("a clean departure fades once the fly beat passes — driven by the clock, not events", () => {
+    const known = new Map();
+    const s = session({ id: "devin@m#1", holding: [] });
+    sweepGone(known, [s], [], undefined, T0);
+    // the session is gone — the chair's clock starts at this poll
+    const first = sweepGone(known, [], [], undefined, T0 + 1000);
+    expect(first.changed).toBe(true);
+    expect(known.get(s.id).gone).toBe(T0 + 1000);
+    // inside the beat the chair stays
+    let r = sweepGone(known, [], [], undefined, T0 + 1000 + LEFT - 1);
+    expect(known.get(s.id).fading).toBe(false);
+    expect(r.fading).toEqual([]);
+    // past it the chair starts its vanish — no event needed, the sweep clock drives it
+    r = sweepGone(known, [], [], undefined, T0 + 1000 + LEFT + 1);
+    expect(r.fading).toEqual([s.id]);
+    expect(known.get(s.id).fading).toBe(true);
+    expect(r.changed).toBe(true);
+  });
+
+  it("a held claim keeps the chair for the long bound, then fades", () => {
+    const known = new Map();
+    const s = session({ id: "devin@m#2", holding: ["GL-0100"] });
+    const claimOf = () => ({ holder: s.id });
+    sweepGone(known, [s], [], claimOf, T0);
+    sweepGone(known, [], [], claimOf, T0 + 1000);
+    // past the short beat the kept chair stays and names what it holds
+    let r = sweepGone(known, [], [], claimOf, T0 + 1000 + LEFT + 1);
+    expect(known.get(s.id).fading).toBe(false);
+    expect(r.fading).toEqual([]);
+    expect(known.get(s.id).keep).toEqual({ why: "holding", ids: ["GL-0100"] });
+    // the long bound passes — the chair fades
+    r = sweepGone(known, [], [], claimOf, T0 + 1000 + GONE + 1);
+    expect(r.fading).toEqual([s.id]);
+    expect(known.get(s.id).fading).toBe(true);
+  });
+
+  it("a released claim drops the kept chair to the short rule at the next poll", () => {
+    const known = new Map();
+    const s = session({ id: "devin@m#3", holding: ["GL-0100"] });
+    sweepGone(known, [s], [], () => ({ holder: s.id }), T0);
+    sweepGone(known, [], [], () => ({ holder: s.id }), T0 + 1000);
+    // the claim is released — the next sweep re-reads it and the chair fades
+    const r = sweepGone(known, [], [], () => null, T0 + 1000 + LEFT + 1);
+    expect(known.get(s.id).keep).toBe(null);
+    expect(r.fading).toEqual([s.id]);
+  });
+
+  it("a dispatch_fail evicted from the daemon window still keeps the chair", () => {
+    const known = new Map();
+    const failLog = new Map();
+    const s = session({ id: "devin@m#4", label: "GL-0200", holding: [] });
+    const events = [
+      { kind: "dispatch_fail", at: "2026-12-07T10:00:05.000Z", data: { id: "GL-0200" } },
+    ];
+    // the fail lands while the session is still live — the log remembers it
+    sweepGone(known, [s], events, undefined, T0, failLog);
+    // the session leaves and later polls see an empty window — the remembered fail still counts
+    sweepGone(known, [], [], undefined, T0 + 1000, failLog);
+    const e = known.get(s.id);
+    expect(e.keep).toEqual({ why: "dispatch_fail" });
+    // the kept chair holds for the long bound, not the fly beat
+    const r = sweepGone(known, [], [], undefined, T0 + 1000 + LEFT + 1, failLog);
+    expect(known.get(s.id).fading).toBe(false);
+    expect(r.fading).toEqual([]);
+  });
+
+  it("a session that comes back live resets its chair state", () => {
+    const known = new Map();
+    const s = session({ id: "devin@m#5", holding: [] });
+    sweepGone(known, [s], [], undefined, T0);
+    sweepGone(known, [], [], undefined, T0 + 1000);
+    sweepGone(known, [s], [], undefined, T0 + 2000);
+    const e = known.get(s.id);
+    expect(e.gone).toBe(0);
+    expect(e.fading).toBe(false);
+    expect(e.keep).toBe(null);
+  });
+
+  it("the floor wires the sweep to a timer and the remembered fail log", () => {
+    const app = readFileSync(join(here, "../web/app.js"), "utf8");
+    const start = app.indexOf("const OpsFloor =");
+    const end = app.indexOf("// FLIP after every commit", start);
+    const floor = app.slice(start, end);
+    expect(floor).toContain("sweepGone(");
+    expect(floor).toContain("OFFICE_CHECK_MS");
+    expect(floor).toContain("failLog");
+  });
+});
+
+describe("goneFailEvents (TE-0635)", () => {
+  it("remembers the newest dispatch_fail per run label across window evictions", () => {
+    const failLog = new Map();
+    const fail = (id: string, at: string) => ({
+      kind: "dispatch_fail",
+      at,
+      data: { id },
+    });
+    goneFailEvents(failLog, [fail("GL-0001", "2026-12-07T10:00:00.000Z"), { kind: "dispatch_start", at: "x", data: { id: "GL-0002" } }]);
+    // the window evicted the fail — the log still returns it
+    const events = goneFailEvents(failLog, [{ kind: "dispatch_start", at: "y", data: { id: "GL-0003" } }]);
+    expect(events).toHaveLength(1);
+    expect(events[0].data.id).toBe("GL-0001");
+    // a newer fail for the same label replaces the old one
+    goneFailEvents(failLog, [fail("GL-0001", "2026-12-07T11:00:00.000Z")]);
+    const again = goneFailEvents(failLog, []);
+    expect(again).toHaveLength(1);
+    expect(again[0].at).toBe("2026-12-07T11:00:00.000Z");
   });
 });
 

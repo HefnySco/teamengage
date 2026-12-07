@@ -2,7 +2,7 @@ import "bootstrap/dist/css/bootstrap.min.css";
 import "./teamengage.css";
 import { markdownToHtml, inlineMarkdown, notesSection, sectionBody } from "./markdown.js";
 import { Discussions } from "./discussions.js";
-import { derive, dispatchMood, feed, goneChair, isReviewerSession, sessionKind, seatMood, seatReviewing, verdictMarks } from "./ops-floor.js";
+import { derive, dispatchMood, feed, isReviewerSession, sessionKind, seatMood, seatReviewing, sweepGone, verdictMarks } from "./ops-floor.js";
 import { actionControls } from "./item-actions.js";
 import * as pack from "./pack.js";
 import { adviceGroups, adviceRecHit, batchBody, batchRecs, defaultChecked, lastRunAt, rowApply, rowLabel, staleRun } from "./advice.js";
@@ -1156,9 +1156,8 @@ const CardRow = ({ card, item, status, detail, acts, onOpen, act }) => {
 // chair for a while (client memory only) and a live session gone quiet has
 // a dimmed hologram.
 const OFFICE_QUIET_MS = 15 * 60_000; // no call this long → the hologram dims
-const OFFICE_GONE_MS = 30 * 60_000; // a kept empty chair fades out after this
-const OFFICE_LEFT_MS = 60_000; // a clean departure's chair — the fly beat (TE-0635)
 const OFFICE_VANISH_MS = 950; // matches the of-vanish CSS transition
+const OFFICE_CHECK_MS = 5_000; // quiet-floor re-check of the gone-chair sweep (TE-0635)
 // TE-0215 — floor logs: a bounded buffer of history events, back-filled by
 // /events?replay=200 (as the activity page does) then kept live through the
 // shared onEvent store. The replay stream stays open and pushes the same
@@ -2021,6 +2020,8 @@ const OpsFloor = ({ sessions, dispatch, inbox, tiers, items, onDispatch, onDone,
     return (id) => (claims.has(id) ? claims.get(id) : undefined);
   }, [items]);
   const dispatchEvents = dispatch?.events;
+  const failLog = useRef(new Map()); // run label → newest dispatch_fail seen — the daemon's event window can evict it first (TE-0635)
+  const [tick, setTick] = useState(0); // quiet-floor re-check counter for the gone-chair sweep
 
   // floor logs: history events, back-filled from the replay stream then fed
   // live by the shared store — dedupe covers the overlap and a reconnect
@@ -2046,46 +2047,27 @@ const OpsFloor = ({ sessions, dispatch, inbox, tiers, items, onDispatch, onDone,
 
   useEffect(() => {
     const k = known.current;
-    let needsRender = false;
-    for (const s of live) {
-      const e = k.get(s.id);
-      if (e) {
-        e.s = s;
-        e.gone = 0;
-        e.fading = false;
-        e.keep = null;
-      } else k.set(s.id, { s, gone: 0, fading: false, keep: null });
-    }
-    for (const [id, e] of k) {
-      if (!liveIds.has(id) && !e.gone) {
-        e.gone = Date.now();
-        needsRender = true;
-      }
-      if (e.gone && !e.fading) {
-        // TE-0635 — the stay is re-read every poll: a held claim drops the
-        // chair the moment it clears, and the run's dispatch_fail lands a
-        // beat after the session's last poll
-        const keep = goneChair(e.s, dispatchEvents, e.gone, claimOf);
-        if (
-          keep?.why !== e.keep?.why ||
-          (keep?.ids ?? []).join(",") !== (e.keep?.ids ?? []).join(",")
-        ) {
-          e.keep = keep;
-          needsRender = true;
+    const { changed, fading } = sweepGone(k, live, dispatchEvents, claimOf, Date.now(), failLog.current);
+    for (const id of fading) {
+      setTimeout(() => {
+        if (k.get(id)?.fading) {
+          k.delete(id);
+          bump((x) => x + 1);
         }
-        const limit = keep ? OFFICE_GONE_MS : OFFICE_LEFT_MS;
-        if (Date.now() - e.gone > limit) {
-          e.fading = true;
-          needsRender = true;
-          setTimeout(() => {
-            k.delete(id);
-            bump((x) => x + 1);
-          }, OFFICE_VANISH_MS);
-        }
-      }
+      }, OFFICE_VANISH_MS);
     }
-    if (needsRender) bump((x) => x + 1);
-  }, [live, dispatchEvents, claimOf]);
+    if (changed) bump((x) => x + 1);
+  }, [live, dispatchEvents, claimOf, tick]);
+
+  // TE-0635 — the floor reloads on events only, so a quiet floor would keep
+  // a clean chair past its fade. While any gone chair waits, a tick re-runs
+  // the sweep above and the limit is honored with no event traffic.
+  useEffect(() => {
+    const waiting = [...known.current.values()].some((e) => e.gone && !e.fading);
+    if (!waiting) return;
+    const t = setTimeout(() => setTick((x) => x + 1), OFFICE_CHECK_MS);
+    return () => clearTimeout(t);
+  }, [live, dispatchEvents, claimOf, tick]);
 
   // FLIP after every commit: a card that changed desk flies on an arc, a
   // card that moved inside one tray slides, a new card pops in. Three more

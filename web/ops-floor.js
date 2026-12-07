@@ -183,6 +183,85 @@ export function goneChair(s, dispatchEvents, goneAt, claimOf) {
   return failed ? { why: "dispatch_fail" } : null;
 }
 
+// TE-0635 — how long an empty chair stays. A clean departure fades after
+// the fly beat; a kept chair (a held claim or a failed run) stays for the
+// long bound, then fades the same way.
+export const OFFICE_LEFT_MS = 60_000;
+export const OFFICE_GONE_MS = 30 * 60_000;
+
+/**
+ * The dispatch_fail events a gone chair may still count. The daemon serves
+ * only the newest dispatch events, so a fail can leave that slice before
+ * the session does — the caller keeps one Map across polls and this merges
+ * each fresh slice into it, so an evicted fail still counts.
+ * @param {Map<string,object>} failLog run label → newest dispatch_fail seen
+ * @param {Array<{kind:string,at:string,data?:{id?:string}}>|undefined} dispatchEvents the current dispatch.events slice
+ * @returns {Array<object>} every dispatch_fail the floor should still count
+ */
+export function goneFailEvents(failLog, dispatchEvents) {
+  for (const e of dispatchEvents ?? []) {
+    if (e?.kind !== "dispatch_fail" || e?.data?.id === undefined) continue;
+    failLog.set(e.data.id, e);
+    if (failLog.size > 200) failLog.delete(failLog.keys().next().value);
+  }
+  return [...failLog.values()];
+}
+
+/**
+ * One poll of the empty-chair table — the whole fade decision, kept here
+ * so the timing is testable without a DOM. Mutates each entry
+ * {s, gone, fading, keep} in place.
+ * @param {Map<string,{s:object,gone:number,fading:boolean,keep:object|null}>} known session id → remembered seat state
+ * @param {Array<object>|undefined} live the sessions list this poll
+ * @param {Array|undefined} dispatchEvents dispatch.status().events slice
+ * @param {(id:string)=>{holder?:string}|null|undefined} claimOf item id → its claim
+ * @param {number} nowMs epoch ms — passed in so callers and tests drive the clock
+ * @param {Map<string,object>} [failLog] run label → remembered dispatch_fail (see goneFailEvents)
+ * @returns {{changed:boolean, fading:string[]}} changed asks for a re-render; fading lists the ids that just started their vanish
+ */
+export function sweepGone(known, live, dispatchEvents, claimOf, nowMs, failLog) {
+  const sessions = live ?? [];
+  const liveIds = new Set(sessions.map((s) => s.id));
+  const events = failLog ? goneFailEvents(failLog, dispatchEvents) : dispatchEvents;
+  let changed = false;
+  const fading = [];
+  for (const s of sessions) {
+    const e = known.get(s.id);
+    if (e) {
+      e.s = s;
+      e.gone = 0;
+      e.fading = false;
+      e.keep = null;
+    } else known.set(s.id, { s, gone: 0, fading: false, keep: null });
+  }
+  for (const [id, e] of known) {
+    if (!liveIds.has(id) && !e.gone) {
+      e.gone = nowMs;
+      changed = true;
+    }
+    if (e.gone && !e.fading) {
+      // the stay is re-read every poll: a held claim drops the chair the
+      // moment it clears, and the run's dispatch_fail lands a beat after
+      // the session's last poll
+      const keep = goneChair(e.s, events, e.gone, claimOf);
+      if (
+        keep?.why !== e.keep?.why ||
+        (keep?.ids ?? []).join(",") !== (e.keep?.ids ?? []).join(",")
+      ) {
+        e.keep = keep;
+        changed = true;
+      }
+      const limit = keep ? OFFICE_GONE_MS : OFFICE_LEFT_MS;
+      if (nowMs - e.gone > limit) {
+        e.fading = true;
+        fading.push(id);
+        changed = true;
+      }
+    }
+  }
+  return { changed, fading };
+}
+
 /**
  * The dispatch front desk's busyness mood — the colour/energy channel of
  * TE-0239 on the capacity hologram. Read off the dispatch state only:
