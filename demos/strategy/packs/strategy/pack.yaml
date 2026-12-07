@@ -144,7 +144,7 @@ types:
     sections: [Plan, Outcome]
     statuses: [drafted, open, paused, executing, waiting, review, achieved, abandoned]
     initial: drafted
-    fields: [id, type, title, status, project, domains, priority, version, created, updated, legacy_id, imported_from, source, simple_source, relates, found_by, supersedes, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, parent, unit, owner, executor, scope, check, review_question, governed_by, waivers, depends_on, starts_on, ends_on, target_date]
+    fields: [id, type, title, status, project, domains, priority, version, created, updated, legacy_id, imported_from, source, simple_source, relates, found_by, supersedes, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, parent, unit, owner, executor, scope, check, review_question, governed_by, waivers, depends_on, starts_on, ends_on, target_date, deliveries]
     note: "the claimable unit of strategy execution — its executor is agent or human"
   - id: checkin
     class: work
@@ -155,7 +155,7 @@ types:
     sections: [Results, Learnings]
     statuses: [drafted, open, paused, executing, waiting, review, achieved, abandoned]
     initial: drafted
-    fields: [id, type, title, status, project, domains, priority, version, created, updated, legacy_id, imported_from, source, simple_source, relates, found_by, supersedes, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, parent, unit, owner, scope, check, review_question, governed_by, waivers, depends_on, period_start, period_end]
+    fields: [id, type, title, status, project, domains, priority, version, created, updated, legacy_id, imported_from, source, simple_source, relates, found_by, supersedes, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, parent, unit, owner, scope, check, review_question, governed_by, waivers, depends_on, period_start, period_end, deliveries]
     note: "one period's evidence and narrative for a goal or an initiative"
   - id: org_unit
     class: entity
@@ -658,6 +658,7 @@ fields:
   touches: { kind: array, items: string, optional: true }
   waivers: { kind: array, items: ref, optional: true }
   governed_by: { kind: array, items: ref, optional: true }
+  deliveries: { kind: array, items: object, optional: true }
   repo: { kind: string, optional: true }
   build: { kind: string, optional: true }
 fields_passthrough: true
@@ -857,8 +858,9 @@ observed:
 
 # SV6: the pack's query shapes. `strategy` is the corporate tree — a
 # `unit=<org_unit>` filter keeps one branch's part of it; `org` is the org
-# chart; `initiatives` boards work by accountable unit; `people` lists the
-# org; `scorecard` lists the kpis with value vs target.
+# chart; `initiatives` boards work by accountable unit; `initiatives_gantt`
+# shows them over the cycle; `people` lists the org; `scorecard` lists the
+# kpis with value vs target.
 views:
   - id: strategy
     kind: tree
@@ -890,6 +892,20 @@ views:
     types: [kpi]
     columns: [owner, target_value, baseline_value, measure_unit, direction]
     note: "the kpis — baseline, target and unit per measure"
+  # TE-0643 / G4: initiatives in time — `unit` bands them by accountable
+  # unit (the relation's underlying field; inherits_down already feeds the
+  # unit= filter its effective value), `needs` draws depends_on as
+  # finish-to-start arrows. ends_on falls back to target_date so a
+  # target-only initiative still lands on the axis.
+  - id: initiatives_gantt
+    kind: gantt
+    types: [initiative]
+    start: starts_on
+    end: [ends_on, target_date]
+    deps: needs
+    group_by: unit
+    columns: [owner, executor]
+    note: "initiatives over the cycle — bars banded by accountable unit, dep arrows between them; filter unit=<org_unit> shows one branch"
 
 glossary:
   - { word: cycle, text: "one company strategy period" }

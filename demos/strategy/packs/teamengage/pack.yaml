@@ -461,6 +461,7 @@ fields:
   # edge objects `{to, version}` the kernel writes at claim; the pin is
   # the version in force while the item is worked
   governed_by:      {kind: array, items: ref, optional: true}
+  deliveries:       {kind: array, items: object, optional: true}
   # App-context vocabulary (K-c): `show` entries on the touches relation
   # name these — each renders the resolved App node's stored value; items
   # never store them
