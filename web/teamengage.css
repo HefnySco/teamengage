@@ -2308,8 +2308,8 @@ details.sum-raw > summary:hover { color: var(--bs-body-color); }
   background: var(--bs-body-bg);
   color: var(--bs-body-color);
   border: 1px solid var(--bs-border-color);
-  border-bottom: 0;
-  border-radius: 0.5rem 0.5rem 0 0;
+  border-top: 0;
+  border-radius: 0 0 0.5rem 0.5rem;
   padding: 0.4rem 0.75rem;
   font-size: 0.86rem;
   font-weight: 500;
@@ -2317,7 +2317,7 @@ details.sum-raw > summary:hover { color: var(--bs-body-color); }
   cursor: pointer;
   transition: all 0.2s ease-in-out;
   transform: rotate(-90deg);
-  transform-origin: left bottom;
+  transform-origin: left top;
 }
 .folder-sidebar-chip:hover {
   background: var(--bs-secondary-bg);
