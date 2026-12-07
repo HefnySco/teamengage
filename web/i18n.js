@@ -694,6 +694,21 @@ export const UI_STRINGS = {
   expand: { en: "expand", ar: "وسّع" },
   collapse: { en: "collapse", ar: "اطوِ" },
   viewProgress: { en: "{done} of {total} leaves done", ar: "{done} من {total} الأوراق منجزة" },
+  // TE-0630 — the focus screen
+  focus: { en: "focus", ar: "تركيز" },
+  focusCapture: { en: "capture — one line, Enter", ar: "التقاط — سطر واحد ثم Enter" },
+  focusMinutes: { en: "minutes", ar: "دقائق" },
+  focusLowEnergy: { en: "low energy", ar: "طاقة منخفضة" },
+  focusLowEnergyHint: { en: "prefer items that fit a short burst", ar: "فضّل العناصر التي تناسب دفعة قصيرة" },
+  focusNow: { en: "Now?", ar: "الآن؟" },
+  focusNothingNow: { en: "Nothing to do now.", ar: "لا يوجد ما يُنجز الآن." },
+  focusStart: { en: "Start", ar: "ابدأ" },
+  focusPark: { en: "park", ar: "أوقف مؤقتًا" },
+  focusWaiting: { en: "waiting on…", ar: "بانتظار…" },
+  focusWaitingPrompt: { en: "what are you waiting on?", ar: "على ماذا تنتظر؟" },
+  focusWaitingLabel: { en: "person", ar: "الشخص" },
+  focusWaitingPlaceholder: { en: "a name", ar: "اسم" },
+  focusNoBody: { en: "(no notes yet)", ar: "(لا ملاحظات بعد)" },
 };
 
 const hasBrowser = typeof window !== "undefined" && typeof document !== "undefined" && typeof location !== "undefined";

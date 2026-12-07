@@ -9,6 +9,7 @@ import { adviceGroups, adviceRecHit, batchBody, batchRecs, defaultChecked, lastR
 import { trustSuggestionCard, trustRuleCheckCard } from "./decision-card.js";
 import { PackViewBody } from "./kit/pack-view.js";
 import { Windowed } from "./views/window.js";
+import { FocusView } from "./views/focus.js";
 import { confirmDialog, promptDialog, toast, DialogHost } from "./dialogs.js";
 import {
   html, RefreshBtn, SearchBox, PageToolbar, itemStore, initItemStore, useItems,
@@ -8109,10 +8110,18 @@ const Advice = ({ onOpen }) => {
 // list does not cover.
 const routes = { inbox: Inbox, board: Board, team: Team, discussions: Discussions, graph: Graph, diagrams: Diagrams, activity: Activity, metrics: Metrics, sync: Sync, ops: Ops, domains: Domains, artifacts: Artifacts, glossary: Glossary, advice: Advice, archive: Archive };
 
+// TE-0630 — the focus screen exists only where the workspace pack
+// declares `now:` rules; everywhere else #/focus falls through to inbox
+const focusPack = () => Boolean(pack.primaryPack()?.now?.length);
+const focusRoutes = () => (focusPack() ? ["focus"] : []);
+
 // TE-0543 / SV7 — one generic screen per pack-declared view: #/v/<id>.
 // The body lives in the kit so tests can mount it without app.js's DOM
 // bootstrap; app.js injects the useApi hook that owns live refetching.
 export const PackView = (props) => html`<${PackViewBody} ...${props} useApi=${useApi} />`;
+// the focus screen's item body — one brief fetch per Start, injected so
+// the view itself never calls /api/items (the screen-kit guard)
+const itemBrief = (id) => api(`/api/items/${encodeURIComponent(id)}`);
 const App = () => {
   const [r, setR] = useState(route());
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem("te.sidebar.collapsed") === "true");
@@ -8132,7 +8141,10 @@ const App = () => {
   // still wins (#/discussions wraps the same view with its capture form
   // and keeps #/discussions/<id> for the transcript reader).
   const isPackView = name === "v" && itemId;
-  const viewId = isPackView ? itemId : routes[name] || itemId ? undefined : pack.viewSpec(name)?.id;
+  // TE-0630: #/focus is the focus screen where the pack declares `now:` —
+  // it wins over a same-named pack view and over the inbox fallback
+  const isFocus = name === "focus" && !itemId && focusPack();
+  const viewId = isFocus ? undefined : isPackView ? itemId : routes[name] || itemId ? undefined : pack.viewSpec(name)?.id;
   const View = viewId ? null : routes[name] ?? (itemId ? ItemView : Inbox);
   useEffect(() => markNavActive());
   const onOpen = (id) => nav(`item/${id}`);
@@ -8144,7 +8156,7 @@ const App = () => {
       setCollapsed(next);
       localStorage.setItem("te.sidebar.collapsed", String(next));
     }} />`}
-    <div class=${withFolders ? "folder-page" : ""}>${viewId ? html`<${PackView} id=${viewId} onOpen=${onOpen} />` : html`<${View} onOpen=${onOpen} id=${itemId} />`}</div>
+    <div class=${withFolders ? "folder-page" : ""}>${viewId ? html`<${PackView} id=${viewId} onOpen=${onOpen} />` : isFocus ? html`<${FocusView} onOpen=${onOpen} brief=${itemBrief} />` : html`<${View} onOpen=${onOpen} id=${itemId} />`}</div>
   </div><${DialogHost} />`;
 };
 
@@ -8156,14 +8168,16 @@ const App = () => {
 // every other route starts hidden in the ⋯ menu. a stored te.nav.hidden
 // still wins, so a human who arranged the bar keeps it
 const routeLabel = (r) => tk(r.startsWith("v/") ? r.slice(2) : r === "archive" ? "archivePage" : r);
-const NAV_PINNED_DEFAULT = ["inbox", "v/plans", "advice"];
+// TE-0630: "focus" pins only where the pack declares `now:` — focusRoutes()
+// keeps it out of every other workspace's names, so the default is inert there
+const NAV_PINNED_DEFAULT = ["inbox", "v/plans", "advice", "focus"];
 // TE-0543 / SV7 — pack-declared tree/list views join the nav as `v/<id>`
 // entries; TE-0554 / SV11 adds board now that its screen landed.
 // TE-0544 / SV8: a view id that is also a routes name (discussions — its
 // detail page stays bespoke) keeps the route's own entry instead.
 const viewRoutes = () =>
   pack.viewsOf().filter((v) => ["tree", "list", "board"].includes(v.kind) && !(v.id in routes)).map((v) => `v/${v.id}`);
-const navHiddenDefault = () => [...Object.keys(routes), ...viewRoutes()].filter((r) => !NAV_PINNED_DEFAULT.includes(r));
+const navHiddenDefault = () => [...Object.keys(routes), ...viewRoutes(), ...focusRoutes()].filter((r) => !NAV_PINNED_DEFAULT.includes(r));
 function navHidden() {
   try {
     const h = JSON.parse(localStorage.getItem("te.nav.hidden") ?? "null");
@@ -8197,9 +8211,11 @@ function markNavActive() {
     ? name
     : name === "v" && sub
       ? `v/${sub}`
-      : !sub && pack.viewSpec(name)
-        ? `v/${name}`
-        : "items";
+      : name === "focus" && !sub && focusPack()
+        ? "focus"
+        : !sub && pack.viewSpec(name)
+          ? `v/${name}`
+          : "items";
   document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("on", a.dataset.r === r));
   const more = document.getElementById("nav-more-btn");
   if (more) more.classList.toggle("on", navHidden().includes(r));
@@ -8207,7 +8223,7 @@ function markNavActive() {
 
 function renderNav() {
   const hidden = new Set(navHidden());
-  const names = [...Object.keys(routes), ...viewRoutes()];
+  const names = [...Object.keys(routes), ...viewRoutes(), ...focusRoutes()];
   document.getElementById("nav").innerHTML = names
     .filter((r) => !hidden.has(r))
     .map(

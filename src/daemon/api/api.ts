@@ -1,8 +1,9 @@
-import { readFileSync, realpathSync, existsSync } from "node:fs";
+import { readFileSync, realpathSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join, relative, sep } from "node:path";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
+import YAML from "yaml";
 import { MIME } from "./ui.js";
 import { z } from "zod";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
@@ -19,7 +20,11 @@ import type { IndexedItem } from "../../core/index/index.js";
 // @ts-expect-error plain ES module shared with the web bundle — vitest and
 // the compiled daemon both resolve it (src/daemon/api → repo root → web)
 import { decisionCard } from "../../../web/decision-card.js";
-import { ItemType } from "../../core/model/item.js";
+import { ItemType, PACK } from "../../core/model/item.js";
+import { emitFrontmatter } from "../../core/files/markdown.js";
+import { documentGlobDir } from "../../core/files/documents.js";
+import type { Actor } from "../../core/model/actor.js";
+import { transition, type Action } from "../../core/state/machine.js";
 import { relationContextLines, contextEnvFor } from "../../core/pack/context.js";
 import {
   inferredResultApp,
@@ -27,7 +32,16 @@ import {
   writeResultRecord,
   type ResultWriteHost,
 } from "../../core/verify/results.js";
-import { loadWorkspacePacks } from "../../core/pack/index.js";
+import {
+  KERNEL_PHASES,
+  initialStatusOf,
+  loadWorkspacePacks,
+  phaseOf,
+  phaseStatus,
+  taskFolderOf,
+  typeClass,
+  type Pack,
+} from "../../core/pack/index.js";
 import { pickNow } from "../../core/now/now.js";
 import { parseDuration } from "../../core/model/workspace.js";
 import {
@@ -2299,6 +2313,85 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
     }
   });
 
+  /**
+   * TE-0630: the focus screen's capture box — one line becomes a document
+   * node of the workspace pack's work type, in the type's initial (inbox)
+   * status. Pack types are files under the type's `files:` glob, so this
+   * writes the doc directly; /api/propose's item pipeline knows only the
+   * kernel types and its domain rule is for planned work — a capture is
+   * the human's own quick item and asks for nothing else.
+   */
+  app.post("/api/focus/capture", async (req, reply) => {
+    try {
+      const b = (req.body ?? {}) as { title?: unknown };
+      // one line — inner whitespace collapses so the title can never
+      // smuggle a second heading or frontmatter line into the doc
+      const title = typeof b.title === "string" ? b.title.replace(/\s+/g, " ").trim() : "";
+      if (!title) throw new ValidationError("capture needs {title}");
+      const ops = opsFor(ctx, wsOf(req.query));
+      const { primary, packs } = loadWorkspacePacks(ops.wsr.ws.plansDir);
+      const pack = packs.get(primary);
+      if (pack === undefined) throw new ValidationError("the workspace declares no pack");
+      const type =
+        pack.types.find(
+          (t) => t.claimable === true && t.files !== undefined && typeClass(pack, t.id) === "work",
+        ) ?? pack.types.find((t) => t.files !== undefined && typeClass(pack, t.id) === "work");
+      if (type?.files === undefined) {
+        throw new ValidationError("the workspace pack declares no capturable item type");
+      }
+      const plansDir = ops.wsr.ws.plansDir;
+      const root = taskFolderOf(plansDir);
+      // the `files:` glob's literal dir and file suffix — `items/*.item.md`
+      // → dir `items`, suffix `.item.md` (the same split the doc writers use)
+      const dir = documentGlobDir(root, type.files);
+      const suffix = basename(type.files).replace(/^[*?]+/, "");
+      const yamlForm = type.document?.form === "yaml";
+      const result = await ops.store.enqueue(async () => {
+        const base =
+          title
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, "-")
+            .replace(/^-+|-+$/g, "")
+            .slice(0, 48) || "item";
+        let slug = base;
+        for (let n = 2; existsSync(join(dir, `${slug}${suffix}`)) || ops.index.get(slug) !== undefined; n++) {
+          slug = `${base}-${n}`;
+        }
+        mkdirSync(dir, { recursive: true });
+        const abs = join(dir, `${slug}${suffix}`);
+        const now = ops.store.clock.iso();
+        const meta = {
+          id: slug,
+          type: type.id,
+          title,
+          status: initialStatusOf(pack, type.id),
+          version: 1,
+          created: now,
+          updated: now,
+        };
+        // a yaml-form doc is the mapping itself — no frontmatter, no body
+        writeFileSync(abs, yamlForm ? YAML.stringify(meta) : `${emitFrontmatter(meta)}# ${title}\n`);
+        try {
+          await execFileAsync("git", ["-C", plansDir, "add", "--", relative(plansDir, abs)]);
+        } catch {
+          /* staging is best-effort — the next task-folder commit sweeps it */
+        }
+        await ops.index.upsertFile(abs);
+        await ops.store.logEvent({
+          ts: now,
+          actor: "human",
+          action: "focus_capture",
+          item: slug,
+          note: `captured '${title}' → ${slug} (${meta.status})`,
+        });
+        return { id: slug, file: relative(root, abs) };
+      });
+      return await deltaReply(ops, async () => result);
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+
   /** Settle a promotion candidate (TE-0160): {verdict: approved|rejected}. */
   app.post("/api/items/:id/promotions/:n", async (req, reply) => {
     try {
@@ -3072,6 +3165,154 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
   });
   act("claim", (ops, id) => ops.humanClaim(id));
   act("release", (ops, id, b) => ops.release(id, "human", b.note ? String(b.note) : undefined));
+  // TE-0630: the focus screen's lifecycle moves — `op` names the intent
+  // (start | finish | park | wait); the item's own pack phases and flags
+  // pick the statuses, so the screen never names one. `for` and `started`
+  // are the node fields the pack's now: rules read.
+  act("focus", async (ops, id, b) => {
+    const op = typeof b.op === "string" ? b.op.trim() : "";
+    if (!op) throw new ValidationError("focus needs {op}");
+    const actor: Actor = { kind: "human", session: "human", machine: ops.store.machine };
+    const unflagged = (pack: Pack, phase: string) => {
+      try {
+        return phaseStatus(pack, phase);
+      } catch {
+        return undefined;
+      }
+    };
+    // the admitted human call whose pure transition lands on `target` —
+    // `prefer` orders the likely kernel calls first, pack order the rest.
+    // The probe ctx mirrors the one store.perform builds for the write
+    // (phaseScope included) so a gated row — a unit_approver approve —
+    // resolves the same way the real call would.
+    const callLandingOn = (
+      it: IndexedItem,
+      pack: Pack,
+      target: string | undefined,
+      prefer: string[] = [],
+    ): Action | undefined => {
+      if (target === undefined) return undefined;
+      const ok = ops.actions(id, "human").filter((a) => a.ok);
+      const ordered = [
+        ...ok.filter((a) => prefer.includes(a.call.type)),
+        ...ok.filter((a) => !prefer.includes(a.call.type)),
+      ];
+      for (const a of ordered) {
+        try {
+          const out = transition(
+            { ...it.meta },
+            a.call,
+            actor,
+            {
+              now: ops.store.clock.iso(),
+              claim: it.claim ?? null,
+              escalation: {
+                after: ops.wsr.ws.config.escalate_after,
+                max: ops.wsr.ws.config.max_attempts,
+              },
+              reviewModels: ops.wsr.ws.config.review_models,
+              phaseScope: {
+                pack,
+                inherited: it.inherited ?? [],
+                nodes: ops.index.items,
+              },
+            },
+            pack,
+          );
+          if (out.meta.status === target) return a.call;
+        } catch {
+          /* a probe that throws cannot be the call */
+        }
+      }
+      return undefined;
+    };
+    const fire = (it: IndexedItem, call: Action) => {
+      switch (call.type) {
+        case "claim":
+          return ops.humanClaim(id);
+        case "release":
+          return ops.release(id, "human");
+        case "complete":
+          return ops.complete(id);
+        default:
+          return ops.store.perform(id, it.meta.version, actor, call, {});
+      }
+    };
+    const annotate = (patch: Record<string, unknown>, what: string) =>
+      ops.store.annotate(id, {
+        heading: "Log",
+        lines: [`- ${ops.store.clock.iso()} human ${what}`],
+        metaPatch: patch,
+        actor,
+      });
+
+    const first = ops.item(id);
+    const firstPack = ops.index.packOf(first) ?? PACK;
+    if (op === "start") {
+      const ready = unflagged(firstPack, KERNEL_PHASES[1]);
+      const doing = unflagged(firstPack, KERNEL_PHASES[2]);
+      let it = first;
+      let pack = firstPack;
+      // a pre-work item takes the pack's promote call onto the ready
+      // status first — the pack's own transition picks it
+      if (phaseOf(pack, it.meta.status) === KERNEL_PHASES[0] && ready !== undefined) {
+        const promote = callLandingOn(it, pack, ready, ["approve_plan"]);
+        if (promote === undefined) {
+          throw new ValidationError(`focus start: no admitted call lands ${id} on '${ready}'`);
+        }
+        await fire(it, promote);
+        it = ops.item(id);
+        pack = ops.index.packOf(it) ?? PACK;
+      }
+      if (phaseOf(pack, it.meta.status) === KERNEL_PHASES[2]) {
+        if (it.claim != null && it.claim.holder !== "human") {
+          throw new ValidationError(`focus start: ${id} is claimed by ${it.claim.holder} — release it first`);
+        }
+        return { ok: true, id, status: it.meta.status };
+      }
+      const call = callLandingOn(it, pack, doing, ["claim"]);
+      if (call === undefined) {
+        throw new ValidationError(`focus start: no admitted call lands ${id} on '${doing}'`);
+      }
+      return fire(it, call);
+    }
+    if (op === "finish") {
+      const call = callLandingOn(first, firstPack, unflagged(firstPack, KERNEL_PHASES[4]), ["complete"]);
+      if (call === undefined) {
+        throw new ValidationError(`focus finish: no admitted call lands ${id} on the done-phase status`);
+      }
+      return fire(first, call);
+    }
+    if (op === "park") {
+      const call = callLandingOn(first, firstPack, unflagged(firstPack, KERNEL_PHASES[1]), ["release"]);
+      if (call === undefined) {
+        throw new ValidationError(`focus park: no admitted call lands ${id} on the ready status`);
+      }
+      // the started mark lands before the move — invisible on a doing
+      // item, and a failed release leaves a harmless true behind
+      await annotate({ started: true }, "parked the item — marked started");
+      return fire(ops.item(id), call);
+    }
+    if (op === "wait") {
+      const name = typeof b.for === "string" ? b.for.trim() : "";
+      if (!name) throw new ValidationError("focus wait needs {for: <person>}");
+      const awaiting = firstPack.statuses.find((s) => s.flag === "awaiting")?.id;
+      const call = callLandingOn(first, firstPack, awaiting, ["ask"]);
+      if (call === undefined) {
+        throw new ValidationError(`focus wait: no admitted call lands ${id} on '${awaiting}'`);
+      }
+      const ask: Action =
+        call.type === "ask"
+          ? {
+              ...call,
+              question: { ...call.question, text: `waiting on ${name}`, asked_at: ops.store.clock.iso() },
+            }
+          : call;
+      await annotate({ for: name }, `marked waiting on ${name}`);
+      return ops.store.perform(id, ops.item(id).meta.version, actor, ask, {});
+    }
+    throw new ValidationError(`focus: unknown op '${op}' — start | finish | park | wait`);
+  });
   act("rollback", (ops, id, b) => ops.rollback(id, b.force === true));
   // TE-0278: the actions list names pack actions — these aliases take the
   // kernel name verbatim where the long-standing route says it differently

@@ -2692,3 +2692,64 @@ details.sum-raw > summary:hover { color: var(--bs-body-color); }
 .te-tagline:empty {
   display: none;
 }
+
+/* TE-0630 — the focus screen: capture box, Now? row and the full-screen
+   focus mode that hides the nav and every list */
+.te-focus {
+  max-width: 42rem;
+}
+.te-focus-capture {
+  margin-bottom: 0.75rem;
+}
+.te-focus-now {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+}
+.te-focus-minutes {
+  max-width: 7rem;
+}
+.te-focus-low {
+  white-space: nowrap;
+}
+.te-focus-empty {
+  margin: 0.5rem 0 0;
+}
+.te-focus-pick .card-body {
+  padding: 0.6rem 0.9rem;
+}
+.te-focus-overlay {
+  position: fixed;
+  inset: 0;
+  /* above the top nav (~1030) so focus mode hides it, below the modal
+     layer (1055) so the waiting-on prompt still shows above the card */
+  z-index: 1040;
+  background: var(--bs-body-bg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.5rem;
+}
+.te-focus-card {
+  width: 100%;
+  max-width: 46rem;
+}
+.te-focus-card-title {
+  font-size: 1.6rem;
+  font-weight: 600;
+  margin-bottom: 1rem;
+}
+.te-focus-card-body {
+  font-size: 1.05rem;
+  line-height: 1.55;
+  margin-bottom: 2rem;
+}
+.te-focus-card-actions {
+  display: flex;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+.te-focus-card-actions .btn {
+  min-width: 9rem;
+}
