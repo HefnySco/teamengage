@@ -2,7 +2,7 @@ import "bootstrap/dist/css/bootstrap.min.css";
 import "./teamengage.css";
 import { markdownToHtml, inlineMarkdown, notesSection, sectionBody } from "./markdown.js";
 import { Discussions } from "./discussions.js";
-import { derive, dispatchMood, feed, isReviewerSession, sessionKind, seatMood, seatReviewing, verdictMarks } from "./ops-floor.js";
+import { derive, dispatchMood, feed, goneChair, isReviewerSession, sessionKind, seatMood, seatReviewing, verdictMarks } from "./ops-floor.js";
 import { actionControls } from "./item-actions.js";
 import * as pack from "./pack.js";
 import { adviceGroups, adviceRecHit, batchBody, batchRecs, defaultChecked, lastRunAt, rowApply, rowLabel, staleRun } from "./advice.js";
@@ -1156,7 +1156,8 @@ const CardRow = ({ card, item, status, detail, acts, onOpen, act }) => {
 // chair for a while (client memory only) and a live session gone quiet has
 // a dimmed hologram.
 const OFFICE_QUIET_MS = 15 * 60_000; // no call this long → the hologram dims
-const OFFICE_GONE_MS = 30 * 60_000; // an empty chair fades out after this
+const OFFICE_GONE_MS = 30 * 60_000; // a kept empty chair fades out after this
+const OFFICE_LEFT_MS = 60_000; // a clean departure's chair — the fly beat (TE-0635)
 const OFFICE_VANISH_MS = 950; // matches the of-vanish CSS transition
 // TE-0215 — floor logs: a bounded buffer of history events, back-filled by
 // /events?replay=200 (as the activity page does) then kept live through the
@@ -1479,7 +1480,11 @@ const Seat = ({ e, docs, questionIds, tiers, verdict, onLog, onStop, onTold }) =
   const quiet = !gone && Date.now() - Date.parse(s.last_seen) > OFFICE_QUIET_MS;
   const waiting = !gone && questionIds.has(s.label);
   const meta = gone
-    ? `left ${ago(gone)} ago`
+    ? e.keep?.why === "holding"
+      ? `left holding ${e.keep.ids.join(", ")}`
+      : e.keep?.why === "failed"
+        ? "run failed"
+        : `left ${ago(new Date(gone).toISOString())} ago`
     : waiting
       ? `waits on you · ${s.label}`
       : quiet
@@ -2002,13 +2007,20 @@ const RunLogModal = ({ id, onClose }) => {
     </div>`;
 };
 
-const OpsFloor = ({ sessions, dispatch, inbox, tiers, onDispatch, onDone, onStop, onQueue }) => {
-  const known = useRef(new Map()); // session id → {s, gone, fading} — empty chairs (client memory)
+const OpsFloor = ({ sessions, dispatch, inbox, tiers, items, onDispatch, onDone, onStop, onQueue }) => {
+  const known = useRef(new Map()); // session id → {s, gone, fading, keep} — empty chairs (client memory)
   const rootRef = useRef(null);
   const spots = useRef(new Map()); // doc id → {x, y, loc} from the previous render
   const [, bump] = useState(0);
   const live = sessions ?? [];
   const liveIds = new Set(live.map((s) => s.id));
+  // TE-0635 — a gone chair's held-claim watch reads live claim state: an id
+  // the item list cannot see counts as still held (the 30 min bound covers it)
+  const claimOf = useMemo(() => {
+    const claims = new Map((items ?? []).map((i) => [i.id, i.claim ?? null]));
+    return (id) => (claims.has(id) ? claims.get(id) : undefined);
+  }, [items]);
+  const dispatchEvents = dispatch?.events;
 
   // floor logs: history events, back-filled from the replay stream then fed
   // live by the shared store — dedupe covers the overlap and a reconnect
@@ -2041,24 +2053,39 @@ const OpsFloor = ({ sessions, dispatch, inbox, tiers, onDispatch, onDone, onStop
         e.s = s;
         e.gone = 0;
         e.fading = false;
-      } else k.set(s.id, { s, gone: 0, fading: false });
+        e.keep = null;
+      } else k.set(s.id, { s, gone: 0, fading: false, keep: null });
     }
     for (const [id, e] of k) {
       if (!liveIds.has(id) && !e.gone) {
         e.gone = Date.now();
         needsRender = true;
       }
-      if (e.gone && !e.fading && Date.now() - e.gone > OFFICE_GONE_MS) {
-        e.fading = true;
-        needsRender = true;
-        setTimeout(() => {
-          k.delete(id);
-          bump((x) => x + 1);
-        }, OFFICE_VANISH_MS);
+      if (e.gone && !e.fading) {
+        // TE-0635 — the stay is re-read every poll: a held claim drops the
+        // chair the moment it clears, and the run's dispatch_fail lands a
+        // beat after the session's last poll
+        const keep = goneChair(e.s, dispatchEvents, e.gone, claimOf);
+        if (
+          keep?.why !== e.keep?.why ||
+          (keep?.ids ?? []).join(",") !== (e.keep?.ids ?? []).join(",")
+        ) {
+          e.keep = keep;
+          needsRender = true;
+        }
+        const limit = keep ? OFFICE_GONE_MS : OFFICE_LEFT_MS;
+        if (Date.now() - e.gone > limit) {
+          e.fading = true;
+          needsRender = true;
+          setTimeout(() => {
+            k.delete(id);
+            bump((x) => x + 1);
+          }, OFFICE_VANISH_MS);
+        }
       }
     }
     if (needsRender) bump((x) => x + 1);
-  }, [live]);
+  }, [live, dispatchEvents, claimOf]);
 
   // FLIP after every commit: a card that changed desk flies on an arc, a
   // card that moved inside one tray slides, a new card pops in. Three more
@@ -2901,6 +2928,7 @@ const Team = () => {
       dispatch=${fDispatch}
       inbox=${fInbox}
       tiers=${itemTiers}
+      items=${items}
       onDispatch=${({ enabled }) => toggleEnabled(enabled)}
       onDone=${reloadFloor}
       onStop=${stopItem}

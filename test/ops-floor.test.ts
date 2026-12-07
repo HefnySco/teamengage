@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 // web/ops-floor.js is a plain ES module (no types) — vitest imports it as-is
-import { derive, dispatchMood, feed, isReviewerSession, sessionKind, seatLoad, seatMood, seatReviewing, verdictMarks } from "../web/ops-floor.js";
+import { derive, dispatchMood, feed, goneChair, isReviewerSession, sessionKind, seatLoad, seatMood, seatReviewing, verdictMarks } from "../web/ops-floor.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -495,6 +495,78 @@ describe("isReviewerSession", () => {
     const sessions = [session({ id: "lens-quick-review@m#1", role: undefined, agent: "lens-quick-review", label: "review" })];
     const lines = feed([], [{ ts: "2026-11-24T09:00:00.000Z", actor: "lens-quick-review@m#1", session: "lens-quick-review@m#1", item: "GL-0212", action: "log", note: "read the diff" }], sessions);
     expect(lines[0].room).toBe("rev");
+  });
+});
+
+describe("goneChair (TE-0635)", () => {
+  const GONE = Date.parse("2026-12-07T10:00:00.000Z");
+  const fail = (id: string, at: string) => ({
+    kind: "dispatch_fail",
+    at,
+    data: { id, role: "coder", failures: 1, error: "exit 1" },
+  });
+
+  it("a session that left clean keeps no chair — it fades after the fly beat", () => {
+    expect(goneChair(session({ holding: [] }), [], GONE)).toBe(null);
+    expect(
+      goneChair(
+        session({ holding: [] }),
+        [{ kind: "dispatch_start", at: "2026-12-07T09:59:00.000Z", data: { id: "GL-0001" } }],
+        GONE,
+      ),
+    ).toBe(null);
+  });
+
+  it("a session that left holding a claim keeps its chair until the claim clears", () => {
+    const s = session({ holding: ["GL-0100", "GL-0101"] });
+    // still claimed by this session — the chair stays, naming what it holds
+    expect(goneChair(s, [], GONE, () => ({ holder: s.id }))).toEqual({
+      why: "holding",
+      ids: ["GL-0100", "GL-0101"],
+    });
+    // the claim was released — the item is known and carries no claim of ours
+    expect(goneChair(s, [], GONE, () => null)).toBe(null);
+    expect(goneChair(s, [], GONE, () => ({ holder: "other@machine#9999" }))).toBe(null);
+    // a claim the item list cannot see cannot be verified — the watch stays
+    expect(goneChair(s, [], GONE, () => undefined)).toEqual({
+      why: "holding",
+      ids: ["GL-0100", "GL-0101"],
+    });
+    // no claimOf at all — every held id counts as still held
+    expect(goneChair(s, [], GONE)).toEqual({ why: "holding", ids: ["GL-0100", "GL-0101"] });
+  });
+
+  it("a session whose dispatch run failed keeps its chair as 'run failed'", () => {
+    const s = session({ label: "GL-0200", holding: [] });
+    // the fail lands a beat after the session's last poll — inside the window
+    expect(goneChair(s, [fail("GL-0200", "2026-12-07T10:00:05.000Z")], GONE)).toEqual({ why: "failed" });
+    expect(goneChair(s, [fail("GL-0200", "2026-12-07T09:59:45.000Z")], GONE)).toEqual({ why: "failed" });
+    // a fail for another item does not count
+    expect(goneChair(s, [fail("GL-9999", "2026-12-07T10:00:05.000Z")], GONE)).toBe(null);
+    // an old fail belongs to an earlier run of the same item
+    expect(goneChair(s, [fail("GL-0200", "2026-12-07T09:00:00.000Z")], GONE)).toBe(null);
+    // a fail this much later belongs to a newer run
+    expect(goneChair(s, [fail("GL-0200", "2026-12-07T10:05:00.000Z")], GONE)).toBe(null);
+    // a session with no label has no run to fail
+    expect(goneChair(session({ label: undefined, holding: [] }), [fail("GL-0200", "2026-12-07T10:00:05.000Z")], GONE)).toBe(null);
+    // a held claim outranks a failed run — the chair names the orphan claim
+    const h = session({ label: "GL-0200", holding: ["GL-0200"] });
+    expect(goneChair(h, [fail("GL-0200", "2026-12-07T10:00:05.000Z")], GONE)).toEqual({
+      why: "holding",
+      ids: ["GL-0200"],
+    });
+  });
+
+  it("the seat shows a real age, a held claim and a failed run — never '0d'", () => {
+    const app = readFileSync(join(here, "../web/app.js"), "utf8");
+    const start = app.indexOf("const Seat =");
+    const end = app.indexOf("// a room's floor log", start);
+    const seat = app.slice(start, end);
+    // gone is an epoch ms — ago() needs an ISO string or it prints '0d'
+    expect(seat).toContain("ago(new Date(gone).toISOString())");
+    expect(seat).not.toMatch(/ago\(gone\)/);
+    expect(seat).toContain("left holding");
+    expect(seat).toContain("run failed");
   });
 });
 

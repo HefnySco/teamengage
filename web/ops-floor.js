@@ -142,6 +142,47 @@ export function derive(sessions, dispatch, inbox) {
   return { seats, queue, you, placed };
 }
 
+// TE-0635 — an empty chair earns its stay. A session that leaves while it
+// still holds a claim keeps its chair until the claim clears or the long
+// timeout passes — the claim is orphaned work the human must see. A
+// session whose dispatch run just failed keeps its chair to show
+// 'run failed'. Anything else — a one-shot reviewer child that finished
+// its review, a hand-started agent that quit — fades after the short beat
+// the card fly animation needs; the reviewers room was filling with empty
+// chairs that meant nothing.
+// a dispatch_fail for the departed run lands a beat after the session's
+// last poll — this slack still counts it as the run's end
+const GONE_FAIL_SLACK_MS = 30_000;
+// and this span bounds it — a fail this much later belongs to a newer run
+const GONE_FAIL_SPAN_MS = 90_000;
+
+/**
+ * Does this gone session keep an empty chair, and why?
+ * @param {{id?:string,label?:string,holding?:string[]}|undefined} s the session's last-known state
+ * @param {Array<{kind:string,at:string,data?:{id?:string}}>|undefined} dispatchEvents dispatch.status().events
+ * @param {number} goneAt ms epoch the session was first missed
+ * @param {(id:string)=>{holder?:string}|null|undefined} claimOf item id →
+ *   its claim — undefined when the item is not in the loaded list, so an
+ *   unverifiable claim keeps its watch
+ * @returns {{why:'holding',ids:string[]}|{why:'failed'}|null}
+ */
+export function goneChair(s, dispatchEvents, goneAt, claimOf) {
+  const held = (s?.holding ?? []).filter((id) => {
+    const claim = claimOf?.(id);
+    return claim === undefined || claim?.holder === s?.id;
+  });
+  if (held.length) return { why: "holding", ids: held };
+  const label = s?.label;
+  if (label === undefined || label === null) return null;
+  const failed = (dispatchEvents ?? []).some((e) => {
+    if (e?.kind !== "dispatch_fail" || e?.data?.id !== label) return false;
+    const at = Date.parse(e?.at ?? "");
+    if (Number.isNaN(at)) return true;
+    return at >= goneAt - GONE_FAIL_SLACK_MS && at <= goneAt + GONE_FAIL_SPAN_MS;
+  });
+  return failed ? { why: "failed" } : null;
+}
+
 /**
  * The dispatch front desk's busyness mood — the colour/energy channel of
  * TE-0239 on the capacity hologram. Read off the dispatch state only:
