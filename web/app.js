@@ -725,7 +725,7 @@ const FolderMoveDialog = ({ set, selected, onClose, onMove }) => {
     </div>`;
 };
 
-export const FolderSidebar = () => {
+export const FolderSidebar = ({ collapsed, onToggle }) => {
   const { data, reload } = useFolders();
   const selection = useFolderSelection();
   const filter = useFolderFilter();
@@ -738,9 +738,28 @@ export const FolderSidebar = () => {
     addEventListener("click", close);
     return () => removeEventListener("click", close);
   }, [menu]);
-  if (!data) return html`<aside class="folder-sidebar"><span class="small text-secondary">${tk("loading")}</span></aside>`;
+  if (!data) {
+    if (collapsed) {
+      return html`
+        <button type="button" class="folder-sidebar-chip" title=${tk("folders")} onClick=${onToggle}>
+          <${FolderIcon} />
+          <span class="ms-1 d-none d-md-inline">${tk("folders")}</span>
+        </button>
+      `;
+    }
+    return html`<aside class="folder-sidebar"><span class="small text-secondary">${tk("loading")}</span></aside>`;
+  }
   const sets = folderUiSets(data);
   if (!sets.length) return null;
+  if (collapsed) {
+    return html`
+      <button type="button" class="folder-sidebar-chip" title=${tk("folders")} onClick=${onToggle}>
+        <${FolderIcon} />
+        <span class="ms-1 d-none d-md-inline">${tk("folders")}</span>
+        <span class="ms-1 text-secondary">»</span>
+      </button>
+    `;
+  }
   const moveSets = sets.filter((set) => selection.selected.length > 0 && selection.selected.every((item) => folderTypeAccepted(set, item.type)));
   const moveSet = moveSets[0];
   const undoMoves = async (before) => {
@@ -894,6 +913,7 @@ export const FolderSidebar = () => {
       <button type="button" class="btn btn-sm btn-outline-primary ms-auto" disabled=${!moveSet}
         title=${moveSet ? `${tk("moveSelected")} — ${selection.selected.length} ${tk("items")}` : tk("folderNoCommonSet")}
         onClick=${() => setMoveOpen(true)}>${tk("moveTo")} ${selection.selected.length || ""}</button>
+      <button type="button" class="icon-btn ms-1" title="Collapse sidebar" onClick=${onToggle}>«</button>
     </div>
     ${sets.map((set) => {
       const rows = folderTreeRows(set);
@@ -8095,6 +8115,7 @@ const routes = { inbox: Inbox, board: Board, team: Team, discussions: Discussion
 export const PackView = (props) => html`<${PackViewBody} ...${props} useApi=${useApi} />`;
 const App = () => {
   const [r, setR] = useState(route());
+  const [collapsed, setCollapsed] = useState(() => localStorage.getItem("te.sidebar.collapsed") === "true");
   usePack(); // a pack refresh re-renders — the new vocabulary lands live
   useLang(); // a language switch re-renders every page in the new direction
   useEffect(() => {
@@ -8117,8 +8138,12 @@ const App = () => {
   const onOpen = (id) => nav(`item/${id}`);
   const pageName = name === "v" ? itemId : name;
   const withFolders = ["plans", "ideas", "discussions"].includes(pageName) && !(name === "discussions" && itemId);
-  return html`<div class=${withFolders ? "folder-shell" : ""}>
-    ${withFolders && html`<${FolderSidebar} />`}
+  return html`<div class=${withFolders ? `folder-shell${collapsed ? " collapsed" : ""}` : ""}>
+    ${withFolders && html`<${FolderSidebar} collapsed=${collapsed} onToggle=${() => {
+      const next = !collapsed;
+      setCollapsed(next);
+      localStorage.setItem("te.sidebar.collapsed", String(next));
+    }} />`}
     <div class=${withFolders ? "folder-page" : ""}>${viewId ? html`<${PackView} id=${viewId} onOpen=${onOpen} />` : html`<${View} onOpen=${onOpen} id=${itemId} />`}</div>
   </div><${DialogHost} />`;
 };

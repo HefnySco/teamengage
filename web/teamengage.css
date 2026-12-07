@@ -2294,6 +2294,33 @@ details.sum-raw > summary:hover { color: var(--bs-body-color); }
   align-items: flex-start;
   gap: 1rem;
 }
+.folder-shell.collapsed {
+  display: block;
+}
+.folder-sidebar-chip {
+  position: fixed;
+  left: 0;
+  top: 15rem;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  background: var(--bs-body-bg);
+  color: var(--bs-body-color);
+  border: 1px solid var(--bs-border-color);
+  border-left: 0;
+  border-radius: 0 0.5rem 0.5rem 0;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.86rem;
+  font-weight: 500;
+  box-shadow: 0 0.25rem 0.75rem rgba(0, 0, 0, 0.12);
+  cursor: pointer;
+  transition: all 0.2s ease-in-out;
+}
+.folder-sidebar-chip:hover {
+  background: var(--bs-secondary-bg);
+  padding-left: 1rem;
+}
 .folder-page {
   flex: 1 1 auto;
   min-width: 0;
