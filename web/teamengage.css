@@ -2826,3 +2826,215 @@ details.sum-raw > summary:hover { color: var(--bs-body-color); }
 .of-steward-ex:hover { border-color: var(--bs-primary); }
 .of-mform .of-fbar { margin-top: 3px; }
 .of-mrow .of-mdetail { flex-basis: 100%; }
+
+/* TE-0641 / G2 — the shared gantt control (web/kit/gantt.js). Bars take
+   their colour from the kernel phase through --gantt-fill; the phase
+   classes resolve to the same tokens the lifecycle uses. */
+:root {
+  --te-ph-draft: var(--te-st-draft);
+  --te-ph-ready: var(--te-st-ready);
+  --te-ph-in_progress: var(--te-st-in_progress);
+  --te-ph-in_review: var(--te-st-in_review);
+  --te-ph-done: var(--te-st-done);
+  --te-ph-closed: var(--te-st-dropped);
+}
+.te-gantt-ph-draft { --gantt-fill: var(--te-ph-draft); }
+.te-gantt-ph-ready { --gantt-fill: var(--te-ph-ready); }
+.te-gantt-ph-in_progress { --gantt-fill: var(--te-ph-in_progress); }
+.te-gantt-ph-in_review { --gantt-fill: var(--te-ph-in_review); }
+.te-gantt-ph-done { --gantt-fill: var(--te-ph-done); }
+.te-gantt-ph-closed { --gantt-fill: var(--te-ph-closed); }
+
+.te-gantt {
+  --gantt-fill: var(--bs-secondary);
+}
+.te-gantt-axis {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  border-bottom: 1px solid var(--bs-border-color);
+  padding-bottom: 0.25rem;
+}
+.te-gantt-axis-label {
+  flex: 0 0 14rem;
+}
+.te-gantt-axis-track {
+  flex: 1;
+  min-width: 0;
+  position: relative;
+  height: 1.4rem;
+}
+.te-gantt-tick {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  font-size: 0.7rem;
+  color: var(--bs-tertiary-color);
+  white-space: nowrap;
+}
+.te-gantt-zoom {
+  flex: none;
+}
+.te-gantt-scroll {
+  overflow-y: auto;
+  max-height: calc(100vh - 14rem);
+}
+.te-gantt-main {
+  display: flex;
+  align-items: stretch;
+}
+.te-gantt-labels {
+  flex: 0 0 14rem;
+  position: relative;
+  border-inline-end: 1px solid var(--bs-border-color);
+}
+.te-gantt-tracks {
+  flex: 1;
+  min-width: 0;
+  position: relative;
+}
+.te-gantt-cell,
+.te-gantt-trackrow {
+  position: absolute;
+  inset-inline-start: 0;
+  inset-inline-end: 0;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+}
+.te-gantt-label {
+  cursor: pointer;
+  overflow: hidden;
+}
+.te-gantt-label:hover {
+  background: var(--bs-tertiary-bg);
+}
+.te-gantt-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.8rem;
+  color: var(--bs-secondary-color);
+}
+.te-gantt-band-label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--bs-secondary-color);
+  background: var(--bs-tertiary-bg);
+}
+.te-gantt-band-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.te-gantt-band-n {
+  color: var(--bs-tertiary-color);
+  font-weight: 500;
+}
+.te-gantt-band-track {
+  background: var(--bs-tertiary-bg);
+}
+.te-gantt-trackrow {
+  border-bottom: 1px dashed color-mix(in srgb, var(--bs-border-color) 45%, transparent);
+}
+.te-gantt-gridline {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 0;
+  border-inline-start: 1px solid color-mix(in srgb, var(--bs-border-color) 45%, transparent);
+}
+.te-gantt-bar {
+  position: absolute;
+  top: 6px;
+  height: 14px;
+  min-width: 3px;
+  border-radius: 4px;
+  background: var(--gantt-fill);
+  cursor: pointer;
+}
+.te-gantt-bar:hover {
+  filter: brightness(1.12);
+}
+.te-gantt-open {
+  background: linear-gradient(to right, var(--gantt-fill) 0%, color-mix(in srgb, var(--gantt-fill) 30%, transparent) 85%, transparent 100%);
+  border-radius: 4px 0 0 4px;
+}
+.te-gantt-rtl .te-gantt-open {
+  background: linear-gradient(to left, var(--gantt-fill) 0%, color-mix(in srgb, var(--gantt-fill) 30%, transparent) 85%, transparent 100%);
+  border-radius: 0 4px 4px 0;
+}
+.te-gantt-late {
+  position: absolute;
+  inset-inline-end: 1px;
+  top: -5px;
+  font-size: 0.62rem;
+  line-height: 1;
+  color: #fff;
+  font-weight: 700;
+}
+.te-gantt-ms {
+  position: absolute;
+  top: 8px;
+  width: 10px;
+  height: 10px;
+  margin-inline-start: -5px;
+  transform: rotate(45deg);
+  background: var(--gantt-fill);
+  cursor: pointer;
+}
+.te-gantt-point {
+  width: 8px;
+  height: 8px;
+  top: 9px;
+  margin-inline-start: -4px;
+  background: var(--bs-info);
+}
+.te-gantt-links {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.te-gantt-link {
+  stroke: var(--bs-secondary);
+  stroke-width: 1.2px;
+  fill: none;
+}
+.te-gantt-link-tip {
+  fill: var(--bs-secondary);
+}
+.te-gantt-today {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 0;
+  border-inline-start: 2px solid var(--bs-danger);
+  pointer-events: none;
+}
+.te-gantt-unsched {
+  border-top: 1px solid var(--bs-border-color);
+  margin-top: 0.35rem;
+  padding-top: 0.35rem;
+}
+.te-gantt-unsched-hd {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--bs-secondary-color);
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.te-gantt-unsched-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.1rem 0.25rem;
+  cursor: pointer;
+}
+.te-gantt-unsched-row:hover {
+  background: var(--bs-tertiary-bg);
+}

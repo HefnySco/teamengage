@@ -8470,11 +8470,12 @@ const routeLabel = (r) => tk(r.startsWith("v/") ? r.slice(2) : r === "archive" ?
 // keeps it out of every other workspace's names, so the default is inert there
 const NAV_PINNED_DEFAULT = ["inbox", "v/plans", "advice", "focus"];
 // TE-0543 / SV7 — pack-declared tree/list views join the nav as `v/<id>`
-// entries; TE-0554 / SV11 adds board now that its screen landed.
+// entries; TE-0554 / SV11 adds board and TE-0641 / G2 adds gantt now
+// that their screens landed.
 // TE-0544 / SV8: a view id that is also a routes name (discussions — its
 // detail page stays bespoke) keeps the route's own entry instead.
 const viewRoutes = () =>
-  pack.viewsOf().filter((v) => ["tree", "list", "board"].includes(v.kind) && !(v.id in routes)).map((v) => `v/${v.id}`);
+  pack.viewsOf().filter((v) => ["tree", "list", "board", "gantt"].includes(v.kind) && !(v.id in routes)).map((v) => `v/${v.id}`);
 const navHiddenDefault = () => [...Object.keys(routes), ...viewRoutes(), ...focusRoutes()].filter((r) => !NAV_PINNED_DEFAULT.includes(r));
 function navHidden() {
   try {

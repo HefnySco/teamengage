@@ -1,7 +1,7 @@
 // TE-0543 / SV7 — one generic screen per pack-declared view: #/v/<id>
-// reads /api/view/<id> and hands the answer to the tree, list or board
-// module by kind. app.js injects useApi so this module stays import-safe
-// in node tests; TE-0578 / PS4 adds the pack-screen branch.
+// reads /api/view/<id> and hands the answer to the tree, list, board or
+// gantt module by kind. app.js injects useApi so this module stays
+// import-safe in node tests; TE-0578 / PS4 adds the pack-screen branch.
 import { useMemo } from "preact/hooks";
 import { html, t, tk } from "./index.js";
 import { STALE_MS, parseDurMs } from "./duration.js";
@@ -10,6 +10,7 @@ import * as pack from "../pack.js";
 import { TreeView } from "../views/tree.js";
 import { ListView } from "../views/list.js";
 import { BoardView } from "../views/board.js";
+import { GanttView } from "../views/gantt.js";
 import { PackScreen } from "./pack-screen.js";
 
 export const PackViewBody = ({ id, onOpen, useApi, screenLoad }) => {
@@ -30,7 +31,9 @@ export const PackViewBody = ({ id, onOpen, useApi, screenLoad }) => {
         ? html`<${ListView} data=${data} spec=${spec} onOpen=${onOpen} reload=${reload} searchCtx=${searchCtx} searchKey=${`view:${id}`} />`
         : kind === "board"
           ? html`<${BoardView} data=${data} onOpen=${onOpen} reload=${reload} searchCtx=${searchCtx} searchKey=${`view:${id}`} />`
-          : html`<p class="text-secondary p-2">${tk("viewNotRendered")}</p>`;
+          : kind === "gantt"
+            ? html`<${GanttView} data=${data} onOpen=${onOpen} reload=${reload} searchCtx=${searchCtx} searchKey=${`view:${id}`} />`
+            : html`<p class="text-secondary p-2">${tk("viewNotRendered")}</p>`;
   // TE-0578 / PS4: a view that names `screen:` renders its pack module;
   // a load or render failure falls back to the generic screen above with
   // one line naming the error

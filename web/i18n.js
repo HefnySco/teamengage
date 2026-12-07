@@ -694,6 +694,15 @@ export const UI_STRINGS = {
   expand: { en: "expand", ar: "وسّع" },
   collapse: { en: "collapse", ar: "اطوِ" },
   viewProgress: { en: "{done} of {total} leaves done", ar: "{done} من {total} الأوراق منجزة" },
+  // TE-0641 — the gantt screen and the shared gantt control
+  ganttDay: { en: "day", ar: "يوم" },
+  ganttWeek: { en: "week", ar: "أسبوع" },
+  ganttMonth: { en: "month", ar: "شهر" },
+  ganttToday: { en: "today", ar: "اليوم" },
+  ganttZoom: { en: "axis zoom", ar: "تكبير المحور" },
+  ganttMilestone: { en: "milestone", ar: "مَعْلَم" },
+  ganttFlags: { en: "flags", ar: "أعلام" },
+  ganttUnscheduled: { en: "unscheduled", ar: "غير مجدولة" },
   // TE-0630 — the focus screen
   focus: { en: "focus", ar: "تركيز" },
   focusCapture: { en: "capture — one line, Enter", ar: "التقاط — سطر واحد ثم Enter" },
