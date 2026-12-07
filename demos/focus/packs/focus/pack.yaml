@@ -49,7 +49,7 @@ types:
     keys: [id]
     statuses: [draft, ready, in_progress, waiting, done, dropped]
     initial: draft                   # a one-line capture lands in the inbox
-    fields: [id, type, title, status, version, created, updated, finished_at, question, for, role, size, due, started]
+    fields: [id, type, title, status, version, created, updated, finished_at, question, for, role, size, due, started, remembered]
     required: [id, title]
     note: "a capture — title only is a valid item; for/role/size/due are all optional"
   - id: note                        # a quick note — never worked
@@ -59,7 +59,7 @@ types:
     keys: [id]
     statuses: [ready]
     initial: ready
-    fields: [id, type, title, status, version, created, updated, finished_at]
+    fields: [id, type, title, status, version, created, updated, finished_at, about]
     required: [id, title]
   - id: routine                     # a recurring spawn — one fresh item per cadence
     display: {kind: task, label: "routine", color: info}
@@ -80,7 +80,7 @@ types:
     # must sit inside this set (TE-0299 lifecycle bound)
     statuses: [draft, ready, in_progress, waiting, done, dropped]
     initial: ready
-    fields: [id, type, title, status, version]
+    fields: [id, type, title, status, version, remembered]
     required: [id, title, status]
   - id: schedule                    # compatibility shell — the routine's shim value
     display: {label: {en: "schedule", ar: "جدول"}}
@@ -94,6 +94,28 @@ types:
 # "waiting on <name>" into it and `for` names the person.
 conditions:
   open_question: {field: question, present: true}
+
+# TE-0631: the close-time "Anything to remember?" link. A note stores the
+# item id in `about` — a plain string the index resolves against the item
+# type's `keys` (resolve: keys), so a slug-id capture links the same as an
+# ITM-#### seed. The item lists its remembered notes in `remembered`, and
+# each side's `reverse` facet puts the other on its detail page. Both are
+# effect:none references — no ordering, no gate.
+relations:
+  - id: about
+    field: about
+    to: [item]
+    resolve: keys
+    effect: none
+    reverse: {id: notes, label: "notes"}
+    shape: {note: [item]}
+  - id: remembered
+    field: remembered
+    to: [note]
+    resolve: keys
+    effect: none
+    reverse: {id: about, label: "about"}
+    shape: {item: [note], task: [note]}
 
 # The human is the only actor. Only kernel action names execute; the Focus
 # words live in the ui hints and the status labels. `claim` is the "focus"
@@ -178,6 +200,10 @@ node_fields:
            label: {en: "due", ar: "الاستحقاق"}}
   # the "parked half done" mark the focus endpoint writes on park
   started: {kind: boolean, optional: true, label: {en: "started", ar: "بدأ"}}
+  # TE-0631: the remember link — `about` on a note names the item it is
+  # about; `remembered` on an item lists the notes saved at its close
+  about:      {kind: string, optional: true, label: {en: "about", ar: "عن"}}
+  remembered: {kind: array, items: string, optional: true, label: {en: "remembered", ar: "ما تُذكر"}}
   # the routine's own words — next_fire is the seed date; its drives arm
   # `fire` and `recur` reads the cadence off the node itself; template is
   # the item the daemon spawns; last_spawn_at is the exactly-once witness

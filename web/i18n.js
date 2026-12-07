@@ -709,6 +709,10 @@ export const UI_STRINGS = {
   focusWaitingLabel: { en: "person", ar: "الشخص" },
   focusWaitingPlaceholder: { en: "a name", ar: "اسم" },
   focusNoBody: { en: "(no notes yet)", ar: "(لا ملاحظات بعد)" },
+  // TE-0631 — the close-time remember prompt
+  focusRemember: { en: "Anything to remember?", ar: "هل من شيء تتذكره؟" },
+  focusRememberPlaceholder: { en: "a note for later — optional", ar: "ملاحظة لاحقًا — اختياري" },
+  focusRememberSkip: { en: "Skip", ar: "تخطَّ" },
 };
 
 const hasBrowser = typeof window !== "undefined" && typeof document !== "undefined" && typeof location !== "undefined";

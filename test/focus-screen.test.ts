@@ -66,6 +66,7 @@ beforeEach(() => {
       const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
       calls.push({ path: String(path), method, body });
       if (String(path).includes("/api/focus/capture")) return json({ id: "cap-1", file: "items/cap-1.item.md" });
+      if (String(path).includes("/api/focus/remember")) return json({ id: "note-1", item: "TE-9", file: "notes/note-1.note.md" });
       if (String(path).includes("/api/now")) return json(nowReply);
       if (String(path).includes("/api/items/")) return json({ ok: true });
       return json({});
@@ -221,6 +222,45 @@ describe("focus screen (TE-0630)", () => {
     const post = calls.filter((c) => c.path === "/api/items/TE-9/focus").pop();
     expect(post?.body).toEqual({ op: "wait", for: "Sara" });
     expect(all(host).find(byClass("te-focus-overlay"))).toBeUndefined();
+  });
+
+  it("done asks anything to remember — Save posts a note, Skip makes nothing", async () => {
+    const rememberCard = () =>
+      all(host).find(
+        (el) => el.localName === "div" && (el.getAttribute("class") ?? "").includes("te-focus-remember"),
+      );
+    must(buttonByText(host, "Now?")).fire("click");
+    await tick();
+    must(buttonByText(host, "Start")).fire("click");
+    await tick();
+    must(buttonByText(must(all(host).find(byClass("te-focus-overlay")) as FakeElement), "do" + "ne")).fire("click");
+    await tick();
+
+    // the remember card offers the finished item's title, Skip and Save
+    const card = must(rememberCard());
+    expect(texts(card)).toContain("Anything to remember?");
+    expect(texts(card)).toContain("Write the launch note");
+    const box = all(card).find((el) => el.localName === "input");
+    must(box).value = "the launch moved to Friday";
+    must(box).fire("input");
+    await tick();
+    must(buttonByText(card, "save")).fire("click");
+    await tick();
+    const post = calls.find((c) => c.path === "/api/focus/remember");
+    expect(post?.method).toBe("POST");
+    expect(post?.body).toEqual({ item: "TE-9", text: "the launch moved to Friday" });
+    expect(rememberCard()).toBeUndefined();
+
+    // a second finish — Skip closes the card and posts nothing
+    must(buttonByText(host, "Now?")).fire("click");
+    await tick();
+    must(buttonByText(host, "Start")).fire("click");
+    await tick();
+    must(buttonByText(must(all(host).find(byClass("te-focus-overlay")) as FakeElement), "do" + "ne")).fire("click");
+    await tick();
+    must(buttonByText(must(rememberCard()), "Skip")).fire("click");
+    await tick();
+    expect(calls.filter((c) => c.path === "/api/focus/remember")).toHaveLength(1);
   });
 
   it("an empty Now? answer shows the nothing-to-do line", async () => {

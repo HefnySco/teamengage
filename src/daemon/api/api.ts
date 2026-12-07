@@ -1,4 +1,4 @@
-import { readFileSync, realpathSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { readFileSync, readdirSync, realpathSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join, relative, sep } from "node:path";
 import { execFile, spawn } from "node:child_process";
@@ -14,7 +14,7 @@ import { registerOpsApiRoutes } from "./opsapi.js";
 import { TeError, NotFoundError, ForbiddenError, ValidationError, ConflictError } from "../../core/model/errors.js";
 import { MANDATE_POWERS, type MandateBudget, type MandateStop } from "../../core/mandate/mandate.js";
 import { readTeTag, toSourcePath, globToRegExp, sectionBody, stripFrontmatter } from "../../core/files/source.js";
-import { compareIds } from "../../core/address/refs.js";
+import { allocateId, compareIds } from "../../core/address/refs.js";
 import { featureQuality } from "../../core/index/feature.js";
 import type { IndexedItem } from "../../core/index/index.js";
 // @ts-expect-error plain ES module shared with the web bundle — vitest and
@@ -2619,6 +2619,97 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
           note: `captured '${title}' → ${slug} (${meta.status})`,
         });
         return { id: slug, file: relative(root, abs) };
+      });
+      return await deltaReply(ops, async () => result);
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+
+  /**
+   * TE-0631: the focus screen's "Anything to remember?" — a non-empty answer
+   * becomes a note node of the *item's* pack (never assumed to be the
+   * primary), linked back through the pack's declared relations: the note
+   * carries `about` naming the item, the item gains `remembered` naming the
+   * note, and each side's reverse facet shows the other on its detail page.
+   * Skip or empty text makes nothing — the caller closes the prompt.
+   */
+  app.post("/api/focus/remember", async (req, reply) => {
+    try {
+      const b = (req.body ?? {}) as { item?: unknown; text?: unknown };
+      const itemId = typeof b.item === "string" ? b.item.trim() : "";
+      const text = typeof b.text === "string" ? b.text.replace(/\s+/g, " ").trim() : "";
+      if (!itemId) throw new ValidationError("remember needs {item}");
+      if (!text) throw new ValidationError("remember needs {text}");
+      const ops = opsFor(ctx, wsOf(req.query));
+      const it = ops.item(itemId);
+      const pack = ops.index.packOf(it);
+      if (pack === undefined) throw new ValidationError(`${itemId} belongs to no pack`);
+      // the note type is the files type whose field set declares `about` —
+      // the pack's remember relation resolves it onto the item type
+      const noteType = pack.types.find(
+        (t) => t.files !== undefined && (t.fields ?? []).includes("about"),
+      );
+      if (noteType?.files === undefined) {
+        throw new ValidationError("the item's pack declares no note type");
+      }
+      const plansDir = ops.wsr.ws.plansDir;
+      const root = taskFolderOf(plansDir);
+      const dir = documentGlobDir(root, noteType.files);
+      const suffix = basename(noteType.files).replace(/^[*?]+/, "");
+      const result = await ops.store.enqueue(async () => {
+        const now = ops.store.clock.iso();
+        mkdirSync(dir, { recursive: true });
+        // NOT-NNNN like the seeded notes — an uppercase id keeps the
+        // note's detail page reachable through /api/items/:id
+        const taken = [...ops.index.items.keys()];
+        // a file the index has not swept yet still holds its number
+        for (const f of readdirSync(dir)) {
+          const m = /^(NOT-\d+)/.exec(f);
+          if (m) taken.push(m[1]);
+        }
+        const slug = allocateId("NOT", taken);
+        const abs = join(dir, `${slug}${suffix}`);
+        const meta = {
+          id: slug,
+          // the document loader exposes the type's display kind — the same
+          // shim value the seeded notes carry
+          type: typeof noteType.display?.kind === "string" ? noteType.display.kind : noteType.id,
+          title: text.length > 80 ? `${text.slice(0, 77)}…` : text,
+          status: initialStatusOf(pack, noteType.id),
+          version: 1,
+          created: now,
+          updated: now,
+          about: it.meta.id,
+        };
+        writeFileSync(abs, `${emitFrontmatter(meta)}# ${meta.title}\n\n${text}\n`);
+        try {
+          await execFileAsync("git", ["-C", plansDir, "add", "--", relative(plansDir, abs)]);
+        } catch {
+          /* staging is best-effort — the next task-folder commit sweeps it */
+        }
+        await ops.index.upsertFile(abs);
+        await ops.store.logEvent({
+          ts: now,
+          actor: "human",
+          action: "focus_remember",
+          item: itemId,
+          note: `remembered '${text}' → ${slug}`,
+        });
+        return { id: slug, item: itemId, file: relative(root, abs) };
+      });
+      // the way back — the item lists its remembered notes through the
+      // pack's `remembered` relation. annotate queues itself, so it runs
+      // after the note's write job, never inside it
+      const remembered = [
+        ...((ops.item(itemId).meta as unknown as Record<string, unknown>).remembered as unknown[] ?? []),
+        result.id,
+      ];
+      await ops.store.annotate(itemId, {
+        heading: "Log",
+        lines: [`- ${ops.store.clock.iso()} human remembered '${text}' as ${result.id}`],
+        metaPatch: { remembered },
+        actor: { kind: "human", session: "human", machine: ops.store.machine },
       });
       return await deltaReply(ops, async () => result);
     } catch (e) {
