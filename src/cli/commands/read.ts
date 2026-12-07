@@ -367,6 +367,39 @@ export async function whyCmd(args: string[], home?: string): Promise<number> {
   return 0;
 }
 
+/** `te now [--minutes N] [--energy low]` — the human next-pick (TE-0628). */
+export async function nowCmd(args: string[], home?: string): Promise<number> {
+  const minutesArg = opt(args, "--minutes");
+  const minutes = minutesArg === undefined ? undefined : Number(minutesArg);
+  if (minutes !== undefined && (!Number.isInteger(minutes) || minutes <= 0)) {
+    process.stderr.write("usage: --minutes <N> — a positive integer\n");
+    return 2;
+  }
+  const energy = opt(args, "--energy");
+  const q = [
+    wsQ(args),
+    minutes !== undefined ? `minutes=${minutes}` : "",
+    energy ? `energy=${encodeURIComponent(energy)}` : "",
+  ]
+    .filter(Boolean)
+    .join("&");
+  const pick = (await daemonApi("GET", `/api/now${q ? `?${q}` : ""}`, undefined, home)) as {
+    id?: string;
+    title?: string;
+    reason?: string;
+  };
+  if (flag(args, "--json")) {
+    process.stdout.write(JSON.stringify(pick, null, 2) + "\n");
+    return 0;
+  }
+  if (!pick.id) {
+    process.stdout.write("Nothing to do now.\n");
+    return 0;
+  }
+  process.stdout.write(`${pick.id} "${pick.title}"\n${pick.reason}\n`);
+  return 0;
+}
+
 export async function graphCmd(args: string[], home?: string): Promise<number> {
   const q = [
     wsQ(args),

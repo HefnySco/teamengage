@@ -20,6 +20,7 @@ import {
   whyCmd,
   searchCmd,
   glossaryCmd,
+  nowCmd,
   validateCmd,
   statusCmd,
   syncCmd,
@@ -179,6 +180,7 @@ const USAGE_ALL = `te — every command
                    [--claimed|--unclaimed] [--held-by name] [--ready|--blocked] [--starred]
                    [--resource name] [--archived[=all]] [--json]
   show <ID> [--json]
+  now [--minutes N] [--energy low] [--json]   the human next-pick — one item and the reason
   graph [--root <ID>] [--depth n]
   history <path> [--repo <name>] [--limit N] [--json]   the finished items that changed a path
   why <ID|#domain|D-NNNN> [field|record] [--json]   who wrote a value, when, on what basis
@@ -333,6 +335,8 @@ async function main(argv: string[]): Promise<number> {
       return foldersCmd(rest, home);
     case "show":
       return showCmd(rest, home);
+    case "now":
+      return nowCmd(rest, home);
     case "graph":
       return graphCmd(rest, home);
     case "history":

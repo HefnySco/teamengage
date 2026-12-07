@@ -28,6 +28,7 @@ import {
   type ResultWriteHost,
 } from "../../core/verify/results.js";
 import { loadWorkspacePacks } from "../../core/pack/index.js";
+import { pickNow } from "../../core/now/now.js";
 import { parseDuration } from "../../core/model/workspace.js";
 import {
   DRAFT_STATUS,
@@ -980,6 +981,40 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       const ops = opsFor(ctx, wsOf(req.query));
       const qq = req.query as { limit?: string; domain?: string };
       return ops.next(Number(qq.limit ?? 10), qq.domain || undefined);
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+
+  // TE-0628: the human next-pick — the workspace pack's `now:` rules rank
+  // the open items; `minutes` feeds fits_minutes and `energy: low`
+  // promotes ≤30-minute sizes. Answers {id, title, reason} or {}.
+  app.get("/api/now", async (req, reply) => {
+    try {
+      const q = req.query as { ws?: string; minutes?: string; energy?: string };
+      const ops = opsFor(ctx, q.ws);
+      let minutes: number | undefined;
+      if (q.minutes !== undefined && q.minutes !== "") {
+        minutes = Number(q.minutes);
+        if (!Number.isInteger(minutes) || minutes <= 0) {
+          throw new ValidationError(`minutes must be a positive integer — got '${q.minutes}'`);
+        }
+      }
+      const { primary, packs } = loadWorkspacePacks(ops.wsr.ws.plansDir);
+      const candidates = [...ops.index.items.values()].map((it) => ({
+        id: it.meta.id,
+        title: it.meta.title,
+        status: it.meta.status,
+        meta: it.meta as unknown as Record<string, unknown>,
+        date_flags: it.date_flags,
+        pack: ops.index.packOf(it),
+      }));
+      const pick = pickNow(candidates, {
+        pack: packs.get(primary),
+        minutes,
+        energy: q.energy,
+      });
+      return pick ?? {};
     } catch (e) {
       return sendErr(reply, e);
     }

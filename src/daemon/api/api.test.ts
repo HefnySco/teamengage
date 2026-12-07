@@ -655,6 +655,24 @@ describe("archive", () => {
   });
 });
 
+describe("GET /api/now (TE-0628)", () => {
+  it("answers the human next-pick or an empty object", async () => {
+    const res = await api("/api/now");
+    expect(res.status).toBe(200);
+    const pick = (await res.json()) as { id?: string; title?: string; reason?: string };
+    // WS-0009 sits in the awaiting status with no `for` — it waits on the
+    // human, so the default order's waiting_on_me_oldest rule leads
+    expect(pick.id).toBe("WS-0009");
+    expect(pick.title).toBeTruthy();
+    expect(pick.reason).toBeTruthy();
+  });
+
+  it("rejects a non-numeric minutes", async () => {
+    const res = await api("/api/now?minutes=abc");
+    expect(res.status).toBe(400);
+  });
+});
+
 describe("star", () => {
   it("starred items keep their place; colour flips; ?starred=true lists only them; unstar clears", async () => {
     const store = ctx.workspaces.get("ws")!.store;

@@ -997,6 +997,23 @@ describe("validatePack", () => {
     expect(validatePack(none, resolvePackPath()).meta?.tagline).toBeUndefined();
   });
 
+  it("accepts a now: rank-rule list and refuses an unknown rule (TE-0628)", () => {
+    const r = raw();
+    r.now = [
+      "overdue",
+      "due_today",
+      "waiting_on_me_oldest",
+      "fits_minutes",
+      "parked_started",
+      "age",
+    ];
+    expect(validatePack(r, resolvePackPath()).now).toEqual(r.now);
+    const bad = raw();
+    bad.now = ["overdue", "whenever"];
+    expect(() => validatePack(bad, resolvePackPath())).toThrow(PackError);
+    expect(() => validatePack(bad, resolvePackPath())).toThrow(/now/);
+  });
+
   it("rejects malformed localized display strings (TE-0506)", () => {
     for (const label of [
       { en: "draft" },
