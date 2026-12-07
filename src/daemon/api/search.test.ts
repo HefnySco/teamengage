@@ -3,11 +3,15 @@ import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { PlansStore } from "../store/store.js";
 import { resolveWorkspace } from "../../core/config/config.js";
 import { SessionRegistry } from "../sessions/sessions.js";
 import { WorkspaceOps } from "./ops.js";
+import { focusAsk } from "./api.js";
+import { loadPack } from "../../core/pack/index.js";
 import type { WorkspaceRuntime } from "../server/context.js";
+import type { IndexedItem } from "../../core/index/index.js";
 import { makeSnippet, searchDocs, type SearchDoc } from "../../core/index/search.js";
 
 /**
@@ -119,5 +123,140 @@ describe("WorkspaceOps.search", () => {
     expect(hits.filter((h) => h.kind === "item")).toEqual([]);
     const hits2 = await ops.search({ text: "restart daemon", domain: "teamengage" });
     expect(hits2.some((h) => h.kind === "item")).toBe(true);
+  });
+});
+
+/**
+ * TE-0632: the Focus ask box. Fixed questions answer off the index —
+ * waiting (awaiting flag + `for`), due today (the `due` date inside the
+ * UTC day), done-for-a-name (done phase + `for`) — oldest first. Free
+ * text word-matches items and notes through searchDocs, notes first on
+ * an equal score. The demo Focus pack supplies the real type/status
+ * specs; nodes are minimal IndexedItems.
+ */
+const FOCUS_PACK = loadPack(
+  fileURLToPath(new URL("../../../demos/focus/packs/focus/pack.yaml", import.meta.url)),
+  "focus",
+);
+
+const askNode = (
+  id: string,
+  type: string,
+  title: string,
+  status: string,
+  fields: Record<string, unknown> = {},
+  body = "",
+): IndexedItem =>
+  ({
+    meta: { id, type, title, status, version: 1, created: "2026-01-01T00:00:00.000Z", ...fields },
+    sections: body ? [{ heading: "Notes", body }] : [],
+    preamble: "",
+    artifacts: [],
+    checks: [],
+    path: "",
+    blocked: false,
+    paused: false,
+    blocks: [],
+    children: [],
+    allocations: [],
+    ready: false,
+    turn: "human",
+    found_here: [],
+    date_flags: [],
+  }) as unknown as IndexedItem;
+
+const ASK_NOW = Date.UTC(2026, 5, 15, 12);
+const ask = (nodes: IndexedItem[], q: string) =>
+  focusAsk(nodes, () => FOCUS_PACK, q, { now: ASK_NOW });
+
+const askItems = (): IndexedItem[] => [
+  askNode("ITM-1", "item", "Chase the human", "waiting", {
+    for: "me",
+    created: "2026-01-01T00:00:00.000Z",
+  }),
+  askNode("ITM-2", "item", "Chase Sara", "waiting", {
+    for: "Sara",
+    created: "2026-01-02T00:00:00.000Z",
+  }),
+  askNode("ITM-3", "item", "Parked unnamed", "waiting", { created: "2026-01-03T00:00:00.000Z" }),
+  askNode("ITM-4", "item", "Launch plan", "ready", { created: "2026-01-04T00:00:00.000Z" }),
+  askNode("ITM-5", "item", "Due today", "ready", {
+    due: "2026-06-15T08:00:00.000Z",
+    created: "2026-01-05T00:00:00.000Z",
+  }),
+  askNode("ITM-6", "item", "Due tomorrow", "ready", {
+    due: "2026-06-16T08:00:00.000Z",
+    created: "2026-01-06T00:00:00.000Z",
+  }),
+  askNode("ITM-7", "item", "Sara report", "done", {
+    for: "Sara",
+    created: "2026-01-07T00:00:00.000Z",
+  }),
+  askNode("ITM-8", "item", "My report", "done", { for: "me", created: "2026-01-08T00:00:00.000Z" }),
+];
+
+describe("focusAsk fixed questions (TE-0632)", () => {
+  it("'What is waiting on me?' returns awaiting items for me or unnamed, oldest first", () => {
+    const a = ask(askItems(), "What is waiting on me?");
+    expect(a.question).toBe("waiting_me");
+    expect(a.results.map((h) => h.id)).toEqual(["ITM-1", "ITM-3"]);
+    expect(a.results[0].reason).toContain("Waiting on");
+  });
+
+  it("'What is waiting on <name>?' matches the for name only", () => {
+    const a = ask(askItems(), "what is waiting on sara?");
+    expect(a.question).toBe("waiting_name");
+    expect(a.results.map((h) => h.id)).toEqual(["ITM-2"]);
+    expect(a.results[0].reason).toContain("Sara");
+  });
+
+  it("'What is due today?' returns only items due inside the UTC day", () => {
+    const a = ask(askItems(), "What is due today?");
+    expect(a.question).toBe("due_today");
+    expect(a.results.map((h) => h.id)).toEqual(["ITM-5"]);
+    expect(a.results[0].reason).toBe("Due today.");
+  });
+
+  it("'What did I do for <name>?' returns done items for that name", () => {
+    const a = ask(askItems(), "What did I do for Sara?");
+    expect(a.question).toBe("did_for");
+    expect(a.results.map((h) => h.id)).toEqual(["ITM-7"]);
+    expect(a.results[0].reason).toContain("Sara");
+  });
+});
+
+describe("focusAsk free text (TE-0632)", () => {
+  it("matches open items and notes; a note wins an equal-score tie over a newer item", () => {
+    const nodes = [
+      // the item is newer — searchDocs' own tie-break would put it first
+      askNode(
+        "ITM-9",
+        "item",
+        "Orchard chore",
+        "ready",
+        { created: "2026-06-01T00:00:00.000Z" },
+        "orchard",
+      ),
+      askNode(
+        "NOT-1",
+        "note",
+        "Orchard spray",
+        "ready",
+        { created: "2026-01-01T00:00:00.000Z" },
+        "the orchard spray runs weekly",
+      ),
+      // a routine is neither an item nor a note — out of scope
+      askNode("RTN-1", "routine", "Orchard routine", "ready", {}, "orchard"),
+    ];
+    const a = ask(nodes, "orchard");
+    expect(a.question).toBeUndefined();
+    expect(a.results.map((h) => `${h.kind}:${h.id}`)).toEqual(["note:NOT-1", "item:ITM-9"]);
+    expect(a.results[0].kind).toBe("note");
+  });
+
+  it("every query word must hit, like the deep search", () => {
+    const nodes = [askNode("ITM-9", "item", "Orchard chore", "ready", {}, "orchard rows")];
+    expect(ask(nodes, "orchard tractor").results).toEqual([]);
+    expect(ask(nodes, "orchard rows").results.map((h) => h.id)).toEqual(["ITM-9"]);
   });
 });

@@ -34,15 +34,18 @@ import {
 } from "../../core/verify/results.js";
 import {
   KERNEL_PHASES,
+  flagOf,
   initialStatusOf,
   loadWorkspacePacks,
   phaseOf,
   phaseStatus,
   taskFolderOf,
   typeClass,
+  typeSpec,
   type Pack,
 } from "../../core/pack/index.js";
 import { pickNow } from "../../core/now/now.js";
+import { searchDocs, type SearchDoc } from "../../core/index/search.js";
 import { parseDuration } from "../../core/model/workspace.js";
 import {
   DRAFT_STATUS,
@@ -136,6 +139,212 @@ function sendErr(reply: FastifyReply, e: unknown) {
 const wsOf = (q: unknown) => (q as { ws?: string }).ws;
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+// TE-0632: the Focus ask box — fixed questions answered off the index,
+// free text through the same word-match search the deep-search route uses.
+export type FocusAskQuestion = "waiting_me" | "waiting_name" | "due_today" | "did_for";
+
+export interface FocusAskHit {
+  kind: "item" | "note";
+  id: string;
+  title: string;
+  snippet: string;
+  score: number;
+  reason?: string;
+  status?: string;
+  date?: string;
+}
+
+export interface FocusAskAnswer {
+  question?: FocusAskQuestion;
+  results: FocusAskHit[];
+}
+
+const FOCUS_ASK_DAY_MS = 86_400_000;
+const FOCUS_ASK_WORK_SECTION = /^(summary|notes|thoughts|for the human|walkthrough|evidence|review|simple)$/i;
+
+const askString = (v: unknown): string | undefined =>
+  typeof v === "string" && v.trim() ? v.trim() : undefined;
+
+const askMs = (v: unknown): number | undefined => {
+  const s = askString(v);
+  if (s === undefined) return undefined;
+  const t = Date.parse(s);
+  return Number.isNaN(t) ? undefined : t;
+};
+
+const askDayStart = (ms: number): number => {
+  const d = new Date(ms);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+};
+
+const askArchived = (it: IndexedItem): boolean =>
+  (it.meta as Record<string, unknown>).archived === true ||
+  askString((it.meta as Record<string, unknown>).archived_at) !== undefined;
+
+const askMetaString = (it: IndexedItem, field: string): string | undefined =>
+  askString((it.meta as Record<string, unknown>)[field]);
+
+const askForName = (it: IndexedItem): string | undefined => askMetaString(it, "for");
+
+const askNamesMatch = (a: string | undefined, b: string): boolean =>
+  a !== undefined && a.toLowerCase() === b.toLowerCase();
+
+const isAskNote = (pack: Pack, it: IndexedItem): boolean => {
+  const spec = typeSpec(pack, it.meta.type);
+  if (spec === undefined) return false;
+  const label = spec.display?.label;
+  const en = typeof label === "string" ? label : label?.en;
+  return spec.id === "note" || en === "note" || /\.note\.md$/i.test(spec.files ?? "");
+};
+
+const isAskWork = (pack: Pack, it: IndexedItem): boolean => {
+  const cls = typeClass(pack, it.meta.type);
+  return cls === "work" || (cls === undefined && typeSpec(pack, it.meta.type)?.claimable === true);
+};
+
+const askOldestMs = (it: IndexedItem): number =>
+  askMs(it.meta.created) ?? askMs(it.meta.updated) ?? askMs(askMetaString(it, "finished_at")) ?? Number.MAX_SAFE_INTEGER;
+
+const askOldestFirst = (a: IndexedItem, b: IndexedItem): number =>
+  askOldestMs(a) - askOldestMs(b) || compareIds(a.meta.id, b.meta.id);
+
+const askDueToday = (it: IndexedItem, nowMs: number): boolean => {
+  if (it.date_flags?.includes("due_today")) return true;
+  const dueMs = askMs(askMetaString(it, "due"));
+  if (dueMs === undefined) return false;
+  const start = askDayStart(nowMs);
+  return dueMs >= start && dueMs < start + FOCUS_ASK_DAY_MS;
+};
+
+const focusAskQuestion = (query: string): { kind: FocusAskQuestion; name?: string } | undefined => {
+  const q = query.trim().toLowerCase().replace(/\s+/g, " ").replace(/[?？!！.。]+$/, "").trim();
+  if (!q) return undefined;
+  if (/^what(?:'s| is| are) waiting on me$/.test(q)) return { kind: "waiting_me" };
+  let m = /^what(?:'s| is| are) waiting on (.+)$/.exec(q);
+  if (m?.[1]) return { kind: "waiting_name", name: m[1] };
+  if (/^what(?:'s| is| are) due today$/.test(q) || /^what(?:'s| is| are) due$/.test(q)) {
+    return { kind: "due_today" };
+  }
+  m = /^what did i do for (.+)$/.exec(q);
+  if (m?.[1]) return { kind: "did_for", name: m[1] };
+  return undefined;
+};
+
+const askHit = (it: IndexedItem, reason: string): FocusAskHit => ({
+  kind: "item",
+  id: it.meta.id,
+  title: it.meta.title,
+  snippet: "",
+  score: 0,
+  reason,
+  status: it.meta.status,
+  date: it.meta.updated ?? it.meta.created ?? "",
+});
+
+const askSectionText = (it: IndexedItem, note: boolean): string =>
+  [
+    it.meta.title,
+    it.preamble ?? "",
+    ...it.sections
+      .filter((s) => note || FOCUS_ASK_WORK_SECTION.test(s.heading))
+      .map((s) => s.body),
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+/** The ask box's local read: fixed questions first, then note-first word search. */
+export function focusAsk(
+  items: Iterable<IndexedItem>,
+  packOf: (it: IndexedItem) => Pack | undefined,
+  query: string,
+  opts: {
+    now?: number;
+    limit?: number;
+    textOf?: (it: IndexedItem, note: boolean) => string;
+  } = {},
+): FocusAskAnswer {
+  const fixed = focusAskQuestion(query);
+  const candidates = [...items]
+    .map((it) => ({ it, pack: packOf(it) }))
+    .filter((x): x is { it: IndexedItem; pack: Pack } => x.pack !== undefined && !askArchived(x.it));
+  if (fixed !== undefined) {
+    const work = candidates.filter((x) => isAskWork(x.pack, x.it));
+    const rows = work.filter(({ it, pack }) => {
+      const forName = askForName(it);
+      if (fixed.kind === "waiting_me" || fixed.kind === "waiting_name") {
+        if (flagOf(pack, it.meta.status) !== "awaiting") return false;
+        return fixed.kind === "waiting_me"
+          ? forName === undefined || forName.toLowerCase() === "me"
+          : askNamesMatch(forName, fixed.name ?? "");
+      }
+      if (fixed.kind === "due_today") return askDueToday(it, opts.now ?? Date.now());
+      return (
+        phaseOf(pack, it.meta.status) === KERNEL_PHASES[4] &&
+        askNamesMatch(forName, fixed.name ?? "")
+      );
+    });
+    rows.sort((a, b) => askOldestFirst(a.it, b.it));
+    return {
+      question: fixed.kind,
+      results: rows.map(({ it }) => {
+        const forName = askForName(it);
+        const reason =
+          fixed.kind === "waiting_me" || fixed.kind === "waiting_name"
+            ? `Waiting on ${forName ?? "you"}.`
+            : fixed.kind === "due_today"
+              ? "Due today."
+              : `Done for ${forName ?? fixed.name ?? "you"}.`;
+        return askHit(it, reason);
+      }),
+    };
+  }
+
+  const noteIds = new Set<string>();
+  const docs: SearchDoc[] = [];
+  for (const { it, pack } of candidates) {
+    const note = isAskNote(pack, it);
+    if (!note && !isAskWork(pack, it)) continue;
+    const text = (opts.textOf?.(it, note) ?? askSectionText(it, note)).trim();
+    if (!text) continue;
+    if (note) noteIds.add(it.meta.id);
+    docs.push({
+      kind: "item",
+      id: it.meta.id,
+      title: it.meta.title,
+      domains: it.meta.domains ?? [],
+      date: it.meta.updated ?? it.meta.created ?? "",
+      text,
+    });
+  }
+  const hits = searchDocs(docs, query, { limit: docs.length || 1 });
+  // equal matches put notes first; a stronger item match still ranks higher
+  hits.sort((a, b) => b.score - a.score || Number(noteIds.has(b.id)) - Number(noteIds.has(a.id)));
+  return {
+    results: hits.slice(0, opts.limit ?? 10).map((h) => ({
+      kind: noteIds.has(h.id) ? "note" : "item",
+      id: h.id,
+      title: h.title,
+      snippet: h.snippet,
+      score: h.score,
+      date: docs.find((d) => d.id === h.id)?.date,
+    })),
+  };
+}
+
+/** Overlay items keep their searchable text in the task file, not the index sections. */
+const focusAskOpsText = (ops: WorkspaceOps, it: IndexedItem, note: boolean): string => {
+  const parts = [askSectionText(it, note)];
+  const source = it.meta.source;
+  if (ops.wsr.ws.config.mode === "overlay" && typeof source === "string" && source) {
+    try {
+      parts.push(stripFrontmatter(readFileSync(join(ops.wsr.ws.root, source), "utf8")));
+    } catch {
+      /* a missing source file leaves the indexed sections searchable */
+    }
+  }
+  return parts.filter(Boolean).join("\n");
+};
 
 /**
  * TE-0363: the item's simple text for an inbox card — the companion
@@ -1029,6 +1238,31 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         energy: q.energy,
       });
       return pick ?? {};
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+
+  // TE-0632: the Focus ask box — fixed questions and free-text search over
+  // items and notes. Read-only; each hit keeps the item's own address for
+  // the UI to open.
+  app.get("/api/focus/ask", async (req, reply) => {
+    try {
+      const q = req.query as { ws?: string; q?: string; limit?: string };
+      const text = q.q?.trim() ?? "";
+      if (!text) return reply.code(400).send({ error: "USAGE", message: "q is required" });
+      const ops = opsFor(ctx, q.ws);
+      let limit: number | undefined;
+      if (q.limit !== undefined && q.limit !== "") {
+        limit = Number(q.limit);
+        if (!Number.isInteger(limit) || limit <= 0) {
+          throw new ValidationError(`limit must be a positive integer — got '${q.limit}'`);
+        }
+      }
+      return focusAsk(ops.index.items.values(), (it) => ops.index.packOf(it), text, {
+        limit,
+        textOf: (it, note) => focusAskOpsText(ops, it, note),
+      });
     } catch (e) {
       return sendErr(reply, e);
     }
