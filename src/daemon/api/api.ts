@@ -3633,8 +3633,19 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
               question: { ...call.question, text: `waiting on ${name}`, asked_at: ops.store.clock.iso() },
             }
           : call;
+      const previousFor = (first.meta as Record<string, unknown>).for;
       await annotate({ for: name }, `marked waiting on ${name}`);
-      return ops.store.perform(id, ops.item(id).meta.version, actor, ask, {});
+      try {
+        return await ops.store.perform(id, ops.item(id).meta.version, actor, ask, {});
+      } catch (e) {
+        await annotate(
+          { for: previousFor },
+          previousFor === undefined
+            ? "cleared the waiting name — the move failed"
+            : "restored the previous waiting name — the move failed",
+        ).catch(() => {});
+        throw e;
+      }
     }
     throw new ValidationError(`focus: unknown op '${op}' — start | finish | park | wait`);
   });

@@ -4452,3 +4452,64 @@ describe("GET /api/metrics?since= — the scorecard window (TE-0291)", () => {
     expect(bad.status).toBe(400);
   });
 });
+
+describe("focus lifecycle ops (TE-0630)", () => {
+  const postFocus = (id: string, body: unknown) =>
+    api(`/api/items/${id}/focus`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  const metaOf = async (id: string) =>
+    ((await (await api(`/api/items/${id}`)).json()) as {
+      item: { meta: Record<string, unknown> };
+    }).item.meta;
+  const human = { kind: "human" as const, session: "human", machine: "test" };
+  const newTask = async (title: string) => {
+    const store = ctx.workspaces.get("ws")!.store;
+    const { ids } = await store.createItems([{ type: "task", title }], human);
+    return ids[0];
+  };
+
+  it("start moves a draft to doing and finish moves it to done", async () => {
+    const id = await newTask("focus finish");
+    expect((await postFocus(id, { op: "start" })).status).toBe(200);
+    expect((await metaOf(id)).status).toBe("in_progress");
+    expect((await postFocus(id, { op: "finish" })).status).toBe(200);
+    expect((await metaOf(id)).status).toBe("done");
+  });
+
+  it("park returns the item to ready and marks it started", async () => {
+    const id = await newTask("focus park");
+    expect((await postFocus(id, { op: "start" })).status).toBe(200);
+    expect((await postFocus(id, { op: "park" })).status).toBe(200);
+    const meta = await metaOf(id);
+    expect(meta.status).toBe("ready");
+    expect(meta.started).toBe(true);
+  });
+
+  it("wait stores for and moves the item to waiting", async () => {
+    const id = await newTask("focus wait");
+    expect((await postFocus(id, { op: "start" })).status).toBe(200);
+    expect((await postFocus(id, { op: "wait", for: "Sara" })).status).toBe(200);
+    const meta = await metaOf(id);
+    expect(meta.status).toBe("waiting");
+    expect(meta.for).toBe("Sara");
+    expect((meta.question as { text?: string } | undefined)?.text).toBe("waiting on Sara");
+  });
+
+  it("a failed wait move restores the previous for value", async () => {
+    const id = await newTask("focus wait rollback");
+    const store = ctx.workspaces.get("ws")!.store;
+    expect((await postFocus(id, { op: "start" })).status).toBe(200);
+    const spy = vi.spyOn(store, "perform").mockRejectedValueOnce(new Error("boom"));
+    try {
+      expect((await postFocus(id, { op: "wait", for: "Sara" })).status).toBe(500);
+    } finally {
+      spy.mockRestore();
+    }
+    const meta = await metaOf(id);
+    expect(meta.status).toBe("in_progress");
+    expect(meta.for).toBeUndefined();
+  });
+});
