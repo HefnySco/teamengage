@@ -52,7 +52,7 @@ types:
     initial: ready
     # `type` is listed only for the demo compatibility shim in
     # projects/PRJ-0002.project.md; README.md explains it.
-    fields: [id, type, title, status, priority, version, updated, finished_at, machine, deadline, milestones, gates, waivers, site]
+    fields: [id, type, title, status, priority, version, updated, finished_at, machine, starts_on, deadline, milestones, gates, waivers, site]
     required: [id, title, status]
   - id: task                        # compatibility shell for the mixed-pack re-read gap
     display: {label: {en: "task", ar: "مهمة"}}
@@ -189,6 +189,7 @@ fields:
   waivers:       {kind: array, items: ref, optional: true, label: {en: "waivers", ar: "الاستثناءات"}}
   applies_to:    {kind: array, items: ref, optional: true, label: {en: "applies to", ar: "ينطبق على"}}
   derived_from:  {kind: ref, optional: true, label: {en: "derived from", ar: "مشتق من"}}
+  starts_on:     {kind: date, optional: true, label: {en: "starts on", ar: "تاريخ البدء"}}
   deadline:      {kind: date, optional: true, label: {en: "deadline", ar: "الموعد النهائي"},
                   drives: {flags: {due_soon: {offset: -7d, attention: true}, overdue: 0d}}}
   milestones:    {kind: array, items: object, optional: true, label: {en: "milestones", ar: "المعالم"},
@@ -236,3 +237,12 @@ views:
     lanes: [site]
     columns: [priority, deadline]
     note: "projects by phase — one lane per reserved site"
+  - id: programme
+    kind: gantt
+    types: [project]
+    start: [starts_on, created]
+    end: deadline
+    milestones: milestones
+    group_by: site
+    columns: [priority, owner]
+    note: "the programme gantt — project bars banded by site, each milestone a diamond, late dates carry the late mark"
