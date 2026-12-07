@@ -17,10 +17,10 @@ import { loadPack } from "../pack/index.js";
  *
  * One entry is one block, the same shape as a human note:
  *
- *   ### 2026-11-13T14:22:10.000Z · adhoc · mhefny-dt
+ *   ### 2026-11-13T14:22:10.000Z · adhoc · my-desk
  *   edited de_web_shadow build/config.local.json — DISABLE_DE_PILOT: true
  *
- *   ### 2026-11-13T15:02:44.000Z · job mhefny-dt-0042 · mhefny-dt
+ *   ### 2026-11-13T15:02:44.000Z · job my-desk-0042 · my-desk
  *   webclient-shadow-deploy on cloud-web-shadow — succeeded · version 2bde9e57
  *
  * The file is a document: it syncs through the plans repo like every

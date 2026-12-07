@@ -154,7 +154,7 @@ resources:
   sdk: { kind: git, url: git@github.com:HefnySco/de_sdk.git, base: main } # pull-only
   rpi-field: { kind: ssh, host: pi@rpi4.local, path: /home/pi/drone_engage, snapshot: true }
   docs: { kind: folder, path: ~/Documents/de_specs }
-  wiki: { kind: url, url: https://cloud.ardupilot.org/ }
+  wiki: { kind: url, url: https://wiki.example.com/ }
 links: # other workspaces this one may reference
   mcp: ~/code/mcp
 memory_from: [mcp] # linked workspaces whose approved memories this one also delivers
@@ -1118,7 +1118,7 @@ Example — the cloud auth shadow deploy:
 ```yaml
 # ops/auth-shadow-deploy.playbook.yaml
 name: auth-shadow-deploy
-title: Deploy the authenticator to the shadow root on cloud.ardupilot.org
+title: Deploy the authenticator to the shadow root on vps.example.com
 description: Build, rsync to the shadow root, install, restart the shadow service, verify.
 target: cloud_auth
 start: human
@@ -1136,22 +1136,22 @@ steps:
   - id: sync
     title: rsync dist to the shadow root
     kind: cmd
-    run: rsync -az --delete --exclude-from deploy/rsync.exclude dist/ root@cloud.ardupilot.org:/opt/auth_shadow/
-    rollback: ssh root@cloud.ardupilot.org "rsync -a /opt/auth_backup/dist/ /opt/auth_shadow/dist/"
+    run: rsync -az --delete --exclude-from deploy/rsync.exclude dist/ root@vps.example.com:/opt/auth_shadow/
+    rollback: ssh root@vps.example.com "rsync -a /opt/auth_backup/dist/ /opt/auth_shadow/dist/"
   - id: restart
     title: Restart the shadow service
     kind: cmd
-    run: ssh root@cloud.ardupilot.org "pm2 restart auth_shadow --update-env"
-    rollback: ssh root@cloud.ardupilot.org "pm2 restart auth_shadow"
+    run: ssh root@vps.example.com "pm2 restart auth_shadow --update-env"
+    rollback: ssh root@vps.example.com "pm2 restart auth_shadow"
   - id: health
     title: Health check
     kind: check
-    run: curl -fsS -o /dev/null -w '%{http_code}\n' https://cloud.ardupilot.org/shadow/health | grep -q '^200$'
+    run: curl -fsS -o /dev/null -w '%{http_code}\n' https://vps.example.com/shadow/health | grep -q '^200$'
     on_fail: fail
   - id: version
     title: Read the deployed version
     kind: check
-    run: ssh root@cloud.ardupilot.org "node -p 'require(\"/opt/auth_shadow/package.json\").version'"
+    run: ssh root@vps.example.com "node -p 'require(\"/opt/auth_shadow/package.json\").version'"
   - id: confirm
     title: Human confirms the shadow works
     kind: gate
@@ -1163,10 +1163,10 @@ Targets live in `workspace.yaml`:
 ```yaml
 targets:
   cloud_auth:
-    title: cloud.ardupilot.org production
+    title: vps.example.com production
     service: auth_shadow
     env: prod
-    probe: ssh root@cloud.ardupilot.org "node -p 'require(\"/opt/auth_shadow/package.json\").version'"
+    probe: ssh root@vps.example.com "node -p 'require(\"/opt/auth_shadow/package.json\").version'"
     ssh_opts: "-o ConnectTimeout=10"
 ```
 

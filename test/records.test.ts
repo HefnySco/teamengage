@@ -312,7 +312,7 @@ describe("pre-change records — the fixture", () => {
     }
     // the prefix actor and time still read; the machine comes off the session id
     expect(recs[0].actor).toEqual({ session: "human", machine: "unknown" });
-    expect(recs[1].actor.machine).toBe("mhefny-ThinkPad-T14-Gen-6");
+    expect(recs[1].actor.machine).toBe("laptop-t14");
     expect(recs[0].at).toBe("2026-11-29T15:13:57.061Z");
     // the review's findings block stays one record with its verdict line
     const review = recs.at(-1)!;

@@ -17,7 +17,7 @@ export const REVIEW_ACTION = PACK.transitions.find((t) => t.by === "peer_reviewe
  * for per-agent, per-tier, per-domain and per-plan views.
  */
 
-/** Agent name from a session actor (`devin-desktop@mhefnyDT#1419` → `devin-desktop`). */
+/** Agent name from a session actor (`devin-desktop@myDesk#1419` → `devin-desktop`). */
 export function agentName(actor: string): string | undefined {
   if (!actor || actor === "human" || actor === "daemon") return undefined;
   const name = actor.split("@")[0];

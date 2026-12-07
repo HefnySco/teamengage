@@ -13,7 +13,7 @@ import type { WorkspaceRuntime } from "../src/daemon/server/context.js";
  * in-memory ChangeLog commit, no file edits.
  * Usage: npx vite-node scripts/prof-lc4-counts.ts [workspace-root]
  */
-const root = process.argv[2] ?? "/home/mhefny/de_code/Tasks";
+const root = process.argv[2] ?? "./Tasks";
 const home = process.env.HOME!;
 
 const ws = resolveWorkspace(root, { home });

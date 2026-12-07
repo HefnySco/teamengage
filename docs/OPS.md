@@ -258,22 +258,22 @@ markdown notes:
 
 ```markdown
 ---
-id: cloud                    # lowercase kebab — 'Cloud-ArduPilot' becomes 'cloud-ardupilot'
-title: cloud.ardupilot.org VPS
-host: cloud.ardupilot.org
+id: cloud                    # lowercase kebab — 'Cloud-VPS' becomes 'cloud-vps'
+title: vps.example.com
+host: vps.example.com
 tier: prod
 kind: vps                    # node icon: laptop|desktop|server|vps|sbc|mcu|git|usb|router|generic — optional, a name heuristic guesses it otherwise
 sys: { os: "Ubuntu 24.04", kernel: "6.8.0-142-generic", arch: x86_64, model: "VPS", cpu: "vCPU", cores: 2,
        mem: "3.8 GiB", storage: "78 GB — 46 GB free", scanned: "2026-11-12" }   # machine tab — all fields optional; scanned says when/how verified
-ssh: { user: root, key: ~/.ssh/ardupilot_cloud_key }   # references only — never secrets
+ssh: { user: root, key: ~/.ssh/vps_deploy_key }   # references only — never secrets
 roles: [auth-server]
 apps:
-  - { name: de_auth_2026, port: 19408, env: prod, role: run, path: /home/ap_cloud/de_server/droneengage_authenticator }
-  - { name: de_auth_shadow, port: 19409, env: shadow, role: test, path: /home/ap_cloud/de_server_shadow/droneengage_authenticator }
+  - { name: de_auth_2026, port: 8401, env: prod, role: run, path: /srv/app/droneengage_authenticator }
+  - { name: de_auth_shadow, port: 8402, env: shadow, role: test, path: /srv/app_shadow/droneengage_authenticator }
 folders:
-  - { path: /home/ap_cloud/de_server, purpose: production app root }
+  - { path: /srv/app, purpose: production app root }
 rules:
-  - never overwrite server.config in de_server
+  - never overwrite server.config in /srv/app
 handled_by:
   skills: [de-cloud-deploy]
 edges:
@@ -337,13 +337,13 @@ the machines with their positions, and the reach edges true there:
 ```markdown
 ---
 id: home
-network: [MHEFNY4G]
+network: [HOME-WIFI]
 machines:
   - { id: laptop, row: 0, col: 0 }
-  - { id: mhefnydt, row: 0, col: 2 }
+  - { id: mydesk, row: 0, col: 2 }
   - { id: cloud, row: 1, col: 1 }
 reach:
-  - { from: laptop, to: mhefnydt, via: ssh }
+  - { from: laptop, to: mydesk, via: ssh }
   - { from: laptop, to: cloud, via: ssh }
 ---
 
@@ -351,7 +351,7 @@ The home network: laptop reaches the desktop and the VPS.
 ```
 
 One machine can be in many envs — reach differs per network
-(mhefnyDT is only reachable on MHEFNY4G). `te validate` reports an
+(myDesk is only reachable on HOME-WIFI). `te validate` reports an
 unknown machine id in an env or an edge, duplicate ids, a secret in an
 ssh field and a machine/edge kind or a reach via outside the lists.
 
@@ -387,7 +387,7 @@ A deploy has three parts. Make all three.
 
    ```yaml
    edges:
-     - { kind: deploy, to: cloud-ardupilot/de_web_shadow, repo: ~/de_code/droneengage_webclient_react }
+     - { kind: deploy, to: cloud-vps/de_web_shadow, repo: ~/de_code/droneengage_webclient_react }
    ```
 
 2. **Target** — in `.teamengage/workspace.yaml` under `targets:`, with
@@ -396,11 +396,11 @@ A deploy has three parts. Make all three.
    ```yaml
    targets:
      cloud-web-shadow:
-       machine: cloud-ardupilot
+       machine: cloud-vps
        app: de_web_shadow
        service: web
        env: shadow
-       probe: 'curl -sk -m 10 https://cloud.ardupilot.org:8002/version.json'
+       probe: 'curl -sk -m 10 https://vps.example.com:8443/version.json'
    ```
 
 3. **Playbook** — `ops/<name>.playbook.yaml` with `target:` set to the
@@ -533,10 +533,10 @@ happened to a machine, newest at the bottom. Two producers write it:
 One entry is one block:
 
 ```markdown
-### 2026-11-13T14:22:10.000Z · adhoc · mhefny-dt
+### 2026-11-13T14:22:10.000Z · adhoc · my-desk
 edited de_web_shadow build/config.local.json — DISABLE_DE_PILOT: true
 
-### 2026-11-13T15:02:44.000Z · job mhefny-dt-0042 · mhefny-dt
+### 2026-11-13T15:02:44.000Z · job my-desk-0042 · my-desk
 webclient-shadow-deploy on cloud-web-shadow — succeeded · version 2bde9e57
 ```
 

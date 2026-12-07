@@ -87,7 +87,7 @@ describe("deploy guard — repo", () => {
     const web = repo("ws/web");
     const dirs = jobRepoDirs(join(root, "ws"), {
       webclient_dir: "web",
-      scripts_dir: "/home/ap_cloud/de_server_shadow/scripts",
+      scripts_dir: "/srv/app_shadow/scripts",
       ssh: "ssh root@x",
     });
     expect(dirs).toEqual([web]);
@@ -101,15 +101,15 @@ describe("deploy guard — repo", () => {
 });
 
 describe("deploy guard — runner host match", () => {
-  it("hostname 'mhefnyDT' matches host 'mhefnyDT.local' — the seeded cloud deploy is allowed", () => {
-    machine("cloud-ardupilot", { host: "cloud.ardupilot.org", apps: [{ name: "de_web_shadow" }] });
-    machine("mhefny-dt", {
-      host: "mhefnyDT.local",
-      edges: [{ kind: "deploy", to: "cloud-ardupilot/de_web_shadow" }],
+  it("hostname 'myDesk' matches host 'myDesk.local' — the seeded cloud deploy is allowed", () => {
+    machine("cloud-vps", { host: "vps.example.com", apps: [{ name: "de_web_shadow" }] });
+    machine("my-desk", {
+      host: "myDesk.local",
+      edges: [{ kind: "deploy", to: "cloud-vps/de_web_shadow" }],
     });
     // no runner:true anywhere — the .machine.local override is not synced
     expect(
-      deployGuard(root, { machine: "cloud-ardupilot", app: "de_web_shadow" }, "mhefnyDT", "cloud-web-shadow"),
+      deployGuard(root, { machine: "cloud-vps", app: "de_web_shadow" }, "myDesk", "cloud-web-shadow"),
     ).toBeUndefined();
   });
 

@@ -7,16 +7,16 @@ import { Playbook } from "./playbook.js";
 import type { Job } from "./job.js";
 
 describe("hostKey (DE-0152)", () => {
-  it("keeps every label of an IPv4 literal — 15.235.101.105 is not '15'", () => {
-    expect(hostKey("15.235.101.105")).toBe("15-235-101-105");
-    expect(hostKey("15.235.101.105")).not.toBe("15");
+  it("keeps every label of an IPv4 literal — 203.0.113.10 is not '203'", () => {
+    expect(hostKey("203.0.113.10")).toBe("203-0-113-10");
+    expect(hostKey("203.0.113.10")).not.toBe("203");
     // two IP hosts on the same first label must not collide
-    expect(hostKey("15.235.101.99")).not.toBe(hostKey("15.235.101.105"));
+    expect(hostKey("203.0.113.99")).not.toBe(hostKey("203.0.113.10"));
   });
 
   it("still keeps only the first label of a hostname", () => {
-    expect(hostKey("mhefnyDT.local")).toBe("mhefnydt");
-    expect(hostKey("mhefnyDT")).toBe("mhefnydt");
+    expect(hostKey("myDesk.local")).toBe("mydesk");
+    expect(hostKey("myDesk")).toBe("mydesk");
     expect(hostKey("  box.lan  ")).toBe("box");
   });
 });
