@@ -1321,7 +1321,11 @@ ${renderRecordLine(MOVE_STREAM, {
     opts: {
       heading: string;
       lines: string[];
-      metaPatch?: Record<string, unknown>;
+      /** a plain patch, or a function evaluated inside the write queue on
+       *  the item's fresh meta — for list fields two writers can race on */
+      metaPatch?:
+        | Record<string, unknown>
+        | ((current: Record<string, unknown>) => Record<string, unknown>);
       log?: string[];
       /** the writing actor for the record's provenance — defaults to the daemon */
       actor?: Actor;
@@ -1337,9 +1341,13 @@ ${renderRecordLine(MOVE_STREAM, {
       const doc = isDoc
         ? parseDocFile(await readFile(absPath, "utf8"), absPath)
         : parseItemFile(await readFile(absPath, "utf8"), absPath);
+      const patch =
+        typeof opts.metaPatch === "function"
+          ? opts.metaPatch({ ...(doc.meta as Record<string, unknown>) })
+          : opts.metaPatch;
       const meta = {
         ...doc.meta,
-        ...(opts.metaPatch ?? {}),
+        ...(patch ?? {}),
         ...(isDoc
           ? {}
           : { version: (doc.meta as ItemMeta).version + 1, updated: this.clock.iso() }),

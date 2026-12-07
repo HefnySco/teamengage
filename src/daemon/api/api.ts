@@ -2725,15 +2725,18 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       });
       // the way back — the item lists its remembered notes through the
       // pack's `remembered` relation. annotate queues itself, so it runs
-      // after the note's write job, never inside it
-      const remembered = [
-        ...((ops.item(itemId).meta as unknown as Record<string, unknown>).remembered as unknown[] ?? []),
-        result.id,
-      ];
+      // after the note's write job, never inside it; the metaPatch reads
+      // the item's meta inside that queued job, so two saves close
+      // together each append on top of the other's write
       await ops.store.annotate(itemId, {
         heading: "Log",
         lines: [`- ${ops.store.clock.iso()} human remembered '${text}' as ${result.id}`],
-        metaPatch: { remembered },
+        metaPatch: (current) => ({
+          remembered: [
+            ...((current.remembered as unknown[] | undefined) ?? []),
+            result.id,
+          ],
+        }),
         actor: { kind: "human", session: "human", machine: ops.store.machine },
       });
       return await deltaReply(ops, async () => result);
