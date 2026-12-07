@@ -34,7 +34,7 @@ types:
     keys: [id, code, aliases]
     statuses: [ready, in_progress, in_review, done, dropped]
     initial: ready
-    fields: [id, title, status, kind, code, aliases, version, owner, deployments, uses, deadline, milestones, review_every]
+    fields: [id, title, status, kind, code, aliases, release_version, owner, deployments, uses, deadline, milestones, review_every]
     required: [id, title, kind]
   - id: site                        # a business unit or a site
     display: {label: {en: "site", ar: "موقع"}}
@@ -50,16 +50,16 @@ types:
     sections: [Charter, Risks]
     statuses: [ready, in_progress, in_review, done, dropped]
     initial: ready
-    # `type` is listed only for the demo compatibility shim in
-    # projects/PRJ-0002.project.md; README.md explains it.
-    fields: [id, type, title, status, priority, version, updated, finished_at, machine, starts_on, deadline, milestones, gates, waivers, site]
+    # `type` is not declared — the files carry it only for the mixed-pack
+    # re-read shim (README.md explains); the core type field owns the name.
+    fields: [id, title, status, priority, version, updated, finished_at, machine, starts_on, deadline, milestones, gates, waivers, site]
     required: [id, title, status]
   - id: task                        # compatibility shell for the mixed-pack re-read gap
     display: {label: {en: "task", ar: "مهمة"}}
     claimable: true
     statuses: [ready, in_progress, in_review, done, dropped]
     initial: ready
-    fields: [id, type, title, status, version]
+    fields: [id, title, status, version]
     required: [id, title, status]
   - id: runbook                     # a YAML document — no markdown body
     display: {label: {en: "runbook", ar: "دليل تشغيل"}}
@@ -90,14 +90,14 @@ types:
     files: 'guidelines/*.guideline.md'
     statuses: [draft, ready, dropped]
     initial: draft
-    fields: [id, title, status, version, applies_to, derived_from, check, review_question]
+    fields: [id, title, status, release_version, applies_to, derived_from, check, review_question]
     required: [id, title, status]
   - id: checkup                     # a recurring audit — one fresh task per cadence
     display: {label: {en: "checkup", ar: "فحص دوري"}}
     claimable: false
     files: 'checkups/*.checkup.md'
     spawns: {on: fire, template: template, memory: last_spawn_at}
-    fields: [id, type, title, status, priority, version, updated, next_fire, cadence, template, last_spawn_at]
+    fields: [id, title, status, priority, version, updated, next_fire, cadence, template, last_spawn_at]
     required: [id, title, next_fire, cadence, template]
 
 relations:
@@ -154,7 +154,7 @@ conditions:
     across:
       relation: gates
       select: {first_status_in: [ready]}
-      field: version
+      field: release_version
       present: true
 
 ui:
@@ -169,7 +169,6 @@ transitions:
 
 fields:
   id:            {kind: string, label: {en: "id", ar: "المعرف"}}
-  type:          {kind: string, optional: true, label: {en: "type", ar: "النوع"}}
   title:         {kind: string, optional: true, label: {en: "title", ar: "العنوان"}}
   status:        {kind: enum, values_ref: statuses, default: ready, label: {en: "status", ar: "الحالة"}}
   priority:      {kind: int, min: 1, max: 5, default: 2, label: {en: "priority", ar: "الأولوية"}}
@@ -178,7 +177,8 @@ fields:
   kind:          {kind: enum, values: [product, system], label: {en: "kind", ar: "الفئة"}}
   code:          {kind: string, optional: true, label: {en: "code", ar: "الرمز"}}
   aliases:       {kind: array, items: string, optional: true, label: {en: "aliases", ar: "الأسماء البديلة"}}
-  version:       {kind: string, optional: true, label: {en: "version", ar: "الإصدار"}}
+  version:       {kind: int, min: 1, default: 1, label: {en: "version", ar: "الإصدار"}}
+  release_version: {kind: string, optional: true, label: {en: "release version", ar: "رقم الإصدار"}}
   owner:         {kind: string, optional: true, label: {en: "owner", ar: "المالك"}}
   machine:       {kind: string, optional: true, label: {en: "machine", ar: "الجهاز"}}
   site:          {kind: ref, optional: true, label: {en: "site", ar: "الموقع"}}

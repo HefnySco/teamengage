@@ -49,7 +49,7 @@ types:
     keys: [id]
     statuses: [draft, ready, in_progress, waiting, done, dropped]
     initial: draft                   # a one-line capture lands in the inbox
-    fields: [id, type, title, status, version, created, updated, finished_at, question, for, role, size, due, started, remembered]
+    fields: [id, title, status, version, created, updated, finished_at, question, for, role, size, due, started, remembered]
     required: [id, title]
     note: "a capture — title only is a valid item; for/role/size/due are all optional"
   - id: note                        # a quick note — never worked
@@ -59,7 +59,7 @@ types:
     keys: [id]
     statuses: [ready]
     initial: ready
-    fields: [id, type, title, status, version, created, updated, finished_at, about]
+    fields: [id, title, status, version, created, updated, finished_at, about]
     required: [id, title]
   - id: routine                     # a recurring spawn — one fresh item per cadence
     display: {kind: task, label: "routine", color: info}
@@ -69,7 +69,7 @@ types:
     statuses: [ready, done, dropped]
     initial: ready
     spawns: {on: fire, template: template, memory: last_spawn_at}
-    fields: [id, type, title, status, version, created, updated, finished_at, next_fire, cadence, template, last_spawn_at]
+    fields: [id, title, status, version, created, updated, finished_at, next_fire, cadence, template, last_spawn_at]
     required: [id, title, next_fire, cadence, template]
     note: "a routine — the daemon spawns one fresh task each time the cadence fires"
   - id: task                        # compatibility shell for the mixed-pack re-read gap
@@ -80,14 +80,14 @@ types:
     # must sit inside this set (TE-0299 lifecycle bound)
     statuses: [draft, ready, in_progress, waiting, done, dropped]
     initial: ready
-    fields: [id, type, title, status, version, remembered]
+    fields: [id, title, status, version, remembered]
     required: [id, title, status]
   - id: schedule                    # compatibility shell — the routine's shim value
     display: {label: {en: "schedule", ar: "جدول"}}
     claimable: false
     statuses: [ready, done, dropped]
     initial: ready
-    fields: [id, type, title, status, version]
+    fields: [id, title, status, version]
     required: [id, title, status]
 
 # The question an `ask` leaves on a waiting item — the focus endpoint writes
@@ -178,7 +178,6 @@ now: [overdue, due_today, waiting_on_me_oldest, fits_minutes, parked_started, ag
 # title is valid.
 fields:
   id:            {kind: string}
-  type:          {kind: string, optional: true}
   title:         {kind: string, optional: true}
   status:        {kind: enum, values_ref: statuses, default: draft}
   version:       {kind: int, min: 1, default: 1}
