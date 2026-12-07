@@ -13,7 +13,9 @@
  * `overdue`/`due_today` read the same-named date-driven flags first (the
  * pack's `drives` block arms them), then a plain `due` field as the
  * fallback. `fits_minutes` only has an effect when the caller passes
- * `minutes`; `energy: "low"` promotes items whose `size` is up to 30
+ * `minutes` — then it filters the pick list to items whose `size` fits
+ * (no-size items stay, ranked after the fitting ones). `energy: "low"`
+ * promotes items whose `size` is up to 30
  * minutes ahead of every other signal.
  */
 import { flagOf, phaseOf, typeSpec, type Pack } from "../pack/load.js";
@@ -190,9 +192,9 @@ function signal(rule: NowRule, c: NowCandidate, pack: Pack, nowMs: number, minut
     }
     case "fits_minutes": {
       if (minutes === undefined) return { key: 0 };
-      const size = sizeMinutes(c.meta);
-      if (size === undefined) return { key: 1 };
-      return { key: size <= minutes ? 0 : 2 };
+      // oversized items are filtered out before ranking — only no-size
+      // items reach this signal, and they sort after the fitting ones
+      return { key: sizeMinutes(c.meta) === undefined ? 1 : 0 };
     }
     case "parked_started":
       return parkedStarted(c, pack)
@@ -224,10 +226,18 @@ export function rankNow(items: Iterable<NowCandidate>, opts: NowOptions = {}): N
   const nowMs = opts.now ?? Date.now();
   const rules = opts.rules ?? opts.pack?.now ?? DEFAULT_NOW_RULES;
   const lowEnergy = opts.energy?.toLowerCase() === "low";
+  // fits_minutes filters the list when minutes is given: an item whose
+  // size is above minutes is never a pick; no-size items stay
+  const fitMinutes =
+    opts.minutes !== undefined && rules.includes("fits_minutes") ? opts.minutes : undefined;
   const ranked: { c: NowCandidate; keys: number[]; fragments: string[] }[] = [];
   for (const c of items) {
     const pack = c.pack ?? opts.pack;
     if (pack === undefined || !eligible(c, pack)) continue;
+    if (fitMinutes !== undefined) {
+      const size = sizeMinutes(c.meta);
+      if (size !== undefined && size > fitMinutes) continue;
+    }
     const keys: number[] = [];
     const fragments: string[] = [];
     if (lowEnergy) {

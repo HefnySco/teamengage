@@ -113,18 +113,25 @@ describe("now: rank rules (TE-0628)", () => {
     expect(pickNow([done, archived], { now: NOW })).toBeUndefined();
   });
 
-  it("fits_minutes keeps fitting sizes first, then no-size, then oversized", () => {
+  it("fits_minutes keeps only fitting sizes, then no-size; oversized drops out", () => {
     const rules: NowRule[] = ["fits_minutes", "age"];
     const big = item("S-big", "todo", { size: "2h", created: "2026-11-01T00:00:00Z" });
     const none = item("S-none", "todo", { created: "2026-11-02T00:00:00Z" });
     const fit = item("S-fit", "todo", { size: "10m", created: "2026-11-03T00:00:00Z" });
-    expect(ids([big, none, fit], { rules, minutes: 30 })).toEqual([
-      "S-fit",
-      "S-none",
-      "S-big",
-    ]);
+    expect(ids([big, none, fit], { rules, minutes: 30 })).toEqual(["S-fit", "S-none"]);
+    expect(pickNow([big, none, fit], { now: NOW, rules, minutes: 30 })).toMatchObject({
+      id: "S-fit",
+    });
+    // when every item is oversized the pick is empty
+    expect(pickNow([big], { now: NOW, rules, minutes: 30 })).toBeUndefined();
     // no minutes given — the rule has no effect and age decides
     expect(ids([fit, none, big], { rules })).toEqual(["S-big", "S-none", "S-fit"]);
+    // minutes given but fits_minutes not in the rules — no filter
+    expect(ids([fit, none, big], { rules: ["age"], minutes: 30 })).toEqual([
+      "S-big",
+      "S-none",
+      "S-fit",
+    ]);
   });
 
   it("energy low promotes size up to 30 minutes ahead of every rule", () => {
