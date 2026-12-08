@@ -183,6 +183,7 @@ describe("FindingKind members validate() never emits", () => {
       "ops_playbook",
       "ops_machine",
       "ops_env",
+      "ops_unit",
       "check",
       "ops_probe",
       "context_file",

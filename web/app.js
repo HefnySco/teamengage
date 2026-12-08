@@ -6722,6 +6722,7 @@ const Ops = () => {
   if (sub === "playbooks") return html`<${OpsPlaybooks} />`;
   if (sub === OT.playbook) return html`<${OpsPlaybook} name=${decodeURIComponent(seg[2] ?? "")} />`;
   if (sub === "apps") return seg[2] ? html`<${OpsApp} name=${decodeURIComponent(seg[2])} />` : html`<${OpsApps} />`;
+  if (sub === "units") return seg[2] ? html`<${OpsUnit} id=${decodeURIComponent(seg[2])} />` : html`<${OpsUnits} />`;
   return sub ? html`<${OpsJob} id=${sub} />` : html`<${OpsMatrix} />`;
 };
 
@@ -6734,6 +6735,7 @@ const OpsTabs = ({ view, refresh, query, onQuery, placeholder }) => {
     ["playbooks", "#/ops/playbooks", "playbooks"],
     ["machines", "#/ops/machines", "machines"],
     ["apps", "#/ops/apps", "apps"],
+    ["units", "#/ops/units", "units"],
   ];
   return html`
     <div class="d-flex align-items-center gap-3 mb-3 flex-wrap">
@@ -6909,6 +6911,7 @@ const OPS_NAV_ICON = {
   playbooks: () => sicon(html`<path d="M3 3.2c1.8-.8 3.4-.6 5 .5 1.6-1.1 3.2-1.3 5-.5v9.6c-1.8-.8-3.4-.6-5 .5-1.6-1.1-3.2-1.3-5-.5z"/><path d="M8 3.7v9.6"/>`),
   machines: () => sicon(MKIND_ICON.server()),
   apps: () => sicon(html`<path d="M8 2.2 13.6 5v6L8 13.8 2.4 11V5z"/><path d="M2.4 5 8 7.8 13.6 5M8 7.8v6"/>`),
+  units: () => sicon(html`<path d="M8 2.8c2.8 0 4.6 1.8 4.6 4 0 1.2-.6 2.3-1.5 3l1 4.4H4.9l1-4.4c-.9-.7-1.5-1.8-1.5-3 0-2.2 1.8-4 4.6-4z"/><circle cx="8" cy="6.4" r="1.1"/>`),
 };
 
 // GL-0297: the human's notes on a machine or a playbook — each note keeps
@@ -7645,6 +7648,99 @@ const OpsApps = () => {
   `;
 };
 
+
+// ---- Ops units (TE-0657): one card per units/<id>.unit.md — the vehicle,
+// its DroneEngage identity, the machine/App that carries it, the DE
+// modules and peripherals on board, and its standing state.
+const UNIT_STATUS_BADGE = { active: "text-bg-success", grounded: "text-bg-info", repair: "text-bg-warning", retired: "text-bg-secondary" };
+
+const unitSearchText = (u) =>
+  `${u.id} ${u.title ?? ""} ${u.kind ?? ""} ${u.status ?? ""} ${u.de?.unit_id ?? ""} ${u.de?.group_id ?? ""} ${u.companion ?? ""} ${u.companion_name ?? ""} ${(u.modules ?? []).map((m) => m.name).join(" ")} ${(u.peripherals ?? []).map((p) => p.name).join(" ")} ${(u.rules ?? []).join(" ")}`;
+
+const OpsUnits = () => {
+  const { data, err, reload } = useApi("/api/ops/units");
+  const [q, setQ] = useState("");
+  if (err) return html`<p class="text-danger">${String(err)}</p>`;
+  if (!data) return html`<p class="text-secondary">loading…</p>`;
+  const units = [...(data.units ?? [])].sort((a, b) =>
+    (a.status === "active" ? 0 : 1) - (b.status === "active" ? 0 : 1) || String(a.id).localeCompare(String(b.id)));
+  const shown = units.filter((u) => matchQuery(unitSearchText(u), q));
+  return html`
+    <${OpsTabs} view="units" refresh=${reload} query=${q} onQuery=${setQ} placeholder="filter units / de ids / companions…" />
+    ${(data.errors ?? []).length > 0 && html`<div class="alert alert-warning py-1 small mb-2">${data.errors.map((e) => html`<div key=${e.file}>${e.file}: ${e.error}</div>`)}</div>`}
+    ${!shown.length && (q
+      ? html`<p class="text-secondary">no unit matches “${q}”</p>`
+      : html`<p class="text-secondary">no units — write <code>units/&lt;id&gt;.unit.md</code> files (TE-0657)</p>`)}
+    <div class="ops-apps">
+      ${shown.map((u) => html`
+        <a class="ops-app-card" key=${u.id} href=${`#/ops/units/${encodeURIComponent(u.id)}`}>
+          <div class="d-flex align-items-center gap-2 flex-wrap">
+            <b class="id">${u.id}</b>
+            ${u.title ? html`<span class="small">${u.title}</span>` : ""}
+            <span class=${`badge ${UNIT_STATUS_BADGE[u.status ?? "active"] ?? "text-bg-secondary"}`}>${u.status ?? "active"}</span>
+            <span class="badge text-bg-secondary">${u.kind}</span>
+            <span class="ms-auto small text-secondary"><code>${u.de?.unit_id ?? ""}</code></span>
+          </div>
+          <div class="ops-app-machines">
+            ${u.companion
+              ? html`<span class="ops-app-mchip" title=${u.companion}><b>${u.companion_name ?? u.companion}</b>${u.companion_kind ? html` <i>${u.companion_kind}</i>` : ""}</span>`
+              : html`<span class="text-secondary small">no companion</span>`}
+            ${(u.modules ?? []).map((m) => html`<span class="ops-app-mchip" key=${`m-${m.name}`}><b>${m.name}</b>${m.on === false ? html` <i>off</i>` : ""}</span>`)}
+            ${(u.peripherals ?? []).map((p) => html`<span class="ops-app-mchip" key=${`p-${p.name}`} title=${p.detail ?? ""}><b>${p.name}</b></span>`)}
+          </div>
+          <div class="small text-secondary mt-1">
+            ${[u.fc?.board, u.fc?.firmware, u.fc?.version].filter(Boolean).join(" · ")}
+            ${(u.rules ?? []).length ? html` · ${u.rules.length} rule${u.rules.length === 1 ? "" : "s"}` : ""}
+          </div>
+        </a>`)}
+    </div>
+  `;
+};
+
+const OpsUnit = ({ id }) => {
+  const { data: u, err } = useApi(`/api/ops/units/${encodeURIComponent(id)}`, [id]);
+  if (err) return html`<p class="text-danger">${String(err)}</p>`;
+  if (!u) return html`<p class="text-secondary">loading…</p>`;
+  const kv = (k, v) => v === undefined || v === null || v === "" ? null : html`<div class="d-flex gap-2 small"><span class="text-secondary" style=${{ minWidth: "7rem" }}>${k}</span><span>${v}</span></div>`;
+  return html`
+    <${OpsTabs} view="units" />
+    <div class="card mb-3" style=${{ maxWidth: "46rem" }}>
+      <div class="card-body">
+        <div class="d-flex align-items-center gap-2 flex-wrap mb-2">
+          <h3 class="h5 mb-0 id">${u.id}</h3>
+          ${u.title ? html`<span class="text-secondary">${u.title}</span>` : ""}
+          <span class=${`badge ${UNIT_STATUS_BADGE[u.status ?? "active"] ?? "text-bg-secondary"}`}>${u.status ?? "active"}</span>
+          <span class="badge text-bg-secondary">${u.kind}</span>
+          <span class="ms-auto small text-secondary">${u.file}</span>
+        </div>
+        <div class="mb-2">
+          ${kv("de.unit_id", u.de?.unit_id ? html`<code>${u.de.unit_id}</code>` : undefined)}
+          ${kv("de.group_id", u.de?.group_id)}
+          ${kv("de.server", u.de?.server)}
+          ${kv("de.account", u.de?.account ? html`<code>${u.de.account}</code>` : undefined)}
+          ${kv("companion", u.companion ? html`${u.companion_name ?? u.companion}${u.companion_kind ? html` <span class="text-secondary">(${u.companion_kind})</span>` : ""}` : undefined)}
+          ${kv("companion_note", u.companion_note)}
+          ${kv("fc.board", u.fc?.board)}
+          ${kv("fc.firmware", u.fc?.firmware)}
+          ${kv("fc.version", u.fc?.version)}
+        </div>
+        ${(u.modules ?? []).length > 0 && html`<div class="mb-2">
+          <div class="small text-secondary mb-1">modules</div>
+          <div class="d-flex gap-1 flex-wrap">${u.modules.map((m) => html`<span class="ops-app-mchip" key=${m.name}><b>${m.name}</b>${m.on === false ? html` <i>off</i>` : ""}</span>`)}</div>
+        </div>`}
+        ${(u.peripherals ?? []).length > 0 && html`<div class="mb-2">
+          <div class="small text-secondary mb-1">peripherals</div>
+          <div class="d-flex gap-1 flex-wrap">${u.peripherals.map((p) => html`<span class="ops-app-mchip" key=${p.name} title=${p.detail ?? ""}><b>${p.name}</b></span>`)}</div>
+        </div>`}
+        ${(u.rules ?? []).length > 0 && html`<div class="mb-2">
+          <div class="small text-secondary mb-1">rules</div>
+          <ul class="small mb-0 ps-3">${u.rules.map((r) => html`<li key=${r}>${r}</li>`)}</ul>
+        </div>`}
+        ${u.notes ? html`<pre class="small mb-0 p-2 bg-body-tertiary rounded">${u.notes}</pre>` : ""}
+      </div>
+    </div>
+  `;
+};
 
 const matrixValueText = (v) => {
   if (v === undefined || v === null || v === "") return "—";

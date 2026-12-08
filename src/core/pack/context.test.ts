@@ -386,6 +386,35 @@ describe("relation context projection (TE-0328 / K-c)", () => {
     ]);
   });
 
+  it("a dotted show entry walks an object field — de.unit_id reads the nested value (TE-0657)", () => {
+    const { env } = makeEnv();
+    const p = loadPackFrom(
+      PACK_YAML.replace(
+        "context: {show: [title, path, served_by], on: [brief, claim]}",
+        "context: {show: [title, de.unit_id, companion], on: [brief]}",
+      ).replace(
+        "path: {kind: string, optional: true}",
+        "path: {kind: string, optional: true}\n  de: {kind: object, optional: true}\n  companion: {kind: ref, optional: true}",
+      ),
+    );
+    env.packs.set("alpha", p);
+    const a = node({ id: "AL-0001", type: "thing", title: "src", status: "open", touches: ["TH-0001", "TH-0002"] });
+    const t1 = node({
+      id: "TH-0001",
+      type: "thing",
+      title: "first",
+      status: "active",
+      de: { unit_id: "drone_cairo" },
+      companion: "cloud",
+    });
+    // no de object — the dotted entries print nothing for this node
+    const t2 = node({ id: "TH-0002", type: "thing", title: "second", status: "active" });
+    expect(relationContextLines(env, items(a, t1, t2), a, "brief")).toEqual([
+      'touches TH-0001 title="first" de.unit_id="drone_cairo" companion="cloud"',
+      'touches TH-0002 title="second"',
+    ]);
+  });
+
   it("an observed: show entry reads the node's own observation keyed by id", () => {
     const { env, plansDir, wsRoot } = makeEnv();
     const p = loadPackFrom(
@@ -441,6 +470,17 @@ describe("context show validation (TE-0328 / K-c)", () => {
       ),
     );
     expect(() => validateRegistry([p])).not.toThrow();
+  });
+
+  it("a dotted show entry on a non-object field is a PackError (TE-0657)", () => {
+    expect(
+      registry(
+        PACK_YAML.replace(
+          "context: {show: [title, path, served_by], on: [brief, claim]}",
+          "context: {show: [title, path.x], on: [brief]}",
+        ),
+      ),
+    ).toThrow(/context shows 'path.x'/);
   });
 
   it("a relation id in another loaded pack resolves", () => {

@@ -1,6 +1,7 @@
 import type { Finding } from "./validate.js";
 import type { Pack } from "../pack/load.js";
 import { parseToType } from "../pack/index.js";
+import { edgeRef } from "../model/refs.js";
 
 /**
  * Pack-driven semantic validation (TE-0474 / K9-1). The kernel supplies
@@ -142,7 +143,11 @@ function scalarRule(rule: Rule, node: ValidationNode, book: NodeBook, out: Findi
     case "field_ref": {
       if (typeof value !== "string" || !value.trim()) return;
       const wanted = convert(value, rule);
-      if (!typeNodes(book, node.pack, rule.type!).has(wanted)) {
+      // `types` admits a ref naming a node of any listed type (TE-0657) —
+      // a unit's companion may be a machine or an App
+      const specs = rule.types ?? (rule.type !== undefined ? [rule.type] : []);
+      const known = specs.some((spec) => typeNodes(book, node.pack, spec).has(wanted));
+      if (!known) {
         emit(out, rule, node, render(rule.message, { ...ctx, value, converted: wanted }));
       }
       return;
@@ -169,6 +174,9 @@ function scalarRule(rule: Rule, node: ValidationNode, book: NodeBook, out: Findi
       if (!isObject(value)) return;
       const re = new RegExp(rule.pattern!, "i");
       for (const [key, entryValue] of Object.entries(value)) {
+        // `member` scopes the scan to one subkey (TE-0657) — de.account
+        // holds a reference, the sibling fields are not secrets
+        if (rule.member !== undefined && key !== rule.member) continue;
         if (typeof entryValue === "string" && re.test(entryValue)) {
           emit(out, rule, node, render(rule.message, { ...ctx, key, value: entryValue }));
         }
@@ -361,7 +369,12 @@ export function validationRuleFindings(
     const spec = specs.get(`${node.pack ?? ""}:${node.type}`);
     if (!spec) continue;
     for (const rule of spec.rules) {
-      if (rule.rule === "unique_node") continue; // evaluated once per type below
+      if (
+        rule.rule === "unique_node" ||
+        rule.rule === "unique_field" ||
+        rule.rule === "unique_target"
+      )
+        continue; // evaluated once per type below
       if (rule.field === undefined) continue;
       if (
         rule.rule === "field_in" ||
@@ -397,5 +410,71 @@ export function validationRuleFindings(
       firstSeen.set(key, node);
     }
   }
+
+  // Cross-node uniqueness rules (TE-0657), evaluated once per type like
+  // unique_node. `when` reads the node's own fields — a status filter
+  // keeps retired units out of the active-only checks.
+  for (const [key, spec] of specs) {
+    const typeRules = spec.rules.filter(
+      (r) => r.rule === "unique_field" || r.rule === "unique_target",
+    );
+    if (!typeRules.length) continue;
+    const sep = key.indexOf(":");
+    const packName = key.slice(0, sep);
+    const typeId = key.slice(sep + 1);
+    const members = all.filter((n) => n.type === typeId && (n.pack ?? "") === packName);
+    for (const rule of typeRules) {
+      if (rule.field === undefined) continue;
+      if (rule.rule === "unique_field") {
+        // group by the value at field[.path][member] — two nodes of the
+        // type carrying the same stored value collide
+        const seen = new Map<string, ValidationNode>();
+        for (const node of members) {
+          if (rule.when && !whenHolds(rule, node.fields)) continue;
+          const v = ruleFieldValue(node.fields, rule.field, rule.member);
+          if (typeof v !== "string" || !v.trim()) continue;
+          const first = seen.get(v);
+          if (first) {
+            emit(out, rule, node, render(rule.message, { node, value: v, first: first.id }));
+          } else {
+            seen.set(v, node);
+          }
+        }
+      } else {
+        // unique_target: group by the node the ref field resolves to,
+        // counting only targets of `type` — an App companion shared by
+        // two units is not a machine conflict
+        const bucket = typeNodes(book, packName, rule.type ?? "");
+        const seen = new Map<string, ValidationNode>();
+        for (const node of members) {
+          if (rule.when && !whenHolds(rule, node.fields)) continue;
+          const raw = edgeRef(node.fields[rule.field]);
+          if (typeof raw !== "string" || !raw.trim()) continue;
+          const target = bucket.get(raw);
+          if (!target) continue;
+          const first = seen.get(target.id);
+          if (first) {
+            emit(out, rule, node, render(rule.message, { node, value: raw, target: target.id, first: first.id }));
+          } else {
+            seen.set(target.id, node);
+          }
+        }
+      }
+    }
+  }
   return out;
+}
+
+/** The stored value a type-level rule reads: `field` walks a dotted
+ *  object path, then `member` reads one subkey of the object it lands on. */
+function ruleFieldValue(
+  fields: Record<string, unknown>,
+  field: string,
+  member?: string,
+): unknown {
+  const segs = field.split(".");
+  let v: unknown = fields[segs[0]!];
+  for (const s of segs.slice(1)) v = isObject(v) ? v[s] : undefined;
+  if (member !== undefined) v = isObject(v) ? v[member] : undefined;
+  return v;
 }

@@ -269,7 +269,7 @@ function validationNode(
   return { id, type, pack: pack.name, path, fields };
 }
 
-function machineNodes(loaded: LoadedMachine[], pack: Pack): ValidationNode[] {
+export function machineNodes(loaded: LoadedMachine[], pack: Pack): ValidationNode[] {
   const type = machineDocumentType(pack);
   return loaded.flatMap((l) =>
     l.machine

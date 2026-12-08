@@ -492,11 +492,16 @@ const ValidationRuleSpec = z
       "regex_capture_groups",
       "ref_member",
       "edge_member",
+      "unique_field",
+      "unique_target",
     ]),
     /** the node field the rule reads */
     field: z.string().min(1).optional(),
-    /** object-list member the rule reads */
+    /** object-list member the rule reads — on an object field, a subkey */
     member: z.string().min(1).optional(),
+    /** field_ref only: admit a ref naming a node of any listed type —
+     *  `type` or `pack:type` entries, checked in order */
+    types: z.array(z.string().min(1)).min(1).optional(),
     /** object list whose member values a scalar field must name */
     list: z.string().min(1).optional(),
     /** member inside that list */

@@ -1552,6 +1552,16 @@ export function validatePack(raw: unknown, path: string): Pack {
           break;
         case "field_ref":
           need("field");
+          // TE-0657: `types` is the multi-type form — a ref may name a
+          // node of any listed type
+          if (rule.type === undefined && rule.types === undefined)
+            fail(path, `type '${ty.id}' validation rule 'field_ref' needs type or types`);
+          break;
+        case "unique_field":
+          need("field");
+          break;
+        case "unique_target":
+          need("field");
           need("type");
           break;
         case "member_ref":
@@ -1849,6 +1859,10 @@ export function validateRegistry(
           p.observed?.[entry] !== undefined ||
           (p.relations ?? []).some((x) => x.id === entry);
         if (local) continue;
+        // TE-0657: a dotted entry walks an object field — `de.unit_id`
+        // resolves when the base field is declared kind: object
+        const dot = entry.indexOf(".");
+        if (dot > 0 && p.fields[entry.slice(0, dot)]?.kind === "object") continue;
         const elsewhere = [...resolving.values()].some(
           (q) => q !== p && (q.relations ?? []).some((x) => x.id === entry),
         );

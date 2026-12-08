@@ -438,14 +438,25 @@ function renderShow(
     );
     return `${name}=${obs ? fmt(obs.value) : "?"} ${fresh}${seriesSuffix(obs)}`;
   }
-  // a pack field — the node's stored value
-  if (pack.fields[name] !== undefined) {
-    const v = t.node ? metaField(t.node.meta, name) : undefined;
+  // a pack field — the node's stored value. TE-0657: a dotted name walks
+  // an object field (`de.unit_id` reads the unit's DroneEngage identity);
+  // the base segment must be a declared pack field, the rest free-form
+  const segs = name.split(".");
+  const head = pack.fields[segs[0]!];
+  if (head !== undefined) {
+    let v: unknown = t.node ? metaField(t.node.meta, segs[0]!) : undefined;
+    for (const s of segs.slice(1)) {
+      if (v === null || typeof v !== "object" || Array.isArray(v)) {
+        v = undefined;
+        break;
+      }
+      v = (v as Record<string, unknown>)[s];
+    }
     if (v === undefined) return undefined;
     // TE-0414: a `repo_dir` field names a workspace repo — append the
     // machine-local checkout dir it resolves to; an unknown name keeps
     // the bare value
-    if (pack.fields[name].repo_dir === true && typeof v === "string") {
+    if (segs.length === 1 && head.repo_dir === true && typeof v === "string") {
       const dir = env.repoDirs?.get(v);
       if (dir !== undefined) return `${name}=${fmt(v)} path=${fmt(dir)}`;
     }

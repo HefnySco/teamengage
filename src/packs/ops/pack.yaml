@@ -49,6 +49,18 @@ statuses:
   # a permanent document node in force — machine docs carry it so the
   # index can stamp a status without faking a lifecycle (machine)
   - { id: active, phase: ready, display: { color: secondary } }
+  # a unit standing states (TE-0657): grounded is the vehicle on the
+  # ground — in service, not flying; repair is in the shop; retired is
+  # the end state. Like `active` they are stamps, never transitions
+  - { id: grounded, phase: ready, display: { color: secondary } } # unit
+  - { id: repair, phase: in_progress, display: { color: warning } } # unit
+  - {
+      id: retired,
+      phase: closed,
+      terminal: true,
+      closed_as: archived,
+      display: { color: dark },
+    } # unit
 
 # Whose move it is. waiting sits with the human only as the common case —
 # at an agent step it is the agent's move (the gate reads the cursor
@@ -56,7 +68,7 @@ statuses:
 # because nothing acts on a finished node.
 turn:
   human: [draft, waiting, failed]
-  agent: [pending, running, passed, succeeded, stopped, skipped, aborted, active]
+  agent: [pending, running, passed, succeeded, stopped, skipped, aborted, active, grounded, repair, retired]
 
 actors: [agent, human, daemon]
 
@@ -373,6 +385,104 @@ types:
           kind: ops_env,
           message: "env {node}: reach via '{value}' is not in {values}",
         }
+  # TE-0657: one drone or rover with DroneEngage on it — a permanent
+  # document like machine/env. The id keeps the item-ref shape
+  # (DRONE-01, ROVER-02) with no kebab fold, so a task can name it in
+  # `uses:`; the DroneEngage identity lives in `de.unit_id`, not the id.
+  - id: unit
+    claimable: false
+    note: "a units/<id>.unit.md document — one vehicle unit with DroneEngage on it"
+    files: "units/*.unit.md"
+    statuses: [active, grounded, repair, retired]
+    initial: active
+    fields:
+      [
+        id,
+        title,
+        status,
+        kind,
+        de,
+        fc,
+        companion,
+        companion_note,
+        modules,
+        peripherals,
+        rules,
+      ]
+    required: [id, kind, de]
+    validate:
+      - {
+          rule: unique_node,
+          kind: ops_unit,
+          message: "unit id '{node}' is also declared in {first}",
+        }
+      - {
+          rule: field_in,
+          field: kind,
+          values: [drone, rover, boat, plane, sitl],
+          kind: ops_unit,
+          message: "unit {node}: kind '{value}' is not in {values}",
+        }
+      - {
+          rule: field_in,
+          field: status,
+          values: [active, grounded, repair, retired],
+          kind: ops_unit,
+          message: "unit {node}: status '{value}' is not in {values}",
+        }
+      - {
+          rule: object_keys,
+          field: de,
+          keys: [unit_id, group_id, server, account],
+          kind: ops_unit,
+          message: "unit {node}: de field '{key}' is not allowed — only unit_id, group_id, server and account",
+        }
+      - {
+          rule: object_keys,
+          field: fc,
+          keys: [board, firmware, version],
+          kind: ops_unit,
+          message: "unit {node}: fc field '{key}' is not allowed — only board, firmware and version",
+        }
+      # de.account is a reference only — the same rule machine ssh follows
+      - {
+          rule: object_value_forbidden_pattern,
+          field: de,
+          member: account,
+          pattern: "PRIVATE KEY|BEGIN [A-Z ]*KEY|password|passwd|secret|api[_-]?key|token",
+          kind: ops_unit,
+          message: "unit {node}: de.account holds secret text — keep an account reference, never the secret itself",
+        }
+      # the companion is a machine node id or an App node id (the
+      # Andruav phone is the andruav_android_app App)
+      - {
+          rule: field_ref,
+          field: companion,
+          types: [machine, apps:app],
+          kind: ops_unit,
+          message: "unit {node}: companion '{value}' is not a machine or App node id",
+        }
+      # two active units may never share one DroneEngage identity —
+      # `default: active` keeps a doc that stores no status in the check
+      # (the type's initial status is active)
+      - {
+          rule: unique_field,
+          field: de,
+          member: unit_id,
+          when: { member: status, in: [active], default: active },
+          kind: ops_unit,
+          message: "unit {node}: de.unit_id '{value}' is also used by {first} — two active units share one DroneEngage identity",
+        }
+      # one machine carries one active unit — a second active unit on
+      # the same companion is the shared-bus-identity collision
+      - {
+          rule: unique_target,
+          field: companion,
+          type: machine,
+          when: { member: status, in: [active], default: active },
+          kind: ops_unit,
+          message: "unit {node}: companion machine '{target}' is already the companion of {first}",
+        }
 
 # Declared edges. The kernel picks relations by property, never by id.
 relations:
@@ -526,6 +636,16 @@ relations:
     to: [apps:app]
     effect: none
     resolve: keys
+  # TE-0657: a unit's companion is the machine or App that carries it —
+  # a Linux board with the DE modules, or the Andruav phone (the
+  # andruav_android_app App). The stored value is the node id; the
+  # human's note sits beside it in companion_note. The relation id is
+  # carried_by, not companion — a show entry named `companion` must read
+  # the unit's stored field, and a relation id wins that precedence
+  - id: carried_by
+    field: companion
+    to: [machine, apps:app]
+    effect: none
   # a playbook hooks a tool App before/after its steps — two ordered,
   # match-discriminated relations over one `hooks` object list of
   # {to, phase} edge objects; the job expands each to a step at start
@@ -714,7 +834,7 @@ transitions:
 # set; the schema's fields map is one global record. Names shared across
 # types are declared once with the shapes they merge:
 #   status — job: running..aborted · step: pending..skipped
-#   kind   — job: run|rollback · step: cmd|check|agent|gate · machine: MACHINE_KINDS
+#   kind   — job: run|rollback · step: cmd|check|agent|gate · machine: MACHINE_KINDS · unit: drone|rover|boat|plane|sitl
 #   params — job: a resolved string map · playbook: a list of param specs
 #   repos  — job: {path, commit, dirty, error} records · playbook: path strings
 #   started — job: {ts, by} object · step: a ts string
@@ -747,6 +867,11 @@ fields:
           usb,
           router,
           generic,
+          drone,
+          rover,
+          boat,
+          plane,
+          sitl,
         ],
     }
   machine: { kind: ref, optional: true }
@@ -837,6 +962,20 @@ fields:
   cwd: { kind: string, optional: true }
   start: { kind: enum, values: [human, agent], optional: true }
   min_tier: { kind: enum, values: [light, standard, heavy], optional: true }
+  # unit node fields (TE-0657) — de is the DroneEngage identity from
+  # de_comm.config.module.json (unitID, groupID, auth_ip, userName);
+  # account is a reference only, never an email or a secret (the
+  # de.account rule enforces it). fc is the flight-controller side.
+  # companion is the machine or App node id that carries the unit;
+  # companion_note is the human's note beside it. modules lists the DE
+  # module Apps and whether each is on; peripherals the cameras, SDR
+  # and other kit; rules the lines agents read before touching it.
+  de: { kind: object, optional: true }
+  fc: { kind: object, optional: true }
+  companion: { kind: ref, optional: true }
+  companion_note: { kind: string, optional: true }
+  modules: { kind: array, items: object, optional: true }
+  peripherals: { kind: array, items: object, optional: true }
   # the playbook document's content hash — the instance_of pin copies it
   # onto the job's playbook edge at write time (the job-side copy the
   # runtime stores today is playbook_sha256)

@@ -418,6 +418,20 @@ const ITEM_META_OBJECT = z
      */
     repo: z.string().optional(),
     build: z.string().optional(),
+    /**
+     * TE-0657 unit-context vocabulary: the teamengage `uses` relation's
+     * context `show` names `kind`, `de.unit_id`, `fc.firmware`,
+     * `companion` and `modules` — pack-field entries read off the
+     * resolved ops unit node. Declared here so the names sit in the
+     * pack's field map; items never store them (`de` is the unit's
+     * DroneEngage identity object, `fc` its flight-controller facts,
+     * `modules` its DE module list).
+     */
+    kind: z.string().optional(),
+    de: z.record(z.string(), z.unknown()).optional(),
+    fc: z.record(z.string(), z.unknown()).optional(),
+    companion: z.string().optional(),
+    modules: z.array(z.record(z.string(), z.unknown())).optional(),
     /** TE-0646: a reminder the human pins on any node — a core field
      *  (was the Forge pack's `node_fields` entry); the date drives the
      *  remind_due attention flag */

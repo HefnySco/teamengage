@@ -565,6 +565,75 @@ Env selection order: the manual choice wins; else the env whose
 needs a runner machine — a `.machine.local` with `runner: true`.
 
 
+## Units
+
+A unit is one drone, rover, boat, plane or sitl vehicle that carries
+DroneEngage — a permanent document like a machine or an env: no claim,
+no lifecycle transitions, only a standing `status`. One file per unit,
+`units/<id>.unit.md`, frontmatter plus free markdown notes:
+
+```markdown
+---
+id: DRONE-01                  # item-ref shape — a task names it in uses:; NOT kebab-folded
+title: drone_cairo
+kind: drone                   # drone|rover|boat|plane|sitl
+status: active                # active|grounded|repair|retired — absent reads as active
+de:                           # the DroneEngage identity (de_comm.config.module.json)
+  unit_id: drone_cairo
+  group_id: andruav
+  server: cloud.ardupilot.org
+  account: ops-drone-cairo    # a reference only — never an email or a secret
+fc: { board: cubeorange, firmware: "4.5.0", version: "2026.1" }
+companion: droneengage-local  # a machine node id, or an App node id (the Andruav phone is andruav_android_app)
+companion_note: carries de_comm + de_mavlink on the Pi image
+modules:
+  - { name: de_comm, on: true }
+  - { name: de_tracker, on: false }
+peripherals:
+  - { name: "IMX500 camera", detail: "CSI port — check live before use" }
+rules:
+  - "stop rpi5's de_* services before powering this board on (shared bus identity)"
+---
+
+Free notes for the human — wiring, battery care, flying rules.
+```
+
+The id keeps the item-ref shape (`DRONE-01`, `ROVER-02`) on purpose:
+a task's `uses:` field stores item refs, so the unit id must match
+`X-N`. The DroneEngage identity is `de.unit_id`, not the id — two
+units may share a title but never an active `de.unit_id`.
+
+`companion` names the machine or App that carries the unit — a Linux
+board with the DE modules, or the Andruav phone (the
+`andruav_android_app` App document). `companion_note` is the human's
+note beside the reference. `modules` lists the DE module Apps on the
+unit and whether each runs; `peripherals` the cameras, SDR and other
+kit; `rules` the lines agents read before touching the unit.
+
+`te validate` reports: an unknown companion (not a machine or App node
+id), two active units sharing one `de.unit_id`, one machine companioned
+by two active units, a `de` or `fc` member outside the declared keys,
+and secret-looking text in `de.account` — the same references-only rule
+machine `ssh` fields follow. Retired, grounded and repair units sit
+outside the two active-only checks.
+
+A task uses a unit by naming its id in `uses:`:
+
+```markdown
+uses: [DRONE-01, RES-3]
+```
+
+On `brief` and `claim` the `uses` context prints the unit's standing —
+`uses DRONE-01 title=… status=active kind=drone de.unit_id=drone_cairo
+companion=droneengage-local` — the same mechanism the App matrix uses
+for `touches`.
+
+The ops screen shows the units under `#/ops/units` — one card per unit
+with its status, DroneEngage id, companion, modules and peripherals —
+and `#/ops/units/<id>` for the full record. The daemon answers
+`GET /api/ops/units` and `GET /api/ops/units/<id>`.
+
+
 ## K9 migration design — ops on the kernel
 
 This section is the TE-0402 spike design. TE-0474 landed its first

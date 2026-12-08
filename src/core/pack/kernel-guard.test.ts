@@ -57,7 +57,7 @@ const ALLOW: Record<string, Set<string>> = {
   "src/core/model/workspace.ts": new Set(["hold"]), // touch-overlap mode declared by the kernel schema
   "src/core/pack/load.ts": new Set(["machine", "resource"]), // writer-machine field in the kernel record schema; the resource query key names kernel query vocabulary, not a pack ref
   "src/core/pack/view.ts": new Set(["resource"]), // the resource query key — kernel query vocabulary, not a pack ref
-  "src/core/state/machine.ts": new Set(["review", "hold"]), // compile-time action ids; runtime ids derive from pack transitions
+  "src/core/state/machine.ts": new Set(["review", "hold", "unit"]), // compile-time action ids; runtime ids derive from pack transitions — "unit" is the Cadence["unit"] time-unit key (s/m/h/d), not the ops unit type
   "src/core/verify/results.ts": new Set(["machine"]), // machine field in the verify record schema
   "src/daemon/pack.ts": new Set(["machine", "draft", "pending", "passed", "stopped", "review", "idea"]), // centralized wire collisions — promo, inbox and record-field spellings
   "src/daemon/sync/sync.ts": new Set(["machine"]), // machine field in the claim wire record
@@ -92,7 +92,7 @@ const ALLOW: Record<string, Set<string>> = {
   "src/core/ops/probe.ts": new Set(["machine", "env"]),
   "src/core/ops/runner.ts": new Set(["waiting", "failed", "succeeded", "stopped", "aborted"]),
   "src/core/ops/trans.ts": new Set(["job", "machine"]),
-  "src/daemon/api/opsapi.ts": new Set(["playbook", "machine", "waiting", "failed", "passed", "installed_on"]),
+  "src/daemon/api/opsapi.ts": new Set(["playbook", "machine", "waiting", "failed", "passed", "installed_on", "app"]),
   "web/ops-floor.js": new Set(["review"]),
   // metrics panel column keys — wire labels on the counts view, not stored statuses
   "web/kit/counts.js": new Set(["done", "in_review"]),

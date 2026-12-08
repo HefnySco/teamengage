@@ -207,10 +207,19 @@ relations:
     to: [feature]
     effect: none
     derives: feature_plans
+  # TE-0657: a `uses:` entry may name an ops unit (DRONE-01) beside a
+  # resource — the edge resolves by id either way (`to` stays
+  # [resource]: `allocates` refuses a non-reusable target type, and a
+  # unit is capacity, never work). The context prints the target's
+  # standing on brief and claim: a unit shows its DroneEngage identity
+  # (de.unit_id), firmware, kind, modules and companion; a resource
+  # shows its title and status. The unit-side names are vocabulary
+  # below — items never store them
   - id: uses
     field: uses
     to: [resource]
     allocates: {capacity: capacity}
+    context: {show: [title, status, kind, de.unit_id, fc.firmware, companion, modules], on: [brief, claim]}
   # TE-0329 (App layer): the task-to-App resolution — a `**Touches:**`
   # prefix names the App the work lands in; 'droneengage_mavlink: src/**'
   # resolves on the part before ':' against the App's keys (K-b). The
@@ -457,6 +466,15 @@ fields:
   # never store them
   repo:             {kind: string, optional: true, repo_dir: true}
   build:            {kind: string, optional: true}
+  # TE-0657 unit-context vocabulary: `show` entries on the uses relation
+  # name these — each renders the resolved node's stored value (an ops
+  # unit's kind, its de.unit_id DroneEngage identity, fc.firmware, its
+  # companion and its modules list); items never store them
+  kind:             {kind: string, optional: true}
+  de:               {kind: object, optional: true}
+  fc:               {kind: object, optional: true}
+  companion:        {kind: ref, optional: true}
+  modules:          {kind: array, items: object, optional: true}
 fields_passthrough: true
 
 # TE-0419 pack-owned node fields — TE-0431: the general rule's own words.

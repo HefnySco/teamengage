@@ -32,6 +32,7 @@ import {
   type ReachProbeResult,
 } from "../../core/ops/probe.js";
 import { edgeTarget, kebab, loadMachines, sameApp, type Machine } from "../../core/ops/machine.js";
+import { loadUnits } from "../../core/ops/unit.js";
 import { observeProbeResult } from "../../core/ops/version.js";
 import { deployedForMachine, type DeployedApp, type DeployedState, type DeployedTarget } from "../../core/ops/deployed.js";
 import { loadApps } from "../../core/ops/apps.js";
@@ -854,6 +855,56 @@ function reachProbesForEnv(wsr: WorkspaceRuntime, ctx: DaemonCtx, envId: string)
   return [...byEdge.values()];
 }
 
+/** Companion id → display name/kind, resolved against the machine and App documents. */
+function unitCompanionNames(wsr: WorkspaceRuntime): Map<string, { name?: string; kind?: string }> {
+  const names = new Map<string, { name?: string; kind?: string }>();
+  for (const l of loadMachines(wsr.ws.root))
+    if (l.machine) names.set(l.machine.id, { name: l.machine.title ?? l.machine.id, kind: "machine" });
+  for (const a of loadApps(wsr.ws.root))
+    if (!a.error && !names.has(a.id)) names.set(a.id, { name: a.title ?? a.id, kind: "app" });
+  return names;
+}
+
+/**
+ * Units over the TE-0657 `units/*.unit.md` files: the UI's Units view
+ * reads these. `companion_name`/`companion_kind` resolve the stored
+ * companion id against the machine and App documents so the card can
+ * label it without a second fetch.
+ */
+export function opsUnits(wsr: WorkspaceRuntime) {
+  const loaded = loadUnits(wsr.ws.root);
+  const names = unitCompanionNames(wsr);
+  return {
+    units: loaded.flatMap((l) =>
+      l.unit
+        ? [
+            {
+              ...l.unit,
+              file: l.file,
+              companion_name: l.unit.companion ? names.get(l.unit.companion)?.name : undefined,
+              companion_kind: l.unit.companion ? names.get(l.unit.companion)?.kind : undefined,
+            },
+          ]
+        : [],
+    ),
+    errors: loaded.flatMap((l) => (l.error ? [{ file: l.file, error: l.error }] : [])),
+  };
+}
+
+export function opsUnit(wsr: WorkspaceRuntime, id: string) {
+  const l = loadUnits(wsr.ws.root).find((x) => x.unit?.id === id);
+  if (!l?.unit) throw new NotFoundError(`unit '${id}' not under units/`);
+  const companion = l.unit.companion ? unitCompanionNames(wsr).get(l.unit.companion) : undefined;
+  return {
+    ...l.unit,
+    file: l.file,
+    companion_name: companion?.name,
+    companion_kind: companion?.kind,
+    notes: bodyWithoutNotes(l.body ?? ""),
+    human_notes: parseNotes(l.body ?? ""),
+  };
+}
+
 export function opsEnvs(wsr: WorkspaceRuntime) {
   const loaded = loadEnvs(wsr.ws.root);
   const active = currentEnv(wsr.ws.root, loaded, wifiName() || undefined).env?.id;
@@ -1378,6 +1429,20 @@ export function registerOpsApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void
       // workspace.yaml just changed — reload so cached targets resolve under the new id
       wsr.ws = resolveWorkspace(wsr.ws.root, { home: ctx.home });
       return rep;
+    } catch (e) {
+      return sendOpsErr(reply, e);
+    }
+  });
+  app.get("/api/ops/units", async (req, reply) => {
+    try {
+      return opsUnits(opsWsr(ctx, wsOf(req.query)));
+    } catch (e) {
+      return sendOpsErr(reply, e);
+    }
+  });
+  app.get("/api/ops/units/:id", async (req, reply) => {
+    try {
+      return opsUnit(opsWsr(ctx, wsOf(req.query)), (req.params as { id: string }).id);
     } catch (e) {
       return sendOpsErr(reply, e);
     }

@@ -294,7 +294,7 @@ import {
 } from "../../core/validate/validate.js";
 import { validationRuleFindings } from "../../core/validate/rules.js";
 import { directorySignature } from "../../core/ops/doccache.js";
-import { knownAppNames, scopeAppNames } from "../../core/ops/apps.js";
+import { knownAppNames, loadApps, scopeAppNames } from "../../core/ops/apps.js";
 import { loadPlaybooks, playbookFindings } from "../../core/ops/playbook.js";
 import {
   loadMachines,
@@ -303,6 +303,7 @@ import {
   kebab,
 } from "../../core/ops/machine.js";
 import { envFindings, loadEnvs } from "../../core/ops/env.js";
+import { loadUnits, unitFindings } from "../../core/ops/unit.js";
 import { transFindings } from "../../core/ops/trans.js";
 import { probeHistory, probeStats } from "../../core/ops/probe.js";
 import type { AskHuman, Question } from "../../core/model/item.js";
@@ -4874,6 +4875,12 @@ export class WorkspaceOps {
       ...playbookFindings(loadPlaybooks(this.wsr.ws.root), this.wsr.ws.config.targets),
       ...machineFindings(machines),
       ...envFindings(loadEnvs(this.wsr.ws.root), machineIds),
+      ...unitFindings(
+        this.wsr.ws.root,
+        loadUnits(this.wsr.ws.root),
+        machines,
+        loadApps(this.wsr.ws.root),
+      ),
       ...targetMachineFindings(this.wsr.ws.config.targets, machines),
       ...transFindings(this.wsr.ws.root, machineIds),
     ];

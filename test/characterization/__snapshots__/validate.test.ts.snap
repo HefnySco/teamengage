@@ -6,6 +6,7 @@ exports[`FindingKind members validate() never emits > records the gap — those 
   "ops_playbook",
   "ops_machine",
   "ops_env",
+  "ops_unit",
   "check",
   "ops_probe",
   "untracked_task_file",

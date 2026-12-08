@@ -166,6 +166,7 @@ describe("derived classes match the old flags (TE-0537 / SV1)", () => {
       machine: "entity",
       target: "entity",
       env: "entity",
+      unit: "entity",
     },
     apps: { app: "entity", guideline: "entity" },
     pmo: {
