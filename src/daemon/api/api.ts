@@ -1070,9 +1070,10 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         // TE-0658: the pack-declared editable fields — the Fields panel
         // draws one input per entry; a type with no `editable:` gets []
         editable_fields: ops.editableFieldsOf(item),
-        // TE-0662: the pack-declared layout resolved for this item —
-        // header chips, strip and sections; a type with no `layout:`
-        // gets null and editable_fields keeps serving older clients
+        // TE-0662/TE-0665: the pack-declared layout resolved for this
+        // item — header, strip, ordered blocks, body/deps options,
+        // sections and agent_fold; a type with no `layout:` gets the
+        // default item-page layout, never null
         layout: ops.layoutOf(item),
         relation_context: relationContextLines(
           contextEnvFor(ops.wsr, ctx.home),

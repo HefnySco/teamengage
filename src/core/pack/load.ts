@@ -9,8 +9,11 @@ import {
   KERNEL_NODE_SECTIONS,
   KERNEL_PHASES,
   KERNEL_SYNCED_RECORDS,
+  LAYOUT_BLOCKS,
   LAYOUT_DATE_KEYS,
   LAYOUT_KERNEL_SECTIONS,
+  LAYOUT_SECTION_BLOCKS,
+  LAYOUT_TABS,
   PackSpec,
   VIEW_CELL_TYPES,
   type FieldConditionSpec,
@@ -1540,17 +1543,36 @@ export function validatePack(raw: unknown, path: string): Pack {
         fail(path, `type '${ty.id}' editable field '${en}' is outside its declared field set`);
       }
     }
-    // TE-0662: `layout` places the type's fields on the item page —
-    // header chips, a strip band and foldable sections. Every placed
-    // name must be a declared field the type admits; the widget must
-    // fit the field kind; a tone key must be a value the field can
-    // produce; a field sits in one place only; section ids are unique,
-    // never kernel-owned, and their show_when names declared statuses.
+    // TE-0662/TE-0665: `layout` places the type's fields and kernel
+    // blocks on the item page — header chips, a strip band, foldable
+    // sections and the ordered page blocks. Every placed field name must
+    // be a declared field the type admits; the widget must fit the field
+    // kind; a tone key must be a value the field can produce; a field or
+    // block sits in one place only; section ids are unique, never
+    // kernel-owned, and their show_when names declared statuses; body
+    // tabs and agent_fold names must be known and placed.
     if (ty.layout !== undefined) {
       const typeStatuses = new Set(ty.statuses ?? statusIds);
       const placed = new Set<string>();
+      const placedBlocks = new Set<string>();
+      const checkLayoutBlock = (name: string, where: string) => {
+        if (!(LAYOUT_BLOCKS as readonly string[]).includes(name)) {
+          fail(
+            path,
+            `type '${ty.id}' layout ${where} block '${name}' is not a known block (${LAYOUT_BLOCKS.join(", ")})`,
+          );
+        }
+        if (placedBlocks.has(name)) {
+          fail(path, `type '${ty.id}' layout places block '${name}' twice`);
+        }
+        placedBlocks.add(name);
+      };
       const checkLayoutEntry = (en: LayoutEntrySpec, where: string) => {
         const obj = typeof en === "string" ? undefined : en;
+        if (obj?.block !== undefined) {
+          checkLayoutBlock(obj.block, where);
+          return;
+        }
         const names = typeof en === "string" ? [en] : obj!.fields ?? [obj!.field!];
         const shown = typeof en === "string" ? en : (obj!.field ?? obj!.fields!.join(" + "));
         const specs = names.map((fn) => {
@@ -1660,6 +1682,22 @@ export function validatePack(raw: unknown, path: string): Pack {
       for (const en of ty.layout.strip ?? []) checkLayoutEntry(en, "strip");
       const seenSections = new Set<string>();
       for (const sec of ty.layout.sections ?? []) {
+        if (typeof sec === "string") {
+          if (!(LAYOUT_BLOCKS as readonly string[]).includes(sec)) {
+            fail(
+              path,
+              `type '${ty.id}' layout section '${sec}' is not a known block (${LAYOUT_BLOCKS.join(", ")})`,
+            );
+          }
+          if (!(LAYOUT_SECTION_BLOCKS as readonly string[]).includes(sec)) {
+            fail(
+              path,
+              `type '${ty.id}' layout section '${sec}' is not a kernel section block (${LAYOUT_SECTION_BLOCKS.join(", ")})`,
+            );
+          }
+          checkLayoutBlock(sec, `section '${sec}'`);
+          continue;
+        }
         const key = sec.id.toLowerCase();
         if (seenSections.has(key)) {
           fail(path, `type '${ty.id}' layout declares section '${sec.id}' twice`);
@@ -1680,6 +1718,36 @@ export function validatePack(raw: unknown, path: string): Pack {
           }
         }
         for (const en of sec.fields) checkLayoutEntry(en, `section '${sec.id}'`);
+      }
+      for (const block of ty.layout.blocks ?? []) {
+        checkLayoutBlock(block, "blocks");
+      }
+      if (ty.layout.body?.tabs !== undefined) {
+        const tabs = ty.layout.body.tabs;
+        if (tabs.length === 0) {
+          fail(path, `type '${ty.id}' layout body.tabs must name at least one tab`);
+        }
+        for (const tab of tabs) {
+          if (!(LAYOUT_TABS as readonly string[]).includes(tab)) {
+            fail(
+              path,
+              `type '${ty.id}' layout body tab '${tab}' is not a known tab (${LAYOUT_TABS.join(", ")})`,
+            );
+          }
+        }
+      }
+      for (const block of ty.layout.agent_fold ?? []) {
+        if (!(LAYOUT_BLOCKS as readonly string[]).includes(block)) {
+          fail(
+            path,
+            `type '${ty.id}' layout agent_fold block '${block}' is not a known block (${LAYOUT_BLOCKS.join(", ")})`,
+          );
+        }
+      }
+      for (const block of ty.layout.agent_fold ?? []) {
+        if (!placedBlocks.has(block)) {
+          fail(path, `type '${ty.id}' layout agent_fold block '${block}' is not placed`);
+        }
       }
     }
     // TE-0325 / K-e: the document glob resolves inside the task folder —

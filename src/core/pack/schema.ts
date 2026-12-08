@@ -571,6 +571,40 @@ export type LayoutTone = (typeof LAYOUT_TONES)[number];
 /** the date-position keys a date or range entry's `tone` may declare */
 export const LAYOUT_DATE_KEYS = ["overdue", "today", "soon", "future"] as const;
 
+/**
+ * TE-0665 / TE-0661: the kernel blocks a layout may place — the fixed
+ * parts of the item page. `layout.blocks` orders the blocks drawn above
+ * the sections, `layout.sections` may name the section blocks directly,
+ * and a `{block}` entry places one anywhere a layout entry is allowed.
+ */
+export const LAYOUT_BLOCKS = [
+  "review",
+  "dispatch_badge",
+  "claim",
+  "deps",
+  "body",
+  "notes",
+  "thoughts",
+  "history",
+  "dependencies",
+  "lessons",
+] as const;
+export type LayoutBlock = (typeof LAYOUT_BLOCKS)[number];
+
+/** the kernel blocks `layout.sections` may name as a bare section id */
+export const LAYOUT_SECTION_BLOCKS = [
+  "notes",
+  "thoughts",
+  "history",
+  "dependencies",
+  "lessons",
+] as const;
+export type LayoutSectionBlock = (typeof LAYOUT_SECTION_BLOCKS)[number];
+
+/** the body block's task-text tabs */
+export const LAYOUT_TABS = ["simple", "technical", "walkthrough", "evidence"] as const;
+export type LayoutTab = (typeof LAYOUT_TABS)[number];
+
 /** the section ids the kernel's own item page already owns — a pack
  *  layout section may never take one */
 export const LAYOUT_KERNEL_SECTIONS = [
@@ -583,13 +617,14 @@ export const LAYOUT_KERNEL_SECTIONS = [
 ] as const;
 
 /**
- * One placed field: a bare field name (the widget is inferred from the
- * field kind) or an object. `field` names one pack field; `fields` names
- * the two date fields a `range` widget reads — one or the other, never
- * both. `widget` picks the renderer; absent, the kind's canonical
- * widget applies. `relative` renders a date as a distance from today
- * (date fields only). `tone` maps a value — an enum/boolean value, or a
- * date position (overdue/today/soon/future) — to a theme tone.
+ * One placed field or kernel block: a bare field name (the widget is
+ * inferred from the field kind) or an object. `field` names one pack
+ * field; `fields` names the two date fields a `range` widget reads;
+ * `block` names one kernel block — one of the three, never two. `widget`
+ * picks the renderer; absent, the kind's canonical widget applies.
+ * `relative` renders a date as a distance from today (date fields only).
+ * `tone` maps a value — an enum/boolean value, or a date position
+ * (overdue/today/soon/future) — to a theme tone.
  */
 const LayoutEntrySpec = z.union([
   z.string().min(1),
@@ -597,6 +632,7 @@ const LayoutEntrySpec = z.union([
     .object({
       field: z.string().min(1).optional(),
       fields: z.array(z.string().min(1)).min(2).max(2).optional(),
+      block: z.string().min(1).optional(),
       widget: z.enum(LAYOUT_WIDGETS).optional(),
       label: LocalizedText.optional(),
       icon: z.string().min(1).optional(),
@@ -606,8 +642,8 @@ const LayoutEntrySpec = z.union([
       tone: z.record(z.string().min(1), z.enum(LAYOUT_TONES)).optional(),
     })
     .strict()
-    .refine((e) => (e.field !== undefined) !== (e.fields !== undefined), {
-      message: "a layout entry names field or fields — one, never both, never neither",
+    .refine((e) => [e.field, e.fields, e.block].filter((v) => v !== undefined).length === 1, {
+      message: "a layout entry names field, fields or block — one, never two, never none",
     }),
 ]);
 export type LayoutEntrySpec = z.infer<typeof LayoutEntrySpec>;
@@ -638,10 +674,46 @@ const LayoutSpec = z
   .object({
     header: z.array(LayoutEntrySpec).optional(),
     strip: z.array(LayoutEntrySpec).optional(),
-    sections: z.array(LayoutSectionSpec).optional(),
+    /** TE-0665: the kernel blocks drawn above the sections, in order */
+    blocks: z.array(z.string().min(1)).optional(),
+    /** body block options — `tabs` limits the task-text tabs (at least one) */
+    body: z
+      .object({
+        tabs: z.array(z.string().min(1)).optional(),
+      })
+      .strict()
+      .optional(),
+    /** deps block options — `gate: false` hides the unblocks_on choice */
+    deps: z
+      .object({
+        gate: z.boolean().optional(),
+      })
+      .strict()
+      .optional(),
+    /** the blocks simple mode folds behind agent detail — [] hides the fold */
+    agent_fold: z.array(z.string().min(1)).optional(),
+    /** pack sections and kernel section blocks, in page order */
+    sections: z.array(z.union([z.string().min(1), LayoutSectionSpec])).optional(),
   })
   .strict();
 export type LayoutSpec = z.infer<typeof LayoutSpec>;
+
+/**
+ * TE-0665: the item-page layout a type gets when its pack declares none —
+ * the page as it stood before pack layouts: the dispatch badge in the
+ * header, review/deps/body/claim above the sections, every body tab, the
+ * deps gate on, the kernel sections and the agent-detail fold. A declared
+ * layout takes each key's default only where it leaves that key out, and
+ * never on top of a block the layout places explicitly.
+ */
+export const DEFAULT_ITEM_LAYOUT = {
+  header: [{ block: "dispatch_badge" }],
+  blocks: ["review", "deps", "body", "claim"],
+  body: { tabs: ["simple", "technical", "walkthrough", "evidence"] },
+  deps: { gate: true },
+  sections: ["dependencies", "notes", "thoughts", "history"],
+  agent_fold: ["deps", "body", "thoughts", "history"],
+};
 
 const TypeSpec = z.object({
   id: z.string().min(1),

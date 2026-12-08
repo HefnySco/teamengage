@@ -90,10 +90,12 @@ import {
 } from "../../core/pack/index.js";
 import { edgeRef, metaRefs, shapeAllowed } from "../../core/model/refs.js";
 import {
+  DEFAULT_ITEM_LAYOUT,
   KERNEL_PHASES,
   DISCUSSION_SECTIONS,
   KERNEL_NODE_SECTIONS,
   type LayoutEntrySpec,
+  type LayoutSectionSpec,
 } from "../../core/pack/schema.js";
 import { kindOf } from "../../core/files/template.js";
 import {
@@ -10408,41 +10410,79 @@ export class WorkspaceOps {
   }
 
   /**
-   * TE-0662: the pack-declared item layout resolved for this node —
-   * `header` chips, the `strip` band and the foldable `sections`, each
-   * entry carrying the field spec (name, kind, label, enum values),
-   * the stored value, the widget and the tone the value maps to now —
-   * `tone` is the theme tone name, `tone_key` the map key the value
-   * matched (an enum/boolean value, or a date position computed against
-   * the Clock; a range reads its end date). `editable` marks entries
-   * whose field sits on the type's `editable:` list, and `rest` lists
-   * the editable fields no layout entry places, in the editable_fields
-   * shape, for the Fields panel. Sections whose `show_when` does not
-   * match the item's status, and entries with `hide_empty` and no
-   * value, are left out. A type with no `layout:` answers null.
+   * TE-0662/TE-0665: the pack-declared item layout resolved for this
+   * node — `header` chips and block entries, the `strip` band, the
+   * ordered page `blocks`, the `body`/`deps` options, the foldable
+   * `sections` and the `agent_fold` list. Field entries carry the field
+   * spec (name, kind, label, enum values), the stored value, the widget
+   * and the tone the value maps to now — `tone` is the theme tone name,
+   * `tone_key` the map key the value matched (an enum/boolean value, or
+   * a date position computed against the Clock; a range reads its end
+   * date). `editable` marks entries whose field sits on the type's
+   * `editable:` list, and `rest` lists the editable fields no layout
+   * entry places, in the editable_fields shape, for the Fields panel.
+   * Sections whose `show_when` does not match the item's status, and
+   * entries with `hide_empty` and no value, are left out. A type with
+   * no `layout:` — or a layout that leaves a block control undeclared —
+   * resolves to the default item-page layout, never null.
    */
   layoutOf(it: IndexedItem) {
     const pack = this.index.packOf(it);
     const type = pack?.types.find((t) => t.id === it.meta.type);
-    if (pack === undefined || type?.layout === undefined) return null;
+    const layout = type?.layout;
     const meta = it.meta as Record<string, unknown>;
-    const editable = new Set(type.editable ?? []);
-    const fieldSpec = (name: string) => (pack.node_fields ?? {})[name] ?? pack.fields[name];
-    const namesOf = (en: LayoutEntrySpec): string[] =>
-      typeof en === "string" ? [en] : (en.fields ?? [en.field as string]);
-    // every name the layout places — shown or filtered out — so `rest`
-    // holds only the editable fields no entry claims
+    const editable = new Set(type?.editable ?? []);
+    const fieldSpec = (name: string) => (pack?.node_fields ?? {})[name] ?? pack?.fields[name];
+    const namesOf = (en: LayoutEntrySpec): string[] => {
+      if (typeof en === "string") return [en];
+      if (en.block !== undefined) return [];
+      return en.fields ?? [en.field as string];
+    };
+    // kernel blocks the declared layout places explicitly — an
+    // undeclared key's default fills around them, never on top of them
+    const explicitBlocks = new Set<string>();
+    const noteDeclaredBlock = (en: LayoutEntrySpec) => {
+      if (typeof en !== "string" && en.block !== undefined) explicitBlocks.add(en.block);
+    };
+    for (const en of [...(layout?.header ?? []), ...(layout?.strip ?? [])]) noteDeclaredBlock(en);
+    for (const block of layout?.blocks ?? []) explicitBlocks.add(block);
+    for (const sec of layout?.sections ?? []) {
+      if (typeof sec === "string") explicitBlocks.add(sec);
+      else for (const en of sec.fields) noteDeclaredBlock(en);
+    }
+    const headerEntries =
+      layout?.header ?? (explicitBlocks.has("dispatch_badge") ? [] : DEFAULT_ITEM_LAYOUT.header);
+    const stripEntries = layout?.strip ?? [];
+    const blocksList = layout?.blocks ?? DEFAULT_ITEM_LAYOUT.blocks.filter((b) => !explicitBlocks.has(b));
+    const sectionSpecs: (string | LayoutSectionSpec)[] =
+      layout?.sections ?? DEFAULT_ITEM_LAYOUT.sections.filter((s) => !explicitBlocks.has(s));
+    // every field name the layout places — shown or filtered out — so
+    // `rest` holds only the editable fields no entry claims
     const placed = new Set<string>();
     for (const en of [
-      ...(type.layout.header ?? []),
-      ...(type.layout.strip ?? []),
-      ...(type.layout.sections ?? []).flatMap((s) => s.fields),
+      ...headerEntries,
+      ...stripEntries,
+      ...sectionSpecs.flatMap((sec) => (typeof sec === "string" ? [] : sec.fields)),
     ]) {
       for (const name of namesOf(en)) placed.add(name);
+    }
+    // the kernel blocks this layout actually places — an inherited
+    // agent_fold names only these, so the fold never points at a block
+    // the page does not draw
+    const placedBlocks = new Set<string>();
+    const noteBlock = (en: LayoutEntrySpec) => {
+      if (typeof en !== "string" && en.block !== undefined) placedBlocks.add(en.block);
+    };
+    for (const en of [...headerEntries, ...stripEntries]) noteBlock(en);
+    for (const block of blocksList) placedBlocks.add(block);
+    for (const sec of sectionSpecs) {
+      if (typeof sec === "string") placedBlocks.add(sec);
+      else for (const en of sec.fields) noteBlock(en);
     }
     const hasValue = (v: unknown) =>
       v !== undefined && v !== null && v !== "" && !(Array.isArray(v) && v.length === 0);
     const resolveEntry = (en: LayoutEntrySpec) => {
+      if (typeof en !== "string" && en.block !== undefined) return { block: en.block };
       const obj = typeof en === "string" ? undefined : en;
       const names = namesOf(en);
       const specs = names.map(fieldSpec);
@@ -10471,7 +10511,7 @@ export class WorkspaceOps {
         fields: names,
         kind: fspec?.kind ?? "string",
         label: obj?.label ?? fspec?.label,
-        values: editableEnumValues(pack, fspec),
+        values: pack === undefined ? [] : editableEnumValues(pack, fspec),
         value: pair ? values : values[0],
         widget,
         ...(toneKey !== undefined ? { tone_key: toneKey } : {}),
@@ -10488,30 +10528,39 @@ export class WorkspaceOps {
         return entry === null ? [] : [entry];
       });
     const status = it.meta.status;
-    const sections = (type.layout.sections ?? []).flatMap((sec) => {
-      if (sec.show_when !== undefined && !sec.show_when.status.includes(status)) return [];
+    const sections: (string | Record<string, unknown>)[] = [];
+    for (const sec of sectionSpecs) {
+      if (typeof sec === "string") {
+        sections.push(sec);
+        continue;
+      }
+      if (sec.show_when !== undefined && !sec.show_when.status.includes(status)) continue;
       if (
         sec.hide_empty === true &&
         !sec.fields.some((en) => namesOf(en).some((n) => hasValue(meta[n])))
       ) {
-        return [];
+        continue;
       }
-      return [
-        {
-          id: sec.id,
-          ...(sec.label !== undefined ? { label: sec.label } : {}),
-          ...(sec.hint !== undefined ? { hint: sec.hint } : {}),
-          ...(sec.open !== undefined ? { open: sec.open } : {}),
-          ...(sec.columns !== undefined ? { columns: sec.columns } : {}),
-          ...(sec.hide_empty !== undefined ? { hide_empty: sec.hide_empty } : {}),
-          fields: resolveAll(sec.fields),
-        },
-      ];
-    });
+      sections.push({
+        id: sec.id,
+        ...(sec.label !== undefined ? { label: sec.label } : {}),
+        ...(sec.hint !== undefined ? { hint: sec.hint } : {}),
+        ...(sec.open !== undefined ? { open: sec.open } : {}),
+        ...(sec.columns !== undefined ? { columns: sec.columns } : {}),
+        ...(sec.hide_empty !== undefined ? { hide_empty: sec.hide_empty } : {}),
+        fields: resolveAll(sec.fields),
+      });
+    }
     return {
-      header: resolveAll(type.layout.header),
-      strip: resolveAll(type.layout.strip),
+      header: resolveAll(headerEntries),
+      strip: resolveAll(stripEntries),
+      blocks: [...blocksList],
+      body: { tabs: [...(layout?.body?.tabs ?? DEFAULT_ITEM_LAYOUT.body.tabs)] },
+      deps: { gate: layout?.deps?.gate ?? DEFAULT_ITEM_LAYOUT.deps.gate },
       sections,
+      agent_fold: (layout?.agent_fold ?? DEFAULT_ITEM_LAYOUT.agent_fold).filter((b) =>
+        placedBlocks.has(b),
+      ),
       rest: this.editableFieldsOf(it).filter((f) => !placed.has(f.name)),
     };
   }

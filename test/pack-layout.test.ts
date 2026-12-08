@@ -51,6 +51,7 @@ let daemon: { close: () => Promise<void> };
 interface FixtureEntry {
   field?: string;
   fields?: string[];
+  block?: string;
   widget?: string;
   label?: unknown;
   icon?: string;
@@ -77,7 +78,15 @@ interface FixturePack {
     id: string;
     fields?: string[];
     editable?: string[];
-    layout?: { header?: (string | FixtureEntry)[]; strip?: (string | FixtureEntry)[]; sections?: FixtureSection[] };
+    layout?: {
+      header?: (string | FixtureEntry)[];
+      strip?: (string | FixtureEntry)[];
+      blocks?: string[];
+      body?: { tabs?: string[] };
+      deps?: { gate?: boolean };
+      agent_fold?: string[];
+      sections?: (string | FixtureSection)[];
+    };
   }[];
   [key: string]: unknown;
 }
@@ -159,6 +168,16 @@ beforeAll(async () => {
       t.editable = ["start_on", "due", "priority", "repeat", "context", "estimate"];
       t.layout = sampleLayout();
     }
+    // TE-0665: a kernel-block layout — the acceptance sample, on `bug`
+    if (t.id === "bug") {
+      t.layout = {
+        blocks: ["deps", "body"],
+        body: { tabs: ["simple"] },
+        deps: { gate: false },
+        sections: ["notes", "history"],
+        agent_fold: [],
+      };
+    }
   }
   packPath = join(root, "packs", "fixture", "pack.yaml");
   writeFileSync(packPath, YAML.stringify(packRaw));
@@ -186,6 +205,7 @@ beforeAll(async () => {
   item(plansDir, "WS-0002", "epic", "no layout");
   item(plansDir, "WS-0003", "task", "draft sparse");
   item(plansDir, "WS-0004", "task", "due today", { due: "2026-12-08" });
+  item(plansDir, "WS-0005", "bug", "block layout");
 
   // WS-0003 sits on draft — write it after the helper's ready default
   const sparse = join(plansDir, "items", "WS", "WS-0003.md");
@@ -306,6 +326,62 @@ describe("pack loader layout: validation (TE-0662)", () => {
       validatePack(mutate((t) => (t.layout = { sections: [{ id: "notes", fields: ["for"] }] })), packPath),
     ).toThrow(/type 'task'.*section 'notes'.*kernel/s);
   });
+
+  it("TE-0665: a kernel-block layout loads; bad block placements are refused naming the type", async () => {
+    const { validatePack } = await import("../src/core/pack/load.js");
+    const mutate = (fn: (t: FixturePack["types"][number]) => void) => {
+      const bad = structuredClone(packRaw);
+      for (const t of bad.types) if (t.id === "task") fn(t);
+      return bad;
+    };
+    // the acceptance sample — blocks, one body tab, the deps gate off,
+    // kernel section blocks and no agent fold
+    expect(() =>
+      validatePack(
+        mutate(
+          (t) =>
+            (t.layout = {
+              blocks: ["deps", "body"],
+              body: { tabs: ["simple"] },
+              deps: { gate: false },
+              sections: ["notes", "history"],
+              agent_fold: [],
+            }),
+        ),
+        packPath,
+      ),
+    ).not.toThrow();
+    // a {block} entry in header and strip places each kernel block once
+    expect(() =>
+      validatePack(
+        mutate((t) => (t.layout = { header: [{ block: "claim" }], strip: [{ block: "deps" }] })),
+        packPath,
+      ),
+    ).not.toThrow();
+    // an unknown block name
+    expect(() =>
+      validatePack(mutate((t) => (t.layout = { blocks: ["bogus"] })), packPath),
+    ).toThrow(/type 'task'.*block 'bogus'.*not a known block/s);
+    // a block placed two times — header entry and blocks list
+    expect(() =>
+      validatePack(
+        mutate((t) => (t.layout = { header: [{ block: "deps" }], blocks: ["deps"] })),
+        packPath,
+      ),
+    ).toThrow(/type 'task'.*block 'deps'.*twice/s);
+    // a section string that is a block but not a kernel section block
+    expect(() =>
+      validatePack(mutate((t) => (t.layout = { sections: ["deps"] })), packPath),
+    ).toThrow(/type 'task'.*section 'deps'.*kernel section block/s);
+    // an unknown body tab
+    expect(() =>
+      validatePack(mutate((t) => (t.layout = { body: { tabs: ["foo"] } })), packPath),
+    ).toThrow(/type 'task'.*body tab 'foo'.*not a known tab/s);
+    // an agent_fold entry that is not placed
+    expect(() =>
+      validatePack(mutate((t) => (t.layout = { agent_fold: ["thoughts"] })), packPath),
+    ).toThrow(/type 'task'.*agent_fold block 'thoughts'.*not placed/s);
+  });
 });
 
 interface LayoutEntry {
@@ -323,10 +399,15 @@ interface LayoutEntry {
   span?: number;
   relative?: boolean;
 }
+type LayoutSectionView = { id: string; fields: LayoutEntry[]; [k: string]: unknown };
 interface LayoutView {
   header: LayoutEntry[];
   strip: LayoutEntry[];
-  sections: { id: string; fields: LayoutEntry[]; [k: string]: unknown }[];
+  blocks: string[];
+  body: { tabs: string[] };
+  deps: { gate: boolean };
+  agent_fold: string[];
+  sections: (LayoutSectionView | string)[];
   rest: { name: string }[];
 }
 
@@ -369,7 +450,7 @@ describe("GET /api/items/<id> layout (TE-0662)", () => {
     expect(range?.value).toEqual(["2026-12-01", "2026-12-20"]);
     expect(range?.label).toEqual({ en: "when", ar: "متى" });
 
-    const plan = layout.sections.find((s) => s.id === "plan");
+    const plan = layout.sections.find((s): s is LayoutSectionView => typeof s !== "string" && s.id === "plan");
     expect(plan).toBeDefined();
     expect(plan?.fields.map((f) => f.name)).toEqual(["for", "role", "context"]);
     const context = plan?.fields.find((f) => f.name === "context");
@@ -397,19 +478,41 @@ describe("GET /api/items/<id> layout (TE-0662)", () => {
   it("a section whose show_when misses the status is left out; hide_empty entries with no value are left out", async () => {
     const b = (await daemonApi("GET", "/api/items/WS-0003", undefined, home)) as { layout: LayoutView };
     // draft is not in plan's show_when [ready, in_progress, waiting]
-    expect(b.layout.sections.map((s) => s.id)).toEqual(["memory"]);
+    expect(b.layout.sections.map((s) => (typeof s === "string" ? s : s.id))).toEqual(["memory"]);
     // size, repeat and remembered carry hide_empty and no value → gone
     expect(b.layout.header.map((e) => e.name)).toEqual(["priority", "due"]);
     expect(b.layout.strip.map((e) => e.widget)).toEqual(["range"]);
-    expect(b.layout.sections[0]?.fields).toEqual([]);
+    const memory = b.layout.sections.find((s): s is LayoutSectionView => typeof s !== "string");
+    expect(memory?.fields).toEqual([]);
   });
 
-  it("a type with no layout returns layout: null", async () => {
+  it("a type with no layout returns the default item-page layout", async () => {
     const b = (await daemonApi("GET", "/api/items/WS-0002", undefined, home)) as {
-      layout: unknown;
+      layout: LayoutView;
       editable_fields: unknown[];
     };
-    expect(b.layout).toBeNull();
+    expect(b.layout.header).toEqual([{ block: "dispatch_badge" }]);
+    expect(b.layout.strip).toEqual([]);
+    expect(b.layout.blocks).toEqual(["review", "deps", "body", "claim"]);
+    expect(b.layout.body).toEqual({
+      tabs: ["simple", "technical", "walkthrough", "evidence"],
+    });
+    expect(b.layout.deps).toEqual({ gate: true });
+    expect(b.layout.sections).toEqual(["dependencies", "notes", "thoughts", "history"]);
+    expect(b.layout.agent_fold).toEqual(["deps", "body", "thoughts", "history"]);
+    expect(b.layout.rest).toEqual([]);
     expect(b.editable_fields).toEqual([]);
+  });
+
+  it("a type with a kernel-block layout returns its blocks, tabs, gate, sections and agent_fold", async () => {
+    const b = (await daemonApi("GET", "/api/items/WS-0005", undefined, home)) as { layout: LayoutView };
+    const layout = b.layout;
+    expect(layout.blocks).toEqual(["deps", "body"]);
+    expect(layout.body).toEqual({ tabs: ["simple"] });
+    expect(layout.deps).toEqual({ gate: false });
+    expect(layout.sections).toEqual(["notes", "history"]);
+    expect(layout.agent_fold).toEqual([]);
+    // the undeclared header inherits the default dispatch badge
+    expect(layout.header).toEqual([{ block: "dispatch_badge" }]);
   });
 });

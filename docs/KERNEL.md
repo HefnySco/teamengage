@@ -123,35 +123,54 @@ The guarded folders — code that must stay generic:
   `te set <ID> field=value [--clear field]` is the CLI face, and the
   item page draws a Fields panel with one control per declared kind
   when `editable_fields` is non-empty.
-- **`layout`** (TE-0662) — a type-level declaration of where the type's
-  fields show on the item page and how they look: `header` entries draw
-  as chips beside the title, `strip` entries as one band under it, and
-  each `sections` entry folds like the kernel's own Notes/Thoughts.
-  An entry is a field name or `{field | fields, widget, label, icon,
-  hide_empty, span, relative, tone}`; `fields` names the two dates a
-  `range` widget reads. The widget catalog is fixed — `chip` (enum,
-  boolean, string), `date` (date), `range` (two dates), `text` (string,
-  int, number), `markdown` and `link` (string), `tags` (array of
-  string), `check` (boolean), `ref` (ref, array of ref) — and an absent
-  widget takes the field kind's canonical one. `tone` maps a value to a
-  theme tone (`danger`, `warning`, `success`, `accent`, `muted`): for
-  enum and boolean the keys are the field's values, for date and range
-  the keys are the date positions `overdue`, `today`, `soon` (within 7
-  days) and `future`, computed against the Clock — a range reads its
-  end date. `validatePack` refuses a field outside the type's set, a
-  widget that does not fit the kind, a tone key the field cannot
+- **`layout`** (TE-0662, TE-0665) — a type-level declaration of the
+  item page: which kernel blocks draw and in what order, where the
+  type's fields show and how they look. `header` entries draw as chips
+  beside the title, `strip` entries as one band under it, `blocks`
+  orders the kernel blocks above the sections, each `sections` entry
+  folds like the kernel's own Notes/Thoughts, and a section string may
+  name a kernel section block directly. The kernel blocks are `review`
+  (the AI review banner, findings and drop flag), `dispatch_badge`,
+  `claim`, `deps` (the waits-on/unblocks line), `body` (the task text),
+  and the section blocks `notes`, `thoughts`, `history`,
+  `dependencies`, `lessons`. A field entry is a field name or
+  `{field | fields | block, widget, label, icon, hide_empty, span,
+  relative, tone}` — `fields` names the two dates a `range` widget
+  reads, `block` places one kernel block. The widget catalog is fixed —
+  `chip` (enum, boolean, string), `date` (date), `range` (two dates),
+  `text` (string, int, number), `markdown` and `link` (string), `tags`
+  (array of string), `check` (boolean), `ref` (ref, array of ref) — and
+  an absent widget takes the field kind's canonical one. `tone` maps a
+  value to a theme tone (`danger`, `warning`, `success`, `accent`,
+  `muted`): for enum and boolean the keys are the field's values, for
+  date and range the keys are the date positions `overdue`, `today`,
+  `soon` (within 7 days) and `future`, computed against the Clock — a
+  range reads its end date. Block options sit beside the lists:
+  `body: {tabs}` limits the body block's task-text tabs to one or more
+  of `simple`, `technical`, `walkthrough`, `evidence`;
+  `deps: {gate: false}` hides the unblocks_on choice; `agent_fold`
+  names the blocks simple mode folds behind agent detail — `[]` hides
+  the fold and the simple/full switch. `validatePack` refuses an
+  unknown block name, a block placed twice, a field outside the type's
+  set, a widget that does not fit the kind, a tone key the field cannot
   produce, a field placed twice, a duplicate or kernel-owned section
   id (`notes`, `thoughts`, `history`, `dependencies`, `lessons`,
-  `details`) and a `show_when` status the type does not declare.
-  `GET /api/items/<id>` serves the resolved layout as `layout`:
-  `{header, strip, sections, rest}` — each entry carries the field
-  spec, the stored value, the widget, the matched `tone`/`tone_key`,
-  `editable` when the field sits on `editable:`, and the entry's
-  `icon`/`span`/`relative`; sections whose `show_when` misses the
-  item's status and `hide_empty` entries with no value are left out,
-  and `rest` lists the editable fields no entry places. A type with no
-  `layout:` answers `layout: null` and `editable_fields` keeps serving
-  older clients.
+  `details`), a section string that is not a kernel section block, an
+  unknown body tab, an `agent_fold` entry that is not placed, and a
+  `show_when` status the type does not declare — each reason names the
+  type. `GET /api/items/<id>` serves the resolved layout as `layout`:
+  `{header, strip, blocks, body, deps, sections, agent_fold, rest}` —
+  field entries carry the field spec, the stored value, the widget, the
+  matched `tone`/`tone_key`, `editable` when the field sits on
+  `editable:`, and the entry's `icon`/`span`/`relative`; sections whose
+  `show_when` misses the item's status and `hide_empty` entries with no
+  value are left out, and `rest` lists the editable fields no entry
+  places. A layout key the type leaves undeclared takes the default —
+  a type with no `layout:` at all resolves to the page drawn before
+  layouts existed: header `[dispatch_badge]`, blocks
+  `[review, deps, body, claim]`, all four body tabs, `deps.gate` true,
+  sections `[dependencies, notes, thoughts, history]` and `agent_fold`
+  `[deps, body, thoughts, history]` — so `layout` is never null.
 
 - **`records`** — the append-only record streams a node carries, each
   with its `storage` (`section` under a `## ` heading, or `file` at a
