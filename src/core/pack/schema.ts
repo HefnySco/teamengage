@@ -544,6 +544,105 @@ const ValidationRuleSpec = z
   .strict();
 export type ValidationRuleSpec = z.infer<typeof ValidationRuleSpec>;
 
+/**
+ * TE-0662 / TE-0661: the pack-declared item layout — where a type's
+ * fields show on the item page and how they look. Level 1 only: pack
+ * data, no pack HTML, no pack JS. `header` entries draw as chips beside
+ * the title, `strip` entries as one band under it, and each `sections`
+ * entry folds like the kernel's own Notes/Thoughts sections.
+ */
+export const LAYOUT_WIDGETS = [
+  "chip",
+  "date",
+  "range",
+  "text",
+  "markdown",
+  "link",
+  "tags",
+  "check",
+  "ref",
+] as const;
+export type LayoutWidget = (typeof LAYOUT_WIDGETS)[number];
+
+/** the tone names a layout entry may map a value to */
+export const LAYOUT_TONES = ["danger", "warning", "success", "accent", "muted"] as const;
+export type LayoutTone = (typeof LAYOUT_TONES)[number];
+
+/** the date-position keys a date or range entry's `tone` may declare */
+export const LAYOUT_DATE_KEYS = ["overdue", "today", "soon", "future"] as const;
+
+/** the section ids the kernel's own item page already owns — a pack
+ *  layout section may never take one */
+export const LAYOUT_KERNEL_SECTIONS = [
+  "notes",
+  "thoughts",
+  "history",
+  "dependencies",
+  "lessons",
+  "details",
+] as const;
+
+/**
+ * One placed field: a bare field name (the widget is inferred from the
+ * field kind) or an object. `field` names one pack field; `fields` names
+ * the two date fields a `range` widget reads — one or the other, never
+ * both. `widget` picks the renderer; absent, the kind's canonical
+ * widget applies. `relative` renders a date as a distance from today
+ * (date fields only). `tone` maps a value — an enum/boolean value, or a
+ * date position (overdue/today/soon/future) — to a theme tone.
+ */
+const LayoutEntrySpec = z.union([
+  z.string().min(1),
+  z
+    .object({
+      field: z.string().min(1).optional(),
+      fields: z.array(z.string().min(1)).min(2).max(2).optional(),
+      widget: z.enum(LAYOUT_WIDGETS).optional(),
+      label: LocalizedText.optional(),
+      icon: z.string().min(1).optional(),
+      hide_empty: z.boolean().optional(),
+      span: z.number().int().min(1).max(3).optional(),
+      relative: z.boolean().optional(),
+      tone: z.record(z.string().min(1), z.enum(LAYOUT_TONES)).optional(),
+    })
+    .strict()
+    .refine((e) => (e.field !== undefined) !== (e.fields !== undefined), {
+      message: "a layout entry names field or fields — one, never both, never neither",
+    }),
+]);
+export type LayoutEntrySpec = z.infer<typeof LayoutEntrySpec>;
+
+/**
+ * A foldable pack section on the item page. `show_when.status` limits
+ * the section to items sitting on one of the type's declared statuses;
+ * `hide_empty` drops it when every entry inside has no value.
+ */
+const LayoutSectionSpec = z
+  .object({
+    id: z.string().min(1),
+    label: LocalizedText.optional(),
+    hint: LocalizedText.optional(),
+    open: z.boolean().optional(),
+    columns: z.number().int().min(1).max(3).optional(),
+    show_when: z
+      .object({ status: z.array(z.string().min(1)).min(1) })
+      .strict()
+      .optional(),
+    hide_empty: z.boolean().optional(),
+    fields: z.array(LayoutEntrySpec).min(1),
+  })
+  .strict();
+export type LayoutSectionSpec = z.infer<typeof LayoutSectionSpec>;
+
+const LayoutSpec = z
+  .object({
+    header: z.array(LayoutEntrySpec).optional(),
+    strip: z.array(LayoutEntrySpec).optional(),
+    sections: z.array(LayoutSectionSpec).optional(),
+  })
+  .strict();
+export type LayoutSpec = z.infer<typeof LayoutSpec>;
+
 const TypeSpec = z.object({
   id: z.string().min(1),
   /** TE-0537 / SV1: the type's class — entity, container, work or record.
@@ -591,6 +690,14 @@ const TypeSpec = z.object({
    *  refuses a name that is no declared field the type admits, and the
    *  kernel-owned names (id, lifecycle, claim/review bookkeeping). */
   editable: z.array(z.string().min(1)).min(1).optional(),
+  /** TE-0662 / TE-0661: where the type's fields show on the item page —
+   *  header chips, a strip under the title and named foldable sections,
+   *  each entry carrying a widget and optional tone rules. validatePack
+   *  refuses a field outside the type's set, a widget that does not fit
+   *  the field kind, a tone key the field cannot produce, a field placed
+   *  twice, a duplicate or kernel-owned section id and a show_when
+   *  status the type does not declare. */
+  layout: LayoutSpec.optional(),
   /** TE-0327 / K-b: the stored fields whose values identify the node — a
    *  `resolve` relation looks a stored string up against them (`id`,
    *  `repo`, `aliases` for an App: the node's id, its repo name and every

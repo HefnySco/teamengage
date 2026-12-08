@@ -9,9 +9,12 @@ import {
   KERNEL_NODE_SECTIONS,
   KERNEL_PHASES,
   KERNEL_SYNCED_RECORDS,
+  LAYOUT_DATE_KEYS,
+  LAYOUT_KERNEL_SECTIONS,
   PackSpec,
   VIEW_CELL_TYPES,
   type FieldConditionSpec,
+  type LayoutEntrySpec,
   type PackFrom,
   type PackRelation,
   type PackTransition,
@@ -424,6 +427,54 @@ export function deliveryType(pack: Pack): string {
 
 function fail(path: string, msg: string): never {
   throw new PackError(`pack ${path}: ${msg}`);
+}
+
+/** TE-0662: does a layout widget draw a field of this kind? `range` is
+ *  not listed — it reads a two-field date pair and is checked apart. */
+function layoutWidgetFits(widget: string, kind: string, items: string | undefined): boolean {
+  switch (widget) {
+    case "chip":
+      return kind === "enum" || kind === "boolean" || kind === "string";
+    case "date":
+      return kind === "date";
+    case "text":
+      return kind === "string" || kind === "int" || kind === "number";
+    case "markdown":
+    case "link":
+      return kind === "string";
+    case "tags":
+      return kind === "array" && items === "string";
+    case "check":
+      return kind === "boolean";
+    case "ref":
+      return kind === "ref" || (kind === "array" && items === "ref");
+    default:
+      return false;
+  }
+}
+
+/** TE-0662: the widget a layout entry gets when it names none — the
+ *  field kind's canonical renderer; undefined when no widget fits. */
+function layoutDefaultWidget(kind: string, items: string | undefined): string | undefined {
+  switch (kind) {
+    case "enum":
+      return "chip";
+    case "boolean":
+      return "check";
+    case "string":
+      return "text";
+    case "int":
+    case "number":
+      return "text";
+    case "date":
+      return "date";
+    case "ref":
+      return "ref";
+    case "array":
+      return items === "string" ? "tags" : items === "ref" ? "ref" : undefined;
+    default:
+      return undefined;
+  }
 }
 
 /** Zod parse + semantic checks. Returns the validated pack or throws PackError. */
@@ -1485,6 +1536,148 @@ export function validatePack(raw: unknown, path: string): Pack {
         fail(path, `type '${ty.id}' editable field '${en}' is not in the pack fields map`);
       } else if (!typeFieldAdmits(ty, en)) {
         fail(path, `type '${ty.id}' editable field '${en}' is outside its declared field set`);
+      }
+    }
+    // TE-0662: `layout` places the type's fields on the item page —
+    // header chips, a strip band and foldable sections. Every placed
+    // name must be a declared field the type admits; the widget must
+    // fit the field kind; a tone key must be a value the field can
+    // produce; a field sits in one place only; section ids are unique,
+    // never kernel-owned, and their show_when names declared statuses.
+    if (ty.layout !== undefined) {
+      const typeStatuses = new Set(ty.statuses ?? statusIds);
+      const placed = new Set<string>();
+      const checkLayoutEntry = (en: LayoutEntrySpec, where: string) => {
+        const obj = typeof en === "string" ? undefined : en;
+        const names = typeof en === "string" ? [en] : obj!.fields ?? [obj!.field!];
+        const shown = typeof en === "string" ? en : (obj!.field ?? obj!.fields!.join(" + "));
+        const specs = names.map((fn) => {
+          const fspec = pack.fields[fn];
+          if (fspec === undefined) {
+            fail(path, `type '${ty.id}' layout ${where} field '${fn}' is not in the pack fields map`);
+          }
+          if (!typeFieldAdmits(ty, fn)) {
+            fail(path, `type '${ty.id}' layout ${where} field '${fn}' is outside its declared field set`);
+          }
+          if (placed.has(fn)) {
+            fail(path, `type '${ty.id}' layout places field '${fn}' twice`);
+          }
+          placed.add(fn);
+          return fspec;
+        });
+        // the widget: an explicit one, the pair's range, or the kind's default
+        let widget: string | undefined;
+        if (names.length === 2) {
+          if (obj?.widget !== undefined && obj.widget !== "range") {
+            fail(
+              path,
+              `type '${ty.id}' layout ${where} '${shown}' reads two fields — only the range widget does`,
+            );
+          }
+          widget = "range";
+          for (const [i, fn] of names.entries()) {
+            if (specs[i].kind !== "date") {
+              fail(
+                path,
+                `type '${ty.id}' layout ${where} range field '${fn}' is ${specs[i].kind} — must be a date`,
+              );
+            }
+          }
+        } else {
+          const fspec = specs[0];
+          widget = obj?.widget ?? layoutDefaultWidget(fspec.kind, fspec.items);
+          if (widget === undefined) {
+            fail(
+              path,
+              `type '${ty.id}' layout ${where} field '${names[0]}' (${fspec.kind}) has no widget`,
+            );
+          }
+          if (widget === "range") {
+            fail(
+              path,
+              `type '${ty.id}' layout ${where} field '${names[0]}' — the range widget reads a fields pair, not one field`,
+            );
+          }
+          if (!layoutWidgetFits(widget, fspec.kind, fspec.items)) {
+            fail(
+              path,
+              `type '${ty.id}' layout ${where} widget '${widget}' does not fit field '${names[0]}' (${fspec.kind})`,
+            );
+          }
+          if (obj?.relative === true && fspec.kind !== "date") {
+            fail(
+              path,
+              `type '${ty.id}' layout ${where} field '${names[0]}' (${fspec.kind}) — relative is for date fields only`,
+            );
+          }
+        }
+        // a tone key must be a value the field can produce — an enum or
+        // boolean value, or a date position for a date/range entry
+        const tone = obj?.tone;
+        if (tone !== undefined) {
+          const keys = Object.keys(tone);
+          if (widget === "range" || specs.every((s) => s.kind === "date")) {
+            for (const k of keys) {
+              if (!(LAYOUT_DATE_KEYS as readonly string[]).includes(k)) {
+                fail(
+                  path,
+                  `type '${ty.id}' layout ${where} '${shown}' tone key '${k}' is not a date key (${LAYOUT_DATE_KEYS.join(", ")})`,
+                );
+              }
+            }
+          } else {
+            const fspec = specs[0];
+            const allowed =
+              fspec.kind === "enum"
+                ? fspec.values_ref === "types"
+                  ? typeIds
+                  : fspec.values_ref === "statuses"
+                    ? statusIds
+                    : (fspec.values ?? [])
+                : fspec.kind === "boolean"
+                  ? ["true", "false"]
+                  : undefined;
+            if (allowed === undefined) {
+              fail(
+                path,
+                `type '${ty.id}' layout ${where} field '${names[0]}' (${fspec.kind}) takes no tone`,
+              );
+            }
+            for (const k of keys) {
+              if (!allowed.includes(k)) {
+                fail(
+                  path,
+                  `type '${ty.id}' layout ${where} field '${names[0]}' tone key '${k}' is not a declared value (${allowed.join(", ")})`,
+                );
+              }
+            }
+          }
+        }
+      };
+      for (const en of ty.layout.header ?? []) checkLayoutEntry(en, "header");
+      for (const en of ty.layout.strip ?? []) checkLayoutEntry(en, "strip");
+      const seenSections = new Set<string>();
+      for (const sec of ty.layout.sections ?? []) {
+        const key = sec.id.toLowerCase();
+        if (seenSections.has(key)) {
+          fail(path, `type '${ty.id}' layout declares section '${sec.id}' twice`);
+        }
+        seenSections.add(key);
+        if ((LAYOUT_KERNEL_SECTIONS as readonly string[]).includes(key)) {
+          fail(
+            path,
+            `type '${ty.id}' layout section '${sec.id}' clashes with a kernel section name`,
+          );
+        }
+        for (const s of sec.show_when?.status ?? []) {
+          if (!typeStatuses.has(s)) {
+            fail(
+              path,
+              `type '${ty.id}' layout section '${sec.id}' show_when names status '${s}' the type does not declare`,
+            );
+          }
+        }
+        for (const en of sec.fields) checkLayoutEntry(en, `section '${sec.id}'`);
       }
     }
     // TE-0325 / K-e: the document glob resolves inside the task folder —
