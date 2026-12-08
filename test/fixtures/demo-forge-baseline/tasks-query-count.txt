@@ -1,0 +1,4 @@
+status	count
+ready	3
+type	count
+task	3

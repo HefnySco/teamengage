@@ -1,0 +1,12 @@
+ST-9006 active "Lina Saeed — chief executive / لينا سيد — الرئيسة التنفيذية" v1
+pack: strategy;type: strategy:person;status: active → ready;actions: flag_drop
+fields: id:string,type:enum,title:string,status:enum,project:string,domains:array,priority:int,version:int,created:date,+36
+domains: #strategy-demo
+summary: 
+Direct reports:
+  ST-9001 active "Mira Venn — growth lead / ميرا فين — قائدة النمو"
+  ST-9002 active "Owen Tal — revenue lead / أوين تال — قائد الإيرادات"
+  ST-9003 active "Priya Noll — delivery operations lead / بريا نول — قائدة عمليات التسليم"
+  ST-9004 active "Theo Marrek — product practice lead / ثيو ماريك — قائد ممارسة المنتج"
+  ST-9005 active "Rashid Haddad — North branch head / رشيد حداد — رئيس الفرع الشمالي"
+  ST-9007 active "Omar Farsi — Gulf branch head / عمر فارس — رئيس فرع الخليج"

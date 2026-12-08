@@ -385,6 +385,10 @@ const ITEM_META_OBJECT = z
      */
     repo: z.string().optional(),
     build: z.string().optional(),
+    /** TE-0646: a reminder the human pins on any node — a core field
+     *  (was the Forge pack's `node_fields` entry); the date drives the
+     *  remind_due attention flag */
+    remind_at: DateStr.optional(),
   });
 
 /**

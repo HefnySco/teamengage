@@ -1,0 +1,16 @@
+status	count
+active	33
+open	7
+achieved	2
+drafted	2
+type	count
+goal	8
+person	8
+initiative	7
+kpi	7
+org_unit	4
+pillar	3
+strategic_goal	3
+checkin	2
+cycle	1
+guideline	1

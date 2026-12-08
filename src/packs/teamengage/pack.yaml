@@ -396,38 +396,29 @@ transitions:
 
 # The item frontmatter (item.ts ItemMeta). Unknown keys are preserved
 # (fields_passthrough) — never rejected, never lost on rewrite.
+# TE-0646 / F1: the kernel core set (id, type, title, status, version,
+# created, updated, finished_at, parent, depends_on, relates, question,
+# archived, star_color, remind_at) merges in at load — only pack-owned
+# fields are declared here.
 fields:
-  id:               {kind: string}
-  type:             {kind: enum, values_ref: types}
-  title:            {kind: string}
-  status:           {kind: enum, values_ref: statuses, default: draft}
   project:          {kind: string, optional: true}
   domains:          {kind: array, items: string, default: []}
   targets:          {kind: array, items: ref, default: []}
-  depends_on:       {kind: array, items: ref, default: []}
-  parent:           {kind: ref, optional: true}
   feature:          {kind: ref, optional: true}
-  relates:          {kind: array, items: ref, default: []}
   found_by:         {kind: array, items: ref, optional: true}
   # TE-0406: the source documents an idea replaces — the named idea
   # derives the 'superseded' mark (all-dropped referrers mark it too)
   supersedes:       {kind: array, items: ref, optional: true}
   priority:         {kind: int, min: 1, max: 5, default: 2}
-  version:          {kind: int, min: 1, default: 1}
-  created:          {kind: date, optional: true}
-  updated:          {kind: date, optional: true}
   legacy_id:        {kind: string, optional: true}
   imported_from:    {kind: string, optional: true}
   source:           {kind: string, optional: true}
   simple_source:    {kind: string, optional: true}
-  question:         {kind: object, optional: true}
   peer_answer:      {kind: object, optional: true}
   ai_review:        {kind: object, optional: true}
   findings:         {kind: array, items: object, optional: true}
   unblocks_on:      {kind: enum, values: [review, done], optional: true}
-  archived:         {kind: boolean, optional: true}
   archived_at:      {kind: string, optional: true}
-  finished_at:      {kind: string, optional: true}
   tier:             {kind: enum, values: [light, standard, heavy], optional: true}
   attempts:         {kind: int, min: 0, optional: true}
   dispatch_blocked: {kind: object, optional: true}
@@ -436,7 +427,6 @@ fields:
   authored_tier:    {kind: enum, values: [light, standard, heavy], optional: true}
   vetted_by:        {kind: string, optional: true}
   drop_request:     {kind: object, optional: true}
-  star_color:       {kind: enum, values: [yellow, red, green, blue], optional: true}
   # the pre-star_color marker — read-only compat: star/unstar delete it
   starred:          {kind: boolean, optional: true}
   auto_accept_off:  {kind: boolean, optional: true}
@@ -489,9 +479,9 @@ node_fields:
   cadence:       {kind: string, optional: true}
   template:      {kind: object, optional: true}
   last_spawn_at: {kind: date, optional: true}
-  # TE-0459: a reminder the human pins on any node. The date drives the
-  # attention flag only; te dismiss clears it and te snooze moves the date.
-  remind_at:   {kind: date, optional: true, drives: {flags: {remind_due: {offset: 0d, attention: true}}}}
+  # TE-0459: a reminder the human pins on any node. `remind_at` itself is a
+  # kernel core field (TE-0646) — the date drives the remind_due attention
+  # flag; te dismiss clears it and te snooze moves the date.
   remind_note: {kind: string, optional: true}
 
 

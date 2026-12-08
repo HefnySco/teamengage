@@ -1,0 +1,3 @@
+TD-0001 ready "Add length conversion — إضافة تحويل الطول"  #demo #node  tier:light ready
+TD-0002 ready "Add temperature conversion — إضافة تحويل الحرارة"  #demo #node  tier:light ready
+TD-0003 ready "Round displayed conversion results — تقريب نتائج التحويل المعروضة"  #demo #node  tier:light ready

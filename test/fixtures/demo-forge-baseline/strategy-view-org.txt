@@ -1,0 +1,5 @@
+view org (tree) pack=strategy
+- ST-0601 active (ready) — Fableline corporate / المؤسسة الأم progress 0/3 head=Lina Saeed [ST-9006] #~members=1 ~supervisors=ST-9006
+  - ST-0602 active (ready) — North branch / الفرع الشمالي head=Rashid Haddad [ST-9005] #~members=1 ~supervisors=ST-9005
+  - ST-0603 active (ready) — Gulf branch / فرع الخليج head=Omar Farsi [ST-9007] #~members=2 ~supervisors=ST-9007
+  - ST-0604 active (ready) — Corporate practices / ممارسات المؤسسة head=Theo Marrek [ST-9004] #~members=4 ~supervisors=ST-9004

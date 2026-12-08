@@ -17,6 +17,12 @@ import {
   type TypeClass,
 } from "./schema.js";
 import { screenPathProblem, WEB_KIT_MAJOR } from "./screens.js";
+import {
+  CORE_FIELDS,
+  CORE_FIELD_NAMES,
+  markdownItemType,
+  typeFieldAdmits,
+} from "./core-fields.js";
 
 /** model/refs.js ITEM_REF_RE inlined — refs.ts already imports this module, so importing it back would close a cycle. */
 const VIEW_ROOT_REF_RE = /^([a-z][a-z0-9_-]*:)?[A-Z][A-Z0-9]*-[0-9]+$/;
@@ -324,7 +330,8 @@ export function conditionHolds(
  * The field set a type declares (TE-0308 / K2): the pack `fields:` names
  * the type may hold — `fields` is undefined when the type declares no
  * set (it keeps all pack fields), `required` the subset a node of the
- * type must carry.
+ * type must carry. A markdown item type's set always admits the kernel
+ * core fields even when its list omits them (TE-0646 / F1).
  */
 export function typeFieldSpec(
   pack: Pack,
@@ -332,7 +339,10 @@ export function typeFieldSpec(
 ): { fields?: Set<string>; required: Set<string> } {
   const t = typeSpec(pack, typeId);
   return {
-    fields: t?.fields === undefined ? undefined : new Set(t.fields),
+    fields:
+      t?.fields === undefined
+        ? undefined
+        : new Set(markdownItemType(t) ? [...t.fields, ...CORE_FIELD_NAMES] : t.fields),
     required: new Set(t?.required ?? []),
   };
 }
@@ -421,15 +431,43 @@ export function validatePack(raw: unknown, path: string): Pack {
   const pack = parsed.data;
 
   // TE-0419: pack-owned node fields — a name a `fields:` entry already
-  // owns collides with the kernel's field map and is refused; then the
-  // two maps merge so every check below (relation fields, conditions,
-  // type field sets, drives, enum values) reads them alike
+  // owns collides with the kernel's field map and is refused
   for (const name of Object.keys(pack.node_fields ?? {})) {
     if (pack.fields[name] !== undefined) {
       fail(path, `node field '${name}' collides with a kernel field`);
     }
   }
-  pack.fields = { ...pack.fields, ...(pack.node_fields ?? {}) };
+  const declaredFields = { ...pack.fields, ...(pack.node_fields ?? {}) };
+
+  // TE-0646 / F1: the kernel's core field set sits under the pack's own
+  // map — a pack that never declares one still loads with it. A pack may
+  // re-declare a core field to tune its spec (a status default, drives,
+  // a label) but never to change its kind — the kernel's stored shape is
+  // fixed. The refusal fires only when a markdown item type could carry
+  // the field; yaml-form document types are exempt (D-0039) — their
+  // `version`/`id` shape is the document's own. `status` undeclared
+  // takes the pack's first status as its default — the start every
+  // undeclared type keeps (initialStatusOf reads the same value).
+  const markdownTypes = pack.types.filter(markdownItemType);
+  for (const [name, spec] of Object.entries(declaredFields)) {
+    const core = CORE_FIELDS[name];
+    if (core === undefined || spec.kind === core.kind) continue;
+    if (markdownTypes.some((t) => t.fields === undefined || t.fields.includes(name))) {
+      fail(
+        path,
+        `field '${name}' is a kernel core field — declared kind '${spec.kind}' conflicts with the core kind '${core.kind}'`,
+      );
+    }
+  }
+  const mergedFields: typeof pack.fields = {};
+  for (const [name, spec] of Object.entries(CORE_FIELDS)) mergedFields[name] = { ...spec };
+  if (declaredFields.status === undefined && pack.statuses.length) {
+    mergedFields.status = { ...mergedFields.status, default: pack.statuses[0].id };
+  }
+  for (const [name, spec] of Object.entries(declaredFields)) {
+    mergedFields[name] = name in CORE_FIELDS ? { ...CORE_FIELDS[name], ...spec } : spec;
+  }
+  pack.fields = mergedFields;
 
   // TE-0477 / K9-4: max_age_field names a declared node field that carries
   // a duration string. The value is per-node data, so validation can only
@@ -1336,7 +1374,7 @@ export function validatePack(raw: unknown, path: string): Pack {
         fail(path, `type '${ty.id}' declares required without a field set — declare fields first`);
       }
       for (const fn of ty.required) {
-        if (!ty.fields!.includes(fn)) {
+        if (!typeFieldAdmits(ty, fn)) {
           fail(path, `type '${ty.id}' requires '${fn}' — outside its declared field set`);
         }
       }
@@ -1353,7 +1391,7 @@ export function validatePack(raw: unknown, path: string): Pack {
       if (!dateFlags.has(sp.on)) {
         fail(path, `type '${ty.id}' spawns on '${sp.on}' — no date field drives that flag`);
       }
-      const inSet = (fn: string) => ty.fields === undefined || ty.fields.includes(fn);
+      const inSet = (fn: string) => typeFieldAdmits(ty, fn);
       const tf = pack.fields[sp.template];
       if (!tf) fail(path, `type '${ty.id}' spawns template field '${sp.template}' is not in the pack fields map`);
       else if (tf.kind !== "object") fail(path, `type '${ty.id}' spawns template field '${sp.template}' is ${tf.kind} — must be an object`);
@@ -1373,7 +1411,7 @@ export function validatePack(raw: unknown, path: string): Pack {
     for (const kn of ty.keys ?? []) {
       if (!pack.fields[kn]) {
         fail(path, `type '${ty.id}' key '${kn}' is not in the pack fields map`);
-      } else if (ty.fields !== undefined && !ty.fields.includes(kn)) {
+      } else if (!typeFieldAdmits(ty, kn)) {
         fail(path, `type '${ty.id}' key '${kn}' is outside its declared field set`);
       }
     }
@@ -1409,7 +1447,7 @@ export function validatePack(raw: unknown, path: string): Pack {
       for (const field of placeholders) {
         if (pack.fields[field] === undefined) {
           fail(path, `type '${ty.id}' document path reads undeclared field '${field}'`);
-        } else if (ty.fields !== undefined && !ty.fields.includes(field)) {
+        } else if (!typeFieldAdmits(ty, field)) {
           fail(path, `type '${ty.id}' document path reads '${field}' outside its declared field set`);
         }
       }

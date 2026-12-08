@@ -111,8 +111,10 @@ describe("te remind / snooze / dismiss (TE-0459)", () => {
 
   it("the teamengage pack permits remind_at and remind_note on every node type", () => {
     const pack = loadPack();
-    expect(pack.node_fields?.remind_at?.kind).toBe("date");
-    expect(pack.node_fields?.remind_at?.drives?.flags.remind_due).toEqual({ offset: "0d", attention: true });
+    // TE-0646 / F1: remind_at is a kernel core field — it merges into
+    // pack.fields at load, only the note stays a pack-owned node field
+    expect(pack.fields.remind_at?.kind).toBe("date");
+    expect(pack.fields.remind_at?.drives?.flags.remind_due).toEqual({ offset: "0d", attention: true });
     expect(pack.node_fields?.remind_note?.kind).toBe("string");
     for (const type of pack.types) {
       expect(type.fields ?? [], type.id).toContain("remind_at");

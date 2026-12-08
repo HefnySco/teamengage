@@ -1,0 +1,16 @@
+TD-0002 ready "Add temperature conversion — إضافة تحويل الحرارة" v1
+pack: teamengage;type: teamengage:task;status: ready → ready;actions: claim,flag_drop
+fields: id:string,type:enum,title:string,status:enum,project:string,domains:array,targets:array,depends_on:array,+39
+tier: light
+domains: #demo #node
+summary: English: Add a temperature converter to the seed CLI. Use `celsius` as the base unit. Support `celsius`, `fahrenheit` and `kelvin`. Add tests for the new converter through the `convert()` function. Do not test the CLI output here. Do not edit the shared loader; it finds converter files by itself.
+
+العربية: أضف محوّل حرارة إلى واجهة الأوامر الأولية. استخدم `celsius` وحدةً أساسية. ادعم `celsius` و`fahrenheit` و`kelvin`. أضف اختبارات للمحوّل الجديد من خلال الدالة `convert()`. لا تختبر خرج واجهة الأوامر هنا. لا تعدّل المحمّل المشترك؛ فهو يجد ملفات المحوّلات بنفسه.
+acceptance:
+- [ ] English: `src/converters/temperature.js` exports a temperature converter with `celsius`, `fahrenheit` and `kelvin` — العربية: يصدّر `src/converters/temperature.js` محوّل حرارة يدعم `celsius` و`fahrenheit` و`kelvin`
+- [ ] English: `test/temperature.test.js` covers Celsius to Fahrenheit and Fahrenheit to Celsius through `convert()`, not through the CLI — العربية: يغطي `test/temperature.test.js` التحويل من مئوية إلى فهرنهايت ومن فهرنهايت إلى مئوية من خلال `convert()`، وليس من خلال واجهة الأوامر
+- [ ] English: `node --test` passes in the `code` repo — العربية: ينجح `node --test` في مستودع `code`
+target @code:src/converters/temperature.js → git <demo-root>/repo
+target @code:test/temperature.test.js → git <demo-root>/repo
+touches code
+touches code

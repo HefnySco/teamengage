@@ -1,0 +1,2 @@
+view ideas (list) pack=teamengage
+- (empty)

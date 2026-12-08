@@ -1,0 +1,7 @@
+ST-0405 open "Open the North branch pilot office / افتح مكتب مشاريع الشمال التجريبية" v1
+pack: strategy;type: strategy:initiative;status: open → ready;actions: claim=start,flag_drop
+fields: id:string,type:enum,title:string,status:enum,project:string,domains:array,priority:int,version:int,created:date,+43
+domains: #strategy-demo
+plan goal: North city pilots / المشاريع التجريبية في مدن الشمال
+summary: 
+review question ST-8001 "Every initiative keeps evidence in its check-in / تحتفظ كل مبادرة بالدليل في متابعتها": Does the work record evidence that the strategy owner can read? / هل يسجل العمل دليلًا يمكن لمالك الاستراتيجية قراءته؟

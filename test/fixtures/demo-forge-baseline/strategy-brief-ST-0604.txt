@@ -1,0 +1,12 @@
+ST-0604 active "Corporate practices / ممارسات المؤسسة" v1
+pack: strategy;type: strategy:org_unit (org unit);status: active → ready;actions: flag_drop
+fields: id:string,type:enum,title:string,status:enum,project:string,domains:array,priority:int,version:int,created:date,+36
+domains: #strategy-demo
+summary: 
+Members:
+  ST-9001 active "Mira Venn — growth lead / ميرا فين — قائدة النمو"
+  ST-9002 active "Owen Tal — revenue lead / أوين تال — قائد الإيرادات"
+  ST-9003 active "Priya Noll — delivery operations lead / بريا نول — قائدة عمليات التسليم"
+  ST-9004 active "Theo Marrek — product practice lead / ثيو ماريك — قائد ممارسة المنتج"
+Supervisors:
+  ST-9004 active "Theo Marrek — product practice lead / ثيو ماريك — قائد ممارسة المنتج"

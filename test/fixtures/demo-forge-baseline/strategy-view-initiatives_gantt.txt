@@ -1,0 +1,11 @@
+view initiatives_gantt (gantt) pack=strategy
+Fableline corporate [ST-0601] (5)
+  - ST-0404 achieved (done) — Publish the deployment incident review habit / انشر عادة مراجعة حوادث النشر 2026-01-15→2026-03-31 flags=cycle_overdue owner=— executor=agent
+  - ST-0400 open (ready) — Map three reference city pilots / ارسم خريطة لثلاثة مشاريع تجريبية مرجعية في المدن 2026-02-01→2026-04-30 flags=cycle_overdue owner=— executor=agent
+  - ST-0402 open (ready) — Write the deployment readiness checklist / اكتب قائمة تحقق جاهزية النشر 2026-03-01→2026-06-30 flags=cycle_overdue owner=— executor=agent
+  - ST-0403 open (ready) — Coach two product lead candidates / درب مرشحين لقيادة المنتج 2026-04-01→2026-10-31 flags=cycle_overdue owner=— executor=human
+  - ST-0401 open (ready) — Interview pilot champions and write two proof stories / قابل مؤيدي المشاريع التجريبية واكتب قصتي إثبات 2026-05-01→2026-07-15 flags=cycle_overdue deps=ST-0400 owner=— executor=human
+Gulf branch [ST-0603] (1)
+  - ST-0406 open (ready) — Certify the Gulf deployment crew / اعتمد طاقم نشر الخليج 2026-07-01→2026-12-15 flags=closing_soon owner=— executor=human
+North branch [ST-0602] (1)
+  - ST-0405 open (ready) — Open the North branch pilot office / افتح مكتب مشاريع الشمال التجريبية 2026-05-15→2026-11-30 flags=cycle_overdue owner=— executor=agent

@@ -168,7 +168,8 @@ describe("recur", () => {
 describe("validatePack drives rules", () => {
   it("a drives flag name is a legal `when`", () => {
     expect(() => validatePack(packRaw(), "test.yaml")).not.toThrow();
-    expect(dateFlagNames(pack)).toEqual(new Set(["due_soon", "expired"]));
+    // the kernel's remind_at contributes remind_due (TE-0646)
+    expect(dateFlagNames(pack)).toEqual(new Set(["remind_due", "due_soon", "expired"]));
   });
 
   it("the object form with attention validates beside the plain string form", () => {

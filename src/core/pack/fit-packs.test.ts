@@ -261,7 +261,7 @@ describe("the fit packs (TE-0323)", () => {
     expect(pmo.conditions?.actor_is_human?.actor).toMatchObject({ field: "kind", equals: "human" });
     expect(pmo.conditions?.first_gate_in_force?.across).toMatchObject({
       relation: "gates",
-      field: "version",
+      field: "release_version",
     });
     expect(environment?.reusable).toBe(true);
   });

@@ -1,0 +1,5 @@
+ST-8001 active "Every initiative keeps evidence in its check-in / تحتفظ كل مبادرة بالدليل في متابعتها" v1
+pack: strategy;type: strategy:guideline;status: active → ready;actions: flag_drop
+fields: id:string,type:enum,title:string,status:enum,project:string,domains:array,priority:int,version:int,created:date,+32
+domains: #strategy-demo
+summary: 

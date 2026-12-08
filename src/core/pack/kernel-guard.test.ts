@@ -41,6 +41,11 @@ const ALLOW: Record<string, Set<string>> = {
   // kernel lifecycle phases, plus the synced review record id kept for the storage contract
   "src/core/pack/schema.ts": new Set(["draft", "ready", "in_progress", "in_review", "done", "review"]),
 
+  // TE-0646 / F1: the kernel's core field set — three core field names
+  // share the spellings of the Forge pack relations that ride them; the
+  // hits are object keys and label strings, never a pack literal
+  "src/core/pack/core-fields.ts": new Set(["parent", "depends_on", "relates"]),
+
   // wire or derived-state spellings that only collide with pack words; runtime values already come from the pack or a kernel schema
   "src/core/index/feature.ts": new Set(["active", "draft", "waiting", "ready"]), // derived feature states — wire labels, not stored statuses
   "src/core/index/index.ts": new Set(["draft", "ready", "in_progress", "done", "dropped", "idea", "feature"]), // compile-time derived-state unions and kindLiteral display-kind keys; runtime statuses come from the pack

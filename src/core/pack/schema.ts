@@ -1276,7 +1276,10 @@ export const PackSpec = z.object({
    *  (CONDITIONS) is refused */
   conditions: z.record(FieldConditionSpec).optional(),
   transitions: z.array(TransitionSpec).min(1),
-  fields: z.record(FieldSpec),
+  /** the pack's own field declarations — the kernel's core set merges
+   *  under them in validatePack (TE-0646 / F1); a pack may leave this
+   *  empty and still load with every core field */
+  fields: z.record(FieldSpec).default({}),
   /**
    * Pack-owned node fields (TE-0419): extra frontmatter fields the pack
    * declares — they flow to ItemMeta beside the kernel `fields:` entries

@@ -67,6 +67,12 @@ export {
   WEB_KIT_MAJOR,
 } from "./screens.js";
 export {
+  CORE_FIELDS,
+  CORE_FIELD_NAMES,
+  markdownItemType,
+  typeFieldAdmits,
+} from "./core-fields.js";
+export {
   effectiveFilter,
   findView,
   parseViewFilter,

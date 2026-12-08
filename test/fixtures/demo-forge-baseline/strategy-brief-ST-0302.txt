@@ -1,0 +1,9 @@
+ST-0302 active "On-time deployments / عمليات النشر في وقتها" v1
+pack: strategy;type: strategy:goal;status: active → ready;actions: flag_drop
+fields: id:string,type:enum,title:string,status:enum,project:string,domains:array,priority:int,version:int,created:date,+35
+progress: 2/3 — weighted share of done leaves
+domains: #strategy-demo
+plan goal: Make every deployment predictable / اجعل كل عملية نشر متوقعة
+summary: 
+review question ST-8001 "Every initiative keeps evidence in its check-in / تحتفظ كل مبادرة بالدليل في متابعتها": Does the work record evidence that the strategy owner can read? / هل يسجل العمل دليلًا يمكن لمالك الاستراتيجية قراءته؟
+owned_by ST-9003 name="Priya Noll"

@@ -1,0 +1,6 @@
+ST-0001 active "Fableline Robotics 2026 strategy cycle / دورة استراتيجية فابللاين روبوتيكس 2026" v1
+pack: strategy;type: strategy:cycle;status: active → ready;actions: flag_drop
+fields: id:string,type:enum,title:string,status:enum,project:string,domains:array,priority:int,version:int,created:date,+35
+progress: 70/340 — weighted share of done leaves
+domains: #strategy-demo
+summary: 

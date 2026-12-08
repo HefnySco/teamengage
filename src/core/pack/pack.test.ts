@@ -1117,10 +1117,9 @@ describe("validatePack", () => {
 
   it("every shipped type declares a field set and required names sit inside it (TE-0308 / K2)", () => {
     const r = raw();
-    const fieldsMap = {
-      ...(r.fields as Record<string, unknown>),
-      ...((r.node_fields as Record<string, unknown> | undefined) ?? {}),
-    };
+    // TE-0646 / F1: the core field names resolve through the merged map,
+    // not the file's own `fields:` block — validate against the loaded pack
+    const fieldsMap = validatePack(r, resolvePackPath()).fields;
     for (const t of r.types as Array<Record<string, unknown>>) {
       const set = t.fields as string[] | undefined;
       expect(set, `type ${t.id} declares no field set`).toBeDefined();

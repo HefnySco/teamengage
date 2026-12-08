@@ -34,7 +34,7 @@ types:
     claimable: false
     files: 'assets/*.asset.md'            # per-type document files (K-e, landed TE-0325)
     keys: [id, reference, aliases]        # GAP: K-b — key-resolved refs
-    fields: [id, title, status, kind, version, reference, aliases, amendments, filed_in, privileged, uses]
+    fields: [id, title, status, kind, release_version, reference, aliases, amendments, filed_in, privileged, uses]
     required: [id, title, kind]
   - id: party                       # a jurisdiction or a party
     claimable: false
@@ -46,7 +46,7 @@ types:
     files: 'guidelines/*.guideline.md'    # per-type document files (K-e, landed TE-0325)
     statuses: [proposed, active, superseded]
     initial: proposed
-    fields: [id, title, status, version, applies_to, derived_from, check, review_question]
+    fields: [id, title, status, release_version, applies_to, derived_from, check, review_question]
     required: [id, title, status]
     # Example node — guidelines/conflict-check.guideline.md:
     #   title: "a conflict check is filed before every engagement"
@@ -65,7 +65,7 @@ relations:
     effect: none
     instance_of: true
     instance_fields:
-      version: {kind: string, pin: version}
+      version: {kind: string, pin: release_version}
   - id: uses                        # asset → asset (a contract cites a regulation)
     field: uses
     to: [asset]
@@ -134,7 +134,7 @@ fields:
   title:         {kind: string, optional: true}
   status:        {kind: enum, values_ref: statuses, default: open}
   kind:          {kind: enum, values: [contract, client, regulation, tool, jurisdiction, party]}
-  version:       {kind: string, optional: true}
+  release_version: {kind: string, optional: true}   # TE-0649/D-0039: the contract's semver text — `version` is the kernel's int revision counter
   reference:     {kind: string, optional: true}
   aliases:       {kind: array, items: string, optional: true}
   client:        {kind: ref, optional: true}

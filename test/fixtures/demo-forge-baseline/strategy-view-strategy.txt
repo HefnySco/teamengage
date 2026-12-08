@@ -1,0 +1,32 @@
+view strategy (tree) pack=strategy
+- ST-0001 active (ready) — Fableline Robotics 2026 strategy cycle / دورة استراتيجية فابللاين روبوتيكس 2026 progress 2/15 unit=Fableline corporate [ST-0601] owner=—
+  - ST-0100 active (ready) — Win repeatable city pilots / الفوز بمشاريع تجريبية قابلة للتكرار في المدن progress 0/7 unit=Fableline corporate [ST-0601] owner=—
+    - ST-0200 active (ready) — Become the default pilot partner for mid-size cities / كن الشريك التجريبي الافتراضي للمدن المتوسطة progress 0/7 unit=Fableline corporate [ST-0601] owner=—
+      - ST-0300 active (ready) — Active city pilots / المشاريع التجريبية النشطة في المدن progress 0/2 unit=Fableline corporate [ST-0601] owner=Mira Venn
+        - ST-0310 active (ready) — Active city pilots count / عدد المشاريع التجريبية النشطة في المدن progress 0/1 unit=Fableline corporate [ST-0601] owner=Mira Venn
+          - ST-0500 open (ready) — Record the December pilot count / سجل عدد المشاريع التجريبية في ديسمبر unit=— owner=—
+        - ST-0400 open (ready) — Map three reference city pilots / ارسم خريطة لثلاثة مشاريع تجريبية مرجعية في المدن unit=Fableline corporate [ST-0601] owner=—
+      - ST-0301 active (ready) — Pilot revenue share / حصة إيرادات المشاريع التجريبية progress 0/2 unit=Fableline corporate [ST-0601] owner=Owen Tal
+        - ST-0311 active (ready) — Pilot revenue share measure / مقياس حصة إيرادات المشاريع التجريبية unit=Fableline corporate [ST-0601] owner=Owen Tal
+        - ST-0401 open (ready) — Interview pilot champions and write two proof stories / قابل مؤيدي المشاريع التجريبية واكتب قصتي إثبات unit=Fableline corporate [ST-0601] owner=—
+      - ST-0304 drafted (draft) — Gulf city pilots / المشاريع التجريبية في مدن الخليج progress 0/1 unit=Gulf branch [ST-0603] owner=Maya Kaur
+        - ST-0314 drafted (draft) — Gulf city pilots count / عدد المشاريع التجريبية في مدن الخليج unit=Gulf branch [ST-0603] owner=Maya Kaur
+      - ST-0305 active (ready) — North city pilots / المشاريع التجريبية في مدن الشمال progress 0/2 unit=North branch [ST-0602] owner=Rashid Haddad
+        - ST-0315 active (ready) — North city pilots count / عدد المشاريع التجريبية في مدن الشمال unit=North branch [ST-0602] owner=Rashid Haddad
+        - ST-0405 open (ready) — Open the North branch pilot office / افتح مكتب مشاريع الشمال التجريبية unit=North branch [ST-0602] owner=—
+  - ST-0101 active (ready) — Make delivery boringly reliable / اجعل التسليم موثوقًا بلا مفاجآت progress 2/6 unit=Fableline corporate [ST-0601] owner=—
+    - ST-0201 active (ready) — Make every deployment predictable / اجعل كل عملية نشر متوقعة progress 2/6 unit=Fableline corporate [ST-0601] owner=—
+      - ST-0302 active (ready) — On-time deployments / عمليات النشر في وقتها progress 2/3 unit=Fableline corporate [ST-0601] owner=Priya Noll
+        - ST-0312 active (ready) — On-time deployment measure / مقياس عمليات النشر في وقتها progress 1/1 unit=Fableline corporate [ST-0601] owner=Priya Noll
+          - ST-0501 achieved (done) — October deployment reliability check-in / متابعة موثوقية النشر في أكتوبر unit=— owner=—
+        - ST-0402 open (ready) — Write the deployment readiness checklist / اكتب قائمة تحقق جاهزية النشر unit=Fableline corporate [ST-0601] owner=—
+        - ST-0404 achieved (done) — Publish the deployment incident review habit / انشر عادة مراجعة حوادث النشر unit=Fableline corporate [ST-0601] owner=—
+      - ST-0306 active (ready) — Gulf deployment reliability / موثوقية نشر الخليج progress 0/2 unit=Gulf branch [ST-0603] owner=Omar Farsi
+        - ST-0316 active (ready) — Gulf deployment reliability measure / مقياس موثوقية نشر الخليج unit=Gulf branch [ST-0603] owner=Omar Farsi
+        - ST-0406 open (ready) — Certify the Gulf deployment crew / اعتمد طاقم نشر الخليج unit=Gulf branch [ST-0603] owner=—
+      - ST-0307 active (ready) — Stand up the North deployment crew / جهّز طاقم نشر الشمال unit=North branch [ST-0602] owner=—
+  - ST-0102 active (ready) — Build a learning product team / ابنِ فريق منتج يتعلم progress 0/2 unit=Fableline corporate [ST-0601] owner=—
+    - ST-0202 active (ready) — Grow product leadership inside the team / نمِّ قيادة المنتج داخل الفريق progress 0/2 unit=Fableline corporate [ST-0601] owner=—
+      - ST-0303 active (ready) — Certified product leads / قادة المنتج المعتمدون progress 0/2 unit=Fableline corporate [ST-0601] owner=Theo Marrek
+        - ST-0313 active (ready) — Certified product leads measure / مقياس قادة المنتج المعتمدين unit=Fableline corporate [ST-0601] owner=Theo Marrek
+        - ST-0403 open (ready) — Coach two product lead candidates / درب مرشحين لقيادة المنتج unit=Fableline corporate [ST-0601] owner=—

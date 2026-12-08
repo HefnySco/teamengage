@@ -1,0 +1,5 @@
+ST-9004 active "Theo Marrek — product practice lead / ثيو ماريك — قائد ممارسة المنتج" v1
+pack: strategy;type: strategy:person;status: active → ready;actions: flag_drop
+fields: id:string,type:enum,title:string,status:enum,project:string,domains:array,priority:int,version:int,created:date,+36
+domains: #strategy-demo
+summary: 

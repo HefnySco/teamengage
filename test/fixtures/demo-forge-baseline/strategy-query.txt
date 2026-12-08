@@ -1,0 +1,44 @@
+ST-0001 active "Fableline Robotics 2026 strategy cycle / دورة استراتيجية فابللاين روبوتيكس 2026"  #strategy-demo  progress:70/340
+ST-0100 active "Win repeatable city pilots / الفوز بمشاريع تجريبية قابلة للتكرار في المدن"  #strategy-demo  progress:0/4
+ST-0101 active "Make delivery boringly reliable / اجعل التسليم موثوقًا بلا مفاجآت"  #strategy-demo  progress:2/4
+ST-0102 active "Build a learning product team / ابنِ فريق منتج يتعلم"  #strategy-demo  progress:0/1
+ST-0200 active "Become the default pilot partner for mid-size cities / كن الشريك التجريبي الافتراضي للمدن المتوسطة"  #strategy-demo  progress:0/4
+ST-0201 active "Make every deployment predictable / اجعل كل عملية نشر متوقعة"  #strategy-demo  progress:2/4
+ST-0202 active "Grow product leadership inside the team / نمِّ قيادة المنتج داخل الفريق"  #strategy-demo  progress:0/1
+ST-0300 active "Active city pilots / المشاريع التجريبية النشطة في المدن"  #strategy-demo  progress:0/2
+ST-0301 active "Pilot revenue share / حصة إيرادات المشاريع التجريبية"  #strategy-demo  progress:0/1
+ST-0302 active "On-time deployments / عمليات النشر في وقتها"  #strategy-demo  progress:2/3
+ST-0303 active "Certified product leads / قادة المنتج المعتمدون"  #strategy-demo  progress:0/1
+ST-0304 drafted "Gulf city pilots / المشاريع التجريبية في مدن الخليج"  #strategy-demo  progress:0/0
+ST-0305 active "North city pilots / المشاريع التجريبية في مدن الشمال"  #strategy-demo  progress:0/1
+ST-0306 active "Gulf deployment reliability / موثوقية نشر الخليج"  #strategy-demo  progress:0/1
+ST-0307 active "Stand up the North deployment crew / جهّز طاقم نشر الشمال"  #strategy-demo  progress:0/0
+ST-0310 active "Active city pilots count / عدد المشاريع التجريبية النشطة في المدن"  #strategy-demo  progress:0/1
+ST-0311 active "Pilot revenue share measure / مقياس حصة إيرادات المشاريع التجريبية"  #strategy-demo  progress:0/0
+ST-0312 active "On-time deployment measure / مقياس عمليات النشر في وقتها"  #strategy-demo  progress:1/1
+ST-0313 active "Certified product leads measure / مقياس قادة المنتج المعتمدين"  #strategy-demo  progress:0/0
+ST-0314 drafted "Gulf city pilots count / عدد المشاريع التجريبية في مدن الخليج"  #strategy-demo  progress:0/0
+ST-0315 active "North city pilots count / عدد المشاريع التجريبية في مدن الشمال"  #strategy-demo  progress:0/0
+ST-0316 active "Gulf deployment reliability measure / مقياس موثوقية نشر الخليج"  #strategy-demo  progress:0/0
+ST-0400 open "Map three reference city pilots / ارسم خريطة لثلاثة مشاريع تجريبية مرجعية في المدن"  #strategy-demo
+ST-0401 open "Interview pilot champions and write two proof stories / قابل مؤيدي المشاريع التجريبية واكتب قصتي إثبات"  #strategy-demo  blocked
+ST-0402 open "Write the deployment readiness checklist / اكتب قائمة تحقق جاهزية النشر"  #strategy-demo
+ST-0403 open "Coach two product lead candidates / درب مرشحين لقيادة المنتج"  #strategy-demo
+ST-0404 achieved "Publish the deployment incident review habit / انشر عادة مراجعة حوادث النشر"  #strategy-demo
+ST-0405 open "Open the North branch pilot office / افتح مكتب مشاريع الشمال التجريبية"  #strategy-demo
+ST-0406 open "Certify the Gulf deployment crew / اعتمد طاقم نشر الخليج"  #strategy-demo
+ST-0500 open "Record the December pilot count / سجل عدد المشاريع التجريبية في ديسمبر"  #strategy-demo
+ST-0501 achieved "October deployment reliability check-in / متابعة موثوقية النشر في أكتوبر"  #strategy-demo
+ST-0601 active "Fableline corporate / المؤسسة الأم"  #strategy-demo  linked:members=1,supervisors=1
+ST-0602 active "North branch / الفرع الشمالي"  #strategy-demo  linked:members=1,supervisors=1
+ST-0603 active "Gulf branch / فرع الخليج"  #strategy-demo  linked:members=2,supervisors=1
+ST-0604 active "Corporate practices / ممارسات المؤسسة"  #strategy-demo  linked:members=4,supervisors=1
+ST-8001 active "Every initiative keeps evidence in its check-in / تحتفظ كل مبادرة بالدليل في متابعتها"  #strategy-demo
+ST-9001 active "Mira Venn — growth lead / ميرا فين — قائدة النمو"  #strategy-demo
+ST-9002 active "Owen Tal — revenue lead / أوين تال — قائد الإيرادات"  #strategy-demo
+ST-9003 active "Priya Noll — delivery operations lead / بريا نول — قائدة عمليات التسليم"  #strategy-demo
+ST-9004 active "Theo Marrek — product practice lead / ثيو ماريك — قائد ممارسة المنتج"  #strategy-demo
+ST-9005 active "Rashid Haddad — North branch head / رشيد حداد — رئيس الفرع الشمالي"  #strategy-demo
+ST-9006 active "Lina Saeed — chief executive / لينا سيد — الرئيسة التنفيذية"  #strategy-demo  linked:reports=6
+ST-9007 active "Omar Farsi — Gulf branch head / عمر فارس — رئيس فرع الخليج"  #strategy-demo  linked:reports=1
+ST-9008 active "Maya Kaur — Gulf pilot coordinator / مايا كور — منسقة مشاريع الخليج التجريبية"  #strategy-demo

@@ -1,0 +1,8 @@
+view scorecard (scorecard) pack=strategy
+- ST-0310 active (ready) — Active city pilots count / عدد المشاريع التجريبية النشطة في المدن owner=Mira Venn target_value=6 baseline_value=1 measure_unit=active pilots / مشاريع تجريبية نشطة direction=increase
+- ST-0311 active (ready) — Pilot revenue share measure / مقياس حصة إيرادات المشاريع التجريبية owner=Owen Tal target_value=25 baseline_value=8 measure_unit=percent of company revenue / نسبة من إيرادات الشركة direction=increase
+- ST-0312 active (ready) — On-time deployment measure / مقياس عمليات النشر في وقتها owner=Priya Noll target_value=95 baseline_value=82 measure_unit=percent of deployments / نسبة من عمليات النشر direction=increase
+- ST-0313 active (ready) — Certified product leads measure / مقياس قادة المنتج المعتمدين owner=Theo Marrek target_value=4 baseline_value=1 measure_unit=certified leads / قادة معتمدون direction=increase
+- ST-0314 drafted (draft) — Gulf city pilots count / عدد المشاريع التجريبية في مدن الخليج owner=Maya Kaur target_value=3 baseline_value=0 measure_unit=active pilots / مشاريع تجريبية نشطة direction=increase
+- ST-0315 active (ready) — North city pilots count / عدد المشاريع التجريبية في مدن الشمال owner=Rashid Haddad target_value=4 baseline_value=1 measure_unit=active pilots / مشاريع تجريبية نشطة direction=increase
+- ST-0316 active (ready) — Gulf deployment reliability measure / مقياس موثوقية نشر الخليج owner=Omar Farsi target_value=90 baseline_value=70 measure_unit=percent of deployments / نسبة من عمليات النشر direction=increase
