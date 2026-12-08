@@ -477,8 +477,9 @@ it once per clone with
 Other tasks use the fast gate `npm run parity:fast`: typecheck, lint
 and the unit tests related to the changed files (vitest `--changed`
 against the merge base; the full unit suite runs when no base is
-found). No build, no characterization, no e2e — it is the default
-check for a normal task. A nightly full `npm run parity` keeps the
+found or no related test files exist, and a run that executed zero
+test files fails). No build, no characterization, no e2e — it is the
+default check for a normal task. A nightly full `npm run parity` keeps the
 whole gate honest: the human adds it once as a schedule node —
 
 ```bash
