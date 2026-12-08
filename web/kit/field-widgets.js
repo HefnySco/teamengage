@@ -259,7 +259,7 @@ export const PackField = ({ entry, itemId, fields, onChanged, variant = "inline"
     onClick=${editable ? (e) => { e.stopPropagation(); setOpen((o) => !o); } : undefined}>
     ${body}
     ${open && editable && html`
-      <span class="pk-popwrap">
+      <span class="pk-popwrap" onClick=${(e) => e.stopPropagation()}>
         <span class="pk-pop-back" onClick=${() => setOpen(false)} />
         <span class="pk-pop card"><${FieldPopover}
           itemId=${itemId} specs=${entrySpecs(entry, fields)}

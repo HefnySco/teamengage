@@ -210,6 +210,33 @@ describe("pack layout widgets (TE-0663)", () => {
     expect(toasts.some((t) => t.includes("due: not a valid date"))).toBe(true);
   });
 
+  it("a click inside the open popover bubbles but does not close it", async () => {
+    const host = mount(
+      h(PackHeaderChips as never, { entries: headerEntries, itemId: "WS-0001", fields: editableFields, onChanged: () => {} }) as never,
+    );
+    await tick();
+    const dueField = must(
+      all(host).find((el) => hasClass(el, "pk-f") && hasClass(el, "pk-edit") && texts(el).includes("due:")),
+    );
+    dueField.fire("click");
+    await tick();
+    const pop = must(all(host).find(byClass("pk-pop")));
+    // real DOM: the click bubbles to the .pk-f toggle — the popover's
+    // wrapper must stop it or the editor closes before the user saves
+    const dateIn = must(all(pop).find((el) => el.localName === "input" && el.getAttribute("type") === "date"));
+    dateIn.fire("click", { bubbles: true });
+    await tick();
+    expect(all(host).find(byClass("pk-pop"))).toBeDefined();
+    const saveBtn = must(all(must(all(host).find(byClass("pk-pop")))).find(
+      (el) => el.localName === "button" && texts(el).trim() === "save",
+    ));
+    saveBtn.fire("click", { bubbles: true });
+    await tick();
+    const post = calls.find((c) => c.method === "POST" && c.path.includes("/api/items/WS-0001/fields"));
+    expect(post).toBeUndefined();
+    expect(all(host).find(byClass("pk-pop"))).toBeDefined();
+  });
+
   it("markdown renders through web/markdown.js — a <script> value stays text", async () => {
     const host = mount(
       h(PackSections as never, { sections: [planSection], itemId: "WS-0001", fields: editableFields, onChanged: () => {} }) as never,

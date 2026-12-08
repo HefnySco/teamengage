@@ -71,7 +71,9 @@ export interface FakeEvent {
   target: FakeElement | null;
   key?: string;
   defaultPrevented: boolean;
+  bubbles?: boolean;
   _dispatched?: number;
+  _stopped?: boolean;
   preventDefault(): void;
   stopPropagation(): void;
 }
@@ -129,11 +131,24 @@ export class FakeElement extends FakeNode {
       preventDefault() {
         this.defaultPrevented = true;
       },
-      stopPropagation() {},
+      stopPropagation() {
+        this._stopped = true;
+      },
       ...init,
     };
-    for (const [key, fns] of this.listeners) {
-      if (key.startsWith(type)) for (const fn of fns) fn.call(this, e);
+    const dispatch = (el: FakeElement) => {
+      for (const [key, fns] of el.listeners) {
+        if (key.startsWith(type)) for (const fn of fns) fn.call(el, e);
+      }
+    };
+    dispatch(this);
+    // real DOM bubbles to ancestors — opt in with { bubbles: true } so the
+    // tests that rely on the flat dispatch are untouched
+    if (e.bubbles && !e._stopped) {
+      for (let n = this.parentNode; n; n = n.parentNode) {
+        if (e._stopped) break;
+        if (n.nodeType === 1) dispatch(n as FakeElement);
+      }
     }
     return e;
   }
