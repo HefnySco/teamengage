@@ -49,7 +49,12 @@ export const itemHay = (i) =>
 const STALE_MS = 24 * 3600 * 1000;
 const phaseIndex = (row) => {
   const phases = pack.primaryPack()?.phases ?? [];
-  return phases.indexOf(row.phase ?? pack.phaseOf(row.status));
+  // TE-0656 / D-0044: a row with a derived status answers is:<phase>
+  // from the derived name — the stored phase no longer speaks for it
+  const st = row.derived_status
+    ? pack.phaseOf(row.derived_status)
+    : row.phase ?? pack.phaseOf(row.status);
+  return phases.indexOf(st);
 };
 const staleClaim = (claim, staleMs) =>
   !claim?.conflicted &&

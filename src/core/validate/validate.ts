@@ -136,7 +136,10 @@ export type FindingKind =
   // virtual folders (TE-0526): report-only filing/tree findings — never a load refusal
   | "bad_filing"
   | "missing_folder"
-  | "folder_tree";
+  | "folder_tree"
+  // TE-0656 / D-0044: a container's stored status sits on a different
+  // phase than its derived display status
+  | "status_mismatch";
 
 export interface Finding {
   severity: Severity;
@@ -1492,6 +1495,36 @@ export function workspaceFindings(index: Index, opts: ValidateOpts, ctx: ScanCtx
   return findings;
 }
 
+/**
+ * TE-0656 / D-0044: a container whose stored status disagrees with its
+ * derived display status — the stored lifecycle and the parts-derived
+ * class sit on different phases. Flag spellings share their phase with
+ * the derived name (a parked or waiting plan does not report); a
+ * hand-set verdict against what the parts say does. The comparison is
+ * phase-level and only runs where the derived name resolves to a pack
+ * status — a pack mapping classes to non-status names skips the check.
+ */
+export function derivedStatusFindings(index: Index): Finding[] {
+  const out: Finding[] = [];
+  for (const it of index.items.values()) {
+    const p = index.packOf(it);
+    if (p === undefined) continue;
+    const ts = typeSpec(p, it.meta.type);
+    if (ts?.container !== true || ts.derived_status === undefined) continue;
+    if (it.derived_status === undefined || it.derived_status === it.meta.status) continue;
+    const storedPhase = phaseOf(p, it.meta.status);
+    const derivedPhase = phaseOf(p, it.derived_status);
+    if (derivedPhase === undefined || storedPhase === derivedPhase) continue;
+    out.push({
+      severity: "warning",
+      kind: "status_mismatch",
+      item: it.meta.id,
+      message: `stored status '${it.meta.status}' (${storedPhase}) disagrees with derived '${it.derived_status}' (${derivedPhase})`,
+    });
+  }
+  return out;
+}
+
 export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
   const ctx = scanCtx(index, opts);
   const findings: Finding[] = [];
@@ -1507,6 +1540,7 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
   findings.push(...resolveFindings(index));
   findings.push(...validationRuleFindings(index.loadedPacks(), validationNodesOf(index)));
   findings.push(...twinItemFindings(index));
+  findings.push(...derivedStatusFindings(index));
   for (const it of index.items.values()) findings.push(...simpleFindings(it, ctx));
   findings.push(...claimOverlapFindings(index, opts.roots));
   findings.push(...workspaceFindings(index, opts, ctx));

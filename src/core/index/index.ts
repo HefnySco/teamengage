@@ -44,6 +44,7 @@ import {
   workspacePackNames,
   type Pack,
   type PackRelation,
+  type DerivedStatusCondition,
 } from "../pack/index.js";
 import { parseNamedList, pathOverlap } from "./overlap.js";
 import { parseItemRef, compareIds } from "../address/refs.js";
@@ -612,6 +613,11 @@ export interface IndexedItem {
   rollup_progress?: { done: number; total: number };
   /** source types only: derived state from the items naming it through the referrer edge */
   idea_state?: IdeaState;
+  /** TE-0656 / D-0044: the pack-declared display status — derived at read
+   *  time from the type's links, never stored. Set only on types whose
+   *  spec declares `derived_status`: one of the map's state names, or the
+   *  stored status itself when the stored closed verdict wins. */
+  derived_status?: string;
   /** source types only: done/total over those items (closed ones not counted) */
   idea_progress?: { done: number; total: number };
   /** source types only: ids of those items */
@@ -1441,6 +1447,48 @@ export class Index {
         (refs.length > 0 && refs.every((r) => r.status === CLOSED_S)) ||
         undefined;
     }
+    // TE-0656 / D-0044: the derived display status — pack-declared per
+    // type through `derived_status`, computed at read time, never
+    // stored. A source document's class reads the live items naming it
+    // through the source-state or problem-origin edges; a container's
+    // reads its children's own classes recursively — a sub-container
+    // counts by its derived class, a child-edge cycle falls back to the
+    // stored status. A stored closed verdict always wins and stays
+    // stored; idea_state/plan_state keep their detail-facet meaning.
+    const derivedRefs = new Map<string, string[]>();
+    for (const it of this.items.values()) {
+      if (it.meta.archived) continue;
+      for (const field of [SOURCE_EDGE.field, ORIGIN_EDGE.field]) {
+        for (const ref of metaRefs(it.meta, field)) {
+          try {
+            const p = parseItemRef(ref);
+            if (p.workspace || p.id === it.meta.id) continue;
+            const l = derivedRefs.get(p.id) ?? [];
+            l.push(it.meta.id);
+            derivedRefs.set(p.id, l);
+          } catch {
+            /* bad ref → validator finding */
+          }
+        }
+      }
+    }
+    const derivedMemo = new Map<string, DerivedStatusCondition>();
+    for (const it of this.items.values()) {
+      const p = this.packOf(it);
+      const map = p ? typeSpec(p, it.meta.type)?.derived_status : undefined;
+      if (p === undefined || map === undefined) {
+        it.derived_status = undefined;
+        continue;
+      }
+      if (phaseOf(p, it.meta.status) === KERNEL_PHASES[5]) {
+        // the stored closed verdict is the human's kill — it wins over
+        // the links and stays stored (dropped reads dropped)
+        it.derived_status = it.meta.status;
+        continue;
+      }
+      const cls = this.derivedStatusClass(it, derivedRefs, derivedMemo, new Set());
+      it.derived_status = map[cls] ?? it.meta.status;
+    }
     // key-resolved refs (TE-0327 / K-b): every string a `resolve` relation
     // field carries resolves against the key-carrying nodes' declared
     // `keys` — case-insensitive, at most one match among the types `to`
@@ -2099,6 +2147,149 @@ export class Index {
     return out;
   }
 
+  /* ---- derived display status (TE-0656 / D-0044) ------------------------ */
+
+  /** The node's phase under its own pack — the lifecycle read every derived rule shares. */
+  private derivedPhase(it: IndexedItem): string | undefined {
+    return phaseOf(this.packOf(it) ?? PACK, it.meta.status);
+  }
+
+  /**
+   * The stored status read as a derived class — the fallback a
+   * child-edge cycle takes (D-0044 Q3): finished on the done or closed
+   * phase, moving on a flight phase, open otherwise. "empty" never
+   * comes from a stored status — a node with no parts is the
+   * container rule's own answer.
+   */
+  private storedStatusClass(it: IndexedItem): DerivedStatusCondition {
+    const phase = this.derivedPhase(it);
+    if (phase === KERNEL_PHASES[4] || phase === KERNEL_PHASES[5]) return "finished";
+    if (phase !== undefined && FLIGHT_PHASES.has(phase)) return "moving";
+    return "open";
+  }
+
+  /**
+   * A container child's bucket for the parent's roll-up: closed on the
+   * closed phase, done on the done phase or the child's own finished
+   * class, moving on a flight phase or the child's moving class, open
+   * otherwise. A container child that declares `derived_status` counts
+   * by its derived class (D-0044 Q3); every other child reads its
+   * stored status.
+   */
+  private childStatusBucket(
+    it: IndexedItem,
+    refs: ReadonlyMap<string, string[]>,
+    memo: Map<string, DerivedStatusCondition>,
+    visiting: Set<string>,
+  ): "closed" | "done" | "moving" | "open" {
+    const phase = this.derivedPhase(it);
+    if (phase === KERNEL_PHASES[5]) return "closed";
+    const ts = typeSpec(this.packOf(it) ?? PACK, it.meta.type);
+    if (ts?.container === true && ts.derived_status !== undefined) {
+      const cls = this.derivedStatusClass(it, refs, memo, visiting);
+      if (cls === "finished") return "done";
+      if (cls === "moving") return "moving";
+      return "open";
+    }
+    if (phase === KERNEL_PHASES[4]) return "done";
+    if (phase !== undefined && FLIGHT_PHASES.has(phase)) return "moving";
+    return "open";
+  }
+
+  /**
+   * The container algorithm: no parts → empty; every part terminal →
+   * finished; any part moving or done while others stay open → moving;
+   * children none started → open. A part the index cannot resolve counts
+   * as open — the dangling ref is the validator's finding, never a
+   * silent finish.
+   */
+  private containerDerivedClass(
+    it: IndexedItem,
+    refs: ReadonlyMap<string, string[]>,
+    memo: Map<string, DerivedStatusCondition>,
+    visiting: Set<string>,
+  ): DerivedStatusCondition {
+    if (it.children.length === 0) return "empty";
+    let allTerminal = true;
+    let anyProgress = false;
+    for (const cid of it.children) {
+      const c = this.items.get(cid);
+      if (!c) {
+        allTerminal = false;
+        continue;
+      }
+      const b = this.childStatusBucket(c, refs, memo, visiting);
+      if (b === "open" || b === "moving") allTerminal = false;
+      if (b === "done" || b === "moving") anyProgress = true;
+    }
+    if (allTerminal) return "finished";
+    return anyProgress ? "moving" : "open";
+  }
+
+  /**
+   * The source algorithm: no live referrer → empty; every live referrer
+   * finished → finished; otherwise open. A stored done verdict wins
+   * before the links are read (D-0044 Q2 — the human closed the source
+   * on purpose). Referrers arrive through the source-state and
+   * problem-origin edges; a container referrer counts through its leaf
+   * parts — a dead container's leaves count nothing, the same expansion
+   * idea_state applies.
+   */
+  private sourceDerivedClass(
+    it: IndexedItem,
+    refs: ReadonlyMap<string, string[]>,
+  ): DerivedStatusCondition {
+    if (this.derivedPhase(it) === KERNEL_PHASES[4]) return "finished";
+    const leaves: IndexedItem[] = [];
+    for (const rid of refs.get(it.meta.id) ?? []) {
+      const ref = this.items.get(rid);
+      if (!ref) continue;
+      if (!this.containerNode(ref)) {
+        leaves.push(ref);
+        continue;
+      }
+      if (this.derivedPhase(ref) === KERNEL_PHASES[5]) continue;
+      for (const cid of this.nonContainerDescendants(rid)) {
+        const c = this.items.get(cid);
+        if (c) leaves.push(c);
+      }
+    }
+    const live = leaves.filter((l) => this.derivedPhase(l) !== KERNEL_PHASES[5]);
+    if (live.length === 0) return "empty";
+    return live.every((l) => this.derivedPhase(l) === KERNEL_PHASES[4]) ? "finished" : "open";
+  }
+
+  /**
+   * The derived class of one node — memoized per derive pass and cycle
+   * guarded: a revisited id falls back to the stored status bucket
+   * (D-0044 Q3). The caller has already ruled out the stored closed
+   * verdict; this picks the algorithm from the type's own flags —
+   * container first, then source (validatePack refuses a declaration
+   * on a type carrying neither).
+   */
+  private derivedStatusClass(
+    it: IndexedItem,
+    refs: ReadonlyMap<string, string[]>,
+    memo: Map<string, DerivedStatusCondition>,
+    visiting: Set<string>,
+  ): DerivedStatusCondition {
+    const id = it.meta.id;
+    const hit = memo.get(id);
+    if (hit !== undefined) return hit;
+    if (visiting.has(id)) return this.storedStatusClass(it);
+    const ts = typeSpec(this.packOf(it) ?? PACK, it.meta.type);
+    visiting.add(id);
+    const cls =
+      ts?.container === true
+        ? this.containerDerivedClass(it, refs, memo, visiting)
+        : ts?.source === true
+          ? this.sourceDerivedClass(it, refs)
+          : this.storedStatusClass(it);
+    visiting.delete(id);
+    memo.set(id, cls);
+    return cls;
+  }
+
   /**
    * Containers only: the plan's problem set — problem items found under
    * the container or any of its parts (found_here), plus problem items
@@ -2281,7 +2472,10 @@ export class Index {
       .filter((i) => {
         if (f.archived !== "all" && Boolean(i.meta.archived) !== Boolean(f.archived)) return false;
         if (f.starred !== undefined && Boolean(i.meta.star_color) !== f.starred) return false;
-        if (statuses && !statuses.includes(i.meta.status)) return false;
+        // TE-0656 / D-0044: the status filter reads the derived display
+        // status where the type declares one — filters use it
+        if (statuses && !statuses.includes((i.derived_status ?? i.meta.status) as Status))
+          return false;
         if (f.domain && !i.meta.domains.includes(f.domain)) return false;
         if (!matchesItem(this, i, f.q, { maxAttempts: this.maxAttempts, staleMs: this.staleAfterMs }))
           return false;

@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 import {
   CONDITIONS,
+  DERIVED_STATUS_CONDITIONS,
   KERNEL_NODE_SECTIONS,
   KERNEL_PHASES,
   KERNEL_SYNCED_RECORDS,
@@ -1000,7 +1001,7 @@ export function validatePack(raw: unknown, path: string): Pack {
     // stored pack field — the row builder owns these keys (TE-0620 / PG3)
     const DERIVED_ROW_KEYS = new Set([
       "problems", "plan_problems", "plan_state", "plan_progress", "progress",
-      "status", "phase", "title", "id", "type",
+      "status", "phase", "title", "id", "type", "derived_status",
     ]);
     const validateColumnKey = (key: string, label: string) => {
       if (DERIVED_ROW_KEYS.has(key)) return;
@@ -1440,6 +1441,28 @@ export function validatePack(raw: unknown, path: string): Pack {
       if (rp.field === rp.memory) fail(path, `type '${ty.id}' repeats field and memory name the same field '${rp.field}'`);
       if (rp.move.includes(rp.memory)) fail(path, `type '${ty.id}' repeats memory '${rp.memory}' is also a move field — the witness must be its own field`);
       if (rp.move.includes(rp.field)) fail(path, `type '${ty.id}' repeats field '${rp.field}' is also a move field — the cadence is not a date`);
+    }
+    // TE-0656 / D-0044: a `derived_status` map keys on the kernel
+    // condition names and declares on a source or container type — the
+    // kernel picks the algorithm from the flag, so the declaration alone
+    // picks nothing. A source produces empty/open/finished, a container
+    // all four; a container flag wins when a type carries both.
+    if (ty.derived_status !== undefined) {
+      const container = ty.container === true;
+      if (ty.source !== true && !container) {
+        fail(
+          path,
+          `type '${ty.id}' declares derived_status without source or container — the kernel has no algorithm for it`,
+        );
+      }
+      const need = container
+        ? DERIVED_STATUS_CONDITIONS
+        : DERIVED_STATUS_CONDITIONS.filter((c) => c !== "moving");
+      for (const c of need) {
+        if (ty.derived_status[c] === undefined) {
+          fail(path, `type '${ty.id}' derived_status misses '${c}'`);
+        }
+      }
     }
     // TE-0327 / K-b: `keys` names the fields whose values identify the
     // node — pack field names, inside the type's own set when it has one

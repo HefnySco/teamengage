@@ -20,7 +20,7 @@ const BoardCard = ({ row, onOpen, reload, mref }) => html`
     <div class="d-flex align-items-center gap-1 flex-wrap">
       <a href=${"#/item/" + row.id} class="id" onClick=${(e) => { e.preventDefault(); e.stopPropagation(); onOpen(row.id); }}>${row.id}</a>
       <${TypeChip} type=${row.type} />
-      <span class="ms-auto"><${StatusBadge} status=${row.status} /></span>
+      <span class="ms-auto"><${StatusBadge} status=${row.derived_status ?? row.status} /></span>
     </div>
     <div class="bcard-title">${row.title}</div>
     <${RowBadges} row=${row} />

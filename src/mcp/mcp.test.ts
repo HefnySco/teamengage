@@ -521,16 +521,18 @@ describe("MCP tools (MC-0001/2/3)", () => {
     }
     await store.init();
 
-    // a list longer than one page ends with the range line; page=2 returns the rest
+    // a list longer than one page ends with the range line; page=2 returns the rest.
+    // TE-0656: the epic derives 'ready' from its held children, so the
+    // hold filter — which reads the derived status — returns the 55 tasks
     const p1 = text(
       (await client.callTool({ name: "query", arguments: { status: "hold" } })) as never,
     );
-    expect(p1).toContain("rows 1-50 of 56 — page=2 for more");
+    expect(p1).toContain("rows 1-50 of 55 — page=2 for more");
     const p2 = text(
       (await client.callTool({ name: "query", arguments: { status: "hold", page: 2 } })) as never,
     );
     expect(p2).toContain("WS-0114");
-    expect(p2).toContain("rows 51-56 of 56");
+    expect(p2).toContain("rows 51-55 of 55");
     expect(p2).not.toContain("for more");
 
     // count: a table of counts by status (and type), no item rows
@@ -538,10 +540,10 @@ describe("MCP tools (MC-0001/2/3)", () => {
       (await client.callTool({ name: "query", arguments: { status: "hold", count: true } })) as never,
     );
     expect(c).toContain("status\tcount");
-    expect(c).toContain("hold\t56");
+    expect(c).toContain("hold\t55");
     expect(c).toContain("type\tcount");
     expect(c).toContain("task\t55");
-    expect(c).toContain("epic\t1");
+    expect(c).not.toMatch(/epic\t/); // the epic's derived status is ready, not hold
     expect(c).not.toContain('"');
 
     // fields: tab-separated rows with the named columns only

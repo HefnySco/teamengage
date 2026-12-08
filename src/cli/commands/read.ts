@@ -19,6 +19,9 @@ const wsQ = (args: string[]) => {
 interface ItemRow {
   id: string;
   status: string;
+  /** TE-0656 / D-0044: the pack-declared display status where the type
+   *  declares one — ls prints and counts it in place of the stored status */
+  derived_status?: string;
   title: string;
   type?: string;
   parent?: string;
@@ -50,7 +53,7 @@ const countLines = (label: string, values: string[]): string[] => {
 const fieldValue = (i: ItemRow, f: string): string => {
   switch (f) {
     case "id": return i.id;
-    case "status": return i.status;
+    case "status": return i.derived_status ?? i.status;
     case "type": return i.type ?? "";
     case "title": return i.title;
     case PARENT_FIELD: return i.parent ?? "";
@@ -65,7 +68,7 @@ const row = (i: ItemRow) => {
   const flags = [i.claim ? `held:${i.claim.holder}` : "", i.blocked ? "blocked" : i.ready ? READY_STATUS : ""]
     .filter(Boolean)
     .join(" ");
-  return `${i.id} ${i.status} "${i.title}"${flags ? `  ${flags}` : ""}`;
+  return `${i.id} ${i.derived_status ?? i.status} "${i.title}"${flags ? `  ${flags}` : ""}`;
 };
 
 interface IdeaRow {
@@ -175,7 +178,7 @@ export async function lsCmd(args: string[], home?: string): Promise<number> {
     return 0;
   }
   if (flag(args, "--count")) {
-    const lines = countLines("status", items.map((i) => i.status));
+    const lines = countLines("status", items.map((i) => i.derived_status ?? i.status));
     if (opt(args, "--type") === undefined)
       lines.push(...countLines("type", items.map((i) => i.type ?? "")));
     for (const l of lines) process.stdout.write(l + "\n");

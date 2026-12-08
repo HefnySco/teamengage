@@ -489,6 +489,24 @@ done     = terminal, but ──to_draft──▶ draft reopens it (done-by-mista
   `plan_auto_done` on the daemon sweep — stored status catches up with the
   derived state and moves forward only, so parts added later show the plan
   `ready` again until the human re-drafts the epic.
+- **`derived_status` is the display status** (TE-0656 / D-0044), derived,
+  never stored: a type opts in with a `derived_status:` map in pack.yaml
+  whose keys are the kernel condition names `empty`/`open`/`moving`/
+  `finished` and whose values are the state names the pack shows. The
+  kernel picks the algorithm from the type's `source` or `container`
+  flag — a source reads its live referrers through the source-state and
+  problem-origin edges (`empty` no live referrer → `open` → `finished`
+  when every live referrer finished; a stored done verdict wins), a
+  container reads its children's own classes recursively (`empty` no
+  children → `open` none started → `moving` any part moving or done
+  while others open → `finished` all closed; a sub-container counts by
+  its own derived status, a child-edge cycle falls back to the stored
+  status). A stored `dropped` always wins and stays stored.
+  `idea_state`/`plan_state` keep their detail-facet meaning (refs,
+  progress, superseded). Item rows, view rows, `te ls` and every status
+  filter read `derived_status` where the type declares one;
+  `te validate` reports a `status_mismatch` finding when a container's
+  stored status sits on a different phase than its derived one.
 - **Delete** (`te delete <ID> --yes`, delete in the UI) removes an item from
   TeamEngage, not from disk: the tracking file goes, the event log keeps a
   `delete` record, and in overlay mode the task file stays as plain Markdown

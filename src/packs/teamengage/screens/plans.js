@@ -32,11 +32,18 @@ const byId = (a, b) => String(a.id).localeCompare(String(b.id), undefined, { num
 const isPlanNode = (n) => n.plan_state !== undefined;
 
 // the pack's two closed phases are the finished marks (dropped sits on
-// closed); a row with no phase falls back to the stored status names
+// closed); a row with no phase falls back to the stored status names.
+// TE-0656 / D-0044: a row carrying a derived status answers finished
+// from it — the stored phase no longer speaks for it
 const FINISHED_PHASES = new Set(["done", "closed"]);
-const isFinishedRow = (n) =>
-  FINISHED_PHASES.has(n.phase) ||
-  (n.phase === undefined && (n.status === "done" || n.status === "dropped"));
+const isFinishedRow = (n) => {
+  if (n.derived_status !== undefined)
+    return n.derived_status === "done" || n.derived_status === "dropped";
+  return (
+    FINISHED_PHASES.has(n.phase) ||
+    (n.phase === undefined && (n.status === "done" || n.status === "dropped"))
+  );
+};
 
 // one declared column value → text; a resolved view ref prints name [id]
 const isViewRef = (v) =>
@@ -78,6 +85,7 @@ const rowHay = (n) =>
     n.id,
     n.title,
     n.status,
+    n.derived_status,
     n.type,
     n.phase,
     n.project,
@@ -100,7 +108,7 @@ const rowHay = (n) =>
 const FALLBACK_COLUMNS = [
   { key: "problems", cell: "problems", width: 96 },
   { key: "domains", cell: "domains", width: 200, max: 2 },
-  { key: "plan_state", cell: "state", width: 92 },
+  { key: "derived_status", cell: "state", width: 92 },
   { key: "progress", cell: "progress", width: 150 },
   { key: "tier", cell: "chip", width: 64, hide_below: 1100 },
 ];

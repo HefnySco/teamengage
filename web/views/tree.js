@@ -43,12 +43,13 @@ const filterTree = (nodes, keep) =>
     .map((n) => ({ ...n, children: filterTree(n.children, keep) }))
     .filter((n) => keep(n) || n.children.length > 0);
 
-/** A row with a plan state shows its plan chip (derived from its parts); any other row shows its status once. */
+/** A row with a plan state shows its plan chip (derived from its parts); any other row shows its status once. TE-0656: a derived status is the shown status. */
 const RowStatus = ({ node }) => {
-  if (node.plan_state) return "";
-  const label = String(pack.statusLabel(node.status)).toLowerCase();
-  const phaseShown = node.phase && node.phase !== node.status && String(node.phase).toLowerCase() !== label;
-  return html`<${StatusBadge} status=${node.status} />
+  const st = node.derived_status ?? node.status;
+  if (node.plan_state && node.derived_status === undefined) return "";
+  const label = String(pack.statusLabel(st)).toLowerCase();
+  const phaseShown = node.phase && node.phase !== st && String(node.phase).toLowerCase() !== label;
+  return html`<${StatusBadge} status=${st} />
     ${phaseShown ? html`<span class="badge text-bg-light border small" title="phase">${node.phase}</span>` : ""}`;
 };
 
@@ -121,7 +122,7 @@ export const TreeView = ({ data, onOpen, reload, searchCtx, searchKey }) => {
     });
   const roots = useMemo(() => {
     const keep = (n) =>
-      matchViewQuery(n, q, searchCtx) && (!statusSel.size || statusSel.has(n.status));
+      matchViewQuery(n, q, searchCtx) && (!statusSel.size || statusSel.has(n.derived_status ?? n.status));
     const tree = filterTree(folderRoots, keep);
     return showDone ? tree : tree.filter((r) => !treeFinished(r));
   }, [folderRoots, q, statusSel, showDone, searchCtx]);

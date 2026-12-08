@@ -186,6 +186,16 @@ export const DERIVED_FACETS = ["idea_state", "found_here", "feature_plans"] as c
 export type DerivedFacet = (typeof DERIVED_FACETS)[number];
 
 /**
+ * TE-0656 / D-0044: the kernel condition names a type's `derived_status`
+ * map keys on — the classes the index's derive pass produces for a
+ * source document (empty/open/finished) or a container (all four).
+ * Kernel vocabulary, like gates and conditions: the pack maps each
+ * class to the state name its surfaces show.
+ */
+export const DERIVED_STATUS_CONDITIONS = ["empty", "open", "moving", "finished"] as const;
+export type DerivedStatusCondition = (typeof DERIVED_STATUS_CONDITIONS)[number];
+
+/**
  * Record ids the kernel stores on the synced side of the storage contract
  * (TE-0305 / K1, SC-13): a pack may not mark one `local` — the store could
  * not keep that promise. Kernel vocabulary, like gates and conditions.
@@ -547,6 +557,15 @@ const TypeSpec = z.object({
   source: z.boolean().optional(),
   /** a roll-up parent — its state and progress derive from the parts under it */
   container: z.boolean().optional(),
+  /** TE-0656 / D-0044: the derived display status — kernel condition
+   *  names (empty/open/moving/finished) mapped to the state names this
+   *  pack shows. The kernel picks the algorithm from the type's `source`
+   *  or `container` flag and stores nothing; surfaces read the derived
+   *  `derived_status` on item and view rows. A source type declares
+   *  empty/open/finished; a container all four. */
+  derived_status: z
+    .record(z.enum(DERIVED_STATUS_CONDITIONS), z.string().min(1))
+    .optional(),
   /** a problem item — the found_here roll-up counts it (a domain naming it counts too) */
   problem: z.boolean().optional(),
   /** a shared resource node (TE-0273 / B6) — never claimed itself; a live

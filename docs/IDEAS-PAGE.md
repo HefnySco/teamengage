@@ -1,5 +1,14 @@
 # Ideas page — plan
 
+> **Update (TE-0656 / D-0044):** the page shipped as the pack-declared
+> `ideas` list view, and the display status is now `derived_status`,
+> never `idea_state`. A source type's pack.yaml `derived_status:` map
+> sends `empty` (no live referrer) → `new`, `open` → `planned`,
+> `finished` → `done`; a stored `done` wins over open referrers and a
+> stored `dropped` stays `dropped`. `idea_state`/`idea_progress`/
+> `idea_refs` remain the detail facets (the "referenced by" chain and
+> progress bar). The state model below is the historical plan.
+
 Move ideas out of the inbox onto their own page (`#/ideas`), modeled on the
 plans page (`#/plans`). Each idea row lists the plans and tasks that name it
 in `relates`. The idea state becomes `draft | ready | done` — no

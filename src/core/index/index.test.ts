@@ -188,7 +188,10 @@ describe("Index", () => {
 
   it("query filters by status/project/resource/text", async () => {
     const idx = await Index.load(plans);
-    expect(idx.query({ status: "ready" }).every((i) => i.meta.status === "ready")).toBe(true);
+    // TE-0656: the status filter reads the derived display status where a type declares one
+    expect(
+      idx.query({ status: "ready" }).every((i) => (i.derived_status ?? i.meta.status) === "ready"),
+    ).toBe(true);
     expect(idx.query({ text: "gl-0002 title" }).map((i) => i.meta.id)).toEqual(["GL-0002"]);
   });
 });
@@ -508,6 +511,88 @@ describe("discussion state", () => {
       "DC-0007",
     ]);
     expect(idx.get("DC-0010")!.idea_state).toBeUndefined();
+  });
+});
+
+describe("derived status (TE-0656 / D-0044)", () => {
+  it("a source shows new / planned / done from its live referrers; stored done and dropped win", async () => {
+    writeItem("DV-0001", { type: "idea", status: "ready" }); // no referrer
+    writeItem("DV-0002", { type: "idea", status: "ready" });
+    writeItem("DV-0003", { type: "idea", status: "ready" });
+    writeItem("DV-0004", { type: "idea", status: "done" }); // stored done, open referrer below
+    writeItem("DV-0005", { type: "idea", status: "dropped" });
+    writeItem("DV-0010", { status: "ready", relates: "[DV-0002]" }); // open referrer
+    writeItem("DV-0011", { status: "done", relates: "[DV-0003]" }); // every referrer closed
+    writeItem("DV-0012", { status: "ready", relates: "[DV-0004]" }); // stored done wins (Q2)
+    writeItem("DV-0013", { status: "dropped", relates: "[DV-0005]" });
+    const idx = await Index.load(plans);
+    expect(idx.get("DV-0001")!.derived_status).toBe("new");
+    expect(idx.get("DV-0002")!.derived_status).toBe("planned");
+    expect(idx.get("DV-0003")!.derived_status).toBe("done");
+    expect(idx.get("DV-0004")!.derived_status).toBe("done"); // stored done beats the open referrer
+    expect(idx.get("DV-0005")!.derived_status).toBe("dropped"); // stored closed stays stored
+    // the status filter reads the derived name — 'planned' is not a stored status
+    const planned = idx.query({ status: "planned" as never }).map((i) => i.meta.id);
+    expect(planned).toContain("DV-0002");
+    expect(planned).not.toContain("DV-0001");
+    expect(idx.query({ status: "ready" }).map((i) => i.meta.id)).not.toContain("DV-0002");
+    expect(idx.query({ status: "done" }).map((i) => i.meta.id)).toEqual(
+      expect.arrayContaining(["DV-0003", "DV-0004"]),
+    );
+  });
+
+  it("a discussion follows the same source rule", async () => {
+    writeItem("DV-0020", { type: "discussion", status: "ready" });
+    writeItem("DV-0021", { type: "discussion", status: "ready" });
+    writeItem("DV-0022", { type: "discussion", status: "ready" });
+    writeItem("DV-0030", { status: "done", relates: "[DV-0021]" });
+    const idx = await Index.load(plans);
+    expect(idx.get("DV-0020")!.derived_status).toBe("new");
+    expect(idx.get("DV-0021")!.derived_status).toBe("done");
+    // DV-0022 has no referrer either — planned needs a live one; give it an open one
+    writeItem("DV-0031", { status: "in_progress", relates: "[DV-0022]" });
+    const idx2 = await Index.load(plans);
+    expect(idx2.get("DV-0022")!.derived_status).toBe("planned");
+  });
+
+  it("an epic derives draft / ready / in_progress / done from its children; a sub-epic counts by its own derived status", async () => {
+    writeItem("DV-0040", { type: "epic", status: "draft" }); // no children
+    writeItem("DV-0041", { type: "epic", status: "ready" });
+    writeItem("DV-0042", { parent: "DV-0041", status: "ready" }); // none started
+    writeItem("DV-0050", { type: "epic", status: "ready" });
+    writeItem("DV-0051", { parent: "DV-0050", status: "ready" });
+    writeItem("DV-0052", { parent: "DV-0050", status: "in_progress" }); // one moving
+    writeItem("DV-0060", { type: "epic", status: "ready" });
+    writeItem("DV-0061", { parent: "DV-0060", status: "done" });
+    writeItem("DV-0062", { parent: "DV-0060", status: "dropped" }); // every child closed
+    writeItem("DV-0070", { type: "epic", status: "dropped" }); // stored closed wins
+    writeItem("DV-0071", { parent: "DV-0070", status: "ready" });
+    // sub-epic recursion: DV-0081's only child is the finished sub-epic DV-0082
+    writeItem("DV-0081", { type: "epic", status: "ready" });
+    writeItem("DV-0082", { type: "epic", parent: "DV-0081", status: "ready" });
+    writeItem("DV-0083", { parent: "DV-0082", status: "done" });
+    // …while DV-0084 mixes a finished sub-epic with an open task
+    writeItem("DV-0084", { type: "epic", status: "ready" });
+    writeItem("DV-0085", { type: "epic", parent: "DV-0084", status: "ready" });
+    writeItem("DV-0086", { parent: "DV-0085", status: "done" });
+    writeItem("DV-0087", { parent: "DV-0084", status: "ready" });
+    const idx = await Index.load(plans);
+    expect(idx.get("DV-0040")!.derived_status).toBe("draft");
+    expect(idx.get("DV-0041")!.derived_status).toBe("ready");
+    expect(idx.get("DV-0050")!.derived_status).toBe("in_progress");
+    expect(idx.get("DV-0060")!.derived_status).toBe("done");
+    expect(idx.get("DV-0070")!.derived_status).toBe("dropped");
+    expect(idx.get("DV-0081")!.derived_status).toBe("done"); // the sub-epic's own done counts
+    expect(idx.get("DV-0082")!.derived_status).toBe("done");
+    expect(idx.get("DV-0084")!.derived_status).toBe("in_progress"); // done part + open part → moving
+  });
+
+  it("a child-edge cycle falls back to the stored status instead of hanging", async () => {
+    writeItem("DV-0090", { type: "epic", parent: "DV-0091" });
+    writeItem("DV-0091", { type: "epic", parent: "DV-0090" });
+    const idx = await Index.load(plans);
+    expect(idx.get("DV-0090")!.derived_status).toBeDefined();
+    expect(idx.get("DV-0091")!.derived_status).toBeDefined();
   });
 });
 

@@ -45,7 +45,7 @@ const sortRows = (rows, sort) => {
 };
 
 const Cell = ({ row, col, onOpen }) => {
-  if (col === "status") return html`<${StatusBadge} status=${row.status} />`;
+  if (col === "status") return html`<${StatusBadge} status=${row.derived_status ?? row.status} />`;
   if (col === "type") return html`<${TypeChip} type=${row.type} />`;
   if (col === "id")
     return html`<a href=${"#/item/" + row.id} class="te-view-link" onClick=${(e) => { e.preventDefault(); e.stopPropagation(); onOpen(row.id); }}>${row.id}</a>`;
@@ -98,7 +98,7 @@ export const ListView = ({ data, spec, onOpen, reload, searchCtx, searchKey }) =
         folderRows.filter(
           (r) =>
             matchViewQuery(r, q, searchCtx) &&
-            (!statusSel.size || statusSel.has(r.status)) &&
+            (!statusSel.size || statusSel.has(r.derived_status ?? r.status)) &&
             (showDone || !isFinishedRow(r)),
         ),
         sort,

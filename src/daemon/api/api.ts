@@ -758,6 +758,9 @@ async function itemRows(ops: WorkspaceOps, items: IndexedItem[]) {
         }
       : {}),
     found_here: i.found_here,
+    // TE-0656 / D-0044: the pack-declared display status — present only
+    // on types whose spec declares derived_status
+    ...(i.derived_status !== undefined ? { derived_status: i.derived_status } : {}),
     ...(overlap.has(i.meta.id) ? { overlap: overlap.get(i.meta.id) } : {}),
   }));
 }

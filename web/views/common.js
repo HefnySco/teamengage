@@ -66,11 +66,15 @@ const columnHay = (v) => {
     .join(" ");
 };
 
+/** TE-0656 / D-0044 — the status a row shows and filters on: the pack-declared derived status where the type has one, else the stored status. */
+export const rowStatus = (row) => row?.derived_status ?? row?.status;
+
 /** The haystack a list filter box searches — id, title, kind words and every column value. */
 export const rowHay = (row) =>
   [
     row.id,
     row.title,
+    rowStatus(row),
     row.status,
     row.type,
     row.phase,
@@ -94,7 +98,8 @@ export const rowHay = (row) =>
  * literal sits here (kernel-guard). Skipping them keeps one tag per fact.
  */
 export const badgeColumns = () => {
-  const out = new Set(["domains"]);
+  // derived_status prints through the row's status badge (TE-0656)
+  const out = new Set(["domains", "derived_status"]);
   const field = pack.primaryPack()?.relations?.find((r) => r.blocks)?.field;
   if (field) out.add(field);
   return out;
@@ -169,9 +174,13 @@ export const ValueCell = ({ value, col, onOpen }) =>
 
 const phaseIndex = (row) => {
   const phases = pack.primaryPack()?.phases ?? [];
-  return phases.indexOf(row.phase ?? pack.phaseOf(row.status));
+  const st = rowStatus(row);
+  return phases.indexOf(row.phase ?? pack.phaseOf(st) ?? pack.phaseOf(row.status));
 };
-export const isFinishedRow = (row) => phaseIndex(row) >= 4 || pack.isTerminal(row.status);
+export const isFinishedRow = (row) => {
+  const st = rowStatus(row);
+  return phaseIndex(row) >= 4 || pack.isTerminal(st) || pack.isTerminal(row.status);
+};
 
 /**
  * The generic view filter: the shared grammar (matchSearch) over rowHay —
@@ -180,9 +189,9 @@ export const isFinishedRow = (row) => phaseIndex(row) >= 4 || pack.isTerminal(ro
  */
 export const matchViewQuery = (row, query, ctx) => matchSearch(row, query, { ...ctx, hay: rowHay });
 
-/** Unique row statuses in pack order, then alpha — the filter chips' set. */
+/** Unique row statuses in pack order, then alpha — the filter chips' set. Rows with a derived status chip on the derived name. */
 export const rowStatuses = (rows) => {
-  const present = new Set((rows ?? []).map((r) => r.status).filter(Boolean));
+  const present = new Set((rows ?? []).map((r) => rowStatus(r)).filter(Boolean));
   const order = pack.statuses();
   return [...present].sort((a, b) => {
     const ia = order.indexOf(a);
@@ -199,6 +208,6 @@ export const rowStatuses = (rows) => {
  * matcher, status ordering and the finished-tree test.
  */
 
-/** A finished tree: the row and every descendant sit on terminal statuses. */
+/** A finished tree: the row and every descendant sit on terminal statuses — the derived status where a type declares one (TE-0656). */
 export const treeFinished = (node) =>
-  pack.isTerminal(node.status) && (node.children ?? []).every(treeFinished);
+  pack.isTerminal(rowStatus(node)) && (node.children ?? []).every(treeFinished);

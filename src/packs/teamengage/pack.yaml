@@ -71,6 +71,11 @@ types:
     display: {kind: plan, label: plan, color: primary}
     claimable: false
     container: true
+    # TE-0656 / D-0044: the display status derives from the parts —
+    # draft with no children, ready while none started, in_progress
+    # while any part moves or finished early, done when every part is
+    # closed; a stored dropped stays dropped
+    derived_status: {empty: draft, open: ready, moving: in_progress, finished: done}
     note: "epics are plans — claim their tasks"
     fields: [id, type, title, status, project, domains, targets, depends_on, touches, parent, feature, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, unblocks_on, archived, archived_at, finished_at, tier, dispatch_blocked, dispatch_push, authored_tier, vetted_by, drop_request, star_color, starred, starred_at, remind_at, remind_note, waivers]
     required: [id, type, title, status, version, created]
@@ -104,6 +109,11 @@ types:
     display: {kind: idea, color: warning}
     claimable: false
     source: true
+    # TE-0656 / D-0044: the display status derives from the live items
+    # naming it — new with no live referrer, planned while work is
+    # open, done when every live referrer finished or the source was
+    # stored done; a stored dropped stays dropped
+    derived_status: {empty: new, open: planned, finished: done}
     statuses: [ready, done, dropped]
     initial: ready
     note: "ideas are sources — plan from them"
@@ -119,6 +129,9 @@ types:
     display: {kind: discuss, color: info}
     claimable: false
     source: true
+    # TE-0656 / D-0044: the same source rule as an idea — new, planned,
+    # done; a stored dropped stays dropped
+    derived_status: {empty: new, open: planned, finished: done}
     statuses: [ready, done, dropped]
     initial: ready
     note: "discussions are never claimed — a saved chat is a source; plan from it"
@@ -583,11 +596,11 @@ views:
     edge: contains
     root: epic
     columns:
-      - {key: problems,   cell: problems, width: 96}
-      - {key: domains,    cell: domains,  width: 200, max: 2}
-      - {key: plan_state, cell: state,    width: 92}
-      - {key: progress,   cell: progress, width: 150}
-      - {key: tier,       cell: chip,     width: 64, hide_below: 1100}
+      - {key: problems,        cell: problems,   width: 96}
+      - {key: domains,         cell: domains,    width: 200, max: 2}
+      - {key: derived_status,  cell: state,      width: 92}
+      - {key: progress,        cell: progress,   width: 150}
+      - {key: tier,            cell: chip,      width: 64, hide_below: 1100}
     group_by: project
     extras: found_here
     loose: problems

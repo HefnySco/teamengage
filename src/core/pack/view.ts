@@ -362,6 +362,9 @@ export interface ViewRow {
   idea_progress?: IndexedItem["idea_progress"];
   idea_refs?: string[];
   idea_superseded?: boolean;
+  /** TE-0656 / D-0044: the pack-declared display status — the status
+   *  surfaces print and filters match where the type declares one */
+  derived_status?: string;
   /** `## Participants` lines on source documents — the discussion row chips */
   participants?: string[];
   /** direct children still on the draft phase — the plan row's approve-all set */
@@ -518,6 +521,7 @@ function rowOf(
     ...(it.idea_progress !== undefined ? { idea_progress: it.idea_progress } : {}),
     ...(it.idea_refs !== undefined ? { idea_refs: [...it.idea_refs] } : {}),
     ...(it.idea_superseded !== undefined ? { idea_superseded: it.idea_superseded } : {}),
+    ...(it.derived_status !== undefined ? { derived_status: it.derived_status } : {}),
     ...(participants ? { participants } : {}),
     ...(draftChildren ? { draft_children: draftChildren } : {}),
   };
@@ -544,6 +548,10 @@ function rowOf(
         }
         if (col === "plan_progress" || col === "progress") {
           values[col] = it.plan_progress ?? null;
+          continue;
+        }
+        if (col === "derived_status") {
+          values[col] = it.derived_status ?? null;
           continue;
         }
         if (col === "status" || col === "phase" || col === "title" || col === "id" || col === "type") {

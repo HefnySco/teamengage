@@ -518,4 +518,41 @@ describe("validate", () => {
     expect(samples[2]).toBeLessThan(200);
     rmSync(big, { recursive: true, force: true });
   });
+
+  it("TE-0656: status_mismatch reports a stored epic status on a different phase than its derived one", async () => {
+    const d = mkdtempSync(join(tmpdir(), "te-valsm-"));
+    const p = join(d, ".teamengage");
+    const mk = (id: string, type: string, status: string, extra = "") => {
+      const prefix = id.split("-")[0];
+      mkdirSync(join(p, "items", prefix), { recursive: true });
+      writeFileSync(
+        join(p, "items", prefix, `${id}.md`),
+        `---\nid: ${id}\ntype: ${type}\ntitle: "${id}"\nstatus: ${status}\nversion: 1\n${extra}---\n\n## Summary\nx\n`,
+      );
+    };
+    // SM-0001: stored ready, every child done → derived done (done vs ready phases)
+    mk("SM-0001", "epic", "ready");
+    mk("SM-0002", "task", "done", "parent: SM-0001\n");
+    // SM-0003: stored done but a live child → derived in_progress — still a different phase, still a finding
+    mk("SM-0003", "epic", "done");
+    mk("SM-0004", "task", "ready", "parent: SM-0003\n");
+    // SM-0005: stored in_progress, children none started → derived ready — same phase family? ready vs in_progress differ → finding
+    mk("SM-0005", "epic", "in_progress");
+    mk("SM-0006", "task", "ready", "parent: SM-0005\n");
+    // SM-0007: stored hold (ready phase) with open children → derived ready — same phase, no finding
+    mk("SM-0007", "epic", "hold");
+    mk("SM-0008", "task", "ready", "parent: SM-0007\n");
+    // SM-0009: a source type never reports — derived names are not pack statuses
+    mk("SM-0009", "idea", "ready");
+    const idx = await Index.load(p);
+    const found = validate(idx).filter((f) => f.kind === "status_mismatch");
+    const byItem = new Map(found.map((f) => [f.item, f]));
+    expect(byItem.get("SM-0001")?.severity).toBe("warning");
+    expect(byItem.get("SM-0001")?.message).toContain("derived 'done'");
+    expect(byItem.has("SM-0003")).toBe(true);
+    expect(byItem.has("SM-0005")).toBe(true);
+    expect(byItem.has("SM-0007")).toBe(false); // hold and ready share the ready phase
+    expect(byItem.has("SM-0009")).toBe(false);
+    rmSync(d, { recursive: true, force: true });
+  });
 });

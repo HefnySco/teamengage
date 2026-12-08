@@ -103,9 +103,12 @@ const TextCell = ({ row, col }) => {
 
 const ChipCell = ({ row, col }) => html`<span class="te-grid-chip">${full(row[col.key])}</span>`;
 
-// state: a container prints its derived plan state, any other row its
-// status — one chip either way. A dropped row's state text is struck.
+// state: a row with a derived status prints it (TE-0656 / D-0044), a
+// container without one prints its derived plan state, any other row
+// its status — one chip either way.
 const StateCell = ({ row }) => {
+  if (row?.derived_status) // a declared column emits null on rows without one
+    return html`<${StatusBadge} status=${row.derived_status} />`;
   if (row?.plan_state)
     return html`<span
       class=${`plan-chip ${planChipClass(row.plan_state)}`}

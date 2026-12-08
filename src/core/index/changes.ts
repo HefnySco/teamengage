@@ -115,6 +115,7 @@ export function itemChangeSignature(it: IndexedItem): string {
     it.idea_progress ?? null,
     it.idea_refs ?? null,
     it.idea_superseded ?? null,
+    it.derived_status ?? null,
     it.feature_plans ?? null,
     it.feature_parts ?? null,
     it.feature_progress ?? null,
