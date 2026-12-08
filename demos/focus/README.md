@@ -1,7 +1,8 @@
 # Focus demo
 
-This demo is a personal "what do I do now" tool for one person. It promotes
-the Focus pack into a workspace pack beside the kernel `teamengage` pack.
+This demo is a personal "what do I do now" tool for one person. The Focus
+pack is the workspace's only pack (`packs: [focus]`) — it stands alone,
+with no Forge pack under it (TE-0647).
 
 The bank has:
 
@@ -35,19 +36,16 @@ old.
 
 ## Demo adaptations
 
-The Focus pack is a document-type pack in a mixed-pack workspace
-(`packs: [teamengage, focus]` — `teamengage` stays primary so kernel item
-files keep their lifecycle). The same constraints demos/pmo/README.md names
-apply:
+The Focus pack is a document-type pack and the workspace's only pack
+(`packs: [focus]` — TE-0647 made it stand alone; it is also the daemon's
+module pack). The document files carry their own `type: item|note|routine`
+spellings — the mixed-pack `task`/`schedule` shims are gone.
 
 1. **Pack-local work items.** Item, note and routine nodes are document
-   nodes, not item files. A mixed-pack daemon still re-reads item files
-   with the primary pack schema, so the document files carry
-   `type: task|idea|schedule` as a compatibility shim. The document loader
-   still exposes the live node as `item`, `note` or `routine`. The pack
-   declares a narrow `task` shell type because the routine's spawn template
-   may only name a primary-pack-safe type — the spawned item is a normal
-   `task`, exactly like the PMO checkup.
+   nodes the pack's `files:` globs index. The routine's spawn template
+   names `item` — the only work type the pack declares — and the spawned
+   node lands as an item file under `items/`, exactly like the PMO
+   checkup's spawned task.
 2. **Status spellings.** The Focus words (inbox, to do, doing, waiting)
    live in the status `display.label`s; the stored status ids stay the
    kernel spellings (`draft`, `ready`, `in_progress`, `waiting`) so turns,

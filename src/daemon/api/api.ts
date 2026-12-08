@@ -3070,7 +3070,12 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       body: Record<string, unknown>,
       mandate?: string,
     ) => Promise<unknown>,
-  ) =>
+  ) => {
+    // TE-0647: a pack-derived name the primary pack does not declare
+    // degrades to "" (HOLD_STATUS, FEATURE_TYPE on a non-Forge primary) —
+    // the endpoint has no meaning in this home, so it registers nothing
+    // rather than colliding on the bare '/api/items/:id/' route
+    if (!path) return;
     app.post(`/api/items/:id/${path}`, async (req, reply) => {
       try {
         const { id } = IdParam.parse(req.params);
@@ -3088,6 +3093,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         return sendErr(reply, e);
       }
     });
+  };
 
   // TE-0541 / SV5: `as` names the approving person on a unit_approver row
   act("approve", (ops, id, b, m) =>

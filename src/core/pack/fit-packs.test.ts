@@ -396,24 +396,13 @@ describe("the fit packs (TE-0323)", () => {
     // every status sits on exactly one turn list — all of them the human's
     expect(pack.turn.human).toEqual(pack.statuses.map((s) => s.id));
     expect(pack.turn.agent).toEqual([]);
-    for (const id of ["item", "note", "routine", "task", "schedule"]) {
+    for (const id of ["item", "note", "routine"]) {
       expect(pack.types.find((t) => t.id === id), id).toBeDefined();
     }
-    // the compat shells carry the shim spellings the write path re-reads —
-    // `task` the full lifecycle, `schedule` the routine's three statuses
-    expect(pack.types.find((t) => t.id === "task")?.statuses).toEqual([
-      "draft",
-      "ready",
-      "in_progress",
-      "waiting",
-      "done",
-      "dropped",
-    ]);
-    expect(pack.types.find((t) => t.id === "schedule")?.statuses).toEqual([
-      "ready",
-      "done",
-      "dropped",
-    ]);
+    // TE-0647: Focus is the workspace's only pack — the task/schedule
+    // compatibility shells are gone and the files carry their own spellings
+    expect(pack.types.find((t) => t.id === "task")).toBeUndefined();
+    expect(pack.types.find((t) => t.id === "schedule")).toBeUndefined();
     expect(pack.types.find((t) => t.id === "item")?.claimable).toBe(true);
     expect(pack.types.find((t) => t.id === "note")?.claimable).toBe(false);
     expect(pack.types.find((t) => t.id === "routine")?.claimable).toBe(false);
@@ -446,12 +435,9 @@ describe("the fit packs (TE-0323)", () => {
 
   it("the focus pack lets the human walk an item through every status", () => {
     const { pack } = loadFocusPack();
-    // the write path re-reads a document node's frontmatter `type:` — the
-    // shim spellings (`task`, `schedule`) must admit the same rows as the
-    // document types, the PMO demo's [project, task] pattern
-    const rows = pack.transitions.filter(
-      (t) => t.types?.includes("item") && t.types.includes("task"),
-    );
+    // TE-0647: the files carry the document type spellings now — `item` is
+    // the only work type the rows name
+    const rows = pack.transitions.filter((t) => t.types?.includes("item"));
     const lands = (action: string, to: string | undefined) =>
       rows.some((t) => t.action === action && (to === undefined || t.to === to));
     // inbox → to do → doing → waiting → done, plus dropped and the way back
@@ -470,11 +456,15 @@ describe("the fit packs (TE-0323)", () => {
       expect(t.by, `${t.action}`).not.toBe("agent");
       expect(t.by, `${t.action}`).not.toBe("daemon");
     }
+    // TE-0647: the one daemon seat — the spawn sweep approves a
+    // `maturity: ready` template itself (the PMO checkup precedent)
+    const approve = rows.find((t) => t.action === "approve_plan");
+    expect(approve?.by).toBe("human_or_daemon");
   });
 
-  it("the focus demo workspace binds teamengage primary and focus second", () => {
+  it("the focus demo workspace stands alone — focus is its only pack", () => {
     const ws = YAML.parse(readFileSync(FOCUS_WS_PATH, "utf8")) as Record<string, unknown>;
-    expect(ws.packs).toEqual(["teamengage", "focus"]);
+    expect(ws.packs).toEqual(["focus"]);
     expect(ws.name).toBe("demo_focus");
   });
 

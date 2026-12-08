@@ -17,7 +17,7 @@ Use this script when you show the demo.
 9. Finish it: `te done ITM-0001 --ws demo_focus`. Show "done". Then `te draft ITM-0001 --ws demo_focus` to reopen it to the inbox — every status is reachable by the human alone.
 10. Open the `waiting` view — ITM-0004 waits on the human ("Waiting on you for 6 days" in Now?), ITM-0005 waits on Sara.
 11. Open the `by_role` board — one lane per role: support, analyst, ba, answers.
-12. Wait for the demo daemon sweep. Show FS-0001 in the ready queue — RTN-0001 spawned exactly one daily-reset task, like the PMO checkup.
+12. Wait for the demo daemon sweep. Show FS-0001 in the ready queue — RTN-0001 spawned exactly one daily-reset item, like the PMO checkup.
 13. Run `te validate --ws demo_focus`. Show that there is no error.
 
 Reset the demo with `te demo focus --reset` before a second presentation.
