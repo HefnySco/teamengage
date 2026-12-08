@@ -244,6 +244,56 @@ te skills --check      # exit 1 on drift (copy, stale copy, missing, broken link
 IDEs load every subfolder, so a backup inside the skills folder would run
 as a second, stale skill.
 
+## Checks and the parity gates
+
+A task's `## Checks` entries are the machine checks `te verify` runs and
+the submit gate enforces. For this repository the check to give a normal
+task is the fast gate:
+
+```json
+{ "name": "parity:fast", "repo": "teamengage", "run": "npm run parity:fast", "timeout": 600 }
+```
+
+`npm run parity:fast` runs typecheck, lint and the unit tests related to
+the changed files (vitest `--changed` against the merge base; the full
+unit suite runs when no base is found). It has no build, no
+characterization and no e2e, so it stays under a few minutes.
+
+Reserve the full gate `npm run parity` — typecheck, lint, build, unit,
+characterization and e2e — for tasks that change the kernel
+(`src/core`, `src/daemon`, `src/mcp`, `src/agent`) and for the nightly
+run. `scripts/pre-push` runs the same full gate as a git pre-push hook.
+
+The nightly full parity is a schedule node the human creates once —
+nothing under `.teamengage/` is edited by hand:
+
+```bash
+cat > nightly-parity.yaml <<'EOF'
+title: nightly full parity
+next_fire: 2026-01-06T02:00:00Z   # the first fire — pick a nightly time
+cadence: 24h
+template:
+  type: task
+  title: run the nightly full parity
+  summary: npm run parity must stay green on master.
+  domains: [teamengage]
+  acceptance:
+    - npm run parity passed and the result is recorded
+  touches: [scripts/**, src/**, test/**, package.json]
+  checks:
+    - name: parity
+      repo: teamengage
+      run: npm run parity
+      timeout: 1200
+  maturity: ready
+EOF
+te schedule new nightly-parity.yaml
+te schedule list        # shows the node and its next fire
+```
+
+The daemon spawns one fresh item per cadence; `te schedule pause <ID>`
+parks it and `te unhold <ID>` resumes without back-filling missed runs.
+
 ## Git safety
 
 Agents never rewrite or drop commits: no `git reset --hard`, no

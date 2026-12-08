@@ -73,7 +73,10 @@ passes" is strong. Include the regression suites that must stay green,
 behaviour that must **not** change, and compat checks for older units.
 A command-line check also goes in `checks`: `{name, repo, run,
 timeout?, expect_exit?}` — `te verify` runs it and submit is refused
-without a passed result at HEAD.
+without a passed result at HEAD. In the teamengage repo the default
+check is `npm run parity:fast`; keep `npm run parity` only for tasks
+that change the kernel (`src/core`, `src/daemon`, `src/mcp`,
+`src/agent`).
 
 ## 5. Touches and tier
 
