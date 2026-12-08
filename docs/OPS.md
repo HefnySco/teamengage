@@ -575,16 +575,16 @@ no lifecycle transitions, only a standing `status`. One file per unit,
 ```markdown
 ---
 id: DRONE-01                  # item-ref shape — a task names it in uses:; NOT kebab-folded
-title: drone_cairo
+title: unit_example
 kind: drone                   # drone|rover|boat|plane|sitl
 status: active                # active|grounded|repair|retired — absent reads as active
 de:                           # the DroneEngage identity (de_comm.config.module.json)
-  unit_id: drone_cairo
-  group_id: andruav
-  server: cloud.ardupilot.org
-  account: ops-drone-cairo    # a reference only — never an email or a secret
+  unit_id: unit_example
+  group_id: group_example
+  server: server.example.com
+  account: account_example    # a reference only — never an email or a secret
 fc: { board: cubeorange, firmware: "4.5.0", version: "2026.1" }
-companion: droneengage-local  # a machine node id, or an App node id (the Andruav phone is andruav_android_app)
+companion: machine_example    # a machine node id, or an App node id (the Andruav phone is an App node)
 companion_note: carries de_comm + de_mavlink on the Pi image
 modules:
   - { name: de_comm, on: true }
@@ -592,7 +592,7 @@ modules:
 peripherals:
   - { name: "IMX500 camera", detail: "CSI port — check live before use" }
 rules:
-  - "stop rpi5's de_* services before powering this board on (shared bus identity)"
+  - "stop the previous unit's de_* services before powering this board on (shared bus identity)"
 ---
 
 Free notes for the human — wiring, battery care, flying rules.
@@ -624,8 +624,8 @@ uses: [DRONE-01, RES-3]
 ```
 
 On `brief` and `claim` the `uses` context prints the unit's standing —
-`uses DRONE-01 title=… status=active kind=drone de.unit_id=drone_cairo
-companion=droneengage-local` — the same mechanism the App matrix uses
+`uses DRONE-01 title=… status=active kind=drone de.unit_id=unit_example
+companion=machine_example` — the same mechanism the App matrix uses
 for `touches`.
 
 The ops screen shows the units under `#/ops/units` — one card per unit
