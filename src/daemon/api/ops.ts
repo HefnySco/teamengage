@@ -4736,6 +4736,17 @@ export class WorkspaceOps {
       // TE-0608 / RL4: a selector's check:<name> must name a rule_checks entry
       ruleCheckNames: Object.keys(this.wsr.ws.config.rule_checks),
       reviewModels: this.wsr.ws.config.review_models,
+      // TE-0655: agent_models drift — live sessions' declared models; the
+      // run.* command fallback reads machine.yaml inside the check
+      agentModels: this.wsr.ws.config.agent_models
+        ? {
+            map: this.wsr.ws.config.agent_models,
+            sessions: this.sessions
+              .list()
+              .filter((s) => s.workspace === undefined || s.workspace === this.wsr.ws.name)
+              .map((s) => ({ agent: s.agent, ...(s.model !== undefined ? { model: s.model } : {}) })),
+          }
+        : undefined,
       daemonHome: this.home,
       plansRepoRoot,
       ...(lessons ? { lessons } : {}),

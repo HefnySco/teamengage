@@ -28,7 +28,9 @@ import {
   typeSpec,
   type Pack,
 } from "../pack/index.js";
-import { teHome } from "../config/config.js";
+import { teHome, loadMachineConfig } from "../config/config.js";
+import { agentModel } from "../metrics/metrics.js";
+import { agentName as commandAgentName, commandModel } from "../dispatch/selector.js";
 import { agentsMdStatus, agentsMdText } from "../files/template.js";
 import { validationRuleFindings } from "./rules.js";
 import {
@@ -109,6 +111,7 @@ export type FindingKind =
   | "unresolved_ref"
   | "context_file"
   | "review_models"
+  | "agent_models"
   | "web_bundle"
   | "gitattributes"
   | "simple_missing"
@@ -164,6 +167,15 @@ export interface ValidateOpts {
   contextDir?: string;
   /** GL-0361: workspace review_models — warns on an unset deep/quick */
   reviewModels?: { deep?: string; quick?: string; deep_from_tier?: string };
+  /** TE-0655: workspace agent_models (model → agent-name globs) plus the
+   *  models live sessions declare — an entry whose model differs from what
+   *  matching sessions (or, when none declares one, the matching run.*
+   *  command's --model in machine.yaml) names is reported; silent when
+   *  neither side names a model. */
+  agentModels?: {
+    map?: Record<string, string[]>;
+    sessions?: { agent: string; model?: string }[];
+  };
   /** GL-0368: web/ dir holding app.js, teamengage.css and dist/app.js.
    *  Defaults to the tool's own web/ dir; null disables the check. */
   webDir?: string | null;
@@ -1352,6 +1364,53 @@ export function workspaceFindings(index: Index, opts: ValidateOpts, ctx: ScanCtx
       kind: "review_models",
       message: `review_models: quick is not set — items below deep_from_tier (${rm.deep_from_tier ?? TIERS.at(-1)}) accept only the deep model`,
     });
+  }
+
+  // TE-0655: an agent_models entry names the model its agent globs roll up
+  // to — when the sessions (or the run.* commands that start them) declare
+  // a different model the metrics lie. Sessions win; a session that declares
+  // no model falls back to the --model of the matching run.* command, and
+  // silence when neither side names one.
+  const am = opts.agentModels;
+  if (am?.map && Object.keys(am.map).length) {
+    let runCommands: string[] | undefined;
+    const runModels = () => {
+      if (runCommands === undefined) {
+        try {
+          const run = loadMachineConfig(opts.daemonHome).run;
+          runCommands = run
+            ? [run.coder, run.reviewer, run.advisor, run.steward, run.pruner].filter(
+                (c): c is string => typeof c === "string",
+              )
+            : [];
+        } catch {
+          runCommands = [];
+        }
+      }
+      return runCommands;
+    };
+    for (const [model, globs] of Object.entries(am.map)) {
+      const matches = (name: string) => agentModel(name, { [model]: globs }) === model;
+      const declared = new Set<string>();
+      for (const s of am.sessions ?? []) {
+        if (s.model && matches(s.agent)) declared.add(s.model.toLowerCase());
+      }
+      if (!declared.size) {
+        for (const cmd of runModels()) {
+          const name = commandAgentName(cmd);
+          const m = commandModel(cmd);
+          if (m && name && matches(name)) declared.add(m.toLowerCase());
+        }
+      }
+      const wrong = [...declared].filter((d) => d !== model.toLowerCase());
+      if (wrong.length) {
+        f({
+          severity: "warning",
+          kind: "agent_models",
+          message: `agent_models: '${model}' (${globs.join(", ")}) does not match the declared model '${wrong.join("', '")}'`,
+        });
+      }
+    }
   }
 
   // GL-0368: warn when source web files are newer than the compiled bundle —

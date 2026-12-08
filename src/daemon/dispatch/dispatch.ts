@@ -1195,6 +1195,35 @@ export class Dispatcher {
   }
 
   /**
+   * TE-0655: a run whose log shows refused tool calls leaves one ## Log line
+   * naming the refusal and the count — the devin print-mode warning carries
+   * no command, tool name or args (D-0046), so the count is all the log can
+   * honestly report. Best-effort like recordItemFailure: a missing item or
+   * repo problem never breaks the reap.
+   */
+  private noteRefusedToolCalls(itemId: string, logPath: string | undefined, agent: string | undefined): void {
+    if (!logPath || !existsSync(logPath)) return;
+    let count = 0;
+    try {
+      count = (
+        readFileSync(logPath, "utf8").match(/rejected a tool call that requires confirmation/g) ?? []
+      ).length;
+    } catch {
+      return;
+    }
+    if (!count) return;
+    const who = agent ?? "agent";
+    void this.wsr.store
+      .annotate(itemId, {
+        heading: "Log",
+        lines: [
+          `- ${this.clock.iso()} ${who} refused ${count} tool call${count === 1 ? "" : "s"} needing confirmation`,
+        ],
+      })
+      .catch(() => {});
+  }
+
+  /**
    * TE-0219: a rediscovered orphan has no ChildProcess handle — the pid
    * probe is its exit. Reaped like a normal exit: the token's session is
    * closed, and "gone with the item ready or in_progress and no submission"
@@ -1226,6 +1255,11 @@ export class Dispatcher {
               (current.meta.status === READY_STATUS || current.meta.status === PROGRESS_STATUS)
                 ? await this.runAskedItem(entry)
                 : false;
+            this.noteRefusedToolCalls(
+              entry.id,
+              entry.log ?? this.latestLogPath(entry.id),
+              entry.agent ?? (entry.command !== undefined ? agentName(entry.command) : undefined),
+            );
             const unsubmitted =
               entry.mode !== REVIEW_MODE &&
               // TE-0289: a re-discovered mail child keeps TE_MODE=mail — its
@@ -2502,7 +2536,7 @@ export class Dispatcher {
     const acks = list
       .map(
         (m) =>
-          `curl -s -X POST ${base}/agent/ack/${m.id} -H "X-TE-Session: ${tokenArg}" -d '{"reply":"..."}'`,
+          `curl ${base}/agent/ack/${m.id} -s -X POST -H "X-TE-Session: ${tokenArg}" -d '{"reply":"..."}'`,
       )
       .join(" ; ");
     return (
@@ -2952,6 +2986,11 @@ export class Dispatcher {
               (current.meta.status === READY_STATUS || current.meta.status === PROGRESS_STATUS)
                 ? await this.runAskedItem(activeEntry)
                 : false;
+            this.noteRefusedToolCalls(
+              pick.id,
+              log,
+              activeEntry.agent ?? agentName(cmdSpec.command),
+            );
             if (errOrCode === 0) {
               this.failures.set(role, 0);
               // TE-0245: the outcome decides, not the version — a run that
@@ -3275,8 +3314,8 @@ export class Dispatcher {
       "```",
       ``,
       `HOW TO DECIDE:`,
-      `1. Read the full brief first: curl -s -H "authorization: Bearer $(cat ~/.teamengage/token)" "${base}/api/items/${event.itemId}?${wsQ}"`,
-      `2. Make at most ONE decision — POST ${base}/api/steward/decision?${wsQ} with the daemon bearer token, same as every /api call: curl -s -X POST -H "authorization: Bearer $(cat ~/.teamengage/token)" -H "content-type: application/json" -d '{"run":"${runId}","mandate":"${mandate.id}","item":"${event.itemId}","event":"${event.kind}","action":"<action>","text":"…","recommendation":"…","cost":0}' "${base}/api/steward/decision?${wsQ}"`,
+      `1. Read the full brief first: curl "${base}/api/items/${event.itemId}?${wsQ}" -s -H "authorization: Bearer $(cat ~/.teamengage/token)"`,
+      `2. Make at most ONE decision — POST ${base}/api/steward/decision?${wsQ} with the daemon bearer token, same as every /api call: curl "${base}/api/steward/decision?${wsQ}" -s -X POST -H "authorization: Bearer $(cat ~/.teamengage/token)" -H "content-type: application/json" -d '{"run":"${runId}","mandate":"${mandate.id}","item":"${event.itemId}","event":"${event.kind}","action":"<action>","text":"…","recommendation":"…","cost":0}'`,
       `   - a powered action: approve, answer, accept, reject or hold. The daemon checks the mandate (state, scope, powers, escalate, budget) and the steward rules — strict autonomy never accepts, and a steward whose model matches the item's coder or reviewer — or declares no model while the item names one — gets advice only. "text" carries the answer text, the reject reason or the hold reason.`,
       `   - "advice" or "escalate" records a recommendation for the human's inbox steward list — use it for taste decisions, escalate-listed powers, refusals you cannot fix, or when you are unsure. "recommendation" is required there.`,
       `3. Then exit. Never git push, never edit .teamengage/ or te: lines, never decide anything outside this mandate's scope.`,

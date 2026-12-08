@@ -555,4 +555,57 @@ describe("validate", () => {
     expect(byItem.has("SM-0009")).toBe(false);
     rmSync(d, { recursive: true, force: true });
   });
+
+  it("TE-0655: agent_models — a declared model that differs from the entry is reported; silence when neither side names one", async () => {
+    const d = mkdtempSync(join(tmpdir(), "te-am-"));
+    const p = join(d, ".teamengage");
+    mkdirSync(join(p, "items", "GL"), { recursive: true });
+    writeFileSync(
+      join(p, "items", "GL", "GL-0001.md"),
+      "---\nid: GL-0001\ntype: task\ntitle: x\nstatus: ready\nversion: 1\n---\n",
+    );
+    const home = join(d, "home");
+    mkdirSync(join(home, ".teamengage"), { recursive: true });
+    writeFileSync(
+      join(home, ".teamengage", "machine.yaml"),
+      "name: test\nrun:\n  coder: devin -p --model swe-2-flash-medium --permission-mode accept-edits --\n  reviewer: claude -p \"$TE_PROMPT\" --model haiku --permission-mode acceptEdits\n",
+    );
+    const idx = await Index.load(p);
+    const am = (sessions: { agent: string; model?: string }[] = []) =>
+      validate(idx, { webDir: null, daemonHome: home, agentModels: { map: { "swe-2-1-high": ["devin*"] }, sessions } })
+        .filter((f) => f.kind === "agent_models");
+
+    // a live devin session declares a different model — warning
+    let found = am([{ agent: "devin", model: "swe-2-flash-medium" }]);
+    expect(found).toHaveLength(1);
+    expect(found[0].severity).toBe("warning");
+    expect(found[0].message).toContain("swe-2-1-high");
+    expect(found[0].message).toContain("swe-2-flash-medium");
+
+    // no session model — the run.coder --model answers instead
+    found = am([{ agent: "devin" }]);
+    expect(found).toHaveLength(1);
+    expect(found[0].message).toContain("swe-2-flash-medium");
+
+    // the entry matches the declared model — silent
+    found = validate(idx, {
+      webDir: null,
+      daemonHome: home,
+      agentModels: { map: { "swe-2-flash-medium": ["devin*"] }, sessions: [] },
+    }).filter((f) => f.kind === "agent_models");
+    expect(found).toHaveLength(0);
+
+    // neither side names a model — silent
+    const bare = mkdtempSync(join(tmpdir(), "te-am-bare-"));
+    mkdirSync(join(bare, ".teamengage"), { recursive: true });
+    found = validate(idx, {
+      webDir: null,
+      daemonHome: bare,
+      agentModels: { map: { "swe-2-1-high": ["devin*"] }, sessions: [{ agent: "devin" }] },
+    }).filter((f) => f.kind === "agent_models");
+    expect(found).toHaveLength(0);
+    rmSync(bare, { recursive: true, force: true });
+
+    rmSync(d, { recursive: true, force: true });
+  });
 });

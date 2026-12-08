@@ -74,7 +74,7 @@ routes in `src/agent` + `src/daemon/api`, tools in `src/mcp/tools` +
 | `te template` — print the task-file template | core/files/template.test.ts › "te template example uses the same renderer" |
 | `te domains` (list, suggest, untagged) / `te domain add\|rename\|rm` / `te tag` | daemon/api/overlay.test.ts › "describe, rename, merge (keywords unioned), delete — every item follows" · "suggestions come from keywords; apply only adds" · "tagging auto-adds to the vocabulary; filters work for board, next and query" |
 | `te hooks` — Claude Code guard hooks | cli/commands/guard.test.ts › "adds both hooks, keeps everything else, is idempotent" |
-| `te devin-scope` — Write() grants for spawned Devin | cli/commands/devin-scope.test.ts › "covers the workspace root and every repo dir, with realpath for symlinks" |
+| `te devin-scope` — Write() + Exec() grants for spawned Devin | cli/commands/devin-scope.test.ts › "covers the workspace root and every repo dir, with realpath for symlinks" |
 | `te skills` — link kernel skills into agent dirs and pack skills into one workspace | cli/commands/skills.test.ts › "classifies linked, stale copy, synced copy, missing, broken" · "--install --ws links pack skills into project dirs and never into the home dirs" |
 | `te guard` — hook handler | cli/commands/guard.test.ts › "denies with the reason; allows silently; TE_GUARD=off disables" · core/guard/guard.test.ts › "anything under .teamengage/ is refused, in every workspace" |
 | `te daemon` — run the daemon | daemon/server/server.test.ts › "binds 127.0.0.1, writes daemon.json 0600, serves /health" |

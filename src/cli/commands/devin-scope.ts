@@ -6,6 +6,7 @@ import {
   resolveRepoDirs,
   resolveWorkspace,
   resolveWorkspaceByName,
+  teHome,
   type LoadedWorkspace,
 } from "../../core/config/config.js";
 
@@ -16,19 +17,35 @@ import {
  * their whole write scope. A claim that hands them a repo checkout outside it
  * (git resources, `repos:` entries) fails every write, and `devin -p` cannot
  * approve the scope prompt: the tool call is rejected in print mode, so the
- * agent can only ask the human. The fix is a project-level Devin config:
- * `<root>/.devin/config.local.json` with `Write(<dir>/**)` grants for every
- * directory a claim can hand out. `config.local.json` is Devin's
- * not-committed project file — the paths are machine-local, so this file is
- * generated per machine and `.devin/` is kept out of git.
+ * agent can only ask the human. The same goes for shell commands — a coder
+ * needs npm/npx/node/git/te and the daemon's curl endpoint or every build and
+ * every `te` call dies on a refused tool call.
+ *
+ * The fix is a project-level Devin config: `<root>/.devin/config.local.json`
+ * with `Write(<dir>/**)` grants for every directory a claim can hand out plus
+ * the `Exec(...)` allow rules a coder runs under, and `Exec(...)` deny rules
+ * for what must never run (git push, sudo, rm -rf — a deny always wins over
+ * any allow, including ones the human adds later). `config.local.json` is
+ * Devin's not-committed project file — the paths are machine-local, so this
+ * file is generated per machine and `.devin/` is kept out of git.
  *
  * Re-run `--install` after `repos:` or `resources:` change; `--check` reports
  * drift without writing.
  */
 
 const REL = join(".devin", "config.local.json");
+const DAEMON_PORT = 4747;
 
-type LocalConfig = { permissions?: { allow?: string[]; [k: string]: unknown }; [k: string]: unknown };
+type LocalConfig = {
+  permissions?: { allow?: string[]; deny?: string[]; [k: string]: unknown };
+  [k: string]: unknown;
+};
+
+/** The allow/deny rule sets `--install` manages. */
+export interface ScopeRules {
+  allow: string[];
+  deny: string[];
+}
 
 /** Directories a claim can hand an agent: the workspace root (in-root
  *  worktrees and .teNNNN-work dirs live under it) plus every repo dir a
@@ -50,21 +67,76 @@ export function scopeGrants(ws: LoadedWorkspace, home?: string): string[] {
   return [...grants].sort();
 }
 
+/**
+ * The shell commands a coder cannot work without, as Devin `Exec(prefix)`
+ * rules — the prefix must match the command's start, so the curl rule names
+ * the daemon address URL-first (`curl -s …` still refuses; D-0046 keeps the
+ * narrow grant on purpose). The port comes from ~/.teamengage/daemon.json,
+ * falling back to the default 4747.
+ */
+export function shellAllowRules(home?: string): string[] {
+  let port = DAEMON_PORT;
+  try {
+    const info = JSON.parse(readFileSync(join(teHome(home), "daemon.json"), "utf8")) as {
+      port?: number;
+    };
+    if (typeof info.port === "number" && info.port > 0) port = info.port;
+  } catch {
+    /* no daemon.json yet — the default port */
+  }
+  return [
+    "Exec(npm)",
+    "Exec(npx)",
+    "Exec(node)",
+    "Exec(te)",
+    "Exec(git)",
+    `Exec(curl http://127.0.0.1:${port})`,
+  ];
+}
+
+/**
+ * What the allows must never permit. `Exec(git)` would otherwise let
+ * `git push` through, and a deny rule always wins — over our allows and over
+ * any allow the human adds at another level. `rm -rf`/`rm -fr` are the two
+ * spellings of the recursive force delete; plain `rm` stays ungranted, so it
+ * still prompts (and refuses in print mode) rather than being denied.
+ */
+export const SHELL_DENY_RULES = [
+  "Exec(git push)",
+  "Exec(sudo)",
+  "Exec(rm -rf)",
+  "Exec(rm -fr)",
+];
+
+/** Every rule set `--install` manages: Write() scopes plus the shell rules. */
+export function scopeRules(ws: LoadedWorkspace, home?: string): ScopeRules {
+  return {
+    allow: [...scopeGrants(ws, home), ...shellAllowRules(home)],
+    deny: [...SHELL_DENY_RULES],
+  };
+}
+
 const configPath = (root: string) => join(root, REL);
 
-/** Merge our grants into (or, `remove: true`, out of) an existing config.local.json. */
-export function mergeScope(current: LocalConfig, grants: string[], remove = false): LocalConfig {
+/** Merge our rules into (or, `remove: true`, out of) an existing config.local.json. */
+export function mergeScope(current: LocalConfig, rules: ScopeRules, remove = false): LocalConfig {
   const allow = (current.permissions?.allow ?? []).filter(
-    (e) => !(typeof e === "string" && /^Write\(/.test(e) && grants.includes(e)),
+    (e) => !(typeof e === "string" && rules.allow.includes(e)),
   );
-  const next: LocalConfig = {
-    ...current,
-    permissions: { ...(current.permissions ?? {}), allow: [...allow, ...(remove ? [] : grants)] },
+  const deny = (current.permissions?.deny ?? []).filter(
+    (e) => !(typeof e === "string" && rules.deny.includes(e)),
+  );
+  const permissions: NonNullable<LocalConfig["permissions"]> = {
+    ...(current.permissions ?? {}),
   };
-  if (!next.permissions!.allow!.length) {
-    delete next.permissions!.allow;
-    if (!Object.keys(next.permissions!).length) delete next.permissions;
-  }
+  const nextAllow = [...allow, ...(remove ? [] : rules.allow)];
+  const nextDeny = [...deny, ...(remove ? [] : rules.deny)];
+  if (nextAllow.length) permissions.allow = nextAllow;
+  else delete permissions.allow;
+  if (nextDeny.length) permissions.deny = nextDeny;
+  else delete permissions.deny;
+  const next: LocalConfig = { ...current, permissions };
+  if (!Object.keys(permissions).length) delete next.permissions;
   return next;
 }
 
@@ -113,7 +185,8 @@ export async function devinScopeCmd(args: string[], home?: string): Promise<numb
   let rc = 0;
   for (const ws of wss) {
     const file = configPath(ws.root);
-    const grants = scopeGrants(ws, home);
+    const rules = scopeRules(ws, home);
+    const writeCount = rules.allow.filter((r) => r.startsWith("Write(")).length;
     let current: LocalConfig = {};
     if (existsSync(file)) {
       try {
@@ -124,30 +197,42 @@ export async function devinScopeCmd(args: string[], home?: string): Promise<numb
         continue;
       }
     }
-    const have = (current.permissions?.allow ?? []).filter((e) => /^Write\(/.test(e));
+    const haveAllow = (current.permissions?.allow ?? []).filter((e) =>
+      typeof e === "string" && /^(Write|Exec)\(/.test(e),
+    );
+    const haveDeny = (current.permissions?.deny ?? []).filter(
+      (e): e is string => typeof e === "string" && e.startsWith("Exec("),
+    );
     if (check) {
-      const missing = grants.filter((g) => !have.includes(g));
-      const extra = have.filter((g) => !grants.includes(g));
+      const missingAllow = rules.allow.filter((r) => !haveAllow.includes(r));
+      const missingDeny = rules.deny.filter((r) => !haveDeny.includes(r));
+      const extra = [
+        ...haveAllow.filter((e) => !rules.allow.includes(e)),
+        ...haveDeny.filter((e) => !rules.deny.includes(e)).map((e) => `deny ${e}`),
+      ];
       process.stdout.write(
         `${ws.name}: ${file}\n` +
-          (missing.length ? `  missing: ${missing.join(", ")}\n` : "") +
+          (missingAllow.length ? `  missing allow: ${missingAllow.join(", ")}\n` : "") +
+          (missingDeny.length ? `  missing deny: ${missingDeny.join(", ")}\n` : "") +
           (extra.length ? `  also present (kept): ${extra.join(", ")}\n` : "") +
-          (missing.length ? "" : "  in sync\n"),
+          (missingAllow.length || missingDeny.length ? "" : "  in sync\n"),
       );
-      if (missing.length) rc = 1;
+      if (missingAllow.length || missingDeny.length) rc = 1;
       continue;
     }
     if (!install && !uninstall) {
       process.stdout.write(
-        JSON.stringify(mergeScope({}, grants), null, 2) +
+        JSON.stringify(mergeScope({}, rules), null, 2) +
           `\n\n# te devin-scope --install writes this to ${file}` +
           `\n# grants (${ws.name}):\n` +
-          grants.map((g) => `#   ${g}`).join("\n") +
+          rules.allow.map((g) => `#   ${g}`).join("\n") +
+          `\n# denies:\n` +
+          rules.deny.map((g) => `#   ${g}`).join("\n") +
           "\n",
       );
       continue;
     }
-    const next = mergeScope(current, grants, uninstall);
+    const next = mergeScope(current, rules, uninstall);
     mkdirSync(dirname(file), { recursive: true });
     const tmp = `${file}.te-tmp`;
     writeFileSync(tmp, JSON.stringify(next, null, 2) + "\n");
@@ -155,11 +240,13 @@ export async function devinScopeCmd(args: string[], home?: string): Promise<numb
     const gi = uninstall ? null : ensureGitignored(ws.root);
     process.stdout.write(
       uninstall
-        ? `${ws.name}: removed the TeamEngage write scopes from ${file}\n`
-        : `${ws.name}: ${grants.length} Write() scopes installed in ${file}` +
-            `${gi ? ` (${gi})` : ""}\n  covers ` +
-            grants.map((g) => g.slice(6, -4)).join(", ") +
-            `\n  takes effect in new Devin sessions — a running session keeps its old scope\n`,
+        ? `${ws.name}: removed the TeamEngage rules from ${file}\n`
+        : `${ws.name}: ${rules.allow.length} allow + ${rules.deny.length} deny rules installed in ${file}` +
+            ` (${writeCount} Write() scopes)${gi ? ` (${gi})` : ""}\n` +
+            `  covers ${rules.allow.filter((r) => r.startsWith("Write(")).length} dirs, ` +
+            `${rules.allow.filter((r) => r.startsWith("Exec(")).join(", ")}\n` +
+            `  denies ${rules.deny.join(", ")}\n` +
+            `  takes effect in new Devin sessions — a running session keeps its old scope\n`,
     );
   }
   return rc;

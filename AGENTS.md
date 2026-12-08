@@ -56,7 +56,7 @@ cd <task-folder>
 echo '@AGENTS.md' > CLAUDE.md
 te skills --install                                                          # links te-* into every detected agent skills dir — never copy
 te hooks --install                                                              # Claude Code guard
-te devin-scope --install                                                        # Devin agents: Write() scope for the repos (§6)
+te devin-scope --install                                                        # Devin agents: Write() + Exec() scope for the repos (§6)
 ```
 
 Add `ignore: [AGENTS.md, CLAUDE.md]` to `.teamengage/workspace.yaml` (the
@@ -393,12 +393,16 @@ telling Devin that tasks in `<task-folder>` are tracked by TeamEngage, to read
 text itself into a global file (`te agents-md --check` finds stale copies).
 Show the human the text before saving it.
 
-Devin agents also need write scope to the repos. A `devin -p` session spawned
-in the task folder may write only inside it; a claim that hands it a checkout
-from `repos:` or a git resource is outside that scope, every write is refused,
-and its scope request is rejected unanswered (print mode cannot prompt). Grant
-the scope once — it computes `Write(...)` rules for every repo the workspace
-can hand out and merges them into `<task-folder>/.devin/config.local.json`
+Devin agents also need write scope to the repos and the shell commands a
+coder runs. A `devin -p` session spawned in the task folder may write only
+inside it; a claim that hands it a checkout from `repos:` or a git resource
+is outside that scope, every write is refused, and its scope request is
+rejected unanswered (print mode cannot prompt). The same goes for shell
+commands — npm, npx, node, git, te and curl to the daemon die on a refused
+tool call. Grant the scope once — it computes `Write(...)` rules for every
+repo the workspace can hand out, `Exec(...)` allow rules for the shell
+commands, and `Exec(...)` deny rules for git push, sudo and rm -rf (a deny
+always wins), then merges them into `<task-folder>/.devin/config.local.json`
 (project-local, kept out of git):
 
 ```bash

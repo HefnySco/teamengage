@@ -577,6 +577,23 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
     expect(events.filter((e) => e.kind === "dispatch_start")).toHaveLength(count);
   });
 
+  it("a run log with refused tool calls adds one item-log line naming the refusal and count (TE-0655)", async () => {
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n  agents:\n    - { role: coder, command: "echo 'warning: rejected a tool call that requires confirmation. Running in non-interactive mode.'; echo 'warning: rejected a tool call that requires confirmation.'; exit 0" }\n`,
+    );
+    const d = dispatcher(wsr);
+    d.tick();
+    const itemFile = join(wsr.ws.plansDir, "items", "WS", "WS-0001.md");
+    const deadline = Date.now() + 8000;
+    let text = "";
+    while (Date.now() < deadline) {
+      text = readFileSync(itemFile, "utf8");
+      if (text.includes("refused 2 tool calls needing confirmation")) break;
+      await sleep(50);
+    }
+    expect(text).toContain("refused 2 tool calls needing confirmation");
+  });
+
   it("with dispatch unset or disabled the daemon starts nothing", async () => {
     const wsrUnset = await makeWs("");
     dispatcher(wsrUnset).tick();

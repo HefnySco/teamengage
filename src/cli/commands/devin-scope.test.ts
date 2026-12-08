@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { mergeScope, scopeGrants } from "./devin-scope.js";
+import { mergeScope, scopeGrants, scopeRules, shellAllowRules, SHELL_DENY_RULES } from "./devin-scope.js";
 import type { LoadedWorkspace } from "../../core/config/config.js";
 
 let root: string;
@@ -45,24 +45,86 @@ describe("scopeGrants", () => {
   });
 });
 
-describe("mergeScope", () => {
-  const grants = ["Write(/a/**)", "Write(/b/**)"];
+describe("shellAllowRules", () => {
+  it("grants the coder's shell commands and the daemon curl prefix", () => {
+    const rules = shellAllowRules(root);
+    for (const cmd of ["Exec(npm)", "Exec(npx)", "Exec(node)", "Exec(te)", "Exec(git)"]) {
+      expect(rules).toContain(cmd);
+    }
+    expect(rules.some((r) => r.startsWith("Exec(curl http://127.0.0.1:"))).toBe(true);
+  });
 
-  it("adds grants and keeps foreign entries", () => {
-    const cur = { permissions: { allow: ["Exec(git)", "Write(~/mine/**)"] } };
-    const next = mergeScope(cur, grants);
-    expect(next.permissions?.allow).toEqual(["Exec(git)", "Write(~/mine/**)", "Write(/a/**)", "Write(/b/**)"]);
+  it("never allows git push, sudo or rm -rf — the denies cover them", () => {
+    const allow = [...scopeGrants(fakeWs()), ...shellAllowRules(root)];
+    for (const banned of ["Exec(git push)", "Exec(sudo)", "Exec(rm)", "Exec(rm -rf)"]) {
+      expect(allow).not.toContain(banned);
+    }
+    for (const deny of ["Exec(git push)", "Exec(sudo)", "Exec(rm -rf)", "Exec(rm -fr)"]) {
+      expect(SHELL_DENY_RULES).toContain(deny);
+    }
+  });
+});
+
+describe("scopeRules", () => {
+  it("bundles the Write() grants with the shell allow and deny rules", () => {
+    const rules = scopeRules(fakeWs(), root);
+    expect(rules.allow).toContain(`Write(${resolve(wsRoot)}/**)`);
+    expect(rules.allow).toContain("Exec(npm)");
+    expect(rules.deny).toEqual(SHELL_DENY_RULES);
+  });
+});
+
+describe("mergeScope", () => {
+  const rules = {
+    allow: ["Write(/a/**)", "Write(/b/**)", "Exec(npm)", "Exec(git)"],
+    deny: ["Exec(git push)", "Exec(sudo)"],
+  };
+
+  it("adds allow and deny rules and keeps foreign entries", () => {
+    const cur = {
+      permissions: {
+        allow: ["Exec(docker)", "Write(~/mine/**)"],
+        deny: ["Exec(curl evil.example.com)"],
+        ask: ["Exec(ssh)"],
+      },
+    };
+    const next = mergeScope(cur, rules);
+    expect(next.permissions?.allow).toEqual([
+      "Exec(docker)",
+      "Write(~/mine/**)",
+      "Write(/a/**)",
+      "Write(/b/**)",
+      "Exec(npm)",
+      "Exec(git)",
+    ]);
+    expect(next.permissions?.deny).toEqual(["Exec(curl evil.example.com)", "Exec(git push)", "Exec(sudo)"]);
+    expect(next.permissions?.ask).toEqual(["Exec(ssh)"]);
   });
 
   it("is idempotent — installing twice does not duplicate", () => {
-    const once = mergeScope({ permissions: { allow: grants } }, grants);
-    expect(once.permissions?.allow).toEqual(grants);
+    const once = mergeScope({ permissions: { allow: rules.allow, deny: rules.deny } }, rules);
+    expect(once.permissions?.allow).toEqual(rules.allow);
+    expect(once.permissions?.deny).toEqual(rules.deny);
   });
 
-  it("remove: true drops only our grants and empty sections", () => {
-    const next = mergeScope({ permissions: { allow: grants } }, grants, true);
+  it("remove: true drops only our rules and empty sections", () => {
+    const next = mergeScope(
+      { permissions: { allow: rules.allow, deny: rules.deny } },
+      rules,
+      true,
+    );
     expect(next.permissions).toBeUndefined();
-    const kept = mergeScope({ permissions: { allow: [...grants, "Exec(git)"] } }, grants, true);
-    expect(kept.permissions?.allow).toEqual(["Exec(git)"]);
+    const kept = mergeScope(
+      {
+        permissions: {
+          allow: [...rules.allow, "Exec(docker)"],
+          deny: [...rules.deny, "Exec(ssh)"],
+        },
+      },
+      rules,
+      true,
+    );
+    expect(kept.permissions?.allow).toEqual(["Exec(docker)"]);
+    expect(kept.permissions?.deny).toEqual(["Exec(ssh)"]);
   });
 });
