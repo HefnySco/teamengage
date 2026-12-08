@@ -363,12 +363,15 @@ export function initialStatusOf(pack: Pack, typeId: string): string {
 /**
  * The single unflagged status id on a phase — the way kernel code names a
  * lifecycle state without a status literal ("the state on the done
- * phase"). A phase holding zero or several unflagged statuses is a pack
- * error — the state name would be ambiguous.
+ * phase"). A declared phase holding zero or several unflagged statuses is
+ * a pack error — the state name would be ambiguous. A phase the pack
+ * leaves out of `phases:` answers "" instead (TE-0650): a non-Forge
+ * primary may not carry in_review, and the name degrades to no-match.
  */
 export function phaseStatus(pack: Pack, phase: string): string {
   const hits = pack.statuses.filter((s) => s.phase === phase && !s.flag);
   if (hits.length !== 1) {
+    if (!pack.phases.includes(phase)) return "";
     throw new PackError(
       `phase '${phase}' holds ${hits.length} unflagged statuses — exactly one expected`,
     );

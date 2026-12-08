@@ -38,17 +38,23 @@ export type TargetRefT = z.infer<typeof TargetRef>;
  * only place a relation resolves to its field.
  */
 
-/** The single relation matching a kernel role — a pack declaring none or several is a load-time error. */
+/**
+ * The single relation matching a kernel role — a pack declaring several is
+ * a load-time error, the name would be ambiguous. A pack that declares
+ * none answers an inert relation (TE-0650): the role is absent — no typed
+ * edges resolve through it — and boot survives a primary pack that omits
+ * it.
+ */
 export function soleRelation(
   pack: Pack,
   role: string,
   pred: (r: PackRelation) => boolean,
 ): PackRelation {
   const hits = (pack.relations ?? []).filter(pred);
-  if (hits.length !== 1) {
-    throw new Error(`pack declares ${hits.length} ${role} relations — exactly one expected`);
+  if (hits.length > 1) {
+    throw new Error(`pack declares ${hits.length} ${role} relations — at most one expected`);
   }
-  return hits[0];
+  return hits[0] ?? ({ id: "", field: "" } as PackRelation);
 }
 
 /** The fields of the matching relations, deduped, in pack order (several relations may share one field). */

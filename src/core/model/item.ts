@@ -29,6 +29,16 @@ function packEnumValues(field: string): [string, ...string[]] {
   return v as [string, ...string[]];
 }
 
+/**
+ * The tolerant read for a kernel field a pack may omit (TE-0650): a
+ * non-Forge primary declares no `tier` or `unblocks_on`, and the enum the
+ * field feeds degrades to a free string — absence is not a boot crash.
+ */
+function packEnumValuesOrEmpty(field: string): string[] {
+  if (PACK.fields[field] === undefined) return [];
+  return packEnumValues(field);
+}
+
 /** The pack-declared default for a field — undefined when it declares none. */
 function packFieldDefault(field: string): unknown {
   return PACK.fields[field]?.default;
@@ -48,18 +58,26 @@ export type Turn = "human" | "agent";
  * Model tier — how capable an agent must be to work an item (light ≈ Haiku,
  * standard ≈ Sonnet, heavy ≈ Opus). Sessions declare theirs at hello; an
  * item's tier is the minimum that may claim it (unset = anyone). The
- * values are the pack's `tier` field enum.
+ * values are the pack's `tier` field enum — a pack that omits the field
+ * keeps a free string and an empty ranking (no tier semantics).
  */
-export const Tier = z.enum(packEnumValues("tier"));
+const TIER_VALUES = packEnumValuesOrEmpty("tier");
+export const Tier = (TIER_VALUES.length
+  ? z.enum(TIER_VALUES as [string, ...string[]])
+  : z.string()) as z.ZodType<string>;
 export type Tier = z.infer<typeof Tier>;
-export const TIERS: Tier[] = [...Tier.options];
+export const TIERS: Tier[] = TIER_VALUES;
 export function tierRank(t: Tier | undefined): number {
   return t ? TIERS.indexOf(t) : -1;
 }
-/** One tier up (heavy stays heavy). */
+/** One tier up (heavy stays heavy); a tierless pack has no higher step. */
 export function nextTier(t: Tier): Tier {
+  if (TIERS.length === 0) return t;
   return TIERS[Math.min(TIERS.indexOf(t) + 1, TIERS.length - 1)];
 }
+
+/** The pack's `unblocks_on` enum — empty when the pack omits the field (TE-0650). */
+const UNBLOCKS_ON_VALUES = packEnumValuesOrEmpty("unblocks_on");
 
 /** The board ★ colours — the pack's `star_color` field enum. */
 export const StarColor = z.enum(packEnumValues("star_color"));
@@ -285,7 +303,11 @@ const ITEM_META_OBJECT = z
      * `any` so signatures elsewhere that still name the two values keep
      * compiling.
      */
-    unblocks_on: z.enum(packEnumValues("unblocks_on")).optional() as z.ZodOptional<z.ZodTypeAny>,
+    unblocks_on: (
+      UNBLOCKS_ON_VALUES.length
+        ? z.enum(UNBLOCKS_ON_VALUES as [string, ...string[]])
+        : z.string()
+    ).optional() as z.ZodOptional<z.ZodTypeAny>,
     /** hidden from board/inbox/graph/next; status kept underneath (archive page) */
     archived: z.boolean().optional(),
     archived_at: z.string().optional(),
@@ -466,13 +488,18 @@ const ITEM_META_EXTENDED = ITEM_META_OBJECT.extend(
 ) as unknown as typeof ITEM_META_OBJECT;
 
 /**
- * The pack is the source of truth for the field set and for each field's
- * presence rule: `optional: true` maps to ZodOptional, a `default:` maps to
- * ZodDefault, anything else is required. `kind: enum` fields must carry the
- * pack's values. A drift between this shape and `fields:` throws at load.
- * `node_fields` entries are exempt — their schemas are generated above,
- * never mirrored; a node-field name the kernel shape owns is the collision
- * validatePack refuses one step earlier.
+ * The pack declares a spec for every field it knows, and each declaration
+ * must agree with the kernel shape: `optional: true` maps to ZodOptional,
+ * a `default:` maps to ZodDefault, anything else is required, and
+ * `kind: enum` fields must carry the pack's values. A declared field that
+ * clashes — wrong presence, wrong default, wrong enum — throws at load. A
+ * pack may also declare a kernel-required field `optional` (TE-0650): the
+ * zod floor still enforces it and type `required:` lists own the real rule.
+ * The other direction is not a drift: the kernel shape may hold fields the
+ * pack never declares (a non-Forge primary does not mirror the whole Forge
+ * set), and `node_fields` entries are exempt — their schemas are generated
+ * above, never mirrored; a node-field name the kernel shape owns is the
+ * collision validatePack refuses one step earlier.
  */
 function checkItemFieldsAgainstPack(): void {
   const shape = ITEM_META_OBJECT.shape as Record<string, z.ZodTypeAny>;
@@ -488,7 +515,7 @@ function checkItemFieldsAgainstPack(): void {
     const got = s instanceof z.ZodOptional ? "optional" : s instanceof z.ZodDefault ? "default" : "required";
     const want =
       spec.optional === true ? "optional" : spec.default !== undefined ? "default" : "required";
-    if (got !== want) {
+    if (got !== want && want !== "optional") {
       throw new Error(`ItemMeta '${name}' is ${got} but the pack declares it ${want}`);
     }
     if (got === "default") {
@@ -508,11 +535,6 @@ function checkItemFieldsAgainstPack(): void {
       if (declared !== actual) {
         throw new Error(`ItemMeta '${name}' values ${actual || "<none>"} but the pack declares ${declared}`);
       }
-    }
-  }
-  for (const name of Object.keys(shape)) {
-    if (!(name in PACK.fields)) {
-      throw new Error(`ItemMeta field '${name}' is not declared in the pack`);
     }
   }
 }

@@ -48,7 +48,7 @@ import {
   ItemType,
   Status,
   StarColor,
-  Tier,
+  TIERS,
   turnOf,
   type ItemType as ItemTypeT,
   type Status as StatusT,
@@ -745,8 +745,8 @@ describe("the teamengage pack matches the hard-coded tables", () => {
     expect(ItemMeta.parse({ id: "GL-1", type: "task", title: "t" }).status).toBe(
       pack.fields.status.default,
     );
-    expect(pack.fields.tier.values?.sort()).toEqual([...Tier.options].sort());
-    expect(pack.fields.authored_tier.values?.sort()).toEqual([...Tier.options].sort());
+    expect(pack.fields.tier.values?.sort()).toEqual([...TIERS].sort());
+    expect(pack.fields.authored_tier.values?.sort()).toEqual([...TIERS].sort());
     expect(pack.fields.star_color.values?.sort()).toEqual([...StarColor.options].sort());
     expect(pack.fields.unblocks_on.values?.sort()).toEqual(["done", "review"]);
     // passthrough: unknown frontmatter survives
