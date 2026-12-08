@@ -242,14 +242,15 @@ views:
   - id: gantt
     kind: gantt
     types: [item]
-    # the bar runs from the item's start_on (TE-0648) — created is NOT a
-    # fallback here: every capture carries created, so it would draw each
-    # dateless item as an open bar and the unscheduled list would never
-    # fill; an item with only a due date draws a point
-    start: start_on
+    # the bar runs from the item's start_on (TE-0648), falling back to
+    # created — every capture carries created, so an item with a due date
+    # always draws a bar; `requires: end` gates scheduling on due, so an
+    # item with no due lists under the chart even when it has a start
+    start: [start_on, created]
     end: due
+    requires: end
     group_by: role
     columns: [for, size]
     # the filter is equality-only — the open statuses list hides done and dropped
     filter: {status: [draft, ready, in_progress, waiting]}
-    note: "my items over time — a bar per open item banded by role, overdue carries the late mark, dateless items list under the chart"
+    note: "my items over time — a bar per open item with a due date banded by role, overdue carries the late mark, items with no due list under the chart"

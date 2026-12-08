@@ -954,8 +954,13 @@ export function validatePack(raw: unknown, path: string): Pack {
           fail(path, `view '${view.id}' deps '${view.deps}' is an undeclared relation`);
         }
       }
+      // TE-0642: `requires` names the side that gates scheduling — it is
+      // meaningless when the view declares no date source for that side
+      if (view.requires !== undefined && view[view.requires] === undefined) {
+        fail(path, `view '${view.id}' requires '${view.requires}' but declares no ${view.requires} date field`);
+      }
     } else {
-      for (const key of ["start", "end", "milestones", "deps"] as const) {
+      for (const key of ["start", "end", "milestones", "deps", "requires"] as const) {
         if (view[key] !== undefined) {
           fail(path, `view '${view.id}' — '${key}' is a gantt-only key`);
         }

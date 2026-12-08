@@ -636,6 +636,102 @@ views:
   });
 });
 
+describe("gantt requires gate (TE-0642)", () => {
+  const GATED_YAML = `name: gated
+version: "0.1.0"
+phases: [draft, ready, in_progress, done, closed]
+statuses:
+  - {id: draft, phase: draft}
+  - {id: open, phase: ready}
+  - {id: active, phase: in_progress}
+  - {id: achieved, phase: done, terminal: true}
+  - {id: dropped, phase: closed, terminal: true, closed_as: dropped}
+turn: {human: [draft, open], agent: [active, achieved, dropped]}
+actors: [agent, human, daemon]
+types:
+  - {id: item}
+fields:
+  title: {kind: string}
+  starts_on: {kind: date, optional: true}
+  due: {kind: date, optional: true}
+transitions:
+  - {action: open, from: [draft], to: open, by: any}
+views:
+  - id: gated
+    kind: gantt
+    types: [item]
+    start: [starts_on, created]
+    end: due
+    requires: end
+  - id: gated-start
+    kind: gantt
+    types: [item]
+    start: starts_on
+    end: due
+    requires: start
+`;
+
+  const rPack: Pack = validatePack(YAML.parse(GATED_YAML), "gated");
+
+  const rItems: IndexedItem[] = [
+    // start_on + due — a bar starting at starts_on
+    item("R-0001", "item", "open", { starts_on: "2026-01-01", due: "2026-02-01" }),
+    // created + due — a bar starting at the created fallback
+    item("R-0002", "item", "open", { created: "2026-01-10", due: "2026-03-01" }),
+    // due only, no start source — scheduled, an end-only point
+    item("R-0003", "item", "open", { due: "2026-04-01" }),
+    // start_on but no due — under requires: end it is unscheduled
+    item("R-0004", "item", "open", { starts_on: "2026-01-05" }),
+    // created but no due — under requires: end it is unscheduled
+    item("R-0005", "item", "open", { created: "2026-01-15" }),
+    // no dates at all — unscheduled either way
+    item("R-0006", "item", "open", {}),
+  ];
+
+  const rSrc: ViewSource = {
+    items: new Map(rItems.map((it) => [it.meta.id, it])),
+    packOf: () => rPack,
+  };
+  const rResolved = (id: string): ResolvedView => {
+    const r = findView([rPack], id);
+    if (!r) throw new Error(`fixture view '${id}' missing`);
+    return r;
+  };
+
+  it("requires: end lands start-carrying items with no end in unscheduled", () => {
+    const r = renderView(rSrc, [rPack], rResolved("gated"), undefined);
+    const bars = r.data.bars ?? [];
+    expect(bars.map((b) => b.id)).toEqual(["R-0001", "R-0002", "R-0003"]);
+    expect(bars[0]?.start_field).toBe("starts_on");
+    expect(bars[1]?.start_field).toBe("created");
+    expect(bars[2]?.milestone).toBe(true);
+    expect(r.data.unscheduled?.map((x) => x.id)).toEqual(["R-0004", "R-0005", "R-0006"]);
+    expect(r.text).toContain("unscheduled (3)");
+  });
+
+  it("requires: start lands end-carrying items with no start in unscheduled", () => {
+    const r = renderView(rSrc, [rPack], rResolved("gated-start"), undefined);
+    const bars = r.data.bars ?? [];
+    // R-0004 has a start with no end — an open bar; R-0003's due alone
+    // does not schedule it; R-0005's created is not a named start source
+    expect(bars.map((b) => b.id)).toEqual(["R-0001", "R-0004"]);
+    expect(r.data.unscheduled?.map((x) => x.id)).toEqual(["R-0002", "R-0003", "R-0005", "R-0006"]);
+  });
+
+  it("refuses requires on a non-gantt view and requires without its date source", () => {
+    const raw = YAML.parse(GATED_YAML);
+    raw.views = [{ id: "x", kind: "list", types: ["item"], requires: "end" }];
+    expect(() => validatePack(raw, "gated")).toThrow(/gantt-only/);
+    raw.views = [{ id: "x", kind: "gantt", types: ["item"], start: "starts_on", requires: "end" }];
+    expect(() => validatePack(raw, "gated")).toThrow(/requires 'end' but declares no end/);
+    raw.views = [{ id: "x", kind: "gantt", types: ["item"], end: "due", requires: "start" }];
+    expect(() => validatePack(raw, "gated")).toThrow(/requires 'start' but declares no start/);
+    // an unknown gate fails the enum
+    raw.views = [{ id: "x", kind: "gantt", types: ["item"], end: "due", requires: "middle" }];
+    expect(() => validatePack(raw, "gated")).toThrow();
+  });
+});
+
 describe("unknown view ids (TE-0542 / SV6)", () => {
   it("findView misses and unknownViewError lists the declared views", () => {
     expect(findView([pack], "ghost")).toBeUndefined();

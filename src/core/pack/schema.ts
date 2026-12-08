@@ -1245,6 +1245,10 @@ const PackViewSpec = z
     /** gantt only: a relation id whose edges become finish-to-start
      *  links — bare id of this pack or `pack:id` */
     deps: z.string().min(1).optional(),
+    /** gantt only: which side gates scheduling — `end` lands a
+     *  candidate with no resolved end in unscheduled even when start or
+     *  milestone dates exist (TE-0642); absent, any date schedules */
+    requires: z.enum(["start", "end"]).optional(),
     /** extra row data the view builder adds — today only `found_here` */
     extras: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]).optional(),
     /** extra rows outside the tree — today only `problems` */

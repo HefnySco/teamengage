@@ -1093,7 +1093,9 @@ export function renderView(
     }
 
     // scheduled nodes become bars — a node with no start, no end and no
-    // milestone dates is not dropped, it lands in the unscheduled list
+    // milestone dates is not dropped, it lands in the unscheduled list;
+    // a `requires` gate is stricter: a node missing the named side is
+    // unscheduled whatever its other dates say (TE-0642)
     const bars = new Map<string, ViewGanttBar>();
     const unscheduled: ViewRow[] = [];
     const rowOpts = { foundHere: extrasOf(view).includes("found_here") };
@@ -1103,7 +1105,13 @@ export function renderView(
       const p = src.packOf(it);
       const points = p !== undefined ? ganttPoints(p, view, it) : [];
       const base = rowOf(src, it, view.columns, rowOpts);
-      if (start === undefined && end === undefined && points.length === 0) {
+      const gated =
+        view.requires === "end"
+          ? end === undefined
+          : view.requires === "start"
+            ? start === undefined
+            : false;
+      if (gated || (start === undefined && end === undefined && points.length === 0)) {
         unscheduled.push(base);
         continue;
       }
