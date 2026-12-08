@@ -117,6 +117,22 @@ describe("overlayReport", () => {
     ]);
     expect(r.moves).toEqual([{ id: "GL-0001", source: "g/done/a.simple.md" }]);
   });
+
+  it("flags a record title that differs from its task file's # title", () => {
+    const titles = new Map([["g/a.md", "other machine's task"]]);
+    const r = overlayReport(
+      { tagged: new Map([["GL-0001", ["g/a.md"]]]), untracked: [], titles },
+      [{ id: "GL-0001", title: "my task", source: "g/a.md" }],
+    );
+    expect(r.findings.map((f) => f.kind)).toEqual(["title_mismatch"]);
+    expect(r.findings[0].item).toBe("GL-0001");
+    // same title → no finding
+    const ok = overlayReport(
+      { tagged: new Map([["GL-0001", ["g/a.md"]]]), untracked: [], titles: new Map([["g/a.md", "my task"]]) },
+      [{ id: "GL-0001", title: "my task", source: "g/a.md" }],
+    );
+    expect(ok.findings).toEqual([]);
+  });
 });
 
 describe("scanTaskTree", () => {

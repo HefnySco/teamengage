@@ -40,6 +40,7 @@ export async function importCmd(args: string[], home?: string): Promise<number> 
     created?: string[];
     skipped?: string[];
     ambiguities: Array<{ kind: string; message: string; file: string }>;
+    warn?: string;
   };
 
   if (args.includes("--json")) {
@@ -53,6 +54,7 @@ export async function importCmd(args: string[], home?: string): Promise<number> 
       `imported ${r.created?.length ?? 0} item(s)${r.skipped?.length ? `, skipped ${r.skipped.length} already-imported` : ""}\n`,
     );
   }
+  if (r.warn) process.stdout.write(`! ${r.warn}\n`);
   if (r.ambiguities.length) {
     process.stdout.write("\nambiguities (human decisions needed):\n");
     for (const a of r.ambiguities) {

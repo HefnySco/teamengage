@@ -570,17 +570,36 @@ export function globToRegExp(glob: string): RegExp {
   return new RegExp(`^${re}$`);
 }
 
+/** First `# ` heading outside frontmatter and code fences — the task title. */
+export function taskFileTitle(text: string): string | undefined {
+  const body = stripFrontmatter(text);
+  let inFence = false;
+  for (const l of body.split(/\r?\n/)) {
+    if (/^\s*(```|~~~)/.test(l)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const m = /^#\s+(.+?)\s*$/.exec(l);
+    if (m) return m[1];
+  }
+  return undefined;
+}
+
 export interface TaskTreeScan {
   /** te id → workspace-relative paths of files tagged with it */
   tagged: Map<string, string[]>;
   /** `.md` files without a `te:` tag (ignore globs applied) */
   untracked: string[];
+  /** workspace-relative path → `# ` title, for every tagged task file */
+  titles?: Map<string, string>;
 }
 
 /** Every `.md` under the root (dot-dirs skipped), split into tagged / untagged. */
 export async function scanTaskTree(root: string, ignore: string[] = []): Promise<TaskTreeScan> {
   const ig = ignore.map(globToRegExp);
   const tagged = new Map<string, string[]>();
+  const titles = new Map<string, string>();
   const untracked: string[] = [];
   const walk = async (d: string): Promise<void> => {
     for (const e of await readdir(d, { withFileTypes: true })) {
@@ -603,19 +622,23 @@ export async function scanTaskTree(root: string, ignore: string[] = []): Promise
         // repos/<repo>.context.md — per-repo context cards (GL-0355),
         // tool-managed, not task files
         if (/^repos\//i.test(rel)) continue;
-        const tag = readTeTag(await readFile(p, "utf8"));
-        if (tag) tagged.set(tag, [...(tagged.get(tag) ?? []), rel]);
-        else if (!ig.some((r) => r.test(rel))) untracked.push(rel);
+        const text = await readFile(p, "utf8");
+        const tag = readTeTag(text);
+        if (tag) {
+          tagged.set(tag, [...(tagged.get(tag) ?? []), rel]);
+          const t = taskFileTitle(text);
+          if (t !== undefined) titles.set(rel, t);
+        } else if (!ig.some((r) => r.test(rel))) untracked.push(rel);
       }
     }
   };
   if (existsSync(root)) await walk(root);
   untracked.sort();
-  return { tagged, untracked };
+  return { tagged, untracked, titles };
 }
 
 export interface OverlayFinding {
-  kind: "untracked_task_file" | "missing_source" | "duplicate_tag" | "unknown_tag";
+  kind: "untracked_task_file" | "missing_source" | "duplicate_tag" | "unknown_tag" | "title_mismatch";
   severity: "error" | "warning" | "info";
   item?: string;
   path?: string;
@@ -636,7 +659,7 @@ export interface SourceMove {
  */
 export function overlayReport(
   scan: TaskTreeScan,
-  items: Array<{ id: string; source?: string; simple_source?: string }>,
+  items: Array<{ id: string; title?: string; source?: string; simple_source?: string }>,
 ): { moves: SourceMove[]; findings: OverlayFinding[] } {
   const moves: SourceMove[] = [];
   const findings: OverlayFinding[] = [];
@@ -710,6 +733,22 @@ export function overlayReport(
       }
     }
     if (move.source !== undefined || move.simple_source !== undefined) moves.push(move);
+    // the record's title and the task file's `# ` heading must agree — a
+    // sync that landed a different item's file under this id shows here
+    if (it.title !== undefined && it.source && !isSimple(it.source)) {
+      const current = move.source ?? it.source;
+      const fileTitle = scan.titles?.get(current) ??
+        (scan.tagged.get(it.id) ?? []).filter((p) => !isSimple(p)).map((p) => scan.titles?.get(p)).find((t) => t !== undefined);
+      if (fileTitle !== undefined && fileTitle.trim() !== it.title.trim()) {
+        findings.push({
+          kind: "title_mismatch",
+          severity: "warning",
+          item: it.id,
+          path: it.source,
+          message: `${it.id} record title '${it.title}' differs from ${it.source} title '${fileTitle}' — one of them came from another machine's item`,
+        });
+      }
+    }
   }
 
   for (const [id, paths] of scan.tagged) {

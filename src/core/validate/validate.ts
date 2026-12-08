@@ -129,6 +129,8 @@ export type FindingKind =
   | "missing_source"
   | "duplicate_tag"
   | "unknown_tag"
+  // an item's record title differs from its task file's `# ` title
+  | "title_mismatch"
   | "agents_md"
   // virtual folders (TE-0526): report-only filing/tree findings — never a load refusal
   | "bad_filing"

@@ -477,6 +477,7 @@ export async function syncCmd(args: string[], home?: string): Promise<number> {
       behind?: number;
       ahead?: number;
       changes?: number;
+      clashes?: string[];
       mirrors?: MirrorReport[];
     };
     code: CodeReport[];
@@ -492,6 +493,10 @@ export async function syncCmd(args: string[], home?: string): Promise<number> {
   for (const p of r.problems) w(`! ${p}`);
   if (r.plans.dryRun) {
     w(`plans: [dry run] ${r.plans.behind} to pull, ${r.plans.ahead} to push, ${r.plans.changes} uncommitted${r.plans.remote ? ` (${r.plans.remote})` : ""}`);
+    for (const c of r.plans.clashes ?? []) {
+      trouble++;
+      w(`  ! ${c}`);
+    }
   } else if (r.plans.error) {
     trouble++;
     w(`plans: ! ${r.plans.error}`);

@@ -99,7 +99,6 @@ import type { Claim } from "../../core/model/claim.js";
 import { ConflictError, ForbiddenError, InvalidTransitionError, NotFoundError, ValidationError } from "../../core/model/errors.js";
 import type { Session } from "../../core/model/session.js";
 import { git, mergeInProgress, isRepo } from "../../resources/git/git.js";
-import { remotePlanIds } from "../sync/sync.js";
 import { writeFileAtomic } from "./atomic.js";
 import type { LoadedWorkspace } from "../../core/config/config.js";
 
@@ -737,9 +736,14 @@ export class PlansStore {
       const { ItemMeta } = await import("../../core/model/item.js");
       const { allocateId, idPrefix, parseItemRef } = await import("../../core/address/refs.js");
       const overlay = this.ws.config.mode === "overlay";
-      // DE-0299: ids another machine pushed but this checkout has not pulled
-      // yet are taken too — a stale local counter must not hand one out again.
-      const remoteTaken = await remotePlanIds(this.ws.plansDir);
+      // DE-0299/TE-0653: ids and task-file numbers another machine pushed but
+      // this checkout has not pulled yet are taken too — a stale local
+      // counter must not hand one out again. Every fetched remote branch of
+      // the plans repo counts, not just the upstream.
+      const { remotePlanRefs, remotePlanIds, remoteTaskFiles } = await import("../sync/sync.js");
+      const remoteRefs = await remotePlanRefs(this.ws.plansDir);
+      const remoteTaken = await remotePlanIds(this.ws.plansDir, remoteRefs);
+      const remoteFiles = overlay ? await remoteTaskFiles(this.ws.plansDir, remoteRefs, this.ws.root) : [];
       const ids: string[] = [];
       const files: string[] = [];
       const writes: Array<{ rel: string; content: string }> = [];
@@ -826,7 +830,14 @@ export class PlansStore {
             .map((p) => new RegExp(`^${fp}-(\\d+)`, "i").exec(p.split("/").pop()!)?.[1])
             .filter((x): x is string => x !== undefined)
             .map(Number);
-          let n = nextTaskNumber(abs, fp, [...(taken.get(key) ?? []), ...recorded]);
+          // TE-0653: numbers used by task files on fetched remote branches —
+          // same folder rule as the local walk (an empty folder scans all)
+          const remoteNums = remoteFiles
+            .filter((p) => folder === "" || p === folder || p.startsWith(`${folder}/`))
+            .map((p) => new RegExp(`^${fp}-(\\d+)`, "i").exec(p.split("/").pop()!)?.[1])
+            .filter((x): x is string => x !== undefined)
+            .map(Number);
+          let n = nextTaskNumber(abs, fp, [...(taken.get(key) ?? []), ...recorded, ...remoteNums]);
           let name = taskFileName(fp, n, d.title);
           // a file of the same name (another slug's number) never gets overwritten
           while (existsSync(join(abs, name)) || existsSync(join(abs, name.replace(/\.md$/, ".simple.md")))) {

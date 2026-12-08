@@ -323,6 +323,7 @@ import {
 import {
   checkRemoteClaims,
   fetchPlansRepo,
+  fetchPlanRemotes,
   pullBeforeMutation,
   pushPlansAuto,
   remotePlanIds,
@@ -7167,15 +7168,22 @@ export class WorkspaceOps {
       return { ...d, project, domains, sections };
     });
     void this.actorFor(actor);
-    // DE-0299: id allocation reads the plans upstream too. Auto mode pulls
-    // first so local and remote agree; manual mode fetches so the tracking
-    // ref at least shows what the other machines already took. The pull lands
-    // before validation too — refs the remote already holds resolve.
+    // DE-0299/TE-0653: id and file-number allocation reads the plans
+    // upstream too — and every other remote te sync uses, so two machines
+    // cannot mint the same id or TASK/PHASE number while sync is manual.
+    // Auto mode pulls first so local and remote agree; manual mode fetches
+    // so the tracking refs at least show what the other machines took. A
+    // remote that does not answer never blocks the propose — the reply
+    // warns that the new ids may clash. The pull lands before validation
+    // too — refs the remote already holds resolve.
     let autoSynced = false;
+    let warn: string | undefined;
     if (this.wsr.ws.config.sync === "auto") {
       autoSynced = await pullBeforeMutation(this.wsr);
-    } else if (this.wsr.ws.config.sync === "manual") {
-      await fetchPlansRepo(this.wsr.ws.plansDir);
+    }
+    const remotesFetch = await fetchPlanRemotes(this.wsr.ws.plansDir);
+    if (remotesFetch.unreachable.length) {
+      warn = `remote unreachable (${remotesFetch.unreachable.join(", ")}) — the new IDs may clash`;
     }
     // found_by refs: `#N` points into this batch (checked by the store); others must exist
     for (const d of drafts) {
@@ -7300,7 +7308,6 @@ export class WorkspaceOps {
     // the proof that no other machine took the same ids: a refused push
     // means the remote moved — when it took our ids the items are
     // renumbered to fresh ids and the push retried once.
-    let warn: string | undefined;
     let ids = r.ids;
     if (this.wsr.ws.config.sync === "auto" && autoSynced) {
       let push = await pushPlansAuto(this.wsr);

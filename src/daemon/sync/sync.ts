@@ -22,6 +22,7 @@ import type { WorkspaceRuntime } from "../server/context.js";
 import { isLiveLockRecord, listLockFiles, lockOrderKey, locksDirOf, parseLockText, type LockFileEntry, type TargetLock } from "../../core/ops/lock.js";
 import { OpsError } from "../../core/ops/job.js";
 import { hasRef, mirrorNotMounted, missingLocalRemotePath, repoMirrors } from "./mirror.js";
+import { globToRegExp } from "../../core/files/source.js";
 
 
 /**
@@ -172,22 +173,124 @@ export async function pushPlansAuto(wsr: WorkspaceRuntime): Promise<AutoPush> {
  * network. A stale local counter can never see an id another machine
  * pushed; allocation adds these so it cannot hand one out again (DE-0299).
  */
-export async function remotePlanIds(plansDir: string, ref?: string): Promise<Set<string>> {
+export async function remotePlanIds(plansDir: string, ref?: string | string[]): Promise<Set<string>> {
   if (!(await isRepo(plansDir))) return new Set();
-  const at = ref ?? (await upstreamRef(plansDir));
-  if (!at) return new Set();
-  let listing: string;
-  try {
-    listing = await git(plansDir, ["ls-tree", "-r", "--name-only", at, "items/", "decisions/"]);
-  } catch {
-    return new Set();
-  }
+  const refs =
+    ref === undefined
+      ? [((await upstreamRef(plansDir)) ?? "")].filter(Boolean)
+      : Array.isArray(ref)
+        ? ref
+        : [ref];
   const out = new Set<string>();
-  for (const path of listing.split("\n")) {
-    const m = /([A-Z][A-Z0-9]*-[0-9]+)\.md$/.exec(path);
-    if (m) out.add(m[1]);
+  for (const at of refs) {
+    let listing: string;
+    try {
+      listing = await git(plansDir, ["ls-tree", "-r", "--name-only", at, "items/", "decisions/"]);
+    } catch {
+      continue;
+    }
+    for (const path of listing.split("\n")) {
+      const m = /([A-Z][A-Z0-9]*-[0-9]+)\.md$/.exec(path);
+      if (m) out.add(m[1]);
+    }
   }
   return out;
+}
+
+/** Every `refs/remotes/<remote>/<branch>` tracking ref for the checked-out branch. */
+export async function remotePlanRefs(plansDir: string): Promise<string[]> {
+  if (!(await isRepo(plansDir))) return [];
+  let branch = (await git(plansDir, ["branch", "--show-current"]).catch(() => "")).trim();
+  if (!branch) {
+    const up = await upstreamRef(plansDir);
+    branch = up && up.includes("/") ? up.slice(up.indexOf("/") + 1) : "";
+  }
+  if (!branch) return [];
+  let out = "";
+  try {
+    out = await git(plansDir, ["for-each-ref", "--format=%(refname)", `refs/remotes/*/${branch}`]);
+  } catch {
+    return [];
+  }
+  return out
+    .split("\n")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+export interface PlanRemotesFetch {
+  /** tracking refs now present for the branch — one per remote that has it */
+  refs: string[];
+  /** remotes whose fetch failed this pass — their ids may be invisible */
+  unreachable: string[];
+}
+
+/**
+ * Fetch the current branch on every remote `te sync` uses (TE-0653): id and
+ * task-file minting reads "any fetched remote branch", so propose and import
+ * call this before they allocate. Best-effort per remote — a failure is
+ * reported in `unreachable`, never thrown.
+ */
+export async function fetchPlanRemotes(plansDir: string, timeoutMs = 10_000): Promise<PlanRemotesFetch> {
+  const none = { refs: [] as string[], unreachable: [] as string[] };
+  if (!(await isRepo(plansDir))) return none;
+  const names = await remotes(plansDir);
+  if (!names.length) return none;
+  let branch = (await git(plansDir, ["branch", "--show-current"]).catch(() => "")).trim();
+  if (!branch) {
+    const up = await upstreamRef(plansDir);
+    branch = up && up.includes("/") ? up.slice(up.indexOf("/") + 1) : "";
+  }
+  const unreachable: string[] = [];
+  await Promise.all(
+    names.map(async (n) => {
+      try {
+        // a remote that does not carry this branch still answers a full fetch
+        await git(plansDir, branch ? ["fetch", "-q", n, branch] : ["fetch", "-q", n], { timeoutMs }).catch(() =>
+          git(plansDir, ["fetch", "-q", n], { timeoutMs }),
+        );
+      } catch {
+        unreachable.push(n);
+      }
+    }),
+  );
+  unreachable.sort();
+  return { refs: await remotePlanRefs(plansDir), unreachable };
+}
+
+const REMOTE_TASK_FILE_RE = /^(TASK|PHASE|IDEA|FE|DISC)-\d+/i;
+const REMOTE_TASK_SKIP_RE = /\.(machine|env|app|rule|context)\.md$|\.transcript\.md$/i;
+
+/**
+ * Task-file paths (`TASK-NN-…`, `PHASE-NN-…`, `IDEA-…`, `FE-…`, `DISC-…`)
+ * under the workspace root seen at the given refs, root-relative (TE-0653).
+ * Mirrors nextTaskNumber's local walk: every matching .md counts, dot-dirs
+ * and pack document suffixes excluded.
+ */
+export async function remoteTaskFiles(plansDir: string, refs: string[], root: string): Promise<string[]> {
+  if (!refs.length || !(await isRepo(plansDir))) return [];
+  const repo = (await git(plansDir, ["rev-parse", "--show-toplevel"]).catch(() => "")).trim();
+  if (!repo) return [];
+  const rel = relative(repo, root).replace(/\\/g, "/");
+  if (rel === ".." || rel.startsWith("../") || rel.startsWith("/")) return [];
+  const scope = rel || ".";
+  const out = new Set<string>();
+  for (const ref of refs) {
+    let listing = "";
+    try {
+      listing = await git(repo, ["ls-tree", "-r", "--name-only", ref, "--", scope]);
+    } catch {
+      continue;
+    }
+    for (const p of listing.split("\n")) {
+      if (!p.toLowerCase().endsWith(".md")) continue;
+      if (p.split("/").some((s) => s.startsWith("."))) continue;
+      const base = p.slice(p.lastIndexOf("/") + 1);
+      if (!REMOTE_TASK_FILE_RE.test(base) || REMOTE_TASK_SKIP_RE.test(base)) continue;
+      out.add(rel ? p.slice(rel.length + 1) : p);
+    }
+  }
+  return [...out];
 }
 
 /**
@@ -1273,6 +1376,21 @@ export async function syncNow(
   opts: { home?: string } = {},
 ): Promise<{ remote: string; pulled: number; committed: number; pushed: boolean; status: PlansGitStatus; mirrors: PlansMirrorReport[] }> {
   return wsr.store.enqueue(async () => {
+    // TE-0653: refuse before any merge when both sides created the same item
+    // id or task file path — the report names both titles and the renumber
+    // command; te sync never overwrites a local record or task file.
+    const first = await plansGitStatus(wsr);
+    const r0 = pickRemote(first, remote);
+    const pre = await plansGitStatus(wsr, { fetch: r0.name });
+    const preRemote = pickRemote(pre, r0.name);
+    if (preRemote.ref) {
+      const clashes = await planClashes(wsr, preRemote.ref);
+      if (clashes.length) {
+        throw new ClaimRefusedError(
+          `sync refused — ${clashes.length} creation clash(es):\n${clashLines(clashes).join("\n")}`,
+        );
+      }
+    }
     const p = await pullIn(wsr, remote, true);
     const mid = p.status;
     if (!mid.branch || mid.branch === "HEAD") throw new ClaimRefusedError("the task folder is not on a branch");
@@ -1294,5 +1412,126 @@ export async function syncNow(
     }
     const mirrors = await syncPlansMirrors(wsr, mid.branch, p.remote, opts);
     return { remote: r.name, pulled: p.pulled, committed, pushed, status: markFetched(await plansGitStatus(wsr), r.name, true), mirrors };
+  });
+}
+
+// ---- creation clashes (TE-0653) ---------------------------------------------
+
+export interface PlanClash {
+  /** `item` = an item/decision record, `file` = a task file path */
+  kind: "item" | "file";
+  /** the item id — the record name, or the file's te: tag when present */
+  id?: string;
+  /** repo-relative path both sides created */
+  path: string;
+  localTitle: string;
+  remoteTitle: string;
+  /** the `te renumber` command that moves this machine's unpushed item to a free id */
+  renumber?: string;
+}
+
+const CLASH_FM_RE = /^---\r?\n([\s\S]*?)\r?\n---/;
+const CLASH_MD_TITLE_RE = /^#\s+(.+?)\s*$/m;
+
+function clashRecordTitle(text: string): string | undefined {
+  const fm = CLASH_FM_RE.exec(text);
+  const t = fm && /^title:\s*(.+?)\s*$/m.exec(fm[1]);
+  return t?.[1];
+}
+
+function clashFileTitle(text: string): string | undefined {
+  const body = text.replace(/^---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, "");
+  return CLASH_MD_TITLE_RE.exec(body)?.[1];
+}
+
+function clashTeTag(text: string): string | undefined {
+  const fm = CLASH_FM_RE.exec(text);
+  const t = fm && /^te:\s*(\S+)\s*$/m.exec(fm[1]);
+  return t?.[1];
+}
+
+/**
+ * TE-0653: paths both sides created since the merge base with different
+ * content — the same item id or the same task file path minted on two
+ * machines while sync was manual. Reported before any merge; `te sync`
+ * refuses on a non-empty answer, `--dry-run` only lists it. Never reads or
+ * writes the working tree — every byte comes from git objects.
+ */
+export async function planClashes(wsr: WorkspaceRuntime, remoteRef: string): Promise<PlanClash[]> {
+  const plansDir = wsr.ws.plansDir;
+  if (!(await isRepo(plansDir))) return [];
+  const repo = await plansRepoTop(wsr);
+  const rel = relative(repo, wsr.ws.root).replace(/\\/g, "/");
+  const scope = (rel.startsWith("..") ? relative(repo, plansDir).replace(/\\/g, "/") : rel) || ".";
+  const plansRel = relative(repo, plansDir).replace(/\\/g, "/");
+  const base = (await git(repo, ["merge-base", "HEAD", remoteRef]).catch(() => "")).trim();
+  if (!base) return [];
+  const added = async (ref: string) =>
+    new Set(
+      (await git(repo, ["diff", "--name-only", "--diff-filter=A", base, ref, "--", scope]).catch(() => ""))
+        .split("\n")
+        .filter(Boolean),
+    );
+  const [localAdded, remoteAdded] = await Promise.all([added("HEAD"), added(remoteRef)]);
+  const candidates = [...localAdded].filter((p) => remoteAdded.has(p) && p.toLowerCase().endsWith(".md"));
+  if (!candidates.length) return [];
+
+  const inPlans = (p: string) => plansRel === "" || p === plansRel || p.startsWith(`${plansRel}/`);
+  const isRecord = (p: string) => /(?:^|\/)(?:items|decisions)\//.test(p) && inPlans(p);
+  const rootRel = (p: string) => (scope === "." ? p : p.startsWith(`${scope}/`) ? p.slice(scope.length + 1) : p);
+  const ignore = (wsr.ws.config.ignore ?? []).map(globToRegExp);
+  const isTaskFile = (p: string) => {
+    if (inPlans(p)) return false; // .teamengage content is never a task file
+    const rr = rootRel(p);
+    if (ignore.some((r) => r.test(rr))) return false;
+    const base = p.slice(p.lastIndexOf("/") + 1);
+    return REMOTE_TASK_FILE_RE.test(base) && !REMOTE_TASK_SKIP_RE.test(base);
+  };
+
+  // ids both sides may mint into — the renumber suggestion stays above them
+  const localIds = [...wsr.store.idx.items.keys()];
+  const remoteIds = [...(await remotePlanIds(plansDir, remoteRef))];
+  const allIds = [...localIds, ...remoteIds];
+
+  const out: PlanClash[] = [];
+  for (const p of candidates.sort()) {
+    const record = isRecord(p);
+    if (!record && !isTaskFile(p)) continue;
+    const [localText, remoteText] = await Promise.all([
+      git(repo, ["show", `HEAD:${p}`]).catch(() => undefined),
+      git(repo, ["show", `${remoteRef}:${p}`]).catch(() => undefined),
+    ]);
+    if (localText === undefined || remoteText === undefined || localText === remoteText) continue;
+    const localTitle = (record ? clashRecordTitle(localText) : clashFileTitle(localText)) ?? p;
+    const remoteTitle = (record ? clashRecordTitle(remoteText) : clashFileTitle(remoteText)) ?? p;
+    const id = record
+      ? p.slice(p.lastIndexOf("/") + 1, -".md".length)
+      : clashTeTag(localText) ?? clashTeTag(remoteText);
+    let renumber: string | undefined;
+    if (id) {
+      const { allocateId, idPrefix } = await import("../../core/address/refs.js");
+      renumber = `te renumber ${id} ${allocateId(idPrefix(id), allIds)}`;
+    }
+    out.push({
+      kind: record ? "item" : "file",
+      id,
+      path: p,
+      localTitle,
+      remoteTitle,
+      renumber,
+    });
+  }
+  return out;
+}
+
+/** One line per clash — the report `te sync` prints and refuses with. */
+export function clashLines(clashes: PlanClash[]): string[] {
+  return clashes.map((c) => {
+    const what = c.id ? `${c.id} (${c.kind})` : `${c.kind} ${c.path}`;
+    const titles =
+      c.localTitle === c.remoteTitle
+        ? `title '${c.localTitle}'`
+        : `local '${c.localTitle}' vs remote '${c.remoteTitle}'`;
+    return `clash: ${what} created on both sides — ${titles}${c.renumber ? ` — run: ${c.renumber}` : ""}`;
   });
 }

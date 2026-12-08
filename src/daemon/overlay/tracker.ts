@@ -82,6 +82,7 @@ export class OverlayTracker {
     const scan = await scanTaskTree(this.store.ws.root, [...this.store.ws.config.ignore, ...docGlobs]);
     const items = [...this.store.idx.items.values()].map((i) => ({
       id: i.meta.id,
+      title: i.meta.title,
       source: i.meta.source,
       simple_source: i.meta.simple_source,
     }));

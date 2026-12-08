@@ -2363,7 +2363,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       };
       if (b.dryRun) {
         // report only: fetch the plans remote and every code remote, change nothing
-        const { plansGitStatus, syncPlansMirrors } = await import("../sync/sync.js");
+        const { plansGitStatus, syncPlansMirrors, planClashes, clashLines } = await import("../sync/sync.js");
         const st = await plansGitStatus(ops.wsr, { fetch: b.remote || true }).catch((e: Error) => ({
           error: e.message,
         }));
@@ -2376,6 +2376,14 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
                 behind: st.behind,
                 ahead: st.ahead,
                 changes: st.changes.length,
+                // TE-0653: item ids / task file paths both sides created —
+                // reported, never merged over
+                clashes: clashLines(
+                  await planClashes(
+                    ops.wsr,
+                    st.remotes.find((r) => r.name === (b.remote || st.defaultRemote))?.ref ?? "",
+                  ),
+                ),
                 mirrors: await syncPlansMirrors(
                   ops.wsr,
                   st.branch ?? "",
@@ -2906,9 +2914,18 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         );
       }
       const { primary, packs } = loadWorkspacePacks(ops.wsr.ws.plansDir);
+      // TE-0653: mint above what every reachable remote already took — a
+      // second machine's pushed ids are off-limits here too. An unreachable
+      // remote never blocks the import; the reply warns the ids may clash.
+      const { fetchPlanRemotes, remotePlanIds } = await import("../sync/sync.js");
+      const remotesFetch = await fetchPlanRemotes(ops.wsr.ws.plansDir);
+      const remoteIds = await remotePlanIds(ops.wsr.ws.plansDir, remotesFetch.refs);
+      const importWarn = remotesFetch.unreachable.length
+        ? `remote unreachable (${remotesFetch.unreachable.join(", ")}) — the new IDs may clash`
+        : undefined;
       const plan = planImport(files, {
         prefix,
-        existingIds: ops.index.items.keys(),
+        existingIds: [...ops.index.items.keys(), ...remoteIds],
         existingSources,
         type: forceType,
         pack: packs.get(primary),
@@ -2920,6 +2937,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
           preview: plan.preview,
           ambiguities: plan.ambiguities,
           count: plan.items.length,
+          ...(importWarn ? { warn: importWarn } : {}),
         };
       }
       const before = ops.store.changes.current;
@@ -2940,7 +2958,10 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         })),
         { kind: "human", session: "human", machine: ops.wsr.store.machine },
       );
-      return mergeDelta({ apply: true, ...r, ambiguities: plan.ambiguities }, await deltaExtra(ops, before));
+      return mergeDelta(
+        { apply: true, ...r, ambiguities: plan.ambiguities, ...(importWarn ? { warn: importWarn } : {}) },
+        await deltaExtra(ops, before),
+      );
     } catch (e) {
       return sendErr(reply, e);
     }
