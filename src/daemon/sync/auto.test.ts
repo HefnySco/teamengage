@@ -227,6 +227,40 @@ describe("sync:auto — propose", () => {
   });
 });
 
+describe("sync:auto — creation clash on the pull path (TE-0660)", () => {
+  it("pullBeforeMutation refuses a same-id clash instead of union-merging it", async () => {
+    const { plansA, plansB, a, b } = await mkPair("pullclash");
+    // B proposes and the auto push publishes WS-0003
+    const br = await b.ops.propose([{ title: "remote wins", domains: ["sync"] }], "human");
+    expect(br.ids).toEqual(["WS-0003"]);
+    void plansB;
+
+    // A never fetched: the same stale-counter mint for a different title,
+    // committed locally — the exact collision the mint check cannot see
+    const ar = await a.wsr.store.createItems(
+      [{ type: "task", title: "local wins", domains: ["sync"] }],
+      { kind: "human", session: "human", machine: a.wsr.store.machine },
+    );
+    expect(ar.ids).toEqual(["WS-0003"]);
+    // createItems commits the record itself — A is now ahead AND behind
+    const headBefore = gitOk(["rev-parse", "HEAD"], plansA);
+
+    // the auto pull refuses the way te sync does — both titles and the fix
+    await expect(pullBeforeMutation(a.wsr)).rejects.toThrow(/creation clash/);
+    await expect(pullBeforeMutation(a.wsr)).rejects.toThrow(/te renumber WS-0003 WS-0004/);
+    // nothing merged: HEAD and the local record are untouched
+    expect(gitOk(["rev-parse", "HEAD"], plansA)).toBe(headBefore);
+    const record = gitOk(["show", "HEAD:items/WS/WS-0003.md"], plansA);
+    expect(record).toContain("title: local wins");
+
+    // a real mutation hits the same refusal through the pull path
+    await expect(a.ops.propose([{ title: "one more", domains: ["sync"] }], "human")).rejects.toThrow(
+      /creation clash/,
+    );
+    expect(gitOk(["rev-parse", "HEAD"], plansA)).toBe(headBefore);
+  });
+});
+
 describe("sync:auto — divergence and repair", () => {
   it("a diverged plans repo is rebased, then carries both sides' work", async () => {
     const { plansA, plansB, a } = await mkPair("div");

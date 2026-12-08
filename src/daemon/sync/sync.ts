@@ -1107,6 +1107,17 @@ async function pullIn(
   if (!r.fetched) throw new ClaimRefusedError(`could not fetch from ${r.name} (${r.fetchUrl}) — offline?`);
   if (!r.ref) throw new ClaimRefusedError(`${r.name} has no branch ${before.branch}`);
   if (r.behind === 0) return { remote: r.name, pulled: 0, stashed: false, status: before };
+  // TE-0660: the same creation-clash refusal syncNow applies — every pull
+  // path (auto pull-before-mutation, /api/plans-git/pull, te sync) must not
+  // merge=union two records or task files minted under one id/path on two
+  // machines. Only a diverged pull can clash: behind-only means HEAD is the
+  // merge base, so nothing local was "added".
+  const clashes = await planClashes(wsr, r.ref);
+  if (clashes.length) {
+    throw new ClaimRefusedError(
+      `pull refused — ${clashes.length} creation clash(es):\n${clashLines(clashes).join("\n")}`,
+    );
+  }
   if (r.ahead > 0) {
     // Diverged: replay the local plan-state commits on the remote tip —
     // what the human would do by hand (git pull --rebase). --autostash

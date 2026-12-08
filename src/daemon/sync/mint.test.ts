@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import Fastify from "fastify";
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,7 +8,9 @@ import { PlansStore } from "../store/store.js";
 import { resolveWorkspace } from "../../core/config/config.js";
 import { SessionRegistry } from "../sessions/sessions.js";
 import { WorkspaceOps } from "../api/ops.js";
-import type { WorkspaceRuntime } from "../server/context.js";
+import { registerApiRoutes } from "../api/api.js";
+import { EventBus } from "../api/events.js";
+import type { WorkspaceRuntime, DaemonCtx } from "../server/context.js";
 import { planClashes, clashLines, syncNow } from "./sync.js";
 
 /**
@@ -164,5 +167,48 @@ describe("TE-0653 — creation clashes", () => {
     expect(gitOk(["status", "--porcelain"], a.root).trim()).toBe("");
     const record = gitOk(["show", "HEAD:.teamengage/items/GL/GL-0001.md"], a.root);
     expect(record).toContain("title: local wins");
+  });
+
+  it("a task-file clash is reported by the dry-run sync route with both titles", async () => {
+    const { a, b } = await mkPair("fileclash");
+    // B proposes "remote wins" and pushes — GL-0001 + global/TASK-02-remote-wins.md
+    const br = await b.ops.propose([{ title: "remote wins", project: "global", domains: ["sync"] }], "human");
+    expect(br.ids).toEqual(["GL-0001"]);
+    expect(br.files[0]).toMatch(/global\/TASK-02-remote-wins\.md$/);
+    pushAll(b.root, "b: propose");
+
+    // A never fetched: the same task-file path minted for a different title
+    writeFileSync(
+      join(a.root, "global", "TASK-02-remote-wins.md"),
+      "---\nte: GL-0001\n---\n# local wins\n\nbody\n",
+    );
+    gitIn(a.root, ["add", "-A"]);
+    gitIn(a.root, ["commit", "-m", "a: task file"]);
+    const headBefore = gitOk(["rev-parse", "HEAD"], a.root);
+
+    // the dry-run route reports the clash — both titles and the renumber fix
+    const app = Fastify();
+    const ctx: DaemonCtx = {
+      home,
+      machine: a.wsr.store.machine,
+      workspaces: new Map([["ws", a.wsr]]),
+      sessions: new SessionRegistry(a.wsr.store.machine),
+      bus: new EventBus(),
+    };
+    registerApiRoutes(app, ctx);
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/sync-all?ws=ws",
+      payload: { dryRun: true },
+    });
+    await app.close();
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as { plans: { clashes: string[] } };
+    expect(body.plans.clashes).toHaveLength(1);
+    expect(body.plans.clashes[0]).toContain("local wins");
+    expect(body.plans.clashes[0]).toContain("remote wins");
+    expect(body.plans.clashes[0]).toContain("te renumber GL-0001 GL-0002");
+    // dry-run changed nothing
+    expect(gitOk(["rev-parse", "HEAD"], a.root)).toBe(headBefore);
   });
 });
