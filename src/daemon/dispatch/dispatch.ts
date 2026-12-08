@@ -3278,7 +3278,7 @@ export class Dispatcher {
       if (meta.ai_review) {
         const rv = meta.ai_review;
         facts.push(
-          `review ${rv.verdict}${rv.summary ? `: ${rv.summary}` : ""}${rv.note ? ` (note: ${rv.note})` : ""}`,
+          `review ${rv.verdict}${rv.needs_human ? " · needs human" : ""}${rv.summary ? `: ${rv.summary}` : ""}${rv.note ? ` (note: ${rv.note})` : ""}`,
         );
       }
       if (meta.dispatch_blocked) facts.push(`dispatch_blocked: ${meta.dispatch_blocked.reason}`);

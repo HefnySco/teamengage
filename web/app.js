@@ -1964,9 +1964,37 @@ const MandateDesk = ({ filter, steward, stewardCmd, items, onDone }) => {
     if (!m.confirmed_at) return cap;
     return Math.max(0, cap - (Date.now() - Date.parse(m.confirmed_at)) / 3_600_000);
   };
+  // TEO-0001: the one-click path — no form. One click proposes the default
+  // mandate (scope '*', every power incl. accept, a no-progress stop) and
+  // confirms it in the same click; the shared confirm dialog is the human's
+  // one sign-off for the powers. 'custom' still opens the full form.
+  const quickStart = async () => {
+    setBusy(true);
+    try {
+      const { mandate } = await post("/api/mandates", {
+        request: tk("mandateQuickRequest"),
+        scope: "*",
+        powers: [...MANDATE_POWERS_UI],
+        stop: { no_progress: 2 },
+      });
+      const ok = await confirmDialog(
+        tt`act as me — confirm ${mandate.id}?`,
+        tt`${mandate.request}\nscope '${mandate.scope}'\npowers: ${mandate.powers.join(", ")}\n\n${tk("actAsMeQuickNote")}`,
+        { ok: t("confirm") },
+      );
+      if (ok) await post(`/api/mandates/${mandate.id}/confirm`, {});
+      setForm(false);
+      refresh();
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
   return html`<div class="of-mand">
     <div class="d-flex align-items-center gap-2 flex-wrap">
-      <button class="btn btn-sm btn-outline-primary" disabled=${!stewardSet} title=${stewardSet ? undefined : tk("mandateNoSteward")} onClick=${() => (form ? setForm(false) : openForm())}>${form ? t("close") : tk("actAsMe")}</button>
+      <button class="btn btn-sm btn-primary" disabled=${!stewardSet || busy} title=${stewardSet ? undefined : tk("mandateNoSteward")} onClick=${quickStart}>${busy ? t("starting…") : tk("actAsMe")}</button>
+      <button class="btn btn-sm btn-outline-secondary" disabled=${!stewardSet || busy} title=${stewardSet ? tk("mandateCustomHint") : tk("mandateNoSteward")} onClick=${() => (form ? setForm(false) : openForm())}>${form ? t("close") : tk("mandateCustom")}</button>
       ${live.length ? html`<span class="of-sub">${live.length} ${tk("mandateLive")}</span>` : ""}
     </div>
     ${!stewardSet &&

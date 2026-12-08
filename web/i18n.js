@@ -755,6 +755,14 @@ export const UI_STRINGS = {
   mandateMaxHours: { en: "max hours", ar: "أقصى ساعات" },
   mandateNoProgress: { en: "stop after this many no-progress returns", ar: "أوقف بعد هذا العدد من مرات غياب التقدم" },
   mandateHoursLeft: { en: "left", ar: "متبقٍ" },
+  // TEO-0001 — the one-click act-as-me path
+  mandateCustom: { en: "custom", ar: "تخصيص" },
+  mandateCustomHint: { en: "open the form to set the scope, powers and limits yourself", ar: "افتح النموذج لتعيين النطاق والصلاحيات والحدود بنفسك" },
+  mandateQuickRequest: {
+    en: "finish all ready and in-review tasks — approve plannable drafts, answer open questions, accept submissions in dependency order; decide flagged questions yourself and list each decision in the report",
+    ar: "أنهِ كل الجاهز وما ينتظر المراجعة — اعتمد المسودات القابلة للتخطيط، أجب عن الأسئلة المفتوحة، اقبل الأعمال المرسلة بترتيب التبعيات؛ قرّر بنفسك الأسئلة المعلّمة واذكر كل قرار في التقرير",
+  },
+  actAsMeQuickNote: { en: "it can then do those human-seat actions anywhere in this workspace until you end it — accept merges submissions itself", ar: "يمكنه بعدها القيام بهذه إجراءات المقعد البشري في أي مكان في مساحة العمل حتى تُنهيه — القبول يدمج الأعمال المرسلة بنفسه" },
 };
 
 const hasBrowser = typeof window !== "undefined" && typeof document !== "undefined" && typeof location !== "undefined";
