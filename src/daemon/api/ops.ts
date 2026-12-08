@@ -85,6 +85,7 @@ import {
   taskFolderOf,
   unknownViewError,
   type Pack,
+  type FieldSpec,
   type ViewAnswer,
 } from "../../core/pack/index.js";
 import { edgeRef, metaRefs, shapeAllowed } from "../../core/model/refs.js";
@@ -989,6 +990,17 @@ function itemRefIds(it: IndexedItem): string[] {
     }
   }
   return out;
+}
+
+/**
+ * TE-0658: the values an enum-kind editable field accepts — the literal
+ * `values` list, or the pack's own types/statuses for a `values_ref`.
+ */
+function editableEnumValues(pack: Pack, spec: FieldSpec | undefined): string[] {
+  if (spec?.kind !== "enum") return [];
+  if (spec.values_ref === "types") return pack.types.map((t) => t.id);
+  if (spec.values_ref === "statuses") return pack.statusIds;
+  return spec.values ?? [];
 }
 
 /** `mtime:size` of one file, "-" when absent — the fileSig shape pack/load uses. */
@@ -10344,6 +10356,198 @@ export class WorkspaceOps {
       `setFoundBy ${id}`,
     );
     return this.store.setFoundBy(id, foundBy, this.actorFor("human"));
+  }
+
+  /**
+   * TE-0658: the fields a human may set on this node — the pack type's
+   * `editable:` list resolved to specs with the stored value, for the
+   * Fields panel and `te set`. A type with no list answers [].
+   */
+  editableFieldsOf(it: IndexedItem) {
+    const pack = this.index.packOf(it);
+    const type = pack?.types.find((t) => t.id === it.meta.type);
+    if (pack === undefined || type?.editable === undefined) return [];
+    return type.editable.map((name) => {
+      const spec = (pack.node_fields ?? {})[name] ?? pack.fields[name];
+      return {
+        name,
+        kind: spec?.kind ?? "string",
+        optional: spec?.optional === true,
+        items: spec?.items,
+        label: spec?.label,
+        values: editableEnumValues(pack, spec),
+        value: (it.meta as Record<string, unknown>)[name],
+      };
+    });
+  }
+
+  /**
+   * TE-0658: `POST /api/items/<id>/fields` — set the pack-declared
+   * editable fields in one write. Every name must sit on the type's
+   * `editable:` list and every value must fit the field's declared
+   * kind; a refusal names the field. `null` clears an optional field.
+   * One annotate call carries the whole patch and one Log line naming
+   * each field's old and new value, so `te why <id> <field>` resolves.
+   */
+  async setFields(id: string, patch: Record<string, unknown>) {
+    const it = this.item(id);
+    const pack = this.index.packOf(it);
+    if (pack === undefined) throw new ValidationError(`${id} belongs to no pack`);
+    const type = pack.types.find((t) => t.id === it.meta.type);
+    const editable = new Set(type?.editable ?? []);
+    if (!editable.size) {
+      throw new ValidationError(`${id} (${it.meta.type}) declares no editable fields`);
+    }
+    const current = it.meta as Record<string, unknown>;
+    const metaPatch: Record<string, unknown> = {};
+    const changes: string[] = [];
+    for (const [name, raw] of Object.entries(patch)) {
+      if (name === "mandate") continue;
+      if (!editable.has(name)) {
+        throw new ValidationError(`'${name}' is not an editable field of ${it.meta.type}`);
+      }
+      const spec = (pack.node_fields ?? {})[name] ?? pack.fields[name];
+      if (spec === undefined) {
+        throw new ValidationError(`'${name}' is not a declared field of ${it.meta.type}`);
+      }
+      const shown = (v: unknown) => (v === undefined ? "(unset)" : typeof v === "string" ? v : JSON.stringify(v));
+      if (raw === null) {
+        if (spec.optional !== true) {
+          throw new ValidationError(`'${name}' is not optional — null may not clear it`);
+        }
+        if (current[name] === undefined) continue;
+        metaPatch[name] = undefined;
+        changes.push(`${name}: ${shown(current[name])} → (cleared)`);
+        continue;
+      }
+      const value = this.checkEditableValue(pack, name, spec, raw, id);
+      if (JSON.stringify(value) === JSON.stringify(current[name])) continue;
+      metaPatch[name] = value;
+      changes.push(`${name}: ${shown(current[name])} → ${shown(value)}`);
+    }
+    if (!changes.length) {
+      if (Object.keys(patch).every((k) => k === "mandate")) {
+        throw new ValidationError("fields needs at least one field=value");
+      }
+      return { meta: it.meta };
+    }
+    const meta = await this.store.annotate(id, {
+      heading: "Log",
+      lines: [`- ${this.store.clock.iso()} human set ${changes.join("; ")}`],
+      metaPatch,
+      actor: { kind: "human", session: "human", machine: this.store.machine },
+    });
+    return { meta };
+  }
+
+  /**
+   * One editable value against its FieldSpec kind — the reason names the
+   * field. Scalars arrive as JSON from the web and as strings from
+   * `te set`, so int/number/boolean take their string forms too.
+   */
+  private checkEditableValue(
+    pack: Pack,
+    name: string,
+    spec: FieldSpec,
+    raw: unknown,
+    itemId: string,
+  ): unknown {
+    const bad = (why: string) => new ValidationError(`'${name}' ${why}`);
+    const oneOf = (allowed: string[]) =>
+      bad(`must be one of ${allowed.join(", ")} — got '${String(raw)}'`);
+    switch (spec.kind) {
+      case "date": {
+        if (typeof raw !== "string") throw bad(`needs a date — got ${JSON.stringify(raw)}`);
+        const text = raw.trim();
+        if (!/^\d{4}-\d{2}-\d{2}([T ].*)?$/.test(text) || Number.isNaN(Date.parse(text))) {
+          throw bad(`needs a date like 2026-12-20 — got '${raw}'`);
+        }
+        return text;
+      }
+      case "enum": {
+        if (typeof raw !== "string") throw bad(`needs one of its values — got ${JSON.stringify(raw)}`);
+        const allowed = editableEnumValues(pack, spec);
+        const hit = allowed.find((v) => v.toLowerCase() === raw.trim().toLowerCase());
+        if (hit === undefined) throw oneOf(allowed);
+        return hit;
+      }
+      case "int":
+      case "number": {
+        let n: number;
+        if (typeof raw === "number") n = raw;
+        else if (typeof raw === "string" && raw.trim() !== "" && !Number.isNaN(Number(raw))) n = Number(raw);
+        else throw bad(`needs a ${spec.kind} — got '${String(raw)}'`);
+        if (spec.kind === "int" && !Number.isInteger(n)) throw bad(`needs a whole number — got '${raw}'`);
+        if (spec.min !== undefined && n < spec.min) throw bad(`must be >= ${spec.min} — got ${n}`);
+        if (spec.max !== undefined && n > spec.max) throw bad(`must be <= ${spec.max} — got ${n}`);
+        return n;
+      }
+      case "boolean": {
+        if (typeof raw === "boolean") return raw;
+        if (typeof raw === "string") {
+          const v = raw.trim().toLowerCase();
+          if (v === "true") return true;
+          if (v === "false") return false;
+        }
+        throw bad(`needs true or false — got '${String(raw)}'`);
+      }
+      case "string": {
+        if (typeof raw !== "string") throw bad(`needs a string — got ${JSON.stringify(raw)}`);
+        return raw;
+      }
+      case "ref":
+        return this.checkEditableRef(name, raw, itemId);
+      case "array": {
+        if (!Array.isArray(raw)) throw bad(`needs a list — got ${JSON.stringify(raw)}`);
+        if (spec.items === "ref") {
+          return raw.map((v) => this.checkEditableRef(name, v, itemId));
+        }
+        if (spec.items === "object") {
+          return raw.map((v) => {
+            if (typeof v !== "object" || v === null || Array.isArray(v)) {
+              throw bad(`needs a list of objects — got ${JSON.stringify(v)}`);
+            }
+            return v;
+          });
+        }
+        return raw.map((v) => {
+          if (typeof v !== "string") throw bad(`needs a list of strings — got ${JSON.stringify(v)}`);
+          return v;
+        });
+      }
+      case "object": {
+        if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+          throw bad(`needs an object — got ${JSON.stringify(raw)}`);
+        }
+        return raw;
+      }
+      default:
+        throw bad(`has kind '${spec.kind}' — not editable`);
+    }
+  }
+
+  /** A ref-kind value must name a node that exists — here or a linked workspace. */
+  private checkEditableRef(name: string, raw: unknown, itemId: string): string {
+    const bad = (why: string) => new ValidationError(`'${name}' ${why}`);
+    if (typeof raw !== "string" || !raw.trim()) throw bad(`needs an item ref — got ${JSON.stringify(raw)}`);
+    const text = raw.trim();
+    let parsed: { workspace?: string; id: string };
+    try {
+      parsed = parseItemRef(text);
+    } catch {
+      // doc-node ids are slugs the ITEM_REF shape does not cover — the
+      // index lookup below is the real check
+      parsed = { id: text };
+    }
+    const wsName = this.wsr.ws.config.name;
+    const here = parsed.workspace === undefined || parsed.workspace === wsName;
+    if (!here) {
+      if (this.links?.statusOf(text) === undefined) throw bad(`ref '${text}' names no node`);
+      return text;
+    }
+    if (parsed.id === itemId) throw bad(`may not reference itself`);
+    if (this.index.get(parsed.id) === undefined) throw bad(`ref '${text}' names no node`);
+    return text;
   }
 
   /**

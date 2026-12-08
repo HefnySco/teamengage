@@ -586,6 +586,11 @@ const TypeSpec = z.object({
    *  refuses a required name outside the declared set, and a required
    *  list with no field set at all */
   required: z.array(z.string().min(1)).min(1).optional(),
+  /** TE-0658: the pack fields a human may set on an existing node — the
+   *  fields route and the Fields panel read this list. validatePack
+   *  refuses a name that is no declared field the type admits, and the
+   *  kernel-owned names (id, lifecycle, claim/review bookkeeping). */
+  editable: z.array(z.string().min(1)).min(1).optional(),
   /** TE-0327 / K-b: the stored fields whose values identify the node — a
    *  `resolve` relation looks a stored string up against them (`id`,
    *  `repo`, `aliases` for an App: the node's id, its repo name and every

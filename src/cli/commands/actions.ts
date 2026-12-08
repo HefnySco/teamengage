@@ -633,3 +633,59 @@ export async function supersedeCmd(args: string[], home?: string): Promise<numbe
   process.stdout.write(`${id} superseded\n`);
   return 0;
 }
+
+/**
+ * `te set <ID> field=value [field=value ...] [--clear field] [--ws w]`
+ * (TE-0658) — set the pack-declared editable fields in one write. Values
+ * travel as strings; the daemon checks each against the field's kind
+ * (a `[ ... ]`/`{ ... }` value is parsed as JSON first). --clear sends
+ * null, which empties an optional field.
+ */
+export async function setCmd(args: string[], home?: string): Promise<number> {
+  const clears: string[] = [];
+  const pairs: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--clear") {
+      if (args[i + 1] !== undefined) clears.push(args[i + 1]);
+      i++;
+    } else if (!args[i].startsWith("--")) {
+      pairs.push(args[i]);
+    } else {
+      i++; // every other --flag eats its value (positional()'s rule)
+    }
+  }
+  const [id, ...assigns] = pairs;
+  if (!id || (!assigns.length && !clears.length)) {
+    process.stderr.write("usage: te set <ID> field=value [field=value ...] [--clear field] [--ws w]\n");
+    return 2;
+  }
+  const body: Record<string, unknown> = {};
+  for (const a of assigns) {
+    const eq = a.indexOf("=");
+    if (eq <= 0) {
+      process.stderr.write(`te set: '${a}' is not field=value\n`);
+      return 2;
+    }
+    const name = a.slice(0, eq);
+    const raw = a.slice(eq + 1);
+    if (raw.startsWith("[") || raw.startsWith("{")) {
+      try {
+        body[name] = JSON.parse(raw);
+        continue;
+      } catch {
+        /* not JSON — send the string and let the daemon judge it */
+      }
+    }
+    body[name] = raw;
+  }
+  for (const f of clears) body[f] = null;
+  await daemonApi(
+    "POST",
+    `/api/items/${encodeURIComponent(id.toUpperCase())}/fields${wsQ(args)}`,
+    body,
+    home,
+  );
+  const names = [...Object.keys(body)];
+  process.stdout.write(`${id.toUpperCase()} → set ${names.join(", ")}\n`);
+  return 0;
+}

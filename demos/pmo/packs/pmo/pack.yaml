@@ -53,6 +53,9 @@ types:
     # `type` is not declared — the files carry it only for the mixed-pack
     # re-read shim (README.md explains); the core type field owns the name.
     fields: [id, title, status, priority, version, updated, finished_at, machine, starts_on, deadline, milestones, gates, waivers, site]
+    # TE-0658: the programme gantt reads starts_on/deadline — the human may
+    # fix either after the project exists
+    editable: [starts_on, deadline]
     required: [id, title, status]
   - id: task                        # compatibility shell for the mixed-pack re-read gap
     display: {label: {en: "task", ar: "مهمة"}}

@@ -71,6 +71,7 @@ import {
   remindCmd,
   snoozeCmd,
   dismissCmd,
+  setCmd,
   archiveCmd,
   keyCmd,
   deleteCmd,
@@ -199,6 +200,9 @@ const USAGE_ALL = `te — every command
   remind <ID> [<ID>...] <when> [--note <text>]   pin a reminder on one or more items (ISO datetime or +period)
   snooze <ID> <period>  move a reminder forward from now
   dismiss <ID>          clear a reminder date and note
+  set <ID> field=value [field=value ...] [--clear field]
+                   set the pack-declared editable fields in one write
+                   (null via --clear empties an optional field)
   unhold <ID>         release a hold → ready
   tier <ID> <t> [--reset]  model tier needed: light|standard|heavy|any; --reset zeroes attempts
   key <ID> [--review|--off]   key task: dependents wait for its acceptance
@@ -414,6 +418,8 @@ async function main(argv: string[]): Promise<number> {
       return snoozeCmd(rest, home);
     case "dismiss":
       return dismissCmd(rest, home);
+    case "set":
+      return setCmd(rest, home);
     case "archive":
       return archiveCmd(rest, home);
     case "key":

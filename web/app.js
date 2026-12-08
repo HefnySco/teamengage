@@ -5541,6 +5541,98 @@ const DomainEditor = ({ id, ds, onChanged }) => {
   `;
 };
 
+// ---- FieldsPanel (TE-0658) ---------------------------------------------------
+// the pack's `editable:` list arrives as editable_fields; each spec's kind
+// picks the control. One save = one POST, one kernel write, one Log line.
+const fieldDraftValue = (f) => {
+  const v = f.value;
+  switch (f.kind) {
+    case "boolean": return v === true ? "true" : v === false ? "false" : "";
+    case "date": return typeof v === "string" ? v.slice(0, 10) : "";
+    case "object": return v === undefined || v === null ? "" : JSON.stringify(v);
+    case "array":
+    case "ref": return Array.isArray(v) ? v.join(", ") : v === undefined || v === null ? "" : String(v);
+    default: return v === undefined || v === null ? "" : String(v);
+  }
+};
+const fieldPatchValue = (f, draft) => {
+  if (draft === "") return f.optional ? null : undefined;
+  switch (f.kind) {
+    case "boolean": return draft === "true";
+    case "int": case "number": {
+      const n = Number(draft);
+      return f.kind === "int" ? Math.trunc(n) : n;
+    }
+    case "array":
+      return f.items === "object" ? JSON.parse(draft) : draft.split(",").map((x) => x.trim()).filter(Boolean);
+    case "ref": return draft.trim();
+    case "object": return JSON.parse(draft);
+    default: return draft;
+  }
+};
+const FieldCell = ({ f, value, onInput, pool }) => {
+  const lbl = html`<span class="text-secondary small me-2 item-lbl">${f.name}</span>`;
+  if (f.kind === "enum")
+    return html`${lbl}<select class="form-select form-select-sm w-auto" value=${value} onChange=${(e) => onInput(e.target.value)}>
+      <option value="">—</option>
+      ${(f.values ?? []).map((v) => html`<option value=${v}>${v}</option>`)}
+    </select>`;
+  if (f.kind === "boolean")
+    return html`${lbl}<select class="form-select form-select-sm w-auto" value=${value} onChange=${(e) => onInput(e.target.value)}>
+      <option value="">—</option><option value="true">true</option><option value="false">false</option>
+    </select>`;
+  if (f.kind === "ref")
+    return html`${lbl}<input class="form-control form-control-sm" style="max-width:22rem" list=${`te-field-${f.name}`} placeholder="item id" value=${value} onInput=${(e) => onInput(e.target.value)} />
+      <datalist id=${`te-field-${f.name}`}>${(pool ?? []).map((r) => html`<option value=${r.id}>${r.title ?? r.id}</option>`)}</datalist>`;
+  const ty = f.kind === "date" ? "date" : f.kind === "int" || f.kind === "number" ? "number" : "text";
+  const ph = f.kind === "object" ? "JSON" : f.kind === "array" && f.items === "object" ? "JSON array" : f.kind === "array" ? "comma, separated" : "";
+  return html`${lbl}<input class="form-control form-control-sm" style="max-width:22rem" type=${ty} step=${f.kind === "number" ? "any" : undefined} placeholder=${ph} value=${value} onInput=${(e) => onInput(e.target.value)} />`;
+};
+const FieldsPanel = ({ id, fields, onChanged }) => {
+  const [draft, setDraft] = useState(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { setDraft(null); }, [id, fields]);
+  // ref fields want a picker pool — one shared items fetch, only when needed
+  const wantsRef = (fields ?? []).some((f) => f.kind === "ref" || (f.kind === "array" && f.items === "ref"));
+  const [pool, setPool] = useState(null);
+  useEffect(() => {
+    if (!wantsRef || pool !== null) return;
+    api("/api/items").then((r) => setPool(r?.items ?? r ?? [])).catch(() => setPool([]));
+  }, [wantsRef, pool]);
+  if (!fields?.length) return null;
+  const get = (n) => draft?.[n];
+  const set = (n, v) => setDraft({ ...(draft ?? {}), [n]: v });
+  const dirty = (fields ?? []).some((f) => draft?.[f.name] !== undefined && draft[f.name] !== fieldDraftValue(f));
+  const save = async () => {
+    const patch = {};
+    for (const f of fields ?? []) {
+      const d = draft?.[f.name];
+      if (d === undefined || d === fieldDraftValue(f)) continue;
+      try { patch[f.name] = fieldPatchValue(f, d); }
+      catch (e) { toast(`${f.name}: ${e.message}`); return; }
+      if (patch[f.name] === undefined) { toast(`${f.name}: value required`); return; }
+    }
+    if (!Object.keys(patch).length) return;
+    setBusy(true);
+    try {
+      await post(`/api/items/${id}/fields`, patch);
+      setDraft(null);
+      onChanged();
+    } catch (e) { toast(e.message); } finally { setBusy(false); }
+  };
+  return html`
+    <div class="mb-2">
+      <div class="text-secondary small mb-1 item-lbl">fields</div>
+      <div class="d-flex flex-column gap-1">
+        ${(fields ?? []).map((f) => html`<${FieldCell} key=${f.name} f=${f}
+          value=${get(f.name) ?? fieldDraftValue(f)}
+          onInput=${(v) => set(f.name, v)} pool=${pool} />`)}
+      </div>
+      ${dirty && html`<button class="btn btn-sm btn-primary mt-1" disabled=${busy} onClick=${save}>${busy ? "saving…" : "save fields"}</button>`}
+    </div>
+  `;
+};
+
 // ---- Item (UI-0005) ------------------------------------------------------------
 // icon-only bar button — every action is the same square size; the tooltip is the label
 const ActBtn = ({ variant = "outline-secondary", title, disabled, onClick, children }) => html`
@@ -6122,6 +6214,7 @@ const ItemView = ({ id }) => {
       </summary>
       <div class="disc-panel">
         <${DomainEditor} id=${id} ds=${it.meta.domains} onChanged=${reload} />
+        <${FieldsPanel} id=${id} fields=${b.editable_fields} onChanged=${reload} />
         <div class="d-flex align-items-center gap-2 mb-1 small"><span class="text-secondary item-lbl">meta</span><span class="text-secondary">v${it.meta.version} · ${it.meta.type}${it.meta.project ? " · " + it.meta.project : ""}${it.meta.archived ? " · archived" : ""}</span></div>
         ${it.claim && html`<div class="d-flex align-items-center gap-2 mb-1 small"><span class="text-secondary item-lbl">claim</span><span>${it.claim.holder}@${it.claim.machine}${it.claim.dead && html` <span class="badge text-bg-warning" title="the holder's session ended — another agent can claim-take it over, or release it">session ended</span>`}${it.claim.claimed_at && html` <span class="text-secondary">· ${ago(it.claim.claimed_at)} ago — release via the button above</span>`}${it.meta.submitted_model && html` <span class="text-secondary">· developed by </span><span class="triage-tag">${it.meta.submitted_model}</span>`}</span></div>`}
         ${b.source && html`<div class="d-flex align-items-center gap-2 mb-1 small"><span class="text-secondary item-lbl">source</span><span class="text-secondary">${b.source.path}${b.source.missing ? " (MISSING)" : b.source.moved ? " (moved)" : ""}</span></div>`}

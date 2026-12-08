@@ -48,6 +48,9 @@ types:
     initial: draft                   # a one-line capture lands in the inbox
     fields: [id, title, status, version, created, updated, finished_at, question, for, role, size, due, started, remembered,
              parent, depends_on, remind_at, priority, start_on, repeat, context, repeated_at]
+    # TE-0658: the dates and planning fields the human may fix after capture —
+    # the gantt reads start_on/due, so a wrong date is one Fields-panel save
+    editable: [start_on, due, priority, repeat, context]
     # TE-0648: a `repeat` cadence on a finished item spawns the next
     # occurrence — the item's fields copy across and its start/due dates
     # shift one cadence forward; `repeated_at` is the exactly-once witness

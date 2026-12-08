@@ -58,6 +58,24 @@ export const CORE_FIELDS: Record<string, FieldSpec> = {
 export const CORE_FIELD_NAMES: ReadonlySet<string> = new Set(Object.keys(CORE_FIELDS));
 
 /**
+ * TE-0658: the field names a type may never mark `editable:` — node
+ * identity, the stored lifecycle and the claim/review bookkeeping the
+ * kernel writes itself. A pack declaring one is refused at load.
+ */
+export const NON_EDITABLE_FIELDS: ReadonlySet<string> = new Set([
+  "id",
+  "type",
+  "status",
+  "version",
+  "created",
+  "updated",
+  "ai_review",
+  "question",
+  "submitted_model",
+  "attempts",
+]);
+
+/**
  * Is `name` inside the type's admitted field set — a type with no `fields:`
  * list keeps every pack field; a markdown item type always admits the core
  * names even when its list omits them (TE-0646 / F1). Yaml-form document

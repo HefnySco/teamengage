@@ -109,6 +109,20 @@ The guarded folders — code that must stay generic:
   spawned item references its schedule node through `relates`; a
   still-open item of the previous cadence joins the relates list, which
   is the declared create-anyway path of the duplicate-title check.
+- **`editable`** (TE-0658) — a type-level list of field names the human
+  may set on an existing node, after capture. `validatePack` refuses an
+  entry that is not one of the type's fields and refuses the identity
+  and review names (`id`, `type`, `status`, `version`, `created`,
+  `updated`, `ai_review`, `question`, `submitted_model`, `attempts`,
+  and the claim surface). `POST /api/items/<id>/fields` takes
+  `{field: value, ...}`: each name must sit on the type's list, each
+  value is checked against the field's declared `kind` (a `ref` must
+  name an existing node), and the whole patch lands in one annotate
+  write with one Log line naming each field's old and new value — so
+  `te why <id> <field>` resolves. `null` clears an optional field.
+  `te set <ID> field=value [--clear field]` is the CLI face, and the
+  item page draws a Fields panel with one control per declared kind
+  when `editable_fields` is non-empty.
 
 - **`records`** — the append-only record streams a node carries, each
   with its `storage` (`section` under a `## ` heading, or `file` at a

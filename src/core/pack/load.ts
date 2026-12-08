@@ -21,6 +21,7 @@ import { screenPathProblem, WEB_KIT_MAJOR } from "./screens.js";
 import {
   CORE_FIELDS,
   CORE_FIELD_NAMES,
+  NON_EDITABLE_FIELDS,
   markdownItemType,
   typeFieldAdmits,
 } from "./core-fields.js";
@@ -1471,6 +1472,19 @@ export function validatePack(raw: unknown, path: string): Pack {
         fail(path, `type '${ty.id}' key '${kn}' is not in the pack fields map`);
       } else if (!typeFieldAdmits(ty, kn)) {
         fail(path, `type '${ty.id}' key '${kn}' is outside its declared field set`);
+      }
+    }
+    // TE-0658: `editable` names the fields a human may set on an existing
+    // node — each must be a declared field the type admits, and never a
+    // kernel-owned name (identity, lifecycle, claim/review bookkeeping)
+    for (const en of ty.editable ?? []) {
+      if (NON_EDITABLE_FIELDS.has(en)) {
+        fail(path, `type '${ty.id}' editable field '${en}' is kernel-owned — it may not be set by hand`);
+      }
+      if (!pack.fields[en]) {
+        fail(path, `type '${ty.id}' editable field '${en}' is not in the pack fields map`);
+      } else if (!typeFieldAdmits(ty, en)) {
+        fail(path, `type '${ty.id}' editable field '${en}' is outside its declared field set`);
       }
     }
     // TE-0325 / K-e: the document glob resolves inside the task folder —

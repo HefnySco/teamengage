@@ -1066,6 +1066,9 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       // prints — the UI renders them on the item card
       return {
         ...b,
+        // TE-0658: the pack-declared editable fields — the Fields panel
+        // draws one input per entry; a type with no `editable:` gets []
+        editable_fields: ops.editableFieldsOf(ops.item(id.toUpperCase())),
         relation_context: relationContextLines(
           contextEnvFor(ops.wsr, ctx.home),
           ops.index.items,
@@ -3336,6 +3339,9 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       throw new TeError("USAGE", "unblocks needs {on: review|done|default}");
     return ops.setUnblocksOn(id, on as UnblocksOn | "default");
   });
+  // TE-0658: the pack-declared editable fields — body is {field: value,…},
+  // null clears an optional one; every refusal names the field
+  act("fields", (ops, id, b) => ops.setFields(id, b));
   act("reparent", (ops, id, b) => {
     const p = b.parent;
     return ops.setParent(id, p === undefined || p === null || p === "" ? undefined : String(p));
