@@ -398,8 +398,11 @@ coder runs. A `devin -p` session spawned in the task folder may write only
 inside it; a claim that hands it a checkout from `repos:` or a git resource
 is outside that scope, every write is refused, and its scope request is
 rejected unanswered (print mode cannot prompt). The same goes for shell
-commands — npm, npx, node, git, te and curl to the daemon die on a refused
-tool call. Grant the scope once — it computes `Write(...)` rules for every
+commands — npm, npx, node, te, git (one `Exec(git <sub>)` rule per
+subcommand — a bare `Exec(git)` would let `git -C … push` slip past the
+`git push` deny, so git global flags are refused and the agent cds into
+the repo instead) and curl to the daemon die on a refused tool call.
+Grant the scope once — it computes `Write(...)` rules for every
 repo the workspace can hand out, `Exec(...)` allow rules for the shell
 commands, and `Exec(...)` deny rules for git push, sudo and rm -rf (a deny
 always wins), then merges them into `<task-folder>/.devin/config.local.json`

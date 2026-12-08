@@ -41,10 +41,13 @@ type LocalConfig = {
   [k: string]: unknown;
 };
 
-/** The allow/deny rule sets `--install` manages. */
+/** The allow/deny rule sets `--install` manages. `superseded` names allow
+ *  rules an older version wrote — they are removed on install and reported
+ *  by --check, but never re-added. */
 export interface ScopeRules {
   allow: string[];
   deny: string[];
+  superseded?: string[];
 }
 
 /** Directories a claim can hand an agent: the workspace root (in-root
@@ -68,11 +71,140 @@ export function scopeGrants(ws: LoadedWorkspace, home?: string): string[] {
 }
 
 /**
+ * The git subcommands a coder runs, as `Exec(git <sub>)` allow rules.
+ *
+ * Why per-subcommand and not `Exec(git)`: Exec() rules are prefix matches,
+ * so `Exec(git)` allows every git command — including `git push` reached
+ * through a global flag (`git -C repo push`, `git --no-pager push`), which
+ * the literal `Exec(git push)` deny cannot catch. With only
+ * `git <subcommand>` prefixes, no flag form matches any allow, so push is
+ * unreachable in every spelling; the deny rules stay as a backstop for a
+ * config where the human adds a broad `Exec(git)` by hand.
+ *
+ * Excluded on purpose: push, send-email, request-pull, imap-send, svn, p4
+ * (the remote-write commands), credential* (reads stored credentials),
+ * receive-pack / upload-pack / upload-archive / daemon / http-backend /
+ * instaweb (serve or receive), gui / citool / difftool / mergetool (open a
+ * UI), and `git -…` global flags in general — cd into the repo instead.
+ */
+export const GIT_SUBCOMMANDS = [
+  "add",
+  "am",
+  "apply",
+  "archive",
+  "bisect",
+  "blame",
+  "branch",
+  "bundle",
+  "cat-file",
+  "check-attr",
+  "check-ignore",
+  "check-mailmap",
+  "check-ref-format",
+  "checkout",
+  "cherry",
+  "cherry-pick",
+  "clean",
+  "clone",
+  "commit",
+  "commit-tree",
+  "config",
+  "count-objects",
+  "describe",
+  "diff",
+  "diff-files",
+  "diff-index",
+  "diff-tree",
+  "fetch",
+  "format-patch",
+  "fsck",
+  "gc",
+  "grep",
+  "hash-object",
+  "help",
+  "index-pack",
+  "init",
+  "interpret-trailers",
+  "log",
+  "ls-files",
+  "ls-remote",
+  "ls-tree",
+  "mailinfo",
+  "mailsplit",
+  "maintenance",
+  "merge",
+  "merge-base",
+  "merge-file",
+  "merge-index",
+  "merge-one-file",
+  "merge-ours",
+  "merge-recursive",
+  "merge-subtree",
+  "merge-tree",
+  "mktag",
+  "mktree",
+  "mv",
+  "name-rev",
+  "notes",
+  "pack-refs",
+  "patch-id",
+  "prune",
+  "prune-packed",
+  "pull",
+  "range-diff",
+  "read-tree",
+  "rebase",
+  "reflog",
+  "remote",
+  "repack",
+  "replace",
+  "reset",
+  "restore",
+  "rev-list",
+  "rev-parse",
+  "revert",
+  "rm",
+  "shortlog",
+  "show",
+  "show-branch",
+  "show-index",
+  "show-ref",
+  "sparse-checkout",
+  "stash",
+  "status",
+  "stripspace",
+  "submodule",
+  "switch",
+  "symbolic-ref",
+  "tag",
+  "unpack-file",
+  "unpack-objects",
+  "update-index",
+  "update-ref",
+  "var",
+  "verify-commit",
+  "verify-pack",
+  "verify-tag",
+  "version",
+  "whatchanged",
+  "worktree",
+  "write-tree",
+];
+
+/**
+ * Rules an older `--install` wrote that must come out: the broad `Exec(git)`
+ * grant re-allows `git push` through global-flag forms, so a config that
+ * still carries it keeps the hole the per-subcommand rules closed.
+ */
+export const SHELL_SUPERSEDED_ALLOW_RULES = ["Exec(git)"];
+
+/**
  * The shell commands a coder cannot work without, as Devin `Exec(prefix)`
  * rules — the prefix must match the command's start, so the curl rule names
  * the daemon address URL-first (`curl -s …` still refuses; D-0046 keeps the
- * narrow grant on purpose). The port comes from ~/.teamengage/daemon.json,
- * falling back to the default 4747.
+ * narrow grant on purpose) and git is granted per subcommand, never bare.
+ * The port comes from ~/.teamengage/daemon.json, falling back to the
+ * default 4747.
  */
 export function shellAllowRules(home?: string): string[] {
   let port = DAEMON_PORT;
@@ -89,7 +221,7 @@ export function shellAllowRules(home?: string): string[] {
     "Exec(npx)",
     "Exec(node)",
     "Exec(te)",
-    "Exec(git)",
+    ...GIT_SUBCOMMANDS.map((sub) => `Exec(git ${sub})`),
     `Exec(curl http://127.0.0.1:${port})`,
   ];
 }
@@ -113,6 +245,7 @@ export function scopeRules(ws: LoadedWorkspace, home?: string): ScopeRules {
   return {
     allow: [...scopeGrants(ws, home), ...shellAllowRules(home)],
     deny: [...SHELL_DENY_RULES],
+    superseded: [...SHELL_SUPERSEDED_ALLOW_RULES],
   };
 }
 
@@ -120,8 +253,9 @@ const configPath = (root: string) => join(root, REL);
 
 /** Merge our rules into (or, `remove: true`, out of) an existing config.local.json. */
 export function mergeScope(current: LocalConfig, rules: ScopeRules, remove = false): LocalConfig {
+  const managed = new Set([...rules.allow, ...(rules.superseded ?? [])]);
   const allow = (current.permissions?.allow ?? []).filter(
-    (e) => !(typeof e === "string" && rules.allow.includes(e)),
+    (e) => !(typeof e === "string" && managed.has(e)),
   );
   const deny = (current.permissions?.deny ?? []).filter(
     (e) => !(typeof e === "string" && rules.deny.includes(e)),
@@ -206,18 +340,20 @@ export async function devinScopeCmd(args: string[], home?: string): Promise<numb
     if (check) {
       const missingAllow = rules.allow.filter((r) => !haveAllow.includes(r));
       const missingDeny = rules.deny.filter((r) => !haveDeny.includes(r));
+      const superseded = (rules.superseded ?? []).filter((r) => haveAllow.includes(r));
       const extra = [
-        ...haveAllow.filter((e) => !rules.allow.includes(e)),
+        ...haveAllow.filter((e) => !rules.allow.includes(e) && !superseded.includes(e)),
         ...haveDeny.filter((e) => !rules.deny.includes(e)).map((e) => `deny ${e}`),
       ];
       process.stdout.write(
         `${ws.name}: ${file}\n` +
           (missingAllow.length ? `  missing allow: ${missingAllow.join(", ")}\n` : "") +
           (missingDeny.length ? `  missing deny: ${missingDeny.join(", ")}\n` : "") +
+          (superseded.length ? `  stale allow (re-run --install): ${superseded.join(", ")}\n` : "") +
           (extra.length ? `  also present (kept): ${extra.join(", ")}\n` : "") +
-          (missingAllow.length || missingDeny.length ? "" : "  in sync\n"),
+          (missingAllow.length || missingDeny.length || superseded.length ? "" : "  in sync\n"),
       );
-      if (missingAllow.length || missingDeny.length) rc = 1;
+      if (missingAllow.length || missingDeny.length || superseded.length) rc = 1;
       continue;
     }
     if (!install && !uninstall) {
@@ -238,13 +374,16 @@ export async function devinScopeCmd(args: string[], home?: string): Promise<numb
     writeFileSync(tmp, JSON.stringify(next, null, 2) + "\n");
     renameSync(tmp, file);
     const gi = uninstall ? null : ensureGitignored(ws.root);
+    const execAllows = rules.allow.filter((r) => r.startsWith("Exec("));
+    const gitRules = execAllows.filter((r) => r.startsWith("Exec(git "));
+    const otherExec = execAllows.filter((r) => !r.startsWith("Exec(git "));
     process.stdout.write(
       uninstall
         ? `${ws.name}: removed the TeamEngage rules from ${file}\n`
         : `${ws.name}: ${rules.allow.length} allow + ${rules.deny.length} deny rules installed in ${file}` +
             ` (${writeCount} Write() scopes)${gi ? ` (${gi})` : ""}\n` +
             `  covers ${rules.allow.filter((r) => r.startsWith("Write(")).length} dirs, ` +
-            `${rules.allow.filter((r) => r.startsWith("Exec(")).join(", ")}\n` +
+            `${[...otherExec, `Exec(git <sub>) ×${gitRules.length}`].join(", ")}\n` +
             `  denies ${rules.deny.join(", ")}\n` +
             `  takes effect in new Devin sessions — a running session keeps its old scope\n`,
     );
