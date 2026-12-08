@@ -123,6 +123,35 @@ The guarded folders — code that must stay generic:
   `te set <ID> field=value [--clear field]` is the CLI face, and the
   item page draws a Fields panel with one control per declared kind
   when `editable_fields` is non-empty.
+- **`layout`** (TE-0662) — a type-level declaration of where the type's
+  fields show on the item page and how they look: `header` entries draw
+  as chips beside the title, `strip` entries as one band under it, and
+  each `sections` entry folds like the kernel's own Notes/Thoughts.
+  An entry is a field name or `{field | fields, widget, label, icon,
+  hide_empty, span, relative, tone}`; `fields` names the two dates a
+  `range` widget reads. The widget catalog is fixed — `chip` (enum,
+  boolean, string), `date` (date), `range` (two dates), `text` (string,
+  int, number), `markdown` and `link` (string), `tags` (array of
+  string), `check` (boolean), `ref` (ref, array of ref) — and an absent
+  widget takes the field kind's canonical one. `tone` maps a value to a
+  theme tone (`danger`, `warning`, `success`, `accent`, `muted`): for
+  enum and boolean the keys are the field's values, for date and range
+  the keys are the date positions `overdue`, `today`, `soon` (within 7
+  days) and `future`, computed against the Clock — a range reads its
+  end date. `validatePack` refuses a field outside the type's set, a
+  widget that does not fit the kind, a tone key the field cannot
+  produce, a field placed twice, a duplicate or kernel-owned section
+  id (`notes`, `thoughts`, `history`, `dependencies`, `lessons`,
+  `details`) and a `show_when` status the type does not declare.
+  `GET /api/items/<id>` serves the resolved layout as `layout`:
+  `{header, strip, sections, rest}` — each entry carries the field
+  spec, the stored value, the widget, the matched `tone`/`tone_key`,
+  `editable` when the field sits on `editable:`, and the entry's
+  `icon`/`span`/`relative`; sections whose `show_when` misses the
+  item's status and `hide_empty` entries with no value are left out,
+  and `rest` lists the editable fields no entry places. A type with no
+  `layout:` answers `layout: null` and `editable_fields` keeps serving
+  older clients.
 
 - **`records`** — the append-only record streams a node carries, each
   with its `storage` (`section` under a `## ` heading, or `file` at a

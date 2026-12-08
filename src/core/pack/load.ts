@@ -454,8 +454,10 @@ function layoutWidgetFits(widget: string, kind: string, items: string | undefine
 }
 
 /** TE-0662: the widget a layout entry gets when it names none — the
- *  field kind's canonical renderer; undefined when no widget fits. */
-function layoutDefaultWidget(kind: string, items: string | undefined): string | undefined {
+ *  field kind's canonical renderer; undefined when no widget fits.
+ *  Exported for ops.layoutOf, which resolves the same default at serve
+ *  time (the loader already refused every entry that has none). */
+export function layoutDefaultWidget(kind: string, items: string | undefined): string | undefined {
   switch (kind) {
     case "enum":
       return "chip";

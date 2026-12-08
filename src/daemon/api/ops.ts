@@ -89,7 +89,12 @@ import {
   type ViewAnswer,
 } from "../../core/pack/index.js";
 import { edgeRef, metaRefs, shapeAllowed } from "../../core/model/refs.js";
-import { KERNEL_PHASES, DISCUSSION_SECTIONS, KERNEL_NODE_SECTIONS } from "../../core/pack/schema.js";
+import {
+  KERNEL_PHASES,
+  DISCUSSION_SECTIONS,
+  KERNEL_NODE_SECTIONS,
+  type LayoutEntrySpec,
+} from "../../core/pack/schema.js";
 import { kindOf } from "../../core/files/template.js";
 import {
   AWAIT_STATUS,
@@ -135,7 +140,7 @@ import {
   type Action,
   type Actor,
 } from "../../core/state/machine.js";
-import { typeSpec } from "../../core/pack/load.js";
+import { layoutDefaultWidget, typeSpec } from "../../core/pack/load.js";
 import { mayTakeClaim } from "../../core/claims/takeover.js";
 import {
   actorOfSession,
@@ -10379,6 +10384,136 @@ export class WorkspaceOps {
         value: (it.meta as Record<string, unknown>)[name],
       };
     });
+  }
+
+  /**
+   * TE-0662: the date-position key a layout tone map reads — overdue
+   * before today, today on it, soon within the next 7 days, future
+   * beyond. Days compare on the UTC calendar against the Clock; an
+   * unparseable or absent value has no position.
+   */
+  private layoutDateKey(value: unknown): string | undefined {
+    if (typeof value !== "string" || value === "") return undefined;
+    const time = Date.parse(value);
+    if (Number.isNaN(time)) return undefined;
+    const now = new Date(this.clock.now());
+    const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+    const day = new Date(time);
+    const date = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate());
+    const diff = Math.round((date - today) / 86_400_000);
+    if (diff < 0) return "overdue";
+    if (diff === 0) return "today";
+    if (diff <= 7) return "soon";
+    return "future";
+  }
+
+  /**
+   * TE-0662: the pack-declared item layout resolved for this node —
+   * `header` chips, the `strip` band and the foldable `sections`, each
+   * entry carrying the field spec (name, kind, label, enum values),
+   * the stored value, the widget and the tone the value maps to now —
+   * `tone` is the theme tone name, `tone_key` the map key the value
+   * matched (an enum/boolean value, or a date position computed against
+   * the Clock; a range reads its end date). `editable` marks entries
+   * whose field sits on the type's `editable:` list, and `rest` lists
+   * the editable fields no layout entry places, in the editable_fields
+   * shape, for the Fields panel. Sections whose `show_when` does not
+   * match the item's status, and entries with `hide_empty` and no
+   * value, are left out. A type with no `layout:` answers null.
+   */
+  layoutOf(it: IndexedItem) {
+    const pack = this.index.packOf(it);
+    const type = pack?.types.find((t) => t.id === it.meta.type);
+    if (pack === undefined || type?.layout === undefined) return null;
+    const meta = it.meta as Record<string, unknown>;
+    const editable = new Set(type.editable ?? []);
+    const fieldSpec = (name: string) => (pack.node_fields ?? {})[name] ?? pack.fields[name];
+    const namesOf = (en: LayoutEntrySpec): string[] =>
+      typeof en === "string" ? [en] : (en.fields ?? [en.field as string]);
+    // every name the layout places — shown or filtered out — so `rest`
+    // holds only the editable fields no entry claims
+    const placed = new Set<string>();
+    for (const en of [
+      ...(type.layout.header ?? []),
+      ...(type.layout.strip ?? []),
+      ...(type.layout.sections ?? []).flatMap((s) => s.fields),
+    ]) {
+      for (const name of namesOf(en)) placed.add(name);
+    }
+    const hasValue = (v: unknown) =>
+      v !== undefined && v !== null && v !== "" && !(Array.isArray(v) && v.length === 0);
+    const resolveEntry = (en: LayoutEntrySpec) => {
+      const obj = typeof en === "string" ? undefined : en;
+      const names = namesOf(en);
+      const specs = names.map(fieldSpec);
+      const values = names.map((n) => meta[n]);
+      if (obj?.hide_empty === true && !values.some(hasValue)) return null;
+      const fspec = specs[0];
+      const pair = names.length === 2;
+      const widget =
+        pair
+          ? "range"
+          : (obj?.widget ?? layoutDefaultWidget(fspec?.kind ?? "string", fspec?.items));
+      // the tone key the value matches now — enum/boolean values key the
+      // map directly; a date (or a range's end date) keys it by position
+      let toneKey: string | undefined;
+      if (obj?.tone !== undefined) {
+        if (widget === "range" || specs.every((s) => s?.kind === "date")) {
+          toneKey = this.layoutDateKey(values[values.length - 1]);
+        } else {
+          const v = values[0];
+          toneKey = v === undefined || v === null ? undefined : String(v);
+        }
+      }
+      const tone = toneKey !== undefined ? obj?.tone?.[toneKey] : undefined;
+      return {
+        name: pair ? names.join(" + ") : names[0],
+        fields: names,
+        kind: fspec?.kind ?? "string",
+        label: obj?.label ?? fspec?.label,
+        values: editableEnumValues(pack, fspec),
+        value: pair ? values : values[0],
+        widget,
+        ...(toneKey !== undefined ? { tone_key: toneKey } : {}),
+        ...(tone !== undefined ? { tone } : {}),
+        editable: names.every((n) => editable.has(n)),
+        ...(obj?.icon !== undefined ? { icon: obj.icon } : {}),
+        ...(obj?.span !== undefined ? { span: obj.span } : {}),
+        ...(obj?.relative !== undefined ? { relative: obj.relative } : {}),
+      };
+    };
+    const resolveAll = (list: LayoutEntrySpec[] | undefined) =>
+      (list ?? []).flatMap((en) => {
+        const entry = resolveEntry(en);
+        return entry === null ? [] : [entry];
+      });
+    const status = it.meta.status;
+    const sections = (type.layout.sections ?? []).flatMap((sec) => {
+      if (sec.show_when !== undefined && !sec.show_when.status.includes(status)) return [];
+      if (
+        sec.hide_empty === true &&
+        !sec.fields.some((en) => namesOf(en).some((n) => hasValue(meta[n])))
+      ) {
+        return [];
+      }
+      return [
+        {
+          id: sec.id,
+          ...(sec.label !== undefined ? { label: sec.label } : {}),
+          ...(sec.hint !== undefined ? { hint: sec.hint } : {}),
+          ...(sec.open !== undefined ? { open: sec.open } : {}),
+          ...(sec.columns !== undefined ? { columns: sec.columns } : {}),
+          ...(sec.hide_empty !== undefined ? { hide_empty: sec.hide_empty } : {}),
+          fields: resolveAll(sec.fields),
+        },
+      ];
+    });
+    return {
+      header: resolveAll(type.layout.header),
+      strip: resolveAll(type.layout.strip),
+      sections,
+      rest: this.editableFieldsOf(it).filter((f) => !placed.has(f.name)),
+    };
   }
 
   /**

@@ -1062,13 +1062,18 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       const { id } = IdParam.parse(req.params);
       const ops = opsFor(ctx, wsOf(req.query));
       const b = await ops.brief(id.toUpperCase());
+      const item = ops.item(id.toUpperCase());
       // TE-0328 / K-c: the same context lines the brief's context block
       // prints — the UI renders them on the item card
       return {
         ...b,
         // TE-0658: the pack-declared editable fields — the Fields panel
         // draws one input per entry; a type with no `editable:` gets []
-        editable_fields: ops.editableFieldsOf(ops.item(id.toUpperCase())),
+        editable_fields: ops.editableFieldsOf(item),
+        // TE-0662: the pack-declared layout resolved for this item —
+        // header chips, strip and sections; a type with no `layout:`
+        // gets null and editable_fields keeps serving older clients
+        layout: ops.layoutOf(item),
         relation_context: relationContextLines(
           contextEnvFor(ops.wsr, ctx.home),
           ops.index.items,
