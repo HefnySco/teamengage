@@ -42,6 +42,7 @@ import {
   phaseStatus,
   taskFolderOf,
   typeClass,
+  typeFieldAdmits,
   typeSpec,
   type Pack,
 } from "../../core/pack/index.js";
@@ -1231,6 +1232,8 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         status: it.meta.status,
         meta: it.meta as unknown as Record<string, unknown>,
         date_flags: it.date_flags,
+        // TE-0648: an item whose depends_on refs are still open is not a pick
+        deps_open: (it.meta.depends_on ?? []).length > 0 && !ops.depsDone(it),
         pack: ops.index.packOf(it),
       }));
       const pick = pickNow(candidates, {
@@ -2582,11 +2585,14 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
    */
   app.post("/api/focus/capture", async (req, reply) => {
     try {
-      const b = (req.body ?? {}) as { title?: unknown };
+      const b = (req.body ?? {}) as { title?: unknown; fields?: unknown };
       // one line — inner whitespace collapses so the title can never
       // smuggle a second heading or frontmatter line into the doc
       const title = typeof b.title === "string" ? b.title.replace(/\s+/g, " ").trim() : "";
       if (!title) throw new ValidationError("capture needs {title}");
+      if (b.fields !== undefined && (typeof b.fields !== "object" || b.fields === null || Array.isArray(b.fields))) {
+        throw new ValidationError("capture fields must be an object");
+      }
       const ops = opsFor(ctx, wsOf(req.query));
       const { primary, packs } = loadWorkspacePacks(ops.wsr.ws.plansDir);
       const pack = packs.get(primary);
@@ -2597,6 +2603,24 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         ) ?? pack.types.find((t) => t.files !== undefined && typeClass(pack, t.id) === "work");
       if (type?.files === undefined) {
         throw new ValidationError("the workspace pack declares no capturable item type");
+      }
+      // TE-0648: optional pack fields — the form may set the item's declared
+      // fields (priority, start_on, due, repeat, context). Kernel-owned keys
+      // the route writes itself are refused; an enum takes only its values.
+      const RESERVED = new Set(["id", "type", "title", "status", "version", "created", "updated"]);
+      const fields: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(b.fields ?? {})) {
+        if (RESERVED.has(k)) {
+          throw new ValidationError(`capture field '${k}' is kernel-owned — it may not be set`);
+        }
+        if (!(k in (pack.node_fields ?? {}) || k in pack.fields) || !typeFieldAdmits(type, k)) {
+          throw new ValidationError(`capture field '${k}' is not a declared field of type '${type.id}'`);
+        }
+        const spec = (pack.node_fields ?? {})[k] ?? pack.fields[k];
+        if (spec?.kind === "enum" && spec.values !== undefined && !spec.values.includes(String(v))) {
+          throw new ValidationError(`capture field '${k}' must be one of ${spec.values.join(", ")} — got '${v}'`);
+        }
+        if (v !== undefined && v !== null && v !== "") fields[k] = v;
       }
       const plansDir = ops.wsr.ws.plansDir;
       const root = taskFolderOf(plansDir);
@@ -2627,6 +2651,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
           version: 1,
           created: now,
           updated: now,
+          ...fields,
         };
         // a yaml-form doc is the mapping itself — no frontmatter, no body
         writeFileSync(abs, yamlForm ? YAML.stringify(meta) : `${emitFrontmatter(meta)}# ${title}\n`);

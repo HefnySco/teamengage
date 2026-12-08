@@ -46,12 +46,14 @@ describe("focus as module pack — kernel boot tolerates a non-Forge primary (TE
   it("the daemon vocabulary resolves with no review phase and no Forge relations", async () => {
     const d = await import("../src/daemon/pack.js");
     expect(d.REVIEW_STATUS).toBe("");
-    expect(d.DEPENDS_FIELD).toBe("");
+    // TE-0648: the pack declares its own depends_on edge now — done and
+    // dropped satisfy it; there is no early unblocking (no in_review)
+    expect(d.DEPENDS_FIELD).toBe("depends_on");
     expect(d.RELATES_FIELD).toBe("");
     expect(d.FOUND_BY_FIELD).toBe("");
     expect(d.FEATURE_FIELD).toBe("");
     expect(d.TOUCHES_FIELD).toBe("");
-    expect(d.DEPENDENCY_ACCEPTANCE_STATUSES.size).toBe(0);
+    expect(d.DEPENDENCY_ACCEPTANCE_STATUSES).toEqual(new Set(["done", "dropped"]));
     expect(d.UNBLOCK_EARLY).toBe("");
     expect(d.UNBLOCK_DONE).toBe("");
   });
@@ -61,16 +63,18 @@ describe("focus as module pack — kernel boot tolerates a non-Forge primary (TE
     expect(cli.REVIEW_STATUS).toBe("");
     expect(cli.UNBLOCK_REVIEW).toBe("");
     expect(cli.UNBLOCK_DONE).toBe("");
-    expect(cli.PARENT_FIELD).toBe("");
+    // TE-0648: the pack's own parent edge resolves
+    expect(cli.PARENT_FIELD).toBe("parent");
     const mcp = await import("../src/mcp/pack.js");
     expect(mcp.REVIEW_STATUS).toBe("");
-    expect(mcp.DEPENDS_FIELD).toBe("");
+    expect(mcp.DEPENDS_FIELD).toBe("depends_on");
     expect(mcp.FEATURE_FIELD).toBe("");
   });
 
   it("the index, feature roll-up and dispatch selector load — the real daemon boot path", async () => {
     const index = await import("../src/core/index/index.js");
-    expect(index.DEP_EDGE.field).toBe("");
+    // TE-0648: the pack's depends_on edge carries the blocking rule
+    expect(index.DEP_EDGE.field).toBe("depends_on");
     expect(index.ORIGIN_EDGE.field).toBe("");
     await import("../src/core/index/feature.js");
     await import("../src/core/dispatch/selector.js");
@@ -98,6 +102,9 @@ describe("focus as module pack — kernel boot tolerates a non-Forge primary (TE
     // tolerated: the Focus pack leaves in_review out of phases:
     const focus = loadPack(process.env.TE_PACK_PATH!);
     expect(phaseStatus(focus, "in_review")).toBe("");
-    expect(soleRelation(focus, "blocking", (r) => r.blocks !== undefined).field).toBe("");
+    // TE-0648: and names its own depends_on edge the blocking one
+    expect(soleRelation(focus, "blocking", (r) => r.blocks !== undefined).field).toBe(
+      "depends_on",
+    );
   });
 });

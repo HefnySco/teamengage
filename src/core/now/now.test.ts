@@ -201,3 +201,71 @@ describe("now: rank rules (TE-0628)", () => {
     expect(rankNow([], { now: NOW })).toEqual([]);
   });
 });
+
+describe("now: priority, start_on and depends_on (TE-0648)", () => {
+  /** the test pack plus a string-enum priority field (the Focus shape) */
+  const PACK_PRIO = {
+    ...PACK,
+    fields: {
+      priority: { kind: "enum", values: ["now", "soon", "later"], optional: true, default: "soon" },
+    },
+  } as unknown as Pack;
+
+  const rules: NowRule[] = ["priority", "start_on", "overdue", "due_today", "age"];
+
+  it("priority ranks by the pack's enum order — now before soon before later", () => {
+    const later = item("L-later", "todo", { priority: "later" }, PACK_PRIO);
+    const soon = item("S-soon", "todo", { priority: "soon" }, PACK_PRIO);
+    const now = item("N-now", "todo", { priority: "now" }, PACK_PRIO);
+    expect(ids([later, soon, now], { rules })).toEqual(["N-now", "S-soon", "L-later"]);
+    const pick = pickNow([now], { now: NOW, rules });
+    expect(pick!.reason).toBe("Priority now.");
+  });
+
+  it("an absent priority reads the field's declared default — soon", () => {
+    const later = item("L-later", "todo", { priority: "later" }, PACK_PRIO);
+    const plain = item("P-plain", "todo", {}, PACK_PRIO);
+    const now = item("N-now", "todo", { priority: "now" }, PACK_PRIO);
+    expect(ids([later, plain, now], { rules })).toEqual(["N-now", "P-plain", "L-later"]);
+  });
+
+  it("a number priority ranks by value — the Forge shape", () => {
+    const high = item("H-1", "todo", { priority: 1 });
+    const low = item("L-4", "todo", { priority: 4 });
+    expect(ids([low, high], { rules })).toEqual(["H-1", "L-4"]);
+  });
+
+  it("a start_on still ahead keeps the item out of the pick", () => {
+    const future = item("F-future", "todo", { start_on: "2026-12-10", priority: "now" }, PACK_PRIO);
+    const plain = item("P-plain", "todo", { priority: "later" }, PACK_PRIO);
+    expect(ids([future, plain], { rules })).toEqual(["P-plain"]);
+    // an arrived or today's start stays in
+    const started = item("S-started", "todo", { start_on: "2026-12-05" }, PACK_PRIO);
+    expect(ids([started, plain], { rules })).toEqual(["S-started", "P-plain"]);
+    // start_on not in the rules — no filter at all
+    expect(ids([future, plain], { rules: ["priority", "age"] })).toEqual([
+      "F-future",
+      "P-plain",
+    ]);
+  });
+
+  it("an open depends_on keeps the item out of the pick", () => {
+    const blocked = item("B-blocked", "todo", { priority: "now" }, PACK_PRIO);
+    blocked.deps_open = true;
+    const free = item("F-free", "todo", { priority: "later" }, PACK_PRIO);
+    free.deps_open = false;
+    expect(ids([blocked, free], { rules })).toEqual(["F-free"]);
+    expect(pickNow([blocked], { now: NOW, rules })).toBeUndefined();
+    // absent means not checked — the item stays
+    const unchecked = item("U-un", "todo", {}, PACK_PRIO);
+    expect(ids([unchecked, free], { rules })).toEqual(["U-un", "F-free"]);
+  });
+
+  it("the pick carries the candidate's meta for the caller to show", () => {
+    const pick = pickNow([item("A", "todo", { priority: "now" }, PACK_PRIO)], {
+      now: NOW,
+      rules,
+    });
+    expect(pick!.meta.priority).toBe("now");
+  });
+});

@@ -6,18 +6,19 @@ with no Forge pack under it (TE-0647).
 
 The bank has:
 
-- five items (`captures/ITM-*.item.md`) covering every lane: one in the
+- eight items (`captures/ITM-*.item.md`) covering every lane: one in the
   inbox due today, one overdue "to do", one "doing", two "waiting" (one on
-  the human, one on Sara), one done and one dropped;
+  the human, one on Sara), one done, one dropped, and one daily repeating
+  item (`ITM-0008` — a `repeat: 1d` cadence spawns the next occurrence
+  when it finishes, TE-0648);
 - one note (`notes/NOT-0001.note.md`) — a quick capture that never enters
   the lifecycle;
-- one routine (`routines/RTN-0001.routine.md`) that spawns one fresh task
-  each day, like the PMO checkup;
 - three human claims so the doing and waiting items show a holder.
 
 The pack has no `in_review` status and no agent turn: the human is the only
 person in the loop. `GET /api/now` answers the one pick — ITM-0002 wins on
-the seed dates (overdue beats due-today, waiting-on-me and fits-minutes).
+the seed dates (priority marks rank first, a future `start_on` stays out,
+then overdue beats due-today, waiting-on-me and fits-minutes).
 
 ## Run
 
@@ -38,14 +39,14 @@ old.
 
 The Focus pack is a document-type pack and the workspace's only pack
 (`packs: [focus]` — TE-0647 made it stand alone; it is also the daemon's
-module pack). The document files carry their own `type: item|note|routine`
+module pack). The document files carry their own `type: item|note`
 spellings — the mixed-pack `task`/`schedule` shims are gone.
 
-1. **Pack-local work items.** Item, note and routine nodes are document
-   nodes the pack's `files:` globs index. The routine's spawn template
-   names `item` — the only work type the pack declares — and the spawned
-   node lands as an item file under `items/`, exactly like the PMO
-   checkup's spawned task.
+1. **Pack-local work items.** Item and note nodes are document nodes the
+   pack's `files:` globs index. A repeating item carries `repeat` — the
+   item type's `repeats` construct (TE-0648) spawns one fresh item of the
+   same type when the node lands on a terminal status, shifting its
+   `start_on`/`due` dates one cadence forward.
 2. **Status spellings.** The Focus words (inbox, to do, doing, waiting)
    live in the status `display.label`s; the stored status ids stay the
    kernel spellings (`draft`, `ready`, `in_progress`, `waiting`) so turns,

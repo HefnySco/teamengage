@@ -29,10 +29,12 @@ import {
   phaseOf as packPhaseOf,
   STATUS_FLAGS,
   typeClass as packTypeClass,
+  typeFieldAdmits,
 } from "../pack/index.js";
 import type { Condition, Gate, LocalizedText, Pack, PackRelation, PackTransition } from "../pack/index.js";
 import type { IndexedItem, InheritedProjection } from "../index/index.js";
 import { dateFlags, dateFlagNames, dateFlagTriggers, drivingDateFields } from "../clock/dates.js";
+import { KERNEL_PHASES } from "../pack/schema.js";
 import { relationRefs } from "../model/refs.js";
 import { parseDuration } from "../model/workspace.js";
 import { mayTakeClaim } from "../claims/takeover.js";
@@ -2309,4 +2311,97 @@ export function spawnSkipDates(
     if (next > t) out[fname] = new Date(next).toISOString();
   }
   return Object.keys(out).length ? out : undefined;
+}
+
+/**
+ * TE-0648 / D-0042: the repeat a terminal node owes. A type may declare
+ * `repeats {field, move, memory}` — when the node sits on a terminal
+ * status and `field` carries a cadence (`1d`, `2w`, `1m`, `1y`), the
+ * daemon creates one fresh node of the same type: the node's pack fields
+ * copy verbatim minus the relation fields and `move`/`memory`, every
+ * `move` date shifts forward one cadence and `memory` gets stamped on
+ * the source as the exactly-once witness. Pure — the daemon owns the
+ * writes; a cadence that does not parse, or a witness already stamped,
+ * means no spawn. The fresh node's own memory is empty, so the chain
+ * repeats again when it in turn goes terminal.
+ */
+export interface DueRepeat {
+  /** the node field holding the cadence */
+  cadenceField: string;
+  /** the cadence as stored — "1d", "2w", "1m", "1y" */
+  cadence: string;
+  /** the node field the witness write lands in */
+  memoryField: string;
+  /** the field map the fresh node is created with */
+  fields: Record<string, unknown>;
+}
+
+interface Cadence {
+  n: number;
+  unit: "d" | "w" | "m" | "y";
+}
+
+/** The repeat cadence — a count plus a unit: d day, w week, m month, y year. */
+export function parseCadence(v: unknown): Cadence | undefined {
+  const m = /^(\d+(?:\.\d+)?)\s*([dwmy])$/i.exec(String(v ?? "").trim());
+  if (!m) return undefined;
+  const n = Number(m[1]);
+  if (!Number.isFinite(n) || n <= 0) return undefined;
+  return { n, unit: m[2].toLowerCase() as Cadence["unit"] };
+}
+
+/** One cadence step forward — calendar months and years keep the
+ *  day-of-month (a 31st clamps to the shorter month's last day). */
+function advanceByCadence(ms: number, cadence: Cadence): number {
+  if (cadence.unit === "d") return ms + cadence.n * 86_400_000;
+  if (cadence.unit === "w") return ms + cadence.n * 7 * 86_400_000;
+  const d = new Date(ms);
+  const day = d.getUTCDate();
+  if (cadence.unit === "m") d.setUTCMonth(d.getUTCMonth() + cadence.n);
+  else d.setUTCFullYear(d.getUTCFullYear() + cadence.n);
+  if (d.getUTCDate() !== day) d.setUTCDate(0); // a 31st clamps to the month's last day
+  return d.getTime();
+}
+
+export function dueRepeat(
+  meta: ItemMeta,
+  ctx: TransitionCtx,
+  pack: Pack = PACK,
+): DueRepeat | undefined {
+  const ty = typeSpec(pack, meta.type);
+  if (!ty?.repeats) return undefined;
+  const spec = ty.repeats;
+  // a finished node repeats; a dropped/abandoned one does not
+  if (!pack.terminal.has(meta.status) || packPhaseOf(pack, meta.status) !== KERNEL_PHASES[4]) {
+    return undefined;
+  }
+  const nowMs = Date.parse(ctx.now);
+  if (!Number.isFinite(nowMs)) return undefined;
+  const rec = meta as unknown as Record<string, unknown>;
+  // the witness — this node already spawned its successor
+  if (rec[spec.memory] !== undefined && rec[spec.memory] !== null && rec[spec.memory] !== "") {
+    return undefined;
+  }
+  const cadence = parseCadence(rec[spec.field]);
+  if (!cadence) return undefined;
+  const relationFields = new Set((pack.relations ?? []).map((r) => r.field));
+  const skip = new Set([...spec.move, spec.memory]);
+  const fields: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(rec)) {
+    if (!(k in (pack.node_fields ?? {}))) continue;
+    if (relationFields.has(k) || skip.has(k) || !typeFieldAdmits(ty, k)) continue;
+    if (v === undefined) continue;
+    fields[k] = v;
+  }
+  for (const mn of spec.move) {
+    const t = Date.parse(String(rec[mn] ?? ""));
+    if (!Number.isFinite(t)) continue;
+    fields[mn] = new Date(advanceByCadence(t, cadence)).toISOString();
+  }
+  return {
+    cadenceField: spec.field,
+    cadence: String(rec[spec.field]).trim(),
+    memoryField: spec.memory,
+    fields,
+  };
 }

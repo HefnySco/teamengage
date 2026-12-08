@@ -17,6 +17,13 @@
  * (no-size items stay, ranked after the fitting ones). `energy: "low"`
  * promotes items whose `size` is up to 30
  * minutes ahead of every other signal.
+ *
+ * TE-0648 adds `priority` (a pack enum ranks by the pack's declared
+ * order; a number ranks by value; absent falls back to the field's
+ * declared default), `start_on` (a filter — an item whose start date is
+ * still ahead is not a pick) and `deps_open` (a caller-supplied
+ * eligibility flag — an item whose depends_on refs are still open drops
+ * out of the pick).
  */
 import { flagOf, phaseOf, typeSpec, type Pack } from "../pack/load.js";
 import { KERNEL_PHASES, type NowRule } from "../pack/schema.js";
@@ -48,6 +55,9 @@ export interface NowCandidate {
   meta: Record<string, unknown>;
   /** date-driven flags the index derived off the Clock */
   date_flags?: string[];
+  /** TE-0648: the caller's read of the item's depends_on — true drops the
+   *  item out of the pick; absent means "not checked" */
+  deps_open?: boolean;
   /** the pack the item belongs to — status flags, phases, terminal set */
   pack?: Pack;
 }
@@ -69,6 +79,8 @@ export interface NowPick {
   id: string;
   title: string;
   reason: string;
+  /** the candidate's stored fields — the caller shows the pick's own data */
+  meta: Record<string, unknown>;
 }
 
 interface Signal {
@@ -165,6 +177,24 @@ function parkedStarted(c: NowCandidate, pack: Pack): boolean {
 
 function signal(rule: NowRule, c: NowCandidate, pack: Pack, nowMs: number, minutes?: number): Signal {
   switch (rule) {
+    case "priority": {
+      const spec = pack.fields["priority"];
+      const v = c.meta.priority ?? spec?.default;
+      if (typeof v === "number" && Number.isFinite(v)) return { key: v };
+      const s = text(v);
+      if (s === undefined) return NO_SIGNAL;
+      const values = spec?.values ?? [];
+      const idx = values.indexOf(s);
+      // the pack's enum order ranks; an undeclared word sorts last
+      return {
+        key: idx === -1 ? values.length : idx,
+        fragment: idx === 0 ? `Priority ${s}.` : undefined,
+      };
+    }
+    case "start_on":
+      // a filter, not a rank — a future start drops the item before
+      // ranking; an arrived or absent start says nothing
+      return NO_SIGNAL;
     case "overdue": {
       const d = dueState(c, nowMs);
       if (d.kind !== "overdue") return NO_SIGNAL;
@@ -212,6 +242,7 @@ function eligible(c: NowCandidate, pack: Pack): boolean {
   const type = text(c.meta.type);
   if (type !== undefined && typeSpec(pack, type)?.claimable === false) return false;
   if (c.meta.archived === true || text(c.meta.archived_at) !== undefined) return false;
+  if (c.deps_open === true) return false;
   return !waitingOn(c, pack).other;
 }
 
@@ -230,10 +261,17 @@ export function rankNow(items: Iterable<NowCandidate>, opts: NowOptions = {}): N
   // size is above minutes is never a pick; no-size items stay
   const fitMinutes =
     opts.minutes !== undefined && rules.includes("fits_minutes") ? opts.minutes : undefined;
+  // start_on filters the list when the rule is listed: an item whose
+  // start date is still ahead is never a pick
+  const gateOnStart = rules.includes("start_on");
   const ranked: { c: NowCandidate; keys: number[]; fragments: string[] }[] = [];
   for (const c of items) {
     const pack = c.pack ?? opts.pack;
     if (pack === undefined || !eligible(c, pack)) continue;
+    if (gateOnStart) {
+      const start = msOf(c.meta.start_on);
+      if (start !== undefined && start > nowMs) continue;
+    }
     if (fitMinutes !== undefined) {
       const size = sizeMinutes(c.meta);
       if (size !== undefined && size > fitMinutes) continue;
@@ -262,6 +300,7 @@ export function rankNow(items: Iterable<NowCandidate>, opts: NowOptions = {}): N
     id: c.id,
     title: c.title,
     reason: reasonOf(fragments),
+    meta: c.meta,
   }));
 }
 

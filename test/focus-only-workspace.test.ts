@@ -35,6 +35,25 @@ const demoFocus = join(here, "..", "demos", "focus");
 const home = mkdtempSync(join(tmpdir(), "te-focus-only-"));
 const wsRoot = join(home, "focus-ws");
 cpSync(demoFocus, wsRoot, { recursive: true });
+// TE-0648: a hot item behind an open depends_on — the Now? pick must skip it
+writeFileSync(
+  join(wsRoot, "captures", "ITM-0099.item.md"),
+  `---
+id: ITM-0099
+type: item
+version: 1
+title: "Blocked hot item"
+status: ready
+domains: [focus]
+priority: now
+depends_on: [ITM-0005]
+created: 2026-12-08T00:00:00.000Z
+updated: 2026-12-08T00:00:00.000Z
+---
+
+Depends on ITM-0005 — not a Now? pick until it finishes.
+`,
+);
 execFileSync("git", ["init", "-b", "main"], { cwd: wsRoot });
 execFileSync("git", ["config", "user.email", "t@t"], { cwd: wsRoot });
 execFileSync("git", ["config", "user.name", "t"], { cwd: wsRoot });
@@ -131,8 +150,9 @@ describe("the Focus workspace stands alone — packs: [focus] (TE-0647)", () => 
     const { loadPack } = await import("../src/core/pack/load.js");
     const pack = loadPack(join(wsRoot, "packs", "focus", "pack.yaml"));
     const typeIds = pack.types.map((t) => t.id);
-    expect(typeIds).toEqual(["item", "note", "routine"]);
-    for (const dir of ["captures", "notes", "routines"]) {
+    // TE-0648: the routine type is gone — a repeating item carries `repeat`
+    expect(typeIds).toEqual(["item", "note"]);
+    for (const dir of ["captures", "notes"]) {
       for (const f of readdirSync(join(wsRoot, dir))) {
         const fm = /^---\n([\s\S]*?)\n---/.exec(readFileSync(join(wsRoot, dir, f), "utf8"))?.[1] ?? "";
         const type = /^type: (\S+)/m.exec(fm)?.[1];
@@ -141,7 +161,7 @@ describe("the Focus workspace stands alone — packs: [focus] (TE-0647)", () => 
     }
   });
 
-  it("the daemon boots and serves the workspace — item, note and routine index", async () => {
+  it("the daemon boots and serves the workspace — item and note index", async () => {
     const health = (await (await api("/health")).json()) as { workspaces: string[] };
     expect(health.workspaces).toEqual(["demo_focus"]);
     const items = (await (await api("/api/items?ws=demo_focus")).json()) as Array<{
@@ -151,12 +171,18 @@ describe("the Focus workspace stands alone — packs: [focus] (TE-0647)", () => 
     const byType = new Map(items.map((i) => [i.id, i.type]));
     expect(byType.get("ITM-0001")).toBe("item");
     expect(byType.get("NOT-0001")).toBe("note");
-    expect(byType.get("RTN-0001")).toBe("routine");
+    // TE-0648: the routine file is a repeating item now
+    expect(byType.get("ITM-0008")).toBe("item");
   });
 
   it("the Focus flow works — Now? picks, the human moves an item, a pack-degraded route is absent", async () => {
-    const now = (await (await api("/api/now?ws=demo_focus")).json()) as { id: string };
+    const now = (await (await api("/api/now?ws=demo_focus")).json()) as {
+      id: string;
+      meta: Record<string, unknown>;
+    };
+    // ITM-0099's "now" priority would lead — its open depends_on keeps it out
     expect(now.id).toBe("ITM-0002");
+    expect(now.meta.due).toBe("2026-12-05T12:00:00.000Z");
     const res = await api("/api/items/ITM-0001/approve?ws=demo_focus", {
       method: "POST",
       headers: { "content-type": "application/json" },

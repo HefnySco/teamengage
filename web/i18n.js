@@ -722,6 +722,17 @@ export const UI_STRINGS = {
   focusRemember: { en: "Anything to remember?", ar: "هل من شيء تتذكره؟" },
   focusRememberPlaceholder: { en: "a note for later — optional", ar: "ملاحظة لاحقًا — اختياري" },
   focusRememberSkip: { en: "Skip", ar: "تخطَّ" },
+  // TE-0648 — the capture form's optional fields and the pick's field chips
+  focusDetails: { en: "details", ar: "تفاصيل" },
+  focusPriority: { en: "priority", ar: "الأولوية" },
+  focusPriorityNow: { en: "now", ar: "الآن" },
+  focusPrioritySoon: { en: "soon", ar: "قريبًا" },
+  focusPriorityLater: { en: "later", ar: "لاحقًا" },
+  focusStartOn: { en: "start", ar: "البداية" },
+  focusDue: { en: "due", ar: "الاستحقاق" },
+  focusRepeat: { en: "repeat", ar: "التكرار" },
+  focusRepeatHint: { en: "a cadence — 1d, 2w, 1m, 1y", ar: "وتيرة — 1d, 2w, 1m, 1y" },
+  focusContext: { en: "context", ar: "السياق" },
   // TE-0636 — the your-desk mandate controls
   actAsMe: { en: "act as me", ar: "تصرف نيابة عني" },
   actAsMeHint: { en: "a mandate — an agent may do these human-seat actions inside the scope", ar: "توكيل — يجوز لوكيل أن يقوم بهذه إجراءات المقعد البشري داخل النطاق" },

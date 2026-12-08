@@ -403,6 +403,13 @@ async function main(): Promise<number | undefined> {
           if (ids.length) ctx.bus.notify("auto_spawn", { workspace: name, message: `schedules spawned ${ids.join(", ")}` });
         })
         .catch((err: Error) => ctx.bus.notify("auto_spawn", { workspace: name, message: `spawn sweep failed: ${err.message}` }));
+      // TE-0648: repeating nodes — a terminal item with a cadence spawns
+      // its successor, exactly once
+      ops.autoRepeats()
+        .then((ids) => {
+          if (ids.length) ctx.bus.notify("auto_repeat", { workspace: name, message: `repeats spawned ${ids.join(", ")}` });
+        })
+        .catch((err: Error) => ctx.bus.notify("auto_repeat", { workspace: name, message: `repeat sweep failed: ${err.message}` }));
       // TE-0369: auto_approve_rules — drafts with a current low-risk approve
       // advice past the rule's delay are approved on the same sweep
       ops.autoApprove()

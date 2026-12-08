@@ -1409,6 +1409,33 @@ export function validatePack(raw: unknown, path: string): Pack {
       );
       if (!firing) fail(path, `type '${ty.id}' spawns on '${sp.on}' but its field set carries no date field driving it`);
     }
+    // TE-0648 / D-0042: `repeats` names the field holding the cadence, the
+    // date fields that shift forward on the copy and the date field the
+    // daemon writes as the exactly-once witness. Every name must exist:
+    // `field` a string, `move` entries and `memory` dates, all in the pack
+    // map and inside the type's own set when it declares one. `memory` is
+    // the daemon's stamp — it must not name `field` or a `move` entry.
+    if (ty.repeats !== undefined) {
+      const rp = ty.repeats;
+      const inSet = (fn: string) => typeFieldAdmits(ty, fn);
+      const cf = pack.fields[rp.field];
+      if (!cf) fail(path, `type '${ty.id}' repeats field '${rp.field}' is not in the pack fields map`);
+      else if (cf.kind !== "string") fail(path, `type '${ty.id}' repeats field '${rp.field}' is ${cf.kind} — must be a string`);
+      else if (!inSet(rp.field)) fail(path, `type '${ty.id}' repeats field '${rp.field}' is outside its declared field set`);
+      for (const mn of rp.move) {
+        const df = pack.fields[mn];
+        if (!df) fail(path, `type '${ty.id}' repeats move field '${mn}' is not in the pack fields map`);
+        else if (df.kind !== "date") fail(path, `type '${ty.id}' repeats move field '${mn}' is ${df.kind} — must be a date`);
+        else if (!inSet(mn)) fail(path, `type '${ty.id}' repeats move field '${mn}' is outside its declared field set`);
+      }
+      const mf = pack.fields[rp.memory];
+      if (!mf) fail(path, `type '${ty.id}' repeats memory field '${rp.memory}' is not in the pack fields map`);
+      else if (mf.kind !== "date") fail(path, `type '${ty.id}' repeats memory field '${rp.memory}' is ${mf.kind} — must be a date`);
+      else if (!inSet(rp.memory)) fail(path, `type '${ty.id}' repeats memory field '${rp.memory}' is outside its declared field set`);
+      if (rp.field === rp.memory) fail(path, `type '${ty.id}' repeats field and memory name the same field '${rp.field}'`);
+      if (rp.move.includes(rp.memory)) fail(path, `type '${ty.id}' repeats memory '${rp.memory}' is also a move field — the witness must be its own field`);
+      if (rp.move.includes(rp.field)) fail(path, `type '${ty.id}' repeats field '${rp.field}' is also a move field — the cadence is not a date`);
+    }
     // TE-0327 / K-b: `keys` names the fields whose values identify the
     // node — pack field names, inside the type's own set when it has one
     for (const kn of ty.keys ?? []) {

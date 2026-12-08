@@ -1,6 +1,7 @@
 # Focus demo pack — a personal "what do I do now" tool for one person.
-# Types: item (the capture), note (a quick note) and routine (a recurring
-# spawn, like the PMO checkup). The human is the only person in the loop:
+# Types: item (the capture — a repeating item carries `repeat` and the
+# kernel's `repeats` construct spawns its successor at done, TE-0648)
+# and note (a quick note). The human is the only person in the loop:
 # every status move is a human-gated kernel action and no transition ever
 # passes through in_review. Status ids reuse the kernel spellings so the
 # state machine, turns and the TE-0630 focus endpoint work unchanged; the
@@ -45,9 +46,14 @@ types:
     keys: [id]
     statuses: [draft, ready, in_progress, waiting, done, dropped]
     initial: draft                   # a one-line capture lands in the inbox
-    fields: [id, title, status, version, created, updated, finished_at, question, for, role, size, due, started, remembered]
+    fields: [id, title, status, version, created, updated, finished_at, question, for, role, size, due, started, remembered,
+             parent, depends_on, remind_at, priority, start_on, repeat, context, repeated_at]
+    # TE-0648: a `repeat` cadence on a finished item spawns the next
+    # occurrence — the item's fields copy across and its start/due dates
+    # shift one cadence forward; `repeated_at` is the exactly-once witness
+    repeats: {field: repeat, move: [start_on, due], memory: repeated_at}
     required: [id, title]
-    note: "a capture — title only is a valid item; for/role/size/due are all optional"
+    note: "a capture — title only is a valid item; for/role/size/due/priority/start_on/repeat/context are all optional"
   - id: note                        # a quick note — never worked
     display: {kind: idea, label: "note"}
     claimable: false
@@ -57,17 +63,6 @@ types:
     initial: ready
     fields: [id, title, status, version, created, updated, finished_at, about]
     required: [id, title]
-  - id: routine                     # a recurring spawn — one fresh item per cadence
-    display: {kind: task, label: "routine", color: info}
-    claimable: false
-    files: 'routines/*.routine.md'
-    keys: [id]
-    statuses: [ready, done, dropped]
-    initial: ready
-    spawns: {on: fire, template: template, memory: last_spawn_at}
-    fields: [id, title, status, version, created, updated, finished_at, next_fire, cadence, template, last_spawn_at]
-    required: [id, title, next_fire, cadence, template]
-    note: "a routine — the daemon spawns one fresh item each time the cadence fires"
 
 # The question an `ask` leaves on a waiting item — the focus endpoint writes
 # "waiting on <name>" into it and `for` names the person.
@@ -95,8 +90,19 @@ relations:
     effect: none
     reverse: {id: about, label: "about"}
     shape: {item: [note]}
+  # TE-0648: the core parent/depends_on fields as real edges — a sub-item
+  # names the item it is part of, and an item waits for its depends_on
+  # targets to reach done or dropped before it is a Now? pick
+  - id: parent
+    field: parent
+    child: same_type
+    acyclic: true
+  - id: depends_on
+    field: depends_on
+    acyclic: true
+    blocks: {satisfied_by: [done, dropped]}
 
-# The human is the only actor — the daemon only moves a routine's fresh
+# The human is the only actor — the daemon only moves a repeat's fresh
 # spawn. Only kernel action names execute; the Focus words live in the ui
 # hints and the status labels. `claim` is the "focus" lever — the human
 # claims their own item; `release` parks it back to "to do"; `ask`/`answer`
@@ -117,18 +123,16 @@ transitions:
   # the question belongs to the item — a non-waiting item with an open
   # question is answered without a status move
   - {action: answer,       from: {not: [waiting, done, dropped]}, by: human, when: [open_question], types: [item]}
-  - {action: complete,     from: non_terminal,         to: done,        by: human, types: [item, routine], ui:
+  - {action: complete,     from: non_terminal,         to: done,        by: human, types: [item], ui:
       {label: {en: "done — finish it now", ar: "منجز — أنهِه الآن"}, group: life, icon: checksquare, variant: outline-success,
        prompt: {title: "done", label: "note (optional)", field: "note"}}}
-  - {action: drop,         from: non_terminal,         to: dropped,     by: human, types: [item, routine], ui:
+  - {action: drop,         from: non_terminal,         to: dropped,     by: human, types: [item], ui:
       {label: {en: "drop — let it go", ar: "استبعد — تجاهله"}, group: danger, icon: x, variant: outline-danger, prompt: "drop reason"}}
   - {action: to_draft,     from: [ready, in_progress, waiting, done], to: draft, by: human, types: [item], ui:
       [{statuses: [ready, in_progress, waiting], label: {en: "back to inbox", ar: "عودة إلى الوارد"}, group: triage, icon: undo, variant: outline-secondary, prompt: "why back to inbox? (optional)"},
        {statuses: [done], label: {en: "reopen — back to inbox", ar: "أعد فتحه — عودة إلى الوارد"}, group: triage, icon: undo, variant: outline-secondary, prompt: "reopen — why back to inbox? (optional)"}]}
   - {action: undrop,       from: [dropped],            to: draft,       by: human, types: [item], ui:
       {label: {en: "undrop — bring it back to the inbox", ar: "استرجاع — أعده إلى الوارد"}, group: restore, icon: undo, variant: outline-primary}}
-  - {action: undrop,       from: [dropped],            to: ready,       by: human, types: [routine], ui:
-      {label: {en: "undrop — resume the routine", ar: "استرجاع — أعد روتين العمل"}, group: restore, icon: undo, variant: outline-primary}}
 
 ui:
   action_groups: [triage, claim, life, danger, restore]
@@ -143,16 +147,22 @@ ui:
     to_draft: "inbox — إلى الوارد"
     undrop: "restore — استرجاع"
 
-# The TE-0628 next-pick order for Focus (DISC-15): what is overdue or due
-# today first, then what waits on me longest, then what fits the minutes
-# I have, then parked half-done work, then plain age.
-now: [overdue, due_today, waiting_on_me_oldest, fits_minutes, parked_started, age]
+# The TE-0628 next-pick order for Focus (DISC-15, TE-0648): the marked
+# priority first (now before soon before later), then a future start_on
+# keeps an item out of the pick, then what is overdue or due today, what
+# waits on me longest, what fits the minutes I have, parked half-done
+# work, then plain age. An item whose depends_on is still open is never
+# picked at all.
+now: [priority, start_on, overdue, due_today, waiting_on_me_oldest, fits_minutes, parked_started, age]
 
-# The item frontmatter. `fields:` carries the shared document base;
-# `node_fields:` carries the Focus words — `for` (who it is for / who it
-# waits on), `role`, `size` and `due` — plus the routine's spawn fields.
-# All four capture fields are optional: a one-line capture with only a
-# title is valid.
+# The item frontmatter. `fields:` carries the shared document base plus
+# `priority` — it renames a kernel field, so it must sit in the `fields:`
+# map (a `node_fields` entry with a kernel name is refused), and the
+# kernel's stored shape follows this spec (TE-0648). `node_fields:`
+# carries the rest of the Focus words — `for` (who it is for / who it
+# waits on), `role`, `size`, `due`, `start_on`, `repeat`, `context` and
+# the `repeated_at` witness. All of them are optional: a one-line capture
+# with only a title is valid.
 fields:
   id:            {kind: string}
   title:         {kind: string, optional: true}
@@ -162,6 +172,10 @@ fields:
   updated:       {kind: date, optional: true}
   finished_at:   {kind: string, optional: true}
   question:      {kind: object, optional: true}
+  # TE-0648: the Now? pick's first rank — "now" before "soon" before
+  # "later"; absent reads as the default "soon"
+  priority:      {kind: enum, values: [now, soon, later], optional: true, default: soon,
+                 label: {en: "priority", ar: "الأولوية"}}
 
 node_fields:
   # a plain name — "me" or absent means the item waits on the human; any
@@ -180,13 +194,14 @@ node_fields:
   # about; `remembered` on an item lists the notes saved at its close
   about:      {kind: string, optional: true, label: {en: "about", ar: "عن"}}
   remembered: {kind: array, items: string, optional: true, label: {en: "remembered", ar: "ما تُذكر"}}
-  # the routine's own words — next_fire is the seed date; its drives arm
-  # `fire` and `recur` reads the cadence off the node itself; template is
-  # the item the daemon spawns; last_spawn_at is the exactly-once witness
-  next_fire:     {kind: date, optional: true, drives: {flags: {fire: "0d"}, recur: {field: cadence}}}
-  cadence:       {kind: string, optional: true}
-  template:      {kind: object, optional: true}
-  last_spawn_at: {kind: date, optional: true}
+  # TE-0648: the repeat fields — `start_on` gates the Now? pick until its
+  # date arrives; `repeat` holds the cadence (1d, 2w, 1m, 1y) the
+  # `repeats` construct reads at done; `repeated_at` is its exactly-once
+  # witness; `context` is the free-text where/when the item belongs
+  start_on:    {kind: date, optional: true, label: {en: "start", ar: "البداية"}}
+  repeat:      {kind: string, optional: true, label: {en: "repeat", ar: "التكرار"}}
+  context:     {kind: string, optional: true, label: {en: "context", ar: "السياق"}}
+  repeated_at: {kind: date, optional: true}
 
 fields_passthrough: true
 

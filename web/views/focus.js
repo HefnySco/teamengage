@@ -45,6 +45,26 @@ const ASK_FIXED = [
   { text: "What did I do for <name>?", stem: "What did I do for " },
 ];
 
+// TE-0648 — the priority enum the capture form offers and the pick chip
+// prints (the pack's declared values, spelled here for the label keys)
+const PRIORITY_LABEL = {
+  now: () => tk("focusPriorityNow"),
+  soon: () => tk("focusPrioritySoon"),
+  later: () => tk("focusPriorityLater"),
+};
+const priorityLabel = (v) => (PRIORITY_LABEL[v] ? PRIORITY_LABEL[v]() : String(v));
+
+// the pick/overlay field chips — the item's own declared fields, set ones only
+const fieldChips = (m) => {
+  const chips = [];
+  if (m?.priority) chips.push(`${tk("focusPriority")}: ${priorityLabel(m.priority)}`);
+  if (m?.start_on) chips.push(`${tk("focusStartOn")}: ${String(m.start_on).slice(0, 10)}`);
+  if (m?.due) chips.push(`${tk("focusDue")}: ${String(m.due).slice(0, 10)}`);
+  if (m?.repeat) chips.push(`${tk("focusRepeat")}: ${m.repeat}`);
+  if (m?.context) chips.push(String(m.context));
+  return chips;
+};
+
 const askFixedMatch = (s, typed) => {
   const q = typed.trim().toLowerCase();
   if (!q) return true;
@@ -57,6 +77,8 @@ const askFixedMatch = (s, typed) => {
 
 export const FocusView = ({ brief }) => {
   const [capture, setCapture] = useState("");
+  const [details, setDetails] = useState(false); // the capture form's field row
+  const [fields, setFields] = useState({ priority: "", start_on: "", due: "", repeat: "", context: "" });
   const [minutes, setMinutes] = useState("");
   const [low, setLow] = useState(false);
   const [pick, setPick] = useState(undefined); // undefined = not asked · null = none · {id,title,reason}
@@ -113,14 +135,24 @@ export const FocusView = ({ brief }) => {
     if (!title || busy) return;
     setBusy(true);
     try {
-      const r = await post("/api/focus/capture", { title });
+      // the optional detail fields — empty inputs carry nothing
+      const fs = Object.fromEntries(
+        Object.entries(fields).filter(([, v]) => String(v).trim() !== ""),
+      );
+      const r = await post("/api/focus/capture", {
+        title,
+        ...(Object.keys(fs).length ? { fields: fs } : {}),
+      });
       toast(tt`captured ${r.id}`, "success");
       setCapture("");
+      setFields({ priority: "", start_on: "", due: "", repeat: "", context: "" });
     } catch (e) {
       toast(e.message);
     }
     setBusy(false);
   };
+
+  const setField = (k) => (e) => setFields((f) => ({ ...f, [k]: e.target.value }));
 
   const askNow = async () => {
     if (busy) return;
@@ -148,7 +180,7 @@ export const FocusView = ({ brief }) => {
       // the move already landed — a failed brief read still opens focus
       // mode, just without a body
       const b = brief ? await brief(item.id).catch(() => null) : null;
-      setFocus({ id: item.id, title: item.title, body: bodyOf(b) });
+      setFocus({ id: item.id, title: item.title, body: bodyOf(b), meta: b?.item?.meta });
       setPick(undefined);
     } catch (e) {
       toast(e.message);
@@ -209,6 +241,13 @@ export const FocusView = ({ brief }) => {
       <div class="te-focus-card">
         <div class="te-focus-card-title">${focus.title}</div>
         ${
+          fieldChips(focus.meta).length
+            ? html`<div class="te-focus-card-chips d-flex flex-wrap gap-1">
+                ${fieldChips(focus.meta).map((c) => html`<span class="badge text-bg-secondary">${c}</span>`)}
+              </div>`
+            : null
+        }
+        ${
           focus.body
             ? html`<div
                 class="te-focus-card-body md-view"
@@ -254,7 +293,66 @@ export const FocusView = ({ brief }) => {
           if (e.key === "Enter") captureItem();
         }}
       />
+      <button
+        type="button"
+        class="btn btn-link btn-sm te-focus-details-toggle"
+        disabled=${busy}
+        onClick=${() => setDetails((d) => !d)}
+      >
+        ${tk("focusDetails")}
+      </button>
     </div>
+    ${
+      details &&
+      html`<div class="te-focus-fields d-flex flex-wrap gap-2">
+        <select
+          class="form-select form-select-sm te-focus-field"
+          value=${fields.priority}
+          disabled=${busy}
+          title=${tk("focusPriority")}
+          onInput=${setField("priority")}
+        >
+          <option value="">${tk("focusPriority")}</option>
+          <option value="now">${tk("focusPriorityNow")}</option>
+          <option value="soon">${tk("focusPrioritySoon")}</option>
+          <option value="later">${tk("focusPriorityLater")}</option>
+        </select>
+        <input
+          type="date"
+          class="form-control form-control-sm te-focus-field"
+          value=${fields.start_on}
+          disabled=${busy}
+          title=${tk("focusStartOn")}
+          onInput=${setField("start_on")}
+        />
+        <input
+          type="date"
+          class="form-control form-control-sm te-focus-field"
+          value=${fields.due}
+          disabled=${busy}
+          title=${tk("focusDue")}
+          onInput=${setField("due")}
+        />
+        <input
+          type="text"
+          class="form-control form-control-sm te-focus-field"
+          placeholder=${tk("focusRepeatHint")}
+          title=${tk("focusRepeat")}
+          value=${fields.repeat}
+          disabled=${busy}
+          onInput=${setField("repeat")}
+        />
+        <input
+          type="text"
+          class="form-control form-control-sm te-focus-field"
+          placeholder=${tk("focusContext")}
+          title=${tk("focusContext")}
+          value=${fields.context}
+          disabled=${busy}
+          onInput=${setField("context")}
+        />
+      </div>`
+    }
     <div class="te-focus-ask">
       <${SmartSearch}
         bare
@@ -371,6 +469,13 @@ export const FocusView = ({ brief }) => {
               <div class="flex-grow-1">
                 <div class="fw-semibold">${pick.title}</div>
                 <div class="text-secondary small">${pick.reason}</div>
+                ${
+                  fieldChips(pick.meta).length
+                    ? html`<div class="d-flex flex-wrap gap-1 mt-1">
+                        ${fieldChips(pick.meta).map((c) => html`<span class="badge text-bg-secondary">${c}</span>`)}
+                      </div>`
+                    : null
+                }
               </div>
               <button
                 type="button"

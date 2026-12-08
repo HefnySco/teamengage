@@ -717,6 +717,9 @@ export class PlansStore {
       simple?: string;
       domains?: string[];
       tier?: "light" | "standard" | "heavy";
+      /** TE-0648: the kernel priority — a number for the Forge packs, a
+       *  pack's enum word where the pack re-declared it (Focus) */
+      priority?: number | string;
       /** TE-0460: pack-owned node fields (`node_fields:`) the type carries
        *  beyond the work-order vocabulary — a schedule's next_fire,
        *  cadence, template, last_spawn_at. Keys outside the pack's
@@ -857,7 +860,9 @@ export class PlansStore {
           ...(d.tier ? { tier: d.tier } : {}),
           ...(actor.kind === "agent" && actor.tier ? { authored_tier: actor.tier } : {}),
           ...(d.fields ?? {}),
-          priority: 2,
+          // TE-0648: absent → the pack's own schema default applies (the
+          // Forge int default 2, the Focus enum's declared default)
+          ...(d.priority !== undefined ? { priority: d.priority } : {}),
           version: 1,
           created: now,
           updated: now,

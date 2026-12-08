@@ -85,9 +85,14 @@ export type Condition = (typeof CONDITIONS)[number];
  * reads the awaiting flag with no other person named in `for`;
  * `fits_minutes` reads the item's `size`; `parked_started` reads a
  * started mark on a parked/pre-work status; `age` is the oldest-first
- * fallback.
+ * fallback. TE-0648 adds `priority` (the pack's enum order ranks first —
+ * a number priority keeps the kernel ordering), `start_on` (an item whose
+ * named start date is still ahead is not picked) and the `deps_open`
+ * eligibility the caller supplies per candidate.
  */
 export const NOW_RULES = [
+  "priority",
+  "start_on",
   "overdue",
   "due_today",
   "waiting_on_me_oldest",
@@ -594,6 +599,21 @@ const TypeSpec = z.object({
     .object({
       on: z.string().min(1),
       template: z.string().min(1),
+      memory: z.string().min(1),
+    })
+    .strict()
+    .optional(),
+  /** TE-0648 / D-0042: the type repeats — a node that lands on a terminal
+   *  status while its `field` field carries a cadence (`1d`, `2w`, `1m`,
+   *  `1y`) spawns one fresh node of the same type: the item's pack fields
+   *  copy verbatim, the dates `move` lists shift forward by the cadence
+   *  and `memory` names the date field the daemon stamps as the
+   *  exactly-once witness. Nothing here names a pack's own words — the
+   *  kernel reads the field names off the declaration. */
+  repeats: z
+    .object({
+      field: z.string().min(1),
+      move: z.array(z.string().min(1)).min(1),
       memory: z.string().min(1),
     })
     .strict()

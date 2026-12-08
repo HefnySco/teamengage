@@ -396,25 +396,27 @@ describe("the fit packs (TE-0323)", () => {
     // every status sits on exactly one turn list — all of them the human's
     expect(pack.turn.human).toEqual(pack.statuses.map((s) => s.id));
     expect(pack.turn.agent).toEqual([]);
-    for (const id of ["item", "note", "routine"]) {
+    for (const id of ["item", "note"]) {
       expect(pack.types.find((t) => t.id === id), id).toBeDefined();
     }
     // TE-0647: Focus is the workspace's only pack — the task/schedule
     // compatibility shells are gone and the files carry their own spellings
     expect(pack.types.find((t) => t.id === "task")).toBeUndefined();
     expect(pack.types.find((t) => t.id === "schedule")).toBeUndefined();
+    // TE-0648: the routine type is gone — a repeating item carries `repeat`
+    expect(pack.types.find((t) => t.id === "routine")).toBeUndefined();
     expect(pack.types.find((t) => t.id === "item")?.claimable).toBe(true);
     expect(pack.types.find((t) => t.id === "note")?.claimable).toBe(false);
-    expect(pack.types.find((t) => t.id === "routine")?.claimable).toBe(false);
-    // the routine spawns one fresh item per cadence, like the PMO checkup
-    expect(pack.types.find((t) => t.id === "routine")?.spawns).toEqual({
-      on: "fire",
-      template: "template",
-      memory: "last_spawn_at",
+    // the item type repeats — a finished `repeat` item spawns its successor
+    expect(pack.types.find((t) => t.id === "item")?.repeats).toEqual({
+      field: "repeat",
+      move: ["start_on", "due"],
+      memory: "repeated_at",
     });
-    expect(pack.node_fields?.next_fire?.drives?.recur).toEqual({ field: "cadence" });
-    // the TE-0628 next-pick order for Focus
+    // the TE-0628/TE-0648 next-pick order for Focus
     expect(pack.now).toEqual([
+      "priority",
+      "start_on",
       "overdue",
       "due_today",
       "waiting_on_me_oldest",

@@ -2256,11 +2256,15 @@ export class Index {
 
   /** Ready items, best first: priority asc, then oldest created. */
   readyItems(limit = Infinity): IndexedItem[] {
+    // TE-0648: a pack may store a non-numeric priority (an enum) — those
+    // order equal here and fall through to created.
+    const pri = (m: { priority: number }) =>
+      typeof m.priority === "number" ? m.priority : 0;
     return [...this.items.values()]
       .filter((i) => i.ready)
       .sort(
         (a, b) =>
-          a.meta.priority - b.meta.priority ||
+          pri(a.meta) - pri(b.meta) ||
           (a.meta.created ?? "").localeCompare(b.meta.created ?? "") ||
           compareIds(a.meta.id, b.meta.id),
       )

@@ -271,7 +271,18 @@ const ITEM_META_OBJECT = z
      * `superseded` mark the ideas page shows.
      */
     supersedes: z.array(ItemRef).optional(),
-    priority: z.number().int().min(1).max(5).default(2),
+    /**
+     * TE-0648: the ordering weight — a pack may re-declare `priority` in its
+     * `fields:` map and the stored shape follows the pack's spec (the Focus
+     * demo's now/soon/later enum); a pack that does not declare it keeps the
+     * Forge int. The declared type stays `number` — pack-field values ride
+     * the passthrough contract like every unknown key.
+     */
+    priority: (
+      PACK.fields["priority"] !== undefined
+        ? nodeFieldSchema("priority", PACK.fields["priority"])
+        : z.number().int().min(1).max(5).default(2)
+    ) as z.ZodType<number>,
     version: z.number().int().min(1).default(1),
     created: DateStr.optional(),
     updated: DateStr.optional(),

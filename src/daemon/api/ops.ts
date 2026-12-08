@@ -128,6 +128,7 @@ import {
   MAX_AI_BOUNCES,
   availableActions,
   dueAutoTransition,
+  dueRepeat,
   dueSpawn,
   spawnSkipDates,
   type Action,
@@ -1365,8 +1366,8 @@ export class WorkspaceOps {
     return r;
   }
 
-  private depsDone(it: IndexedItem): boolean {
-    return it.meta.depends_on.every((ref) => {
+  depsDone(it: IndexedItem): boolean {
+    return (it.meta.depends_on ?? []).every((ref) => {
       let parsed;
       try {
         parsed = parseItemRef(ref);
@@ -7035,6 +7036,9 @@ export class WorkspaceOps {
       simple?: string;
       domains?: string[];
       tier?: "light" | "standard" | "heavy";
+      /** TE-0648: the kernel priority — a number for the Forge packs, a
+       *  pack's enum word where the pack re-declared it (Focus) */
+      priority?: number | string;
       /** TE-0460: pack-owned node fields — validated against the pack's
        *  node_fields map in the store */
       fields?: Record<string, unknown>;
@@ -7491,6 +7495,67 @@ export class WorkspaceOps {
       } catch {
         // one failing schedule must not stall the sweep — a malformed
         // template surfaces as a finding instead (spawnTemplateFindings)
+      }
+    }
+    return spawned;
+  }
+
+  /**
+   * TE-0648 / D-0042: the `repeats` sweep — a node on a terminal status
+   * whose cadence field is set spawns one fresh node of the same type:
+   * the item's data copies across, the dates the pack names in `move`
+   * shift one cadence forward, and the source node's `memory` field is
+   * stamped so one node repeats exactly once. The fresh node carries an
+   * empty memory, so the chain repeats again when it in turn finishes.
+   * Runs on the daemon tick beside autoSpawns — a node must never create
+   * inside its own transition, so the sweep does the write. A failing
+   * repeat is skipped, never allowed to stall the sweep.
+   */
+  async autoRepeats(now = this.clock.now()): Promise<string[]> {
+    const iso = new Date(now).toISOString();
+    const spawned: string[] = [];
+    for (const it of [...this.index.items.values()]) {
+      const pack = this.index.packOf(it);
+      if (!pack) continue;
+      if (typeSpec(pack, it.meta.type)?.repeats === undefined) continue;
+      try {
+        const due = dueRepeat(it.meta, { now: iso }, pack);
+        if (!due) continue;
+        const res = await this.propose(
+          [
+            {
+              type: it.meta.type,
+              title: it.meta.title,
+              project: it.meta.project,
+              ...(typeof it.meta.summary === "string" && it.meta.summary
+                ? { summary: it.meta.summary }
+                : {}),
+              domains: [...(it.meta.domains ?? [])],
+              ...(it.meta.parent !== undefined ? { parent: it.meta.parent } : {}),
+              ...(it.meta.depends_on?.length ? { depends_on: [...it.meta.depends_on] } : {}),
+              relates: [it.meta.id],
+              ...(it.meta.tier !== undefined
+                ? { tier: it.meta.tier as "light" | "standard" | "heavy" }
+                : {}),
+              ...(it.meta.priority !== undefined
+                ? { priority: it.meta.priority as number | string }
+                : {}),
+              fields: due.fields,
+            },
+          ],
+          "daemon",
+        );
+        const newId = res.ids[0];
+        // the witness write — this node repeats exactly once
+        await this.store.writeNodeFields(
+          it.meta.id,
+          { [due.memoryField]: iso },
+          this.daemonActor(),
+          `repeated (${due.cadence}) — spawned ${newId}`,
+        );
+        spawned.push(newId);
+      } catch {
+        // a failing repeat must not stall the sweep
       }
     }
     return spawned;

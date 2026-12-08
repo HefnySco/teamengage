@@ -270,4 +270,61 @@ describe("focus screen (TE-0630)", () => {
     expect(texts(host)).toContain("Nothing to do now.");
     expect(buttonByText(host, "Start")).toBeUndefined();
   });
+
+  it("details row sets the capture fields — the post carries them (TE-0648)", async () => {
+    // the toggle reveals the field row
+    must(buttonByText(host, "details")).fire("click");
+    await tick();
+    const row = must(all(host).find(byClass("te-focus-fields")));
+
+    const prio = must(row.childNodes.length ? all(row).find((el) => el.localName === "select") : undefined);
+    prio.value = "now";
+    prio.fire("input");
+    const [startIn, dueIn, repeatIn, contextIn] = all(row).filter((el) => el.localName === "input");
+    startIn.value = "2026-12-09";
+    startIn.fire("input");
+    dueIn.value = "2026-12-12";
+    dueIn.fire("input");
+    repeatIn.value = "1d";
+    repeatIn.fire("input");
+    contextIn.value = "desk";
+    contextIn.fire("input");
+    await tick();
+
+    const box = must(inputByPlaceholder(host, "capture — one line, Enter"));
+    box.value = "weekly review";
+    box.fire("input");
+    await tick();
+    box.fire("keydown", { key: "Enter" });
+    await tick();
+
+    const post = calls.find((c) => c.path.includes("/api/focus/capture"));
+    expect(post?.body).toEqual({
+      title: "weekly review",
+      fields: {
+        priority: "now",
+        start_on: "2026-12-09",
+        due: "2026-12-12",
+        repeat: "1d",
+        context: "desk",
+      },
+    });
+  });
+
+  it("the pick card shows the item's fields as chips (TE-0648)", async () => {
+    nowReply = {
+      id: "TE-9",
+      title: "Write the launch note",
+      reason: "Priority now.",
+      meta: { priority: "now", start_on: "2026-12-08T00:00:00Z", due: "2026-12-09", repeat: "1d", context: "desk" },
+    };
+    must(buttonByText(host, "Now?")).fire("click");
+    await tick();
+    const card = texts(host);
+    expect(card).toContain("priority: now");
+    expect(card).toContain("start: 2026-12-08");
+    expect(card).toContain("due: 2026-12-09");
+    expect(card).toContain("repeat: 1d");
+    expect(card).toContain("desk");
+  });
 });
