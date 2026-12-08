@@ -85,6 +85,13 @@ types:
     statuses: [drafted, active, paused, review, achieved, abandoned]
     initial: drafted
     fields: [id, type, title, status, project, domains, priority, version, created, updated, legacy_id, imported_from, source, simple_source, relates, found_by, supersedes, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, unit, owner, scope, starts_on, ends_on, target_date]
+    # TE-0664: the item page layout — the target date chip in the header
+    # and the starts_on→ends_on window in the strip
+    layout:
+      header:
+        - { field: target_date, widget: date, relative: true, tone: { overdue: danger, soon: warning } }
+      strip:
+        - { fields: [starts_on, ends_on], widget: range, label: { en: "when", ar: "متى" } }
     note: "one company strategy period — the human approves it before it becomes active"
   - id: pillar
     class: container
@@ -148,6 +155,13 @@ types:
     # TE-0658: the initiatives gantt reads starts_on/ends_on (target_date as
     # the end fallback) — the human may fix the dates after capture
     editable: [starts_on, ends_on, target_date]
+    # TE-0664: the item page layout — the target date chip in the header
+    # and the starts_on→ends_on window in the strip
+    layout:
+      header:
+        - { field: target_date, widget: date, relative: true, tone: { overdue: danger, soon: warning } }
+      strip:
+        - { fields: [starts_on, ends_on], widget: range, label: { en: "when", ar: "متى" } }
     note: "the claimable unit of strategy execution — its executor is agent or human"
   - id: checkin
     class: work

@@ -52,10 +52,18 @@ types:
     initial: ready
     # `type` is not declared — the files carry it only for the mixed-pack
     # re-read shim (README.md explains); the core type field owns the name.
-    fields: [id, title, status, priority, version, updated, finished_at, machine, starts_on, deadline, milestones, gates, waivers, site]
+    fields: [id, title, status, priority, version, updated, finished_at, machine, starts_on, ends_on, deadline, milestones, gates, waivers, site]
     # TE-0658: the programme gantt reads starts_on/deadline — the human may
     # fix either after the project exists
     editable: [starts_on, deadline]
+    # TE-0664: the item page layout — the deadline chip in the header and
+    # the starts_on→ends_on window in the strip. `deadline` stays in the
+    # header; the strip range reads ends_on so no field sits in two places.
+    layout:
+      header:
+        - {field: deadline, widget: date, relative: true, tone: {overdue: danger, soon: warning}}
+      strip:
+        - {fields: [starts_on, ends_on], widget: range, label: {en: "when", ar: "متى"}}
     required: [id, title, status]
   - id: task                        # compatibility shell for the mixed-pack re-read gap
     display: {label: {en: "task", ar: "مهمة"}}
@@ -193,6 +201,9 @@ fields:
   applies_to:    {kind: array, items: ref, optional: true, label: {en: "applies to", ar: "ينطبق على"}}
   derived_from:  {kind: ref, optional: true, label: {en: "derived from", ar: "مشتق من"}}
   starts_on:     {kind: date, optional: true, label: {en: "starts on", ar: "تاريخ البدء"}}
+  # TE-0664: the layout strip's range end — the project's planned finish;
+  # `deadline` stays the header chip so no field sits in two places
+  ends_on:       {kind: date, optional: true, label: {en: "ends on", ar: "تاريخ الانتهاء"}}
   deadline:      {kind: date, optional: true, label: {en: "deadline", ar: "الموعد النهائي"},
                   drives: {flags: {due_soon: {offset: -7d, attention: true}, overdue: 0d}}}
   milestones:    {kind: array, items: object, optional: true, label: {en: "milestones", ar: "المعالم"},

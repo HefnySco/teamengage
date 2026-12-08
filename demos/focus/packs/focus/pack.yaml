@@ -46,7 +46,7 @@ types:
     keys: [id]
     statuses: [draft, ready, in_progress, waiting, done, dropped]
     initial: draft                   # a one-line capture lands in the inbox
-    fields: [id, title, status, version, created, updated, finished_at, question, for, role, size, due, started, remembered,
+    fields: [id, title, status, version, created, updated, finished_at, question, for, role, size, due, review_by, started, remembered,
              parent, depends_on, remind_at, priority, start_on, repeat, context, repeated_at]
     # TE-0658: the dates and planning fields the human may fix after capture —
     # the gantt reads start_on/due, so a wrong date is one Fields-panel save
@@ -55,6 +55,27 @@ types:
     # occurrence — the item's fields copy across and its start/due dates
     # shift one cadence forward; `repeated_at` is the exactly-once witness
     repeats: {field: repeat, move: [start_on, due], memory: repeated_at}
+    # TE-0664: the item page layout — priority/due/size chips in the
+    # header, the start_on→review_by window and the repeat cadence in the
+    # strip, and the plan + memory sections. `due` stays in the header;
+    # the strip range reads review_by so no field sits in two places.
+    layout:
+      header:
+        - {field: priority, widget: chip, tone: {now: danger, soon: warning, later: muted}}
+        - {field: due, widget: date, relative: true, tone: {overdue: danger, today: warning}}
+        - {field: size, widget: chip, icon: clock, hide_empty: true}
+      strip:
+        - {fields: [start_on, review_by], widget: range, label: {en: "when", ar: "متى"}}
+        - {field: repeat, widget: text, icon: repeat, hide_empty: true}
+      sections:
+        - id: plan
+          label: {en: "Plan", ar: "الخطة"}
+          open: true
+          columns: 2
+          show_when: {status: [ready, in_progress, waiting]}
+          fields: [for, {field: role, widget: chip}, {field: context, widget: markdown, span: 2}]
+        - id: memory
+          fields: [{field: remembered, widget: tags, hide_empty: true}]
     required: [id, title]
     note: "a capture — title only is a valid item; for/role/size/due/priority/start_on/repeat/context are all optional"
   - id: note                        # a quick note — never worked
@@ -191,6 +212,9 @@ node_fields:
   due:     {kind: date, optional: true,
            drives: {flags: {overdue: {offset: "0d", attention: true}}},
            label: {en: "due", ar: "الاستحقاق"}}
+  # TE-0664: the strip range's end — the date the item is reviewed by;
+  # `due` stays the header chip so no field sits in two places
+  review_by: {kind: date, optional: true, label: {en: "review by", ar: "المراجعة بحلول"}}
   # the "parked half done" mark the focus endpoint writes on park
   started: {kind: boolean, optional: true, label: {en: "started", ar: "بدأ"}}
   # TE-0631: the remember link — `about` on a note names the item it is
