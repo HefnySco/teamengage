@@ -25,6 +25,7 @@ export * from "./grid.js";
 export * from "./gantt.js";
 export * from "./problems.js";
 export * from "./item-fire.js";
+export * from "./field-widgets.js";
 
 // the toolbar and store pieces that already lived in their own modules —
 // re-exported so a screen needs this one import for the whole surface

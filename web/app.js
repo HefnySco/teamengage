@@ -33,6 +33,8 @@ import {
   parseDurMs, STALE_MS,
   ArchiveIcon, CheckIcon, PencilIcon, RobotIcon, FlagIcon,
   uiActionIcon, actionLabel, fireItemAction,
+  FieldCell, fieldDraftValue, fieldPatchValue,
+  PackHeaderChips, PackStrip, PackSections,
 } from "./kit/index.js";
 import { glyph, matchQuery } from "./page-tools.js";
 import { lang, localizePackData, onLang, t, tf, tk, tt } from "./i18n.js";
@@ -5511,50 +5513,8 @@ const DomainEditor = ({ id, ds, onChanged }) => {
 // ---- FieldsPanel (TE-0658) ---------------------------------------------------
 // the pack's `editable:` list arrives as editable_fields; each spec's kind
 // picks the control. One save = one POST, one kernel write, one Log line.
-const fieldDraftValue = (f) => {
-  const v = f.value;
-  switch (f.kind) {
-    case "boolean": return v === true ? "true" : v === false ? "false" : "";
-    case "date": return typeof v === "string" ? v.slice(0, 10) : "";
-    case "object": return v === undefined || v === null ? "" : JSON.stringify(v);
-    case "array":
-    case "ref": return Array.isArray(v) ? v.join(", ") : v === undefined || v === null ? "" : String(v);
-    default: return v === undefined || v === null ? "" : String(v);
-  }
-};
-const fieldPatchValue = (f, draft) => {
-  if (draft === "") return f.optional ? null : undefined;
-  switch (f.kind) {
-    case "boolean": return draft === "true";
-    case "int": case "number": {
-      const n = Number(draft);
-      return f.kind === "int" ? Math.trunc(n) : n;
-    }
-    case "array":
-      return f.items === "object" ? JSON.parse(draft) : draft.split(",").map((x) => x.trim()).filter(Boolean);
-    case "ref": return draft.trim();
-    case "object": return JSON.parse(draft);
-    default: return draft;
-  }
-};
-const FieldCell = ({ f, value, onInput, pool }) => {
-  const lbl = html`<span class="text-secondary small me-2 item-lbl">${f.name}</span>`;
-  if (f.kind === "enum")
-    return html`${lbl}<select class="form-select form-select-sm w-auto" value=${value} onChange=${(e) => onInput(e.target.value)}>
-      <option value="">—</option>
-      ${(f.values ?? []).map((v) => html`<option value=${v}>${v}</option>`)}
-    </select>`;
-  if (f.kind === "boolean")
-    return html`${lbl}<select class="form-select form-select-sm w-auto" value=${value} onChange=${(e) => onInput(e.target.value)}>
-      <option value="">—</option><option value="true">true</option><option value="false">false</option>
-    </select>`;
-  if (f.kind === "ref")
-    return html`${lbl}<input class="form-control form-control-sm" style="max-width:22rem" list=${`te-field-${f.name}`} placeholder="item id" value=${value} onInput=${(e) => onInput(e.target.value)} />
-      <datalist id=${`te-field-${f.name}`}>${(pool ?? []).map((r) => html`<option value=${r.id}>${r.title ?? r.id}</option>`)}</datalist>`;
-  const ty = f.kind === "date" ? "date" : f.kind === "int" || f.kind === "number" ? "number" : "text";
-  const ph = f.kind === "object" ? "JSON" : f.kind === "array" && f.items === "object" ? "JSON array" : f.kind === "array" ? "comma, separated" : "";
-  return html`${lbl}<input class="form-control form-control-sm" style="max-width:22rem" type=${ty} step=${f.kind === "number" ? "any" : undefined} placeholder=${ph} value=${value} onInput=${(e) => onInput(e.target.value)} />`;
-};
+// fieldDraftValue/fieldPatchValue/FieldCell live in the kit now
+// (web/kit/field-widgets.js — the layout widgets share the one control).
 const FieldsPanel = ({ id, fields, onChanged }) => {
   const [draft, setDraft] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -5972,6 +5932,9 @@ const ItemView = ({ id }) => {
   const it = b.item;
   if (pack.kindIs(it.meta.type, T.discussion)) return html`<p class="text-secondary">loading…</p>`;
   const st = it.meta.status;
+  // TE-0663: the pack-declared layout (TE-0662) — header chips, the strip
+  // band and the foldable sections; null keeps the page exactly as before
+  const layout = b.layout ?? null;
   const sec = (n) => it.sections.find((s) => s.heading.toLowerCase() === n.toLowerCase())?.body.trim() ?? "";
   // open on the plain-English tab only when the item has one
   const tab = picked ?? (pack.phaseIs(st, PH.in_review) && sec("walkthrough")
@@ -6162,7 +6125,7 @@ const ItemView = ({ id }) => {
       </summary>
       <div class="disc-panel">
         <${DomainEditor} id=${id} ds=${it.meta.domains} onChanged=${reload} />
-        <${FieldsPanel} id=${id} fields=${b.editable_fields} onChanged=${reload} />
+        <${FieldsPanel} id=${id} fields=${layout ? layout.rest : b.editable_fields} onChanged=${reload} />
         <div class="d-flex align-items-center gap-2 mb-1 small"><span class="text-secondary item-lbl">meta</span><span class="text-secondary">v${it.meta.version} · ${it.meta.type}${it.meta.project ? " · " + it.meta.project : ""}${it.meta.archived ? " · archived" : ""}</span></div>
         ${it.claim && html`<div class="d-flex align-items-center gap-2 mb-1 small"><span class="text-secondary item-lbl">claim</span><span>${it.claim.holder}@${it.claim.machine}${it.claim.dead && html` <span class="badge text-bg-warning" title="the holder's session ended — another agent can claim-take it over, or release it">session ended</span>`}${it.claim.claimed_at && html` <span class="text-secondary">· ${ago(it.claim.claimed_at)} ago — release via the button above</span>`}${it.meta.submitted_model && html` <span class="text-secondary">· developed by </span><span class="triage-tag">${it.meta.submitted_model}</span>`}</span></div>`}
         ${b.source && html`<div class="d-flex align-items-center gap-2 mb-1 small"><span class="text-secondary item-lbl">source</span><span class="text-secondary">${b.source.path}${b.source.missing ? " (MISSING)" : b.source.moved ? " (moved)" : ""}</span></div>`}
@@ -6247,6 +6210,7 @@ ${APPT.app && pack.kindIs(it.meta.type, APPT.app) && html`
 ${b.deps.length > 0 && html`
       <details class="sec"><summary><span class="caret"></span><b>Dependencies</b><span class="text-secondary small">${b.deps.length} — what this task waits on</span></summary>
         <div class="sec-bd"><${Deps} deps=${b.deps} /></div></details>`}
+    <${PackSections} sections=${layout?.sections} itemId=${it.meta.id} fields=${b.editable_fields} onChanged=${reload} />
     <details class="sec"><summary><span class="caret"></span><b>Notes</b><span class="text-secondary small">${parseNotes(b.source ? notesSection(b.source.text ?? "") : sec("notes")).length} — kept in the task file's ## Notes, agents see them too</span></summary>
       <div class="sec-bd"><${Notes} id=${id} text=${b.source ? notesSection(b.source.text ?? "") : sec("notes")} onAdded=${reload} /></div></details>
     <details class="sec"><summary><span class="caret"></span><b>Thoughts</b><span class="text-secondary small">${(b.source ? sectionBody(b.source.text ?? "", "thoughts") : sec("thoughts")).split("\n").filter((l) => /^-\s/.test(l)).length} — options the agents weighed; rejected ones keep their reason</span></summary>
@@ -6265,6 +6229,7 @@ ${b.deps.length > 0 && html`
         ? html`<span class="plan-chip ${PLAN_CHIP[it.plan_state] ?? "ps-draft"}" title=${`plan ${it.plan_state} — derived from its parts`}>${(it.plan_state ?? "").replace("_", " ")}</span>`
         : html`<${Badge} s=${st} />`}
       ${pack.typeFlag(it.meta.type, "container") && html`<${PlanBadge} i=${it} /><${ItemPlanProblems} it=${it} onOpen=${(pid) => nav(`item/${pid}`)} />`}
+      <${PackHeaderChips} entries=${layout?.header} itemId=${it.meta.id} fields=${b.editable_fields} onChanged=${reload} />
       <a class="small text-nowrap" onClick=${toggleWhy} title="who set this value, when, and on what basis">why</a>
       ${pack.kindIs(it.meta.type, T.idea) && html`<span class="badge badge-idea" title=${pack.typeOf(T.idea)?.note}>${pack.typeLabel(it.meta.type)}</span>`}
       ${it.meta.archived && html`<span class="badge text-bg-secondary">archived</span>`}
@@ -6277,6 +6242,7 @@ ${b.deps.length > 0 && html`
       </span>
       <${ItemActions} mode=${pack.typeFlag(it.meta.type, "container") ? "plan" : pack.kindIs(it.meta.type, T.idea) ? pack.typeKind(T.idea) : pack.typeKind(T.task)} it=${it} act=${act} actions=${b.actions} filePath=${b.source?.path} reviewRunning=${Boolean(dispatch?.running?.some((r) => r.id === id && r.mode === T.review))} />
     </div>
+    <${PackStrip} entries=${layout?.strip} st=${st} itemId=${it.meta.id} fields=${b.editable_fields} onChanged=${reload} />
     ${why !== null && html`<pre class="small border rounded p-2 mb-2" style=${{ whiteSpace: "pre-wrap" }}>${why === "loading" ? "…" : why.join("\n")}</pre>`}
     <${FolderItemTrail} it=${it} />
     <${HumanCard} it=${it} simpleText=${(b.source?.simple?.text || sec("simple")).trim()}

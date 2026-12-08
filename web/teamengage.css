@@ -626,6 +626,77 @@ a.item {
 .chain .sep {
   color: var(--bs-tertiary-color);
 }
+/* TE-0663: pack-declared layout on the item page — header chips, the
+   strip band and the foldable sections. Tones ride the Bootstrap
+   text-bg-*/text-*-emphasis classes so light, dark and RTL all follow. */
+.pk-strip {
+  margin-top: 0.35rem;
+}
+.pk-f {
+  position: relative;
+  display: inline-flex;
+}
+.pk-f-inner {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.35rem;
+  min-width: 0;
+}
+.pk-ico {
+  display: inline-flex;
+  color: var(--bs-tertiary-color);
+}
+.pk-lbl {
+  color: var(--bs-tertiary-color);
+  font-size: 0.78rem;
+  white-space: nowrap;
+}
+.pk-val {
+  overflow-wrap: anywhere;
+}
+.pk-md {
+  display: block;
+  flex: 1 1 100%;
+}
+.pk-edit {
+  border-bottom: 1px dashed var(--bs-border-color);
+  cursor: pointer;
+}
+.pk-edit:hover {
+  border-bottom-color: var(--bs-primary);
+}
+.pk-popwrap {
+  position: absolute;
+  inset-inline-start: 0;
+  top: 100%;
+  z-index: 1060;
+}
+.pk-pop-back {
+  position: fixed;
+  inset: 0;
+  z-index: 1059;
+}
+.pk-pop {
+  position: relative;
+  z-index: 1060;
+  min-width: 14rem;
+  max-width: 26rem;
+  padding: 0.6rem;
+  background: var(--bs-body-bg);
+  border: 1px solid var(--bs-border-color);
+  border-radius: 0.4rem;
+  box-shadow: var(--bs-box-shadow);
+}
+.pk-grid {
+  display: grid;
+  gap: 0.6rem 1.25rem;
+  align-items: start;
+}
+[dir="rtl"] .pk-strip {
+  border-left: 0;
+  border-right: 3px solid var(--st, var(--bs-border-color));
+  border-radius: 0.3rem 0 0 0.3rem;
+}
 /* unblocks policy as a quiet radio line (not a button group) */
 .pol-r {
   display: inline-flex;
