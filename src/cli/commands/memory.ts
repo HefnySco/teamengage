@@ -1,6 +1,7 @@
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { daemonApi } from "../client.js";
+import { printUsage } from "../usage.js";
 import { resolveWorkspace } from "../../core/config/config.js";
 import { liveBody } from "../../core/files/records.js";
 import {
@@ -124,7 +125,7 @@ function printRecord(r: RecordView): string {
 export async function memoryCmd(args: string[], home?: string): Promise<number> {
   const [sub, ...rest] = args;
   if (!sub || sub === "help" || sub === "--help" || sub === "-h") {
-    process.stdout.write(MEMORY_HELP);
+    printUsage(MEMORY_HELP);
     return sub ? 0 : 2;
   }
   const json = flag(rest, "--json");

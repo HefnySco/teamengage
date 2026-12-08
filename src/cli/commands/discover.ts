@@ -1,4 +1,5 @@
 import { daemonApi, ensureDaemon } from "../client.js";
+import { printUsage } from "../usage.js";
 
 const DISCOVER_HELP = `te discover — reattach orphaned agent processes (TE-0219)
 
@@ -31,7 +32,7 @@ function readOption(args: string[], flagName: string): { present: boolean; value
 export async function discoverCmd(args: string[], home?: string): Promise<number> {
   const sub = args[0];
   if (sub === "--help" || sub === "-h") {
-    process.stdout.write(DISCOVER_HELP);
+    printUsage(DISCOVER_HELP);
     return 0;
   }
   const wsOpt = readOption(args, "--ws");

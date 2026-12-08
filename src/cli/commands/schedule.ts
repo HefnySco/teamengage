@@ -13,6 +13,7 @@
 import { readFileSync } from "node:fs";
 import YAML from "yaml";
 import { daemonApi } from "../client.js";
+import { printUsage } from "../usage.js";
 
 const SCHEDULE_TYPE = Object.keys({ schedule: 0 })[0];
 
@@ -62,7 +63,7 @@ const wsQ = (args: string[]): string => {
 export async function scheduleCmd(args: string[], home?: string): Promise<number> {
   const sub = args[0];
   if (!sub || args.includes("--help") || args.includes("-h")) {
-    process.stdout.write(HELP);
+    printUsage(HELP);
     return sub ? 0 : 2;
   }
   const q = wsQ(args);

@@ -36,17 +36,23 @@ async function capture(fn: () => Promise<number>): Promise<{ code: number; text:
   const origLog = console.log;
   const origErr = console.error;
   const origWrite = process.stderr.write.bind(process.stderr);
+  const origOut = process.stdout.write.bind(process.stdout);
   console.log = (...a: unknown[]) => lines.push(a.map(String).join(" "));
   console.error = (...a: unknown[]) => lines.push(a.map(String).join(" "));
   process.stderr.write = ((s: unknown) => {
     lines.push(String(s));
     return true;
   }) as typeof process.stderr.write;
+  process.stdout.write = ((s: unknown) => {
+    lines.push(String(s));
+    return true;
+  }) as typeof process.stdout.write;
   try {
     return { code: await fn(), text: lines.join("\n") };
   } finally {
     console.log = origLog;
     console.error = origErr;
+    process.stdout.write = origOut;
     process.stderr.write = origWrite;
   }
 }

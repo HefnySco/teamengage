@@ -1,4 +1,5 @@
 import YAML from "yaml";
+import { printUsage } from "../usage.js";
 import { hostname } from "node:os";
 import { daemonApi } from "../client.js";
 import { kebab, loadMachines, type LoadedMachine } from "../../core/ops/machine.js";
@@ -159,7 +160,7 @@ export async function machinesCmd(args: string[], home?: string): Promise<number
   }
   if (sub === "show") {
     const id = argv[1];
-    if (!id) return console.log("usage: te machines show <id>"), 4;
+    if (!id) return printUsage("usage: te machines show <id>"), 4;
     const l = loadMachines(root_).find((x) => x.machine?.id === kebab(id));
     if (!l?.machine) return console.log(`no machine '${id}' under machines/`), 4;
     // the deployed join reads job files and stored probes — never runs a probe
@@ -207,7 +208,7 @@ export async function machinesCmd(args: string[], home?: string): Promise<number
   if (sub === "rename") {
     const oldId = argv[1];
     const newId = argv[2];
-    if (!oldId || !newId) return console.log("usage: te machines rename <old> <new>"), 4;
+    if (!oldId || !newId) return printUsage("usage: te machines rename <old> <new>"), 4;
     const ws = resolveWorkspace(root_, { home });
     const rep = renameMachine(root_, ws.plansDir, home, oldId, newId);
     console.log(`${rep.old} → ${rep.renamed_to}`);
@@ -236,7 +237,7 @@ export async function envCmd(args: string[], home?: string): Promise<number> {
   const envs = loadEnvs(root_);
   if (argv[0] === "use") {
     const id = argv[1];
-    if (!id) return console.log("usage: te env use <id>"), 4;
+    if (!id) return printUsage("usage: te env use <id>"), 4;
     const env = envs.find((l) => l.env?.id === kebab(id));
     if (!env?.env) return console.log(`no env '${id}' under envs/`), 4;
     const file = setEnvPin(root_, env.env.id);

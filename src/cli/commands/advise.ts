@@ -3,6 +3,7 @@ import { accessSync, constants, createWriteStream, existsSync, mkdirSync } from 
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { daemonApi, ensureDaemon } from "../client.js";
+import { printUsage } from "../usage.js";
 import { expandTilde, loadMachineConfig, teHome } from "../../core/config/config.js";
 import { RunConfig } from "../../core/model/workspace.js";
 import { agentName } from "../../core/dispatch/selector.js";
@@ -326,7 +327,7 @@ async function runAdvisor(args: string[], home?: string): Promise<number> {
 
 export async function adviseCmd(args: string[], home?: string): Promise<number> {
   if (flag(args, "--help") || flag(args, "-h")) {
-    console.log(ADVISE_HELP);
+    printUsage(ADVISE_HELP);
     return 0;
   }
   if (flag(args, "--run")) return runAdvisor(args, home);

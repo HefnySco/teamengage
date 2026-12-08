@@ -1,6 +1,7 @@
 import { hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { daemonApi, type ApiError } from "../client.js";
+import { printUsage } from "../usage.js";
 import { resolveWorkspace, teHome } from "../../core/config/config.js";
 import { deployGuard, execJob, jobRepoDirs, runnerMachine, type ExecOutcome } from "../../core/ops/runner.js";
 import { jobPlaybook, type Job } from "../../core/ops/job.js";
@@ -183,7 +184,7 @@ export async function opsCmd(args: string[], home?: string): Promise<number> {
         if (machineFlag !== undefined || appFlag !== undefined || slash) {
           const machine = machineFlag ?? slash?.[0];
           const app = appFlag ?? slash?.[1];
-          if (!machine || !app) return console.log("usage: te ops probe <machine>/<app>  (or --machine <m> --app <a>)"), 4;
+          if (!machine || !app) return printUsage("usage: te ops probe <machine>/<app>  (or --machine <m> --app <a>)"), 4;
           return await factsProbeCli(machine, app, ws, json, home);
         }
         const histOf = opt(args, "--history");
@@ -248,7 +249,7 @@ export async function opsCmd(args: string[], home?: string): Promise<number> {
       }
       case "start": {
         const name = args[1];
-        if (!name || name.startsWith("--")) return console.log("usage: te ops start <playbook> [--target t] [--param k=v]…"), 4;
+        if (!name || name.startsWith("--")) return printUsage("usage: te ops start <playbook> [--target t] [--param k=v]…"), 4;
         const params: Record<string, string> = {};
         for (const kv of opts(args, "--param")) {
           const eq = kv.indexOf("=");
@@ -269,7 +270,7 @@ export async function opsCmd(args: string[], home?: string): Promise<number> {
       }
       case "exec": {
         const id = args[1];
-        if (!id || id.startsWith("--")) return console.log("usage: te ops exec <job> [--step id] [--json]"), 4;
+        if (!id || id.startsWith("--")) return printUsage("usage: te ops exec <job> [--step id] [--json]"), 4;
         const job = await api<Job>("GET", `/api/ops/job/${id}${ws}`, undefined, home);
         const refused = await guardDeploy(job.target, ws, home, job);
         if (refused) return console.log(`refused: ${refused}`), 3;
@@ -307,7 +308,7 @@ export async function opsCmd(args: string[], home?: string): Promise<number> {
       }
       case "status": {
         const id = args[1];
-        if (!id || id.startsWith("--")) return console.log("usage: te ops status <job> [--json]"), 4;
+        if (!id || id.startsWith("--")) return printUsage("usage: te ops status <job> [--json]"), 4;
         const job = await api<Job>("GET", `/api/ops/job/${id}${ws}`, undefined, home);
         if (json) return console.log(JSON.stringify(job, null, 2)), 0;
         printJob(job);
@@ -315,7 +316,7 @@ export async function opsCmd(args: string[], home?: string): Promise<number> {
       }
       case "approve": {
         const id = args[1];
-        if (!id || id.startsWith("--")) return console.log("usage: te ops approve <job>"), 4;
+        if (!id || id.startsWith("--")) return printUsage("usage: te ops approve <job>"), 4;
         const cur = await api<Job>("GET", `/api/ops/job/${id}${ws}`, undefined, home);
         const step = opt(args, "--step") ?? cur.steps[cur.cursor]?.id;
         const job = await api<Job>("POST", `/api/ops/approve/${id}${ws}`, { step }, home);
@@ -325,7 +326,7 @@ export async function opsCmd(args: string[], home?: string): Promise<number> {
       }
       case "abort": {
         const id = args[1];
-        if (!id || id.startsWith("--")) return console.log("usage: te ops abort <job>"), 4;
+        if (!id || id.startsWith("--")) return printUsage("usage: te ops abort <job>"), 4;
         const job = await api<Job>("POST", `/api/ops/abort/${id}${ws}`, {}, home);
         if (json) return console.log(JSON.stringify(job, null, 2)), 0;
         console.log(`${job.id}: ${job.status}`);
@@ -333,7 +334,7 @@ export async function opsCmd(args: string[], home?: string): Promise<number> {
       }
       case "resume": {
         const id = args[1];
-        if (!id || id.startsWith("--")) return console.log("usage: te ops resume <job>"), 4;
+        if (!id || id.startsWith("--")) return printUsage("usage: te ops resume <job>"), 4;
         const job = await api<Job>("POST", `/api/ops/resume/${id}${ws}`, {}, home);
         if (json) return console.log(JSON.stringify(job, null, 2)), 0;
         console.log(`${job.id}: ${job.status} — continue with: te ops exec ${job.id}`);
@@ -341,14 +342,14 @@ export async function opsCmd(args: string[], home?: string): Promise<number> {
       }
       case "rollback": {
         const id = args[1];
-        if (!id || id.startsWith("--")) return console.log("usage: te ops rollback <job>"), 4;
+        if (!id || id.startsWith("--")) return printUsage("usage: te ops rollback <job>"), 4;
         const job = await api<Job>("POST", `/api/ops/rollback/${id}${ws}`, {}, home);
         if (json) return console.log(JSON.stringify(job, null, 2)), 0;
         console.log(`rollback job ${job.id} started for ${id} — run it with: te ops exec ${job.id}`);
         return 0;
       }
       default:
-        console.log(USAGE);
+        printUsage(USAGE);
         return sub ? 4 : 0;
     }
   } catch (e) {

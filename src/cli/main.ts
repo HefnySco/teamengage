@@ -52,6 +52,8 @@ import { adviseCmd } from "./commands/advise.js";
 import { memoryCmd } from "./commands/memory.js";
 import { machinesCmd, envCmd, ENV_COMMAND } from "./commands/machines.js";
 import { HOLD_ACTION, DRAFT_STATUS, DONE_STATUS, FEATURE_TYPE } from "./pack.js";
+// the tty help colours — every help screen goes through printUsage
+import { printUsage } from "./usage.js";
 import {
   approveCmd,
   acceptCmd,
@@ -98,33 +100,6 @@ function version(): string {
   return pkg.version;
 }
 
-// help on a tty, like droneengage_studio's sim/ctl help: command green,
-// <params>/[flags] yellow, description white; plain off a tty / NO_COLOR
-const PARAM_RX = /<[^>]*>|\[[^\]]*\]|\.\.\.|--\S+/g;
-const printUsage = (doc: string) => {
-  if (!process.stdout.isTTY || process.env.NO_COLOR) {
-    process.stdout.write(doc);
-    return;
-  }
-  const [green, yellow, white, reset] = ["\x1b[32m", "\x1b[33m", "\x1b[37m", "\x1b[0m"];
-  const out = doc.split("\n").map((line) => {
-    // "usage: <cmd>" — the label white, the command like a usage row
-    const mu = /^(usage:\s+)(.*)$/.exec(line);
-    if (mu)
-      return `${white}${mu[1]}${reset}${green}${mu[2].replace(PARAM_RX, `${yellow}$&${green}`)}${reset}`;
-    // a usage row is "  <cmd><2+ spaces><description>"
-    const m = /^( {2}\S.*?)(?:( {2,})(\S.*))?$/.exec(line);
-    if (!m) return line.trim() ? `${white}${line}${reset}` : line;
-    const [, cmd, pad, desc] = m;
-    // flag rows (-x, --x) and `default:` lines are params — yellow
-    if (cmd.trimStart().startsWith("-") || (desc ?? "").startsWith("default:")) {
-      return `${yellow}${cmd}${reset}${desc ? `${pad}${white}${desc}${reset}` : ""}`;
-    }
-    return `${green}${cmd.replace(PARAM_RX, `${yellow}$&${green}`)}${reset}${desc ? `${pad}${white}${desc}${reset}` : ""}`;
-  });
-  process.stdout.write(out.join("\n"));
-};
-
 const USAGE = `te — TeamEngage: you plan and decide, your AI agents do the work
 
 the loop
@@ -148,6 +123,7 @@ two machines (home ↔ work)
 
 look around
   te ls [--status s]     te show <ID>     te ui (the board)
+  te now                 the human next-pick — the one item to do now, and why
   te vision              every feature's quality + the graph's missing links
 
 set up
@@ -160,6 +136,7 @@ set up
   te demo --list         list the demos; te demo <name> [--reset] [--port n] starts one in a throwaway workspace
 
 te help all — every command (hold, drop, archive, deps, tier, rollback, …)
+te <cmd> --help — a command's own help where it has one (try te dispatch --help)
 `;
 
 const USAGE_ALL = `te — every command
@@ -276,6 +253,7 @@ options:
   --ws <name>  pick a workspace when several are registered
   --json       machine-readable output
   --version    print version
+  --help, -h   after a command name: the command's own help (te dispatch --help)
 `;
 
 /**
@@ -299,6 +277,10 @@ function envSwitchCmd(which: "test" | "live"): number {
   return 0;
 }
 
+// commands that print their own help screen on --help — run is handled
+// separately in main() because it checks the flag in any position
+const HELP_OWNERS = new Set(["dispatch", "advise", "discover", "memory", "demo", SCHEDULE_CMD]);
+
 // `te … | head` closes stdout early — that's not an error, just stop quietly
 process.stdout.on("error", (e: NodeJS.ErrnoException) => {
   if (e.code === "EPIPE") process.exit(0);
@@ -311,15 +293,23 @@ async function main(argv: string[]): Promise<number> {
     console.log(version());
     return 0;
   }
-  if (
-    args.length === 0 ||
-    ((args.includes("--help") || args.includes("-h")) && args[0] !== "run")
-  ) {
+  // `te <cmd> --help` prints the command's own help screen where it has
+  // one. run answers --help in any position (runCmd checks the flag); the
+  // rest only in second position — `te dispatch on --help` must print
+  // usage, never pull a lever. Every other --help prints the short usage.
+  const wantsHelp = args.includes("--help") || args.includes("-h");
+  const ownHelp =
+    args[0] === "run" ||
+    (HELP_OWNERS.has(args[0] ?? "") && (args[1] === "--help" || args[1] === "-h"));
+  if (args.length === 0 || (wantsHelp && !ownHelp)) {
     printUsage(USAGE);
     return 0;
   }
   const [cmd, ...rest] = args;
   if (cmd === "help") {
+    // `te help <cmd>` prints the same own-help screen as `te <cmd> --help`
+    if (rest[0] === "run" || HELP_OWNERS.has(rest[0] ?? ""))
+      return main([argv[0] ?? "te", argv[1] ?? "", rest[0]!, "--help"]);
     printUsage(rest[0] === "all" ? USAGE_ALL : USAGE);
     return 0;
   }

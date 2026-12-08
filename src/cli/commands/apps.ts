@@ -1,4 +1,5 @@
 import { daemonApi, type ApiError } from "../client.js";
+import { printUsage } from "../usage.js";
 import type { AppDiff, AppMatrix, AppMatrixMachine } from "../../daemon/api/opsapi.js";
 
 /**
@@ -119,7 +120,7 @@ export async function appsCmd(args: string[], home?: string): Promise<number> {
     if (sub === "matrix") {
       const app = pos[0];
       if (!app) {
-        console.log(USAGE);
+        printUsage(USAGE);
         return 4;
       }
       const q = new URLSearchParams();
@@ -138,7 +139,7 @@ export async function appsCmd(args: string[], home?: string): Promise<number> {
     if (sub === "diff") {
       const [app, a, b] = pos;
       if (!app || !a || !b) {
-        console.log(USAGE);
+        printUsage(USAGE);
         return 4;
       }
       const q = new URLSearchParams({ a, b });
@@ -154,7 +155,7 @@ export async function appsCmd(args: string[], home?: string): Promise<number> {
       else printDiff(data);
       return 0;
     }
-    console.log(USAGE);
+    printUsage(USAGE);
     return sub ? 4 : 0;
   } catch (e) {
     const err = e as ApiError & { code?: string };

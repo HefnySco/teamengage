@@ -1,4 +1,5 @@
 import { daemonApi, ensureDaemon } from "../client.js";
+import { printUsage } from "../usage.js";
 
 const DISPATCH_HELP = `te dispatch — the daemon's per-item agent launcher
 
@@ -196,7 +197,7 @@ function formatStatusSummary(status: DispatchStatusResponse): string {
 export async function dispatchCmd(args: string[], home?: string): Promise<number> {
   const sub = args[0];
   if (!sub || sub === "--help" || sub === "-h") {
-    process.stdout.write(DISPATCH_HELP);
+    printUsage(DISPATCH_HELP);
     return sub ? 0 : 2;
   }
   const wsOpt = readOption(args, "--ws");
@@ -382,6 +383,6 @@ export async function dispatchCmd(args: string[], home?: string): Promise<number
   }
 
   process.stderr.write(`te dispatch: unknown '${sub}'\n\n`);
-  process.stdout.write(DISPATCH_HELP);
+  printUsage(DISPATCH_HELP);
   return 2;
 }

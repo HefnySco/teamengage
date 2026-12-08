@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { printUsage } from "../usage.js";
 import { join } from "node:path";
 import { daemonApi } from "../client.js";
 import { resolveRepoDirs, resolveWorkspace, teHome } from "../../core/config/config.js";
@@ -40,7 +41,7 @@ export async function verifyCmd(args: string[], home?: string): Promise<number> 
   const json = args.includes("--json");
   const id = args[0]?.toUpperCase();
   if (!id || id.startsWith("--")) {
-    console.log("usage: te verify <ID> [--ws w] [--json]");
+    printUsage("usage: te verify <ID> [--ws w] [--json]");
     return 4;
   }
   const wsi = args.indexOf("--ws");

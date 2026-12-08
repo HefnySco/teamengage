@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { createWriteStream, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { daemonApi, ensureDaemon } from "../client.js";
+import { printUsage } from "../usage.js";
 import { loadMachineConfig, niceCommandAvailable, teHome } from "../../core/config/config.js";
 import { RunConfig, parseDuration } from "../../core/model/workspace.js";
 import type { Tier } from "../../core/model/item.js";
@@ -128,13 +129,13 @@ function loadRunConfig(home?: string): RunConfig {
 
 export async function runCmd(args: string[], home?: string): Promise<number> {
   if (flag(args, "--help") || flag(args, "-h")) {
-    process.stdout.write(RUN_HELP);
+    printUsage(RUN_HELP);
     return 0;
   }
   const cfg = loadRunConfig(home);
   if (!cfg.coder && !cfg.reviewer) {
     process.stderr.write("te run: no agents configured for this machine\n\n");
-    process.stdout.write(RUN_HELP);
+    printUsage(RUN_HELP);
     return 2;
   }
   const dry = flag(args, "--dry-run");

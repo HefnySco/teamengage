@@ -10,6 +10,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { printUsage } from "../usage.js";
 import { execFileSync, spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -55,7 +56,7 @@ const out = (text: string) => process.stdout.write(text);
 const err = (text: string) => process.stderr.write(text);
 
 function usage(): void {
-  out("usage: te demo --list | te demo <name> [--reset] [--port n]\n");
+  printUsage("usage: te demo --list | te demo <name> [--reset] [--port n]\n");
 }
 
 /** Immediate demo folders that carry a workspace.yaml, sorted for stable output. */
