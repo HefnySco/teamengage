@@ -240,7 +240,9 @@ const FieldPopover = ({ itemId, specs, onSaved, onClose }) => {
  */
 export const PackField = ({ entry, itemId, fields, onChanged, variant = "inline", span }) => {
   const [open, setOpen] = useState(false);
-  if (!entry) return null;
+  // TE-0665: a {block} entry names a kernel block, not a field — the
+  // block renderer lands with the page-from-blocks task (TE-0666)
+  if (!entry || entry.block !== undefined) return null;
   const lbl = entryLabel(entry);
   const icon = entry.icon !== undefined ? html`<${FieldIcon} name=${entry.icon} />` : null;
   const editable = entry.editable === true;
@@ -269,26 +271,32 @@ export const PackField = ({ entry, itemId, fields, onChanged, variant = "inline"
 
 /** layout.header — chips beside the title, next to the status badge. */
 export const PackHeaderChips = ({ entries, itemId, fields, onChanged }) => {
-  if (!entries?.length) return null;
+  const items = (entries ?? []).filter((e) => e?.block === undefined);
+  if (!items.length) return null;
   return html`<span class="d-inline-flex align-items-center gap-1 flex-wrap pk-header">
-    ${entries.map((e) => html`<${PackField} key=${e.fields?.join("+") ?? e.name} entry=${e}
+    ${items.map((e) => html`<${PackField} key=${e.fields?.join("+") ?? e.name} entry=${e}
       itemId=${itemId} fields=${fields} onChanged=${onChanged} variant="chip" />`)}
   </span>`;
 };
 
 /** layout.strip — one band under the title, styled like the waits-on bar. */
 export const PackStrip = ({ entries, st, itemId, fields, onChanged }) => {
-  if (!entries?.length) return null;
+  const items = (entries ?? []).filter((e) => e?.block === undefined);
+  if (!items.length) return null;
   return html`<div class="chain st-${st} pk-strip">
-    ${entries.map((e) => html`<${PackField} key=${e.fields?.join("+") ?? e.name} entry=${e}
+    ${items.map((e) => html`<${PackField} key=${e.fields?.join("+") ?? e.name} entry=${e}
       itemId=${itemId} fields=${fields} onChanged=${onChanged} />`)}
   </div>`;
 };
 
-/** layout.sections — each entry a <details class="sec"> like Notes/Thoughts. */
+/** layout.sections — each field section a <details class="sec"> like
+ *  Notes/Thoughts. TE-0665: a bare string names a kernel section block
+ *  (notes, thoughts, …) the page already draws — TE-0666 reorders the
+ *  page from the resolved list; until then only field sections draw. */
 export const PackSections = ({ sections, itemId, fields, onChanged }) => {
-  if (!sections?.length) return null;
-  return html`${sections.map((s) => {
+  const items = (sections ?? []).filter((s) => typeof s === "object" && s !== null);
+  if (!items.length) return null;
+  return html`${items.map((s) => {
     const lbl = pickLang(s.label) || s.id;
     const hint = pickLang(s.hint);
     return html`<details key=${s.id} class="sec pk-sec" open=${s.open === true ? "" : undefined}>

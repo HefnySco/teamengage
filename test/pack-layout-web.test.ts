@@ -222,6 +222,38 @@ describe("pack layout widgets (TE-0663)", () => {
     expect(htmlOut).not.toContain("<script>");
   });
 
+  it("TE-0665 shape: block entries and kernel section strings draw nothing", async () => {
+    const host = mount(
+      h("div", {},
+        h(PackHeaderChips as never, {
+          entries: [{ block: "dispatch_badge" }, headerEntries[1]],
+          itemId: "WS-0001", fields: editableFields, onChanged: () => {},
+        }),
+        h(PackStrip as never, {
+          entries: [{ block: "deps" }], st: "ready", itemId: "WS-0001", fields: [], onChanged: () => {},
+        }),
+        h(PackSections as never, {
+          sections: ["dependencies", "notes", planSection, "history"],
+          itemId: "WS-0001", fields: editableFields, onChanged: () => {},
+        }),
+      ) as never,
+    );
+    await tick();
+    // the header keeps only the field chip — the dispatch_badge block is
+    // the page-from-blocks task's job (TE-0666), not a field widget
+    const chips = all(host).filter(byClass("pk-chip"));
+    expect(chips.map((c) => texts(c)).join(" ")).toContain("due:");
+    expect(chips.map((c) => texts(c)).join(" ")).not.toContain("dispatch_badge");
+    // an all-block strip draws no empty chain band
+    expect(all(host).filter((el) => (el.getAttribute("class") ?? "").includes("pk-strip"))).toHaveLength(0);
+    // only the pack field section folds — the kernel section strings
+    // (dependencies/notes/history) stay the page's own hardcoded blocks
+    const secs = all(host).filter((el) => el.localName === "details" && hasClass(el, "pk-sec"));
+    expect(secs).toHaveLength(1);
+    expect(texts(secs[0])).toContain("Plan");
+    expect(texts(host)).not.toContain("dependencies");
+  });
+
   it("strip and section widgets draw range, tags, check and ref forms", async () => {
     const entries = [
       { name: "t", fields: ["tags"], kind: "array", value: ["a", "b"], widget: "tags", editable: false },
