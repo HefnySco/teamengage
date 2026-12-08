@@ -3,15 +3,17 @@
 // the compact human action set a generic row offers (approve on drafts,
 // approve-all-draft-parts on a plan, graph on containers, the star the
 // kernel admits, delete on a live unclaimed row).
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { html } from "./html.js";
 import { api, nav, post } from "./net.js";
 import { itemStore } from "../store.js";
 import { confirmDialog, promptDialog, toast } from "../dialogs.js";
 import * as pack from "../pack.js";
+import { rowUiControls } from "../item-actions.js";
+import { actionLabel, fireItemAction } from "./item-fire.js";
 import { DomainTags } from "./domains.js";
 import { StarBtn } from "./star.js";
-import { TrashIcon } from "./icons.js";
+import { TrashIcon, uiActionIcon } from "./icons.js";
 import { glossText } from "./glossary.js";
 
 // the titled status mark app.js has always used — StatusBadge below is the
@@ -99,24 +101,45 @@ const actionsKey = (row) =>
     row.idea_state,
   ].join("|");
 
-/** The kernel's admitted human actions for one row — fetched once per live row, refetched when row facts move. */
-const useRowActions = (row) => {
-  const [actions, setActions] = useState(null);
+/**
+ * The kernel's admitted human actions for one row. A row that already
+ * carries `actions` (the view embedded them) uses them as-is — no fetch.
+ * Otherwise the fetch waits until the row's action cell scrolls into
+ * view, so opening a big list does not burst one request per row; the
+ * refetches fire when row facts move, like before (TE-0659).
+ */
+const useRowActions = (row, hostRef) => {
+  const embedded = Array.isArray(row?.actions) ? row.actions : null;
+  const [actions, setActions] = useState(embedded);
+  const [shown, setShown] = useState(false);
   const key = actionsKey(row);
   // finished or archived rows admit nothing worth a fetch — skip the call
-  const live = !pack.isTerminal(row.status) && !row.archived;
-  const load = () =>
-    live
-      ? api(`/api/items/${encodeURIComponent(row.id)}/actions`).then(
-          (a) => setActions(a),
-          () => setActions([]),
-        )
-      : Promise.resolve(setActions([]));
+  const live = embedded === null && !pack.isTerminal(row.status) && !row.archived;
   useEffect(() => {
-    if (!live) {
-      setActions([]);
+    if (embedded !== null) {
+      setActions(embedded);
       return;
     }
+    if (!live || shown) return;
+    const el = hostRef?.current;
+    if (!el || typeof IntersectionObserver === "undefined") {
+      setShown(true);
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((en) => en.isIntersecting)) {
+          setShown(true);
+          io.disconnect();
+        }
+      },
+      { rootMargin: "300px" },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [key, live, shown, embedded]);
+  useEffect(() => {
+    if (embedded !== null || !live || !shown) return;
     let alive = true;
     api(`/api/items/${encodeURIComponent(row.id)}/actions`).then(
       (a) => alive && setActions(a),
@@ -125,8 +148,15 @@ const useRowActions = (row) => {
     return () => {
       alive = false;
     };
-  }, [key, live]);
-  return { actions, reload: load };
+  }, [key, live, shown, embedded]);
+  const reload = () =>
+    live && shown && embedded === null
+      ? api(`/api/items/${encodeURIComponent(row.id)}/actions`).then(
+          (a) => setActions(a),
+          () => setActions([]),
+        )
+      : Promise.resolve();
+  return { actions, reload };
 };
 
 /**
@@ -149,13 +179,22 @@ export const rowActionSet = (row, actions) => {
 };
 
 /**
- * The compact action set a generic row offers: approve on drafts, approve
- * all draft parts on a plan, the dependency graph on containers, the star
- * the kernel admits and delete while nothing holds a claim.
+ * The compact action set a generic row offers: the pack's ui-hinted
+ * actions the kernel admits (start, park, done — TE-0659), approve on
+ * drafts, approve all draft parts on a plan, the dependency graph on
+ * containers, the star the kernel admits and delete while nothing holds
+ * a claim. A hinted control that duplicates the fixed approve (same
+ * action) yields to it — one button per call.
  */
 export const ViewRowActions = ({ row, reload }) => {
-  const { actions, reload: reloadActions } = useRowActions(row);
+  const hostRef = useRef(null);
+  const { actions, reload: reloadActions } = useRowActions(row, hostRef);
   const acts = rowActionSet(row, actions);
+  // the pack's hinted controls, in action_groups order — refused entries
+  // never draw on a row (TE-0659)
+  const hinted = rowUiControls(actions, pack.actionGroups());
+  const approve =
+    acts.approve && hinted.some(({ a }) => a.action === acts.approve.action) ? undefined : acts.approve;
   const act = async (action, body) => {
     try {
       itemStore.applyWrite(await post(`/api/items/${row.id}/${action}`, body));
@@ -193,12 +232,30 @@ export const ViewRowActions = ({ row, reload }) => {
       toast(err.message);
     }
   };
-  return html`<span class="d-inline-flex align-items-center gap-1 ms-auto te-view-acts" onClick=${(e) => e.stopPropagation()}>
+  const fire = (a, h) => (e) => {
+    e.stopPropagation();
+    fireItemAction({
+      id: row.id,
+      a,
+      h,
+      claim: row.claim,
+      after: async () => {
+        await reload?.();
+        await reloadActions();
+      },
+    });
+  };
+  return html`<span class="d-inline-flex align-items-center gap-1 ms-auto te-view-acts" ref=${hostRef} onClick=${(e) => e.stopPropagation()}>
+    ${hinted.map(({ a, h }, i) => {
+      const Icon = uiActionIcon(h.icon);
+      return html`<${ViewActBtn} key=${`ui-${i}`} variant=${h.variant ?? "outline-secondary"} title=${actionLabel(a, h)}
+        onClick=${fire(a, h)}><${Icon} /></${ViewActBtn}>`;
+    })}
     ${acts.star && html`<${StarBtn} i=${row} reload=${reload} />`}
-    ${acts.approve && html`<${ViewActBtn} variant="primary" title="approve this draft — it becomes ready for agents"
+    ${approve && html`<${ViewActBtn} variant="primary" title="approve this draft — it becomes ready for agents"
       onClick=${(e) => {
         e.stopPropagation();
-        act(acts.approve.action);
+        act(approve.action);
       }}><${CheckGlyph} /></${ViewActBtn}>`}
     ${acts.approveParts && html`<${ViewActBtn} variant="primary"
       title=${`approve the ${acts.approveParts.ids.length} draft part(s) of this plan — they become ready for agents`}

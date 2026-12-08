@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 // web/item-actions.js is a plain ES module (no types) — vitest imports it as-is
-import { actionControls } from "../web/item-actions.js";
+import { actionControls, rowUiControls } from "../web/item-actions.js";
 import { availableActions } from "../src/core/state/machine.js";
 import { ItemMeta, type Status as StatusT } from "../src/core/model/item.js";
 import type { Claim } from "../src/core/model/claim.js";
@@ -195,5 +195,40 @@ describe("availableActions drives the whole bar (TE-0278)", () => {
         expect(a.ok || typeof a.reason === "string", `${st}/${a.action}`).toBe(true);
       }
     }
+  });
+});
+
+describe("rowUiControls — the list-row subset (TE-0659)", () => {
+  it("keeps only admitted actions, in the pack's group order", () => {
+    const actions = [
+      { action: "stop", ok: true, ui: [{ group: "life", label: "park", icon: "pause" }] },
+      {
+        action: "start",
+        ok: false,
+        reason: "already running",
+        ui: [{ group: "life", label: "start", icon: "play", refused: true }],
+      },
+      { action: "done", ok: true, ui: [{ group: "triage", label: "done", icon: "check" }] },
+    ];
+    const got = rowUiControls(actions, ["triage", "life"]).map(({ a, h }) => `${a.action}/${h.label}`);
+    expect(got).toEqual(["done/done", "stop/park"]);
+  });
+
+  it("every real kernel answer on a row is admitted — refused entries never draw", () => {
+    for (const st of ["draft", "ready", "in_progress", "waiting", "in_review", "hold", "done", "dropped"] as const) {
+      for (const { a } of rowUiControls(listFor(meta(st)))) {
+        expect(a.ok, `${st}/${a.action}`).toBe(true);
+      }
+    }
+  });
+
+  it("a live task's row draws its hinted actions; the item bar still sees the refused ones", () => {
+    const m = meta("in_progress");
+    const all = actionControls(listFor(m));
+    const row = rowUiControls(listFor(m));
+    expect(row.length).toBeLessThanOrEqual(all.length);
+    expect(row.every(({ a }) => a.ok)).toBe(true);
+    // the bar keeps refused entries (drawn disabled); the row drops them
+    if (all.some(({ a }) => !a.ok)) expect(row.length).toBeLessThan(all.length);
   });
 });

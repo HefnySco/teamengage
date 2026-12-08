@@ -70,7 +70,10 @@ describe("web i18n helpers (TE-0506)", () => {
     expect(app).toContain("pack.setPackData(localizePackData(r))");
     expect(app).toContain("onLang(() => refreshPack())");
     expect(app).toContain("useLang()");
-    expect(app).toContain("pickLang(h.label)");
+    // TE-0659: the hint-label pickLang moved with the shared fire flow into
+    // the kit — the item bar and the row buttons resolve it there
+    const fire = readFileSync(join(here, "../web/kit/item-fire.js"), "utf8");
+    expect(fire).toContain("pickLang(h.label)");
   });
 
   it("the control markup is the common navbar control and Arabic owns lang+dir", () => {

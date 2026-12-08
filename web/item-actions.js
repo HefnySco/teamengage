@@ -35,3 +35,11 @@ export const actionControls = (actions, reviewRunning = false, groups = []) => {
     )
     .sort((x, y) => groupIndex(x.h, groups) - groupIndex(y.h, groups));
 };
+
+/**
+ * TE-0659 — the controls a list row draws: the same {a, h} pairs the item
+ * bar gets, minus every refused entry — a row never shows a disabled
+ * control, it simply omits it. Group order is the pack's action_groups.
+ */
+export const rowUiControls = (actions, groups = []) =>
+  actionControls(actions, false, groups).filter(({ a }) => a.ok);
