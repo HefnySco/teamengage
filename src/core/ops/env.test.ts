@@ -37,7 +37,7 @@ describe("env files", () => {
   it("one machine in two envs loads with no findings", () => {
     writeEnv("home.env.md", {
       id: "home",
-      network: ["MHEFNY4G"],
+      network: ["HOME-WIFI"],
       machines: [
         { id: "laptop", row: 0, col: 0 },
         { id: "cloud", row: 0, col: 2 },

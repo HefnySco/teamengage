@@ -251,7 +251,7 @@ describe("key-resolved refs (TE-0327 / K-b)", () => {
   });
 
   it("an overwritten non-claimable document node still resolves by alias across a type collision", () => {
-    const appNode = app("NODE-0001", { repo: "box", aliases: ["mhefnydt"] });
+    const appNode = app("NODE-0001", { repo: "box", aliases: ["mydesk"] });
     const slotNode = node("apps", {
       id: "NODE-0001",
       type: "slot",
@@ -262,7 +262,7 @@ describe("key-resolved refs (TE-0327 / K-b)", () => {
       targets: [],
       domains: [],
     });
-    const idx = indexWith(slotNode, task("TK-0001", { app: "mhefnyDT" }));
+    const idx = indexWith(slotNode, task("TK-0001", { app: "myDesk" }));
     (idx as unknown as { recordNodeCollision: (a: IndexedItem, b: Record<string, unknown>, c: Pack) => void }).recordNodeCollision(
       appNode,
       slotNode.meta as unknown as Record<string, unknown>,
@@ -271,7 +271,7 @@ describe("key-resolved refs (TE-0327 / K-b)", () => {
     idx.setClaim(null); // derive again after the collision
     expect(idx.duplicates).toEqual([]);
     expect(idx.get("TK-0001")!.resolved!.target_app).toEqual([
-      { key: "mhefnyDT", nodes: ["NODE-0001"] },
+      { key: "myDesk", nodes: ["NODE-0001"] },
     ]);
   });
 

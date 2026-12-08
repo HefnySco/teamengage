@@ -28,14 +28,14 @@ describe("machine files", () => {
   it("loads a machine with apps, rules and edges; the body is free notes", () => {
     write("cloud.machine.md", {
       id: "cloud",
-      title: "cloud.ardupilot.org VPS",
-      host: "cloud.ardupilot.org",
+      title: "vps.example.com VPS",
+      host: "vps.example.com",
       tier: "prod",
-      ssh: { user: "root", key: "~/.ssh/ardupilot_cloud_key" },
+      ssh: { user: "root", key: "~/.ssh/vps_deploy_key" },
       sys: { os: "Ubuntu 24.04", mem: "3.8 GiB", storage: "78 GB", scanned: "2026-11-12" },
       roles: ["auth-server"],
-      apps: [{ name: "de_auth_2026", port: 19408, env: "prod" }],
-      rules: ["never touch /home/ap_cloud/de_server"],
+      apps: [{ name: "de_auth_2026", port: 8401, env: "prod" }],
+      rules: ["never touch /srv/app"],
       edges: [{ kind: "shadow_of", to: "rpi5" }],
     }, "the auth VPS — see de-cloud-deploy\n");
     const [m] = loadMachines(root);
@@ -47,20 +47,20 @@ describe("machine files", () => {
     expect(m.body).toContain("de-cloud-deploy");
   });
 
-  it("converts 'Cloud-ArduPilot' to 'cloud-ardupilot' with no warning", () => {
-    write("ca.machine.md", { id: "Cloud-ArduPilot", host: "h" });
+  it("converts 'Cloud-VPS' to 'cloud-vps' with no warning", () => {
+    write("ca.machine.md", { id: "Cloud-VPS", host: "h" });
     const [m] = loadMachines(root).filter((l) => l.file === "machines/ca.machine.md");
-    expect(m.machine!.id).toBe("cloud-ardupilot");
+    expect(m.machine!.id).toBe("cloud-vps");
   });
 
   it("a machines/<id>.machine.local override replaces the shared file's paths", () => {
     write("dt.machine.md", { id: "dt", ssh: { key: "~/.ssh/dt_key" }, folders: [{ path: "/opt/de" }] });
     writeFileSync(
       join(dir, "dt.machine.local"),
-      "ssh:\n  key: /home/mhefny/.ssh/dt_key\nfolders:\n  - path: /mnt/de\n",
+      "ssh:\n  key: /home/dev/.ssh/dt_key\nfolders:\n  - path: /mnt/de\n",
     );
     const [m] = loadMachines(root).filter((l) => l.file === "machines/dt.machine.md");
-    expect(m.machine!.ssh.key).toBe("/home/mhefny/.ssh/dt_key");
+    expect(m.machine!.ssh.key).toBe("/home/dev/.ssh/dt_key");
     expect(m.machine!.folders[0].path).toBe("/mnt/de");
   });
 

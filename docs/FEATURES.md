@@ -411,7 +411,7 @@ MANUAL check for the human to run once with `te ui`.
 | deployed ledger — deployed / drift / unknown per target | core/ops/deployed.test.ts › "deployed: a succeeded job and an agreeing probe" · "drift: the probe version is not the job version" · "env work: a target on a machine with no reach edge from the runner is not_reachable" |
 | deploy guard — only the runner named by the deploy edge may start | core/ops/deploy-guard.test.ts › "an edge to cloud/de_web_shadow allows the de_web_shadow target" · cli/commands/ops.test.ts › "deploy guard: a runner named by the deploy edge starts the job; the same guard runs on exec" |
 | watch sweep — probe_every targets on a timer | core/ops/watch.test.ts › "posts a result per due probe on every probe_every; targets without it are never probed" · daemon/api/ui.test.ts › "POST /api/ops/probe/:target/result stores a watch result — the daemon runs nothing" |
-| runner helpers (hostKey, jobRepoDirs) | core/ops/runner.test.ts › "keeps every label of an IPv4 literal — 15.235.101.105 is not '15'" · core/ops/deploy-guard.test.ts › "jobRepoDirs keeps local git work trees and skips remote server paths" |
+| runner helpers (hostKey, jobRepoDirs) | core/ops/runner.test.ts › "keeps every label of an IPv4 literal — 203.0.113.10 is not '203'" · core/ops/deploy-guard.test.ts › "jobRepoDirs keeps local git work trees and skips remote server paths" |
 
 ## effects — claim work effects (src/daemon/effects)
 

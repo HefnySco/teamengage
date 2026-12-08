@@ -66,7 +66,7 @@ beforeAll(async () => {
   );
   writeFileSync(
     join(root, "envs", "work.env.md"),
-    doc({ id: "work", network: ["MHEFNY4G"], machines: [{ id: "lap" }, { id: "rpi5" }], reach: [{ from: "lap", to: "rpi5", via: "ssh" }] }),
+    doc({ id: "work", network: ["HOME-WIFI"], machines: [{ id: "lap" }, { id: "rpi5" }], reach: [{ from: "lap", to: "rpi5", via: "ssh" }] }),
   );
   writeFileSync(join(root, "envs", "field.env.md"), doc({ id: "field", network: ["FIELDWIFI"], machines: [{ id: "prod1" }] }));
   for (const a of [
@@ -118,7 +118,7 @@ describe("te machines", () => {
   it("probe runs the env's reach edges through the daemon — wrong wifi answers not_expected", async () => {
     const { code, text } = await capture(() => machinesCmd(["probe", "--env", "work"], home));
     expect(code).toBe(0);
-    expect(text).toContain("lap --ssh--> rpi5  not_expected (needs network MHEFNY4G)");
+    expect(text).toContain("lap --ssh--> rpi5  not_expected (needs network HOME-WIFI)");
   });
 
   it("graph prints dev/test/prod rows and one line per edge; --env adds reach lines", async () => {
@@ -128,7 +128,7 @@ describe("te machines", () => {
     expect(text).toMatch(/^test: rpi5$/m);
     expect(text).toMatch(/^prod: prod1$/m);
     expect(text).toContain("rpi5 --deploy--> droneengage (~/de_code)");
-    expect(text).toContain("env work (wifi: MHEFNY4G)");
+    expect(text).toContain("env work (wifi: HOME-WIFI)");
     expect(text).toContain("lap --ssh--> rpi5");
   });
 

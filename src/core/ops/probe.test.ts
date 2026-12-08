@@ -45,14 +45,14 @@ describe("target probe (GL-0278)", () => {
 });
 
 describe("reach probe (GL-0289)", () => {
-  const env = { id: "work", network: ["MHEFNY4G"] };
+  const env = { id: "work", network: ["HOME-WIFI"] };
   const edge = { from: "lap", to: "box", via: "ssh" };
   const machines = new Map([["box", { host: "box.local", ssh: { user: "pi", key: "~/.ssh/box" } }]]);
 
   it("the wrong wifi answers not_expected and runs no command", async () => {
     const r = await runReachProbe(env, edge, machines, { wifi: "mashariq_staff" });
     expect(r.status).toBe("not_expected");
-    expect(r.reason).toBe("needs network MHEFNY4G");
+    expect(r.reason).toBe("needs network HOME-WIFI");
     expect(r.output).toBe("");
   });
 

@@ -226,7 +226,7 @@ describe("WorkspaceConfig / ResourceConfig", () => {
         sdk: { kind: "git", url: "git@github.com:x/y.git" },
         "rpi-field": { kind: "ssh", host: "pi@rpi4.local", path: "/home/pi/de" },
         docs: { kind: "folder", path: "~/Documents/de_specs" },
-        wiki: { kind: "url", url: "https://cloud.ardupilot.org/" },
+        wiki: { kind: "url", url: "https://vps.example.com/" },
       },
       links: { mcp: "~/code/mcp" },
     });

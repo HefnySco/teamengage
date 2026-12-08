@@ -29,7 +29,7 @@ function fixture() {
     join(root, "machines", "dt.machine.md"),
     `---\nid: dt\nhost: dt.local\nedges:\n  - { kind: deploy, to: pi/web }\n  - { kind: sync, to: usb }\n---\ndesktop notes\n`,
   );
-  writeFileSync(join(root, "machines", "dt.machine.local"), `runner: true\nssh:\n  user: mhefny\n`);
+  writeFileSync(join(root, "machines", "dt.machine.local"), `runner: true\nssh:\n  user: dev\n`);
   writeFileSync(
     join(root, "machines", "pi.machine.md"),
     `---\nid: pi\nhost: pi.local\napps:\n  - { name: web, paths: { dt: /home/dt/x, pi: /home/pi/x } }\nedges:\n  - { kind: sync, to: dt }\n---\n`,
@@ -116,7 +116,7 @@ describe("renameMachine", () => {
     // the renamed machine still parses and its .local override still merges
     const m = loadMachines(root).find((l) => l.machine?.id === "desktop")!;
     expect(m.machine!.runner).toBe(true);
-    expect(m.machine!.ssh.user).toBe("mhefny");
+    expect(m.machine!.ssh.user).toBe("dev");
     expect(rep.renamed.length).toBeGreaterThanOrEqual(3);
   });
 

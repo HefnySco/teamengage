@@ -199,10 +199,10 @@ export async function execJob(opts: ExecJobOptions): Promise<ExecOutcome> {
 const IPV4 = /^\d{1,3}(\.\d{1,3}){3}$/;
 
 /**
- * The DNS short name, kebab-cased — `mhefnyDT.local` and `mhefnyDT` are
+ * The DNS short name, kebab-cased — `myDesk.local` and `myDesk` are
  * the same machine. Only the first label counts: the domain suffix
  * (.local, .lan, …) differs between the machine file and the hostname.
- * An IPv4 literal keeps every label — "15.235.101.105" is not "15" (DE-0152).
+ * An IPv4 literal keeps every label — "203.0.113.10" is not "203" (DE-0152).
  */
 export const hostKey = (name: string) => {
   const n = name.trim();

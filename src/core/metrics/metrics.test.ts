@@ -101,7 +101,7 @@ describe("rollUp / median / agentName", () => {
   });
 
   it("agentName strips machine and session, skips human/daemon", () => {
-    expect(agentName("devin-desktop@mhefnyDT#1419")).toBe("devin-desktop");
+    expect(agentName("devin-desktop@myDesk#1419")).toBe("devin-desktop");
     expect(agentName("claude")).toBe("claude");
     expect(agentName("human")).toBeUndefined();
     expect(agentName("daemon")).toBeUndefined();

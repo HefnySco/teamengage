@@ -33,11 +33,11 @@ function writeItem(id: string, fields: Record<string, string> = {}, body = "## S
   writeFileSync(join(plans, "items", prefix, `${id}.md`), `---\n${fm}\n---\n\n${body}`);
 }
 
-function writeClaim(id: string, holder = "devin@mhefnyDT#9cbc") {
+function writeClaim(id: string, holder = "devin@myDesk#9cbc") {
   mkdirSync(join(plans, "claims"), { recursive: true });
   writeFileSync(
     join(plans, "claims", `${id}.yaml`),
-    `item: ${id}\nholder: ${holder}\nactor: agent\nmachine: mhefnyDT\nclaimed_at: t\nlast_seen: t\n`,
+    `item: ${id}\nholder: ${holder}\nactor: agent\nmachine: myDesk\nclaimed_at: t\nlast_seen: t\n`,
   );
 }
 
@@ -93,7 +93,7 @@ describe("resource admission (TE-0273 / B6)", () => {
     expect(res.reason).toMatch(/"rpi5"/);
     expect(res.reason).toMatch(/capacity 1/);
     expect(res.reason).toMatch(/WS-0001/);
-    expect(res.reason).toMatch(/devin@mhefnyDT#9cbc/);
+    expect(res.reason).toMatch(/devin@myDesk#9cbc/);
     dropClaim("WS-0001");
   });
 
