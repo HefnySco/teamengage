@@ -239,3 +239,17 @@ views:
     screen: screens/waiting.js
     kit: 1
     note: "waiting items by age — `for` names who each one waits on"
+  - id: gantt
+    kind: gantt
+    types: [item]
+    # the bar runs from the item's start_on (TE-0648) — created is NOT a
+    # fallback here: every capture carries created, so it would draw each
+    # dateless item as an open bar and the unscheduled list would never
+    # fill; an item with only a due date draws a point
+    start: start_on
+    end: due
+    group_by: role
+    columns: [for, size]
+    # the filter is equality-only — the open statuses list hides done and dropped
+    filter: {status: [draft, ready, in_progress, waiting]}
+    note: "my items over time — a bar per open item banded by role, overdue carries the late mark, dateless items list under the chart"
