@@ -103,6 +103,8 @@ Verdicts:
 | `src/core/config/config.ts:147` | `registeredPrefixUses` — prefix clash check at `te init` | **include** | as `main.ts:300` |
 | `src/core/config/config.ts:177` | `resolveWorkspace` — finds the entry by root for overrides | **include** | it must find the global entry too (overrides apply to it) |
 | `src/core/config/config.ts:298` | `resolveWorkspaceByName` | **include** | used by `te global …` and `te validate --ws <global>` |
+| `src/core/pack/load.ts:2422` `registryPlansDirs` (raw YAML read, used by `modulePackName` :2452 and `resolveModulePackPath` :2469) | picks the kernel's module pack: the one primary pack every registered workspace agrees on, else `teamengage` | **skip — critical** | the global workspace's primary is `ops`. If it counts, a machine whose projects all run `brainstorm` (or `focus`) gets two primaries and silently falls back to `teamengage`. This reader parses the YAML itself (no `loadRegistry`, to avoid a module cycle), so G2 does not reach it: TE-0669 must skip `global: true` entries here by hand and add a test |
+| `src/cli/commands/init.ts:108` | writes the registry entry at `te init` | **include** | `te init --global` writes `global: true` and refuses when a global entry exists |
 | `src/cli/commands/skills.ts:202` | pack skill plans per workspace | skip | |
 | `src/cli/commands/agents-md.ts:31` | IDE rule file task roots | skip | no agent works there |
 | `src/cli/commands/guard.ts:29` | guard hook: protected `.teamengage/` roots | **include** | the global workspace's tracking files get the same guard |
