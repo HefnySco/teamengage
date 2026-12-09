@@ -3,6 +3,8 @@ import { dirname, join } from "node:path";
 import type { Finding } from "../validate/validate.js";
 import { recordStreamFilePath } from "../files/records.js";
 import { loadPack } from "../pack/index.js";
+import { findPlansDir, loadWorkspaceConfig } from "../config/config.js";
+import { loadMachines, machineMergeContext } from "./machine.js";
 
 /**
  * Machine activity log ("trans"). One append-only file per machine —
@@ -45,6 +47,9 @@ export interface TransEntry {
   /** job entries: the job id — the Ops log tab links it */
   job?: string;
   text: string;
+  /** TE-0670 / GLOBAL-WORKSPACE 4e: "superglobal" for base-side ad hoc
+   *  lines, the project name for the project's own job lines */
+  scope?: string;
 }
 
 /** <ts> · adhoc · <actor>  |  <ts> · job <job-id> · <actor> */
@@ -77,10 +82,33 @@ export function parseTrans(text: string): TransEntry[] {
   return out;
 }
 
+/** The workspace name a trans `scope` mark carries for project lines. */
+function projectScopeName(root: string): string {
+  try {
+    return loadWorkspaceConfig(findPlansDir(root)).name;
+  } catch {
+    return "project";
+  }
+}
+
 /** The entries of one machine — [] when it has no trans file. */
 export function loadTrans(root: string, id: string): TransEntry[] {
   const file = recordStreamFilePath(root, TRANS_STREAM, { [MACHINE_FIELD]: id }, OPS_PACK);
-  return existsSync(file) ? parseTrans(readFileSync(file, "utf8")) : [];
+  const scope = projectScopeName(root);
+  const local = existsSync(file) ? parseTrans(readFileSync(file, "utf8")) : [];
+  // TE-0670 / 4e: under the merge the project's file holds the job lines
+  // and the superglobal file holds the ad hoc lines — merge by ts
+  const ctx = machineMergeContext(root);
+  if (!ctx.merge || ctx.superRoot === undefined) {
+    return local.map((e) => ({ ...e, scope }));
+  }
+  const sgFile = recordStreamFilePath(ctx.superRoot, TRANS_STREAM, { [MACHINE_FIELD]: id }, OPS_PACK);
+  const sg = existsSync(sgFile)
+    ? parseTrans(readFileSync(sgFile, "utf8"))
+        .filter((e) => e.kind === ADHOC_KIND)
+        .map((e) => ({ ...e, scope: "superglobal" }))
+    : [];
+  return [...local.map((e) => ({ ...e, scope })), ...sg].sort((a, b) => a.ts.localeCompare(b.ts));
 }
 
 /**
@@ -97,7 +125,12 @@ export function appendTrans(
   const text = entry.text.trim();
   if (!text) throw new Error("a trans entry needs text");
   if (/^### /m.test(text)) throw new Error("a trans entry cannot hold a line that starts with '### '");
-  const file = recordStreamFilePath(root, TRANS_STREAM, { [MACHINE_FIELD]: id }, OPS_PACK);
+  // TE-0670 / 4e: job lines stay in the project workspace; ad hoc lines
+  // describe the box and go to the superglobal workspace's file
+  const ctx = machineMergeContext(root);
+  const target =
+    entry.kind === ADHOC_KIND && ctx.merge && ctx.superRoot !== undefined ? ctx.superRoot : root;
+  const file = recordStreamFilePath(target, TRANS_STREAM, { [MACHINE_FIELD]: id }, OPS_PACK);
   let out = existsSync(file)
     ? readFileSync(file, "utf8").replace(/\s*$/, "\n")
     : `# ${id} — activity log\n\nWhat happened to this machine, in order. Ad-hoc changes (\`te machines trans\`)\nand the ops jobs that name a target on it. Append-only.\n`;
@@ -114,6 +147,20 @@ export function appendTrans(
  * no `.machine.md` — almost always a typo'd id, so a warning.
  */
 export function transFindings(root: string, machineIds: ReadonlySet<string>): Finding[] {
+  const out = transDirFindings(root, machineIds);
+  // TE-0670 / 4e: under the merge the superglobal workspace holds its own
+  // trans files — check them against the superglobal machine ids
+  const ctx = machineMergeContext(root);
+  if (ctx.merge && ctx.superRoot !== undefined) {
+    const sgIds = new Set(
+      loadMachines(ctx.superRoot).flatMap((l) => (l.machine ? [l.machine.id] : [])),
+    );
+    out.push(...transDirFindings(ctx.superRoot, sgIds));
+  }
+  return out;
+}
+
+function transDirFindings(root: string, machineIds: ReadonlySet<string>): Finding[] {
   const dir = join(root, "machines");
   if (!existsSync(dir)) return [];
   const out: Finding[] = [];

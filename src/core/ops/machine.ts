@@ -1,10 +1,19 @@
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import YAML from "yaml";
 import { z } from "zod";
 import type { Finding } from "../validate/validate.js";
-import { scanDocumentFiles } from "../files/documents.js";
-import { findPlansDir } from "../config/config.js";
+import { scanDocumentFiles, type DocumentNodeData } from "../files/documents.js";
+import {
+  expandTilde,
+  findPlansDir,
+  loadRegistry,
+  loadWorkspaceConfig,
+  superglobalEntry,
+} from "../config/config.js";
+import type { WorkspaceRegistryEntry } from "../model/workspace.js";
+import type { Section } from "../model/index.js";
 import { loadPack, loadWorkspacePacks, type Pack } from "../pack/index.js";
 import { cachedDocuments, directorySignature, documentTreeSignature } from "./doccache.js";
 import { validationRuleFindings, type ValidationNode } from "../validate/rules.js";
@@ -172,6 +181,8 @@ export interface LoadedMachine {
   /** markdown body — free notes for the human */
   body?: string;
   error?: string;
+  /** TE-0670: findings the superglobal merge collected for this file */
+  findings?: Finding[];
 }
 
 /** Split `---\n<yaml>\n---\n<body>` — the shape every .machine.md/.env.md file has. */
@@ -215,16 +226,48 @@ ${section.body}`,
 }
 
 /** Load every `<root>/machines/*.machine.md`, with `<id>.machine.local` overrides merged. */
-export function loadMachines(root: string): LoadedMachine[] {
+export function loadMachines(root: string, opts: { home?: string } = {}): LoadedMachine[] {
   const pack = workspacePack(root, "ops");
   const type = machineDocumentType(pack);
+  const ctx = machineMergeContext(root, opts.home);
   // the .machine.local overrides live in machines/ next to the glob — their
-  // stats join the signature even though the document glob does not match them
-  const sig = [
+  // stats join the signature even though the document glob does not match them;
+  // under the merge the superglobal machines/ tree is part of the signature too
+  const sigParts = [
     documentTreeSignature(root, type.files ?? ""),
     directorySignature(root, join(root, "machines")),
-  ].join(";");
-  return cachedDocuments(`machines:${root}`, pack, sig, () => scanMachines(root, pack, type));
+  ];
+  if (ctx.merge && ctx.superRoot !== undefined) {
+    sigParts.push(
+      documentTreeSignature(ctx.superRoot, type.files ?? ""),
+      directorySignature(ctx.superRoot, join(ctx.superRoot, "machines")),
+    );
+  }
+  return cachedDocuments(`machines:${root}`, pack, sigParts.join(";"), () =>
+    scanMachinesMerged(root, pack, type, ctx),
+  );
+}
+
+function scanMachinesMerged(
+  root: string,
+  pack: Pack,
+  type: Pack["types"][number],
+  ctx: MachineMergeContext,
+): LoadedMachine[] {
+  if (ctx.merge && ctx.superRoot !== undefined) {
+    return scanMergedMachines(root, ctx.superRoot, pack, type);
+  }
+  const out = scanMachines(root, pack, type);
+  if (ctx.isSuper) {
+    // the superglobal workspace's own validate: workspace fields sitting in
+    // a base file are reported here — every project merge ignores them (3c)
+    for (const f of superglobalBaseFindings(root, out)) {
+      const l = out.find((x) => x.file === f.path);
+      if (l) (l.findings ??= []).push(f);
+      else out.push({ file: f.path ?? "machines/", pack, findings: [f] });
+    }
+  }
+  return out;
 }
 
 function scanMachines(root: string, pack: Pack, type: Pack["types"][number]): LoadedMachine[] {
@@ -252,6 +295,444 @@ function scanMachines(root: string, pack: Pack, type: Pack["types"][number]): Lo
     }
   }
   return out;
+}
+
+/* ------------------------------------------------------------------ *
+ * TE-0670 / GLOBAL-WORKSPACE §3 — the superglobal machine merge.       *
+ * A `machine_merge: true` project reads machines/<id>.machine.md as an  *
+ * overlay: the superglobal base supplies the shared facts, the overlay  *
+ * supplies apps, deploy edges, folders, databases, project rules and    *
+ * tier/roles overrides. Every caller of loadMachines sees the merged    *
+ * node; the merge never runs without both the registry entry and the   *
+ * project flag, so unmigrated workspaces keep self-contained machines.  *
+ * ------------------------------------------------------------------ */
+
+/** home resolution shared with the registry readers: explicit, TEAMENGAGE_HOME, OS home. */
+const opsBaseHome = (home?: string) => home ?? process.env.TEAMENGAGE_HOME ?? homedir();
+
+export interface MachineMergeContext {
+  /** task root of the registered superglobal workspace — its machines/ dir holds the bases */
+  superRoot?: string;
+  /** the project machine_merge flag AND a registered superglobal entry — section 3 applies */
+  merge: boolean;
+  /** this root IS the registered superglobal workspace — its files are bases, never overlays */
+  isSuper: boolean;
+}
+
+function plansDirOf(root: string): string | undefined {
+  try {
+    return findPlansDir(root);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Where the superglobal merge stands for `root` (a workspace/task root):
+ * the one registered superglobal entry, this workspace's machine_merge
+ * flag, and whether root is the superglobal workspace itself. No
+ * registry entry or no flag → today's self-contained machines (3c).
+ */
+export function machineMergeContext(root: string, home?: string): MachineMergeContext {
+  const base = opsBaseHome(home);
+  let sg: [string, WorkspaceRegistryEntry] | undefined;
+  try {
+    sg = superglobalEntry(loadRegistry(base));
+  } catch {
+    return { merge: false, isSuper: false };
+  }
+  if (!sg) return { merge: false, isSuper: false };
+  const superRoot = resolve(expandTilde(sg[1].root, base));
+  const absRoot = resolve(root);
+  const sgPlans = plansDirOf(superRoot);
+  if (absRoot === superRoot || (sgPlans !== undefined && absRoot === sgPlans)) {
+    return { superRoot, merge: false, isSuper: true };
+  }
+  let merge = false;
+  const plans = plansDirOf(absRoot);
+  if (plans !== undefined) {
+    try {
+      merge = loadWorkspaceConfig(plans).machine_merge === true;
+    } catch {
+      /* an unreadable workspace.yaml never turns the merge on */
+    }
+  }
+  return { superRoot, merge, isSuper: false };
+}
+
+/** fields only the superglobal side may hold — an overlay copy is ignored with a warning (3a) */
+const SUPERGLOBAL_FIELDS = new Set([
+  "aliases",
+  "title",
+  "host",
+  "mount",
+  "hostnames",
+  "ip",
+  "kind",
+  "sys",
+  "runner",
+  "ssh",
+  "listeners",
+  "hardware",
+  "handled_by",
+]);
+
+/** fields a project overlay may hold — tier/roles ride along as base defaults the overlay may override (3a) */
+const OVERLAY_FIELDS = new Set(["id", "apps", "folders", "databases", "rules", "tier", "roles"]);
+
+const edgeKindOf = (e: unknown): string =>
+  e !== null && typeof e === "object" ? String((e as Record<string, unknown>).kind ?? "") : "";
+const edgeToOf = (e: unknown): string =>
+  e !== null && typeof e === "object" ? String((e as Record<string, unknown>).to ?? "") : "";
+
+const overlayFinding = (path: string, message: string, severity: Finding["severity"] = "warning"): Finding => ({
+  severity,
+  kind: "ops_machine_overlay",
+  path,
+  message,
+});
+
+/** One side of the merge — a .machine.md plus its .machine.local, raw frontmatter kept. */
+interface MachineSideDoc {
+  /** task-folder-relative path, e.g. machines/rpi5.machine.md */
+  file: string;
+  fileId: string;
+  /** the .machine.local's task-folder-relative path — for finding paths */
+  localFile: string;
+  /** frontmatter fields; undefined when the document does not parse */
+  source?: Record<string, unknown>;
+  node?: DocumentNodeData;
+  error?: string;
+  /** raw .machine.local yaml */
+  local?: Record<string, unknown>;
+}
+
+function scanMachineSide(root: string, pack: Pack, type: Pack["types"][number]): MachineSideDoc[] {
+  const out: MachineSideDoc[] = [];
+  for (const scanned of scanDocumentFiles(root, pack, type)) {
+    const localFile = join(root, "machines", `${scanned.fileId}.machine.local`);
+    let local: Record<string, unknown> | undefined;
+    try {
+      if (existsSync(localFile)) local = (YAML.parse(readFileSync(localFile, "utf8")) ?? {}) as Record<string, unknown>;
+    } catch {
+      /* an unreadable .machine.local merges nothing */
+    }
+    out.push({
+      file: scanned.file,
+      fileId: scanned.fileId,
+      localFile: `machines/${scanned.fileId}.machine.local`,
+      source: scanned.node?.source as Record<string, unknown> | undefined,
+      node: scanned.node,
+      error: scanned.error,
+      local,
+    });
+  }
+  return out;
+}
+
+const sideId = (s: MachineSideDoc) => kebab(String(s.source?.id ?? s.fileId));
+
+/**
+ * The base side as a project sees it: overlay-only fields drop silently
+ * (they are ignored in every project — 3c), deploy edges drop, `runner`
+ * drops (it lives only in the superglobal .machine.local). The local
+ * file keeps `runner` — that is its one legal home.
+ */
+function baseFieldsForProject(source: Record<string, unknown> | undefined, isLocal: boolean): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...(source ?? {}) };
+  for (const k of ["apps", "folders", "databases"]) delete out[k];
+  if (!isLocal) delete out.runner;
+  if (Array.isArray(out.edges)) out.edges = out.edges.filter((e) => edgeKindOf(e) !== "deploy");
+  return out;
+}
+
+/**
+ * The overlay side: only the overlay fields survive. Every other key is
+ * ignored and reported — a known superglobal field gets the spec's
+ * message, anything else is "not an overlay field". `env` is the
+ * .machine.local pin env.ts reads raw — dropped silently, never a
+ * machine field.
+ */
+function overlayFieldsForProject(
+  source: Record<string, unknown> | undefined,
+  path: string,
+  findings: Finding[],
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(source ?? {})) {
+    if (k === "edges" && Array.isArray(v)) {
+      const deploy: unknown[] = [];
+      for (const e of v) {
+        if (edgeKindOf(e) === "deploy") deploy.push(e);
+        else
+          findings.push(
+            overlayFinding(
+              path,
+              `edge '${edgeToOf(e) || "?"}' of kind '${edgeKindOf(e) || "?"}' is a superglobal edge — set it in the superglobal workspace`,
+            ),
+          );
+      }
+      if (deploy.length) out.edges = deploy;
+      continue;
+    }
+    if (OVERLAY_FIELDS.has(k)) {
+      out[k] = v;
+      continue;
+    }
+    if (k === "env") continue;
+    findings.push(
+      overlayFinding(
+        path,
+        SUPERGLOBAL_FIELDS.has(k)
+          ? `'${k}' is a superglobal field — set it in the superglobal workspace`
+          : `'${k}' is not an overlay field — move it to the superglobal workspace`,
+      ),
+    );
+  }
+  return out;
+}
+
+/** One merged machine — the fields the project Index and loadMachines share. */
+export interface MergedMachineDoc {
+  /** resolved kebab id */
+  id: string;
+  /** project-relative path — the overlay file, else the base's machines/ path */
+  path: string;
+  /** merged frontmatter fields, pre-schema */
+  fields: Record<string, unknown>;
+  /** keys stored across the base and overlay documents */
+  storedFields: Set<string>;
+  preamble: string;
+  sections: Section[];
+  /** validate findings the merge collected for this node */
+  findings: Finding[];
+  /** true when no usable superglobal base exists — not a machine node (3c) */
+  orphan?: boolean;
+}
+
+/** rules concatenate base-first with exact duplicates dropped (3d). */
+function mergeRuleLists(base: unknown, over: unknown): unknown[] {
+  const out: unknown[] = Array.isArray(base) ? [...base] : [];
+  for (const r of Array.isArray(over) ? over : []) if (!out.includes(r)) out.push(r);
+  return out;
+}
+
+function mergeMachineDoc(base: MachineSideDoc, overlay: MachineSideDoc | undefined): MergedMachineDoc {
+  const findings: Finding[] = [];
+  if (overlay?.error !== undefined)
+    findings.push(overlayFinding(overlay.file, `overlay does not parse: ${overlay.error}`, "error"));
+  const baseFm = deepMerge(
+    baseFieldsForProject(base.source, false),
+    baseFieldsForProject(base.local, true),
+  ) as Record<string, unknown>;
+  const overFm = overlay
+    ? (deepMerge(
+        overlayFieldsForProject(overlay.source, overlay.file, findings),
+        overlayFieldsForProject(overlay.local, overlay.localFile, findings),
+      ) as Record<string, unknown>)
+    : {};
+  const fields: Record<string, unknown> = { ...baseFm };
+  for (const [k, v] of Object.entries(overFm)) {
+    if (k === "edges" || k === "rules") continue;
+    fields[k] = v;
+  }
+  fields.edges = [
+    ...(Array.isArray(baseFm.edges) ? baseFm.edges : []),
+    ...(Array.isArray(overFm.edges) ? overFm.edges : []),
+  ];
+  fields.rules = mergeRuleLists(baseFm.rules, overFm.rules);
+  if (fields.id === undefined) fields.id = base.fileId;
+  const storedFields = new Set<string>([
+    ...Object.keys(base.source ?? {}),
+    ...Object.keys(base.local ?? {}),
+    ...Object.keys(overlay?.source ?? {}),
+    ...Object.keys(overlay?.local ?? {}),
+  ]);
+  return {
+    id: sideId(base),
+    path: overlay?.file ?? base.file,
+    fields,
+    storedFields,
+    preamble: (base.node?.preamble ?? "") + (overlay?.node?.preamble ?? ""),
+    sections: [...(base.node?.sections ?? []), ...(overlay?.node?.sections ?? [])],
+    findings,
+  };
+}
+
+function orphanMachineDoc(overlay: MachineSideDoc): MergedMachineDoc {
+  const id = sideId(overlay);
+  return {
+    id,
+    path: overlay.file,
+    fields: {},
+    storedFields: new Set(Object.keys(overlay.source ?? {})),
+    preamble: overlay.node?.preamble ?? "",
+    sections: overlay.node?.sections ?? [],
+    findings: [
+      ...(overlay.error !== undefined
+        ? [overlayFinding(overlay.file, `overlay does not parse: ${overlay.error}`, "error" as const)]
+        : []),
+      overlayFinding(
+        overlay.file,
+        `overlay for '${id}' has no superglobal machine — run te superglobal import, or add ${id} to the superglobal workspace`,
+        "error",
+      ),
+    ],
+    orphan: true,
+  };
+}
+
+/**
+ * The merged machine set of a `machine_merge: true` project: every
+ * superglobal base (with its overlay when the project has one) plus an
+ * orphan entry per overlay that has no base. Overlay duplicates for one
+ * id each merge with the base, so the pack's unique_node rule still
+ * reports them.
+ */
+function mergeMachineSet(
+  root: string,
+  superRoot: string,
+  pack: Pack,
+  type: Pack["types"][number],
+): MergedMachineDoc[] {
+  const bases = scanMachineSide(superRoot, pack, type);
+  const overlays = scanMachineSide(root, pack, type);
+  const baseById = new Map<string, MachineSideDoc[]>();
+  for (const b of bases) {
+    if (b.source === undefined) continue; // an unparseable base reads as absent — the superglobal validate reports it
+    const id = sideId(b);
+    baseById.set(id, [...(baseById.get(id) ?? []), b]);
+  }
+  const overById = new Map<string, MachineSideDoc[]>();
+  for (const o of overlays) {
+    const id = sideId(o);
+    overById.set(id, [...(overById.get(id) ?? []), o]);
+  }
+  const out: MergedMachineDoc[] = [];
+  for (const [id, bs] of baseById) {
+    const ovs = overById.get(id) ?? [];
+    overById.delete(id);
+    for (const b of bs) for (const o of ovs.length ? ovs : [undefined]) out.push(mergeMachineDoc(b, o));
+  }
+  for (const ovs of overById.values()) for (const o of ovs) out.push(orphanMachineDoc(o));
+  return out.sort((a, b) => a.id.localeCompare(b.id) || a.path.localeCompare(b.path));
+}
+
+function scanMergedMachines(
+  root: string,
+  superRoot: string,
+  pack: Pack,
+  type: Pack["types"][number],
+): LoadedMachine[] {
+  const out: LoadedMachine[] = [];
+  for (const doc of mergeMachineSet(root, superRoot, pack, type)) {
+    if (doc.orphan) {
+      out.push({ file: doc.path, pack, findings: doc.findings });
+      continue;
+    }
+    const parsed = Machine.safeParse(doc.fields);
+    const body = documentBody({ preamble: doc.preamble, sections: doc.sections });
+    if (parsed.success)
+      out.push({ file: doc.path, pack, machine: parsed.data, body, findings: doc.findings });
+    else
+      out.push({
+        file: doc.path,
+        pack,
+        error: parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "),
+        findings: doc.findings,
+      });
+  }
+  return out;
+}
+
+/**
+ * The superglobal workspace's own validate (3c): a base file holding a
+ * workspace field — apps, folders, databases, a deploy edge, `runner` in
+ * the shared file — is reported here; every project merge ignores it.
+ */
+function superglobalBaseFindings(root: string, loaded: LoadedMachine[]): Finding[] {
+  const findings: Finding[] = [];
+  const dir = join(root, "machines");
+  for (const l of loaded) {
+    const m = l.machine;
+    if (!m) continue;
+    for (const f of ["apps", "folders", "databases"] as const) {
+      if (m[f].length)
+        findings.push(
+          overlayFinding(l.file, `'${f}' is a workspace field — move it to a project overlay`),
+        );
+    }
+    for (const e of m.edges.filter((x) => edgeKindOf(x) === "deploy")) {
+      findings.push(
+        overlayFinding(l.file, `deploy edge '${edgeToOf(e) || "?"}' is a workspace edge — move it to a project overlay`),
+      );
+    }
+    if (m.runner)
+      findings.push(
+        overlayFinding(l.file, `'runner' is per-computer — set it in machines/${m.id}.machine.local, not the shared file`),
+      );
+  }
+  // .machine.local files are not documents — scan them raw for the same
+  // workspace fields; `runner` is their one legal overlay-side addition
+  let names: string[] = [];
+  try {
+    names = readdirSyncSafe(dir).filter((n) => n.endsWith(".machine.local"));
+  } catch {
+    /* no machines dir */
+  }
+  for (const name of names) {
+    const path = `machines/${name}`;
+    let data: Record<string, unknown>;
+    try {
+      data = (YAML.parse(readFileSync(join(dir, name), "utf8")) ?? {}) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    for (const f of ["apps", "folders", "databases"] as const) {
+      if (data[f] !== undefined)
+        findings.push(overlayFinding(path, `'${f}' is a workspace field — move it to a project overlay`));
+    }
+    if (Array.isArray(data.edges)) {
+      for (const e of data.edges) {
+        if (edgeKindOf(e) === "deploy")
+          findings.push(overlayFinding(path, `deploy edge '${edgeToOf(e) || "?"}' is a workspace edge — move it to a project overlay`));
+      }
+    }
+  }
+  return findings;
+}
+
+function readdirSyncSafe(dir: string): string[] {
+  try {
+    return readdirSync(dir);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The merged machine nodes a `machine_merge: true` project Index holds
+ * (GLOBAL-WORKSPACE 3f): every superglobal base becomes a node — a
+ * base-only machine shows with no apps — and each overlay merges into
+ * its base's node. Returns undefined when the merge does not apply, so
+ * the caller falls back to the plain document scan.
+ */
+export function mergedScopeDocuments(
+  taskFolder: string,
+  pack: Pack,
+  type: Pack["types"][number],
+  home?: string,
+): MergedMachineDoc[] | undefined {
+  let machineType: Pack["types"][number];
+  try {
+    machineType = machineDocumentType(pack);
+  } catch {
+    return undefined;
+  }
+  if (type.id !== machineType.id) return undefined;
+  const ctx = machineMergeContext(taskFolder, home);
+  if (!ctx.merge || ctx.superRoot === undefined) return undefined;
+  return mergeMachineSet(taskFolder, ctx.superRoot, pack, type).filter((d) => !d.orphan);
 }
 
 /**
@@ -291,18 +772,18 @@ function parseErrorFindings(
   label: string,
   kind: Finding["kind"],
 ): Finding[] {
-  return loaded.flatMap((l) =>
-    l.machine
-      ? []
-      : [
-          {
-            severity: "error" as const,
-            kind,
-            path: l.file,
-            message: `${label} ${l.file} does not parse: ${l.error}`,
-          },
-        ],
-  );
+  return loaded.flatMap((l) => {
+    // an orphan overlay carries merge findings but no parse error (TE-0670)
+    if (l.machine || l.error === undefined) return [];
+    return [
+      {
+        severity: "error" as const,
+        kind,
+        path: l.file,
+        message: `${label} ${l.file} does not parse: ${l.error}`,
+      },
+    ];
+  });
 }
 
 /**
@@ -317,6 +798,7 @@ export function machineFindings(loaded: LoadedMachine[]): Finding[] {
   const nodes = machineNodes(loaded, pack);
   const type = machineDocumentType(pack);
   return [
+    ...loaded.flatMap((l) => l.findings ?? []),
     ...parseErrorFindings(loaded, machineDocumentType(pack).id, "ops_machine"),
     ...validationRuleFindings([pack], nodes).filter((finding) => {
       const node = nodes.find((x) => x.id === finding.item);

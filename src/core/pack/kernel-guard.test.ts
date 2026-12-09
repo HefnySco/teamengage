@@ -88,6 +88,7 @@ const ALLOW: Record<string, Set<string>> = {
   "src/cli/commands/ops.ts": new Set(["waiting", "failed", "succeeded", "stopped", "installed_on"]),
   "src/core/ops/deployed.ts": new Set(["succeeded"]),
   "src/core/ops/job.ts": new Set(["job", "step", "draft", "pending", "running", "waiting", "failed", "passed", "succeeded", "stopped", "skipped", "aborted", "has_steps", "instance_of"]),
+  "src/core/ops/machine.ts": new Set(["env"]), // the .machine.local env: pin key — a raw yaml field, not the env document type
   "src/core/ops/notes.ts": new Set(["playbook", "machine", "pending", "task"]),
   "src/core/ops/probe.ts": new Set(["machine", "env"]),
   "src/core/ops/runner.ts": new Set(["waiting", "failed", "succeeded", "stopped", "aborted"]),

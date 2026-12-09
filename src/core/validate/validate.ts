@@ -99,6 +99,9 @@ export type FindingKind =
   // spellings are pack data, these kinds are kernel vocabulary
   | "ops_playbook"
   | "ops_machine"
+  // TE-0670: a project machine overlay that has no superglobal base, or
+  // holds a field only the superglobal side may set
+  | "ops_machine_overlay"
   | "ops_env"
   | "ops_unit"
   | "check"

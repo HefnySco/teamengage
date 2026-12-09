@@ -3,7 +3,8 @@ import { existsSync } from "node:fs";
 import { join, relative, isAbsolute, sep } from "node:path";
 import YAML from "yaml";
 import { parseItemFile, parseMarkdown } from "../files/markdown.js";
-import { documentGlobDir, documentNodeFromText } from "../files/documents.js";
+import { documentGlobDir, documentKebab, documentNodeFromText } from "../files/documents.js";
+import { mergedScopeDocuments, type MergedMachineDoc } from "../ops/machine.js";
 import { globToRegExp, resolveSource } from "../files/source.js";
 import { parseClaimFile } from "../claims/claims.js";
 import {
@@ -906,6 +907,15 @@ export class Index {
     if (docTypes.length) {
       const taskFolder = taskFolderOf(plansDir);
       for (const { packName, pack: p, type: ty } of docTypes) {
+        // TE-0670 / GLOBAL-WORKSPACE 3f: a scope:superglobal type in a
+        // machine_merge project indexes the merged base+overlay node set —
+        // a base-only machine is a node although no overlay file exists
+        const merged =
+          idx.workspaceScope === "project" ? mergedScopeDocuments(taskFolder, p, ty) : undefined;
+        if (merged) {
+          for (const d of merged) idx.indexMergedDoc(d, packName, p, ty);
+          continue;
+        }
         const re = globToRegExp(ty.files!);
         const root = documentGlobDir(taskFolder, ty.files!);
         if (!existsSync(root)) continue;
@@ -1072,6 +1082,68 @@ export class Index {
   }
 
   /**
+   * One merged superglobal-scope document → its node entry (TE-0670):
+   * the fields are the base+overlay merge, not a single file's
+   * frontmatter, so the node is built here instead of through
+   * documentNodeFromText. `d.path` is task-folder-relative like a
+   * scanned doc file.
+   */
+  private indexMergedDoc(
+    d: MergedMachineDoc,
+    packName: string | undefined,
+    p: Pack,
+    ty: Pack["types"][number],
+  ): void {
+    const abs = join(taskFolderOf(this.plansDir), d.path);
+    const rel = relative(this.plansDir, abs);
+    this.invalidFiles.delete(abs);
+    const meta = { ...d.fields } as Record<string, unknown>;
+    const storedFields = d.storedFields;
+    if (meta.id === undefined || meta.id === null) meta.id = d.id;
+    if (typeof meta.id === "string" && ty.document?.id_case === "kebab") meta.id = documentKebab(meta.id);
+    if (typeof meta.id !== "string" || !meta.id) {
+      this.invalidFiles.set(abs, "document node has no usable 'id'");
+      return;
+    }
+    meta.type = ty.id;
+    meta.status ??= initialStatusOf(p, ty.id);
+    for (const [field, spec] of Object.entries(p.fields)) {
+      if (meta[field] === undefined && spec.default !== undefined)
+        meta[field] = structuredClone(spec.default);
+    }
+    meta.depends_on ??= [];
+    meta.relates ??= [];
+    meta.targets ??= [];
+    meta.domains ??= [];
+    const flag = lifecycleFlag(meta as ItemMeta, p);
+    const id = meta.id as string;
+    const existing = this.items.get(id);
+    if (existing && existing.path !== rel) this.recordNodeCollision(existing, meta, p);
+    this.items.set(id, {
+      meta: meta as ItemMeta,
+      pack: packName,
+      sections: d.sections,
+      artifacts: [],
+      checks: [],
+      preamble: d.preamble,
+      path: rel,
+      blocked: false,
+      paused: false,
+      blocks: [],
+      children: [],
+      allocations: [],
+      found_here: [],
+      ready: false,
+      turn: "agent",
+      date_flags: [],
+      stored_fields: storedFields,
+      invalid: flag,
+    });
+    this.dirtyChanged.add(id);
+    if (flag) this.invalidFiles.set(abs, flag);
+  }
+
+  /**
    * TE-0396 / K-f: a field a `resolve` relation reads may keep its
    * stored strings on the item's `**<field>:**` body line instead of
    * frontmatter — the `**Touches:**` line is the human's write path for
@@ -1091,6 +1163,85 @@ export class Index {
       const entries = parseNamedList(text, rel.field);
       if (entries.length) (meta as unknown as Record<string, unknown>)[rel.field] = entries;
     }
+  }
+
+  /**
+   * TE-0670: when `dt` is a scope:superglobal type in a machine_merge
+   * project, rebuild that type's nodes from the merged set — an overlay
+   * write can add, change or remove the merge result (a deleted overlay
+   * reveals the base-only node). Returns false when the merge does not
+   * apply and the caller should use the plain document path.
+   */
+  private reindexMergedDocs(dt: {
+    packName: string | undefined;
+    pack: Pack;
+    type: Pack["types"][number];
+  }): boolean {
+    if (this.workspaceScope !== "project") return false;
+    const docs = mergedScopeDocuments(taskFolderOf(this.plansDir), dt.pack, dt.type);
+    if (docs === undefined) return false;
+    const ids = new Set(docs.map((d) => d.id));
+    for (const [id, it] of [...this.items.entries()]) {
+      if (it.meta.type === dt.type.id && it.pack === dt.packName && !ids.has(it.meta.id)) {
+        this.items.delete(id);
+        this.dirtyRemoved.add(id);
+      }
+    }
+    for (const d of docs) this.indexMergedDoc(d, dt.packName, dt.pack, dt.type);
+    return true;
+  }
+
+  /**
+   * TE-0670: rebuild one scope:superglobal type's nodes from scratch —
+   * the merged set while machine_merge is on, the plain document scan
+   * otherwise. Used when workspace.yaml flips the flag.
+   */
+  private async reindexScopeDocs(dt: {
+    packName: string | undefined;
+    pack: Pack;
+    type: Pack["types"][number];
+  }): Promise<void> {
+    for (const [id, it] of [...this.items.entries()]) {
+      if (it.meta.type === dt.type.id && it.pack === dt.packName) {
+        this.items.delete(id);
+        this.dirtyRemoved.add(id);
+      }
+    }
+    const docs =
+      this.workspaceScope === "project"
+        ? mergedScopeDocuments(taskFolderOf(this.plansDir), dt.pack, dt.type)
+        : undefined;
+    if (docs) {
+      for (const d of docs) this.indexMergedDoc(d, dt.packName, dt.pack, dt.type);
+      return;
+    }
+    const taskFolder = taskFolderOf(this.plansDir);
+    const root = documentGlobDir(taskFolder, dt.type.files!);
+    if (!existsSync(root)) return;
+    const re = globToRegExp(dt.type.files!);
+    const files: string[] = [];
+    await collectDocFiles(root, taskFolder, re, files);
+    files.sort();
+    for (const file of files) await this.indexDocFile(file, dt.packName, dt.pack, dt.type);
+  }
+
+  /** The pack document type a task-folder-relative path belongs to, if any. */
+  private docTypeForRel(
+    tfRel: string,
+  ): { packName: string | undefined; pack: Pack; type: Pack["types"][number] } | undefined {
+    const docPacks: [string | undefined, Pack][] =
+      this.packs === undefined ? [[this.pack, PACK]] : [...this.packs.entries()];
+    let found:
+      | { packName: string | undefined; pack: Pack; type: Pack["types"][number] }
+      | undefined;
+    for (const [packName, p] of docPacks) {
+      for (const ty of p.types) {
+        if (ty.files !== undefined && this.typeInScope(ty) && globToRegExp(ty.files).test(tfRel)) {
+          found = { packName, pack: p, type: ty };
+        }
+      }
+    }
+    return found;
   }
 
   /** Incremental update of one folder node file (TE-0526). */
@@ -1131,18 +1282,14 @@ export class Index {
     // else the write reads as an invalid item and the node's live
     // sections stay stale
     const tfRel = relative(taskFolderOf(this.plansDir), abs).split(sep).join("/");
-    const docPacks: [string | undefined, Pack][] =
-      this.packs === undefined ? [[this.pack, PACK]] : [...this.packs.entries()];
-    let docType:
-      { packName: string | undefined; pack: Pack; type: Pack["types"][number] } | undefined;
-    for (const [packName, p] of docPacks) {
-      for (const ty of p.types) {
-        if (ty.files !== undefined && this.typeInScope(ty) && globToRegExp(ty.files).test(tfRel)) {
-          docType = { packName, pack: p, type: ty };
-        }
-      }
-    }
+    const docType = this.docTypeForRel(tfRel);
     if (docType) {
+      // TE-0670: a scope:superglobal doc in a machine_merge project is an
+      // overlay — the node is the base+overlay merge, so re-merge the set
+      if (this.reindexMergedDocs(docType)) {
+        if (!deferDerive) this.derive();
+        return;
+      }
       await this.indexDocFile(abs, docType.packName, docType.pack, docType.type);
       if (!deferDerive) this.derive();
       return;
@@ -1151,6 +1298,16 @@ export class Index {
     // carry pack-declared node collections. Re-read those collections on
     // a write; the file's own YAML shape is never rewritten.
     if (abs === join(this.plansDir, "workspace.yaml")) {
+      const docPacks: [string | undefined, Pack][] =
+        this.packs === undefined ? [[this.pack, PACK]] : [...this.packs.entries()];
+      // TE-0670: machine_merge lives here — a flag flip rebuilds every
+      // scope:superglobal document type's nodes (merged set or plain scan)
+      const scopeDocTypes = docPacks.flatMap(([packName, p]) =>
+        p.types
+          .filter((t) => t.scope === "superglobal" && t.files !== undefined && this.typeInScope(t))
+          .map((t) => ({ packName, pack: p, type: t })),
+      );
+      for (const dt of scopeDocTypes) await this.reindexScopeDocs(dt);
       const collectionTypes = docPacks.flatMap(([packName, p]) =>
         p.types
           .filter((t) => t.workspace_collection !== undefined && this.typeInScope(t))
@@ -1223,7 +1380,16 @@ export class Index {
 
   /** Remove an item file from the index (delete/rename). */
   removeFile(path: string): void {
-    const rel = relative(this.plansDir, path);
+    const abs = isAbsolute(path) ? path : join(this.plansDir, path);
+    // TE-0670: a merged-scope document's delete re-runs the merge — the
+    // base-only node appears when the last overlay goes away
+    const tfRel = relative(taskFolderOf(this.plansDir), abs).split(sep).join("/");
+    const dt = this.docTypeForRel(tfRel);
+    if (dt && this.reindexMergedDocs(dt)) {
+      this.derive();
+      return;
+    }
+    const rel = relative(this.plansDir, abs);
     for (const [id, it] of this.items) {
       if (it.path === rel) {
         this.items.delete(id);

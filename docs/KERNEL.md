@@ -205,6 +205,20 @@ what the kernel needs. The ops model is not part of the kernel — the
 remaining execution-record and outer API files stay pack-flavoured code in
 `OPS_PENDING` until their own K9 slices.
 
+The ops `machine` type is the pack's one `scope: superglobal` type
+(TE-0670 / GLOBAL-WORKSPACE §3–§4): machine facts — `host`, `ssh`,
+`hardware`, machine edges — are shared across every project workspace
+through the superglobal workspace's `machines/` documents, while each
+project's `machine_merge: true` `workspace.yaml` flag turns its
+`machines/<id>.machine.md` files into overlays that contribute only the
+project-owned fields (`apps`, `folders`, `rules`, deploy edges). The merge
+runs inside `loadMachines(root, {home})` and inside the `Index`'s
+`scope: superglobal` document path, so every caller sees one node set;
+`te validate` reports `ops_machine_overlay` findings for an overlay with
+no base or an overlay that sets a superglobal field. Trans routing (§4e)
+sends job lines to the project file and ad hoc lines to the superglobal
+file, and `loadTrans` returns both merged by time with a `scope` mark.
+
 ## A third pack: brainstorm (TE-0400 / K10)
 
 `src/packs/brainstorm/pack.yaml` is the proof that the kernel is generic:

@@ -41,7 +41,10 @@ describe("trans file", () => {
     expect(entries).toHaveLength(2);
     expect(entries[1].kind).toBe("job");
     expect(entries[1].job).toBe("laptop-0007");
-    expect(parseTrans(readFileSync(join(root, transFile("cloud")), "utf8"))).toEqual(entries);
+    // loadTrans marks each entry's scope (TE-0670 §4e); parseTrans does not
+    expect(parseTrans(readFileSync(join(root, transFile("cloud")), "utf8"))).toEqual(
+      entries.map(({ scope: _scope, ...rest }) => rest),
+    );
   });
 
   it("refuses an empty text and a '### ' line inside the text", () => {

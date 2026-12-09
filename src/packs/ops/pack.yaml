@@ -220,6 +220,7 @@ types:
     required: [id, job, machine, step, status]
   - id: machine
     claimable: false
+    scope: superglobal
     note: "a machines/*.machine.md document — where ops work lands"
     files: "machines/*.machine.md" # per-type document files (K-e, landed TE-0325)
     document: { id_case: kebab }

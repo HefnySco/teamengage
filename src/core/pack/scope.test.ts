@@ -33,7 +33,11 @@ describe("scope: superglobal (TE-0669)", () => {
 
   it("defaults to project scope when the key is absent", () => {
     const p = validatePack(raw(), OPS_PACK);
-    expect(p.types.every((t) => t.scope === undefined || t.scope === "project")).toBe(true);
+    // TE-0670: the ops machine type is the one superglobal-scoped type
+    expect(p.types.filter((t) => t.scope === "superglobal").map((t) => t.id)).toEqual(["machine"]);
+    expect(
+      p.types.filter((t) => t.id !== "machine").every((t) => t.scope === undefined || t.scope === "project"),
+    ).toBe(true);
   });
 
   it("refuses scope: superglobal with claimable: true", () => {
