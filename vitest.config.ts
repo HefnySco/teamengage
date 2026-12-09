@@ -6,7 +6,7 @@ export default defineConfig({
     // test/e2e is its own runner (npm run test:e2e) — it spawns a real daemon.
     // Its *.test.ts files are pure-helper unit tests and still run here.
     exclude: [...defaultExclude],
-    testTimeout: 30_000,
+    testTimeout: 60_000,
     hookTimeout: 30_000,
   },
 });

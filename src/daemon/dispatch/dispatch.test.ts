@@ -157,6 +157,20 @@ afterEach(async () => {
   while (activeDispatchers.length) {
     activeDispatchers.pop()?.stopAll();
   }
+  // stopAll kills only the outer bash — a compound command's inner process
+  // keeps the TE_* env, and the next test's daemon discoverOrphans scan
+  // would adopt it under a colliding item id (every test seeds WS-0001).
+  // Sweep this worker's marked leftovers before they can be adopted.
+  const workerRunPrefix = `run-${process.pid}-`;
+  for (const p of scanProcesses()) {
+    if (p.pid !== process.pid && p.run?.startsWith(workerRunPrefix)) {
+      try {
+        process.kill(p.pid, "SIGKILL");
+      } catch {
+        /* already gone */
+      }
+    }
+  }
   for (const session of sessions.list()) {
     sessions.disconnect(session.id);
   }
