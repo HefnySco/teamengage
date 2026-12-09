@@ -1825,6 +1825,55 @@ const MANDATE_POWERS_DEFAULT = ["answer", "approve"];
 // the same line MACHINE_RUN_TEMPLATE comments into a fresh machine.yaml
 const MANDATE_STEWARD_EXAMPLE = 'steward: claude -p "$TE_PROMPT" --model sonnet --permission-mode acceptEdits';
 
+// TE-0681: the dispatch-filter warning's one-click fix inside the confirm
+// dialog — sets the filter to the scope the mandate runs under, then the
+// desk reloads so the floor shows the new filter
+const MandateFilterFix = ({ scope, onDone }) => {
+  const [set, setSet] = useState(false);
+  const apply = async () => {
+    try {
+      await post("/api/dispatch", { filter: scope });
+      setSet(true);
+      toast(tk("mandateFilterSet"), "success");
+      onDone?.();
+    } catch (e) {
+      toast(e.message);
+    }
+  };
+  return set
+    ? html`<span class="of-kd">${tk("mandateFilterSet")}</span>`
+    : html`<button type="button" class="btn btn-sm btn-outline-secondary py-0" onClick=${apply}>${tk("mandateSetDispatchFilter")}</button>`;
+};
+
+// the preview block the confirm dialog shows — what the scope selects,
+// how many wait on the human, and each warning with its fix where one
+// exists. `pv` is GET /api/mandates/preview's answer.
+const mandatePreviewBlock = (pv, onDone) => {
+  if (!pv) return null;
+  const warnings = pv.warnings ?? [];
+  return html`<div class="of-mpreview">
+    <div class="of-kd">${tt`scope selects ${pv.count} item(s)${pv.waiting_human ? ` — ${pv.waiting_human} wait on you now` : ""}`}</div>
+    ${pv.ids?.length
+      ? html`<div class="of-kd">${tt`first: ${pv.ids.join(", ")}${pv.count > pv.ids.length ? ` +${pv.count - pv.ids.length} more` : ""}`}</div>`
+      : ""}
+    ${warnings.map((w) => {
+      if (w.kind === "bare_epic") {
+        return html`<div key=${"epic" + w.id} class="of-mwarn">${tt`warning: ${w.id} is an epic — a bare id covers only the epic; ${w.suggestion} adds its children`}</div>`;
+      }
+      if (w.kind === "same_model") {
+        return html`<div key="model" class="of-mwarn">${tt`warning: the steward model '${w.model}' matches the ${w.roles?.join(" and ")} model — accept is advice-only`}</div>`;
+      }
+      if (w.kind === "dispatch_filter") {
+        return html`<div key="filter" class="of-mwarn">
+          ${tt`warning: ${w.uncovered} ready item(s) in scope are outside the dispatch filter — they will not start`}
+          <${MandateFilterFix} scope=${pv.scope} onDone=${onDone} />
+        </div>`;
+      }
+      return null;
+    })}
+  </div>`;
+};
+
 const MandateDesk = ({ filter, steward, stewardCmd, items, onDone }) => {
   const [mandates, setMandates] = useState(null);
   const [form, setForm] = useState(false);
@@ -1897,6 +1946,18 @@ const MandateDesk = ({ filter, steward, stewardCmd, items, onDone }) => {
         setScopeText(text);
       },
     );
+  // TE-0681: before the human confirms, the dialog shows what the scope
+  // selects and the warnings that would block the run — one read-only GET
+  const mandatePreview = async (scope) => {
+    try {
+      return await api(`/api/mandates/preview?scope=${encodeURIComponent(scope)}`);
+    } catch (e) {
+      toast(e.message);
+      return null;
+    }
+  };
+  const confirmBody = (text, pv) =>
+    html`<div><div style=${{ whiteSpace: "pre-line" }}>${text}</div>${mandatePreviewBlock(pv, onDone)}</div>`;
   const submit = async () => {
     const p = [...powers];
     const scope = composeFilter(scopeChips, scopeText).trim();
@@ -1906,6 +1967,8 @@ const MandateDesk = ({ filter, steward, stewardCmd, items, onDone }) => {
     }
     setBusy(true);
     try {
+      const pv = await mandatePreview(scope);
+      if (!pv) return;
       const body = { request: request.trim(), scope, powers: p };
       const budget = {};
       const runs = parseInt(maxRuns, 10);
@@ -1922,7 +1985,10 @@ const MandateDesk = ({ filter, steward, stewardCmd, items, onDone }) => {
       const npd = mandate.stop?.no_progress ? `\nno progress: ${mandate.stop.no_progress}` : "";
       const ok = await confirmDialog(
         tt`act as me — confirm ${mandate.id}?`,
-        tt`${mandate.request}\nscope '${mandate.scope}'\npowers: ${mandate.powers.join(", ")}${mandate.budget?.max_runs ? `\nmax runs: ${mandate.budget.max_runs}` : ""}${mh}${npd}${esc}\n\nit can then do those human-seat actions inside that scope until its budget ends or you end it.`,
+        confirmBody(
+          tt`${mandate.request}\nscope '${mandate.scope}'\npowers: ${mandate.powers.join(", ")}${mandate.budget?.max_runs ? `\nmax runs: ${mandate.budget.max_runs}` : ""}${mh}${npd}${esc}\n\nit can then do those human-seat actions inside that scope until its budget ends or you end it.`,
+          pv,
+        ),
         { ok: t("confirm") },
       );
       if (ok) await post(`/api/mandates/${mandate.id}/confirm`, {});
@@ -1972,6 +2038,8 @@ const MandateDesk = ({ filter, steward, stewardCmd, items, onDone }) => {
   const quickStart = async () => {
     setBusy(true);
     try {
+      const pv = await mandatePreview("*");
+      if (!pv) return;
       const { mandate } = await post("/api/mandates", {
         request: tk("mandateQuickRequest"),
         scope: "*",
@@ -1980,7 +2048,10 @@ const MandateDesk = ({ filter, steward, stewardCmd, items, onDone }) => {
       });
       const ok = await confirmDialog(
         tt`act as me — confirm ${mandate.id}?`,
-        tt`${mandate.request}\nscope '${mandate.scope}'\npowers: ${mandate.powers.join(", ")}\n\n${tk("actAsMeQuickNote")}`,
+        confirmBody(
+          tt`${mandate.request}\nscope '${mandate.scope}'\npowers: ${mandate.powers.join(", ")}\n\n${tk("actAsMeQuickNote")}`,
+          pv,
+        ),
         { ok: t("confirm") },
       );
       if (ok) await post(`/api/mandates/${mandate.id}/confirm`, {});

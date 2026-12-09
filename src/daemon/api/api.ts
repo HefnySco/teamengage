@@ -21,7 +21,7 @@ import type { IndexedItem } from "../../core/index/index.js";
 // @ts-expect-error plain ES module shared with the web bundle — vitest and
 // the compiled daemon both resolve it (src/daemon/api → repo root → web)
 import { decisionCard } from "../../../web/decision-card.js";
-import { ItemType, PACK } from "../../core/model/item.js";
+import { ItemType, PACK, turnOf } from "../../core/model/item.js";
 import { emitFrontmatter } from "../../core/files/markdown.js";
 import { documentGlobDir } from "../../core/files/documents.js";
 import type { Actor } from "../../core/model/actor.js";
@@ -49,6 +49,15 @@ import {
 import { pickNow } from "../../core/now/now.js";
 import { searchDocs, type SearchDoc } from "../../core/index/search.js";
 import { parseDuration } from "../../core/model/workspace.js";
+import { loadMachineConfig } from "../../core/config/config.js";
+import {
+  commandModel,
+  matchesDispatchFilter,
+  parseDispatchFilter,
+  type DispatchFilter,
+  type RunItem,
+} from "../../core/dispatch/selector.js";
+import { isLegacyTeRunCommand } from "../dispatch/dispatch.js";
 import {
   DRAFT_STATUS,
   DROPPED_STATUS,
@@ -57,6 +66,7 @@ import {
   HOLD_STATUS,
   PROGRESS_STATUS,
   PROMO_PENDING,
+  READY_STATUS,
   REVIEW_ACTION,
   REVIEW_STATUS,
   DEPENDS_FIELD,
@@ -140,6 +150,132 @@ function sendErr(reply: FastifyReply, e: unknown) {
 }
 
 const wsOf = (q: unknown) => (q as { ws?: string }).ws;
+
+// TE-0681: what a mandate scope selects, with the mandate check's own
+// match — plus the warnings that would block the run: a bare epic id
+// (plan:<id> adds its children), a steward on the coder's or reviewer's
+// model (accept is advice-only), and ready work the dispatch filter does
+// not cover (it never starts). Read-only; the confirm dialog renders it.
+function mandateScopePreview(
+  ctx: DaemonCtx,
+  wsr: WorkspaceRuntime,
+  ops: WorkspaceOps,
+  scope: string,
+) {
+  const scopeFilter = parseDispatchFilter(scope);
+  // the mandate match sees the stripped item ops.mandateRunItem builds —
+  // no type, no dispatch_push — so a bare id or domain clause names any node
+  const scopeItems = new Map<string, RunItem>();
+  for (const x of ops.index.items.values()) {
+    const meta = x.meta;
+    scopeItems.set(meta.id.toUpperCase(), {
+      id: meta.id,
+      status: meta.status,
+      title: meta.title,
+      parent: meta.parent,
+      domains: meta.domains,
+    });
+  }
+  const selected: IndexedItem[] = [];
+  for (const x of ops.index.items.values()) {
+    const it = scopeItems.get(x.meta.id.toUpperCase());
+    if (!it) continue;
+    try {
+      if (matchesDispatchFilter(scopeFilter, it, "work", scopeItems)) selected.push(x);
+    } catch {
+      // an item the match cannot read stays out of the preview
+    }
+  }
+  const ids = selected.map((x) => x.meta.id).sort(compareIds);
+  const warnings: Array<Record<string, unknown>> = [];
+  // a bare epic id covers only the epic node itself — plan:<id> adds its children
+  for (const clause of scopeFilter.clauses) {
+    if (clause.negate || clause.target.kind !== "id") continue;
+    const id = clause.target.rawPattern;
+    const it = ops.index.get(id);
+    if (it && isContainerType(it.meta.type)) {
+      warnings.push({ kind: "bare_epic", id, suggestion: `plan:${id}` });
+    }
+  }
+  // a steward on the coder's or reviewer's model gets advice only — the
+  // same-model accept refusal /api/steward/decision applies at run time
+  let run: ReturnType<typeof loadMachineConfig>["run"];
+  try {
+    run = loadMachineConfig(ctx.home).run;
+  } catch {
+    run = undefined;
+  }
+  const stewardModel = run?.steward ? commandModel(run.steward) : undefined;
+  if (stewardModel) {
+    const configured = (wsr.ws.config.dispatch?.agents ?? []).filter(
+      (a) => !isLegacyTeRunCommand(a.command),
+    );
+    const commandsFor = (role: "coder" | "reviewer", fallback?: string): string[] => {
+      const cmds = configured.filter((a) => a.role === role).map((a) => a.command);
+      return cmds.length ? cmds : fallback ? [fallback] : [];
+    };
+    const roles = (["coder", "reviewer"] as const).filter((role) =>
+      commandsFor(role, role === "coder" ? run?.coder : run?.reviewer).some(
+        (cmd) => commandModel(cmd) === stewardModel,
+      ),
+    );
+    if (roles.length) warnings.push({ kind: "same_model", model: stewardModel, roles });
+  }
+  // ready work in scope the dispatch filter does not cover never starts —
+  // the filter match sees the dispatcher's own item shape (type, push)
+  const dispatcher = ctx.dispatchers?.get(wsr.ws.name);
+  let dispatchFilter: DispatchFilter | undefined;
+  let dispatchFilterRaw = "";
+  try {
+    dispatchFilterRaw = dispatcher?.report().filter ?? wsr.ws.config.dispatch?.filter ?? "";
+    dispatchFilter = parseDispatchFilter(dispatchFilterRaw);
+  } catch {
+    dispatchFilter = undefined;
+  }
+  if (dispatchFilter) {
+    const dispatchItems = new Map<string, RunItem>();
+    for (const x of ops.index.items.values()) {
+      if (x.meta.archived) continue;
+      const meta = x.meta;
+      dispatchItems.set(meta.id.toUpperCase(), {
+        id: meta.id,
+        status: meta.status,
+        title: meta.title,
+        type: meta.type,
+        parent: meta.parent,
+        domains: meta.domains,
+        ...(meta.dispatch_push ? { dispatch_push: meta.dispatch_push } : {}),
+      });
+    }
+    let uncovered = 0;
+    for (const x of ops.index.items.values()) {
+      if (x.meta.archived || x.meta.status !== READY_STATUS || x.claim) continue;
+      const it = scopeItems.get(x.meta.id.toUpperCase());
+      const di = dispatchItems.get(x.meta.id.toUpperCase());
+      if (!it || !di) continue;
+      let inScope = false;
+      let covered = false;
+      try {
+        inScope = matchesDispatchFilter(scopeFilter, it, "work", scopeItems);
+        covered = inScope && matchesDispatchFilter(dispatchFilter, di, "work", dispatchItems);
+      } catch {
+        continue;
+      }
+      if (inScope && !covered) uncovered++;
+    }
+    if (uncovered > 0) {
+      warnings.push({ kind: "dispatch_filter", uncovered, filter: dispatchFilterRaw });
+    }
+  }
+  return {
+    scope,
+    count: selected.length,
+    ids: ids.slice(0, 8),
+    waiting_human: selected.filter((x) => turnOf(x.meta.status) === "human").length,
+    dispatch_filter: dispatchFilterRaw,
+    warnings,
+  };
+}
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -1744,6 +1880,21 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
     try {
       const ops = opsFor(ctx, wsOf(req.query));
       return { mandates: ops.mandates.list() };
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+  // TE-0681: the mandate confirm preview — what the scope selects and the
+  // warnings that would block the run. Read-only like GET /api/mandates.
+  app.get("/api/mandates/preview", async (req, reply) => {
+    try {
+      const scope = typeof (req.query as { scope?: unknown }).scope === "string"
+        ? ((req.query as { scope: string }).scope).trim()
+        : "";
+      if (!scope) throw new ValidationError("mandate preview needs a scope");
+      const wsr = wsrFor(ctx, wsOf(req.query));
+      const ops = new WorkspaceOps(wsr, ctx.sessions, wsr.links, ctx.home);
+      return mandateScopePreview(ctx, wsr, ops, scope);
     } catch (e) {
       return sendErr(reply, e);
     }

@@ -186,3 +186,42 @@ function youDeskPassesStewardCmd(): boolean {
   const you = app.slice(youStart, app.indexOf("// TE-0229", youStart));
   return you.includes("stewardCmd=${stewardCmd}");
 }
+
+describe("mandate desk — TE-0681 confirm preview", () => {
+  it("both confirm paths fetch the scope preview before proposing", () => {
+    // one read-only GET feeds the dialog — submit uses the typed scope,
+    // the one-click path its '*'
+    expect(desk).toContain("/api/mandates/preview?scope=");
+    expect(desk).toContain('mandatePreview("*")');
+    expect(desk).toContain("const pv = await mandatePreview(scope)");
+    // a failed preview aborts before the mandate is proposed
+    expect(desk).toContain("if (!pv) return;");
+  });
+
+  it("the confirm dialog shows the preview block and its warnings", () => {
+    expect(desk).toContain("mandatePreviewBlock(pv, onDone)");
+    expect(desk).toContain("confirmBody(");
+    // the scope's count, first ids and the human-wait share
+    expect(desk).toContain("pv.count");
+    expect(desk).toContain("pv.ids.join");
+    expect(desk).toContain("pv.waiting_human");
+    // the three warnings the daemon can return
+    expect(desk).toContain('w.kind === "bare_epic"');
+    expect(desk).toContain("w.suggestion");
+    expect(desk).toContain('w.kind === "same_model"');
+    expect(desk).toContain("advice-only");
+    expect(desk).toContain('w.kind === "dispatch_filter"');
+  });
+
+  it("the dispatch-filter warning offers the set-filter button", () => {
+    expect(desk).toContain("MandateFilterFix");
+    expect(desk).toContain('post("/api/dispatch", { filter: scope })');
+    expect(desk).toContain('tk("mandateSetDispatchFilter")');
+    expect(desk).toContain('tk("mandateFilterSet")');
+    for (const key of ["mandateSetDispatchFilter", "mandateFilterSet"]) {
+      expect(i18n).toContain(`${key}:`);
+    }
+    expect(css).toContain(".of-mpreview");
+    expect(css).toContain(".of-mwarn");
+  });
+});

@@ -2908,6 +2908,10 @@ details.sum-raw > summary:hover { color: var(--bs-body-color); }
 .of-steward-ex:hover { border-color: var(--bs-primary); }
 .of-mform .of-fbar { margin-top: 3px; }
 .of-mrow .of-mdetail { flex-basis: 100%; }
+/* TE-0681 — the mandate confirm dialog's scope preview and warnings */
+.of-mpreview { margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--of-line); white-space: normal; }
+.of-mpreview .of-kd { font-size: 10px; color: var(--of-dim); }
+.of-mwarn { font-size: 11px; color: var(--bs-warning-text, #b8860b); margin-top: 4px; display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
 
 /* TE-0641 / G2 — the shared gantt control (web/kit/gantt.js). Bars take
    their colour from the kernel phase through --gantt-fill; the phase

@@ -4566,3 +4566,64 @@ describe("focus lifecycle ops (TE-0630)", () => {
     expect(meta.for).toBeUndefined();
   });
 });
+
+describe("GET /api/mandates/preview — what a scope selects (TE-0681)", () => {
+  const human = { kind: "human" as const, session: "human", machine: "test" };
+  const preview = async (scope: string) => {
+    const res = await api(`/api/mandates/preview?scope=${encodeURIComponent(scope)}`);
+    expect(res.status).toBe(200);
+    return (await res.json()) as {
+      scope: string;
+      count: number;
+      ids: string[];
+      waiting_human: number;
+      dispatch_filter?: string;
+      warnings: Array<{
+        kind: string;
+        id?: string;
+        suggestion?: string;
+        model?: string;
+        roles?: string[];
+        uncovered?: number;
+      }>;
+    };
+  };
+  const newPlan = async (title: string) => {
+    const store = ctx.workspaces.get("ws")!.store;
+    const { ids } = await store.createItems(
+      [
+        { type: "epic", title },
+        { type: "task", title: `${title} child a`, parent: "#0" },
+        { type: "task", title: `${title} child b`, parent: "#0" },
+      ],
+      human,
+    );
+    return ids as [string, string, string];
+  };
+
+  it("plan:<epic> returns the children's count and ids", async () => {
+    const [epic, a, b] = await newPlan("preview plan scope");
+    const pv = await preview(`plan:${epic}`);
+    expect(pv.scope).toBe(`plan:${epic}`);
+    expect(pv.count).toBe(2);
+    expect([...pv.ids].sort()).toEqual([a, b].sort());
+    // the epic itself is a container — plan: scopes its children, not it
+    expect(pv.ids).not.toContain(epic);
+  });
+
+  it("a bare epic id gets the plan: hint in the preview", async () => {
+    const [epic] = await newPlan("preview bare epic");
+    const pv = await preview(epic);
+    // the bare id covers only the epic node itself
+    expect(pv.count).toBe(1);
+    expect(pv.ids).toEqual([epic]);
+    expect(pv.warnings).toContainEqual({
+      kind: "bare_epic",
+      id: epic,
+      suggestion: `plan:${epic}`,
+    });
+    // the plan: form of the same scope does not warn
+    const planned = await preview(`plan:${epic}`);
+    expect(planned.warnings.map((w) => w.kind)).not.toContain("bare_epic");
+  });
+});

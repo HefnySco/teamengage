@@ -763,6 +763,9 @@ export const UI_STRINGS = {
     ar: "أنهِ كل الجاهز وما ينتظر المراجعة — اعتمد المسودات القابلة للتخطيط، أجب عن الأسئلة المفتوحة، اقبل الأعمال المرسلة بترتيب التبعيات؛ قرّر بنفسك الأسئلة المعلّمة واذكر كل قرار في التقرير",
   },
   actAsMeQuickNote: { en: "it can then do those human-seat actions anywhere in this workspace until you end it — accept merges submissions itself", ar: "يمكنه بعدها القيام بهذه إجراءات المقعد البشري في أي مكان في مساحة العمل حتى تُنهيه — القبول يدمج الأعمال المرسلة بنفسه" },
+  // TE-0681 — the mandate confirm preview's dispatch-filter fix
+  mandateSetDispatchFilter: { en: "set the dispatch filter to this scope", ar: "عيّن مرشح الإرسال على هذا النطاق" },
+  mandateFilterSet: { en: "dispatch filter set", ar: "عُيّن مرشح الإرسال" },
 };
 
 const hasBrowser = typeof window !== "undefined" && typeof document !== "undefined" && typeof location !== "undefined";
