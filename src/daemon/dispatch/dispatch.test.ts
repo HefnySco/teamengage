@@ -1202,6 +1202,11 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
         { id: "WS-0001", status: "ready" },
       ],
     );
+    // a previous test's killed child can persist dispatch state from its
+    // exit handler after afterEach removed it — under load that write lands
+    // inside makeWs and the new Dispatcher would load a stale enabled/filter.
+    // Clearing here, synchronously before construction, leaves no window.
+    rmSync(join(home, "dispatch"), { recursive: true, force: true });
     const d = dispatcher(wsr);
     const ctx = {
       home: cliHome,

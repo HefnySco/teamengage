@@ -457,22 +457,26 @@ describe("SSE event stream (DM-0006)", () => {
       headers: { "last-event-id": m![1] },
     });
     const reader2 = res2.body!.getReader();
-    const chunks: Promise<string> = (async () => {
-      let buf = "";
-      const _t = setTimeout(() => ctrl2.abort(), 800);
+    let replay = "";
+    const collect = (async () => {
+      const deadline = Date.now() + 10_000;
       try {
         for (;;) {
           const { done, value } = await reader2.read();
           if (done) break;
-          buf += decoder.decode(value);
+          replay += decoder.decode(value);
+          // wait for the state under check — under suite load the release
+          // event can take well over the old fixed 800 ms window
+          if (replay.includes('"release"') || Date.now() >= deadline) break;
         }
       } catch {
         /* aborted */
       }
-      return buf;
     })();
+    const abortTimer = setTimeout(() => ctrl2.abort(), 10_000);
     await api("/api/items/WS-0001/release", { method: "POST" });
-    const replay = await chunks;
+    await collect;
+    clearTimeout(abortTimer);
     // contains the new release event but not the old claim one
     expect(replay).toContain('"release"');
     ctrl2.abort();
