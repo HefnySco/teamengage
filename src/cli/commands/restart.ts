@@ -32,12 +32,66 @@ function pidAlive(pid: number): boolean {
   }
 }
 
-async function waitRunning(home?: string): Promise<boolean> {
-  for (let i = 0; i < 60; i++) {
-    if (await runningDaemon(home)) return true;
-    await sleep(500);
+/** systemd active-state of the teamengaged unit; "" when systemctl cannot answer. */
+function systemdUnitState(): string {
+  const r = spawnSync("systemctl", ["--user", "is-active", "teamengaged"], {
+    encoding: "utf8",
+    windowsHide: true,
+  });
+  if (r.error) return "";
+  return (r.stdout ?? "").toString().trim();
+}
+
+export interface WaitForDaemonOpts {
+  /** True once the daemon answers /health. */
+  probe: () => Promise<unknown>;
+  /** systemd active-state ("active", "activating", "failed", …); omit for no unit check. */
+  unitState?: () => string | Promise<string>;
+  sleep?: (ms: number) => Promise<void>;
+  intervalMs?: number;
+  timeoutMs?: number;
+  /** a progress line is printed once the wait passes this. */
+  progressAfterMs?: number;
+  write?: (s: string) => void;
+}
+
+export type WaitForDaemonResult =
+  | { ok: true }
+  | { ok: false; reason: "timeout" | "unit-dead"; state?: string };
+
+/** TE-0689: a daemon that loads several workspaces can need ~40 s before it
+ *  listens — the old 30 s wait declared failure on a good restart. Wait up to
+ *  timeoutMs (default 120 s), fail early only when the unit leaves
+ *  active/activating, and show progress once the wait passes progressAfterMs. */
+export async function waitForDaemon(opts: WaitForDaemonOpts): Promise<WaitForDaemonResult> {
+  const interval = opts.intervalMs ?? 500;
+  const timeout = opts.timeoutMs ?? 120_000;
+  const progressAfter = opts.progressAfterMs ?? 5_000;
+  const sleepFn = opts.sleep ?? sleep;
+  const write = opts.write ?? ((s: string) => process.stdout.write(s));
+  let waited = 0;
+  let announced = false;
+  let nextBeat = 0;
+  for (;;) {
+    if (await opts.probe()) return { ok: true };
+    const state = opts.unitState ? (await opts.unitState()).trim() : "";
+    if (state && state !== "active" && state !== "activating") {
+      return { ok: false, reason: "unit-dead", state };
+    }
+    if (waited >= timeout) return { ok: false, reason: "timeout" };
+    const step = Math.min(interval, timeout - waited);
+    waited += step;
+    await sleepFn(step);
+    if (waited > progressAfter && (!announced || waited >= nextBeat)) {
+      write(
+        announced
+          ? `still waiting for teamengaged to load the workspaces (${Math.round(waited / 1000)} s)\n`
+          : "waiting for teamengaged to load the workspaces\n",
+      );
+      announced = true;
+      nextBeat = waited + 10_000;
+    }
   }
-  return false;
 }
 
 async function waitDead(pid: number): Promise<boolean> {
@@ -92,8 +146,16 @@ export async function restartCmd(args: string[], home?: string): Promise<number>
       process.stderr.write("te: systemctl --user restart teamengaged failed\n");
       return 1;
     }
-    if (!(await waitRunning(home))) {
-      process.stderr.write("te: daemon did not come back\n");
+    const wait = await waitForDaemon({
+      probe: () => runningDaemon(home),
+      unitState: systemdUnitState,
+    });
+    if (!wait.ok) {
+      process.stderr.write(
+        wait.reason === "unit-dead"
+          ? `te: daemon did not come back — teamengaged is ${wait.state}\n`
+          : "te: daemon did not come back\n",
+      );
       return 1;
     }
     const { port } = await ensureDaemon(home);

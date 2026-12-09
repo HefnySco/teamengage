@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { ensureFreshWebBundle } from "./restart.js";
+import { ensureFreshWebBundle, waitForDaemon } from "./restart.js";
 
 /** Build a fake web/ dir with controlled mtimes; returns its path. */
 function fakeWeb(appM: number, cssM: number, distM: number | null): { dir: string; root: string } {
@@ -64,5 +64,44 @@ describe("ensureFreshWebBundle (GL-0368)", () => {
     const ok = ensureFreshWebBundle(dir, false, () => false);
     expect(ok).toBe(false);
     rmSync(root, { recursive: true, force: true });
+  });
+});
+
+describe("waitForDaemon (TE-0689)", () => {
+  it("succeeds on a slow start and shows progress", async () => {
+    let probes = 0;
+    const out: string[] = [];
+    const res = await waitForDaemon({
+      probe: async () => ++probes > 20, // ~10 s of 500 ms ticks
+      unitState: () => "active",
+      sleep: async () => {},
+      write: (s) => out.push(s),
+    });
+    expect(res.ok).toBe(true);
+    expect(out.join("")).toMatch(/load the workspaces/);
+  });
+
+  it("fails early with the state when the unit stops being active", async () => {
+    let checks = 0;
+    const out: string[] = [];
+    const res = await waitForDaemon({
+      probe: async () => null,
+      unitState: () => (++checks > 3 ? "failed" : "active"),
+      sleep: async () => {},
+      write: (s) => out.push(s),
+    });
+    expect(res).toEqual({ ok: false, reason: "unit-dead", state: "failed" });
+    expect(out.join("")).not.toMatch(/load the workspaces/);
+  });
+
+  it("times out while the unit stays active", async () => {
+    const res = await waitForDaemon({
+      probe: async () => null,
+      unitState: () => "activating",
+      sleep: async () => {},
+      timeoutMs: 2_000,
+      write: () => {},
+    });
+    expect(res).toEqual({ ok: false, reason: "timeout" });
   });
 });
