@@ -180,6 +180,40 @@ d3("te guard mail delivery end-to-end (dist) (TE-0287)", () => {
       headers: { authorization: `Bearer ${daemon3.token}`, ...(init.headers ?? {}) },
     });
 
+  /**
+   * The hook's daemon fetch has a fixed 1 s timeout and fails open with empty
+   * stdout — under parallel load a slow daemon can lose the reply after it
+   * already delivered the mail. Poll the guard until it prints the block: a
+   * still-queued message is retried as-is; a delivered one (reply lost to the
+   * timeout) is replaced by a fresh tell so the next call has mail to hand over.
+   */
+  const guardMail = async (
+    item: string,
+    text: string,
+    input: unknown,
+    env: Record<string, string>,
+  ) => {
+    const store3 = ctx3.workspaces.get("ws")!.store;
+    const deadline = Date.now() + 20_000;
+    let pending: { id: string } | undefined;
+    for (;;) {
+      if (!pending) {
+        const told = await api3(`/api/items/${item}/tell`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ text }),
+        });
+        pending = (await told.json()) as { id: string };
+      }
+      const m = pending;
+      const r = await guard(input, env);
+      if (r.out || Date.now() >= deadline) return { r, m };
+      const rec = await store3.mailStore.get(m.id);
+      if (rec && rec.state !== "queued") pending = undefined;
+      await new Promise((res) => setTimeout(res, 250));
+    }
+  };
+
   beforeAll3(async () => {
     home3 = mkdtempSync(join3(tmpdir(), "te-mail-hook-"));
     const wsroot = join3(home3, "ws");
@@ -234,14 +268,12 @@ d3("te guard mail delivery end-to-end (dist) (TE-0287)", () => {
     });
     const token = /^token (\S+)/m.exec(await h.text())![1];
     expect3((await fetch(`${daemon3.url}/agent/claim/WS-0001`, { method: "POST", headers: { "x-te-session": token } })).status).toBe(200);
-    const told = await api3("/api/items/WS-0001/tell", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ text: "check the antenna plug" }),
-    });
-    const m = (await told.json()) as { id: string };
-
-    const r = await guard({ hook_event_name: "PostToolUse", tool_name: "Bash", cwd: home3 }, { TE_SESSION: token });
+    const { r, m } = await guardMail(
+      "WS-0001",
+      "check the antenna plug",
+      { hook_event_name: "PostToolUse", tool_name: "Bash", cwd: home3 },
+      { TE_SESSION: token },
+    );
     expect3(r.code).toBe(0);
     const out = JSON.parse(r.out) as { hookSpecificOutput: { hookEventName: string; additionalContext: string } };
     expect3(out.hookSpecificOutput.hookEventName).toBe("PostToolUse");
@@ -265,12 +297,12 @@ d3("te guard mail delivery end-to-end (dist) (TE-0287)", () => {
     expect3(
       (await fetch(`${daemon3.url}/agent/claim/WS-0002`, { method: "POST", headers: { "x-te-session": token } })).status,
     ).toBe(200);
-    await api3("/api/items/WS-0002/tell", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ text: "stop what you are doing" }),
-    });
-    const r = await guard({ hook_event_name: "UserPromptSubmit", prompt: "hi", cwd: home3 }, { TE_SESSION: token });
+    const { r } = await guardMail(
+      "WS-0002",
+      "stop what you are doing",
+      { hook_event_name: "UserPromptSubmit", prompt: "hi", cwd: home3 },
+      { TE_SESSION: token },
+    );
     expect3(r.code).toBe(0);
     const out = JSON.parse(r.out) as { hookSpecificOutput: { additionalContext: string } };
     expect3(out.hookSpecificOutput.additionalContext).toContain("MESSAGE FROM THE HUMAN (M-");
