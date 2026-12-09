@@ -165,6 +165,12 @@ export interface DispatchReport {
 const REPORT_STUCK_AFTER_MS = 20 * 60_000;
 
 /**
+ * TE-0684: a failed seat run retries after 2, then 5, then 15 minutes —
+ * the last step repeats so a broken steward command cannot spin the sweep.
+ */
+const SEAT_RETRY_BACKOFF_MS = [2 * 60_000, 5 * 60_000, 15 * 60_000];
+
+/**
  * TE-0594: the event kinds a steward run answers. The spellings avoid the
  * pack vocabulary the kernel guard scans for — "verdict" for a recorded
  * review, "approval" for a draft awaiting approve, "blocked" for a
@@ -215,6 +221,9 @@ interface StewardChild extends StewardRun {
   adviceCounted?: Set<string>;
   /** TE-0679: items this run already made a powered action on */
   powered?: Set<string>;
+  /** TE-0684: the board fingerprints this run answers — committed to
+   *  seatState only when the run exits with code 0 */
+  fingerprints?: Record<string, string>;
 }
 
 /** TE-0677: the inbox's steward decisions, as ops.stewardDecisions serves them */
@@ -643,6 +652,8 @@ export class Dispatcher {
   /** TE-0594: live steward runs by run id — one seat session per mandate at a time */
   private stewardRuns = new Map<string, StewardChild>();
   private stewardSeq = 0;
+  /** TE-0684: mandate id → consecutive failed seat runs and the earliest retry */
+  private seatRetry = new Map<string, { count: number; nextAt: number }>();
   /** TE-0289: items whose conversation probe is running */
   private conversationProbing = new Set<string>();
   /** TE-0289: items mid stop+resume — the next sweep skips them */
@@ -858,7 +869,12 @@ export class Dispatcher {
     }
     this.children.clear();
     // TE-0594: steward runs are short decision calls — they stop with the team
-    for (const run of this.stewardRuns.values()) run.child?.kill();
+    for (const run of this.stewardRuns.values()) {
+      // TE-0684: a deliberate kill is neutral — no retry backoff, no
+      // fingerprints committed; the exit handler reads exitNote
+      run.exitNote ??= "dispatcher stopped";
+      run.child?.kill();
+    }
     this.stewardRuns.clear();
     this.pendingClaim = undefined;
     // TE-0484: drop the now_runs claim exemptions with the children they name
@@ -3192,7 +3208,13 @@ export class Dispatcher {
     }
     const lastDecision = new Map<string, StewardItemDecision>();
     if (last) lastDecision.set(itemKey, last);
-    return this.seatItemFingerprint(ops, itemKey, itemKey, lastDecision);
+    return this.seatItemFingerprint(
+      ops,
+      itemKey,
+      itemKey,
+      lastDecision,
+      this.seatItemWaitKinds(ops, itemKey, this.clock.now()),
+    );
   }
 
   /** TE-0594: a steward already running for this mandate — one at a time. */
@@ -3223,16 +3245,30 @@ export class Dispatcher {
     );
     // TE-0677: pause and end kill the seat session — the exit handler
     // drops the run and reports steward_exit with the reason
+    let seatStateDirty = false;
     for (const id of [...this.seatState.keys()]) {
-      if (!activeIds.has(id)) this.seatState.delete(id);
+      if (!activeIds.has(id)) {
+        this.seatState.delete(id);
+        seatStateDirty = true;
+      }
     }
     // TE-0679: the no-progress counts and holds are per mandate too — an
     // ended or paused-out mandate's holds die with its seat state
     for (const map of [this.seatNoProgress, this.seatHolds]) {
       for (const id of [...map.keys()]) {
-        if (!activeIds.has(id)) map.delete(id);
+        if (!activeIds.has(id)) {
+          map.delete(id);
+          seatStateDirty = true;
+        }
       }
     }
+    // TE-0684: a mandate that left active drops its seat retry backoff too
+    for (const id of [...this.seatRetry.keys()]) {
+      if (!activeIds.has(id)) this.seatRetry.delete(id);
+    }
+    // TE-0684: every seatState change lands on disk at once — a restart
+    // must not wake the seat again on a board the last run already saw
+    if (seatStateDirty) this.persist();
     for (const run of [...this.stewardRuns.values()]) {
       if (activeIds.has(run.mandate)) continue;
       run.exitNote = "mandate no longer active";
@@ -3345,11 +3381,19 @@ export class Dispatcher {
         scopeSet.add(id);
       }
       // TE-0678: a fingerprint per in-scope item — status, question text,
-      // the standing review's verdict and stamp, the block reason and the
-      // item's last decision. The seat wakes only when one changed.
+      // the standing review's verdict and stamp, the block reason, the
+      // item's last decision and its wait kinds (TE-0684 — a stuck agent
+      // leaves no meta trace, so the kind set is the only witness). The
+      // seat wakes only when one changed.
       const fingerprints: Record<string, string> = {};
       for (const id of scopeIds) {
-        fingerprints[id] = this.seatItemFingerprint(ops, id, scopeItems.get(id)!.id, lastDecision);
+        fingerprints[id] = this.seatItemFingerprint(
+          ops,
+          id,
+          scopeItems.get(id)!.id,
+          lastDecision,
+          this.seatItemWaitKinds(ops, id, now),
+        );
       }
       // TE-0679: a held item whose fingerprint moved is released — it
       // rejoins the waiting board below; an item that left the scope
@@ -3380,6 +3424,10 @@ export class Dispatcher {
       if (!waiting.length || this.stewardBusy(mandate.id)) continue;
       const seen = this.seatState.get(mandate.id);
       if (seen && seatFingerprintsEqual(seen, fingerprints)) continue;
+      // TE-0684: a failed seat run backs off instead of spinning — the
+      // unchanged board still differs from the last good run's record
+      const retry = this.seatRetry.get(mandate.id);
+      if (retry && now < retry.nextAt) continue;
       toStart.push({ mandate, scopeIds, waiting, held, fingerprints });
     }
     if (!toStart.length) return;
@@ -3395,22 +3443,26 @@ export class Dispatcher {
       if (this.stewardBusy(entry.mandate.id)) continue;
       const live = ops.mandates.get(entry.mandate.id);
       if (!live || live.state !== MandateState.enum.active) continue;
-      this.seatState.set(entry.mandate.id, entry.fingerprints);
-      this.startSteward(entry.mandate, entry.scopeIds, entry.waiting, entry.held, decisions, command, ops);
+      // TE-0684: the fingerprints ride on the run — seatState learns them
+      // only when the run exits with code 0, so a failed run leaves the
+      // board diff open for the backed-off retry
+      this.startSteward(entry.mandate, entry.scopeIds, entry.waiting, entry.held, entry.fingerprints, decisions, command, ops);
     }
   }
 
   /**
    * TE-0678: the board facts a seat run answers for one in-scope item —
    * its status, the open question's text, the standing review's verdict
-   * and stamp, the dispatch-block reason and the item's latest decision
-   * record. Any change wakes the seat; an unchanged board never does.
+   * and stamp, the dispatch-block reason, the item's latest decision
+   * record and its wait kinds (TE-0684). Any change wakes the seat; an
+   * unchanged board never does.
    */
   private seatItemFingerprint(
     ops: WorkspaceOps,
     itemKey: string,
     itemId: string,
     lastDecision: Map<string, StewardItemDecision>,
+    waitKinds: string,
   ): string {
     const meta = ops.index.get(itemId)?.meta;
     const rv = meta?.ai_review;
@@ -3420,7 +3472,65 @@ export class Dispatcher {
       rv ? `${rv.verdict}|${rv.reviewed_at}|${rv.needs_human === true}` : "",
       meta?.dispatch_blocked?.reason ?? "",
       lastDecision.get(itemKey)?.fp ?? "",
+      waitKinds,
     ]);
+  }
+
+  /**
+   * TE-0684: the wait kinds one item carries right now — the same facts
+   * stewardSweep's candidates encode (a non-peer question, a standing
+   * verdict, a draft approval, a dispatch block, a stuck child), sorted
+   * and joined. A kind appearing or leaving is a board change the seat
+   * must see even when no stored fingerprint field moved — a stuck agent
+   * leaves no meta trace.
+   */
+  private seatItemWaitKinds(ops: WorkspaceOps, itemKey: string, now: number): string {
+    const meta = ops.index.get(itemKey)?.meta;
+    const kinds = new Set<StewardEventKind>();
+    const onBoard = meta !== undefined && !meta.archived;
+    if (onBoard && meta && !isTerminal(meta.status)) {
+      if (meta.question && meta.question.to !== "peer") kinds.add("question");
+      if (meta.status === REVIEW_STATUS && meta.ai_review) kinds.add("verdict");
+      if (meta.status === DRAFT_STATUS) kinds.add("approval");
+      if (meta.dispatch_blocked) kinds.add("blocked");
+    }
+    if (onBoard) {
+      for (const entry of this.children.values()) {
+        if (entry.id.toUpperCase() !== itemKey) continue;
+        if (now - this.lifeActivityAt(entry, now) > REPORT_STUCK_AFTER_MS) {
+          kinds.add("stuck");
+          break;
+        }
+      }
+    }
+    return [...kinds].sort().join(",");
+  }
+
+  /**
+   * TE-0684: a seat run that exited with code 0 commits the board
+   * fingerprints it answered — persisted at once so a restart does not
+   * wake the seat again on an unchanged board — and forgives the retry
+   * backoff.
+   */
+  private seatRunSucceeded(mandateId: string, fingerprints?: Record<string, string>): void {
+    this.seatRetry.delete(mandateId);
+    if (!fingerprints) return;
+    this.seatState.set(mandateId, fingerprints);
+    this.persist();
+  }
+
+  /**
+   * TE-0684: a seat run that failed — a spawn error or a non-zero exit —
+   * records no fingerprints, so the board still differs from the last
+   * good run and the seat retries after a growing backoff instead of
+   * spinning every tick.
+   */
+  private seatRunFailed(mandateId: string): void {
+    const prev = this.seatRetry.get(mandateId);
+    const count = (prev?.count ?? 0) + 1;
+    const delay = SEAT_RETRY_BACKOFF_MS[Math.min(count, SEAT_RETRY_BACKOFF_MS.length) - 1];
+    this.seatRetry.set(mandateId, { count, nextAt: this.clock.now() + delay });
+    this.emit("seat_retry", { mandate: mandateId, attempt: count, retry_in_ms: delay });
   }
 
   /**
@@ -3435,6 +3545,7 @@ export class Dispatcher {
     scopeIds: string[],
     waiting: StewardWait[],
     held: StewardWait[],
+    fingerprints: Record<string, string>,
     decisions: StewardDecisions,
     command: string,
     ops: WorkspaceOps,
@@ -3478,6 +3589,7 @@ export class Dispatcher {
       });
     } catch (e) {
       out.close();
+      this.seatRunFailed(mandate.id);
       this.emit("steward_fail", { run: runId, mandate: mandate.id, error: (e as Error).message });
       return;
     }
@@ -3493,6 +3605,7 @@ export class Dispatcher {
       child,
       command,
       log,
+      fingerprints,
     };
     this.stewardRuns.set(runId, entry);
     child.stdout?.pipe(out);
@@ -3507,12 +3620,28 @@ export class Dispatcher {
       pid: child.pid ?? 0,
       log,
     });
+    // TE-0684: the run's outcome is accounted once — a spawn 'error' can
+    // be followed by 'exit', and only the first one counts the retry
+    let accounted = false;
+    const account = (fn: () => void) => {
+      if (accounted) return;
+      accounted = true;
+      fn();
+    };
     child.on("error", (err) => {
       this.stewardRuns.delete(runId);
+      account(() => this.seatRunFailed(mandate.id));
       this.emit("steward_fail", { run: runId, mandate: mandate.id, error: err.message });
     });
     child.on("exit", (code) => {
       this.stewardRuns.delete(runId);
+      account(() => {
+        // a clean exit commits the fingerprints; a daemon kill (the
+        // mandate left active, the dispatcher stopped) is neutral — the
+        // board still differs, so an active mandate's seat retries at once
+        if (code === 0) this.seatRunSucceeded(mandate.id, entry.fingerprints);
+        else if (!entry.exitNote) this.seatRunFailed(mandate.id);
+      });
       this.emit("steward_exit", {
         run: runId,
         mandate: mandate.id,

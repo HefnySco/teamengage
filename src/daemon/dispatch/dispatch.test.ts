@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach } from "vitest";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, statSync, existsSync, symlinkSync } from "node:fs";
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, statSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
@@ -781,40 +781,37 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
     );
     ops.mandateConfirm(m.id);
     const d = dispatcher(wsr);
-    // bash resolves to a dangling link — the steward spawn fails outright
-    const fakeBin = join(home, "te-684-no-bash");
-    mkdirSync(fakeBin, { recursive: true });
-    symlinkSync(join(home, "bash-not-there-yet"), join(fakeBin, "bash"));
-    const bashPath = ["/bin/bash", "/usr/bin/bash", "/usr/local/bin/bash"].find(existsSync);
-    expect(bashPath).toBeTruthy();
+    // no bash anywhere on PATH — the steward spawn fails outright
+    const emptyBin = join(home, "te-684-empty-bin");
+    mkdirSync(emptyBin, { recursive: true });
     const savedPath = process.env.PATH;
-    process.env.PATH = `${fakeBin}:${savedPath ?? ""}`;
+    process.env.PATH = emptyBin;
     try {
       d.tick();
       await untilEvent("steward_fail", 1);
       const fail = events.find((e) => e.kind === "steward_fail")!.data;
       expect(String(fail.run)).toContain(`steward-${m.id}-seat-`);
-      // inside the 2-minute backoff the unchanged board starts nothing
+      // inside the 2-minute backoff the unchanged board starts nothing —
+      // the one steward_start is the failed attempt itself
       clock.advance(60_000);
       d.tick();
       await sleep(300);
       d.tick();
       await sleep(300);
-      expect(events.filter((e) => e.kind === "steward_start")).toHaveLength(0);
+      expect(events.filter((e) => e.kind === "steward_start")).toHaveLength(1);
       expect(events.filter((e) => e.kind === "steward_fail")).toHaveLength(1);
       // bash resolves again and the backoff has passed — the seat retries
-      rmSync(join(fakeBin, "bash"));
-      symlinkSync(bashPath!, join(fakeBin, "bash"));
+      process.env.PATH = savedPath;
       clock.advance(61_000);
       d.tick();
-      await untilEvent("steward_start", 1);
+      await untilEvent("steward_start", 2);
       await untilEvent("steward_exit", 1);
       // the clean exit committed the fingerprints — the board sleeps again
       d.tick();
       await sleep(300);
       d.tick();
       await sleep(300);
-      expect(events.filter((e) => e.kind === "steward_start")).toHaveLength(1);
+      expect(events.filter((e) => e.kind === "steward_start")).toHaveLength(2);
     } finally {
       process.env.PATH = savedPath;
     }
