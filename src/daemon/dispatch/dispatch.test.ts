@@ -1071,9 +1071,11 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
     const binDir = join(home, "bin-679b");
     mkdirSync(binDir, { recursive: true });
     const stewardScript = join(binDir, "steward.sh");
+    // write-then-mv: existsSync/readFileSync on the target means the prompt
+    // is complete — a bare `>` can be seen empty or partial mid-write
     writeFileSync(
       stewardScript,
-      `#!/bin/sh\nprintf '%s' "$TE_PROMPT" > ${JSON.stringify(promptFile)}\nexec sleep 120\n`,
+      `#!/bin/sh\nprintf '%s' "$TE_PROMPT" > ${JSON.stringify(promptFile)}.tmp && mv ${JSON.stringify(promptFile)}.tmp ${JSON.stringify(promptFile)}\nexec sleep 120\n`,
     );
     mkdirSync(join(home, ".teamengage"), { recursive: true });
     writeFileSync(
@@ -1129,11 +1131,20 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
     d.stopAll();
     await sleep(10);
     await ops.review("WS-0001", reviewer, "ok", undefined, "re-reviewed — look again");
+    // drop the run-2 prompt so the poll below cannot read a stale file —
+    // runs 1 and 2 are stopped, only run 3's steward writes it now
+    rmSync(promptFile, { force: true });
     d.tick();
     await untilEvent("steward_start", 3);
-    await sleep(300);
+    const promptDeadline = Date.now() + 8000;
+    let prompt3 = "";
+    while (Date.now() < promptDeadline) {
+      prompt3 = existsSync(promptFile) ? readFileSync(promptFile, "utf8") : "";
+      if (prompt3) break;
+      await sleep(40);
+    }
     expect(d.seatHeld(m.id)).toEqual([]);
-    const prompt3 = readFileSync(promptFile, "utf8");
+    expect(prompt3).not.toBe("");
     const waitingBlock = prompt3.split("WAITING —")[1]?.split("HELD —")[0] ?? "";
     expect(waitingBlock).toContain("WS-0001");
   }, 30_000);
