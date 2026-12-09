@@ -1200,15 +1200,28 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
 
   it("a run log with refused tool calls adds one item-log line naming the refusal and count (TE-0655)", async () => {
     const wsr = await makeWs(
-      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n  agents:\n    - { role: coder, command: "echo 'warning: rejected a tool call that requires confirmation. Running in non-interactive mode.'; echo 'warning: rejected a tool call that requires confirmation.'; exit 0" }\n`,
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n  agents:\n    - { role: coder, command: "echo 'warning: rejected a tool call that requires confirmation. Running in non-interactive mode.'; echo 'warning: rejected a tool call that requires confirmation.'; sleep 1; exit 0" }\n`,
     );
     const d = dispatcher(wsr);
     d.tick();
+    await untilEvent("dispatch_start", 1);
     const itemFile = join(wsr.ws.plansDir, "items", "WS", "WS-0001.md");
     // spawn → exit → reap → annotate is a real chain — under suite load it
-    // can take well over the old 8 s; poll for the log line itself. Two
-    // concurrent parity runs pushed it past 25 s, so the deadline and the
-    // test timeout carry real headroom now
+    // can take well over the old 8 s. Wait on dispatcher state first: the
+    // child leaves status().running when finalizeExit starts its async
+    // tail, so the annotate poll gets its own window instead of racing
+    // spawn time. The command's sleep keeps the child alive until its
+    // warnings have flushed into the run log — 'exit' can fire while
+    // piped stdout is still in flight, and the reaper counts the refusals
+    // from that file
+    const reapDeadline = Date.now() + 40_000;
+    while (
+      d.status().running.some((entry) => entry.id === "WS-0001") &&
+      Date.now() < reapDeadline
+    ) {
+      await sleep(50);
+    }
+    expect(d.status().running.some((entry) => entry.id === "WS-0001")).toBe(false);
     const deadline = Date.now() + 50_000;
     let text = "";
     while (Date.now() < deadline) {
@@ -1217,7 +1230,7 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
       await sleep(50);
     }
     expect(text).toContain("refused 2 tool calls needing confirmation");
-  }, 90_000);
+  }, 120_000);
 
   it("with dispatch unset or disabled the daemon starts nothing", async () => {
     const wsrUnset = await makeWs("");

@@ -21,6 +21,9 @@ let plans: string;
 let ctx: DaemonCtx;
 let daemon: DaemonHandle;
 let api: (path: string, init?: RequestInit) => Promise<Response>;
+// pids this file spawned — the ws dispatcher's discoverOrphans scan is
+// scoped to them so a foreign suite's marked stray cannot be adopted
+const ownAgentPids = new Set<number>();
 
 function item(id: string, status = "draft", extra = "", body = "") {
   return `---\nid: ${id}\ntype: task\ntitle: ${id}\nstatus: ${status}\nversion: 1\n${extra}---\n\n${body}## Summary\n${id}\n`;
@@ -69,8 +72,23 @@ beforeAll(async () => {
     sessions: new SessionRegistry("test"),
     bus: new EventBus(),
   };
-  const { Dispatcher } = await import("../dispatch/dispatch.js");
-  ctx.dispatchers = new Map([["ws", new Dispatcher(ctx.workspaces.get("ws")!, ctx.sessions, home)]]);
+  const { Dispatcher, scanProcesses } = await import("../dispatch/dispatch.js");
+  const wsDispatcher = new Dispatcher(ctx.workspaces.get("ws")!, ctx.sessions, home);
+  // TE-0682: registerApiRoutes' deferred boot scan — and the boot-scan
+  // test's second registerApiRoutes — run discoverOrphans over the real
+  // /proc. Under a parallel parity run another suite's marked stray (a
+  // dispatch test's `sleep 30` child carrying TE_ITEM=WS-0001) matches
+  // this fixture and gets adopted, logging dispatch_discover/reaped into
+  // status events. Scope the scan to processes this file spawned; the
+  // suite's only real adoption runs on ws2's own dispatcher.
+  type DiscoverOrphansOpts = Parameters<Dispatcher["discoverOrphans"]>[0];
+  const realDiscoverOrphans = wsDispatcher.discoverOrphans.bind(wsDispatcher);
+  wsDispatcher.discoverOrphans = (opts: DiscoverOrphansOpts = {}) =>
+    realDiscoverOrphans({
+      ...opts,
+      scan: opts?.scan ?? (() => scanProcesses().filter((p) => ownAgentPids.has(p.pid))),
+    });
+  ctx.dispatchers = new Map([["ws", wsDispatcher]]);
   store.onEvent = (ev) => ctx.bus.publish(ev);
 
   daemon = await startDaemon({
@@ -4036,6 +4054,7 @@ describe("POST /api/dispatch/discover — te discover (TE-0219)", () => {
         TE_SESSION: "tok-e2e-discover",
       },
     });
+    ownAgentPids.add(child.pid!);
     try {
       const ops2 = new WorkspaceOps(wsr2, ctx.sessions, undefined, home);
       // the orphan's old session held WS-1000 and vanished with the restart
@@ -4077,6 +4096,7 @@ describe("POST /api/dispatch/discover — te discover (TE-0219)", () => {
       expect(d2.status().online_issues).toBe(1);
     } finally {
       child.kill();
+      ownAgentPids.delete(child.pid!);
       ctx.workspaces.delete("ws2");
       ctx.dispatchers!.delete("ws2");
       rmSync(root, { recursive: true, force: true });
