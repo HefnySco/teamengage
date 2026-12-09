@@ -680,7 +680,15 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
     ops.mandateConfirm(m.id);
     const d = dispatcher(wsr);
     d.tick();
-    await untilEvent("steward_exit", 1);
+    await untilEvent("steward_start", 1);
+    // the capture script writes the prompt file before it exits — a stale
+    // steward_exit from an earlier test can land first under suite load, so
+    // poll for the file itself
+    const deadline = Date.now() + 8000;
+    while (!existsSync(promptFile) && Date.now() < deadline) {
+      await sleep(40);
+    }
+    expect(existsSync(promptFile)).toBe(true);
     const prompt = readFileSync(promptFile, "utf8");
     // rule 1: a needs_human review is decided inside the powers, not escalated
     expect(prompt).toContain('a review marked "needs human" is not an escalation by itself');
