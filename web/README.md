@@ -14,6 +14,8 @@ The browser UI the daemon serves at `/` (UI-0001). A dependency-light SPA:
   grammar. Kept free of `app.js` imports so vitest can run it.
 - `markdown.js` — renders task-file Markdown in the UI (sections, checklists,
   refs, notes).
+- `nav-prefs.js` — the workspace-scoped top-bar order/hidden storage keys,
+  with migration from the old global keys.
 - `teamengage.css` — the app styles on top of Bootstrap: every meaningful
   colour is a `--te-*` token in `:root` (statuses, plan states, item types);
   imported by `app.js`, bundled into `dist/app.css`.
@@ -21,9 +23,11 @@ The browser UI the daemon serves at `/` (UI-0001). A dependency-light SPA:
 - `dist/` — generated bundle, do not edit (rebuilt by `npm run build:web`).
 
 The top bar is a small first screen: inbox, plans and advice are pinned by
-default and every other page sits behind the ⋯ menu; a stored
-`te.nav.hidden` choice still wins. The inbox opens with one line of three
-linked counts — decisions waiting, advice groups ready, plans in progress.
+default and every other page sits behind the ⋯ menu. The order and hidden
+choices are stored per workspace (`te.nav.order.<workspace>` and
+`te.nav.hidden.<workspace>`); the old global keys seed each workspace once.
+The inbox opens with one line of three linked counts — decisions waiting,
+advice groups ready, plans in progress.
 
 The UI is a pure client: it never writes files — every action goes through
 the daemon API.

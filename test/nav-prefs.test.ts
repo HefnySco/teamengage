@@ -1,0 +1,76 @@
+import { describe, it, expect } from "vitest";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+// web/nav-prefs.js is a plain ES module (no types) — vitest imports it as-is
+import { navPrefKey, readNavPref, writeNavPref } from "../web/nav-prefs.js";
+
+const here = dirname(fileURLToPath(import.meta.url));
+
+class MemoryStorage {
+  private values = new Map<string, string>();
+  getItem(key: string): string | null {
+    return this.values.get(key) ?? null;
+  }
+  setItem(key: string, value: string): void {
+    this.values.set(key, String(value));
+  }
+}
+
+describe("top-nav workspace preferences", () => {
+  it("the storage key carries the encoded workspace name", () => {
+    expect(navPrefKey("order", "alpha")).toBe("te.nav.order.alpha");
+    expect(navPrefKey("hidden", "alpha lab")).toBe("te.nav.hidden.alpha%20lab");
+    expect(navPrefKey("order", "alpha")).not.toBe(navPrefKey("order", "beta"));
+  });
+
+  it("order and hidden sets stay independent between workspaces", () => {
+    const storage = new MemoryStorage();
+    expect(writeNavPref("order", "one", ["inbox", "ops", "board"], storage)).toBe(true);
+    expect(writeNavPref("order", "two", ["board", "inbox", "ops"], storage)).toBe(true);
+    expect(writeNavPref("hidden", "one", ["ops"], storage)).toBe(true);
+    expect(writeNavPref("hidden", "two", ["board"], storage)).toBe(true);
+
+    expect(readNavPref("order", "one", storage)).toEqual(["inbox", "ops", "board"]);
+    expect(readNavPref("order", "two", storage)).toEqual(["board", "inbox", "ops"]);
+    expect(readNavPref("hidden", "one", storage)).toEqual(["ops"]);
+    expect(readNavPref("hidden", "two", storage)).toEqual(["board"]);
+  });
+
+  it("a legacy global value seeds each workspace, then workspace writes diverge", () => {
+    const storage = new MemoryStorage();
+    storage.setItem("te.nav.order", JSON.stringify(["inbox", "team", "ops"]));
+
+    expect(readNavPref("order", "one", storage)).toEqual(["inbox", "team", "ops"]);
+    expect(storage.getItem("te.nav.order.one")).toBe(JSON.stringify(["inbox", "team", "ops"]));
+
+    writeNavPref("order", "one", ["team", "inbox", "ops"], storage);
+    expect(readNavPref("order", "one", storage)).toEqual(["team", "inbox", "ops"]);
+    // the legacy value stays as the seed for a workspace first opened later
+    expect(readNavPref("order", "two", storage)).toEqual(["inbox", "team", "ops"]);
+  });
+
+  it("a scoped value wins over the legacy value; bad JSON and non-arrays do not apply", () => {
+    const storage = new MemoryStorage();
+    storage.setItem("te.nav.hidden", JSON.stringify(["legacy"]));
+    storage.setItem("te.nav.hidden.scoped", JSON.stringify(["scoped"]));
+    expect(readNavPref("hidden", "scoped", storage)).toEqual(["scoped"]);
+
+    storage.setItem("te.nav.hidden.bad", "not json");
+    expect(readNavPref("hidden", "bad", storage)).toBeNull();
+    storage.setItem("te.nav.order.object", JSON.stringify({ ops: true }));
+    expect(readNavPref("order", "object", storage)).toBeNull();
+  });
+
+  it("app.js reads and writes nav preferences only through the workspace-scoped helper", () => {
+    const app = readFileSync(join(here, "../web/app.js"), "utf8");
+    expect(app).toContain('import { readNavPref, writeNavPref } from "./nav-prefs.js"');
+    expect(app).toContain('readNavPref("hidden", getWorkspace())');
+    expect(app).toContain('readNavPref("order", getWorkspace())');
+    expect(app).toContain('writeNavPref("order", getWorkspace(), order)');
+    expect(app).not.toContain('localStorage.getItem("te.nav.order")');
+    expect(app).not.toContain('localStorage.getItem("te.nav.hidden")');
+    expect(app).not.toContain('localStorage.setItem("te.nav.order"');
+    expect(app).not.toContain('localStorage.setItem("te.nav.hidden"');
+  });
+});

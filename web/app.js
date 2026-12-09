@@ -5,6 +5,7 @@ import { Discussions } from "./discussions.js";
 import { derive, dispatchMood, feed, isReviewerSession, sessionKind, seatMood, seatReviewing, sweepGone, verdictMarks } from "./ops-floor.js";
 import { actionControls } from "./item-actions.js";
 import * as pack from "./pack.js";
+import { readNavPref, writeNavPref } from "./nav-prefs.js";
 import { adviceGroups, adviceRecHit, batchBody, batchRecs, defaultChecked, lastRunAt, rowApply, rowLabel, staleRun } from "./advice.js";
 import { trustSuggestionCard, trustRuleCheckCard } from "./decision-card.js";
 import { PackViewBody } from "./kit/pack-view.js";
@@ -152,6 +153,7 @@ const loadWorkspaces = async () => {
       localStorage.setItem(wsStoreKey, getWorkspace());
       writeWorkspaceUrl();
       renderWorkspacePicker(rows);
+      renderNav(); // the first load can replace a stale workspace name — redraw with its own nav preferences
     }
   } finally {
     resolveWorkspaceReady();
@@ -8921,8 +8923,8 @@ const App = () => {
 // menu and a menu row's ← pins it back. the hidden set persists like the
 // theme — a route not in it (e.g. a new page) shows in the bar by default.
 // TE-0370: the default bar is the small first screen — inbox, plans, advice;
-// every other route starts hidden in the ⋯ menu. a stored te.nav.hidden
-// still wins, so a human who arranged the bar keeps it
+// every other route starts hidden in the ⋯ menu. the stored hidden set is
+// scoped to the workspace, so one workspace's arrangement never rewrites another's
 const routeLabel = (r) => tk(r.startsWith("v/") ? r.slice(2) : r === "archive" ? "archivePage" : r);
 // TE-0630: "focus" pins only where the pack declares `now:` — focusRoutes()
 // keeps it out of every other workspace's names, so the default is inert there
@@ -8936,12 +8938,7 @@ const viewRoutes = () =>
   pack.viewsOf().filter((v) => ["tree", "list", "board", "gantt"].includes(v.kind) && !(v.id in routes)).map((v) => `v/${v.id}`);
 const navHiddenDefault = () => [...Object.keys(routes), ...viewRoutes(), ...focusRoutes()].filter((r) => !NAV_PINNED_DEFAULT.includes(r));
 function navHidden() {
-  try {
-    const h = JSON.parse(localStorage.getItem("te.nav.hidden") ?? "null");
-    return Array.isArray(h) ? h : navHiddenDefault();
-  } catch {
-    return navHiddenDefault();
-  }
+  return readNavPref("hidden", getWorkspace()) ?? navHiddenDefault();
 }
 let navMenuOpen = false;
 const navMenuBadges = {}; // hidden tab → badge value; any truthy value dots the ⋯
@@ -8978,19 +8975,15 @@ function markNavActive() {
   if (more) more.classList.toggle("on", navHidden().includes(r));
 }
 
-// te.nav.order holds every nav name in display order — the bar and the
-// ⋯ menu read the same sequence, each filtered by the hidden set. A
-// route absent from the stored order (a new page) appends at the end.
+// the workspace-scoped order holds every nav name in display order — the
+// bar and the ⋯ menu read the same sequence, each filtered by the hidden
+// set. A route absent from the stored order (a new page) appends at the end.
 function navOrder() {
   const names = [...Object.keys(routes), ...viewRoutes(), ...focusRoutes()];
-  try {
-    const saved = JSON.parse(localStorage.getItem("te.nav.order") ?? "null");
-    if (Array.isArray(saved)) {
-      const kept = saved.filter((r) => names.includes(r));
-      return [...kept, ...names.filter((r) => !kept.includes(r))];
-    }
-  } catch {
-    // a bad stored order is ignored — the declared order shows
+  const saved = readNavPref("order", getWorkspace());
+  if (saved) {
+    const kept = saved.filter((r) => names.includes(r));
+    return [...kept, ...names.filter((r) => !kept.includes(r))];
   }
   return names;
 }
@@ -9023,7 +9016,7 @@ document.getElementById("nav").addEventListener("click", (e) => {
   const x = e.target.closest("[data-x]");
   if (!x) return;
   e.preventDefault();
-  localStorage.setItem("te.nav.hidden", JSON.stringify([...navHidden(), x.dataset.x]));
+  writeNavPref("hidden", getWorkspace(), [...navHidden(), x.dataset.x]);
   renderNav();
 });
 document.getElementById("nav-more").addEventListener("click", (e) => {
@@ -9033,7 +9026,7 @@ document.getElementById("nav-more").addEventListener("click", (e) => {
   const pin = e.target.closest("[data-pin]");
   if (pin) {
     e.stopPropagation();
-    localStorage.setItem("te.nav.hidden", JSON.stringify(navHidden().filter((r) => r !== pin.dataset.pin)));
+    writeNavPref("hidden", getWorkspace(), navHidden().filter((r) => r !== pin.dataset.pin));
     renderNav();
     return;
   }
@@ -9082,10 +9075,10 @@ const navMove = (r, target, after, hide) => {
   const order = navOrder().filter((x) => x !== r);
   const i = target === undefined ? order.length : order.indexOf(target) + (after ? 1 : 0);
   order.splice(i < 0 ? order.length : i, 0, r);
-  localStorage.setItem("te.nav.order", JSON.stringify(order));
+  writeNavPref("order", getWorkspace(), order);
   const hidden = navHidden().filter((x) => x !== r);
   if (hide) hidden.push(r);
-  localStorage.setItem("te.nav.hidden", JSON.stringify(hidden));
+  writeNavPref("hidden", getWorkspace(), hidden);
   renderNav();
 };
 
