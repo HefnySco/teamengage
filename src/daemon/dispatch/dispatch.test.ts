@@ -153,13 +153,18 @@ beforeAll(() => {
   sessions = new SessionRegistry("test");
 });
 
-afterEach(() => {
+afterEach(async () => {
   while (activeDispatchers.length) {
     activeDispatchers.pop()?.stopAll();
   }
   for (const session of sessions.list()) {
     sessions.disconnect(session.id);
   }
+  // a killed child's exit handler still persists dispatch state when the
+  // exit event lands — under load that write can arrive after the rm below
+  // and leak enabled/filter/push state into the next test's Dispatcher.
+  // Yield so pending exit handlers and their persists run first.
+  await sleep(200);
   rmSync(join(home, ".teamengage", "machine.yaml"), { force: true });
   // TE-0223: every test workspace is named "ws" — the persisted state file
   // would leak into the next test's Dispatcher without this
