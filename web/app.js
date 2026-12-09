@@ -2894,6 +2894,10 @@ const TeamSummary = ({ sessions, dispatch, items, onTold, acts }) => {
               }}
               ><span class="sum-v">${countOf(tl)}</span><span class="sum-l">${tl.label}</span></a>`,
           )}
+          ${health.map(
+            (h) => html`<a key=${h.label} class="sum-tile sum-health-tile" href="#/metrics" title=${h.title}
+              ><span class="sum-v">${h.v}</span><span class="sum-l">${h.label}</span></a>`,
+          )}
         </div>
         ${refused.length > 0 &&
         html`<div class="sum-refused small mb-2">
@@ -2905,12 +2909,6 @@ const TeamSummary = ({ sessions, dispatch, items, onTold, acts }) => {
             </div>`,
           )}
         </div>`}
-        <div class="sum-tiles sum-health">
-          ${health.map(
-            (h) => html`<a key=${h.label} class="sum-tile" href="#/metrics" title=${h.title}
-              ><span class="sum-v">${h.v}</span><span class="sum-l">${h.label}</span></a>`,
-          )}
-        </div>
         <div class="triage-group">sessions <span class="n">${ss.length}</span></div>
         <div class="d-flex flex-column gap-1 mt-1 mb-2">
           ${ss.length === 0 &&

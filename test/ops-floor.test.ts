@@ -347,6 +347,18 @@ describe("seat card layout (TE-0464)", () => {
   });
 });
 
+describe("team summary tiles", () => {
+  it("keeps the pipeline and health tiles in one wrapping row", () => {
+    const app = readFileSync(join(here, "../web/app.js"), "utf8");
+    const start = app.indexOf("const TeamSummary =");
+    const end = app.indexOf("const Team =", start);
+    const summary = app.slice(start, end);
+    expect((summary.match(/<div class="sum-tiles"/g) ?? [])).toHaveLength(1);
+    expect(summary.indexOf("${tiles.map(")).toBeLessThan(summary.indexOf("${health.map("));
+    expect(summary).not.toContain('class="sum-tiles sum-health"');
+  });
+});
+
 describe("seat agent chip layout (TE-0596)", () => {
   it("puts the model chip on a second row after the agent and machine row", () => {
     const app = readFileSync(join(here, "../web/app.js"), "utf8");
