@@ -151,6 +151,21 @@ describe("PlansStore", () => {
     rmSync(join(plans, ".git", "MERGE_HEAD"));
   });
 
+  it("TE-0669 R3: a superglobal workspace refuses every perform", async () => {
+    mkdirSync(join(home, ".teamengage"), { recursive: true });
+    writeFileSync(
+      join(home, ".teamengage", "workspaces.yaml"),
+      `workspaces:\n  sg:\n    root: ${root}\n    superglobal: true\n`,
+    );
+    const sgWs = resolveWorkspace(root, { home });
+    expect(sgWs.superGlobal).toBe(true);
+    const sgStore = new PlansStore(sgWs, "test");
+    await sgStore.init();
+    await expect(
+      sgStore.perform("GL-0001", 1, human, { type: "claim", claim: claimFor("GL-0001") }),
+    ).rejects.toThrow(/read-only/);
+  });
+
   it("no git push exists anywhere in src", async () => {
     // all git access goes through resources/git, which rejects 'push'
     const { git } = await import("../../resources/git/git.js");

@@ -7,7 +7,9 @@ import {
   loadMachineConfig,
   MACHINE_RUN_TEMPLATE,
   loadRegistry,
+  projectEntries,
   resolveWorkspace,
+  superglobalEntries,
   machinePrefixCollisions,
   prefixUseLabel,
   workspacePrefixUses,
@@ -96,7 +98,11 @@ const autoPushTimers = new Map<string, NodeJS.Timeout>();
  * reach the human as an `auto_push` inbox line, never a thrown error.
  */
 function autoPushSoon(ctx: DaemonCtx, workspace: string): void {
-  const wsr = ctx.workspaces.get(workspace);
+  // TE-0669: the superglobal workspace lives outside ctx.workspaces but its
+  // plans repo still honors sync: auto.
+  const wsr =
+    ctx.workspaces.get(workspace) ??
+    (ctx.superGlobalName === workspace ? ctx.superGlobal : undefined);
   if (!wsr || wsr.ws.config.sync !== "auto") return;
   clearTimeout(autoPushTimers.get(workspace));
   autoPushTimers.set(
@@ -211,7 +217,19 @@ async function main(): Promise<number | undefined> {
       tier: s.tier,
     });
   let seenIdle = false;
-  for (const [name, entry] of Object.entries(registry.workspaces)) {
+  // TE-0669 / G1: project workspaces load into ctx.workspaces; the one
+  // superglobal entry loads into its own slot — never the project map.
+  const superEntries = superglobalEntries(registry);
+  const loadEntries = [...projectEntries(registry)];
+  if (superEntries.length === 1) {
+    loadEntries.push(superEntries[0]);
+  } else if (superEntries.length > 1) {
+    const names = superEntries.map(([n]) => n).sort().join(", ");
+    for (const [n] of superEntries) {
+      ctx.loadErrors!.set(n, `two superglobal workspaces registered (${names}) — keep one`);
+    }
+  }
+  for (const [name, entry] of loadEntries) {
     try {
       const ws = resolveWorkspace(entry.root, { home });
       const store = new PlansStore(ws, machine, SYSTEM_CLOCK);
@@ -264,11 +282,18 @@ async function main(): Promise<number | undefined> {
         await overlay.start();
       }
       const wsr: WorkspaceRuntime = { ws, store, watcher, overlay, links };
-      ctx.workspaces.set(name, wsr);
+      const isSuper = entry.superglobal === true;
+      if (isSuper) {
+        ctx.superGlobal = wsr;
+        ctx.superGlobalName = name;
+      } else {
+        ctx.workspaces.set(name, wsr);
+      }
       // DE-0299 sync:auto — every daemon commit to the plans repo is pushed
       // promptly (debounced): claims, new items, ops locks and every other
       // mutation reach the other machines without waiting for `te sync`.
       store.onCommit = () => autoPushSoon(ctx, name);
+      if (isSuper) continue;
       // TE-0165: the registry is shared; the shortest workspace limit wins
       const idle = parseDuration(ws.config.session_idle_after);
       ctx.sessions.idleAfterMs = seenIdle ? Math.min(ctx.sessions.idleAfterMs, idle) : idle;
@@ -300,6 +325,12 @@ async function main(): Promise<number | undefined> {
   const prefixUses = [...ctx.workspaces.entries()].flatMap(([workspace, wsr]) =>
     workspacePrefixUses(workspace, wsr.ws.config, wsr.ws.root),
   );
+  // TE-0669: the superglobal prefix (SGL) joins the same machine-wide clash check.
+  if (ctx.superGlobal && ctx.superGlobalName) {
+    prefixUses.push(
+      ...workspacePrefixUses(ctx.superGlobalName, ctx.superGlobal.ws.config, ctx.superGlobal.ws.root),
+    );
+  }
   ctx.machineFindings = machinePrefixCollisions(prefixUses).map((collision) => ({
     severity: "error",
     kind: "duplicate_id",
@@ -314,7 +345,7 @@ async function main(): Promise<number | undefined> {
   if (running) {
     // a daemon started while the workspaces loaded — close what we opened
     // (watchers/overlays hold event-loop handles), then report and exit
-    for (const w of ctx.workspaces.values()) {
+    for (const w of [...ctx.workspaces.values(), ...(ctx.superGlobal ? [ctx.superGlobal] : [])]) {
       await w.watcher?.close();
       await w.overlay?.close();
       await w.store.enqueue(async () => {}); // drain queued writes
@@ -334,6 +365,7 @@ async function main(): Promise<number | undefined> {
       // the answering daemon is the restarted one, not the old process
       pid: process.pid,
       workspaces: [...ctx.workspaces.keys()],
+      ...(ctx.superGlobalName ? { superglobal: ctx.superGlobalName } : {}),
       ...(ctx.loadErrors?.size
         ? { load_errors: Object.fromEntries(ctx.loadErrors) }
         : {}),
@@ -355,7 +387,7 @@ async function main(): Promise<number | undefined> {
       for (const d of ctx.dispatchers?.values() ?? []) {
         d.stopAll();
       }
-      for (const w of ctx.workspaces.values()) {
+      for (const w of [...ctx.workspaces.values(), ...(ctx.superGlobal ? [ctx.superGlobal] : [])]) {
         await w.watcher?.close();
         await w.overlay?.close();
         await w.store.enqueue(async () => {}); // drain queued writes
@@ -480,7 +512,7 @@ async function main(): Promise<number | undefined> {
   }, 60_000);
   autoTimer.unref();
   process.stdout.write(
-    `teamengaged ${machine} listening at ${handle.url} (${ctx.workspaces.size} workspace(s))\n` +
+    `teamengaged ${machine} listening at ${handle.url} (${ctx.workspaces.size} workspace(s)${ctx.superGlobal ? " + superglobal" : ""})\n` +
       `agents: ${handle.url}/agent\n` +
       (handle.portFallback ? `note: port ${preferredPort} was busy — using a random port\n` : ""),
   );

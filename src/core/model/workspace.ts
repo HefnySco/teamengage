@@ -317,6 +317,13 @@ export const WorkspaceConfig = z
      * A name with no match keeps the "unknown" row.
      */
     agent_models: z.record(z.string(), z.array(z.string())).optional(),
+    /**
+     * TE-0669: this project merges machine facts from the superglobal
+     * workspace — `te init` writes it for a new project once a superglobal
+     * entry is registered, and `te superglobal import` writes it per
+     * migrated project. Absent/false keeps today's self-contained machines.
+     */
+    machine_merge: z.boolean().default(false),
     /** Commit each plans mutation. `false` leaves committing to the human. */
     commit: z.boolean().default(true),
     /** domain vocabulary: name → { description, color, keywords } (see core/domains) */
@@ -534,12 +541,27 @@ export type MachineConfig = z.infer<typeof MachineConfig>;
  * `~/.teamengage/workspaces.yaml` — the per-machine registry.
  * `overrides` may rewrite any resource `path` for this machine (DESIGN §4).
  */
-export const WorkspaceRegistryEntry = z
+export const WorkspaceRegistryEntry = z.preprocess((raw) => {
+  // TE-0669: the superglobal marker is a boolean, but its YAML key follows
+  // the same case rule as every superglobal name — `superGlobal:` means
+  // `superglobal:`. Normalize before the object schema sees it.
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  const obj = { ...(raw as Record<string, unknown>) };
+  for (const key of Object.keys(obj)) {
+    if (key.toLowerCase() === "superglobal" && key !== "superglobal") {
+      if (obj.superglobal === undefined) obj.superglobal = obj[key];
+      delete obj[key];
+    }
+  }
+  return obj;
+}, z
   .object({
     root: z.string().min(1),
+    /** TE-0669: the one hidden workspace every project merges machine facts from. */
+    superglobal: z.boolean().optional(),
     overrides: z.record(z.string(), z.object({ path: z.string() }).passthrough()).optional(),
   })
-  .passthrough();
+  .passthrough());
 export type WorkspaceRegistryEntry = z.infer<typeof WorkspaceRegistryEntry>;
 
 export const WorkspacesRegistry = z

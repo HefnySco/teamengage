@@ -724,6 +724,9 @@ const TypeSpec = z.object({
   class: z.enum(TYPE_CLASSES).optional(),
   /** an actor may take it — claim leads to in_progress */
   claimable: z.boolean().optional(),
+  /** TE-0669: `superglobal` nodes are shared machine facts — no claims, no
+   *  lifecycle, no workspace collections. Absent means `project`. */
+  scope: z.enum(["superglobal", "project"]).optional(),
   /** a captured document — never claimed, derives done from its referrers */
   source: z.boolean().optional(),
   /** a roll-up parent — its state and progress derive from the parts under it */

@@ -33,6 +33,11 @@ export interface DaemonCtx {
   bus: EventBus;
   /** per-workspace agent launcher (GL-0328) — absent in tests that build ctx by hand */
   dispatchers?: Map<string, Dispatcher>;
+  /** TE-0669 / G1: the machine's one superglobal workspace — never in
+   *  `workspaces`, so picker/count/dispatch loops cannot leak it. */
+  superGlobal?: WorkspaceRuntime;
+  /** its registry key — routes and messages name it without a map lookup */
+  superGlobalName?: string;
 }
 
 /**
@@ -41,6 +46,11 @@ export interface DaemonCtx {
  * misleads — the names exist, the caller must pick one with --ws.
  */
 export function workspaceSelectError(ctx: DaemonCtx, ws?: string): NotFoundError {
+  // TE-0669: the superglobal workspace resolves for `te superglobal` and
+  // `te validate --ws`, never for a project route.
+  if (ws && ctx.superGlobalName && ws.toLowerCase() === ctx.superGlobalName.toLowerCase()) {
+    return new NotFoundError("the superglobal workspace is not a project — use te superglobal commands for it");
+  }
   if (ws) return new NotFoundError(`workspace '${ws}' not registered`);
   if (ctx.workspaces.size === 0) return new NotFoundError("no workspace registered on this machine");
   const names = [...ctx.workspaces.keys()].sort().join(", ");

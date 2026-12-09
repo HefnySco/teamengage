@@ -5,10 +5,15 @@ import { join } from "node:path";
 import {
   loadMachineConfig,
   loadRegistry,
+  loadWorkspaceConfig,
+  projectEntries,
   resolveWorkspace,
+  resolveWorkspaceByName,
   expandTilde,
   findPlansDir,
   resolveRepoDirs,
+  superglobalEntries,
+  superglobalEntry,
 } from "./config.js";
 import { NotFoundError, ValidationError } from "../model/errors.js";
 
@@ -128,6 +133,71 @@ describe("plans at the workspace root", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe("superglobal registry (TE-0669)", () => {
+  let h: string;
+  let sgRoot: string;
+  let pjRoot: string;
+
+  const writeRegistry = (body: string) => {
+    mkdirSync(join(h, ".teamengage"), { recursive: true });
+    writeFileSync(join(h, ".teamengage", "workspaces.yaml"), body);
+  };
+  const mkWorkspace = (dir: string, plansYaml: string, plansAtRoot = false) => {
+    if (plansAtRoot) {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "workspace.yaml"), plansYaml);
+    } else {
+      mkdirSync(join(dir, ".teamengage"), { recursive: true });
+      writeFileSync(join(dir, ".teamengage", "workspace.yaml"), plansYaml);
+    }
+  };
+
+  beforeAll(() => {
+    h = mkdtempSync(join(tmpdir(), "te-sg-home-"));
+    sgRoot = join(h, "superglobal");
+    pjRoot = join(h, "proj");
+    mkWorkspace(sgRoot, "name: superglobal\nprefix: SGL\nplans: .\nsync: manual\n", true);
+    mkWorkspace(pjRoot, "name: proj\nprefix: PJ\nsync: manual\n");
+  });
+  afterAll(() => rmSync(h, { recursive: true, force: true }));
+
+  it("G2 helpers split project entries from the one superglobal entry", () => {
+    writeRegistry(`workspaces:\n  superglobal:\n    root: ${sgRoot}\n    superglobal: true\n  proj:\n    root: ${pjRoot}\n`);
+    const reg = loadRegistry(h);
+    expect(projectEntries(reg).map(([n]) => n)).toEqual(["proj"]);
+    expect(superglobalEntries(reg).map(([n]) => n)).toEqual(["superglobal"]);
+    expect(superglobalEntry(reg)?.[0]).toBe("superglobal");
+  });
+
+  it("accepts superGlobal: true and converts the key to lowercase", () => {
+    writeRegistry(`workspaces:\n  SuperGlobal:\n    root: ${sgRoot}\n    superGlobal: true\n`);
+    const reg = loadRegistry(h);
+    expect(reg.workspaces.SuperGlobal.superglobal).toBe(true);
+    expect(superglobalEntry(reg)?.[0]).toBe("SuperGlobal");
+  });
+
+  it("refuses two superglobal entries at superglobalEntry()", () => {
+    writeRegistry(
+      `workspaces:\n  a:\n    root: ${sgRoot}\n    superglobal: true\n  b:\n    root: ${pjRoot}\n    superglobal: true\n`,
+    );
+    expect(() => superglobalEntry(loadRegistry(h))).toThrow(ValidationError);
+    expect(() => superglobalEntry(loadRegistry(h))).toThrow(/two superglobal workspaces registered \(a, b\)/);
+  });
+
+  it("resolveWorkspaceByName finds the superglobal entry in any case", () => {
+    writeRegistry(`workspaces:\n  superglobal:\n    root: ${sgRoot}\n    superglobal: true\n  proj:\n    root: ${pjRoot}\n`);
+    const ws = resolveWorkspaceByName("SuperGlobal", { home: h });
+    expect(ws.root).toBe(sgRoot);
+    expect(ws.superGlobal).toBe(true);
+    expect(resolveWorkspaceByName("proj", { home: h }).superGlobal).toBe(false);
+  });
+
+  it("machine_merge defaults to false on a project workspace", () => {
+    writeRegistry(`workspaces:\n  proj:\n    root: ${pjRoot}\n`);
+    expect(loadWorkspaceConfig(join(pjRoot, ".teamengage")).machine_merge).toBe(false);
   });
 });
 

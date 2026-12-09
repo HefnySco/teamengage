@@ -8,6 +8,7 @@ import {
   WorkspacesRegistry,
   WorkspaceConfig,
   type ResourceConfig,
+  type WorkspaceRegistryEntry,
 } from "../model/workspace.js";
 import { NotFoundError, ValidationError, ParseError } from "../model/errors.js";
 
@@ -28,6 +29,8 @@ export interface LoadedWorkspace {
   resources: Map<string, LoadedResource>;
   /** prefix → project name (workspace-level prefix maps to null). */
   prefixToProject: Map<string, string | null>;
+  /** TE-0669: this workspace is the machine's one superglobal entry. */
+  superGlobal?: boolean;
 }
 
 export function teHome(home?: string): string {
@@ -97,6 +100,28 @@ export function loadRegistry(home?: string): WorkspacesRegistry {
   return loadYamlFile(path, WorkspacesRegistry);
 }
 
+/** TE-0669 / G2: the project workspaces — every registry entry that is not the superglobal one. */
+export function projectEntries(registry: WorkspacesRegistry): [string, WorkspaceRegistryEntry][] {
+  return Object.entries(registry.workspaces).filter(([, entry]) => entry.superglobal !== true);
+}
+
+/** Every registry entry marked `superglobal: true` (there must be at most one). */
+export function superglobalEntries(registry: WorkspacesRegistry): [string, WorkspaceRegistryEntry][] {
+  return Object.entries(registry.workspaces).filter(([, entry]) => entry.superglobal === true);
+}
+
+/** The machine's one superglobal entry — undefined when none is registered. */
+export function superglobalEntry(
+  registry: WorkspacesRegistry,
+): [string, WorkspaceRegistryEntry] | undefined {
+  const entries = superglobalEntries(registry);
+  if (entries.length > 1) {
+    const names = entries.map(([name]) => name).sort().join(", ");
+    throw new ValidationError(`two superglobal workspaces registered (${names}) — keep one`);
+  }
+  return entries[0];
+}
+
 /** `<plans>/workspace.yaml`. */
 export function loadWorkspaceConfig(plansDir: string): WorkspaceConfig {
   return loadYamlFile(join(plansDir, "workspace.yaml"), WorkspaceConfig);
@@ -144,7 +169,11 @@ export function prefixUseLabel(use: WorkspacePrefixUse): string {
  */
 export function registeredPrefixUses(home?: string): WorkspacePrefixUse[] {
   const out: WorkspacePrefixUse[] = [];
-  for (const [workspace, entry] of Object.entries(loadRegistry(home).workspaces)) {
+  const registry = loadRegistry(home);
+  // TE-0669: prefix clashes count the superglobal workspace too — its SGL
+  // prefix must not collide with a project prefix at te init.
+  const entries = [...projectEntries(registry), ...superglobalEntries(registry)];
+  for (const [workspace, entry] of entries) {
     try {
       const root = resolve(expandTilde(entry.root, home));
       out.push(...workspacePrefixUses(workspace, loadWorkspaceConfig(findPlansDir(root)), root));
@@ -174,9 +203,11 @@ export function resolveWorkspace(
 ): LoadedWorkspace {
   const absRoot = resolve(expandTilde(root, opts.home));
   const registry = loadRegistry(opts.home);
-  const entry = Object.values(registry.workspaces).find(
-    (w) => resolve(expandTilde(w.root, opts.home)) === absRoot,
-  );
+  // TE-0669: overrides apply to the superglobal entry too — search every
+  // registry entry, project or superglobal, for this root.
+  const entry = [...projectEntries(registry), ...superglobalEntries(registry)]
+    .map(([, e]) => e)
+    .find((w) => resolve(expandTilde(w.root, opts.home)) === absRoot);
   const plansDir = findPlansDir(absRoot);
   const config = loadWorkspaceConfig(plansDir);
   if (config.mode === "overlay" && plansDir === absRoot) {
@@ -211,7 +242,15 @@ export function resolveWorkspace(
     resources.set(name, { name, config: res, path });
   }
 
-  return { name: config.name, root: absRoot, plansDir, config, resources, prefixToProject };
+  return {
+    name: config.name,
+    root: absRoot,
+    plansDir,
+    config,
+    resources,
+    prefixToProject,
+    superGlobal: entry?.superglobal === true,
+  };
 }
 
 /**
@@ -295,7 +334,14 @@ export function findPlansDir(absRoot: string): string {
 /** Resolve `name` in the registry to a LoadedWorkspace. */
 export function resolveWorkspaceByName(name: string, opts: { home?: string } = {}): LoadedWorkspace {
   const registry = loadRegistry(opts.home);
-  const entry = registry.workspaces[name];
+  let entry: WorkspaceRegistryEntry | undefined = registry.workspaces[name];
+  // TE-0669: names are lowercase — `SuperGlobal` names the superglobal entry.
+  if (!entry) {
+    const hit = superglobalEntries(registry).find(
+      ([key]) => key.toLowerCase() === name.toLowerCase(),
+    );
+    entry = hit?.[1];
+  }
   if (!entry) throw new NotFoundError(`workspace '${name}' is not registered on this machine`);
   return resolveWorkspace(entry.root, opts);
 }

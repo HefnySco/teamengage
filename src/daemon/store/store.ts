@@ -183,6 +183,7 @@ export class PlansStore {
       undefined,
       this.clock,
       this.changes,
+      this.ws.superGlobal ? "superglobal" : "project",
     );
     this.index.setReviewUnblocks(this.ws.config.review_unblocks);
     // the is:stuck search flag reads the same numbers the web's isStuck does
@@ -373,6 +374,7 @@ export class PlansStore {
         undefined,
         this.clock,
         this.changes,
+        this.ws.superGlobal ? "superglobal" : "project",
       );
       this.index.setReviewUnblocks(this.ws.config.review_unblocks);
       this.index.maxAttempts = this.ws.config.max_attempts;
@@ -525,6 +527,11 @@ export class PlansStore {
     } = {},
   ): Promise<PerformResult> {
     return this.enqueue(async () => {
+      // TE-0669 / R3: the superglobal workspace holds shared facts, never
+      // work — no claim, review, dispatch or lifecycle transition runs there.
+      if (this.ws.superGlobal) {
+        throw new ForbiddenError("the superglobal workspace is read-only — its nodes are shared facts, not work items");
+      }
       await this.assertReady();
       await this.plansRepoHealthy();
       const it = this.index.get(id);

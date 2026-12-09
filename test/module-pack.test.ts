@@ -81,6 +81,22 @@ describe("the module pack derives from the workspace primary pack (TE-0420)", ()
     expect(resolveModulePackPath(h)).toContain(join("src", "packs", "teamengage", "pack.yaml"));
   });
 
+  it("TE-0669: the superglobal workspace's primary pack does not vote", () => {
+    const h = home();
+    const sg = join(h, "superglobal");
+    mkdirSync(join(sg, ".teamengage"), { recursive: true });
+    // superglobal plans live at its root (plans: ".") — the marker skip must
+    // read the registry flag, not the layout
+    writeFileSync(join(sg, "workspace.yaml"), "name: superglobal\nprefix: SGL\npacks: [ops]\n");
+    register(h, { bs_ws: workspace(h, "bs_ws", "packs: [brainstorm]\n") });
+    writeFileSync(
+      join(h, ".teamengage", "workspaces.yaml"),
+      `workspaces:\n  bs_ws:\n    root: ${join(h, "bs_ws")}\n  superglobal:\n    root: ${sg}\n    superglobal: true\n`,
+    );
+    // without the skip the ops primary would make this "mixed" → teamengage
+    expect(modulePackName(h)).toBe("brainstorm");
+  });
+
   it("TE_PACK_PATH stays the override — it beats the workspace primary", () => {
     const h = home();
     register(h, { bs_ws: workspace(h, "bs_ws", "packs: [brainstorm]\n") });

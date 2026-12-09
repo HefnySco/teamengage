@@ -2,7 +2,13 @@ import { existsSync, readFileSync, writeFileSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadRegistry, resolveWorkspace, expandTilde } from "../../core/config/config.js";
+import {
+  loadRegistry,
+  projectEntries,
+  resolveWorkspace,
+  expandTilde,
+  superglobalEntries,
+} from "../../core/config/config.js";
 import {
   guardToolUse,
   hookMailBlock,
@@ -26,7 +32,8 @@ import { AUTHORING_RULES } from "../../core/files/template.js";
 
 export function guardWorkspaces(home?: string): GuardWorkspace[] {
   const out: GuardWorkspace[] = [];
-  for (const [name, entry] of Object.entries(loadRegistry(home).workspaces)) {
+  const registry = loadRegistry(home);
+  for (const [name, entry] of [...projectEntries(registry), ...superglobalEntries(registry)]) {
     try {
       const ws = resolveWorkspace(expandTilde(entry.root, home), { home });
       out.push({

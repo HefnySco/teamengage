@@ -418,22 +418,53 @@ export async function graphCmd(args: string[], home?: string): Promise<number> {
   return 0;
 }
 
+type ValidateFinding = { severity: string; item?: string; path?: string; message: string };
+
 export async function validateCmd(args: string[], home?: string): Promise<number> {
   const findings = (await daemonApi(
     "GET",
     `/api/findings?${wsQ(args)}`,
     undefined,
     home,
-  )) as Array<{ severity: string; item?: string; path?: string; message: string }>;
+  )) as ValidateFinding[];
+  // TE-0669: with no --ws the report also carries the superglobal workspace's
+  // findings under a `superglobal:` heading; `--ws <superglobal>` returns only those.
+  let superName: string | undefined;
+  let superFindings: ValidateFinding[] = [];
+  if (!opt(args, "--ws")) {
+    const wss = (await daemonApi("GET", "/api/workspaces", undefined, home)) as {
+      superglobal?: { name: string };
+    };
+    if (wss.superglobal) {
+      superName = wss.superglobal.name;
+      superFindings = (await daemonApi(
+        "GET",
+        `/api/findings?ws=${encodeURIComponent(superName)}`,
+        undefined,
+        home,
+      )) as ValidateFinding[];
+    }
+  }
+  const hasError = [...findings, ...superFindings].some((f) => f.severity === "error");
   if (flag(args, "--json")) {
-    process.stdout.write(JSON.stringify(findings, null, 2) + "\n");
-    return findings.some((f) => f.severity === "error") ? 1 : 0;
+    process.stdout.write(
+      JSON.stringify(
+        superName ? { findings, superglobal: { name: superName, findings: superFindings } } : findings,
+        null,
+        2,
+      ) + "\n",
+    );
+    return hasError ? 1 : 0;
   }
-  for (const f of findings) {
-    process.stdout.write(`${f.severity} ${f.item ?? f.path ?? ""} ${f.message}\n`);
-  }
+  const line = (f: ValidateFinding) => `${f.severity} ${f.item ?? f.path ?? ""} ${f.message}`;
+  for (const f of findings) process.stdout.write(line(f) + "\n");
   if (!findings.length) process.stdout.write("no findings\n");
-  return findings.some((f) => f.severity === "error") ? 1 : 0;
+  if (superName) {
+    process.stdout.write("superglobal:\n");
+    if (!superFindings.length) process.stdout.write("  no findings\n");
+    else for (const f of superFindings) process.stdout.write(`  ${line(f)}\n`);
+  }
+  return hasError ? 1 : 0;
 }
 
 interface MirrorReport {

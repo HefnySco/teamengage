@@ -425,6 +425,22 @@ describe("MCP tools (MC-0001/2/3)", () => {
     expect(text(a as never)).toContain("waiting WS-0001");
   });
 
+  it("TE-0669: a superglobal-prefixed id resolves to no project — not a work item", async () => {
+    const base = ctx.workspaces.get("ws")!;
+    ctx.superGlobal = {
+      ws: { ...base.ws, prefixToProject: new Map([["SGL", null]]) },
+      store: base.store,
+    };
+    ctx.superGlobalName = "superglobal";
+    try {
+      const r = await client.callTool({ name: "claim", arguments: { id: "SGL-0001" } });
+      expect(text(r as never)).toContain("superglobal objects are not work items");
+    } finally {
+      delete ctx.superGlobal;
+      delete ctx.superGlobalName;
+    }
+  });
+
   it("submit → human accept via REST completes lifecycle", async () => {
     // answer the question first via REST (human)
     const ans = await fetch(`${daemon.url}/api/items/WS-0001/answer`, {

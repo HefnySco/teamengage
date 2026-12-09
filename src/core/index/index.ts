@@ -66,6 +66,9 @@ import { itemChangeSignature, type ChangeLog } from "./changes.js";
  * delivery roll-up.
  */
 export const DEP_EDGE = soleRelation(PACK, "blocking", (r) => r.blocks !== undefined);
+/** TE-0669: which pack-type scope this index admits — the superglobal
+ *  workspace indexes only `scope: superglobal` document types. */
+export type WorkspaceNodeScope = "project" | "superglobal";
 const DEP_EARLY_FIELD = DEP_EDGE.blocks?.early?.field;
 const PAUSE_EDGE = soleRelation(PACK, "pausing", (r) => r.pauses === true);
 const CHILD_FIELDS = relationFields(PACK, (r) => r.child !== undefined);
@@ -763,6 +766,9 @@ export class Index {
     /** TE-0398 / G1: the Clock date-driven flags derive from */
     private clock: Clock = SYSTEM_CLOCK,
     changes?: ChangeLog,
+    /** TE-0669: project indexes every pack type; the superglobal workspace
+     *  indexes only `scope: superglobal` types. */
+    private workspaceScope: WorkspaceNodeScope = "project",
   ) {
     this.changes = changes;
   }
@@ -784,6 +790,8 @@ export class Index {
     /** LC1: the workspace change log deltas commit into — the daemon's
      *  store shares one across reindexes; absent for standalone scans */
     changes?: ChangeLog,
+    /** TE-0669: `superglobal` limits pack document types to that scope. */
+    workspaceScope: WorkspaceNodeScope = "project",
   ): Promise<Index> {
     // TE-0324 / K-d: no explicit binding → the workspace's own pack list
     // (workspace.yaml `packs:`) builds and validates the registry once;
@@ -797,7 +805,7 @@ export class Index {
         packs = reg.packs;
       }
     }
-    const idx = new Index(plansDir, depStatus, pack, packs, clock, changes);
+    const idx = new Index(plansDir, depStatus, pack, packs, clock, changes, workspaceScope);
     const itemsDir = join(plansDir, "items");
     if (existsSync(itemsDir)) {
       const files: string[] = [];
@@ -891,7 +899,9 @@ export class Index {
     const loadedPacks: [string | undefined, Pack][] =
       packs === undefined ? [[pack, PACK]] : [...packs.entries()];
     const docTypes = loadedPacks.flatMap(([packName, p]) =>
-      p.types.filter((t) => t.files !== undefined).map((t) => ({ packName, pack: p, type: t })),
+      p.types
+        .filter((t) => t.files !== undefined && idx.typeInScope(t))
+        .map((t) => ({ packName, pack: p, type: t })),
     );
     if (docTypes.length) {
       const taskFolder = taskFolderOf(plansDir);
@@ -912,7 +922,7 @@ export class Index {
     // its configuration shape; the collection is indexed, never rewritten.
     const collectionTypes = loadedPacks.flatMap(([packName, p]) =>
       p.types
-        .filter((t) => t.workspace_collection !== undefined)
+        .filter((t) => t.workspace_collection !== undefined && idx.typeInScope(t))
         .map((t) => ({ packName, pack: p, type: t })),
     );
     if (collectionTypes.length) {
@@ -930,6 +940,13 @@ export class Index {
   /** Every loaded pack, in registry order — validation reads pack-owned rules through this list. */
   loadedPacks(): Pack[] {
     return this.packs === undefined ? [PACK] : [...this.packs.values()];
+  }
+
+  /** TE-0669: the superglobal workspace indexes only `scope: superglobal`
+   *  pack types; a project workspace indexes every type (the merged-node
+   *  behaviour of GLOBAL-WORKSPACE §3 is TE-0670's). */
+  private typeInScope(ty: Pack["types"][number]): boolean {
+    return this.workspaceScope !== "superglobal" || ty.scope === "superglobal";
   }
 
   /** Entries of workspace.yaml collection mappings → nodes (TE-0474 / K9-1). */
@@ -1120,7 +1137,7 @@ export class Index {
       { packName: string | undefined; pack: Pack; type: Pack["types"][number] } | undefined;
     for (const [packName, p] of docPacks) {
       for (const ty of p.types) {
-        if (ty.files !== undefined && globToRegExp(ty.files).test(tfRel)) {
+        if (ty.files !== undefined && this.typeInScope(ty) && globToRegExp(ty.files).test(tfRel)) {
           docType = { packName, pack: p, type: ty };
         }
       }
@@ -1136,7 +1153,7 @@ export class Index {
     if (abs === join(this.plansDir, "workspace.yaml")) {
       const collectionTypes = docPacks.flatMap(([packName, p]) =>
         p.types
-          .filter((t) => t.workspace_collection !== undefined)
+          .filter((t) => t.workspace_collection !== undefined && this.typeInScope(t))
           .map((t) => ({ packName, pack: p, type: t })),
       );
       if (collectionTypes.length) {

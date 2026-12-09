@@ -72,6 +72,7 @@ import {
   type UnblocksOn,
 } from "../pack.js";
 import type { GlossaryEntry } from "../../core/pack/schema.js";
+import type { Finding } from "../../core/validate/validate.js";
 import type { Message } from "../store/mail.js";
 import type { ItemKind } from "../../core/mermaid/mermaid.js";
 import type { Ambiguity } from "../../import/import.js";
@@ -1457,8 +1458,22 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         const n = Number(v);
         return Number.isInteger(n) && n >= 0 ? n : undefined;
       };
-      const ops = opsFor(ctx, wsOf(req.query));
-      let list = [...(ctx.machineFindings ?? []), ...(await ops.findings())];
+      const want = wsOf(req.query);
+      let list: Finding[];
+      // TE-0669: `te validate --ws <superglobal>` reports only the hidden
+      // workspace's findings; project routes keep refusing that name.
+      if (
+        want &&
+        ctx.superGlobal &&
+        ctx.superGlobalName &&
+        want.toLowerCase() === ctx.superGlobalName.toLowerCase()
+      ) {
+        const ops = new WorkspaceOps(ctx.superGlobal, ctx.sessions, ctx.superGlobal.links, ctx.home);
+        list = await ops.findings();
+      } else {
+        const ops = opsFor(ctx, want);
+        list = [...(ctx.machineFindings ?? []), ...(await ops.findings())];
+      }
       const kinds = csv(q.kind);
       const severities = csv(q.severity);
       if (kinds.length) list = list.filter((f) => kinds.includes(f.kind));
@@ -2403,12 +2418,43 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
                   { home: ctx.home, dryRun: true },
                 ),
               };
+        // TE-0669: the superglobal plans repo reports beside the project's —
+        // same dry-run shape, nothing changed.
+        let superglobal: unknown;
+        if (ctx.superGlobal) {
+          const sst = await plansGitStatus(ctx.superGlobal, { fetch: b.remote || true }).catch(
+            (e: Error) => ({ error: e.message }),
+          );
+          superglobal =
+            "error" in sst
+              ? sst
+              : {
+                  dryRun: true,
+                  remote: sst.defaultRemote,
+                  behind: sst.behind,
+                  ahead: sst.ahead,
+                  changes: sst.changes.length,
+                  clashes: clashLines(
+                    await planClashes(
+                      ctx.superGlobal,
+                      sst.remotes.find((r) => r.name === (b.remote || sst.defaultRemote))?.ref ?? "",
+                    ),
+                  ),
+                  mirrors: await syncPlansMirrors(
+                    ctx.superGlobal,
+                    sst.branch ?? "",
+                    b.remote || sst.defaultRemote,
+                    { home: ctx.home, dryRun: true },
+                  ),
+                };
+        }
         return mergeDelta(
           {
             released: [],
             saved: [],
             problems: [],
             plans,
+            ...(superglobal !== undefined ? { superglobal } : {}),
             code: await syncCode(ops.wsr, { home: ctx.home, dryRun: true }),
           },
           await deltaExtra(ops, ops.store.changes.current),
@@ -2440,6 +2486,16 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
           }
         }
       }
+      // TE-0669: the superglobal plans repo syncs first — plans only, no
+      // code repos and no claim release (it holds no claims).
+      let superglobal: unknown;
+      if (ctx.superGlobal) {
+        try {
+          superglobal = await syncNow(ctx.superGlobal, String(b.message ?? ""), b.remote || undefined);
+        } catch (e) {
+          superglobal = { error: (e as Error).message };
+        }
+      }
       let plans: unknown;
       try {
         plans = await syncNow(ops.wsr, String(b.message ?? ""), b.remote || undefined);
@@ -2447,7 +2503,10 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         plans = { error: (e as Error).message };
       }
       const code = await syncCode(ops.wsr, { home: ctx.home });
-      return mergeDelta({ released, saved, problems, plans, code }, await deltaExtra(ops, before));
+      return mergeDelta(
+        { released, saved, problems, plans, ...(superglobal !== undefined ? { superglobal } : {}), code },
+        await deltaExtra(ops, before),
+      );
     } catch (e) {
       return sendErr(reply, e);
     }
@@ -2499,7 +2558,12 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
           : undefined;
       if (!wsr) throw workspaceSelectError(ctx, wsOf(req.query));
       const { syncStatus } = await import("../sync/sync.js");
-      return await syncStatus(wsr);
+      const status = await syncStatus(wsr);
+      // TE-0669: the reply carries the superglobal plans repo beside the project's.
+      if (ctx.superGlobal) {
+        return { ...status, superglobal: await syncStatus(ctx.superGlobal) };
+      }
+      return status;
     } catch (e) {
       return sendErr(reply, e);
     }
@@ -2513,6 +2577,11 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       root: wsr.ws.root,
       mode: wsr.ws.config.mode,
     })),
+    // TE-0669: the picker stays project-only; the Sync and Machines pages
+    // read this sibling for the hidden workspace.
+    ...(ctx.superGlobal && ctx.superGlobalName
+      ? { superglobal: { name: ctx.superGlobalName, root: ctx.superGlobal.ws.root } }
+      : {}),
   }));
 
   /** What the web UI needs to offer choices: name, mode, projects. */

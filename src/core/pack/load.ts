@@ -1750,6 +1750,20 @@ export function validatePack(raw: unknown, path: string): Pack {
         }
       }
     }
+    // TE-0669 / GLOBAL-WORKSPACE 4b: a superglobal node is a shared fact,
+    // not work — it cannot be claimed, it holds at most one standing
+    // status, and it never reads a workspace.yaml collection.
+    if (ty.scope === "superglobal") {
+      if (ty.claimable === true) {
+        fail(path, `type '${ty.id}' is scope: superglobal — claimable must not be true`);
+      }
+      if ((ty.statuses?.length ?? 0) > 1) {
+        fail(path, `type '${ty.id}' is scope: superglobal — statuses may name at most one standing status`);
+      }
+      if (ty.workspace_collection !== undefined) {
+        fail(path, `type '${ty.id}' is scope: superglobal — workspace_collection is project-only`);
+      }
+    }
     // TE-0325 / K-e: the document glob resolves inside the task folder —
     // an absolute or climbing pattern would read outside the workspace
     if (ty.files !== undefined && (isAbsolute(ty.files) || ty.files.split("/").includes(".."))) {
@@ -2503,6 +2517,15 @@ function registryPlansDirs(home?: string): string[] {
   if (!workspaces || typeof workspaces !== "object") return [];
   const out: string[] = [];
   for (const entry of Object.values(workspaces)) {
+    // TE-0669: the superglobal workspace's primary pack (ops) must not vote
+    // in modulePackName — a machine whose projects agree on brainstorm or
+    // focus would otherwise see two primaries and fall back to teamengage.
+    // This reader parses the YAML itself (no loadRegistry: a module cycle),
+    // so the registry helpers cannot reach it — skip the marker by hand.
+    const marked = Object.entries(entry as Record<string, unknown>).some(
+      ([key, value]) => key.toLowerCase() === "superglobal" && value === true,
+    );
+    if (marked) continue;
     const root = (entry as { root?: unknown })?.root;
     if (typeof root !== "string" || !root) continue;
     const expanded = root === "~" || root.startsWith("~/") ? join(base, root.slice(1)) : root;

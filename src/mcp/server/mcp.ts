@@ -598,6 +598,9 @@ interface ItemWorkspaceRoute {
   id: string;
   prefix: string;
   owners: Array<[string, WorkspaceRuntime]>;
+  /** TE-0669: the prefix belongs to the superglobal workspace — its nodes
+   *  are shared facts, never work items an agent can claim. */
+  superglobal?: boolean;
 }
 
 function itemWorkspaceRoute(ctx: DaemonCtx, item?: string): ItemWorkspaceRoute | undefined {
@@ -606,7 +609,8 @@ function itemWorkspaceRoute(ctx: DaemonCtx, item?: string): ItemWorkspaceRoute |
   if (!isItemId(id)) return undefined;
   const prefix = idPrefix(id);
   const owners = [...ctx.workspaces.entries()].filter(([, wsr]) => wsr.ws.prefixToProject.has(prefix));
-  return { id, prefix, owners };
+  const superglobal = ctx.superGlobal?.ws.prefixToProject.has(prefix) === true;
+  return { id, prefix, owners, ...(superglobal ? { superglobal: true } : {}) };
 }
 
 function workspaceKey(ctx: DaemonCtx, needle: WorkspaceRuntime): string {
@@ -621,6 +625,7 @@ function pickWorkspace(
   item?: string,
 ): WorkspaceRuntime | ToolResult {
   const route = itemWorkspaceRoute(ctx, item);
+  if (route?.superglobal) return errText("NOT_FOUND", "superglobal objects are not work items");
   if ((!name || binding.wsr) && route && route.owners.length > 1) {
     if (binding.wsr && route.owners.some(([, wsr]) => wsr === binding.wsr)) return binding.wsr;
     const names = route.owners.map(([n]) => `'${n}'`).join(" and ");

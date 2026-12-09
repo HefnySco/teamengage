@@ -80,6 +80,54 @@ describe("te init", () => {
     }
   });
 
+  it("TE-0669 --superglobal builds the shared workspace at ~/.teamengage/superglobal", async () => {
+    const code = await initCmd(["--superGlobal"], home);
+    expect(code).toBe(0);
+    const sg = join(home, ".teamengage", "superglobal");
+    const cfg = YAML.parse(readFileSync(join(sg, "workspace.yaml"), "utf8"));
+    expect(cfg).toMatchObject({
+      name: "superglobal",
+      prefix: "SGL",
+      plans: ".",
+      sync: "manual",
+      mode: "standard",
+      packs: ["ops"],
+    });
+    expect(cfg.machine_merge).toBeUndefined();
+    expect(registry().workspaces.superglobal).toEqual({ root: sg, superglobal: true });
+    expect(readFileSync(join(sg, ".gitignore"), "utf8")).toContain("*.local");
+    const log = execFileSync("git", ["log", "--oneline"], { cwd: sg, encoding: "utf8" });
+    expect(log).toContain("te: init workspace");
+  });
+
+  it("TE-0669 refuses a second --superglobal and names the reason", async () => {
+    expect(await initCmd(["--superglobal"], home)).toBe(0);
+    const seen = await stderrOf(() => initCmd(["--superglobal", "--root", root], home));
+    expect(seen.code).toBe(1);
+    expect(seen.text).toContain("a superglobal workspace is already registered");
+  });
+
+  it("TE-0669 a project init beside a superglobal writes machine_merge: true", async () => {
+    expect(await initCmd(["--superglobal"], home)).toBe(0);
+    expect(await initCmd(["--root", root, "--overlay", "--name", "tasks"], home)).toBe(0);
+    expect(wsYaml().machine_merge).toBe(true);
+    // and a project born without one keeps the field absent
+    const other = mkdtempSync(join(tmpdir(), "te-init-other-"));
+    try {
+      const h2 = mkdtempSync(join(tmpdir(), "te-init-home2-"));
+      try {
+        await initCmd(["--root", other, "--overlay", "--name", "plain"], h2);
+        expect(
+          YAML.parse(readFileSync(join(other, ".teamengage", "workspace.yaml"), "utf8")).machine_merge,
+        ).toBeUndefined();
+      } finally {
+        rmSync(h2, { recursive: true, force: true });
+      }
+    } finally {
+      rmSync(other, { recursive: true, force: true });
+    }
+  });
+
   it("refuses a project prefix another registered workspace's project uses", async () => {
     expect(await initCmd(["--root", root, "--overlay", "--name", "tasks", "--prefix", "aa"], home)).toBe(0);
     writeFileSync(
