@@ -700,6 +700,62 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
     expect(prompt).toContain("a refused action you cannot fix — nothing else");
   });
 
+  it("TE-0683: the SCOPE block lists only open items — closed in-scope ids are counted, not listed", async () => {
+    mkdirSync(join(home, ".teamengage"), { recursive: true });
+    const promptFile = join(home, "seat-prompt-683.txt");
+    const stewardScript = join(home, "steward-capture-683.sh");
+    writeFileSync(
+      stewardScript,
+      '#!/usr/bin/env bash\nprintf \'%s\' "$TE_PROMPT" > "$1"\nexec sleep 120\n',
+      { mode: 0o755 },
+    );
+    writeFileSync(
+      join(home, ".teamengage", "machine.yaml"),
+      `name: test\nrun:\n  steward: '${stewardScript} ${promptFile} #'\n`,
+    );
+    const wsr = await makeWs(`dispatch:\n  enabled: true\n  filter: "*"\n`, [
+      { id: "WS-0001", status: "in_review", aiReview: { verdict: "ok", summary: "one" } },
+      { id: "WS-0002", status: "in_review", aiReview: { verdict: "ok", summary: "two" } },
+      { id: "WS-0003", status: "in_review", aiReview: { verdict: "ok", summary: "three" } },
+      { id: "WS-0004", status: "done" },
+      { id: "WS-0005", status: "done" },
+    ]);
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const m = ops.mandatePropose(
+      { request: "accept the reviews", scope: "*", powers: ["accept"] },
+      { session: "test", machine: "test" },
+    );
+    ops.mandateConfirm(m.id);
+    const d = dispatcher(wsr);
+    d.tick();
+    await untilEvent("steward_start", 1);
+    // the capture script writes the prompt file before it exits — poll for
+    // the file itself, a stale steward_exit can land first under suite load
+    const deadline = Date.now() + 8000;
+    while (!existsSync(promptFile) && Date.now() < deadline) {
+      await sleep(40);
+    }
+    expect(existsSync(promptFile)).toBe(true);
+    const prompt = readFileSync(promptFile, "utf8");
+    const scopeBlock = prompt.split("SCOPE —")[1]?.split("```")[1] ?? "";
+    for (const id of ["WS-0001", "WS-0002", "WS-0003"]) {
+      expect(scopeBlock).toContain(id);
+    }
+    expect(scopeBlock).not.toContain("WS-0004");
+    expect(scopeBlock).not.toContain("WS-0005");
+    expect(prompt).toContain("2 closed items");
+    // run.items keeps the full resolved scope — a decision on a closed
+    // in-scope id is still accepted by the decision route
+    const runId = String(events.find((e) => e.kind === "steward_start")!.data.run);
+    expect([...(d.stewardRun(runId)?.items ?? [])].sort()).toEqual([
+      "WS-0001",
+      "WS-0002",
+      "WS-0003",
+      "WS-0004",
+      "WS-0005",
+    ]);
+  });
+
   it("TE-0679: stop.no_progress holds an item after two advice-only seat runs — the next prompt marks it held, not work", async () => {
     const promptFile = join(home, "seat-prompt-679.txt");
     const binDir = join(home, "bin-679");

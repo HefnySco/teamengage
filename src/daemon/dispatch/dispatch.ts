@@ -3540,6 +3540,21 @@ export class Dispatcher {
     ops: WorkspaceOps,
   ): string {
     const earlier = decisions.filter((d) => d.mandate === mandate.id);
+    // TE-0683: the SCOPE block lists only open items — terminal and
+    // archived ids stay in run.items (the decision route still accepts
+    // them) but the seat never needs to re-decide a closed one; the
+    // prompt prints how many closed ids the list leaves out
+    const byUpperId = new Map<string, { status?: string; archived?: boolean }>();
+    for (const it of ops.index.items.values()) {
+      byUpperId.set(it.meta.id.toUpperCase(), { status: it.meta.status, archived: it.meta.archived });
+    }
+    const openScopeIds: string[] = [];
+    let closedScopeCount = 0;
+    for (const id of scopeIds) {
+      const meta = byUpperId.get(id.toUpperCase());
+      if (meta && (meta.archived || isTerminal(meta.status))) closedScopeCount += 1;
+      else openScopeIds.push(id);
+    }
     const waitingLines = waiting.map((w) => {
       const meta = ops.index.get(w.itemId)?.meta;
       const facts: string[] = [];
@@ -3580,10 +3595,13 @@ export class Dispatcher {
       `  scope '${mandate.scope}' · powers: ${mandate.powers.join(", ")} · escalate: ${mandate.escalate.length ? mandate.escalate.join(", ") : "—"}`,
       `  budget: runs ${mandate.runs}${mandate.budget.max_runs !== undefined ? `/${mandate.budget.max_runs}` : ""} · cost ${mandate.cost}${mandate.budget.max_cost !== undefined ? `/${mandate.budget.max_cost}` : ""}`,
       ``,
-      `SCOPE — every item id the mandate scope selects; a decision on any other item is refused:`,
+      `SCOPE — the open item ids the mandate scope selects; a decision on an id outside the scope is refused:`,
       "```",
-      scopeIds.join("\n"),
+      openScopeIds.join("\n"),
       "```",
+      ...(closedScopeCount
+        ? [`(${closedScopeCount} closed item${closedScopeCount === 1 ? "" : "s"} in scope not listed — the mandate still covers them)`]
+        : []),
       ``,
       `WAITING — the in-scope items that need a human-seat decision:`,
       ...(waitingLines.length ? waitingLines : ["(none — only escalations or nothing remains)"]),
