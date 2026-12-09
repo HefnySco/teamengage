@@ -265,4 +265,32 @@ describe("te superglobal import (TE-0671)", () => {
     expect(existsSync(join(sgRoot, "machines", "mhefny-dt.machine.md"))).toBe(false);
     expect(fmOf(join(projA, "machines", "mhefny-dt.machine.md")).host).toBe("dt-a.local");
   });
+
+  it("a second --apply is a no-op: base rules stay, no phantom tier, no doubled body", async () => {
+    const args = [
+      "import", "--apply",
+      "--choose", "mhefny-dt.host=proj-a",
+      "--choose", "mhefny-dt.tier=proj-b",
+      "--choose", "mhefny-dt.roles=proj-b",
+      "--choose", "mhefny-dt.edge.sync.peer=proj-a",
+    ];
+    expect((await capture(() => superglobalCmd(args, home))).code).toBe(0);
+    const base1 = fmOf(join(sgRoot, "machines", "mhefny-dt.machine.md"));
+    expect(base1.rules).toEqual(["shared rule"]);
+    // the overlays' bodies matched the base — they were dropped, not doubled
+    expect(readFileSync(join(projA, "machines", "mhefny-dt.machine.md"), "utf8")).not.toContain("notes body");
+    expect(readFileSync(join(projB, "machines", "mhefny-dt.machine.md"), "utf8")).not.toContain("notes body");
+
+    const second = await capture(() => superglobalCmd(args, home));
+    expect(second.code).toBe(0);
+    const base2 = fmOf(join(sgRoot, "machines", "mhefny-dt.machine.md"));
+    expect(base2.rules).toEqual(["shared rule"]);
+    expect(base2.host).toBe("dt-a.local");
+    expect(base2.tier).toBe("prod");
+    // proj-b never asserted a tier — the rerun must not stamp "dev" over the base's "prod"
+    expect(fmOf(join(projB, "machines", "mhefny-dt.machine.md")).tier).toBeUndefined();
+    // proj-a's explicit dev override survives the rerun
+    expect(fmOf(join(projA, "machines", "mhefny-dt.machine.md")).tier).toBe("dev");
+    for (const root of [projA, projB, sgRoot]) expect(machineFindingsFor(root)).toEqual([]);
+  });
 });

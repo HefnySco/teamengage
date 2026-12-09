@@ -95,6 +95,8 @@ interface MachineCopy {
   ws: string;
   root: string;
   isSuper: boolean;
+  /** the workspace already ran the import — this copy is an overlay, not a full record */
+  merged: boolean;
   /** workspace-relative path of the .machine.md — "" for a .machine.local-only record */
   rel: string;
   /** absolute path of the .machine.md */
@@ -135,13 +137,20 @@ function readMachinesDir(
   };
   const dir = join(root, "machines");
   if (!existsSync(dir)) return out;
+  let merged = false;
+  try {
+    const wy = asObj(YAML.parse(readFileSync(join(plansDir, "workspace.yaml"), "utf8")));
+    merged = wy?.machine_merge === true;
+  } catch {
+    /* no readable workspace.yaml — treat every copy as a full record */
+  }
   const ensureCopy = (id: string): MachineCopy => {
     let list = out.copies.get(id);
     if (!list) out.copies.set(id, (list = []));
     // one machine record per workspace — a stray second file merges into it
     let c = list.find((x) => x.ws === ws);
     if (!c) {
-      c = { ws, root, isSuper, rel: "", fm: {}, body: "" };
+      c = { ws, root, isSuper, merged, rel: "", fm: {}, body: "" };
       list.push(c);
     }
     return c;
@@ -277,6 +286,9 @@ function planMachine(id: string, copies: MachineCopy[], choices: Map<string, str
     choices: [],
   };
   const projectCopies = copies.filter((c) => !c.isSuper);
+  // full records only — a merged overlay's superglobal fields are dead data
+  // (the merge reads overlay tier/roles/rules/apps, never host/title/…)
+  const claimCopies = copies.filter((c) => !c.merged);
   const allCopies = copies;
   const pending = new Map<string, ChoiceSpec>();
 
@@ -284,9 +296,9 @@ function planMachine(id: string, copies: MachineCopy[], choices: Map<string, str
   const resolved = new Map<string, unknown>(); // field → chosen value
   const fields = [...SUPERGLOBAL_FIELDS, ...OVERRIDE_FIELDS];
   for (const field of fields) {
-    // distinct asserted values across every copy (project + existing super base)
+    // distinct asserted values across every full copy (project + existing super base)
     const byCanon = new Map<string, { value: unknown; ws: string }>();
-    for (const c of allCopies) {
+    for (const c of claimCopies) {
       const v = c.fm[field];
       if (v === undefined) continue;
       const k = canon(v);
@@ -300,12 +312,12 @@ function planMachine(id: string, copies: MachineCopy[], choices: Map<string, str
     // a choice: --choose <id>.<field>=<ws> picks that copy's value
     const key = `${id}.${field}`;
     const options = new Map<string, unknown>();
-    for (const c of allCopies) {
+    for (const c of claimCopies) {
       const v = c.fm[field];
       if (v !== undefined && !options.has(c.ws)) options.set(c.ws, v);
     }
     const chosenWs = choices.get(key);
-    const hit = chosenWs === undefined ? undefined : allCopies.find((c) => c.ws === chosenWs && c.fm[field] !== undefined);
+    const hit = chosenWs === undefined ? undefined : claimCopies.find((c) => c.ws === chosenWs && c.fm[field] !== undefined);
     if (hit) resolved.set(field, hit.fm[field]);
     else pending.set(key, { key, id, label: field, options });
   }
@@ -348,13 +360,17 @@ function planMachine(id: string, copies: MachineCopy[], choices: Map<string, str
     else pending.set(key, { key, id, label: `edge ${g.kind} → ${g.to}`, options });
   }
 
-  /* -- rules: only a rule every copy carries becomes a base rule (3d); the
-        rest stay in their own overlay — nothing is silently relocated -- */
-  const ruleLists = allCopies.map((c) => asList(c.fm.rules).map(String));
-  const shared = ruleLists.length
-    ? ruleLists.reduce((acc, r) => acc.filter((x) => r.includes(x)))
+  /* -- rules: a rule every project copy carries becomes a base rule (3d),
+        and rules the superglobal base already holds stay asserted — a rerun
+        must never drop them just because the rewritten overlays no longer
+        repeat them. The rest stay in their own overlay -- */
+  const ruleSet = (c: MachineCopy) => asList(c.fm.rules).map(String);
+  const projectRuleLists = projectCopies.map(ruleSet);
+  const commonProjects = projectRuleLists.length
+    ? projectRuleLists.reduce((acc, r) => acc.filter((x) => r.includes(x)))
     : [];
-  const sharedSet = new Set(shared);
+  const baseRules = [...new Set([...copies.filter((c) => c.isSuper).flatMap(ruleSet), ...commonProjects])];
+  const sharedSet = new Set(baseRules);
 
   /* -- tier/roles: the chosen base value; an overlay keeps its own value
         whenever it differs from the base default (3c) -- */
@@ -365,14 +381,15 @@ function planMachine(id: string, copies: MachineCopy[], choices: Map<string, str
   const baseTierEff = baseTier === undefined ? "dev" : String(baseTier);
   const baseRolesEff = canon(baseRoles ?? []);
 
-  /* -- body for the notes: the longest body wins unless --choose says otherwise -- */
+  /* -- body for the notes: --choose wins, else the superglobal base's own
+        body is asserted, else the longest full-record body -- */
   const bodyKey = `${id}.body`;
   const bodyOptions = new Map<string, unknown>();
   for (const c of allCopies) if (!bodyOptions.has(c.ws)) bodyOptions.set(c.ws, c.body);
   const chosenBodyWs = choices.get(bodyKey);
   const bodyCopy =
     (chosenBodyWs === undefined ? undefined : allCopies.find((c) => c.ws === chosenBodyWs)) ??
-    [...allCopies].sort((a, b) => b.body.trim().length - a.body.trim().length)[0];
+    [...claimCopies].sort((a, b) => b.body.trim().length - a.body.trim().length)[0];
   const bodyText = (bodyCopy?.body ?? "").trimEnd();
   plan.baseBody = bodyText ? `${bodyText}\n` : "";
   if (chosenBodyWs !== undefined && !allCopies.some((c) => c.ws === chosenBodyWs)) {
@@ -382,7 +399,7 @@ function planMachine(id: string, copies: MachineCopy[], choices: Map<string, str
   /* -- assemble the base frontmatter -- */
   const baseFm: Record<string, unknown> = { id };
   for (const [k, v] of resolved) baseFm[k] = v;
-  if (shared.length) baseFm.rules = shared;
+  if (baseRules.length) baseFm.rules = baseRules;
   if (baseEdges.length) baseFm.edges = baseEdges;
   // `runner` is per-computer — it never lands in the shared file (3c)
   plan.baseFm = orderFm(baseFm);
@@ -399,13 +416,27 @@ function planMachine(id: string, copies: MachineCopy[], choices: Map<string, str
     const ownRules = asList(c.fm.rules).map(String).filter((r) => !sharedSet.has(r));
     if (ownRules.length) fm.rules = ownRules;
     // keep the copy's tier/roles only when they differ from the base default —
-    // an implicit "dev"/[] a base override would otherwise flip counts too
-    if (effectiveTier(c) !== baseTierEff) fm.tier = effectiveTier(c);
-    if (effectiveRoles(c) !== baseRolesEff) fm.roles = asList(c.fm.roles);
+    // an implicit "dev"/[] a base override would otherwise flip counts too.
+    // A merged overlay keeps only an explicit value: absent means inherit the
+    // base, so a rerun must not stamp "dev" over a base that chose "prod".
+    const tierKeep = c.merged
+      ? c.fm.tier === undefined
+        ? undefined
+        : String(c.fm.tier)
+      : effectiveTier(c);
+    if (tierKeep !== undefined && tierKeep !== baseTierEff) fm.tier = tierKeep;
+    const rolesKeep = c.merged
+      ? c.fm.roles === undefined
+        ? undefined
+        : canon(c.fm.roles)
+      : effectiveRoles(c);
+    if (rolesKeep !== undefined && rolesKeep !== baseRolesEff) fm.roles = asList(c.fm.roles);
     const deploy = asList(c.fm.edges).filter((e) => edgeKindOf(e) === DEPLOY_EDGE);
     if (deploy.length) fm.edges = deploy;
     const hasFields = Object.keys(fm).some((k) => k !== "id");
-    const hasBody = c.body.trim().length > 0;
+    // a body identical to the base's adds nothing — the merge concatenates
+    // base and overlay bodies, so keeping it would print the notes twice
+    const hasBody = c.body.trim().length > 0 && c.body.trimEnd() !== bodyText;
     plan.overlays.set(c, orderFm(fm));
     if (!hasFields && !hasBody) plan.deleteOverlay.add(c);
   }
@@ -450,15 +481,13 @@ async function repoTop(dir: string): Promise<string | undefined> {
   }
 }
 
-/** repo-relative pathspecs for what the import touches in this workspace */
-function repoScopes(repo: string, wsRoot: string, plansDir: string): string[] {
-  const out = new Set<string>();
-  for (const p of [join(wsRoot, "machines"), plansDir]) {
-    const rel = relative(repo, p);
-    if (rel !== "" && !rel.startsWith("..")) out.add(rel);
-    else if (rel === "") out.add(".");
-  }
-  return [...out];
+/** repo-relative scope covering the whole workspace dir inside the repo —
+ *  machines/, .teamengage/ and the task files at its root all count */
+function repoScopes(repo: string, wsRoot: string): string[] {
+  const rel = relative(repo, wsRoot);
+  if (rel === "") return ["."];
+  if (rel.startsWith("..")) return [];
+  return [rel];
 }
 
 async function dirtyInRepo(repo: string, scopes: string[]): Promise<string[]> {
@@ -558,7 +587,7 @@ async function superglobalImport(args: string[], home?: string): Promise<number>
     const repo = (await repoTop(x.root)) ?? (await repoTop(x.plansDir));
     if (!repo || !(await isRepo(repo))) continue;
     if (!repos.has(repo)) repos.set(repo, new Set());
-    for (const s of repoScopes(repo, x.root, x.plansDir)) repos.get(repo)!.add(s);
+    for (const s of repoScopes(repo, x.root)) repos.get(repo)!.add(s);
   }
   const dirty: string[] = [];
   for (const [repo, scopes] of repos) {
@@ -735,7 +764,8 @@ async function superglobalImport(args: string[], home?: string): Promise<number>
             await trackPath(wf.root, c.file);
           } else {
             const fm = plan.overlays.get(c) ?? { id };
-            const body = c.body.trimEnd();
+            const own = c.body.trimEnd();
+            const body = own === plan.baseBody.trimEnd() ? "" : own;
             const text = `---\n${YAML.stringify(orderFm(fm)).trimEnd()}\n---\n${body ? `${body}\n` : ""}`;
             writeFileSync(c.file, text);
             await trackPath(wf.root, c.file);
