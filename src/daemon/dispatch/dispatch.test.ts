@@ -692,6 +692,185 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
     expect(prompt).toContain("a refused action you cannot fix — nothing else");
   });
 
+  it("TE-0679: stop.no_progress holds an item after two advice-only seat runs — the next prompt marks it held, not work", async () => {
+    const promptFile = join(home, "seat-prompt-679.txt");
+    const binDir = join(home, "bin-679");
+    mkdirSync(binDir, { recursive: true });
+    const stewardScript = join(binDir, "steward.sh");
+    writeFileSync(
+      stewardScript,
+      `#!/bin/sh\nprintf '%s' "$TE_PROMPT" > ${JSON.stringify(promptFile)}\nexec sleep 120\n`,
+    );
+    mkdirSync(join(home, ".teamengage"), { recursive: true });
+    writeFileSync(
+      join(home, ".teamengage", "machine.yaml"),
+      `name: test\nrun:\n  steward: 'sh ${stewardScript}'\n`,
+    );
+    const wsr = await makeWs(`dispatch:\n  enabled: true\n  filter: "*"\n`, [
+      { id: "WS-0001", status: "in_review", aiReview: { verdict: "ok", summary: "one" } },
+      { id: "WS-0002", status: "in_review", aiReview: { verdict: "ok", summary: "two" } },
+    ]);
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const by = { session: "test", machine: "test" };
+    const m = ops.mandatePropose(
+      {
+        request: "watch the reviews",
+        scope: "WS-0001 WS-0002",
+        powers: ["accept"],
+        stop: { no_progress: 2 },
+      },
+      by,
+    );
+    ops.mandateConfirm(m.id);
+    const d = dispatcher(wsr);
+    const reviewer = (await ops.hello("rev", undefined, "standard")).session;
+    const advise = async (runId: string, recommendation: string) => {
+      // the same two writes /api/steward/decision makes for advice
+      await ops.stewardAdvice({
+        item: "WS-0001",
+        mandate: m.id,
+        run: runId,
+        event: "verdict",
+        kind: "advice",
+        recommendation,
+      });
+      d.noteStewardDecision(runId, "WS-0001", false);
+    };
+
+    // run 1 — advice on WS-0001, one strike
+    d.tick();
+    await untilEvent("steward_start", 1);
+    const run1 = String(events.find((e) => e.kind === "steward_start")!.data.run);
+    await advise(run1, "first look — still unsure");
+    expect(d.seatHeld(m.id)).toEqual([]);
+
+    // run 2 — WS-0002's new verdict wakes the seat; advice again holds WS-0001
+    d.stopAll();
+    await sleep(10);
+    await ops.review("WS-0002", reviewer, "ok", undefined, "re-reviewed — problems found");
+    d.tick();
+    await untilEvent("steward_start", 2);
+    const run2 = String(events.filter((e) => e.kind === "steward_start")[1].data.run);
+    await advise(run2, "second look — still unsure");
+    await untilEvent("seat_hold", 1);
+    expect(d.seatHeld(m.id)).toEqual([
+      { item: "WS-0001", reason: expect.stringContaining("no progress") },
+    ]);
+
+    // run 3 — WS-0002 moves again; WS-0001 stays held and is marked, not work
+    d.stopAll();
+    await sleep(10);
+    await ops.review("WS-0002", reviewer, "ok", undefined, "re-reviewed again — fine now");
+    d.tick();
+    await untilEvent("steward_start", 3);
+    await sleep(300);
+    const prompt3 = readFileSync(promptFile, "utf8");
+    const waitingBlock = prompt3.split("WAITING —")[1]?.split("HELD —")[0] ?? "";
+    const heldBlock = prompt3.split("HELD —")[1]?.split("EARLIER DECISIONS")[0] ?? "";
+    expect(waitingBlock).toContain("WS-0002");
+    expect(waitingBlock).not.toContain("WS-0001");
+    expect(heldBlock).toContain("WS-0001");
+    expect(heldBlock).toContain("waits on the human");
+  }, 30_000);
+
+  it("TE-0679: the same advice text on the same item is recorded once in the inbox", async () => {
+    const wsr = await makeWs(`dispatch:\n  enabled: true\n  filter: "*"\n`, [
+      { id: "WS-0001", status: "waiting" },
+    ]);
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const base = {
+      item: "WS-0001",
+      mandate: "M-0001",
+      run: "steward-M-0001-seat-1",
+      event: "verdict",
+      kind: "advice" as const,
+    };
+    expect((await ops.stewardAdvice({ ...base, recommendation: "needs a human eye" })).recorded).toBe(true);
+    // the repeat writes nothing — the inbox keeps the first record only
+    expect((await ops.stewardAdvice({ ...base, recommendation: "needs a human eye" })).recorded).toBe(false);
+    expect((await ops.stewardAdvice({ ...base, recommendation: "a different recommendation" })).recorded).toBe(true);
+    const advices = (await ops.stewardDecisions(50)).filter(
+      (d) => d.item === "WS-0001" && (d.decision === "advice" || d.decision === "escalate"),
+    );
+    expect(advices).toHaveLength(2);
+    expect(advices.map((d) => d.recommendation).sort()).toEqual([
+      "a different recommendation",
+      "needs a human eye",
+    ]);
+  });
+
+  it("TE-0679: a held item comes back as work when its fingerprint changes", async () => {
+    const promptFile = join(home, "seat-prompt-679b.txt");
+    const binDir = join(home, "bin-679b");
+    mkdirSync(binDir, { recursive: true });
+    const stewardScript = join(binDir, "steward.sh");
+    writeFileSync(
+      stewardScript,
+      `#!/bin/sh\nprintf '%s' "$TE_PROMPT" > ${JSON.stringify(promptFile)}\nexec sleep 120\n`,
+    );
+    mkdirSync(join(home, ".teamengage"), { recursive: true });
+    writeFileSync(
+      join(home, ".teamengage", "machine.yaml"),
+      `name: test\nrun:\n  steward: 'sh ${stewardScript}'\n`,
+    );
+    const wsr = await makeWs(`dispatch:\n  enabled: true\n  filter: "*"\n`, [
+      { id: "WS-0001", status: "in_review", aiReview: { verdict: "ok", summary: "one" } },
+      { id: "WS-0002", status: "in_review", aiReview: { verdict: "ok", summary: "two" } },
+    ]);
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const m = ops.mandatePropose(
+      {
+        request: "watch the reviews",
+        scope: "WS-0001 WS-0002",
+        powers: ["accept"],
+        stop: { no_progress: 2 },
+      },
+      { session: "test", machine: "test" },
+    );
+    ops.mandateConfirm(m.id);
+    const d = dispatcher(wsr);
+    const reviewer = (await ops.hello("rev", undefined, "standard")).session;
+    const advise = async (runId: string, recommendation: string) => {
+      await ops.stewardAdvice({
+        item: "WS-0001",
+        mandate: m.id,
+        run: runId,
+        event: "verdict",
+        kind: "advice",
+        recommendation,
+      });
+      d.noteStewardDecision(runId, "WS-0001", false);
+    };
+
+    // two advice-only runs hold WS-0001
+    d.tick();
+    await untilEvent("steward_start", 1);
+    const run1 = String(events.find((e) => e.kind === "steward_start")!.data.run);
+    await advise(run1, "first look — still unsure");
+    d.stopAll();
+    await sleep(10);
+    await ops.review("WS-0002", reviewer, "ok", undefined, "re-reviewed — problems found");
+    d.tick();
+    await untilEvent("steward_start", 2);
+    const run2 = String(events.filter((e) => e.kind === "steward_start")[1].data.run);
+    await advise(run2, "second look — still unsure");
+    await untilEvent("seat_hold", 1);
+    expect(d.seatHeld(m.id)).toHaveLength(1);
+
+    // a fresh verdict on WS-0001 itself moves its fingerprint — the hold
+    // releases and the next seat prompt lists it as work again
+    d.stopAll();
+    await sleep(10);
+    await ops.review("WS-0001", reviewer, "ok", undefined, "re-reviewed — look again");
+    d.tick();
+    await untilEvent("steward_start", 3);
+    await sleep(300);
+    expect(d.seatHeld(m.id)).toEqual([]);
+    const prompt3 = readFileSync(promptFile, "utf8");
+    const waitingBlock = prompt3.split("WAITING —")[1]?.split("HELD —")[0] ?? "";
+    expect(waitingBlock).toContain("WS-0001");
+  }, 30_000);
+
   it("machine.yaml run.exclude_domains refuses excluded items whatever the filter says (TE-0248)", async () => {
     mkdirSync(join(home, ".teamengage"), { recursive: true });
     writeFileSync(

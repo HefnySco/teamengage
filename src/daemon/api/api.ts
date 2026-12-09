@@ -1879,7 +1879,15 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
   app.get("/api/mandates", async (req, reply) => {
     try {
       const ops = opsFor(ctx, wsOf(req.query));
-      return { mandates: ops.mandates.list() };
+      // TE-0679: each mandate carries the items its seat holds for no
+      // progress — the desk's mandate row lists them with the reason
+      const d = ctx.dispatchers?.get(ops.wsr.ws.name);
+      return {
+        mandates: ops.mandates.list().map((m) => ({
+          ...m,
+          held: d?.seatHeld(m.id) ?? [],
+        })),
+      };
     } catch (e) {
       return sendErr(reply, e);
     }
@@ -2112,6 +2120,9 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
               throw new ValidationError(`unknown steward action '${action}'`);
           }
         });
+        // TE-0679: a powered action is progress — it clears the item's
+        // no-progress count and any hold under this mandate
+        d?.noteStewardDecision(runId, itemId, true);
         await record(action);
         return { ok: true, decision: { run: runId, mandate: mandateId, item: itemId, event, action }, result };
       }
@@ -2119,14 +2130,25 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         if (!recommendation) {
           throw new ValidationError(`a ${action} decision needs {recommendation}`);
         }
-        await ops.store.annotate(itemId, {
-          heading: "Log",
-          lines: [
-            `- ${wsr.store.clock.iso()} steward ${action} under ${mandateId}${recommendation ? `: ${recommendation}` : ""}`,
-          ],
+        // TE-0679: the same advice text on the same item lands in the
+        // inbox once — a repeat records nothing; either way the seat
+        // touched the item without a powered action, which counts toward
+        // stop.no_progress
+        const { recorded } = await ops.stewardAdvice({
+          item: itemId,
+          mandate: mandateId,
+          run: runId,
+          event,
+          kind: action,
+          recommendation,
+          model: run.model ?? null,
         });
-        await record(action);
-        return { ok: true, decision: { run: runId, mandate: mandateId, item: itemId, event, action, recommendation } };
+        d?.noteStewardDecision(runId, itemId, false);
+        return {
+          ok: true,
+          decision: { run: runId, mandate: mandateId, item: itemId, event, action, recommendation },
+          recorded,
+        };
       }
       throw new ValidationError(
         `unknown steward action '${action}' — approve, answer, accept, reject, hold, advice or escalate`,

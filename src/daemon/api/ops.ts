@@ -2502,6 +2502,57 @@ export class WorkspaceOps {
   }
 
   /**
+   * TE-0679: record a steward advice/escalate decision — the item log line
+   * and the steward_decision event the inbox reads. The same
+   * recommendation on the same item is written once: a repeat answers
+   * { recorded: false } and adds nothing.
+   */
+  async stewardAdvice(decision: {
+    item: string;
+    mandate: string;
+    run: string;
+    event: string;
+    kind: "advice" | "escalate";
+    recommendation: string;
+    model?: string | null;
+  }): Promise<{ recorded: boolean }> {
+    const item = decision.item.trim().toUpperCase();
+    const recommendation = decision.recommendation.trim();
+    const recent = await this.stewardDecisions(200);
+    const last = recent.find(
+      (d) =>
+        d.item === item &&
+        (d.decision === "advice" || d.decision === "escalate") &&
+        d.recommendation !== undefined,
+    );
+    if (last?.recommendation === recommendation) return { recorded: false };
+    await this.store.annotate(item, {
+      heading: "Log",
+      lines: [
+        `- ${this.clock.iso()} steward ${decision.kind} under ${decision.mandate}: ${recommendation}`,
+      ],
+    });
+    await this.store.logEvent({
+      ts: this.clock.iso(),
+      actor: "steward",
+      session: decision.run,
+      item,
+      action: "steward_decision",
+      note: `${decision.mandate} ${decision.kind} on ${item} (event ${decision.event})`,
+      data: {
+        mandate: decision.mandate,
+        item,
+        event: decision.event,
+        decision: decision.kind,
+        model: decision.model ?? null,
+        recommendation,
+        run: decision.run,
+      },
+    });
+    return { recorded: true };
+  }
+
+  /**
    * The pack a node's record streams resolve on (TE-0452): the indexed
    * node's own pack — a node of a second pack carries the streams its
    * pack declares. An id the index does not carry (a #domain, a D-NNNN)

@@ -2141,6 +2141,9 @@ const MandateDesk = ({ filter, steward, stewardCmd, items, onDone }) => {
           <span class="of-kd of-mdetail">
             powers: ${m.powers.join(", ")} · escalate: ${m.escalate?.length ? m.escalate.join(", ") : "—"}${hoursLeft(m) !== null ? html` · ${hoursLeft(m).toFixed(1)}h ${tk("mandateHoursLeft")}` : ""}${stewardSet ? "" : html` · ${tk("mandateNoStewardIdle")}`}
           </span>
+          ${m.held?.length
+            ? html`<span class="of-kd of-mdetail">${m.held.map((h) => html`<span key=${h.item}>held ${h.item} — ${h.reason}; </span>`)}</span>`
+            : ""}
           <span class="of-macts">
             ${m.state === "active" && html`<button class="btn btn-sm btn-outline-secondary py-0" onClick=${() => lever(m, "pause")}>${t("pause")}</button>`}
             ${m.state === "paused" && html`<button class="btn btn-sm btn-outline-secondary py-0" onClick=${() => lever(m, "resume")}>${t("resume")}</button>`}

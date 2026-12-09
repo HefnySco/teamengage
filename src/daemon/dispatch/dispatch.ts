@@ -211,6 +211,10 @@ interface StewardChild extends StewardRun {
   log?: string;
   /** TE-0677: why the daemon killed the session — the exit event carries it */
   exitNote?: string;
+  /** TE-0679: items this run already counted a no-progress strike for */
+  adviceCounted?: Set<string>;
+  /** TE-0679: items this run already made a powered action on */
+  powered?: Set<string>;
 }
 
 /** TE-0677: the inbox's steward decisions, as ops.stewardDecisions serves them */
@@ -241,6 +245,10 @@ interface DispatchPersistedState {
   now_runs?: string[];
   /** TE-0678: mandate id → in-scope item id → board fingerprint of its last seat run */
   seat_state?: Record<string, Record<string, string>>;
+  /** TE-0679: mandate id → item id → seat touches without a powered action */
+  seat_no_progress?: Record<string, Record<string, number>>;
+  /** TE-0679: mandate id → item id → the board fingerprint it was held at */
+  seat_held?: Record<string, Record<string, string>>;
 }
 
 interface ActiveChild extends RunningDispatch {
@@ -628,6 +636,10 @@ export class Dispatcher {
   private eventLog: Array<{ kind: string; at: string; data: Record<string, unknown> }> = [];
   /** TE-0678: mandate id → in-scope item id → the board fingerprint its last seat run saw */
   private seatState = new Map<string, Record<string, string>>();
+  /** TE-0679: mandate id → item id → no-progress strikes under stop.no_progress */
+  private seatNoProgress = new Map<string, Map<string, number>>();
+  /** TE-0679: mandate id → item id → the board fingerprint it was held at */
+  private seatHolds = new Map<string, Map<string, string>>();
   /** TE-0594: live steward runs by run id — one seat session per mandate at a time */
   private stewardRuns = new Map<string, StewardChild>();
   private stewardSeq = 0;
@@ -710,6 +722,22 @@ export class Dispatcher {
         }
         this.seatState.set(mandateId, clean);
       }
+      for (const [mandateId, counts] of Object.entries(saved.seat_no_progress ?? {})) {
+        if (!counts || typeof counts !== "object" || Array.isArray(counts)) continue;
+        const clean = new Map<string, number>();
+        for (const [itemId, n] of Object.entries(counts)) {
+          if (typeof n === "number" && Number.isFinite(n)) clean.set(itemId, n);
+        }
+        this.seatNoProgress.set(mandateId, clean);
+      }
+      for (const [mandateId, held] of Object.entries(saved.seat_held ?? {})) {
+        if (!held || typeof held !== "object" || Array.isArray(held)) continue;
+        const clean = new Map<string, string>();
+        for (const [itemId, fp] of Object.entries(held)) {
+          if (typeof fp === "string") clean.set(itemId, fp);
+        }
+        this.seatHolds.set(mandateId, clean);
+      }
     }
     // TE-0208: a legacy te run command in dispatch.agents is filtered — never
     // silently. One event and a status warning name every dropped entry.
@@ -762,6 +790,12 @@ export class Dispatcher {
       // deliberate overrun; every other dispatch claim still stops at the cap
       now_runs: [...this.children.values()].filter((e) => e.now).map((e) => e.id),
       seat_state: Object.fromEntries(this.seatState),
+      seat_no_progress: Object.fromEntries(
+        [...this.seatNoProgress].map(([mandateId, counts]) => [mandateId, Object.fromEntries(counts)]),
+      ),
+      seat_held: Object.fromEntries(
+        [...this.seatHolds].map(([mandateId, held]) => [mandateId, Object.fromEntries(held)]),
+      ),
     };
     try {
       writeFileAtomicSync(this.stateFile(), `${JSON.stringify(state, null, 2)}\n`);
@@ -3083,6 +3117,84 @@ export class Dispatcher {
     return run;
   }
 
+  /**
+   * TE-0679: a steward decision landed for a live seat run. A powered
+   * action is progress — it clears the item's no-progress count and any
+   * hold; advice or escalate is a touch without progress — one strike
+   * per run per item, and stop.no_progress holds the item for the
+   * mandate until its board fingerprint changes. Returns {held:true}
+   * when this decision is the one that held the item.
+   */
+  noteStewardDecision(runId: string, itemId: string, powered: boolean): { held?: boolean } {
+    const run = this.stewardRuns.get(runId.trim());
+    if (!run) return {};
+    const key = itemId.trim().toUpperCase();
+    if (powered) {
+      (run.powered ??= new Set()).add(key);
+      if (this.seatNoProgress.get(run.mandate)?.delete(key)) this.persist();
+      if (this.seatHolds.get(run.mandate)?.delete(key)) this.persist();
+      return {};
+    }
+    const ops = new WorkspaceOps(this.wsr, this.sessions, this.wsr.links, this.home);
+    const limit = ops.mandates.get(run.mandate)?.stop?.no_progress;
+    if (!limit) return {};
+    if (run.powered?.has(key)) return {};
+    const counted = (run.adviceCounted ??= new Set());
+    if (counted.has(key)) return {};
+    counted.add(key);
+    let counts = this.seatNoProgress.get(run.mandate);
+    if (!counts) {
+      counts = new Map();
+      this.seatNoProgress.set(run.mandate, counts);
+    }
+    const strikes = (counts.get(key) ?? 0) + 1;
+    counts.set(key, strikes);
+    let held = false;
+    if (strikes >= limit) {
+      held = true;
+      let heldMap = this.seatHolds.get(run.mandate);
+      if (!heldMap) {
+        heldMap = new Map();
+        this.seatHolds.set(run.mandate, heldMap);
+      }
+      heldMap.set(key, this.seatFingerprintNow(ops, key));
+      this.emit("seat_hold", { mandate: run.mandate, item: key, count: strikes });
+    }
+    this.persist();
+    return held ? { held: true } : {};
+  }
+
+  /**
+   * TE-0679: the items a mandate holds for no progress — the web mandate
+   * row lists them with a short reason.
+   */
+  seatHeld(mandateId: string): Array<{ item: string; reason: string }> {
+    const held = this.seatHolds.get(mandateId);
+    if (!held?.size) return [];
+    const counts = this.seatNoProgress.get(mandateId);
+    return [...held.keys()].map((item) => ({
+      item,
+      reason: `no progress ×${counts?.get(item) ?? "?"} — waits on the human`,
+    }));
+  }
+
+  /** TE-0679: the item's current seat fingerprint for a hold record — the
+   *  same facts stewardSweep compares, scoped to this one item. */
+  private seatFingerprintNow(ops: WorkspaceOps, itemKey: string): string {
+    let last: StewardItemDecision | undefined;
+    for (const d of ops.index.decisions.values()) {
+      const di = typeof d.meta.item === "string" ? d.meta.item.toUpperCase() : "";
+      if (di !== itemKey) continue;
+      const stamp = `${d.meta.created ?? ""} ${d.meta.id}`;
+      if (!last || stamp > last.stamp) {
+        last = { stamp, fp: `${d.meta.id}${d.meta.processed ? ":processed" : ""}` };
+      }
+    }
+    const lastDecision = new Map<string, StewardItemDecision>();
+    if (last) lastDecision.set(itemKey, last);
+    return this.seatItemFingerprint(ops, itemKey, itemKey, lastDecision);
+  }
+
   /** TE-0594: a steward already running for this mandate — one at a time. */
   private stewardBusy(mandateId: string): boolean {
     for (const run of this.stewardRuns.values()) {
@@ -3113,6 +3225,13 @@ export class Dispatcher {
     // drops the run and reports steward_exit with the reason
     for (const id of [...this.seatState.keys()]) {
       if (!activeIds.has(id)) this.seatState.delete(id);
+    }
+    // TE-0679: the no-progress counts and holds are per mandate too — an
+    // ended or paused-out mandate's holds die with its seat state
+    for (const map of [this.seatNoProgress, this.seatHolds]) {
+      for (const id of [...map.keys()]) {
+        if (!activeIds.has(id)) map.delete(id);
+      }
     }
     for (const run of [...this.stewardRuns.values()]) {
       if (activeIds.has(run.mandate)) continue;
@@ -3214,6 +3333,7 @@ export class Dispatcher {
       mandate: Mandate;
       scopeIds: string[];
       waiting: StewardWait[];
+      held: StewardWait[];
       fingerprints: Record<string, string>;
     }> = [];
     for (const { mandate, filter } of scoped) {
@@ -3224,12 +3344,6 @@ export class Dispatcher {
         scopeIds.push(id);
         scopeSet.add(id);
       }
-      const waiting = candidates.filter(
-        (c) =>
-          scopeSet.has(c.itemId.toUpperCase()) &&
-          (c.kind !== "approval" || mandate.powers.includes("approve")),
-      );
-      if (!waiting.length || this.stewardBusy(mandate.id)) continue;
       // TE-0678: a fingerprint per in-scope item — status, question text,
       // the standing review's verdict and stamp, the block reason and the
       // item's last decision. The seat wakes only when one changed.
@@ -3237,9 +3351,36 @@ export class Dispatcher {
       for (const id of scopeIds) {
         fingerprints[id] = this.seatItemFingerprint(ops, id, scopeItems.get(id)!.id, lastDecision);
       }
+      // TE-0679: a held item whose fingerprint moved is released — it
+      // rejoins the waiting board below; an item that left the scope
+      // reads undefined and releases the same way
+      const heldMap = this.seatHolds.get(mandate.id);
+      if (heldMap?.size) {
+        let released = false;
+        for (const [key, fp] of [...heldMap]) {
+          if (fingerprints[key] === fp) continue;
+          heldMap.delete(key);
+          this.seatNoProgress.get(mandate.id)?.delete(key);
+          released = true;
+        }
+        if (released) this.persist();
+      }
+      const heldKeys = new Set(heldMap?.keys() ?? []);
+      const waiting = candidates.filter(
+        (c) =>
+          scopeSet.has(c.itemId.toUpperCase()) &&
+          !heldKeys.has(c.itemId.toUpperCase()) &&
+          (c.kind !== "approval" || mandate.powers.includes("approve")),
+      );
+      // TE-0679: held items still wait on the human — the prompt marks
+      // them, but they never wake the seat on their own
+      const held = candidates.filter(
+        (c) => scopeSet.has(c.itemId.toUpperCase()) && heldKeys.has(c.itemId.toUpperCase()),
+      );
+      if (!waiting.length || this.stewardBusy(mandate.id)) continue;
       const seen = this.seatState.get(mandate.id);
       if (seen && seatFingerprintsEqual(seen, fingerprints)) continue;
-      toStart.push({ mandate, scopeIds, waiting, fingerprints });
+      toStart.push({ mandate, scopeIds, waiting, held, fingerprints });
     }
     if (!toStart.length) return;
     // one read feeds every seat prompt — the mandate's earlier decisions
@@ -3255,7 +3396,7 @@ export class Dispatcher {
       const live = ops.mandates.get(entry.mandate.id);
       if (!live || live.state !== MandateState.enum.active) continue;
       this.seatState.set(entry.mandate.id, entry.fingerprints);
-      this.startSteward(entry.mandate, entry.scopeIds, entry.waiting, decisions, command, ops);
+      this.startSteward(entry.mandate, entry.scopeIds, entry.waiting, entry.held, decisions, command, ops);
     }
   }
 
@@ -3293,6 +3434,7 @@ export class Dispatcher {
     mandate: Mandate,
     scopeIds: string[],
     waiting: StewardWait[],
+    held: StewardWait[],
     decisions: StewardDecisions,
     command: string,
     ops: WorkspaceOps,
@@ -3302,7 +3444,7 @@ export class Dispatcher {
     // port this daemon means to bind (or its last recorded one), never a guess
     const port = this.preferredPort ?? readDaemonInfo(this.home)?.port ?? (Number(process.env.TE_PORT) || 0);
     const base = this.baseUrl ?? `http://127.0.0.1:${port}`;
-    const prompt = this.stewardPrompt(runId, mandate, scopeIds, waiting, decisions, base, ops);
+    const prompt = this.stewardPrompt(runId, mandate, scopeIds, waiting, held, decisions, base, ops);
     const logDir = join(this.home, "runs", this.wsr.ws.name);
     mkdirSync(logDir, { recursive: true });
     const log = join(logDir, `steward-${runId}-${this.clock.now()}.log`);
@@ -3392,6 +3534,7 @@ export class Dispatcher {
     mandate: Mandate,
     scopeIds: string[],
     waiting: StewardWait[],
+    held: StewardWait[],
     decisions: StewardDecisions,
     base: string,
     ops: WorkspaceOps,
@@ -3419,6 +3562,12 @@ export class Dispatcher {
       }
       return `- ${w.itemId}${meta?.title ? ` "${meta.title}"` : ""} — ${w.kind}: ${w.detail}${facts.length ? ` · ${facts.join(" · ")}` : ""}`;
     });
+    // TE-0679: held items are listed apart — the seat must not spend a
+    // decision on them; they come back only when their board facts change
+    const heldLines = held.map((h) => {
+      const meta = ops.index.get(h.itemId)?.meta;
+      return `- ${h.itemId}${meta?.title ? ` "${meta.title}"` : ""} — ${h.kind}: ${h.detail} · waits on the human (no progress under ${mandate.id})`;
+    });
     // the report slice — the board's idle answer
     const rep = this.report();
     const wsQ = `ws=${encodeURIComponent(this.wsr.ws.name)}`;
@@ -3438,6 +3587,9 @@ export class Dispatcher {
       ``,
       `WAITING — the in-scope items that need a human-seat decision:`,
       ...(waitingLines.length ? waitingLines : ["(none — only escalations or nothing remains)"]),
+      ``,
+      `HELD — in-scope items this mandate stopped waking for (no progress); each waits on the human until its board facts change:`,
+      ...(heldLines.length ? heldLines : ["(none)"]),
       ``,
       `EARLIER DECISIONS under this mandate (newest first):`,
       ...(earlier.length
