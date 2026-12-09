@@ -35,6 +35,7 @@ import {
   uiActionIcon, actionLabel, fireItemAction,
   FieldCell, fieldDraftValue, fieldPatchValue,
   PackHeaderChips, PackStrip, PackSections,
+  machineMergeInfo, machineHasOverlay, SrcMark, SrcFileLink,
 } from "./kit/index.js";
 import { glyph, matchQuery } from "./page-tools.js";
 import { lang, localizePackData, onLang, t, tf, tk, tt } from "./i18n.js";
@@ -7145,9 +7146,28 @@ const ProbeStrip = ({ id }) => {
 // the picked machine's side card (tabbed): identity header stays put, the
 // detail sections are tabs. `apps` merges the apps list and the deployed
 // join — one row per app carries port, version, age, state and job link.
-const OpsMachineCard = ({ m, targets, jobs, reload, onClose, onProbe, onRename }) => {
+const OpsMachineCard = ({ m, targets, jobs, reload, onClose, onProbe, onRename, merge }) => {
   const tier = m.tier ?? "dev";
   const kind = machineKind(m);
+  // TE-0672 / D-0058: the ops API carries the merged node, not provenance —
+  // the spec partition fixes each field's source, so the marks are a lookup.
+  // A machine with no overlay doc shows empty overlay fields — that is the
+  // no-overlay detection behind the "add an overlay" hint.
+  const hasOverlay = machineHasOverlay(m);
+  // the API does not name the files; machines/<id>.machine.md is the
+  // documented convention on both sides of the merge
+  const docRel = `machines/${m.id}.machine.md`;
+  const srcFiles = (scope) => {
+    const files = [];
+    if (scope !== "workspace") files.push({ root: merge.sg.root, rel: docRel });
+    if (scope !== "superglobal" && hasOverlay) files.push({ root: merge.ws.root, rel: docRel });
+    return files.map((f) => html`<${SrcFileLink} key=${f.root + f.rel} root=${f.root} rel=${f.rel} />`);
+  };
+  const srcRow = (scope) =>
+    merge
+      ? html`<div class="ops-src-row"><${SrcMark} scope=${scope} info=${merge} />${srcFiles(scope)}</div>`
+      : null;
+  const srcTag = (scope) => (merge ? html`<${SrcMark} scope=${scope} info=${merge} />` : null);
   const { data: lessonsMap } = useApi("/api/lessons");
   const machineLessons = scopedLessonRows(lessonsMap, "machines", m.id);
   const machineTargets = Object.entries(targets ?? {}).filter(([, t]) => t.machine === m.id);
@@ -7194,16 +7214,17 @@ const OpsMachineCard = ({ m, targets, jobs, reload, onClose, onProbe, onRename }
   };
   const kv = (rows) => html`<div class="ops-kv">${rows.map((r) => html`<code key=${r.path}>${r.path}</code><span class="p">${r.purpose ?? ""}</span>`)}</div>`;
   const body = {
-    machine: html`<div class="ops-sys">${[["os", m.sys?.os], ["kernel", m.sys?.kernel], ["arch", m.sys?.arch], ["model", m.sys?.model], ["cpu", m.sys?.cpu], ["cores", m.sys?.cores], ["memory", m.sys?.mem], ["storage", m.sys?.storage]].filter(([, v]) => v != null && v !== "").map(([k, v]) => html`<span key=${k} class="k">${k}</span><span>${v}</span>`)}${m.sys?.scanned ? html`<span class="k">scanned</span><span class="text-secondary">${m.sys.scanned}</span>` : ""}</div>${m.hardware?.length ? html`<div class="ops-envgrp env-other">hardware</div>${m.hardware.map((h) => html`<div class="ops-app-row" key=${h.name}><span class="ops-app-name" title=${h.name}>${h.name}</span><span class="ops-app-st small text-secondary">${h.detail ?? ""}</span></div>`)}` : ""}${m.listeners?.length ? html`<div class="ops-envgrp env-other">listeners</div>${m.listeners.map((l) => html`<div class="ops-app-row" key=${l.name}><span class="ops-app-name" title=${l.name}>${l.name}</span>${l.port ? html`<span class="ops-app-port">:${l.port}</span>` : ""}<span class="ops-app-st small text-secondary">${l.note ?? ""}</span></div>`)}` : ""}`,
-    apps: m.deployed?.length
+    machine: html`${srcRow("superglobal")}<div class="ops-sys">${[["os", m.sys?.os], ["kernel", m.sys?.kernel], ["arch", m.sys?.arch], ["model", m.sys?.model], ["cpu", m.sys?.cpu], ["cores", m.sys?.cores], ["memory", m.sys?.mem], ["storage", m.sys?.storage]].filter(([, v]) => v != null && v !== "").map(([k, v]) => html`<span key=${k} class="k">${k}</span><span>${v}</span>`)}${m.sys?.scanned ? html`<span class="k">scanned</span><span class="text-secondary">${m.sys.scanned}</span>` : ""}</div>${m.hardware?.length ? html`<div class="ops-envgrp env-other">hardware</div>${m.hardware.map((h) => html`<div class="ops-app-row" key=${h.name}><span class="ops-app-name" title=${h.name}>${h.name}</span><span class="ops-app-st small text-secondary">${h.detail ?? ""}</span></div>`)}` : ""}${m.listeners?.length ? html`<div class="ops-envgrp env-other">listeners</div>${m.listeners.map((l) => html`<div class="ops-app-row" key=${l.name}><span class="ops-app-name" title=${l.name}>${l.name}</span>${l.port ? html`<span class="ops-app-port">:${l.port}</span>` : ""}<span class="ops-app-st small text-secondary">${l.note ?? ""}</span></div>`)}` : ""}`,
+    apps: html`${hasOverlay ? srcRow("workspace") : ""}${m.deployed?.length
       ? Object.entries(groups).filter(([, l]) => l.length).map(([env, l]) => html`<div key=${env}><div class=${`ops-envgrp env-${env}`}>${env}</div>${l.map(appRow)}</div>`)
-      : (m.apps ?? []).map((a) => html`<div class="ops-app-row" key=${a.name}><span class="ops-app-name">${a.name}</span>${a.port ? html`<span class="ops-app-port">:${a.port}</span>` : ""}${a.env ? html`<span class="ops-app-st"><span class="badge ${a.env === "prod" ? "text-bg-danger" : "text-bg-info"}">${a.env}</span></span>` : ""}</div>`),
-    rules: html`<ul class="ops-rules">${(m.rules ?? []).map((r) => html`<li class=${/never|hands off|no deploys/i.test(r) ? "ops-warn" : ""}>${r}</li>`)}</ul>`,
-    storage: html`${machineFolders.length ? html`<div class="ops-envgrp env-other">folders</div>${kv(machineFolders)}` : ""}${machineDatabases.length ? html`<div class="ops-envgrp env-other">databases</div>${kv(machineDatabases)}` : ""}`,
+      : (m.apps ?? []).map((a) => html`<div class="ops-app-row" key=${a.name}><span class="ops-app-name">${a.name}</span>${a.port ? html`<span class="ops-app-port">:${a.port}</span>` : ""}${a.env ? html`<span class="ops-app-st"><span class="badge ${a.env === "prod" ? "text-bg-danger" : "text-bg-info"}">${a.env}</span></span>` : ""}</div>`)}`,
+    rules: html`${srcRow("merged")}<ul class="ops-rules">${(m.rules ?? []).map((r) => html`<li class=${/never|hands off|no deploys/i.test(r) ? "ops-warn" : ""}>${r}</li>`)}</ul>`,
+    storage: html`${srcRow("workspace")}${machineFolders.length ? html`<div class="ops-envgrp env-other">folders</div>${kv(machineFolders)}` : ""}${machineDatabases.length ? html`<div class="ops-envgrp env-other">databases</div>${kv(machineDatabases)}` : ""}`,
     targets: machineTargets.map(([t]) => html`<div class="ops-app-row ops-probe-row" key=${t}><span class="ops-app-name">${t}</span><span class="ops-app-st">${lastOk[t] ? html`<a class="small" href=${`#/ops/${encodeURIComponent(lastOk[t].id)}`} title=${`job ${lastOk[t].id}`}>${lastOk[t].version}</a>` : ""}<${ProbeStrip} id=${t} /></span></div>`),
     // the machine's activity log (machines/<id>.machine.trans.md) — newest first
     log: html`<div class="ops-mc-log">${[...(m.trans ?? [])].reverse().map((e) => html`<div class="ops-mc-log-e" key=${e.ts + (e.job ?? "")}>
       <span class="badge ${e.kind === OT.job ? "text-bg-info" : "text-bg-secondary"}">${e.kind === OT.job ? OT.job : "ad-hoc"}</span>
+      ${merge && e.scope ? html`<span class=${`badge ops-src ops-src-${e.scope === "superglobal" ? "sg" : "ws"}`} title=${e.scope === "superglobal" ? "ad hoc line from the superglobal workspace" : `line from the ${e.scope} workspace`}>${e.scope}</span>` : ""}
       ${e.job ? html` <a href=${`#/ops/${encodeURIComponent(e.job)}`} title=${`job ${e.job}`}>${e.job}</a>` : ""}
       <span class="text-secondary"> ${e.actor} · ${ago(e.ts)} ago</span>
       <div class="ops-mc-log-t">${e.text}</div>
@@ -7217,8 +7238,10 @@ const OpsMachineCard = ({ m, targets, jobs, reload, onClose, onProbe, onRename }
       <div>
         <div class="d-flex align-items-center gap-2 flex-wrap">
           <b class="id">${m.id}</b>
+          ${srcTag("superglobal")}
           <span class="badge text-bg-secondary">${tier}</span>
-          ${m.runner ? html`<span class="badge text-bg-info">runner</span>` : ""}
+          ${srcTag("merged")}
+          ${m.runner ? html`<span class="badge text-bg-info" title="per-computer — lives in the superglobal machines/${m.id}.machine.local">runner</span>` : ""}
         </div>
         ${m.title || m.file ? html`<div class="small text-secondary">${m.title ?? m.file}</div>` : ""}
       </div>
@@ -7233,11 +7256,13 @@ const OpsMachineCard = ({ m, targets, jobs, reload, onClose, onProbe, onRename }
       ${m.ip ? html`<span>ip ${m.ip}</span>` : ""}
       ${m.ssh?.user ? html`<span>ssh ${m.ssh.user}${m.ssh.port ? ` -p ${m.ssh.port}` : ""}@${m.host ?? ""}</span>` : ""}
       ${m.hostnames?.length ? html`<span title=${m.hostnames.join(", ")}>also ${m.hostnames.join(", ")}</span>` : ""}
+      ${merge ? html`<span class="ops-src-inline">${srcTag("superglobal")}${srcFiles("superglobal")}</span>` : ""}
     </div>` : ""}
-    ${(m.roles?.length || m.handled_by?.agents?.length || m.handled_by?.skills?.length) ? html`<div class="d-flex gap-1 flex-wrap mb-1">
-      ${(m.roles ?? []).map((r) => html`<span key=${r} class="badge text-bg-secondary fw-normal">${r}</span>`)}
-      ${[...(m.handled_by?.agents ?? []), ...(m.handled_by?.skills ?? [])].map((r) => html`<span key=${r} class="badge text-bg-dark fw-normal" title="handled by">${r}</span>`)}
+    ${(m.roles?.length || m.handled_by?.agents?.length || m.handled_by?.skills?.length) ? html`<div class="d-flex gap-1 flex-wrap mb-1 align-items-center">
+      ${m.roles?.length ? html`<span class="d-inline-flex align-items-center gap-1">${srcTag("merged")}${m.roles.map((r) => html`<span key=${r} class="badge text-bg-secondary fw-normal">${r}</span>`)}</span>` : ""}
+      ${[...(m.handled_by?.agents ?? []), ...(m.handled_by?.skills ?? [])].length ? html`<span class="d-inline-flex align-items-center gap-1">${srcTag("superglobal")}${[...(m.handled_by?.agents ?? []), ...(m.handled_by?.skills ?? [])].map((r) => html`<span key=${r} class="badge text-bg-dark fw-normal" title="handled by">${r}</span>`)}</span>` : ""}
     </div>` : ""}
+    ${merge && !hasOverlay ? html`<div class="ops-overlay-hint">no overlay in ${merge.ws.name || "this workspace"} — this machine has only its superglobal base; add <code>machines/${m.id}.machine.md</code> for this project's apps, folders and deploy edges</div>` : ""}
     <div class="ops-mc-tabs mt-1">
       ${order.map((k) => html`<a key=${k} class=${cur === k ? "on" : ""} onClick=${() => setTab(k)}>${k} <span class="n">${k === OT.machine ? "" : counts[k] || ""}</span></a>`)}
     </div>
@@ -7273,6 +7298,11 @@ const OpsEnvDiagram = ({ envId, picked, setPicked, stamp = 0, q = "" }) => {
   const { data: env, err, reload } = useApi(`/api/ops/envs/${encodeURIComponent(envId)}`, [envId, stamp]);
   const { data: targets } = useApi("/api/ops/targets", [stamp]);
   const { data: jobs } = useApi("/api/ops/jobs", [stamp]);
+  // TE-0672: /api/workspaces names the superglobal sibling; the marks show
+  // whenever one is registered (D-0058) — merge or not, the partition holds
+  const { data: wssBody } = useApi("/api/workspaces");
+  const { data: wsBody } = useApi("/api/workspace");
+  const merge = machineMergeInfo(wssBody, wsBody);
   const [busy, setBusy] = useState(false);
   if (err) return html`<p class="text-danger">${String(err)}</p>`;
   if (!env) return html`<p class="text-secondary">loading…</p>`;
@@ -7293,7 +7323,7 @@ const OpsEnvDiagram = ({ envId, picked, setPicked, stamp = 0, q = "" }) => {
     const rows = [
       { ...fitSvgWord(p.id, "600", 12.8, TXTW - SIGW, "ui-monospace, monospace"), cls: "ops-node-title", lh: 15 },
       ...wrapSvg(p.machine?.host ?? "—", "400", 9.9, TXTW, 2).map((t) => ({ t, cls: "ops-node-sub", lh: 13 })),
-      ...wrapSvg(`${tier}${p.machine?.roles?.length ? ` · ${p.machine.roles.join(",")}` : ""}`, "400", 9.9, TXTW, 4).map((t) => ({ t, cls: "ops-node-sub ops-node-aux", lh: 13 })),
+      ...wrapSvg(`${tier}${p.machine?.roles?.length ? ` · ${p.machine.roles.join(",")}` : ""}${merge && p.machine && !machineHasOverlay(p.machine) ? " · no overlay" : ""}`, "400", 9.9, TXTW, 4).map((t) => ({ t, cls: "ops-node-sub ops-node-aux", lh: 13 })),
     ];
     nodeRows.set(p.id, rows);
     NH = Math.max(NH, Math.ceil(20 + rows.slice(1).reduce((s, r) => s + r.lh, 0) + 11));
@@ -7490,7 +7520,7 @@ const OpsEnvDiagram = ({ envId, picked, setPicked, stamp = 0, q = "" }) => {
             <span key=${cls}><svg class="ops-key" viewBox="0 0 26 8" aria-hidden="true"><line x1="1" y1="4" x2="25" y2="4" class=${`ops-edge ${cls}`} /></svg>${label}</span>`)}
         </div>
       </div>
-      ${m ? html`<${OpsMachineCard} key=${m.id} m=${m} targets=${targets} jobs=${jobs} reload=${reload} onClose=${() => setPicked(null)} onProbe=${() => probeMachine(picked)} onRename=${renameMachine} />` : ""}
+      ${m ? html`<${OpsMachineCard} key=${m.id} m=${m} targets=${targets} jobs=${jobs} reload=${reload} onClose=${() => setPicked(null)} onProbe=${() => probeMachine(picked)} onRename=${renameMachine} merge=${merge} />` : ""}
     </div>
   `;
 };
