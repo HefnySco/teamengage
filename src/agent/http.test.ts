@@ -957,10 +957,11 @@ describe("lesson harvest question (TE-0404)", () => {
 describe("start — one setup call (TE-0350)", () => {
   const mkItem = async (id: string, extra = "") => {
     const p = join(plans, "items", "WS", `${id}.md`);
-    writeFileSync(
-      p,
-      `---\nid: ${id}\ntype: task\ntitle: ${id}\nstatus: ready\nversion: 1\ntargets: ["@self:src/${id.toLowerCase()}.ts"]\n${extra}---\n\n## Summary\nx\n`,
-    );
+    const content = `---\nid: ${id}\ntype: task\ntitle: ${id}\nstatus: ready\nversion: 1\ntargets: ["@self:src/${id.toLowerCase()}.ts"]\n${extra}---\n\n## Summary\nx\n`;
+    // the watcher would read a direct write as a human edit and bump the
+    // version mid-claim — mark it as our own so it only re-indexes (TE-0688)
+    watcher.markOwnWrite(p, content);
+    writeFileSync(p, content);
     await ctx.workspaces.get("ws")!.store.idx.upsertFile(p);
   };
 
