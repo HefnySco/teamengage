@@ -1831,7 +1831,14 @@ button.of-more:hover, button.of-more:focus-visible, button.of-more.on { color: v
 }
 .of-logpeek:hover { color: var(--bs-body-color); border-color: var(--of-dim); }
 
-/* the log drawer a peek opens — tail of dispatch-<id>-*.log, newest at the bottom */
+/* the log drawer a peek opens — tail of dispatch-<id>-*.log, newest at the bottom.
+   The holder chat shares the drawer under it, so the body is one column whose
+   log pane takes the space the chat leaves */
+.of-runlog-body {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 7rem);
+}
 .of-logview {
   margin: 0;
   padding: 10px 14px;
@@ -1844,6 +1851,96 @@ button.of-more:hover, button.of-more:focus-visible, button.of-more.on { color: v
   color: var(--bs-body-color);
   background: var(--of-docbg);
 }
+.of-runlog-body .of-logview {
+  flex: 1 1 auto;
+  max-height: none;
+  min-height: 110px;
+}
+
+/* holder chat inside the run-log drawer — outbound human messages on the
+   right, the agent's ack on the left, composer pinned at the bottom */
+.of-chat {
+  flex: none;
+  border-top: 1px solid var(--of-line);
+  background: color-mix(in srgb, var(--of-docbg) 88%, var(--bs-body-bg));
+}
+.of-chathead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px 0;
+  color: var(--of-dim);
+  font-size: 10px;
+}
+.of-chathead b {
+  font: 600 10px/1 var(--bs-font-monospace);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.of-chatwho {
+  margin-left: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.of-chatmsgs {
+  min-height: 42px;
+  max-height: 132px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 12px;
+}
+.of-chatpair {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.of-chatmsg {
+  max-width: min(78%, 520px);
+  padding: 5px 8px;
+  border: 1px solid var(--of-line);
+  border-radius: 10px;
+  font-size: 11px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.of-chatmsg.out {
+  align-self: flex-end;
+  border-color: color-mix(in srgb, var(--bs-primary) 38%, transparent);
+  background: color-mix(in srgb, var(--bs-primary) 17%, transparent);
+  border-bottom-right-radius: 3px;
+}
+.of-chatmsg.in {
+  align-self: flex-start;
+  background: var(--of-docbg);
+  border-bottom-left-radius: 3px;
+}
+.of-chatmeta {
+  margin-top: 3px;
+  color: var(--of-dim);
+  font: 9px/1.2 var(--bs-font-monospace);
+}
+.of-chatst-queued { color: var(--bs-secondary-color); }
+.of-chatst-delivered { color: var(--bs-info); }
+.of-chatst-acked { color: var(--bs-success); }
+.of-chatst-urgent { color: var(--bs-danger); }
+.of-chatempty {
+  margin: auto;
+  padding: 8px 0;
+  color: var(--of-faint);
+  font-size: 10.5px;
+  text-align: center;
+}
+.of-chatsend {
+  display: flex;
+  gap: 6px;
+  padding: 7px 12px 9px;
+  border-top: 1px solid color-mix(in srgb, var(--of-line) 65%, transparent);
+}
+.of-chatsend input { font-size: 11px; }
+.of-chatsend .btn { min-width: 58px; }
 
 .of-act {
   position: absolute;
@@ -1887,41 +1984,6 @@ button.of-more:hover, button.of-more:focus-visible, button.of-more.on { color: v
   transition: opacity 0.12s;
 }
 .of-docwrap:hover .of-stop { opacity: 1; }
-
-/* TE-0466 — the seat's tell nub: an envelope inside the desk card, aligned
-   with the bottom meta line on its right end (margin-left auto), dim at
-   rest so the icon is discoverable, full on hover/focus/open. The popover
-   it opens floats under the card, wider than the narrow seat, so the
-   message row reads like the session row's — item id, one long input,
-   the tell button on a single line */
-.of-tell {
-  margin-left: auto;
-  flex: none;
-  width: 16px;
-  height: 16px;
-  padding: 0;
-  border-radius: 50%;
-  border: 1px solid var(--of-line);
-  background: var(--of-docbg);
-  color: var(--of-dim);
-  font-size: 9px;
-  line-height: 1;
-  cursor: pointer;
-  opacity: 0.55;
-  transition: opacity 0.12s;
-}
-.of-seat:hover .of-tell, .of-seat:focus-within .of-tell, .of-tell.on { opacity: 1; }
-.of-tell:hover, .of-tell.on { color: var(--bs-info); border-color: var(--bs-info); }
-.of-tellpop {
-  position: absolute;
-  left: 0;
-  top: calc(100% + 4px);
-  z-index: 6;
-  min-width: 330px;
-  max-width: 430px;
-}
-.of-tellpop .of-phead b { margin-right: auto; }
-.of-tellpop .small { width: 100%; }
 
 /* TE-0232 — queue levers on a front-desk card: exclude/block on unblocked
    items, unblock + reset on blocked ones; a dim strip tucked under the

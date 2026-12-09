@@ -45,9 +45,7 @@ describe("mergeTellThread", () => {
 });
 
 describe("TellBox wiring (TE-0675)", () => {
-  it("the seat popover and the session row pass the session thread and live", () => {
-    const seat = app.slice(app.indexOf("const Seat ="), app.indexOf("// a room's floor log"));
-    expect(seat).toContain("live messages=${s.threads?.[d.id] ?? []}");
+  it("the session row passes the session thread and live", () => {
     const row = app.slice(app.indexOf("const SessionRow ="), app.indexOf("// TE-0291"));
     expect(row).toContain("live messages=${s.threads?.[iid] ?? []}");
   });
@@ -71,11 +69,42 @@ describe("TellBox wiring (TE-0675)", () => {
     expect(itemPage.slice(0, itemPage.indexOf("/>") + 2)).not.toContain("live");
   });
 
-  it("both team-page tell handlers return the posted message", () => {
-    const seat = app.slice(app.indexOf("const Seat ="), app.indexOf("// a room's floor log"));
+  it("the session row tell handler returns the posted message", () => {
     const row = app.slice(app.indexOf("const SessionRow ="), app.indexOf("// TE-0291"));
-    for (const part of [seat, row]) {
-      expect(part).toContain("return m;");
-    }
+    expect(row).toContain("return m;");
+  });
+});
+
+describe("run-log holder chat", () => {
+  it("the seat carries no tell control — the chat lives in the run-log dialog", () => {
+    const seat = app.slice(app.indexOf("const Seat ="), app.indexOf("// a room's floor log"));
+    expect(seat).not.toContain("of-tell");
+    expect(seat).not.toContain("TellBox");
+    const modal = app.slice(app.indexOf("const RunLogModal ="), app.indexOf("const OpsFloor ="));
+    expect(modal).toContain("<${RunLogChat} id=${id} session=${session} onTold=${onTold} />");
+    expect(modal).toContain('title="fetch the newest tail"');
+    expect(modal).toContain("<${RefreshIcon} />");
+    expect(modal).not.toContain("modal-footer");
+  });
+
+  it("the chat reads the session thread and pins a send as queued", () => {
+    const chat = app.slice(app.indexOf("const RunLogChat ="), app.indexOf("const RunLogModal ="));
+    expect(chat).toContain("mergeTellThread(session?.threads?.[id], extra)");
+    expect(chat).toContain("post(`/api/items/${id}/tell`");
+    expect(chat).toContain('state: m.state ?? "queued"');
+  });
+
+  it("the floor passes the holding session into the run-log dialog", () => {
+    const floor = app.slice(app.indexOf("const OpsFloor ="), app.indexOf("// ---- dispatch filter editor"));
+    expect(floor).toContain("session=${live.find");
+    expect(floor).toContain("(s.holding ?? []).includes(logId)");
+    expect(floor).toContain("s.threads?.[logId]");
+  });
+
+  it("a seat card opens the dialog even when its run has no log yet", () => {
+    const card = app.slice(app.indexOf("const DocCard ="), app.indexOf("// a desk's tray"));
+    expect(card).toContain(">${onLog &&");
+    expect(card).toContain('title="open the run log and holder chat"');
+    expect(card).not.toContain(">${d.has_log &&");
   });
 });

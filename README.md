@@ -80,8 +80,10 @@ The web UI's **team** page (`/ui#/team`) shows the same state as a floor
 plan: developers at their desks, the dispatch desk with its capacity ring,
 the reviewers, and your own desk, where you answer questions and accept
 work inline. Each running agent's card shows an elapsed timer and a live
-tail of its run log; planner and ops sessions wear their own colours. A
-seat stays on the floor only while its agent is there, or when the agent
+tail of its run log; the log dialog also carries the holder chat, so you
+can message the agent and read its ack in place. Planner and ops sessions
+wear their own colours. A seat stays on the floor only while its agent is
+there, or when the agent
 left work behind (a held claim, a failed run). The page updates live over
 one shared event stream per browser.
 

@@ -38,7 +38,7 @@ import {
   machineMergeInfo, machineHasOverlay, SrcMark, SrcFileLink,
   mergeTellThread,
 } from "./kit/index.js";
-import { glyph, matchQuery } from "./page-tools.js";
+import { glyph, matchQuery, RefreshIcon } from "./page-tools.js";
 import { lang, localizePackData, onLang, t, tf, tk, tt } from "./i18n.js";
 import { render } from "preact";
 import { memo } from "preact/compat";
@@ -1325,10 +1325,10 @@ const DocCard = ({ d, onAct, acting, onLog, onStop, onQueue }) => html`<span cla
   rel="noopener"
   ><span class="of-docid"><b>${d.id}</b>${d.tier && html`<${TierChip} t=${d.tier} />`}</span><span>${d.label ?? d.mode}</span>${d.started_at &&
   html`<span class="of-elapsed" title=${`running since ${hhmm(d.started_at)}`}><${Elapsed} at=${d.started_at} /></span>`}</a
->${d.has_log &&
+>${onLog &&
   html`<button
     class="of-logpeek"
-    title="open the run log"
+    title="open the run log and holder chat"
     onClick=${(e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -1438,15 +1438,10 @@ const DocTray = ({ loc, docs, cap = 0, act, onAct, onLog, onStop, onQueue, onMor
 
 // one workstation: hologram on a projector disc over a desk card with the
 // agent name, machine, model tag, its task tray and a status line.
-// TE-0466 — a live seat that holds at least one task card carries an
-// envelope nub on the desk card's bottom-right corner; it opens a popover
-// with the session's pending mail and one compact TellBox per held card
-// (mail routes to the item's claim holder, so the held cards — s.holding —
-// are the tellable ones; a review-mode card belongs to the coder's parked
-// claim and is not one)
-const Seat = ({ e, docs, questionIds, tiers, verdict, onLog, onStop, onTold }) => {
+// Holder messages live in the run-log dialog the card's log peek opens —
+// the seat itself carries no separate tell control.
+const Seat = ({ e, docs, questionIds, tiers, verdict, onLog, onStop }) => {
   const { s, gone } = e;
-  const [tellOpen, setTellOpen] = useState(false);
   // planner and ops sessions sit in the developers room but wear their own
   // accent (of-role-* on the seat swaps --ac); kind resolves role → label →
   // agent in ops-floor.js (TE-0233)
@@ -1473,17 +1468,6 @@ const Seat = ({ e, docs, questionIds, tiers, verdict, onLog, onStop, onTold }) =
       : quiet
         ? `quiet ${ago(s.last_seen)}`
         : `at desk · ${ago(s.last_seen)}`;
-  const heldIds = new Set(s.holding ?? []);
-  const tellDocs = docs.filter((d) => heldIds.has(d.id));
-  const canTell = !gone && !e.fading && tellDocs.length > 0;
-  const tell = (iid) => async (text) => {
-    const m = await post(`/api/items/${iid}/tell`, { text }).catch((err) => {
-      toast(err.message);
-      return null;
-    });
-    onTold?.();
-    return m;
-  };
   return html`<div
     class=${"of-seat of-role-" + kind + (mood ? " of-mood-" + mood : "") + (e.fading ? " of-vanish" : gone ? " of-gone" : quiet ? " of-quiet" : "")}
     title=${`${s.agent}@${s.machine}${s.role ? " · " + s.role : ""}${s.tier ? " · " + s.tier : ""}${s.model ? " · " + s.model : ""}${s.label ? " · " + s.label : ""}`}
@@ -1504,40 +1488,7 @@ const Seat = ({ e, docs, questionIds, tiers, verdict, onLog, onStop, onTold }) =
       />
       <div class="of-meta">
         <i class="of-st"></i><span class="of-mtx">${s.role || kind} · ${meta}</span>
-        ${canTell &&
-        html`<button
-          class=${"of-tell" + (tellOpen ? " on" : "")}
-          title="tell — send a message to this agent; it reads it with GET /agent/mail"
-          onClick=${(ev) => {
-            ev.preventDefault();
-            ev.stopPropagation();
-            setTellOpen(!tellOpen);
-          }}
-          >✉</button
-        >`}
       </div>
-      ${tellOpen &&
-      html`<div class="of-pop of-tellpop">
-        <div class="of-phead">
-          <b>tell ${s.agent}</b>
-          <button class="of-popx" title="close" onClick=${() => setTellOpen(false)}>×</button>
-        </div>
-        ${(s.mail_items ?? []).map(
-          (m) => html`<div key=${m.id} class="small d-flex gap-2 align-items-baseline flex-wrap mt-1">
-            <span class="id">${m.id}</span>
-            <a class="item id" href=${"#/item/" + m.item} target="_blank" rel="noopener">${m.item}</a>
-            <span class="badge text-bg-${m.state === "delivered" ? "info" : "secondary"}">${m.state}</span>
-            ${m.priority === "urgent" && html`<span class="badge text-bg-danger">urgent</span>`}
-            <span>${m.text}</span>
-          </div>`,
-        )}
-        ${tellDocs.map(
-          (d) => html`<div key=${d.id} class="d-flex gap-2 align-items-center mt-1">
-            <a class="item id text-nowrap" href=${"#/item/" + d.id} target="_blank" rel="noopener">${d.id}</a>
-            <div class="flex-grow-1"><${TellBox} id=${d.id} compact live messages=${s.threads?.[d.id] ?? []} onTell=${tell(d.id)} /></div>
-          </div>`,
-        )}
-      </div>`}
     </div>
   </div>`;
 };
@@ -1566,7 +1517,7 @@ const FloorLog = ({ lines }) => html`<div class="of-log">
 
 // one room of the floor: header with live/left counts over the desk grid and
 // the floor log pinned to the bottom
-const FloorRoom = ({ room, entries, seats, questionIds, tiers, logs, verdicts, onLog, onStop, onTold }) => {
+const FloorRoom = ({ room, entries, seats, questionIds, tiers, logs, verdicts, onLog, onStop }) => {
   const live = entries.filter((e) => !e.gone).length;
   // per-role counts of who is at desk — shown only once a planner or an ops
   // session sits in, so a plain coder room keeps the short count (TE-0233)
@@ -1604,7 +1555,6 @@ const FloorRoom = ({ room, entries, seats, questionIds, tiers, logs, verdicts, o
             verdict=${verdicts?.get(e.s.id)}
             onLog=${onLog}
             onStop=${onStop}
-            onTold=${onTold}
           />`,
       )}
     </div>
@@ -2214,9 +2164,74 @@ const YourDesk = ({ you, onDone, filter, steward, stewardCmd, items }) => {
   </div>`;
 };
 
+// the run log's holder chat: the item's tell thread as speech bubbles, with
+// the composer under them. Sending is direct here — the input is the review
+// surface, like in any chat — while the item page's TellBox keeps its
+// confirm dialog. A sent record is pinned locally as queued until the next
+// sessions snapshot replaces it.
+const RunLogChat = ({ id, session, onTold }) => {
+  const [text, setText] = useState("");
+  const [extra, setExtra] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const thread = mergeTellThread(session?.threads?.[id], extra);
+  const threadMark = thread.map((m) => `${m.id}:${m.state}:${m.ack_text ? "a" : ""}`).join("|");
+  const listRef = useRef(null);
+  useLayoutEffect(() => {
+    const el = listRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [id, threadMark]);
+  const send = async () => {
+    const body = text.trim();
+    if (!body || busy) return;
+    setBusy(true);
+    const m = await post(`/api/items/${id}/tell`, { text: body }).catch((err) => {
+      toast(err.message);
+      return null;
+    });
+    setBusy(false);
+    if (!m) return;
+    setText("");
+    if (m.id) {
+      setExtra((xs) => (xs.some((x) => x.id === m.id) ? xs : [...xs, { ...m, state: m.state ?? "queued" }]));
+      toast(tf("message {id} sent", { id: m.id }), "success");
+    }
+    onTold?.();
+  };
+  const who = session ? `${session.agent}@${session.machine}` : "the next holder";
+  return html`<div class="of-chat">
+    <div class="of-chathead">
+      <b>chat with the holder</b>
+      <span class="of-chatwho">${who}</span>
+    </div>
+    <div class="of-chatmsgs" ref=${listRef}>
+      ${thread.map((m) => html`<div class="of-chatpair" key=${m.id}>
+        <div class="of-chatmsg out" title=${m.id}>
+          <div class="of-chattext">${m.text}</div>
+          <div class="of-chatmeta">
+            you · ${ago(m.sent_at)} ago · <span class=${"of-chatst of-chatst-" + (m.state ?? "queued")}>${m.state ?? "queued"}</span>${m.priority === "urgent" ? html` · <span class="of-chatst of-chatst-urgent">urgent</span>` : ""}
+          </div>
+        </div>
+        ${m.ack_text && html`<div class="of-chatmsg in">
+          <div class="of-chattext">${m.ack_text}</div>
+          <div class="of-chatmeta">${m.delivered_to || session?.agent || "agent"}${m.acked_at ? ` · ${ago(m.acked_at)} ago` : ""}</div>
+        </div>`}
+      </div>`)}
+      ${!thread.length && html`<div class="of-chatempty">no messages yet — write below; the agent answers here</div>`}
+    </div>
+    <div class="of-chatsend">
+      <input class="form-control form-control-sm" value=${text} disabled=${busy}
+        placeholder="message the holder…" aria-label="message the holder"
+        onInput=${(e) => setText(e.target.value)}
+        onKeyDown=${(e) => e.key === "Enter" && send()} />
+      <button class="btn btn-sm btn-primary" disabled=${busy || !text.trim()} onClick=${send}>send</button>
+    </div>
+  </div>`;
+};
+
 // TE-0229 — the desk log drawer: the tail of the item's newest run log in
-// <home>/runs/<ws>/, scrolled to the end; refresh refetches the same tail
-const RunLogModal = ({ id, onClose }) => {
+// <home>/runs/<ws>/, scrolled to the end; refresh refetches the same tail.
+// The holder chat sits under the log in the same dialog.
+const RunLogModal = ({ id, session, onClose, onTold }) => {
   const [data, setData] = useState(null);
   const [err, setErr] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -2251,19 +2266,16 @@ const RunLogModal = ({ id, onClose }) => {
           <div class="modal-header py-2 d-flex align-items-center gap-2">
             <b class="modal-title fs-6">${id} · run log</b>
             ${data?.file && html`<span class="small text-secondary text-truncate">${data.file}</span>`}
-            <button type="button" class="btn-close ms-auto" title="close" onClick=${onClose}></button>
+            <button type="button" class=${"icon-btn ms-auto" + (busy ? " spinning" : "")} title="fetch the newest tail" disabled=${busy} onClick=${load}><${RefreshIcon} /></button>
+            <button type="button" class="btn-close" title="close" onClick=${onClose}></button>
           </div>
-          <div class="modal-body p-0">
+          <div class="modal-body p-0 of-runlog-body">
             <pre class="of-logview" ref=${preRef}>${err
               ? `could not load the log — ${err.message}`
               : data
                 ? data.lines.join("\n") || "(empty log)"
                 : "loading\u2026"}</pre>
-          </div>
-          <div class="modal-footer py-1">
-            <button class="btn btn-sm btn-outline-secondary me-auto" disabled=${busy}
-              title="fetch the newest tail" onClick=${load}>refresh</button>
-            <button class="btn btn-sm btn-primary" onClick=${onClose}>close</button>
+            <${RunLogChat} id=${id} session=${session} onTold=${onTold} />
           </div>
         </div>
       </div>
@@ -2438,7 +2450,6 @@ const OpsFloor = ({ sessions, dispatch, inbox, tiers, items, onDispatch, onDone,
           logs=${roomLines("dev")}
           onLog=${setLogId}
           onStop=${onStop}
-          onTold=${onDone}
         />
         <div class="of-center">
           ${dsp &&
@@ -2460,7 +2471,6 @@ const OpsFloor = ({ sessions, dispatch, inbox, tiers, items, onDispatch, onDone,
           verdicts=${verdicts}
           onLog=${setLogId}
           onStop=${onStop}
-          onTold=${onDone}
         />
       </div>
       <div class="of-ticker">
@@ -2472,7 +2482,12 @@ const OpsFloor = ({ sessions, dispatch, inbox, tiers, items, onDispatch, onDone,
               : ""}${ticker.room === "you" ? " · by you" : ""}`
           : "waiting for events…"}
       </div>
-      ${logId && html`<${RunLogModal} id=${logId} onClose=${() => setLogId(null)} />`}
+      ${logId && html`<${RunLogModal}
+        id=${logId}
+        session=${live.find((s) => (s.holding ?? []).includes(logId) || s.threads?.[logId])}
+        onClose=${() => setLogId(null)}
+        onTold=${onDone}
+      />`}
     </div>`;
 };
 
