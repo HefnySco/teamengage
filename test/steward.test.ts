@@ -4,6 +4,7 @@ import {
   rmSync,
   mkdirSync,
   writeFileSync,
+  readFileSync,
   chmodSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,12 +20,13 @@ import { EventBus } from "../src/daemon/api/events.js";
 import { registerApiRoutes } from "../src/daemon/api/api.js";
 
 /**
- * TE-0594 (DC5) — the steward end to end: dispatch wakes run.steward at a
- * decision point inside an active mandate's scope (debounced, one run per
- * mandate), the run's one decision goes through /api/steward/decision —
- * powered acts under the mandate's check, strict autonomy and a
- * same-model steward refused to accept — and every decision lands in the
- * inbox's steward list and the digest.
+ * TE-0594 / TE-0677 — the steward seat session end to end: dispatch wakes
+ * run.steward once per active mandate and the session covers every in-scope
+ * item that waits on the human. Its many decisions go through
+ * /api/steward/decision under the one run id — powered acts under the
+ * mandate's check, strict autonomy and a same-model steward refused to
+ * accept — every decision lands in the inbox's steward list and the
+ * digest, and pause/end kills the session.
  */
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -109,17 +111,18 @@ function dispatcher(wsr: WorkspaceRuntime): Dispatcher {
   return instance;
 }
 
-/** a fake steward CLI that stays alive so its run id validates decisions */
-function fakeSteward(model?: string, quick = false): string {
+/** a fake steward CLI — stays alive so its run id validates decisions;
+ *  promptOut, when given, captures the TE_PROMPT the daemon built */
+function fakeSteward(model?: string, opts: { quick?: boolean; promptOut?: string } = {}): string {
   const dir = join(home, "bin");
   mkdirSync(dir, { recursive: true });
-  const script = join(dir, `fake-steward${model ? `-${model}` : ""}${quick ? "-quick" : ""}`);
-  writeFileSync(
-    script,
-    quick
-      ? '#!/bin/sh\necho "steward done on $TE_ITEM under $TE_MANDATE ($TE_EVENT)"\nexit 0\n'
-      : '#!/bin/sh\necho "steward alive on $TE_ITEM under $TE_MANDATE ($TE_EVENT)"\nexec sleep 120\n',
-  );
+  const tag = `${model ? `-${model}` : ""}${opts.quick ? "-quick" : ""}${opts.promptOut ? "-prompt" : ""}`;
+  const script = join(dir, `fake-steward${tag}`);
+  const body = opts.quick
+    ? [`echo "seat done under $TE_MANDATE ($TE_STEWARD_RUN)"`]
+    : [`echo "seat alive under $TE_MANDATE ($TE_STEWARD_RUN)"`, "exec sleep 120"];
+  if (opts.promptOut) body.unshift(`printf '%s' "$TE_PROMPT" > ${JSON.stringify(opts.promptOut)}`);
+  writeFileSync(script, `#!/bin/sh\n${body.join("\n")}\n`);
   chmodSync(script, 0o755);
   return script;
 }
@@ -161,6 +164,13 @@ const stewardDecisions = async () =>
     steward_decisions?: Array<Record<string, unknown>>;
   }).steward_decisions ?? [];
 
+const decide = (body: Record<string, unknown>) =>
+  api("/api/steward/decision?ws=ws", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+
 beforeAll(async () => {
   delete process.env.TE_SESSION;
   home = mkdtempSync(join(tmpdir(), "te-steward-"));
@@ -199,20 +209,23 @@ afterAll(async () => {
   rmSync(home, { recursive: true, force: true });
 });
 
-describe("steward (TE-0594)", () => {
-  it("wakes run.steward inside the mandate's scope only, debounces, and the decision lands in inbox and digest", async () => {
-    writeMachineRunSteward(fakeSteward());
-    const wsr = await makeWs(`dispatch:\n  enabled: true\n  filter: "*"\n`, [
-      { id: "WS-0001", status: "waiting", question: { text: "which port?" } },
-      { id: "WS-0002", status: "waiting", question: { text: "out of scope" } },
+describe("steward seat sessions (TE-0677)", () => {
+  it("one seat session covers every waiting item in scope — two accepts share one run id, pause kills, resume restarts with the earlier decisions", async () => {
+    const promptFile = join(home, "seat-prompt.txt");
+    writeMachineRunSteward(fakeSteward(undefined, { promptOut: promptFile }));
+    const wsr = await makeWs(`autonomy: solo\ndispatch:\n  enabled: true\n  filter: "*"\n`, [
+      { id: "WS-0001", status: "in_review", aiReview: { verdict: "ok", summary: "first" } },
+      { id: "WS-0002", status: "in_review", aiReview: { verdict: "ok", summary: "second" } },
+      { id: "WS-0003", status: "waiting", question: { text: "still open" } },
+      { id: "WS-0004", status: "waiting", question: { text: "out of scope" } },
     ]);
     ctx.workspaces.set("ws", wsr);
     const d = dispatcher(wsr);
     ctx.dispatchers?.set("ws", d);
     const mandateId = await proposeMandate({
-      request: "answer the port question",
-      scope: "WS-0001",
-      powers: ["answer"],
+      request: "clear the review queue and answer what waits",
+      scope: "WS-0001 WS-0002 WS-0003",
+      powers: ["accept", "answer"],
     });
     expect(mandateId).toBe("M-0001");
 
@@ -220,65 +233,84 @@ describe("steward (TE-0594)", () => {
     await untilEvent("steward_start", 1);
     const start = events.find((e) => e.kind === "steward_start")!.data;
     expect(start.mandate).toBe("M-0001");
-    expect(start.item).toBe("WS-0001");
-    expect(start.kind).toBe("question");
+    // ONE session for the whole mandate — not one per waiting item
+    expect([...(start.items as string[])].sort()).toEqual(["WS-0001", "WS-0002", "WS-0003"]);
     const runId = String(start.run);
-    expect(runId).toContain("steward-M-0001-WS-0001-question");
+    expect(runId).toContain("steward-M-0001-seat-");
 
-    // debounce + one-run-per-mandate: the next tick wakes nothing new
+    // still running — the next sweep wakes nothing new
     d.tick();
     await sleep(300);
     expect(events.filter((e) => e.kind === "steward_start")).toHaveLength(1);
 
-    // the run id is the credential — a wrong item or a dead run is refused
-    const wrongItem = await api("/api/steward/decision?ws=ws", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ run: runId, mandate: "M-0001", item: "WS-0002", action: "advice", recommendation: "x" }),
-    });
-    expect(wrongItem.status).toBe(403);
-    const deadRun = await api("/api/steward/decision?ws=ws", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ run: "steward-nope", mandate: "M-0001", item: "WS-0001", action: "advice", recommendation: "x" }),
-    });
-    expect(deadRun.status).toBe(403);
+    // the prompt carries the resolved scope ids and the waiting list —
+    // never the out-of-scope item
+    await untilEvent("steward_start", 1);
+    await sleep(200);
+    const prompt1 = readFileSync(promptFile, "utf8");
+    expect(prompt1).toContain("WS-0001");
+    expect(prompt1).toContain("WS-0002");
+    expect(prompt1).toContain("WS-0003");
+    expect(prompt1).not.toContain("WS-0004");
+    expect(prompt1).toContain("EARLIER DECISIONS");
+    expect(prompt1).toContain("(none)");
 
-    // the powered decision — answer under the mandate
-    const decision = await api("/api/steward/decision?ws=ws", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
+    // a decision on an item outside the resolved scope is refused
+    const outside = await decide({
+      run: runId,
+      mandate: "M-0001",
+      item: "WS-0004",
+      action: "advice",
+      recommendation: "x",
+    });
+    expect(outside.status).toBe(403);
+
+    // two powered decisions under the ONE run id — both apply
+    for (const item of ["WS-0001", "WS-0002"]) {
+      const res = await decide({
         run: runId,
         mandate: "M-0001",
-        item: "WS-0001",
-        event: "question",
-        action: "answer",
-        text: "use port 8080",
-      }),
-    });
-    expect(decision.status).toBe(200);
-    const decided = (await decision.json()) as { decision: Record<string, unknown> };
-    expect(decided.decision.action).toBe("answer");
+        item,
+        event: "verdict",
+        action: "accept",
+      });
+      expect(res.status).toBe(200);
+    }
+    for (const item of ["WS-0001", "WS-0002"]) {
+      expect(wsr.store.idx.get(item)?.meta.status).toBe("done");
+    }
 
-    const item = await (await api("/api/items/WS-0001?ws=ws")).json() as { meta?: { status?: string } };
-    expect(item.meta?.status).not.toBe("waiting");
-
-    // the record: inbox steward list and the digest both carry it with the mandate id
     const decisions = await stewardDecisions();
-    expect(decisions.length).toBe(1);
-    expect(decisions[0]).toMatchObject({
-      item: "WS-0001",
-      mandate: "M-0001",
-      event: "question",
-      decision: "answer",
-    });
+    expect(decisions.filter((d) => d.decision === "accept")).toHaveLength(2);
 
-    const digest = (await (await api("/api/digest?ws=ws")).json()) as {
-      steward?: Array<Record<string, unknown>>;
-    };
-    expect(digest.steward?.length).toBe(1);
-    expect(digest.steward?.[0]).toMatchObject({ item: "WS-0001", mandate: "M-0001", decision: "answer" });
+    // pause kills the seat session
+    const pause = await api("/api/mandates/M-0001/pause?ws=ws", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    });
+    expect(pause.status).toBe(200);
+    d.tick();
+    await untilEvent("steward_exit", 1);
+    const exit = events.find((e) => e.kind === "steward_exit")!.data;
+    expect(exit.mandate).toBe("M-0001");
+    expect(exit.reason).toBe("mandate no longer active");
+
+    // resume restarts the seat session — WS-0003 still waits — and its
+    // prompt carries the mandate's earlier decisions
+    const resume = await api("/api/mandates/M-0001/resume?ws=ws", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    });
+    expect(resume.status).toBe(200);
+    d.tick();
+    await untilEvent("steward_start", 2);
+    await sleep(200);
+    const prompt2 = readFileSync(promptFile, "utf8");
+    expect(prompt2).toContain("accept WS-0001");
+    expect(prompt2).toContain("accept WS-0002");
+    expect(prompt2).toContain("WS-0003");
   }, 30_000);
 
   it("strict autonomy refuses accept; an escalate decision lands in the inbox with its recommendation", async () => {
@@ -304,25 +336,17 @@ describe("steward (TE-0594)", () => {
     await untilEvent("steward_start", 1);
     const runId = String(events.find((e) => e.kind === "steward_start")!.data.run);
 
-    const accept = await api("/api/steward/decision?ws=ws", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ run: runId, mandate: "M-0001", item: "WS-0001", action: "accept" }),
-    });
+    const accept = await decide({ run: runId, mandate: "M-0001", item: "WS-0001", action: "accept" });
     expect(accept.status).toBe(403);
     expect(((await accept.json()) as { message?: string }).message).toContain("strict autonomy");
 
-    const escalate = await api("/api/steward/decision?ws=ws", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        run: runId,
-        mandate: "M-0001",
-        item: "WS-0001",
-        event: "verdict",
-        action: "escalate",
-        recommendation: "accept looks right but strict autonomy keeps it yours",
-      }),
+    const escalate = await decide({
+      run: runId,
+      mandate: "M-0001",
+      item: "WS-0001",
+      event: "verdict",
+      action: "escalate",
+      recommendation: "accept looks right but strict autonomy keeps it yours",
     });
     expect(escalate.status).toBe(200);
 
@@ -361,25 +385,17 @@ describe("steward (TE-0594)", () => {
     expect(start.model).toBe("same-model");
     const runId = String(start.run);
 
-    const accept = await api("/api/steward/decision?ws=ws", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ run: runId, mandate: "M-0001", item: "WS-0001", action: "accept" }),
-    });
+    const accept = await decide({ run: runId, mandate: "M-0001", item: "WS-0001", action: "accept" });
     expect(accept.status).toBe(403);
     expect(((await accept.json()) as { message?: string }).message).toContain("advice-only");
 
-    const advice = await api("/api/steward/decision?ws=ws", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        run: runId,
-        mandate: "M-0001",
-        item: "WS-0001",
-        event: "review",
-        action: "advice",
-        recommendation: "same model wrote it — a second pair of eyes should accept",
-      }),
+    const advice = await decide({
+      run: runId,
+      mandate: "M-0001",
+      item: "WS-0001",
+      event: "verdict",
+      action: "advice",
+      recommendation: "same model wrote it — a second pair of eyes should accept",
     });
     expect(advice.status).toBe(200);
 
@@ -388,11 +404,10 @@ describe("steward (TE-0594)", () => {
     expect(decisions[0]).toMatchObject({ decision: "advice", mandate: "M-0001" });
   }, 30_000);
 
-  it("scope and debounce hold on their own — an exiting steward leaves no mask for a second run", async () => {
-    // the steward exits at once, so the one-run-per-mandate guard is free
-    // on the next tick: only the scope filter keeps WS-0002 quiet and only
-    // the debounce keeps WS-0001 from waking again
-    writeMachineRunSteward(fakeSteward(undefined, true));
+  it("scope holds on its own — an out-of-scope question never wakes a session and an unchanged board does not respawn one", async () => {
+    // the steward exits at once: only the scope filter keeps WS-0002 quiet
+    // and only the seat debounce keeps WS-0001 from waking a second run
+    writeMachineRunSteward(fakeSteward(undefined, { quick: true }));
     const wsr = await makeWs(`dispatch:\n  enabled: true\n  filter: "*"\n`, [
       { id: "WS-0001", status: "waiting", question: { text: "in scope" } },
       { id: "WS-0002", status: "waiting", question: { text: "out of scope" } },
@@ -410,10 +425,9 @@ describe("steward (TE-0594)", () => {
     await untilEvent("steward_start", 1);
     await untilEvent("steward_exit", 1);
     const start = events.find((e) => e.kind === "steward_start")!.data;
-    expect(start.item).toBe("WS-0001");
+    expect(start.items).toEqual(["WS-0001"]);
 
-    // two more sweeps with the mandate idle: WS-0001 is inside the debounce
-    // window, WS-0002 is outside the mandate scope — neither may start
+    // the board did not change — further sweeps spawn nothing
     d.tick();
     await sleep(400);
     d.tick();
@@ -428,7 +442,7 @@ describe("steward (TE-0594)", () => {
         id: "WS-0001",
         status: "in_review",
         submittedModel: "coder-x",
-        aiReview: { verdict: "ok", summary: "looks fine" },
+        aiReview: { verdict: "ok", summary: "looks fine", reviewerModel: "rev-y" },
       },
     ]);
     ctx.workspaces.set("ws", wsr);
@@ -446,25 +460,17 @@ describe("steward (TE-0594)", () => {
     expect(start.model).toBeUndefined();
     const runId = String(start.run);
 
-    const accept = await api("/api/steward/decision?ws=ws", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ run: runId, mandate: "M-0001", item: "WS-0001", action: "accept" }),
-    });
+    const accept = await decide({ run: runId, mandate: "M-0001", item: "WS-0001", action: "accept" });
     expect(accept.status).toBe(403);
     expect(((await accept.json()) as { message?: string }).message).toContain("advice-only");
 
-    const advice = await api("/api/steward/decision?ws=ws", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        run: runId,
-        mandate: "M-0001",
-        item: "WS-0001",
-        event: "verdict",
-        action: "advice",
-        recommendation: "no model declared — a named-model steward should accept",
-      }),
+    const advice = await decide({
+      run: runId,
+      mandate: "M-0001",
+      item: "WS-0001",
+      event: "verdict",
+      action: "advice",
+      recommendation: "no model declared — a named-model steward should accept",
     });
     expect(advice.status).toBe(200);
   }, 30_000);

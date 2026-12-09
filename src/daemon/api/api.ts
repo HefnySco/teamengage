@@ -1859,16 +1859,22 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       const d = ctx.dispatchers?.get(wsr.ws.name);
       const run = d?.stewardRun(runId);
       if (!run) throw new ForbiddenError(`no live steward run '${runId}'`);
-      if (run.mandate !== mandateId || run.item !== itemId) {
+      if (run.mandate !== mandateId) {
         throw new ForbiddenError(
-          `steward run '${runId}' covers ${run.mandate}/${run.item}, not ${mandateId}/${itemId}`,
+          `steward run '${runId}' covers mandate ${run.mandate}, not ${mandateId}`,
         );
+      }
+      // TE-0677: a seat run covers its mandate's whole resolved scope — a
+      // decision on any other item is refused here; powered actions then
+      // re-check state, powers, escalate and budget inside mandateCheck
+      if (!run.items.includes(itemId)) {
+        throw new ForbiddenError(`steward run '${runId}' does not cover item ${itemId}`);
       }
       const ops = opsFor(ctx, q);
       const it = ops.item(itemId);
       if (!ops.mandates.get(mandateId)) throw new NotFoundError(`no mandate '${mandateId}'`);
       const event =
-        typeof body.event === "string" && body.event.trim() ? body.event.trim() : run.kind;
+        typeof body.event === "string" && body.event.trim() ? body.event.trim() : "seat";
       const text =
         typeof body.text === "string" && body.text.trim() ? body.text.trim() : undefined;
       const recommendation =

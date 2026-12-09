@@ -528,6 +528,34 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
     expect(d.status().steward).toBe("true #");
   });
 
+  it("TE-0677: an active mandate with two in-scope items in review starts ONE seat session, not two", async () => {
+    mkdirSync(join(home, ".teamengage"), { recursive: true });
+    writeFileSync(
+      join(home, ".teamengage", "machine.yaml"),
+      `name: test\nrun:\n  steward: 'sleep 120'\n`,
+    );
+    const wsr = await makeWs(`dispatch:\n  enabled: true\n  filter: "*"\n`, [
+      { id: "WS-0001", status: "in_review", aiReview: { verdict: "ok", summary: "one" } },
+      { id: "WS-0002", status: "in_review", aiReview: { verdict: "ok", summary: "two" } },
+    ]);
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const m = ops.mandatePropose(
+      { request: "accept the reviews", scope: "WS-0001 WS-0002", powers: ["accept"] },
+      { session: "test", machine: "test" },
+    );
+    ops.mandateConfirm(m.id);
+    const d = dispatcher(wsr);
+    d.tick();
+    await untilEvent("steward_start", 1);
+    const start = events.find((e) => e.kind === "steward_start")!.data;
+    expect(start.mandate).toBe(m.id);
+    expect([...(start.items as string[])].sort()).toEqual(["WS-0001", "WS-0002"]);
+    // one mandate, one session — a second sweep while it runs starts nothing
+    d.tick();
+    await sleep(300);
+    expect(events.filter((e) => e.kind === "steward_start")).toHaveLength(1);
+  });
+
   it("machine.yaml run.exclude_domains refuses excluded items whatever the filter says (TE-0248)", async () => {
     mkdirSync(join(home, ".teamengage"), { recursive: true });
     writeFileSync(

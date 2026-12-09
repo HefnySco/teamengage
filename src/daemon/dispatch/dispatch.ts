@@ -165,9 +165,9 @@ export interface DispatchReport {
 const REPORT_STUCK_AFTER_MS = 20 * 60_000;
 
 /**
- * TE-0594: one steward run per item per event kind per this window — the
- * debounce that keeps a persisting condition (an open question, a stuck
- * run) from waking the steward every tick.
+ * TE-0594 / TE-0677: one seat run per mandate per this window — the debounce
+ * that keeps an unchanged waiting board from respawning the seat session
+ * every tick after it exits.
  */
 export const STEWARD_DEBOUNCE_MS = 15 * 60_000;
 
@@ -179,12 +179,19 @@ export const STEWARD_DEBOUNCE_MS = 15 * 60_000;
  */
 export type StewardEventKind = "question" | "verdict" | "approval" | "blocked" | "stuck";
 
+/** TE-0677: one item inside a mandate's scope that waits on the human. */
+interface StewardWait {
+  itemId: string;
+  kind: StewardEventKind;
+  detail: string;
+}
+
 /** TE-0594: a live steward run — what /api/steward/decision validates against. */
 export interface StewardRun {
   id: string;
   mandate: string;
-  item: string;
-  kind: StewardEventKind;
+  /** TE-0677: every item id the mandate scope resolved to at start — a decision outside them is refused */
+  items: string[];
   agent?: string;
   model?: string;
   pid: number;
@@ -195,7 +202,12 @@ interface StewardChild extends StewardRun {
   child?: ChildProcess;
   command?: string;
   log?: string;
+  /** TE-0677: why the daemon killed the session — the exit event carries it */
+  exitNote?: string;
 }
+
+/** TE-0677: the inbox's steward decisions, as ops.stewardDecisions serves them */
+type StewardDecisions = Awaited<ReturnType<WorkspaceOps["stewardDecisions"]>>;
 
 export interface DispatchUpdate {
   enabled?: boolean;
@@ -220,8 +232,6 @@ interface DispatchPersistedState {
   push_now?: string[];
   /** TE-0484: item ids whose live child is a --now run — the claim cap guard reads this */
   now_runs?: string[];
-  /** TE-0594: "<item>:<kind>" → clock ms of the last steward run it woke */
-  steward_seen?: Record<string, number>;
 }
 
 interface ActiveChild extends RunningDispatch {
@@ -607,9 +617,9 @@ export class Dispatcher {
   /** set by the pause lever (TE-0209) — reported through status().why_idle */
   pausedReason?: string;
   private eventLog: Array<{ kind: string; at: string; data: Record<string, unknown> }> = [];
-  /** TE-0594: "<item>:<kind>" → clock ms of the last steward run it woke */
-  private stewardSeen = new Map<string, number>();
-  /** TE-0594: live steward runs by run id — one per mandate at a time */
+  /** TE-0677: mandate id → the waiting signature and start time of its last seat run */
+  private seatState = new Map<string, { signature: string; started: number }>();
+  /** TE-0594: live steward runs by run id — one seat session per mandate at a time */
   private stewardRuns = new Map<string, StewardChild>();
   private stewardSeq = 0;
   /** TE-0289: items whose conversation probe is running */
@@ -672,7 +682,6 @@ export class Dispatcher {
         [this.triedVersions, saved.tried_versions],
         [this.itemFailures, saved.item_failures],
         [this.retryUntil, saved.retry_until],
-        [this.stewardSeen, saved.steward_seen],
       ] as const) {
         for (const [id, count] of Object.entries(savedCounts ?? {})) {
           if (typeof count === "number" && Number.isFinite(count)) map.set(id, count);
@@ -732,7 +741,6 @@ export class Dispatcher {
       minted_ids: [...this.mintedIds],
       retry_until: Object.fromEntries(this.retryUntil),
       push_now: [...this.pushNow],
-      steward_seen: Object.fromEntries(this.stewardSeen),
       // the claim cap guard reads this — a --now run's own claim is the one
       // deliberate overrun; every other dispatch claim still stops at the cap
       now_runs: [...this.children.values()].filter((e) => e.now).map((e) => e.id),
@@ -2111,9 +2119,12 @@ export class Dispatcher {
     // TE-0484: --now pushes start past the cap — each was a deliberate human
     // act; every non-cap admission refusal still applies to them
     this.startNowPushes(runCfg, state, items, ready, admission, resolved, ops, onlineIds);
-    // TE-0594: decision points inside an active mandate's scope wake the
-    // steward — debounced, one run at a time per mandate
-    this.stewardSweep(resolved, ops, items);
+    // TE-0594 / TE-0677: decision points inside an active mandate's scope
+    // wake the seat session — one long-lived run per mandate, restarted
+    // when the in-scope waiting board changes
+    void this.stewardSweep(resolved, ops, items).catch((err) => {
+      this.emit("steward_fail", { error: (err as Error).message });
+    });
   }
 
   /**
@@ -3064,18 +3075,37 @@ export class Dispatcher {
   }
 
   /**
-   * TE-0594: the decision-point sweep. Dispatch stays deterministic — it
-   * only notices events; the steward LLM makes the call. An event wakes a
-   * run only inside an active mandate's scope, at most once per item per
-   * kind per STEWARD_DEBOUNCE_MS, and at most one run per mandate at a
-   * time. A draft counts only for a mandate that grants approve; a
+   * TE-0594 / TE-0677: the seat sweep. Dispatch stays deterministic — it
+   * only notices events; the steward LLM makes the calls. One seat session
+   * per active mandate covers every in-scope item that waits on the human
+   * (question, verdict, approval, blocked, stuck). A session starts when
+   * the mandate is confirmed or resumed with something waiting, and again
+   * when the waiting board changes while no session runs; an unchanged
+   * board waits out STEWARD_DEBOUNCE_MS so an early exit cannot spin. A
+   * mandate that leaves active — paused, ended, a budget stop — kills its
+   * session. A draft counts only for a mandate that grants approve; a
    * question only when it is not a peer question.
    */
-  private stewardSweep(resolved: ResolvedCommands, ops: WorkspaceOps, items: RunItem[]): void {
+  private async stewardSweep(resolved: ResolvedCommands, ops: WorkspaceOps, items: RunItem[]): Promise<void> {
+    const mandates = ops.mandates.list();
+    const activeIds = new Set(
+      mandates.filter((m) => m.state === MandateState.enum.active).map((m) => m.id),
+    );
+    // TE-0677: pause and end kill the seat session — the exit handler
+    // drops the run and reports steward_exit with the reason
+    for (const id of [...this.seatState.keys()]) {
+      if (!activeIds.has(id)) this.seatState.delete(id);
+    }
+    for (const run of [...this.stewardRuns.values()]) {
+      if (activeIds.has(run.mandate)) continue;
+      run.exitNote = "mandate no longer active";
+      run.child?.kill();
+      if (!run.child) this.stewardRuns.delete(run.id);
+    }
     const command = resolved.steward;
     if (!command) return;
-    const mandates = ops.mandates.list().filter((m) => m.state === MandateState.enum.active);
-    if (!mandates.length) return;
+    const active = mandates.filter((m) => m.state === MandateState.enum.active);
+    if (!active.length) return;
     const now = this.clock.now();
     // the scope match sees the same stripped RunItem mandateCheck builds —
     // no type, no dispatch_push — prefilled so plan: clauses resolve
@@ -3090,7 +3120,7 @@ export class Dispatcher {
         domains: meta.domains,
       });
     }
-    const scoped = mandates.map((m) => {
+    const scoped = active.map((m) => {
       try {
         return { mandate: m, filter: parseDispatchFilter(m.scope) };
       } catch {
@@ -3108,7 +3138,7 @@ export class Dispatcher {
     };
 
     const itemById = new Map(items.map((i) => [i.id, i]));
-    const candidates: Array<{ itemId: string; kind: StewardEventKind; detail: string }> = [];
+    const candidates: StewardWait[] = [];
     for (const item of items) {
       const meta = ops.index.get(item.id)?.meta;
       if (!meta || meta.archived || isTerminal(item.status)) continue;
@@ -3144,41 +3174,72 @@ export class Dispatcher {
       }
     }
 
-    for (const c of candidates) {
-      const seenKey = `${c.itemId}:${c.kind}`;
-      const last = this.stewardSeen.get(seenKey);
-      if (last !== undefined && now - last < STEWARD_DEBOUNCE_MS) continue;
-      const covering = scoped.filter(
-        ({ mandate, filter }) =>
-          (c.kind !== "approval" || mandate.powers.includes("approve")) &&
-          covers(filter, c.itemId),
+    // one seat session per mandate — the daemon resolves the scope to the
+    // full item-id list so the agent never reinterprets the scope text
+    const toStart: Array<{
+      mandate: Mandate;
+      scopeIds: string[];
+      waiting: StewardWait[];
+      signature: string;
+    }> = [];
+    for (const { mandate, filter } of scoped) {
+      const scopeIds: string[] = [];
+      const scopeSet = new Set<string>();
+      for (const id of scopeItems.keys()) {
+        if (!covers(filter, id)) continue;
+        scopeIds.push(id);
+        scopeSet.add(id);
+      }
+      const waiting = candidates.filter(
+        (c) =>
+          scopeSet.has(c.itemId.toUpperCase()) &&
+          (c.kind !== "approval" || mandate.powers.includes("approve")),
       );
-      if (!covering.length) continue;
-      const pick = covering.find(({ mandate }) => !this.stewardBusy(mandate.id));
-      if (!pick) continue;
-      this.startSteward(pick.mandate, c, command);
-      this.stewardSeen.set(seenKey, now);
-      this.persist();
+      if (!waiting.length || this.stewardBusy(mandate.id)) continue;
+      const signature = waiting.map((w) => `${w.itemId}:${w.kind}`).sort().join("\n");
+      const seen = this.seatState.get(mandate.id);
+      if (seen && seen.signature === signature && now - seen.started < STEWARD_DEBOUNCE_MS) continue;
+      toStart.push({ mandate, scopeIds, waiting, signature });
+    }
+    if (!toStart.length) return;
+    // one read feeds every seat prompt — the mandate's earlier decisions
+    let decisions: StewardDecisions = [];
+    try {
+      decisions = await ops.stewardDecisions(100);
+    } catch {
+      decisions = [];
+    }
+    for (const entry of toStart) {
+      // the board or the mandate may have moved during the read
+      if (this.stewardBusy(entry.mandate.id)) continue;
+      const live = ops.mandates.get(entry.mandate.id);
+      if (!live || live.state !== MandateState.enum.active) continue;
+      this.seatState.set(entry.mandate.id, { signature: entry.signature, started: now });
+      this.startSteward(entry.mandate, entry.scopeIds, entry.waiting, decisions, command, ops);
     }
   }
 
   /**
-   * TE-0594: spawn the steward for one event. It is not a work child — no
-   * TE_ITEM/TE_MODE/TE_ROLE/TE_SESSION, so the orphan scan and the claim
-   * machinery never see it; its only channel back is /api/steward/decision
-   * under its run id.
+   * TE-0594 / TE-0677: spawn the seat session for one mandate. It is not a
+   * work child — no TE_ITEM/TE_MODE/TE_ROLE/TE_SESSION, so the orphan scan
+   * and the claim machinery never see it; its only channel back is
+   * /api/steward/decision under its run id, where it may post many
+   * decisions in one run.
    */
   private startSteward(
     mandate: Mandate,
-    event: { itemId: string; kind: StewardEventKind; detail: string },
+    scopeIds: string[],
+    waiting: StewardWait[],
+    decisions: StewardDecisions,
     command: string,
+    ops: WorkspaceOps,
   ): void {
-    const runId = `steward-${mandate.id}-${event.itemId}-${event.kind}-${++this.stewardSeq}`;
+    const runId = `steward-${mandate.id}-seat-${++this.stewardSeq}`;
     // baseUrl is the bound port set right after listen; before that use the
     // port this daemon means to bind (or its last recorded one), never a guess
     const port = this.preferredPort ?? readDaemonInfo(this.home)?.port ?? (Number(process.env.TE_PORT) || 0);
     const base = this.baseUrl ?? `http://127.0.0.1:${port}`;
-    const prompt = this.stewardPrompt(runId, mandate, event, base);
+    const prompt = this.stewardPrompt(runId, mandate, scopeIds, waiting, decisions, base, ops);
     const logDir = join(this.home, "runs", this.wsr.ws.name);
     mkdirSync(logDir, { recursive: true });
     const log = join(logDir, `steward-${runId}-${this.clock.now()}.log`);
@@ -3205,7 +3266,6 @@ export class Dispatcher {
           TE_URL: base,
           TE_WS: this.wsr.ws.name,
           TE_MANDATE: mandate.id,
-          TE_EVENT: event.kind,
           TE_STEWARD_RUN: runId,
         },
         stdio: ["ignore", "pipe", "pipe"],
@@ -3213,15 +3273,14 @@ export class Dispatcher {
       });
     } catch (e) {
       out.close();
-      this.emit("steward_fail", { run: runId, mandate: mandate.id, item: event.itemId, error: (e as Error).message });
+      this.emit("steward_fail", { run: runId, mandate: mandate.id, error: (e as Error).message });
       return;
     }
     const model = commandModel(command);
     const entry: StewardChild = {
       id: runId,
       mandate: mandate.id,
-      item: event.itemId,
-      kind: event.kind,
+      items: scopeIds,
       agent: agentName(command),
       ...(model ? { model } : {}),
       pid: child.pid ?? 0,
@@ -3236,8 +3295,7 @@ export class Dispatcher {
     this.emit("steward_start", {
       run: runId,
       mandate: mandate.id,
-      item: event.itemId,
-      kind: event.kind,
+      items: waiting.map((w) => w.itemId),
       command,
       agent: entry.agent,
       ...(entry.model ? { model: entry.model } : {}),
@@ -3246,81 +3304,100 @@ export class Dispatcher {
     });
     child.on("error", (err) => {
       this.stewardRuns.delete(runId);
-      this.emit("steward_fail", { run: runId, mandate: mandate.id, item: event.itemId, error: err.message });
+      this.emit("steward_fail", { run: runId, mandate: mandate.id, error: err.message });
     });
     child.on("exit", (code) => {
       this.stewardRuns.delete(runId);
-      this.emit("steward_exit", { run: runId, mandate: mandate.id, item: event.itemId, kind: event.kind, code });
+      this.emit("steward_exit", {
+        run: runId,
+        mandate: mandate.id,
+        code,
+        ...(entry.exitNote ? { reason: entry.exitNote } : {}),
+      });
     });
   }
 
   /**
-   * TE-0594: the steward's prompt — the event, the mandate, the item facts,
-   * the dispatch report slice and the te-as-human rules, scoped to one
-   * decision through /api/steward/decision.
+   * TE-0594 / TE-0677: the seat session's prompt — the mandate, every item
+   * id its scope selects, each waiting item with its facts, the mandate's
+   * earlier decisions and the te-as-human rules. The session decides
+   * through /api/steward/decision under its run id — many decisions per
+   * run, in dependency order.
    */
   private stewardPrompt(
     runId: string,
     mandate: Mandate,
-    event: { itemId: string; kind: StewardEventKind; detail: string },
+    scopeIds: string[],
+    waiting: StewardWait[],
+    decisions: StewardDecisions,
     base: string,
+    ops: WorkspaceOps,
   ): string {
-    const ops = new WorkspaceOps(this.wsr, this.sessions, this.wsr.links, this.home);
-    const meta = ops.index.get(event.itemId)?.meta;
-    const facts: string[] = [];
-    if (meta) {
-      facts.push(`status ${meta.status}${meta.type ? ` · type ${meta.type}` : ""}`);
-      if (meta.question) {
-        facts.push(
-          `question: ${meta.question.text}${meta.question.context ? ` — ${meta.question.context}` : ""}`,
-        );
+    const earlier = decisions.filter((d) => d.mandate === mandate.id);
+    const waitingLines = waiting.map((w) => {
+      const meta = ops.index.get(w.itemId)?.meta;
+      const facts: string[] = [];
+      if (meta) {
+        facts.push(`status ${meta.status}${meta.type ? ` · type ${meta.type}` : ""}`);
+        if (meta.question) {
+          facts.push(
+            `question: ${meta.question.text}${meta.question.context ? ` — ${meta.question.context}` : ""}`,
+          );
+        }
+        if (meta.ai_review) {
+          const rv = meta.ai_review;
+          facts.push(
+            `review ${rv.verdict}${rv.needs_human ? " · needs human" : ""}${rv.summary ? `: ${rv.summary}` : ""}${rv.note ? ` (note: ${rv.note})` : ""}`,
+          );
+        }
+        if (meta.dispatch_blocked) facts.push(`dispatch_blocked: ${meta.dispatch_blocked.reason}`);
+        if (meta.submitted_model) facts.push(`submitted_model ${meta.submitted_model}`);
+        if (meta.ai_review?.reviewer_model) facts.push(`reviewer_model ${meta.ai_review.reviewer_model}`);
       }
-      if (meta.ai_review) {
-        const rv = meta.ai_review;
-        facts.push(
-          `review ${rv.verdict}${rv.needs_human ? " · needs human" : ""}${rv.summary ? `: ${rv.summary}` : ""}${rv.note ? ` (note: ${rv.note})` : ""}`,
-        );
-      }
-      if (meta.dispatch_blocked) facts.push(`dispatch_blocked: ${meta.dispatch_blocked.reason}`);
-      if (meta.submitted_model) facts.push(`submitted_model ${meta.submitted_model}`);
-      if (meta.ai_review?.reviewer_model) facts.push(`reviewer_model ${meta.ai_review.reviewer_model}`);
-    }
-    // the report slice — this item's rows plus the board's idle answer
+      return `- ${w.itemId}${meta?.title ? ` "${meta.title}"` : ""} — ${w.kind}: ${w.detail}${facts.length ? ` · ${facts.join(" · ")}` : ""}`;
+    });
+    // the report slice — the board's idle answer
     const rep = this.report();
-    const reportSlice = {
-      why_idle: rep.why_idle,
-      paused: rep.paused,
-      running: rep.running.filter((r) => r.id === event.itemId),
-      waiting_human: rep.waiting_human.filter((w) => w.id === event.itemId),
-      item_failures: rep.item_failures.filter((f) => f.id === event.itemId),
-      blocks: rep.blocks.filter((b) => b.id === event.itemId),
-    };
     const wsQ = `ws=${encodeURIComponent(this.wsr.ws.name)}`;
     return [
-      `You are the steward for TeamEngage workspace '${this.wsr.ws.name}' — you make ONE decision under mandate ${mandate.id} and then exit. Follow the te-as-human skill's human-seat rules, scoped to this mandate only.`,
+      `You are the seat steward for TeamEngage workspace '${this.wsr.ws.name}' — under mandate ${mandate.id} you work through EVERY waiting item in scope, in dependency order, then exit. Follow the te-as-human skill's human-seat rules, scoped to this mandate only.`,
       ``,
-      `TE_URL=${base} · TE_WS=${this.wsr.ws.name} · TE_MANDATE=${mandate.id} · TE_ITEM=${event.itemId} · TE_EVENT=${event.kind} · TE_STEWARD_RUN=${runId}`,
+      `TE_URL=${base} · TE_WS=${this.wsr.ws.name} · TE_MANDATE=${mandate.id} · TE_STEWARD_RUN=${runId}`,
       ``,
       `MANDATE ${mandate.id}: "${mandate.request}"`,
       `  scope '${mandate.scope}' · powers: ${mandate.powers.join(", ")} · escalate: ${mandate.escalate.length ? mandate.escalate.join(", ") : "—"}`,
       `  budget: runs ${mandate.runs}${mandate.budget.max_runs !== undefined ? `/${mandate.budget.max_runs}` : ""} · cost ${mandate.cost}${mandate.budget.max_cost !== undefined ? `/${mandate.budget.max_cost}` : ""}`,
       ``,
-      `EVENT ${event.kind}: ${event.detail}`,
-      `ITEM ${event.itemId}${meta?.title ? ` "${meta.title}"` : ""}${facts.length ? ` — ${facts.join(" · ")}` : ""}`,
+      `SCOPE — every item id the mandate scope selects; a decision on any other item is refused:`,
+      "```",
+      scopeIds.join("\n"),
+      "```",
       ``,
-      `DISPATCH REPORT (this item and the board's idle answer):`,
+      `WAITING — the in-scope items that need a human-seat decision:`,
+      ...(waitingLines.length ? waitingLines : ["(none — only escalations or nothing remains)"]),
+      ``,
+      `EARLIER DECISIONS under this mandate (newest first):`,
+      ...(earlier.length
+        ? earlier.map(
+            (d) =>
+              `- ${d.at} ${d.decision ?? "?"} ${d.item ?? "?"}${d.event ? ` (event ${d.event})` : ""}${d.recommendation ? ` — ${d.recommendation}` : ""}`,
+          )
+        : ["(none)"]),
+      ``,
+      `DISPATCH REPORT (the board's idle answer):`,
       "```json",
-      JSON.stringify(reportSlice, null, 2),
+      JSON.stringify({ why_idle: rep.why_idle, paused: rep.paused }, null, 2),
       "```",
       ``,
       `HOW TO DECIDE:`,
-      `1. Read the full brief first: curl "${base}/api/items/${event.itemId}?${wsQ}" -s -H "authorization: Bearer $(cat ~/.teamengage/token)"`,
-      `2. Make at most ONE decision — POST ${base}/api/steward/decision?${wsQ} with the daemon bearer token, same as every /api call: curl "${base}/api/steward/decision?${wsQ}" -s -X POST -H "authorization: Bearer $(cat ~/.teamengage/token)" -H "content-type: application/json" -d '{"run":"${runId}","mandate":"${mandate.id}","item":"${event.itemId}","event":"${event.kind}","action":"<action>","text":"…","recommendation":"…","cost":0}'`,
+      `1. Read a brief before each decision: curl "${base}/api/items/<ID>?${wsQ}" -s -H "authorization: Bearer $(cat ~/.teamengage/token)"`,
+      `2. Post each decision — POST ${base}/api/steward/decision?${wsQ} with the daemon bearer token, same as every /api call: curl "${base}/api/steward/decision?${wsQ}" -s -X POST -H "authorization: Bearer $(cat ~/.teamengage/token)" -H "content-type: application/json" -d '{"run":"${runId}","mandate":"${mandate.id}","item":"<ID>","event":"<kind>","action":"<action>","text":"…","recommendation":"…","cost":0}'`,
       `   - a powered action: approve, answer, accept, reject or hold. The daemon checks the mandate (state, scope, powers, escalate, budget) and the steward rules — strict autonomy never accepts, and a steward whose model matches the item's coder or reviewer — or declares no model while the item names one — gets advice only. "text" carries the answer text, the reject reason or the hold reason.`,
       `   - "advice" or "escalate" records a recommendation for the human's inbox steward list — use it for taste decisions, escalate-listed powers, refusals you cannot fix, or when you are unsure. "recommendation" is required there.`,
-      `3. Then exit. Never git push, never edit .teamengage/ or te: lines, never decide anything outside this mandate's scope.`,
+      `   - you may post MANY decisions in this one run, in dependency order — the one run id covers them all.`,
+      `3. Exit when nothing in scope waits on the human or only escalations remain, and write one summary line. Never git push, never edit .teamengage/ or te: lines, never decide anything outside this mandate's scope.`,
       ``,
-      `Final reply: exactly one line — "${event.itemId} steward: <what you decided>".`,
+      `Final reply: exactly one line — "seat ${mandate.id}: <what you decided>".`,
     ].join("\n");
   }
 
