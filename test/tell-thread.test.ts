@@ -84,6 +84,7 @@ describe("run-log holder chat", () => {
     expect(modal).toContain("<${RunLogChat} id=${id} session=${session} onTold=${onTold} />");
     expect(modal).toContain('title="fetch the newest tail"');
     expect(modal).toContain("<${RefreshIcon} />");
+    expect(modal).toContain('class="of-logactions ms-auto"');
     expect(modal).not.toContain("modal-footer");
   });
 
@@ -92,6 +93,9 @@ describe("run-log holder chat", () => {
     expect(chat).toContain("mergeTellThread(session?.threads?.[id], extra)");
     expect(chat).toContain("post(`/api/items/${id}/tell`");
     expect(chat).toContain('state: m.state ?? "queued"');
+    expect(chat).toContain('aria-label="send"');
+    expect(chat).toContain("<${SendIcon} />");
+    expect(chat).not.toContain(">send</button>");
   });
 
   it("the floor passes the holding session into the run-log dialog", () => {

@@ -1831,6 +1831,35 @@ button.of-more:hover, button.of-more:focus-visible, button.of-more.on { color: v
 }
 .of-logpeek:hover { color: var(--bs-body-color); border-color: var(--of-dim); }
 
+/* the log dialog's header actions stay as one right-aligned pair; the close
+   glyph and the refresh glyph share the same box and optical size */
+.of-logactions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+.modal-header .text-truncate {
+  min-width: 0;
+  flex: 0 1 auto;
+}
+.of-logactions .icon-btn,
+.of-logactions .btn-close {
+  width: 1.35rem;
+  height: 1.35rem;
+  padding: 0;
+  margin: 0;
+  flex: 0 0 auto;
+}
+.of-logactions .icon-btn svg {
+  width: 16px;
+  height: 16px;
+  vertical-align: 0;
+}
+.of-logactions .btn-close {
+  font-size: 0.875rem;
+}
+
 /* the log drawer a peek opens — tail of dispatch-<id>-*.log, newest at the bottom.
    The holder chat shares the drawer under it, so the body is one column whose
    log pane takes the space the chat leaves */
@@ -1940,7 +1969,23 @@ button.of-more:hover, button.of-more:focus-visible, button.of-more.on { color: v
   border-top: 1px solid color-mix(in srgb, var(--of-line) 65%, transparent);
 }
 .of-chatsend input { font-size: 11px; }
-.of-chatsend .btn { min-width: 58px; }
+.of-chatsendbtn {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: 50%;
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+}
+.of-chatsendbtn svg {
+  width: 13px;
+  height: 13px;
+  margin-inline-start: -1px;
+}
+[dir="rtl"] .of-chatsendbtn svg {
+  transform: scaleX(-1);
+}
 
 .of-act {
   position: absolute;

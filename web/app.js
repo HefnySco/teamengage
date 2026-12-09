@@ -2164,6 +2164,11 @@ const YourDesk = ({ you, onDone, filter, steward, stewardCmd, items }) => {
   </div>`;
 };
 
+const SendIcon = () => html`
+  <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+    <path d="M15.854.146a.5.5 0 0 1 .11.54l-5.819 14.547a.75.75 0 0 1-1.329.124l-3.178-4.995L.643 7.184a.75.75 0 0 1 .124-1.33L15.314.037a.5.5 0 0 1 .54.11ZM6.636 10.07l2.761 4.338L14.13 2.576zm6.787-8.201L1.591 6.602l4.339 2.76z" />
+  </svg>`;
+
 // the run log's holder chat: the item's tell thread as speech bubbles, with
 // the composer under them. Sending is direct here — the input is the review
 // surface, like in any chat — while the item page's TellBox keeps its
@@ -2223,7 +2228,7 @@ const RunLogChat = ({ id, session, onTold }) => {
         placeholder="message the holder…" aria-label="message the holder"
         onInput=${(e) => setText(e.target.value)}
         onKeyDown=${(e) => e.key === "Enter" && send()} />
-      <button class="btn btn-sm btn-primary" disabled=${busy || !text.trim()} onClick=${send}>send</button>
+      <button type="button" class="btn btn-sm btn-primary of-chatsendbtn" title="send" aria-label="send" disabled=${busy || !text.trim()} onClick=${send}><${SendIcon} /></button>
     </div>
   </div>`;
 };
@@ -2266,8 +2271,10 @@ const RunLogModal = ({ id, session, onClose, onTold }) => {
           <div class="modal-header py-2 d-flex align-items-center gap-2">
             <b class="modal-title fs-6">${id} · run log</b>
             ${data?.file && html`<span class="small text-secondary text-truncate">${data.file}</span>`}
-            <button type="button" class=${"icon-btn ms-auto" + (busy ? " spinning" : "")} title="fetch the newest tail" disabled=${busy} onClick=${load}><${RefreshIcon} /></button>
-            <button type="button" class="btn-close" title="close" onClick=${onClose}></button>
+            <div class="of-logactions ms-auto">
+              <button type="button" class=${"icon-btn" + (busy ? " spinning" : "")} title="fetch the newest tail" disabled=${busy} onClick=${load}><${RefreshIcon} /></button>
+              <button type="button" class="btn-close" title="close" onClick=${onClose}></button>
+            </div>
           </div>
           <div class="modal-body p-0 of-runlog-body">
             <pre class="of-logview" ref=${preRef}>${err
