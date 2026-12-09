@@ -1199,12 +1199,16 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
     const { dispatchCmd } = await import("../../cli/commands/dispatch.js");
 
     const cliHome = mkdtempSync(join(tmpdir(), "te-dispatch-cli-"));
+    // unique DQ ids: startDaemon's deferred discoverOrphans scan reattaches
+    // /proc agent orphans by TE_ITEM — every other test seeds WS-0001, so a
+    // previous test's still-dying `sleep 30` child would be adopted here as
+    // a phantom running item. An id no other test uses skips as unknown_item.
     const wsr = await makeWs(
       `dispatch:\n  enabled: false\n  max_issues: 2\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
       [
-        { id: "SE-0101", status: "ready" },
-        { id: "SE-0102", status: "ready" },
-        { id: "WS-0001", status: "ready" },
+        { id: "DQ-0101", status: "ready" },
+        { id: "DQ-0102", status: "ready" },
+        { id: "DQ-0001", status: "ready" },
       ],
     );
     // a previous test's killed child can persist dispatch state from its
@@ -1236,15 +1240,15 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
       return true;
     }) as typeof process.stdout.write;
     try {
-      expect(await dispatchCmd(["set", "--max", "3", "--filter", "SE-01xx:ready"], cliHome)).toBe(0);
+      expect(await dispatchCmd(["set", "--max", "3", "--filter", "DQ-01xx:ready"], cliHome)).toBe(0);
       expect(await dispatchCmd(["on"], cliHome)).toBe(0);
       chunks.length = 0;
       expect(await dispatchCmd(["status"], cliHome)).toBe(0);
       const out = chunks.join("");
       expect(out).toContain("dispatch on · issues 1/3");
-      expect(out).toContain("filter: SE-01xx:ready");
-      expect(out).toContain("running: SE-0101 (work)");
-      expect(out).toContain("matched (2): SE-0101 (work), SE-0102 (work)");
+      expect(out).toContain("filter: DQ-01xx:ready");
+      expect(out).toContain("running: DQ-0101 (work)");
+      expect(out).toContain("matched (2): DQ-0101 (work), DQ-0102 (work)");
       expect(await dispatchCmd(["off"], cliHome)).toBe(0);
     } finally {
       process.stdout.write = origWrite;
