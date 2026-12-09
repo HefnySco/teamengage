@@ -4234,6 +4234,59 @@ describe("mail — the human tells a running agent, the agent acks (TE-0285)", (
     expect(await (await acall("GET", "/mail", t2)).text()).toContain("no mail");
     expect((await acall("POST", `/ack/${m2.id}`, t2, { reply: "done" })).status).toBe(200);
   });
+
+  it("GET /api/sessions serves each held item's recent thread — queued, delivered and acked (TE-0674)", async () => {
+    const store = ctx.workspaces.get("ws")!.store;
+    const { ids } = await store.createItems(
+      [{ type: "task", title: "thread check" }],
+      { kind: "human", session: "human", machine: "test" },
+    );
+    const id = ids[0];
+    expect((await api(`/api/items/${id}/approve`, { method: "POST" })).status).toBe(200);
+    const t = await agent("thread-holder");
+    expect((await acall("POST", `/claim/${id}`, t)).status).toBe(200);
+
+    const threadOf = async () => {
+      const ss = (await (await api("/api/sessions")).json()) as Array<{
+        agent: string;
+        mail: number;
+        mail_items: Array<{ id: string; state: string }>;
+        threads: Record<string, Array<Record<string, unknown>>>;
+      }>;
+      return ss.find((s) => s.agent === "thread-holder")!;
+    };
+
+    // told but the holder has not called the daemon — the thread shows it queued
+    const q = (await (await tell(id, { text: "first, still queued" })).json()) as { id: string };
+    let s = await threadOf();
+    expect(s.threads[id]?.find((m) => m.id === q.id)).toMatchObject({
+      state: "queued",
+      text: "first, still queued",
+    });
+    // mail_items still counts it as unacked mail
+    expect(s.mail_items.map((m) => m.id)).toContain(q.id);
+
+    // a second message is delivered by the mail poll, then acked with a reply
+    const d = (await (await tell(id, { text: "second, answered" })).json()) as { id: string };
+    await acall("GET", "/mail?via=reply", t);
+    expect((await acall("POST", `/ack/${d.id}`, t, { reply: "done — all green" })).status).toBe(200);
+
+    s = await threadOf();
+    const thread = s.threads[id]!;
+    expect(thread.find((m) => m.id === q.id)).toMatchObject({
+      state: "delivered",
+      delivered_to: expect.any(String),
+    });
+    expect(thread.find((m) => m.id === d.id)).toMatchObject({
+      state: "acked",
+      ack_text: "done — all green",
+      acked_at: expect.any(String),
+    });
+    // mail_items and the mail count keep their unacked-only meaning: q stays,
+    // the acked d drops out
+    expect(s.mail).toBe(1);
+    expect(s.mail_items.map((m) => m.id)).toEqual([q.id]);
+  });
 });
 
 describe("touch_overlap: hold — a ready item on paths an in-flight claim holds (TE-0344)", () => {

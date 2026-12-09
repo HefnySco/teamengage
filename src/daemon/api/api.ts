@@ -1507,14 +1507,31 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       const holding = new Map<string, string[]>();
       // TE-0285: each session's unacked mail — the seat badge + the row's list
       const mail = new Map<string, Message[]>();
+      // TE-0674: each held item's recent thread — the last 10 messages of any
+      // state, so the team page can show the whole tell/ack exchange
+      const threads = new Map<string, Map<string, Message[]>>();
       for (const wsr of want ? [want] : ctx.workspaces.values()) {
         const ops = new WorkspaceOps(wsr, ctx.sessions, wsr.links, ctx.home);
+        const heldHere = new Map<string, string[]>();
         for (const c of ops.index.claims.values()) {
           if (ops.index.get(c.item)?.meta.status !== PROGRESS_STATUS) continue;
+          heldHere.set(c.holder, [...(heldHere.get(c.holder) ?? []), c.item]);
           holding.set(c.holder, [...(holding.get(c.holder) ?? []), c.item]);
         }
         for (const [h, ms] of await ops.mailByHolder())
           mail.set(h, [...(mail.get(h) ?? []), ...ms]);
+        const byItem = new Map<string, Message[]>();
+        for (const m of await ops.store.mailStore.list())
+          byItem.set(m.item, [...(byItem.get(m.item) ?? []), m]);
+        for (const [h, items] of heldHere) {
+          for (const item of items) {
+            const ms = byItem.get(item);
+            if (!ms?.length) continue;
+            const t = threads.get(h) ?? new Map<string, Message[]>();
+            t.set(item, ms.slice(-10));
+            threads.set(h, t);
+          }
+        }
       }
       return ctx.sessions
         .list()
@@ -1542,6 +1559,27 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
             ? { delivery_problem: m.delivery_problem }
             : {}),
         })),
+        threads: Object.fromEntries(
+          [...(threads.get(s.id) ?? new Map<string, Message[]>()).entries()].map(
+            ([item, ms]) => [
+              item,
+              ms.map((m) => ({
+                id: m.id,
+                item: m.item,
+                text: m.text,
+                from: m.from,
+                priority: m.priority,
+                state: m.state,
+                sent_at: m.sent_at,
+                ...(m.session ? { session: m.session } : {}),
+                ...(m.delivered_at ? { delivered_at: m.delivered_at } : {}),
+                ...(m.delivered_to ? { delivered_to: m.delivered_to } : {}),
+                ...(m.ack_text ? { ack_text: m.ack_text } : {}),
+                ...(m.acked_at ? { acked_at: m.acked_at } : {}),
+              })),
+            ],
+          ),
+        ),
       }));
     } catch (e) {
       return sendErr(reply, e);
