@@ -459,6 +459,17 @@ te sync --leave    # before leaving a machine: hand its tasks over, then sync
   synced only by `te sync`.
 - The web UI's **Sync → sync now** runs the same thing. Agents never sync or
   push; only the human does.
+- **Superglobal workspace** (one per machine set, `te init --superglobal`):
+  `te sync` pulls and pushes its plans repo too — it holds the shared
+  `machines/` records every project workspace merges against. After the
+  per-project copies exist, run `te superglobal import` once: it is a dry
+  run by default, prints the fields where the copies disagree, and with
+  `--apply` (or `--choose <id>.<field>=<workspace>` for each conflict)
+  writes one base `machines/<id>.machine.md` per machine into the
+  superglobal workspace and rewrites each project's copy as an overlay
+  (apps, folders, databases, deploy edges, project rules). It refuses
+  while any involved plans repo has uncommitted changes, validates the
+  merged result, and commits each repo — it never pushes.
 
 ## 7a. Solo autonomy (optional)
 

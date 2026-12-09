@@ -514,6 +514,21 @@ export async function syncCmd(args: string[], home?: string): Promise<number> {
       clashes?: string[];
       mirrors?: MirrorReport[];
     };
+    // TE-0671: the superglobal workspace's plans repo syncs beside the
+    // project's — same shapes, no claims and no code repos.
+    superglobal?: {
+      error?: string;
+      remote?: string;
+      pulled?: number;
+      committed?: number;
+      pushed?: boolean;
+      dryRun?: boolean;
+      behind?: number;
+      ahead?: number;
+      changes?: number;
+      clashes?: string[];
+      mirrors?: MirrorReport[];
+    };
     code: CodeReport[];
   };
   if (flag(args, "--json")) {
@@ -551,6 +566,30 @@ export async function syncCmd(args: string[], home?: string): Promise<number> {
     w(`  mirror ${m.remote}: ${m.done.length ? m.done.join(", ") : "up to date"}${m.problems.length ? ` — ! ${m.problems.join("; ")}` : ""}`);
     trouble += m.problems.length;
   };
+  // TE-0671: the superglobal plans repo — same report shape as `plans`.
+  const superLine = (sg: NonNullable<typeof r.superglobal>) => {
+    if (sg.error) {
+      trouble++;
+      w(`superglobal: ! ${sg.error}`);
+      return;
+    }
+    if (sg.dryRun) {
+      w(`superglobal: [dry run] ${sg.behind} to pull, ${sg.ahead} to push, ${sg.changes} uncommitted${sg.remote ? ` (${sg.remote})` : ""}`);
+      for (const c of sg.clashes ?? []) {
+        trouble++;
+        w(`  ! ${c}`);
+      }
+    } else {
+      const bits = [
+        sg.pulled ? `pulled ${sg.pulled}` : "",
+        sg.committed ? `committed ${sg.committed}` : "",
+        sg.pushed ? "pushed" : "",
+      ].filter(Boolean);
+      w(`superglobal: ${bits.length ? bits.join(", ") : "up to date"}${sg.remote ? ` (${sg.remote})` : ""}`);
+    }
+    for (const m of sg.mirrors ?? []) mirrorLine(m);
+  };
+  if (r.superglobal) superLine(r.superglobal);
   for (const m of r.plans.mirrors ?? []) mirrorLine(m);
   const skipped = r.code.filter((c) => c.skipped && !(c.mirrors ?? []).length);
   for (const c of r.code) {
@@ -575,6 +614,7 @@ async function syncStatusCmd(args: string[], home?: string): Promise<number> {
     unsyncedClaims: string[];
     notPushed: Array<{ item: string; resource: string; merge_commit: string }>;
     pushed: Array<{ item: string; resource: string; remotes: string[] }>;
+    superglobal?: { repo: { remote: boolean; ahead: number; behind: number; upstream?: string } };
   };
   if (flag(args, "--json")) {
     process.stdout.write(JSON.stringify(s, null, 2) + "\n");
@@ -584,6 +624,15 @@ async function syncStatusCmd(args: string[], home?: string): Promise<number> {
     process.stdout.write("plans repo has no remote (sync is manual file/git ops)\n");
   } else {
     process.stdout.write(`plans repo: ${s.repo.ahead} ahead, ${s.repo.behind} behind ${s.repo.upstream ?? "?"}\n`);
+  }
+  // TE-0671: the superglobal workspace's plans repo, same status shape.
+  if (s.superglobal) {
+    const sg = s.superglobal.repo;
+    process.stdout.write(
+      sg.remote
+        ? `superglobal repo: ${sg.ahead} ahead, ${sg.behind} behind ${sg.upstream ?? "?"}\n`
+        : "superglobal repo has no remote\n",
+    );
   }
   if (s.unsyncedClaims.length) process.stdout.write(`unsynced claims: ${s.unsyncedClaims.join(", ")}\n`);
   for (const d of s.notPushed) {

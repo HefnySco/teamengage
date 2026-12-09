@@ -51,6 +51,7 @@ import { pruneCmd } from "./commands/prune.js";
 import { adviseCmd } from "./commands/advise.js";
 import { memoryCmd } from "./commands/memory.js";
 import { machinesCmd, envCmd, ENV_COMMAND } from "./commands/machines.js";
+import { superglobalCmd } from "./commands/superglobal.js";
 import { HOLD_ACTION, DRAFT_STATUS, DONE_STATUS, FEATURE_TYPE } from "./pack.js";
 // the tty help colours — every help screen goes through printUsage
 import { printUsage } from "./usage.js";
@@ -121,6 +122,8 @@ two machines (home ↔ work)
   te sync                pull + push the plans and the code
   te sync --leave        before you go: hand this machine's tasks over, then sync
   te sync --dry-run      what it would pull and push
+  te superglobal import  merge every project's machines/ into the superglobal workspace
+                         (dry run unless --apply; --choose <id>.<field>=<ws> answers a conflict)
 
 look around
   te ls [--status s]     te show <ID>     te ui (the board)
@@ -250,6 +253,7 @@ const USAGE_ALL = `te — every command
              rebuilds web/dist first when web sources are newer than the bundle; --build forces a rebuild
              systemd service (Linux): npm run autorun (install) | npm run restart | scripts/service.sh stop|status
   machines list|show|graph|probe|note|trans|rename   the machine registry + env reach edges
+  superglobal import [--apply] [--choose <id>.<field>=<ws>]   merge project machines/ into the superglobal workspace
   env [show|use|test|live]  which deployment env the CLI and the MCP shim target
   ui         print + open the board URL
 
@@ -377,6 +381,8 @@ async function main(argv: string[]): Promise<number> {
       return verifyCmd(rest, home);
     case "machines":
       return machinesCmd(rest, home);
+    case "superglobal":
+      return superglobalCmd(rest, home);
     case ENV_COMMAND:
       // `te env test` / `te env live` select which daemon the CLI and the MCP
       // shim talk to; the deployment envs (machines registry) keep `use`.

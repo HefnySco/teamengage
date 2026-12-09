@@ -667,7 +667,16 @@ function superglobalBaseFindings(root: string, loaded: LoadedMachine[]): Finding
         overlayFinding(l.file, `deploy edge '${edgeToOf(e) || "?"}' is a workspace edge — move it to a project overlay`),
       );
     }
-    if (m.runner)
+    // `runner` is legal in .machine.local — the merged doc cannot tell
+    // where it came from, so check the shared file's own frontmatter
+    let fmRunner = false;
+    try {
+      const fm = splitFrontmatter(readFileSync(join(root, l.file), "utf8"), l.file).fm;
+      fmRunner = (fm as Record<string, unknown> | undefined)?.runner === true;
+    } catch {
+      /* an unreadable file already has a parse finding */
+    }
+    if (fmRunner)
       findings.push(
         overlayFinding(l.file, `'runner' is per-computer — set it in machines/${m.id}.machine.local, not the shared file`),
       );

@@ -85,6 +85,7 @@ const ALLOW: Record<string, Set<string>> = {
   "src/agent/ops-tools.ts": new Set(["passed"]),
   "src/cli/commands/apps.ts": new Set(["machine"]),
   "src/cli/commands/machines.ts": new Set(["job", "env"]),
+  "src/cli/commands/superglobal.ts": new Set(["job"]), // trans heading '### ts · job <id> · actor' — the on-disk format, same as trans.ts
   "src/cli/commands/ops.ts": new Set(["waiting", "failed", "succeeded", "stopped", "installed_on"]),
   "src/core/ops/deployed.ts": new Set(["succeeded"]),
   "src/core/ops/job.ts": new Set(["job", "step", "draft", "pending", "running", "waiting", "failed", "passed", "succeeded", "stopped", "skipped", "aborted", "has_steps", "instance_of"]),

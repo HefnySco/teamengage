@@ -6528,6 +6528,8 @@ const PlansGit = ({ tick = 0 }) => {
         kind: m.skipped ? "muted" : m.problems.length ? "warn" : "ok",
       });
     for (const m of r?.plans?.mirrors ?? []) push("plans", m);
+    // TE-0671: the superglobal workspace's plans repo gets its own rows
+    for (const m of r?.superglobal?.mirrors ?? []) push("superglobal", m);
     for (const c of r?.code ?? []) for (const m of c.mirrors ?? []) push(c.resource, m);
     return rows;
   };
@@ -6855,6 +6857,9 @@ const Sync = () => {
     <div class="card card-body mb-2">
       plans repo: ${s.repo.remote ? html`${s.repo.ahead} ahead / ${s.repo.behind} behind <span class="text-secondary">${s.repo.upstream ?? ""}</span>` : "no remote"}
     </div>
+    ${s.superglobal && html`<div class="card card-body mb-2">
+      superglobal repo${s.superglobal.name ? html` (${s.superglobal.name})` : ""}: ${s.superglobal.repo.remote ? html`${s.superglobal.repo.ahead} ahead / ${s.superglobal.repo.behind} behind <span class="text-secondary">${s.superglobal.repo.upstream ?? ""}</span>` : "no remote"}
+    </div>`}
     ${s.unsyncedClaims.length > 0 && html`<div class="alert alert-warning py-2">unsynced claims: ${s.unsyncedClaims.join(", ")}</div>`}
     <h3 class="h6 mt-3">Merged, not pushed</h3>
     <div class="list-group overflow-y-auto" style=${{ maxHeight: "46vh" }}>
