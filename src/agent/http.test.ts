@@ -996,14 +996,14 @@ describe("start — one setup call (TE-0350)", () => {
     await mkItem("WS-0062");
     const holder = await hello("http-holder");
     const held = await call("POST", "/agent/claim/WS-0062", { token: holder });
-    expect(held.status).toBe(200);
+    expect(held.status, held.text).toBe(200);
     expect(held.text).toMatch(/^claimed WS-0062 /);
     expect(ctx.workspaces.get("ws")!.store.idx.get("WS-0062")!.claim?.holder).toMatch(
       /^http-holder@test#/,
     );
 
     const r = await call("POST", "/agent/start/WS-0062", { body: { agent: "http-late" } });
-    expect(r.status).toBe(409);
+    expect(r.status, r.text).toBe(409);
     expect(r.text).toMatch(
       /^token \S+\nsession http-late@test#\w{4} on test label WS-0062\nERROR CLAIM_REFUSED: already claimed by http-holder@/,
     );
