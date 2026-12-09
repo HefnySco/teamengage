@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach } from "vitest";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, statSync, existsSync } from "node:fs";
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, statSync, existsSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
@@ -660,9 +660,11 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
     mkdirSync(join(home, ".teamengage"), { recursive: true });
     const promptFile = join(home, "seat-prompt.txt");
     const stewardScript = join(home, "steward-capture.sh");
+    // write-then-mv: existsSync on the target means the prompt is complete —
+    // a bare `> "$1"` can be seen empty or partial while printf is mid-write
     writeFileSync(
       stewardScript,
-      '#!/usr/bin/env bash\nprintf \'%s\' "$TE_PROMPT" > "$1"\n',
+      '#!/usr/bin/env bash\nprintf \'%s\' "$TE_PROMPT" > "$1.tmp" && mv "$1.tmp" "$1"\n',
       { mode: 0o755 },
     );
     writeFileSync(
@@ -683,13 +685,15 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
     await untilEvent("steward_start", 1);
     // the capture script writes the prompt file before it exits — a stale
     // steward_exit from an earlier test can land first under suite load, so
-    // poll for the file itself
+    // poll for non-empty content, not just the file's existence
     const deadline = Date.now() + 8000;
-    while (!existsSync(promptFile) && Date.now() < deadline) {
+    let prompt = "";
+    while (Date.now() < deadline) {
+      prompt = existsSync(promptFile) ? readFileSync(promptFile, "utf8") : "";
+      if (prompt) break;
       await sleep(40);
     }
-    expect(existsSync(promptFile)).toBe(true);
-    const prompt = readFileSync(promptFile, "utf8");
+    expect(prompt).not.toBe("");
     // rule 1: a needs_human review is decided inside the powers, not escalated
     expect(prompt).toContain('a review marked "needs human" is not an escalation by itself');
     // rule 2: an accept refused on an undone in-scope dependency is retried after settling it
@@ -706,7 +710,7 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
     const stewardScript = join(home, "steward-capture-683.sh");
     writeFileSync(
       stewardScript,
-      '#!/usr/bin/env bash\nprintf \'%s\' "$TE_PROMPT" > "$1"\nexec sleep 120\n',
+      '#!/usr/bin/env bash\nprintf \'%s\' "$TE_PROMPT" > "$1.tmp" && mv "$1.tmp" "$1"\nexec sleep 120\n',
       { mode: 0o755 },
     );
     writeFileSync(
@@ -730,13 +734,15 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
     d.tick();
     await untilEvent("steward_start", 1);
     // the capture script writes the prompt file before it exits — poll for
-    // the file itself, a stale steward_exit can land first under suite load
+    // non-empty content; a stale steward_exit can land first under suite load
     const deadline = Date.now() + 8000;
-    while (!existsSync(promptFile) && Date.now() < deadline) {
+    let prompt = "";
+    while (Date.now() < deadline) {
+      prompt = existsSync(promptFile) ? readFileSync(promptFile, "utf8") : "";
+      if (prompt) break;
       await sleep(40);
     }
-    expect(existsSync(promptFile)).toBe(true);
-    const prompt = readFileSync(promptFile, "utf8");
+    expect(prompt).not.toBe("");
     const scopeBlock = prompt.split("SCOPE —")[1]?.split("```")[1] ?? "";
     for (const id of ["WS-0001", "WS-0002", "WS-0003"]) {
       expect(scopeBlock).toContain(id);
@@ -755,6 +761,175 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
       "WS-0005",
     ]);
   });
+
+  it("TE-0684: a seat run that fails to spawn is retried after the backoff on an unchanged board", async () => {
+    const clock = newLifeClock();
+    mkdirSync(join(home, ".teamengage"), { recursive: true });
+    writeFileSync(
+      join(home, ".teamengage", "machine.yaml"),
+      `name: test\nrun:\n  steward: 'true'\n  nice: 0\n`,
+    );
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n`,
+      [{ id: "WS-0001", status: "in_review", aiReview: { verdict: "ok", summary: "one" } }],
+      clock,
+    );
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const m = ops.mandatePropose(
+      { request: "accept the review", scope: "WS-0001", powers: ["accept"] },
+      { session: "test", machine: "test" },
+    );
+    ops.mandateConfirm(m.id);
+    const d = dispatcher(wsr);
+    // bash resolves to a dangling link — the steward spawn fails outright
+    const fakeBin = join(home, "te-684-no-bash");
+    mkdirSync(fakeBin, { recursive: true });
+    symlinkSync(join(home, "bash-not-there-yet"), join(fakeBin, "bash"));
+    const bashPath = ["/bin/bash", "/usr/bin/bash", "/usr/local/bin/bash"].find(existsSync);
+    expect(bashPath).toBeTruthy();
+    const savedPath = process.env.PATH;
+    process.env.PATH = `${fakeBin}:${savedPath ?? ""}`;
+    try {
+      d.tick();
+      await untilEvent("steward_fail", 1);
+      const fail = events.find((e) => e.kind === "steward_fail")!.data;
+      expect(String(fail.run)).toContain(`steward-${m.id}-seat-`);
+      // inside the 2-minute backoff the unchanged board starts nothing
+      clock.advance(60_000);
+      d.tick();
+      await sleep(300);
+      d.tick();
+      await sleep(300);
+      expect(events.filter((e) => e.kind === "steward_start")).toHaveLength(0);
+      expect(events.filter((e) => e.kind === "steward_fail")).toHaveLength(1);
+      // bash resolves again and the backoff has passed — the seat retries
+      rmSync(join(fakeBin, "bash"));
+      symlinkSync(bashPath!, join(fakeBin, "bash"));
+      clock.advance(61_000);
+      d.tick();
+      await untilEvent("steward_start", 1);
+      await untilEvent("steward_exit", 1);
+      // the clean exit committed the fingerprints — the board sleeps again
+      d.tick();
+      await sleep(300);
+      d.tick();
+      await sleep(300);
+      expect(events.filter((e) => e.kind === "steward_start")).toHaveLength(1);
+    } finally {
+      process.env.PATH = savedPath;
+    }
+  }, 30_000);
+
+  it("TE-0684: a seat run that exits non-zero is retried after a growing backoff on an unchanged board", async () => {
+    const clock = newLifeClock();
+    mkdirSync(join(home, ".teamengage"), { recursive: true });
+    writeFileSync(
+      join(home, ".teamengage", "machine.yaml"),
+      `name: test\nrun:\n  steward: 'false'\n  nice: 0\n`,
+    );
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n`,
+      [{ id: "WS-0001", status: "in_review", aiReview: { verdict: "ok", summary: "one" } }],
+      clock,
+    );
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const m = ops.mandatePropose(
+      { request: "accept the review", scope: "WS-0001", powers: ["accept"] },
+      { session: "test", machine: "test" },
+    );
+    ops.mandateConfirm(m.id);
+    const d = dispatcher(wsr);
+    d.tick();
+    await untilEvent("steward_start", 1);
+    await untilEvent("steward_exit", 1);
+    expect(events.find((e) => e.kind === "steward_exit")!.data.code).toBe(1);
+    // inside the first 2-minute backoff nothing restarts
+    clock.advance(60_000);
+    d.tick();
+    await sleep(300);
+    d.tick();
+    await sleep(300);
+    expect(events.filter((e) => e.kind === "steward_start")).toHaveLength(1);
+    // past it the seat retries — and fails again, so the next wait is 5 minutes
+    clock.advance(61_000);
+    d.tick();
+    await untilEvent("steward_start", 2);
+    await untilEvent("steward_exit", 2);
+    clock.advance(4 * 60_000);
+    d.tick();
+    await sleep(300);
+    d.tick();
+    await sleep(300);
+    expect(events.filter((e) => e.kind === "steward_start")).toHaveLength(2);
+    clock.advance(61_000);
+    d.tick();
+    await untilEvent("steward_start", 3);
+  }, 30_000);
+
+  it("TE-0684: an in-scope agent that goes stuck wakes the seat on the next tick", async () => {
+    const clock = newLifeClock();
+    mkdirSync(join(home, ".teamengage"), { recursive: true });
+    writeFileSync(
+      join(home, ".teamengage", "machine.yaml"),
+      `name: test\nrun:\n  steward: 'true'\n  nice: 0\n`,
+    );
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  agents:\n    - { role: coder, command: "sleep 300" }\n`,
+      [{ id: "WS-0001", status: "ready" }],
+      clock,
+    );
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const m = ops.mandatePropose(
+      { request: "watch the item", scope: "WS-0001", powers: ["accept"] },
+      { session: "test", machine: "test" },
+    );
+    ops.mandateConfirm(m.id);
+    const d = dispatcher(wsr);
+    d.tick();
+    await untilEvent("dispatch_start", 1);
+    // the board is unchanged — no wait kind yet, so the seat sleeps
+    d.tick();
+    await sleep(300);
+    expect(events.filter((e) => e.kind === "steward_start")).toHaveLength(0);
+    // past the stuck threshold the child's silence is a wait kind — the
+    // fingerprint moves and the seat wakes on this tick
+    clock.advance(21 * 60_000);
+    d.tick();
+    await untilEvent("steward_start", 1);
+    await untilEvent("steward_exit", 1);
+  }, 30_000);
+
+  it("TE-0684: a clean seat exit writes the new fingerprints to the dispatch state file before the next tick", async () => {
+    mkdirSync(join(home, ".teamengage"), { recursive: true });
+    writeFileSync(
+      join(home, ".teamengage", "machine.yaml"),
+      `name: test\nrun:\n  steward: 'true'\n  nice: 0\n`,
+    );
+    const wsr = await makeWs(`dispatch:\n  enabled: true\n  filter: "*"\n`, [
+      { id: "WS-0001", status: "in_review", aiReview: { verdict: "ok", summary: "one" } },
+    ]);
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const m = ops.mandatePropose(
+      { request: "accept the review", scope: "WS-0001", powers: ["accept"] },
+      { session: "test", machine: "test" },
+    );
+    ops.mandateConfirm(m.id);
+    const d = dispatcher(wsr);
+    d.tick();
+    await untilEvent("steward_exit", 1);
+    // the exit handler persisted before this read — no tick ran in between
+    const state = JSON.parse(readFileSync(join(home, "dispatch", "ws.json"), "utf8")) as {
+      seat_state?: Record<string, Record<string, string>>;
+    };
+    const fingerprints = state.seat_state?.[m.id];
+    expect(fingerprints?.["WS-0001"]).toBeTruthy();
+    expect(fingerprints!["WS-0001"]).toContain("verdict");
+    d.tick();
+    await sleep(300);
+    d.tick();
+    await sleep(300);
+    expect(events.filter((e) => e.kind === "steward_start")).toHaveLength(1);
+  }, 30_000);
 
   it("TE-0679: stop.no_progress holds an item after two advice-only seat runs — the next prompt marks it held, not work", async () => {
     const promptFile = join(home, "seat-prompt-679.txt");
@@ -991,7 +1166,9 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
     const d = dispatcher(wsr);
     d.tick();
     const itemFile = join(wsr.ws.plansDir, "items", "WS", "WS-0001.md");
-    const deadline = Date.now() + 8000;
+    // spawn → exit → reap → annotate is a real chain — under suite load it
+    // can take well over the old 8 s; poll for the log line itself
+    const deadline = Date.now() + 25_000;
     let text = "";
     while (Date.now() < deadline) {
       text = readFileSync(itemFile, "utf8");
@@ -999,7 +1176,7 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
       await sleep(50);
     }
     expect(text).toContain("refused 2 tool calls needing confirmation");
-  });
+  }, 60_000);
 
   it("with dispatch unset or disabled the daemon starts nothing", async () => {
     const wsrUnset = await makeWs("");

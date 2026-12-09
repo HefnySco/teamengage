@@ -45,8 +45,13 @@ const dockerOk = (() => {
   }
 })();
 
-const PORT = 2299;
-const NAME = "te-sshd-test";
+// unique per process: two parity runs on one machine must not share the
+// container name or port — each run's `docker rm -f`/`run -p` would kill or
+// collide with the other's sshd mid-suite. The pid picks a starting port;
+// beforeAll steps forward until docker accepts the bind (a leaked container
+// or unrelated listener can hold a candidate).
+let PORT = 20000 + (process.pid % 40000);
+const NAME = `te-sshd-test-${process.pid}`;
 const REMOTE_DIR = "/home/te/data";
 
 let home: string;
@@ -84,11 +89,21 @@ beforeAll(async () => {
   const pub = readFileSync(`${key}.pub`, "utf8").trim();
 
   execFileSync("docker", ["rm", "-f", NAME], { stdio: "ignore" });
-  execFileSync("docker", [
-    "run", "-d", "--name", NAME, "-p", `${PORT}:22`, IMAGE,
-    "bash", "-c",
-    `apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-server rsync >/dev/null 2>&1 && mkdir /run/sshd && useradd -m te && mkdir -p /home/te/.ssh ${REMOTE_DIR} && echo '${pub}' > /home/te/.ssh/authorized_keys && chown -R te:te /home/te && chmod 700 /home/te/.ssh && chmod 600 /home/te/.ssh/authorized_keys && exec /usr/sbin/sshd -D -e`,
-  ]);
+  const containerCmd = `apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-server rsync >/dev/null 2>&1 && mkdir /run/sshd && useradd -m te && mkdir -p /home/te/.ssh ${REMOTE_DIR} && echo '${pub}' > /home/te/.ssh/authorized_keys && chown -R te:te /home/te && chmod 700 /home/te/.ssh && chmod 600 /home/te/.ssh/authorized_keys && exec /usr/sbin/sshd -D -e`;
+  let bound = false;
+  for (let attempt = 0; attempt < 10 && !bound; attempt++) {
+    try {
+      execFileSync("docker", [
+        "run", "-d", "--name", NAME, "-p", `${PORT}:22`, IMAGE,
+        "bash", "-c", containerCmd,
+      ]);
+      bound = true;
+    } catch {
+      execFileSync("docker", ["rm", "-f", NAME], { stdio: "ignore" });
+      PORT += 1;
+    }
+  }
+  if (!bound) throw new Error(`ssh.test: no free host port for ${NAME} near ${PORT}`);
   // wait for sshd (apt install can take a while)
   const deadline = Date.now() + 270_000;
   for (;;) {
