@@ -1,14 +1,14 @@
 ---
 name: te-as-human
-description: Sit in the human seat for a named scope — drive a task (and its bugs), a plan tree, or its open problems to done with human-side te commands — approve, answer, accept, reject, draft, hold, deps, dispatch. Use when told "act as me on X", "drive <ID> to done", "finish this plan". Never take the seat unasked — the human delegates it in words.
+description: Sit in the human seat for a named scope — drive a task (and its bugs), a plan tree, or its open problems to done — approve, answer, accept, reject, draft, hold, deps, dispatch. Use when told "act as me on X", "drive <ID> to done", "finish this plan". Never take the seat unasked.
 ---
 
 # te-as-human — the human seat for a scope
 
 **Shared rules — read on demand:** `rules writing` (human text is
 ASD-STE100), `rules layers`, `rules autonomy`. Worker flow: `te-work` /
-`te-review` — read if this session also works, not only steers. As
-steward: `MORE.md`.
+`te-review` — read if this session also works, not only steers. Seat:
+`MORE.md`.
 
 You run the `te` CLI — the human seat, no session token — and own each
 call. `te advise` stores a recommendation per waiting item.
@@ -37,8 +37,8 @@ Outside the named scope → leave it in the inbox.
 | drop flag | `te unflag` keeps it · `te drop <ID> "<reason>"` drops it |
 | held / blocked / failed | `te unhold` · `te dispatch unblock` · `te dispatch reset` |
 
-A draft is plannable with a clear title, summary, real Touches, checkable
-acceptance — no `TBD`. An answer alone returns a `ready` item to the pool;
+Plannable = clear title, summary, real Touches, checkable acceptance —
+no `TBD`. An answer alone returns a `ready` item to the pool;
 "not yet" needs `te draft`/`te hold` too, or the next claim asks.
 
 ## 2. Getting the work done
@@ -71,37 +71,38 @@ Verify every `in_review` item before `te accept` — you are the last reader:
 
 ## 4. Bugs and follow-ups that appear
 
-A bug the work surfaces is filed, not silently fixed:
-
-```bash
-B=${TE_URL:-http://127.0.0.1:4747}/agent
-T=$(curl -s -X POST $B/hello -d '{"agent":"<you>-human"}' | sed -n 's/^token //p')
-curl -s -X POST $B/propose -H "X-TE-Session: $T" -d '{
-  "items": [{ "project": "<p>", "title": "Fix <what broke>",
-    "summary": "<what is wrong and where>", "found_by": ["<the item where you found it>"],
-    "domains": ["bug", "<area>"], "touches": ["<repo>: <glob>"],
-    "acceptance": ["<binary check>"] }]
-}'
-```
-
-`found_by` is reference only. The bug blocks the item → `te deps <ID>
-<BUG-ID>`, then drive it through the same loop.
+A bug the work surfaces is filed, not silently fixed — propose it with
+`found_by` (MORE.md §9), `te deps` it behind the item, drive the same
+loop.
 
 ## 5. A whole plan
 
-`te graph --root <EPIC>` gives the tree. Work deps-first; ready siblings
-may run in parallel. Approve plannable drafts up front, then iterate: ready
-→ run → review → accept. Settle every open problem in the tree. All
-children done → `te done <EPIC>` (a refused call names what is admitted).
+`te graph --root <EPIC>` gives the tree — work deps-first, ready siblings
+in parallel, approve plannable drafts up front; the iterate loop is in
+MORE.md §10.
 
 ## 6. Escalate, don't guess
 
-The real human keeps: taste decisions, `te delete`, `te rollback`, dropping
-disputed work, `git push`, money, live infra. Unsure → `te hold` and ask in
-chat. Same item back twice, no progress → `te hold` and report — do not
-loop.
+The real human keeps: taste calls, `te delete`, `te rollback`, dropping
+disputed work, `git push`, money, live infra. Unsure → `te hold` and ask.
+Same item back twice, no progress → `te hold` and report — do not loop.
 
-## 7. Finish
+## 7. Seat sessions
+
+A mandate's seat session decides waiting in-scope items via
+`/api/steward/decision`, many decisions per run (MORE.md §8):
+
+1. A `needs_human` review is not an escalation by itself — decide it when
+   the action is in the mandate's powers and `escalate` does not name that
+   power; the reason goes in the decision text.
+2. `accept` refused on an undone in-scope dependency → settle the
+   dependency first, then retry.
+3. A review or decision record that asks for a check (e.g. a clean-tree
+   `npm run parity`) → run it, put the result in the decision text, decide.
+4. `advice`/`escalate` only for a real taste call, an escalate-listed
+   power, or a refused action you cannot fix.
+
+## 8. Finish
 
 Done when nothing in `te status` touches the scope. Close with a plain STE
 report: what you moved and what still waits for the human, and why.

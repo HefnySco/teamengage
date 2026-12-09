@@ -656,6 +656,42 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
     expect(second.data.mandate).toBe(m2.id);
   });
 
+  it("TE-0680: the seat prompt states the four seat rules", async () => {
+    mkdirSync(join(home, ".teamengage"), { recursive: true });
+    const promptFile = join(home, "seat-prompt.txt");
+    const stewardScript = join(home, "steward-capture.sh");
+    writeFileSync(
+      stewardScript,
+      '#!/usr/bin/env bash\nprintf \'%s\' "$TE_PROMPT" > "$1"\n',
+      { mode: 0o755 },
+    );
+    writeFileSync(
+      join(home, ".teamengage", "machine.yaml"),
+      `name: test\nrun:\n  steward: '${stewardScript} ${promptFile} #'\n`,
+    );
+    const wsr = await makeWs(`dispatch:\n  enabled: true\n  filter: "*"\n`, [
+      { id: "WS-0001", status: "in_review", aiReview: { verdict: "ok", summary: "one" } },
+    ]);
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const m = ops.mandatePropose(
+      { request: "accept the review", scope: "WS-0001", powers: ["accept"] },
+      { session: "test", machine: "test" },
+    );
+    ops.mandateConfirm(m.id);
+    const d = dispatcher(wsr);
+    d.tick();
+    await untilEvent("steward_exit", 1);
+    const prompt = readFileSync(promptFile, "utf8");
+    // rule 1: a needs_human review is decided inside the powers, not escalated
+    expect(prompt).toContain('a review marked "needs human" is not an escalation by itself');
+    // rule 2: an accept refused on an undone in-scope dependency is retried after settling it
+    expect(prompt).toContain("settle the dependency first, then retry the accept");
+    // rule 3: a requested check is run and its result goes in the decision text
+    expect(prompt).toContain('clean-worktree "npm run parity"');
+    // rule 4: advice/escalate only for taste, an escalate-listed power, or an unfixable refusal
+    expect(prompt).toContain("a refused action you cannot fix — nothing else");
+  });
+
   it("machine.yaml run.exclude_domains refuses excluded items whatever the filter says (TE-0248)", async () => {
     mkdirSync(join(home, ".teamengage"), { recursive: true });
     writeFileSync(
