@@ -1886,11 +1886,50 @@ button.of-more:hover, button.of-more:focus-visible, button.of-more.on { color: v
   min-height: 110px;
 }
 
+.of-logsplit {
+  flex: 0 0 9px;
+  position: relative;
+  cursor: row-resize;
+  touch-action: none;
+}
+.of-logsplit::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 4px;
+  border-top: 1px solid var(--of-line);
+}
+.of-logsplit::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 2px;
+  width: 34px;
+  height: 5px;
+  border-radius: 3px;
+  transform: translateX(-50%);
+  background: color-mix(in srgb, var(--of-dim) 34%, transparent);
+  opacity: 0.45;
+  transition: opacity 0.12s;
+}
+.of-logsplit:hover::after,
+.of-logsplit:focus-visible::after {
+  opacity: 1;
+}
+.of-logsplit:focus-visible {
+  outline: none;
+}
+.of-logsplit:focus-visible::before {
+  border-top-color: var(--bs-primary);
+}
+
 /* holder chat inside the run-log drawer — outbound human messages on the
    right, the agent's ack on the left, composer pinned at the bottom */
 .of-chat {
   flex: none;
-  border-top: 1px solid var(--of-line);
+  display: flex;
+  flex-direction: column;
   background: color-mix(in srgb, var(--of-docbg) 88%, var(--bs-body-bg));
 }
 .of-chathead {
@@ -1920,6 +1959,11 @@ button.of-more:hover, button.of-more:focus-visible, button.of-more.on { color: v
   flex-direction: column;
   gap: 6px;
   padding: 6px 12px;
+}
+.of-chat.sized .of-chatmsgs {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
 }
 .of-chatpair {
   display: flex;
@@ -1951,9 +1995,19 @@ button.of-more:hover, button.of-more:focus-visible, button.of-more.on { color: v
   color: var(--of-dim);
   font: 9px/1.2 var(--bs-font-monospace);
 }
-.of-chatst-queued { color: var(--bs-secondary-color); }
-.of-chatst-delivered { color: var(--bs-info); }
-.of-chatst-acked { color: var(--bs-success); }
+.of-chatchecks {
+  display: inline-block;
+  font-family: var(--bs-font-sans-serif);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: -0.16em;
+  padding-inline-end: 0.16em;
+  line-height: 1;
+  transform: translateY(0.5px);
+}
+.of-chatst-queued,
+.of-chatst-delivered { color: var(--bs-secondary-color); }
+.of-chatst-acked { color: var(--bs-info); }
 .of-chatst-urgent { color: var(--bs-danger); }
 .of-chatempty {
   margin: auto;

@@ -2169,12 +2169,19 @@ const SendIcon = () => html`
     <path d="M15.854.146a.5.5 0 0 1 .11.54l-5.819 14.547a.75.75 0 0 1-1.329.124l-3.178-4.995L.643 7.184a.75.75 0 0 1 .124-1.33L15.314.037a.5.5 0 0 1 .54.11ZM6.636 10.07l2.761 4.338L14.13 2.576zm6.787-8.201L1.591 6.602l4.339 2.76z" />
   </svg>`;
 
+const ChatStateMark = ({ state }) => {
+  const st = state ?? "queued";
+  const label = st === "queued" ? "sent" : st;
+  const mark = st === "queued" ? "✓" : st === "delivered" || st === "acked" ? "✓✓" : st;
+  return html`<span class=${`of-chatst of-chatst-${st}` + (mark.includes("✓") ? " of-chatchecks" : "")} title=${label} aria-label=${label}>${mark}</span>`;
+};
+
 // the run log's holder chat: the item's tell thread as speech bubbles, with
 // the composer under them. Sending is direct here — the input is the review
 // surface, like in any chat — while the item page's TellBox keeps its
 // confirm dialog. A sent record is pinned locally as queued until the next
 // sessions snapshot replaces it.
-const RunLogChat = ({ id, session, onTold }) => {
+const RunLogChat = ({ id, session, onTold, height, rootRef }) => {
   const [text, setText] = useState("");
   const [extra, setExtra] = useState([]);
   const [busy, setBusy] = useState(false);
@@ -2203,7 +2210,7 @@ const RunLogChat = ({ id, session, onTold }) => {
     onTold?.();
   };
   const who = session ? `${session.agent}@${session.machine}` : "the next holder";
-  return html`<div class="of-chat">
+  return html`<div class=${"of-chat" + (height ? " sized" : "")} ref=${rootRef} style=${height ? { height: `${height}px` } : null}>
     <div class="of-chathead">
       <b>chat with the holder</b>
       <span class="of-chatwho">${who}</span>
@@ -2213,7 +2220,7 @@ const RunLogChat = ({ id, session, onTold }) => {
         <div class="of-chatmsg out" title=${m.id}>
           <div class="of-chattext">${m.text}</div>
           <div class="of-chatmeta">
-            you · ${ago(m.sent_at)} ago · <span class=${"of-chatst of-chatst-" + (m.state ?? "queued")}>${m.state ?? "queued"}</span>${m.priority === "urgent" ? html` · <span class="of-chatst of-chatst-urgent">urgent</span>` : ""}
+            you · ${ago(m.sent_at)} ago · <${ChatStateMark} state=${m.state} />${m.priority === "urgent" ? html` · <span class="of-chatst of-chatst-urgent">urgent</span>` : ""}
           </div>
         </div>
         ${m.ack_text && html`<div class="of-chatmsg in">
@@ -2241,6 +2248,21 @@ const RunLogModal = ({ id, session, onClose, onTold }) => {
   const [err, setErr] = useState(null);
   const [busy, setBusy] = useState(false);
   const preRef = useRef(null);
+  const bodyRef = useRef(null);
+  const chatRef = useRef(null);
+  const stopSplitDrag = useRef(null);
+  const [bodyHeight, setBodyHeight] = useState(null);
+  const [chatHeight, setChatHeight] = useState(null);
+  const splitMeasure = () => {
+    const body = bodyRef.current;
+    const chat = chatRef.current;
+    if (!body || !chat) return null;
+    return {
+      body: body.getBoundingClientRect().height,
+      chat: chat.getBoundingClientRect().height,
+    };
+  };
+  const clampChat = (px, bodyPx) => Math.max(110, Math.min(bodyPx - 119, px));
   const load = async () => {
     setBusy(true);
     try {
@@ -2261,6 +2283,34 @@ const RunLogModal = ({ id, session, onClose, onTold }) => {
     const el = preRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [data]);
+  useEffect(() => () => stopSplitDrag.current?.(), []);
+  const dragSplit = (e) => {
+    e.preventDefault();
+    const m = splitMeasure();
+    if (!m) return;
+    const startY = e.clientY;
+    const startChat = m.chat;
+    const move = (ev) => {
+      setBodyHeight(m.body);
+      setChatHeight(clampChat(startChat + (startY - ev.clientY), m.body));
+    };
+    const end = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", end);
+      stopSplitDrag.current = null;
+    };
+    stopSplitDrag.current = end;
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", end);
+  };
+  const keySplit = (e) => {
+    if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+    e.preventDefault();
+    const m = splitMeasure();
+    if (!m) return;
+    setBodyHeight(m.body);
+    setChatHeight(clampChat(m.chat + (e.key === "ArrowUp" ? 24 : -24), m.body));
+  };
   return html`
     <div class="modal-backdrop show"></div>
     <div class="modal d-block" tabindex="-1"
@@ -2276,13 +2326,15 @@ const RunLogModal = ({ id, session, onClose, onTold }) => {
               <button type="button" class="btn-close" title="close" onClick=${onClose}></button>
             </div>
           </div>
-          <div class="modal-body p-0 of-runlog-body">
+          <div class="modal-body p-0 of-runlog-body" ref=${bodyRef} style=${bodyHeight ? { height: `${bodyHeight}px` } : null}>
             <pre class="of-logview" ref=${preRef}>${err
               ? `could not load the log — ${err.message}`
               : data
                 ? data.lines.join("\n") || "(empty log)"
                 : "loading\u2026"}</pre>
-            <${RunLogChat} id=${id} session=${session} onTold=${onTold} />
+            <div class="of-logsplit" role="separator" aria-orientation="horizontal" aria-label="resize the log and chat" title="drag to resize the log and chat" tabindex="0"
+              onPointerDown=${dragSplit} onKeyDown=${keySplit}></div>
+            <${RunLogChat} id=${id} session=${session} onTold=${onTold} height=${chatHeight} rootRef=${chatRef} />
           </div>
         </div>
       </div>

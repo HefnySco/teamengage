@@ -81,10 +81,13 @@ describe("run-log holder chat", () => {
     expect(seat).not.toContain("of-tell");
     expect(seat).not.toContain("TellBox");
     const modal = app.slice(app.indexOf("const RunLogModal ="), app.indexOf("const OpsFloor ="));
-    expect(modal).toContain("<${RunLogChat} id=${id} session=${session} onTold=${onTold} />");
+    expect(modal).toContain("<${RunLogChat} id=${id} session=${session} onTold=${onTold} height=${chatHeight} rootRef=${chatRef} />");
     expect(modal).toContain('title="fetch the newest tail"');
     expect(modal).toContain("<${RefreshIcon} />");
     expect(modal).toContain('class="of-logactions ms-auto"');
+    expect(modal).toContain('role="separator"');
+    expect(modal).toContain('aria-label="resize the log and chat"');
+    expect(modal).toContain("onPointerDown=${dragSplit}");
     expect(modal).not.toContain("modal-footer");
   });
 
@@ -95,7 +98,12 @@ describe("run-log holder chat", () => {
     expect(chat).toContain('state: m.state ?? "queued"');
     expect(chat).toContain('aria-label="send"');
     expect(chat).toContain("<${SendIcon} />");
+    expect(chat).toContain("<${ChatStateMark} state=${m.state} />");
     expect(chat).not.toContain(">send</button>");
+    const stateMark = app.slice(app.indexOf("const ChatStateMark ="), app.indexOf("// the run log's holder chat"));
+    expect(stateMark).toContain('st === "queued" ? "✓"');
+    expect(stateMark).toContain('st === "delivered" || st === "acked" ? "✓✓"');
+    expect(stateMark).toContain('st === "queued" ? "sent" : st');
   });
 
   it("the floor passes the holding session into the run-log dialog", () => {
