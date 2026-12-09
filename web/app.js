@@ -36,6 +36,7 @@ import {
   FieldCell, fieldDraftValue, fieldPatchValue,
   PackHeaderChips, PackStrip, PackSections,
   machineMergeInfo, machineHasOverlay, SrcMark, SrcFileLink,
+  mergeTellThread,
 } from "./kit/index.js";
 import { glyph, matchQuery } from "./page-tools.js";
 import { lang, localizePackData, onLang, t, tf, tk, tt } from "./i18n.js";
@@ -1004,22 +1005,34 @@ const DecisionCard = ({ d, canChange, onChange }) => {
 // TE-0285 (T1): the item's message record — the human's messages to the
 // holder and the holder's acks; the box posts through POST /api/items/:id/tell.
 // Also used on the team page's session row, where it targets one held item.
-const TellBox = ({ id, messages, onTell, compact }) => {
+// TE-0675: `live` turns it into the team page's thread view — `messages` is
+// the daemon's per-session thread, a send toasts the new id and pins the
+// record as queued until the next snapshot replaces it, and the queued badge
+// explains the wait. The item page keeps the plain box (no `live`).
+const TellBox = ({ id, messages, onTell, compact, live }) => {
   const [text, setText] = useState("");
+  const [extra, setExtra] = useState([]);
+  const thread = live ? mergeTellThread(messages, extra) : (messages ?? []);
   const send = async () => {
     const body = text.trim();
     if (body && (await confirmDialog(t("send this message"), tt`Tell ${id}'s holder:\n\n${body}`, { ok: t("send") }))) {
-      onTell(body);
+      const m = await Promise.resolve()
+        .then(() => onTell(body))
+        .catch(() => null);
       setText("");
+      if (live && m?.id) {
+        setExtra((xs) => (xs.some((x) => x.id === m.id) ? xs : [...xs, { ...m, state: m.state ?? "queued" }]));
+        toast(tf("message {id} sent", { id: m.id }), "success");
+      }
     }
   };
   return html`
     <div class=${compact ? "small" : "alert alert-secondary py-2 px-2 small mb-2"}>
       ${!compact && html`<b>tell</b> <span class="text-secondary">— a message for the item's holder; the agent reads it with GET /agent/mail and answers with ack. 'stop', 'pause' or 'halt' sends urgent.</span>`}
-      ${(messages ?? []).map((m) => html`
+      ${thread.map((m) => html`
         <div key=${m.id} class="mt-1 d-flex gap-2 align-items-baseline flex-wrap">
           <span class="id text-nowrap">${m.id}</span>
-          <span class="badge text-bg-${m.state === "acked" ? "success" : m.state === "delivered" ? "info" : "secondary"}">${m.state}</span>
+          <span class="badge text-bg-${m.state === "acked" ? "success" : m.state === "delivered" ? "info" : "secondary"}" title=${live && m.state === "queued" ? tk("tellQueuedTip") : undefined}>${m.state}</span>
           ${m.priority === "urgent" && html`<span class="badge text-bg-danger">urgent</span>`}
           <span class="flex-grow-1"><b class=${whoCls(m.from)}>${m.from}</b>: ${m.text}
             <span class="text-secondary">· ${ago(m.sent_at)} ago${m.session ? ` → ${m.session}` : ""}</span>
@@ -1464,8 +1477,12 @@ const Seat = ({ e, docs, questionIds, tiers, verdict, onLog, onStop, onTold }) =
   const tellDocs = docs.filter((d) => heldIds.has(d.id));
   const canTell = !gone && !e.fading && tellDocs.length > 0;
   const tell = (iid) => async (text) => {
-    await post(`/api/items/${iid}/tell`, { text }).catch((err) => toast(err.message));
+    const m = await post(`/api/items/${iid}/tell`, { text }).catch((err) => {
+      toast(err.message);
+      return null;
+    });
     onTold?.();
+    return m;
   };
   return html`<div
     class=${"of-seat of-role-" + kind + (mood ? " of-mood-" + mood : "") + (e.fading ? " of-vanish" : gone ? " of-gone" : quiet ? " of-quiet" : "")}
@@ -1517,7 +1534,7 @@ const Seat = ({ e, docs, questionIds, tiers, verdict, onLog, onStop, onTold }) =
         ${tellDocs.map(
           (d) => html`<div key=${d.id} class="d-flex gap-2 align-items-center mt-1">
             <a class="item id text-nowrap" href=${"#/item/" + d.id} target="_blank" rel="noopener">${d.id}</a>
-            <div class="flex-grow-1"><${TellBox} id=${d.id} compact messages=${[]} onTell=${tell(d.id)} /></div>
+            <div class="flex-grow-1"><${TellBox} id=${d.id} compact live messages=${s.threads?.[d.id] ?? []} onTell=${tell(d.id)} /></div>
           </div>`,
         )}
       </div>`}
@@ -2620,8 +2637,12 @@ const SessionRow = ({ s, onTold }) => {
   const [open, setOpen] = useState(false);
   const items = s.holding ?? [];
   const tell = (iid) => async (text) => {
-    await post(`/api/items/${iid}/tell`, { text }).catch((e) => toast(e.message));
+    const m = await post(`/api/items/${iid}/tell`, { text }).catch((e) => {
+      toast(e.message);
+      return null;
+    });
     onTold();
+    return m;
   };
   return html`
     <div class="triage-li">
@@ -2646,7 +2667,7 @@ const SessionRow = ({ s, onTold }) => {
           ${items.map((iid) => html`
             <div key=${iid} class="d-flex gap-2 align-items-baseline mt-1">
               <a class="item id" href=${"#/item/" + iid}>${iid}</a>
-              <${TellBox} id=${iid} compact messages=${[]} onTell=${tell(iid)} />
+              <${TellBox} id=${iid} compact live messages=${s.threads?.[iid] ?? []} onTell=${tell(iid)} />
             </div>`)}
         </div>`}
     </div>`;

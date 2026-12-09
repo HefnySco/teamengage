@@ -55,6 +55,8 @@ export const UI_STRINGS = {
   refused: { en: "refused", ar: "مرفوض" },
   urgent: { en: "urgent", ar: "عاجل" },
   tell: { en: "tell", ar: "أخبر" },
+  tellQueuedTip: { en: "the agent gets it on its next call to the daemon", ar: "يحصل عليها الوكيل في مكالمته التالية إلى الخادم" },
+  tellSent: { en: "message {id} sent", ar: "أُرسلت الرسالة {id}" },
   ack: { en: "ack", ar: "إقرار" },
   answer: { en: "answer", ar: "أجب" },
   changeAnswer: { en: "change answer", ar: "غيّر الإجابة" },
