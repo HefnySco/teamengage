@@ -6065,6 +6065,10 @@ const ItemView = ({ id }) => {
   const depsGate = lay.deps?.gate !== false;
   const notesText = b.source ? notesSection(b.source.text ?? "") : sec("notes");
   const thoughtsText = b.source ? sectionBody(b.source.text ?? "", "thoughts") : sec("thoughts");
+  const acceptanceText = sec("Acceptance");
+  const technicalText = b.source
+    ? b.source.text?.trim() || "(the task file is empty)"
+    : `${sec("Summary")}${acceptanceText ? `\n\n## Acceptance\n${acceptanceText}` : ""}`;
   // the drop flag — the review block's top anchor
   const reviewFlagNode = it.meta.drop_request ? html`<div class="alert alert-warning py-2 px-2 small mb-2 d-flex align-items-center gap-2 flex-wrap">
       <span><b>flagged for drop</b> by <b class=${whoCls(it.meta.drop_request.by)}>${it.meta.drop_request.by}</b> · ${ago(it.meta.drop_request.at)} ago${it.meta.drop_request.reason ? html` — ${it.meta.drop_request.reason}` : ""}</span>
@@ -6274,7 +6278,7 @@ const ItemView = ({ id }) => {
       <div class="card-body">
         ${tab === "simple" && html`<${MdBox} view=${mdView} text=${b.source?.simple?.text ?? (sec("Simple") || "(no simple version — ask an agent: simple <id> {text})")} />`}
         ${tab === "technical" && html`
-          <${MdBox} view=${mdView} text=${b.source ? (b.source.text?.trim() || "(the task file is empty)") : `${sec("Summary")}\n\n## Acceptance\n${sec("Acceptance")}`} />
+          <${MdBox} view=${mdView} text=${technicalText} />
           ${b.targets.map((t) => html`<div class="text-secondary small">target ${t.ref} → ${t.kind}${t.path ? " " + t.path : ""}${t.host ? " " + t.host : ""}</div>`)}
         `}
         ${tab === "walkthrough" && html`<${MdBox} view=${mdView} text=${sec("Walkthrough") || "(none — this submission predates required walkthroughs)"} />`}
