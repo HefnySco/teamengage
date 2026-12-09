@@ -269,31 +269,43 @@ export const PackField = ({ entry, itemId, fields, onChanged, variant = "inline"
   </span>`;
 };
 
-/** layout.header — chips beside the title, next to the status badge. */
-export const PackHeaderChips = ({ entries, itemId, fields, onChanged }) => {
-  const items = (entries ?? []).filter((e) => e?.block === undefined);
+/** layout.header — chips beside the title, next to the status badge.
+ *  TE-0666: a {block} entry delegates to renderBlock — the item page
+ *  draws the kernel block there (anchor blocks return null and draw at
+ *  their page anchors instead). */
+export const PackHeaderChips = ({ entries, itemId, fields, onChanged, renderBlock }) => {
+  const items = (entries ?? []).map((e) =>
+    e?.block !== undefined
+      ? (renderBlock?.(e.block) ?? null)
+      : html`<${PackField} key=${e.fields?.join("+") ?? e.name} entry=${e}
+        itemId=${itemId} fields=${fields} onChanged=${onChanged} variant="chip" />`,
+  ).filter((n) => n !== null && n !== undefined && n !== false);
   if (!items.length) return null;
   return html`<span class="d-inline-flex align-items-center gap-1 flex-wrap pk-header">
-    ${items.map((e) => html`<${PackField} key=${e.fields?.join("+") ?? e.name} entry=${e}
-      itemId=${itemId} fields=${fields} onChanged=${onChanged} variant="chip" />`)}
+    ${items}
   </span>`;
 };
 
 /** layout.strip — one band under the title, styled like the waits-on bar. */
-export const PackStrip = ({ entries, st, itemId, fields, onChanged }) => {
-  const items = (entries ?? []).filter((e) => e?.block === undefined);
+export const PackStrip = ({ entries, st, itemId, fields, onChanged, renderBlock }) => {
+  const items = (entries ?? []).map((e) =>
+    e?.block !== undefined
+      ? (renderBlock?.(e.block) ?? null)
+      : html`<${PackField} key=${e.fields?.join("+") ?? e.name} entry=${e}
+        itemId=${itemId} fields=${fields} onChanged=${onChanged} />`,
+  ).filter((n) => n !== null && n !== undefined && n !== false);
   if (!items.length) return null;
   return html`<div class="chain st-${st} pk-strip">
-    ${items.map((e) => html`<${PackField} key=${e.fields?.join("+") ?? e.name} entry=${e}
-      itemId=${itemId} fields=${fields} onChanged=${onChanged} />`)}
+    ${items}
   </div>`;
 };
 
 /** layout.sections — each field section a <details class="sec"> like
- *  Notes/Thoughts. TE-0665: a bare string names a kernel section block
- *  (notes, thoughts, …) the page already draws — TE-0666 reorders the
- *  page from the resolved list; until then only field sections draw. */
-export const PackSections = ({ sections, itemId, fields, onChanged }) => {
+ *  Notes/Thoughts. TE-0666: the page iterates the resolved sections in
+ *  order and hands each pack section here; a bare string names a kernel
+ *  section block the page draws itself. A {block} field entry delegates
+ *  to renderBlock — the kernel block draws inside the section's grid. */
+export const PackSections = ({ sections, itemId, fields, onChanged, renderBlock }) => {
   const items = (sections ?? []).filter((s) => typeof s === "object" && s !== null);
   if (!items.length) return null;
   return html`${items.map((s) => {
@@ -304,9 +316,11 @@ export const PackSections = ({ sections, itemId, fields, onChanged }) => {
       <div class="sec-bd">
         <div class=${s.columns ? "pk-grid" : "d-flex flex-column gap-2"}
           style=${s.columns ? `grid-template-columns:repeat(${s.columns},minmax(0,1fr))` : undefined}>
-          ${(s.fields ?? []).map((e) => html`<${PackField} key=${e.fields?.join("+") ?? e.name} entry=${e}
-            itemId=${itemId} fields=${fields} onChanged=${onChanged}
-            span=${e.span} />`)}
+          ${(s.fields ?? []).map((e) => e?.block !== undefined
+            ? (renderBlock?.(e.block) ?? null)
+            : html`<${PackField} key=${e.fields?.join("+") ?? e.name} entry=${e}
+              itemId=${itemId} fields=${fields} onChanged=${onChanged}
+              span=${e.span} />`)}
         </div>
       </div>
     </details>`;

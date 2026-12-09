@@ -67,6 +67,14 @@ types:
       strip:
         - {fields: [start_on, review_by], widget: range, label: {en: "when", ar: "متى"}}
         - {field: repeat, widget: text, icon: repeat, hide_empty: true}
+      # TE-0666: the slim item page — only the waits-on chain and the
+      # body card are kernel blocks; the body shows just the simple tab,
+      # the deps gate hides the unblocks_on choice, and no agent fold or
+      # simple/full switch draws. Notes and History stay as sections.
+      blocks: [deps, body]
+      body: {tabs: [simple]}
+      deps: {gate: false}
+      agent_fold: []
       sections:
         - id: plan
           label: {en: "Plan", ar: "الخطة"}
@@ -76,6 +84,8 @@ types:
           fields: [for, {field: role, widget: chip}, {field: context, widget: markdown, span: 2}]
         - id: memory
           fields: [{field: remembered, widget: tags, hide_empty: true}]
+        - notes
+        - history
     required: [id, title]
     note: "a capture — title only is a valid item; for/role/size/due/priority/start_on/repeat/context are all optional"
   - id: note                        # a quick note — never worked

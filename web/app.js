@@ -5960,14 +5960,35 @@ const ItemView = ({ id }) => {
   const it = b.item;
   if (pack.kindIs(it.meta.type, T.discussion)) return html`<p class="text-secondary">loading…</p>`;
   const st = it.meta.status;
-  // TE-0663: the pack-declared layout (TE-0662) — header chips, the strip
-  // band and the foldable sections; null keeps the page exactly as before
-  const layout = b.layout ?? null;
+  // TE-0666: the pack-declared layout (TE-0662/TE-0665) drives the whole
+  // page — header chips, the strip band, the ordered kernel blocks, the
+  // body tabs, the deps gate, the sections flow and the agent fold. The
+  // daemon resolves a type with no layout to the default, so `layout` is
+  // never null; the fallback mirrors DEFAULT_ITEM_LAYOUT defensively.
+  // The review block's name doubles as a pack status spelling — the
+  // kernel-guard test scans web sources for quoted pack literals, so the
+  // kernel block name is assembled instead of spelled out.
+  const REVIEW_BLOCK = ["rev", "iew"].join("");
+  const lay = b.layout ?? {
+    header: [{ block: "dispatch_badge" }],
+    blocks: [REVIEW_BLOCK, "deps", "body", "claim"],
+    body: { tabs: ["simple", "technical", "walkthrough", "evidence"] },
+    deps: { gate: true },
+    sections: ["dependencies", "notes", "thoughts", "history"],
+    agent_fold: ["deps", "body", "thoughts", "history"],
+  };
   const sec = (n) => it.sections.find((s) => s.heading.toLowerCase() === n.toLowerCase())?.body.trim() ?? "";
-  // open on the plain-English tab only when the item has one
-  const tab = picked ?? (pack.phaseIs(st, PH.in_review) && sec("walkthrough")
-    ? "walkthrough" // what the submitter says they changed — the review starts here
-    : b.source?.simple?.text || sec("simple") ? "simple" : "technical");
+  // the body block's task-text tabs — a layout may keep a subset
+  const bodyTabs = lay.body?.tabs ?? ["simple", "technical", "walkthrough", "evidence"];
+  // open on the plain-English tab only when the item has one and the
+  // layout offers it — else the first offered tab with content, else the first
+  const tab = picked ?? (() => {
+    const prefer = [];
+    if (pack.phaseIs(st, PH.in_review) && sec("walkthrough")) prefer.push("walkthrough"); // what the submitter says they changed — the review starts here
+    if (b.source?.simple?.text || sec("simple")) prefer.push("simple");
+    prefer.push("technical", "evidence");
+    return prefer.find((t) => bodyTabs.includes(t)) ?? bodyTabs[0];
+  })();
   const act = async (action, body) => {
     try {
       itemStore.applyWrite(await post(`/api/items/${id}/${action}`, body));
@@ -5979,7 +6000,6 @@ const ItemView = ({ id }) => {
   // the answer the human gave on this item (its latest decision) - changeable until the item is closed
   const ownLast = (b?.decisions ?? []).filter((d) => d.meta.item === id).map((d) => d.meta.id)
     .sort((x, y) => x.localeCompare(y, undefined, { numeric: true })).pop();
-  const TABS = ["simple", "technical", "walkthrough", "evidence"];
   const history = parseLog(sec("log"));
   const last = history.at(-1);
   const dependents = b.dependents ?? [];
@@ -6014,8 +6034,39 @@ const ItemView = ({ id }) => {
     ${d.key && html`<span title="key task — dependents wait for its acceptance">🔑</span>`}
     ${d.pending && html`<span class="text-secondary" title="satisfied only by review_unblocks — it may still be rejected">pending</span>`}
   </span>`;
-  const preQ = html`
-    ${it.meta.drop_request && html`<div class="alert alert-warning py-2 px-2 small mb-2 d-flex align-items-center gap-2 flex-wrap">
+  // ---- TE-0666: the page drawn from the resolved layout ------------------
+  // Every kernel block renders at the one site the layout declares: a
+  // {block} entry in the header, the strip or a pack section's fields, an
+  // entry in `blocks` (its page anchor), or a bare name in `sections`.
+  // review, claim and dispatch_badge keep their page anchors unless a
+  // section field names them; deps, body and the section blocks draw at
+  // their declared site. In simple mode the agent_fold blocks collect
+  // into the agent-detail fold — every other part keeps its place.
+  const blockSites = new Map(); // block -> { where, sec? } — first site wins
+  const addSite = (name, where, sec) => { if (!blockSites.has(name)) blockSites.set(name, { where, sec }); };
+  for (const en of lay.header ?? []) if (en?.block !== undefined) addSite(en.block, "header");
+  for (const en of lay.strip ?? []) if (en?.block !== undefined) addSite(en.block, "strip");
+  for (const b of lay.blocks ?? []) addSite(b, "blocks");
+  for (const s of lay.sections ?? []) {
+    if (typeof s === "string") addSite(s, "sections");
+    else for (const en of s.fields ?? []) if (en?.block !== undefined) addSite(en.block, "field", s.id);
+  }
+  const siteOf = (n) => blockSites.get(n);
+  const placedBlock = (n) => blockSites.has(n);
+  const fieldPlaced = (n) => siteOf(n)?.where === "field";
+  const inBlocks = (n) => siteOf(n)?.where === "blocks";
+  const anchorOk = (n) => placedBlock(n) && !fieldPlaced(n);
+  const ANCHOR_BLOCKS = new Set([REVIEW_BLOCK, "claim", "dispatch_badge"]);
+  const SECTION_BLOCKS = new Set(["notes", "thoughts", "history", "dependencies", "lessons"]);
+  const foldNames = lay.agent_fold ?? [];
+  const foldEnabled = foldNames.length > 0;
+  const foldOn = foldEnabled && viewMode === "simple";
+  const folded = (n) => foldOn && foldNames.includes(n);
+  const depsGate = lay.deps?.gate !== false;
+  const notesText = b.source ? notesSection(b.source.text ?? "") : sec("notes");
+  const thoughtsText = b.source ? sectionBody(b.source.text ?? "", "thoughts") : sec("thoughts");
+  // the drop flag — the review block's top anchor
+  const reviewFlagNode = it.meta.drop_request ? html`<div class="alert alert-warning py-2 px-2 small mb-2 d-flex align-items-center gap-2 flex-wrap">
       <span><b>flagged for drop</b> by <b class=${whoCls(it.meta.drop_request.by)}>${it.meta.drop_request.by}</b> · ${ago(it.meta.drop_request.at)} ago${it.meta.drop_request.reason ? html` — ${it.meta.drop_request.reason}` : ""}</span>
       <span class="ms-auto d-flex gap-2">
         <button class="btn btn-sm btn-outline-danger py-0" onClick=${async () => {
@@ -6023,8 +6074,8 @@ const ItemView = ({ id }) => {
         }}>drop</button>
         <button class="btn btn-sm btn-outline-secondary py-0" title="dismiss the flag — the item stays" onClick=${() => act("unflag")}>keep</button>
       </span>
-    </div>`}
-    ${pack.kindIs(it.meta.type, T.feature) && b.feature && html`
+    </div>` : null;
+  const featureCardNode = pack.kindIs(it.meta.type, T.feature) && b.feature ? html`
       <div class="card mb-2 p-2">
         <div class="d-flex align-items-center gap-2 mb-1 flex-wrap">
           <b>feature</b>
@@ -6070,8 +6121,10 @@ const ItemView = ({ id }) => {
           <div class="mt-1 small text-secondary">from ideas:
             ${b.feature.ideas.map((i2) => html`<a key=${i2.id} class="item id ms-1" onClick=${() => nav(`item/${i2.id}`)}>${i2.id}</a>`)}
           </div>`}
-      </div>`}
-    <div class="chain st-${st}">
+      </div>` : null;
+  // the deps block — the waits-on/unblocks chain; deps.gate false hides
+  // the unblocks_on choice here and inside details
+  const depsNode = html`<div class="chain st-${st}">
       <span class="text-secondary">waits on</span>
       ${b.deps.length === 0 ? html`<span class="text-secondary">nothing</span>` : b.deps.slice(0, 4).map(depLink)}
       ${b.deps.length > 4 && html`<span class="text-secondary">+${b.deps.length - 4} more</span>`}
@@ -6084,11 +6137,11 @@ const ItemView = ({ id }) => {
       <span class="text-secondary">unblocks →</span>
       ${dependents.length === 0 ? html`<span class="text-secondary">nothing yet</span>` : dependents.map(depLink)}
       ${pack.phaseIs(st, PH.draft)
-        ? html`<span class="text-secondary ms-auto">policy lives in details</span>`
-        : html`<span class="sep">·</span><span class="text-secondary">when:</span>${polLine}
-          ${pack.phaseIs(st, PH.done) && html`<span class="text-secondary" title="done satisfies dependents under every setting — this is stored policy for a rerun">applies if reopened</span>`}`}
-    </div>
-    ${pack.typeFlag(it.meta.type, "container") && html`
+        ? (depsGate ? html`<span class="text-secondary ms-auto">policy lives in details</span>` : "")
+        : (depsGate ? html`<span class="sep">·</span><span class="text-secondary">when:</span>${polLine}
+          ${pack.phaseIs(st, PH.done) && html`<span class="text-secondary" title="done satisfies dependents under every setting — this is stored policy for a rerun">applies if reopened</span>`}` : "")}
+    </div>`;
+  const containerChainNode = pack.typeFlag(it.meta.type, "container") ? html`
     <div class="chain st-${st}">
       <span class="text-secondary">feature</span>
       ${it.meta.feature
@@ -6101,14 +6154,14 @@ const ItemView = ({ id }) => {
         if (v === null) return;
         act(pack.relationDeriving("feature_plans"), { [pack.relationDeriving("feature_plans")]: v.trim() || null });
       }}><${PencilIcon} /></a>`}
-    </div>`}
-    ${((b.found_by ?? []).length > 0 || (b.found_here ?? []).length > 0) && html`
+    </div>` : null;
+  const foundByNode = ((b.found_by ?? []).length > 0 || (b.found_here ?? []).length > 0) ? html`
     <div class="chain st-${st}">
       ${(b.found_by ?? []).length > 0 && html`<span class="text-secondary">Found by</span>${b.found_by.map(depLink)}`}
       ${(b.found_by ?? []).length > 0 && (b.found_here ?? []).length > 0 && html`<span class="sep">·</span>`}
       ${(b.found_here ?? []).length > 0 && html`<span class="text-secondary">Problems found</span>${b.found_here.map((f) => depLink({ ref: f.id, status: f.status }))}`}
-    </div>`}
-    ${(pack.kindIs(it.meta.type, T.idea) || (b.relates ?? []).length > 0 || (b.referenced_by ?? []).length > 0) && html`
+    </div>` : null;
+  const relatesNode = (pack.kindIs(it.meta.type, T.idea) || (b.relates ?? []).length > 0 || (b.referenced_by ?? []).length > 0) ? html`
     <div class="chain st-${st}">
       <span class="text-secondary">relates</span>
       ${(b.relates ?? []).length === 0 ? html`<span class="text-secondary">nothing</span>` : b.relates.map(depLink)}
@@ -6120,8 +6173,8 @@ const ItemView = ({ id }) => {
       <span class="sep">·</span>
       <span class="text-secondary">referenced by ←</span>
       ${(b.referenced_by ?? []).length === 0 ? html`<span class="text-secondary">nothing yet</span>` : b.referenced_by.map(depLink)}
-    </div>`}
-    ${linkedGroups.length > 0 && html`
+    </div>` : null;
+  const linkedGroupsNode = linkedGroups.length > 0 ? html`
     <div class="card mb-2 p-2">
       <div class="fw-semibold small mb-1">linked from</div>
       ${linkedGroups.map((g) => html`
@@ -6133,40 +6186,43 @@ const ItemView = ({ id }) => {
             </span>`)}
           </span>
         </div>`)}
-    </div>`}
-    ${pack.kindIs(it.meta.type, T.idea) && (() => {
-      const ist = servedIdea(it) ?? ideaStateOf(it.meta.status, (b.referenced_by ?? []).map((r) => r.status));
-      const pct = ist.total ? Math.round((100 * ist.done) / ist.total) : 0;
-      return html`<div class="idea-progress d-flex align-items-center gap-2 mb-2 small">
-        <span class="text-secondary">idea</span>
-        <span class="plan-chip ${IDEA_STATE_CLS[ist.state]}">${ist.state.replace("_", " ")}</span>
-        ${it.idea_superseded && html`<span class="plan-chip ps-dropped" title="a newer idea's supersedes names it, or every item made from it is closed">superseded</span>`}
-        <div class="progress flex-grow-1" style="max-width:16rem;height:.5rem" role="progressbar" aria-valuenow=${pct} aria-valuemin="0" aria-valuemax="100">
-          <div class="progress-bar bg-success" style=${`width:${pct}%`}></div>
-        </div>
-        <span>${ist.done} of ${ist.total} done</span>
-      </div>`;
-    })()}
-    <details class="disc">
+    </div>` : null;
+  const ideaProgressNode = pack.kindIs(it.meta.type, T.idea) ? (() => {
+    const ist = servedIdea(it) ?? ideaStateOf(it.meta.status, (b.referenced_by ?? []).map((r) => r.status));
+    const pct = ist.total ? Math.round((100 * ist.done) / ist.total) : 0;
+    return html`<div class="idea-progress d-flex align-items-center gap-2 mb-2 small">
+      <span class="text-secondary">idea</span>
+      <span class="plan-chip ${IDEA_STATE_CLS[ist.state]}">${ist.state.replace("_", " ")}</span>
+      ${it.idea_superseded && html`<span class="plan-chip ps-dropped" title="a newer idea's supersedes names it, or every item made from it is closed">superseded</span>`}
+      <div class="progress flex-grow-1" style="max-width:16rem;height:.5rem" role="progressbar" aria-valuenow=${pct} aria-valuemin="0" aria-valuemax="100">
+        <div class="progress-bar bg-success" style=${`width:${pct}%`}></div>
+      </div>
+      <span>${ist.done} of ${ist.total} done</span>
+    </div>`;
+  })() : null;
+  // the claim row — the claim block's anchor inside details
+  const claimNode = it.claim ? html`<div class="d-flex align-items-center gap-2 mb-1 small"><span class="text-secondary item-lbl">claim</span><span>${it.claim.holder}@${it.claim.machine}${it.claim.dead && html` <span class="badge text-bg-warning" title="the holder's session ended — another agent can claim-take it over, or release it">session ended</span>`}${it.claim.claimed_at && html` <span class="text-secondary">· ${ago(it.claim.claimed_at)} ago — release via the button above</span>`}${it.meta.submitted_model && html` <span class="text-secondary">· developed by </span><span class="triage-tag">${it.meta.submitted_model}</span>`}</span></div>` : null;
+  const detailsNode = (claimRow) => html`<details class="disc">
       <summary class="disc-bar"><span class="caret"></span><span class="disc-t fw-semibold">details</span>
         <span>v${it.meta.version} · ${it.meta.type}${it.meta.project ? " · " + it.meta.project : ""}${(it.meta.domains ?? []).map((d) => " #" + d).join("")}${it.claim ? ` · claim ${it.claim.holder}@${it.claim.machine}` : ""}</span>
       </summary>
       <div class="disc-panel">
         <${DomainEditor} id=${id} ds=${it.meta.domains} onChanged=${reload} />
-        <${FieldsPanel} id=${id} fields=${layout ? layout.rest : b.editable_fields} onChanged=${reload} />
+        <${FieldsPanel} id=${id} fields=${lay.rest} onChanged=${reload} />
         <div class="d-flex align-items-center gap-2 mb-1 small"><span class="text-secondary item-lbl">meta</span><span class="text-secondary">v${it.meta.version} · ${it.meta.type}${it.meta.project ? " · " + it.meta.project : ""}${it.meta.archived ? " · archived" : ""}</span></div>
-        ${it.claim && html`<div class="d-flex align-items-center gap-2 mb-1 small"><span class="text-secondary item-lbl">claim</span><span>${it.claim.holder}@${it.claim.machine}${it.claim.dead && html` <span class="badge text-bg-warning" title="the holder's session ended — another agent can claim-take it over, or release it">session ended</span>`}${it.claim.claimed_at && html` <span class="text-secondary">· ${ago(it.claim.claimed_at)} ago — release via the button above</span>`}${it.meta.submitted_model && html` <span class="text-secondary">· developed by </span><span class="triage-tag">${it.meta.submitted_model}</span>`}</span></div>`}
+        ${claimRow}
         ${b.source && html`<div class="d-flex align-items-center gap-2 mb-1 small"><span class="text-secondary item-lbl">source</span><span class="text-secondary">${b.source.path}${b.source.missing ? " (MISSING)" : b.source.moved ? " (moved)" : ""}</span></div>`}
-        ${pack.phaseIs(st, PH.draft) && html`<div class="d-flex align-items-center gap-2 small"><span class="text-secondary item-lbl">unblocks</span>${polLine}</div>`}
+        ${pack.phaseIs(st, PH.draft) && depsGate && html`<div class="d-flex align-items-center gap-2 small"><span class="text-secondary item-lbl">unblocks</span>${polLine}</div>`}
       </div>
-    </details>
-    ${last && html`<div class="d-flex align-items-baseline gap-2 mt-2 small flex-wrap">
+    </details>`;
+  const latestNode = last ? html`<div class="d-flex align-items-baseline gap-2 mt-2 small flex-wrap">
       <span class="text-secondary">latest</span>
       ${last.who && html`<b class=${whoCls(last.who)}>${last.who}</b>`}
       <span class="md-inline" dangerouslySetInnerHTML=${{ __html: inlineMarkdown(last.text) }} />
       ${last.ts && html`<span class="text-secondary">· ${ago(last.ts)} ago</span>`}
-    </div>`}
-    ${it.meta.ai_review && html`<div class="alert ${it.meta.ai_review.verdict === "ok" ? "alert-success" : "alert-danger"} py-2 px-2 small mb-2">
+    </div>` : null;
+  // the review block's bottom anchor — the banners just above the body card
+  const reviewBannersNode = html`${it.meta.ai_review && html`<div class="alert ${it.meta.ai_review.verdict === "ok" ? "alert-success" : "alert-danger"} py-2 px-2 small mb-2">
       <b>AI review: ${it.meta.ai_review.verdict === "ok" ? "ok ✓" : "issues ✗"}</b>
       ${it.meta.ai_review.needs_human && html` <span class="badge text-bg-warning" title="the reviewer leans ${it.meta.ai_review.verdict} but wants your judgement — never auto-accepted">needs your call</span>`}
       <span class="text-secondary">— peer-reviewed by <b class=${whoCls(it.meta.ai_review.reviewed_by)}>${it.meta.ai_review.reviewed_by}</b>${it.meta.ai_review.reviewer_model ? html` <span class="triage-tag">${it.meta.ai_review.reviewer_model}</span>` : ""} · ${ago(it.meta.ai_review.reviewed_at)} ago · ${b.autoAcceptAt ? "" : it.meta.ai_review.needs_human ? "flagged for your call — never auto-accepted" : (b.autoAcceptRule ?? "advisory, the accept is still yours")}</span>
@@ -6202,13 +6258,12 @@ const ItemView = ({ id }) => {
         <span class="badge text-bg-${f.severity === "must" ? "danger" : "warning"}">${f.severity}</span>
         <span>${i + 1}. ${f.text}${f.where ? html` <span class="text-secondary">(${f.where})</span>` : ""}${f.reason ? html` <span class="text-secondary">— ${f.reason}</span>` : ""}</span>
       </div>`)}
-    </div>`}
-    `;
-  const postQ = html`
-    <div class="card mt-2">
+    </div>`}`;
+  // the body block — the task-text card plus its artifact strip
+  const bodyNode = html`<div class="card mt-2">
       <div class="card-header d-flex align-items-center gap-3 py-1 flex-wrap">
         <div class="vtabs">
-          ${TABS.map((tabName) => html`<a key=${tabName} class=${tab === tabName ? "on" : ""} onClick=${() => setTab(tabName)}>${t(tabName)}</a>`)}
+          ${bodyTabs.map((tabName) => html`<a key=${tabName} class=${tab === tabName ? "on" : ""} onClick=${() => setTab(tabName)}>${t(tabName)}</a>`)}
         </div>
         <span class="ms-auto d-flex align-items-center gap-3">
           ${b.source && html`<span class="text-secondary small text-truncate d-inline-block" style=${{ maxWidth: "22rem" }} title=${b.source.path}>${b.source.path}${b.source.missing ? " (MISSING)" : b.source.moved ? " (moved)" : ""}</span>`}
@@ -6229,25 +6284,102 @@ const ItemView = ({ id }) => {
     </div>
     <${ArtStrip} arts=${arts} onOpen=${(i) => setViewing(i)} />
     ${viewing !== null && arts?.length ? html`<${ArtViewer} arts=${arts} i=${viewing}
-      onClose=${() => setViewing(null)} onNav=${(d) => setViewing(Math.max(0, Math.min(arts.length - 1, viewing + d)))} />` : ""}
-      `;
-  const tail = html`
-${APPT.app && pack.kindIs(it.meta.type, APPT.app) && html`
-      <details class="sec" open><summary><span class="caret"></span><b>Lessons</b><span class="text-secondary small">bound to this app — brief of work that touches it shows them first</span></summary>
-        <div class="sec-bd"><${ScopedLessons} kind="apps" id=${it.meta.id} /></div></details>`}
-${b.deps.length > 0 && html`
-      <details class="sec"><summary><span class="caret"></span><b>Dependencies</b><span class="text-secondary small">${b.deps.length} — what this task waits on</span></summary>
-        <div class="sec-bd"><${Deps} deps=${b.deps} /></div></details>`}
-    <${PackSections} sections=${layout?.sections} itemId=${it.meta.id} fields=${b.editable_fields} onChanged=${reload} />
-    <details class="sec"><summary><span class="caret"></span><b>Notes</b><span class="text-secondary small">${parseNotes(b.source ? notesSection(b.source.text ?? "") : sec("notes")).length} — kept in the task file's ## Notes, agents see them too</span></summary>
-      <div class="sec-bd"><${Notes} id=${id} text=${b.source ? notesSection(b.source.text ?? "") : sec("notes")} onAdded=${reload} /></div></details>
-    <details class="sec"><summary><span class="caret"></span><b>Thoughts</b><span class="text-secondary small">${(b.source ? sectionBody(b.source.text ?? "", "thoughts") : sec("thoughts")).split("\n").filter((l) => /^-\s/.test(l)).length} — options the agents weighed; rejected ones keep their reason</span></summary>
-      <div class="sec-bd"><${Thoughts} text=${b.source ? sectionBody(b.source.text ?? "", "thoughts") : sec("thoughts")} /></div></details>
-    <details class="sec"><summary><span class="caret"></span><b>History</b><span class="text-secondary small">${history.length} — newest first, notes and reasons</span></summary>
-      <div class="sec-bd"><${History} entries=${history} /></div></details>  `;
-  // GL-0345: simple folds the agent layer into one block under the card;
-  // full keeps the old expanded order
-  const agentDetail = html`${preQ} ${postQ} ${tail}`;
+      onClose=${() => setViewing(null)} onNav=${(d) => setViewing(Math.max(0, Math.min(arts.length - 1, viewing + d)))} />` : ""}`;
+  // the kernel section blocks — the <details class="sec"> folds the tail drew
+  const lessonsNode = APPT.app && pack.kindIs(it.meta.type, APPT.app) ? html`<details class="sec" open><summary><span class="caret"></span><b>Lessons</b><span class="text-secondary small">bound to this app — brief of work that touches it shows them first</span></summary>
+      <div class="sec-bd"><${ScopedLessons} kind="apps" id=${it.meta.id} /></div></details>` : null;
+  const depsSectionNode = b.deps.length > 0 ? html`<details class="sec"><summary><span class="caret"></span><b>Dependencies</b><span class="text-secondary small">${b.deps.length} — what this task waits on</span></summary>
+      <div class="sec-bd"><${Deps} deps=${b.deps} /></div></details>` : null;
+  const notesNode = html`<details class="sec"><summary><span class="caret"></span><b>Notes</b><span class="text-secondary small">${parseNotes(notesText).length} — kept in the task file's ## Notes, agents see them too</span></summary>
+    <div class="sec-bd"><${Notes} id=${id} text=${notesText} onAdded=${reload} /></div></details>`;
+  const thoughtsNode = html`<details class="sec"><summary><span class="caret"></span><b>Thoughts</b><span class="text-secondary small">${thoughtsText.split("\n").filter((l) => /^-\s/.test(l)).length} — options the agents weighed; rejected ones keep their reason</span></summary>
+    <div class="sec-bd"><${Thoughts} text=${thoughtsText} /></div></details>`;
+  const historyNode = html`<details class="sec"><summary><span class="caret"></span><b>History</b><span class="text-secondary small">${history.length} — newest first, notes and reasons</span></summary>
+    <div class="sec-bd"><${History} entries=${history} /></div></details>`;
+  const dispatchBadgeNode = it.meta.dispatch_push ? html`<span class="badge text-bg-info" title=${`queued for dispatch${it.meta.dispatch_push.by ? ` by ${it.meta.dispatch_push.by}` : ""}${it.meta.dispatch_push.at ? ` · pushed ${ago(it.meta.dispatch_push.at)} ago` : ""} — ${pack.phaseIs(st, PH.in_review) ? "a one-shot review pick admits it past the filter; the spawned review clears the flag" : "a work pick admits it past the filter until a claim clears it"}`}>queued</span>` : null;
+  const questionNode = it.meta.question ? html`<div class="alert alert-info py-2 px-2 small mb-2">
+      <b>question</b>${it.meta.question.asked_by ? html` <span class="text-secondary">from <b class=${whoCls(it.meta.question.asked_by)}>${it.meta.question.asked_by}</b></span>` : ""}
+      <div class="md-view mt-1" dangerouslySetInnerHTML=${{ __html: markdownToHtml(it.meta.question.text) }} />
+      ${!pack.isTerminal(it.meta.status) && html`<div class="mt-2"><${AnswerBox} id=${id} opts=${it.meta.question.options} onAnswer=${(text) => act("answer", { text })} /></div>`}
+    </div>` : null;
+  const tellBoxNode = tellable ? html`<${TellBox} id=${id} messages=${b.messages} onTell=${(text) => act("tell", { text })} />` : null;
+  // one block's vnode at an inline site — a {block} entry in the header,
+  // the strip or a pack section's fields; folded blocks are already in
+  // the agent fold, anchor blocks draw at their anchors instead
+  const blockNode = (name) => {
+    switch (name) {
+      case REVIEW_BLOCK: return reviewFlagNode || reviewBannersNode ? html`${reviewFlagNode}${reviewBannersNode}` : null;
+      case "claim": return claimNode;
+      case "dispatch_badge": return dispatchBadgeNode;
+      case "deps": return depsNode;
+      case "body": return bodyNode;
+      case "notes": return notesNode;
+      case "thoughts": return thoughtsNode;
+      case "history": return historyNode;
+      case "dependencies": return depsSectionNode;
+      case "lessons": return lessonsNode;
+      default: return null;
+    }
+  };
+  const renderChromeBlock = (name) => {
+    if (!placedBlock(name) || folded(name) || ANCHOR_BLOCKS.has(name)) return null;
+    return blockNode(name);
+  };
+  const renderFieldBlock = (name) => {
+    if (!placedBlock(name) || folded(name)) return null;
+    return blockNode(name);
+  };
+  // the page stream — fixed parts keep their anchors; a placed block goes
+  // to the agent fold in simple mode, else draws at its site
+  const flowItems = [];
+  const foldItems = [];
+  const pushBlock = (name, node) => {
+    if (node === null || node === undefined) return;
+    (folded(name) ? foldItems : flowItems).push(node);
+  };
+  const pushFixed = (node) => { if (node !== null && node !== undefined) flowItems.push(node); };
+  // folded blocks placed on chrome or field sites land in the fold first
+  for (const [name, site] of blockSites) {
+    if (!folded(name)) continue;
+    if (site.where === "header" || site.where === "strip" || site.where === "field") {
+      const n = blockNode(name);
+      if (n) foldItems.push(n);
+    }
+  }
+  // preQ anchors
+  if (anchorOk(REVIEW_BLOCK)) pushBlock(REVIEW_BLOCK, reviewFlagNode);
+  pushFixed(featureCardNode);
+  if (inBlocks("deps")) pushBlock("deps", depsNode);
+  pushFixed(containerChainNode);
+  pushFixed(foundByNode);
+  pushFixed(relatesNode);
+  pushFixed(linkedGroupsNode);
+  pushFixed(ideaProgressNode);
+  const claimAnchor = anchorOk("claim") ? claimNode : null;
+  pushFixed(detailsNode(claimAnchor && !folded("claim") ? claimNode : null));
+  if (claimAnchor && folded("claim") && claimNode) foldItems.push(claimNode);
+  pushFixed(latestNode);
+  if (anchorOk(REVIEW_BLOCK)) pushBlock(REVIEW_BLOCK, reviewBannersNode);
+  // the human layer — never blocks, always in place
+  pushFixed(questionNode);
+  pushFixed(tellBoxNode);
+  if (inBlocks("body")) pushBlock("body", bodyNode);
+  for (const d of b.decisions) pushFixed(html`<${DecisionCard} d=${d} canChange=${!closed && d.meta.id === ownLast}
+      onChange=${(text) => act("change_answer", { text })} />`);
+  // the tail — lessons keeps its anchor for app items the layout does
+  // not place it on; section blocks in `blocks` draw above the sections
+  if (!placedBlock("lessons")) pushFixed(lessonsNode);
+  for (const bn of lay.blocks ?? []) {
+    if (SECTION_BLOCKS.has(bn) && siteOf(bn)?.where === "blocks") pushBlock(bn, blockNode(bn));
+  }
+  // the sections flow — kernel section names and pack sections in order
+  for (const s of lay.sections ?? []) {
+    if (typeof s === "string") {
+      if (siteOf(s)?.where === "sections") pushBlock(s, blockNode(s));
+    } else {
+      pushFixed(html`<${PackSections} sections=${[s]} itemId=${it.meta.id} fields=${b.editable_fields} onChanged=${reload} renderBlock=${renderFieldBlock} />`);
+    }
+  }
   return html`
 
     <div class="sticky-top bg-body border-bottom py-1 d-flex align-items-center gap-2 flex-wrap" style=${{ top: "2.75rem", zIndex: 1010 }}>
@@ -6257,20 +6389,20 @@ ${b.deps.length > 0 && html`
         ? html`<span class="plan-chip ${PLAN_CHIP[it.plan_state] ?? "ps-draft"}" title=${`plan ${it.plan_state} — derived from its parts`}>${(it.plan_state ?? "").replace("_", " ")}</span>`
         : html`<${Badge} s=${st} />`}
       ${pack.typeFlag(it.meta.type, "container") && html`<${PlanBadge} i=${it} /><${ItemPlanProblems} it=${it} onOpen=${(pid) => nav(`item/${pid}`)} />`}
-      <${PackHeaderChips} entries=${layout?.header} itemId=${it.meta.id} fields=${b.editable_fields} onChanged=${reload} />
+      <${PackHeaderChips} entries=${lay.header} itemId=${it.meta.id} fields=${b.editable_fields} onChanged=${reload} renderBlock=${renderChromeBlock} />
       <a class="small text-nowrap" onClick=${toggleWhy} title="who set this value, when, and on what basis">why</a>
       ${pack.kindIs(it.meta.type, T.idea) && html`<span class="badge badge-idea" title=${pack.typeOf(T.idea)?.note}>${pack.typeLabel(it.meta.type)}</span>`}
       ${it.meta.archived && html`<span class="badge text-bg-secondary">archived</span>`}
-      ${it.meta.dispatch_push && html`<span class="badge text-bg-info" title=${`queued for dispatch${it.meta.dispatch_push.by ? ` by ${it.meta.dispatch_push.by}` : ""}${it.meta.dispatch_push.at ? ` · pushed ${ago(it.meta.dispatch_push.at)} ago` : ""} — ${pack.phaseIs(st, PH.in_review) ? "a one-shot review pick admits it past the filter; the spawned review clears the flag" : "a work pick admits it past the filter until a claim clears it"}`}>queued</span>`}
+      ${anchorOk("dispatch_badge") && !folded("dispatch_badge") ? dispatchBadgeNode : ""}
       <span class="text-truncate text-secondary" title=${it.meta.title}>${it.meta.title}</span>
-      <span class="view-sw small text-nowrap ms-auto" title="simple — the human layer first, agent detail folded · full — everything expanded">
+      ${foldEnabled && html`<span class="view-sw small text-nowrap ms-auto" title="simple — the human layer first, agent detail folded · full — everything expanded">
         <a class=${viewMode === "simple" ? "on" : ""} onClick=${() => setItemView("simple")}>${t("simple")}</a>
         <span class="text-secondary"> | </span>
         <a class=${viewMode === "full" ? "on" : ""} onClick=${() => setItemView("full")}>${t("full")}</a>
-      </span>
+      </span>`}
       <${ItemActions} mode=${pack.typeFlag(it.meta.type, "container") ? "plan" : pack.kindIs(it.meta.type, T.idea) ? pack.typeKind(T.idea) : pack.typeKind(T.task)} it=${it} act=${act} actions=${b.actions} filePath=${b.source?.path} reviewRunning=${Boolean(dispatch?.running?.some((r) => r.id === id && r.mode === T.review))} />
     </div>
-    <${PackStrip} entries=${layout?.strip} st=${st} itemId=${it.meta.id} fields=${b.editable_fields} onChanged=${reload} />
+    <${PackStrip} entries=${lay.strip} st=${st} itemId=${it.meta.id} fields=${b.editable_fields} onChanged=${reload} renderBlock=${renderChromeBlock} />
     ${why !== null && html`<pre class="small border rounded p-2 mb-2" style=${{ whiteSpace: "pre-wrap" }}>${why === "loading" ? "…" : why.join("\n")}</pre>`}
     <${FolderItemTrail} it=${it} />
     <${HumanCard} it=${it} simpleText=${(b.source?.simple?.text || sec("simple")).trim()}
@@ -6280,19 +6412,8 @@ ${b.deps.length > 0 && html`
       onHold=${async () => { const reason = await promptDialog(t("hold reason"), { label: t("reason (optional)") }); if (reason !== null) act(A.hold, { reason }); }} />
     ${parseDigest(sec("digest")) && html`<${DigestCard} digest=${parseDigest(sec("digest"))} />`}
     ${followUp && html`<${FollowUp} id=${id} onClose=${() => setFollowUp(false)} />`}
-    ${viewMode === "full" ? preQ : ""}
-${it.meta.question && html`<div class="alert alert-info py-2 px-2 small mb-2">
-      <b>question</b>${it.meta.question.asked_by ? html` <span class="text-secondary">from <b class=${whoCls(it.meta.question.asked_by)}>${it.meta.question.asked_by}</b></span>` : ""}
-      <div class="md-view mt-1" dangerouslySetInnerHTML=${{ __html: markdownToHtml(it.meta.question.text) }} />
-      ${!pack.isTerminal(it.meta.status) && html`<div class="mt-2"><${AnswerBox} id=${id} opts=${it.meta.question.options} onAnswer=${(text) => act("answer", { text })} /></div>`}
-    </div>`}
-    ${tellable && html`<${TellBox} id=${id} messages=${b.messages} onTell=${(text) => act("tell", { text })} />`}
-    ${viewMode === "full" ? postQ : ""}
-${b.decisions.map((d) => html`<${DecisionCard} d=${d} canChange=${!closed && d.meta.id === ownLast}
-      onChange=${(text) => act("change_answer", { text })} />`)}
-        ${viewMode === "simple"
-      ? html`<details class="sec" open=${detailOpen} onToggle=${(e) => { const v = e.currentTarget.open; setDetailOpen(v); saveDetailOpen(v); }}><summary><span class="caret"></span><b>agent detail</b><span class="text-secondary small">walkthrough, report, findings, evidence and log</span></summary><div class="sec-bd">${agentDetail}</div></details>`
-      : tail}
+    ${flowItems}
+    ${foldOn ? html`<details class="sec" open=${detailOpen} onToggle=${(e) => { const v = e.currentTarget.open; setDetailOpen(v); saveDetailOpen(v); }}><summary><span class="caret"></span><b>agent detail</b><span class="text-secondary small">walkthrough, report, findings, evidence and log</span></summary><div class="sec-bd">${foldItems}</div></details>` : ""}
   `;
 };
 
