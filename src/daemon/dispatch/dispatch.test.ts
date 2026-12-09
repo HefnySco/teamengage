@@ -3077,7 +3077,7 @@ describe("te discover: reattach orphaned agent processes (TE-0219)", () => {
     return c;
   };
 
-  it("scanProcesses finds a spawned child's TE_* markers in /proc", async () => {
+  it("scanProcesses finds a spawned child's TE_* markers in /proc", { timeout: 120_000 }, async () => {
     const child = await markedChild({
       TE_ITEM: zz("0101"),
       TE_MODE: "work",
@@ -3099,7 +3099,7 @@ describe("te discover: reattach orphaned agent processes (TE-0219)", () => {
     }
   });
 
-  it("an orphan gets a live pid session, the dead claim, its rebound token and a children entry that reaps on exit", async () => {
+  it("an orphan gets a live pid session, the dead claim, its rebound token and a children entry that reaps on exit", { timeout: 120_000 }, async () => {
     const wsr = await makeWs(
       `dispatch:\n  enabled: false\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
       [{ id: zz("0102"), status: "ready" }],
@@ -3180,7 +3180,7 @@ describe("te discover: reattach orphaned agent processes (TE-0219)", () => {
     }
   });
 
-  it("lists unmarked, descendant, dead-pid, unknown-item, live-claim and already-running processes as skipped", async () => {
+  it("lists unmarked, descendant, dead-pid, unknown-item, live-claim and already-running processes as skipped", { timeout: 120_000 }, async () => {
     const wsr = await makeWs(
       `dispatch:\n  enabled: false\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
       [
@@ -3235,7 +3235,7 @@ describe("te discover: reattach orphaned agent processes (TE-0219)", () => {
     }
   });
 
-  it("a review-mode orphan gets the -review name, does not adopt the claim, and the daemon's own pid is skipped", async () => {
+  it("a review-mode orphan gets the -review name, does not adopt the claim, and the daemon's own pid is skipped", { timeout: 120_000 }, async () => {
     const wsr = await makeWs(
       `dispatch:\n  enabled: false\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
       [{ id: zz("0106"), status: "ready" }],

@@ -33,8 +33,13 @@ const here = dirname(fileURLToPath(import.meta.url));
 
 const actionNames = Object.keys(ACTION_BUILDERS);
 
-function matrix(ctxClaim: boolean): (action: string) => string[] {
-  return (action) => {
+// a matrix replay is a synchronous CPU burst — yield between item types so
+// a loaded worker's RPC channel stays alive (the vitest onTaskUpdate call
+// times out when no event-loop turn happens for 60 s)
+const tick = () => new Promise((r) => setImmediate(r));
+
+function matrix(ctxClaim: boolean): (action: string) => Promise<string[]> {
+  return async (action) => {
     const lines: string[] = [];
     for (const type of ITEM_TYPES) {
       for (const status of STATUSES) {
@@ -57,20 +62,21 @@ function matrix(ctxClaim: boolean): (action: string) => string[] {
           lines.push(`${type} ${status} ${kind} :: ${line}`);
         }
       }
+      await tick();
     }
     return lines;
   };
 }
 
 describe("matrix: no claim on file, deps done", () => {
-  it.each(actionNames)("action %s", (action) => {
-    expect(matrix(false)(action)).toMatchSnapshot();
+  it.each(actionNames)("action %s", async (action) => {
+    expect(await matrix(false)(action)).toMatchSnapshot();
   });
 });
 
 describe("matrix: a claim file exists (agent actor holds it)", () => {
-  it.each(actionNames)("action %s", (action) => {
-    expect(matrix(true)(action)).toMatchSnapshot();
+  it.each(actionNames)("action %s", async (action) => {
+    expect(await matrix(true)(action)).toMatchSnapshot();
   });
 });
 
@@ -901,12 +907,11 @@ describe("coverage: every machine case is in the tables", () => {
       else o.ok += 1;
       outcomes.set(action, o);
     };
-    // each matrix replay is a synchronous CPU burst — yield between actions
-    // so the worker's RPC channel stays alive under parallel load
-    const tick = () => new Promise((r) => setImmediate(r));
+    // each matrix replay is a synchronous CPU burst — matrix() yields between
+    // item types so the worker's RPC channel stays alive under parallel load
     for (const action of actionNames) {
-      for (const line of matrix(false)(action)) tally(action, line);
-      for (const line of matrix(true)(action)) tally(action, line);
+      for (const line of await matrix(false)(action)) tally(action, line);
+      for (const line of await matrix(true)(action)) tally(action, line);
       await tick();
     }
     for (const [, action, run] of VARIANT_ROWS) {

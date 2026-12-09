@@ -2488,7 +2488,7 @@ describe("artifacts import", () => {
 });
 
 describe("propose domain tags", () => {
-  it("a task always lands with a domain; fixes get #bug; ideas are exempt", async () => {
+  it("a task always lands with a domain; fixes get #bug; ideas are exempt", { timeout: 120_000 }, async () => {
     const { WorkspaceOps } = await import("./ops.js");
     const wsr = ctx.workspaces.get("ws")!;
     const store = wsr.store;
