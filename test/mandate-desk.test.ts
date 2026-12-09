@@ -110,7 +110,7 @@ describe("mandate desk — TE-0638 hardening", () => {
     // no steward → the button stays off, the note names the fix and the
     // copyable example line sits under it
     expect(desk).toContain("const stewardSet = Boolean(stewardCmd)");
-    expect(desk).toContain("disabled=${!stewardSet}");
+    expect(desk).toContain("disabled=${!stewardSet || busy}");
     expect(desk).toContain('tk("mandateNoSteward")');
     expect(desk).toContain("MANDATE_STEWARD_EXAMPLE");
     expect(desk).toContain('steward: claude -p "$TE_PROMPT" --model sonnet --permission-mode acceptEdits');
