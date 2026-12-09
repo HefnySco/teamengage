@@ -952,9 +952,11 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
     const binDir = join(home, "bin-679");
     mkdirSync(binDir, { recursive: true });
     const stewardScript = join(binDir, "steward.sh");
+    // write-then-mv: a bare `>` redirect can be read partial or stale while
+    // the child is still starting under suite load
     writeFileSync(
       stewardScript,
-      `#!/bin/sh\nprintf '%s' "$TE_PROMPT" > ${JSON.stringify(promptFile)}\nexec sleep 120\n`,
+      `#!/bin/sh\nprintf '%s' "$TE_PROMPT" > ${JSON.stringify(promptFile)}.tmp && mv ${JSON.stringify(promptFile)}.tmp ${JSON.stringify(promptFile)}\nexec sleep 120\n`,
     );
     mkdirSync(join(home, ".teamengage"), { recursive: true });
     writeFileSync(
@@ -1018,15 +1020,25 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
     await ops.review("WS-0002", reviewer, "ok", undefined, "re-reviewed again — fine now");
     d.tick();
     await untilEvent("steward_start", 3);
-    await sleep(300);
-    const prompt3 = readFileSync(promptFile, "utf8");
+    // run 3's prompt overwrites the same file — the child can still be
+    // starting when the event lands, so poll for the run-3 verdict text
+    // instead of reading after a fixed sleep (a stale run-2 prompt fails
+    // the block assertions below)
+    const deadline = Date.now() + 20_000;
+    let prompt3 = "";
+    while (Date.now() < deadline) {
+      prompt3 = existsSync(promptFile) ? readFileSync(promptFile, "utf8") : "";
+      if (prompt3.includes("re-reviewed again — fine now")) break;
+      await sleep(50);
+    }
+    expect(prompt3).toContain("re-reviewed again — fine now");
     const waitingBlock = prompt3.split("WAITING —")[1]?.split("HELD —")[0] ?? "";
     const heldBlock = prompt3.split("HELD —")[1]?.split("EARLIER DECISIONS")[0] ?? "";
     expect(waitingBlock).toContain("WS-0002");
     expect(waitingBlock).not.toContain("WS-0001");
     expect(heldBlock).toContain("WS-0001");
     expect(heldBlock).toContain("waits on the human");
-  }, 30_000);
+  }, 45_000);
 
   it("TE-0679: the same advice text on the same item is recorded once in the inbox", async () => {
     const wsr = await makeWs(`dispatch:\n  enabled: true\n  filter: "*"\n`, [
@@ -1183,8 +1195,10 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
     d.tick();
     const itemFile = join(wsr.ws.plansDir, "items", "WS", "WS-0001.md");
     // spawn → exit → reap → annotate is a real chain — under suite load it
-    // can take well over the old 8 s; poll for the log line itself
-    const deadline = Date.now() + 25_000;
+    // can take well over the old 8 s; poll for the log line itself. Two
+    // concurrent parity runs pushed it past 25 s, so the deadline and the
+    // test timeout carry real headroom now
+    const deadline = Date.now() + 50_000;
     let text = "";
     while (Date.now() < deadline) {
       text = readFileSync(itemFile, "utf8");
@@ -1192,7 +1206,7 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
       await sleep(50);
     }
     expect(text).toContain("refused 2 tool calls needing confirmation");
-  }, 60_000);
+  }, 90_000);
 
   it("with dispatch unset or disabled the daemon starts nothing", async () => {
     const wsrUnset = await makeWs("");
