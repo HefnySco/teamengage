@@ -556,6 +556,106 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
     expect(events.filter((e) => e.kind === "steward_start")).toHaveLength(1);
   });
 
+  it("TE-0678: an unchanged board never wakes the seat session again — no 15-minute timer", async () => {
+    const clock = newLifeClock();
+    mkdirSync(join(home, ".teamengage"), { recursive: true });
+    writeFileSync(
+      join(home, ".teamengage", "machine.yaml"),
+      `name: test\nrun:\n  steward: 'true'\n`,
+    );
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n`,
+      [{ id: "WS-0001", status: "in_review", aiReview: { verdict: "ok", summary: "one" } }],
+      clock,
+    );
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const m = ops.mandatePropose(
+      { request: "accept the review", scope: "WS-0001", powers: ["accept"] },
+      { session: "test", machine: "test" },
+    );
+    ops.mandateConfirm(m.id);
+    const d = dispatcher(wsr);
+    d.tick();
+    await untilEvent("steward_start", 1);
+    await untilEvent("steward_exit", 1);
+    // well past the old 15-minute debounce — nothing changed, so no re-wake
+    clock.advance(16 * 60_000);
+    d.tick();
+    await sleep(400);
+    d.tick();
+    await sleep(400);
+    expect(events.filter((e) => e.kind === "steward_start")).toHaveLength(1);
+  });
+
+  it("TE-0678: a new review verdict on an in-scope item starts the seat session on the next tick", async () => {
+    mkdirSync(join(home, ".teamengage"), { recursive: true });
+    writeFileSync(
+      join(home, ".teamengage", "machine.yaml"),
+      `name: test\nrun:\n  steward: 'true'\n`,
+    );
+    const wsr = await makeWs(`dispatch:\n  enabled: true\n  filter: "*"\n`, [
+      { id: "WS-0001", status: "in_review", aiReview: { verdict: "ok", summary: "one" } },
+      { id: "WS-0002", status: "in_review", aiReview: { verdict: "ok", summary: "two" } },
+    ]);
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const m = ops.mandatePropose(
+      { request: "accept the reviews", scope: "WS-0001 WS-0002", powers: ["accept"] },
+      { session: "test", machine: "test" },
+    );
+    ops.mandateConfirm(m.id);
+    const d = dispatcher(wsr);
+    d.tick();
+    await untilEvent("steward_start", 1);
+    await untilEvent("steward_exit", 1);
+    // an unchanged board stays asleep
+    d.tick();
+    await sleep(300);
+    expect(events.filter((e) => e.kind === "steward_start")).toHaveLength(1);
+    // a fresh verdict on WS-0001 changes its fingerprint — WS-0002 keeps
+    // the mandate's waiting board non-empty
+    const reviewer = (await ops.hello("rev", undefined, "standard")).session;
+    await ops.review("WS-0001", reviewer, "ok", undefined, "re-reviewed — still fine");
+    d.tick();
+    await untilEvent("steward_start", 2);
+    const second = events.filter((e) => e.kind === "steward_start")[1];
+    expect(second.data.mandate).toBe(m.id);
+  });
+
+  it("TE-0678: ending a mandate and confirming a new one with the same scope starts the new one on the next tick", async () => {
+    mkdirSync(join(home, ".teamengage"), { recursive: true });
+    writeFileSync(
+      join(home, ".teamengage", "machine.yaml"),
+      `name: test\nrun:\n  steward: 'true'\n`,
+    );
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n`,
+      [{ id: "WS-0001", status: "in_review", aiReview: { verdict: "ok", summary: "one" } }],
+    );
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const by = { session: "test", machine: "test" };
+    const m1 = ops.mandatePropose(
+      { request: "accept the review", scope: "WS-0001", powers: ["accept"] },
+      by,
+    );
+    ops.mandateConfirm(m1.id);
+    const d = dispatcher(wsr);
+    d.tick();
+    await untilEvent("steward_start", 1);
+    await untilEvent("steward_exit", 1);
+    // the board is unchanged, but the mandate id keys the seen record —
+    // a new mandate over the same scope is a new wake
+    ops.mandateEnd(m1.id, "done for now");
+    const m2 = ops.mandatePropose(
+      { request: "accept the review, again", scope: "WS-0001", powers: ["accept"] },
+      by,
+    );
+    ops.mandateConfirm(m2.id);
+    d.tick();
+    await untilEvent("steward_start", 2);
+    const second = events.filter((e) => e.kind === "steward_start")[1];
+    expect(second.data.mandate).toBe(m2.id);
+  });
+
   it("machine.yaml run.exclude_domains refuses excluded items whatever the filter says (TE-0248)", async () => {
     mkdirSync(join(home, ".teamengage"), { recursive: true });
     writeFileSync(

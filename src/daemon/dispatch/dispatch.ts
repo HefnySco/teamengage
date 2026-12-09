@@ -165,13 +165,6 @@ export interface DispatchReport {
 const REPORT_STUCK_AFTER_MS = 20 * 60_000;
 
 /**
- * TE-0594 / TE-0677: one seat run per mandate per this window — the debounce
- * that keeps an unchanged waiting board from respawning the seat session
- * every tick after it exits.
- */
-export const STEWARD_DEBOUNCE_MS = 15 * 60_000;
-
-/**
  * TE-0594: the event kinds a steward run answers. The spellings avoid the
  * pack vocabulary the kernel guard scans for — "verdict" for a recorded
  * review, "approval" for a draft awaiting approve, "blocked" for a
@@ -184,6 +177,20 @@ interface StewardWait {
   itemId: string;
   kind: StewardEventKind;
   detail: string;
+}
+
+/** TE-0678: the newest decision record on an item, as the fingerprint reads it. */
+interface StewardItemDecision {
+  /** ordering key — created date then decision id */
+  stamp: string;
+  /** the fingerprint fragment — id plus the processed mark */
+  fp: string;
+}
+
+/** TE-0678: two fingerprint maps name the same board — same keys, same values. */
+function seatFingerprintsEqual(a: Record<string, string>, b: Record<string, string>): boolean {
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((k) => a[k] === b[k]);
 }
 
 /** TE-0594: a live steward run — what /api/steward/decision validates against. */
@@ -232,6 +239,8 @@ interface DispatchPersistedState {
   push_now?: string[];
   /** TE-0484: item ids whose live child is a --now run — the claim cap guard reads this */
   now_runs?: string[];
+  /** TE-0678: mandate id → in-scope item id → board fingerprint of its last seat run */
+  seat_state?: Record<string, Record<string, string>>;
 }
 
 interface ActiveChild extends RunningDispatch {
@@ -617,8 +626,8 @@ export class Dispatcher {
   /** set by the pause lever (TE-0209) — reported through status().why_idle */
   pausedReason?: string;
   private eventLog: Array<{ kind: string; at: string; data: Record<string, unknown> }> = [];
-  /** TE-0677: mandate id → the waiting signature and start time of its last seat run */
-  private seatState = new Map<string, { signature: string; started: number }>();
+  /** TE-0678: mandate id → in-scope item id → the board fingerprint its last seat run saw */
+  private seatState = new Map<string, Record<string, string>>();
   /** TE-0594: live steward runs by run id — one seat session per mandate at a time */
   private stewardRuns = new Map<string, StewardChild>();
   private stewardSeq = 0;
@@ -693,6 +702,14 @@ export class Dispatcher {
       for (const id of saved.push_now ?? []) {
         if (typeof id === "string") this.pushNow.add(id);
       }
+      for (const [mandateId, fps] of Object.entries(saved.seat_state ?? {})) {
+        if (!fps || typeof fps !== "object" || Array.isArray(fps)) continue;
+        const clean: Record<string, string> = {};
+        for (const [itemId, fp] of Object.entries(fps)) {
+          if (typeof fp === "string") clean[itemId] = fp;
+        }
+        this.seatState.set(mandateId, clean);
+      }
     }
     // TE-0208: a legacy te run command in dispatch.agents is filtered — never
     // silently. One event and a status warning name every dropped entry.
@@ -744,6 +761,7 @@ export class Dispatcher {
       // the claim cap guard reads this — a --now run's own claim is the one
       // deliberate overrun; every other dispatch claim still stops at the cap
       now_runs: [...this.children.values()].filter((e) => e.now).map((e) => e.id),
+      seat_state: Object.fromEntries(this.seatState),
     };
     try {
       writeFileAtomicSync(this.stateFile(), `${JSON.stringify(state, null, 2)}\n`);
@@ -3075,16 +3093,16 @@ export class Dispatcher {
   }
 
   /**
-   * TE-0594 / TE-0677: the seat sweep. Dispatch stays deterministic — it
-   * only notices events; the steward LLM makes the calls. One seat session
-   * per active mandate covers every in-scope item that waits on the human
-   * (question, verdict, approval, blocked, stuck). A session starts when
-   * the mandate is confirmed or resumed with something waiting, and again
-   * when the waiting board changes while no session runs; an unchanged
-   * board waits out STEWARD_DEBOUNCE_MS so an early exit cannot spin. A
-   * mandate that leaves active — paused, ended, a budget stop — kills its
-   * session. A draft counts only for a mandate that grants approve; a
-   * question only when it is not a peer question.
+   * TE-0594 / TE-0677 / TE-0678: the seat sweep. Dispatch stays
+   * deterministic — it only notices events; the steward LLM makes the
+   * calls. One seat session per active mandate covers every in-scope item
+   * that waits on the human (question, verdict, approval, blocked, stuck).
+   * A session starts when the mandate is confirmed or resumed with
+   * something waiting, and again only when an in-scope item's fingerprint
+   * changed since its last run — an unchanged board never wakes it, no
+   * timer does. A mandate that leaves active — paused, ended, a budget
+   * stop — kills its session. A draft counts only for a mandate that
+   * grants approve; a question only when it is not a peer question.
    */
   private async stewardSweep(resolved: ResolvedCommands, ops: WorkspaceOps, items: RunItem[]): Promise<void> {
     const mandates = ops.mandates.list();
@@ -3174,13 +3192,29 @@ export class Dispatcher {
       }
     }
 
+    // TE-0678: the newest decision record on each item — a human's answer
+    // is a board change the seat must see. One pass over the decision
+    // index feeds every mandate's fingerprints.
+    const lastDecision = new Map<string, StewardItemDecision>();
+    for (const d of ops.index.decisions.values()) {
+      const itemId = typeof d.meta.item === "string" ? d.meta.item.toUpperCase() : "";
+      if (!itemId) continue;
+      const stamp = `${d.meta.created ?? ""} ${d.meta.id}`;
+      const prev = lastDecision.get(itemId);
+      if (prev && stamp <= prev.stamp) continue;
+      lastDecision.set(itemId, {
+        stamp,
+        fp: `${d.meta.id}${d.meta.processed ? ":processed" : ""}`,
+      });
+    }
+
     // one seat session per mandate — the daemon resolves the scope to the
     // full item-id list so the agent never reinterprets the scope text
     const toStart: Array<{
       mandate: Mandate;
       scopeIds: string[];
       waiting: StewardWait[];
-      signature: string;
+      fingerprints: Record<string, string>;
     }> = [];
     for (const { mandate, filter } of scoped) {
       const scopeIds: string[] = [];
@@ -3196,10 +3230,16 @@ export class Dispatcher {
           (c.kind !== "approval" || mandate.powers.includes("approve")),
       );
       if (!waiting.length || this.stewardBusy(mandate.id)) continue;
-      const signature = waiting.map((w) => `${w.itemId}:${w.kind}`).sort().join("\n");
+      // TE-0678: a fingerprint per in-scope item — status, question text,
+      // the standing review's verdict and stamp, the block reason and the
+      // item's last decision. The seat wakes only when one changed.
+      const fingerprints: Record<string, string> = {};
+      for (const id of scopeIds) {
+        fingerprints[id] = this.seatItemFingerprint(ops, id, scopeItems.get(id)!.id, lastDecision);
+      }
       const seen = this.seatState.get(mandate.id);
-      if (seen && seen.signature === signature && now - seen.started < STEWARD_DEBOUNCE_MS) continue;
-      toStart.push({ mandate, scopeIds, waiting, signature });
+      if (seen && seatFingerprintsEqual(seen, fingerprints)) continue;
+      toStart.push({ mandate, scopeIds, waiting, fingerprints });
     }
     if (!toStart.length) return;
     // one read feeds every seat prompt — the mandate's earlier decisions
@@ -3214,9 +3254,32 @@ export class Dispatcher {
       if (this.stewardBusy(entry.mandate.id)) continue;
       const live = ops.mandates.get(entry.mandate.id);
       if (!live || live.state !== MandateState.enum.active) continue;
-      this.seatState.set(entry.mandate.id, { signature: entry.signature, started: now });
+      this.seatState.set(entry.mandate.id, entry.fingerprints);
       this.startSteward(entry.mandate, entry.scopeIds, entry.waiting, decisions, command, ops);
     }
+  }
+
+  /**
+   * TE-0678: the board facts a seat run answers for one in-scope item —
+   * its status, the open question's text, the standing review's verdict
+   * and stamp, the dispatch-block reason and the item's latest decision
+   * record. Any change wakes the seat; an unchanged board never does.
+   */
+  private seatItemFingerprint(
+    ops: WorkspaceOps,
+    itemKey: string,
+    itemId: string,
+    lastDecision: Map<string, StewardItemDecision>,
+  ): string {
+    const meta = ops.index.get(itemId)?.meta;
+    const rv = meta?.ai_review;
+    return JSON.stringify([
+      meta?.status ?? "",
+      meta?.question?.text ?? "",
+      rv ? `${rv.verdict}|${rv.reviewed_at}|${rv.needs_human === true}` : "",
+      meta?.dispatch_blocked?.reason ?? "",
+      lastDecision.get(itemKey)?.fp ?? "",
+    ]);
   }
 
   /**
