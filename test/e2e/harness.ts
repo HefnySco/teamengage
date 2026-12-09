@@ -6,7 +6,9 @@
  * TE_PORT, then drives the work loop over the agent HTTP API and the te
  * CLI. Runs under `node --experimental-strip-types` — self-contained like
  * scripts/fake-workspace.ts (src/*.ts .js-specifier imports do not resolve
- * there). Loaded only by run.ts — never by vitest.
+ * there). run.ts drives the daemon; harness.test.ts unit-tests the pure
+ * helpers (isVolatileTePath and friends) — importing the module is safe,
+ * nothing spawns until a function is called.
  *
  * SAFETY: the harness refuses to start when TEAMENGAGE_HOME is unset or
  * resolves into the default ~/.teamengage — a run there would mutate the
@@ -371,6 +373,7 @@ export const VOLATILE_TE_PATHS = [
   "manual-runs/",
   "transcripts/",
   "skill-backups/",
+  "observed/",
 ];
 
 export function isVolatileTePath(rel: string): boolean {
