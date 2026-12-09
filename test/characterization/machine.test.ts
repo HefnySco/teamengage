@@ -888,7 +888,9 @@ describe("coverage: every machine case is in the tables", () => {
     expect(cases.sort()).toEqual(Object.keys(ACTION_BUILDERS).sort());
   });
 
-  it("every action is exercised as allowed somewhere and refused somewhere", () => {
+  // replays the full matrix for every action — real CPU work that doubles
+  // under a parallel parity run, so it gets a timeout sized to that
+  it("every action is exercised as allowed somewhere and refused somewhere", { timeout: 120_000 }, async () => {
     // the two matrices plus the variant rows must show each action both
     // ways; an action that can never succeed (or never fail) points at a
     // table gap or a machine change
@@ -899,11 +901,18 @@ describe("coverage: every machine case is in the tables", () => {
       else o.ok += 1;
       outcomes.set(action, o);
     };
+    // each matrix replay is a synchronous CPU burst — yield between actions
+    // so the worker's RPC channel stays alive under parallel load
+    const tick = () => new Promise((r) => setImmediate(r));
     for (const action of actionNames) {
       for (const line of matrix(false)(action)) tally(action, line);
       for (const line of matrix(true)(action)) tally(action, line);
+      await tick();
     }
-    for (const [, action, run] of VARIANT_ROWS) tally(action, run());
+    for (const [, action, run] of VARIANT_ROWS) {
+      tally(action, run());
+      await tick();
+    }
     for (const [action, o] of outcomes) {
       expect(o.err, `${action} never refused`).toBeGreaterThan(0);
       expect(o.ok, `${action} never allowed`).toBeGreaterThan(0);

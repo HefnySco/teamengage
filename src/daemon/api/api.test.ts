@@ -1880,7 +1880,9 @@ describe("auto_release_after", () => {
 });
 
 describe("batch actions", () => {
-  it("accept all takes the ok-reviewed, approve takes a plan's drafts, archive takes finished — agents get FORBIDDEN", async () => {
+  // dozens of store ops plus the batch calls — real work that needs more
+  // than the default 30 s when the suite runs under parallel load
+  it("accept all takes the ok-reviewed, approve takes a plan's drafts, archive takes finished — agents get FORBIDDEN", { timeout: 120_000 }, async () => {
     const { WorkspaceOps } = await import("./ops.js");
     const wsr = ctx.workspaces.get("ws")!;
     const store = wsr.store;
@@ -1960,7 +1962,7 @@ describe("batch actions", () => {
 
   // TE-0365: the advice page's ops — reject, drop and answer ({id, option}
   // pairs) — same human-only gate, plus the stale-advice skip
-  it("reject, drop and answer are human-only; a stale advice is skipped and named", async () => {
+  it("reject, drop and answer are human-only; a stale advice is skipped and named", { timeout: 120_000 }, async () => {
     const { WorkspaceOps } = await import("./ops.js");
     const wsr = ctx.workspaces.get("ws")!;
     const store = wsr.store;

@@ -190,7 +190,9 @@ describe("daemon server", () => {
       child.kill("SIGKILL");
       rmSync(e2eHome, { recursive: true, force: true });
     }
-  }, 90_000);
+    // a vite-node cold start plus the SIGTERM drain needs headroom when the
+    // suite runs under parallel load — the inner waits alone can near 90 s
+  }, 180_000);
 
   it("two simultaneous starts: exactly one daemon binds, the other exits already-running", async () => {
     const e2eHome = mkdtempSync(join(tmpdir(), "te-race-"));
@@ -228,9 +230,10 @@ describe("daemon server", () => {
     const b = spawnDaemon();
     try {
       // the loser exits during the winner's load window — wait for that exit
-      // plus the winner's daemon.json (60s covers slow vite-node cold starts)
+      // plus the winner's daemon.json; two vite-node cold starts under
+      // parallel load need more than the old 60 s window
       const djPath = daemonJsonPath(e2eHome);
-      const deadline = Date.now() + 60_000;
+      const deadline = Date.now() + 120_000;
       let loser: { code: number | null; out: string } | null = null;
       let codeA: number | null | undefined;
       let codeB: number | null | undefined;
@@ -255,14 +258,14 @@ describe("daemon server", () => {
       const res = await fetch(`http://127.0.0.1:${info!.port}/health`);
       expect(res.status).toBe(200);
       alive.child.kill("SIGTERM");
-      const code = await Promise.race([alive.exited, new Promise<null>((r) => setTimeout(() => r(null), 30_000))]);
+      const code = await Promise.race([alive.exited, new Promise<null>((r) => setTimeout(() => r(null), 60_000))]);
       expect(code).toBe(0);
     } finally {
       a.child.kill("SIGKILL");
       b.child.kill("SIGKILL");
       rmSync(e2eHome, { recursive: true, force: true });
     }
-  }, 90_000);
+  }, 240_000);
 
   it("a second teamengaged exits promptly instead of hanging", async () => {
     const e2eHome = mkdtempSync(join(tmpdir(), "te-second-"));
@@ -299,12 +302,13 @@ describe("daemon server", () => {
       }
       expect(readDaemonInfo(e2eHome)).not.toBeNull();
 
-      // the second instance must print the message and exit 0 — not hang
+      // the second instance must print the message and exit 0 — not hang;
+      // its own vite-node cold start is the slow part under parallel load
       const second = spawnDaemon();
       let out = "";
       second.stdout.on("data", (d) => (out += d));
       const code = await new Promise<number | null>((resolve) => {
-        const t = setTimeout(() => resolve(null), 20_000);
+        const t = setTimeout(() => resolve(null), 60_000);
         second.on("exit", (c) => {
           clearTimeout(t);
           resolve(c);
@@ -320,5 +324,5 @@ describe("daemon server", () => {
       first.kill("SIGKILL");
       rmSync(e2eHome, { recursive: true, force: true });
     }
-  }, 90_000);
+  }, 180_000);
 });

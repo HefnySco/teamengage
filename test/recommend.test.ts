@@ -285,13 +285,14 @@ describe("recommend (TE-0637)", () => {
     const body = (await res.json()) as { run: string | null };
     expect(body.run).toMatch(/^recommend-WS-0001-/);
 
-    // the child writes the advice and exits — poll GET until it lands
-    const deadline = Date.now() + 10_000;
+    // the child writes the advice and exits — poll GET until both land:
+    // the advice record and the run's removal on child exit
+    const deadline = Date.now() + 20_000;
     let st = { run: null as string | null, advice: null as { option?: string } | null };
     while (Date.now() < deadline) {
       const r = await api("/api/items/WS-0001/recommend?ws=ws");
       st = (await r.json()) as typeof st;
-      if (st.advice) break;
+      if (st.advice && st.run === null) break;
       await new Promise((r2) => setTimeout(r2, 200));
     }
     expect(st.advice?.option).toBe("use port 8080");
