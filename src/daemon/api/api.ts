@@ -2325,7 +2325,9 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
             case "approve":
               return ops.approve(itemId, undefined, mandateId, cost);
             case "answer":
-              return ops.answer(itemId, text ?? "", mandateId, cost);
+              // decidedBy names the run so the decision file records who
+              // really answered — 'human' no longer claims a steward's pick
+              return ops.answer(itemId, text ?? "", mandateId, cost, runId);
             case "accept":
               return ops.accept(itemId, "human", body.force === true, mandateId, cost);
             case "reject":

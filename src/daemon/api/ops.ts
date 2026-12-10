@@ -197,6 +197,7 @@ import {
   TIERS,
   type Check,
   type ItemMeta,
+  type Section,
   type Tier,
   type ReviewFinding,
   VerifyFile,
@@ -1409,10 +1410,18 @@ export class WorkspaceOps {
     id: string,
     action: Action,
     ctx: Parameters<WorkspaceRuntime["store"]["perform"]>[4] = {},
+    as?: string,
   ): Promise<PerformResult> {
     const it = this.item(id);
     const rec = await this.adviceFor(it.meta.id);
-    const r = await this.store.perform(id, it.meta.version, this.actorFor("human"), action, ctx);
+    // `as` keeps the human seat (the by: human gate and mandate powers are
+    // unchanged) but names who actually acted — a steward run answering
+    // under its mandate — so records show the real decider
+    const actor: Actor =
+      as === undefined
+        ? this.actorFor("human")
+        : { kind: "human", session: as, machine: this.wsr.store.machine };
+    const r = await this.store.perform(id, it.meta.version, actor, action, ctx);
     if (rec) await this.recordAdviceOutcome(it, rec, action.type);
     return r;
   }
@@ -9238,19 +9247,44 @@ export class WorkspaceOps {
     return allocateId("D", [...this.index.decisions.keys(), ...remote]);
   }
 
-  async answer(id: string, decisionTitle: string, mandate?: string, cost?: number) {
+  async answer(
+    id: string,
+    decisionTitle: string,
+    mandate?: string,
+    cost?: number,
+    decidedBy?: string,
+  ) {
     const m = await this.mandateCheck(mandate, id, "answer");
     const before = this.item(id);
+    // the awaiting row needs no open question — its answer moves the item
+    // back to work; everywhere else the refusal names the decision that
+    // already closed the question so the human sees who beat them to it
+    // (a steward seat answers while the claim is away)
+    if (!before.meta.question && before.meta.status !== AWAIT_STATUS) {
+      const last = this.latestDecision(before.meta.id);
+      throw new InvalidTransitionError(
+        last
+          ? `no open question on ${before.meta.id} — ${last.meta.id} answered it (${last.meta.decided_by}) at ${this.decisionTime(last)}; use change_answer to revise`
+          : `no open question on ${before.meta.id}`,
+        before.meta.status,
+        "answer",
+      );
+    }
     const meta = before.meta as unknown as Record<string, unknown>;
     const waitsOn = storedWaitsOn(meta);
     const waitOption = typeof meta.wait_option === "string" && meta.wait_option.trim() ? meta.wait_option.trim() : undefined;
     const keepWait = waitsOn.length > 0 && answerKeepsWait(decisionTitle, waitsOn, waitOption);
     const decisionId = await this.nextDecisionId();
-    const r = await this.humanPerform(id, {
-      type: "answer",
-      decisionId,
-      decisionTitle,
-    });
+    const r = await this.humanPerform(
+      id,
+      {
+        type: "answer",
+        decisionId,
+        decisionTitle,
+      },
+      {},
+      decidedBy,
+    );
     // A non-wait answer clears the gate. A wait answer needs no write: the
     // field already rode through the answer transition as passthrough meta.
     if (waitsOn.length && !keepWait) {
@@ -9276,9 +9310,10 @@ export class WorkspaceOps {
     });
   }
 
-  /** Revise the answer already given: the item's latest decision. */
-  async changeAnswer(id: string, decisionTitle: string) {
-    const it = this.item(id);
+  /** The item's newest decision by id, or undefined when it has none. */
+  private latestDecision(
+    id: string,
+  ): { meta: DecisionMeta; sections: Section[]; path: string } | undefined {
     const own = [...this.index.decisions.values()]
       .filter((d) => {
         try {
@@ -9288,7 +9323,24 @@ export class WorkspaceOps {
         }
       })
       .sort((a, b) => a.meta.id.localeCompare(b.meta.id, undefined, { numeric: true }));
-    const last = own[own.length - 1];
+    return own[own.length - 1];
+  }
+
+  /** Best-effort `HH:MM` a decision file was last written (its `created` date as fallback). */
+  private decisionTime(d: { meta: DecisionMeta; path: string }): string {
+    try {
+      const mt = statSync(d.path).mtime;
+      const p = (n: number) => String(n).padStart(2, "0");
+      return `${p(mt.getHours())}:${p(mt.getMinutes())}`;
+    } catch {
+      return d.meta.created ?? "unknown";
+    }
+  }
+
+  /** Revise the answer already given: the item's latest decision. */
+  async changeAnswer(id: string, decisionTitle: string) {
+    const it = this.item(id);
+    const last = this.latestDecision(id);
     if (!last) {
       throw new InvalidTransitionError(
         `cannot change_answer: ${id} has no answer yet`,
@@ -9343,7 +9395,7 @@ export class WorkspaceOps {
         }
       }
     }
-    const out: Array<{ id: string; item: string; title: string; created?: string }> = [];
+    const out: Array<{ id: string; item: string; title: string; created?: string; by?: string }> = [];
     for (const d of this.index.decisions.values()) {
       if (d.meta.processed) continue;
       let itemId = d.meta.item;
@@ -9367,7 +9419,14 @@ export class WorkspaceOps {
           continue;
         }
       }
-      out.push({ id: d.meta.id, item: itemId, title: d.meta.title, created: d.meta.created });
+      out.push({
+        id: d.meta.id,
+        item: itemId,
+        title: d.meta.title,
+        created: d.meta.created,
+        // a delegate's decision names its run — 'human' stays the default
+        ...(d.meta.decided_by && d.meta.decided_by !== "human" ? { by: d.meta.decided_by } : {}),
+      });
     }
     return out.sort((a, b) => compareIds(b.id, a.id));
   }

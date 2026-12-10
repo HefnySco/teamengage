@@ -3260,7 +3260,9 @@ function decisionFile(
       stream: "decision",
       node: item,
       at: now,
-      actor: { session: actor.kind === "human" ? "human" : actor.session, machine: actor.machine },
+      // the seat's actor session — 'human' for the human, the run id for a
+      // steward answering in the human seat (TE-0710)
+      actor: { session: actor.session, machine: actor.machine },
       body: title,
     }),
     created: prev?.created ?? now.slice(0, 10),
