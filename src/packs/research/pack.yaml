@@ -1,0 +1,287 @@
+# The research pack (TE-0701): product research — a feature matrix
+# against a reference product and ranked public user complaints, in the
+# SE-0073 pack form. The method comes from the MIT replica-skill pack
+# (replica-recon): public sources only, each source stamped with the date
+# it was read. Two types:
+#   reference — a document node per product under
+#     references/*.reference.md (K-e); the stamp status `active` says the
+#     document is in force. It has no lifecycle — the same shape the apps
+#     pack's `app` type has.
+#   study — the claimable work item: claim → in_progress → submit →
+#     peer review → accept. Its evidence is the study result: the source
+#     list, the feature matrix and the ranked complaints the node file
+#     carries in its declared sections.
+# GAP: gap-pack-skills — a pack declares no skills construct; the skills
+# that drive a study land as workspace skills with TE-0702.
+
+name: research
+version: "0.1.0"
+
+meta:
+  title: Research
+  tagline: product research — feature matrix and ranked public complaints
+
+# SE-0073: the fixed lifecycle. A study walks all of it; a reference sits
+# on the `active` stamp only — a document node in force, never worked.
+phases: [draft, ready, in_progress, in_review, done, closed]
+
+statuses:
+  - {id: draft,       phase: draft,       display: {color: secondary}}
+  - {id: ready,       phase: ready,       display: {color: primary}}
+  - {id: hold,        phase: ready,       flag: pauses,   display: {color: hold}}
+  - {id: in_progress, phase: in_progress, display: {color: warning}}
+  - {id: waiting,     phase: in_progress, flag: awaiting, display: {color: info}}
+  - {id: in_review,   phase: in_review,   display: {color: review}}
+  - {id: done,        phase: done,   terminal: true,      display: {color: success}}
+  - {id: dropped,     phase: closed, terminal: true, closed_as: dropped, display: {color: danger}}
+  # the stamp a reference node carries — the document is in force and the
+  # node never moves off it
+  - {id: active,      phase: ready,       display: {color: secondary}}
+
+# Whose move it is — derived from the status. `active` reads "agent" only
+# because the rule has no third value; nothing acts on a reference node.
+turn:
+  human: [draft, hold, in_review, waiting]
+  agent: [ready, in_progress, done, dropped, active]
+
+actors: [agent, human, daemon]
+capabilities: [planner, coder, reviewer, ops]
+
+types:
+  # a document node for one product — QGroundControl, Mission Planner —
+  # holding the public sources and the date each was read
+  - id: reference
+    display: {kind: doc, label: reference, color: secondary}
+    claimable: false
+    files: 'references/*.reference.md'
+    keys: [id, product, aliases]
+    statuses: [active]
+    initial: active
+    fields: [id, title, status, product, url, sources, aliases, domains, version, created, updated]
+    required: [id, title, product]
+    note: "one product a study measures against — the sources and the date each was read"
+  - id: study
+    display: {kind: task, label: study}
+    claimable: true
+    # the study document's own sections (TE-0422): the result a review
+    # checks — the source list, the feature matrix against the reference
+    # product and the ranked public user complaints
+    sections: [Sources, "Feature Matrix", Complaints]
+    fields: [id, type, title, status, project, domains, targets, depends_on, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, ready_at, remind_at, remind_note, subject]
+    required: [id, type, title, status, version, created]
+    note: "the research work item — its evidence is the study result"
+
+# SE-0073 relations — `studies` is this pack's own edge: a study's
+# `subject` names the reference product it measures against, resolved on
+# the reference's declared keys (K-b) the way ops `target_app` resolves
+# an App's keys. The brief and the claim print the product and its url
+# (K-c). `depends_on`/`relates`/`found_by` mirror the Forge semantics.
+relations:
+  - id: studies
+    field: subject
+    to: [reference]
+    effect: none
+    resolve: keys
+    context: {show: [product, url], on: [brief, claim]}
+    note: "the reference product the study measures against — `subject` stores a string the keys resolve"
+  - id: depends_on
+    field: depends_on
+    acyclic: true
+    blocks: {satisfied_by: [done, dropped], early: {phase: in_review, field: unblocks_on, value: review}}
+  - id: relates
+    field: relates
+    effect: none
+    derives: idea_state
+  - id: found_by
+    field: found_by
+    effect: none
+    derives: found_here
+
+# Declared field conditions (TE-0309 / K2) — the `when` names the
+# transition table's refusal clauses own. Each reads the node's own
+# stored fields only.
+conditions:
+  open_question:       {field: question, present: true}
+  open_peer_question:  {field: question.to, equals: peer}
+  tiered_draft:        {field: authored_tier, present: true}
+  drop_flagged:        {field: drop_request, present: true}
+  not_archived:        {field: archived, absent: true}
+  archived:            {field: archived, equals: true}
+  starred:             {any: [{field: star_color, present: true}, {field: starred, equals: true}]}
+  dispatch_blocked:    {field: dispatch_blocked, present: true}
+  dispatch_pushed:     {field: dispatch_push, present: true}
+  unreviewed:          {field: ai_review, absent: true}
+
+# The transition table — the Forge lifecycle scoped to `study`. Every row
+# that moves a status names `types: [study]`, so the `reference` document
+# node — one stamp status, `active` — admits no status move at all; the
+# rows without a target (star, archive, decisions, drop flags, dispatch
+# bookkeeping) stay open to every node.
+transitions:
+  - {action: propose,           from: [draft],                by: any}
+  - {action: approve_plan,      from: [draft],   to: ready,   by: human_or_daemon, types: [study], ui:
+      {types: [study], label: "approve — promote the draft to ready", icon: check, group: triage, variant: primary}}
+  # a live claim is never taken over — takeover needs the issues verdict
+  # on this machine, or a holder that can't act here
+  - {action: claim,             from: [ready],   to: in_progress, by: agent_or_human, when: [deps_done, unclaimed], types: [study]}
+  - {action: claim,             from: [in_review], to: in_progress, by: agent, when: [deps_done, takeover_flagged, attempts_left], types: [study]}
+  - {action: claim,             from: [in_progress], to: in_progress, by: agent, when: [deps_done, takeover_dead_holder, attempts_left], types: [study]}
+  - {action: release,           from: [in_progress, waiting], to: ready, by: holder_or_daemon, types: [study], ui:
+      {types: [study], claimed: true, refused: true, label: "release the claim — work is kept, the item goes back to ready", icon: unlock, group: claim, variant: outline-primary,
+       confirm: {title: "release the claim on {id}?", message: "held by {holder} — the item goes back to ready; work in its worktree is kept but the claim record is gone.", ok: "release", danger: true},
+       body: {note: "released by human"}}}
+  - {action: log,               from: [in_progress],          by: holder, types: [study]}
+  - {action: ask,               from: [in_progress], to: waiting, by: holder, types: [study]}
+  - {action: ask,               from: [in_progress], to: in_progress, by: holder, when: [peer_question], types: [study]}
+  - {action: answer_peer,       from: any,                    by: any, when: [open_peer_question]}
+  - {action: peer_timeout,      from: any,       to: waiting, by: human_or_daemon, when: [open_peer_question], types: [study]}
+  - {action: answer,            from: [waiting], to: in_progress, by: human, types: [study]}
+  # the question belongs to the item, not the holder — a non-waiting item
+  # with an open question is answered without a status move
+  - {action: answer,            from: {not: [waiting, done, dropped]}, by: human, when: [open_question], types: [study]}
+  - {action: record_decision,   from: non_terminal,           by: human}
+  - {action: change_answer,     from: non_terminal,           by: human}
+  - {action: process_decision,  from: any,                    by: human}
+  - {action: submit,            from: [in_progress], to: in_review, by: holder, types: [study]}
+  # an ok verdict leaves the item in review; issues sends it back —
+  # in_progress to a live holder, ready when the holder can't act or
+  # outgrew the tier, hold when the attempts ran out
+  - {action: review,            from: [in_review], to: [in_review], by: peer_reviewer, when: [verdict_ok], types: [study]}
+  - {action: review,            from: [in_review], to: [in_progress, ready, hold, in_review], by: reviewer_or_human, when: [verdict_issues], types: [study]}
+  - {action: withdraw,          from: [in_review], to: in_progress, by: holder, types: [study]}
+  - {action: handoff,           from: [in_progress], to: [ready, hold], by: holder_agent, types: [study]}
+  - {action: vet,               from: [draft],                by: agent, when: [tiered_draft], types: [study]}
+  - {action: set_tier,          from: non_terminal,           by: human}
+  - {action: accept,            from: [in_review], to: done,  by: human_or_daemon, types: [study], ui:
+      {types: [study], label: "accept — the study result lands; the item becomes done", icon: checkcircle, group: review, variant: success}}
+  # two hinted controls on one row: reject keeps the claim, reject & release frees it
+  - {action: reject,            from: [in_review], to: [in_progress, ready], by: human, types: [study], ui:
+      [{types: [study], label: "reject — send the submission back with a reason", icon: xcircle, group: review, variant: outline-danger, prompt: "reject reason"},
+       {types: [study], label: "reject & release — send it back AND free the claim → ready for another agent", icon: unlock, group: review, variant: outline-danger, prompt: "reject reason", body: {release: true}}]}
+  - {action: reject,            from: [ready],   to: draft,   by: human, types: [study]}
+  - {action: merge_conflict,    from: [in_review], to: in_progress, by: human_or_daemon, types: [study]}
+  - {action: flag_drop,         from: non_terminal,           by: agent}
+  - {action: unflag_drop,       from: any,                    by: human, when: [drop_flagged]}
+  - {action: drop,              from: non_terminal, to: dropped, by: human, types: [study], ui:
+      {types: [study], label: "drop — abandon it with a reason", icon: x, group: danger, variant: outline-danger, prompt: "drop reason"}}
+  - {action: complete,          from: {not: [done]}, to: done, by: human, types: [study], ui:
+      {types: [study], label: "mark done — complete it now, optional note", icon: checksquare, group: life, variant: outline-success, prompt: {title: "mark done", label: "note (optional)", field: "note"}}}
+  - {action: hold,              from: [draft, ready, in_review], to: hold, by: human, types: [study], ui:
+      {types: [study], statuses: [draft, ready], label: "hold — park it with an optional reason", icon: pause, group: triage, variant: outline-secondary, prompt: "hold reason (optional)"}}
+  # a delayed hold releases itself once ready_at passes — the auto row
+  # the daemon sweep fires (TE-0458)
+  - {action: unhold,            from: [hold],    to: ready,   by: daemon, when: [due], auto: true}
+  - {action: unhold,            from: [hold],    to: ready,   by: human, types: [study], ui:
+      {types: [study], label: "resume — take it off hold", icon: play, group: triage, variant: primary}}
+  - {action: to_draft,          from: [ready, hold, done], to: draft, by: human, types: [study], ui:
+      [{types: [study], statuses: [ready, hold], label: "to draft — pull it back for edits", icon: pencil, group: triage, variant: outline-secondary, prompt: "why back to draft? (optional)"},
+       {types: [study], statuses: [done], label: "reopen — back to draft", icon: undo, group: triage, variant: outline-secondary, prompt: "reopen — why back to draft? (optional)"}]}
+  - {action: archive,           from: any,                    by: human_or_daemon, when: [unclaimed, not_archived], ui:
+      {archived: false, refused: true, label: "archive — file away out of the lists", icon: archive, group: file, variant: outline-secondary, prompt: "archive note (optional)"}}
+  - {action: unarchive,         from: any,                    by: human, when: [archived], ui:
+      {archived: true, label: "unarchive — back to the lists", icon: undo, group: file, variant: primary}}
+  - {action: star,              from: any,                    by: human, when: [not_same_star_color]}
+  - {action: unstar,            from: any,                    by: human, when: [starred]}
+  - {action: dispatch_block,    from: non_terminal,           by: agent_holder_or_human_daemon}
+  - {action: dispatch_unblock,  from: any,                    by: human_or_daemon, when: [dispatch_blocked]}
+  # an in_review item takes a push only while unreviewed — the narrower
+  # row sits first so it governs
+  - {action: dispatch_push,     from: [in_review],            by: human_or_daemon, when: [unreviewed], types: [study], ui:
+      {types: [study], name: dispatch_review, label: "dispatch review — queue it for a one-shot review pick", icon: robot, group: dispatch, variant: outline-secondary}}
+  - {action: dispatch_push,     from: non_terminal,           by: human_or_daemon, types: [study], ui:
+      {types: [study], statuses: [ready], claimed: false, label: "push to dispatch — queue it for the dispatcher; a claim clears the flag", icon: robot, group: dispatch, variant: outline-secondary}}
+  - {action: dispatch_unpush,   from: any,                    by: human_or_daemon, when: [dispatch_pushed], ui:
+      {types: [study], label: "queued for dispatch — press to unpush", icon: robot, group: dispatch, variant: success}}
+  - {action: dispatch_reset,    from: non_terminal,           by: human_or_daemon}
+  - {action: undrop,            from: [dropped], to: draft,   by: human, types: [study], ui:
+      {types: [study], label: "undrop — bring it back", icon: undo, group: restore, variant: outline-primary}}
+  - {action: drop_orphan_claim, from: terminal,               by: daemon, when: [claimed]}
+
+# The item frontmatter — the Forge-mirror names the lifecycle needs
+# (`fields:`) plus this pack's own words under `node_fields:` (TE-0419).
+# Unknown keys are preserved (fields_passthrough) — never rejected, never
+# lost on rewrite. The kernel core field set (id, type, title, status,
+# version, created, updated, finished_at, parent, depends_on, relates,
+# question, archived, star_color, remind_at) merges in at load.
+fields:
+  project:          {kind: string, optional: true}
+  domains:          {kind: array, items: string, default: []}
+  targets:          {kind: array, items: ref, default: []}
+  found_by:         {kind: array, items: ref, optional: true}
+  priority:         {kind: int, min: 1, max: 5, default: 2}
+  legacy_id:        {kind: string, optional: true}
+  imported_from:    {kind: string, optional: true}
+  source:           {kind: string, optional: true}
+  simple_source:    {kind: string, optional: true}
+  peer_answer:      {kind: object, optional: true}
+  ai_review:        {kind: object, optional: true}
+  findings:         {kind: array, items: object, optional: true}
+  unblocks_on:      {kind: enum, values: [review, done], optional: true}
+  archived_at:      {kind: string, optional: true}
+  tier:             {kind: enum, values: [light, standard, heavy], optional: true}
+  attempts:         {kind: int, min: 0, optional: true}
+  dispatch_blocked: {kind: object, optional: true}
+  dispatch_push:    {kind: object, optional: true}
+  submitted_model:  {kind: string, optional: true}
+  authored_tier:    {kind: enum, values: [light, standard, heavy], optional: true}
+  vetted_by:        {kind: string, optional: true}
+  drop_request:     {kind: object, optional: true}
+  # the pre-star_color marker — read-only compat: star/unstar delete it
+  starred:          {kind: boolean, optional: true}
+  auto_accept_off:  {kind: boolean, optional: true}
+  unverified_reason: {kind: string, optional: true}
+  starred_at:       {kind: string, optional: true}
+  status:           {kind: enum, values_ref: statuses, default: draft}
+fields_passthrough: true
+
+# The pack's own node fields — the research words and the lifecycle
+# extras the Forge keeps out of its kernel mirror. They flow to ItemMeta
+# beside the `fields:` map; a name colliding with a `fields:` entry is
+# refused.
+node_fields:
+  # the study's subject — a stored string the `studies` relation resolves
+  # against the reference type's keys
+  subject:     {kind: string, optional: true}
+  # the reference product's own words
+  product:     {kind: string, optional: true}
+  url:         {kind: string, optional: true}
+  # the public sources the reference was built from — {url, read_on, note}
+  sources:     {kind: array, items: object, optional: true}
+  # other names the product answers to — extra `studies` resolve keys
+  aliases:     {kind: array, items: string, optional: true}
+  # a one-shot delay — a hold carrying a ready_at releases itself when
+  # the date passes; the field stays stored, so a plain re-hold with a
+  # past date is due at once (TE-0458)
+  ready_at:    {kind: date, optional: true, drives: {flags: {due: "0d"}}}
+  # the note the human pins beside a remind_at date
+  remind_note: {kind: string, optional: true}
+
+# SE-0073 record streams — the standard set a claimable lifecycle writes:
+# the event log, the item-file sections (Log, Review, Handoff, Evidence,
+# Thoughts) and the file streams beside it.
+records:
+  - {id: event,    correctable: false, storage: {kind: file, path: "events/{machine}/{month}.jsonl"}, fields: [action, from, to, note], note: "transition facts — ts, machine, actor, action, from, to"}
+  - {id: log,      storage: {kind: section, section: Log}, note: "note lines on the item body"}
+  - {id: review,   storage: {kind: section, section: Review}, fields: [verdict, findings], note: "peer verdicts and findings in ## Review"}
+  - {id: handoff,  storage: {kind: section, section: Handoff}, fields: [problem, tried, state, next], note: "a holder's stuck report in ## Handoff"}
+  - {id: evidence, storage: {kind: section, section: Evidence}, fields: [check, passed, commits], note: "the submission's proof lines in ## Evidence"}
+  - {id: verify,   correctable: false, storage: {kind: file, path: "verify/{node}.yaml"}, fields: [check, passed, commit], note: "te verify results — verify/<ID>.yaml"}
+  - {id: decision, storage: {kind: file, path: "decisions/{id}.md"}, fields: [title, question, processed], note: "the human's answers — decisions/*.md"}
+  - {id: lesson,   storage: {kind: file, path: "lessons/{domain}.md"}, fields: [domain, source], note: "shared per-domain lessons — lessons/<domain>.md"}
+  - {id: thought,  storage: {kind: section, section: Thoughts}, fields: [verdict, option, reason], note: "the options an agent weighed on the item — rejected ones keep their reason"}
+  - {id: message,  correctable: false, storage: {kind: file, path: "messages/{machine}.jsonl"}, fields: [item, session, priority, state], note: "human → holder mail — messages/<machine>.jsonl"}
+  - {id: verify_log, local: true, correctable: false, storage: {kind: file, path: "verify-logs/{node}.log"}, note: "full check output — machine-local"}
+  - {id: transcript, local: true, correctable: false, storage: {kind: file, path: "transcripts/{ws}/{id}.jsonl.gz"}, note: "raw saved-chat exports — machine-local"}
+
+# Observed values (TE-0311 / K3) — the same pair the Forge declares: the
+# verify gate's freshness and the claim holder's heartbeat.
+observed:
+  verify: {max_age: "24h", note: "te verify check results — verify/<ID>.yaml (synced record)"}
+  holder_liveness: {max_age: "2h", local: true, note: "claim holder heartbeat — session last_seen (daemon memory)"}
+
+glossary:
+  - {word: reference, text: "a document node for one product — the sources and the date each was read; always active"}
+  - {word: study,     text: "the claimable research work item — its evidence is the study result"}
+  - {word: active,    text: "the reference node's stamp status — the document is in force; it has no lifecycle", see_also: reference}
+  - {word: subject,   text: "the reference product a study measures against — a string the studies relation resolves on the reference's keys"}
+  - {word: sources,   text: "the public sources on a reference — each entry stamps the date it was read"}
