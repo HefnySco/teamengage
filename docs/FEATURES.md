@@ -177,6 +177,18 @@ routes in `src/agent` + `src/daemon/api`, tools in `src/mcp/tools` +
 | `GET /api/decisions/review-card-picks` | daemon/api/api.test.ts › "review-card-picks lists legacy card decisions; domain_decisions excludes them" |
 | `POST /api/decisions/:id/process` | daemon/api/api.test.ts › "a pick lists under decisions; an agent cannot process; a human's process removes it" |
 
+### focus routes (Focus pack — TE-0695 … TE-0699)
+
+| route | test |
+|---|---|
+| `POST /api/focus/conversations` — capture `{text}` (paste or `.eml`) or `{path}` (`.eml` / `.mbox`); unknown senders land one draft person | daemon/api/focus-conversation.test.ts › "a pasted chat becomes one conversation with its transcript file" · "an .eml maps From, To and Cc onto existing persons by email key" · "an .mbox with three threads makes three conversations" · "an unknown sender lands exactly one draft person — a second capture adds none" · "the secret scan refuses a paste that leaks a key" |
+| `GET /api/focus/conversations` · `GET /api/focus/conversations/:id/transcript` | test/focus-only-workspace.test.ts › "the daemon boots and serves the workspace — item and note index" · daemon/api/focus-conversation.test.ts (capture serves the transcript sidecar) |
+| `GET /api/now` — the one pick; `needs_reply` threads merge in with `reply_by` read as the due date (TE-0699) | test/focus-only-workspace.test.ts › "the Focus flow works — Now? picks, the human moves an item, a pack-degraded route is absent" · core/now/reply.test.ts › "the Now? merge (TE-0699)" |
+| `POST /api/focus/capture` — one line lands a draft item in the inbox; `POST /api/items/:id/focus` — `wait`/`start` ops park on a person or resume (TE-0630) | test/focus-only-workspace.test.ts › "the Focus flow works — Now? picks, the human moves an item, a pack-degraded route is absent" |
+| `GET /api/focus/replies` — the needs_reply queue in the pack's `reply:` order, each row with its reason | test/focus-only-workspace.test.ts › "the reply queue ranks needs_reply threads by the pack's reply: rules (TE-0699)" · core/now/reply.test.ts › "a pack's own reply: list overrides the default order" |
+| `GET /api/focus/ask` — "what do I need from \<names\>?" (TE-0696), "what do I owe \<name\>?", "who should I answer first?" and "which emails must I answer today?" (TE-0699) | daemon/api/search.test.ts › "'What do I need from Sara and Omar?' groups the waiting items per person, oldest first" · test/focus-only-workspace.test.ts › "the ask box answers the reply questions off the same queue (TE-0699)" |
+| `POST /api/focus/remember` — close-time note link, `about` ↔ `remembered` (TE-0631) | daemon/api/focus-remember.test.ts › "writes the note with about, links the item, and both detail payloads carry the reverse facet" |
+
 ### domains and lessons
 
 | route | test |

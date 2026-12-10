@@ -22,6 +22,7 @@ Start with the top-level [README](../README.md), then
 | `MULTI-PACK.md` | Several packs on one machine: routing, people and rules across packs. |
 | `STORAGE-CONTRACT.md` | How each machine stores and merges plan state (`SC-NN` rules with conformance tests). |
 | `PACK-SCREEN-TRUST.md` | Who may run a pack screen that someone else wrote. |
+| `FOCUS-PACK.md` | The shipped personal pack: item/note/person/conversation types, capture → digest, the local-vs-Claude digest setting, reply queue and ask box. |
 | `APP-PACK-FIT.md`, `OPS-PACK-FIT.md`, `STRATEGY-PACK-FIT.md` | Spikes: does the App layer, ops, and company strategy fit the pack form? |
 
 ## Ops and testing

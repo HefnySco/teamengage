@@ -1,0 +1,3 @@
+.teamengage/**/*.jsonl merge=union
+.teamengage/items/**/*.md merge=union
+machines/*.trans.md merge=union

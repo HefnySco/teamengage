@@ -142,14 +142,15 @@ describe("POST /api/focus/conversations (TE-0697)", () => {
   });
 
   it("the secret scan refuses a paste that leaks a key", async () => {
+    const before = readdirSync(convDir()).filter((f) => f.endsWith(".conversation.md")).length;
     const res = await post("/api/focus/conversations", {
       text: "ops: the old aws key AKIA1234567890ABCDEF still works",
     });
     expect(res.status).toBe(400);
     const msg = (await res.json()) as { error?: string };
     expect(JSON.stringify(msg)).toContain("secret-looking");
-    // nothing landed — the seed plus the chat test's capture, no third
-    expect(readdirSync(convDir()).filter((f) => f.endsWith(".conversation.md"))).toHaveLength(2);
+    // nothing landed — the file count is what it was before the refused paste
+    expect(readdirSync(convDir()).filter((f) => f.endsWith(".conversation.md"))).toHaveLength(before);
     // sensitive: true keeps the text and tags the artifact
     const kept = await post("/api/focus/conversations", {
       text: "ops: the old aws key AKIA1234567890ABCDEF still works",
