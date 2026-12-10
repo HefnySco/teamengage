@@ -124,7 +124,9 @@ describe("mandate desk — TE-0638 hardening", () => {
     expect(desk).toContain("disabled=${!stewardSet || busy}");
     expect(desk).toContain('tk("mandateNoSteward")');
     expect(desk).toContain("MANDATE_STEWARD_EXAMPLE");
-    expect(desk).toContain('steward: claude -p "$TE_PROMPT" --model sonnet --permission-mode acceptEdits');
+    // TE-0691: the example must allow the shell — in print mode a steward
+    // without --allowedTools cannot run a single command
+    expect(desk).toContain('steward: claude -p "$TE_PROMPT" --model sonnet --permission-mode acceptEdits --allowedTools Bash Read Glob Grep');
     expect(desk).toContain("navigator.clipboard.writeText(MANDATE_STEWARD_EXAMPLE)");
     for (const key of ["mandateNoSteward", "mandateNoStewardIdle", "mandateCopyExample", "mandateCopied", "mandateCopyFailed"]) {
       expect(i18n).toContain(`${key}:`);
@@ -230,5 +232,47 @@ describe("mandate desk — TE-0681 confirm preview", () => {
     }
     expect(css).toContain(".of-mpreview");
     expect(css).toContain(".of-mwarn");
+  });
+});
+
+describe("mandate desk — TE-0691 steward run status", () => {
+  it("both steward examples carry --allowedTools Bash Read Glob Grep", () => {
+    const configSrc = readFileSync(join(here, "../src/core/config/config.ts"), "utf8");
+    for (const src of [configSrc, app]) {
+      const m = /steward: claude -p "\$TE_PROMPT" --model sonnet --permission-mode acceptEdits[^\n#]*/.exec(src);
+      expect(m).not.toBeNull();
+      expect(m![0]).toContain("--allowedTools Bash Read Glob Grep");
+    }
+  });
+
+  it("the steward card reads the newest run from the dispatch events", () => {
+    // the derivation is ops-floor.js's stewardRun — the desk hands it the
+    // dispatch events, the mandate id and the inbox's steward decisions
+    expect(deskTab).toContain("stewardRun(dispatch?.events, m.id, steward)");
+    expect(desk).toContain('tkf("stewardRunRunning"');
+    expect(desk).toContain('tkf("stewardRunDone"');
+    expect(desk).toContain("run.started_at");
+    expect(desk).toContain("run.ended_at");
+    // the log link opens the run log modal for the run id
+    expect(desk).toContain("onLog?.(run.run)");
+    expect(deskTab).toContain("onLog=${setRunLogId}");
+    expect(deskTab).toContain("<${RunLogModal}");
+    expect(deskTab).toContain("id=${runLogId}");
+    for (const key of ["stewardRunRunning", "stewardRunDone", "stewardRunLog"]) {
+      expect(i18n).toContain(`${key}:`);
+    }
+    expect(css).toContain(".of-stewrun");
+  });
+
+  it("a run with no decisions shows the warning and the 'run again' lever", () => {
+    expect(desk).toContain('run?.state === "exited"');
+    expect(desk).toContain("run.decisions === 0");
+    expect(desk).toContain('tk("stewardRunNoDecisions")');
+    expect(desk).toContain('tk("stewardRunAgain")');
+    // the lever posts the mandate id to the one dispatch seat-reset call
+    expect(desk).toContain('{ seat_reset: m.id }');
+    for (const key of ["stewardRunNoDecisions", "stewardRunAgain", "stewardRunAgainDone"]) {
+      expect(i18n).toContain(`${key}:`);
+    }
   });
 });

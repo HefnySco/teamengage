@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 // web/ops-floor.js is a plain ES module (no types) — vitest imports it as-is
-import { derive, dispatchMood, feed, goneChair, goneFailEvents, isReviewerSession, OFFICE_GONE_MS, OFFICE_LEFT_MS, sessionKind, seatLoad, seatMood, seatReviewing, sweepGone, verdictMarks, teamTab, DESK_SORTS, deskScope, delegateDefaults, DELEGATE_TRUSTS, delegatePowers, deskRows, deskSort } from "../web/ops-floor.js";
+import { derive, dispatchMood, feed, goneChair, goneFailEvents, isReviewerSession, OFFICE_GONE_MS, OFFICE_LEFT_MS, sessionKind, seatLoad, seatMood, seatReviewing, sweepGone, verdictMarks, teamTab, DESK_SORTS, deskScope, delegateDefaults, DELEGATE_TRUSTS, delegatePowers, deskRows, deskSort, stewardRun } from "../web/ops-floor.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -802,5 +802,69 @@ describe("deskSort (TE-0690)", () => {
     expect(deskSort(rows, "oldest").map((r) => r.id)).toEqual(["C", "D", "B", "A"]);
     expect(rows).toEqual(copy);
     expect(DESK_SORTS).toEqual(["impact", "oldest"]);
+  });
+});
+
+describe("stewardRun (TE-0691)", () => {
+  const start = (mandate, run, at) => ({ kind: "steward_start", at, data: { mandate, run, log: `/runs/test/steward-${run}-1.log` } });
+  const exit = (run, at, code = 0) => ({ kind: "steward_exit", at, data: { run, code } });
+  const decision = (run, item = "WS-0001") => ({ item, run, decision: "approve" });
+
+  it("live while a steward_start has no steward_exit for its run", () => {
+    const run = stewardRun([start("M-0001", "steward-M-0001-seat-1", "2026-12-10T10:00:00.000Z")], "M-0001", []);
+    expect(run.state).toBe("live");
+    expect(run.run).toBe("steward-M-0001-seat-1");
+    expect(run.started_at).toBe("2026-12-10T10:00:00.000Z");
+    expect(run.decisions).toBe(0);
+    expect(run.log).toContain("steward-steward-M-0001-seat-1");
+  });
+
+  it("exited with its decision count — only decisions posted under that run id count", () => {
+    const events = [
+      start("M-0001", "steward-M-0001-seat-1", "2026-12-10T10:00:00.000Z"),
+      exit("steward-M-0001-seat-1", "2026-12-10T10:01:00.000Z"),
+    ];
+    const decisions = [
+      decision("steward-M-0001-seat-1"),
+      decision("steward-M-0001-seat-1", "WS-0002"),
+      decision("steward-M-0001-seat-9"), // an earlier run's decision does not count
+      decision("steward-M-0002-seat-1"), // another mandate's run
+    ];
+    const run = stewardRun(events, "M-0001", decisions);
+    expect(run.state).toBe("exited");
+    expect(run.ended_at).toBe("2026-12-10T10:01:00.000Z");
+    expect(run.code).toBe(0);
+    expect(run.decisions).toBe(2);
+  });
+
+  it("exited with no decisions — the card's warning case", () => {
+    const events = [
+      start("M-0001", "steward-M-0001-seat-1", "2026-12-10T10:00:00.000Z"),
+      exit("steward-M-0001-seat-1", "2026-12-10T10:00:14.000Z"),
+    ];
+    const run = stewardRun(events, "M-0001", []);
+    expect(run.state).toBe("exited");
+    expect(run.decisions).toBe(0);
+  });
+
+  it("the newest start wins; an older run's exit does not close it", () => {
+    const events = [
+      start("M-0001", "steward-M-0001-seat-1", "2026-12-10T10:00:00.000Z"),
+      exit("steward-M-0001-seat-1", "2026-12-10T10:01:00.000Z"),
+      start("M-0001", "steward-M-0001-seat-2", "2026-12-10T11:00:00.000Z"),
+    ];
+    const run = stewardRun(events, "M-0001", []);
+    expect(run.state).toBe("live");
+    expect(run.run).toBe("steward-M-0001-seat-2");
+  });
+
+  it("ignores other mandates' runs and answers undefined without a start", () => {
+    const events = [
+      start("M-0002", "steward-M-0002-seat-1", "2026-12-10T10:00:00.000Z"),
+      exit("steward-M-0002-seat-1", "2026-12-10T10:01:00.000Z"),
+    ];
+    expect(stewardRun(events, "M-0001", [])).toBeUndefined();
+    expect(stewardRun(undefined, "M-0001", undefined)).toBeUndefined();
+    expect(stewardRun([], "M-0001", undefined)).toBeUndefined();
   });
 });

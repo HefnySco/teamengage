@@ -2921,6 +2921,7 @@ describe("shared lessons per domain (GL-0322)", () => {
       { unblock: { id: "WS-0001" } },
       { reset: { id: "WS-0001" } },
       { stop: { id: "WS-0001" } },
+      { seat_reset: "M-0001" },
     ]) {
       expect((await post(body, agent)).status).toBe(403);
     }
@@ -2963,6 +2964,19 @@ describe("shared lessons per domain (GL-0322)", () => {
     expect((await post({ stop: { id: itemId, release: "yes" } })).status).toBe(400);
     expect((await post({ stop: { id: "WS-9999" } })).status).toBe(404);
     expect((await post({ stop: { id: itemId } })).status).toBe(404);
+
+    // TE-0691: seat_reset takes a mandate id — 400 on a non-string, 404 on
+    // an unknown mandate, 200 clears the live mandate's seat memory
+    expect((await post({ seat_reset: 5 })).status).toBe(400);
+    expect((await post({ seat_reset: "" })).status).toBe(400);
+    expect((await post({ seat_reset: "M-9999" })).status).toBe(404);
+    const m = ops.mandatePropose(
+      { request: "watch the desk", scope: "ws-*", powers: ["answer"] },
+      { session: "test", machine: "test" },
+    );
+    ops.mandateConfirm(m.id);
+    expect((await post({ seat_reset: m.id })).status).toBe(200);
+    ops.mandateEnd(m.id, "test done");
   });
 
   it("dispatch runtime state persists — a new Dispatcher on the same home reloads it (TE-0223)", async () => {
@@ -3036,6 +3050,25 @@ describe("shared lessons per domain (GL-0322)", () => {
       // a prefix id must not match a longer item's logs (exact id segment)
       expect((await api("/api/dispatch/log?id=WS")).status).toBe(404);
       expect((await api("/api/dispatch/log?id=WS-9999")).status).toBe(404);
+    } finally {
+      rmSync(runDir, { recursive: true, force: true });
+    }
+  });
+
+  it("dispatch log tail resolves a steward run's log by its run id (TE-0691)", async () => {
+    const runDir = join(home, "runs", "ws");
+    mkdirSync(runDir, { recursive: true });
+    writeFileSync(join(runDir, "steward-steward-M-0001-seat-1-100.log"), "first run\n");
+    writeFileSync(join(runDir, "steward-steward-M-0001-seat-2-200.log"), "second run\nnewest\n");
+    try {
+      const res = await api("/api/dispatch/log?id=steward-M-0001-seat-2&lines=10");
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { id: string; file: string; lines: string[] };
+      expect(body.file).toBe("steward-steward-M-0001-seat-2-200.log");
+      expect(body.lines).toEqual(["second run", "newest"]);
+      // the earlier run's log resolves by its own run id
+      expect((await api("/api/dispatch/log?id=steward-M-0001-seat-1")).status).toBe(200);
+      expect((await api("/api/dispatch/log?id=steward-M-9999-seat-1")).status).toBe(404);
     } finally {
       rmSync(runDir, { recursive: true, force: true });
     }

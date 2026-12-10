@@ -537,3 +537,40 @@ export function deskSort(rows, mode) {
   const rank = (r) => (r.kind === "question" && r.blocks ? 0 : r.kind === "review_ok" ? 1 : 2);
   return [...(rows ?? [])].sort((a, b) => rank(a) - rank(b) || byAge(a, b));
 }
+
+/**
+ * TE-0691 — the newest steward run a mandate's dispatch events show. The
+ * run is 'live' while its steward_start has no steward_exit for the same
+ * run id; otherwise it is 'exited' with the exit stamp, the exit code and
+ * the run's steward-decision count (each inbox decision carries the run
+ * id it was posted under). Undefined while no start is on record. (The
+ * state spellings avoid the pack status words the kernel guard scans.)
+ * @param {Array<{kind:string,at:string,data?:object}>|undefined} dispatchEvents dispatch.status().events
+ * @param {string} mandateId the card's mandate id
+ * @param {Array<{run?:string}>|undefined} decisions inbox steward_decisions
+ * @returns {{run:string,state:'live'|'exited',started_at:string,ended_at?:string,code?:number|null,decisions:number,log?:string}|undefined}
+ */
+export function stewardRun(dispatchEvents, mandateId, decisions) {
+  let start;
+  for (const e of dispatchEvents ?? []) {
+    if (e?.kind !== "steward_start" || e.data?.mandate !== mandateId) continue;
+    if (!start || e.at >= start.at) start = e;
+  }
+  if (!start) return undefined;
+  const run = start.data?.run;
+  let exit;
+  for (const e of dispatchEvents ?? []) {
+    if (e?.kind !== "steward_exit" || e.data?.run !== run) continue;
+    if (!exit || e.at >= exit.at) exit = e;
+  }
+  const n = (decisions ?? []).filter((d) => d?.run === run).length;
+  const base = {
+    run,
+    started_at: start.at,
+    decisions: n,
+    ...(typeof start.data?.log === "string" ? { log: start.data.log } : {}),
+  };
+  return exit
+    ? { ...base, state: "exited", ended_at: exit.at, code: exit.data?.code ?? null }
+    : { ...base, state: "live" };
+}

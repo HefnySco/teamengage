@@ -2232,6 +2232,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         unpush?: unknown;
         reset?: unknown;
         stop?: unknown;
+        seat_reset?: unknown;
       };
       const d = dispatcherFor(wsOf(req.query));
       const before = opsFor(ctx, wsOf(req.query)).store.changes.current;
@@ -2362,6 +2363,17 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
           }
           await d.stopItem(itemId, release ?? false, blockText);
         }
+      }
+      // TE-0691: the desk's 'run again' — clear one mandate's seat memory
+      // (a mandate id string, not an item spec) so the next tick starts a
+      // fresh steward run even on an unchanged board
+      if (body.seat_reset !== undefined) {
+        if (typeof body.seat_reset !== "string" || !body.seat_reset.trim()) {
+          throw new ValidationError("seat_reset must be a non-empty mandate id string");
+        }
+        const mandateId = body.seat_reset.trim().toUpperCase();
+        opsFor(ctx, wsOf(req.query)).mandates.require(mandateId);
+        d.resetSeat(mandateId);
       }
       if (d.isEnabled()) {
         d.tick();

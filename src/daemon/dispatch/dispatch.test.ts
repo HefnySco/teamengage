@@ -947,6 +947,41 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
     expect(events.filter((e) => e.kind === "steward_start")).toHaveLength(1);
   }, 30_000);
 
+  it("TE-0691: resetSeat clears the mandate's seat memory — the next tick starts a new steward run on an unchanged board", async () => {
+    mkdirSync(join(home, ".teamengage"), { recursive: true });
+    writeFileSync(
+      join(home, ".teamengage", "machine.yaml"),
+      `name: test\nrun:\n  steward: 'true'\n  nice: 0\n`,
+    );
+    const wsr = await makeWs(`dispatch:\n  enabled: true\n  filter: "*"\n`, [
+      { id: "WS-0001", status: "in_review", aiReview: { verdict: "ok", summary: "one" } },
+    ]);
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const m = ops.mandatePropose(
+      { request: "accept the review", scope: "WS-0001", powers: ["accept"] },
+      { session: "test", machine: "test" },
+    );
+    ops.mandateConfirm(m.id);
+    const d = dispatcher(wsr);
+    d.tick();
+    await untilEvent("steward_start", 1);
+    await untilEvent("steward_exit", 1);
+    // the clean exit committed the fingerprints — an unchanged board sleeps
+    d.tick();
+    await sleep(300);
+    expect(events.filter((e) => e.kind === "steward_start")).toHaveLength(1);
+    // the desk's 'run again' — one call, then the next tick wakes the seat
+    d.resetSeat(m.id);
+    expect(events.some((e) => e.kind === "seat_reset" && e.data.mandate === m.id)).toBe(true);
+    const state = JSON.parse(readFileSync(join(home, "dispatch", "ws.json"), "utf8")) as {
+      seat_state?: Record<string, Record<string, string>>;
+    };
+    expect(state.seat_state?.[m.id]).toBeUndefined();
+    d.tick();
+    await untilEvent("steward_start", 2);
+    expect(events.filter((e) => e.kind === "steward_start")[1].data.mandate).toBe(m.id);
+  }, 30_000);
+
   it("TE-0679: stop.no_progress holds an item after two advice-only seat runs — the next prompt marks it held, not work", async () => {
     const promptFile = join(home, "seat-prompt-679.txt");
     const binDir = join(home, "bin-679");

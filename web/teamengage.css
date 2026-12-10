@@ -3349,6 +3349,9 @@ details.sum-raw > summary:hover { color: var(--bs-body-color); }
 .of-stewwarn { margin-top: 6px; padding: 6px 8px; border: 1px solid var(--bs-warning-border-subtle, #e0a800); border-radius: 6px; background: var(--bs-warning-bg-subtle); font-size: 11px; }
 .of-stewwarn-acts { margin-top: 4px; display: flex; gap: 6px; }
 .of-stewpw { margin-top: 6px; font-size: 10px; color: var(--of-dim); }
+/* TE-0691: the newest steward run line — age, decision count and log link */
+.of-stewrun { margin-top: 4px; font-size: 11px; color: var(--of-dim); }
+.of-stewrun a { color: inherit; text-decoration: underline; }
 
 /* the delegate card — radios under 'what' and 'trust' */
 .of-delegate .of-dwhat { display: flex; font-size: 11px; }

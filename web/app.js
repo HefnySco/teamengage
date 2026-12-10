@@ -4,7 +4,7 @@ import { markdownToHtml, inlineMarkdown, notesSection, sectionBody } from "./mar
 import { Discussions } from "./discussions.js";
 import {
   derive, dispatchMood, feed, isReviewerSession, sessionKind, seatMood, seatReviewing, sweepGone, verdictMarks,
-  teamTab, deskRows, deskSort, deskScope, delegatePowers, DESK_SORTS, DELEGATE_TRUSTS,
+  teamTab, deskRows, deskSort, deskScope, delegatePowers, DESK_SORTS, DELEGATE_TRUSTS, stewardRun,
 } from "./ops-floor.js";
 import { actionControls } from "./item-actions.js";
 import * as pack from "./pack.js";
@@ -1795,7 +1795,7 @@ const MANDATE_POWERS_UI = ["approve", "answer", "accept", "reject", "hold", "blo
 const MANDATE_POWERS_DEFAULT = ["answer", "approve"];
 // TE-0638: the copyable run.steward example the no-steward note offers —
 // the same line MACHINE_RUN_TEMPLATE comments into a fresh machine.yaml
-const MANDATE_STEWARD_EXAMPLE = 'steward: claude -p "$TE_PROMPT" --model sonnet --permission-mode acceptEdits';
+const MANDATE_STEWARD_EXAMPLE = 'steward: claude -p "$TE_PROMPT" --model sonnet --permission-mode acceptEdits --allowedTools Bash Read Glob Grep';
 
 // TE-0681: the dispatch-filter warning's one-click fix inside the confirm
 // dialog — sets the filter to the scope the mandate runs under, then the
@@ -1963,11 +1963,27 @@ const tkf = (key, vars) => tf(tk(key), vars);
 // decisions for this mandate. `missing` = desk ids the scope does not
 // cover (undefined while the preview check still runs — no warn then);
 // onExtend adds them only through the propose + confirm flow.
-const StewardCard = ({ m, deskN, covered, missing, decisions, stewardSet, onExtend, onDone }) => {
+const StewardCard = ({ m, deskN, covered, missing, decisions, stewardSet, run, onLog, onExtend, onDone }) => {
   const [allPows, setAllPows] = useState(false);
+  const [againBusy, setAgainBusy] = useState(false);
   const hours = mandateHoursLeft(m);
   const pows = m.powers ?? [];
   const powText = allPows || pows.length <= 4 ? pows.join(", ") : `${pows.slice(0, 4).join(", ")}…`;
+  // TE-0691: 'run again' — one call clears the mandate's seat memory; the
+  // next dispatch tick starts a fresh steward run on the unchanged board
+  const runAgain = async () => {
+    if (againBusy) return;
+    setAgainBusy(true);
+    try {
+      await post("/api/dispatch", { seat_reset: m.id });
+      toast(tk("stewardRunAgainDone"), "success");
+      onDone?.();
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      setAgainBusy(false);
+    }
+  };
   return html`<div class="of-stew">
     <div class="of-stew-top">
       <div class="of-sholo"><${HoloFigure} /></div>
@@ -1993,6 +2009,22 @@ const StewardCard = ({ m, deskN, covered, missing, decisions, stewardSet, onExte
       ${tk("stewardMay")}: ${powText}${pows.length > 4 ? html` <a href="#" onClick=${(e) => { e.preventDefault(); setAllPows(!allPows); }}>${tkf("stewardAll", { n: pows.length })}</a>` : ""}
       · ${tk("stewardAsks")}: ${m.escalate?.length ? m.escalate.join(", ") : "—"}
     </div>
+    ${run &&
+    html`<div class="of-stewrun">
+      ${run.state === "live"
+        ? tkf("stewardRunRunning", { age: ago(run.started_at) })
+        : tkf("stewardRunDone", { age: ago(run.ended_at), n: run.decisions })}${run.log
+        ? html` · <a href="#" onClick=${(e) => { e.preventDefault(); onLog?.(run.run); }}>${tk("stewardRunLog")}</a>`
+        : ""}
+    </div>`}
+    ${run?.state === "exited" &&
+    run.decisions === 0 &&
+    html`<div class="of-stewwarn">
+      ${tk("stewardRunNoDecisions")}
+      <div class="of-stewwarn-acts">
+        <button class="btn btn-sm btn-outline-secondary py-0 steward-run-again" disabled=${againBusy} onClick=${runAgain}>${tk("stewardRunAgain")}</button>
+      </div>
+    </div>`}
     ${(decisions ?? []).length
       ? html`<div class="of-mdec">
           ${decisions.map(
@@ -2243,6 +2275,7 @@ const DeskRow = ({ r, open, onPop, onDone }) => {
 const MyDesk = ({ you, items, inbox, dispatch, mandates, steward, onDone }) => {
   const [sort, setSort] = useState("impact");
   const [open, setOpen] = useState(null); // row id whose popover shows
+  const [runLogId, setRunLogId] = useState(null); // TE-0691: the steward run whose log shows
   const stewardSet = Boolean(dispatch?.steward);
   const live = useMemo(
     () => (mandates ?? []).filter((m) => m.state === "active" || m.state === "paused"),
@@ -2357,6 +2390,8 @@ const MyDesk = ({ you, items, inbox, dispatch, mandates, steward, onDone }) => {
             missing=${covers[m.id] ? deskIds.filter((id) => !covers[m.id].has(id)) : undefined}
             decisions=${(steward ?? []).filter((d) => d.mandate === m.id).slice(0, 3)}
             stewardSet=${stewardSet}
+            run=${stewardRun(dispatch?.events, m.id, steward)}
+            onLog=${setRunLogId}
             onExtend=${extendScope}
             onDone=${onDone}
           />`,
@@ -2368,6 +2403,12 @@ const MyDesk = ({ you, items, inbox, dispatch, mandates, steward, onDone }) => {
         <${DelegateCard} deskIds=${deskIds} filter=${dispatch?.filter ?? ""} items=${items} stewardCmd=${dispatch?.steward ?? null} onDone=${onDone} />
       </div>
     </div>
+    ${runLogId &&
+    html`<${RunLogModal}
+      id=${runLogId}
+      chat=${false}
+      onClose=${() => setRunLogId(null)}
+    />`}
   </div>`;
 };
 
@@ -2450,7 +2491,9 @@ const RunLogChat = ({ id, session, onTold, height, rootRef }) => {
 // TE-0229 — the desk log drawer: the tail of the item's newest run log in
 // <home>/runs/<ws>/, scrolled to the end; refresh refetches the same tail.
 // The holder chat sits under the log in the same dialog.
-const RunLogModal = ({ id, session, onClose, onTold }) => {
+// TE-0691: chat={false} shows the log without the holder chat — a steward
+// run id is not an item and has no tell thread
+const RunLogModal = ({ id, session, onClose, onTold, chat = true }) => {
   const [data, setData] = useState(null);
   const [err, setErr] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -2539,9 +2582,10 @@ const RunLogModal = ({ id, session, onClose, onTold }) => {
               : data
                 ? data.lines.join("\n") || "(empty log)"
                 : "loading\u2026"}</pre>
-            <div class="of-logsplit" role="separator" aria-orientation="horizontal" aria-label="resize the log and chat" title="drag to resize the log and chat" tabindex="0"
+            ${chat !== false &&
+            html`<div class="of-logsplit" role="separator" aria-orientation="horizontal" aria-label="resize the log and chat" title="drag to resize the log and chat" tabindex="0"
               onPointerDown=${dragSplit} onKeyDown=${keySplit}></div>
-            <${RunLogChat} id=${id} session=${session} onTold=${onTold} height=${chatHeight} rootRef=${chatRef} />
+            <${RunLogChat} id=${id} session=${session} onTold=${onTold} height=${chatHeight} rootRef=${chatRef} />`}
           </div>
         </div>
       </div>

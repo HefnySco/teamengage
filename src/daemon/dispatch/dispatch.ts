@@ -1574,7 +1574,9 @@ export class Dispatcher {
       // mandate form reads it to say when no steward can act on a mandate
       steward: resolved.steward ?? null,
       failures: Object.fromEntries(this.failures),
-      events: this.eventLog.slice(-10),
+      // TE-0691: the whole retained log — a live steward run's start
+      // must still be on the slice after other events interleave
+      events: [...this.eventLog],
     };
   }
 
@@ -2041,13 +2043,16 @@ export class Dispatcher {
    * decides, not the file name's text (the mode word sorts before the
    * time stamp, so a text compare lets an old work log hide a newer
    * review or fix log). The id segment must match exactly.
+   * TE-0691: a steward run's steward-<run>-<ts>.log resolves the same
+   * way — the card's log link passes the run id as the id.
    */
   latestLogPath(id: string): string | undefined {
     let best: string | undefined;
     let bestTs = -1;
     try {
       for (const name of readdirSync(this.runsDir())) {
-        const m = /^dispatch-(.+)-[a-z]+-(\d+)\.log$/.exec(name);
+        const m =
+          /^dispatch-(.+)-[a-z]+-(\d+)\.log$/.exec(name) ?? /^steward-(.+)-(\d+)\.log$/.exec(name);
         if (m === null || m[1] !== id) continue;
         const ts = Number(m[2]);
         if (ts > bestTs) {
@@ -3192,6 +3197,24 @@ export class Dispatcher {
       item,
       reason: `no progress ×${counts?.get(item) ?? "?"} — waits on the human`,
     }));
+  }
+
+  /**
+   * TE-0691: the desk's 'run again' — clear one mandate's seat memory (the
+   * board fingerprints, the no-progress strikes, the holds and the retry
+   * backoff) so the next tick wakes a fresh steward run even on an
+   * unchanged board. Same effect as a pause plus a resume, without
+   * touching the mandate's state or a live run.
+   */
+  resetSeat(mandateId: string): { mandate: string } {
+    const id = mandateId.trim().toUpperCase();
+    this.seatState.delete(id);
+    this.seatNoProgress.delete(id);
+    this.seatHolds.delete(id);
+    this.seatRetry.delete(id);
+    this.persist();
+    this.emit("seat_reset", { mandate: id });
+    return { mandate: id };
   }
 
   /** TE-0679: the item's current seat fingerprint for a hold record — the

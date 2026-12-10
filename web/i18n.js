@@ -757,6 +757,14 @@ export const UI_STRINGS = {
   mandateMaxHours: { en: "max hours", ar: "أقصى ساعات" },
   mandateNoProgress: { en: "stop after this many no-progress returns", ar: "أوقف بعد هذا العدد من مرات غياب التقدم" },
   mandateHoursLeft: { en: "left", ar: "متبقٍ" },
+  // TE-0691 — the steward card's run status line, the no-decisions warning
+  // and the 'run again' lever that clears the mandate's seat memory
+  stewardRunRunning: { en: "running since {age} ago", ar: "يعمل منذ {age}" },
+  stewardRunDone: { en: "last run {age} ago — {n} decision(s)", ar: "آخر تشغيل قبل {age} — {n} قرار" },
+  stewardRunLog: { en: "log", ar: "السجل" },
+  stewardRunNoDecisions: { en: "last run made no decisions — read the log", ar: "آخر تشغيل لم يتخذ قرارات — اقرأ السجل" },
+  stewardRunAgain: { en: "run again", ar: "أعد التشغيل" },
+  stewardRunAgainDone: { en: "seat memory cleared — a new run starts on the next tick", ar: "مُسحت ذاكرة المقعد — يبدأ تشغيل جديد في الدورة التالية" },
   // TEO-0001 — the one-click act-as-me path
   mandateCustom: { en: "custom", ar: "تخصيص" },
   mandateCustomHint: { en: "open the form to set the scope, powers and limits yourself", ar: "افتح النموذج لتعيين النطاق والصلاحيات والحدود بنفسك" },
