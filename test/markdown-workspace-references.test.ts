@@ -23,6 +23,18 @@ describe("cross-workspace item references in markdown (TE-0692)", () => {
     expect(html).not.toContain("ws=");
   });
 
+  it("still links when punctuation surrounds the reference", () => {
+    for (const text of [
+      'say "ironfield:IR-0004" now',
+      "(ironfield:IR-0004)",
+      "'ironfield:IR-0004'",
+      "see ironfield:IR-0004.",
+      "see ironfield:IR-0004, then IR-0005",
+    ]) {
+      expect(markdownToHtml(text)).toContain('href="/ui?ws=ironfield#/item/IR-0004"');
+    }
+  });
+
   it("renders both kinds side by side", () => {
     const html = markdownToHtml("compare ironfield:IR-0004 with IR-0005");
     expect(html).toContain('href="/ui?ws=ironfield#/item/IR-0004"');

@@ -17,7 +17,9 @@ const escapeHtml = (t) =>
 // rule) become workspace-switching links; a bad ws or bad id shape stays
 // plain text — the candidate arm already consumed it, so the id never
 // degrades into a local item link. The second arm is the bare local id.
-const ITEM_REF_RE = /\b([^\s:()[\]<>"']+):([A-Za-z0-9][A-Za-z0-9-]*)|\b([A-Z][A-Z0-9]*-\d{4})\b/g;
+// `&` and `;` stay out of the ws token — the text is already escaped, so
+// they mark entity boundaries (&quot;, &amp;) that must not join a ref.
+const ITEM_REF_RE = /\b([^\s:()[\]<>"'&;]+):([A-Za-z0-9][A-Za-z0-9-]*)|\b([A-Z][A-Z0-9]*-\d{4})\b/g;
 const WS_NAME_SHAPE = /^[a-z][a-z0-9_-]*$/;
 const WS_ID_SHAPE = /^[A-Z][A-Z0-9]*-\d{4}$/;
 const FOLDER_REF_RE = /\bfolder:(f-[a-z0-9]{10})\b/gi;
