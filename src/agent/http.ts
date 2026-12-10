@@ -335,6 +335,28 @@ const RememberPost = z.object({
   ws: z.string().optional(),
 });
 
+/** TE-0698: GET/POST /agent/focus_digest/<id> — input for the slicer, then its digest back. */
+const FocusDigestPost = z.object({
+  digest: z
+    .object({
+      summary: z.string().min(1),
+      state: z.string().optional(),
+      persons: z.array(z.object({ person: z.string(), line: z.string() })).optional(),
+      asks: z
+        .array(
+          z.object({
+            title: z.string(),
+            direction: z.enum(["i_owe", "they_owe"]),
+            person: z.string(),
+            due: z.string().optional(),
+          }),
+        )
+        .optional(),
+    })
+    .optional(),
+  ws: z.string().optional(),
+});
+
 /** The rule proposal call — HTTP only, like advise. */
 async function ruleCall(
   binding: AgentBinding,
@@ -462,6 +484,42 @@ async function rememberCall(
     });
     return okText(
       `remembered ${r.kind} candidate #${r.pending} for #${r.domain} — it waits for the human's approval`,
+    );
+  } catch (e) {
+    return errFrom(e);
+  }
+}
+
+/**
+ * TE-0698: the focus-digest call — one call, two steps. With no `digest`
+ * it returns the slicer's input (participants, transcript, the workspace's
+ * model setting); with `digest` it writes the model's slice. HTTP only —
+ * the MCP tools/list budget does not pay for a call one skill drives.
+ */
+async function focusDigestCall(
+  binding: AgentBinding,
+  ctx: DaemonCtx,
+  id: string,
+  a: z.infer<typeof FocusDigestPost>,
+): Promise<ToolResult> {
+  if (!binding.session) return errText("NO_SESSION", "call hello first");
+  const wsr = pickWorkspace(binding, ctx, a.ws, id);
+  if ("content" in wsr) return wsr;
+  try {
+    const ops = new WorkspaceOps(wsr, ctx.sessions, wsr.links, ctx.home);
+    if (a.digest === undefined) {
+      return okText(JSON.stringify(ops.focusDigestInput(id), null, 2));
+    }
+    const r = await ops.focusDigest(binding.session, id, a.digest);
+    if (r.skipped) return okText(`skipped ${r.id} — already digested`);
+    return okText(
+      `digested ${r.id}\n` +
+        (r.timeline?.length
+          ? `timeline → ${r.timeline.map((t) => `${t.person} (${t.id})`).join(", ")}\n`
+          : "") +
+        (r.asks?.length
+          ? `asks → ${r.asks.map((k) => `${k.id} '${k.title}'`).join(", ")}`
+          : ""),
     );
   } catch (e) {
     return errFrom(e);
@@ -790,6 +848,9 @@ ${rows.join("\n")}
            see?, supersedes?, ws?            in the pending queue for the human's OK; supersedes
                                               names a #domain:n record it becomes the next version of
                                               — HTTP only, no MCP tool
+  focus_digest <conv-id>                    digest one conversation — no digest in the body returns
+           digest {summary, state?,          the slicer's input ({participants, transcript, model});
+           persons?, asks?}, ws?            a digest writes the slice — HTTP only, no MCP tool
   rules    item?                             the live rules matching an item+session — the brief block's overflow list
   rule     <id>                               one rule's text and its see: file (≤120 lines); a retired
                                               rule prints with its (retired: reason) mark
@@ -1245,6 +1306,44 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: DaemonCtx): void 
           );
         }
         const r = await adviseCall(s.binding, ctx, parsed.data);
+        return send(
+          reply,
+          statusOf(r),
+          r.content.map((c) => c.text).join("\n"),
+          s.binding,
+          tool,
+          meterIn(req),
+        );
+      }
+      if (tool === "focus_digest") {
+        // TE-0698: slice one conversation — HTTP only, like advise. No
+        // digest in the body returns the slicer's input; a `digest` body
+        // writes the model's slice (skipped when digested already).
+        if (!id) {
+          return send(
+            reply,
+            400,
+            "ERROR USAGE: focus_digest needs the conversation in the path — /agent/focus_digest/<id>",
+            s.binding,
+            tool,
+            meterIn(req),
+          );
+        }
+        const parsed = FocusDigestPost.safeParse(mergeArgs(req));
+        if (!parsed.success) {
+          const why = parsed.error.issues
+            .map((i) => `${i.path.join(".") || "body"}: ${i.message}`)
+            .join("; ");
+          return send(
+            reply,
+            400,
+            `ERROR USAGE: focus_digest — ${why} (digest: {summary, state?, persons?, asks?})`,
+            s.binding,
+            tool,
+            meterIn(req),
+          );
+        }
+        const r = await focusDigestCall(s.binding, ctx, id, parsed.data);
         return send(
           reply,
           statusOf(r),

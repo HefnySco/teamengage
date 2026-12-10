@@ -315,6 +315,7 @@ Write tools:
 | `repo_context` | daemon/api/repo-context.test.ts › "creates the card, then replaces one section and adds another" |
 | `capture` | daemon/api/overlay.test.ts › "the agent capture tool runs the same pipeline over /agent/capture" · "capture refuses a secret and names the line; redact masks it" |
 | `promote` | daemon/api/overlay.test.ts › "promote moves a guideline to an approved lesson and a decision line to a D-record (TE-0160" |
+| `focus_digest` — one tool, two steps (TE-0698): with no `digest` it returns the conversation's participants, transcript and the workspace's model setting (`digest_model`/`digest_endpoint`/`digest_command` in workspace.yaml — the local teaboy endpoint by default); with `digest` it writes the `## Summary`, one `## Timeline` record line per person, draft ask items linked `source:` to the conversation, and `state` — a digested conversation skips whole | test/focus-digest.test.ts › "the default run calls only the local endpoint and writes the whole slice" · "a second digest adds nothing and never calls a model" |
 
 Ops tools (registered on /agent only — not on the MCP server):
 

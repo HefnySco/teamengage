@@ -6,7 +6,16 @@ import { gzipSync } from "node:zlib";
 import { homedir } from "node:os";
 import { join, resolve, sep, isAbsolute, relative, dirname, basename } from "node:path";
 import { resolveSource, resolveSourceSync, stripFrontmatter, sectionBody } from "../../core/files/source.js";
-import { parseArtifacts, parseChecks, parseMarkdown, serializeMarkdown, emitFrontmatter } from "../../core/files/markdown.js";
+import {
+  parseArtifacts,
+  parseChecks,
+  parseMarkdown,
+  serializeMarkdown,
+  emitFrontmatter,
+  parseDocFile,
+  setSection,
+  getSection,
+} from "../../core/files/markdown.js";
 import { itemSectionsWithArchive } from "../../core/files/prune.js";
 import { isArchivePointerLine } from "../../core/files/records.js";
 import { scanSecrets, redactSecrets } from "../../core/files/secrets.js";
@@ -260,6 +269,7 @@ import {
   liveBody,
   liveDecisionTitle,
   liveRecords,
+  appendRecord,
   provenanceParts,
   recordOfDecision,
   recordTrailer,
@@ -10260,7 +10270,7 @@ export class WorkspaceOps {
         if (fresh) personKeys.set(fresh, new Set(keys.map((k) => k.toLowerCase()).concat(name.toLowerCase())));
         await this.store.logEvent({
           ts: now,
-          actor: actor === "human" ? "human" : actor.session,
+          actor: actor === "human" ? "human" : actor.id,
           action: "conversation_capture_person",
           item: pid,
           note: `captured '${name}' → ${pid} (draft)`,
@@ -10323,7 +10333,7 @@ export class WorkspaceOps {
         await this.index.upsertFile(abs);
         await this.store.logEvent({
           ts: now,
-          actor: actor === "human" ? "human" : actor.session,
+          actor: actor === "human" ? "human" : actor.id,
           action: "conversation_capture",
           item: slug,
           note: `captured '${meta.title}' → ${slug} (${kind})`,
@@ -10336,6 +10346,343 @@ export class WorkspaceOps {
       ...(redacted ? { redacted } : {}),
       ...(keptHits ? { secret_hits: keptHits } : {}),
     }));
+  }
+
+  /**
+   * TE-0698: the input one `focus_digest` call hands the slicing agent —
+   * the conversation's participants and raw transcript plus the
+   * workspace's digest-model setting. `digest_model: claude` in
+   * workspace.yaml switches the slicing to Claude (`claude -p`, command
+   * overridable with `digest_command`); anything else — and the absent
+   * default — is the local teaboy model behind `digest_endpoint` (default
+   * http://localhost:8080/v1/chat/completions). `digested` reports the
+   * ## Digest witness, so a second run can stop before it calls a model.
+   */
+  focusDigestInput(id: string): {
+    id: string;
+    title: string;
+    participants: string[];
+    transcript: string;
+    model: { kind: "teaboy"; endpoint: string } | { kind: "claude"; command: string };
+    digested: boolean;
+  } {
+    const it = this.item(id.toUpperCase());
+    const found = this.conversationTypeOf();
+    if (found === undefined || it.meta.type !== found.type.id) {
+      throw new ValidationError(`focus_digest: ${id} is a ${it.meta.type}, not a conversation`);
+    }
+    const file = this.transcriptFileOf(it);
+    const transcript = file !== undefined && existsSync(file) ? readFileSync(file, "utf8") : "";
+    const cfg = this.wsr.ws.config as unknown as Record<string, unknown>;
+    const str = (k: string) => {
+      const v = cfg[k];
+      return typeof v === "string" && v.trim() !== "" ? v.trim() : undefined;
+    };
+    const model =
+      str("digest_model")?.toLowerCase() === "claude"
+        ? { kind: "claude" as const, command: str("digest_command") ?? "claude -p" }
+        : {
+            kind: "teaboy" as const,
+            endpoint: str("digest_endpoint") ?? "http://localhost:8080/v1/chat/completions",
+          };
+    return {
+      id: it.meta.id,
+      title: it.meta.title,
+      participants: (it.meta.participants as string[] | undefined) ?? [],
+      transcript,
+      model,
+      digested: this.conversationDigested(it, found.pack),
+    };
+  }
+
+  /**
+   * TE-0698: whether the conversation already carries the digest's `## Digest`
+   * witness line — the stream name the pack declares, or the stream id
+   * itself when no pack declares it.
+   */
+  private conversationDigested(it: IndexedItem, pack?: Pack): boolean {
+    const spec = streamSpec("conv_digest", pack ?? this.index.packOf(it));
+    const heading =
+      spec?.storage?.kind === "section" ? spec.storage.section! : "conv_digest";
+    const abs = join(this.wsr.ws.plansDir, it.path);
+    if (!existsSync(abs)) return false;
+    const body = sectionBody(readFileSync(abs, "utf8"), heading) ?? "";
+    return /\bdigested\b/i.test(body);
+  }
+
+  /**
+   * TE-0698: one `focus_digest` call writes the slicing agent's result on a
+   * conversation — the `## Summary` body, one dated `## Timeline` record
+   * line on each participant person (a record stream, not a body edit),
+   * one draft item per ask in the inbox (`for: me` + `about_person` for
+   * "I owe", `for: <person>` for "they owe", `source` linking back to the
+   * conversation), and `state` when the model says who answers next.
+   * A conversation whose `## Digest` witness exists already is skipped —
+   * the same digest run twice adds nothing.
+   */
+  async focusDigest(
+    actor: Session | "human",
+    id: string,
+    a: {
+      summary?: string;
+      state?: string;
+      persons?: { person?: string; line?: string }[];
+      asks?: { title?: string; direction?: string; person?: string; due?: string }[];
+    },
+  ): Promise<{
+    id: string;
+    skipped: boolean;
+    timeline?: { id: string; person: string }[];
+    asks?: { id: string; title: string; for?: string; about_person?: string }[];
+  }> {
+    const it = this.item(id.toUpperCase());
+    const found = this.conversationTypeOf();
+    if (found === undefined || it.meta.type !== found.type.id) {
+      throw new ValidationError(`focus_digest: ${id} is a ${it.meta.type}, not a conversation`);
+    }
+    const { pack } = found;
+    const summary = a.summary?.trim() ?? "";
+    if (!summary) throw new ValidationError("focus_digest needs {summary}");
+    const stateValues = pack.node_fields?.["state"]?.values;
+    if (a.state !== undefined) {
+      const v = a.state.trim();
+      if (stateValues !== undefined && !stateValues.includes(v)) {
+        throw new ValidationError(
+          `focus_digest state must be one of ${stateValues.join(", ")} — got '${a.state}'`,
+        );
+      }
+      a.state = v;
+    }
+    const persons = (a.persons ?? []).map((p, i) => {
+      const person = p.person?.trim() ?? "";
+      const line = p.line?.trim() ?? "";
+      if (!person || !line) {
+        throw new ValidationError(`focus_digest persons[${i}] needs {person, line}`);
+      }
+      return { person, line };
+    });
+    const asks = (a.asks ?? []).map((k, i) => {
+      const title = (k.title ?? "").replace(/\s+/g, " ").trim();
+      const person = (k.person ?? "").trim();
+      const direction = (k.direction ?? "").trim().toLowerCase();
+      if (!title || !person) {
+        throw new ValidationError(`focus_digest asks[${i}] needs {title, person}`);
+      }
+      if (direction !== "i_owe" && direction !== "they_owe") {
+        throw new ValidationError(
+          `focus_digest asks[${i}].direction must be i_owe or they_owe — got '${k.direction}'`,
+        );
+      }
+      const due = k.due?.trim();
+      if (due !== undefined && due !== "" && !/^\d{4}-\d{2}-\d{2}/.test(due)) {
+        throw new ValidationError(
+          `focus_digest asks[${i}].due needs a date like 2026-12-20 — got '${k.due}'`,
+        );
+      }
+      return { title, person, direction, due: due || undefined };
+    });
+
+    // ---- person + item resolution, same rules the capture applies -----
+    const rel = (pack.relations ?? []).find((r) => r.field === "participants");
+    const personType =
+      rel?.to?.length !== undefined && rel.to.length > 0
+        ? typeSpec(pack, parseToType(rel.to[0]).type)
+        : undefined;
+    const candidatesOf = (s: string): string[] => {
+      const m = /^(.*?)\s*<([^<>\s]+@[^<>\s]+)>\s*$/.exec(s.trim());
+      const raw = m ? [m[2], m[1].trim(), s.trim()] : [s.trim()];
+      return [...new Set(raw.map((x) => x.toLowerCase()).filter(Boolean))];
+    };
+    const personNodes =
+      personType === undefined
+        ? []
+        : [...this.index.items.values()].filter((i) => i.meta.type === personType.id);
+    const personKeys = new Map<IndexedItem, Set<string>>(
+      personNodes.map((i) => [
+        i,
+        new Set(keyValues(pack, i.meta).map((k) => k.toLowerCase())),
+      ]),
+    );
+    const resolvePerson = (s: string): IndexedItem | undefined => {
+      const cs = candidatesOf(s);
+      for (const [i, keys] of personKeys) {
+        if (cs.some((c) => keys.has(c))) return i;
+      }
+      return undefined;
+    };
+    const canonical = (s: string) => {
+      const found = resolvePerson(s);
+      return found === undefined ? s.trim() : String(found.meta.name ?? found.meta.id);
+    };
+    for (const p of persons) {
+      if (resolvePerson(p.person) === undefined) {
+        throw new ValidationError(
+          `focus_digest persons: '${p.person}' resolves to no person card — name one of the participants`,
+        );
+      }
+    }
+    const itemType =
+      pack.types.find((t) => t.claimable === true && t.files !== undefined) ??
+      pack.types.find((t) => t.files !== undefined);
+    if (asks.length && itemType?.files === undefined) {
+      throw new ValidationError("the workspace pack declares no capturable item type");
+    }
+    const timelineSpec = streamSpec("timeline", pack);
+    const timelineHeading =
+      timelineSpec?.storage?.kind === "section" ? timelineSpec.storage.section! : "timeline";
+    const digestSpec = streamSpec("conv_digest", pack);
+    const digestHeading =
+      digestSpec?.storage?.kind === "section" ? digestSpec.storage.section! : "conv_digest";
+    const terminal = new Set(
+      pack.statuses.filter((s) => s.terminal === true).map((s) => s.id),
+    );
+
+    const plansDir = this.wsr.ws.plansDir;
+    const root = taskFolderOf(plansDir);
+    const itemDir = asks.length ? documentGlobDir(root, itemType!.files as string) : "";
+    const itemSuffix = asks.length ? basename(itemType!.files as string).replace(/^[*?]+/, "") : "";
+    const writing = this.actorFor(actor);
+    const who = writing.session;
+    const machine = writing.machine;
+
+    return await this.store.enqueue(async () => {
+      const now = this.store.clock.iso();
+      const convAbs = join(plansDir, it.path);
+      const convDoc = parseDocFile(readFileSync(convAbs, "utf8"), convAbs);
+      if ((getSection(convDoc, digestHeading) ?? "").match(/\bdigested\b/i)) {
+        return { id: it.meta.id, skipped: true };
+      }
+      // ---- the conversation: summary body, state, the digest witness --
+      setSection(convDoc, "Summary", `\n${summary}\n\n`);
+      appendRecord(
+        convDoc,
+        "conv_digest",
+        `- ${now} ${who} digested: summary, ${persons.length} timeline line(s), ${asks.length} draft ask(s)`,
+        { node: it.meta.id, at: now, actor: { session: who, machine }, pack },
+      );
+      convDoc.meta = {
+        ...convDoc.meta,
+        ...(a.state !== undefined ? { state: a.state } : {}),
+        updated: now,
+      };
+      await writeFileAtomic(convAbs, serializeMarkdown(convDoc));
+
+      // ---- one dated timeline line per participant person -------------
+      const timeline: { id: string; person: string }[] = [];
+      for (const p of persons) {
+        const pit = resolvePerson(p.person) as IndexedItem;
+        const pAbs = join(plansDir, pit.path);
+        const pDoc = parseDocFile(readFileSync(pAbs, "utf8"), pAbs);
+        const seen = (getSection(pDoc, timelineHeading) ?? "").includes(it.meta.id);
+        if (!seen) {
+          appendRecord(
+            pDoc,
+            "timeline",
+            `- ${now.slice(0, 10)} ${it.meta.id}: ${p.line}`,
+            {
+              node: pit.meta.id,
+              at: now,
+              actor: { session: who, machine },
+              basis: { kind: "item", ref: it.meta.id },
+              pack,
+            },
+          );
+          pDoc.meta = { ...pDoc.meta, updated: now };
+          await writeFileAtomic(pAbs, serializeMarkdown(pDoc));
+          try {
+            execFileSync("git", ["-C", plansDir, "add", "--", relative(plansDir, pAbs)], {
+              windowsHide: true,
+            });
+          } catch {
+            /* staging is best-effort — the next task-folder commit sweeps it */
+          }
+          await this.index.upsertFile(pAbs);
+        }
+        timeline.push({ id: pit.meta.id, person: String(pit.meta.name ?? pit.meta.id) });
+      }
+
+      // ---- one draft item per ask --------------------------------------
+      const open = new Map<string, IndexedItem>();
+      for (const i of this.index.items.values()) {
+        if (i.meta.type !== itemType!.id || String(i.meta.source ?? "") !== it.meta.id) continue;
+        if (terminal.has(i.meta.status)) continue;
+        if (typeof i.meta.for === "string" && i.meta.for) open.set(`for:${i.meta.for}`, i);
+        if (typeof i.meta.about_person === "string" && i.meta.about_person) {
+          open.set(`about_person:${i.meta.about_person}`, i);
+        }
+      }
+      if (asks.length) mkdirSync(itemDir, { recursive: true });
+      const made: { id: string; title: string; for?: string; about_person?: string }[] = [];
+      for (const k of asks) {
+        const name = canonical(k.person);
+        const field = k.direction === "they_owe" ? "for" : "about_person";
+        const dup = open.get(`${field}:${name}`);
+        if (dup !== undefined) {
+          made.push({ id: dup.meta.id, title: dup.meta.title, [field]: name });
+          continue;
+        }
+        const base =
+          k.title
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, "-")
+            .replace(/^-+|-+$/g, "")
+            .slice(0, 48) || "item";
+        let slug = base;
+        for (
+          let n = 2;
+          existsSync(join(itemDir, `${slug}${itemSuffix}`)) || this.index.get(slug) !== undefined;
+          n++
+        ) {
+          slug = `${base}-${n}`;
+        }
+        const meta = {
+          id: slug,
+          type: itemType!.id,
+          title: k.title,
+          // every ask lands in the inbox — the human confirms or drops it
+          status: initialStatusOf(pack, itemType!.id),
+          version: 1,
+          created: now,
+          updated: now,
+          source: it.meta.id,
+          ...(k.direction === "they_owe" ? { for: name } : { for: "me", about_person: name }),
+          ...(k.due !== undefined ? { due: k.due } : {}),
+        };
+        const abs = join(itemDir, `${slug}${itemSuffix}`);
+        const body =
+          `${emitFrontmatter(meta)}# ${k.title}\n\n` +
+          `Asked of the digest of ${it.meta.id} — confirm or drop.\n`;
+        writeFileSync(abs, body);
+        try {
+          execFileSync("git", ["-C", plansDir, "add", "--", relative(plansDir, abs)], {
+            windowsHide: true,
+          });
+        } catch {
+          /* staging is best-effort — the next task-folder commit sweeps it */
+        }
+        await this.index.upsertFile(abs);
+        open.set(`${field}:${name}`, this.index.get(slug) as IndexedItem);
+        made.push({ id: slug, title: k.title, [field]: name });
+      }
+
+      try {
+        execFileSync("git", ["-C", plansDir, "add", "--", relative(plansDir, convAbs)], {
+          windowsHide: true,
+        });
+      } catch {
+        /* staging is best-effort — the next task-folder commit sweeps it */
+      }
+      await this.index.upsertFile(convAbs);
+      await this.store.logEvent({
+        ts: now,
+        actor: who,
+        action: "conversation_digest",
+        item: it.meta.id,
+        note: `digested '${it.meta.title}': ${persons.length} timeline line(s), ${asks.length} draft ask(s)` +
+          (a.state !== undefined ? `, state → ${a.state}` : ""),
+      });
+      return { id: it.meta.id, skipped: false, timeline, asks: made };
+    });
   }
 
   /** A discussion's section body (TE-0160): the DISC file in overlay, the

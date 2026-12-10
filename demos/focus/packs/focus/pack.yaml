@@ -52,7 +52,7 @@ types:
     statuses: [draft, ready, in_progress, waiting, done, dropped]
     initial: draft                   # a one-line capture lands in the inbox
     fields: [id, title, status, version, created, updated, finished_at, question, for, about_person, role, size, due, review_by, started, remembered,
-             parent, depends_on, remind_at, priority, start_on, repeat, context, repeated_at]
+             parent, depends_on, remind_at, priority, start_on, repeat, context, repeated_at, source]
     # TE-0658: the dates and planning fields the human may fix after capture —
     # the gantt reads start_on/due, so a wrong date is one Fields-panel save
     editable: [start_on, due, priority, repeat, context]
@@ -230,6 +230,17 @@ relations:
     effect: none
     reverse: {id: conversations, label: "conversations"}
     shape: {conversation: [person]}
+  # TE-0698: `source` on an item names the conversation the digest sliced
+  # it from — it resolves against conversation keys like `for` resolves
+  # against person keys; a non-id provenance string stays plain. The
+  # reverse facet is the conversation's "asks" list.
+  - id: source
+    field: source
+    to: [conversation]
+    resolve: keys
+    effect: none
+    reverse: {id: asks, label: "asks"}
+    shape: {item: [conversation]}
   # TE-0648: the core parent/depends_on fields as real edges — a sub-item
   # names the item it is part of, and an item waits for its depends_on
   # targets to reach done or dropped before it is a Now? pick
@@ -379,6 +390,12 @@ records:
   - {id: event,    correctable: false, storage: {kind: file, path: "events/{machine}/{month}.jsonl"}, fields: [action, from, to, note]}
   - {id: log,      storage: {kind: section, section: Log}}
   - {id: decision, storage: {kind: file, path: "decisions/{id}.md"}, fields: [title, question, processed, conflicts_with]}
+  # TE-0698: the digest's two record streams — one dated line per
+  # participant under the person's ## Timeline (a stream, not a body
+  # edit), and one `digested` witness line under the conversation's
+  # ## Digest that makes a second run a no-op.
+  - {id: timeline,    storage: {kind: section, section: Timeline}}
+  - {id: conv_digest, storage: {kind: section, section: Digest}}
 
 # SV10: the pack's query shapes — the same standard screens the other
 # demos use, tuned to the Focus vocabulary.
