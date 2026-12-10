@@ -1483,7 +1483,8 @@ a.met-num { cursor: pointer; text-decoration: underline dotted; text-underline-o
    dispatch front desk and the human's desk. Accent vars follow the theme;
    everything else rides bootstrap tokens so light and dark both read. */
 .ofloor,
-.of-console {
+.of-console,
+.of-deskpage {
   --of-dev: #0284c7;
   --of-rev: #7c3aed;
   --of-planner: #0d9488;
@@ -1502,7 +1503,8 @@ a.met-num { cursor: pointer; text-decoration: underline dotted; text-underline-o
 }
 .ofloor { margin-bottom: 1rem; }
 [data-bs-theme="dark"] .ofloor,
-[data-bs-theme="dark"] .of-console {
+[data-bs-theme="dark"] .of-console,
+[data-bs-theme="dark"] .of-deskpage {
   --of-dev: #38bdf8;
   --of-rev: #a78bfa;
   --of-planner: #2dd4bf;
@@ -3340,8 +3342,8 @@ details.sum-raw > summary:hover { color: var(--bs-body-color); }
 .of-stew { border-top: 1px solid var(--of-line); padding-top: 8px; margin-top: 8px; }
 .of-stew:first-of-type { border-top: 0; padding-top: 0; margin-top: 0; }
 .of-stew-top { display: flex; gap: 8px; align-items: flex-start; }
-.of-sholo { position: relative; flex: none; width: 34px; height: 44px; overflow: hidden; }
-.of-sholo .of-fig { position: absolute; left: 0; top: 0; width: 62px; height: 104px; transform: scale(.42); transform-origin: top left; }
+.of-sholo { position: relative; flex: none; width: 34px; height: 44px; overflow: hidden; color: var(--of-rev); }
+.of-sholo .of-fig { position: absolute; left: 0; top: 0; width: 62px; height: 104px; transform: scale(.42); transform-origin: top left; animation: none; }
 .of-stew-id { flex: 1; min-width: 0; font-size: 12px; }
 .of-stew-acts { display: flex; gap: 4px; }
 .of-stewwarn { margin-top: 6px; padding: 6px 8px; border: 1px solid var(--bs-warning-border-subtle, #e0a800); border-radius: 6px; background: var(--bs-warning-bg-subtle); font-size: 11px; }
