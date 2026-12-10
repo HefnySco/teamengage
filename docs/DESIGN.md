@@ -2033,3 +2033,20 @@ confirm/pause/resume/end/ack refuse an `x-te-session` header — human
 only), `--mandate M-NNNN` on `te approve|answer|accept|reject|hold` and
 `te dispatch block|unblock`, the `mandate_*` human MCP tools, the
 `mandates` group on the web inbox, and `te mandate` for the human.
+
+**One seat per item event** (TE-0709): an `active` mandate runs one seat
+session over its scope (`Dispatcher.stewardSweep` wakes it when an
+in-scope item's board fingerprint changes — never on a timer). Two active
+mandates may cover the same item: `*` overlaps everything, and a narrow
+selector sits inside a wide one. One item event still starts at most one
+seat run — the item belongs to exactly one mandate for that event, chosen
+in a fixed order: the narrower scope wins (the mandate that covers fewer
+items), and a tie breaks to the oldest mandate id. A mandate that wins
+nothing does not wake on that event; when the owner pauses or ends, the
+item goes to the next mandate in the same order. The `approve` power gates
+ownership the same way it gated scope before: a draft-approval event can
+only belong to a mandate that grants `approve`. Proposing a mandate whose
+scope overlaps an `active` one still succeeds, but the `POST
+/api/mandates` reply and the `GET /api/mandates/preview` warnings carry an
+`overlap` warning per overlapping mandate, naming its id — the Delegate
+card's confirm dialog shows it before the human confirms.

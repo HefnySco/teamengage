@@ -279,6 +279,12 @@ function mandateScopePreview(
       warnings.push({ kind: "dispatch_filter", uncovered, filter: dispatchFilterRaw });
     }
   }
+  // TE-0709: an active mandate whose scope overlaps this one shares item
+  // events with it — the seat runs only one of them, so warn before the
+  // human confirms. One warning per overlapping mandate, naming its id.
+  for (const id of ops.mandateScopeOverlap(scope)) {
+    warnings.push({ kind: "overlap", id });
+  }
   return {
     scope,
     count: selected.length,
@@ -2171,7 +2177,11 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
           machine: ops.store.machine,
         },
       );
-      return { mandate: m };
+      // TE-0709: the proposal succeeds even when its scope overlaps an
+      // active mandate — the reply warns with the other mandate's id so
+      // the human knows the seat dedupe owns the shared events
+      const warnings = ops.mandateScopeOverlap(m.scope).map((id) => ({ kind: "overlap", id }));
+      return { mandate: m, ...(warnings.length ? { warnings } : {}) };
     } catch (e) {
       return sendErr(reply, e);
     }

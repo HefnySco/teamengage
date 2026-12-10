@@ -2376,6 +2376,47 @@ export class WorkspaceOps {
   }
 
   /**
+   * TE-0709: the active mandates whose scope covers at least one item this
+   * scope also covers. Two mandates over the same item would each start a
+   * seat run on one event, so the propose reply and the confirm preview
+   * warn with the other mandate's id. The match is the mandate check's
+   * own — the stripped RunItem in 'work' mode; an unparseable stored
+   * scope reads as match-all, the way the seat sweep treats it.
+   */
+  mandateScopeOverlap(scope: string): string[] {
+    const scopeItems = new Map<string, RunItem>();
+    for (const x of this.index.items.values()) {
+      scopeItems.set(x.meta.id.toUpperCase(), this.mandateRunItem(x));
+    }
+    const covers = (
+      filter: ReturnType<typeof parseDispatchFilter> | undefined,
+      id: string,
+    ): boolean => {
+      const it = scopeItems.get(id);
+      if (!it) return false;
+      try {
+        return matchesDispatchFilter(filter, it, "work", scopeItems);
+      } catch {
+        return false;
+      }
+    };
+    const scopeFilter = parseDispatchFilter(scope.trim());
+    const ids = [...scopeItems.keys()];
+    const overlap: string[] = [];
+    for (const m of this.mandates.list()) {
+      if (m.state !== "active") continue;
+      let filter: ReturnType<typeof parseDispatchFilter> | undefined;
+      try {
+        filter = parseDispatchFilter(m.scope);
+      } catch {
+        filter = undefined;
+      }
+      if (ids.some((id) => covers(scopeFilter, id) && covers(filter, id))) overlap.push(m.id);
+    }
+    return overlap;
+  }
+
+  /**
    * The kernel check every human-seat action carrying a mandate id passes
    * first (TE-0593): the mandate must exist, be active, grant the action's
    * power, not escalate it and cover the item — every refusal names the

@@ -1849,6 +1849,9 @@ const mandatePreviewBlock = (pv, onDone) => {
           <${MandateFilterFix} scope=${pv.scope} onDone=${onDone} />
         </div>`;
       }
+      if (w.kind === "overlap") {
+        return html`<div key=${"overlap" + w.id} class="of-mwarn">${tt`warning: ${w.id} is active over the same item(s) — one event still starts one seat; the narrower scope wins`}</div>`;
+      }
       return null;
     })}
   </div>`;

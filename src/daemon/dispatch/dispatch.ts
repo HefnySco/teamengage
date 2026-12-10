@@ -3375,6 +3375,9 @@ export class Dispatcher {
    * timer does. A mandate that leaves active — paused, ended, a budget
    * stop — kills its session. A draft counts only for a mandate that
    * grants approve; a question only when it is not a peer question.
+   * TE-0709: an item two active mandates cover belongs to one of them —
+   * the narrower scope wins, the oldest mandate id breaks a tie — so one
+   * item event never starts two seat runs.
    */
   private async stewardSweep(resolved: ResolvedCommands, ops: WorkspaceOps, items: RunItem[]): Promise<void> {
     const mandates = ops.mandates.list();
@@ -3503,14 +3506,7 @@ export class Dispatcher {
 
     // one seat session per mandate — the daemon resolves the scope to the
     // full item-id list so the agent never reinterprets the scope text
-    const toStart: Array<{
-      mandate: Mandate;
-      scopeIds: string[];
-      waiting: StewardWait[];
-      held: StewardWait[];
-      fingerprints: Record<string, string>;
-    }> = [];
-    for (const { mandate, filter } of scoped) {
+    const seatEntries = scoped.map(({ mandate, filter }) => {
       const scopeIds: string[] = [];
       const scopeSet = new Set<string>();
       for (const id of scopeItems.keys()) {
@@ -3518,6 +3514,35 @@ export class Dispatcher {
         scopeIds.push(id);
         scopeSet.add(id);
       }
+      return { mandate, scopeIds, scopeSet };
+    });
+    // TE-0709: one item event wakes at most one seat. Two active mandates
+    // whose scopes both cover the item would each start a run on the same
+    // event, so the item belongs to one of them — the narrower scope
+    // (fewer covered items) wins, the oldest mandate id breaks a tie. A
+    // mandate that won nothing waits for an event of its own; it takes an
+    // item over when the owner leaves active.
+    const seatOrder = [...seatEntries].sort(
+      (a, b) => a.scopeIds.length - b.scopeIds.length || a.mandate.id.localeCompare(b.mandate.id),
+    );
+    const seatOwner = new Map<string, string>();
+    for (const c of candidates) {
+      const key = c.itemId.toUpperCase();
+      for (const entry of seatOrder) {
+        if (!entry.scopeSet.has(key)) continue;
+        if (c.kind === "approval" && !entry.mandate.powers.includes("approve")) continue;
+        seatOwner.set(key, entry.mandate.id);
+        break;
+      }
+    }
+    const toStart: Array<{
+      mandate: Mandate;
+      scopeIds: string[];
+      waiting: StewardWait[];
+      held: StewardWait[];
+      fingerprints: Record<string, string>;
+    }> = [];
+    for (const { mandate, scopeIds, scopeSet } of seatEntries) {
       // TE-0678: a fingerprint per in-scope item — status, question text,
       // the standing review's verdict and stamp, the block reason, the
       // item's last decision and its wait kinds (TE-0684 — a stuck agent
@@ -3548,11 +3573,12 @@ export class Dispatcher {
         if (released) this.persist();
       }
       const heldKeys = new Set(heldMap?.keys() ?? []);
+      // TE-0709: only the items this mandate won wait on it — an event a
+      // narrower or older mandate owns never counts toward this seat
       const waiting = candidates.filter(
         (c) =>
-          scopeSet.has(c.itemId.toUpperCase()) &&
-          !heldKeys.has(c.itemId.toUpperCase()) &&
-          (c.kind !== "approval" || mandate.powers.includes("approve")),
+          seatOwner.get(c.itemId.toUpperCase()) === mandate.id &&
+          !heldKeys.has(c.itemId.toUpperCase()),
       );
       // TE-0679: held items still wait on the human — the prompt marks
       // them, but they never wake the seat on their own

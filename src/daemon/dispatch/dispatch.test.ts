@@ -575,6 +575,107 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
     expect(events.filter((e) => e.kind === "steward_start")).toHaveLength(1);
   });
 
+  it("TE-0709: two overlapping mandates start ONE seat run for one item event — the narrower scope wins", async () => {
+    mkdirSync(join(home, ".teamengage"), { recursive: true });
+    writeFileSync(
+      join(home, ".teamengage", "machine.yaml"),
+      `name: test\nrun:\n  steward: 'sleep 120'\n`,
+    );
+    const wsr = await makeWs(`dispatch:\n  enabled: true\n  filter: "*"\n`, [
+      { id: "WS-0001", status: "in_review", aiReview: { verdict: "ok", summary: "one" } },
+      { id: "WS-0002", status: "ready" },
+    ]);
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const by = { session: "test", machine: "test" };
+    const wide = ops.mandatePropose(
+      { request: "watch everything", scope: "*", powers: ["accept"] },
+      by,
+    );
+    const narrow = ops.mandatePropose(
+      { request: "watch the one item", scope: "WS-0001", powers: ["accept"] },
+      by,
+    );
+    ops.mandateConfirm(wide.id);
+    ops.mandateConfirm(narrow.id);
+    const d = dispatcher(wsr);
+    d.tick();
+    await untilEvent("steward_start", 1);
+    const start = events.find((e) => e.kind === "steward_start")!.data;
+    // the narrower scope covers fewer items — it owns the event
+    expect(start.mandate).toBe(narrow.id);
+    // one event, one run — later sweeps start no second seat for the item
+    d.tick();
+    await sleep(300);
+    d.tick();
+    await sleep(300);
+    expect(events.filter((e) => e.kind === "steward_start")).toHaveLength(1);
+  });
+
+  it("TE-0709: two mandates with the same scope — the oldest mandate id owns the event", async () => {
+    mkdirSync(join(home, ".teamengage"), { recursive: true });
+    writeFileSync(
+      join(home, ".teamengage", "machine.yaml"),
+      `name: test\nrun:\n  steward: 'sleep 120'\n`,
+    );
+    const wsr = await makeWs(`dispatch:\n  enabled: true\n  filter: "*"\n`, [
+      { id: "WS-0001", status: "in_review", aiReview: { verdict: "ok", summary: "one" } },
+    ]);
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const by = { session: "test", machine: "test" };
+    const first = ops.mandatePropose(
+      { request: "watch the item", scope: "WS-0001", powers: ["accept"] },
+      by,
+    );
+    const second = ops.mandatePropose(
+      { request: "watch the item too", scope: "WS-0001", powers: ["accept"] },
+      by,
+    );
+    ops.mandateConfirm(first.id);
+    ops.mandateConfirm(second.id);
+    const d = dispatcher(wsr);
+    d.tick();
+    await untilEvent("steward_start", 1);
+    const start = events.find((e) => e.kind === "steward_start")!.data;
+    // same scope, same count — the older mandate id breaks the tie
+    expect(start.mandate).toBe(first.id);
+    expect(events.filter((e) => e.kind === "steward_start")).toHaveLength(1);
+  });
+
+  it("TE-0709: when the owning mandate ends, the surviving mandate's seat takes the item over", async () => {
+    mkdirSync(join(home, ".teamengage"), { recursive: true });
+    writeFileSync(
+      join(home, ".teamengage", "machine.yaml"),
+      `name: test\nrun:\n  steward: 'true'\n`,
+    );
+    const wsr = await makeWs(`dispatch:\n  enabled: true\n  filter: "*"\n`, [
+      { id: "WS-0001", status: "in_review", aiReview: { verdict: "ok", summary: "one" } },
+      { id: "WS-0002", status: "ready" },
+    ]);
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const by = { session: "test", machine: "test" };
+    const wide = ops.mandatePropose(
+      { request: "watch everything", scope: "*", powers: ["accept"] },
+      by,
+    );
+    const narrow = ops.mandatePropose(
+      { request: "watch the one item", scope: "WS-0001", powers: ["accept"] },
+      by,
+    );
+    ops.mandateConfirm(wide.id);
+    ops.mandateConfirm(narrow.id);
+    const d = dispatcher(wsr);
+    d.tick();
+    await untilEvent("steward_start", 1);
+    await untilEvent("steward_exit", 1);
+    expect(events.find((e) => e.kind === "steward_start")!.data.mandate).toBe(narrow.id);
+    // the owner ends — the surviving mandate now owns the item's event
+    ops.mandateEnd(narrow.id, "done for now");
+    d.tick();
+    await untilEvent("steward_start", 2);
+    const second = events.filter((e) => e.kind === "steward_start")[1];
+    expect(second.data.mandate).toBe(wide.id);
+  });
+
   it("TE-0678: an unchanged board never wakes the seat session again — no 15-minute timer", async () => {
     const clock = newLifeClock();
     mkdirSync(join(home, ".teamengage"), { recursive: true });
