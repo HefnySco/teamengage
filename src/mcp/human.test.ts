@@ -214,9 +214,17 @@ describe("human MCP profile (TE-0592)", () => {
       });
       expect(res.status).toBe(200);
       const viaApi = (await res.json()) as Record<string, unknown>;
-      // generated_at stamps each call — the report body must match verbatim
+      // generated_at stamps each call — the report body must match verbatim;
+      // elapsed_ms and last_activity_age_ms also sample `now` per call, so a
+      // millisecond boundary between the calls must not fail the compare
       delete viaTool.generated_at;
       delete viaApi.generated_at;
+      for (const body of [viaTool, viaApi]) {
+        for (const entry of (body.running as Array<Record<string, unknown>> | undefined) ?? []) {
+          delete entry.elapsed_ms;
+          delete entry.last_activity_age_ms;
+        }
+      }
       expect(viaTool).toEqual(viaApi);
     } finally {
       await c.close();
