@@ -3024,7 +3024,8 @@ details.sum-raw > summary:hover { color: var(--bs-body-color); }
    live mandate rows and the newest steward decisions under the desk */
 .of-mand { margin-top: 8px; width: 100%; text-align: left; }
 .of-mand .of-sub { margin-top: 0; text-align: left; }
-.of-mform .of-ml {
+.of-mform .of-ml,
+.of-delegate .of-ml {
   font-size: 10px;
   font-weight: 600;
   letter-spacing: 0.08em;
@@ -3301,7 +3302,7 @@ details.sum-raw > summary:hover { color: var(--bs-body-color); }
 .of-peek:hover { border-color: var(--of-fig); }
 .of-figwrap { position: relative; width: 40px; height: 64px; }
 .of-figwrap svg { width: 100%; height: 100%; display: block; }
-.of-figwrap .of-halo { position: absolute; inset: -4px; border-radius: 50%; border: 2px dashed var(--te-st-waiting, #f0b400); animation: of-spin 14s linear infinite; }
+.of-figwrap .of-halo { position: absolute; inset: -4px; border-radius: 50%; border: 1px dashed var(--te-st-waiting, #f0b400); opacity: .35; animation: of-spin 14s linear infinite; }
 .of-figwrap.of-clear .of-halo { display: none; }
 .of-figwrap.of-clear svg { opacity: .55; }
 .of-peek-sum { text-align: center; }
@@ -3312,9 +3313,14 @@ details.sum-raw > summary:hover { color: var(--bs-body-color); }
 
 /* the My desk tab — queue on the left, steward + delegate on the right */
 .of-deskpage { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 10px; margin-bottom: 10px; }
+/* the floor desk centres its column; the My desk panels are lists — every
+   row, card and header starts at the left edge and fills the panel width */
+.of-deskpage .of-deskctr { align-items: stretch; }
+.of-deskpage .of-deskctr > * { width: 100%; }
+.of-deskpage .of-deskctr .of-sub { text-align: left; }
 .of-side { display: flex; flex-direction: column; gap: 10px; }
 .of-you-top { display: flex; gap: 12px; align-items: center; margin-bottom: 8px; }
-.of-you-top .of-figwrap { width: 52px; height: 80px; flex: none; }
+.of-you-top .of-figwrap { width: 52px; height: 80px; flex: none; order: 2; margin-inline-start: auto; }
 .of-you-sum .of-big { font-size: 14px; font-weight: 600; }
 .of-you-sum .of-s { font-size: 11px; color: var(--of-dim); }
 .of-dtools { display: flex; align-items: center; gap: 10px; margin-top: 4px; }
