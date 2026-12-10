@@ -67,6 +67,30 @@ export async function runningDaemon(home?: string): Promise<DaemonInfo | null> {
   }
 }
 
+/**
+ * TE-0708: who answers /health on a port — the daemon's pid when it reports
+ * one (TE-0410), "unknown" for a holder that does not name a pid (a daemon
+ * too old to report it, or a non-teamengage listener), or null when the
+ * port is free. Catches a holder that never wrote this home's daemon.json
+ * (a daemon of another HOME).
+ */
+export async function portHolderPid(port: number): Promise<number | "unknown" | null> {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/health`, {
+      signal: AbortSignal.timeout(1500),
+    });
+    // a real teamengage /health always answers 200; any other HTTP status
+    // is a listener that is not teamengage — a holder it cannot identify
+    if (!res.ok) return "unknown";
+    const body = (await res.json()) as { pid?: unknown };
+    return typeof body.pid === "number" ? body.pid : "unknown";
+  } catch (e) {
+    // ECONNREFUSED means nothing listens — any other failure means a
+    // listener answered the socket but not /health
+    return (e as { cause?: { code?: string } }).cause?.code === "ECONNREFUSED" ? null : "unknown";
+  }
+}
+
 export interface StartOpts {
   home?: string;
   /** Extra route registrars (API, MCP, UI, SSE). */
@@ -75,6 +99,13 @@ export interface StartOpts {
   onShutdown?: () => Promise<void>;
   /** Preferred port (agents get a stable URL); 0/undefined = random. */
   port?: number;
+  /**
+   * TE-0708: fail instead of falling back to a random port when the
+   * preferred port is taken — the systemd unit must hold its stable port or
+   * fail loudly, never slide to a random one while a foreign daemon keeps
+   * the stable one.
+   */
+  requirePort?: boolean;
   /** Data for /health. */
   health?: () => Record<string, unknown>;
 }
@@ -156,12 +187,14 @@ export async function startDaemon(opts: StartOpts = {}): Promise<DaemonHandle> {
   if (opts.register) await opts.register(app);
 
   // loopback only. A fixed port gives agents a stable URL; when it's taken
-  // (another daemon, e.g. a second HOME) fall back to a random one.
+  // (another daemon, e.g. a second HOME) fall back to a random one — unless
+  // requirePort: the systemd unit then fails instead of hiding behind a
+  // random port while the foreign holder keeps the stable one (TE-0708).
   let portFallback = false;
   try {
     await app.listen({ port: opts.port ?? 0, host: "127.0.0.1" });
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== "EADDRINUSE" || !opts.port) throw e;
+    if ((e as NodeJS.ErrnoException).code !== "EADDRINUSE" || !opts.port || opts.requirePort) throw e;
     portFallback = true;
     await app.listen({ port: 0, host: "127.0.0.1" });
   }

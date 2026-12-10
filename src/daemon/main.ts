@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { existsSync, writeFileSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, writeFileSync, mkdirSync, readFileSync, readlinkSync, unlinkSync } from "node:fs";
 import { hostname, homedir } from "node:os";
 import { basename, join } from "node:path";
 import {
@@ -18,7 +19,8 @@ import { PlansStore } from "./store/store.js";
 import { SYSTEM_CLOCK } from "../core/clock/clock.js";
 import { PlansWatcher } from "./watch/watch.js";
 import { OverlayTracker } from "./overlay/tracker.js";
-import { startDaemon, runningDaemon } from "./server/server.js";
+import { startDaemon, runningDaemon, portHolderPid } from "./server/server.js";
+import type { DaemonInfo } from "./server/server.js";
 import type { DaemonCtx, WorkspaceRuntime } from "./server/context.js";
 import { Dispatcher } from "./dispatch/dispatch.js";
 import { SessionRegistry } from "./sessions/sessions.js";
@@ -89,6 +91,87 @@ function acquireDaemonLock(lockPath: string): number | "acquired" {
   return -1;
 }
 
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** the systemd user unit this deployment's daemon runs as — the same env
+ * rule dispatch.ts's dispatchUnitName and api.ts's restartUnitName use */
+function serviceUnitName(home?: string): string {
+  return daemonEnv(home) === "test" ? "teamengaged-test" : "teamengaged";
+}
+
+/**
+ * TE-0708: is this process the systemd unit's main pid? Same probe the
+ * dispatch protection warning uses — systemd stamps INVOCATION_ID on
+ * whatever it launches (and agent children inherit it), so the unit's
+ * MainPID must match too. A hand-run `te daemon` — a terminal on a modern
+ * distro also carries INVOCATION_ID — or an agent-spawned start answers
+ * false.
+ */
+function isServiceMainProcess(home?: string): boolean {
+  if (!process.env.INVOCATION_ID) return false;
+  const probe = spawnSync(
+    "systemctl",
+    ["--user", "show", "-p", "MainPID", "--value", serviceUnitName(home)],
+    { encoding: "utf8", timeout: 1500, windowsHide: true },
+  );
+  const mainPid = Number((probe.stdout ?? "").trim());
+  return !probe.error && probe.status === 0 && Number.isInteger(mainPid) && mainPid === process.pid;
+}
+
+/** a pid's executable for messages — /proc, Linux-only like the rest */
+function pidExe(pid: number): string {
+  try {
+    return readlinkSync(`/proc/${pid}/exe`);
+  } catch {
+    return "(executable unknown)";
+  }
+}
+
+/**
+ * TE-0708: SIGTERM a foreign daemon and wait for it to die. Only called on
+ * a pid proven to be a teamengage daemon — it answered /health for this
+ * home's token or the port's open health route — never on a recycled pid.
+ */
+async function stopForeignDaemon(pid: number, timeoutMs = 15_000): Promise<boolean> {
+  try {
+    process.kill(pid, "SIGTERM");
+  } catch {
+    return true; // already gone
+  }
+  const deadline = Date.now() + timeoutMs;
+  while (pidAlive(pid)) {
+    if (Date.now() >= deadline) return false;
+    await sleep(200);
+  }
+  return true;
+}
+
+/**
+ * TE-0708 — a running daemon found at start. A hand-run `te daemon` keeps
+ * the old report-and-exit-0. The systemd unit's main process instead stops
+ * the foreign holder: `systemctl restart` must put the service on the port,
+ * not report SUCCESS while an old build keeps the board. A holder that
+ * survives SIGTERM fails the unit loudly, naming the pid and its exe.
+ * Returns the exit code, or null when the holder is gone and the start
+ * continues.
+ */
+async function resolveRunningDaemon(running: DaemonInfo, serviceMain: boolean): Promise<number | null> {
+  if (!serviceMain) {
+    process.stdout.write(`teamengaged already running at http://127.0.0.1:${running.port}\n`);
+    return 0;
+  }
+  const exe = pidExe(running.pid);
+  process.stdout.write(
+    `teamengaged: stopping foreign daemon pid ${running.pid} (${exe}) — the service takes the port\n`,
+  );
+  if (await stopForeignDaemon(running.pid)) return null;
+  process.stderr.write(
+    `teamengaged: port ${running.port} is held by daemon pid ${running.pid} (${exe}), ` +
+      "which ignores SIGTERM — stop it, then restart the service\n",
+  );
+  return 1;
+}
+
 /** sync:auto trailing-edge push timers, one per workspace (DE-0299). */
 const autoPushTimers = new Map<string, NodeJS.Timeout>();
 
@@ -143,27 +226,51 @@ async function main(): Promise<number | undefined> {
   }
   const machine = loadMachineConfig(home).name;
 
+  // TE-0708: a restart through the systemd unit must displace a foreign
+  // daemon holding the port, not report SUCCESS while the old build keeps
+  // the board. Detection is one probe, reused by every already-running exit.
+  const serviceMain = isServiceMainProcess(home);
+
   // one daemon per machine: a healthy one answers /health — report and exit.
   // Checked before the workspace load so a second start stays cheap.
   let running = await runningDaemon(home);
   if (running) {
-    process.stdout.write(`teamengaged already running at http://127.0.0.1:${running.port}\n`);
-    return 0;
+    const verdict = await resolveRunningDaemon(running, serviceMain);
+    if (typeof verdict === "number") return verdict;
+    running = null; // the foreign holder was stopped — the port is ours
   }
 
   // same-window starts both pass that check — the lock decides which proceeds
   const lockPath = join(teDir, "daemon.lock");
-  const holder = acquireDaemonLock(lockPath);
+  let holder = acquireDaemonLock(lockPath);
   if (holder !== "acquired") {
     running = await runningDaemon(home);
-    process.stdout.write(
-      running
-        ? `teamengaged already running at http://127.0.0.1:${running.port}\n`
-        : holder > 0
+    if (running) {
+      const verdict = await resolveRunningDaemon(running, serviceMain);
+      if (typeof verdict === "number") return verdict;
+      running = null;
+      holder = acquireDaemonLock(lockPath); // the displaced holder's exit frees it
+    }
+    if (holder !== "acquired") {
+      if (serviceMain) {
+        // a live pid holds the start lock but is not a verified daemon —
+        // signalling it could hit a recycled pid, so the unit fails loudly
+        process.stderr.write(
+          holder > 0
+            ? `teamengaged: another start holds the daemon lock — pid ${holder} (${pidExe(holder)}); stop it, then restart the service\n`
+            : "teamengaged: the daemon lock keeps changing hands — another start is churning; restart the service\n",
+        );
+        return 1;
+      }
+      // a live `running` returned inside resolveRunningDaemon above — here
+      // only the unverifiable lock holder or churn can remain
+      process.stdout.write(
+        holder > 0
           ? `teamengaged already running (pid ${holder}, starting up)\n`
           : `teamengaged already running\n`,
-    );
-    return 0;
+      );
+      return 0;
+    }
   }
   process.on("exit", () => {
     try {
@@ -180,8 +287,8 @@ async function main(): Promise<number | undefined> {
   // leaves a hung process
   const already = await runningDaemon(home);
   if (already) {
-    process.stdout.write(`teamengaged already running at http://127.0.0.1:${already.port}\n`);
-    return 0;
+    const verdict = await resolveRunningDaemon(already, serviceMain);
+    if (typeof verdict === "number") return verdict;
   }
 
   // TE-0268 (B1): load and validate the kernel's pack at start — the rules
@@ -343,21 +450,54 @@ async function main(): Promise<number | undefined> {
   // startDaemon) may have come up meanwhile
   running = await runningDaemon(home);
   if (running) {
-    // a daemon started while the workspaces loaded — close what we opened
-    // (watchers/overlays hold event-loop handles), then report and exit
-    for (const w of [...ctx.workspaces.values(), ...(ctx.superGlobal ? [ctx.superGlobal] : [])]) {
-      await w.watcher?.close();
-      await w.overlay?.close();
-      await w.store.enqueue(async () => {}); // drain queued writes
+    const verdict = await resolveRunningDaemon(running, serviceMain);
+    if (typeof verdict === "number") {
+      // a daemon started while the workspaces loaded — close what we opened
+      // (watchers/overlays hold event-loop handles), then report and exit
+      for (const w of [...ctx.workspaces.values(), ...(ctx.superGlobal ? [ctx.superGlobal] : [])]) {
+        await w.watcher?.close();
+        await w.overlay?.close();
+        await w.store.enqueue(async () => {}); // drain queued writes
+      }
+      return verdict;
     }
-    process.stdout.write(`teamengaged already running at http://127.0.0.1:${running.port}\n`);
-    return 0;
+  }
+
+  // TE-0708: under the unit the stable port must be the service's. A holder
+  // from another HOME never wrote our daemon.json, so probe the port's open
+  // /health for its pid and displace it the same way. A holder that does not
+  // name a pid — a daemon too old to report one, or a listener that is not
+  // teamengage at all — is not ours to signal; the unit fails loudly and
+  // requirePort keeps startDaemon from sliding to a random port.
+  if (serviceMain) {
+    const portPid = await portHolderPid(preferredPort);
+    if (portPid === "unknown") {
+      process.stderr.write(
+        `teamengaged: port ${preferredPort} is held by a process that /health cannot identify — ` +
+          `find it (ss -ltnp 'sport = :${preferredPort}') and stop it, then restart the service\n`,
+      );
+      return 1;
+    }
+    if (typeof portPid === "number" && portPid !== process.pid) {
+      const exe = pidExe(portPid);
+      process.stdout.write(
+        `teamengaged: stopping foreign daemon pid ${portPid} (${exe}) — the service takes port ${preferredPort}\n`,
+      );
+      if (!(await stopForeignDaemon(portPid))) {
+        process.stderr.write(
+          `teamengaged: port ${preferredPort} is held by daemon pid ${portPid} (${exe}), ` +
+            "which ignores SIGTERM — stop it, then restart the service\n",
+        );
+        return 1;
+      }
+    }
   }
 
   const handle = await startDaemon({
     home,
     // stable agent URL http://127.0.0.1:4747/agent (TE_PORT overrides)
     port: preferredPort,
+    requirePort: serviceMain,
     health: () => ({
       machine,
       env,

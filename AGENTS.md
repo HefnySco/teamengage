@@ -525,6 +525,7 @@ systemctl --user restart teamengaged      # or stop/start `te daemon`
 | `no plans repo with workspace.yaml under …` | wrong `--root`, or the task folder wasn't pulled yet |
 | an agent says `plans behind upstream` | `git pull` in the task folder, then `hello` again |
 | a task file isn't shown / "untracked task file" in the inbox | it has no `te:` line — `te import <file> --project <p> --apply`, or add it to `ignore:` |
+| `systemctl --user restart teamengaged` shows SUCCESS but an old build keeps serving the board | a daemon that is not the service (e.g. from a worktree) holds the port — the service now stops it on start; when the unit still fails, the journal names the holder pid and exe to kill by hand |
 
 ## Never
 
