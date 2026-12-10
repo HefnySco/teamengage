@@ -10824,22 +10824,25 @@ export class WorkspaceOps {
   }
 
   /**
-   * depends_on refs: each must parse, exist (local index or a linked
-   * workspace) and not be the item itself; and none may already depend on
-   * `id` — adding such an edge would close a dependency cycle.
+   * depends_on refs: each must parse, name an item of this workspace and
+   * not be the item itself; and none may already depend on `id` — adding
+   * such an edge would close a dependency cycle. TE-0703: a `ws:ID` ref is
+   * refused — a workspace never waits on state it does not own; relates,
+   * found_by and parent keep cross-workspace refs (reference only).
    */
   private assertDeps(id: string, refs: string[]) {
     const wsName = this.wsr.ws.config.name;
     for (const r of refs) {
       const parsed = parseItemRef(r); // throws ValidationError on bad refs
-      const here = parsed.workspace === undefined || parsed.workspace === wsName;
-      if (here && parsed.id === id) {
+      if (parsed.workspace) {
+        throw new ValidationError(
+          `a dependency must be an item in this workspace (${wsName}) — ask the human to mirror ${r}`,
+        );
+      }
+      if (parsed.id === id) {
         throw new ValidationError(`depends_on: ${id} may not depend on itself`);
       }
-      if (here) this.item(parsed.id);
-      else if (this.links?.statusOf(r) === undefined) {
-        throw new NotFoundError(`dependency ${r} not found`).withNext("query — find the real id");
-      }
+      this.item(parsed.id);
     }
     // a new dep closes a cycle iff `id` is reachable from it via depends_on
     const seen = new Set<string>();

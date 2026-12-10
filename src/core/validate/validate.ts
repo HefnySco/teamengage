@@ -80,6 +80,10 @@ export type Severity = "error" | "warning" | "info";
 
 export type FindingKind =
   | "dangling_ref"
+  // TE-0703: a depends_on ref carrying a workspace part — a dependency may
+  // only name an item of this workspace; relates/parent cross-workspace
+  // refs stay reference only
+  | "cross_workspace_dep"
   | "cycle"
   | "done_with_open_deps"
   | "started_on_open_dep"
@@ -861,10 +865,14 @@ export function itemLinkFindings(index: Index, it: IndexedItem, ctx: ScanCtx): F
       }
     }
   }
-  for (const ref of [
-    ...it.meta.depends_on,
-    ...(it.meta.parent ? [it.meta.parent] : []),
-    ...it.meta.relates,
+  // TE-0703: a depends_on edge is ordering, so its refs must be local —
+  // a `ws:ID` dep is a cross_workspace_dep error and a missing local dep
+  // is a dangling_ref error. parent/relates cross-workspace refs stay
+  // reference only and keep their warning for a missing local id.
+  for (const { ref, dep } of [
+    ...it.meta.depends_on.map((ref) => ({ ref, dep: true })),
+    ...(it.meta.parent ? [{ ref: it.meta.parent, dep: false }] : []),
+    ...it.meta.relates.map((ref) => ({ ref, dep: false })),
   ]) {
     let parsed;
     try {
@@ -879,10 +887,21 @@ export function itemLinkFindings(index: Index, it: IndexedItem, ctx: ScanCtx): F
       });
       continue;
     }
-    if (parsed.workspace) continue; // cross-workspace refs checked with links loaded
+    if (parsed.workspace) {
+      if (dep) {
+        f({
+          severity: "error",
+          kind: "cross_workspace_dep",
+          item: id,
+          path: it.path,
+          message: `${id} depends on ${ref} — a dependency must be an item in this workspace`,
+        });
+      }
+      continue; // cross-workspace refs checked with links loaded
+    }
     if (!index.items.has(parsed.id)) {
       f({
-        severity: "warning",
+        severity: dep ? "error" : "warning",
         kind: "dangling_ref",
         item: id,
         path: it.path,

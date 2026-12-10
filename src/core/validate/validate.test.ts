@@ -28,6 +28,8 @@ beforeAll(() => {
   item("GL-0001", { status: "done" });
   item("GL-0002", { depends_on: "[GL-0001, GL-9999]" }); // dangling
   item("GL-0003", { status: "done", depends_on: "[GL-0002]" }); // done w/ open dep
+  item("GL-0006", { depends_on: '["mcp:SL-0007"]' }); // TE-0703: dep on another workspace
+  item("GL-0007", { parent: "GL-9999", relates: "[mcp:SL-0007, GL-9998]" }); // missing parent/relates stay warnings
   item("GL-0004", { status: "in_progress" }); // stale claim — the holder must work
   item("GL-0005", { status: "in_review" }); // stale claim — waits on the human
   item("CY-0001", { depends_on: "[CY-0002]" });
@@ -77,6 +79,7 @@ describe("validate", () => {
     const kinds = new Set(validate(idx, { now: Date.now() }).map((f) => f.kind));
     const want: FindingKind[] = [
       "dangling_ref",
+      "cross_workspace_dep",
       "cycle",
       "done_with_open_deps",
       "duplicate_id",
@@ -104,6 +107,19 @@ describe("validate", () => {
     expect(waiting?.message).toMatch(/waits \d+[mhd] for review/);
     // a stale claim on a non-work item (ready, done, missing) reports nothing extra
     expect(findings.some((f) => f.kind === "stale_claim" && (f.item === "GL-0002" || f.item === "GL-0001" || f.item === "GHOST-1"))).toBe(false);
+  });
+
+  it("TE-0703: a ws:ID depends_on is a cross_workspace_dep error; a missing local dep is a dangling_ref error while missing parent/relates stay warnings", async () => {
+    const idx = await Index.load(plans);
+    const findings = validate(idx, { now: Date.now() });
+    const cross = findings.find((f) => f.kind === "cross_workspace_dep" && f.item === "GL-0006");
+    expect(cross?.severity).toBe("error");
+    const depMiss = findings.find((f) => f.kind === "dangling_ref" && f.item === "GL-0002" && /GL-9999/.test(f.message));
+    expect(depMiss?.severity).toBe("error");
+    // reference-only fields keep the old warning and skip ws: refs entirely
+    const loos = findings.filter((f) => f.kind === "dangling_ref" && f.item === "GL-0007");
+    expect(loos).toHaveLength(2); // parent GL-9999 + relates GL-9998; mcp:SL-0007 skipped
+    expect(loos.every((f) => f.severity === "warning")).toBe(true);
   });
 
   it("findings carry severity, item id, path, message", async () => {

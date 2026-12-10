@@ -43,7 +43,7 @@ beforeAll(() => {
   item("GL-0003", { status: "done", depends_on: "[GL-0002]" }); // done w/ open dep
   item("GL-0004", { status: "in_progress", depends_on: "[GL-0002]" }); // started on open dep
   item("GL-0005", { targets: '["@docs:../victim/**"]' }); // escapes the resource root
-  item("GL-0006", { depends_on: '["mcp:SL-0007"]' }); // cross-workspace: skipped
+  item("GL-0006", { depends_on: '["mcp:SL-0007"]' }); // cross-workspace dep → cross_workspace_dep error (TE-0703)
   item("GL-0008");
   item("GL-0009");
   item("GL-0010");
@@ -166,6 +166,7 @@ describe("FindingKind members validate() never emits", () => {
   it("records the gap — those kinds come from daemon probes and ops checks", async () => {
     const union: FindingKind[] = [
       "dangling_ref",
+      "cross_workspace_dep",
       "cycle",
       "done_with_open_deps",
       "started_on_open_dep",

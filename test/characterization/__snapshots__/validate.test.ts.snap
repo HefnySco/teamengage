@@ -21,7 +21,9 @@ exports[`every FindingKind validate() emits > records the full findings list for
   "error bad_target GL-0005 GL-0005 target '@docs:../victim/**' is invalid or escapes the resource root | items/GL/GL-0005.md",
   "error claim_on_missing GHOST-1 claim on missing item GHOST-1 (a@m#1)",
   "error conflict_markers - file contains git conflict markers | <DIR>/.teamengage/items/XX/XX-0003.md",
+  "error cross_workspace_dep GL-0006 GL-0006 depends on mcp:SL-0007 — a dependency must be an item in this workspace | items/GL/GL-0006.md",
   "error cycle CY-0001 dependency cycle: CY-0001 → CY-0002 → CY-0001",
+  "error dangling_ref GL-0002 GL-0002 references missing item GL-9999 | items/GL/GL-0002.md",
   "error duplicate_id GL-0001 duplicate item id GL-0001",
   "error invalid_frontmatter - frontmatter does not validate: Flow sequence in block collection must be sufficiently indented and end with a ] at line 2, column 1:
 
@@ -41,7 +43,6 @@ bad: [x
   "info unsynced_claim GL-0010 claim GL-0010 not yet pushed to other machines",
   "warning claim_on_done GL-0001 claim on done item GL-0001",
   "warning context_file - big.context.md has 92 lines — a repo context card stays under 80 | <DIR>/repos/big.context.md",
-  "warning dangling_ref GL-0002 GL-0002 references missing item GL-9999 | items/GL/GL-0002.md",
   "warning done_with_open_deps GL-0003 GL-0003 is done but depends on unfinished: GL-0002 | items/GL/GL-0003.md",
   "warning required_field CY-0001 CY-0001 misses 'created' — type 'task' requires it | items/CY/CY-0001.md",
   "warning required_field CY-0002 CY-0002 misses 'created' — type 'task' requires it | items/CY/CY-0002.md",
@@ -72,6 +73,7 @@ exports[`every FindingKind validate() emits > the set of emitted kinds matches t
   "claim_on_missing",
   "conflict_markers",
   "context_file",
+  "cross_workspace_dep",
   "cycle",
   "dangling_ref",
   "done_with_open_deps",

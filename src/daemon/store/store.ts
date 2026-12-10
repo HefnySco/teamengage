@@ -97,6 +97,7 @@ import { DecisionMeta, type Check, type Event, type ItemMeta, type Question, typ
 import { parseDuration } from "../../core/model/workspace.js";
 import type { Claim } from "../../core/model/claim.js";
 import { ConflictError, ForbiddenError, InvalidTransitionError, NotFoundError, ValidationError } from "../../core/model/errors.js";
+import { parseItemRef } from "../../core/address/refs.js";
 import type { Session } from "../../core/model/session.js";
 import { git, mergeInProgress, isRepo } from "../../resources/git/git.js";
 import { writeFileAtomic } from "./atomic.js";
@@ -691,6 +692,26 @@ export class PlansStore {
   }
 
   /**
+   * TE-0703: a dependency is ordering — it may only name an item of this
+   * workspace (or, inside a create batch, an earlier item of the batch, a
+   * `#N` ref the caller already resolved). A `ws:ID` ref waits on state
+   * this workspace does not own and a missing id leaves the edge broken —
+   * both are refused; relates, found_by and parent keep cross-workspace
+   * refs because they are reference only.
+   */
+  private assertLocalDeps(refs: string[], batchIds: string[] = [], at?: string) {
+    for (const ref of refs) {
+      const parsed = parseItemRef(ref); // throws ValidationError on a bad ref
+      const local = !parsed.workspace && (this.index.items.has(parsed.id) || batchIds.includes(parsed.id));
+      if (!local) {
+        throw new ValidationError(
+          `${at ? `${at}: ` : ""}a dependency must be an item in this workspace (${this.ws.config.name}) — ask the human to mirror ${ref}`,
+        );
+      }
+    }
+  }
+
+  /**
    * Create new items (propose). Agents and humans may create items but only
    * at the type's declared initial status — the status field's default
    * (`draft`) for a type without one (DESIGN §5, TE-0299). Ids are
@@ -775,6 +796,10 @@ export class PlansStore {
           relates: raw.relates?.map((r) => local(r, at)),
           found_by: raw.found_by?.map((r) => local(r, at)),
         };
+        // TE-0703: a `#N` ref resolved above to an earlier batch item
+        // counts as local; every other depends_on ref must name an item
+        // this workspace already holds
+        this.assertLocalDeps(d.depends_on ?? [], ids, `item ${at} '${d.title}'`);
         // GL-0331: the feature field is a plan→feature edge — only an epic
         // names one, and the named item must be a feature; a feature is a
         // flat delivery grouping, so it may not sit inside a plan.
@@ -2485,6 +2510,7 @@ ${renderRecordLine(MOVE_STREAM, {
         what.push("title");
       }
       if (change.depends_on) {
+        this.assertLocalDeps(change.depends_on); // TE-0703
         meta.depends_on = change.depends_on;
         what.push(`depends_on → ${change.depends_on.join(", ") || "nothing"}`);
       }
@@ -2605,6 +2631,7 @@ ${renderRecordLine(MOVE_STREAM, {
         it.meta.depends_on.length === dependsOn.length &&
         it.meta.depends_on.every((r, i) => r === dependsOn[i]);
       if (same) return { depends_on: dependsOn };
+      this.assertLocalDeps(dependsOn); // TE-0703
       const now = this.clock.iso();
       const who = actor.kind === "human" ? "human" : actor.session;
       const what = dependsOn.length ? dependsOn.join(", ") : "nothing";
