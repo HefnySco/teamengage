@@ -47,11 +47,15 @@ describe("cross-workspace item references in markdown (TE-0692)", () => {
   });
 
   it("leaves a bad workspace name as plain text — no local fallback", () => {
-    for (const ref of ["IronField:IR-0004", "9ws:IR-0004", "ws!:IR-0004"]) {
+    for (const ref of ["IronField:IR-0004", "9ws:IR-0004", "ws!:IR-0004", "ws;:IR-0004", "ws::IR-0004"]) {
       const html = markdownToHtml(ref);
       expect(html).toContain(ref);
       expect(html).not.toContain("<a ");
     }
+    // the escaped form of x":IR-0004 — &quot; must not leak into the ws token
+    const quoted = markdownToHtml('x":IR-0004');
+    expect(quoted).toContain("x&quot;:IR-0004");
+    expect(quoted).not.toContain("<a ");
   });
 
   it("leaves a bad id shape as plain text — no local fallback", () => {
