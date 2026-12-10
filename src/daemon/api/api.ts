@@ -2033,6 +2033,9 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         // TE-0594: the steward's recorded decisions, newest first —
         // powered acts and advice/escalate recommendations alike
         steward_decisions: await ops.stewardDecisions(),
+        // TE-0707: one entry per down role — the human sees why its agents
+        // cannot start; the entry clears when the role recovers or resets
+        dispatch_downs: ctx.dispatchers?.get(ops.wsr.ws.name)?.roleDownsList() ?? [],
       };
     } catch (e) {
       return sendErr(reply, e);
@@ -2069,6 +2072,8 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         decisions: ops.orphanDecisions().length,
         cards:
           s.drafts.length + s.questions.length + s.reviews.length + s.dropFlags.length,
+        // TE-0707: down roles count in the badge like every other inbox entry
+        dispatch_downs: ctx.dispatchers?.get(ops.wsr.ws.name)?.roleDownsList().length ?? 0,
       };
     } catch (e) {
       return sendErr(reply, e);
@@ -2434,6 +2439,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         reset?: unknown;
         stop?: unknown;
         seat_reset?: unknown;
+        reset_role?: unknown;
       };
       const d = dispatcherFor(wsOf(req.query));
       const before = opsFor(ctx, wsOf(req.query)).store.changes.current;
@@ -2575,6 +2581,14 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         const mandateId = body.seat_reset.trim().toUpperCase();
         opsFor(ctx, wsOf(req.query)).mandates.require(mandateId);
         d.resetSeat(mandateId);
+      }
+      // TE-0707: the human clears one role's automatic down state at once —
+      // the next tick starts the role's items normally again
+      if (body.reset_role !== undefined) {
+        if (typeof body.reset_role !== "string" || !body.reset_role.trim()) {
+          throw new ValidationError("reset_role must be a non-empty role name");
+        }
+        d.resetRole(body.reset_role);
       }
       if (d.isEnabled()) {
         d.tick();

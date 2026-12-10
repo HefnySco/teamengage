@@ -1208,7 +1208,7 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
     expect(refused?.admission?.reasons.join(" ")).toContain("android");
   });
 
-  it("a command that fails 3 times in a row turns dispatch off and writes an event", async () => {
+  it("a command that fails 3 times in a row marks the role down — dispatch stays on (TE-0707)", async () => {
     // three ready items: the per-item breaker (TE-0208) blocks WS-0001 after
     // two failures, the next two items feed the third consecutive role fail
     const wsr = await makeWs(
@@ -1225,12 +1225,25 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
       await untilEvent("dispatch_fail", i + 1);
     }
     expect(events.filter((e) => e.kind === "dispatch_start")).toHaveLength(3);
+    // the third consecutive failure marks the role down — dispatch stays on
     const off = events.find((e) => e.kind === "dispatch_off");
     expect(off?.data.reason).toContain("3 times");
-    expect(d.isEnabled()).toBe(false);
+    expect(off?.data.cause).toContain("exit 1");
+    expect(events.some((e) => e.kind === "dispatch_role_down" && e.data.role === "coder")).toBe(true);
+    expect(d.isEnabled()).toBe(true);
+    const down = d.status().role_downs.find((r) => r.role === "coder");
+    expect(down).toBeDefined();
+    expect(down!.cause).toContain("exit 1");
+    expect(down!.cause.length).toBeLessThanOrEqual(240);
+    // a down role's items are refused with the cause — no more starts
     const count = events.filter((e) => e.kind === "dispatch_start").length;
     d.tick();
     expect(events.filter((e) => e.kind === "dispatch_start")).toHaveLength(count);
+    const matched = d
+      .status()
+      .matched.find((c) => c.id === "WS-0002" || c.id === "WS-0003");
+    expect(matched?.admission?.ok).toBe(false);
+    expect(matched?.admission?.reasons.join(" ")).toContain("role coder down");
   });
 
   it("a run log with refused tool calls adds one item-log line naming the refusal and count (TE-0655)", async () => {
@@ -2046,6 +2059,211 @@ describe("the claim gate gives the dispatch answer (TE-0386 / K4)", () => {
     const b = await ops.hello("devin-b");
     await expect(ops.claim("WS-0001", b.session)).resolves.toBeTruthy();
     await expect(ops.claim("WS-0002", b.session)).resolves.toBeTruthy();
+  });
+});
+
+describe("a down role names its cause, retries on a backoff and recovers (TE-0707)", () => {
+  const roleDowns = (d: Dispatcher) =>
+    d.status().role_downs;
+  const startsFor = (role: string) =>
+    events.filter((e) => e.kind === "dispatch_start" && e.data.role === role).length;
+
+  it("the cause is the agent's own last line — capped, without daemon noise", async () => {
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n  agents:\n    - { role: coder, command: "echo '[teamengage] WARNING: daemon noise'; echo 'auth expired — run login again'; exit 1" }\n`,
+      [
+        { id: "WS-0001", status: "ready" },
+        { id: "WS-0002", status: "ready" },
+        { id: "WS-0003", status: "ready" },
+      ],
+    );
+    const d = dispatcher(wsr);
+    for (let i = 0; i < 3; i++) {
+      d.tick();
+      await untilEvent("dispatch_fail", i + 1);
+    }
+    // the failure event's error carries the exit AND the real cause
+    const fails = events.filter((e) => e.kind === "dispatch_fail");
+    expect(fails[0].data.error).toContain("exit 1");
+    expect(fails[0].data.error).toContain("auth expired");
+    const down = roleDowns(d).find((r) => r.role === "coder")!;
+    expect(down.cause).toBe("auth expired — run login again");
+    expect(down.cause).not.toContain("[teamengage]");
+    expect(down.cause.length).toBeLessThanOrEqual(240);
+  });
+
+  it("a healthy role keeps starting while the other role is down (TE-0707)", async () => {
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 2\n  agents:\n    - { role: coder, command: "exit 1" }\n    - { role: reviewer, command: "sleep 1" }\n`,
+      [
+        { id: "WS-0001", status: "ready" },
+        { id: "WS-0002", status: "ready" },
+        { id: "WS-0003", status: "ready" },
+        { id: "WS-0004", status: "ready" },
+      ],
+    );
+    // review picks exist only for items claimed on this machine — submit
+    // the review item through ops so its claim lands here
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const holder = sessions.hello("author-a");
+    await ops.claim("WS-0004", holder);
+    await ops.submit("WS-0004", holder, { summary: "for review" });
+    const d = dispatcher(wsr);
+    for (let i = 0; i < 3; i++) {
+      d.tick();
+      await untilEvent("dispatch_fail", i + 1);
+    }
+    await untilEvent("dispatch_role_down", 1);
+    expect(d.isEnabled()).toBe(true);
+    expect(roleDowns(d).map((r) => r.role)).toEqual(["coder"]);
+    // let the in-flight reviewer run exit — the next tick picks the
+    // remaining in_review item through the healthy role
+    const idleDeadline = Date.now() + 8000;
+    while (d.status().running.length && Date.now() < idleDeadline) await sleep(40);
+    const coderBefore = startsFor("coder");
+    const revBefore = startsFor("reviewer");
+    d.tick();
+    expect(startsFor("reviewer")).toBeGreaterThan(revBefore);
+    expect(startsFor("coder")).toBe(coderBefore);
+    // and the board names the down reason on the coder picks only
+    const matched = d.status().matched;
+    expect(matched.find((c) => c.id === "WS-0002")?.admission?.reasons.join(" ")).toContain(
+      "role coder down",
+    );
+    expect(
+      matched.find((c) => c.id === "WS-0004" || c.id === "WS-0005")?.admission?.ok,
+    ).not.toBe(false);
+  });
+
+  it("the streak's item failures clear and its breaker block lifts with a role-fault Log line", async () => {
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n  agents:\n    - { role: coder, command: "exit 1" }\n`,
+      [
+        { id: "WS-0001", status: "ready" },
+        { id: "WS-0002", status: "ready" },
+      ],
+    );
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    const d = dispatcher(wsr);
+    for (let i = 0; i < 3; i++) {
+      d.tick();
+      await untilEvent("dispatch_fail", i + 1);
+    }
+    // WS-0001 auto-blocked after its two fails — the role-down lifts it and
+    // names the fault in its Log (both writes trail the dispatch_fail emit)
+    const deadline = Date.now() + 8000;
+    let logSec = "";
+    while (Date.now() < deadline) {
+      const it = ops.index.get("WS-0001");
+      logSec = it?.sections.find((s) => s.heading.toLowerCase() === "log")?.body ?? "";
+      if (!it?.meta.dispatch_blocked && logSec.includes("role coder down")) break;
+      await sleep(40);
+    }
+    expect(ops.index.get("WS-0001")?.meta.dispatch_blocked).toBeUndefined();
+    expect(logSec).toContain("unblocked — role coder down");
+    expect(d.report().item_failures.find((f) => f.id === "WS-0001")).toBeUndefined();
+    expect(d.report().item_failures.find((f) => f.id === "WS-0002")).toBeUndefined();
+    // a block the human set by hand stays — it is not the streak's fault
+    await d.blockItem("WS-0002", "keep it out");
+    expect(ops.index.get("WS-0002")?.meta.dispatch_blocked?.reason).toBe("keep it out");
+  });
+
+  it("one probe run per backoff step; a failed probe pushes the retry out, a clean one recovers", async () => {
+    const clock = new FakeClock();
+    const gate = join(home, `gate-${Math.random().toString(36).slice(2, 7)}`);
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n  agents:\n    - { role: coder, command: "[ -f ${gate} ] || exit 1" }\n`,
+      [
+        { id: "WS-0001", status: "ready" },
+        { id: "WS-0002", status: "ready" },
+      ],
+      clock,
+    );
+    const d = dispatcher(wsr, { roleDownBackoffMs: [60_000, 120_000, 240_000] });
+    for (let i = 0; i < 3; i++) {
+      d.tick();
+      await untilEvent("dispatch_fail", i + 1);
+    }
+    expect(roleDowns(d)).toHaveLength(1);
+    // before the first backoff step: no probe
+    d.tick();
+    const beforeProbe = startsFor("coder");
+    clock.advance(60_001);
+    d.tick();
+    await untilEvent("dispatch_fail", 4);
+    expect(startsFor("coder")).toBe(beforeProbe + 1);
+    const down = roleDowns(d)[0];
+    expect(down.retries).toBe(1);
+    // the next step is 120 s out — a tick inside it starts nothing
+    d.tick();
+    expect(startsFor("coder")).toBe(beforeProbe + 1);
+    clock.advance(120_001);
+    // the gate opens — the probe runs clean and the role recovers
+    writeFileSync(gate, "go");
+    d.tick();
+    const upDeadline = Date.now() + 8000;
+    while (!events.some((e) => e.kind === "dispatch_role_up") && Date.now() < upDeadline) {
+      await sleep(40);
+    }
+    expect(events.some((e) => e.kind === "dispatch_role_up" && e.data.role === "coder")).toBe(true);
+    expect(roleDowns(d)).toHaveLength(0);
+    clock.resume();
+  });
+
+  it("the down state survives a dispatcher restart (TE-0707)", async () => {
+    // a persisted down record, like the daemon restart left it
+    mkdirSync(join(home, "dispatch"), { recursive: true });
+    writeFileSync(
+      join(home, "dispatch", "ws.json"),
+      JSON.stringify({
+        enabled: true,
+        role_downs: {
+          coder: {
+            cause: "auth expired",
+            since: "2026-12-10T00:00:00.000Z",
+            retries: 1,
+            next_retry_at: "2099-01-01T00:00:00.000Z",
+          },
+        },
+      }),
+    );
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n  agents:\n    - { role: coder, command: "exit 1" }\n`,
+      [{ id: "WS-0001", status: "ready" }],
+    );
+    const d = dispatcher(wsr);
+    const down = roleDowns(d).find((r) => r.role === "coder");
+    expect(down?.cause).toBe("auth expired");
+    expect(down?.retries).toBe(1);
+    d.tick();
+    await sleep(200);
+    expect(events.filter((e) => e.kind === "dispatch_start")).toHaveLength(0);
+  });
+
+  it("reset-role clears the down state at once and picks resume (TE-0707)", async () => {
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n  agents:\n    - { role: coder, command: "exit 1" }\n`,
+      [
+        { id: "WS-0001", status: "ready" },
+        { id: "WS-0002", status: "ready" },
+        { id: "WS-0003", status: "ready" },
+      ],
+    );
+    const d = dispatcher(wsr);
+    for (let i = 0; i < 3; i++) {
+      d.tick();
+      await untilEvent("dispatch_fail", i + 1);
+    }
+    expect(roleDowns(d)).toHaveLength(1);
+    expect(() => d.resetRole("viewer")).toThrow();
+    expect(() => d.resetRole("reviewer")).toThrow(/not down/);
+    d.resetRole("CODER");
+    expect(roleDowns(d)).toHaveLength(0);
+    expect(events.some((e) => e.kind === "dispatch_role_reset")).toBe(true);
+    // the next tick starts the role's items again
+    const before = startsFor("coder");
+    d.tick();
+    expect(startsFor("coder")).toBe(before + 1);
   });
 });
 

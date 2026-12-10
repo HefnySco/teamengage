@@ -681,6 +681,8 @@ export async function statusCmd(args: string[], home?: string): Promise<number> 
     claims: Array<{ item: string }>;
     drop_flags: Array<{ id: string; by: string }>;
     finding_counts?: { total?: number };
+    /** TE-0707: roles the dispatcher marked down — one line per role */
+    dispatch_downs?: Array<{ role: string; cause: string; since: string; next_retry_at: string }>;
     load_errors?: Record<string, string>;
   };
   const allErrors = { ...loadErrors, ...(i.load_errors ?? {}) };
@@ -702,6 +704,14 @@ export async function statusCmd(args: string[], home?: string): Promise<number> 
       `findings: ${i.finding_counts?.total ?? 0}`,
     ].join("\n") + "\n",
   );
+  // TE-0707: one inbox line per down role — cause, down-since, next retry
+  for (const down of i.dispatch_downs ?? []) {
+    process.stdout.write(
+      `Cannot start ${down.role} agents: ${down.cause}` +
+        ` — since ${down.since.slice(0, 16).replace("T", " ")},` +
+        ` next retry ${down.next_retry_at.slice(0, 16).replace("T", " ")}\n`,
+    );
+  }
   const h = (await daemonApi("GET", `/api/handoff?${wsQ(args)}`, undefined, home)) as {
     lines: string[];
     foreign?: Array<{

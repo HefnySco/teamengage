@@ -138,6 +138,19 @@ export interface DispatchReportWait {
   detail: string;
 }
 
+/** TE-0707: one role's automatic down state — persists across restarts. */
+export interface RoleDown {
+  role: "coder" | "reviewer";
+  /** the cause from the failed run's own output — never a bare `exit N` */
+  cause: string;
+  /** when the role went down */
+  since: string;
+  /** probe runs that failed since the role went down */
+  retries: number;
+  /** when the next single probe run may start */
+  next_retry_at: string;
+}
+
 /** TE-0590: GET /api/dispatch/report — read-only; it starts nothing. */
 export interface DispatchReport {
   generated_at: string;
@@ -159,6 +172,8 @@ export interface DispatchReport {
   item_failures: Array<{ id: string; failures: number }>;
   blocks: Array<{ id: string; reason: string; at: string; by?: string }>;
   agents: DispatchAgent[];
+  /** TE-0707: roles marked down by three failed runs in a row */
+  role_downs: RoleDown[];
 }
 
 /** TE-0590: no activity past this marks a running agent stuck (report default). */
@@ -169,6 +184,15 @@ const REPORT_STUCK_AFTER_MS = 20 * 60_000;
  * the last step repeats so a broken steward command cannot spin the sweep.
  */
 const SEAT_RETRY_BACKOFF_MS = [2 * 60_000, 5 * 60_000, 15 * 60_000];
+
+/**
+ * TE-0707: a down role retries one run after 15, then 30, then 60 minutes —
+ * the last step repeats so a broken agent command cannot spin dispatch.
+ */
+const ROLE_DOWN_BACKOFF_MS = [15 * 60_000, 30 * 60_000, 60 * 60_000];
+
+/** TE-0707: a stored failure cause caps at 240 characters. */
+const ROLE_CAUSE_MAX = 240;
 
 /**
  * TE-0594: the event kinds a steward run answers. The spellings avoid the
@@ -258,6 +282,11 @@ interface DispatchPersistedState {
   seat_no_progress?: Record<string, Record<string, number>>;
   /** TE-0679: mandate id → item id → the board fingerprint it was held at */
   seat_held?: Record<string, Record<string, string>>;
+  /** TE-0707: role → automatic down state — dispatch itself stays enabled */
+  role_downs?: Record<
+    string,
+    { cause?: string; since?: string; retries?: number; next_retry_at?: string }
+  >;
 }
 
 interface ActiveChild extends RunningDispatch {
@@ -293,6 +322,10 @@ interface ActiveChild extends RunningDispatch {
   /** TE-0590: the agent CLI name and model this run was spawned with — the report reads them */
   agent?: string;
   model?: string;
+  /** TE-0707: rolling tail of the child's own stdout/stderr — the exit path reads the cause from it */
+  outTail?: string;
+  /** TE-0707: this run is the down role's one backoff probe */
+  probe?: boolean;
 }
 
 interface ResolvedCommand {
@@ -371,6 +404,8 @@ export function daemonChildrenProtectionWarning(home?: string): string | undefin
 export interface DispatchLifeSignOptions {
   heartbeatMs?: number;
   stuckAfterMs?: number;
+  /** TE-0707: role-down retry cadence in ms — production uses ROLE_DOWN_BACKOFF_MS */
+  roleDownBackoffMs?: number[];
 }
 
 interface ProcessActivityCounters {
@@ -675,6 +710,15 @@ export class Dispatcher {
   /** TE-0473: heartbeat cadence and the no-activity threshold behind possibly_stuck */
   private readonly lifeHeartbeatMs: number;
   private readonly lifeStuckAfterMs: number;
+  /** TE-0707: role → automatic down state — three failed runs in a row mark
+   *  the role down; dispatch itself stays enabled and healthy roles keep working */
+  private roleDowns = new Map<string, RoleDown>();
+  /** TE-0707: role → items whose failures fed the current consecutive streak */
+  private roleStreakItems = new Map<string, Set<string>>();
+  /** TE-0707: roles whose one backoff probe run is in flight */
+  private roleProbing = new Set<string>();
+  /** TE-0707: retry cadence for a down role — [15, 30, 60] minutes in production */
+  private readonly roleDownBackoffMs: number[];
 
   constructor(
     private wsr: WorkspaceRuntime,
@@ -688,6 +732,7 @@ export class Dispatcher {
     this.clock = wsr.store.clock;
     this.lifeHeartbeatMs = lifeSign.heartbeatMs ?? LIFE_HEARTBEAT_MS;
     this.lifeStuckAfterMs = lifeSign.stuckAfterMs ?? LIFE_STUCK_AFTER_MS;
+    this.roleDownBackoffMs = lifeSign.roleDownBackoffMs ?? ROLE_DOWN_BACKOFF_MS;
     const cfg = wsr.ws.config.dispatch;
     this.enabled = cfg?.enabled ?? false;
     this.maxIssues = effectiveDispatchMaxIssues(cfg, home, wsr.ws.name);
@@ -749,6 +794,17 @@ export class Dispatcher {
         }
         this.seatHolds.set(mandateId, clean);
       }
+      for (const [role, down] of Object.entries(saved.role_downs ?? {})) {
+        if (!down || typeof down !== "object" || Array.isArray(down)) continue;
+        if (typeof down.cause !== "string" || typeof down.since !== "string") continue;
+        this.roleDowns.set(role, {
+          role: role === "reviewer" ? "reviewer" : "coder",
+          cause: down.cause,
+          since: down.since,
+          retries: typeof down.retries === "number" && Number.isFinite(down.retries) ? down.retries : 0,
+          next_retry_at: typeof down.next_retry_at === "string" ? down.next_retry_at : down.since,
+        });
+      }
     }
     // TE-0208: a legacy te run command in dispatch.agents is filtered — never
     // silently. One event and a status warning name every dropped entry.
@@ -806,6 +862,12 @@ export class Dispatcher {
       ),
       seat_held: Object.fromEntries(
         [...this.seatHolds].map(([mandateId, held]) => [mandateId, Object.fromEntries(held)]),
+      ),
+      role_downs: Object.fromEntries(
+        [...this.roleDowns].map(([role, down]) => [
+          role,
+          { cause: down.cause, since: down.since, retries: down.retries, next_retry_at: down.next_retry_at },
+        ]),
       ),
     };
     try {
@@ -868,6 +930,8 @@ export class Dispatcher {
       }
     }
     this.children.clear();
+    // TE-0707: every probe run stopped — the backoff window reopens at once
+    this.roleProbing.clear();
     // TE-0594: steward runs are short decision calls — they stop with the team
     for (const run of this.stewardRuns.values()) {
       // TE-0684: a deliberate kill is neutral — no retry backoff, no
@@ -1056,6 +1120,7 @@ export class Dispatcher {
     // leaves the child alive and the work untouched for a retry
     await this.commitStoppedWork(id, ops);
     this.children.delete(id);
+    if (active.probe) this.roleProbing.delete(active.role);
     if (this.pendingClaim === id) this.pendingClaim = undefined;
     this.killMarkedTree(id, active);
     const it = ops.index.get(id);
@@ -1311,6 +1376,7 @@ export class Dispatcher {
     for (const entry of [...this.children.values()]) {
       if (entry.child !== undefined || entry.pid <= 0 || pidAlive(entry.pid)) continue;
       this.children.delete(entry.id);
+      if (entry.probe) this.roleProbing.delete(entry.role);
       if (this.pendingClaim === entry.id) this.pendingClaim = undefined;
       const baseline = entry.baselineAttempts ?? 0;
       const cleanup =
@@ -1502,15 +1568,17 @@ export class Dispatcher {
       }
     > =
       resolved.coders.length || resolved.reviewers.length
-        ? listDispatchCandidates(
-            runCfg,
-            { fixes: this.fixes, tried },
-            items,
-            ready,
-            this.wsr.store.machine,
-            undefined,
-            this.filter,
-            admission,
+        ? this.applyRoleDownGate(
+            listDispatchCandidates(
+              runCfg,
+              { fixes: this.fixes, tried },
+              items,
+              ready,
+              this.wsr.store.machine,
+              undefined,
+              this.filter,
+              admission,
+            ),
           ).map((candidate) => {
             const claim = itemById.get(candidate.id)?.claim;
             return {
@@ -1574,6 +1642,8 @@ export class Dispatcher {
       // mandate form reads it to say when no steward can act on a mandate
       steward: resolved.steward ?? null,
       failures: Object.fromEntries(this.failures),
+      // TE-0707: down roles with their cause, down-since and next retry time
+      role_downs: this.roleDownsList(),
       // TE-0691: the whole retained log — a live steward run's start
       // must still be on the slice after other events interleave
       events: [...this.eventLog],
@@ -1774,11 +1844,13 @@ export class Dispatcher {
     // a simulated work pick does not set pendingClaim (the dry loop does
     // not either) — the claim lands seconds later and frees the next pick
     while (next.length < 3 && simOnline.size < this.maxIssues) {
+      // TE-0707: the simulated pick sees the same down-role gate tick() does
+      const gated = this.gateDownRoleItems(items, ready);
       const pick = pickNext(
         runCfg,
         state,
-        items,
-        ready,
+        gated.items,
+        gated.ready,
         machine,
         Infinity,
         undefined,
@@ -1809,6 +1881,8 @@ export class Dispatcher {
         if (state.running.has(id) || simOnline.has(id)) continue;
         const candidate = byId.get(id);
         if (!candidate || (candidate.admission && !candidate.admission.ok)) continue;
+        // TE-0707: a down role's pushed run is refused on the real tick too
+        if (this.roleDownReason(candidate.mode === REVIEW_MODE ? "reviewer" : "coder")) continue;
         const pick: Pick = {
           id: candidate.id,
           mode: candidate.mode,
@@ -1856,15 +1930,17 @@ export class Dispatcher {
     // why nothing starts — the same chain status() reports
     const matched =
       resolved.coders.length || resolved.reviewers.length
-        ? listDispatchCandidates(
-            runCfg,
-            { fixes: this.fixes, tried },
-            items,
-            ready,
-            machine,
-            undefined,
-            this.filter,
-            admission,
+        ? this.applyRoleDownGate(
+            listDispatchCandidates(
+              runCfg,
+              { fixes: this.fixes, tried },
+              items,
+              ready,
+              machine,
+              undefined,
+              this.filter,
+              admission,
+            ),
           )
         : [];
     let whyIdle: string | null = null;
@@ -1929,6 +2005,7 @@ export class Dispatcher {
         .map(([id, failures]) => ({ id, failures })),
       blocks,
       agents,
+      role_downs: this.roleDownsList(),
     };
   }
 
@@ -2154,11 +2231,14 @@ export class Dispatcher {
     const admission = this.admissionCtx(resolved, ops);
 
     while (this.enabled && onlineIds.size < this.maxIssues) {
+      // TE-0707: a down role's items stay out of the pick — recomputed each
+      // pass so a probe just started locks the role's other items again
+      const gated = this.gateDownRoleItems(items, ready);
       const pick = pickNext(
         runCfg,
         state,
-        items,
-        ready,
+        gated.items,
+        gated.ready,
         this.wsr.store.machine,
         Infinity,
         undefined,
@@ -2238,6 +2318,9 @@ export class Dispatcher {
         ? `'${id}' is claimed by ${entry.claim.holder}`
         : `'${id}' has no dispatch pick in its current state`;
     }
+    // TE-0707: a down role refuses its pushes too, until the backoff probe
+    const downReason = this.roleDownReason(candidate.mode === REVIEW_MODE ? "reviewer" : "coder");
+    if (downReason) return downReason;
     if (candidate.admission && !candidate.admission.ok) {
       return candidate.admission.reasons.join("; ");
     }
@@ -2293,6 +2376,13 @@ export class Dispatcher {
       };
       if (!candidate) {
         drop("no dispatch pick in its current state");
+        continue;
+      }
+      // TE-0707: a down role refuses its pushes too — checked live so a
+      // probe started earlier in this loop locks the next push again
+      const downReason = this.roleDownReason(candidate.mode === REVIEW_MODE ? "reviewer" : "coder");
+      if (downReason) {
+        drop(downReason);
         continue;
       }
       if (candidate.admission && !candidate.admission.ok) {
@@ -2878,6 +2968,12 @@ export class Dispatcher {
       ...(model ? { model } : {}),
       ...(now ? { now: true } : {}),
     };
+    // TE-0707: a run started for a down role is its one backoff probe —
+    // the gate refuses the role's other items until this one exits
+    if (this.roleDowns.has(role)) {
+      activeEntry.probe = true;
+      this.roleProbing.add(role);
+    }
     this.children.set(pick.id, activeEntry);
 
     if (!this.baseUrl) {
@@ -2908,6 +3004,7 @@ export class Dispatcher {
       })
       .catch((err: Error) => {
         this.children.delete(pick.id);
+        if (activeEntry.probe) this.roleProbing.delete(role);
         if (this.pendingClaim === pick.id) this.pendingClaim = undefined;
         this.recordFailure(role, pick.id, err.message);
       });
@@ -2994,6 +3091,7 @@ export class Dispatcher {
     } catch (e) {
       out.close();
       this.children.delete(pick.id);
+      if (activeEntry.probe) this.roleProbing.delete(role);
       if (this.pendingClaim === pick.id) this.pendingClaim = undefined;
       if (token && this.baseUrl) void this.closeRemoteSession(this.baseUrl, token);
       this.recordFailure(role, pick.id, `spawn failed: ${(e as Error).message}`);
@@ -3013,10 +3111,14 @@ export class Dispatcher {
     if (activeEntry.sessionId && child.pid) {
       this.sessions.attachPid(activeEntry.sessionId, child.pid);
     }
-    const noteOutput = () => {
+    const noteOutput = (chunk: Buffer) => {
       const at = this.clock.now();
       activeEntry.lastOutputAt = at;
       activeEntry.lastActivityAt = at;
+      // TE-0707: keep a rolling tail of the agent's own output — the exit
+      // path reads the real cause (e.g. "auth expired") out of its last line
+      const tail = (activeEntry.outTail ?? "") + chunk.toString();
+      activeEntry.outTail = tail.length > 8192 ? tail.slice(-8192) : tail;
     };
     child.stdout?.on("data", noteOutput);
     child.stderr?.on("data", noteOutput);
@@ -3043,6 +3145,7 @@ export class Dispatcher {
     const finalizeExit = (errOrCode: Error | number | null) => {
       if (!this.children.has(pick.id)) return;
       this.children.delete(pick.id);
+      if (activeEntry.probe) this.roleProbing.delete(role);
       if (this.pendingClaim === pick.id) this.pendingClaim = undefined;
       const cleanup =
         token && this.baseUrl ? this.closeRemoteSession(this.baseUrl, token) : Promise.resolve();
@@ -3051,7 +3154,9 @@ export class Dispatcher {
           try {
             if (errOrCode instanceof Error) {
               this.recordFailure(role, pick.id, errOrCode.message);
-              this.recordItemFailure(pick.id, errOrCode.message);
+              // TE-0707: a down role's run failure is the role's fault —
+              // it never feeds the per-item breaker
+              if (!this.roleDowns.has(role)) this.recordItemFailure(pick.id, errOrCode.message);
               return;
             }
             const exitOps = new WorkspaceOps(this.wsr, this.sessions, this.wsr.links, this.home);
@@ -3077,6 +3182,9 @@ export class Dispatcher {
             );
             if (errOrCode === 0) {
               this.failures.set(role, 0);
+              // TE-0707: a working run clears the streak — and a probe's
+              // clean exit puts a down role back in service
+              this.recoverRole(role);
               // TE-0245: the outcome decides, not the version — a run that
               // claimed, wrote logs and released bumps the version yet ends
               // ready with no submission, and counts as a failed run. A
@@ -3103,9 +3211,16 @@ export class Dispatcher {
                 this.itemFailures.delete(pick.id);
               }
             } else {
-              this.recordFailure(role, pick.id, `exit ${errOrCode}`);
-              if (!heldByLiveOther && !askedDuringRun)
-                this.recordItemFailure(pick.id, `exit ${errOrCode}`);
+              // TE-0707: the agent's last line names the cause — never a
+              // bare exit code; a down role's probe failure is still the
+              // role's fault, never the item's
+              const cause = this.failureCause(activeEntry, log);
+              const why = cause ? `exit ${errOrCode}: ${cause}` : `exit ${errOrCode}`;
+              this.recordFailure(role, pick.id, why, cause);
+              // TE-0707: a down role's run failure is the role's fault —
+              // it never feeds the per-item breaker
+              if (!heldByLiveOther && !askedDuringRun && !this.roleDowns.has(role))
+                this.recordItemFailure(pick.id, why);
             }
           } finally {
             this.persist();
@@ -3800,14 +3915,238 @@ export class Dispatcher {
       .catch(() => {});
   }
 
-  private recordFailure(role: string, itemId: string, why: string): void {
-    const count = (this.failures.get(role) ?? 0) + 1;
-    this.failures.set(role, count);
-    this.emit("dispatch_fail", { id: itemId, role, failures: count, error: why });
-    if (count >= 3) {
-      this.enabled = false;
-      this.emit("dispatch_off", { reason: `${role} command failed ${count} times in a row` });
+  /**
+   * TE-0707: the real reason a run failed — the last line the agent itself
+   * wrote, from its captured stdout/stderr tail (or the run log's tail when
+   * nothing was captured), never a bare `exit N`. `[teamengage] …` log lines
+   * are daemon noise, never the cause. Caps at ROLE_CAUSE_MAX characters.
+   */
+  private failureCause(entry: ActiveChild | undefined, logPath: string | undefined): string | undefined {
+    const pick = (text: string): string | undefined =>
+      text
+        .split("\n")
+        .map((line) => line.trim())
+        .filter((line) => line && !line.startsWith("[teamengage]"))
+        .at(-1);
+    let cause = entry?.outTail ? pick(entry.outTail) : undefined;
+    if (!cause && logPath && existsSync(logPath)) {
+      try {
+        cause = pick(tailLines(logPath, 40).join("\n"));
+      } catch {
+        // an unreadable log means no cause — the `exit N` alone names it
+      }
     }
+    return cause ? cause.slice(0, ROLE_CAUSE_MAX) : undefined;
+  }
+
+  /**
+   * TE-0707: while a role is down, picks for its items refuse with this
+   * reason — except when the backoff has elapsed and no probe run is in
+   * flight, when one run may start to retest the role.
+   */
+  private roleDownReason(role: "coder" | "reviewer"): string | undefined {
+    const down = this.roleDowns.get(role);
+    if (!down) return undefined;
+    const retryAt = Date.parse(down.next_retry_at);
+    if (!this.roleProbing.has(role) && Number.isFinite(retryAt) && this.clock.now() >= retryAt) {
+      return undefined;
+    }
+    return `role ${role} down: ${down.cause}`;
+  }
+
+  /** TE-0707: which role a fresh pick on this item would spawn — only a review pick is a reviewer. */
+  private itemPickRole(entry: RunItem): "coder" | "reviewer" {
+    return entry.status === REVIEW_STATUS && !entry.ai_review ? "reviewer" : "coder";
+  }
+
+  /**
+   * TE-0707: the board view pickNext sees — a down role's items are filtered
+   * out so nothing starts for it, except when the backoff lets one probe run.
+   */
+  private gateDownRoleItems(items: RunItem[], ready: string[]): { items: RunItem[]; ready: string[] } {
+    if (!this.roleDowns.size) return { items, ready };
+    const itemsById = new Map(items.map((entry) => [entry.id, entry]));
+    const gated = (entry: RunItem | undefined) =>
+      !!entry && this.roleDownReason(this.itemPickRole(entry)) !== undefined;
+    return {
+      items: items.filter((entry) => !gated(entry)),
+      ready: ready.filter((id) => !gated(itemsById.get(id))),
+    };
+  }
+
+  /**
+   * TE-0707: the board's view of the same gate — matched candidates keep
+   * showing but carry the down reason so the item card names why it waits.
+   */
+  private applyRoleDownGate<T extends { mode?: string; admission?: { ok: boolean; reasons: string[] } }>(
+    candidates: T[],
+  ): T[] {
+    if (!this.roleDowns.size) return candidates;
+    return candidates.map((candidate) => {
+      const reason = this.roleDownReason(candidate.mode === REVIEW_MODE ? "reviewer" : "coder");
+      if (!reason) return candidate;
+      return {
+        ...candidate,
+        admission: { ok: false, reasons: [reason, ...(candidate.admission?.reasons ?? [])] },
+      };
+    });
+  }
+
+  /**
+   * TE-0707: three failed runs in a row mark the role down — dispatch stays
+   * on and healthy roles keep working. The failures in that streak were the
+   * role's fault: their per-item counts clear and an automatic breaker block
+   * on one of them lifts with a Log line naming the fault.
+   */
+  private roleDown(role: "coder" | "reviewer", count: number, cause: string): void {
+    const nextRetryAt = new Date(this.clock.now() + this.roleDownBackoffMs[0]).toISOString();
+    this.roleDowns.set(role, {
+      role,
+      cause,
+      since: this.clock.iso(),
+      retries: 0,
+      next_retry_at: nextRetryAt,
+    });
+    this.emit("dispatch_role_down", { role, cause, retries: 0, next_retry_at: nextRetryAt });
+    this.emit("dispatch_off", {
+      role,
+      reason: `${role} command failed ${count} times in a row — ${cause}`,
+      cause,
+    });
+    this.clearStreakItems(role, cause);
+  }
+
+  /**
+   * TE-0707: the streak that took a role down was the role's fault — the
+   * streak items' per-item failure counts clear, and a per-item breaker
+   * block one of them earned lifts with a Log line naming the fault. A
+   * block the human or an agent set by hand stays.
+   */
+  private clearStreakItems(role: "coder" | "reviewer", cause: string): void {
+    const streak = this.roleStreakItems.get(role);
+    this.roleStreakItems.delete(role);
+    if (!streak?.size) return;
+    const ops = new WorkspaceOps(this.wsr, this.sessions, this.wsr.links, this.home);
+    const AUTO_BLOCK = "two failed dispatch runs";
+    for (const itemId of streak) {
+      this.itemFailures.delete(itemId);
+      const it = ops.index.get(itemId);
+      if (!it) continue;
+      const block = it.meta.dispatch_blocked;
+      // a block the human or an agent set by hand stays
+      if (block && !block.reason.startsWith(AUTO_BLOCK)) continue;
+      // lift the automatic breaker block — its perform from the streak's
+      // own recordItemFailure can still be in flight, so wait briefly for
+      // it to land (a missing one just means nothing to lift)
+      void (async () => {
+        let lifted = false;
+        for (let tries = 0; tries < 30 && !lifted; tries++) {
+          const cur = ops.index.get(itemId);
+          const curBlock = cur?.meta.dispatch_blocked;
+          if (curBlock && !curBlock.reason.startsWith(AUTO_BLOCK)) return;
+          if (!curBlock || !cur) {
+            if (tries >= 9) return;
+            await new Promise((r) => setTimeout(r, 40));
+            continue;
+          }
+          try {
+            await ops.store.perform(cur.meta.id, cur.meta.version, this.daemonActor(), {
+              type: "dispatch_unblock",
+            });
+            lifted = true;
+          } catch {
+            // the version raced — the next pass re-reads it
+            await new Promise((r) => setTimeout(r, 40));
+          }
+        }
+        if (!lifted) return;
+        // the `log` op is holder-only — the Log line lands through the
+        // record-stream append instead, same `- <ts> <who> <note>` layout
+        for (let tries = 0; tries < 10; tries++) {
+          if (!ops.index.get(itemId)) return;
+          try {
+            await this.wsr.store.annotate(itemId, {
+              heading: "Log",
+              lines: [`- ${this.clock.iso()} daemon unblocked — role ${role} down: ${cause}`],
+            });
+            return;
+          } catch {
+            await new Promise((r) => setTimeout(r, 40));
+          }
+        }
+      })();
+    }
+  }
+
+  /** TE-0707: a successful run clears the role's down state and its streak memory. */
+  private recoverRole(role: "coder" | "reviewer"): void {
+    this.roleStreakItems.delete(role);
+    if (!this.roleDowns.delete(role)) return;
+    this.persist();
+    this.emit("dispatch_role_up", { role });
+  }
+
+  /**
+   * TE-0707: `te dispatch reset-role` — the human clears a down state at
+   * once; the next tick starts the role's items normally again.
+   */
+  resetRole(role: string): void {
+    const normalized = role.trim().toLowerCase();
+    if (normalized !== "coder" && normalized !== "reviewer") {
+      throw new ValidationError("role must be 'coder' or 'reviewer'");
+    }
+    const down = this.roleDowns.get(normalized);
+    if (!down) throw new NotFoundError(`role '${normalized}' is not down`);
+    this.roleDowns.delete(normalized);
+    this.roleProbing.delete(normalized);
+    this.roleStreakItems.delete(normalized);
+    this.failures.set(normalized, 0);
+    this.persist();
+    this.emit("dispatch_role_reset", { role: normalized });
+    this.persistLever("dispatch_role_reset", `role ${normalized} reset — was down: ${down.cause}`);
+  }
+
+  /** TE-0707: the down roles for status, report and the inbox payload. */
+  roleDownsList(): RoleDown[] {
+    return [...this.roleDowns.values()].map((down) => ({ ...down }));
+  }
+
+  private recordFailure(role: string, itemId: string, why: string, cause?: string): void {
+    const fault = (cause ?? why).slice(0, ROLE_CAUSE_MAX);
+    const roleName = role === "reviewer" ? "reviewer" : "coder";
+    if (this.roleDowns.has(roleName)) {
+      // a probe run failed — the role is still broken; push the retry out
+      const down = this.roleDowns.get(roleName)!;
+      down.retries += 1;
+      down.cause = fault;
+      down.next_retry_at = new Date(
+        this.clock.now() +
+          this.roleDownBackoffMs[Math.min(down.retries, this.roleDownBackoffMs.length - 1)],
+      ).toISOString();
+      this.emit("dispatch_fail", {
+        id: itemId,
+        role: roleName,
+        failures: (this.failures.get(roleName) ?? 0) + 1,
+        error: why,
+      });
+      this.emit("dispatch_role_down", {
+        role: roleName,
+        cause: fault,
+        retries: down.retries,
+        next_retry_at: down.next_retry_at,
+      });
+      this.persist();
+      return;
+    }
+    const count = (this.failures.get(roleName) ?? 0) + 1;
+    this.failures.set(roleName, count);
+    const streak = this.roleStreakItems.get(roleName) ?? new Set<string>();
+    streak.add(itemId);
+    this.roleStreakItems.set(roleName, streak);
+    this.emit("dispatch_fail", { id: itemId, role: roleName, failures: count, error: why });
+    // TE-0707: the third consecutive failure marks this role down — dispatch
+    // itself stays enabled and the other role's items keep starting
+    if (count >= 3) this.roleDown(roleName, count, fault);
     this.persist();
   }
 

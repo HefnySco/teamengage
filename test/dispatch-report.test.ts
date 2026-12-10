@@ -455,4 +455,49 @@ describe("te dispatch report (TE-0590)", () => {
     expect(failureIds).toContain("WS-0006");
     expect(failureIds).not.toContain("WS-0005");
   });
+
+  it("TE-0707: the report names down roles with cause, since and next retry — and the next list skips their items", async () => {
+    // a persisted down record, like the daemon restart left it
+    mkdirSync(join(home, "dispatch"), { recursive: true });
+    writeFileSync(
+      join(home, "dispatch", "ws.json"),
+      JSON.stringify({
+        enabled: true,
+        role_downs: {
+          coder: {
+            cause: "auth expired — run login again",
+            since: "2026-12-10T00:00:00.000Z",
+            retries: 1,
+            next_retry_at: "2099-01-01T00:00:00.000Z",
+          },
+        },
+      }),
+    );
+    const agent = fakeAgent();
+    writeMachineRun(`${agent} --model fake-model`);
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 2\n  agents:\n    - { role: coder, command: "${agent} --model fake-model" }\n`,
+      [{ id: "WS-0001", status: "ready" }],
+    );
+    const d = dispatcher(wsr);
+    ctx.workspaces.set("ws", wsr);
+    ctx.dispatchers?.set("ws", d);
+
+    const report = (await (await api("/api/dispatch/report")).json()) as {
+      enabled: boolean;
+      role_downs: Array<{ role: string; cause: string; retries: number; next_retry_at: string }>;
+      next: Array<{ id: string }>;
+    };
+    expect(report.enabled).toBe(true);
+    expect(report.role_downs).toEqual([
+      expect.objectContaining({
+        role: "coder",
+        cause: "auth expired — run login again",
+        retries: 1,
+        next_retry_at: "2099-01-01T00:00:00.000Z",
+      }),
+    ]);
+    // the down role's only item is refused — nothing is next
+    expect(report.next).toEqual([]);
+  }, 30_000);
 });

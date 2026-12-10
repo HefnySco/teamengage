@@ -200,6 +200,7 @@ const openSocket = () => {
     "watch", "reconcile", "auto_accept", "auto_archive", "auto_release", "peer_timeout",
     "auto_source_done",
     "session_start", "session_end", "dispatch_start", "dispatch_fail", "dispatch_off",
+    "dispatch_role_down", "dispatch_role_up", "dispatch_role_reset",
   ]) {
     es.addEventListener(kind, (e) => fan({ kind, data: JSON.parse(e.data) }));
   }
@@ -1623,6 +1624,13 @@ const FrontDesk = ({ dispatch, queue, onDispatch, onQueue }) => {
     queue.length > 6 &&
     html`<${QueuePop} docs=${queue.slice(6)} onQueue=${onQueue} onClose=${() => setMoreOpen(false)} />`}
     <div class="of-sub">${sub}</div>
+    ${(dispatch.role_downs ?? []).map((rd) =>
+      html`<div class="of-roledown mt-1 small" key=${"roledown-" + rd.role}>
+        <span class="of-kd">role down</span> <b>${rd.role}</b> — ${rd.cause}
+        <span class="text-secondary"> · since ${ago(rd.since)} ago · retry ${untilText(rd.next_retry_at)}${rd.retries ? ` · ${rd.retries} probe failure(s)` : ""}</span>
+        <button class="btn btn-link btn-sm py-0" title="clear the down state — the role's items start on the next tick" onClick=${() => onDispatch({ reset_role: rd.role })}>reset</button>
+      </div>`,
+    )}
     <div class="mt-1">
       <${DispatchToggle}
         enabled=${dispatch.enabled}
@@ -3522,7 +3530,7 @@ const Team = () => {
           items=${items}
           deskRows=${deskQueue}
           onOpenDesk=${() => openTab("desk")}
-          onDispatch=${({ enabled }) => toggleEnabled(enabled)}
+          onDispatch=${(payload) => (payload && payload.enabled !== undefined ? toggleEnabled(payload.enabled) : sendDispatch(payload))}
           onDone=${reloadFloor}
           onStop=${stopItem}
           onQueue=${queueAct}
@@ -3787,6 +3795,7 @@ const Inbox = ({ onOpen }) => {
     drop_flags: (x) => byId[x.id] ?? { id: x.id },
     promotions: (x) => byId[x.id] ?? { id: x.id },
     mandates: (x) => ({ id: x.id, title: x.request }),
+    dispatch_downs: (x) => ({ id: `dispatch-${x.role}`, title: `Cannot start ${x.role} agents` }),
     steward_decisions: (x) =>
       x.item ? (byId[x.item] ?? { id: x.item }) : { id: `steward-${x.at}`, title: x.title ?? "" },
     pending_lessons: (x) => ({ id: `#${x.domain}`, title: x.text }),
@@ -3817,6 +3826,11 @@ const Inbox = ({ onOpen }) => {
     promotions: sortRows("promotions", (data.promotions ?? []).filter((x) => hit(x.id, x.line, x.to, x.domain))),
     // TE-0593: proposed mandates wait on confirm; a budget stop's notice waits on ack
     mandates: sortRows("mandates", (data.mandates ?? []).filter((x) => hit(x.id, x.request, x.scope, x.notice, x.ended_reason))),
+    // TE-0707: one row per down role — cause and retry time are searchable
+    dispatch_downs: sortRows(
+      "dispatch_downs",
+      (data.dispatch_downs ?? []).filter((x) => hit(x.role, x.cause)),
+    ),
     // TE-0594: the steward's recorded decisions — a log, not a to-do list
     steward_decisions: sortRows(
       "steward_decisions",
@@ -3839,7 +3853,7 @@ const Inbox = ({ onOpen }) => {
       ].filter((x) => hit(x.advice?.action ?? "", x.text, x.rule_text)),
     ),
   };
-  const total = data.questions.length + data.drafts.length + data.reviews.length + (data.attention?.length ?? 0) + (data.drop_flags?.length ?? 0) + data.claims.length + (data.finding_counts?.total ?? 0) + (data.peer_questions?.length ?? 0) + (data.promotions?.length ?? 0) + (data.pending_lessons?.length ?? 0) + (data.lesson_promotions?.length ?? 0) + (data.decisions?.length ?? 0) + (data.trust_suggestions?.length ?? 0) + (data.trust_rule_checks?.length ?? 0) + (data.mandates?.length ?? 0);
+  const total = data.questions.length + data.drafts.length + data.reviews.length + (data.attention?.length ?? 0) + (data.drop_flags?.length ?? 0) + data.claims.length + (data.finding_counts?.total ?? 0) + (data.peer_questions?.length ?? 0) + (data.promotions?.length ?? 0) + (data.pending_lessons?.length ?? 0) + (data.lesson_promotions?.length ?? 0) + (data.decisions?.length ?? 0) + (data.trust_suggestions?.length ?? 0) + (data.trust_rule_checks?.length ?? 0) + (data.mandates?.length ?? 0) + (data.dispatch_downs?.length ?? 0);
   // TE-0370: the top line's three counts — decisions that wait (the inbox's
   // decision cards; the plain lists on an older daemon), advice groups
   // ready, and top-level plans with work in flight
@@ -4210,6 +4224,27 @@ const Inbox = ({ onOpen }) => {
             <span class="acts">${acts}</span>
           </div>`;
       }),
+    },
+    // TE-0707 — one row per down role: why its agents cannot start, when it
+    // went down, when the probe retries — and the human's reset lever
+    {
+      key: "dispatch_downs",
+      label: t("Dispatch"),
+      rows: view.dispatch_downs.map((x) =>
+        html`
+          <div class="triage-li" key=${"dispatch-down-" + x.role}>
+            <span class="id-cell d-flex align-items-center gap-1"><span class="item id">${x.role}</span></span>
+            <${InboxStatus} c="var(--bs-danger)" label="down" />
+            <span class="t" title=${x.cause}>Cannot start ${x.role} agents: ${x.cause}
+              <span class="text-secondary"> · since ${ago(x.since)} ago · retry ${untilText(x.next_retry_at)}${x.retries ? ` · ${x.retries} probe failure(s)` : ""}</span></span>
+            <span></span>
+            <span class="ages"></span>
+            <span class="acts"><button class="btn btn-sm py-0 btn-outline-secondary" title="clear the down state — the role's items start on the next tick" onClick=${async () => {
+              await post("/api/dispatch", { reset_role: x.role }).catch((e) => toast(e.message));
+              reload();
+            }}>reset</button></span>
+          </div>`,
+      ),
     },
     // TE-0594 / DC5 — steward decisions: the record of what the steward
     // did under each mandate. Read-only — the act already happened; the
@@ -7288,7 +7323,7 @@ function refreshSyncBadge(g) {
 // nav count on "inbox": everything waiting on the human — TE-0551: the
 // counts-only route, so the badge never pulls the inbox payload
 function refreshInboxBadge(d) {
-  const n = ["questions", "drafts", "reviews", "attention", "drop_flags", "claims", "findings", "promotions", "trust_suggestions", "trust_rule_checks", "mandates"].reduce((s, k) => s + (d?.[k] ?? 0), 0);
+  const n = ["questions", "drafts", "reviews", "attention", "drop_flags", "claims", "findings", "promotions", "trust_suggestions", "trust_rule_checks", "mandates", "dispatch_downs"].reduce((s, k) => s + (d?.[k] ?? 0), 0);
   setNavBadge("inbox", "count", n || "");
 }
 // nav badge on "ops": live jobs (running, waiting, failed) — warning like sync

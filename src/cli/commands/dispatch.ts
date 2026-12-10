@@ -18,6 +18,7 @@ Forced levers (human only):
                                                  --now starts it on the next tick even past max_issues
   te dispatch unpush <id>                          clear a pushed item
   te dispatch reset <id>                           clear the item's tried/fix/failure memory
+  te dispatch reset-role <coder|reviewer>          clear a role's automatic down state at once
   te dispatch stop <id> [--release] [--block [reason]]  stop one running child, keep its WIP; --release frees its claim; --block also blocks it
 
 Options:
@@ -53,6 +54,8 @@ interface DispatchStatusResponse {
   failures: Record<string, number>;
   why_idle?: string | null;
   paused?: string | null;
+  /** TE-0707: roles marked down by three failed runs in a row */
+  role_downs?: Array<{ role: string; cause: string; since: string; retries: number; next_retry_at: string }>;
 }
 
 interface DispatchReportResponse {
@@ -95,6 +98,7 @@ interface DispatchReportResponse {
   item_failures: Array<{ id: string; failures: number }>;
   blocks: Array<{ id: string; reason: string; at: string; by?: string }>;
   agents: Array<{ role: string; tier?: string; command: string }>;
+  role_downs?: Array<{ role: string; cause: string; since: string; retries: number; next_retry_at: string }>;
 }
 
 function elapsedText(ms: number): string {
@@ -171,6 +175,13 @@ function formatReport(report: DispatchReportResponse): string {
   for (const block of report.blocks) {
     out.push(`block: ${block.id} — ${block.reason}${block.by ? ` (by ${block.by})` : ""}\n`);
   }
+  for (const down of report.role_downs ?? []) {
+    out.push(
+      `role ${down.role} down: ${down.cause} — since ${down.since.slice(0, 16).replace("T", " ")},` +
+        ` next retry ${down.next_retry_at.slice(0, 16).replace("T", " ")}` +
+        `${down.retries ? ` · ${down.retries} probe failure(s)` : ""}\n`,
+    );
+  }
   if (report.why_idle) out.push(`idle: ${report.why_idle}\n`);
   return out.join("");
 }
@@ -229,6 +240,13 @@ export async function dispatchCmd(args: string[], home?: string): Promise<number
         }\n`,
       );
     }
+    for (const down of status.role_downs ?? []) {
+      process.stdout.write(
+        `  role ${down.role} down: ${down.cause} — since ${down.since.slice(0, 16).replace("T", " ")},` +
+          ` next retry ${down.next_retry_at.slice(0, 16).replace("T", " ")}` +
+          `${down.retries ? ` · ${down.retries} probe failure(s)` : ""}\n`,
+      );
+    }
     return 0;
   }
 
@@ -269,6 +287,7 @@ export async function dispatchCmd(args: string[], home?: string): Promise<number
     sub === "push" ||
     sub === "unpush" ||
     sub === "reset" ||
+    sub === "reset-role" ||
     sub === "stop"
   ) {
     const kill = args.includes("--kill");
@@ -293,7 +312,7 @@ export async function dispatchCmd(args: string[], home?: string): Promise<number
     } else {
       const id = positional[0];
       if (!id) {
-        process.stderr.write(`te dispatch ${sub}: pass an item id\n`);
+        process.stderr.write(`te dispatch ${sub}: pass ${sub === "reset-role" ? "a role name" : "an item id"}\n`);
         return 2;
       }
       if (sub === "block") {
@@ -326,6 +345,9 @@ export async function dispatchCmd(args: string[], home?: string): Promise<number
           stop: { id, release, ...(block ? { block: true, reason } : {}) },
         };
         confirm = `${id} stopped${release ? " — claim released" : ""}${block ? ` — blocked: ${reason}` : ""}`;
+      } else if (sub === "reset-role") {
+        payload = { reset_role: id };
+        confirm = `role ${id.toLowerCase()} down state cleared`;
       } else {
         payload = { reset: { id } };
         confirm = `${id} dispatch memory cleared`;
