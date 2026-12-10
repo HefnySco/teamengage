@@ -81,6 +81,12 @@ const ALLOW: Record<string, Set<string>> = {
   "src/cli/commands/schedule.ts": new Set(["schedule"]), // pre-existing type spelling outside this daemon-scoped change
   "src/cli/main.ts": new Set(["schedule"]), // user-facing command spelling shares the type id
 
+  // TE-0690 — the team page reads mandate lifecycle states (active/proposed)
+  // and shows pack-spelling display labels ("ready") — UI wire text, never a
+  // pack reference; restart.ts reads systemd's active unit state
+  "src/cli/commands/restart.ts": new Set(["active"]),
+  "web/app.js": new Set(["active", "proposed", "ready"]),
+
   // ops-pack surfaces and runtime stay flagged for K9: these are ops wire states, types and relations
   "src/agent/ops-tools.ts": new Set(["passed"]),
   "src/cli/commands/apps.ts": new Set(["machine"]),
