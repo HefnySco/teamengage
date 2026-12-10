@@ -170,6 +170,28 @@ export async function depsCmd(args: string[], home?: string): Promise<number> {
 }
 
 /**
+ * TE-0704: `te mirror <ws:ID>` — the human's cross-workspace bridge: a
+ * local draft stands in for the source item so a dependency may name it
+ * (deps must be local). Idempotent — a rerun names the existing mirror.
+ */
+export async function mirrorCmd(args: string[], home?: string): Promise<number> {
+  const [ref] = positional(args);
+  if (!ref) {
+    process.stderr.write("usage: te mirror <ws:ID>\n");
+    return 2;
+  }
+  const r = (await daemonApi("POST", `/api/mirror${wsQ(args)}`, { ref }, home)) as {
+    id?: string;
+    project?: string;
+    created?: boolean;
+  };
+  process.stdout.write(
+    r.created ? `${r.id} mirrors ${ref} (project ${r.project})\n` : `${ref} already mirrored as ${r.id}\n`,
+  );
+  return 0;
+}
+
+/**
  * `te relate <ID> [refs…]` — replace an item's relates (loose references,
  * e.g. the idea a plan was generated from); `--off` clears it.
  */

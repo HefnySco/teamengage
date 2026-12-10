@@ -84,6 +84,9 @@ export type FindingKind =
   // only name an item of this workspace; relates/parent cross-workspace
   // refs stay reference only
   | "cross_workspace_dep"
+  // TE-0704: a mirror item's `ws:ID` source reached a terminal status in
+  // its workspace — the local stand-in may go
+  | "mirror_source_done"
   | "cycle"
   | "done_with_open_deps"
   | "started_on_open_dep"
@@ -226,6 +229,11 @@ export interface ValidateOpts {
    *  `check:<name>` naming none reports a finding. Absent skips the
    *  check-name check. */
   ruleCheckNames?: string[];
+  /** TE-0704: a mirror item's `ws:ID` source — its status read across the
+   *  registered workspaces (the daemon resolves registered roots first,
+   *  the declared links second). Absent skips the mirror_source_done
+   *  finding. */
+  mirrorSourceStatus?: (ref: string) => string | undefined;
 }
 
 /** The text `te agents-md` prints for this machine's daemon — null while no
@@ -715,6 +723,8 @@ export interface ScanCtx {
   folderNodes: Map<string, FolderNode>;
   /** taskFolderOf(index.plansDir) — resolved once, not per item */
   taskRoot: string;
+  /** TE-0704: ValidateOpts.mirrorSourceStatus carried to itemLinkFindings */
+  mirrorSourceStatus?: (ref: string) => string | undefined;
 }
 
 /** Build the ScanCtx validate() and the daemon's incremental scan share. */
@@ -724,6 +734,7 @@ export function scanCtx(index: Index, opts: ValidateOpts = {}): ScanCtx {
     staleMs: opts.staleAfterMs ?? 86_400_000,
     folderNodes: new Map([...index.folders.entries()].map(([id, f]) => [id, f.node])),
     taskRoot: taskFolderOf(index.plansDir),
+    mirrorSourceStatus: opts.mirrorSourceStatus,
   };
 }
 
@@ -863,6 +874,20 @@ export function itemLinkFindings(index: Index, it: IndexedItem, ctx: ScanCtx): F
           message: `${id} is filed in folder ${folder.id} from another set`,
         });
       }
+    }
+  }
+  // TE-0704: an open mirror whose source finished in its workspace — the
+  // mirror served its purpose; the human accepts it
+  if (it.meta.mirror_of && !PACK.terminal.has(it.meta.status)) {
+    const st = ctx.mirrorSourceStatus?.(it.meta.mirror_of);
+    if (st !== undefined && PACK.terminal.has(st)) {
+      f({
+        severity: "info",
+        kind: "mirror_source_done",
+        item: id,
+        path: it.path,
+        message: `${id} mirrors ${it.meta.mirror_of} — source done ('${st}') — accept the mirror`,
+      });
     }
   }
   // TE-0703: a depends_on edge is ordering, so its refs must be local —

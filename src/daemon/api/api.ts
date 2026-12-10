@@ -15,9 +15,9 @@ import { registerOpsApiRoutes } from "./opsapi.js";
 import { TeError, NotFoundError, ForbiddenError, ValidationError, ConflictError } from "../../core/model/errors.js";
 import { MANDATE_POWERS, type MandateBudget, type MandateStop } from "../../core/mandate/mandate.js";
 import { readTeTag, toSourcePath, globToRegExp, sectionBody, stripFrontmatter } from "../../core/files/source.js";
-import { allocateId, compareIds } from "../../core/address/refs.js";
+import { allocateId, compareIds, parseItemRef } from "../../core/address/refs.js";
 import { featureQuality } from "../../core/index/feature.js";
-import type { IndexedItem } from "../../core/index/index.js";
+import { Index, type IndexedItem } from "../../core/index/index.js";
 // @ts-expect-error plain ES module shared with the web bundle — vitest and
 // the compiled daemon both resolve it (src/daemon/api → repo root → web)
 import { decisionCard } from "../../../web/decision-card.js";
@@ -51,7 +51,7 @@ import { keyValues, resolveStrings } from "../../core/model/refs.js";
 import { pickNow } from "../../core/now/now.js";
 import { searchDocs, type SearchDoc } from "../../core/index/search.js";
 import { parseDuration } from "../../core/model/workspace.js";
-import { loadMachineConfig } from "../../core/config/config.js";
+import { loadMachineConfig, resolveWorkspace, resolveWorkspaceByName } from "../../core/config/config.js";
 import {
   commandModel,
   matchesDispatchFilter,
@@ -133,7 +133,10 @@ function wsrFor(ctx: DaemonCtx, ws?: string): WorkspaceRuntime {
 
 function opsFor(ctx: DaemonCtx, ws?: string): WorkspaceOps {
   const wsr = wsrFor(ctx, ws);
-  return new WorkspaceOps(wsr, ctx.sessions, wsr.links, ctx.home);
+  const ops = new WorkspaceOps(wsr, ctx.sessions, wsr.links, ctx.home);
+  // TE-0704: findings + mirror resolve `ws:ID` refs across the loaded set
+  ops.workspaces = ctx.workspaces;
+  return ops;
 }
 
 function sendErr(reply: FastifyReply, e: unknown) {
@@ -3016,6 +3019,70 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       });
       const ops = opsFor(ctx, wsOf(req.query));
       return await deltaReply(ops, () => ops.propose(items, "human"));
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+
+  /**
+   * TE-0704: the human's mirror — one local draft item that stands in for a
+   * `ws:ID` source item of another workspace, so a dependency may name it
+   * (deps must be local). Human-only: an agent that hit the refused dep
+   * asks the human to run `te mirror <ref>`. The source resolves against
+   * the loaded workspaces, then a declared link or a registry entry.
+   */
+  app.post("/api/mirror", async (req, reply) => {
+    try {
+      if (req.headers["x-te-session"]) {
+        throw new ForbiddenError("mirror is human-only — ask the human to run te mirror <ws:ID>");
+      }
+      const b = (req.body ?? {}) as { ref?: unknown };
+      if (typeof b.ref !== "string" || !b.ref.trim()) {
+        throw new TeError("USAGE", "mirror needs {ref:'ws:ID'}");
+      }
+      // case converts, never refuses: workspace names are lowercase, ids uppercase
+      const raw = b.ref.trim();
+      const i = raw.indexOf(":");
+      const ref = i === -1 ? raw.toUpperCase() : `${raw.slice(0, i).toLowerCase()}:${raw.slice(i + 1).toUpperCase()}`;
+      const parsed = parseItemRef(ref); // throws ValidationError on a bad ref
+      if (!parsed.workspace) {
+        throw new ValidationError("mirror needs a ws:ID ref — a local item needs no mirror");
+      }
+      const ops = opsFor(ctx, wsOf(req.query));
+      const live = ctx.workspaces.get(parsed.workspace);
+      let srcWs;
+      let srcMeta;
+      if (live) {
+        srcWs = live.ws;
+        srcMeta = live.store.idx.items.get(parsed.id)?.meta;
+      } else {
+        const linkRoot = ops.wsr.ws.config.links[parsed.workspace];
+        const loaded =
+          linkRoot !== undefined
+            ? resolveWorkspace(linkRoot, { home: ctx.home })
+            : resolveWorkspaceByName(parsed.workspace, { home: ctx.home });
+        srcWs = loaded;
+        srcMeta = (await Index.load(loaded.plansDir)).items.get(parsed.id)?.meta;
+      }
+      if (!srcMeta) throw new NotFoundError(`${ref} not found`);
+      const projectName = srcMeta.project ?? srcWs.config.name;
+      const projectPrefix =
+        srcMeta.project !== undefined
+          ? (srcWs.config.projects[srcMeta.project]?.prefix ?? srcWs.config.prefix)
+          : srcWs.config.prefix;
+      return await deltaReply(ops, () =>
+        ops.mirror(
+          {
+            ref,
+            workspace: parsed.workspace as string,
+            title: srcMeta.title,
+            domains: srcMeta.domains,
+            projectName,
+            projectPrefix,
+          },
+          "human",
+        ),
+      );
     } catch (e) {
       return sendErr(reply, e);
     }

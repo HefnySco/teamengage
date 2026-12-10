@@ -705,7 +705,7 @@ export class PlansStore {
       const local = !parsed.workspace && (this.index.items.has(parsed.id) || batchIds.includes(parsed.id));
       if (!local) {
         throw new ValidationError(
-          `${at ? `${at}: ` : ""}a dependency must be an item in this workspace (${this.ws.config.name}) — ask the human to mirror ${ref}`,
+          `${at ? `${at}: ` : ""}a dependency must be an item in this workspace (${this.ws.config.name}) — run te mirror ${ref} (human)`,
         );
       }
     }
@@ -735,6 +735,9 @@ export class PlansStore {
       feature?: string;
       relates?: string[];
       found_by?: string[];
+      /** TE-0704: the `ws:ID` ref a mirror item points at — kernel writes
+       *  it, never the agent (te mirror is human only) */
+      mirror_of?: string;
       summary?: string;
       acceptance?: string[];
       touches?: string[];
@@ -758,7 +761,37 @@ export class PlansStore {
     }>,
     actor: Actor,
   ): Promise<{ ids: string[]; files: string[] }> {
-    return this.enqueue(async () => {
+    return this.enqueue(() => this.createItemsInner(drafts, actor));
+  }
+
+  /** The createItems write body — mirror() runs it inside its own queue job. */
+  private async createItemsInner(
+    drafts: Array<{
+      type: string;
+      title: string;
+      project?: string;
+      targets?: string[];
+      depends_on?: string[];
+      parent?: string;
+      feature?: string;
+      relates?: string[];
+      found_by?: string[];
+      mirror_of?: string;
+      summary?: string;
+      acceptance?: string[];
+      touches?: string[];
+      checks?: Check[];
+      sections?: Record<string, string>;
+      simple?: string;
+      domains?: string[];
+      tier?: "light" | "standard" | "heavy";
+      priority?: number | string;
+      fields?: Record<string, unknown>;
+      folder?: string;
+    }>,
+    actor: Actor,
+  ): Promise<{ ids: string[]; files: string[] }> {
+    {
       await this.assertReady();
       await this.plansRepoHealthy();
       const { ItemMeta } = await import("../../core/model/item.js");
@@ -899,6 +932,7 @@ export class PlansStore {
           feature: d.feature,
           relates: d.relates ?? [],
           ...(d.found_by?.length ? { found_by: d.found_by } : {}),
+          ...(d.mirror_of ? { mirror_of: d.mirror_of } : {}),
           domains: normalizeDomains(d.domains ?? []),
           ...(d.tier ? { tier: d.tier } : {}),
           ...(actor.kind === "agent" && actor.tier ? { authored_tier: actor.tier } : {}),
@@ -991,6 +1025,77 @@ ${renderRecordLine(MOVE_STREAM, {
         if (w.rel !== "workspace.yaml") await this.index.upsertFile(join(this.ws.plansDir, w.rel));
       }
       return { ids, files };
+    }
+  }
+
+  /**
+   * TE-0704: the human's mirror — one draft item that stands in for an item
+   * of another registered workspace (a dependency may only name a local
+   * item). Idempotent on the item's `mirror_of` ref: a rerun for the same
+   * source names the existing mirror and creates nothing. The mirror
+   * project — `mirror_of: <src-ws>:<src-project>` in workspace.yaml, the
+   * source project's name and prefix, no tasks of its own — is added on
+   * first use and reused for every later item of the same source project.
+   * A name or prefix already in use gets the W2/W3 suffix until free.
+   */
+  mirror(
+    input: {
+      /** the item-level `mirror_of` — `<src-ws>:<src-id>` */
+      ref: string;
+      /** the project-level marker — `<src-ws>:<src-project>` */
+      projectRef: string;
+      /** the source project's name — the wanted project name before suffixing */
+      project: string;
+      /** the source project's prefix — the wanted prefix before suffixing */
+      prefix: string;
+      /** every prefix already minted on this machine (TE-0516) */
+      usedPrefixes: Set<string>;
+      title: string;
+      summary: string;
+      domains?: string[];
+      type?: string;
+    },
+    actor: Actor,
+  ): Promise<{ id: string; project: string; created: boolean }> {
+    return this.enqueue(async () => {
+      await this.assertReady();
+      await this.plansRepoHealthy();
+      const existing = [...this.index.items.values()].find((i) => i.meta.mirror_of === input.ref);
+      if (existing) {
+        return { id: existing.meta.id, project: existing.meta.project ?? "", created: false };
+      }
+      let project = Object.entries(this.ws.config.projects).find(
+        ([, p]) => (p as { mirror_of?: string }).mirror_of === input.projectRef,
+      )?.[0];
+      if (project === undefined) {
+        let name = input.project;
+        for (let n = 2; this.ws.config.projects[name] !== undefined; n++) name = `${input.project}_w${n}`;
+        let prefix = input.prefix;
+        for (let n = 2; input.usedPrefixes.has(prefix); n++) prefix = `${input.prefix}W${n}`;
+        await this.editWorkspaceYaml((doc) => {
+          doc.setIn(["projects", name], doc.createNode({ prefix, mirror_of: input.projectRef }));
+        });
+        // editWorkspaceYaml refreshes ignore + domains only — a new project
+        // lands in the live config and the prefix map by hand
+        this.ws.config.projects[name] = { prefix, mirror_of: input.projectRef };
+        this.ws.prefixToProject.set(prefix, name);
+        project = name;
+        await this.commitPaths(["workspace.yaml"], `te: mirror project ${name} (${input.projectRef})`);
+      }
+      const r = await this.createItemsInner(
+        [
+          {
+            type: input.type ?? DEFAULT_TYPE,
+            title: input.title,
+            project,
+            mirror_of: input.ref,
+            summary: input.summary,
+            domains: input.domains ?? [],
+          },
+        ],
+        actor,
+      );
+      return { id: r.ids[0], project, created: true };
     });
   }
 

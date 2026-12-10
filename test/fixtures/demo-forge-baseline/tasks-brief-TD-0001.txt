@@ -1,6 +1,6 @@
 TD-0001 ready "Add length conversion — إضافة تحويل الطول" v1
 pack: teamengage;type: teamengage:task;status: ready → ready;actions: claim,flag_drop
-fields: id:string,type:enum,title:string,status:enum,project:string,domains:array,targets:array,depends_on:array,+39
+fields: id:string,type:enum,title:string,status:enum,project:string,domains:array,targets:array,depends_on:array,+40
 tier: light
 domains: #demo #node
 summary: English: Add a length converter to the seed CLI. Use `metres` as the base unit. Support `metres`, `kilometres`, `centimetres` and `miles`. Add tests for the new converter through the `convert()` function. Do not test the CLI output here. Do not edit the shared loader; it finds converter files by itself.

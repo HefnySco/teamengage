@@ -1,6 +1,6 @@
 TD-0002 ready "Add temperature conversion — إضافة تحويل الحرارة" v1
 pack: teamengage;type: teamengage:task;status: ready → ready;actions: claim,flag_drop
-fields: id:string,type:enum,title:string,status:enum,project:string,domains:array,targets:array,depends_on:array,+39
+fields: id:string,type:enum,title:string,status:enum,project:string,domains:array,targets:array,depends_on:array,+40
 tier: light
 domains: #demo #node
 summary: English: Add a temperature converter to the seed CLI. Use `celsius` as the base unit. Support `celsius`, `fahrenheit` and `kelvin`. Add tests for the new converter through the `convert()` function. Do not test the CLI output here. Do not edit the shared loader; it finds converter files by itself.

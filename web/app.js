@@ -6629,6 +6629,19 @@ const ItemView = ({ id }) => {
       ${(b.found_by ?? []).length > 0 && (b.found_here ?? []).length > 0 && html`<span class="sep">·</span>`}
       ${(b.found_here ?? []).length > 0 && html`<span class="text-secondary">Problems found</span>${b.found_here.map((f) => depLink({ ref: f.id, status: f.status }))}`}
     </div>` : null;
+  // TE-0704: a mirror item names its `ws:ID` source — the link switches to
+  // that workspace's board, the same shape markdown's ws:ID arm draws
+  const mirrorNode = (() => {
+    const m = it.meta.mirror_of;
+    if (!m || !m.includes(":")) return null;
+    const i = m.indexOf(":");
+    const ws = m.slice(0, i);
+    const wsId = m.slice(i + 1);
+    return html`<div class="chain st-${st}">
+      <span class="text-secondary">mirror of</span>
+      <a class="item id ws" href="/ui?ws=${encodeURIComponent(ws)}#/item/${encodeURIComponent(wsId)}" title=${`this item stands in for ${m} — a local dependency may name it`}>${m}</a>
+    </div>`;
+  })();
   const relatesNode = (pack.kindIs(it.meta.type, T.idea) || (b.relates ?? []).length > 0 || (b.referenced_by ?? []).length > 0) ? html`
     <div class="chain st-${st}">
       <span class="text-secondary">relates</span>
@@ -6817,6 +6830,7 @@ const ItemView = ({ id }) => {
   // preQ anchors
   if (anchorOk(REVIEW_BLOCK)) pushBlock(REVIEW_BLOCK, reviewFlagNode);
   pushFixed(featureCardNode);
+  pushFixed(mirrorNode);
   if (inBlocks("deps")) pushBlock("deps", depsNode);
   pushFixed(containerChainNode);
   pushFixed(foundByNode);

@@ -92,6 +92,7 @@ import {
   detachCmd,
   tellCmd,
   supersedeCmd,
+  mirrorCmd,
 } from "./commands/actions.js";
 
 function version(): string {
@@ -117,6 +118,8 @@ the loop
 workspaces
   --ws <name>            pick the workspace — required once more than one is registered;
                          the error names the registered workspaces when it is missing
+  te mirror <ws:ID>      a local stand-in for another workspace's item, so a
+                         dependency may name it (deps must be local)
 
 two machines (home ↔ work)
   te sync                pull + push the plans and the code
@@ -197,6 +200,7 @@ const USAGE_ALL = `te — every command
   deps <ID> [REF…|--off]   replace an item's depends_on (--off clears)
   origin-backfill [--apply] [--keep IDs] move old origin links from depends_on to found_by (dry run unless --apply; human only)
   found-by <ID> [REF…|--off] set where the problem was found — reference only, no ordering
+  mirror <ws:ID>        a local stand-in for another workspace's item — a dependency may name it
   relate <ID> [REF…|--off] replace an item's relates — loose refs like source ideas
   hold <ID> [reason]  park a draft/ready item (agents can't see or claim it)
   delay <ID> <when>|--clear   hold until an ISO datetime or +period (+2h, +1d); clear resumes it — a re-hold with a past ready_at fires at once, so delay again for a new time
@@ -414,6 +418,8 @@ async function main(argv: string[]): Promise<number> {
       return foundByCmd(rest, home);
     case "relate":
       return relateCmd(rest, home);
+    case "mirror":
+      return mirrorCmd(rest, home);
     case HOLD_ACTION:
       return holdCmd(rest, home);
     case "delay":

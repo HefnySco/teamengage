@@ -1,6 +1,6 @@
 TD-0003 ready "Round displayed conversion results — تقريب نتائج التحويل المعروضة" v1
 pack: teamengage;type: teamengage:task;status: ready → ready;actions: claim,flag_drop
-fields: id:string,type:enum,title:string,status:enum,project:string,domains:array,targets:array,depends_on:array,+39
+fields: id:string,type:enum,title:string,status:enum,project:string,domains:array,targets:array,depends_on:array,+40
 tier: light
 domains: #demo #node
 summary: English: Make the CLI round displayed conversion results. Before you edit code, call `ask` with exactly this question: "Round displayed conversion results to 2 or to 3 decimals?" Use the options `2 decimals` and `3 decimals`. Wait for the human's answer. Then implement the chosen precision in the number formatter. Remove trailing zeroes after the decimal point. Add tests for the chosen precision.

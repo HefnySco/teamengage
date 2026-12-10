@@ -272,6 +272,12 @@ const ITEM_META_OBJECT = z
      */
     supersedes: z.array(ItemRef).optional(),
     /**
+     * TE-0704: the item of another registered workspace this one mirrors —
+     * always a `ws:ID` ref, written by `te mirror` (human only). Reference
+     * only: no ordering, no gate.
+     */
+    mirror_of: ItemRef.optional(),
+    /**
      * TE-0648: the ordering weight — a pack may re-declare `priority` in its
      * `fields:` map and the stored shape follows the pack's spec (the Focus
      * demo's now/soon/later enum); a pack that does not declare it keeps the

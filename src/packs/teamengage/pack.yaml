@@ -82,7 +82,7 @@ types:
   - id: task
     display: {kind: task}
     claimable: true
-    fields: [id, type, title, status, project, domains, targets, depends_on, touches, parent, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, uses, ready_at, remind_at, remind_note, governed_by, deliveries]
+    fields: [id, type, title, status, project, domains, targets, depends_on, touches, parent, relates, found_by, mirror_of, priority, version, created, updated, legacy_id, imported_from, source, simple_source, question, peer_answer, ai_review, findings, unblocks_on, archived, archived_at, finished_at, tier, attempts, dispatch_blocked, dispatch_push, submitted_model, authored_tier, vetted_by, drop_request, star_color, starred, auto_accept_off, unverified_reason, starred_at, uses, ready_at, remind_at, remind_note, governed_by, deliveries]
     required: [id, type, title, status, version, created]
   - id: bug
     display: {kind: bug, color: danger}
@@ -427,6 +427,8 @@ fields:
   domains:          {kind: array, items: string, default: []}
   targets:          {kind: array, items: ref, default: []}
   feature:          {kind: ref, optional: true}
+  # TE-0704: the `ws:ID` item a mirror stands in for — kernel writes it
+  mirror_of:        {kind: ref, optional: true}
   found_by:         {kind: array, items: ref, optional: true}
   # TE-0406: the source documents an idea replaces — the named idea
   # derives the 'superseded' mark (all-dropped referrers mark it too)

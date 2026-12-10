@@ -351,6 +351,7 @@ import {
 } from "../sync/sync.js";
 import {
   loadMachineConfig,
+  registeredPrefixUses,
   resolveWorkspace,
   resourceRoots,
   resolveRepoDir,
@@ -1086,6 +1087,13 @@ export class WorkspaceOps {
   ) {
     this.clock = clock ?? wsr.store.clock;
   }
+
+  /**
+   * TE-0704: the daemon's loaded workspaces — the mirror command resolves a
+   * source item in one and the mirror_source_done finding reads source
+   * statuses through it. Set by the route layer (opsFor); absent in tests.
+   */
+  workspaces?: Map<string, WorkspaceRuntime>;
 
   get store() {
     return this.wsr.store;
@@ -4840,6 +4848,21 @@ export class WorkspaceOps {
         : undefined,
       daemonHome: this.home,
       plansRepoRoot,
+      // TE-0704: a mirror item's `ws:ID` source resolves against the loaded
+      // workspaces, then the declared links — a mirror needs a registered
+      // workspace, a relates ref a linked one
+      mirrorSourceStatus: (ref) => {
+        try {
+          const p = parseItemRef(ref);
+          if (!p.workspace) return undefined;
+          return (
+            this.workspaces?.get(p.workspace)?.store.idx.items.get(p.id)?.meta.status ??
+            this.links?.index(p.workspace)?.items.get(p.id)?.meta.status
+          );
+        } catch {
+          return undefined;
+        }
+      },
       ...(lessons ? { lessons } : {}),
       ...(lessonsStaleAfterMs !== undefined ? { lessonsStaleAfterMs } : {}),
       ...(memoryReviewAfterMs > 0 ? { memoryReviewAfterMs } : {}),
@@ -7449,6 +7472,46 @@ export class WorkspaceOps {
       if (!warn && !push.pushed && push.reason) warn = `items kept local — ${push.reason}`;
     }
     return { ...r, ids, ready, ...(warn ? { warn } : {}) };
+  }
+
+  /**
+   * TE-0704: mirror an item of another registered workspace into this one —
+   * the human's answer to a refused `ws:ID` dependency. The store does the
+   * idempotent write; this layer gathers the inputs: the source item's
+   * title, domains, project name and prefix (its workspace's name/prefix
+   * for a project-less item) and the machine-wide prefix use the W2/W3
+   * suffix rule checks (TE-0516). Human only — it writes workspace.yaml.
+   */
+  async mirror(
+    src: {
+      /** the canonical `ws:ID` source ref (case already normalized) */
+      ref: string;
+      /** source workspace name */
+      workspace: string;
+      title: string;
+      domains?: string[];
+      /** source project name — the source workspace's name for a project-less item */
+      projectName: string;
+      /** source project prefix — the source workspace's prefix for a project-less item */
+      projectPrefix: string;
+    },
+    actor: "human",
+  ): Promise<{ id: string; project: string; created: boolean }> {
+    const usedPrefixes = new Set(registeredPrefixUses(this.home).map((u) => u.prefix));
+    const r = await this.store.mirror(
+      {
+        ref: src.ref,
+        projectRef: `${src.workspace}:${src.projectName}`,
+        project: src.projectName,
+        prefix: src.projectPrefix,
+        usedPrefixes,
+        title: src.title,
+        summary: `mirror of ${src.ref} — an item of workspace '${src.workspace}'`,
+        domains: src.domains ?? [],
+      },
+      this.actorFor(actor),
+    );
+    return r;
   }
 
   private daemonActor(): Actor {
@@ -11225,7 +11288,7 @@ export class WorkspaceOps {
       const parsed = parseItemRef(r); // throws ValidationError on bad refs
       if (parsed.workspace) {
         throw new ValidationError(
-          `a dependency must be an item in this workspace (${wsName}) — ask the human to mirror ${r}`,
+          `a dependency must be an item in this workspace (${wsName}) — run te mirror ${r} (human)`,
         );
       }
       if (parsed.id === id) {
