@@ -48,7 +48,14 @@ import {
   type Pack,
 } from "../../core/pack/index.js";
 import { keyValues, resolveStrings } from "../../core/model/refs.js";
-import { pickNow } from "../../core/now/now.js";
+import { pickNow, type NowCandidate } from "../../core/now/now.js";
+import {
+  collectReplyCandidates,
+  rankReplies,
+  replyNowCandidate,
+  type ReplyRule,
+  type ReplySource,
+} from "../../core/now/reply.js";
 import { searchDocs, type SearchDoc } from "../../core/index/search.js";
 import { parseDuration } from "../../core/model/workspace.js";
 import { loadMachineConfig, resolveWorkspace, resolveWorkspaceByName } from "../../core/config/config.js";
@@ -292,10 +299,12 @@ export type FocusAskQuestion =
   | "due_today"
   | "did_for"
   | "need_from"
-  | "owe_name";
+  | "owe_name"
+  | "answer_first"
+  | "answer_today";
 
 export interface FocusAskHit {
-  kind: "item" | "note";
+  kind: "item" | "note" | "conversation";
   id: string;
   title: string;
   snippet: string;
@@ -393,8 +402,35 @@ const focusAskQuestion = (
   if (m?.[1]) return { kind: "need_from", names: askNameList(m[1]) };
   m = /^what do i owe (.+)$/.exec(q);
   if (m?.[1]) return { kind: "owe_name", name: m[1] };
+  if (/^who should i answer first$/.test(q)) return { kind: "answer_first" };
+  if (/^which emails (?:must|do|should) i answer(?: today)?$/.test(q)) {
+    return { kind: "answer_today" };
+  }
   return undefined;
 };
+
+// TE-0699: the reply queue — needs_reply conversations ranked by the
+// pack's `reply:` rules; the Ask box's reply questions and the Now? pick
+// read the same ranked rows
+const replySourceOf = (it: IndexedItem, pack: Pack): { source: ReplySource; pack: Pack } => ({
+  source: {
+    id: it.meta.id,
+    title: it.meta.title,
+    status: it.meta.status,
+    meta: it.meta as unknown as Record<string, unknown>,
+    date_flags: it.date_flags,
+  },
+  pack,
+});
+
+const focusReplyRows = (
+  candidates: { it: IndexedItem; pack: Pack }[],
+  opts: { now?: number; rules?: readonly ReplyRule[] } = {},
+) =>
+  rankReplies(
+    collectReplyCandidates(candidates.map(({ it, pack }) => replySourceOf(it, pack))),
+    opts,
+  );
 
 const askHit = (it: IndexedItem, reason: string): FocusAskHit => ({
   kind: "item",
@@ -528,6 +564,7 @@ export function focusAsk(
   opts: {
     now?: number;
     limit?: number;
+    replyRules?: readonly ReplyRule[];
     textOf?: (it: IndexedItem, note: boolean) => string;
   } = {},
 ): FocusAskAnswer {
@@ -537,6 +574,26 @@ export function focusAsk(
     .filter((x): x is { it: IndexedItem; pack: Pack } => x.pack !== undefined && !askArchived(x.it));
   if (fixed !== undefined) {
     const work = candidates.filter((x) => isAskWork(x.pack, x.it));
+    // TE-0699: the reply questions answer off the reply queue — "who
+    // should I answer first" is its first row, "which emails must I
+    // answer today" the whole ranked queue; each hit keeps its reason
+    if (fixed.kind === "answer_first" || fixed.kind === "answer_today") {
+      const rows = focusReplyRows(candidates, { now: opts.now, rules: opts.replyRules });
+      const list = fixed.kind === "answer_first" ? rows.slice(0, 1) : rows;
+      return {
+        question: fixed.kind,
+        results: list.map((r) => ({
+          kind: "conversation" as const,
+          id: r.id,
+          title: r.title,
+          snippet: "",
+          score: 0,
+          reason: r.reason,
+          status: askString(r.meta.status),
+          date: askString(r.meta.reply_by ?? r.meta.updated ?? r.meta.created),
+        })),
+      };
+    }
     if (fixed.kind === "need_from" || fixed.kind === "owe_name") {
       return focusAskPersons(fixed, candidates, work);
     }
@@ -1506,7 +1563,11 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         }
       }
       const { primary, packs } = loadWorkspacePacks(ops.wsr.ws.plansDir);
-      const candidates = [...ops.index.items.values()].map((it) => ({
+      const indexed = [...ops.index.items.values()].map((it) => ({
+        it,
+        pack: ops.index.packOf(it),
+      }));
+      const candidates: NowCandidate[] = indexed.map(({ it, pack }) => ({
         id: it.meta.id,
         title: it.meta.title,
         status: it.meta.status,
@@ -1514,8 +1575,15 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         date_flags: it.date_flags,
         // TE-0648: an item whose depends_on refs are still open is not a pick
         deps_open: (it.meta.depends_on ?? []).length > 0 && !ops.depsDone(it),
-        pack: ops.index.packOf(it),
+        pack,
       }));
+      // TE-0699: each queued reply joins the pick with `reply_by` as its
+      // due date — it outranks the items under the pack's own `now:` order
+      const replies = focusReplyRows(
+        indexed.filter((x): x is { it: IndexedItem; pack: Pack } => x.pack !== undefined),
+        { rules: packs.get(primary)?.reply },
+      );
+      for (const r of replies) candidates.push(replyNowCandidate(r));
       const pick = pickNow(candidates, {
         pack: packs.get(primary),
         minutes,
@@ -1543,8 +1611,10 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
           throw new ValidationError(`limit must be a positive integer — got '${q.limit}'`);
         }
       }
+      const { primary, packs } = loadWorkspacePacks(ops.wsr.ws.plansDir);
       return focusAsk(ops.index.items.values(), (it) => ops.index.packOf(it), text, {
         limit,
+        replyRules: packs.get(primary)?.reply,
         textOf: (it, note) => focusAskOpsText(ops, it, note),
       });
     } catch (e) {
@@ -3321,6 +3391,40 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
     try {
       const ops = opsFor(ctx, wsOf(req.query));
       return { conversations: ops.listConversations() };
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+
+  /**
+   * TE-0699: the reply queue — the workspace's needs_reply conversations
+   * ranked by the pack's `reply:` rules, each row with its reason, its
+   * resolved persons and the open items it blocks.
+   */
+  app.get("/api/focus/replies", async (req, reply) => {
+    try {
+      const ops = opsFor(ctx, wsOf(req.query));
+      const { primary, packs } = loadWorkspacePacks(ops.wsr.ws.plansDir);
+      const rows = focusReplyRows(
+        [...ops.index.items.values()]
+          .map((it) => ({ it, pack: ops.index.packOf(it) }))
+          .filter((x): x is { it: IndexedItem; pack: Pack } => x.pack !== undefined),
+        { rules: packs.get(primary)?.reply },
+      );
+      return {
+        replies: rows.map((r) => ({
+          id: r.id,
+          title: r.title,
+          reason: r.reason,
+          kind: r.meta.kind,
+          state: r.meta.state,
+          participants: r.meta.participants ?? [],
+          reply_by: r.meta.reply_by,
+          persons: r.persons,
+          blocked: r.blocks,
+          updated: r.meta.updated,
+        })),
+      };
     } catch (e) {
       return sendErr(reply, e);
     }

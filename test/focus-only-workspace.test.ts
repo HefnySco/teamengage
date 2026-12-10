@@ -98,6 +98,66 @@ updated: 2026-12-08T00:00:00.000Z
 for names no person — the string stays as stored.
 `,
 );
+// TE-0699: two more needs_reply conversations for the reply queue —
+// CON-0101 waits on Omar (weight 5) and is named by an open item's
+// `source`; CON-0102 waits on Sara (weight 4) and has waited longer.
+// Person weight must order CON-0101 before CON-0102 despite the wait age.
+writeFileSync(
+  join(wsRoot, "conversations", "CON-0101.conversation.md"),
+  `---
+id: CON-0101
+type: conversation
+version: 1
+title: "Omar asks for the steering notes"
+status: ready
+kind: email
+participants: [Omar]
+state: needs_reply
+created: 2026-12-06T10:00:00.000Z
+updated: 2026-12-09T10:00:00.000Z
+---
+
+## Summary
+
+Omar asks for the steering notes before tomorrow's call.
+`,
+);
+writeFileSync(
+  join(wsRoot, "conversations", "CON-0102.conversation.md"),
+  `---
+id: CON-0102
+type: conversation
+version: 1
+title: "Sara's chat about the deck draft"
+status: ready
+kind: chat
+participants: [Sara]
+state: needs_reply
+created: 2026-12-02T10:00:00.000Z
+updated: 2026-12-02T10:00:00.000Z
+---
+
+## Summary
+
+Sara asks whether the deck draft is ready to share.
+`,
+);
+writeFileSync(
+  join(wsRoot, "captures", "ITM-0102.item.md"),
+  `---
+id: ITM-0102
+type: item
+version: 1
+title: "Send Omar the steering notes"
+status: ready
+source: CON-0101
+created: 2026-12-06T11:00:00.000Z
+updated: 2026-12-06T11:00:00.000Z
+---
+
+A digest ask sourced from CON-0101 — the thread blocks this item.
+`,
+);
 execFileSync("git", ["init", "-b", "main"], { cwd: wsRoot });
 execFileSync("git", ["config", "user.email", "t@t"], { cwd: wsRoot });
 execFileSync("git", ["config", "user.name", "t"], { cwd: wsRoot });
@@ -257,14 +317,56 @@ describe("the Focus workspace stands alone — packs: [focus] (TE-0647)", () => 
     expect(omar.linked_from?.they_owe_me).toBeUndefined();
   });
 
+  it("the reply queue ranks needs_reply threads by the pack's reply: rules (TE-0699)", async () => {
+    type Row = {
+      id: string;
+      reason: string;
+      persons: { name?: string; relation?: string; weight?: number }[];
+      blocked: string[];
+    };
+    const rows = (
+      (await (await api("/api/focus/replies?ws=demo_focus")).json()) as { replies: Row[] }
+    ).replies;
+    // CON-0001's reply_by is overdue, then Omar's weight-5 thread beats
+    // Sara's weight-4 one even though hers has waited longer
+    expect(rows.map((r) => r.id)).toEqual(["CON-0001", "CON-0101", "CON-0102"]);
+    // each row shows its reason — due, person, blocked item, wait age
+    expect(rows[0].reason).toContain("overdue");
+    expect(rows[1].reason).toContain("manager");
+    expect(rows[1].reason).toContain("blocks ITM-0102");
+    expect(rows[1].persons[0]).toMatchObject({ relation: "manager", weight: 5 });
+    expect(rows[2].reason).toContain("colleague");
+    expect(rows[2].reason).toContain("waiting");
+  });
+
+  it("the ask box answers the reply questions off the same queue (TE-0699)", async () => {
+    type Ans = { question: string; results: { id: string; kind: string; reason?: string }[] };
+    const first = (await (
+      await api(`/api/focus/ask?ws=demo_focus&q=${encodeURIComponent("Who should I answer first?")}`)
+    ).json()) as Ans;
+    // the first row of the queue, with its reason
+    expect(first.question).toBe("answer_first");
+    expect(first.results.map((r) => r.id)).toEqual(["CON-0001"]);
+    expect(first.results[0].kind).toBe("conversation");
+    expect(first.results[0].reason).toContain("overdue");
+    const today = (await (
+      await api(`/api/focus/ask?ws=demo_focus&q=${encodeURIComponent("Which emails must I answer today?")}`)
+    ).json()) as Ans;
+    expect(today.question).toBe("answer_today");
+    expect(today.results.map((r) => r.id)).toEqual(["CON-0001", "CON-0101", "CON-0102"]);
+    for (const r of today.results) expect(r.reason).toBeTruthy();
+  });
+
   it("the Focus flow works — Now? picks, the human moves an item, a pack-degraded route is absent", async () => {
     const now = (await (await api("/api/now?ws=demo_focus")).json()) as {
       id: string;
       meta: Record<string, unknown>;
     };
-    // ITM-0099's "now" priority would lead — its open depends_on keeps it out
-    expect(now.id).toBe("ITM-0002");
-    expect(now.meta.due).toBe("2026-12-05T12:00:00.000Z");
+    // ITM-0099's "now" priority would lead — its open depends_on keeps it
+    // out; TE-0699 lets CON-0001's overdue reply outrank the items
+    expect(now.id).toBe("CON-0001");
+    expect(now.meta.reply).toBe(true);
+    expect(now.meta.reply_reason).toContain("overdue");
     const res = await api("/api/items/ITM-0001/approve?ws=demo_focus", {
       method: "POST",
       headers: { "content-type": "application/json" },

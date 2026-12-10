@@ -103,6 +103,23 @@ export const NOW_RULES = [
 export type NowRule = (typeof NOW_RULES)[number];
 
 /**
+ * TE-0699: the kernel rank rules a pack may list under `reply:` — the
+ * reply queue's ordered vocabulary for conversations that need an answer
+ * (`state: needs_reply`). `reply_overdue`/`reply_due_today` read the
+ * conversation's `reply_by` date, `person_weight` the resolved
+ * participants' `weight`, `blocks_my_item` the open items that name the
+ * conversation, and `wait_age` the time the reply has been owed.
+ */
+export const REPLY_RULES = [
+  "reply_overdue",
+  "reply_due_today",
+  "person_weight",
+  "blocks_my_item",
+  "wait_age",
+] as const;
+export type ReplyRule = (typeof REPLY_RULES)[number];
+
+/**
  * One clause of a declared field condition (TE-0309 / K2): `field` names
  * the node's stored field — a dotted path walks an object field — and the
  * clause carries exactly one operator: `present` (the field carries a
@@ -1545,6 +1562,12 @@ export const PackSpec = z.object({
    * parked_started, age); each entry names one NOW_RULES member.
    */
   now: z.array(z.enum(NOW_RULES)).min(1).optional(),
+  /**
+   * TE-0699: the reply queue's ordered rank rules. Absent means the
+   * kernel default order (reply_overdue, reply_due_today, person_weight,
+   * blocks_my_item, wait_age); each entry names one REPLY_RULES member.
+   */
+  reply: z.array(z.enum(REPLY_RULES)).min(1).optional(),
 });
 export type PackSpec = z.infer<typeof PackSpec>;
 export type FieldSpec = PackSpec["fields"][string];

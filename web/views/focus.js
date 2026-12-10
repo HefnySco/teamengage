@@ -47,6 +47,9 @@ const ASK_FIXED = [
   { text: "What did I do for <name>?", stem: "What did I do for " },
   { text: "What do I need from <names>?", stem: "What do I need from " },
   { text: "What do I owe <name>?", stem: "What do I owe " },
+  // TE-0699 — the reply questions read the pack's reply: queue
+  { text: "Who should I answer first?", done: true },
+  { text: "Which emails must I answer today?", done: true },
 ];
 
 // TE-0648 — the priority enum the capture form offers and the pick chip
@@ -166,9 +169,10 @@ const ConversationTranscript = ({ id }) => {
     </div>`;
 };
 
-/** the paste form, the conversations strip and the selected conversation's page */
+/** the paste form, the reply queue, the conversations strip and the selected conversation's page */
 const ConversationsCard = ({ busy, setBusy }) => {
   const [rows, setRows] = useState(undefined); // undefined = loading
+  const [queue, setQueue] = useState(undefined); // the reply queue rows
   const [stamp, setStamp] = useState(0);
   const [conv, setConv] = useState(null); // the row whose page is open
   const [title, setTitle] = useState("");
@@ -183,6 +187,14 @@ const ConversationsCard = ({ busy, setBusy }) => {
       })
       .catch(() => {
         if (!dead) setRows([]);
+      });
+    // TE-0699: the reply queue — needs_reply rows in the pack's reply: order
+    api("/api/focus/replies")
+      .then((r) => {
+        if (!dead) setQueue(r?.replies ?? []);
+      })
+      .catch(() => {
+        if (!dead) setQueue([]);
       });
     return () => {
       dead = true;
@@ -297,6 +309,34 @@ const ConversationsCard = ({ busy, setBusy }) => {
                   <button type="button" class="btn btn-sm btn-link" onClick=${() => setHits(null)}>${tk("dismiss")}</button>
                 </div>
               </div>`
+            }
+            ${
+              // TE-0699: the reply queue — the emails that need an answer,
+              // in the pack's declared order, each with its reason
+              queue === undefined || queue.length === 0
+                ? null
+                : html`<div class="mt-2">
+                    <div class="small fw-semibold text-secondary mb-1">${t("reply queue", "قائمة الرد")}</div>
+                    <div class="list-group">
+                      ${queue.map(
+                        (r) => html`<button
+                          key=${r.id}
+                          type="button"
+                          class="list-group-item list-group-item-action"
+                          onClick=${() => setConv(r)}
+                        >
+                          <div class="d-flex align-items-baseline gap-2">
+                            ${r.kind && html`<span class="badge text-bg-secondary">${r.kind}</span>`}
+                            ${r.state && html`<span class=${`badge ${CONV_STATE_BADGE[r.state] ?? "text-bg-secondary"}`}>${r.state.replace(/_/g, " ")}</span>`}
+                            <span class="id text-nowrap">${r.id}</span>
+                            <span class="fw-semibold text-truncate">${r.title}</span>
+                            ${r.reply_by ? html`<span class="text-secondary small ms-auto text-nowrap">${String(r.reply_by).slice(0, 10)}</span>` : null}
+                          </div>
+                          <div class="text-secondary small text-truncate" title=${r.reason}>${r.reason}</div>
+                        </button>`,
+                      )}
+                    </div>
+                  </div>`
             }
             ${
               rows === undefined
@@ -675,7 +715,7 @@ export const FocusView = ({ brief }) => {
                   >
                     <div class="d-flex align-items-baseline gap-2">
                       <span class="badge text-bg-secondary"
-                        >${h.kind === "note" ? t("note", "ملاحظة") : t("item", "عنصر")}</span
+                        >${h.kind === "note" ? t("note", "ملاحظة") : h.kind === "conversation" ? t("conversation", "محادثة") : t("item", "عنصر")}</span
                       >
                       <span class="id text-nowrap">${h.id}</span>
                       <span class="fw-semibold text-truncate">${h.title}</span>
@@ -759,24 +799,47 @@ export const FocusView = ({ brief }) => {
           html`<div class="te-focus-pick card">
             <div class="card-body d-flex align-items-center gap-3">
               <div class="flex-grow-1">
-                <div class="fw-semibold">${pick.title}</div>
-                <div class="text-secondary small">${pick.reason}</div>
+                <div class="fw-semibold">
+                  ${pick.meta?.reply
+                    ? html`<span class="badge text-bg-warning me-2">${t("reply", "رد")}</span>`
+                    : null}${pick.title}
+                </div>
+                <div class="text-secondary small">
+                  ${pick.meta?.reply ? (pick.meta.reply_reason ?? pick.reason) : pick.reason}
+                </div>
                 ${
-                  fieldChips(pick.meta).length
+                  pick.meta?.reply
                     ? html`<div class="d-flex flex-wrap gap-1 mt-1">
-                        ${fieldChips(pick.meta).map((c) => html`<span class="badge text-bg-secondary">${c}</span>`)}
+                        ${(pick.meta.participants ?? []).map((p) => html`<span class="badge text-bg-light border">${p}</span>`)}
+                        ${pick.meta.reply_by ? html`<span class="badge text-bg-secondary">${t("reply by", "الرد بحلول")}: ${String(pick.meta.reply_by).slice(0, 10)}</span>` : null}
                       </div>`
-                    : null
+                    : fieldChips(pick.meta).length
+                      ? html`<div class="d-flex flex-wrap gap-1 mt-1">
+                          ${fieldChips(pick.meta).map((c) => html`<span class="badge text-bg-secondary">${c}</span>`)}
+                        </div>`
+                      : null
                 }
               </div>
-              <button
-                type="button"
-                class="btn btn-success"
-                disabled=${busy}
-                onClick=${() => start(pick)}
-              >
-                ${tk("focusStart")}
-              </button>
+              ${
+                // a reply pick opens the conversation — there is no item to focus
+                pick.meta?.reply
+                  ? html`<button
+                      type="button"
+                      class="btn btn-warning"
+                      disabled=${busy}
+                      onClick=${() => nav(`item/${pick.id}`)}
+                    >
+                      ${t("answer", "أجب")}
+                    </button>`
+                  : html`<button
+                      type="button"
+                      class="btn btn-success"
+                      disabled=${busy}
+                      onClick=${() => start(pick)}
+                    >
+                      ${tk("focusStart")}
+                    </button>`
+              }
             </div>
           </div>`
     }

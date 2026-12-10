@@ -306,6 +306,15 @@ ui:
 # picked at all.
 now: [priority, start_on, overdue, due_today, waiting_on_me_oldest, fits_minutes, parked_started, age]
 
+# TE-0699: the reply queue order (IDEA TE-0693) — conversations in
+# needs_reply rank by what is overdue or due today on `reply_by`, then
+# the heaviest resolved participant's `weight`, then a thread that
+# blocks one of my open items, then the longest wait. Each queue row and
+# the "Who should I answer first?" answer carry the same one-line
+# reason, and a reply enters the Now? pick with `reply_by` read as its
+# due date — an overdue reply outranks a due-today item.
+reply: [reply_overdue, reply_due_today, person_weight, blocks_my_item, wait_age]
+
 # The item frontmatter. `fields:` carries the shared document base plus
 # `priority` — it renames a kernel field, so it must sit in the `fields:`
 # map (a `node_fields` entry with a kernel name is refused), and the
@@ -380,7 +389,12 @@ node_fields:
   participants: {kind: array, items: string, optional: true, label: {en: "participants", ar: "المشاركون"}}
   state:        {kind: enum, values: [needs_reply, waiting_on_them, closed], optional: true,
                 label: {en: "state", ar: "الحالة"}}
-  reply_by:     {kind: date, optional: true, label: {en: "reply by", ar: "الرد بحلول"}}
+  # TE-0699: the reply date drives the `overdue` flag — an unanswered
+  # thread past reply_by surfaces in the attention inbox and feeds the
+  # reply queue's reply_overdue rule
+  reply_by:     {kind: date, optional: true,
+                drives: {flags: {overdue: {offset: "0d", attention: true}}},
+                label: {en: "reply by", ar: "الرد بحلول"}}
 
 fields_passthrough: true
 
