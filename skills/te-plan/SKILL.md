@@ -61,7 +61,11 @@ names differ between packs; do not reuse them across items.
   acceptance until A is done. "Related", "same area", "nicer after" are
   not dependencies — use `parent` for grouping, the summary for mention.
 - Prefer wide plans — a long chain is a smell. No cycles. Cross-project
-  edges are fine.
+  edges are fine — `depends_on` stays inside this workspace, though.
+- Work in another workspace needs a mirror the human makes with
+  `te mirror` — ask the human for one; never put a `ws:ID` in
+  `depends_on` and never guess an id. `relates`/`found_by` may name a
+  `ws:ID` (reference only, never ordering).
 - `parent` = the epic id. Inside one propose call, earlier items are
   `#0`, `#1`, … (0-based) — prerequisites come first.
 

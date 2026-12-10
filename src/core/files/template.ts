@@ -210,6 +210,10 @@ export const AUTHORING_RULES = `Writing plans and tasks (overlay mode — the ta
 - Every task file has: a "# Title", a "**Depends on:**" line (ids, or
   "nothing"), a "**Touches:**" line (repos/paths), and a "## Acceptance"
   checklist an agent can verify. Format: \`te template\`.
+- A task waits only for tasks in its own workspace: depends_on names
+  local ids only, never a ws:ID. Work in another workspace needs a
+  mirror the human makes with \`te mirror\` — ask the human, never guess
+  an id. relates, found_by and mirror_of may name a ws:ID.
 - Create tasks with propose (it writes the file from the template and
   tracks it) — never by hand. Work generated from an idea names it in
   \`relates\` (reference only — no ordering, no gate). Plain-English version
@@ -250,7 +254,7 @@ export const AUTHORING_RULES = `Writing plans and tasks (overlay mode — the ta
  * rules topics that carry the detail. AGENTS_MD_LIMIT caps its length so
  * a pasted copy stays cheap in every session prompt.
  */
-export const AGENTS_MD_LIMIT = 1200;
+export const AGENTS_MD_LIMIT = 1400;
 
 /** The line only the current short text carries — a file holding it is fresh. */
 export const AGENTS_MD_CURRENT_MARK = "rules <topic> for the detail";
@@ -269,12 +273,14 @@ The daemon answers at ${base}/agent (plain HTTP, or the MCP server
 It registers you, claims the item and returns the token, the claim paths
 and the brief — send the token as X-TE-Session on every later call.
 
-The five rules you must never break:
+The six rules you must never break:
 1. Never edit .teamengage/ files or a task's te: line.
 2. Never move files into done/ — status lives in TeamEngage.
 3. Never git push — the human pushes, answers and accepts.
 4. Never mark work done — submit hands it to the human.
 5. Never widen a task's Touches or acceptance — ask, or propose instead.
+6. Never put a ws:ID in depends_on — foreign work needs a mirror the
+   human makes with te mirror; ask, never guess an id.
 
 Follow the brief's rules: block; propose rules with POST ${base}/agent/remember — the human approves.
 

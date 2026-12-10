@@ -59,7 +59,7 @@ same plan concurrently. That is TeamEngage's reason to exist.
 | **Resource**            | Anything work touches, declared in `workspace.yaml`, **inside or outside** the workspace root: a local git repo, a remote git URL, an SSH folder on another machine (e.g. a Raspberry Pi), a plain local folder, a URL. See §6.3. |
 | **Project**             | Optional grouping inside a workspace (`mission_planner`, `andruav`) with its own ID prefix.                                                                                                                                       |
 | **Item**                | Unit of plannable work. Types: `epic`, `task`, `bug`, `wish`, `spike`, `review`, `idea`, `discussion`. Lives at workspace level (cross-cutting) or project level (detail).                                                          |
-| **Edge**                | `depends_on`, `parent`, `relates`. `blocks` is derived. Edges may cross projects and workspaces (§4.1).                                                                                                                           |
+| **Edge**                | `depends_on`, `parent`, `relates`. `blocks` is derived. Edges may cross projects; `depends_on` stays inside one workspace — `ws:ID` is allowed in `relates`, `found_by` and `mirror_of` (§4.1).                                      |
 | **Turn**                | Whose move it is on an item: `human` or `agent`. Drives both inboxes.                                                                                                                                                             |
 | **Claim**               | A session (agent **or human**) holding an item + its targets. Stored as a file in the plans repo so every machine sees it. No auto-expiry: inactive claims become **stale** and wait for the human.                               |
 | **Evidence**            | Commits, test output, logs, snapshot diffs, notes, reported run cost (`cost:` line) attached on submit.                                                                                                                           |
@@ -195,8 +195,12 @@ Every object has a stable address; references are flexible:
 | `D-0007`                                  | decision                                                       |
 
 So a workspace-level epic `DE-0003` ("Protocol v2") can parent
-project tasks `GL-0002`, `MP-0110`, `AN-0009`, and depend on an item in
-another workspace — all one graph.
+project tasks `GL-0002`, `MP-0110`, `AN-0009` — cross-project edges are
+one graph. A `ws:ID` ref is allowed in `relates`, `found_by` and
+`mirror_of`, never in `depends_on`: a task waits only for tasks in its
+own workspace. Work in another workspace is mirrored instead — the
+human runs `te mirror <ws:ID>`, which lands a local draft stand-in that
+a `depends_on` may name.
 
 ### Item file
 
@@ -1059,7 +1063,7 @@ Content is never copied: `brief` reads the task file live.
 | --- | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
 | 1   | Agent hosts                  | Local, on one or more of the human's machines (§6.4, §6.5).                                                                                     |
 | 2   | Accept → merge?              | Auto-merge locally; conflicts bounce back to the agent (§5, §6.3).                                                                              |
-| 3   | ID scheme                    | Both: workspace prefix for cross-cutting items, project prefixes for detail; cross-workspace via `ws:ID` (§4.1).                                |
+| 3   | ID scheme                    | Both: workspace prefix for cross-cutting items, project prefixes for detail; cross-workspace refs via `ws:ID` in `relates`/`found_by`/`mirror_of` only — `depends_on` stays local (§4.1). |
 | 4   | Resources outside root       | Yes: local paths, git URLs, ssh folders, plain folders, URLs (§4, §6.3).                                                                        |
 | 5   | Human claims                 | Yes; human claims lock targets against agents.                                                                                                  |
 | 6   | Pushing code                 | Never. Merged work is marked _not pushed_; the human pushes to any remote; the daemon detects and records which remote has it.                  |
