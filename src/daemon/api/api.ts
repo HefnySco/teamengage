@@ -38,6 +38,7 @@ import {
   flagOf,
   initialStatusOf,
   loadWorkspacePacks,
+  parseToType,
   phaseOf,
   phaseStatus,
   taskFolderOf,
@@ -46,6 +47,7 @@ import {
   typeSpec,
   type Pack,
 } from "../../core/pack/index.js";
+import { keyValues, resolveStrings } from "../../core/model/refs.js";
 import { pickNow } from "../../core/now/now.js";
 import { searchDocs, type SearchDoc } from "../../core/index/search.js";
 import { parseDuration } from "../../core/model/workspace.js";
@@ -281,7 +283,13 @@ const errText = (e: unknown): string => (e instanceof Error ? e.message : String
 
 // TE-0632: the Focus ask box — fixed questions answered off the index,
 // free text through the same word-match search the deep-search route uses.
-export type FocusAskQuestion = "waiting_me" | "waiting_name" | "due_today" | "did_for";
+export type FocusAskQuestion =
+  | "waiting_me"
+  | "waiting_name"
+  | "due_today"
+  | "did_for"
+  | "need_from"
+  | "owe_name";
 
 export interface FocusAskHit {
   kind: "item" | "note";
@@ -292,6 +300,8 @@ export interface FocusAskHit {
   reason?: string;
   status?: string;
   date?: string;
+  /** the person group the hit belongs to (TE-0696: need_from answers) */
+  group?: string;
 }
 
 export interface FocusAskAnswer {
@@ -356,7 +366,16 @@ const askDueToday = (it: IndexedItem, nowMs: number): boolean => {
   return dueMs >= start && dueMs < start + FOCUS_ASK_DAY_MS;
 };
 
-const focusAskQuestion = (query: string): { kind: FocusAskQuestion; name?: string } | undefined => {
+// TE-0696: "Foo and Poo" — several names split on "and" and commas
+const askNameList = (text: string): string[] =>
+  text
+    .split(/\s*(?:,|\band\b)\s*/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+const focusAskQuestion = (
+  query: string,
+): { kind: FocusAskQuestion; name?: string; names?: string[] } | undefined => {
   const q = query.trim().toLowerCase().replace(/\s+/g, " ").replace(/[?？!！.。]+$/, "").trim();
   if (!q) return undefined;
   if (/^what(?:'s| is| are) waiting on me$/.test(q)) return { kind: "waiting_me" };
@@ -367,6 +386,10 @@ const focusAskQuestion = (query: string): { kind: FocusAskQuestion; name?: strin
   }
   m = /^what did i do for (.+)$/.exec(q);
   if (m?.[1]) return { kind: "did_for", name: m[1] };
+  m = /^what do i need from (.+)$/.exec(q);
+  if (m?.[1]) return { kind: "need_from", names: askNameList(m[1]) };
+  m = /^what do i owe (.+)$/.exec(q);
+  if (m?.[1]) return { kind: "owe_name", name: m[1] };
   return undefined;
 };
 
@@ -380,6 +403,108 @@ const askHit = (it: IndexedItem, reason: string): FocusAskHit => ({
   status: it.meta.status,
   date: it.meta.updated ?? it.meta.created ?? "",
 });
+
+// TE-0696: the fields a person question reads — `for` is who the item
+// waits on (the person's "They owe me" list), `about_person` is who an
+// open item of mine concerns ("I owe them")
+const ASK_PERSON_FIELDS = ["for", "about_person"];
+
+/** The types the pack's for/about_person relations resolve to — the person types. */
+const askPersonTypes = (pack: Pack): Set<string> => {
+  const types = new Set<string>();
+  for (const rel of pack.relations ?? []) {
+    if (rel.resolve === undefined || !ASK_PERSON_FIELDS.includes(rel.field)) continue;
+    for (const entry of rel.to ?? []) {
+      const q = parseToType(entry);
+      if (q.pack === undefined || q.pack === pack.name) types.add(q.type);
+    }
+  }
+  return types;
+};
+
+/** The stored strings a person-matching field carries — the resolve relation's candidates, the plain value as fallback. */
+const askPersonFieldStrings = (pack: Pack, it: IndexedItem, field: string): string[] => {
+  const rel = (pack.relations ?? []).find((r) => r.field === field);
+  const strs = rel?.resolve !== undefined ? resolveStrings(it.meta, rel) : [];
+  if (strs.length) return strs;
+  const plain = askMetaString(it, field);
+  return plain === undefined ? [] : [plain];
+};
+
+/**
+ * TE-0696: the person questions — "what do I need from <names>" answers the
+ * items waiting on each asked person (the `for` strings), "what do I owe
+ * <name>" the open items of mine that name them (`about_person`). An asked
+ * name resolves against the person cards' keys first, so an alias or an
+ * email answers the same as the name; an unknown name keeps its literal
+ * string match. Groups follow the asked order, one per resolved person;
+ * names resolving to an already-grouped person merge into it.
+ */
+const focusAskPersons = (
+  fixed: { kind: FocusAskQuestion; name?: string; names?: string[] },
+  candidates: { it: IndexedItem; pack: Pack }[],
+  work: { it: IndexedItem; pack: Pack }[],
+): FocusAskAnswer => {
+  const personTypes = new Set<string>();
+  for (const { pack } of candidates) for (const t of askPersonTypes(pack)) personTypes.add(t);
+  const byKey = new Map<string, { it: IndexedItem; pack: Pack }[]>();
+  for (const x of candidates) {
+    if (!personTypes.has(x.it.meta.type)) continue;
+    for (const key of keyValues(x.pack, x.it.meta)) {
+      const l = key.toLowerCase();
+      let nodes = byKey.get(l);
+      if (!nodes) byKey.set(l, (nodes = []));
+      nodes.push(x);
+    }
+  }
+  // one asked name's group: its match set (the name plus every key of the
+  // persons it resolves to) and the display name the hits name
+  const groupOf = (name: string) => {
+    const persons = byKey.get(name.toLowerCase()) ?? [];
+    const keys = new Set<string>([name.toLowerCase()]);
+    const ids = new Set<string>();
+    for (const p of persons) {
+      ids.add(p.it.meta.id);
+      for (const k of keyValues(p.pack, p.it.meta)) keys.add(k.toLowerCase());
+    }
+    const display =
+      persons.length === 1
+        ? (askMetaString(persons[0].it, "name") ?? persons[0].it.meta.title ?? name)
+        : name;
+    return { name, keys, ids, display };
+  };
+  const groups: ReturnType<typeof groupOf>[] = [];
+  const names = fixed.kind === "need_from" ? (fixed.names ?? []) : [fixed.name ?? ""];
+  for (const name of names) {
+    const g = groupOf(name);
+    const same = groups.find((x) => [...g.ids].some((id) => x.ids.has(id)));
+    if (same !== undefined) {
+      for (const k of g.keys) same.keys.add(k);
+      for (const id of g.ids) same.ids.add(id);
+      continue;
+    }
+    groups.push(g);
+  }
+  const field = fixed.kind === "need_from" ? "for" : "about_person";
+  const results: FocusAskHit[] = [];
+  for (const g of groups) {
+    const rows = work.filter(({ it, pack }) => {
+      const open =
+        fixed.kind === "need_from"
+          ? flagOf(pack, it.meta.status) === "awaiting"
+          : !pack.terminal.has(it.meta.status);
+      return open && askPersonFieldStrings(pack, it, field).some((s) => g.keys.has(s.toLowerCase()));
+    });
+    rows.sort((a, b) => askOldestFirst(a.it, b.it));
+    for (const { it } of rows) {
+      if (results.some((h) => h.id === it.meta.id)) continue;
+      const reason =
+        fixed.kind === "need_from" ? `Waiting on ${g.display}.` : `About ${g.display} — open.`;
+      results.push({ ...askHit(it, reason), group: g.display });
+    }
+  }
+  return { question: fixed.kind, results };
+};
 
 const askSectionText = (it: IndexedItem, note: boolean): string =>
   [
@@ -409,6 +534,9 @@ export function focusAsk(
     .filter((x): x is { it: IndexedItem; pack: Pack } => x.pack !== undefined && !askArchived(x.it));
   if (fixed !== undefined) {
     const work = candidates.filter((x) => isAskWork(x.pack, x.it));
+    if (fixed.kind === "need_from" || fixed.kind === "owe_name") {
+      return focusAskPersons(fixed, candidates, work);
+    }
     const rows = work.filter(({ it, pack }) => {
       const forName = askForName(it);
       if (fixed.kind === "waiting_me" || fixed.kind === "waiting_name") {

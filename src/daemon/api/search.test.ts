@@ -225,6 +225,94 @@ describe("focusAsk fixed questions (TE-0632)", () => {
   });
 });
 
+/**
+ * TE-0696: the person questions — "what do I need from <names>" reads the
+ * `for` strings of awaiting items, "what do I owe <name>" the `about_person`
+ * strings of open items. An asked name resolves against the person cards'
+ * keys (id, name, aliases, emails) like the index's `resolve: keys`; an
+ * unknown name keeps its literal match. PER nodes are minimal IndexedItems
+ * of the pack's person type.
+ */
+const personItems = (): IndexedItem[] => [
+  askNode("PER-1", "person", "Sara", "ready", {
+    name: "Sara",
+    keys: ["sara@focus.example", "sara jane"],
+  }),
+  askNode("PER-2", "person", "Omar", "ready", {
+    name: "Omar",
+    keys: ["omar@focus.example"],
+  }),
+  askNode("ITM-A", "item", "Sara's answer", "waiting", {
+    for: "Sara",
+    created: "2026-01-02T00:00:00.000Z",
+  }),
+  askNode("ITM-B", "item", "Sara by mail", "waiting", {
+    for: "sara@focus.example",
+    created: "2026-01-05T00:00:00.000Z",
+  }),
+  askNode("ITM-C", "item", "Omar call", "waiting", {
+    for: "Omar",
+    created: "2026-01-03T00:00:00.000Z",
+  }),
+  askNode("ITM-D", "item", "Nobody errand", "waiting", {
+    for: "Nobody",
+    created: "2026-01-04T00:00:00.000Z",
+  }),
+  askNode("ITM-E", "item", "Sara gift", "ready", {
+    about_person: "Sara",
+    created: "2026-01-06T00:00:00.000Z",
+  }),
+  askNode("ITM-F", "item", "Sara letter", "in_progress", {
+    about_person: "sara jane",
+    created: "2026-01-07T00:00:00.000Z",
+  }),
+  askNode("ITM-G", "item", "Sara old", "done", {
+    about_person: "Sara",
+    created: "2026-01-01T00:00:00.000Z",
+  }),
+  askNode("ITM-H", "item", "My chore", "ready", {
+    for: "me",
+    created: "2026-01-08T00:00:00.000Z",
+  }),
+];
+
+describe("focusAsk person questions (TE-0696)", () => {
+  it("'What do I need from Sara and Omar?' groups the waiting items per person, oldest first", () => {
+    const a = ask(personItems(), "What do I need from Sara and Omar?");
+    expect(a.question).toBe("need_from");
+    expect(a.results.map((h) => h.id)).toEqual(["ITM-A", "ITM-B", "ITM-C"]);
+    expect(a.results.map((h) => h.group)).toEqual(["Sara", "Sara", "Omar"]);
+    expect(a.results[0].reason).toContain("Sara");
+  });
+
+  it("a person key answers the same as the name — alias and email", () => {
+    const byMail = ask(personItems(), "what do i need from sara@focus.example?");
+    expect(byMail.results.map((h) => h.id)).toEqual(["ITM-A", "ITM-B"]);
+    const byAlias = ask(personItems(), "What do I need from sara jane?");
+    expect(byAlias.results.map((h) => h.id)).toEqual(["ITM-A", "ITM-B"]);
+    // two asked names resolving to the same person merge into one group
+    const both = ask(personItems(), "What do I need from Sara and sara jane?");
+    expect(both.results.map((h) => h.id)).toEqual(["ITM-A", "ITM-B"]);
+  });
+
+  it("an unknown name keeps its literal match; a name with no items answers empty", () => {
+    const a = ask(personItems(), "What do I need from Nobody?");
+    expect(a.results.map((h) => h.id)).toEqual(["ITM-D"]);
+    expect(a.results[0].group).toBe("nobody");
+    expect(ask(personItems(), "What do I owe Zed?").results).toEqual([]);
+  });
+
+  it("'What do I owe Sara?' returns only open items naming her", () => {
+    const a = ask(personItems(), "What do I owe Sara?");
+    expect(a.question).toBe("owe_name");
+    // ITM-G is done, ITM-A/ITM-B wait on her (they owe me), ITM-H names nobody
+    expect(a.results.map((h) => h.id)).toEqual(["ITM-E", "ITM-F"]);
+    // a key answers the same as the name
+    const byKey = ask(personItems(), "what do i owe sara@focus.example?");
+    expect(byKey.results.map((h) => h.id)).toEqual(["ITM-E", "ITM-F"]);
+  });
+});
+
 describe("focusAsk free text (TE-0632)", () => {
   it("matches open items and notes; a note wins an equal-score tie over a newer item", () => {
     const nodes = [

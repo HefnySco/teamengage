@@ -38,11 +38,14 @@ const STOP_LABEL = {
 
 // TE-0632 — the ask box's fixed questions. A `stem` question takes a name:
 // the suggestion fills the stem and waits for the rest instead of asking.
+// TE-0696 — the person questions take one or more names after the stem.
 const ASK_FIXED = [
   { text: "What is waiting on me?", done: true },
   { text: "What is waiting on <name>?", stem: "What is waiting on " },
   { text: "What is due today?", done: true },
   { text: "What did I do for <name>?", stem: "What did I do for " },
+  { text: "What do I need from <names>?", stem: "What do I need from " },
+  { text: "What do I owe <name>?", stem: "What do I owe " },
 ];
 
 // TE-0648 — the priority enum the capture form offers and the pick chip
@@ -113,10 +116,25 @@ export const FocusView = ({ brief }) => {
       body: html`<b>${s.text}</b>`,
       fixed: s,
     }));
-    return { def: items.length ? { title: t("Questions", "أسئلة"), items } : null, tok: "" };
+    if (items.length) return { def: { title: t("Questions", "أسئلة"), items }, tok: "" };
+    // TE-0696: a bare name matches no fixed question — offer the name
+    // questions with the typed text filled in; picking one asks it
+    const named = ASK_FIXED.filter((s) => s.stem).map((s) => ({
+      insert: s.stem + q,
+      body: html`<b>${s.stem}${q}?</b>`,
+      question: `${s.stem}${q}?`,
+    }));
+    return { def: named.length ? { title: t("Questions", "أسئلة"), items: named } : null, tok: "" };
   };
 
   const onAskPick = (_insert, _tok, item) => {
+    // a name-filled question asks directly — the typed name is already the
+    // whole tail, the stem is not waiting for more text
+    if (item?.question) {
+      setAsk(item.question);
+      runAsk(item.question);
+      return;
+    }
     const s = item?.fixed;
     if (!s) return;
     if (s.stem) {
