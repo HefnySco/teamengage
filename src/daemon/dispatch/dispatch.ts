@@ -805,6 +805,9 @@ export class Dispatcher {
           next_retry_at: typeof down.next_retry_at === "string" ? down.next_retry_at : down.since,
         });
       }
+      // TE-0711: restored memory for an item the workspace no longer has —
+      // or one that closed while the daemon was down — is stale at birth
+      this.pruneItemMemory();
     }
     // TE-0208: a legacy te run command in dispatch.agents is filtered — never
     // silently. One event and a status warning name every dropped entry.
@@ -1426,6 +1429,45 @@ export class Dispatcher {
     }
   }
 
+  /**
+   * TE-0711: drop every per-item memory entry whose id is not an item of
+   * this workspace or sits on a terminal status — restored state and
+   * sweep memory must not keep failures (or retries, pushes and seat
+   * fingerprints) of items that are gone or closed. minted_ids and
+   * role_downs are keyed by session and role — never item ids.
+   */
+  private pruneItemMemory(): void {
+    const index = this.wsr.store.idx;
+    const stale = (id: string): boolean => {
+      const it = index.get(id);
+      return it === undefined || isTerminal(it.meta.status);
+    };
+    for (const map of [this.fixes, this.triedVersions, this.itemFailures, this.retryUntil] as const) {
+      for (const id of map.keys()) {
+        if (stale(id)) map.delete(id);
+      }
+    }
+    for (const id of [...this.pushNow]) {
+      if (stale(id)) this.pushNow.delete(id);
+    }
+    for (const [mandateId, fps] of this.seatState) {
+      for (const itemId of Object.keys(fps)) {
+        if (stale(itemId)) delete fps[itemId];
+      }
+      if (Object.keys(fps).length === 0) this.seatState.delete(mandateId);
+    }
+    for (const counts of this.seatNoProgress.values()) {
+      for (const itemId of counts.keys()) {
+        if (stale(itemId)) counts.delete(itemId);
+      }
+    }
+    for (const held of this.seatHolds.values()) {
+      for (const itemId of held.keys()) {
+        if (stale(itemId)) held.delete(itemId);
+      }
+    }
+  }
+
   private collectBoard(ops: WorkspaceOps, reapAdopted = true): {
     items: RunItem[];
     ready: string[];
@@ -1434,7 +1476,11 @@ export class Dispatcher {
   } {
     // TE-0590: the report reads state only — it skips the reap, which
     // deletes dead children and persists failure memory
-    if (reapAdopted) this.reapAdoptedChildren();
+    if (reapAdopted) {
+      this.reapAdoptedChildren();
+      // TE-0711: a gone or closed item's memory is stale — sweep it
+      this.pruneItemMemory();
+    }
     const machine = this.wsr.store.machine;
     const now = this.clock.now();
     const windowMs = this.liveWindowMs();
@@ -1996,11 +2042,13 @@ export class Dispatcher {
       next,
       waiting_human: waitingHuman,
       failures: Object.fromEntries(this.failures),
-      // TE-0614: failure counts on a closed item are history, not a live failure
+      // TE-0614/TE-0711: failure counts on a closed item are history, and a
+      // count for an id the workspace no longer has is stale — neither is a
+      // live failure
       item_failures: [...this.itemFailures]
         .filter(([id]) => {
-          const item = itemById.get(id);
-          return item === undefined || !isTerminal(item.status);
+          const item = ops.index.get(id);
+          return item !== undefined && !isTerminal(item.meta.status);
         })
         .map(([id, failures]) => ({ id, failures })),
       blocks,

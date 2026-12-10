@@ -4042,6 +4042,67 @@ describe("dispatch state persists across a restart (TE-0223)", () => {
   });
 });
 
+describe("per-item dispatch memory for gone or closed items is pruned (TE-0711)", () => {
+  const stateFile = () => join(home, "dispatch", "ws.json");
+  const readState = () =>
+    JSON.parse(readFileSync(stateFile(), "utf8")) as {
+      item_failures?: Record<string, number>;
+    };
+
+  it("a saved state with failures for an id the workspace no longer has loads without it", async () => {
+    const wsr = await makeWs(`dispatch:\n  enabled: false\n`, [{ id: "WS-0001", status: "ready" }]);
+    mkdirSync(join(home, "dispatch"), { recursive: true });
+    writeFileSync(
+      stateFile(),
+      `${JSON.stringify({
+        item_failures: { "WS-0001": 2, "WS-9999": 1 },
+        retry_until: { "WS-9999": 123 },
+        push_now: ["WS-9999"],
+      })}\n`,
+    );
+    const d = dispatcher(wsr);
+    // the gone id's entries never reach memory — the live item's count survives the load
+    const report = d.report();
+    expect(report.item_failures.find((f) => f.id === "WS-9999")).toBeUndefined();
+    expect(report.item_failures.find((f) => f.id === "WS-0001")?.failures).toBe(2);
+    expect(d.status().push_now).toEqual([]);
+  });
+
+  it("a done item's failure count is removed at the next sweep", async () => {
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
+      [
+        { id: "WS-0001", status: "ready" },
+        { id: "WS-0002", status: "ready" },
+      ],
+    );
+    const ops = new WorkspaceOps(wsr, sessions, undefined, home);
+    mkdirSync(join(home, "dispatch"), { recursive: true });
+    writeFileSync(
+      stateFile(),
+      `${JSON.stringify({ item_failures: { "WS-0001": 1, "WS-0002": 2 } })}\n`,
+    );
+    const d = dispatcher(wsr);
+    // both items live at load — both counts are kept
+    expect(d.report().item_failures.find((f) => f.id === "WS-0002")?.failures).toBe(2);
+    const it = ops.index.get("WS-0002")!;
+    await ops.store.perform(
+      "WS-0002",
+      it.meta.version,
+      { kind: "human", session: "human", machine: "test" },
+      { type: "complete" },
+    );
+    expect(ops.index.get("WS-0002")!.meta.status).toBe("done");
+    d.tick();
+    // the map itself lost the entry — a persist writes the pruned state
+    d.pause("writing state");
+    const saved = readState();
+    expect(saved.item_failures?.["WS-0002"]).toBeUndefined();
+    expect(saved.item_failures?.["WS-0001"]).toBe(1);
+    expect(d.report().item_failures.find((f) => f.id === "WS-0002")).toBeUndefined();
+  });
+});
+
 describe("a swept release holds the item's next pick (TE-0423)", () => {
   it("admission refuses the released item until dispatch_retry_after passes", async () => {
     const wsr = await makeWs(
