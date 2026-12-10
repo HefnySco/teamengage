@@ -12,7 +12,14 @@
 const escapeHtml = (t) =>
   t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
-const ID_RE = /\b([A-Z][A-Z0-9]*-\d{4})\b/g;
+// A `ws:ID` arm first so `ironfield:IR-0004` renders as one unit: valid
+// refs (ws shape src/core/model/refs.ts NAME_RE, id shape the local \d{4}
+// rule) become workspace-switching links; a bad ws or bad id shape stays
+// plain text — the candidate arm already consumed it, so the id never
+// degrades into a local item link. The second arm is the bare local id.
+const ITEM_REF_RE = /\b([^\s:()[\]<>"']+):([A-Za-z0-9][A-Za-z0-9-]*)|\b([A-Z][A-Z0-9]*-\d{4})\b/g;
+const WS_NAME_SHAPE = /^[a-z][a-z0-9_-]*$/;
+const WS_ID_SHAPE = /^[A-Z][A-Z0-9]*-\d{4}$/;
 const FOLDER_REF_RE = /\bfolder:(f-[a-z0-9]{10})\b/gi;
 
 const noFolder = () => undefined;
@@ -120,7 +127,11 @@ function inline(text) {
       if (folder?.path === undefined) return m;
       return `<a class="folder id" href="#/folder/${clean}" title="${clean}">${escapeHtml(folder.path)}</a>`;
     });
-    return withFolders.replace(ID_RE, '<a class="item id" href="#/item/$1">$1</a>');
+    return withFolders.replace(ITEM_REF_RE, (m, ws, wsId, bareId) => {
+      if (bareId !== undefined) return `<a class="item id" href="#/item/${bareId}">${bareId}</a>`;
+      if (!WS_NAME_SHAPE.test(ws) || !WS_ID_SHAPE.test(wsId)) return m;
+      return `<a class="item id ws" href="/ui?ws=${encodeURIComponent(ws)}#/item/${wsId}">${ws}:${wsId}</a>`;
+    });
   });
   return out.replace(/\uE000(\d+)\uE000/g, (_m, i) => codes[Number(i)]);
 }
