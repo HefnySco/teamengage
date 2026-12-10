@@ -1,7 +1,9 @@
 # Focus demo pack — a personal "what do I do now" tool for one person.
 # Types: item (the capture — a repeating item carries `repeat` and the
-# kernel's `repeats` construct spawns its successor at done, TE-0648)
-# and note (a quick note). The human is the only person in the loop:
+# kernel's `repeats` construct spawns its successor at done, TE-0648),
+# note (a quick note) and person (a card for who an item is for or waits
+# on — `for`/`about_person` strings resolve against its keys, TE-0695).
+# The human is the only person in the loop:
 # every status move is a human-gated kernel action and no transition ever
 # passes through in_review. Status ids reuse the kernel spellings so the
 # state machine, turns and the TE-0630 focus endpoint work unchanged; the
@@ -46,7 +48,7 @@ types:
     keys: [id]
     statuses: [draft, ready, in_progress, waiting, done, dropped]
     initial: draft                   # a one-line capture lands in the inbox
-    fields: [id, title, status, version, created, updated, finished_at, question, for, role, size, due, review_by, started, remembered,
+    fields: [id, title, status, version, created, updated, finished_at, question, for, about_person, role, size, due, review_by, started, remembered,
              parent, depends_on, remind_at, priority, start_on, repeat, context, repeated_at]
     # TE-0658: the dates and planning fields the human may fix after capture —
     # the gantt reads start_on/due, so a wrong date is one Fields-panel save
@@ -81,7 +83,7 @@ types:
           open: true
           columns: 2
           show_when: {status: [ready, in_progress, waiting]}
-          fields: [for, {field: role, widget: chip}, {field: context, widget: markdown, span: 2}]
+          fields: [for, about_person, {field: role, widget: chip}, {field: context, widget: markdown, span: 2}]
         - id: memory
           fields: [{field: remembered, widget: tags, hide_empty: true}]
         - notes
@@ -97,6 +99,40 @@ types:
     initial: ready
     fields: [id, title, status, version, created, updated, finished_at, about]
     required: [id, title]
+  # TE-0695: a person card — who an item is for or waits on. The PER
+  # identity shape from docs/MULTI-PACK.md (id, name, keys): `keys`
+  # carries the name's aliases and email addresses, so a `for` or
+  # `about_person` string written as a name or an address resolves to
+  # the same card. Never claimed — it is a document, not work.
+  - id: person
+    class: entity
+    display: {kind: idea, label: "person"}
+    claimable: false
+    files: 'people/*.person.md'
+    keys: [id, name, keys]
+    statuses: [ready]
+    initial: ready
+    fields: [id, title, status, version, created, updated, finished_at, name, keys, relation, weight]
+    # the slim card — the relation/weight chips and the identity fields
+    # in one section; the owe lists land as the for/about_person reverse
+    # facets, no agent detail fold
+    layout:
+      header:
+        - {field: relation, widget: chip, hide_empty: true}
+        - {field: weight, widget: text, hide_empty: true}
+      blocks: [deps, body]
+      body: {tabs: [simple]}
+      deps: {gate: false}
+      agent_fold: []
+      sections:
+        - id: identity
+          label: {en: "Identity", ar: "الهوية"}
+          open: true
+          fields: [name, {field: keys, widget: tags}]
+        - notes
+        - history
+    required: [id, name]
+    note: "a person — the PER shape of docs/MULTI-PACK.md (id, name, keys) plus relation and weight"
 
 # The question an `ask` leaves on a waiting item — the focus endpoint writes
 # "waiting on <name>" into it and `for` names the person.
@@ -124,6 +160,26 @@ relations:
     effect: none
     reverse: {id: about, label: "about"}
     shape: {item: [note]}
+  # TE-0695: `for` names the person an item waits on — the stored string
+  # resolves against person keys (name, alias or email); an unknown name
+  # stays a plain string and keeps its Now? meaning. The reverse facet is
+  # the person's "They owe me" list.
+  - id: for
+    field: for
+    to: [person]
+    resolve: keys
+    effect: none
+    reverse: {id: they_owe_me, label: "They owe me"}
+    shape: {item: [person]}
+  # TE-0695: `about_person` names the person an item of mine concerns —
+  # its reverse facet is the person's "I owe them" list.
+  - id: about_person
+    field: about_person
+    to: [person]
+    resolve: keys
+    effect: none
+    reverse: {id: i_owe_them, label: "I owe them"}
+    shape: {item: [person]}
   # TE-0648: the core parent/depends_on fields as real edges — a sub-item
   # names the item it is part of, and an item waits for its depends_on
   # targets to reach done or dropped before it is a Now? pick
@@ -231,6 +287,17 @@ node_fields:
   # about; `remembered` on an item lists the notes saved at its close
   about:      {kind: string, optional: true, label: {en: "about", ar: "عن"}}
   remembered: {kind: array, items: string, optional: true, label: {en: "remembered", ar: "ما تُذكر"}}
+  # TE-0695: the person an item concerns — `for` is who it waits on, this
+  # is who it is about; both resolve against person keys
+  about_person: {kind: string, optional: true, label: {en: "about person", ar: "عن الشخص"}}
+  # TE-0695: the person fields — `name` and `keys` are the PER identity
+  # (the display name, then its aliases and email addresses), `relation`
+  # is what the person is to the human, `weight` how much it counts
+  name:     {kind: string, optional: true, label: {en: "name", ar: "الاسم"}}
+  keys:     {kind: array, items: string, optional: true, label: {en: "keys", ar: "الأسماء"}}
+  relation: {kind: enum, values: [manager, colleague, customer, friend, family, other], optional: true,
+           label: {en: "relation", ar: "العلاقة"}}
+  weight:   {kind: int, min: 1, max: 5, optional: true, default: 3, label: {en: "weight", ar: "الوزن"}}
   # TE-0648: the repeat fields — `start_on` gates the Now? pick until its
   # date arrives; `repeat` holds the cadence (1d, 2w, 1m, 1y) the
   # `repeats` construct reads at done; `repeated_at` is its exactly-once

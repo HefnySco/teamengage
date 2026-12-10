@@ -13,6 +13,12 @@ The bank has:
   when it finishes, TE-0648);
 - one note (`notes/NOT-0001.note.md`) — a quick capture that never enters
   the lifecycle;
+- two persons (`people/PER-*.person.md`) — Sara (colleague) and Omar
+  (manager). A `for` string on an item resolves against a person's keys
+  (its name, aliases and email addresses): ITM-0005's `for: Sara` links
+  to Sara's card. `about_person` names the person an item of mine
+  concerns — ITM-0009's `about_person: Sara` lands on Sara's card under
+  "I owe them", while items waiting on her list under "They owe me";
 - three human claims so the doing and waiting items show a holder.
 
 The pack has no `in_review` status and no agent turn: the human is the only

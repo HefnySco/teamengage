@@ -396,9 +396,47 @@ describe("the fit packs (TE-0323)", () => {
     // every status sits on exactly one turn list — all of them the human's
     expect(pack.turn.human).toEqual(pack.statuses.map((s) => s.id));
     expect(pack.turn.agent).toEqual([]);
-    for (const id of ["item", "note"]) {
+    for (const id of ["item", "note", "person"]) {
       expect(pack.types.find((t) => t.id === id), id).toBeDefined();
     }
+    // TE-0695: the person card — a document node `for`/`about_person`
+    // strings resolve against through its keys (name, aliases, email)
+    const person = pack.types.find((t) => t.id === "person")!;
+    expect(person.claimable).toBe(false);
+    expect(person.files).toBe("people/*.person.md");
+    expect(person.keys).toEqual(["id", "name", "keys"]);
+    expect(person.fields).toEqual(
+      expect.arrayContaining(["name", "keys", "relation", "weight"]),
+    );
+    expect(person.required).toEqual(["id", "name"]);
+    // both person edges are key-resolved references carrying the owe facets
+    const rel = (id: string) => pack.relations?.find((r) => r.id === id);
+    expect(rel("for")).toMatchObject({
+      field: "for",
+      to: ["person"],
+      resolve: "keys",
+      effect: "none",
+      reverse: { id: "they_owe_me", label: "They owe me" },
+    });
+    expect(rel("about_person")).toMatchObject({
+      field: "about_person",
+      to: ["person"],
+      resolve: "keys",
+      effect: "none",
+      reverse: { id: "i_owe_them", label: "I owe them" },
+    });
+    // the person vocabulary lives in node_fields — relation is the enum
+    // the task fixes, weight defaults to 3
+    expect(pack.node_fields?.relation?.values).toEqual([
+      "manager",
+      "colleague",
+      "customer",
+      "friend",
+      "family",
+      "other",
+    ]);
+    expect(pack.node_fields?.weight).toMatchObject({ kind: "int", min: 1, max: 5, default: 3 });
+    expect(pack.node_fields?.about_person?.kind).toBe("string");
     // TE-0647: Focus is the workspace's only pack — the task/schedule
     // compatibility shells are gone and the files carry their own spellings
     expect(pack.types.find((t) => t.id === "task")).toBeUndefined();

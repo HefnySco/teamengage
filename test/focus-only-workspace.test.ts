@@ -54,6 +54,50 @@ updated: 2026-12-08T00:00:00.000Z
 Depends on ITM-0005 — not a Now? pick until it finishes.
 `,
 );
+// TE-0695: an item waiting on Sara by her email key — the `for` relation
+// resolves the address against the person's keys like the plain name
+writeFileSync(
+  join(wsRoot, "captures", "ITM-0100.item.md"),
+  `---
+id: ITM-0100
+type: item
+version: 1
+title: "Waiting on Sara by email"
+status: waiting
+for: sara@focus.example
+question:
+  text: "waiting on Sara — the deck sign-off"
+  asked_by: human
+  asked_at: 2026-12-08T00:00:00.000Z
+created: 2026-12-08T00:00:00.000Z
+updated: 2026-12-08T00:00:00.000Z
+---
+
+for is an email address — it resolves to PER-0001 through her keys.
+`,
+);
+// TE-0695: an unknown `for` name — it loads as a plain string and keeps
+// its old Now? meaning (not the human's move), no resolved person
+writeFileSync(
+  join(wsRoot, "captures", "ITM-0101.item.md"),
+  `---
+id: ITM-0101
+type: item
+version: 1
+title: "Waiting on a name nobody knows"
+status: waiting
+for: Nobody
+question:
+  text: "waiting on Nobody"
+  asked_by: human
+  asked_at: 2026-12-08T00:00:00.000Z
+created: 2026-12-08T00:00:00.000Z
+updated: 2026-12-08T00:00:00.000Z
+---
+
+for names no person — the string stays as stored.
+`,
+);
 execFileSync("git", ["init", "-b", "main"], { cwd: wsRoot });
 execFileSync("git", ["config", "user.email", "t@t"], { cwd: wsRoot });
 execFileSync("git", ["config", "user.name", "t"], { cwd: wsRoot });
@@ -150,8 +194,9 @@ describe("the Focus workspace stands alone — packs: [focus] (TE-0647)", () => 
     const { loadPack } = await import("../src/core/pack/load.js");
     const pack = loadPack(join(wsRoot, "packs", "focus", "pack.yaml"));
     const typeIds = pack.types.map((t) => t.id);
-    // TE-0648: the routine type is gone — a repeating item carries `repeat`
-    expect(typeIds).toEqual(["item", "note"]);
+    // TE-0648: the routine type is gone — a repeating item carries `repeat`;
+    // TE-0695: the person card is the third document type
+    expect(typeIds).toEqual(["item", "note", "person"]);
     for (const dir of ["captures", "notes"]) {
       for (const f of readdirSync(join(wsRoot, dir))) {
         const fm = /^---\n([\s\S]*?)\n---/.exec(readFileSync(join(wsRoot, dir, f), "utf8"))?.[1] ?? "";
@@ -173,6 +218,40 @@ describe("the Focus workspace stands alone — packs: [focus] (TE-0647)", () => 
     expect(byType.get("NOT-0001")).toBe("note");
     // TE-0648: the routine file is a repeating item now
     expect(byType.get("ITM-0008")).toBe("item");
+    // TE-0695: the two seeded person cards index as person nodes
+    expect(byType.get("PER-0001")).toBe("person");
+    expect(byType.get("PER-0002")).toBe("person");
+  });
+
+  it("the person card resolves `for`/`about_person` strings and lists the owe facets (TE-0695)", async () => {
+    type Brief = {
+      item: { meta: Record<string, unknown>; resolved?: Record<string, { key: string; nodes: string[] }[]> };
+      linked_from?: Record<string, { id: string; label?: string; refs: { id: string }[] }>;
+    };
+    // `for: Sara` resolves to her card — an email key resolves the same
+    const itm5 = (await (await api("/api/items/ITM-0005?ws=demo_focus")).json()) as Brief;
+    expect(itm5.item.meta.for).toBe("Sara");
+    expect(itm5.item.resolved?.for?.[0]?.nodes).toEqual(["PER-0001"]);
+    const itm100 = (await (await api("/api/items/ITM-0100?ws=demo_focus")).json()) as Brief;
+    expect(itm100.item.meta.for).toBe("sara@focus.example");
+    expect(itm100.item.resolved?.for?.[0]?.nodes).toEqual(["PER-0001"]);
+    // an unknown name stays a plain string — it resolves to no node and
+    // still loads; the Now? pick is unchanged below
+    const itm101 = (await (await api("/api/items/ITM-0101?ws=demo_focus")).json()) as Brief;
+    expect(itm101.item.meta.for).toBe("Nobody");
+    expect(itm101.item.resolved?.for?.[0]?.nodes).toEqual([]);
+    // the person page's owe lists: "They owe me" names the items waiting
+    // on Sara, "I owe them" the items of mine about her
+    const sara = (await (await api("/api/items/PER-0001?ws=demo_focus")).json()) as Brief;
+    expect(sara.linked_from?.they_owe_me?.label).toBe("They owe me");
+    expect(sara.linked_from?.they_owe_me?.refs.map((r) => r.id)).toEqual(
+      expect.arrayContaining(["ITM-0005", "ITM-0100"]),
+    );
+    expect(sara.linked_from?.i_owe_them?.label).toBe("I owe them");
+    expect(sara.linked_from?.i_owe_them?.refs.map((r) => r.id)).toEqual(["ITM-0009"]);
+    // Omar has no referrers — the facets stay empty, the card still loads
+    const omar = (await (await api("/api/items/PER-0002?ws=demo_focus")).json()) as Brief;
+    expect(omar.linked_from?.they_owe_me).toBeUndefined();
   });
 
   it("the Focus flow works — Now? picks, the human moves an item, a pack-degraded route is absent", async () => {
