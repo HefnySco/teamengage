@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 // web/ops-floor.js is a plain ES module (no types) — vitest imports it as-is
-import { derive, dispatchMood, feed, goneChair, goneFailEvents, isReviewerSession, OFFICE_GONE_MS, OFFICE_LEFT_MS, sessionKind, seatLoad, seatMood, seatReviewing, sweepGone, verdictMarks } from "../web/ops-floor.js";
+import { derive, dispatchMood, feed, goneChair, goneFailEvents, isReviewerSession, OFFICE_GONE_MS, OFFICE_LEFT_MS, sessionKind, seatLoad, seatMood, seatReviewing, sweepGone, verdictMarks, teamTab, DESK_SORTS, deskScope, delegateDefaults, DELEGATE_TRUSTS, delegatePowers, deskRows, deskSort } from "../web/ops-floor.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -718,5 +718,89 @@ describe("sessionKind (TE-0233)", () => {
     expect(sessionKind(session({ role: undefined, agent: "devops", label: "GL-0212" }))).toBe("coder");
     expect(sessionKind(session({ role: undefined, agent: "forge", label: "GL-0212" }))).toBe("coder");
     expect(sessionKind(undefined)).toBe("coder");
+  });
+});
+
+// TE-0690 — the My desk tab's pure row/tab/scope logic
+describe("teamTab (TE-0690)", () => {
+  it("opens the desk only on tab=desk", () => {
+    expect(teamTab("desk")).toBe("desk");
+    expect(teamTab("floor")).toBe("floor");
+    expect(teamTab(null)).toBe("floor");
+    expect(teamTab(undefined)).toBe("floor");
+    expect(teamTab("Desk")).toBe("floor");
+  });
+});
+
+describe("delegate defaults (TE-0690)", () => {
+  it("scopes to the waiting ids, never a bare '*'", () => {
+    expect(deskScope(["GL-0001", "TE-0002"])).toBe("GL-0001, TE-0002");
+    expect(deskScope([])).toBe("");
+    const d = delegateDefaults(["GL-0001"]);
+    expect(d.scope).toBe("GL-0001");
+    expect(d.powers).toEqual(["answer", "approve"]);
+    expect(d.stop).toEqual({ no_progress: 2 });
+  });
+
+  it("maps trust levels to power lists; custom defers to the form", () => {
+    expect(DELEGATE_TRUSTS).toEqual(["light", "full", "custom"]);
+    expect(delegatePowers("light")).toEqual(["answer", "approve"]);
+    expect(delegatePowers("full")).toEqual(["answer", "approve", "accept"]);
+    expect(delegatePowers("custom")).toBeNull();
+  });
+});
+
+describe("deskRows (TE-0690)", () => {
+  const items = [
+    { id: "GL-0001", title: "q1", claim: { holder: "devin@desktop#9" }, created: "2026-12-01T08:00:00.000Z" },
+    { id: "GL-0002", title: "ok review", ai_review: { verdict: "ok" }, updated: "2026-12-01T09:00:00.000Z" },
+    { id: "GL-0003", title: "bad review", ai_review: { verdict: "issues" }, updated: "2026-12-01T10:00:00.000Z" },
+  ];
+  const you = [
+    { id: "GL-0001", mode: "ask", question: { asked_at: "2026-12-01T08:30:00.000Z" } },
+    { id: "GL-0002", mode: "accept", deps: [] },
+    { id: "GL-0003", mode: "accept", deps: ["GL-0004"] },
+  ];
+
+  it("kinds, titles, ages, blocks and advice", () => {
+    const rows = deskRows(you, items, [{ id: "GL-0001", option: "ship it" }], () => undefined);
+    expect(rows.map((r) => r.kind)).toEqual(["question", "review_ok", "review_issues"]);
+    expect(rows[0].title).toBe("q1");
+    expect(rows[0].at).toBe("2026-12-01T08:30:00.000Z");
+    expect(rows[0].blocks).toBe("devin");
+    expect(rows[0].advice).toBe("ship it");
+    expect(rows[1].at).toBe("2026-12-01T09:00:00.000Z");
+    expect(rows[1].deps).toEqual([]);
+    expect(rows[2].deps).toEqual(["GL-0004"]);
+    // a human-held claim blocks nobody; advice rides asks only
+    const human = deskRows([{ id: "GL-0001", mode: "ask", question: {} }], [{ ...items[0], claim: { holder: "human" } }], [], undefined);
+    expect(human[0].blocks).toBeUndefined();
+    expect(rows[1].advice).toBeUndefined();
+  });
+
+  it("marks the id a live mandate covers", () => {
+    const rows = deskRows(you, items, [], (id) => (id === "GL-0002" ? "M-1" : undefined));
+    expect(rows[1].coveredBy).toBe("M-1");
+    expect(rows[0].coveredBy).toBeUndefined();
+  });
+});
+
+describe("deskSort (TE-0690)", () => {
+  const rows = [
+    { id: "B", kind: "review_ok", at: "2026-12-01T09:00:00.000Z" },
+    { id: "C", kind: "question", at: "2026-12-01T07:00:00.000Z" }, // unblocked question → last group
+    { id: "A", kind: "question", blocks: "devin", at: "2026-12-01T10:00:00.000Z" },
+    { id: "D", kind: "review_issues", at: "2026-12-01T08:00:00.000Z" },
+  ];
+
+  it("impact: blocking questions, then review-ok accepts, then the rest — oldest first in each", () => {
+    expect(deskSort(rows, "impact").map((r) => r.id)).toEqual(["A", "B", "C", "D"]);
+  });
+
+  it("oldest: age alone, and the input array is not touched", () => {
+    const copy = [...rows];
+    expect(deskSort(rows, "oldest").map((r) => r.id)).toEqual(["C", "D", "B", "A"]);
+    expect(rows).toEqual(copy);
+    expect(DESK_SORTS).toEqual(["impact", "oldest"]);
   });
 });

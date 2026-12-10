@@ -417,3 +417,123 @@ export function feed(dispatchEvents, historyEvents, sessions) {
   }
   return out.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 }
+
+// ---- TE-0690 — the My desk tab ----------------------------------------------
+// The team page splits into a Floor tab (the rooms, unchanged) and a My desk
+// tab: the waiting items as decision rows, the live mandates as steward
+// cards, and the Delegate card that replaces the one-click 'act as me'. The
+// row model and the tab/sort/scope logic are pure so vitest can exercise
+// them without a browser.
+
+/**
+ * Which team-page tab the hash names. `raw` is hashParams().get("tab") —
+ * only "desk" opens the desk; anything else is the floor.
+ * @param {string|null|undefined} raw
+ * @returns {'floor'|'desk'}
+ */
+export function teamTab(raw) {
+  return raw === "desk" ? "desk" : "floor";
+}
+
+/** The two desk sort modes — 'impact' groups by decision weight, 'oldest' by age. */
+export const DESK_SORTS = ["impact", "oldest"];
+
+/**
+ * The scope selector the Delegate card defaults to: the waiting item ids as
+ * one selector list — never '*' unless the human picks it.
+ * @param {string[]} ids
+ * @returns {string}
+ */
+export function deskScope(ids) {
+  return (ids ?? []).join(", ");
+}
+
+/**
+ * The Delegate card's out-of-the-box answers: scope = the waiting items,
+ * powers = answer + approve (light trust — accept stays the human's pick),
+ * stop = two no-progress returns.
+ * @param {string[]} deskIds
+ * @returns {{scope:string,powers:string[],stop:{no_progress:number}}}
+ */
+export function delegateDefaults(deskIds) {
+  return { scope: deskScope(deskIds), powers: ["answer", "approve"], stop: { no_progress: 2 } };
+}
+
+/** The trust levels the Delegate card offers. 'custom' unlocks the full powers form. */
+export const DELEGATE_TRUSTS = ["light", "full", "custom"];
+
+/**
+ * The powers a trust level grants: light = answer + approve; full adds
+ * accept. 'custom' returns null — the form's checkbox set owns the list.
+ * @param {'light'|'full'|'custom'} trust
+ * @returns {string[]|null}
+ */
+export function delegatePowers(trust) {
+  if (trust === "light") return ["answer", "approve"];
+  if (trust === "full") return ["answer", "approve", "accept"];
+  return null;
+}
+
+/**
+ * The agent name a session id names — 'devin@mhefnyDT#ca92' → 'devin'.
+ * "human"/"cli" come back undefined: a seat no agent sits in blocks nobody.
+ * @param {string|undefined} holder
+ * @returns {string|undefined}
+ */
+const agentOf = (holder) => {
+  const name = (holder ?? "").split("@")[0];
+  return name && name !== "human" && name !== "cli" ? name : undefined;
+};
+
+/**
+ * One decision row of the My desk queue. The `you` entries of derive()
+ * (mode ask/accept) gain the item's title, the kind badge the row shows,
+ * the age the sort reads, the advisor's fresh answer (decision card option)
+ * and the name of the agent a waiting question blocks.
+ * @param {Array<object>} you derive().you — {id, mode:'ask'|'accept', question?, deps?}
+ * @param {Array<object>|undefined} items the /api/items rows (title, ai_review, claim)
+ * @param {Array<object>|undefined} cards the inbox decision cards (option = advised answer)
+ * @param {(id:string)=>string|undefined} coverOf item id → live mandate id covering it
+ * @returns {Array<object>}
+ */
+export function deskRows(you, items, cards, coverOf) {
+  const byId = new Map((items ?? []).map((i) => [i.id, i]));
+  const cardOf = new Map((cards ?? []).map((c) => [c.id, c]));
+  return (you ?? []).map((d) => {
+    const it = byId.get(d.id);
+    const card = cardOf.get(d.id);
+    const ask = d.mode === "ask";
+    const verdict = it?.ai_review?.verdict;
+    return {
+      id: d.id,
+      doc: d,
+      kind: ask ? "question" : verdict === "ok" ? "review_ok" : "review_issues",
+      // a question ages from when it was asked; an accept row from the
+      // item's last update — the same clock the inbox's age cell reads
+      at: ask ? d.question?.asked_at : (it?.updated ?? it?.created),
+      title: it?.title ?? d.title ?? "",
+      deps: d.deps ?? [],
+      advice: ask ? card?.option : undefined,
+      // a waiting question blocks the seat that asked it — the claim
+      // holder names it, asked_by is the fallback for a released claim
+      blocks: ask ? agentOf(it?.claim?.holder ?? d.question?.asked_by) : undefined,
+      coveredBy: coverOf?.(d.id),
+    };
+  });
+}
+
+/**
+ * Order the desk rows. 'impact': questions that block an agent first, then
+ * accepts with review ok, then the rest — oldest first inside each group.
+ * 'oldest': by age alone.
+ * @param {Array<object>} rows deskRows() output
+ * @param {'impact'|'oldest'} mode
+ * @returns {Array<object>} a new array — the input is not touched
+ */
+export function deskSort(rows, mode) {
+  const age = (r) => Date.parse(r.at ?? "") || 0;
+  const byAge = (a, b) => age(a) - age(b) || a.id.localeCompare(b.id, undefined, { numeric: true });
+  if (mode === "oldest") return [...(rows ?? [])].sort(byAge);
+  const rank = (r) => (r.kind === "question" && r.blocks ? 0 : r.kind === "review_ok" ? 1 : 2);
+  return [...(rows ?? [])].sort((a, b) => rank(a) - rank(b) || byAge(a, b));
+}

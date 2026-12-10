@@ -3285,3 +3285,70 @@ details.sum-raw > summary:hover { color: var(--bs-body-color); }
 .te-gantt-unsched-row:hover {
   background: var(--bs-tertiary-bg);
 }
+
+/* TE-0690 — the team page's Floor / My desk tabs */
+.of-tabs { display: flex; align-items: center; gap: 4px; margin-bottom: 10px; border-bottom: 1px solid var(--of-line); }
+.of-tab { background: none; border: 0; border-bottom: 2px solid transparent; padding: 4px 10px; font-size: 12px; color: var(--of-dim); cursor: pointer; }
+.of-tab.on { color: var(--bs-emphasis-color); border-bottom-color: var(--of-fig); }
+.of-tab-n { display: inline-block; min-width: 16px; margin-inline-start: 5px; padding: 0 4px; border-radius: 8px; background: var(--te-st-waiting, #f0b400); color: #fff; font-size: 10px; line-height: 16px; text-align: center; }
+.of-tab-mini { margin-inline-start: auto; font-size: 11px; }
+.of-tab-steward { color: var(--of-fig); }
+
+/* the compact desk card on the floor */
+.of-peek { position: relative; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 6px; cursor: pointer; border: 1px solid var(--of-line); border-radius: 8px; background: var(--bs-secondary-bg); }
+.of-peek:hover { border-color: var(--of-fig); }
+.of-figwrap { position: relative; width: 40px; height: 64px; }
+.of-figwrap svg { width: 100%; height: 100%; display: block; }
+.of-figwrap .of-halo { position: absolute; inset: -4px; border-radius: 50%; border: 2px dashed var(--te-st-waiting, #f0b400); animation: of-spin 14s linear infinite; }
+.of-figwrap.of-clear .of-halo { display: none; }
+.of-figwrap.of-clear svg { opacity: .55; }
+.of-peek-sum { text-align: center; }
+.of-peek-n { font-size: 12px; font-weight: 600; }
+.of-peek-top { font-size: 10px; color: var(--of-dim); max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.of-peek-open { font-size: 10px; color: var(--of-fig); }
+@keyframes of-spin { to { transform: rotate(360deg); } }
+
+/* the My desk tab — queue on the left, steward + delegate on the right */
+.of-deskpage { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 10px; margin-bottom: 10px; }
+.of-side { display: flex; flex-direction: column; gap: 10px; }
+.of-you-top { display: flex; gap: 12px; align-items: center; margin-bottom: 8px; }
+.of-you-top .of-figwrap { width: 52px; height: 80px; flex: none; }
+.of-you-sum .of-big { font-size: 14px; font-weight: 600; }
+.of-you-sum .of-s { font-size: 11px; color: var(--of-dim); }
+.of-dtools { display: flex; align-items: center; gap: 10px; margin-top: 4px; }
+.of-seg { display: inline-flex; border: 1px solid var(--of-line); border-radius: 6px; overflow: hidden; }
+.of-seg button { background: none; border: 0; padding: 2px 8px; font-size: 11px; color: var(--of-dim); cursor: pointer; }
+.of-seg button.on { background: var(--bs-secondary-bg); color: var(--bs-emphasis-color); }
+.of-dinbox { font-size: 11px; }
+.of-qrow { display: flex; gap: 8px; padding: 6px 4px; border-top: 1px solid var(--of-line); position: relative; }
+.of-qrow.of-dim { opacity: .75; }
+.of-qbar { flex: none; width: 3px; border-radius: 2px; }
+.of-qbody { flex: 1; min-width: 0; }
+.of-qmeta { font-size: 10px; color: var(--of-dim); }
+.of-qid { font-family: var(--bs-font-monospace); font-size: 11px; }
+.of-qtag { display: inline-block; margin-inline-start: 4px; padding: 0 5px; border: 1px solid var(--of-fig); border-radius: 8px; color: var(--of-fig); font-size: 9px; }
+.of-qtitle { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.of-qadv { font-size: 10px; color: var(--of-dim); }
+.of-qacts { flex: none; align-self: center; }
+.of-qbtns { display: flex; gap: 4px; }
+.of-qbtns .btn, .of-qacts > .btn { font-size: 11px; padding: 2px 8px; }
+.of-qbatch { margin-top: 8px; display: flex; align-items: center; gap: 8px; }
+.of-qsub { font-size: 10px; color: var(--of-dim); }
+.of-qrow .of-pop { position: absolute; inset-inline-start: 8px; top: 100%; z-index: 20; min-width: 260px; }
+
+/* the steward card — a scaled hologram of the mandate's steward */
+.of-stew { border-top: 1px solid var(--of-line); padding-top: 8px; margin-top: 8px; }
+.of-stew:first-of-type { border-top: 0; padding-top: 0; margin-top: 0; }
+.of-stew-top { display: flex; gap: 8px; align-items: flex-start; }
+.of-sholo { position: relative; flex: none; width: 34px; height: 44px; overflow: hidden; }
+.of-sholo .of-fig { position: absolute; left: 0; top: 0; width: 62px; height: 104px; transform: scale(.42); transform-origin: top left; }
+.of-stew-id { flex: 1; min-width: 0; font-size: 12px; }
+.of-stew-acts { display: flex; gap: 4px; }
+.of-stewwarn { margin-top: 6px; padding: 6px 8px; border: 1px solid var(--bs-warning-border-subtle, #e0a800); border-radius: 6px; background: var(--bs-warning-bg-subtle); font-size: 11px; }
+.of-stewwarn-acts { margin-top: 4px; display: flex; gap: 6px; }
+.of-stewpw { margin-top: 6px; font-size: 10px; color: var(--of-dim); }
+
+/* the delegate card — radios under 'what' and 'trust' */
+.of-delegate .of-dwhat { display: flex; font-size: 11px; }
+.of-stopline { display: flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 11px; color: var(--of-dim); }
+.of-stopline .of-mruns { width: 54px; }

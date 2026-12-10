@@ -10,13 +10,15 @@ import { MANDATE_POWERS, MANDATE_NEVER_POWERS } from "../src/core/mandate/mandat
 // is the dispatch filter's own FilterEditor seeded from the current filter,
 // the form sends escalate/budget.max_hours/stop.no_progress, and the live
 // rows show powers, escalate and hours left.
+// TE-0690 moved it to the My desk tab: the Delegate card (what / trust /
+// stop) replaces the one-click start and live mandates show as steward
+// cards with pause/resume and end plus the newest three steward decisions.
 // web/app.js renders at module load, so like the other app.js features
-// this suite asserts on its source: the desk mounts MandateDesk wired to
-// the dispatch filter, run.steward and the inbox's steward decisions, the
-// form offers exactly the grantable powers (never drop/delete/rollback/
-// push), submit proposes then confirms through the human's dialog click,
-// the live rows carry pause/resume and end, and the desk shows the newest
-// three steward decisions.
+// this suite asserts on its source: MyDesk mounts DelegateCard and
+// StewardCard wired to the dispatch filter, run.steward and the inbox's
+// steward decisions, the form offers exactly the grantable powers (never
+// drop/delete/rollback/push), start proposes then confirms through the
+// human's dialog click.
 
 const here = dirname(fileURLToPath(import.meta.url));
 const app = readFileSync(join(here, "../web/app.js"), "utf8");
@@ -29,21 +31,28 @@ const kitFilter = readFileSync(join(here, "../web/kit/filter.js"), "utf8");
 const deskStart = app.indexOf("const MANDATE_POWERS_UI");
 const deskEnd = app.indexOf("// the human's desk:", deskStart);
 const desk = app.slice(deskStart, deskEnd);
+// DeskPeek, DeskRow and MyDesk live under the '// the human's desk:'
+// comment up to SendIcon — the queue rows, batch accept and the card
+// wiring sit there
+const deskTab = app.slice(deskEnd, app.indexOf("const SendIcon", deskEnd));
 
 describe("mandate desk (TE-0636)", () => {
-  it("sits on the your-desk panel, wired to the dispatch filter and steward decisions", () => {
+  it("sits on the My desk tab, wired to the dispatch filter and steward decisions", () => {
     expect(deskStart).toBeGreaterThan(-1);
     expect(deskEnd).toBeGreaterThan(deskStart);
-    const youStart = app.indexOf("const YourDesk");
-    const you = app.slice(youStart, app.indexOf("// TE-0229", youStart));
-    expect(you).toContain("<${MandateDesk}");
-    expect(you).toContain("filter=${filter}");
-    expect(you).toContain("steward=${steward}");
-    // OpsFloor hands the desk the live dispatch filter and the inbox's
-    // steward decisions — the same sources the rest of the floor reads
+    // the tab mounts the cards: one DelegateCard over live StewardCards
+    expect(deskTab).toContain("<${DelegateCard}");
+    expect(deskTab).toContain("<${StewardCard}");
+    expect(deskTab).toContain('filter=${dispatch?.filter ?? ""}');
+    // Team hands the tab the inbox's steward decisions — the same source
+    // the floor's rows read
+    const team = app.slice(app.indexOf("const Team = ()"));
+    expect(team).toContain("steward=${fInbox?.steward_decisions ?? []}");
+    expect(team).toContain("mandates=${mandatesData?.mandates ?? []}");
+    // the floor keeps a compact desk card that opens the tab
     const floor = app.slice(app.indexOf("const OpsFloor"), app.indexOf("// ---- dispatch filter editor"));
-    expect(floor).toContain('filter=${dispatch?.filter ?? ""}');
-    expect(floor).toContain("steward=${inbox?.steward_decisions ?? []}");
+    expect(floor).toContain("<${DeskPeek}");
+    expect(floor).toContain("onOpen=${onOpenDesk}");
   });
 
   it("offers exactly the grantable powers — never drop, delete, rollback or push", () => {
@@ -59,25 +68,27 @@ describe("mandate desk (TE-0636)", () => {
     expect(desk).toContain('MANDATE_POWERS_DEFAULT = ["answer", "approve"]');
   });
 
-  it("shows live mandates with pause, resume and end levers", () => {
-    expect(desk).toContain('m.state === "active" || m.state === "paused"');
-    expect(desk).toContain('lever(m, "pause")');
-    expect(desk).toContain('lever(m, "resume")');
-    expect(desk).toContain("endMandate");
-    expect(desk).toContain('lever(m, "end"');
+  it("shows live mandates as steward cards with pause, resume and end levers", () => {
+    expect(deskTab).toContain('m.state === "active" || m.state === "paused"');
+    expect(desk).toContain('mandateLever(m, "pause"');
+    expect(desk).toContain('mandateLever(m, "resume"');
+    expect(desk).toContain("mandateEnd");
+    expect(desk).toContain('mandateLever(m, "end"');
     expect(desk).toContain("/api/mandates");
     // runs used against the max_runs cap
     expect(desk).toContain("m.budget?.max_runs");
     expect(desk).toContain("m.runs");
   });
 
-  it("shows the newest three steward decisions under the desk", () => {
-    expect(desk).toContain(".slice(0, 3)");
-    expect(desk).toContain("steward ?? []");
+  it("shows the newest three steward decisions under each steward card", () => {
+    expect(deskTab).toContain(".slice(0, 3)");
+    expect(deskTab).toContain("steward ?? []");
+    // filtered to the card's own mandate
+    expect(deskTab).toContain("d.mandate === m.id");
   });
 
-  it("has styles for the form, rows and decisions", () => {
-    for (const cls of [".of-mand", ".of-mform", ".of-mpows", ".of-mrow", ".of-mdec"]) {
+  it("has styles for the form, cards, rows and decisions", () => {
+    for (const cls of [".of-mand", ".of-mform", ".of-mpows", ".of-mrow", ".of-mdec", ".of-tabs", ".of-peek", ".of-qrow", ".of-stew", ".of-deskpage"]) {
       expect(css).toContain(cls);
     }
   });
@@ -104,9 +115,9 @@ describe("mandate desk — TE-0638 hardening", () => {
   it("gates the button on run.steward and shows the fix line when unset", () => {
     // the dispatch status carries run.steward; OpsFloor passes it down
     expect(dispatchSrc).toContain("steward: resolved.steward ?? null");
-    const floor = app.slice(app.indexOf("const OpsFloor"), app.indexOf("// ---- dispatch filter editor"));
-    expect(floor).toContain("stewardCmd=${dispatch?.steward ?? null}");
-    expect(youDeskPassesStewardCmd());
+    // MyDesk gates on dispatch.steward and hands it to DelegateCard
+    expect(deskTab).toContain("stewardSet = Boolean(dispatch?.steward)");
+    expect(deskTab).toContain("stewardCmd=${dispatch?.steward ?? null}");
     // no steward → the button stays off, the note names the fix and the
     // copyable example line sits under it
     expect(desk).toContain("const stewardSet = Boolean(stewardCmd)");
@@ -135,8 +146,10 @@ describe("mandate desk — TE-0638 hardening", () => {
     }
     expect(kitIndex).toContain('export * from "./filter.js"');
     expect(app.match(/<\$\{FilterEditor\}/g)?.length).toBe(2);
-    // the mandate form seeds chips+text from the current dispatch filter
-    expect(desk).toContain("splitFilter(filter ?? \"\")");
+    // the delegate card's pick option seeds chips+text from the dispatch
+    // filter or the desk ids
+    expect(desk).toContain("splitFilter(");
+    expect(desk).toContain("deskScope(deskIds)");
     expect(desk).toContain("const [scopeChips, setScopeChips] = useState");
     expect(desk).toContain("const [scopeText, setScopeText] = useState");
     expect(desk).toContain("composeFilter(scopeChips, scopeText)");
@@ -170,37 +183,31 @@ describe("mandate desk — TE-0638 hardening", () => {
     expect(cli).toContain("stop: no_progress≤");
   });
 
-  it("the live row shows powers, the escalate list and hours left", () => {
-    expect(desk).toContain("m.powers.join");
+  it("the steward card shows powers, the escalate list and hours left", () => {
+    expect(desk).toContain("pows.join");
     expect(desk).toContain("m.escalate?.length");
-    expect(desk).toContain("hoursLeft(m)");
+    expect(desk).toContain("mandateHoursLeft(m)");
     expect(desk).toContain("m.confirmed_at");
     expect(desk).toContain("tk(\"mandateHoursLeft\")");
-    expect(css).toContain(".of-mdetail");
+    expect(css).toContain(".of-stewpw");
     expect(i18n).toContain("mandateHoursLeft:");
   });
 });
 
-function youDeskPassesStewardCmd(): boolean {
-  const youStart = app.indexOf("const YourDesk");
-  const you = app.slice(youStart, app.indexOf("// TE-0229", youStart));
-  return you.includes("stewardCmd=${stewardCmd}");
-}
-
 describe("mandate desk — TE-0681 confirm preview", () => {
-  it("both confirm paths fetch the scope preview before proposing", () => {
-    // one read-only GET feeds the dialog — submit uses the typed scope,
-    // the one-click path its '*'
+  it("every start path fetches the scope preview before proposing", () => {
+    // one read-only GET feeds the dialog — start uses the picked scope,
+    // the desk-coverage check the mandate's own scope
     expect(desk).toContain("/api/mandates/preview?scope=");
-    expect(desk).toContain('mandatePreview("*")');
     expect(desk).toContain("const pv = await mandatePreview(scope)");
+    expect(deskTab).toContain("mandatePreview(m.scope)");
     // a failed preview aborts before the mandate is proposed
-    expect(desk).toContain("if (!pv) return;");
+    expect(desk).toContain("if (!pv) return");
   });
 
   it("the confirm dialog shows the preview block and its warnings", () => {
     expect(desk).toContain("mandatePreviewBlock(pv, onDone)");
-    expect(desk).toContain("confirmBody(");
+    expect(desk).toContain("mandateConfirmBody(");
     // the scope's count, first ids and the human-wait share
     expect(desk).toContain("pv.count");
     expect(desk).toContain("pv.ids.join");
