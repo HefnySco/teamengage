@@ -195,10 +195,13 @@ describe("the Focus workspace stands alone — packs: [focus] (TE-0647)", () => 
     const pack = loadPack(join(wsRoot, "packs", "focus", "pack.yaml"));
     const typeIds = pack.types.map((t) => t.id);
     // TE-0648: the routine type is gone — a repeating item carries `repeat`;
-    // TE-0695: the person card is the third document type
-    expect(typeIds).toEqual(["item", "note", "person"]);
-    for (const dir of ["captures", "notes"]) {
+    // TE-0695: the person card is the third document type;
+    // TE-0697: the conversation node is the fourth
+    expect(typeIds).toEqual(["item", "note", "person", "conversation"]);
+    for (const dir of ["captures", "notes", "conversations"]) {
       for (const f of readdirSync(join(wsRoot, dir))) {
+        // TE-0697: a conversation's transcript sidecar carries no frontmatter
+        if (f.endsWith(".transcript.md")) continue;
         const fm = /^---\n([\s\S]*?)\n---/.exec(readFileSync(join(wsRoot, dir, f), "utf8"))?.[1] ?? "";
         const type = /^type: (\S+)/m.exec(fm)?.[1];
         expect(type, `${dir}/${f}`).not.toMatch(/^(task|schedule|idea)$/);

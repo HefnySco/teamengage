@@ -3216,6 +3216,61 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
     }
   });
 
+  /**
+   * TE-0697: the focus screen's conversation capture — pasted text or a
+   * file path (.eml, .mbox, a chat export) becomes conversation document
+   * node(s) of the workspace pack, each with its raw-transcript sidecar;
+   * From/To/Cc resolve against person keys and an address no card knows
+   * lands a draft person in the inbox. The transcript's secret scan runs
+   * like a discussion capture's — a 400 names the hit lines unless the
+   * caller passes redact or sensitive.
+   */
+  app.post("/api/focus/conversations", async (req, reply) => {
+    try {
+      const b = (req.body ?? {}) as Record<string, unknown>;
+      const ops = opsFor(ctx, wsOf(req.query));
+      const result = await ops.captureConversation("human", {
+        text: typeof b.text === "string" ? b.text : undefined,
+        path: typeof b.path === "string" ? b.path : undefined,
+        filename: typeof b.filename === "string" ? b.filename : undefined,
+        title: typeof b.title === "string" && b.title.trim() ? b.title.trim() : undefined,
+        kind: typeof b.kind === "string" ? b.kind : undefined,
+        state: typeof b.state === "string" ? b.state : undefined,
+        reply_by: typeof b.reply_by === "string" ? b.reply_by : undefined,
+        participants: Array.isArray(b.participants)
+          ? b.participants.filter((p): p is string => typeof p === "string")
+          : undefined,
+        redact: b.redact === true,
+        sensitive: b.sensitive === true,
+      });
+      return await deltaReply(ops, async () => result);
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+
+  /** The workspace pack's conversation nodes — the focus screen's strip. */
+  app.get("/api/focus/conversations", async (req, reply) => {
+    try {
+      const ops = opsFor(ctx, wsOf(req.query));
+      return { conversations: ops.listConversations() };
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+
+  /** A conversation's raw transcript, paged like a discussion's. */
+  app.get("/api/focus/conversations/:id/transcript", async (req, reply) => {
+    try {
+      const { id } = IdParam.parse(req.params);
+      const q = req.query as { page?: string };
+      const ops = opsFor(ctx, wsOf(req.query));
+      return ops.discussionTranscript(id.toUpperCase(), q.page ? Number(q.page) : 1);
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+
   /** Settle a promotion candidate (TE-0160): {verdict: approved|rejected}. */
   app.post("/api/items/:id/promotions/:n", async (req, reply) => {
     try {

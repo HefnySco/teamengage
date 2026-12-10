@@ -3,13 +3,14 @@
 // and now: rules pick the statuses and the item (POST /api/focus/* and
 // GET /api/now do the work). app.js shows the route and the nav entry
 // only when the workspace pack declares `now:`.
-import { useState } from "preact/hooks";
+import { useState, useEffect } from "preact/hooks";
 import {
   html,
   api,
   post,
   toast,
   promptDialog,
+  confirmDialog,
   itemStore,
   tk,
   tt,
@@ -76,6 +77,279 @@ const askFixedMatch = (s, typed) => {
     return stem.startsWith(q) || q.startsWith(stem.trimEnd());
   }
   return s.text.toLowerCase().includes(q);
+};
+
+// ---- TE-0697 conversations: the capture form and the paged transcript -----
+
+// the same ## turn / ### tool folding the discussions reader uses — a ##
+// inside a fenced block is code, not a turn header
+const transcriptBlocks = (text) => {
+  const blocks = [];
+  let fence = null;
+  (text ?? "").split("\n").forEach((line, at) => {
+    let m;
+    const f = /^(```|~~~)/.exec(line.trim());
+    if (f) {
+      if (fence === null) fence = f[1];
+      else if (line.trim().startsWith(fence)) fence = null;
+      blocks.at(-1)?.body.push(line);
+      return;
+    }
+    if (fence) {
+      blocks.at(-1)?.body.push(line);
+      return;
+    }
+    if ((m = /^##\s+((?:user|assistant|human)\b.*)$/i.exec(line)))
+      blocks.push({ kind: "turn", head: m[1], body: [], start: at });
+    else if ((m = /^###\s+((?:tool|system)\b.*)$/i.exec(line)))
+      blocks.push({ kind: "tool", head: m[1], body: [], start: at });
+    else if (blocks.length) blocks.at(-1).body.push(line);
+  });
+  return blocks.map((b) => ({ ...b, body: b.body.join("\n").trim() }));
+};
+
+const CONV_STATE_BADGE = {
+  needs_reply: "text-bg-warning",
+  waiting_on_them: "text-bg-info",
+  closed: "text-bg-success",
+};
+
+const ConversationTranscript = ({ id }) => {
+  const [page, setPage] = useState(1);
+  const [data, setData] = useState(null);
+  const [err, setErr] = useState(null);
+  useEffect(() => {
+    let dead = false;
+    setData(null);
+    api(`/api/focus/conversations/${id}/transcript?page=${page}`)
+      .then((r) => {
+        if (!dead) {
+          setData(r);
+          setErr(null);
+        }
+      })
+      .catch((e) => {
+        if (!dead) setErr(e);
+      });
+    return () => {
+      dead = true;
+    };
+  }, [id, page]);
+  if (err) return html`<p class="small text-secondary">${t("no transcript saved yet", "لا نص محفوظ بعد")}</p>`;
+  if (!data) return html`<p class="text-secondary">${tk("loading")}</p>`;
+  const blocks = transcriptBlocks(data.text);
+  return html`
+    <div class="card mt-2">
+      <div class="card-header d-flex align-items-center gap-2 py-2">
+        <span class="fw-semibold">${t("transcript", "النص")}</span>
+        <span class="small text-secondary">${data.path}</span>
+        <span class="ms-auto small text-secondary">${t(`page ${data.page}/${data.pages}`, `صفحة ${data.page}/${data.pages}`)} · ${data.total}</span>
+        <div class="btn-group btn-group-sm">
+          <button type="button" class="btn btn-outline-secondary" disabled=${data.page <= 1} onClick=${() => setPage(data.page - 1)}>‹</button>
+          <button type="button" class="btn btn-outline-secondary" disabled=${data.page >= data.pages} onClick=${() => setPage(data.page + 1)}>›</button>
+        </div>
+      </div>
+      <div class="card-body small disc-transcript">
+        ${blocks.map((b, i) =>
+          b.kind === "turn"
+            ? html`<div key=${i} class="disc-turn mb-3">
+                <div class=${`disc-turn-head ${/^assistant/i.test(b.head) ? "disc-assistant" : "disc-user"}`}>${b.head}</div>
+                ${b.body && html`<div class="mt-1 md-view" dangerouslySetInnerHTML=${{ __html: markdownToHtml(b.body) }} />`}
+              </div>`
+            : html`<details key=${i} class="disc-tool ms-3 mb-2">
+                <summary class="text-secondary">${b.head}</summary>
+                <pre class="small mt-1 mb-0 disc-tool-body">${b.body}</pre>
+              </details>`,
+        )}
+        ${!blocks.length && html`<div class="small md-view" dangerouslySetInnerHTML=${{ __html: markdownToHtml(data.text) }} />`}
+      </div>
+    </div>`;
+};
+
+/** the paste form, the conversations strip and the selected conversation's page */
+const ConversationsCard = ({ busy, setBusy }) => {
+  const [rows, setRows] = useState(undefined); // undefined = loading
+  const [stamp, setStamp] = useState(0);
+  const [conv, setConv] = useState(null); // the row whose page is open
+  const [title, setTitle] = useState("");
+  const [text, setText] = useState("");
+  const [fname, setFname] = useState("");
+  const [hits, setHits] = useState(null);
+  useEffect(() => {
+    let dead = false;
+    api("/api/focus/conversations")
+      .then((r) => {
+        if (!dead) setRows(r?.conversations ?? []);
+      })
+      .catch(() => {
+        if (!dead) setRows([]);
+      });
+    return () => {
+      dead = true;
+    };
+  }, [stamp]);
+
+  const pickFile = (e) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    setFname(f.name);
+    f.text().then(setText);
+  };
+
+  const save = async (extra = {}) => {
+    if (busy || !text.trim()) return;
+    setBusy(true);
+    try {
+      const r = await post("/api/focus/conversations", {
+        text,
+        title: title.trim() || undefined,
+        filename: fname || undefined,
+        ...extra,
+      });
+      const ids = (r?.conversations ?? []).map((c) => c.id).join(", ");
+      toast(t(`saved ${ids}`, `حُفظ ${ids}`), "success");
+      setTitle("");
+      setText("");
+      setFname("");
+      setHits(null);
+      setStamp((s) => s + 1);
+    } catch (e) {
+      const msg = String(e.message ?? e);
+      // the daemon refuses and names the hit lines — show them before saving
+      if (/secret-looking/.test(msg)) setHits(msg.replace(/^\d+ /, ""));
+      else toast(msg);
+    }
+    setBusy(false);
+  };
+
+  return html` <div class="te-focus-conversations card">
+    <div class="card-header py-2 small fw-semibold">${t("conversations", "المحادثات")}</div>
+    <div class="card-body">
+      ${
+        conv === null
+          ? html`
+            <div class="row g-2 mb-2">
+              <div class="col-md-8">
+                <input
+                  class="form-control form-control-sm"
+                  placeholder=${t("title — optional (the subject is used for email)", "العنوان — اختياري")}
+                  value=${title}
+                  disabled=${busy}
+                  onInput=${(e) => setTitle(e.target.value)}
+                />
+              </div>
+            </div>
+            <textarea
+              class="form-control form-control-sm font-monospace mb-2"
+              rows="5"
+              placeholder=${t(
+                "paste a chat or an email — or pick an .eml / .mbox / chat file",
+                "الصق محادثة أو بريدًا — أو اختر ملف .eml / .mbox / دردشة",
+              )}
+              value=${text}
+              disabled=${busy}
+              onInput=${(e) => setText(e.target.value)}
+            />
+            <div class="d-flex align-items-center gap-2 flex-wrap">
+              <label class="btn btn-sm btn-outline-secondary mb-0">
+                ${t("pick a file…", "اختر ملفًا…")}
+                <input type="file" class="d-none" disabled=${busy} onChange=${pickFile} />
+              </label>
+              ${fname && html`<span class="small text-secondary">${fname}</span>`}
+              <button
+                type="button"
+                class="btn btn-sm btn-warning"
+                disabled=${busy || !text.trim()}
+                title=${t("scan for secrets, then write the conversation and its transcript", "افحص الأسرار ثم احفظ المحادثة ونصها")}
+                onClick=${() => save()}
+              >
+                ${t("save conversation", "احفظ المحادثة")}
+              </button>
+            </div>
+            ${
+              hits &&
+              html`<div class="alert alert-warning small mt-3 mb-0">
+                <div class="fw-semibold mb-1">${t("secret scan found hits — nothing was saved", "فحص الأسرار وجد نتائج — لم يُحفظ شيء")}</div>
+                <pre class="small mb-2" style=${{ whiteSpace: "pre-wrap" }}>${hits}</pre>
+                <div class="d-flex gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-outline-danger"
+                    disabled=${busy}
+                    onClick=${async () => {
+                      if (await confirmDialog(t("save with [REDACTED] in place of each hit?", "احفظ مع [REDACTED] مكان كل نتيجة؟"), hits, { ok: "redact & save" }))
+                        save({ redact: true });
+                    }}
+                  >
+                    ${t("redact & save", "احذفها واحفظ")}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-outline-secondary"
+                    disabled=${busy}
+                    onClick=${async () => {
+                      if (await confirmDialog(t("keep the secrets and mark the transcript !sensitive?", "أبقِ الأسرار وعلّم النص !sensitive؟"), t("the text stays readable in the plans git repo", "يبقى النص مقروءًا في مستودع git"), { ok: "save anyway" }))
+                        save({ sensitive: true });
+                    }}
+                  >
+                    ${t("keep & mark sensitive", "أبقِها وعلّم حسّاسة")}
+                  </button>
+                  <button type="button" class="btn btn-sm btn-link" onClick=${() => setHits(null)}>${tk("dismiss")}</button>
+                </div>
+              </div>`
+            }
+            ${
+              rows === undefined
+                ? html`<p class="text-secondary small mb-0 mt-2">${tk("loading")}</p>`
+                : rows.length === 0
+                  ? null
+                  : html`<div class="list-group mt-2">
+                      ${rows.map(
+                        (r) => html`<button
+                          key=${r.id}
+                          type="button"
+                          class="list-group-item list-group-item-action"
+                          onClick=${() => setConv(r)}
+                        >
+                          <div class="d-flex align-items-baseline gap-2">
+                            ${r.kind && html`<span class="badge text-bg-secondary">${r.kind}</span>`}
+                            ${r.state && html`<span class=${`badge ${CONV_STATE_BADGE[r.state] ?? "text-bg-secondary"}`}>${r.state.replace(/_/g, " ")}</span>`}
+                            <span class="id text-nowrap">${r.id}</span>
+                            <span class="fw-semibold text-truncate">${r.title}</span>
+                            ${r.reply_by ? html`<span class="text-secondary small ms-auto text-nowrap">${String(r.reply_by).slice(0, 10)}</span>` : null}
+                          </div>
+                          ${
+                            (r.participants ?? []).length
+                              ? html`<div class="d-flex flex-wrap gap-1 mt-1">
+                                  ${r.participants.map((p) => html`<span class="badge text-bg-light border">${p}</span>`)}
+                                </div>`
+                              : null
+                          }
+                        </button>`,
+                      )}
+                    </div>`
+            }
+          `
+          : html`
+            <div class="d-flex align-items-baseline gap-2 mb-2">
+              <button type="button" class="btn btn-sm btn-link ps-0" onClick=${() => setConv(null)}>‹ ${t("back", "عودة")}</button>
+              ${conv.kind && html`<span class="badge text-bg-secondary">${conv.kind}</span>`}
+              ${conv.state && html`<span class=${`badge ${CONV_STATE_BADGE[conv.state] ?? "text-bg-secondary"}`}>${conv.state.replace(/_/g, " ")}</span>`}
+              <span class="fw-semibold">${conv.title}</span>
+              <span class="text-secondary small ms-auto">${conv.id}</span>
+            </div>
+            ${
+              (conv.participants ?? []).length
+                ? html`<div class="d-flex flex-wrap gap-1 mb-1">
+                    ${conv.participants.map((p) => html`<span class="badge text-bg-light border">${p}</span>`)}
+                  </div>`
+                : null
+            }
+            <${ConversationTranscript} id=${conv.id} />
+          `
+      }
+    </div>
+  </div>`;
 };
 
 export const FocusView = ({ brief }) => {
@@ -506,5 +780,6 @@ export const FocusView = ({ brief }) => {
             </div>
           </div>`
     }
+    <${ConversationsCard} busy=${busy} setBusy=${setBusy} />
   </div>`;
 };

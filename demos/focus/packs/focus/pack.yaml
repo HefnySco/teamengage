@@ -1,8 +1,11 @@
 # Focus demo pack — a personal "what do I do now" tool for one person.
 # Types: item (the capture — a repeating item carries `repeat` and the
 # kernel's `repeats` construct spawns its successor at done, TE-0648),
-# note (a quick note) and person (a card for who an item is for or waits
-# on — `for`/`about_person` strings resolve against its keys, TE-0695).
+# note (a quick note), person (a card for who an item is for or waits
+# on — `for`/`about_person` strings resolve against its keys, TE-0695)
+# and conversation (TE-0697 — an email thread or chat transcript captured
+# beside its document file, with `participants` resolving against person
+# keys the same way).
 # The human is the only person in the loop:
 # every status move is a human-gated kernel action and no transition ever
 # passes through in_review. Status ids reuse the kernel spellings so the
@@ -110,7 +113,9 @@ types:
     claimable: false
     files: 'people/*.person.md'
     keys: [id, name, keys]
-    statuses: [ready]
+    # TE-0697: `draft` lets the conversation capture land an unknown
+    # sender in the inbox as a half-made card — the human confirms or drops
+    statuses: [draft, ready]
     initial: ready
     fields: [id, title, status, version, created, updated, finished_at, name, keys, relation, weight]
     # the slim card — the relation/weight chips and the identity fields
@@ -133,6 +138,40 @@ types:
         - history
     required: [id, name]
     note: "a person — the PER shape of docs/MULTI-PACK.md (id, name, keys) plus relation and weight"
+  # TE-0697: a conversation node — a pasted chat, an .eml or one thread of
+  # an .mbox lands as a document file plus a `.transcript.md` sidecar that
+  # keeps the raw words. `participants` resolves against person keys; an
+  # address no card knows captures a draft person instead. `state` tracks
+  # who answers next: needs_reply, waiting_on_them, closed.
+  - id: conversation
+    class: entity
+    display: {kind: idea, label: "conversation"}
+    claimable: false
+    files: 'conversations/*.conversation.md'
+    keys: [id]
+    statuses: [ready]
+    initial: ready
+    fields: [id, title, status, version, created, updated, finished_at, kind, participants, source, reply_by, state]
+    # the human may fix the reply state and the answer-by date after capture
+    editable: [state, reply_by]
+    layout:
+      header:
+        - {field: kind, widget: chip, hide_empty: true}
+        - {field: state, widget: chip, hide_empty: true}
+        - {field: reply_by, widget: date, relative: true, hide_empty: true}
+      blocks: [deps, body]
+      body: {tabs: [simple]}
+      deps: {gate: false}
+      agent_fold: []
+      sections:
+        - id: thread
+          label: {en: "Thread", ar: "الخيط"}
+          open: true
+          fields: [{field: participants, widget: tags}, {field: source, widget: text, hide_empty: true}]
+        - notes
+        - history
+    required: [id, title]
+    note: "a conversation — pasted chat, .eml or one .mbox thread; the raw words live in the transcript sidecar"
 
 # The question an `ask` leaves on a waiting item — the focus endpoint writes
 # "waiting on <name>" into it and `for` names the person.
@@ -180,6 +219,17 @@ relations:
     effect: none
     reverse: {id: i_owe_them, label: "I owe them"}
     shape: {item: [person]}
+  # TE-0697: `participants` names the people in a conversation — each
+  # captured address or display name resolves against person keys, so a
+  # conversation is in scope for every person in it. The reverse facet is
+  # the person's conversation list.
+  - id: participants
+    field: participants
+    to: [person]
+    resolve: keys
+    effect: none
+    reverse: {id: conversations, label: "conversations"}
+    shape: {conversation: [person]}
   # TE-0648: the core parent/depends_on fields as real edges — a sub-item
   # names the item it is part of, and an item waits for its depends_on
   # targets to reach done or dropped before it is a Now? pick
@@ -266,6 +316,12 @@ fields:
   # "later"; absent reads as the default "soon"
   priority:      {kind: enum, values: [now, soon, later], optional: true, default: soon,
                  label: {en: "priority", ar: "الأولوية"}}
+  # TE-0697: kernel field names the conversation type stores — they must
+  # live in `fields:` (a `node_fields` entry with a kernel name is
+  # refused). `kind` spells the conversation's channel, `source` what it
+  # was captured from — both plain strings on the document.
+  kind:          {kind: string, optional: true, label: {en: "kind", ar: "النوع"}}
+  source:        {kind: string, optional: true, label: {en: "source", ar: "المصدر"}}
 
 node_fields:
   # a plain name — "me" or absent means the item waits on the human; any
@@ -306,6 +362,14 @@ node_fields:
   repeat:      {kind: string, optional: true, label: {en: "repeat", ar: "التكرار"}}
   context:     {kind: string, optional: true, label: {en: "context", ar: "السياق"}}
   repeated_at: {kind: date, optional: true}
+  # TE-0697: the conversation fields — `participants` is the people the
+  # capture resolved (or kept as raw strings), `state` tracks who answers
+  # next and `reply_by` is the date an answer is owed. `kind` and `source`
+  # are kernel field names, so their labels sit in the `fields:` map above.
+  participants: {kind: array, items: string, optional: true, label: {en: "participants", ar: "المشاركون"}}
+  state:        {kind: enum, values: [needs_reply, waiting_on_them, closed], optional: true,
+                label: {en: "state", ar: "الحالة"}}
+  reply_by:     {kind: date, optional: true, label: {en: "reply by", ar: "الرد بحلول"}}
 
 fields_passthrough: true
 
@@ -358,3 +422,10 @@ views:
     # the filter is equality-only — the open statuses list hides done and dropped
     filter: {status: [draft, ready, in_progress, waiting]}
     note: "my items over time — a bar per open item with a due date banded by role, overdue carries the late mark, items with no due list under the chart"
+  # TE-0697: the conversations strip — the Focus screen renders the rows
+  # itself with the paste form and the per-conversation transcript page
+  - id: conversations
+    kind: list
+    types: [conversation]
+    columns: [kind, participants, state, reply_by, updated]
+    note: "conversations — email threads and chats, ranked by who answers next"

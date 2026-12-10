@@ -19,6 +19,17 @@ import {
   type DomainDef,
 } from "../../core/domains/domains.js";
 import { parseItemRef, parseTargetRef, allocateId, normPath, compareIds, isItemId } from "../../core/address/refs.js";
+import {
+  conversationTitle,
+  looksLikeEml,
+  mailParticipants,
+  mailTranscript,
+  mboxThreads,
+  parseEml,
+  type MailAddress,
+  type MailMessage,
+} from "../../core/files/conversations.js";
+import { documentGlobDir } from "../../core/files/documents.js";
 import { targetsOverlap } from "../../core/claims/claims.js";
 import { depSatisfied, isProblemItem, type IndexedItem } from "../../core/index/index.js";
 import {
@@ -81,6 +92,7 @@ import {
   observedSpec,
   packScreenFile,
   phaseOf,
+  phaseStatus,
   renderView,
   taskFolderOf,
   unknownViewError,
@@ -88,7 +100,7 @@ import {
   type FieldSpec,
   type ViewAnswer,
 } from "../../core/pack/index.js";
-import { edgeRef, metaRefs, shapeAllowed } from "../../core/model/refs.js";
+import { edgeRef, keyValues, metaRefs, shapeAllowed } from "../../core/model/refs.js";
 import {
   DEFAULT_ITEM_LAYOUT,
   KERNEL_PHASES,
@@ -142,7 +154,7 @@ import {
   type Action,
   type Actor,
 } from "../../core/state/machine.js";
-import { layoutDefaultWidget, typeSpec } from "../../core/pack/load.js";
+import { layoutDefaultWidget, parseToType, typeSpec } from "../../core/pack/load.js";
 import { mayTakeClaim } from "../../core/claims/takeover.js";
 import {
   actorOfSession,
@@ -3888,7 +3900,9 @@ export class WorkspaceOps {
    * match count, one ≤30-word snippet per hit. In memory, no database.
    */
   /** A discussion's raw transcript on disk (TE-0158): the overlay sidecar
-   *  `<source>.transcript.md` or the `.artifacts/` file capture wrote. */
+   *  `<source>.transcript.md` or the `.artifacts/` file capture wrote.
+   *  TE-0697: a document node's sidecar sits beside its doc —
+   *  `conversations/x.conversation.md` → `conversations/x.conversation.transcript.md`. */
   private transcriptFileOf(it: IndexedItem): string | undefined {
     if (this.wsr.ws.config.mode === "overlay" && it.meta.source) {
       const p = join(this.wsr.ws.root, it.meta.source.replace(/\.md$/i, ".transcript.md"));
@@ -3901,6 +3915,10 @@ export class WorkspaceOps {
         : join(this.wsr.ws.root, ".artifacts", art.path);
       if (existsSync(p)) return p;
     }
+    if (it.path.toLowerCase().endsWith(".md")) {
+      const p = join(this.wsr.ws.plansDir, it.path.replace(/\.md$/i, ".transcript.md"));
+      if (existsSync(p)) return p;
+    }
     return undefined;
   }
 
@@ -3910,13 +3928,17 @@ export class WorkspaceOps {
    */
   discussionTranscript(id: string, page = 1) {
     const it = this.item(id.toUpperCase());
-    if (it.meta.type !== DISCUSSION_TYPE) {
-      throw new ValidationError(
-        `brief more=transcript: ${id} is a ${it.meta.type}, not a discussion`,
-      );
-    }
     const file = this.transcriptFileOf(it);
-    if (!file) throw new NotFoundError(`${id}: no transcript saved yet`);
+    if (!file) {
+      // TE-0697: a transcript-bearing document node (a conversation) pages
+      // the same way — the type check only gates ids with no transcript
+      if (it.meta.type !== DISCUSSION_TYPE) {
+        throw new ValidationError(
+          `brief more=transcript: ${id} is a ${it.meta.type}, not a discussion`,
+        );
+      }
+      throw new NotFoundError(`${id}: no transcript saved yet`);
+    }
     // transcripts saved before the speaker-line rule (pasted `**name:**`
     // chats) read back in the canonical ## turn format — the files stay
     // as they were
@@ -3963,7 +3985,6 @@ export class WorkspaceOps {
       // TE-0158: `in: transcript` searches only the raw transcripts —
       // a word that lives only there is found here, not in the default corpus
       for (const it of this.index.items.values()) {
-        if (it.meta.type !== DISCUSSION_TYPE) continue;
         if (!this.folderMatches(it, folders)) continue;
         const file = this.transcriptFileOf(it);
         if (!file) continue;
@@ -9884,6 +9905,374 @@ export class WorkspaceOps {
         "the transcript goes into the plans git repo — every machine that pulls it can read it" +
         (a.sensitive ? " (tagged !sensitive)" : ""),
     };
+  }
+
+  /**
+   * The workspace pack's conversation type (TE-0697) — the files type whose
+   * field set declares `participants`, plus the pack that owns it.
+   */
+  private conversationTypeOf(): { pack: Pack; type: Pack["types"][number] } | undefined {
+    for (const pack of this.index.loadedPacks()) {
+      const type = pack.types.find(
+        (t) => t.files !== undefined && (t.fields ?? []).includes("participants"),
+      );
+      if (type) return { pack, type };
+    }
+    return undefined;
+  }
+
+  /** The workspace's conversation nodes, newest first — the focus screen's strip. */
+  listConversations() {
+    const found = this.conversationTypeOf();
+    if (found === undefined) return [];
+    return [...this.index.items.values()]
+      .filter((i) => i.meta.type === found.type.id)
+      .sort((a, b) => compareIds(b.meta.id, a.meta.id))
+      .map((i) => ({
+        id: i.meta.id,
+        title: i.meta.title,
+        kind: i.meta.kind,
+        state: i.meta.state,
+        participants: i.meta.participants ?? [],
+        reply_by: i.meta.reply_by,
+        source: i.meta.source,
+        updated: i.meta.updated,
+        file: i.path,
+      }));
+  }
+
+  /**
+   * TE-0697: capture a conversation — pasted text or a file (.eml, .mbox,
+   * a chat export) becomes conversation document node(s), each with a
+   * `.transcript.md` sidecar beside the doc that keeps the raw words and an
+   * `## Artifacts` line that declares it. From/To/Cc addresses resolve
+   * against the pack's person keys; an address no card knows makes one
+   * draft person in the inbox — a second capture of the same sender makes
+   * no second card. The transcript's size cap and secret scan run exactly
+   * like a discussion capture's.
+   */
+  async captureConversation(
+    actor: Session | "human",
+    a: {
+      text?: string;
+      path?: string;
+      /** the file's name when the caller read it client-side — picks the format */
+      filename?: string;
+      title?: string;
+      kind?: string;
+      state?: string;
+      reply_by?: string;
+      /** extra participant names/addresses merged into every conversation */
+      participants?: string[];
+      redact?: boolean;
+      sensitive?: boolean;
+    },
+  ): Promise<{
+    conversations: { id: string; title: string; file: string; participants: string[] }[];
+    persons: { id: string; name: string }[];
+    redacted?: number;
+  }> {
+    if (a.text === undefined && a.path === undefined) {
+      throw new ValidationError("conversation capture needs text or path");
+    }
+    let raw = a.text ?? "";
+    if (a.path !== undefined) {
+      const given = a.path.replace(/\\/g, "/");
+      const abs = given.startsWith("/") ? resolve(given) : resolve(this.wsr.ws.root, given);
+      const st = existsSync(abs) ? statSync(abs) : undefined;
+      if (!st?.isFile()) {
+        throw new NotFoundError(`conversation capture: file not found: ${a.path}`);
+      }
+      raw = readFileSync(abs, "utf8");
+      a.filename ??= basename(abs);
+    }
+    if (!raw.trim()) throw new ValidationError("conversation capture: the input is empty");
+
+    const found = this.conversationTypeOf();
+    if (found === undefined) {
+      throw new ValidationError("the workspace pack declares no conversation type");
+    }
+    const { pack, type } = found;
+    // the participants relation's `to` names the person type the strings
+    // resolve against — without it the strings stay raw and no drafts land
+    const rel = (pack.relations ?? []).find((r) => r.field === "participants");
+    const personType = rel?.to?.length ? typeSpec(pack, parseToType(rel.to[0]).type) : undefined;
+    const stateValues = pack.node_fields?.["state"]?.values;
+    if (a.state !== undefined && stateValues !== undefined && !stateValues.includes(a.state)) {
+      throw new ValidationError(
+        `conversation state must be one of ${stateValues.join(", ")} — got '${a.state}'`,
+      );
+    }
+    const KINDS = new Set(["email", "chat", "meeting", "call"]);
+    if (a.kind !== undefined && !KINDS.has(a.kind)) {
+      throw new ValidationError(`conversation kind must be one of ${[...KINDS].join(", ")}`);
+    }
+
+    // ---- split the input into one candidate per conversation ----------
+    const fname = a.filename ? basename(a.filename).toLowerCase() : "";
+    const ext = /\.([a-z0-9]+)$/.exec(fname)?.[1];
+    const addrString = (x: MailAddress) =>
+      x.address ? (x.name ? `${x.name} <${x.address}>` : x.address) : x.name;
+    const ofThreads = (threads: MailMessage[][]) =>
+      threads.map((t) => ({
+        transcript: mailTranscript(t),
+        title: conversationTitle(t, a.title ?? "conversation"),
+        participants: [
+          ...new Set(t.flatMap((m) => mailParticipants(m).map(addrString)).filter(Boolean)),
+        ],
+      }));
+    let convs: { transcript: string; title: string; participants: string[] }[];
+    let kind = a.kind;
+    let provenance: string;
+    if (ext === "mbox") {
+      const threads = mboxThreads(raw);
+      if (!threads.length) throw new ValidationError("the mbox holds no messages");
+      convs = ofThreads(threads);
+      kind ??= "email";
+      provenance = `mbox:${fname}`;
+    } else if (ext === "eml" || (!ext && looksLikeEml(raw))) {
+      convs = ofThreads([[parseEml(raw)]]);
+      kind ??= "email";
+      provenance = fname ? `eml:${fname}` : "paste";
+    } else {
+      // a chat export — JSONL folds to ## turns; speaker names at line
+      // starts seed the participants the person keys resolve
+      const conv = transcriptToMarkdown(raw);
+      const SPEAKER = /^(?:\*\*)?([A-Za-z][\w.-]{1,30})(?:\*\*)?:[ \t]/gm;
+      const speakers = [
+        ...new Set([...raw.matchAll(SPEAKER)].map((m) => m[1])),
+      ].filter(
+        (n) =>
+          !/^(from|to|cc|bcc|subject|date|sent|re|assistant|agent|ai|claude|devin|gemini|codex|gpt|copilot|system|human|user)$/i.test(
+            n,
+          ),
+      );
+      convs = [
+        {
+          transcript: conv.text,
+          title:
+            a.title ??
+            raw
+              .split("\n")
+              .map((l) => l.trim())
+              .find((l) => l !== "")
+              ?.slice(0, 80) ??
+            "conversation",
+          participants: speakers,
+        },
+      ];
+      kind ??= "chat";
+      provenance = fname ? `chat:${fname}` : "paste";
+    }
+    if (a.title !== undefined && convs.length === 1) convs[0].title = a.title;
+
+    // ---- size cap + secret scan on every transcript -------------------
+    const maxMb = this.wsr.ws.config.discussions.transcript_max_mb;
+    let redacted = 0;
+    let keptHits = 0;
+    for (const c of convs) {
+      const mb = Buffer.byteLength(c.transcript, "utf8") / 1048576;
+      if (mb > maxMb) {
+        throw new ValidationError(
+          `a transcript is ${mb.toFixed(1)} MB — over discussions.transcript_max_mb (${maxMb} MB)`,
+        );
+      }
+      let hits = scanSecrets(c.transcript);
+      if (hits.length && a.redact) {
+        const r = redactSecrets(c.transcript);
+        c.transcript = r.text;
+        hits = r.hits;
+        redacted += hits.length;
+      }
+      if (hits.length && !a.sensitive) {
+        throw new ValidationError(
+          `a transcript holds ${hits.length} secret-looking string(s): ` +
+            hits.map((h) => `line ${h.line} (${h.kind} ${h.preview})`).join("; ") +
+            ` — pass redact: true to mask them or sensitive: true to keep them`,
+        );
+      }
+      keptHits += hits.length;
+    }
+
+    // ---- participant resolution + draft persons -----------------------
+    // the spellings one participant string can match on — "Name <a@b>"
+    // tries the address, then the bare name, then the whole string
+    const candidatesOf = (s: string): string[] => {
+      const m = /^(.*?)\s*<([^<>\s]+@[^<>\s]+)>\s*$/.exec(s.trim());
+      const raw = m ? [m[2], m[1].trim(), s.trim()] : [s.trim()];
+      return [...new Set(raw.map((x) => x.toLowerCase()).filter(Boolean))];
+    };
+    const persons =
+      personType === undefined
+        ? []
+        : [...this.index.items.values()].filter((i) => i.meta.type === personType.id);
+    const personKeys = new Map<IndexedItem, Set<string>>(
+      persons.map((i) => [
+        i,
+        new Set(keyValues(pack, i.meta).map((k) => k.toLowerCase())),
+      ]),
+    );
+    const resolvePerson = (s: string): IndexedItem | undefined => {
+      const cs = candidatesOf(s);
+      for (const [i, keys] of personKeys) {
+        if (cs.some((c) => keys.has(c))) return i;
+      }
+      return undefined;
+    };
+    const personDraft = (
+      s: string,
+    ): { name: string; keys: string[] } => {
+      const m = /^(.*?)\s*<([^<>\s]+@[^<>\s]+)>\s*$/.exec(s.trim());
+      if (m) return { name: m[1].trim() || m[2].split("@")[0], keys: [m[2].toLowerCase()] };
+      if (/^\S+@\S+$/.test(s.trim())) {
+        return { name: s.trim().split("@")[0], keys: [s.trim().toLowerCase()] };
+      }
+      return { name: s.trim(), keys: [s.trim().toLowerCase()] };
+    };
+
+    const plansDir = this.wsr.ws.plansDir;
+    const root = taskFolderOf(plansDir);
+    const dir = documentGlobDir(root, type.files as string);
+    const suffix = basename(type.files as string).replace(/^[*?]+/, "");
+    const convPrefix = type.id.replace(/[^a-z0-9]/gi, "").slice(0, 3).toUpperCase() || "CON";
+    const personDir = personType?.files ? documentGlobDir(root, personType.files) : undefined;
+    const personSuffix = personType?.files
+      ? basename(personType.files).replace(/^[*?]+/, "")
+      : "";
+    const personPrefix = personType
+      ? personType.id.replace(/[^a-z0-9]/gi, "").slice(0, 3).toUpperCase() || "PER"
+      : "PER";
+    const takenIds = (d: string): string[] => {
+      const taken = [...this.index.items.keys()];
+      for (const f of existsSync(d) ? readdirSync(d) : []) {
+        const m = /^([A-Z]+-\d+)/i.exec(f);
+        if (m) taken.push(m[1]);
+      }
+      return taken;
+    };
+
+    return await this.store.enqueue(async () => {
+      const now = this.store.clock.iso();
+      mkdirSync(dir, { recursive: true });
+      const newPersons: { id: string; name: string }[] = [];
+      const drafts = new Map<string, { id: string; name: string }>();
+      const makeDraftPerson = async (s: string): Promise<{ id: string; name: string }> => {
+        const key = candidatesOf(s)[0] ?? s.trim().toLowerCase();
+        const have = drafts.get(key);
+        if (have) return have;
+        const { name, keys } = personDraft(s);
+        const pid = allocateId(personPrefix, takenIds(personDir as string));
+        const meta = {
+          id: pid,
+          type: (personType as NonNullable<typeof personType>).id,
+          title: name,
+          name,
+          // the inbox is the status on the kernel's first phase — a pack
+          // without it on the person type lands the card at its initial
+          status: (personType as NonNullable<typeof personType>).statuses?.includes(
+            phaseStatus(pack, KERNEL_PHASES[0]),
+          )
+            ? phaseStatus(pack, KERNEL_PHASES[0])
+            : initialStatusOf(pack, (personType as NonNullable<typeof personType>).id),
+          keys,
+          version: 1,
+          created: now,
+          updated: now,
+        };
+        mkdirSync(personDir as string, { recursive: true });
+        const abs = join(personDir as string, `${pid}${personSuffix}`);
+        writeFileSync(
+          abs,
+          `${emitFrontmatter(meta)}# ${name}\n\nCaptured from a conversation — confirm or drop.\n`,
+        );
+        try {
+          execFileSync("git", ["-C", plansDir, "add", "--", relative(plansDir, abs)], {
+            windowsHide: true,
+          });
+        } catch {
+          /* staging is best-effort — the next task-folder commit sweeps it */
+        }
+        await this.index.upsertFile(abs);
+        const fresh = this.index.items.get(pid);
+        if (fresh) personKeys.set(fresh, new Set(keys.map((k) => k.toLowerCase()).concat(name.toLowerCase())));
+        await this.store.logEvent({
+          ts: now,
+          actor: actor === "human" ? "human" : actor.session,
+          action: "conversation_capture_person",
+          item: pid,
+          note: `captured '${name}' → ${pid} (draft)`,
+        });
+        const made = { id: pid, name };
+        drafts.set(key, made);
+        newPersons.push(made);
+        return made;
+      };
+
+      const results: { id: string; title: string; file: string; participants: string[] }[] = [];
+      for (const c of convs) {
+        const stored: string[] = [];
+        for (const p of [...c.participants, ...(a.participants ?? [])]) {
+          if (!p.trim()) continue;
+          const found = resolvePerson(p);
+          const name = found
+            ? String(found.meta.name ?? found.meta.id)
+            : personType?.files !== undefined && personDir !== undefined
+              ? (await makeDraftPerson(p)).name
+              : p.trim();
+          if (!stored.includes(name)) stored.push(name);
+        }
+        const slug = allocateId(convPrefix, takenIds(dir));
+        const abs = join(dir, `${slug}${suffix}`);
+        const meta = {
+          id: slug,
+          type: type.id,
+          title: c.title,
+          status: initialStatusOf(pack, type.id),
+          version: 1,
+          created: now,
+          updated: now,
+          kind,
+          participants: stored,
+          source: provenance,
+          ...(a.reply_by !== undefined ? { reply_by: a.reply_by } : {}),
+          state: a.state ?? "needs_reply",
+        };
+        const relPath = relative(plansDir, abs).split(sep).join("/");
+        const transcriptPath = relPath.replace(/\.md$/i, ".transcript.md");
+        const summary = c.transcript.replace(/^##[^\n]*\n/gm, "").replace(/\n{2,}/g, " ").trim().slice(0, 400);
+        const file =
+          `${emitFrontmatter(meta)}# ${meta.title}\n\n` +
+          // the item page's simple tab reads ## Simple; the digest task's
+          // summary slot is ## Summary — both keep the short line
+          `## Simple\n\n${summary}\n\n## Summary\n\n${summary}\n\n` +
+          `## Artifacts\n\n- ${transcriptPath} — raw transcript of the captured conversation${a.sensitive ? " !sensitive" : ""}\n`;
+        writeFileSync(abs, file);
+        writeFileSync(join(plansDir, transcriptPath), c.transcript.endsWith("\n") ? c.transcript : `${c.transcript}\n`);
+        try {
+          execFileSync(
+            "git",
+            ["-C", plansDir, "add", "--", relPath, transcriptPath],
+            { windowsHide: true },
+          );
+        } catch {
+          /* staging is best-effort — the next task-folder commit sweeps it */
+        }
+        await this.index.upsertFile(abs);
+        await this.store.logEvent({
+          ts: now,
+          actor: actor === "human" ? "human" : actor.session,
+          action: "conversation_capture",
+          item: slug,
+          note: `captured '${meta.title}' → ${slug} (${kind})`,
+        });
+        results.push({ id: slug, title: meta.title, file: relPath, participants: stored });
+      }
+      return { conversations: results, persons: newPersons };
+    }).then((r) => ({
+      ...r,
+      ...(redacted ? { redacted } : {}),
+      ...(keptHits ? { secret_hits: keptHits } : {}),
+    }));
   }
 
   /** A discussion's section body (TE-0160): the DISC file in overlay, the
