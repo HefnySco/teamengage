@@ -13,7 +13,7 @@ import { rowUiControls } from "../item-actions.js";
 import { actionLabel, fireItemAction } from "./item-fire.js";
 import { DomainTags } from "./domains.js";
 import { StarBtn } from "./star.js";
-import { TrashIcon, uiActionIcon } from "./icons.js";
+import { GraphIcon, TrashIcon, uiActionIcon } from "./icons.js";
 import { glossText } from "./glossary.js";
 
 // the titled status mark app.js has always used — StatusBadge below is the
@@ -77,11 +77,6 @@ const isDraftRow = (row) => pack.phaseIs(row.status, draftPhase()) || row.phase 
 const CheckGlyph = () => html`
   <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
     <path d="M12.736 3.97a.733.733 0 0 1 1.047 0c.286.289.29.756.01 1.05L7.88 12.01a.733.733 0 0 1-1.065.02L3.217 8.384a.757.757 0 0 1 0-1.06.733.733 0 0 1 1.047 0l3.052 3.093 5.4-6.425z"/>
-  </svg>`;
-const GraphGlyph = () => html`
-  <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
-    <path d="M4.9 4.6 11.3 7.5M4.9 11.4l6.4-2.9" stroke="currentColor" stroke-width="1.1" fill="none"/>
-    <circle cx="3.5" cy="3.5" r="2.2"/><circle cx="13" cy="8" r="2.2"/><circle cx="3.5" cy="12.5" r="2.2"/>
   </svg>`;
 const ViewActBtn = ({ variant = "outline-secondary", title, disabled, onClick, children }) => html`
   <button class="btn btn-sm btn-${variant} act-btn" disabled=${disabled} title=${title} onClick=${onClick}>${children}</button>`;
@@ -178,6 +173,19 @@ export const rowActionSet = (row, actions) => {
   return { approve, approveParts, graph, star: starable, remove };
 };
 
+export const RowQuickActions = ({ row, star = true, graph }) => {
+  const showGraph = graph ?? (pack.typeFlag(row.type, "container") || Boolean(row.plan_state));
+  if (!star && !showGraph) return null;
+  const openGraph = (e) => {
+    e.stopPropagation();
+    nav(`graph/${row.id}`);
+  };
+  return html`<span class="te-row-quick" onClick=${(e) => e.stopPropagation()}>
+    ${star && html`<${StarBtn} i=${row} />`}
+    ${showGraph && html`<button type="button" class="icon-btn te-row-graph" title="open this plan's dependency graph" aria-label="open this plan's dependency graph" onClick=${openGraph}><${GraphIcon} /></button>`}
+  </span>`;
+};
+
 /**
  * The compact action set a generic row offers: the pack's ui-hinted
  * actions the kernel admits (start, park, done — TE-0659), approve on
@@ -186,10 +194,11 @@ export const rowActionSet = (row, actions) => {
  * a claim. A hinted control that duplicates the fixed approve (same
  * action) yields to it — one button per call.
  */
-export const ViewRowActions = ({ row, reload }) => {
+export const ViewRowActions = ({ row, reload, omit = [] }) => {
   const hostRef = useRef(null);
   const { actions, reload: reloadActions } = useRowActions(row, hostRef);
   const acts = rowActionSet(row, actions);
+  const omitted = new Set(omit);
   // the pack's hinted controls, in action_groups order — refused entries
   // never draw on a row (TE-0659)
   const hinted = rowUiControls(actions, pack.actionGroups());
@@ -251,7 +260,7 @@ export const ViewRowActions = ({ row, reload }) => {
       return html`<${ViewActBtn} key=${`ui-${i}`} variant=${h.variant ?? "outline-secondary"} title=${actionLabel(a, h)}
         onClick=${fire(a, h)}><${Icon} /></${ViewActBtn}>`;
     })}
-    ${acts.star && html`<${StarBtn} i=${row} reload=${reload} />`}
+    ${!omitted.has("star") && acts.star && html`<${StarBtn} i=${row} reload=${reload} />`}
     ${approve && html`<${ViewActBtn} variant="primary" title="approve this draft — it becomes ready for agents"
       onClick=${(e) => {
         e.stopPropagation();
@@ -260,7 +269,7 @@ export const ViewRowActions = ({ row, reload }) => {
     ${acts.approveParts && html`<${ViewActBtn} variant="primary"
       title=${`approve the ${acts.approveParts.ids.length} draft part(s) of this plan — they become ready for agents`}
       onClick=${approveParts}><${CheckGlyph} /></${ViewActBtn}>`}
-    ${acts.graph && html`<${ViewActBtn} title="open this plan's dependency graph" onClick=${openGraph}><${GraphGlyph} /></${ViewActBtn}>`}
+    ${!omitted.has("graph") && acts.graph && html`<${ViewActBtn} title="open this plan's dependency graph" onClick=${openGraph}><${GraphIcon} /></${ViewActBtn}>`}
     ${acts.remove && html`<${ViewActBtn} variant="outline-danger" title="delete — remove tracking, keep the file"
       onClick=${remove}><${TrashIcon} /></${ViewActBtn}>`}
   </span>`;

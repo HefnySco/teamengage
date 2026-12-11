@@ -2852,6 +2852,16 @@ details.sum-raw > summary:hover { color: var(--bs-body-color); }
   white-space: nowrap;
   min-width: 0;
 }
+.te-row-quick {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.15rem;
+  flex: 0 0 auto;
+}
+.te-row-quick .icon-btn {
+  width: 1.25rem;
+  height: 1.25rem;
+}
 /* a title that wraps to at most two lines — the row grows a little so
    the fixed right-hand columns (actions included) keep their room */
 .te-grid-clamp {

@@ -332,6 +332,38 @@ describe("plans pack screen (TE-0579 / PS5)", () => {
     expect(badgesIn(doneRow).map((b) => b.textContent.trim())).toEqual(["done"]);
   });
 
+  it("places the star first and the graph second beside the title, never in the right-hand actions", async () => {
+    await renderScreen(host);
+    const quickIn = (row: FakeElement) => {
+      const titleCell = cellsIn(row)[3]!;
+      const quick = must(all(titleCell).find(byClass("te-row-quick")));
+      const descendants = all(titleCell);
+      expect(descendants.indexOf(quick)).toBeGreaterThan(
+        descendants.findIndex((el) => byClass("te-grid-text")(el)),
+      );
+      return quick;
+    };
+    const buttonsIn = (el: FakeElement) => all(el).filter((n) => n.localName === "button");
+    const planButtons = buttonsIn(quickIn(rowFor(host, "P-NEW")));
+    expect(planButtons[0]?.getAttribute("title")).toMatch(/^star/);
+    expect(planButtons[1]?.getAttribute("title")).toContain("dependency graph");
+    const taskButtons = buttonsIn(quickIn(rowFor(host, "T-1")));
+    expect(taskButtons[0]?.getAttribute("title")).toMatch(/^star/);
+    expect(taskButtons.some((b) => (b.getAttribute("title") ?? "").includes("dependency graph"))).toBe(false);
+    for (const id of ["P-NEW", "T-1"]) {
+      const actsCell = cellsIn(rowFor(host, id)).at(-1)!;
+      expect(all(actsCell).some((el) => byClass("te-row-quick")(el))).toBe(false);
+      expect(
+        all(actsCell).some(
+          (el) =>
+            el.localName === "button" &&
+            ((el.getAttribute("title") ?? "").startsWith("star") ||
+              (el.getAttribute("title") ?? "").includes("dependency graph")),
+        ),
+      ).toBe(false);
+    }
+  });
+
   it("prints no project text; the declared columns draw as grid cells", async () => {
     await renderScreen(host);
     expect(text(host)).not.toContain("project:");

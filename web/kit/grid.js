@@ -2,9 +2,9 @@
 // hands a column list ({key, cell, width, label?, max?, hide_below?});
 // GridHeader and GridRow draw the same tracks so every row's cells line
 // up. Cell types: ref, text, chip, state, progress, domains, problems,
-// actions. The flexible column takes width "rest" (minmax(0,1fr)) — the
-// title column: it is cut with an ellipsis and carries the full value in
-// its title attribute. A row never wraps; `depth` indents the whole row
+// actions. The flexible column takes width "rest" (minmax(8rem,1fr)) — the
+// title column: it is cut with an ellipsis, keeps room for the controls
+// beside it, and carries the full value in its title attribute. A row never wraps; `depth` indents the whole row
 // while the fixed right-hand columns keep their place; `hide_below`
 // drops a column under that viewport width.
 import { useEffect, useState } from "preact/hooks";
@@ -36,7 +36,7 @@ export const gridColumns = (columns, viewportWidth = Infinity) =>
 
 /**
  * The grid-template-columns value for a column list at a viewport width.
- * width: a number is px, "rest" (or a missing width) is minmax(0,1fr) —
+ * width: a number is px, "rest" (or a missing width) is minmax(8rem,1fr) —
  * the title column — and any other string passes through verbatim.
  */
 export const gridTemplate = (columns, viewportWidth = Infinity) =>
@@ -45,7 +45,7 @@ export const gridTemplate = (columns, viewportWidth = Infinity) =>
       typeof c.width === "number"
         ? `${c.width}px`
         : c.width === undefined || c.width === "rest"
-          ? "minmax(0,1fr)"
+          ? "minmax(8rem,1fr)"
           : String(c.width),
     )
     .join(" ");

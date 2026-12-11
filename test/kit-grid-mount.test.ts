@@ -119,7 +119,7 @@ describe("kit grid (TE-0619): GridRow and GridHeader line up every column", () =
     const [a, b] = rows;
     // identical tracks — the fixed columns cannot drift with title length
     expect(styleOf(must(a)).gridTemplateColumns).toBe(styleOf(must(b)).gridTemplateColumns);
-    expect(styleOf(must(a)).gridTemplateColumns).toContain("minmax(0,1fr)");
+    expect(styleOf(must(a)).gridTemplateColumns).toContain("minmax(8rem,1fr)");
     // the state cell sits at the same index inside each row
     const stateIndex = (row: FakeElement) =>
       cellEls(row).findIndex((c) => (c.getAttribute("class") ?? "").includes("te-grid-cell-state"));

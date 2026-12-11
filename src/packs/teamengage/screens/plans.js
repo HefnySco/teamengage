@@ -144,6 +144,7 @@ const buildScreen = (kit) => {
     GridRow,
     viewSpec,
     ViewRowActions,
+    RowQuickActions,
     ItemKindIcon,
     FolderItemCheck,
     folderDragProps,
@@ -494,7 +495,7 @@ const buildScreen = (kit) => {
           class=${`te-grid-text te-grid-clamp${isPlanNode(row) ? " fw-semibold" : ""}`}
           title=${row.title ?? ""}
           >${row.title}</span
-        >${
+        ><${RowQuickActions} row=${row} />${
           foundBy?.length
             ? html`<span
                 style=${{
@@ -567,11 +568,11 @@ const buildScreen = (kit) => {
       {
         key: "_acts",
         cell: "custom",
-        // the row's full action set is the star plus up to three icon
-        // buttons — about 7.4rem; a narrower track clips them
+        // the star and graph sit beside the title; this track keeps up to
+        // four right-hand icon buttons visible
         width: 124,
         label: "",
-        render: ({ row }) => html`<${ViewRowActions} row=${row} reload=${reload} />`,
+        render: ({ row }) => html`<${ViewRowActions} row=${row} reload=${reload} omit=${["star", "graph"]} />`,
       },
     ];
 
