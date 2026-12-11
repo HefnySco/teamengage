@@ -658,6 +658,19 @@ interface ChecksAndTouches {
 }
 const checkFileCache = new Map<string, ChecksAndTouches>();
 
+/** One item's parsed `## Artifacts` — the shape artifactsOfItem returns. */
+type ItemArtifact = { item: string; path: string; caption: string; domains: string[]; sensitive: boolean };
+/**
+ * Overlay `## Artifacts` per task file, keyed on the absolute file path and
+ * checked against its mtime, size and the item's domains — the gallery and
+ * the artifact file route read every task file otherwise (WorkspaceOps is
+ * built per request, so the cache lives here like checkFileCache).
+ */
+const artifactsFileCache = new Map<
+  string,
+  { id: string; mtimeMs: number; size: number; domains: string; list: ItemArtifact[] }
+>();
+
 /**
  * A projected field that is one check (TE-0396 / K-f): an object-shaped
  * value carrying a `name` or a `run` — the `## Checks` shape. Field
@@ -10994,20 +11007,40 @@ export class WorkspaceOps {
    * the task file (item files hold no body there); standard uses the parsed
    * item file. Own #tags win over the item's domains (parseArtifacts).
    */
-  private async artifactsOfItem(
-    it: IndexedItem,
-  ): Promise<
-    Array<{ item: string; path: string; caption: string; domains: string[]; sensitive: boolean }>
-  > {
+  private async artifactsOfItem(it: IndexedItem): Promise<ItemArtifact[]> {
     if (this.wsr.ws.config.mode === "overlay" && it.meta.source) {
-      const found = await resolveSource(this.wsr.ws.root, it.meta.id, it.meta.source);
+      const id = it.meta.id;
+      const abs = join(this.wsr.ws.root, it.meta.source);
+      const domains = JSON.stringify(it.meta.domains ?? []);
+      let st: { mtimeMs: number; size: number } | undefined;
+      try {
+        st = statSync(abs);
+      } catch {
+        // recorded file gone — resolveSource walks the tree (no cache)
+      }
+      const hit = st && artifactsFileCache.get(abs);
+      if (st && hit && hit.id === id && hit.mtimeMs === st.mtimeMs && hit.size === st.size && hit.domains === domains)
+        return hit.list;
+      const found = await resolveSource(this.wsr.ws.root, id, it.meta.source);
       if (!found) return [];
-      return parseArtifacts(sectionBody(found.text, "Artifacts"), it.meta.domains).map((a) => ({
+      const list = parseArtifacts(sectionBody(found.text, "Artifacts"), it.meta.domains).map((a) => ({
         ...a,
-        item: it.meta.id,
+        item: id,
       }));
+      // cache only a read of the recorded file itself (not a moved hit)
+      if (st && !found.moved) artifactsFileCache.set(abs, { id, mtimeMs: st.mtimeMs, size: st.size, domains, list });
+      return list;
     }
     return it.artifacts.map((a) => ({ ...a, item: it.meta.id }));
+  }
+
+  /** True when some item's `## Artifacts` declares this exact path. */
+  async isDeclaredArtifact(rel: string): Promise<boolean> {
+    for (const it of this.index.items.values()) {
+      if (isContainerType(it.meta.type)) continue;
+      if ((await this.artifactsOfItem(it)).some((a) => a.path === rel)) return true;
+    }
+    return false;
   }
 
   /** Artifacts of an item; for an epic, of its descendants too (each with its item id). */

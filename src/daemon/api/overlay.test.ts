@@ -1654,6 +1654,16 @@ describe("attach in overlay mode", () => {
     expect(status.split("\n").find((l) => l.endsWith(t13.meta.source!))).toMatch(/^[AM]/);
     expect(status.split("\n").find((l) => l.endsWith(`-mock.png`))).toMatch(/^A /);
 
+    // the list is cached per task file and follows a hand edit of ## Artifacts
+    const list = async () =>
+      ((await (await api(`/api/items/${id}/artifacts`)).json()) as Array<{ path: string }>).map((a) => a.path);
+    expect(await list()).toEqual([`global/${id.toLowerCase()}-mock.png`]);
+    const src = join(root, t13.meta.source!);
+    writeFileSync(src, readFileSync(src, "utf8").replace("— mockup", "— mockup\n- global/hand.png — by hand"));
+    expect(await list()).toEqual([`global/${id.toLowerCase()}-mock.png`, "global/hand.png"]);
+    writeFileSync(src, readFileSync(src, "utf8").replace("\n- global/hand.png — by hand", ""));
+    expect(await list()).toEqual([`global/${id.toLowerCase()}-mock.png`]);
+
     // detach removes the line, keeps the file
     await post(`/api/items/${id}/detach`, { path: `global/${id.toLowerCase()}-mock.png` });
     expect(readFileSync(join(root, t13.meta.source!), "utf8")).not.toContain(`- global/${id.toLowerCase()}-mock.png`);

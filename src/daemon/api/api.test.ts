@@ -2422,6 +2422,25 @@ describe("artifact file serving and lists", () => {
     expect(ok.status).toBe(200);
     expect(ok.headers.get("content-type")).toBe("image/png");
     expect(ok.headers.get("content-security-policy")).toBeNull();
+    // validators: an unchanged file revalidates to 304 with no body
+    const etag = ok.headers.get("etag")!;
+    expect(etag).toMatch(/^W\/"[0-9a-f]+-[0-9a-f]+"$/);
+    expect(ok.headers.get("last-modified")).toBeTruthy();
+    const cond = (h: Record<string, string>) =>
+      fetch(`${daemon.url}/api/artifacts/file?path=${encodeURIComponent("_root/ws-0001-a2.png")}`, {
+        headers: { authorization: `Bearer ${daemon.token}`, ...h },
+      });
+    const same = await cond({ "if-none-match": etag });
+    expect(same.status).toBe(304);
+    expect((await same.arrayBuffer()).byteLength).toBe(0);
+    expect((await cond({ "if-modified-since": ok.headers.get("last-modified")! })).status).toBe(304);
+    // a changed file gets a new ETag and a full 200
+    const { utimesSync } = await import("node:fs");
+    const later = new Date(Date.now() + 5000);
+    utimesSync(join(root, ".artifacts", "_root", "ws-0001-a2.png"), later, later);
+    const changed = await cond({ "if-none-match": etag });
+    expect(changed.status).toBe(200);
+    expect(changed.headers.get("etag")).not.toBe(etag);
     const html = await file("_root/ws-0001-page.html");
     expect(html.status).toBe(200);
     expect(html.headers.get("content-security-policy")).toBe("sandbox");

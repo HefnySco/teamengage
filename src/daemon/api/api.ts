@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync, realpathSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { readFileSync, readdirSync, realpathSync, existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join, relative, sep } from "node:path";
 import { execFile, spawn } from "node:child_process";
@@ -144,6 +144,29 @@ function opsFor(ctx: DaemonCtx, ws?: string): WorkspaceOps {
   // TE-0704: findings + mirror resolve `ws:ID` refs across the loaded set
   ops.workspaces = ctx.workspaces;
   return ops;
+}
+
+/**
+ * True when the request's conditional headers match the file: If-None-Match
+ * against the ETag (it wins when present), else If-Modified-Since against
+ * the mtime at second precision (the HTTP date format has no milliseconds).
+ */
+export function notModified(
+  headers: Record<string, string | string[] | undefined>,
+  etag: string,
+  mtimeMs: number,
+): boolean {
+  const inm = headers["if-none-match"];
+  if (typeof inm === "string") {
+    const strip = (t: string) => t.trim().replace(/^W\//, "");
+    return inm.split(",").some((t) => t.trim() === "*" || strip(t) === strip(etag));
+  }
+  const ims = headers["if-modified-since"];
+  if (typeof ims === "string") {
+    const t = Date.parse(ims);
+    return !Number.isNaN(t) && Math.floor(mtimeMs / 1000) * 1000 <= t;
+  }
+  return false;
 }
 
 function sendErr(reply: FastifyReply, e: unknown) {
@@ -1671,38 +1694,43 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       // .artifacts/ (path rel to it), and plans-tree files an item's
       // ## Artifacts section names repo-relative (e.g. <project>/X.transcript.md).
       // The first serves as before; the second only when the path is declared.
+      // .artifacts/ is tried first: the declared-path check reads every
+      // item's task file, so it runs only when .artifacts/ has no such file
+      // (an item page with 60 image tiles paid it 60 times before).
       const wsRoot = ops.wsr.ws.root;
-      const bases = [join(wsRoot, ".artifacts")];
-      if (!rel.startsWith(".artifacts") && (await ops.allArtifacts()).some((a) => a.path === rel)) {
-        bases.push(wsRoot);
-      }
       let real: string | undefined;
       let escaped = false;
-      for (const base of bases) {
+      const tryBase = (base: string) => {
         try {
           const cand = realpathSync(join(base, rel));
           const realBase = realpathSync(base);
-          if (cand === realBase || cand.startsWith(realBase + sep)) {
-            real = cand;
-            break;
-          }
-          escaped = true;
+          if (cand === realBase || cand.startsWith(realBase + sep)) real = cand;
+          else escaped = true;
         } catch {
-          // not under this base — try the next
+          // not under this base
         }
-      }
+      };
+      tryBase(join(wsRoot, ".artifacts"));
+      if (!real && !rel.startsWith(".artifacts") && (await ops.isDeclaredArtifact(rel))) tryBase(wsRoot);
       if (!real) {
         if (escaped) throw new ForbiddenError(`artifact path escapes .artifacts/: ${rel}`);
         throw new NotFoundError(`artifact not found: ${rel}`);
       }
       const ext = extname(real).toLowerCase();
-      // .md as text/plain so the browser displays it instead of downloading
+      // validators from size + mtime: the browser revalidates (no-cache) and
+      // an unchanged file answers 304 with no body
+      const st = statSync(real);
+      const etag = `W/"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}"`;
       const r = reply
+        // .md as text/plain so the browser displays it instead of downloading
         .type(ext === ".md" ? "text/plain; charset=utf-8" : (MIME[ext] ?? "application/octet-stream"))
-        .header("cache-control", "no-cache");
+        .header("cache-control", "no-cache")
+        .header("etag", etag)
+        .header("last-modified", st.mtime.toUTCString());
       if (ext === ".html" || ext === ".htm" || ext === ".svg")
         r.header("content-security-policy", "sandbox");
-      return r.send(readFileSync(real));
+      if (notModified(req.headers, etag, st.mtimeMs)) return r.code(304).send();
+      return r.send(await readFile(real));
     } catch (e) {
       return sendErr(reply, e);
     }
