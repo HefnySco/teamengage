@@ -7,6 +7,7 @@ import {
   teamTab, deskRows, deskSort, deskScope, delegatePowers, DESK_SORTS, DELEGATE_TRUSTS, stewardRun,
 } from "./ops-floor.js";
 import { actionControls } from "./item-actions.js";
+import { taskSheet, TaskSheet, ReviewActions } from "./task-sheet.js";
 import * as pack from "./pack.js";
 import { readNavPref, writeNavPref } from "./nav-prefs.js";
 import { adviceGroups, adviceRecHit, batchBody, batchRecs, defaultChecked, lastRunAt, rowApply, rowLabel, staleRun } from "./advice.js";
@@ -6308,12 +6309,7 @@ const HumanCard = ({ it, simpleText, onAccept, onSendBack, onFollowUp, onHold })
     ${ah && html`
       ${ah.problem && html`<div class="hc-line"><span class="hc-k">problem</span> ${ah.problem}</div>`}
       ${ah.recommendation && html`<div class="hc-line"><span class="hc-k">recommendation</span> ${ah.recommendation}</div>`}`}
-    ${reviewing && html`<div class="d-flex gap-2 mt-2 flex-wrap">
-      <button type="button" class="btn btn-sm btn-success" title="accept — merge the work, the item becomes done" onClick=${onAccept}>Accept</button>
-      <button type="button" class="btn btn-sm btn-outline-warning" title="send back to the coder — the issues verdict: a live holder keeps the claim and fixes, a dead holder's claim goes to ready" onClick=${onSendBack}>Send back to coder</button>
-      <button type="button" class="btn btn-sm btn-outline-primary" title="propose a follow-up task that names this item in found_by" onClick=${onFollowUp}>Create follow-up task</button>
-      <button type="button" class="btn btn-sm btn-outline-secondary" title="hold — park the review" onClick=${onHold}>Hold</button>
-    </div>`}
+    ${reviewing && html`<${ReviewActions} onAccept=${onAccept} onSendBack=${onSendBack} onFollowUp=${onFollowUp} onHold=${onHold} />`}
   </div></div>`;
 };
 
@@ -6507,6 +6503,20 @@ const ItemView = ({ id }) => {
   const dependents = b.dependents ?? [];
   const linkedGroups = Object.values(b.linked_from ?? {}).filter((g) => g.refs?.length);
   const closed = pack.isTerminal(st);
+  // TE-0715: the simple view's sheet — TE-0713's approved order picked out
+  // of the record itself (no model call); the fold keeps everything the
+  // sheet does not say, so a result or a question never shows twice
+  const sheet = taskSheet({
+    it,
+    simple: (b.source?.simple?.text || sec("simple")).trim(),
+    verify: b.verify ?? [],
+    checks: (b.checks ?? []).map((c) => c.name ?? c),
+    verifyStale: Boolean(b.verify_stale),
+    submitted: Boolean(b.submission),
+    digestOutcome: parseDigest(sec("digest"))?.outcome ?? "",
+    autoAcceptAt: b.autoAcceptAt,
+    autoAcceptText: b.autoAcceptAt ? untilText(b.autoAcceptAt) : "",
+  });
   // TE-0303: the tell box needs a live holder — a claim whose session ended
   // reaches nobody; past messages stay visible even with no claim now
   const tellable = (it.claim && !it.claim.dead) || (b.messages ?? []).length > 0;
@@ -6878,11 +6888,15 @@ const ItemView = ({ id }) => {
   const claimAnchor = anchorOk("claim") ? claimNode : null;
   pushFixed(detailsNode(claimAnchor && !folded("claim") ? claimNode : null));
   if (claimAnchor && folded("claim") && claimNode) foldItems.push(claimNode);
-  pushFixed(latestNode);
-  if (anchorOk(REVIEW_BLOCK)) pushBlock(REVIEW_BLOCK, reviewBannersNode);
-  // the human layer — never blocks, always in place
-  pushFixed(questionNode);
+  if (latestNode) (foldOn ? foldItems : flowItems).push(latestNode);
+  if (anchorOk(REVIEW_BLOCK)) (foldOn ? foldItems : flowItems).push(reviewBannersNode);
+  // the human layer — never blocks, always in place; a question the
+  // sheet already carries is not drawn a second time
+  pushFixed(foldOn && sheet.consumesQuestion ? null : questionNode);
   pushFixed(tellBoxNode);
+  // the digest card is the result's detail — in simple mode the sheet
+  // already says the result, so the card lives in the agent fold
+  if (foldOn && parseDigest(sec("digest"))) foldItems.push(html`<${DigestCard} digest=${parseDigest(sec("digest"))} />`);
   if (inBlocks("body")) pushBlock("body", bodyNode);
   for (const d of b.decisions) pushFixed(html`<${DecisionCard} d=${d} canChange=${!closed && d.meta.id === ownLast}
       onChange=${(text) => act("change_answer", { text })} />`);
@@ -6900,6 +6914,13 @@ const ItemView = ({ id }) => {
       pushFixed(html`<${PackSections} sections=${[s]} itemId=${it.meta.id} fields=${b.editable_fields} onChanged=${reload} renderBlock=${renderFieldBlock} />`);
     }
   }
+  // TE-0715: the four review callbacks — the sheet's accept slot and the
+  // full view's human card share them, so the actions and their
+  // confirmation steps stay identical in both views
+  const onAccept = async () => { if (await confirmDialog(tt`accept ${id}?`, t("the claim's worktrees merge into the task repo(s) and the item becomes done — the merges cannot be undone from here."), { ok: t("accept") })) act("accept"); };
+  const onSendBack = async () => { const reason = await promptDialog(t("send back — what must the coder fix?"), { label: t("note for the coder (optional)") }); if (reason !== null) act("send_back", { reason }); };
+  const onFollowUp = () => setFollowUp(true);
+  const onHold = async () => { const reason = await promptDialog(t("hold reason"), { label: t("reason (optional)") }); if (reason !== null) act(A.hold, { reason }); };
   return html`
 
     <div class="sticky-top bg-body border-bottom py-1 d-flex align-items-center gap-2 flex-wrap" style=${{ top: "2.75rem", zIndex: 1010 }}>
@@ -6925,12 +6946,17 @@ const ItemView = ({ id }) => {
     <${PackStrip} entries=${lay.strip} st=${st} itemId=${it.meta.id} fields=${b.editable_fields} onChanged=${reload} renderBlock=${renderChromeBlock} />
     ${why !== null && html`<pre class="small border rounded p-2 mb-2" style=${{ whiteSpace: "pre-wrap" }}>${why === "loading" ? "…" : why.join("\n")}</pre>`}
     <${FolderItemTrail} it=${it} />
-    <${HumanCard} it=${it} simpleText=${(b.source?.simple?.text || sec("simple")).trim()}
-      onAccept=${async () => { if (await confirmDialog(tt`accept ${id}?`, t("the claim's worktrees merge into the task repo(s) and the item becomes done — the merges cannot be undone from here."), { ok: t("accept") })) act("accept"); }}
-      onSendBack=${async () => { const reason = await promptDialog(t("send back — what must the coder fix?"), { label: t("note for the coder (optional)") }); if (reason !== null) act("send_back", { reason }); }}
-      onFollowUp=${() => setFollowUp(true)}
-      onHold=${async () => { const reason = await promptDialog(t("hold reason"), { label: t("reason (optional)") }); if (reason !== null) act(A.hold, { reason }); }} />
-    ${parseDigest(sec("digest")) && html`<${DigestCard} digest=${parseDigest(sec("digest"))} />`}
+    ${foldOn
+      ? html`<${TaskSheet} sheet=${sheet}>
+          ${sheet.slot === "answer"
+            ? html`<div class="mt-2"><${AnswerBox} id=${id} opts=${it.meta.question?.options} onAnswer=${(text) => act("answer", { text })} /></div>`
+            : sheet.slot === "accept"
+              ? html`<${ReviewActions} onAccept=${onAccept} onSendBack=${onSendBack} onFollowUp=${onFollowUp} onHold=${onHold} />`
+              : null}
+        </${TaskSheet}>`
+      : html`<${HumanCard} it=${it} simpleText=${(b.source?.simple?.text || sec("simple")).trim()}
+          onAccept=${onAccept} onSendBack=${onSendBack} onFollowUp=${onFollowUp} onHold=${onHold} />`}
+    ${!foldOn && parseDigest(sec("digest")) && html`<${DigestCard} digest=${parseDigest(sec("digest"))} />`}
     ${followUp && html`<${FollowUp} id=${id} onClose=${() => setFollowUp(false)} />`}
     ${flowItems}
     ${foldOn ? html`<details class="sec" open=${detailOpen} onToggle=${(e) => { const v = e.currentTarget.open; setDetailOpen(v); saveDetailOpen(v); }}><summary><span class="caret"></span><b>agent detail</b><span class="text-secondary small">walkthrough, report, findings, evidence and log</span></summary><div class="sec-bd">${foldItems}</div></details>` : ""}
