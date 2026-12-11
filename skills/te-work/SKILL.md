@@ -29,16 +29,16 @@ T=$(echo "$R" | sed -n 's/^token //p'); H="X-TE-Session: $T"
 
 - Task id → `"item":"<id>"`; "do the next" → `"pick":true`; legacy file → its `te:` id.
 - `te run`: `H="X-TE-Session: $TE_SESSION"`; send `{"item":"$TE_ITEM"}`.
-- `ERROR CLAIM_REFUSED` → the reply still opens with the session line —
-  do not work the item (who may hold it, takeovers: MORE.md).
-- A resume or takeover puts `## Handoff` / `## Review` first — read them
-  before anything else; earlier attempts ruled things out there.
+- `ERROR CLAIM_REFUSED` → do not work the item (who may hold it,
+  takeovers: MORE.md).
+- A resume or takeover puts `## Handoff` / `## Review` first — read
+  them first; earlier attempts ruled things out there.
 - `plans behind … — STOP` → ask the human to pull the plans repo.
 - A dependency not `done` blocks — unless it is `in_review`: build on its
   submitted work, read its evidence, say so in `log`. A `draft` or
   `hold` status → not approved for agents; tell the human.
 - Long body sections fold in the brief — `brief <id> more=<section>
-  page=N` pages one (`more=handoff`, `more=notes`, `more=bugs`, …).
+  page=N` pages one (e.g. `more=notes`).
 
 Read the repo's own AGENTS.md for every repo the task touches.
 
@@ -99,9 +99,10 @@ curl -s -X POST $B/submit/GL-0019 -H "$H" -d '{
 }'
 ```
 
-- `summary` is **required** — one short line for the human: what the
-  task does now and how, plain words, no file or function names, no
-  commit ids.
+- `summary` is **required** — one short line for the human, the
+  done card: the result and any limit, plain words, no file or
+  function names, no commit ids — `the mission counter survives a
+  reboot; the history page still shows the old count`.
 - `tests` auto-fills from `te verify` results when left out.
 - `walkthrough` — the longer STE explanation (what changed, how it
   works, where to look first); required on heavy-tier items.

@@ -13,10 +13,10 @@ paths — the report layout, missing test evidence, unverifiable checks,
 light-tier limits, taking over a fix, colliding commits — live in
 `MORE.md` beside this file; open it when you hit one.
 
-A second pair of eyes before the human looks. You are the reviewer —
-**not** the holder of the claim and **not** the decider. What you
-produce is a verdict + summary the human reads; an `issues` verdict's
-findings the submitter reads too. Final accept stays with the human.
+You are a second pair of eyes — the reviewer, **not** the holder and
+**not** the decider. You produce a verdict + summary the human reads;
+an `issues` verdict's findings the submitter reads too. Final accept
+stays with the human.
 
 **Review the request, not the build.** The submit gate already refused
 an item whose `## Checks` have no passing `te verify` result. Your job
@@ -44,11 +44,11 @@ evidence and the latest review. If `te` is not found or the daemon is
 not running, tell the user and stop.
 
 - The human usually names the task. "Review what's waiting" →
-  `curl -s "$B/query?status=in_review" -H "$H"` and pick one (say which).
-- `held:<agent>` is the **submitter**. Your own session → skip it; you
-  can never review your own submission (the daemon refuses).
-- Always declare `model` — TeamEngage refuses a review from the same
-  model that submitted the work.
+  `curl -s "$B/query?status=in_review" -H "$H"`, pick one.
+- `held:<agent>` is the **submitter** — your own session → skip it
+  (self-review is refused).
+- Always declare `model` — a review from the submitter's model is
+  refused.
 - The `pack:` line states the pack, the type, the status → phase and
   the actions this session can call. Do not infer the pack or the type
   from a word such as "task" or "project". Call only the `actions:`
@@ -60,8 +60,8 @@ not running, tell the user and stop.
 The brief carries `evidence:` (commits, tests), `for the human:` (their
 summary), `walkthrough:` (their own explanation — a claim, not proof)
 and `latest review:`. A folded block pages with `brief <id>
-more=<section> page=N` (`more=review`, `more=evidence`). The task file's
-`## Log` and earlier `## Review` entries are read-only context.
+more=<section> page=N`. `## Log` and earlier `## Review` entries are
+read-only context.
 
 ## 3. Read the actual diff — this is the review
 
@@ -110,7 +110,8 @@ curl -s -X POST $B/review/GL-0019 -H "$H" \
   marked done or skipped.
 - `ask_human` — required on `issues` and `ok` + `needs_human`. Plain
   words, no code names: `problem` ≤40 words, `recommendation` ≤30,
-  `options` 2–3 labels ≤4 words each — the human's decision card.
+  `options` 2–3 labels ≤4 words each — the human's decision card:
+  `{"problem":"a test file sits outside the declared files","options":["accept — it ships","wait — nothing ships","revert — suite fails"],"recommendation":"accept — the other task edits different files"}`
 - `lesson` — required on `issues`: `{"text": "…", "domain": "…"}`
   answers "What cost you time, or what surprised you?" — `"none"` is a
   legal answer; a real one waits for the human as a pending lesson.
@@ -124,9 +125,9 @@ curl -s -X POST $B/review/GL-0019 -H "$H" \
   auto-accepted.
 - `issues` — verified concerns send the work back. Name the acceptance
   item it fails or a concrete break — style, naming or "I'd have done it
-  differently" is not an `issues` finding. The item goes to the holder
-  as `in_progress` (claim kept); a dead holder's claim goes to `ready`;
-  a holder on another machine keeps it — the item stays `in_review`.
+  differently" is not an `issues` finding. It returns to the holder
+  (`in_progress`, claim kept; dead holder → `ready`; a holder on
+  another machine → stays `in_review`).
   After two `issues` in a row it stays in review for the human. To fix
   it yourself: `issues` verdict, then `claim` on the same machine —
   MORE.md.

@@ -120,6 +120,13 @@ folders list <set>` prints the ids; `query`/`search` take `folder=`,
 `set=` and `unfiled` to narrow by filing; an epic files under
 `plan_folders`). Write every field in STE.
 
+`simple` fills the approval card — say what approval buys:
+
+> TASK-14 — draft, waits for your approval
+> If you fly the same mission again, the add-ons react again.
+> Approve and an agent builds it (mavlink repo). Refuse — nothing
+> changes.
+
 A rule about how the team works → `POST /agent/remember`
 `{text, kind: "rule", domain?, scope?}` — the human approves it. Never
 write rule text or rule names into a task; the brief's rules: block
