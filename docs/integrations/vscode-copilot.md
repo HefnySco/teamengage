@@ -1,8 +1,7 @@
 # VS Code with GitHub Copilot — install TeamEngage from one prompt
 
 One prompt takes you from no TeamEngage installation to a local board and a
-read-only check. Every step works today — no automatic setup command is
-needed. Checked against
+read-only check. Every step works today. Checked against
 <https://code.visualstudio.com/docs/agents/reference/mcp-configuration> on
 2026-12-13.
 
@@ -22,7 +21,63 @@ workspace for your task folder, registers the MCP server below, and runs the
 read-only check. It needs no TeamEngage skill and no existing MCP connection
 to start — the install guide it fetches is the only input.
 
-## Register the MCP server
+## Automatic setup — `te setup`
+
+Once the tool is installed, the adapter registers the server for you:
+
+```bash
+te setup --agent vscode-copilot            # preview — writes nothing
+te setup --agent vscode-copilot --apply    # asks on a tty; add --yes in a script
+te setup --agent vscode-copilot --check    # what is proven
+te setup --agent vscode-copilot --uninstall
+```
+
+The default scope is the **workspace**: the `teamengage` entry merges into a
+top-level `mcpServers` object in `.mcp.json` at the workspace root. The merge
+is surgical — comments and other servers in the file survive, and the
+previous content is kept under `~/.teamengage/setup-backups`. For every
+workspace on this host instead, run with `--scope user`: the entry lands in
+`$COPILOT_HOME/mcp-config.json` (default `~/.copilot/mcp-config.json`).
+
+The stored entry is `{"command": "te", "args": ["mcp", "--profile",
+"coder"]}` — `type` is optional in the portable format (the Copilot parser
+infers stdio from `command`). The adapter always registers the `coder`
+profile — the agent tool set (brief → log/ask → submit). For a look-only
+connection, edit `args` to `["mcp", "--profile", "core"]` after setup, or use
+the manual route below. Check the file the plan names: `.mcp.json` means the
+workspace, `mcp-config.json` means the user profile.
+
+Two steps only you can do, because the client owns them:
+
+1. **Trust:** a server that came from a workspace file asks for approval
+   under workspace trust — approve it for the workspace.
+2. **Reload:** reload the window, or start the server from **MCP Servers** →
+   **Start**. An agent session that is already open does not see a new
+   server — the first use needs a fresh session.
+
+`--check` reports the stored command line and whether it resolves — the
+server is runnable once the client reloads. Proof *inside* the client stays
+the manual read-only check below; a file on disk never means a working
+connection.
+
+A legacy `.vscode/mcp.json` or a profile `mcp.json` with a top-level
+`servers` object is the editor-managed format of the deprecated Local
+harness (removed February 2027). The adapter detects the file and names it
+but never writes to it — new entries go to the portable files above.
+`code --add-mcp` lands in the same editor-managed user profile — prefer the
+guided route or the portable files.
+
+### What `te setup` proves — and what it does not
+
+- **MCP connection:** the entry is present and its command resolves;
+  inside-the-client proof is the `brief` call below.
+- **Skills:** Copilot reads `AGENTS.md` in the workspace directly. No
+  `te-*` skill installs into Copilot — support is unproven.
+- **Automation:** no tested noninteractive Copilot run — support is
+  unproven. `te run` and dispatch stay in `~/.teamengage/machine.yaml`,
+  untouched by setup.
+
+## Register the MCP server by hand (the manual route)
 
 The Copilot agent host reads a top-level `mcpServers` object from two native
 files. Prefer the workspace file — it keeps the connection inside the
@@ -50,7 +105,8 @@ Customizations** → **MCP Servers** → **Add Server**, give the command `te`
 with arguments `mcp --profile coder`, and pick **Global > Copilot Global**
 or the workspace-root `.mcp.json` destination (the workspace destination is
 offered when the `chat.mcp.workspaceRootConfig.enabled` setting is on; an
-existing `.mcp.json` is read either way).
+existing `.mcp.json` is read either way). The client owns this approval
+step — keep it manual when you want to choose the destination yourself.
 
 `te mcp --print-config coder` prints the same server entry — add
 `"type": "stdio"` for this format. The `coder` profile is the tool set a
@@ -61,11 +117,6 @@ and `search` reads and drops `submit`.
 If VS Code does not find `te` on its PATH, call the build directly:
 `"command": "node"`, `"args": ["<clone>/dist/cli/main.js", "mcp",
 "--profile", "coder"]`.
-
-An older install may carry `.vscode/mcp.json` or a profile `mcp.json` with a
-top-level `servers` object — the retired editor-managed format (it goes away
-in February 2027). An existing file keeps working for now, but put the new
-entry in the Copilot files above.
 
 ## Restart and trust
 
@@ -97,11 +148,11 @@ host that must run `te` and the daemon.
   remote. Install TeamEngage there and put the server in the remote's
   `.mcp.json` or its `~/.copilot/mcp-config.json` — your laptop's user file
   is not forwarded to the remote host. A remote install is not an install on
-  your desktop; repeat the steps on each host that needs one.
+  your desktop; repeat `te setup` on each host that needs one.
 - The daemon listens on `127.0.0.1` of its own host only — a remote setup
   needs no port forward and no remote URL.
 
-## When the agent cannot do a step
+## When the agent cannot do a step (recovery)
 
 - **Cannot open a URL:** save `AGENTS.md` yourself —
   `curl -LO https://github.com/HefnySco/teamengage/raw/master/AGENTS.md` or a
@@ -112,6 +163,9 @@ host that must run `te` and the daemon.
   shell commands — none of them needs the agent.
 - **Cannot edit the settings:** paste the JSON block into `mcp-config.json`
   or `.mcp.json` yourself. The restart check is the same.
+- **A setup went wrong:** every apply keeps the previous content under
+  `~/.teamengage/setup-backups` — restore the file from there, or run
+  `te setup --agent vscode-copilot --uninstall` and start again.
 - **No MCP at all:** the daemon's agent API is plain HTTP on
   `127.0.0.1:4747`. An agent that can run `curl` works with no registration —
   `curl -s http://127.0.0.1:4747/agent` prints the protocol. MCP registration
@@ -119,8 +173,9 @@ host that must run `te` and the daemon.
 
 ## Remove the integration
 
-Delete the `teamengage` entry from `mcp-config.json` / `.mcp.json` (or
-**MCP Servers** → **Remove**) and reload the window. For a legacy
+Run `te setup --agent vscode-copilot --uninstall`, or delete the
+`teamengage` entry from `mcp-config.json` / `.mcp.json` by hand (or **MCP
+Servers** → **Remove**) and reload the window. For a legacy
 `.vscode/mcp.json`, delete the `teamengage` key under `servers`. Other
 servers and settings stay.
 

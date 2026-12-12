@@ -21,6 +21,7 @@
  */
 
 import { antigravityAdapter } from "./clients/antigravity.js";
+import { vscodeCopilotAdapter } from "./clients/vscode-copilot.js";
 import {
   CLIENT_SUPPORT,
   type ClientAdapter,
@@ -246,6 +247,11 @@ export const CLIENT_REGISTRY: readonly ClientRegistryEntry[] = [
         user: [".copilot/mcp-config.json"],
         workspace: [".mcp.json"],
       },
+    },
+    // lazy: the adapter reads its entry back through registryEntry — an
+    // eager field would run while the adapter module is still initializing
+    get adapter() {
+      return vscodeCopilotAdapter();
     },
   },
   {
