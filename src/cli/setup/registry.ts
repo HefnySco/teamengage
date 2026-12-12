@@ -21,7 +21,10 @@
  */
 
 import { antigravityAdapter } from "./clients/antigravity.js";
+import { claudeCodeAdapter } from "./clients/claude-code.js";
+import { devinAdapter } from "./clients/devin.js";
 import { vscodeCopilotAdapter } from "./clients/vscode-copilot.js";
+import { windsurfAdapter } from "./clients/windsurf.js";
 import {
   CLIENT_SUPPORT,
   type ClientAdapter,
@@ -273,6 +276,11 @@ export const CLIENT_REGISTRY: readonly ClientRegistryEntry[] = [
         workspace: [".mcp.json"],
       },
     },
+    // lazy: the adapter reads its entry back through registryEntry — an
+    // eager field would run while the adapter module is still initializing
+    get adapter() {
+      return claudeCodeAdapter();
+    },
   },
   {
     record: record("devin"),
@@ -308,6 +316,9 @@ export const CLIENT_REGISTRY: readonly ClientRegistryEntry[] = [
         user: [".config/devin/mcp_config.json"],
         workspace: [".devin/mcp_config.json"],
       },
+    },
+    get adapter() {
+      return devinAdapter();
     },
   },
   {
@@ -359,6 +370,9 @@ export const CLIENT_REGISTRY: readonly ClientRegistryEntry[] = [
         "markers under both Devin Desktop and legacy Cascade roots — could be two installs",
       sharedNote:
         "the Devin Desktop config is shared with the Devin CLI — Windsurf itself is unproven",
+    },
+    get adapter() {
+      return windsurfAdapter();
     },
   },
   {
