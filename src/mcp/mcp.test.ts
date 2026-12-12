@@ -942,11 +942,16 @@ describe("lean default profile (TE-0353)", () => {
       for (const p of ["coder", "reviewer", "planner", "ops", "human", "full"]) {
         expect(t).toContain(`profile ${p}`);
       }
-      expect(t).toContain("profile core (10) (this connection)");
+      expect(t).toContain("profile core (11) (this connection)");
       expect(t).toContain('"args": ["mcp", "--profile", "<name>"]');
       // TE-0352: the hidden alias names are discoverable here, off the list
       expect(t).toContain("aliases (one version");
       for (const alias of Object.keys(TOOL_ALIASES)) expect(t).toContain(alias);
+      // TE-0719: a repeat read stays compact; full:true asks for the list again
+      const again = text((await c.callTool({ name: "tools", arguments: {} })) as never);
+      expect(again).toBe("profiles unchanged — tools full:true resends all");
+      const full = text((await c.callTool({ name: "tools", arguments: { full: true } })) as never);
+      expect(full).toContain("profile core (11) (this connection)");
     } finally {
       await c.close();
     }
@@ -1279,6 +1284,80 @@ describe("start — hello, claim and brief in one reply (TE-0350)", () => {
       await sub.close();
       await peer.close();
       await readOnly.close();
+    }
+  });
+
+  it("a core read-only client selects a workspace and a conflict never switches it", async () => {
+    const root2 = join(home, "ws2");
+    const plans2 = join(root2, ".teamengage");
+    mkdirSync(join(plans2, "items", "WX"), { recursive: true });
+    writeFileSync(
+      join(plans2, "workspace.yaml"),
+      "name: ws2\nprefix: WX\npacks: [teamengage]\n",
+    );
+    writeFileSync(join(plans2, "items", "WX", "WX-0001.md"), item("WX-0001"));
+    execFileSync("git", ["init", "-b", "main"], { cwd: plans2 });
+    execFileSync("git", ["config", "user.email", "t@t"], { cwd: plans2 });
+    execFileSync("git", ["config", "user.name", "t"], { cwd: plans2 });
+    execFileSync("git", ["add", "-A"], { cwd: plans2 });
+    execFileSync("git", ["commit", "-m", "init"], { cwd: plans2 });
+    const ws2 = resolveWorkspace(root2, { home });
+    const store2 = new PlansStore(ws2, "test");
+    await store2.init();
+    ctx.workspaces.set("ws2", { ws: ws2, store: store2 });
+
+    const observer = new Client({ name: "ws-observer", version: "0.0.1" });
+    await observer.connect(
+      new StreamableHTTPClientTransport(new URL(`${daemon.url}/mcp`), {
+        requestInit: { headers: { authorization: `Bearer ${daemon.token}` } },
+      }),
+    );
+    const worker = await mk("ws-worker");
+    try {
+      const selected = await observer.callTool({
+        name: "overview",
+        arguments: { workspace: "ws2" },
+      });
+      expect(selected.isError).toBeUndefined();
+      expect(text(selected as never)).toContain(
+        "overview any — ws2 — profile core — session role none",
+      );
+      const counts = text(
+        (await observer.callTool({ name: "query", arguments: { count: true } })) as never,
+      );
+      expect(counts).toContain("status\tcount");
+      expect(counts).toContain("ready\t1");
+
+      const conflict = await observer.callTool({
+        name: "overview",
+        arguments: { workspace: "ws" },
+      });
+      expect(conflict.isError).toBe(true);
+      const conflictText = text(conflict as never);
+      expect(conflictText).toContain("ERROR CONFLICT");
+      expect(conflictText).toContain("bound to workspace 'ws2'");
+
+      await mkItem("WS-0199", 'targets: ["@self:src/s199.ts"]\n');
+      const started = text(
+        (await worker.callTool({
+          name: "start",
+          arguments: { agent: "ws-worker", workspace: "ws", item: "WS-0199" },
+        })) as never,
+      );
+      expect(started).toMatch(/^claimed WS-0199 /m);
+      const workerConflict = await worker.callTool({
+        name: "overview",
+        arguments: { workspace: "ws2" },
+      });
+      expect(workerConflict.isError).toBe(true);
+      expect(text(workerConflict as never)).toContain("bound to workspace 'ws'");
+      expect(ctx.workspaces.get("ws")!.store.idx.get("WS-0199")!.claim!.holder).toMatch(/^ws-worker@/);
+      const own = text((await worker.callTool({ name: "overview", arguments: {} })) as never);
+      expect(own).toContain("— ws — profile full — session role none");
+    } finally {
+      await observer.close();
+      await worker.close();
+      ctx.workspaces.delete("ws2");
     }
   });
 

@@ -51,10 +51,34 @@ connects and never changes inside the session (clients cache `tools/list`;
 `notifications/tools/list_changed` is not reliable across them).
 
 With no profile the server sends `core` — the small start/read set
-(`hello`, `start`, `next`, `brief`, `query`, `search`, `rules`,
+(`start`, `brief`, `overview`, `query`, `view`, `search`, `rules`,
 `actions`, `ask`, `mail`) plus `tools`, which lists the other profiles
 and how to select one. A workspace keeps the old every-tool default with
 `mcp_default_profile: full` in `.teamengage/workspace.yaml`.
+
+## Read-only observer (MCP)
+
+A bare MCP connection serves the `core` profile. `core` includes `overview`,
+so an observer can identify the workspace before it trusts a count. It does
+not need a dummy task, a claim or the `full` profile.
+
+Copy these tool arguments in the MCP client:
+
+```json
+{"name":"overview","arguments":{"workspace":"myproject"}}
+{"name":"query","arguments":{"count":true}}
+```
+
+The `overview` answer names the selected workspace, the connection profile
+and the session role (`none` before `start`). Its `next` line names the
+available read or start path. The first call binds the connection to that
+workspace. A later conflicting `workspace` value returns `ERROR CONFLICT`;
+it never reads another workspace in silence. Start a second MCP connection
+to observe a second workspace.
+
+Call `tools` once only when you must choose another profile. A repeat call
+answers with one unchanged line; use `tools {"full":true}` to print the
+capability list again. Do not use `tools` as a repeating observer read.
 
 `te mcp --print-config <profile>` prints the `mcpServers` block for an
 IDE. One block per role:

@@ -67,6 +67,8 @@ export interface AgentBinding {
    * this is set — the seat answers as the human or not at all.
    */
   agentSession?: boolean;
+  /** TE-0719: the profiles list has been served once on this connection. */
+  toolsListed?: boolean;
 }
 
 /* --- Tool profiles (TE-0315, epic TE-0312) -------------------------------- */
@@ -195,6 +197,7 @@ export const TOOL_PROFILES = {
   core: [
     "start",
     "brief",
+    "overview",
     "query",
     "view",
     "search",
@@ -586,9 +589,15 @@ export function createMcpServer(
     "tools",
     {
       description: "The tool profiles a connection may serve — widen at connect time.",
-      inputSchema: {},
+      inputSchema: { full: z.boolean().optional() },
     },
-    () => okText(profilesText(binding.profile)),
+    ({ full }: { full?: boolean }) => {
+      if (binding.toolsListed && !full) {
+        return okText("profiles unchanged — tools full:true resends all");
+      }
+      binding.toolsListed = true;
+      return okText(profilesText(binding.profile));
+    },
   );
   registerSkills(server, binding);
   return { server, binding, hiddenTools };
@@ -626,28 +635,54 @@ function pickWorkspace(
 ): WorkspaceRuntime | ToolResult {
   const route = itemWorkspaceRoute(ctx, item);
   if (route?.superglobal) return errText("NOT_FOUND", "superglobal objects are not work items");
-  if ((!name || binding.wsr) && route && route.owners.length > 1) {
-    if (binding.wsr && route.owners.some(([, wsr]) => wsr === binding.wsr)) return binding.wsr;
+  const bound = binding.wsr;
+  const boundName = bound ? workspaceKey(ctx, bound) : undefined;
+
+  // TE-0719: an explicit workspace is a selection, not a hint. Once the
+  // connection is bound — read-only or with a live working session — a
+  // conflicting name is an error; it never falls back to the bound one.
+  if (name) {
+    const requested = ctx.workspaces.get(name);
+    if (!requested) return errText("NOT_FOUND", `workspace '${name}' not registered`);
+    if (bound && bound !== requested) {
+      return errText(
+        "CONFLICT",
+        `workspace '${name}' conflicts — this connection is bound to workspace '${boundName}'; start a new connection there`,
+      );
+    }
+    if (route?.owners.length === 1 && route.owners[0][1] !== requested) {
+      const owner = route.owners[0][0];
+      return errText(
+        "CONFLICT",
+        `item ${route.id} routes to workspace '${owner}' — workspace '${name}' does not own prefix '${route.prefix}'`,
+      );
+    }
+    if (route && route.owners.length > 1 && !route.owners.some(([, wsr]) => wsr === requested)) {
+      return errText(
+        "CONFLICT",
+        `item ${route.id} does not belong to workspace '${name}' — prefix '${route.prefix}' is ambiguous`,
+      );
+    }
+    return (binding.wsr = requested);
+  }
+
+  if (route && route.owners.length > 1) {
+    if (bound && route.owners.some(([, wsr]) => wsr === bound)) return bound;
     const names = route.owners.map(([n]) => `'${n}'`).join(" and ");
     return errText(
       "AMBIGUOUS",
       `item id prefix '${route.prefix}' is ambiguous — workspaces ${names} share it`,
     );
   }
-  if (binding.wsr) {
-    if (route?.owners.length === 1 && binding.wsr !== route.owners[0][1]) {
+  if (bound) {
+    if (route?.owners.length === 1 && bound !== route.owners[0][1]) {
       const owner = route.owners[0][0];
       return errText(
         "CONFLICT",
-        `item ${route.id} routes to workspace '${owner}' — this session is bound to workspace '${workspaceKey(ctx, binding.wsr)}'; start a new session there`,
+        `item ${route.id} routes to workspace '${owner}' — this session is bound to workspace '${boundName}'; start a new session there`,
       );
     }
-    return binding.wsr;
-  }
-  if (name) {
-    const w = ctx.workspaces.get(name);
-    if (!w) return errText("NOT_FOUND", `workspace '${name}' not registered`);
-    return (binding.wsr = w);
+    return bound;
   }
   if (route?.owners.length === 1) return (binding.wsr = route.owners[0][1]);
   if (ctx.workspaces.size === 1) return (binding.wsr = ctx.workspaces.values().next().value!);

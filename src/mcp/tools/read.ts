@@ -1526,12 +1526,15 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
     "overview",
     {
       description:
-        "Your role's queue: counts, top 5 ids the pool hands you, the next call.",
-      inputSchema: { role: enumOf(values.roles).optional() },
+        "Your role's queue: counts, top 5 ids the pool hands you, the next call. workspace selects the workspace once.",
+      inputSchema: {
+        role: enumOf(values.roles).optional(),
+        workspace: z.string().optional(),
+      },
     },
-    ({ role }) => {
+    ({ role, workspace }) => {
       try {
-        const ops = opsFor(binding, ctx);
+        const ops = opsFor(binding, ctx, workspace);
         if ("content" in ops) return ops;
         const sess = binding.session;
         const eff_role = role ?? sess?.role;
@@ -1545,7 +1548,11 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
         // without a session still selects the role pool explicitly (TE-0718)
         const pool = ops.next(10_000, undefined, for_pool);
         const top = pool.slice(0, 5).map((i) => i.meta.id);
-        const lines = [`overview ${eff_role ?? "any"} — ${ops.wsr.ws.name}`];
+        const profile = binding.profile ?? "full";
+        const sessionRole = sess?.role ?? "none";
+        const lines = [
+          `overview ${eff_role ?? "any"} — ${ops.wsr.ws.name} — profile ${profile} — session role ${sessionRole}`,
+        ];
         if (!sess && eff_role) {
           lines.push(`read-only: no session — start with role ${eff_role} before you act`);
         }

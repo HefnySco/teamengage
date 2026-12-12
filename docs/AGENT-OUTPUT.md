@@ -11,6 +11,12 @@ the daemon does the condensing, not the agent.
   `isError: true` so MCP clients surface it as a tool error.
 - Item one-liner: `WS-0001 ready "title"  held:agent@m#1 blocked`
   (flags only when they apply).
+- `overview` is the small read-only orientation read. Its first line names
+  the queue role, workspace, MCP profile and session role (`none` before
+  `start`). `overview {"workspace":"name"}` selects the workspace once;
+  a conflicting later name is `ERROR CONFLICT`, never a silent switch.
+- `tools` prints the full profile capability list once per connection.
+  A repeat answers `profiles unchanged — tools full:true resends all`.
 - `brief` is the only verbose tool: summary, acceptance, dep outcomes,
   decisions, resolved targets — the minimum needed to do the work.
   Its context blocks are ranked, not dumped (TE-0405): `decision <id>
@@ -49,7 +55,7 @@ recorded fixture numbers.
 |---|---|---|
 | tools/list — all tools | 38 tools · 24,130 chars | 31 tools · 16,069 chars |
 | tools/list — coder profile | — | 12 tools · 6,910 chars |
-| tools/list — core (no profile) | — | 9 tools · 4,118 chars |
+| tools/list — core (no profile) | — | 11 tools · 5,120 chars |
 | tool descriptions | 15,556 chars* | 4,665 chars |
 | server instructions | 3,385 chars* | 1,034 chars |
 | `hello` reply (role coder) | 1,847 chars | 787 chars (an in-flight held-count shrink drops it to ~511) |
