@@ -21,7 +21,6 @@
  */
 
 import { antigravityAdapter } from "./clients/antigravity.js";
-import { createVsCodeCopilotAdapter } from "./clients/vscode-copilot.js";
 import {
   CLIENT_SUPPORT,
   type ClientAdapter,
@@ -107,41 +106,6 @@ const VSCODE_HOST_PATHS: PathProbe[] = [
   { path: ".config/Code", kind: "dir", role: "host", label: "VS Code config dir" },
 ];
 const VSCODE_EXTENSIONS = ".vscode/extensions";
-
-/** the vscode-copilot markers — hoisted so the entry and its adapter share one list */
-const VSCODE_COPILOT_PROBES: ClientProbes = {
-  commands: [...VSCODE_HOST_COMMANDS],
-  homePaths: [
-    {
-      path: ".copilot/mcp-config.json",
-      kind: "config",
-      role: "client",
-      label: "Copilot user MCP config",
-    },
-    ...VSCODE_HOST_PATHS,
-  ],
-  workspacePaths: [
-    { path: ".mcp.json", kind: "config", role: "client", label: "workspace MCP config" },
-    {
-      path: ".vscode/mcp.json",
-      kind: "config",
-      role: "client",
-      label: "legacy Local-harness MCP config (deprecated)",
-    },
-  ],
-  extensions: [
-    {
-      root: VSCODE_EXTENSIONS,
-      prefixes: ["github.copilot"],
-      role: "client",
-      label: "GitHub Copilot extension",
-    },
-  ],
-  targets: {
-    user: [".copilot/mcp-config.json"],
-    workspace: [".mcp.json"],
-  },
-};
 
 /**
  * The registry — one entry per known client. `install` groups and
@@ -250,11 +214,38 @@ export const CLIENT_REGISTRY: readonly ClientRegistryEntry[] = [
       "github-copilot",
       "code",
     ],
-    probes: VSCODE_COPILOT_PROBES,
-    // lazy: the adapter file reads its entry back through detectClient —
-    // a plain field here would hit a registry↔adapter import cycle
-    get adapter() {
-      return createVsCodeCopilotAdapter(VSCODE_COPILOT_PROBES);
+    probes: {
+      commands: [...VSCODE_HOST_COMMANDS],
+      homePaths: [
+        {
+          path: ".copilot/mcp-config.json",
+          kind: "config",
+          role: "client",
+          label: "Copilot user MCP config",
+        },
+        ...VSCODE_HOST_PATHS,
+      ],
+      workspacePaths: [
+        { path: ".mcp.json", kind: "config", role: "client", label: "workspace MCP config" },
+        {
+          path: ".vscode/mcp.json",
+          kind: "config",
+          role: "client",
+          label: "legacy Local-harness MCP config (deprecated)",
+        },
+      ],
+      extensions: [
+        {
+          root: VSCODE_EXTENSIONS,
+          prefixes: ["github.copilot"],
+          role: "client",
+          label: "GitHub Copilot extension",
+        },
+      ],
+      targets: {
+        user: [".copilot/mcp-config.json"],
+        workspace: [".mcp.json"],
+      },
     },
   },
   {
