@@ -36,15 +36,24 @@ a personal "what to do now" Focus tool.
 
 ```bash
 te approve TK-12 TK-13      # (or on the board) these tasks may be worked
+te run --dry-run            # check the setup and name the first task — nothing starts
 te run                      # your coder agent implements, your reviewer checks;
                             # stops with "needs you: TK-13 asks …, TK-12 review ok"
 te answer TK-13 "use port 5760"
 te run                      # picks TK-13 up where it stopped
-te accept TK-12             # merges its branch (under solo: auto 30m after an ok review)
+te accept TK-12             # merges its branch locally (never pushes)
 
 te sync --leave             # leaving work: hand tasks over, push plans + code
 te sync                     # at home: pull it all, then te run carries on
 ```
+
+The dry run is a local readiness check. It names the workspace, the first
+runnable item, the coder and review route, the working directory, the log
+directory and any target locks. It reports a missing coder, an executable
+outside `PATH`, missing skill links, a reviewer model conflict and missing
+Devin write scope. It starts no agent, spends no model credit and changes no
+configuration. It does not prove that the agent can sign in or run tests.
+See [team/README.md](team/README.md#check-the-first-task-before-you-spend-a-model-call).
 
 `te wait --notify` blocks until something needs you, so you can leave
 `te run --watch` running and get pinged.
@@ -207,7 +216,7 @@ cd ~/teamengage && npm run deploy                     # deps + build + `te` on P
 te init --overlay --root ~/code/Tasks --prefix TK --repos '../*'   # track a task folder; sync the repos beside it
 te import ~/code/Tasks --apply                        # tag the task files (dry run without --apply)
 $EDITOR ~/.teamengage/machine.yaml                    # uncomment run: — coder + reviewer (+ advisor, steward)
-te run --dry-run                                      # what it would start
+te run --dry-run                                      # readiness + first task; nothing starts
 te ui                                                 # the board
 ```
 

@@ -1,17 +1,20 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { createWriteStream, mkdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, relative, sep } from "node:path";
 import { daemonApi, ensureDaemon } from "../client.js";
 import { printUsage } from "../usage.js";
-import { loadMachineConfig, niceCommandAvailable, teHome } from "../../core/config/config.js";
+import { loadMachineConfig, niceCommandAvailable, resolveWorkspace, teHome } from "../../core/config/config.js";
 import { RunConfig, parseDuration } from "../../core/model/workspace.js";
 import type { Tier } from "../../core/model/item.js";
 import { SYSTEM_CLOCK } from "../../core/clock/clock.js";
 import {
   actorOfCommand,
   agentName,
+  commandModel,
   parseDispatchFilter,
   pickNext,
+  listDispatchCandidates,
   promptFor,
   REVIEW_MODE,
   type AdmissionContext,
@@ -22,6 +25,9 @@ import {
   type RunState,
 } from "../../core/dispatch/selector.js";
 import { DRAFT_STATUS, READY_STATUS, PROGRESS_STATUS, REVIEW_STATUS, AWAIT_STATUS } from "../pack.js";
+import { globToRegExp, SIMPLE_SUFFIX, TRANSCRIPT_SUFFIX } from "../../core/files/source.js";
+import { agentCommandPreflight } from "./advise.js";
+import { scopeRules } from "./devin-scope.js";
 
 export {
   agentName,
@@ -76,7 +82,8 @@ options:
   --max <n>         start at most n new tasks
   --filter <expr>   restrict items (e.g. "SE-01xx:inreview, Plan PL-1032:ready, -SE-0105")
   --watch           keep going when idle (pick up tasks as you approve them)
-  --dry-run         print what would start, start nothing
+  --dry-run         check readiness and print what would start; starts no agent,
+                    spends no model credit and changes no configuration
   --ws <name>       pick a workspace
 `;
 
@@ -127,18 +134,283 @@ function loadRunConfig(home?: string): RunConfig {
   return RunConfig.parse(m.run ?? {});
 }
 
+export interface RunSetupCheck {
+  problems: string[];
+  notes: string[];
+  /** markdown task documents in the workspace root, with simple companions merged */
+  taskFiles?: number;
+}
+
+/**
+ * Count the markdown documents a first import would treat as task sources.
+ * Instruction and readme files never make a workspace non-empty; simple
+ * companions merge with their main file, as the importer groups them.
+ */
+export function markdownTaskFileCount(root: string, ignore: string[] = []): number {
+  const ignored = ignore.map((glob) => {
+    try {
+      return globToRegExp(glob);
+    } catch {
+      return undefined;
+    }
+  });
+  const keys = new Set<string>();
+  const walk = (dir: string): void => {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (!entry.name.startsWith(".")) walk(path);
+        continue;
+      }
+      if (!entry.isFile() || !entry.name.toLowerCase().endsWith(".md")) continue;
+      if (TRANSCRIPT_SUFFIX.test(entry.name)) continue;
+      const rel = relative(root, path).split(sep).join("/");
+      if (ignored.some((rx) => rx?.test(rel))) continue;
+      const lower = entry.name.toLowerCase();
+      if (lower === "agents.md" || lower === "claude.md" || lower === "readme.md") continue;
+      keys.add(rel.replace(SIMPLE_SUFFIX, "").replace(/\.md$/i, ""));
+    }
+  };
+  try {
+    walk(root);
+  } catch {
+    /* the caller reports the missing root */
+  }
+  return keys.size;
+}
+
+/** Read-only Devin scope check — reports drift, never writes config.local.json. */
+export function devinScopeProblems(ws: { name: string; root: string }, home?: string): string[] {
+  const file = join(ws.root, ".devin", "config.local.json");
+  let expected: ReturnType<typeof scopeRules>;
+  try {
+    expected = scopeRules(resolveWorkspace(ws.root, { home }), home);
+  } catch (e) {
+    return [
+      `the workspace files under ${ws.root} cannot be read — fix the workspace before starting an agent (${(e as Error).message})`,
+    ];
+  }
+  const remedy = `run 'te devin-scope --install --ws ${ws.name}'`;
+  if (!existsSync(file)) return [`Devin write scope is not installed — ${remedy}`];
+  let current: { permissions?: { allow?: unknown[]; deny?: unknown[] } };
+  try {
+    current = JSON.parse(readFileSync(file, "utf8")) as typeof current;
+  } catch (e) {
+    return [`Devin write scope ${file} is not valid JSON — ${remedy} (${(e as Error).message})`];
+  }
+  const allow = (current.permissions?.allow ?? []).filter((x): x is string => typeof x === "string");
+  const deny = (current.permissions?.deny ?? []).filter((x): x is string => typeof x === "string");
+  const missingAllow = expected.allow.filter((rule) => !allow.includes(rule));
+  const missingDeny = expected.deny.filter((rule) => !deny.includes(rule));
+  const stale = (expected.superseded ?? []).filter((rule) => allow.includes(rule));
+  if (!missingAllow.length && !missingDeny.length && !stale.length) return [];
+  const parts = [
+    missingAllow.length ? `${missingAllow.length} allow rule(s) missing` : "",
+    missingDeny.length ? `${missingDeny.length} deny rule(s) missing` : "",
+    stale.length ? `stale rule(s): ${stale.join(", ")}` : "",
+  ].filter(Boolean);
+  return [`Devin write scope is incomplete (${parts.join("; ")}) — ${remedy}`];
+}
+
+/**
+ * The local first-run check. It inspects machine.yaml, PATH, skill links and
+ * the generated Devin scope. It never starts an agent and never writes setup.
+ */
+export function runSetupCheck(cfg: RunConfig, ws: Workspace, home = homedir()): RunSetupCheck {
+  const problems: string[] = [];
+  const notes: string[] = [];
+  let taskFiles: number | undefined;
+  if (!existsSync(ws.root)) {
+    problems.push(
+      `workspace root ${ws.root} does not exist — restore the task folder or correct the workspace root in ~/.teamengage/workspaces.yaml`,
+    );
+  } else {
+    let ignore: string[] = [];
+    try {
+      ignore = resolveWorkspace(ws.root, { home }).config.ignore;
+    } catch {
+      /* the daemon's workspace load error is the authoritative report; the scan still works */
+    }
+    taskFiles = markdownTaskFileCount(ws.root, ignore);
+  }
+  if (!cfg.coder) {
+    problems.push("coder is not configured — set run.coder in ~/.teamengage/machine.yaml");
+  } else {
+    problems.push(...agentCommandPreflight(cfg.coder, "coder", home));
+  }
+  if (!cfg.reviewer) {
+    notes.push("reviewer is not configured — submissions wait for manual review");
+  } else {
+    problems.push(...agentCommandPreflight(cfg.reviewer, "reviewer", home));
+  }
+  const coderModel = cfg.coder ? commandModel(cfg.coder)?.toLowerCase() : undefined;
+  const reviewerModel = cfg.reviewer ? commandModel(cfg.reviewer)?.toLowerCase() : undefined;
+  if (cfg.coder && cfg.reviewer && coderModel && reviewerModel && coderModel === reviewerModel) {
+    problems.push(
+      `reviewer model '${reviewerModel}' matches the coder model — set run.reviewer to a different model; the daemon refuses same-model reviews`,
+    );
+  }
+  if (cfg.reviewer && ws.review_models) {
+    const allowed = [ws.review_models.deep, ws.review_models.quick]
+      .filter((model): model is string => Boolean(model))
+      .map((model) => model.toLowerCase());
+    if (!reviewerModel) {
+      problems.push(
+        "the reviewer command declares no model but workspace review_models is set — add --model to run.reviewer",
+      );
+    } else if (allowed.length && !allowed.includes(reviewerModel)) {
+      problems.push(
+        `reviewer model '${reviewerModel}' is not one of workspace review_models (${allowed.join(", ")}) — fix run.reviewer or review_models`,
+      );
+    }
+  }
+  const usesDevin = [cfg.coder, cfg.reviewer].some((cmd) => cmd && agentName(cmd) === "devin");
+  if (usesDevin) problems.push(...devinScopeProblems(ws, home));
+  return { problems, notes, ...(taskFiles !== undefined ? { taskFiles } : {}) };
+}
+
+const shellQuote = (value: string): string => `'${value.replace(/'/g, `'\\''`)}'`;
+
+function printDryRunReadiness(opts: {
+  cfg: RunConfig;
+  ws: Workspace;
+  items: RunItem[];
+  ready: string[];
+  filter?: DispatchFilter;
+  filterExpr: string;
+  admission: AdmissionContext;
+  logDir: string;
+  maxTasks: number;
+  home?: string;
+}): number {
+  const { cfg, ws, items, ready, filter, filterExpr, admission, logDir, maxTasks } = opts;
+  const setup = runSetupCheck(cfg, ws, opts.home);
+  const coder = cfg.coder
+    ? `${agentName(cfg.coder)} (model ${commandModel(cfg.coder) ?? "undeclared"})`
+    : "not configured";
+  const reviewer = cfg.reviewer
+    ? `${agentName(cfg.reviewer)} (model ${commandModel(cfg.reviewer) ?? "undeclared"}) — automatic review`
+    : "you — manual review";
+  const lines = [
+    `readiness for ${ws.name} on ${ws.machine}`,
+    `workspace: ${ws.name} · task folder ${ws.root}`,
+    `coder: ${coder}`,
+    `reviewer: ${reviewer}`,
+    "scope: local and read-only — no agent starts, no model credit is spent, no configuration changes",
+  ];
+  if (filterExpr.trim()) lines.push(`filter: ${filterExpr}`);
+  if (setup.taskFiles !== undefined) {
+    lines.push(
+      `task folder: ${setup.taskFiles === 0 ? "empty — " : ""}${setup.taskFiles} markdown task file(s)`,
+    );
+  }
+  lines.push(setup.problems.length ? "setup: not ready" : "setup: ready");
+  for (const problem of setup.problems) lines.push(`  problem: ${problem}`);
+  for (const note of setup.notes) lines.push(`  note: ${note}`);
+
+  const state: RunState = { running: new Map(), fixes: new Map(), tried: new Set(), started: 0 };
+  const picks: Pick[] = [];
+  for (;;) {
+    const nextPick = pickNext(cfg, state, items, ready, ws.machine, maxTasks, undefined, filter, admission);
+    if (!nextPick) break;
+    picks.push(nextPick);
+    state.running.set(nextPick.id, nextPick.mode);
+    if (nextPick.mode === "work") state.started++;
+  }
+  const first = picks[0];
+  if (first) {
+    for (const pick of picks) {
+      const pickRow = items.find((i) => i.id === pick.id);
+      const pickRole = pick.mode === REVIEW_MODE ? "reviewer" : "coder";
+      const pickCommand = pickRole === "reviewer" ? cfg.reviewer : cfg.coder;
+      const pickAgent = pick.actor?.session ?? (pickCommand ? agentName(pickCommand) : "—");
+      lines.push(`would ${pick.mode} ${pick.id} "${pickRow?.title ?? pick.id}" with ${pickAgent}`);
+    }
+    const row = items.find((i) => i.id === first.id);
+    const role = first.mode === REVIEW_MODE ? "reviewer" : "coder";
+    const command = role === "reviewer" ? cfg.reviewer : cfg.coder;
+    const agent = first.actor?.session ?? (command ? agentName(command) : "—");
+    lines.push(`first runnable: ${first.id} "${row?.title ?? first.id}"`);
+    lines.push(`  mode: ${first.mode} · role: ${role} · agent: ${agent}`);
+    lines.push(`  inputs: TE_ITEM=${first.id}, TE_MODE=${first.mode}, TE_ROLE=${role}, TE_WS=${ws.name}; the prompt goes in TE_PROMPT`);
+    lines.push(`  paths: working directory ${ws.root}; run log directory ${logDir}`);
+    const targets = (row as RunItem & { targets?: string[] } | undefined)?.targets ?? [];
+    if (targets.length) lines.push(`  target locks: ${targets.join(", ")}`);
+    else lines.push("  target locks: none declared");
+    if (setup.problems.length) lines.push("next: fix the setup problem(s) above, then run this check again");
+    else lines.push(`next: te run${filterExpr.trim() ? ` --filter '${filterExpr}'` : ""}${ws.name ? ` --ws ${ws.name}` : ""}`);
+  } else if (!items.length) {
+    const importCommand = `te import ${shellQuote(ws.root)} --ws ${shellQuote(ws.name)}`;
+    if (setup.taskFiles !== undefined && setup.taskFiles > 0) {
+      lines.push(
+        `candidate: none — the workspace has no task records, but ${setup.taskFiles} markdown task file(s) wait for import`,
+      );
+      lines.push(
+        `next: run '${importCommand}' and inspect the preview; when it is correct, run the same command with --apply and approve the real ID it prints`,
+      );
+    } else if (setup.taskFiles === 0) {
+      const starter = join(ws.root, "TASK-001-introduce-the-project.md");
+      lines.push("candidate: none — the workspace has no task records and the task folder is empty");
+      lines.push(
+        `next: create ${starter} with one paragraph that names the project, the first result and the test; then run '${importCommand}', inspect the preview, apply it with --apply and approve the real ID it prints`,
+      );
+    } else {
+      lines.push("candidate: none — the workspace has no task records");
+      lines.push("next: repair the workspace root problem above, then run this check again");
+    }
+  } else {
+    lines.push("candidate: none — no item is both matched and admitted");
+    const candidates = listDispatchCandidates(
+      cfg,
+      state,
+      items,
+      ready,
+      ws.machine,
+      undefined,
+      filter,
+      admission,
+    );
+    if (candidates.length) {
+      lines.push("nearest matches:");
+      for (const candidate of candidates.slice(0, 5)) {
+        const reasons = candidate.admission?.ok
+          ? candidate.admission.reasons.join("; ")
+          : (candidate.admission?.reasons ?? ["not admitted"]).join("; ");
+        lines.push(`  ${candidate.id} [${candidate.mode}] — ${reasons}`);
+      }
+    } else if (!ready.length) {
+      const drafts = items.filter((i) => i.status === DRAFT_STATUS);
+      const questions = items.filter((i) => i.question);
+      if (drafts.length) lines.push(`next: approve a real draft first — te approve ${drafts[0].id}`);
+      else if (questions.length) lines.push(`next: answer the open question first — te answer ${questions[0].id} "…"`);
+      else lines.push("next: no ready task waits in the queue; inspect te status");
+    } else {
+      lines.push("next: adjust --filter or inspect the item states with te status");
+    }
+  }
+  lines.push("limit: this check does not prove the agent can sign in, write code or run tests");
+  process.stdout.write(`${lines.join("\n")}\n`);
+  return setup.problems.length ? 1 : 0;
+}
+
 export async function runCmd(args: string[], home?: string): Promise<number> {
   if (flag(args, "--help") || flag(args, "-h")) {
     printUsage(RUN_HELP);
     return 0;
   }
   const cfg = loadRunConfig(home);
-  if (!cfg.coder && !cfg.reviewer) {
+  const dry = flag(args, "--dry-run");
+  if (!cfg.coder && !cfg.reviewer && !dry) {
     process.stderr.write("te run: no agents configured for this machine\n\n");
     printUsage(RUN_HELP);
     return 2;
   }
-  const dry = flag(args, "--dry-run");
   const watch = flag(args, "--watch");
   // TE-0571: agents yield CPU — run.nice (default 10, 0 = off); no `nice` = off
   const niceAvailable = niceCommandAvailable();
@@ -160,7 +432,17 @@ export async function runCmd(args: string[], home?: string): Promise<number> {
   }
   const { port } = await ensureDaemon(home);
   const base = `http://127.0.0.1:${port}`;
-  const ws = (await daemonApi("GET", `/api/workspace?${wsQ(args)}`, undefined, home)) as Workspace;
+  let ws: Workspace;
+  try {
+    ws = (await daemonApi("GET", `/api/workspace?${wsQ(args)}`, undefined, home)) as Workspace;
+  } catch (e) {
+    if (!dry) throw e;
+    process.stderr.write(
+      `te run --dry-run: ${(e as Error).message}\n` +
+        "next: pass --ws with a registered workspace, or run te init for a new task folder\n",
+    );
+    return 1;
+  }
   // the agents skip hello, so its sync check happens here: never start
   // work on plans another machine has moved past
   const hand = (await daemonApi("GET", `/api/handoff?${wsQ(args)}`, undefined, home)) as {
@@ -172,7 +454,8 @@ export async function runCmd(args: string[], home?: string): Promise<number> {
     return 1;
   }
   const logDir = join(teHome(home), "runs", ws.name);
-  mkdirSync(logDir, { recursive: true });
+  // A dry run only names the directory it would use. Create it when work starts.
+  if (!dry) mkdirSync(logDir, { recursive: true });
 
   const st: RunState = { running: new Map(), fixes: new Map(), tried: new Set(), started: 0 };
   const children = new Set<ChildProcess>();
@@ -330,13 +613,25 @@ export async function runCmd(args: string[], home?: string): Promise<number> {
       takeoverGraceMs: parseDuration(ws.takeover_grace_after ?? "15m"),
       reviewModels: ws.review_models,
     };
+    if (dry) {
+      return printDryRunReadiness({
+        cfg,
+        ws,
+        items,
+        ready,
+        filter,
+        filterExpr,
+        admission,
+        logDir,
+        maxTasks,
+        home,
+      });
+    }
     let p: Pick | undefined;
     while (!stopping && (p = pickNext(cfg, st, items, ready, ws.machine, maxTasks, undefined, filter, admission))) {
       await start(p, items);
-      if (dry) continue;
       if (p.mode === "work") break; // let it claim before choosing the next (target locks)
     }
-    if (dry) return 0;
     if (!st.running.size && !watch) break;
     if (stopping && !st.running.size) break;
     await new Promise<void>((r) => {

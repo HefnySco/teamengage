@@ -1,5 +1,17 @@
 import { describe, it, expect } from "vitest";
-import { pickNext, agentName, promptFor, inboxEntries, parseDispatchFilter, runCmd, type RunState, type RunItem } from "./run.js";
+import {
+  pickNext,
+  agentName,
+  promptFor,
+  inboxEntries,
+  parseDispatchFilter,
+  runCmd,
+  runSetupCheck,
+  devinScopeProblems,
+  markdownTaskFileCount,
+  type RunState,
+  type RunItem,
+} from "./run.js";
 import { RunConfig } from "../../core/model/workspace.js";
 import { SYSTEM_CLOCK } from "../../core/clock/clock.js";
 import { actorOfCommand, type AdmissionContext } from "../../core/dispatch/selector.js";
@@ -196,6 +208,219 @@ describe("pickNext", () => {
       rmSync(tempHome, { recursive: true, force: true });
     }
   });
+});
+
+
+async function captureStdout(fn: () => Promise<number>): Promise<{ code: number; text: string }> {
+  const chunks: string[] = [];
+  const original = process.stdout.write.bind(process.stdout);
+  process.stdout.write = ((chunk: unknown) => (chunks.push(String(chunk)), true)) as typeof process.stdout.write;
+  try {
+    return { code: await fn(), text: chunks.join("") };
+  } finally {
+    process.stdout.write = original;
+  }
+}
+
+describe("first-task readiness", () => {
+  const ws = { name: "ws", root: "/tmp/definitely-missing-te-ws", machine: "work", autonomy: "strict" };
+
+  it("reports an absent coder, a missing executable, manual review and a same-model reviewer", async () => {
+    const absent = runSetupCheck(RunConfig.parse({}), ws);
+    expect(absent.problems.join("\n")).toContain("coder is not configured");
+    expect(absent.problems.join("\n")).toContain("machine.yaml");
+    expect(absent.problems.join("\n")).toContain("workspace root");
+    expect(absent.notes.join("\n")).toContain("manual review");
+
+    const missing = runSetupCheck(RunConfig.parse({ coder: "definitely-missing-te-agent" }), ws);
+    expect(missing.problems.join("\n")).toContain("is not on PATH");
+    expect(missing.problems.join("\n")).toContain("fix run.coder");
+
+    const conflict = runSetupCheck(
+      RunConfig.parse({ coder: "echo --model same-model", reviewer: "echo --model same-model" }),
+      ws,
+    );
+    expect(conflict.problems.join("\n")).toContain("matches the coder model");
+    expect(conflict.problems.join("\n")).toContain("different model");
+
+    const constrained = { ...ws, review_models: { deep: "deep-model", quick: "quick-model" } };
+    const mismatch = runSetupCheck(
+      RunConfig.parse({ coder: "echo --model coder-model", reviewer: "echo --model other-model" }),
+      constrained,
+    );
+    expect(mismatch.problems.join("\n")).toContain("workspace review_models");
+    expect(mismatch.problems.join("\n")).toContain("fix run.reviewer or review_models");
+  });
+
+  it("reports missing Devin write scope without installing it", async () => {
+    const { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const root = mkdtempSync(join(tmpdir(), "te-run-scope-"));
+    try {
+      mkdirSync(join(root, ".teamengage"), { recursive: true });
+      writeFileSync(join(root, ".teamengage", "workspace.yaml"), "name: ws\nprefix: WS\n");
+      const problems = devinScopeProblems({ name: "ws", root });
+      expect(problems.join("\n")).toContain("Devin write scope is not installed");
+      expect(problems.join("\n")).toContain("te devin-scope --install");
+      expect(existsSync(join(root, ".devin", "config.local.json"))).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("counts markdown task files without counting instruction files or simple companions twice", async () => {
+    const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const root = mkdtempSync(join(tmpdir(), "te-run-tasks-"));
+    try {
+      writeFileSync(join(root, "AGENTS.md"), "rules\n");
+      writeFileSync(join(root, "CLAUDE.md"), "@AGENTS.md\n");
+      writeFileSync(join(root, "README.md"), "readme\n");
+      writeFileSync(join(root, "TASK-001-first.md"), "# First\n");
+      writeFileSync(join(root, "TASK-001-first.simple.md"), "plain\n");
+      mkdirSync(join(root, "part"), { recursive: true });
+      writeFileSync(join(root, "part", "TASK-002-second.md"), "# Second\n");
+      expect(markdownTaskFileCount(root)).toBe(2);
+      expect(markdownTaskFileCount(root, ["part/**"])).toBe(1);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("names the explicit item, its inputs and paths, and starts no agent", async () => {
+    const { createServer } = await import("node:http");
+    const { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { ensureDaemonDeps } = await import("../client.js");
+
+    const tempHome = mkdtempSync(join(tmpdir(), "te-run-ready-"));
+    const wsRoot = join(tempHome, "wsroot");
+    mkdirSync(wsRoot, { recursive: true });
+    const marker = join(tempHome, "agent-started");
+    const agentScript = join(tempHome, "agent.sh");
+    const reviewerScript = join(tempHome, "reviewer.sh");
+    writeFileSync(agentScript, `#!/usr/bin/env bash\necho started > "${marker}"\n`, { mode: 0o755 });
+    writeFileSync(reviewerScript, `#!/usr/bin/env bash\necho started > "${marker}"\n`, { mode: 0o755 });
+    mkdirSync(join(tempHome, ".teamengage"), { recursive: true });
+    const machineYaml = join(tempHome, ".teamengage", "machine.yaml");
+    writeFileSync(
+      machineYaml,
+      `name: test\nrun:\n  coder: "${agentScript} --model coder-model"\n  reviewer: "${reviewerScript} --model reviewer-model"\n`,
+    );
+    const machineBefore = readFileSync(machineYaml, "utf8");
+
+    const item = {
+      id: "RUN-0001",
+      status: "ready",
+      title: "first task",
+      targets: ["@repo:src/index.ts"],
+    };
+    let helloCalls = 0;
+    const server = createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      const json = (body: unknown, status = 200) => {
+        res.writeHead(status, { "content-type": "application/json" });
+        res.end(JSON.stringify(body));
+      };
+      if (req.method === "GET" && url.pathname === "/api/workspace") {
+        return json({ name: "ws", root: wsRoot, machine: "test", autonomy: "strict" });
+      }
+      if (req.method === "GET" && url.pathname === "/api/handoff") return json({ behind: 0 });
+      if (req.method === "GET" && url.pathname === "/api/items") return json([item]);
+      if (req.method === "GET" && url.pathname === "/api/next") return json([{ meta: { id: item.id } }]);
+      if (req.method === "GET" && url.pathname === "/api/sessions") return json([]);
+      if (req.method === "POST" && url.pathname === "/agent/hello") {
+        helloCalls++;
+        return json({}, 500);
+      }
+      return json({ error: "not_found", message: url.pathname }, 404);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    const oldRunning = ensureDaemonDeps.runningDaemon;
+    ensureDaemonDeps.runningDaemon = async () => ({
+      pid: process.pid,
+      port,
+      token: "tok-api",
+      started: new Date().toISOString(),
+    });
+    try {
+      const out = await captureStdout(() => runCmd(["--dry-run", "--filter", "RUN-0001"], tempHome));
+      expect(out.code).toBe(0);
+      expect(out.text).toContain("readiness for ws on test");
+      expect(out.text).toContain(`workspace: ws · task folder ${wsRoot}`);
+      expect(out.text).toContain("coder: agent (model coder-model)");
+      expect(out.text).toContain("reviewer: reviewer (model reviewer-model) — automatic review");
+      expect(out.text).toContain("first runnable: RUN-0001");
+      expect(out.text).toContain("TE_ITEM=RUN-0001");
+      expect(out.text).toContain(`working directory ${wsRoot}`);
+      expect(out.text).toContain("target locks: @repo:src/index.ts");
+      expect(out.text).toContain("does not prove the agent can sign in");
+      expect(helloCalls).toBe(0);
+      expect(existsSync(marker)).toBe(false);
+      expect(readFileSync(machineYaml, "utf8")).toBe(machineBefore);
+      expect(existsSync(join(tempHome, ".teamengage", "runs"))).toBe(false);
+    } finally {
+      ensureDaemonDeps.runningDaemon = oldRunning;
+      server.close();
+      rmSync(tempHome, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it("an empty workspace gets a starter-task instruction, not an approval instruction", async () => {
+    const { createServer } = await import("node:http");
+    const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { ensureDaemonDeps } = await import("../client.js");
+
+    const tempHome = mkdtempSync(join(tmpdir(), "te-run-empty-"));
+    const wsRoot = join(tempHome, "wsroot");
+    mkdirSync(wsRoot, { recursive: true });
+    mkdirSync(join(tempHome, ".teamengage"), { recursive: true });
+    writeFileSync(join(tempHome, ".teamengage", "machine.yaml"), 'name: test\nrun:\n  coder: "echo"\n');
+    const server = createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      const json = (body: unknown, status = 200) => {
+        res.writeHead(status, { "content-type": "application/json" });
+        res.end(JSON.stringify(body));
+      };
+      if (req.method === "GET" && url.pathname === "/api/workspace") {
+        return json({ name: "ws", root: wsRoot, machine: "test", autonomy: "strict" });
+      }
+      if (req.method === "GET" && url.pathname === "/api/handoff") return json({ behind: 0 });
+      if (req.method === "GET" && url.pathname === "/api/items") return json([]);
+      if (req.method === "GET" && url.pathname === "/api/next") return json([]);
+      if (req.method === "GET" && url.pathname === "/api/sessions") return json([]);
+      return json({ error: "not_found", message: url.pathname }, 404);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    const oldRunning = ensureDaemonDeps.runningDaemon;
+    ensureDaemonDeps.runningDaemon = async () => ({
+      pid: process.pid,
+      port,
+      token: "tok-api",
+      started: new Date().toISOString(),
+    });
+    try {
+      const out = await captureStdout(() => runCmd(["--dry-run"], tempHome));
+      expect(out.code).toBe(0);
+      expect(out.text).toContain("reviewer: you — manual review");
+      expect(out.text).toContain("workspace has no task records");
+      expect(out.text).toContain("task folder is empty");
+      expect(out.text).toContain("TASK-001-introduce-the-project.md");
+      expect(out.text).toContain("approve the real ID it prints");
+      expect(out.text).not.toContain("te approve");
+    } finally {
+      ensureDaemonDeps.runningDaemon = oldRunning;
+      server.close();
+      rmSync(tempHome, { recursive: true, force: true });
+    }
+  }, 30_000);
 });
 
 describe("helpers", () => {

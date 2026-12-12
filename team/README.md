@@ -65,6 +65,37 @@ Agents need the `te-work` and `te-review` skills (`skills/`, linked during
 install; see [AGENTS.md](../AGENTS.md)). The advisor needs `te-advise`; the
 pruner needs `te-prune`.
 
+## Check the first task before you spend a model call
+
+Run the dry run with an explicit item filter:
+
+```bash
+te run --ws myproject --filter TK-0012 --dry-run
+```
+
+The check is local and read-only. It starts no agent, spends no model credit
+and writes no configuration. It names the selected workspace, the first
+runnable item, the item inputs, the working directory, the log directory and
+any target locks. It also separates setup gaps from task-selection gaps:
+
+- no `run.coder` — set it in `~/.teamengage/machine.yaml`;
+- the coder or reviewer executable is missing — install it or fix the command;
+- no reviewer — the submission waits for your manual review;
+- the reviewer model matches the coder model — choose a different reviewer model;
+- a skill link or Devin write scope is missing — run the install command the
+  check names.
+
+An empty workspace names the starter-task path instead:
+`<task-folder>/TASK-001-introduce-the-project.md`. Create one small task
+file, preview the import, apply it after you check the preview, and approve
+the real ID it receives. The dry run still does not prove that the agent can
+sign in, write code or run tests. Run the live command only after you accept
+that limit:
+
+```bash
+te run --ws myproject --filter TK-0012
+```
+
 ## `te advise` — the daily advice
 
 `te advise --run` starts `run.advisor` once over the inbox: it reads each
