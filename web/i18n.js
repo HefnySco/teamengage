@@ -116,6 +116,7 @@ export const UI_STRINGS = {
   issues: { en: "issues", ar: "مشكلات" },
   wrongOk: { en: "wrong ok", ar: "قبول خاطئ" },
   inbox: { en: "inbox", ar: "الوارد" },
+  needsYou: { en: "Needs you", ar: "يحتاجك" },
   board: { en: "board", ar: "اللوحة" },
   team: { en: "team", ar: "الفريق" },
   plans: { en: "plans", ar: "الخطط" },
@@ -355,6 +356,12 @@ export const UI_STRINGS = {
   noGlossaryMatch: { en: "no glossary entry matches", ar: "لا مدخل مسرد يطابق" },
   seeAlso: { en: "· see also", ar: "· انظر أيضًا" },
   noAdviceYet: { en: "no advice yet", ar: "لا نصيحة بعد" },
+  acceptMerge: { en: "accept + merge", ar: "اقبل وادمج" },
+  theWork: { en: "the work", ar: "العمل" },
+  acceptEffectMerge: { en: "accept merges {resources} locally and closes the record — accept does not push", ar: "القبول يدمج {resources} محليًا ويغلق السجل — القبول لا يدفع" },
+  acceptEffectRecord: { en: "accept closes the record; no merge is recorded — accept does not push", ar: "القبول يغلق السجل؛ لا يوجد دمج مسجل — القبول لا يدفع" },
+  acceptEffectAlready: { en: "accept closes the record; {resources} is already merged locally — accept does not push", ar: "القبول يغلق السجل؛ {resources} مندمج محليًا بالفعل — القبول لا يدفع" },
+  acceptEffectMissing: { en: "accept cannot close the record until the work branch is found — accept does not push", ar: "لا يمكن للقبول إغلاق السجل حتى يوجد فرع العمل — القبول لا يدفع" },
   lesson: { en: "lesson:", ar: "درس:" },
   riskRead: { en: "the advisor's risk read", ar: "قراءة المستشار للمخاطر" },
   advisedAnswer: { en: "the advised answer", ar: "الإجابة المقترحة" },
@@ -1089,6 +1096,8 @@ export const tt = (strings, ...values) => {
   return parts.reduce((out, part, i) => out + part + (i < values.length ? String(values[i] ?? "") : ""), "");
 };
 export const tf = (en, vars = {}) => t(en).replace(/\{([a-zA-Z0-9_]+)\}/g, (all, name) => vars[name] ?? all);
+/** Format a UI_STRINGS key in the active language. */
+export const tfk = (key, vars = {}) => tk(key).replace(/\{([a-zA-Z0-9_]+)\}/g, (all, name) => vars[name] ?? all);
 
 const localizeLabel = (spec, lang) =>
   spec?.label === undefined ? spec : { ...spec, label: pickLang(spec.label, lang) };

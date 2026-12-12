@@ -14,8 +14,8 @@ import { deskFor } from "./recommend.js";
 import { registerOpsApiRoutes } from "./opsapi.js";
 import { TeError, NotFoundError, ForbiddenError, ValidationError, ConflictError } from "../../core/model/errors.js";
 import { MANDATE_POWERS, type MandateBudget, type MandateStop } from "../../core/mandate/mandate.js";
-import { readTeTag, toSourcePath, globToRegExp, sectionBody, stripFrontmatter } from "../../core/files/source.js";
-import { allocateId, compareIds, parseItemRef } from "../../core/address/refs.js";
+import { readTeTag, toSourcePath, globToRegExp, sectionBody, stripFrontmatter, resolveSource } from "../../core/files/source.js";
+import { allocateId, compareIds, parseItemRef, parseTargetRef } from "../../core/address/refs.js";
 import { featureQuality } from "../../core/index/feature.js";
 import { Index, type IndexedItem } from "../../core/index/index.js";
 // @ts-expect-error plain ES module shared with the web bundle — vitest and
@@ -58,7 +58,11 @@ import {
 } from "../../core/now/reply.js";
 import { searchDocs, type SearchDoc } from "../../core/index/search.js";
 import { parseDuration } from "../../core/model/workspace.js";
-import { loadMachineConfig, resolveWorkspace, resolveWorkspaceByName } from "../../core/config/config.js";
+import { loadMachineConfig, resolveRepoDir, resolveRepoDirs, resolveWorkspace, resolveWorkspaceByName } from "../../core/config/config.js";
+import { parseTouches } from "../../core/index/overlap.js";
+import { evidenceCommits } from "../../core/index/history.js";
+import { newestItemBranch, type MergeRepoSpec } from "../effects/effects.js";
+import { git, isRepo } from "../../resources/git/git.js";
 import {
   commandModel,
   matchesDispatchFilter,
@@ -746,6 +750,109 @@ const cardSummary = (it: IndexedItem): string | undefined => {
     if (hits.length) return hits.at(-1);
   }
   return undefined;
+};
+
+/** TE-0720: the Touches entries accept scans, read from the same source as WorkspaceOps. */
+const cardTouches = async (ops: WorkspaceOps, it: IndexedItem) => {
+  let text = "";
+  if (ops.wsr.ws.config.mode === "overlay" && it.meta.source) {
+    text = (await resolveSource(ops.wsr.ws.root, it.meta.id, it.meta.source))?.text ?? "";
+  } else {
+    text = await readFile(join(ops.wsr.ws.plansDir, it.path), "utf8").catch(() => "");
+  }
+  return parseTouches(text);
+};
+
+/**
+ * TE-0720: the accept effect a review card may honestly state. The scan is
+ * deliberately the same shape as WorkspaceOps.accept: repos come from the
+ * item's Touches/targets, worktree:false resources do not count, and a
+ * branch is mergeable only when it has commits outside its base. Recorded
+ * deliveries distinguish an already-merged submission from a record that
+ * never had git work. Nothing here pushes or claims that accept will push.
+ */
+const cardAcceptance = async (
+  ops: WorkspaceOps,
+  it: IndexedItem,
+  home?: string,
+): Promise<Record<string, unknown> | undefined> => {
+  if (it.meta.status !== REVIEW_STATUS) return undefined;
+  const delivered = [
+    ...new Set(
+      (it.meta.deliveries ?? [])
+        .map((d) => d.resource)
+        .filter((resource): resource is string => typeof resource === "string" && resource.length > 0),
+    ),
+  ];
+  const names = new Set((await cardTouches(ops, it)).map((t) => t.repo).filter(Boolean));
+  for (const target of it.meta.targets ?? []) {
+    try {
+      names.add(parseTargetRef(target).resource);
+    } catch {
+      /* invalid targets are validation findings, not merge-scan blockers */
+    }
+  }
+  const dirs = resolveRepoDirs(ops.wsr.ws, home);
+  const specs: MergeRepoSpec[] = [];
+  for (const name of names) {
+    const repo = resolveRepoDir(ops.wsr.ws, name, dirs, home);
+    if (!repo || !(await isRepo(repo))) continue;
+    const res = ops.wsr.ws.resources.get(name);
+    if (res?.config.kind === "git" && res.config.worktree === false) continue;
+    specs.push({
+      resource: name,
+      repo,
+      ...(res?.config.kind === "git" ? { base: res.config.base ?? "main" } : {}),
+    });
+  }
+  if (!specs.length) return { mode: "record", resources: [], delivered };
+  // Do not use unmergedItemBranches here: that helper is a throttled cache
+  // for validation findings. The card is a decision aid, so it checks the
+  // branch ancestry at read time — the same fact accept checks before merge.
+  const pending: Array<{ resource: string; branch: string }> = [];
+  const containedBranches: Array<{ resource: string; branch: string }> = [];
+  const scanned: Array<{ resource: string; repo: string; base: string }> = [];
+  for (const spec of specs) {
+    const base = spec.base ?? (await git(spec.repo, ["branch", "--show-current"]).catch(() => "")).trim();
+    if (!base) continue;
+    scanned.push({ resource: spec.resource, repo: spec.repo, base });
+    const branch = await newestItemBranch(spec.repo, it.meta.id);
+    if (!branch) continue;
+    const contained = await git(spec.repo, ["merge-base", "--is-ancestor", branch, base]).then(
+      () => true,
+      () => false,
+    );
+    if (contained) containedBranches.push({ resource: spec.resource, branch });
+    else pending.push({ resource: spec.resource, branch });
+  }
+  const pendingResources = [...new Set(pending.map((row) => row.resource))];
+  const alreadyResources = new Set(delivered);
+  for (const row of containedBranches) alreadyResources.add(row.resource);
+  // An evidence commit already contained in its base is the other route by
+  // which accept closes without a merge (WorkspaceOps.evidenceMergedInBase).
+  for (const evidence of evidenceCommits(it)) {
+    const spec = scanned.find((row) => row.resource === evidence.repo);
+    if (!spec) continue;
+    for (const sha of evidence.shas) {
+      const merged = await git(spec.repo, ["merge-base", "--is-ancestor", sha, spec.base]).then(
+        () => true,
+        () => false,
+      );
+      if (merged) {
+        alreadyResources.add(evidence.repo);
+        break;
+      }
+    }
+  }
+  const resources = pendingResources.length ? pendingResources : [...alreadyResources];
+  const mode = pendingResources.length ? "merge" : resources.length ? "already" : "missing";
+  return {
+    mode,
+    resources,
+    branches: pending.map((row) => row.branch),
+    delivered,
+    scanned: scanned.map((spec) => spec.resource),
+  };
 };
 
 /**
@@ -1986,10 +2093,10 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       // TE-0363: one decision card per entry of the four decide lists —
       // decisionCard() is the same pure function the web inbox draws from
       const advice = await ops.adviceCurrent();
-      const cardOf = (
+      const cardOf = async (
         i: IndexedItem,
         kind: CardKind,
-      ): Record<string, unknown> =>
+      ): Promise<Record<string, unknown>> =>
         decisionCard({
           id: i.meta.id,
           kind,
@@ -1997,6 +2104,9 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
           advice: advice.get(i.meta.id),
           simple: cardSimple(ops, i),
           summary: cardSummary(i),
+          question: i.meta.question,
+          findings: i.meta.findings,
+          acceptance: await cardAcceptance(ops, i, ctx.home),
           review: i.meta.ai_review,
         });
       // TE-0551: the findings payload was ~90% of this reply on large
@@ -2015,12 +2125,12 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         peer_questions: peerQuestions.map((i) => ({ id: i.meta.id, question: i.meta.question })),
         reviews: reviews.map((i) => i.meta.id),
         attention,
-        cards: [
+        cards: await Promise.all([
           ...drafts.map((i) => cardOf(i, DRAFT_STATUS as CardKind)),
           ...questions.map((i) => cardOf(i, "question")),
           ...reviews.map((i) => cardOf(i, REVIEW_ACTION as CardKind)),
           ...dropFlags.map((i) => cardOf(i, "drop_flag")),
-        ],
+        ]),
         accept_waiting: acceptWaiting,
         claims,
         drop_flags: dropFlags.map((i) => ({

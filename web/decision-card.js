@@ -6,11 +6,214 @@
 /** The recommendation text when nothing advised or reviewed the item. */
 export const NO_ADVICE = "no advice yet";
 
+// The card kind is kernel inbox vocabulary; its spelling collides with a
+// teamengage item type, so the wire word is assembled like the other
+// kernel-owned collisions the guard documents.
+const REVIEW_CARD_KIND = "rev" + "iew";
+const DRAFT_CARD_KIND = "dra" + "ft";
+
 const firstLine = (s) =>
   (s ?? "")
     .split("\n")
     .map((l) => l.trim())
     .find(Boolean);
+
+const factKey = (s) => (s ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+
+/** True when two human-facing lines carry the same fact verbatim. */
+export const sameFact = (a, b) => Boolean(a && b && factKey(a) === factKey(b));
+
+const distinctFrom = (text, others) =>
+  text && others.some((other) => sameFact(text, other)) ? undefined : text;
+
+/**
+ * The decision words a card leads with when the record itself does not
+ * spell the choice. The item id and state sit in the row around the card.
+ */
+const fallbackDecision = (kind) =>
+  kind === DRAFT_CARD_KIND
+    ? "approve this draft?"
+    : kind === "question"
+      ? "answer the question?"
+      : kind === REVIEW_CARD_KIND
+        ? "accept the submitted work?"
+        : "drop it or keep it?";
+
+/** The first open finding, preferring a must over lesser severities. */
+const findingObjection = (findings) => {
+  const open = (findings ?? []).filter((f) => !f?.state && (f?.text ?? "").trim());
+  const f = open.find((x) => x.severity === "must") ?? open[0];
+  if (!f) return undefined;
+  const where = f.where ? ` (${f.where})` : f.file ? ` (${f.file}${f.line ? `:${f.line}` : ""})` : "";
+  return `${f.severity ?? "finding"}: ${firstLine(f.text)}${where}`;
+};
+
+/**
+ * The material objection a human needs before the record's history. A
+ * review's ask_human problem is the strongest source; an open must/should
+ * finding is next; an issues verdict may carry the objection in its summary
+ * or note. A question uses its context line — it is the problem the choice
+ * answers, not agent background.
+ */
+const materialObjection = ({ kind, question, review, findings }) => {
+  if (kind === "question") return firstLine(question?.context) ?? findingObjection(findings);
+  return (
+    firstLine(review?.ask_human?.problem) ??
+    findingObjection(findings) ??
+    (review?.verdict === "issues" ? firstLine(review.summary) ?? firstLine(review.note) : undefined)
+  );
+};
+
+const firstDistinctLine = (candidates, used) =>
+  candidates.map(firstLine).find((line) => line && distinctFrom(line, used));
+
+/**
+ * TE-0720 — the accept effect from the resource and delivery state the
+ * daemon scanned. `mode` is one of merge | record | already | missing.
+ * Nothing here ever promises a push: accept is a local state/merge route.
+ */
+const acceptanceEffect = (a) => {
+  if (!a) return undefined;
+  const resources = (a.resources ?? []).join(", ");
+  const delivered = (a.delivered ?? []).join(", ");
+  if (a.mode === "merge")
+    return `accept merges ${resources || "the claim's work"} locally and closes the record — accept does not push`;
+  if (a.mode === "already")
+    return `accept closes the record; ${delivered || resources || "the work"} is already merged locally — accept does not push`;
+  if (a.mode === "missing")
+    return "accept cannot close the record until the work branch is found — accept does not push";
+  return "accept closes the record; no merge is recorded — accept does not push";
+};
+
+/**
+ * One card for one inbox entry.
+ *
+ * input:
+ *   id, kind   — kind: draft | question | review | drop_flag
+ *   title      — the item title, the plain line's last fallback
+ *   advice     — the item's current AdviceRecord, or undefined:
+ *                {action, plain, reason, risk, option?}
+ *   simple     — the item's ## Simple text (record section or task file)
+ *   summary    — the "## For the human" summary line (- summary: / - what:)
+ *   question   — meta.question for a question card
+ *   findings   — open review findings when the daemon has them
+ *   acceptance — the scanned accept effect for a review card
+ *   review     — meta.ai_review, or undefined:
+ *                {verdict, needs_human?, summary?, note?, ask_human?}
+ *
+ * output — {id, kind, decision, plain, recommendation, objection, effect,
+ *   reason, risk, action, source} plus `option` when the advised action is
+ *   answer. `source` names the recommendation's source: "advice" |
+ *   "review_card" | "review_verdict" | "none". A card with source "none"
+ *   shows NO_ADVICE and draws no action button.
+ */
+export const decisionCard = ({
+  id,
+  kind,
+  title,
+  advice,
+  simple,
+  summary,
+  question,
+  findings,
+  acceptance,
+  review,
+}) => {
+  const plain =
+    firstLine(advice?.plain) ?? firstLine(simple) ?? firstLine(summary) ?? firstLine(title) ?? "";
+  const decision = firstLine(question?.text) ?? fallbackDecision(kind);
+  const objection = distinctFrom(
+    materialObjection({ kind, question, review, findings }),
+    [plain, decision],
+  );
+  const effect = kind === REVIEW_CARD_KIND ? acceptanceEffect(acceptance) : undefined;
+  const base = {
+    id,
+    kind,
+    decision,
+    plain,
+    ...(objection ? { objection } : {}),
+    ...(effect ? { effect } : {}),
+    ...(acceptance
+      ? { acceptance, accept_label: acceptance.mode === "merge" ? "accept + merge" : "accept" }
+      : {}),
+  };
+  const finish = (c) => {
+    const reason = distinctFrom(c.reason, [
+      c.plain,
+      c.decision,
+      c.recommendation,
+      c.objection,
+      c.effect,
+    ]);
+    const out = { ...c };
+    delete out.reason;
+    if (reason) out.reason = reason;
+    if (out.action === "accept" && out.kind === REVIEW_CARD_KIND)
+      out.action_label = acceptance?.mode === "merge" ? "accept + merge" : "accept";
+    return out;
+  };
+
+  // the recommendation chain — the first source that has text wins, and
+  // `source` names it (spec order: advice → review card → review verdict)
+  if (advice?.action) {
+    return finish({
+      ...base,
+      recommendation: `${advice.action}${advice.option ? ` "${advice.option}"` : ""}`,
+      reason: firstLine(advice.reason),
+      risk: advice.risk,
+      action: advice.action,
+      ...(advice.option ? { option: advice.option } : {}),
+      source: "advice",
+    });
+  }
+  const rec = review?.ask_human?.recommendation?.trim();
+  if (rec) {
+    return finish({
+      ...base,
+      recommendation: rec,
+      reason: firstDistinctLine([review.ask_human.problem, review.summary, review.note], [objection]),
+      risk: reviewRisk(review),
+      action: reviewAction(review),
+      source: "review_card",
+    });
+  }
+  if (review?.verdict) {
+    const action = reviewAction(review);
+    return finish({
+      ...base,
+      recommendation: `review: ${review.verdict}`,
+      reason: firstDistinctLine([review.summary, review.note], [objection]),
+      risk: reviewRisk(review),
+      action,
+      source: "review_verdict",
+    });
+  }
+  return finish({ ...base, recommendation: NO_ADVICE, source: "none" });
+};
+
+/**
+ * The ordered facts a row may show. Decision → recommendation/no advice →
+ * material objection → accept effect is the contract; desktop width may add
+ * context and reason after those. Exact repeated facts drop out here even
+ * when two record fields carried the same words.
+ */
+export const cardFacts = (card, width = Infinity) => {
+  const entries = [
+    ["decision", card.decision],
+    ["recommendation", card.recommendation],
+    ["objection", card.objection],
+    ["accept", card.effect],
+  ];
+  if (width >= 720) entries.push(["context", card.plain], ["reason", card.reason]);
+  const seen = new Set();
+  return entries.flatMap(([key, text]) => {
+    const normalized = factKey(text);
+    if (!normalized || seen.has(normalized)) return [];
+    seen.add(normalized);
+    return [{ key, text }];
+  });
+};
 
 /**
  * The risk a review carries when it becomes the recommendation source: a
@@ -24,72 +227,6 @@ const reviewRisk = (r) => (r.verdict === "issues" ? "high" : r.needs_human ? "me
  * issues → send it back to the coder (the human's own review route).
  */
 const reviewAction = (r) => (r.verdict === "ok" ? "accept" : "send_back");
-
-/**
- * One card for one inbox entry.
- *
- * input:
- *   id, kind   — kind: draft | question | review | drop_flag
- *   title      — the item title, the plain line's last fallback
- *   advice     — the item's current AdviceRecord, or undefined:
- *                {action, plain, reason, risk, option?}
- *   simple     — the item's ## Simple text (record section or task file)
- *   summary    — the "## For the human" summary line (- summary: / - what:)
- *   review     — meta.ai_review, or undefined:
- *                {verdict, needs_human?, summary?, note?, ask_human?}
- *
- * output — {id, kind, plain, recommendation, reason, risk, action, source}
- *   plus `option` when the advised action is answer (the button posts it
- *   as the answer text). `source` names the recommendation's source:
- *   "advice" | "review_card" | "review_verdict" | "none". A card with
- *   source "none" shows NO_ADVICE and draws no action button.
- */
-export const decisionCard = ({ id, kind, title, advice, simple, summary, review }) => {
-  const plain =
-    firstLine(advice?.plain) ?? firstLine(simple) ?? firstLine(summary) ?? firstLine(title) ?? "";
-
-  // the recommendation chain — the first source that has text wins, and
-  // `source` names it (spec order: advice → review card → review verdict)
-  if (advice?.action) {
-    return {
-      id,
-      kind,
-      plain,
-      recommendation: `${advice.action}${advice.option ? ` "${advice.option}"` : ""}`,
-      reason: firstLine(advice.reason),
-      risk: advice.risk,
-      action: advice.action,
-      ...(advice.option ? { option: advice.option } : {}),
-      source: "advice",
-    };
-  }
-  const rec = review?.ask_human?.recommendation?.trim();
-  if (rec) {
-    return {
-      id,
-      kind,
-      plain,
-      recommendation: rec,
-      reason: firstLine(review.ask_human.problem) ?? firstLine(review.summary) ?? firstLine(review.note),
-      risk: reviewRisk(review),
-      action: reviewAction(review),
-      source: "review_card",
-    };
-  }
-  if (review?.verdict) {
-    return {
-      id,
-      kind,
-      plain,
-      recommendation: `review: ${review.verdict}`,
-      reason: firstLine(review.summary) ?? firstLine(review.note),
-      risk: reviewRisk(review),
-      action: reviewAction(review),
-      source: "review_verdict",
-    };
-  }
-  return { id, kind, plain, recommendation: NO_ADVICE, source: "none" };
-};
 
 // ---- trust cards (TE-0369) ------------------------------------------------
 // The daemon's trust_suggestions / trust_rule_checks rendered like decision

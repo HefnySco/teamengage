@@ -9,9 +9,9 @@ import {
 import { actionControls } from "./item-actions.js";
 import { taskSheet, TaskSheet, ReviewActions } from "./task-sheet.js";
 import * as pack from "./pack.js";
-import { readNavPref, writeNavPref } from "./nav-prefs.js";
+import { firstView, readNavPref, readViewPref, taskWorkspacePack, writeNavPref, writeViewPref } from "./nav-prefs.js";
 import { adviceGroups, adviceRecHit, batchBody, batchRecs, defaultChecked, lastRunAt, rowApply, rowLabel, staleRun } from "./advice.js";
-import { trustSuggestionCard, trustRuleCheckCard } from "./decision-card.js";
+import { cardFacts, sameFact, trustSuggestionCard, trustRuleCheckCard } from "./decision-card.js";
 import { PackViewBody } from "./kit/pack-view.js";
 import { Windowed } from "./views/window.js";
 import { FocusView } from "./views/focus.js";
@@ -44,7 +44,7 @@ import {
   mergeTellThread,
 } from "./kit/index.js";
 import { glyph, matchQuery, RefreshIcon } from "./page-tools.js";
-import { lang, localizePackData, onLang, t, tf, tk, tt } from "./i18n.js";
+import { lang, localizePackData, onLang, t, tf, tfk, tk, tt } from "./i18n.js";
 import { render } from "preact";
 import { memo } from "preact/compat";
 import { useState, useEffect, useLayoutEffect, useRef, useMemo, useId, useCallback } from "preact/hooks";
@@ -244,7 +244,8 @@ const untilText = (ts) => {
   return `in ${ago(new Date(Date.now() - s * 1000).toISOString())}`;
 };
 
-const route = () => location.hash.replace(/^#\/?/, "").split("?")[0] || "inbox";
+const linkedRoute = () => location.hash.replace(/^#\/?/, "").split("?")[0] || null;
+const route = () => linkedRoute() ?? "inbox";
 
 // ---- shared bits ------------------------------------------------------------
 const staleClaim = (c) => !c.conflicted && Date.now() - Date.parse(c.last_seen ?? c.claimed_at) > STALE_MS;
@@ -261,7 +262,7 @@ const refreshPack = () =>
   api("/api/pack")
     .then((r) => pack.setPackData(localizePackData(r)))
     .catch(() => {});
-refreshPack();
+const firstPackReady = refreshPack();
 onLang(() => refreshPack());
 onEvent((m) => {
   if (m.kind === "socket_sync") refreshPack();
@@ -1096,13 +1097,42 @@ const QuestionRow = ({ q, item, onOpen, onAnswer }) => {
 // TE-0363 — kernel action name → the word the card's button shows
 const CARD_ACTION_LABEL = { approve_plan: "approve", send_back: "send back", change_answer: "answer" };
 
-// TE-0363 — one decision card row: the plain line, the recommendation with
-// its risk and the one recommended action; the details control folds the
-// agent text and the other actions open in place. The button calls the
-// existing human route of card.action — one click applies to this item only
+// TE-0720 — the accept effect in the row language. decision-card.js keeps
+// an English wire string for the API; the web layer renders the structured
+// scan so Arabic rows carry the same fact instead of a fixed English line.
+const acceptEffectText = (acceptance) => {
+  if (!acceptance) return undefined;
+  const resources = (acceptance.resources ?? []).join(", ");
+  const delivered = (acceptance.delivered ?? []).join(", ");
+  if (acceptance.mode === "merge")
+    return tfk("acceptEffectMerge", { resources: resources || tfk("theWork") });
+  if (acceptance.mode === "already")
+    return tfk("acceptEffectAlready", { resources: delivered || resources || tfk("theWork") });
+  if (acceptance.mode === "missing") return tfk("acceptEffectMissing");
+  return tfk("acceptEffectRecord");
+};
+const CARD_FACT_LABEL = {
+  decision: "decision",
+  recommendation: "advice",
+  objection: "problem",
+  accept: "accept",
+  context: "summary",
+  reason: "why",
+};
+
+// TE-0363/TE-0720 — one decision card row: the decision, the recommendation
+// (or no-advice), the material objection and the accept effect come before
+// folded history. Desktop width adds context/reason after those; phone width
+// keeps only the facts needed to decide. The details control folds the agent
+// text and the other actions open in place. The button calls the existing
+// human route of card.action — one click applies to this item only.
 const CardRow = ({ card, item, status, detail, acts, onOpen, act }) => {
   const [open, setOpen] = useState(false);
-  const label = t(CARD_ACTION_LABEL[card.action] ?? (card.action ?? "").replaceAll("_", " "));
+  const label = t(card.action_label ?? CARD_ACTION_LABEL[card.action] ?? (card.action ?? "").replaceAll("_", " "));
+  const shownCard = { ...card, effect: acceptEffectText(card.acceptance) ?? card.effect };
+  const width = typeof window === "undefined" ? Infinity : window.innerWidth;
+  const facts = cardFacts(shownCard, width);
+  const title = facts.map((f) => `${tk(CARD_FACT_LABEL[f.key])}: ${f.text}`).join("\n");
   const fire = () => {
     const body =
       card.action === "answer"
@@ -1119,11 +1149,9 @@ const CardRow = ({ card, item, status, detail, acts, onOpen, act }) => {
         ${item?.star_color && html`<span class="${STAR_TEXT[item.star_color]}" title="starred ${item.star_color}"><${StarIcon} filled /></span>`}
       </span>
       ${status}
-      <span class="t" title=${card.plain}>
-        ${card.plain}
-        <span class=${card.source === "none" ? "text-secondary" : ""} title=${`recommendation — source: ${card.source}`}> · ${card.recommendation}</span>
-        ${card.risk && html`<span class="dc-risk dc-risk-${card.risk}" title="risk">${card.risk}</span>`}
-        ${card.reason && html`<span class="text-secondary"> — ${card.reason}</span>`}
+      <span class="t" title=${title}>
+        ${facts.map((f, i) => html`<span key=${f.key} class="dc-fact">${i ? " · " : ""}<span class="text-secondary">${tk(CARD_FACT_LABEL[f.key])}:</span> ${f.text}</span>`)}
+        ${card.risk && html`<span class="dc-risk dc-risk-${card.risk}" title=${`${tk("risk")} — source: ${card.source}`}>${card.risk}</span>`}
       </span>
       <${DomainTags} ds=${item?.domains} />
       ${ageCell(item)}
@@ -3980,8 +4008,7 @@ const Inbox = ({ onOpen }) => {
         return html`<${CardRow} key=${x.id} card=${card} item=${byId[x.id]} onOpen=${onOpen} act=${act}
           status=${html`<${InboxStatus} s=${S.waiting} />`}
           detail=${html`
-            ${byId[x.id]?.title && html`<div class="small text-secondary mb-1">${byId[x.id].title}</div>`}
-            <div class="my-2 md-view" dangerouslySetInnerHTML=${{ __html: markdownToHtml(x.question?.text ?? "") }} />
+            ${byId[x.id]?.title && !sameFact(byId[x.id].title, card.plain) && html`<div class="small text-secondary mb-1">${byId[x.id].title}</div>`}
             <${AnswerBox} id=${x.id} opts=${x.question?.options} onAnswer=${(text) => act(x.id, "answer", { text })} />`}
         />`;
       }),
@@ -4049,12 +4076,14 @@ const Inbox = ({ onOpen }) => {
       key: "reviews",
       label: "Review",
       rows: view.reviews.map((id) => {
+        const card = cardOf(T.review, id);
+        const acceptEffect = acceptEffectText(card?.acceptance);
+        const acceptLabel = t(card?.accept_label ?? "accept");
         const acts = html`<button class="btn btn-sm py-0 btn-primary" onClick=${async () => {
-            if (await confirmDialog(tt`accept ${id}?`, t("the claim's worktrees merge into the task repo(s) and the item becomes done — the merges cannot be undone from here."), { ok: t("accept") })) act(id, "accept");
-          }}>accept</button>
+            if (await confirmDialog(tt`accept ${id}?`, acceptEffect ?? t("the claim's worktrees merge into the task repo(s) and the item becomes done — the merges cannot be undone from here."), { ok: acceptLabel })) act(id, "accept");
+          }}>${acceptLabel}</button>
           <button class="btn btn-sm py-0 text-danger" onClick=${() => askThen(id, "reject", "reject reason")}>reject</button>
           <button class="btn btn-sm py-0 text-danger" title="reject & release — frees the claim → ready for another agent (the branch is kept)" onClick=${() => askThen(id, "reject", "reject reason", { release: true })}>reject+release</button>`;
-        const card = cardOf(T.review, id);
         if (!card)
           return itemRow(
             id,
@@ -4063,11 +4092,15 @@ const Inbox = ({ onOpen }) => {
             acts,
           );
         const r = byId[id]?.ai_review;
+        const factShown = (text) =>
+          [card.plain, card.decision, card.recommendation, card.objection, card.effect].some((fact) => sameFact(fact, text));
+        const summary = r?.summary && !factShown(r.summary) ? r.summary : undefined;
+        const note = r?.note && !factShown(r.note) && !sameFact(summary, r.note) ? r.note : undefined;
         return html`<${CardRow} key=${id} card=${card} item=${byId[id]} onOpen=${onOpen} act=${act}
           status=${html`<span class="d-inline-flex align-items-center gap-2"><${InboxStatus} s=${S.in_review} />${aiMark(id)}</span>`}
           detail=${html`
-            <div class="small text-secondary mb-1">${title(id) || "—"}${claimNote(id)}</div>
-            ${r && html`<div class="small">AI review: <b>${r.verdict}</b> — <b class=${whoCls(r.reviewed_by)}>${r.reviewed_by}</b>${r.needs_human ? " — needs your call" : ""}${r.summary ? html` · ${r.summary}` : ""}${r.note ? html` · ${r.note}` : ""}</div>`}`}
+            ${!sameFact(title(id), card.plain) && html`<div class="small text-secondary mb-1">${title(id) || "—"}${claimNote(id)}</div>`}
+            ${r && html`<div class="small">AI review — <b class=${whoCls(r.reviewed_by)}>${r.reviewed_by}</b>${r.needs_human ? " — needs your call" : ""}${summary ? html` · ${summary}` : ""}${note ? html` · ${note}` : ""}</div>`}`}
           acts=${acts}
         />`;
       }),
@@ -4092,7 +4125,7 @@ const Inbox = ({ onOpen }) => {
         return html`<${CardRow} key=${x.id} card=${card} item=${byId[x.id]} onOpen=${onOpen} act=${act}
           status=${html`<${InboxStatus} s=${x.status} />`}
           detail=${html`
-            ${title(x.id) && html`<div class="small text-secondary mb-1">${title(x.id)}</div>`}
+            ${title(x.id) && !sameFact(title(x.id), card.plain) && html`<div class="small text-secondary mb-1">${title(x.id)}</div>`}
             <div class="small text-secondary">${flagLine}</div>`}
           acts=${acts}
         />`;
@@ -4308,7 +4341,7 @@ const Inbox = ({ onOpen }) => {
           return itemRow(id, html`<${InboxStatus} s=${S.draft} />`, claimNote(id), acts);
         return html`<${CardRow} key=${id} card=${card} item=${byId[id]} onOpen=${onOpen} act=${act}
           status=${html`<${InboxStatus} s=${S.draft} />`}
-          detail=${html`<div class="small text-secondary mb-1">${title(id) || "—"}${claimNote(id)}</div>`}
+          detail=${html`${!sameFact(title(id), card.plain) && html`<div class="small text-secondary mb-1">${title(id) || "—"}${claimNote(id)}</div>`}`}
           acts=${acts}
         />`;
       }),
@@ -4351,7 +4384,7 @@ const Inbox = ({ onOpen }) => {
   };
   return html`
     <div class="d-flex align-items-center gap-3 mb-3 flex-wrap">
-      <h2 class="h4 mb-0">Inbox</h2>
+      <h2 class="h4 mb-0">${inboxTitle()}</h2>
       <${SmartSearch}
         refresh=${() => Promise.all([reload(), reloadDigest(), reloadAdvice(), reloadAll(), refreshDomains()])}
         query=${q}
@@ -4412,7 +4445,7 @@ const Inbox = ({ onOpen }) => {
             </div>`,
         )}
       </div>`}
-    ${empty && html`<p class="text-success mt-3">inbox zero — nothing needs you</p>`}
+    ${empty && html`<p class="text-success mt-3">${tk("inboxZero")}</p>`}
     ${!empty && words.length > 0 && shown === 0 && html`<p class="text-secondary mt-3">nothing in the inbox matches "${q}"</p>`}
   `;
 };
@@ -9244,6 +9277,20 @@ const routes = { inbox: Inbox, board: Board, team: Team, discussions: Discussion
 // declares `now:` rules; everywhere else #/focus falls through to inbox
 const focusPack = () => Boolean(pack.primaryPack()?.now?.length);
 const focusRoutes = () => (focusPack() ? ["focus"] : []);
+const taskWorkspace = () => taskWorkspacePack(pack.primaryPack());
+const inboxTitle = () => (taskWorkspace() ? tk("needsYou") : tk("inbox"));
+
+// The scalar start-view preference stores only top-level screens. Item
+// deep links and unknown fallback routes never overwrite it.
+function canonicalViewRoute(r) {
+  const [name, itemId] = (r ?? "").split("/");
+  if (name === "v" && itemId && pack.viewSpec(itemId)) return `v/${itemId}`;
+  if (itemId) return null;
+  if (routes[name]) return name;
+  if (name === "focus" && focusPack()) return "focus";
+  if (pack.viewSpec(name)) return `v/${name}`;
+  return null;
+}
 
 // TE-0543 / SV7 — one generic screen per pack-declared view: #/v/<id>.
 // The body lives in the kit so tests can mount it without app.js's DOM
@@ -9255,7 +9302,7 @@ const itemBrief = (id) => api(`/api/items/${encodeURIComponent(id)}`);
 const App = () => {
   const [r, setR] = useState(route());
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem("te.sidebar.collapsed") === "true");
-  usePack(); // a pack refresh re-renders — the new vocabulary lands live
+  const packVersion = usePack(); // a pack refresh re-renders — the new vocabulary lands live
   useLang(); // a language switch re-renders every page in the new direction
   useEffect(() => {
     const f = () => setR(route());
@@ -9277,6 +9324,11 @@ const App = () => {
   const viewId = isFocus ? undefined : isPackView ? itemId : routes[name] || itemId ? undefined : pack.viewSpec(name)?.id;
   const View = viewId ? null : routes[name] ?? (itemId ? ItemView : Inbox);
   useEffect(() => markNavActive());
+  useEffect(() => {
+    if (!linkedRoute()) return;
+    const view = canonicalViewRoute(r);
+    if (view) writeViewPref(getWorkspace(), view);
+  }, [r, packVersion]);
   const onOpen = (id) => nav(`item/${id}`);
   const pageName = name === "v" ? itemId : name;
   const withFolders = ["plans", "ideas", "discussions"].includes(pageName) && !(name === "discussions" && itemId);
@@ -9297,10 +9349,34 @@ const App = () => {
 // TE-0370: the default bar is the small first screen — inbox, plans, advice;
 // every other route starts hidden in the ⋯ menu. the stored hidden set is
 // scoped to the workspace, so one workspace's arrangement never rewrites another's
-const routeLabel = (r) => tk(r.startsWith("v/") ? r.slice(2) : r === "archive" ? "archivePage" : r);
+const routeLabel = (r) =>
+  r === "inbox"
+    ? inboxTitle()
+    : tk(r.startsWith("v/") ? r.slice(2) : r === "archive" ? "archivePage" : r);
 // TE-0630: "focus" pins only where the pack declares `now:` — focusRoutes()
 // keeps it out of every other workspace's names, so the default is inert there
 const NAV_PINNED_DEFAULT = ["inbox", "v/plans", "advice", "focus"];
+
+// TE-0720: a new task-workspace user starts on Needs you. An explicit hash
+// wins first, then the workspace's remembered top-level view, then a
+// pack-specific start page (today: focus where the pack declares now rules).
+let initialViewDone = false;
+const applyInitialView = (final = false) => {
+  if (initialViewDone) return;
+  if (linkedRoute()) {
+    initialViewDone = true;
+    return;
+  }
+  const savedRaw = readViewPref(getWorkspace());
+  const saved = savedRaw ? canonicalViewRoute(savedRaw) : null;
+  const choice = firstView({
+    saved,
+    packStart: focusPack() ? "focus" : null,
+    taskWorkspace: taskWorkspace(),
+  });
+  if (choice.view !== "inbox") location.hash = `#/${choice.view}`;
+  if (final || choice.view !== "inbox" || choice.reason === "saved") initialViewDone = true;
+};
 // TE-0543 / SV7 — pack-declared tree/list views join the nav as `v/<id>`
 // entries; TE-0554 / SV11 adds board and TE-0641 / G2 adds gantt now
 // that their screens landed.
@@ -9539,6 +9615,8 @@ navMoreEl.addEventListener("drop", (e) => {
   navDragEnd();
 });
 
+applyInitialView();
+firstPackReady.then(() => applyInitialView(true));
 renderNav();
 onLang(renderNav);
 pack.onPack(renderNav); // a pack refresh can add or rename view entries

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 // web/nav-prefs.js is a plain ES module (no types) — vitest imports it as-is
-import { navPrefKey, readNavPref, writeNavPref } from "../web/nav-prefs.js";
+import { firstView, navPrefKey, readNavPref, readViewPref, taskWorkspacePack, writeNavPref, writeViewPref } from "../web/nav-prefs.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -64,7 +64,8 @@ describe("top-nav workspace preferences", () => {
 
   it("app.js reads and writes nav preferences only through the workspace-scoped helper", () => {
     const app = readFileSync(join(here, "../web/app.js"), "utf8");
-    expect(app).toContain('import { readNavPref, writeNavPref } from "./nav-prefs.js"');
+    expect(app).toContain('readNavPref');
+    expect(app).toContain('writeNavPref');
     expect(app).toContain('readNavPref("hidden", getWorkspace())');
     expect(app).toContain('readNavPref("order", getWorkspace())');
     expect(app).toContain('writeNavPref("order", getWorkspace(), order)');
@@ -72,5 +73,66 @@ describe("top-nav workspace preferences", () => {
     expect(app).not.toContain('localStorage.getItem("te.nav.hidden")');
     expect(app).not.toContain('localStorage.setItem("te.nav.order"');
     expect(app).not.toContain('localStorage.setItem("te.nav.hidden"');
+  });
+});
+
+describe("the first view (TE-0720)", () => {
+  it("stores the saved view as a workspace-scoped scalar", () => {
+    const storage = new MemoryStorage();
+    expect(writeViewPref("alpha lab", "board", storage)).toBe(true);
+    expect(storage.getItem("te.nav.view.alpha%20lab")).toBe(JSON.stringify("board"));
+    expect(readViewPref("alpha lab", storage)).toBe("board");
+    expect(readViewPref("beta", storage)).toBeNull();
+  });
+
+  it("a legacy saved view seeds a workspace once, then the workspace diverges", () => {
+    const storage = new MemoryStorage();
+    storage.setItem("te.nav.view", JSON.stringify("advice"));
+    expect(readViewPref("one", storage)).toBe("advice");
+    expect(storage.getItem("te.nav.view.one")).toBe(JSON.stringify("advice"));
+    writeViewPref("one", "team", storage);
+    expect(readViewPref("one", storage)).toBe("team");
+    expect(readViewPref("two", storage)).toBe("advice");
+  });
+
+  it("a new task workspace starts on Needs you when nothing else applies", () => {
+    expect(firstView({ taskWorkspace: true })).toEqual({ view: "inbox", reason: "task_workspace" });
+    expect(firstView({ taskWorkspace: false }).view).toBe("inbox");
+  });
+
+  it("a saved view wins over the new-workspace default and the pack start", () => {
+    expect(firstView({ saved: "board", packStart: "focus", taskWorkspace: true })).toEqual({
+      view: "board",
+      reason: "saved",
+    });
+  });
+
+  it("a deep link wins over the saved view and is preserved whole", () => {
+    expect(firstView({ link: "#/item/BY-0042?x=1", saved: "board", packStart: "focus" })).toEqual({
+      view: "item/BY-0042",
+      reason: "link",
+    });
+  });
+
+  it("a non-task pack start page wins only after link and saved view", () => {
+    expect(firstView({ packStart: "focus", taskWorkspace: false })).toEqual({ view: "focus", reason: "pack" });
+    expect(firstView({ link: "v/ledger", saved: "board", packStart: "focus", taskWorkspace: false }).view).toBe(
+      "v/ledger",
+    );
+  });
+
+  it("detects task workspaces from pack claimability rather than a hardcoded type", () => {
+    expect(taskWorkspacePack({ types: [{ id: "conversation", claimable: false }] })).toBe(false);
+    expect(taskWorkspacePack({ types: [{ id: "work-order", claimable: true }] })).toBe(true);
+  });
+
+  it("app.js wires the start resolver, the saved view writer, and the Needs-you label", () => {
+    const app = readFileSync(join(here, "../web/app.js"), "utf8");
+    expect(app).toContain("firstView({");
+    expect(app).toContain("writeViewPref(getWorkspace(), view)");
+    expect(app).toContain("readViewPref(getWorkspace())");
+    expect(app).toContain('packStart: focusPack() ? "focus" : null');
+    expect(app).toContain('taskWorkspace() ? tk("needsYou") : tk("inbox")');
+    expect(app).toContain("if (!linkedRoute()) return;");
   });
 });

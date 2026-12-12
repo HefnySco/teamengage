@@ -4,11 +4,13 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 // web/decision-card.js is a plain ES module (no types) — vitest imports it as-is
 import {
+  cardFacts,
   decisionCard,
   NO_ADVICE,
   trustSuggestionCard,
   trustRuleCheckCard,
 } from "../web/decision-card.js";
+import { setLang, tfk, tk } from "../web/i18n.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -78,7 +80,8 @@ describe("the recommendation chain (TE-0363)", () => {
     const c = decisionCard({ ...base, review });
     expect(c.source).toBe("review_card");
     expect(c.recommendation).toBe("send it back");
-    expect(c.reason).toBe("coverage gap");
+    expect(c.objection).toBe("coverage gap");
+    expect(c.reason).toBe("a test is missing");
     // an issues verdict recommends the send-back route and carries high risk
     expect(c.action).toBe("send_back");
     expect(c.risk).toBe("high");
@@ -114,6 +117,168 @@ describe("the recommendation chain (TE-0363)", () => {
     });
     expect(c.source).toBe("review_verdict");
     expect(c.action).toBe("send_back");
+  });
+});
+
+
+describe("the next human decision (TE-0720)", () => {
+  it("a question fixture leads with the real choice, then advice and the material problem", () => {
+    const c = decisionCard({
+      id: "BY-0042",
+      kind: "question",
+      title: "Pour the keel",
+      simple: "The keel pour waits for your choice.",
+      question: {
+        text: "Pour the keel in one pour or two?",
+        context: "Two pours cost one extra day but halve the scrap risk.",
+      },
+      advice: {
+        action: "answer",
+        option: "two pours",
+        reason: "The small crane cannot lift a one-piece keel.",
+        risk: "medium",
+      },
+    });
+
+    expect(c.decision).toBe("Pour the keel in one pour or two?");
+    expect(c.recommendation).toBe('answer "two pours"');
+    expect(c.objection).toBe("Two pours cost one extra day but halve the scrap risk.");
+    expect(cardFacts(c, 390).map((f) => f.key)).toEqual(["decision", "recommendation", "objection"]);
+    expect(cardFacts(c, 1440).map((f) => f.key)).toEqual([
+      "decision",
+      "recommendation",
+      "objection",
+      "context",
+      "reason",
+    ]);
+  });
+
+  it("a question with no advisor still shows the no-advice fact in the same slot", () => {
+    const c = decisionCard({
+      id: "BY-0043",
+      kind: "question",
+      title: "Order the resin",
+      question: {
+        text: "Order fast resin or slow resin?",
+        context: "Fast resin costs more but keeps the mould free.",
+      },
+    });
+    expect(c.recommendation).toBe(NO_ADVICE);
+    expect(cardFacts(c, 390).map((f) => f.key)).toEqual(["decision", "recommendation", "objection"]);
+  });
+
+  it("a mergeable review fixture shows the objection before history and labels accept as a local merge", () => {
+    const c = decisionCard({
+      id: "BY-0044",
+      kind: "review",
+      title: "Fit the latch guide",
+      summary: "The latch guide is fitted.",
+      review: {
+        verdict: "issues",
+        summary: "The latch test is missing.",
+        ask_human: {
+          problem: "No test proves that the latch stays shut in a seaway.",
+          recommendation: "send it back",
+        },
+      },
+      acceptance: { mode: "merge", resources: ["boatyard"], delivered: [] },
+    });
+
+    expect(c.objection).toBe("No test proves that the latch stays shut in a seaway.");
+    expect(c.reason).toBe("The latch test is missing.");
+    expect(c.effect).toContain("accept merges boatyard locally");
+    expect(c.effect).toContain("accept does not push");
+    expect(c.accept_label).toBe("accept + merge");
+    expect(cardFacts(c, 390).map((f) => f.key)).toEqual([
+      "decision",
+      "recommendation",
+      "objection",
+      "accept",
+    ]);
+  });
+
+  it("a record with no merge has a different accept effect and never promises a push", () => {
+    const mergeable = decisionCard({
+      ...base,
+      review: { verdict: "ok" as const },
+      acceptance: { mode: "merge", resources: ["boatyard"], delivered: [] },
+    });
+    const recordOnly = decisionCard({
+      ...base,
+      review: { verdict: "ok" as const },
+      acceptance: { mode: "record", resources: [], delivered: [] },
+    });
+
+    expect(mergeable.action_label).toBe("accept + merge");
+    expect(recordOnly.action_label).toBe("accept");
+    expect(recordOnly.effect).toContain("no merge is recorded");
+    for (const effect of [mergeable.effect, recordOnly.effect]) {
+      expect(effect).toContain("accept does not push");
+      expect(effect).not.toMatch(/will push|push(es)? it|push to/i);
+    }
+  });
+
+  it("delivery state distinguishes an already-merged submission from missing work", () => {
+    const already = decisionCard({
+      ...base,
+      review: { verdict: "ok" as const },
+      acceptance: { mode: "already", resources: [], delivered: ["boatyard"] },
+    });
+    const missing = decisionCard({
+      ...base,
+      review: { verdict: "ok" as const },
+      acceptance: { mode: "missing", resources: [], delivered: [], scanned: ["boatyard"] },
+    });
+    expect(already.effect).toContain("is already merged locally");
+    expect(missing.effect).toContain("until the work branch is found");
+    expect(already.action_label).toBe("accept");
+    expect(missing.action_label).toBe("accept");
+  });
+
+  it("exact repeated record text appears once in the ordered facts", () => {
+    const c = decisionCard({
+      ...base,
+      simple: "A latch test is missing.",
+      review: {
+        verdict: "issues" as const,
+        summary: "A latch test is missing.",
+      },
+    });
+    const texts = cardFacts(c, 1440).map((f) => f.text.replace(/\s+/g, " ").toLowerCase());
+    expect(new Set(texts).size).toBe(texts.length);
+    expect(c.reason).toBeUndefined();
+  });
+
+  it("phone and desktop examples keep the same facts in English and Arabic", () => {
+    const c = decisionCard({
+      id: "BY-0045",
+      kind: "question",
+      title: "Choose the sail cloth",
+      question: { text: "Use the light cloth or the storm cloth?", context: "The storm cloth costs one more week." },
+    });
+    expect(cardFacts(c, 390).map((f) => f.key)).toEqual(["decision", "recommendation", "objection"]);
+    expect(cardFacts(c, 1440).at(-1)?.key).toBe("context");
+
+    try {
+      setLang("en");
+      expect(tk("decision")).toBe("decision");
+      expect(tk("advice")).toBe("advice");
+      expect(tfk("acceptEffectRecord")).toContain("accept does not push");
+      setLang("ar");
+      expect(tk("decision")).toBe("قرار");
+      expect(tk("advice")).toBe("النصيحة");
+      expect(tfk("acceptEffectRecord")).toContain("القبول لا يدفع");
+    } finally {
+      setLang("en");
+    }
+  });
+
+  it("the web row uses cardFacts and the question detail does not repeat the question markdown", () => {
+    const app = readFileSync(join(here, "../web/app.js"), "utf8");
+    expect(app).toContain("cardFacts(shownCard, width)");
+    expect(app).toContain("acceptEffectText(card.acceptance)");
+    const questionBlock = app.slice(app.indexOf('key: "questions"'), app.indexOf('key: "peer_questions"'));
+    expect(questionBlock).not.toContain("markdownToHtml(x.question?.text");
   });
 });
 

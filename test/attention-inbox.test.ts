@@ -21,16 +21,18 @@ import { statusCmd } from "../src/cli/commands/read.js";
 
 const PACK_YAML = `name: datepack
 version: 0.0.1
-phases: [ready, done]
+phases: [ready, in_review, done]
 statuses:
   - {id: ready, phase: ready}
+  - {id: in_review, phase: in_review}
   - {id: done, phase: done, terminal: true}
-turn: {human: [ready], agent: [done]}
+turn: {human: [ready, in_review], agent: [done]}
 actors: [agent, human]
 types:
   - {id: task, claimable: true}
 transitions:
   - {action: complete, from: [ready], to: done, by: human}
+  - {action: accept, from: [in_review], to: done, by: human}
 fields:
   id: {kind: string}
   type: {kind: enum, values_ref: types}
@@ -48,16 +50,17 @@ fields:
 let home: string;
 let root: string;
 let plans: string;
+let codeRepo: string;
 let store: PlansStore;
 let daemon: DaemonHandle;
 let api: (path: string, init?: RequestInit) => Promise<Response>;
 
-const item = (id: string, extra = "") =>
-  `---\nid: ${id}\ntype: task\ntitle: ${id} title\nstatus: ready\nversion: 1\n${extra}---\n\n## Summary\n${id}\n`;
+const item = (id: string, extra = "", status = "ready") =>
+  `---\nid: ${id}\ntype: task\ntitle: ${id} title\nstatus: ${status}\nversion: 1\n${extra}---\n\n## Summary\n${id}\n`;
 
-function writeItem(id: string, extra = ""): string {
+function writeItem(id: string, extra = "", status = "ready"): string {
   const path = join(plans, "items", "WS", `${id}.md`);
-  writeFileSync(path, item(id, extra));
+  writeFileSync(path, item(id, extra, status));
   return path;
 }
 
@@ -81,10 +84,21 @@ beforeAll(async () => {
   home = mkdtempSync(join(tmpdir(), "te-attention-"));
   root = join(home, "ws");
   plans = join(root, ".teamengage");
+  codeRepo = join(root, "code");
   mkdirSync(join(plans, "items", "WS"), { recursive: true });
   mkdirSync(join(root, "packs", "datepack"), { recursive: true });
+  mkdirSync(codeRepo, { recursive: true });
+  execFileSync("git", ["init", "-b", "main"], { cwd: codeRepo });
+  execFileSync("git", ["config", "user.email", "t@t"], { cwd: codeRepo });
+  execFileSync("git", ["config", "user.name", "t"], { cwd: codeRepo });
+  writeFileSync(join(codeRepo, "latch.md"), "base latch\n");
+  execFileSync("git", ["add", "-A"], { cwd: codeRepo });
+  execFileSync("git", ["commit", "-m", "init"], { cwd: codeRepo });
   writeFileSync(join(root, "packs", "datepack", "pack.yaml"), PACK_YAML);
-  writeFileSync(join(plans, "workspace.yaml"), "name: ws\nprefix: WS\npacks: [datepack]\n");
+  writeFileSync(
+    join(plans, "workspace.yaml"),
+    `name: ws\nprefix: WS\npacks: [datepack]\nresources:\n  code: { kind: git, path: ${codeRepo}, base: main }\n`,
+  );
   execFileSync("git", ["init", "-b", "main"], { cwd: plans });
   execFileSync("git", ["config", "user.email", "t@t"], { cwd: plans });
   execFileSync("git", ["config", "user.name", "t"], { cwd: plans });
@@ -149,6 +163,99 @@ describe("attention in the human inbox (TE-0457)", () => {
     await store.idx.upsertFile(activePath);
     data = await inbox();
     expect(data.attention ?? []).toEqual([]);
+  });
+
+
+  it("decision cards expose the choice, the objection, and the real accept effect", async () => {
+    const now = new Date().toISOString();
+    const questionPath = writeItem(
+      "WS-0100",
+      `question:
+  text: Pour the keel in one pour or two?
+  context: Two pours cost one extra day but halve the scrap risk.
+  asked_by: coder@test#1
+  asked_at: ${now}
+`,
+    );
+    const mergePath = writeItem(
+      "WS-0101",
+      `targets: ["@code:latch.md"]
+ai_review:
+  verdict: issues
+  reviewed_by: reviewer@test#1
+  reviewed_at: ${now}
+  summary: The latch test is missing.
+  ask_human:
+    problem: No test proves that the latch stays shut in a seaway.
+    recommendation: send it back
+`,
+      "in_review",
+    );
+    const recordPath = writeItem(
+      "WS-0102",
+      `ai_review:
+  verdict: ok
+  reviewed_by: reviewer@test#1
+  reviewed_at: ${now}
+`,
+      "in_review",
+    );
+    await store.idx.upsertFile(questionPath);
+    await store.idx.upsertFile(mergePath);
+    await store.idx.upsertFile(recordPath);
+
+    const worktree = join(root, "wt-0101");
+    execFileSync("git", ["worktree", "add", "-b", "te/WS-0101-coder", worktree, "main"], { cwd: codeRepo });
+    writeFileSync(join(worktree, "latch.md"), "latched\n");
+    execFileSync("git", ["add", "-A"], { cwd: worktree });
+    execFileSync("git", ["commit", "-m", "latch work"], { cwd: worktree });
+    store.idx.setClaim({
+      item: "WS-0101",
+      holder: "coder@test#1",
+      actor: "agent",
+      machine: "test",
+      targets: ["@code:latch.md"],
+      claimed_at: now,
+      last_seen: now,
+      paths: { code: worktree },
+    });
+
+    const data = (await (await api("/api/inbox")).json()) as {
+      cards?: Array<{
+        id: string;
+        kind: string;
+        decision?: string;
+        recommendation?: string;
+        objection?: string;
+        effect?: string;
+        action_label?: string;
+        accept_label?: string;
+        acceptance?: { mode?: string; resources?: string[]; delivered?: string[] };
+      }>;
+    };
+    const card = (kind: string, id: string) => data.cards?.find((c) => c.kind === kind && c.id === id);
+
+    const question = card("question", "WS-0100");
+    expect(question?.decision).toBe("Pour the keel in one pour or two?");
+    expect(question?.recommendation).toBe("no advice yet");
+    expect(question?.objection).toBe("Two pours cost one extra day but halve the scrap risk.");
+
+    const mergeable = card("review", "WS-0101");
+    expect(mergeable?.objection).toBe("No test proves that the latch stays shut in a seaway.");
+    expect(mergeable?.reason).toBe("The latch test is missing.");
+    expect(mergeable?.acceptance?.mode).toBe("merge");
+    expect(mergeable?.acceptance?.resources).toEqual(["code"]);
+    expect(mergeable?.accept_label).toBe("accept + merge");
+    expect(mergeable?.effect).toContain("accept merges code locally");
+    expect(mergeable?.effect).toContain("accept does not push");
+
+    const recordOnly = card("review", "WS-0102");
+    expect(recordOnly?.acceptance?.mode).toBe("record");
+    expect(recordOnly?.accept_label).toBe("accept");
+    expect(recordOnly?.action_label).toBe("accept");
+    expect(recordOnly?.effect).toContain("no merge is recorded");
+    expect(recordOnly?.effect).toContain("accept does not push");
+    expect(recordOnly?.effect).not.toBe(mergeable?.effect);
   });
 
   it("the web inbox source renders the attention card and counts it", () => {
