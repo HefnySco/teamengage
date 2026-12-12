@@ -21,6 +21,8 @@
  */
 
 import { antigravityAdapter } from "./clients/antigravity.js";
+import { cursorAdapter } from "./clients/cursor.js";
+import { geminiCliAdapter } from "./clients/gemini-cli.js";
 import { vscodeCopilotAdapter } from "./clients/vscode-copilot.js";
 import {
   CLIENT_SUPPORT,
@@ -384,6 +386,11 @@ export const CLIENT_REGISTRY: readonly ClientRegistryEntry[] = [
         workspace: [".cursor/mcp.json"],
       },
     },
+    // lazy: the adapter reads its entry back through registryEntry — an
+    // eager field would run while the adapter module is still initializing
+    get adapter() {
+      return cursorAdapter();
+    },
   },
   {
     record: record("gemini-cli"),
@@ -412,6 +419,11 @@ export const CLIENT_REGISTRY: readonly ClientRegistryEntry[] = [
         user: [".gemini/settings.json"],
         workspace: [".gemini/settings.json"],
       },
+    },
+    // lazy: the adapter reads its entry back through registryEntry — an
+    // eager field would run while the adapter module is still initializing
+    get adapter() {
+      return geminiCliAdapter();
     },
   },
   {
