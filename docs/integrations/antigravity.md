@@ -1,0 +1,125 @@
+# Google Antigravity IDE — install TeamEngage from one prompt
+
+One prompt takes you from no TeamEngage installation to a local board and a
+read-only check. Every step works today — no automatic setup command is
+needed. Checked against <https://antigravity.google/docs/mcp/> on
+2026-12-13.
+
+## The prompt
+
+Paste this into the Antigravity agent:
+
+> Install TeamEngage for me on this machine, following the solo fast path in
+> https://github.com/HefnySco/teamengage/blob/master/AGENTS.md. Then connect
+> this editor to the local TeamEngage MCP server and check the connection
+> read-only — do not claim a task, approve anything, or start a live agent
+> run. Show me each settings change before you make it, and tell me which
+> steps only I can do.
+
+The agent installs the tool (clone + `npm run deploy`), creates or joins the
+workspace for your task folder, registers the MCP server below, and runs the
+read-only check. It needs no TeamEngage skill and no existing MCP connection
+to start — the install guide it fetches is the only input.
+
+## Register the MCP server
+
+Antigravity reads two `mcp_config.json` files. Prefer the workspace file —
+it keeps the connection inside the project:
+
+| Scope | File |
+|---|---|
+| This workspace only | `<workspace-root>/.agents/mcp_config.json` |
+| Every project on this host | `~/.gemini/config/mcp_config.json` |
+
+Edit the file from the editor: in the agent side panel, `…` →
+**MCP Servers** → **Manage MCP Servers** → **View raw config**. Add one
+entry:
+
+```json
+{
+  "mcpServers": {
+    "teamengage": {
+      "command": "te",
+      "args": ["mcp", "--profile", "coder"]
+    }
+  }
+}
+```
+
+`te mcp --print-config coder` prints the same block. The `coder` profile is
+the tool set a working agent needs (brief → log/ask → submit). For a
+look-only connection use `"args": ["mcp", "--profile", "core"]` — it adds the
+`overview`, `query` and `search` reads and drops `submit`.
+
+If the editor does not find `te` on its PATH (a GUI app can miss a
+login-shell PATH), call the build directly:
+
+```json
+{
+    "command": "node",
+    "args": ["<clone>/dist/cli/main.js", "mcp", "--profile", "coder"]
+}
+```
+
+On a host with the Antigravity CLI, `agy mcp add teamengage -- te mcp
+--profile coder` writes the same entry into the global file.
+
+## Restart and check
+
+Save the file. The server appears in the **MCP Servers** list; enable it
+there if the editor asks. If its tools do not show up, restart the editor
+window. On the same host `agy mcp list` lists the server with its status.
+
+## The read-only check
+
+Ask the agent:
+
+> Call the teamengage `brief` tool on task `<ID>` of my workspace.
+
+`brief` is a read. Its first lines name the task, its status and its source
+file, for example `TK-0001 ready "<title>"`, `pack:`, `source:`. Only
+`start` (or `claim`) claims a task — nothing here does. Check on the
+machine: `te status` shows the workspace with no in-progress item, and
+`te ui` opens the board. You can stop here — the workspace and the task are
+identified and no agent run has started.
+
+## Where the commands run
+
+Every command runs on the machine where the editor's agent runs — the same
+host that must run `te` and the daemon.
+
+- A local project: your desktop. `te` and the daemon live there.
+- Antigravity connected over SSH to a remote workspace, or a project inside
+  a container: the agent runs on the remote host or inside the container.
+  Install TeamEngage and write `.agents/mcp_config.json` there — the file on
+  your laptop does not reach it. A remote install is not an install on your
+  desktop; repeat the steps on each host that needs one.
+- The daemon listens on `127.0.0.1` of its own host only — a remote setup
+  needs no port forward and no remote URL.
+
+## When the agent cannot do a step
+
+- **Cannot open a URL:** save `AGENTS.md` yourself —
+  `curl -LO https://github.com/HefnySco/teamengage/raw/master/AGENTS.md` or a
+  browser download — into the project folder and tell the agent to read the
+  local file. A clone you make yourself works the same way.
+- **Cannot run a command:** run the command it prints in your own terminal
+  on the same host and paste the output back. The whole install is a few
+  shell commands — none of them needs the agent.
+- **Cannot edit the settings:** paste the JSON block into `mcp_config.json`
+  yourself — **Manage MCP Servers** → **View raw config**. The restart check
+  is the same.
+- **No MCP at all:** the daemon's agent API is plain HTTP on
+  `127.0.0.1:4747`. An agent that can run `curl` works with no registration —
+  `curl -s http://127.0.0.1:4747/agent` prints the protocol. MCP registration
+  is convenience, not a requirement.
+
+## Remove the integration
+
+Delete the `teamengage` entry from `mcp_config.json` — **Manage MCP
+Servers** → remove, or on the host `agy mcp remove teamengage` (the global
+file only) — and restart the editor. Other servers and settings stay.
+
+To remove the tool itself, run `npm unlink` inside the clone and delete the
+clone. The task folder and its `.teamengage/` plan data are separate —
+delete them only when you also drop the plans.

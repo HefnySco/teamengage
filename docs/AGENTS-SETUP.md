@@ -39,6 +39,14 @@ make next — so an agent need not parse the full guide to find its work.
 | Cursor | `.cursor/mcp.json` | same `mcpServers` block |
 | Windsurf | `~/.codeium/windsurf/mcp_config.json` | same `mcpServers` block |
 | Devin | repo settings / `.devin/config.json` | add MCP server `te mcp` |
+| Google Antigravity | `<workspace>/.agents/mcp_config.json` or `~/.gemini/config/mcp_config.json` | same `mcpServers` block — [guide](integrations/antigravity.md) |
+| VS Code + Copilot | `.mcp.json` at the workspace root or `~/.copilot/mcp-config.json` | `mcpServers` block + `"type": "stdio"` — [guide](integrations/vscode-copilot.md) |
+
+For Antigravity and VS Code, a copyable first prompt, the restart or trust
+check, a read-only test and removal steps live in the per-editor guides —
+[integrations/antigravity.md](integrations/antigravity.md),
+[integrations/vscode-copilot.md](integrations/vscode-copilot.md). No
+automatic setup command is needed.
 
 If `te` is not on PATH, use the absolute path to the binary or
 `node <repo>/dist/cli/main.js mcp`.

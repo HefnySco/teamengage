@@ -211,6 +211,12 @@ coding agent:
 > Install TeamEngage for me on this machine, following the solo fast path in
 > https://github.com/HefnySco/teamengage/blob/master/AGENTS.md
 
+In **Google Antigravity** or **VS Code with GitHub Copilot**, use the editor
+version of the same prompt — it also registers the local MCP server and ends
+in a read-only check:
+[docs/integrations/antigravity.md](docs/integrations/antigravity.md) ·
+[docs/integrations/vscode-copilot.md](docs/integrations/vscode-copilot.md)
+
 Or by hand:
 
 ```bash

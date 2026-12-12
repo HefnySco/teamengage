@@ -271,6 +271,12 @@ Use [MCP or local HTTP](docs/AGENTS-SETUP.md) as the project requires.
 The default MCP profile lacks `submit`. `te mcp --print-config coder`
 prints a sample configuration. `te mcp` alone starts the server.
 
+For Google Antigravity IDE and VS Code with Copilot, the per-editor guides
+[docs/integrations/antigravity.md](docs/integrations/antigravity.md) and
+[docs/integrations/vscode-copilot.md](docs/integrations/vscode-copilot.md)
+carry a copyable first prompt and the current manual MCP steps — use the one
+that matches the editor's host.
+
 In the **task folder**, not the tool checkout, preview the protocol:
 
 ```bash
