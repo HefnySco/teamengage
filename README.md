@@ -49,10 +49,14 @@ te sync                     # at home: pull it all, then te run carries on
 
 The dry run is a local readiness check. It names the workspace, the first
 runnable item, the coder and review route, the working directory, the log
-directory and any target locks. It reports a missing coder, an executable
-outside `PATH`, missing skill links, a reviewer model conflict and missing
-Devin write scope. It starts no agent, spends no model credit and changes no
-configuration. It does not prove that the agent can sign in or run tests.
+directory and any target locks. It reports an invalid workspace root, a
+missing coder, an executable outside `PATH`, missing skill links, a reviewer
+model conflict and missing Devin write scope. An empty workspace receives a
+starter-task path instead of an approval command for an item that does not
+exist. It starts no agent, spends no model credit and changes no
+configuration. It uses a running daemon when one answers, but never starts
+the daemon for the check. It does not fetch or check sync state. It does not
+prove that the agent can sign in or run tests.
 See [team/README.md](team/README.md#check-the-first-task-before-you-spend-a-model-call).
 
 `te wait --notify` blocks until something needs you, so you can leave

@@ -252,6 +252,20 @@ describe("first-task readiness", () => {
     expect(mismatch.problems.join("\n")).toContain("fix run.reviewer or review_models");
   });
 
+  it("reports a workspace root without workspace configuration", async () => {
+    const { mkdtempSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const root = mkdtempSync(join(tmpdir(), "te-run-invalid-ws-"));
+    try {
+      const check = runSetupCheck(RunConfig.parse({ coder: "echo" }), { ...ws, root });
+      expect(check.problems.join("\n")).toContain("workspace configuration");
+      expect(check.problems.join("\n")).toContain("te validate --ws ws");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("reports missing Devin write scope without installing it", async () => {
     const { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
@@ -298,7 +312,8 @@ describe("first-task readiness", () => {
 
     const tempHome = mkdtempSync(join(tmpdir(), "te-run-ready-"));
     const wsRoot = join(tempHome, "wsroot");
-    mkdirSync(wsRoot, { recursive: true });
+    mkdirSync(join(wsRoot, ".teamengage"), { recursive: true });
+    writeFileSync(join(wsRoot, ".teamengage", "workspace.yaml"), "name: ws\nprefix: WS\nmode: overlay\n");
     const marker = join(tempHome, "agent-started");
     const agentScript = join(tempHome, "agent.sh");
     const reviewerScript = join(tempHome, "reviewer.sh");
@@ -319,6 +334,7 @@ describe("first-task readiness", () => {
       targets: ["@repo:src/index.ts"],
     };
     let helloCalls = 0;
+    let handoffCalls = 0;
     const server = createServer((req, res) => {
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       const json = (body: unknown, status = 200) => {
@@ -328,7 +344,10 @@ describe("first-task readiness", () => {
       if (req.method === "GET" && url.pathname === "/api/workspace") {
         return json({ name: "ws", root: wsRoot, machine: "test", autonomy: "strict" });
       }
-      if (req.method === "GET" && url.pathname === "/api/handoff") return json({ behind: 0 });
+      if (req.method === "GET" && url.pathname === "/api/handoff") {
+        handoffCalls++;
+        return json({ behind: 0 });
+      }
       if (req.method === "GET" && url.pathname === "/api/items") return json([item]);
       if (req.method === "GET" && url.pathname === "/api/next") return json([{ meta: { id: item.id } }]);
       if (req.method === "GET" && url.pathname === "/api/sessions") return json([]);
@@ -360,6 +379,7 @@ describe("first-task readiness", () => {
       expect(out.text).toContain("target locks: @repo:src/index.ts");
       expect(out.text).toContain("does not prove the agent can sign in");
       expect(helloCalls).toBe(0);
+      expect(handoffCalls).toBe(0);
       expect(existsSync(marker)).toBe(false);
       expect(readFileSync(machineYaml, "utf8")).toBe(machineBefore);
       expect(existsSync(join(tempHome, ".teamengage", "runs"))).toBe(false);
@@ -370,8 +390,120 @@ describe("first-task readiness", () => {
     }
   }, 30_000);
 
+  it("reads a registered workspace without starting the daemon", async () => {
+    const { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { ensureDaemonDeps } = await import("../client.js");
+
+    const tempHome = mkdtempSync(join(tmpdir(), "te-run-offline-"));
+    const wsRoot = join(tempHome, "wsroot");
+    const plans = join(wsRoot, ".teamengage");
+    mkdirSync(join(plans, "items", "WS"), { recursive: true });
+    writeFileSync(join(plans, "workspace.yaml"), "name: ws\nprefix: WS\nmode: overlay\n");
+    writeFileSync(
+      join(plans, "items", "WS", "WS-0001.md"),
+      "---\nid: WS-0001\ntype: task\ntitle: offline first\nstatus: ready\ntargets: [\"@repo:src/index.ts\"]\nversion: 1\n---\n\n## Summary\noffline first\n",
+    );
+    mkdirSync(join(tempHome, ".teamengage"), { recursive: true });
+    writeFileSync(join(tempHome, ".teamengage", "machine.yaml"), 'name: test\nrun:\n  coder: "echo"\n');
+    writeFileSync(join(tempHome, ".teamengage", "workspaces.yaml"), `workspaces:\n  ws:\n    root: ${wsRoot}\n`);
+    const machineBefore = readFileSync(join(tempHome, ".teamengage", "machine.yaml"), "utf8");
+    const registryBefore = readFileSync(join(tempHome, ".teamengage", "workspaces.yaml"), "utf8");
+    const workspaceBefore = readFileSync(join(plans, "workspace.yaml"), "utf8");
+
+    let spawns = 0;
+    const oldRunning = ensureDaemonDeps.runningDaemon;
+    const oldSpawn = ensureDaemonDeps.spawnDaemon;
+    ensureDaemonDeps.runningDaemon = async () => undefined;
+    ensureDaemonDeps.spawnDaemon = () => {
+      spawns++;
+    };
+    try {
+      const out = await captureStdout(() => runCmd(["--dry-run", "--filter", "WS-0001"], tempHome));
+      expect(out.code).toBe(0);
+      expect(out.text).toContain("readiness for ws on test");
+      expect(out.text).toContain("no daemon was running");
+      expect(out.text).toContain("first runnable: WS-0001");
+      expect(out.text).toContain("target locks: @repo:src/index.ts");
+      expect(spawns).toBe(0);
+      expect(readFileSync(join(tempHome, ".teamengage", "machine.yaml"), "utf8")).toBe(machineBefore);
+      expect(readFileSync(join(tempHome, ".teamengage", "workspaces.yaml"), "utf8")).toBe(registryBefore);
+      expect(readFileSync(join(plans, "workspace.yaml"), "utf8")).toBe(workspaceBefore);
+      expect(existsSync(join(tempHome, ".teamengage", "daemon.json"))).toBe(false);
+      expect(existsSync(join(tempHome, ".teamengage", "runs"))).toBe(false);
+    } finally {
+      ensureDaemonDeps.runningDaemon = oldRunning;
+      ensureDaemonDeps.spawnDaemon = oldSpawn;
+      rmSync(tempHome, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it("reports an invalid offline workspace before any task action and starts no daemon", async () => {
+    const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { ensureDaemonDeps } = await import("../client.js");
+
+    const tempHome = mkdtempSync(join(tmpdir(), "te-run-invalid-offline-"));
+    const wsRoot = join(tempHome, "wsroot");
+    mkdirSync(wsRoot, { recursive: true });
+    mkdirSync(join(tempHome, ".teamengage"), { recursive: true });
+    writeFileSync(join(tempHome, ".teamengage", "machine.yaml"), 'name: test\nrun:\n  coder: "echo"\n');
+    writeFileSync(join(tempHome, ".teamengage", "workspaces.yaml"), `workspaces:\n  ws:\n    root: ${wsRoot}\n`);
+
+    let spawns = 0;
+    const oldRunning = ensureDaemonDeps.runningDaemon;
+    const oldSpawn = ensureDaemonDeps.spawnDaemon;
+    ensureDaemonDeps.runningDaemon = async () => undefined;
+    ensureDaemonDeps.spawnDaemon = () => {
+      spawns++;
+    };
+    try {
+      const out = await captureStdout(() => runCmd(["--dry-run"], tempHome));
+      expect(out.code).toBe(1);
+      expect(out.text).toContain("workspace configuration");
+      expect(out.text).toContain("repair the workspace root problem");
+      expect(out.text).not.toContain("TASK-001-introduce-the-project.md");
+      expect(out.text).not.toContain("te import");
+      expect(spawns).toBe(0);
+    } finally {
+      ensureDaemonDeps.runningDaemon = oldRunning;
+      ensureDaemonDeps.spawnDaemon = oldSpawn;
+      rmSync(tempHome, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it("names import as the next step when markdown tasks wait without records", async () => {
+    const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { ensureDaemonDeps } = await import("../client.js");
+
+    const tempHome = mkdtempSync(join(tmpdir(), "te-run-unimported-"));
+    const wsRoot = join(tempHome, "wsroot");
+    mkdirSync(join(wsRoot, ".teamengage"), { recursive: true });
+    writeFileSync(join(wsRoot, ".teamengage", "workspace.yaml"), "name: ws\nprefix: WS\nmode: overlay\n");
+    writeFileSync(join(wsRoot, "TASK-001-first.md"), "# First\n\nDo one small thing.\n");
+    mkdirSync(join(tempHome, ".teamengage"), { recursive: true });
+    writeFileSync(join(tempHome, ".teamengage", "machine.yaml"), 'name: test\nrun:\n  coder: "echo"\n');
+    writeFileSync(join(tempHome, ".teamengage", "workspaces.yaml"), `workspaces:\n  ws:\n    root: ${wsRoot}\n`);
+
+    const oldRunning = ensureDaemonDeps.runningDaemon;
+    ensureDaemonDeps.runningDaemon = async () => undefined;
+    try {
+      const out = await captureStdout(() => runCmd(["--dry-run"], tempHome));
+      expect(out.code).toBe(0);
+      expect(out.text).toContain("1 markdown task file(s) wait for import");
+      expect(out.text).toContain("te import");
+      expect(out.text).not.toContain("task folder is empty");
+    } finally {
+      ensureDaemonDeps.runningDaemon = oldRunning;
+      rmSync(tempHome, { recursive: true, force: true });
+    }
+  }, 30_000);
+
   it("an empty workspace gets a starter-task instruction, not an approval instruction", async () => {
-    const { createServer } = await import("node:http");
     const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
     const { join } = await import("node:path");
@@ -379,33 +511,19 @@ describe("first-task readiness", () => {
 
     const tempHome = mkdtempSync(join(tmpdir(), "te-run-empty-"));
     const wsRoot = join(tempHome, "wsroot");
-    mkdirSync(wsRoot, { recursive: true });
+    mkdirSync(join(wsRoot, ".teamengage"), { recursive: true });
+    writeFileSync(join(wsRoot, ".teamengage", "workspace.yaml"), "name: ws\nprefix: WS\nmode: overlay\n");
     mkdirSync(join(tempHome, ".teamengage"), { recursive: true });
     writeFileSync(join(tempHome, ".teamengage", "machine.yaml"), 'name: test\nrun:\n  coder: "echo"\n');
-    const server = createServer((req, res) => {
-      const url = new URL(req.url ?? "/", "http://127.0.0.1");
-      const json = (body: unknown, status = 200) => {
-        res.writeHead(status, { "content-type": "application/json" });
-        res.end(JSON.stringify(body));
-      };
-      if (req.method === "GET" && url.pathname === "/api/workspace") {
-        return json({ name: "ws", root: wsRoot, machine: "test", autonomy: "strict" });
-      }
-      if (req.method === "GET" && url.pathname === "/api/handoff") return json({ behind: 0 });
-      if (req.method === "GET" && url.pathname === "/api/items") return json([]);
-      if (req.method === "GET" && url.pathname === "/api/next") return json([]);
-      if (req.method === "GET" && url.pathname === "/api/sessions") return json([]);
-      return json({ error: "not_found", message: url.pathname }, 404);
-    });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const port = (server.address() as { port: number }).port;
+    writeFileSync(join(tempHome, ".teamengage", "workspaces.yaml"), `workspaces:\n  ws:\n    root: ${wsRoot}\n`);
+
+    let spawns = 0;
     const oldRunning = ensureDaemonDeps.runningDaemon;
-    ensureDaemonDeps.runningDaemon = async () => ({
-      pid: process.pid,
-      port,
-      token: "tok-api",
-      started: new Date().toISOString(),
-    });
+    const oldSpawn = ensureDaemonDeps.spawnDaemon;
+    ensureDaemonDeps.runningDaemon = async () => undefined;
+    ensureDaemonDeps.spawnDaemon = () => {
+      spawns++;
+    };
     try {
       const out = await captureStdout(() => runCmd(["--dry-run"], tempHome));
       expect(out.code).toBe(0);
@@ -415,9 +533,10 @@ describe("first-task readiness", () => {
       expect(out.text).toContain("TASK-001-introduce-the-project.md");
       expect(out.text).toContain("approve the real ID it prints");
       expect(out.text).not.toContain("te approve");
+      expect(spawns).toBe(0);
     } finally {
       ensureDaemonDeps.runningDaemon = oldRunning;
-      server.close();
+      ensureDaemonDeps.spawnDaemon = oldSpawn;
       rmSync(tempHome, { recursive: true, force: true });
     }
   }, 30_000);

@@ -74,10 +74,13 @@ te run --ws myproject --filter TK-0012 --dry-run
 ```
 
 The check is local and read-only. It starts no agent, spends no model credit
-and writes no configuration. It names the selected workspace, the first
-runnable item, the item inputs, the working directory, the log directory and
-any target locks. It also separates setup gaps from task-selection gaps:
+and writes no configuration. It uses a running daemon's live board when one
+answers; otherwise it reads the stored files itself and does not start the
+daemon. It names the selected workspace, the first runnable item, the item
+inputs, the working directory, the log directory and any target locks. It
+also separates setup gaps from task-selection gaps:
 
+- the workspace root or configuration is invalid — repair it or run `te validate`;
 - no `run.coder` — set it in `~/.teamengage/machine.yaml`;
 - the coder or reviewer executable is missing — install it or fix the command;
 - no reviewer — the submission waits for your manual review;
@@ -89,8 +92,8 @@ An empty workspace names the starter-task path instead:
 `<task-folder>/TASK-001-introduce-the-project.md`. Create one small task
 file, preview the import, apply it after you check the preview, and approve
 the real ID it receives. The dry run still does not prove that the agent can
-sign in, write code or run tests. Run the live command only after you accept
-that limit:
+sign in, write code or run tests. It also does not fetch or check sync state.
+Run the live command only after you accept that limit:
 
 ```bash
 te run --ws myproject --filter TK-0012

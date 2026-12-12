@@ -1,12 +1,26 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, relative, sep } from "node:path";
-import { daemonApi, ensureDaemon } from "../client.js";
+import { join, relative, resolve, sep } from "node:path";
+import { daemonApi, ensureDaemon, ensureDaemonDeps } from "../client.js";
 import { printUsage } from "../usage.js";
-import { loadMachineConfig, niceCommandAvailable, resolveWorkspace, teHome } from "../../core/config/config.js";
-import { RunConfig, parseDuration } from "../../core/model/workspace.js";
-import type { Tier } from "../../core/model/item.js";
+import {
+  expandTilde,
+  loadMachineConfig,
+  loadRegistry,
+  niceCommandAvailable,
+  projectEntries,
+  resolveWorkspace,
+  resourceRoots,
+  teHome,
+  type LoadedWorkspace,
+} from "../../core/config/config.js";
+import { RunConfig, parseDuration, type WorkspaceRegistryEntry } from "../../core/model/workspace.js";
+import { PACK, type Tier } from "../../core/model/item.js";
+import { Index, type IndexedItem } from "../../core/index/index.js";
+import { parseTouches, touchesOverlap, type Touch } from "../../core/index/overlap.js";
+import { targetsOverlap } from "../../core/claims/claims.js";
+import { KERNEL_PHASES, phaseOf, typeSpec } from "../../core/pack/index.js";
 import { SYSTEM_CLOCK } from "../../core/clock/clock.js";
 import {
   actorOfCommand,
@@ -25,7 +39,7 @@ import {
   type RunState,
 } from "../../core/dispatch/selector.js";
 import { DRAFT_STATUS, READY_STATUS, PROGRESS_STATUS, REVIEW_STATUS, AWAIT_STATUS } from "../pack.js";
-import { globToRegExp, SIMPLE_SUFFIX, TRANSCRIPT_SUFFIX } from "../../core/files/source.js";
+import { globToRegExp, resolveSourceSync, SIMPLE_SUFFIX, TRANSCRIPT_SUFFIX } from "../../core/files/source.js";
 import { agentCommandPreflight } from "./advise.js";
 import { scopeRules } from "./devin-scope.js";
 
@@ -83,7 +97,8 @@ options:
   --filter <expr>   restrict items (e.g. "SE-01xx:inreview, Plan PL-1032:ready, -SE-0105")
   --watch           keep going when idle (pick up tasks as you approve them)
   --dry-run         check readiness and print what would start; starts no agent,
-                    spends no model credit and changes no configuration
+                    spends no model credit, changes no configuration and does
+                    not start the daemon
   --ws <name>       pick a workspace
 `;
 
@@ -97,10 +112,16 @@ interface Workspace {
   review_models?: { deep?: string; quick?: string; deep_from_tier: Tier };
 }
 
+interface BoardSnapshot {
+  items: RunItem[];
+  ready: string[];
+  live: Set<string>;
+}
+
 async function board(
   args: string[],
   home?: string,
-): Promise<{ items: RunItem[]; ready: string[]; live: Set<string> }> {
+): Promise<BoardSnapshot> {
   const q = wsQ(args);
   const items = (await daemonApi("GET", `/api/items${q ? `?${q}` : ""}`, undefined, home)) as Array<
     RunItem & { findings?: unknown }
@@ -116,6 +137,139 @@ async function board(
     id: string;
   }>;
   return { items, ready: next.map((n) => n.meta.id), live: new Set(sessions.map((s) => s.id)) };
+}
+
+interface LocalWorkspace {
+  ws: Workspace;
+  loaded?: LoadedWorkspace;
+}
+
+/**
+ * Select a registered workspace without starting the daemon. The check uses
+ * this path only when no daemon already answers; a running daemon remains the
+ * authoritative board because it knows live sessions and freshly scanned state.
+ */
+function selectLocalWorkspace(args: string[], home?: string): LocalWorkspace {
+  const registry = loadRegistry(home);
+  const entries = projectEntries(registry);
+  const wanted = opt(args, "--ws");
+  let hit: [string, WorkspaceRegistryEntry] | undefined;
+  if (wanted) {
+    hit =
+      entries.find(([name]) => name === wanted) ??
+      entries.find(([name]) => name.toLowerCase() === wanted.toLowerCase());
+  } else if (entries.length === 1) {
+    hit = entries[0];
+  }
+  if (!hit) {
+    if (!entries.length) throw new Error("no workspace registered on this machine — run te init first");
+    const names = entries.map(([name]) => name).sort().join(", ");
+    if (wanted) throw new Error(`workspace '${wanted}' is not registered on this machine — registered: ${names}`);
+    throw new Error(`${entries.length} workspaces registered (${names}) — add --ws <name> to pick one`);
+  }
+  const machine = loadMachineConfig(home).name;
+  const root = resolve(expandTilde(hit[1].root, home));
+  try {
+    const loaded = resolveWorkspace(hit[1].root, { home });
+    const cfg = loaded.config;
+    return {
+      loaded,
+      ws: {
+        name: cfg.name,
+        root: loaded.root,
+        machine,
+        autonomy: cfg.autonomy,
+        max_attempts: cfg.max_attempts,
+        takeover_grace_after: cfg.takeover_grace_after,
+        review_models: cfg.review_models,
+      },
+    };
+  } catch {
+    // runSetupCheck reports the broken root/configuration as a setup problem.
+    return { ws: { name: hit[0], root, machine, autonomy: "strict" } };
+  }
+}
+
+function localTouches(ws: LoadedWorkspace, it: IndexedItem): Touch[] {
+  let text = "";
+  if (ws.config.mode === "overlay") {
+    text = it.meta.source ? (resolveSourceSync(ws.root, it.meta.id, it.meta.source)?.text ?? "") : "";
+  } else {
+    try {
+      text = readFileSync(join(ws.plansDir, it.path), "utf8");
+    } catch {
+      text = "";
+    }
+  }
+  return parseTouches(text);
+}
+
+/** TE-0344 touch_overlap hold, recomputed from the committed files only. */
+function localTouchHeldIds(idx: Index, ws: LoadedWorkspace): Map<string, { id: string; paths: string[] }> {
+  const held = new Map<string, { id: string; paths: string[] }>();
+  if (ws.config.touch_overlap === "warn") return held;
+  const holders: { id: string; touches: Touch[] }[] = [];
+  for (const claim of idx.claims.values()) {
+    const it = idx.items.get(claim.item);
+    if (!it || phaseOf(idx.packOf(it) ?? PACK, it.meta.status) !== KERNEL_PHASES[2]) continue;
+    const touches = localTouches(ws, it);
+    if (touches.length) holders.push({ id: claim.item, touches });
+  }
+  if (!holders.length) return held;
+  for (const it of idx.readyItems()) {
+    const spec = typeSpec(idx.packOf(it) ?? PACK, it.meta.type);
+    if (spec?.container === true || spec?.source === true) continue;
+    const mine = localTouches(ws, it);
+    if (!mine.length) continue;
+    for (const holder of holders) {
+      const paths = touchesOverlap(mine, holder.touches);
+      if (paths.length) {
+        held.set(it.meta.id, { id: holder.id, paths });
+        break;
+      }
+    }
+  }
+  return held;
+}
+
+/**
+ * Read the committed item records with no daemon and no write queue. This is
+ * deliberately a snapshot: live sessions cannot exist without a daemon, so
+ * every recorded holder is dead for admission purposes.
+ */
+async function readOnlyBoard(ws: LoadedWorkspace): Promise<BoardSnapshot> {
+  const idx = await Index.load(ws.plansDir, undefined, undefined, undefined, SYSTEM_CLOCK);
+  idx.setReviewUnblocks(ws.config.review_unblocks);
+  idx.maxAttempts = ws.config.max_attempts;
+  idx.staleAfterMs = parseDuration(ws.config.stale_after);
+  const held = localTouchHeldIds(idx, ws);
+  const items = [...idx.items.values()].map((it) => {
+    const row = {
+      ...it.meta,
+      claim: it.claim ? { ...it.claim, dead: true } : it.claim,
+      blocked: it.blocked,
+      paused: it.paused,
+      ready: it.ready,
+      turn: it.turn,
+      ...(held.has(it.meta.id) ? { touch_held_by: held.get(it.meta.id) } : {}),
+    } as RunItem & { findings?: unknown };
+    if (Array.isArray(row.findings)) row.findings = row.findings.length;
+    return row;
+  });
+  const claimedTargets = [...idx.claims.values()]
+    .filter((claim) => !claim.conflicted)
+    .flatMap((claim) => claim.targets);
+  const roots = resourceRoots(ws);
+  const ready = idx
+    .readyItems()
+    .filter((it) => {
+      const spec = typeSpec(idx.packOf(it) ?? PACK, it.meta.type);
+      return spec?.container !== true && spec?.source !== true;
+    })
+    .filter((it) => !targetsOverlap(it.meta.targets ?? [], claimedTargets, roots).overlap)
+    .filter((it) => !held.has(it.meta.id))
+    .map((it) => it.meta.id);
+  return { items, ready, live: new Set() };
 }
 
 function lastLine(file: string): string {
@@ -137,6 +291,8 @@ function loadRunConfig(home?: string): RunConfig {
 export interface RunSetupCheck {
   problems: string[];
   notes: string[];
+  /** the root exists and its workspace configuration loads */
+  workspaceValid: boolean;
   /** markdown task documents in the workspace root, with simple companions merged */
   taskFiles?: number;
 }
@@ -226,6 +382,7 @@ export function runSetupCheck(cfg: RunConfig, ws: Workspace, home = homedir()): 
   const problems: string[] = [];
   const notes: string[] = [];
   let taskFiles: number | undefined;
+  let workspaceValid = false;
   if (!existsSync(ws.root)) {
     problems.push(
       `workspace root ${ws.root} does not exist — restore the task folder or correct the workspace root in ~/.teamengage/workspaces.yaml`,
@@ -234,8 +391,11 @@ export function runSetupCheck(cfg: RunConfig, ws: Workspace, home = homedir()): 
     let ignore: string[] = [];
     try {
       ignore = resolveWorkspace(ws.root, { home }).config.ignore;
-    } catch {
-      /* the daemon's workspace load error is the authoritative report; the scan still works */
+      workspaceValid = true;
+    } catch (e) {
+      problems.push(
+        `workspace configuration under ${ws.root} cannot be loaded — fix .teamengage/workspace.yaml or run 'te validate --ws ${ws.name}' (${(e as Error).message})`,
+      );
     }
     taskFiles = markdownTaskFileCount(ws.root, ignore);
   }
@@ -249,17 +409,17 @@ export function runSetupCheck(cfg: RunConfig, ws: Workspace, home = homedir()): 
   } else {
     problems.push(...agentCommandPreflight(cfg.reviewer, "reviewer", home));
   }
-  const coderModel = cfg.coder ? commandModel(cfg.coder)?.toLowerCase() : undefined;
-  const reviewerModel = cfg.reviewer ? commandModel(cfg.reviewer)?.toLowerCase() : undefined;
+  const coderModel = cfg.coder ? commandModel(cfg.coder) : undefined;
+  const reviewerModel = cfg.reviewer ? commandModel(cfg.reviewer) : undefined;
   if (cfg.coder && cfg.reviewer && coderModel && reviewerModel && coderModel === reviewerModel) {
     problems.push(
       `reviewer model '${reviewerModel}' matches the coder model — set run.reviewer to a different model; the daemon refuses same-model reviews`,
     );
   }
   if (cfg.reviewer && ws.review_models) {
-    const allowed = [ws.review_models.deep, ws.review_models.quick]
-      .filter((model): model is string => Boolean(model))
-      .map((model) => model.toLowerCase());
+    const allowed = [ws.review_models.deep, ws.review_models.quick].filter((model): model is string =>
+      Boolean(model),
+    );
     if (!reviewerModel) {
       problems.push(
         "the reviewer command declares no model but workspace review_models is set — add --model to run.reviewer",
@@ -271,8 +431,8 @@ export function runSetupCheck(cfg: RunConfig, ws: Workspace, home = homedir()): 
     }
   }
   const usesDevin = [cfg.coder, cfg.reviewer].some((cmd) => cmd && agentName(cmd) === "devin");
-  if (usesDevin) problems.push(...devinScopeProblems(ws, home));
-  return { problems, notes, ...(taskFiles !== undefined ? { taskFiles } : {}) };
+  if (usesDevin && workspaceValid) problems.push(...devinScopeProblems(ws, home));
+  return { problems, notes, workspaceValid, ...(taskFiles !== undefined ? { taskFiles } : {}) };
 }
 
 const shellQuote = (value: string): string => `'${value.replace(/'/g, `'\\''`)}'`;
@@ -288,6 +448,7 @@ function printDryRunReadiness(opts: {
   logDir: string;
   maxTasks: number;
   home?: string;
+  offline?: boolean;
 }): number {
   const { cfg, ws, items, ready, filter, filterExpr, admission, logDir, maxTasks } = opts;
   const setup = runSetupCheck(cfg, ws, opts.home);
@@ -304,10 +465,16 @@ function printDryRunReadiness(opts: {
     `reviewer: ${reviewer}`,
     "scope: local and read-only — no agent starts, no model credit is spent, no configuration changes",
   ];
+  if (opts.offline) {
+    lines.push("note: no daemon was running; stored files were read directly");
+  }
+  lines.push("note: sync freshness is not checked");
   if (filterExpr.trim()) lines.push(`filter: ${filterExpr}`);
-  if (setup.taskFiles !== undefined) {
+  if (!items.length && setup.taskFiles !== undefined) {
     lines.push(
-      `task folder: ${setup.taskFiles === 0 ? "empty — " : ""}${setup.taskFiles} markdown task file(s)`,
+      setup.taskFiles === 0
+        ? "task folder: empty — no markdown task files"
+        : `task folder: ${setup.taskFiles} markdown task file(s) wait for import`,
     );
   }
   lines.push(setup.problems.length ? "setup: not ready" : "setup: ready");
@@ -344,21 +511,24 @@ function printDryRunReadiness(opts: {
     if (targets.length) lines.push(`  target locks: ${targets.join(", ")}`);
     else lines.push("  target locks: none declared");
     if (setup.problems.length) lines.push("next: fix the setup problem(s) above, then run this check again");
-    else lines.push(`next: te run${filterExpr.trim() ? ` --filter '${filterExpr}'` : ""}${ws.name ? ` --ws ${ws.name}` : ""}`);
+    else lines.push(`next: te run${filterExpr.trim() ? ` --filter ${shellQuote(filterExpr)}` : ""}${ws.name ? ` --ws ${shellQuote(ws.name)}` : ""}`);
   } else if (!items.length) {
     const importCommand = `te import ${shellQuote(ws.root)} --ws ${shellQuote(ws.name)}`;
-    if (setup.taskFiles !== undefined && setup.taskFiles > 0) {
+    if (!setup.workspaceValid) {
+      lines.push("candidate: none — the workspace has no usable task records");
+      lines.push("next: repair the workspace root problem above, then run this check again");
+    } else if (setup.taskFiles !== undefined && setup.taskFiles > 0) {
       lines.push(
         `candidate: none — the workspace has no task records, but ${setup.taskFiles} markdown task file(s) wait for import`,
       );
       lines.push(
-        `next: run '${importCommand}' and inspect the preview; when it is correct, run the same command with --apply and approve the real ID it prints`,
+        `next: run ${importCommand} and inspect the preview; when it is correct, run the same command with --apply and approve the real ID it prints`,
       );
     } else if (setup.taskFiles === 0) {
       const starter = join(ws.root, "TASK-001-introduce-the-project.md");
       lines.push("candidate: none — the workspace has no task records and the task folder is empty");
       lines.push(
-        `next: create ${starter} with one paragraph that names the project, the first result and the test; then run '${importCommand}', inspect the preview, apply it with --apply and approve the real ID it prints`,
+        `next: create ${starter} with one paragraph that names the project, the first result and the test; then run ${importCommand}, inspect the preview, apply it with --apply and approve the real ID it prints`,
       );
     } else {
       lines.push("candidate: none — the workspace has no task records");
@@ -430,28 +600,48 @@ export async function runCmd(args: string[], home?: string): Promise<number> {
     process.stderr.write(`te run: ${(e as Error).message}\n`);
     return 2;
   }
-  const { port } = await ensureDaemon(home);
-  const base = `http://127.0.0.1:${port}`;
   let ws: Workspace;
-  try {
-    ws = (await daemonApi("GET", `/api/workspace?${wsQ(args)}`, undefined, home)) as Workspace;
-  } catch (e) {
-    if (!dry) throw e;
-    process.stderr.write(
-      `te run --dry-run: ${(e as Error).message}\n` +
-        "next: pass --ws with a registered workspace, or run te init for a new task folder\n",
-    );
-    return 1;
-  }
-  // the agents skip hello, so its sync check happens here: never start
-  // work on plans another machine has moved past
-  const hand = (await daemonApi("GET", `/api/handoff?${wsQ(args)}`, undefined, home)) as {
-    behind: number;
-    upstream?: string;
-  };
-  if (hand.behind > 0 && !dry) {
-    process.stderr.write(`te run: plans are ${hand.behind} commit(s) behind ${hand.upstream} — run te sync first\n`);
-    return 1;
+  let base = "";
+  let offlineSnapshot: BoardSnapshot | undefined;
+  const runningBefore = dry ? await ensureDaemonDeps.runningDaemon(home) : undefined;
+  const offline = dry && !runningBefore;
+  if (offline) {
+    try {
+      const local = selectLocalWorkspace(args, home);
+      ws = local.ws;
+      if (local.loaded) offlineSnapshot = await readOnlyBoard(local.loaded);
+    } catch (e) {
+      process.stderr.write(
+        `te run --dry-run: ${(e as Error).message}\n` +
+          "next: pass --ws with a registered workspace, or run te init for a new task folder\n",
+      );
+      return 1;
+    }
+  } else {
+    const { port } = await ensureDaemon(home);
+    base = `http://127.0.0.1:${port}`;
+    try {
+      ws = (await daemonApi("GET", `/api/workspace?${wsQ(args)}`, undefined, home)) as Workspace;
+    } catch (e) {
+      if (!dry) throw e;
+      process.stderr.write(
+        `te run --dry-run: ${(e as Error).message}\n` +
+          "next: pass --ws with a registered workspace, or run te init for a new task folder\n",
+      );
+      return 1;
+    }
+    // The agents skip hello, so its sync check happens here before live work.
+    // A readiness check never fetches: even a fetch writes refs in the plans repo.
+    if (!dry) {
+      const hand = (await daemonApi("GET", `/api/handoff?${wsQ(args)}`, undefined, home)) as {
+        behind: number;
+        upstream?: string;
+      };
+      if (hand.behind > 0) {
+        process.stderr.write(`te run: plans are ${hand.behind} commit(s) behind ${hand.upstream} — run te sync first\n`);
+        return 1;
+      }
+    }
   }
   const logDir = join(teHome(home), "runs", ws.name);
   // A dry run only names the directory it would use. Create it when work starts.
@@ -461,14 +651,15 @@ export async function runCmd(args: string[], home?: string): Promise<number> {
   const children = new Set<ChildProcess>();
   const say = (s: string) => process.stdout.write(`${stamp()} ${s}\n`);
   let stopping = false;
-  process.on("SIGINT", () => {
-    if (stopping) process.exit(130);
-    stopping = true;
-    say(`stopping — waiting for ${children.size} agent(s) to finish (Ctrl-C again to kill them)`);
-    if (!children.size) process.exit(130);
-  });
-
-  say(`te run on ${ws.machine} · ${ws.name} · coder: ${cfg.coder ? agentName(cfg.coder) : "—"} · reviewer: ${cfg.reviewer ? agentName(cfg.reviewer) : "you"}`);
+  if (!dry) {
+    process.on("SIGINT", () => {
+      if (stopping) process.exit(130);
+      stopping = true;
+      say(`stopping — waiting for ${children.size} agent(s) to finish (Ctrl-C again to kill them)`);
+      if (!children.size) process.exit(130);
+    });
+    say(`te run on ${ws.machine} · ${ws.name} · coder: ${cfg.coder ? agentName(cfg.coder) : "—"} · reviewer: ${cfg.reviewer ? agentName(cfg.reviewer) : "you"}`);
+  }
 
   const done: Array<Pick & { code: number | null; log: string }> = [];
   /** session ids this run minted — resume admits only these (TE-0228) */
@@ -580,7 +771,10 @@ export async function runCmd(args: string[], home?: string): Promise<number> {
   };
 
   for (;;) {
-    const { items, ready, live } = await board(args, home);
+    const snapshot = offline
+      ? (offlineSnapshot ?? { items: [], ready: [], live: new Set<string>() })
+      : await board(args, home);
+    const { items, ready, live } = snapshot;
     const byId = new Map(items.map((i) => [i.id, i]));
     // a started coder has claimed (or moved the item on) — the next may start
     if (st.pendingClaim && byId.get(st.pendingClaim)?.claim) st.pendingClaim = undefined;
@@ -625,6 +819,7 @@ export async function runCmd(args: string[], home?: string): Promise<number> {
         logDir,
         maxTasks,
         home,
+        offline,
       });
     }
     let p: Pick | undefined;

@@ -362,9 +362,11 @@ Confirm the workspace, coder and review route (`manual` when no reviewer is
 configured). Read each reported setup gap before you continue: a missing
 executable, missing skill links, a reviewer model conflict or missing Devin
 write scope. If no task appears, follow the printed next step. Check the
-status, dependencies and filter when the workspace already has tasks. A dry
-run does not prove the agent can sign in or run tests. Leave the live run to
-the human. See [team/README.md](team/README.md).
+status, dependencies and filter when the workspace already has tasks. The dry
+run does not start a daemon. Without one, it reads the stored files directly.
+It does not check sync freshness, and it does not prove the agent can sign in
+or run tests. Leave the live run to the human. See
+[team/README.md](team/README.md).
 
 ### Claude Code guard (recommended)
 
