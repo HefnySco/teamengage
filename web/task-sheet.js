@@ -38,7 +38,7 @@ const checkName = (check) => (typeof check === "string" ? check : check?.name ??
 const checkScopeLabel = (check) => {
   const name = checkName(check);
   const run = typeof check === "object" && check ? check.run ?? "" : "";
-  const workspace_check = /workspace validation|(?:^|\s)(?:te\s+)?validate(?:\s|$)/i.test(`${name} ${run}`);
+  const workspace_check = /workspace validation|\bte\s+validate\b/i.test(`${name} ${run}`);
   return tk(workspace_check ? "sheetScopeWorkspace" : "sheetScopeTask");
 };
 
