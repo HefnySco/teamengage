@@ -280,6 +280,102 @@ describe("the done sheet", () => {
   });
 });
 
+describe("the gate-result sheet (TE-0721)", () => {
+  const rehearsalSections = [
+    {
+      heading: "Notes",
+      body: `**2026-12-10 23:24 · devin-night@fern#aa**
+
+The first rehearsal found blockers.
+
+NO-GO: the camera process cannot read frames, and the phone check is open.
+
+**2026-12-10 23:26 · devin-night@fern#aa**
+
+NO-GO: the strict version check also fails.`,
+    },
+    {
+      heading: "Rehearsal rerun 2026-12-11 morning (devin@fern#bb)",
+      body: `The unit-side release rehearsal is green, but the launch gate still fails.
+
+NO-GO — the airgap configuration check fails.`,
+    },
+    {
+      heading: "Final verdict 2026-12-11 (devin@fern#bb)",
+      body: `The blocking bugs are fixed. The unit-side release rehearsal needs no further changes.
+
+GO — every acceptance item passes or is verified by direct evidence.`,
+    },
+  ];
+  const rehearsalItem = item(
+    { status: "done", title: "GO gate: rehearse the full 20261210 release on rpi5.local" },
+    rehearsalSections,
+  );
+
+  it("shows the newer result first, with its source, scope and change", () => {
+    const s = taskSheet({
+      it: rehearsalItem,
+      submitted: true,
+      dependents: [{ ref: "GL-0445", status: "ready", title: "Deploy 20261210 binaries to production" }],
+    });
+    expect(s.rows[0]).toEqual({ k: "result", text: "GO — 2026-12-11" });
+    expect(s.rows[1].k).toBe("source");
+    expect(s.rows[1].text).toBe("Final verdict 2026-12-11 (devin@fern#bb)");
+    expect(s.rows[2]).toEqual({ k: "scope", text: "rehearse the full 20261210 release on rpi5.local" });
+    expect(s.rows[3].k).toBe("change");
+    expect(s.rows[3].text).toContain("NO-GO on 2026-12-11");
+    expect(s.rows[3].text).toContain("GO on 2026-12-11");
+    expect(s.rows[4].k).toBe("limit");
+    expect(s.rows[4].text).toContain("rehearse the full 20261210 release on rpi5.local");
+    expect(s.rows[4].text).toContain("GL-0445 — Deploy 20261210 binaries to production");
+  });
+
+  it("a missing scope does not become a green release claim", () => {
+    const s = taskSheet({
+      it: item(
+        { status: "done", title: "Boat launch checklist" },
+        [{ heading: "Final verdict 2026-12-11", body: "Every listed check passes.\n\nGO — every listed check passes." }],
+      ),
+      submitted: true,
+    });
+    expect(s.rows[0].k).toBe("result");
+    expect(s.rows[0].text).not.toContain("GO");
+    expect(s.rows.some((r) => r.k === "scope")).toBe(false);
+    expect(s.rows.at(-1).text).toContain("not a green release claim");
+  });
+
+  it("an ambiguous or undated verdict does not become a green release claim", () => {
+    const ambiguous = taskSheet({
+      it: item(
+        { status: "done", title: "GO gate: rehearse the launch" },
+        [{ heading: "Final verdict 2026-12-11", body: "The rehearsal is uncertain.\n\nGO — perhaps every rehearsal check passes." }],
+      ),
+      submitted: true,
+    });
+    expect(ambiguous.rows.some((r) => r.text.startsWith("GO —"))).toBe(false);
+    expect(ambiguous.rows.at(-1).text).toContain("not a green release claim");
+
+    const undated = taskSheet({
+      it: item(
+        { status: "done", title: "GO gate: rehearse the launch" },
+        [{ heading: "Final verdict", body: "The rehearsal passes.\n\nGO — every rehearsal check passes." }],
+      ),
+      submitted: true,
+    });
+    expect(undated.rows.some((r) => r.text.startsWith("GO —"))).toBe(false);
+    expect(undated.rows.at(-1).text).toContain("not a green release claim");
+  });
+
+  it("an ordinary task with no gate record keeps the existing rows", () => {
+    const s = taskSheet({
+      it: item({ status: "done", title: "Latch guide" }, forHuman("- summary: the cover now closes flush")),
+      submitted: true,
+    });
+    expect(s.rows[0]).toEqual({ k: "result", text: "the cover now closes flush" });
+    expect(s.rows.some((r) => r.k === "scope" || r.k === "change" || r.k === "source")).toBe(false);
+  });
+});
+
 describe("the open and ended sheets", () => {
   it("a dropped item still closes — nothing to decide", () => {
     const s = taskSheet({ it: item({ status: "dropped", title: "Canvas deck chair" }), simple: "Sew a deck chair." });

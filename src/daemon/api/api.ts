@@ -1610,6 +1610,18 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       // prints — the UI renders them on the item card
       return {
         ...b,
+        // TE-0721: the simple gate sheet must name the separate release
+        // task, not only its id. ops.brief keeps dependents deliberately
+        // small; the item page has the index here and adds the title.
+        dependents: (b.dependents ?? []).map((d) => {
+          try {
+            const parsed = parseItemRef(d.ref);
+            const title = parsed.workspace ? undefined : ops.index.get(parsed.id)?.meta.title;
+            return title === undefined ? d : { ...d, title };
+          } catch {
+            return d;
+          }
+        }),
         // TE-0658: the pack-declared editable fields — the Fields panel
         // draws one input per entry; a type with no `editable:` gets []
         editable_fields: ops.editableFieldsOf(item),

@@ -33,6 +33,92 @@ const outsideScope = (sections) =>
   sectionBody(sections, "evidence").match(/^- outside scope:\s*.+$/gm)
     ?.map((l) => l.replace(/^- outside scope:\s*/, "")) ?? [];
 
+// TE-0721 — a gate result is a record fact, never a keyword guess. Only a
+// line that starts with GO or NO-GO and then a colon or dash counts. Its
+// date and source come from the dated note header or the dated section
+// heading that holds it.
+const dateInText = (text) => {
+  const m = String(text ?? "").match(/(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}:\d{2})(?::\d{2})?)?/);
+  if (!m) return null;
+  return { date: m[1], time: m[2] ?? "", stamp: `${m[1]}${m[2] ? ` ${m[2]}` : ""}` };
+};
+
+const gateVerdicts = (sections) => {
+  const out = [];
+  let order = 0;
+  for (const section of sections ?? []) {
+    const headingDate = dateInText(section.heading);
+    let context = {
+      date: headingDate?.date ?? "",
+      time: headingDate?.time ?? "",
+      stamp: headingDate?.stamp ?? "",
+      source: section.heading,
+    };
+    for (const line of String(section.body ?? "").split("\n")) {
+      const noteHead = line.match(/^\*\*(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}:\d{2})(?::\d{2})?)?\s*·\s*([^*]+?)\*\*\s*$/);
+      if (noteHead) {
+        const stamp = `${noteHead[1]}${noteHead[2] ? ` ${noteHead[2]}` : ""}`;
+        context = {
+          date: noteHead[1],
+          time: noteHead[2] ?? "",
+          stamp,
+          source: `${section.heading} ${stamp} · ${noteHead[3].trim()}`,
+        };
+        continue;
+      }
+      const plainLine = line.replaceAll("**", "");
+      const verdict = plainLine.match(/^\s*(?:[-*]\s*)?(GO|NO-GO)\s*(?::|—|–|-)\s*(.+?)\s*$/i);
+      if (!verdict) continue;
+      out.push({
+        verdict: verdict[1].toUpperCase(),
+        detail: verdict[2].trim(),
+        date: context.date,
+        time: context.time,
+        stamp: context.stamp,
+        source: context.source,
+        order: order++,
+      });
+    }
+  }
+  return out;
+};
+
+const gateTime = (v) => {
+  if (!v.date) return Number.NEGATIVE_INFINITY;
+  return Date.parse(`${v.date}T${v.time || "00:00"}:00Z`);
+};
+
+const gateTitleScope = (title) =>
+  String(title ?? "").match(/^\s*(?:go|no-go)\s+gate\s*:\s*(.+?)\s*$/i)?.[1] ?? "";
+
+const gateScope = (verdict, title) => {
+  const explicit = verdict.detail.match(/\bscope\s*:\s*([^.;]+)/i)?.[1]?.trim();
+  if (explicit) return explicit;
+  const titleScope = gateTitleScope(title);
+  if (titleScope) return titleScope;
+  if (/\brehearsal only\b/i.test(verdict.detail)) return "rehearsal only";
+  if (/\bfor rehearsal\b/i.test(verdict.detail)) return "rehearsal";
+  return "";
+};
+
+const gateModel = (sections, title, dependents) => {
+  const all = gateVerdicts(sections);
+  if (!all.length) return null;
+  const ordered = [...all].sort((a, b) => gateTime(a) - gateTime(b) || a.order - b.order);
+  const latest = ordered.at(-1);
+  if (ordered.some((v) => !v.date)) return { warning: tk("sheetGateNotRelease") };
+  const scope = gateScope(latest, title);
+  const uncertain = /\b(maybe|perhaps|unclear|ambiguous|probably|possibly)\b|\?/i.test(latest.detail);
+  const sameStamp = latest.time ? ordered.filter((v) => v.stamp && v.stamp === latest.stamp) : [];
+  const conflicted = new Set(sameStamp.map((v) => v.verdict)).size > 1;
+  if (!latest.date || !scope || uncertain || conflicted) return { warning: tk("sheetGateNotRelease") };
+  const previous = [...ordered].reverse().find((v) => v !== latest && v.verdict !== latest.verdict);
+  const releaseDependent = (dependents ?? []).find((d) =>
+    !pack.isTerminal(d.status) && /\b(publish|deploy|deployment|release)\b/i.test(d.title ?? ""),
+  );
+  return { latest, scope, previous, releaseDependent, valid: true };
+};
+
 // "4 path(s) in teamengage" — the scope an approval sends an agent to touch
 const scopeWords = (touches) => {
   const list = (touches ?? []).filter(Boolean);
@@ -69,6 +155,7 @@ export const taskSheet = ({
   digestOutcome = "",
   autoAcceptAt,
   autoAcceptText = "",
+  dependents = [],
 }) => {
   const meta = it?.meta ?? {};
   const st = String(meta.status ?? "");
@@ -109,6 +196,34 @@ export const taskSheet = ({
   const plain = simple.trim() || firstLine(summary) || firstLine(what) || (meta.title ?? "").trim();
   const rows = [];
   const lines = [];
+  const gate = gateModel(sections, meta.title, dependents);
+  const gateRows = [];
+  if (gate?.valid) {
+    gateRows.push(
+      { k: tk("sheetResult"), text: `${gate.latest.verdict} — ${gate.latest.stamp}` },
+      { k: tk("source"), text: gate.latest.source },
+      { k: tk("sheetScope"), text: gate.scope },
+    );
+    if (gate.previous) {
+      gateRows.push({
+        k: tk("sheetChange"),
+        text: fill(tk("sheetGateChange"), {
+          from: gate.previous.verdict,
+          fromDate: gate.previous.stamp || tk("unknown"),
+          to: gate.latest.verdict,
+          toDate: gate.latest.stamp,
+        }),
+      });
+    }
+    const dep = gate.releaseDependent;
+    const depText = dep ? `${dep.ref}${dep.title ? ` — ${dep.title}` : ""}` : "";
+    gateRows.push({
+      k: tk("sheetLimit"),
+      text: dep
+        ? fill(tk("sheetGateSeparate"), { scope: gate.scope, task: depText })
+        : fill(tk("sheetGateLimited"), { scope: gate.scope }),
+    });
+  }
   let body = "";
   let place = stText;
   let settle = "";
@@ -147,10 +262,12 @@ export const taskSheet = ({
     for (const l of limits) rows.push({ k: tk("sheetLimit"), text: l });
     slot = "accept";
   } else if (kind === "finished") {
-    rows.push({
-      k: tk("sheetResult"),
-      text: firstLine(summary) || firstLine(what) || firstLine(digestOutcome) || firstLine(plain),
-    });
+    if (!gate?.valid) {
+      rows.push({
+        k: tk("sheetResult"),
+        text: firstLine(summary) || firstLine(what) || firstLine(digestOutcome) || firstLine(plain),
+      });
+    }
     for (const l of limits) rows.push({ k: tk("sheetLimit"), text: l });
     settle = tk("sheetNothingToDecide");
   } else if (kind === "ended") {
@@ -164,6 +281,8 @@ export const taskSheet = ({
     body = plain;
     for (const l of limits) rows.push({ k: tk("sheetLimit"), text: l });
   }
+  if (gate?.valid) rows.unshift(...gateRows);
+  else if (gate?.warning) rows.push({ k: tk("sheetLimit"), text: gate.warning });
   return { id: meta.id ?? "", kind, place, body, rows, lines, settle, slot, consumesQuestion: kind === "ask" };
 };
 
