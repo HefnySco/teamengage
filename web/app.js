@@ -11,7 +11,7 @@ import { taskSheet, TaskSheet, ReviewActions } from "./task-sheet.js";
 import * as pack from "./pack.js";
 import { firstView, readNavPref, readViewPref, taskWorkspacePack, writeNavPref, writeViewPref } from "./nav-prefs.js";
 import { adviceGroups, adviceRecHit, batchBody, batchRecs, defaultChecked, lastRunAt, rowApply, rowLabel, staleRun } from "./advice.js";
-import { cardFacts, sameFact, trustSuggestionCard, trustRuleCheckCard } from "./decision-card.js";
+import { cardFacts, sameFact, trustSuggestionCard, trustRuleCheckCard, NO_ADVICE } from "./decision-card.js";
 import { PackViewBody } from "./kit/pack-view.js";
 import { Windowed } from "./views/window.js";
 import { FocusView } from "./views/focus.js";
@@ -1109,6 +1109,7 @@ const acceptEffectText = (acceptance) => {
   if (acceptance.mode === "already")
     return tfk("acceptEffectAlready", { resources: delivered || resources || tfk("theWork") });
   if (acceptance.mode === "missing") return tfk("acceptEffectMissing");
+  if (acceptance.mode === "blocked") return tfk("acceptEffectBlocked", { resources: resources || tfk("theWork") });
   return tfk("acceptEffectRecord");
 };
 const CARD_FACT_LABEL = {
@@ -1119,6 +1120,20 @@ const CARD_FACT_LABEL = {
   context: "summary",
   reason: "why",
 };
+const CARD_DECISION_KEY = {
+  "approve this draft?": "decisionDraft",
+  "answer the question?": "decisionQuestion",
+  "accept the submitted work?": "decisionReview",
+  "drop it or keep it?": "decisionDrop",
+};
+const localizedFactText = (key, text) => {
+  if (key === "decision" && CARD_DECISION_KEY[text]) return tk(CARD_DECISION_KEY[text]);
+  if (key === "recommendation" && text === NO_ADVICE) return tk("noAdviceYet");
+  const verdict = key === "recommendation" ? /^review: (ok|issues)$/.exec(text ?? "")?.[1] : undefined;
+  return verdict ? `${tk("rev" + "iew")}: ${tk(verdict)}` : text;
+};
+const cardFactShown = (card, text) =>
+  [card.plain, card.decision, card.recommendation, card.objection, card.effect].some((fact) => sameFact(fact, text));
 
 // TE-0363/TE-0720 — one decision card row: the decision, the recommendation
 // (or no-advice), the material objection and the accept effect come before
@@ -1131,7 +1146,7 @@ const CardRow = ({ card, item, status, detail, acts, onOpen, act }) => {
   const label = t(card.action_label ?? CARD_ACTION_LABEL[card.action] ?? (card.action ?? "").replaceAll("_", " "));
   const shownCard = { ...card, effect: acceptEffectText(card.acceptance) ?? card.effect };
   const width = typeof window === "undefined" ? Infinity : window.innerWidth;
-  const facts = cardFacts(shownCard, width);
+  const facts = cardFacts(shownCard, width).map((f) => ({ ...f, text: localizedFactText(f.key, f.text) }));
   const title = facts.map((f) => `${tk(CARD_FACT_LABEL[f.key])}: ${f.text}`).join("\n");
   const fire = () => {
     const body =
@@ -4005,10 +4020,12 @@ const Inbox = ({ onOpen }) => {
         if (!card)
           return html`<${QuestionRow} key=${x.id} q=${x} item=${byId[x.id]} onOpen=${onOpen}
             onAnswer=${(text) => act(x.id, "answer", { text })} />`;
+        const questionRest = (x.question?.text ?? "").split("\n").slice(1).join("\n").trim();
         return html`<${CardRow} key=${x.id} card=${card} item=${byId[x.id]} onOpen=${onOpen} act=${act}
           status=${html`<${InboxStatus} s=${S.waiting} />`}
           detail=${html`
-            ${byId[x.id]?.title && !sameFact(byId[x.id].title, card.plain) && html`<div class="small text-secondary mb-1">${byId[x.id].title}</div>`}
+            ${byId[x.id]?.title && !cardFactShown(card, byId[x.id].title) && html`<div class="small text-secondary mb-1">${byId[x.id].title}</div>`}
+            ${questionRest && html`<div class="my-2 md-view" dangerouslySetInnerHTML=${{ __html: markdownToHtml(questionRest) }} />`}
             <${AnswerBox} id=${x.id} opts=${x.question?.options} onAnswer=${(text) => act(x.id, "answer", { text })} />`}
         />`;
       }),
@@ -4092,15 +4109,19 @@ const Inbox = ({ onOpen }) => {
             acts,
           );
         const r = byId[id]?.ai_review;
-        const factShown = (text) =>
-          [card.plain, card.decision, card.recommendation, card.objection, card.effect].some((fact) => sameFact(fact, text));
+        const factShown = (text) => cardFactShown(card, text);
+        const mentionsFact = (text) =>
+          [card.recommendation, card.objection, card.effect].some(
+            (fact) => fact && text && fact.replace(/\s+/g, " ").toLowerCase().includes(String(text).toLowerCase()),
+          );
+        const verdict = r?.verdict && !mentionsFact(r.verdict) ? r.verdict : undefined;
         const summary = r?.summary && !factShown(r.summary) ? r.summary : undefined;
         const note = r?.note && !factShown(r.note) && !sameFact(summary, r.note) ? r.note : undefined;
         return html`<${CardRow} key=${id} card=${card} item=${byId[id]} onOpen=${onOpen} act=${act}
           status=${html`<span class="d-inline-flex align-items-center gap-2"><${InboxStatus} s=${S.in_review} />${aiMark(id)}</span>`}
           detail=${html`
-            ${!sameFact(title(id), card.plain) && html`<div class="small text-secondary mb-1">${title(id) || "—"}${claimNote(id)}</div>`}
-            ${r && html`<div class="small">AI review — <b class=${whoCls(r.reviewed_by)}>${r.reviewed_by}</b>${r.needs_human ? " — needs your call" : ""}${summary ? html` · ${summary}` : ""}${note ? html` · ${note}` : ""}</div>`}`}
+            ${!cardFactShown(card, title(id)) && html`<div class="small text-secondary mb-1">${title(id) || "—"}${claimNote(id)}</div>`}
+            ${r && html`<div class="small">AI review${verdict ? html`: <b>${verdict}</b>` : ""} — <b class=${whoCls(r.reviewed_by)}>${r.reviewed_by}</b>${r.needs_human ? " — needs your call" : ""}${summary ? html` · ${summary}` : ""}${note ? html` · ${note}` : ""}</div>`}`}
           acts=${acts}
         />`;
       }),
@@ -4125,7 +4146,7 @@ const Inbox = ({ onOpen }) => {
         return html`<${CardRow} key=${x.id} card=${card} item=${byId[x.id]} onOpen=${onOpen} act=${act}
           status=${html`<${InboxStatus} s=${x.status} />`}
           detail=${html`
-            ${title(x.id) && !sameFact(title(x.id), card.plain) && html`<div class="small text-secondary mb-1">${title(x.id)}</div>`}
+            ${title(x.id) && !cardFactShown(card, title(x.id)) && html`<div class="small text-secondary mb-1">${title(x.id)}</div>`}
             <div class="small text-secondary">${flagLine}</div>`}
           acts=${acts}
         />`;
@@ -4341,7 +4362,7 @@ const Inbox = ({ onOpen }) => {
           return itemRow(id, html`<${InboxStatus} s=${S.draft} />`, claimNote(id), acts);
         return html`<${CardRow} key=${id} card=${card} item=${byId[id]} onOpen=${onOpen} act=${act}
           status=${html`<${InboxStatus} s=${S.draft} />`}
-          detail=${html`${!sameFact(title(id), card.plain) && html`<div class="small text-secondary mb-1">${title(id) || "—"}${claimNote(id)}</div>`}`}
+          detail=${html`${!cardFactShown(card, title(id)) && html`<div class="small text-secondary mb-1">${title(id) || "—"}${claimNote(id)}</div>`}`}
           acts=${acts}
         />`;
       }),

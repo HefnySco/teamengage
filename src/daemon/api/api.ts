@@ -61,8 +61,8 @@ import { parseDuration } from "../../core/model/workspace.js";
 import { loadMachineConfig, resolveRepoDir, resolveRepoDirs, resolveWorkspace, resolveWorkspaceByName } from "../../core/config/config.js";
 import { parseTouches } from "../../core/index/overlap.js";
 import { evidenceCommits } from "../../core/index/history.js";
-import { newestItemBranch, type MergeRepoSpec } from "../effects/effects.js";
-import { git, isRepo } from "../../resources/git/git.js";
+import { claimBranch, newestItemBranch, worktreePath, type MergeRepoSpec } from "../effects/effects.js";
+import { git, GitError, isDirty, isRepo } from "../../resources/git/git.js";
 import {
   commandModel,
   matchesDispatchFilter,
@@ -763,6 +763,26 @@ const cardTouches = async (ops: WorkspaceOps, it: IndexedItem) => {
   return parseTouches(text);
 };
 
+/** Dry-run merge check with the same merge-tree protocol accept uses. */
+const cardMergeTreeCheck = async (
+  repo: string,
+  base: string,
+  branch: string,
+): Promise<{ ok: boolean; files: string[] }> => {
+  try {
+    await git(repo, ["merge-tree", "--write-tree", "--name-only", base, branch]);
+    return { ok: true, files: [] };
+  } catch (e) {
+    if (!(e instanceof GitError) || e.exitCode !== 1) throw e;
+    const lines = (e.stdout ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
+    if (!/^[0-9a-f]{40,64}$/.test(lines[0] ?? "")) throw e;
+    const files = lines
+      .slice(1)
+      .filter((l) => !l.startsWith("CONFLICT") && !l.startsWith("Auto-merging"));
+    return { ok: false, files: files.length ? files : ["(conflicted — no file list)"] };
+  }
+};
+
 /**
  * TE-0720: the accept effect a review card may honestly state. The scan is
  * deliberately the same shape as WorkspaceOps.accept: repos come from the
@@ -785,7 +805,7 @@ const cardAcceptance = async (
     ),
   ];
   const names = new Set((await cardTouches(ops, it)).map((t) => t.repo).filter(Boolean));
-  for (const target of it.meta.targets ?? []) {
+  for (const target of [...(it.meta.targets ?? []), ...(it.claim?.targets ?? [])]) {
     try {
       names.add(parseTargetRef(target).resource);
     } catch {
@@ -795,9 +815,16 @@ const cardAcceptance = async (
   const dirs = resolveRepoDirs(ops.wsr.ws, home);
   const specs: MergeRepoSpec[] = [];
   for (const name of names) {
-    const repo = resolveRepoDir(ops.wsr.ws, name, dirs, home);
-    if (!repo || !(await isRepo(repo))) continue;
     const res = ops.wsr.ws.resources.get(name);
+    // A url-backed resource is cloned under the machine home on first use.
+    // Read an existing managed clone, but do not clone from the network just
+    // to draw the inbox.
+    const managed =
+      res?.config.kind === "git" && res.config.url
+        ? join(home ?? process.env.HOME ?? "", ".teamengage", "clones", ops.wsr.ws.name, name)
+        : undefined;
+    const repo = managed && existsSync(join(managed, ".git")) ? managed : resolveRepoDir(ops.wsr.ws, name, dirs, home);
+    if (!repo || !(await isRepo(repo))) continue;
     if (res?.config.kind === "git" && res.config.worktree === false) continue;
     specs.push({
       resource: name,
@@ -810,19 +837,58 @@ const cardAcceptance = async (
   // for validation findings. The card is a decision aid, so it checks the
   // branch ancestry at read time — the same fact accept checks before merge.
   const pending: Array<{ resource: string; branch: string }> = [];
+  const missing: Array<{ resource: string; required: boolean }> = [];
+  const blocked: Array<{ resource: string; reason: string }> = [];
   const containedBranches: Array<{ resource: string; branch: string }> = [];
   const scanned: Array<{ resource: string; repo: string; base: string }> = [];
   for (const spec of specs) {
     const base = spec.base ?? (await git(spec.repo, ["branch", "--show-current"]).catch(() => "")).trim();
     if (!base) continue;
     scanned.push({ resource: spec.resource, repo: spec.repo, base });
-    const branch = await newestItemBranch(spec.repo, it.meta.id);
-    if (!branch) continue;
+    const targetNamesResource = [...(it.meta.targets ?? []), ...(it.claim?.targets ?? [])].some((target) => {
+      try {
+        return parseTargetRef(target).resource === spec.resource;
+      } catch {
+        return false;
+      }
+    });
+    let branch: string | undefined;
+    if (it.claim && targetNamesResource) {
+      const wt = it.claim.paths?.[spec.resource] ?? worktreePath(ops.wsr.ws, it.meta.id, spec.resource);
+      branch = existsSync(wt)
+        ? (await git(wt, ["branch", "--show-current"]).catch(() => "")).trim() || undefined
+        : undefined;
+      branch ??= (await newestItemBranch(spec.repo, it.meta.id)) ?? claimBranch(it.meta.id, it.claim.holder);
+    } else {
+      branch = await newestItemBranch(spec.repo, it.meta.id);
+    }
+    const required = Boolean(it.claim && targetNamesResource);
+    if (!branch) {
+      missing.push({ resource: spec.resource, required });
+      continue;
+    }
+    const branchExists = await git(spec.repo, ["rev-parse", "--verify", "-q", `refs/heads/${branch}`]).then(
+      () => true,
+      () => false,
+    );
+    if (!branchExists) {
+      missing.push({ resource: spec.resource, required });
+      continue;
+    }
     const contained = await git(spec.repo, ["merge-base", "--is-ancestor", branch, base]).then(
       () => true,
       () => false,
     );
-    if (contained) containedBranches.push({ resource: spec.resource, branch });
+    if (contained) {
+      containedBranches.push({ resource: spec.resource, branch });
+      continue;
+    }
+    if (await isDirty(spec.repo, false)) {
+      blocked.push({ resource: spec.resource, reason: "dirty checkout" });
+      continue;
+    }
+    const pre = await cardMergeTreeCheck(spec.repo, base, branch);
+    if (!pre.ok) blocked.push({ resource: spec.resource, reason: `conflicts: ${pre.files.join(", ")}` });
     else pending.push({ resource: spec.resource, branch });
   }
   const pendingResources = [...new Set(pending.map((row) => row.resource))];
@@ -844,12 +910,28 @@ const cardAcceptance = async (
       }
     }
   }
-  const resources = pendingResources.length ? pendingResources : [...alreadyResources];
-  const mode = pendingResources.length ? "merge" : resources.length ? "already" : "missing";
+  const blockedResources = [...new Set(blocked.map((row) => row.resource))];
+  const resources = pendingResources.length
+    ? pendingResources
+    : blockedResources.length
+      ? blockedResources
+      : [...alreadyResources];
+  const requiredMissing = missing.some((row) => row.required);
+  const mode = requiredMissing
+    ? "missing"
+    : blocked.length
+      ? "blocked"
+      : pendingResources.length
+        ? "merge"
+        : resources.length
+          ? "already"
+          : "missing";
   return {
     mode,
     resources,
     branches: pending.map((row) => row.branch),
+    missing,
+    blocked,
     delivered,
     scanned: scanned.map((spec) => spec.resource),
   };

@@ -69,7 +69,7 @@ const firstDistinctLine = (candidates, used) =>
 
 /**
  * TE-0720 — the accept effect from the resource and delivery state the
- * daemon scanned. `mode` is one of merge | record | already | missing.
+ * daemon scanned. `mode` is one of merge | record | already | missing | blocked.
  * Nothing here ever promises a push: accept is a local state/merge route.
  */
 const acceptanceEffect = (a) => {
@@ -82,6 +82,8 @@ const acceptanceEffect = (a) => {
     return `accept closes the record; ${delivered || resources || "the work"} is already merged locally — accept does not push`;
   if (a.mode === "missing")
     return "accept cannot close the record until the work branch is found — accept does not push";
+  if (a.mode === "blocked")
+    return `accept cannot close the record while the merge of ${resources || "the work"} is blocked — accept does not push`;
   return "accept closes the record; no merge is recorded — accept does not push";
 };
 

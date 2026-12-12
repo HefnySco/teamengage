@@ -256,6 +256,36 @@ ai_review:
     expect(recordOnly?.effect).toContain("no merge is recorded");
     expect(recordOnly?.effect).toContain("accept does not push");
     expect(recordOnly?.effect).not.toBe(mergeable?.effect);
+
+    // A branch with work is not enough: accept preflights a real merge-tree.
+    // When the base moved onto the same line, the card must not promise a merge.
+    const conflictPath = writeItem(
+      "WS-0103",
+      `targets: ["@code:latch.md"]
+ai_review:
+  verdict: ok
+  reviewed_by: reviewer@test#1
+  reviewed_at: ${now}
+`,
+      "in_review",
+    );
+    await store.idx.upsertFile(conflictPath);
+    const conflictWorktree = join(root, "wt-0103");
+    execFileSync("git", ["worktree", "add", "-b", "te/WS-0103-coder", conflictWorktree, "main"], { cwd: codeRepo });
+    writeFileSync(join(conflictWorktree, "latch.md"), "branch latch\n");
+    execFileSync("git", ["add", "-A"], { cwd: conflictWorktree });
+    execFileSync("git", ["commit", "-m", "branch latch"], { cwd: conflictWorktree });
+    writeFileSync(join(codeRepo, "latch.md"), "base moved\n");
+    execFileSync("git", ["commit", "-am", "move base latch"], { cwd: codeRepo });
+
+    const later = (await (await api("/api/inbox")).json()) as {
+      cards?: Array<{ id: string; kind: string; effect?: string; acceptance?: { mode?: string; resources?: string[] } }>;
+    };
+    const blocked = later.cards?.find((c) => c.kind === "review" && c.id === "WS-0103");
+    expect(blocked?.acceptance?.mode).toBe("blocked");
+    expect(blocked?.acceptance?.resources).toEqual(["code"]);
+    expect(blocked?.effect).toContain("merge of code is blocked");
+    expect(blocked?.effect).toContain("accept does not push");
   });
 
   it("the web inbox source renders the attention card and counts it", () => {

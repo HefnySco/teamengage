@@ -233,6 +233,13 @@ describe("the next human decision (TE-0720)", () => {
     expect(missing.effect).toContain("until the work branch is found");
     expect(already.action_label).toBe("accept");
     expect(missing.action_label).toBe("accept");
+    const blocked = decisionCard({
+      ...base,
+      review: { verdict: "ok" as const },
+      acceptance: { mode: "blocked", resources: ["boatyard"], delivered: [] },
+    });
+    expect(blocked.effect).toContain("while the merge of boatyard is blocked");
+    expect(blocked.action_label).toBe("accept");
   });
 
   it("exact repeated record text appears once in the ordered facts", () => {
