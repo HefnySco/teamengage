@@ -21,10 +21,44 @@ workspace for your task folder, registers the MCP server below, and runs the
 read-only check. It needs no TeamEngage skill and no existing MCP connection
 to start — the install guide it fetches is the only input.
 
-## Register the MCP server
+## Automatic setup — `te setup`
 
-Antigravity reads two `mcp_config.json` files. Prefer the workspace file —
-it keeps the connection inside the project:
+After the install step of the prompt, one command connects this editor.
+Run it inside the project folder (the workspace root):
+
+```bash
+te setup --agent antigravity            # preview — writes nothing
+te setup --agent antigravity --apply    # asks, then merges the entry and links the skills
+te setup --agent antigravity --check    # what is configured vs. what is proven inside the editor
+te setup --agent antigravity --uninstall
+```
+
+The default scope is the workspace: the entry lands in
+`.agents/mcp_config.json` and the `te-*` skills link into
+`.agents/skills/` — both stay inside the project. Add `--scope user`
+only when you want every project on this host connected: the entry then
+lands in `~/.gemini/config/mcp_config.json`, a file the Antigravity App,
+the Antigravity CLI (`agy`) and Gemini CLI all read, and the skills link
+into `~/.gemini/config/skills/`. Setup names that sharing in the preview
+and never touches the global file on its own.
+
+The written entry is `"command": "te", "args": ["mcp", "--profile",
+"coder"]` — the `coder` profile. Check the preview line `server: stdio
+"te mcp --profile coder"` and the scope line before you confirm. For a
+look-only profile, edit the entry afterwards or use `agy mcp add` with
+the profile you want.
+
+The IDE is not the CLI: `antigravity` is the editor command, `agy` is
+the Antigravity CLI, and `~/.gemini/` is shared with the App and Gemini
+CLI. `te setup --detect --agent antigravity` reports each marker
+separately and says when an install is unproven.
+
+## Register the MCP server (manual route)
+
+The manual route stays — use it when `te setup` cannot run, or when the
+client must approve its own change. Antigravity reads two
+`mcp_config.json` files. Prefer the workspace file — it keeps the
+connection inside the project:
 
 | Scope | File |
 |---|---|
@@ -66,9 +100,18 @@ On a host with the Antigravity CLI, `agy mcp add teamengage -- te mcp
 
 ## Restart and check
 
-Save the file. The server appears in the **MCP Servers** list; enable it
-there if the editor asks. If its tools do not show up, restart the editor
-window. On the same host `agy mcp list` lists the server with its status.
+Activation needs a fresh look at the config: save the file (or let
+`te setup --apply` write it), then refresh the **MCP Servers** list in
+the **Customizations** page — or start a new agent session. A session
+that is already open does not pick up the new server; enable the entry
+there if the editor asks. On the same host `agy mcp list` lists the
+server with its status.
+
+`te setup --agent antigravity --check` reports three things separately:
+the config entry and a resolvable server command (the server is
+*runnable*), the `te-*` skill links, and proof *inside* the client —
+which stays manual. A written file is never claimed as a working
+connection.
 
 ## The read-only check
 
@@ -114,11 +157,28 @@ host that must run `te` and the daemon.
   `curl -s http://127.0.0.1:4747/agent` prints the protocol. MCP registration
   is convenience, not a requirement.
 
+## Skills and automation
+
+These are reported separately from the MCP connection — each is its own
+claim:
+
+- **Skills.** `te setup --apply` links the repo's `te-*` skills into
+  `.agents/skills/` (workspace) or `~/.gemini/config/skills/` (user) —
+  both documented Antigravity skill locations. The links appear in the
+  preview before anything is written, and `--check` counts them.
+- **Automation.** Setup installs no automation. `te run`, dispatch and
+  unattended work stay in `~/.teamengage/machine.yaml` for the human to
+  configure. Antigravity's own headless/remote runs are not covered —
+  nothing here proves them.
+
 ## Remove the integration
 
-Delete the `teamengage` entry from `mcp_config.json` — **Manage MCP
-Servers** → remove, or on the host `agy mcp remove teamengage` (the global
-file only) — and restart the editor. Other servers and settings stay.
+`te setup --agent antigravity --uninstall` removes the `teamengage`
+entry and the `te-*` skill links in the selected scope — and only what
+setup installed. By hand: delete the `teamengage` entry from
+`mcp_config.json` — **Manage MCP Servers** → remove, or on the host
+`agy mcp remove teamengage` (the global file only) — and restart the
+editor. Other servers and settings stay.
 
 To remove the tool itself, run `npm unlink` inside the clone and delete the
 clone. The task folder and its `.teamengage/` plan data are separate —

@@ -20,6 +20,8 @@
  * could be two installs.
  */
 
+import { antigravityAdapter } from "./clients/antigravity.js";
+import { createVsCodeCopilotAdapter } from "./clients/vscode-copilot.js";
 import {
   CLIENT_SUPPORT,
   type ClientAdapter,
@@ -106,6 +108,41 @@ const VSCODE_HOST_PATHS: PathProbe[] = [
 ];
 const VSCODE_EXTENSIONS = ".vscode/extensions";
 
+/** the vscode-copilot markers — hoisted so the entry and its adapter share one list */
+const VSCODE_COPILOT_PROBES: ClientProbes = {
+  commands: [...VSCODE_HOST_COMMANDS],
+  homePaths: [
+    {
+      path: ".copilot/mcp-config.json",
+      kind: "config",
+      role: "client",
+      label: "Copilot user MCP config",
+    },
+    ...VSCODE_HOST_PATHS,
+  ],
+  workspacePaths: [
+    { path: ".mcp.json", kind: "config", role: "client", label: "workspace MCP config" },
+    {
+      path: ".vscode/mcp.json",
+      kind: "config",
+      role: "client",
+      label: "legacy Local-harness MCP config (deprecated)",
+    },
+  ],
+  extensions: [
+    {
+      root: VSCODE_EXTENSIONS,
+      prefixes: ["github.copilot"],
+      role: "client",
+      label: "GitHub Copilot extension",
+    },
+  ],
+  targets: {
+    user: [".copilot/mcp-config.json"],
+    workspace: [".mcp.json"],
+  },
+};
+
 /**
  * The registry — one entry per known client. `install` groups and
  * `sharedWith` mark the vendors' shared files so detection separates the
@@ -130,6 +167,43 @@ export const CLIENT_REGISTRY: readonly ClientRegistryEntry[] = [
       ],
       homePaths: [
         {
+          path: ".gemini/antigravity-ide",
+          kind: "dir",
+          role: "client",
+          label: "IDE agent data dir",
+          install: "ide",
+        },
+        {
+          path: ".config/Antigravity IDE",
+          kind: "dir",
+          role: "client",
+          label: "IDE app data dir",
+          install: "ide",
+        },
+        {
+          path: ".config/Antigravity",
+          kind: "dir",
+          role: "client",
+          label: "legacy IDE app data dir (pre-2.0)",
+          install: "ide",
+        },
+        {
+          path: ".gemini/antigravity",
+          kind: "dir",
+          role: "client",
+          label: "Antigravity App data dir",
+          install: "desktop-app",
+          sharedWith: "the Antigravity App",
+        },
+        {
+          path: ".gemini/antigravity-cli",
+          kind: "dir",
+          role: "client",
+          label: "Antigravity CLI data dir",
+          install: "cli",
+          sharedWith: "the Antigravity CLI",
+        },
+        {
           path: ".gemini/config/mcp_config.json",
           kind: "config",
           role: "client",
@@ -145,16 +219,25 @@ export const CLIENT_REGISTRY: readonly ClientRegistryEntry[] = [
           role: "client",
           label: "workspace MCP config",
         },
+        {
+          path: ".agents",
+          kind: "dir",
+          role: "client",
+          label: "workspace Antigravity customizations dir",
+          sharedWith: "the Antigravity App and CLI",
+        },
       ],
       extensions: [],
       targets: {
         user: [".gemini/config/mcp_config.json"],
         workspace: [".agents/mcp_config.json"],
       },
-      ambiguityNote: "markers under more than one Antigravity root — could be the IDE and the CLI",
+      ambiguityNote:
+        "markers under more than one Antigravity root — could be the IDE, the App and the CLI",
       sharedNote:
-        "only shared Antigravity CLI / Gemini markers found — the IDE install itself is unproven",
+        "only shared Antigravity CLI / App / Gemini markers found — the IDE install itself is unproven",
     },
+    adapter: antigravityAdapter(),
   },
   {
     record: record("vscode-copilot"),
@@ -167,38 +250,11 @@ export const CLIENT_REGISTRY: readonly ClientRegistryEntry[] = [
       "github-copilot",
       "code",
     ],
-    probes: {
-      commands: [...VSCODE_HOST_COMMANDS],
-      homePaths: [
-        {
-          path: ".copilot/mcp-config.json",
-          kind: "config",
-          role: "client",
-          label: "Copilot user MCP config",
-        },
-        ...VSCODE_HOST_PATHS,
-      ],
-      workspacePaths: [
-        { path: ".mcp.json", kind: "config", role: "client", label: "workspace MCP config" },
-        {
-          path: ".vscode/mcp.json",
-          kind: "config",
-          role: "client",
-          label: "legacy Local-harness MCP config (deprecated)",
-        },
-      ],
-      extensions: [
-        {
-          root: VSCODE_EXTENSIONS,
-          prefixes: ["github.copilot"],
-          role: "client",
-          label: "GitHub Copilot extension",
-        },
-      ],
-      targets: {
-        user: [".copilot/mcp-config.json"],
-        workspace: [".mcp.json"],
-      },
+    probes: VSCODE_COPILOT_PROBES,
+    // lazy: the adapter file reads its entry back through detectClient —
+    // a plain field here would hit a registry↔adapter import cycle
+    get adapter() {
+      return createVsCodeCopilotAdapter(VSCODE_COPILOT_PROBES);
     },
   },
   {
