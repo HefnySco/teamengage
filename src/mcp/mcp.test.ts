@@ -1225,6 +1225,63 @@ describe("start — hello, claim and brief in one reply (TE-0350)", () => {
     }
   });
 
+  it("a read-only overview uses the requested role pool without creating a session or claim", async () => {
+    await mkItem("WS-0197", 'targets: ["@self:src/s197.ts"]\n');
+    await mkItem("WS-0198", 'targets: ["@self:src/s198.ts"]\n');
+    const sub = await mk("ro-submit");
+    const peer = await mk("ro-peer");
+    const readOnly = new Client({ name: "ro-readonly", version: "0.0.1" });
+    await readOnly.connect(
+      new StreamableHTTPClientTransport(new URL(`${daemon.url}/mcp?profile=reviewer`), {
+        requestInit: { headers: { authorization: `Bearer ${daemon.token}` } },
+      }),
+    );
+    try {
+      await sub.callTool({ name: "start", arguments: { agent: "ro-submit", item: "WS-0197" } });
+      const s = await sub.callTool({
+        name: "submit",
+        arguments: { id: "WS-0197", commits: ["abc123"], tests: "n/a", summary: "made the change" },
+      });
+      expect(text(s as never)).toMatch(/^in_review WS-0197/);
+
+      const sessionsBefore = ctx.sessions.list().length;
+      const reviewer = text(
+        (await readOnly.callTool({ name: "overview", arguments: { role: "reviewer" } })) as never,
+      );
+      expect(reviewer).toContain("overview reviewer");
+      expect(reviewer).toContain("read-only: no session");
+      expect(reviewer).toContain("WS-0197");
+      expect(reviewer).not.toContain("WS-0198");
+      expect(reviewer).not.toContain("claimable:");
+      expect(ctx.sessions.list()).toHaveLength(sessionsBefore);
+      expect(ctx.workspaces.get("ws")!.store.idx.get("WS-0197")!.claim!.holder).toMatch(/^ro-submit@/);
+
+      const coder = text(
+        (await readOnly.callTool({ name: "overview", arguments: { role: "coder" } })) as never,
+      );
+      expect(coder).toContain("claimable:");
+      expect(coder).toContain("WS-0198");
+      expect(coder).not.toContain("WS-0197");
+      const planner = text(
+        (await readOnly.callTool({ name: "overview", arguments: { role: "planner" } })) as never,
+      );
+      expect(planner).toContain("to plan:");
+      expect(ctx.sessions.list()).toHaveLength(sessionsBefore);
+
+      // A signed-in submitter still never reviews its own work; a signed-in
+      // peer reviewer with the reviewer role sees the same submission.
+      const own = text((await sub.callTool({ name: "overview", arguments: { role: "reviewer" } })) as never);
+      expect(own).not.toContain("WS-0197");
+      await peer.callTool({ name: "hello", arguments: { agent: "ro-peer", role: "reviewer" } });
+      const signedIn = text((await peer.callTool({ name: "overview", arguments: {} })) as never);
+      expect(signedIn).toContain("WS-0197");
+    } finally {
+      await sub.close();
+      await peer.close();
+      await readOnly.close();
+    }
+  });
+
   it("a takeover puts the Handoff section first", async () => {
     // WS-0054 gets a Handoff section from a failed attempt, then a dead claim
     await mkItem("WS-0054", 'targets: ["@self:src/s54.ts"]\n');

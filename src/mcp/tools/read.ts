@@ -174,6 +174,19 @@ export function needSession(binding: AgentBinding): ToolResult | Session {
   return binding.session;
 }
 
+/** The role-only view `overview` uses before hello — never registered as a session. */
+function readOnlyRoleSession(role: Session["role"]): Session | undefined {
+  if (!role) return undefined;
+  return {
+    id: `read-only-${role}@local#overview`,
+    agent: "read-only",
+    machine: "local",
+    connected_at: "",
+    last_seen: "",
+    role,
+  };
+}
+
 /** Zod passthrough objects defeat `in`-narrowing — use a real type guard. */
 export function isToolResult(x: unknown): x is ToolResult {
   return (
@@ -1522,18 +1535,30 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
         if ("content" in ops) return ops;
         const sess = binding.session;
         const eff_role = role ?? sess?.role;
-        const for_pool = sess && eff_role && eff_role !== sess.role ? { ...sess, role: eff_role } : sess;
+        const for_pool = sess
+          ? eff_role && eff_role !== sess.role
+            ? { ...sess, role: eff_role }
+            : sess
+          : readOnlyRoleSession(eff_role);
         // the same pool next() draws from — tier, free targets, own
-        // submissions and review_models all respected (TE-0196)
+        // submissions and review_models all respected (TE-0196); a caller
+        // without a session still selects the role pool explicitly (TE-0718)
         const pool = ops.next(10_000, undefined, for_pool);
         const top = pool.slice(0, 5).map((i) => i.meta.id);
         const lines = [`overview ${eff_role ?? "any"} — ${ops.wsr.ws.name}`];
+        if (!sess && eff_role) {
+          lines.push(`read-only: no session — start with role ${eff_role} before you act`);
+        }
         if (eff_role === "reviewer") {
-          const count = (t?: string) => pool.filter((i) => (i.meta.tier ?? "any") === t).length;
-          const tiered = values.tiers.map((t) => `${t} ${count(t)}`).join(", ");
-          lines.push(
-            `reviewable: ${pool.length} (${tiered}, untiered ${count("any")})`,
-          );
+          if (!sess && ops.wsr.ws.config.review_models) {
+            lines.push("reviewable: unknown — reviewer session needs a declared model");
+          } else {
+            const count = (t?: string) => pool.filter((i) => (i.meta.tier ?? "any") === t).length;
+            const tiered = values.tiers.map((t) => `${t} ${count(t)}`).join(", ");
+            lines.push(
+              `reviewable: ${pool.length} (${tiered}, untiered ${count("any")})`,
+            );
+          }
         } else if (eff_role === "planner") {
           const sources = pool.filter((i) => isSourceType(i.meta.type)).length;
           lines.push(`to plan: ${sources} source(s) + ${pool.length - sources} ${DRAFT_STATUS}(s) to vet`);
@@ -1541,16 +1566,18 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
           lines.push(`claimable: ${pool.length} ${READY_STATUS} item(s)${sess?.tier ? ` for tier ${sess.tier}` : ""}`);
         }
         lines.push(`top: ${top.join(", ") || "-"}`);
+        const action =
+          eff_role === "reviewer"
+            ? `brief <id>, ${REVIEW_ACTION} <id> {verdict:ok|issues, summary}`
+            : eff_role === "planner"
+              ? `brief <id>; vet a ${DRAFT_STATUS} or propose`
+              : eff_role === "ops"
+                ? "claim <id>, or ops <playbook>"
+                : "brief <id>, claim <id>";
         lines.push(
-          `next: next — then ${
-            eff_role === "reviewer"
-              ? `brief <id>, ${REVIEW_ACTION} <id> {verdict:ok|issues, summary}`
-              : eff_role === "planner"
-                ? `brief <id>; vet a ${DRAFT_STATUS} or propose`
-                : eff_role === "ops"
-                  ? "claim <id>, or ops <playbook>"
-                  : "brief <id>, claim <id>"
-          }`,
+          sess || !eff_role
+            ? `next: next — then ${action}`
+            : `next: start {role:"${eff_role}",pick:true} — then ${action}`,
         );
         return okText(lines.join("\n"));
       } catch (e) {

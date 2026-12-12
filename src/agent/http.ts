@@ -1075,6 +1075,34 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: DaemonCtx): void 
       const token = req.headers[SESSION_HEADER];
       const s = typeof token === "string" ? sessions.get(token) : undefined;
       if (!s) {
+        // TE-0718: overview is a read-only entry point. It may run before
+        // hello; the tool itself picks the requested role pool without
+        // registering a session or a claim.
+        if (tool === "overview") {
+          const binding: AgentBinding = {};
+          const tools = collectTools(binding, ctx);
+          const t = tools.get("overview")!;
+          const parsed = z.object(t.shape).safeParse(mergeArgs(req, id));
+          if (!parsed.success) {
+            const why = parsed.error.issues
+              .map((i) => `${i.path.join(".") || "body"}: ${i.message}`)
+              .join("; ");
+            return send(
+              reply,
+              400,
+              `ERROR USAGE: overview — ${why} (args: ${describeArgs(t.shape)})`,
+            );
+          }
+          const r = await t.handler(parsed.data, {});
+          return send(
+            reply,
+            statusOf(r),
+            r.content.map((c) => c.text).join("\n"),
+            undefined,
+            "overview",
+            meterIn(req),
+          );
+        }
         // TE-0350: start is the first call too — it hellos on a fresh
         // binding, then the reply opens with the minted token like /agent/hello
         if (tool === "start") {

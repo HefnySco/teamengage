@@ -844,6 +844,46 @@ describe("role overview (TE-0196)", () => {
     expect(rev.text).toContain(reviewable);
     expect(rev.text.split("\n").filter(Boolean).length).toBeLessThanOrEqual(15);
 
+    // a read-only caller gets the same role split without a session: the
+    // review pool never turns into the coder pool, and the call creates none
+    const sessionsBefore = ctx.sessions.list().length;
+    const anonRev = await call("GET", "/agent/overview?role=reviewer");
+    expect(anonRev.status).toBe(200);
+    expect(anonRev.text).toContain("overview reviewer");
+    expect(anonRev.text).toContain("read-only: no session");
+    expect(anonRev.text).toContain(reviewable);
+    expect(anonRev.text).not.toContain("claimable:");
+    const anonCoder = await call("GET", "/agent/overview?role=coder");
+    expect(anonCoder.status).toBe(200);
+    const claimable = Number(/^claimable: (\d+)/m.exec(anonCoder.text)?.[1] ?? 0);
+    expect(claimable).toBeGreaterThan(0);
+    expect(anonCoder.text).not.toContain(reviewable);
+    expect(ctx.sessions.list()).toHaveLength(sessionsBefore);
+
+    // review_models still gates the pool: an anonymous overview asks for a
+    // signed-in model, and a signed-in reviewer keeps its model restriction
+    const savedReviewModels = wsr.ws.config.review_models;
+    wsr.ws.config.review_models = { deep: "opus", quick: "haiku", deep_from_tier: "heavy" };
+    try {
+      const gated = await call("GET", "/agent/overview?role=reviewer");
+      expect(gated.text).toContain("reviewable: unknown — reviewer session needs a declared model");
+      expect(gated.text).not.toContain(reviewable);
+      const wrongHello = await call("POST", "/agent/hello", {
+        body: { agent: "wrong-model", role: "reviewer", model: "other" },
+      });
+      const wrongToken = /^token (\S+)/.exec(wrongHello.text)![1];
+      const wrong = await call("GET", "/agent/overview?role=reviewer", { token: wrongToken });
+      expect(wrong.text).not.toContain(reviewable);
+      const rightHello = await call("POST", "/agent/hello", {
+        body: { agent: "right-model", role: "reviewer", model: "haiku" },
+      });
+      const rightToken = /^token (\S+)/.exec(rightHello.text)![1];
+      const right = await call("GET", "/agent/overview?role=reviewer", { token: rightToken });
+      expect(right.text).toContain(reviewable);
+    } finally {
+      wsr.ws.config.review_models = savedReviewModels;
+    }
+
     // planner pool: sources + drafts to vet
     const plan = await call("GET", "/agent/overview?role=planner", { token: viewer });
     expect(plan.text).toContain("to plan:");
