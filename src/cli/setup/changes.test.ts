@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -8,11 +9,12 @@ import {
   readdirSync,
   readlinkSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   applyPlan,
   configEdit,
@@ -255,6 +257,40 @@ describe("preview and consent write nothing", () => {
     expect(readFileSync(join(report.backupDir!, backups[0]), "utf8")).toBe(original);
     // no temp-file litter beside the target
     expect(readdirSync(ws).filter((f) => f.includes(".te-tmp-"))).toHaveLength(0);
+  });
+
+  it("backups stay private — 0700 dirs and 0600 files, even from a wider source", () => {
+    const dir = area();
+    chmodSync(dir, 0o755); // a wide home — the chain must not reach it
+    const file = join(dir, "config.json");
+    writeFileSync(file, richConfig());
+    chmodSync(file, 0o644); // a permissive config holding tokens
+
+    const local: SetupEnv = { home: dir, teCommand: "te" };
+    const report = applyPlan(local, plan([configEdit(file, undefined, "add it")]));
+    expect(report.result).toBe("configured");
+    expect(report.backupDir).toBeDefined();
+
+    const mode = (p: string) => statSync(p).mode & 0o777;
+    expect(mode(report.backupDir!)).toBe(0o700);
+    expect(mode(dirname(report.backupDir!))).toBe(0o700); // setup-backups
+    expect(mode(join(dir, ".teamengage"))).toBe(0o700);
+    expect(mode(dir)).toBe(0o755); // the home dir itself is left alone
+    const backups = readdirSync(report.backupDir!);
+    expect(backups).toHaveLength(1);
+    expect(mode(join(report.backupDir!, backups[0]))).toBe(0o600);
+  });
+
+  it("a write keeps the target's own permissions — a 0600 config stays 0600", () => {
+    const dir = area();
+    const file = join(dir, "config.json");
+    writeFileSync(file, richConfig());
+    chmodSync(file, 0o600);
+
+    const report = applyPlan(env(), plan([configEdit(file, undefined, "add it")]));
+    expect(report.result).toBe("configured");
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(readFileSync(file, "utf8")).toContain(`"${SETUP_SERVER_NAME}"`);
   });
 });
 

@@ -41,6 +41,7 @@
  */
 
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
   lstatSync,
@@ -48,6 +49,7 @@ import {
   readFileSync,
   readlinkSync,
   renameSync,
+  statSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
@@ -507,8 +509,10 @@ class BackupSet {
   readonly root: string;
   used = false;
   private n = 0;
+  private readonly home: string;
 
   constructor(env: SetupEnv, plan: SetupPlan, override?: string) {
+    this.home = env.home;
     this.root =
       override ??
       freeBackupRoot(join(env.home, BACKUP_DIR), `${plan.client}-${plan.scope}-${stamp()}`);
@@ -519,6 +523,9 @@ class BackupSet {
     if (!existsSync(path)) return undefined;
     const dest = this.next(basename(path));
     copyFileSync(path, dest);
+    // a copied config can carry tokens — keep it owner-only even when
+    // the source file had a wider mode
+    chmodSync(dest, 0o600);
     return dest;
   }
 
@@ -532,7 +539,14 @@ class BackupSet {
 
   private next(name: string): string {
     if (!this.used) {
-      mkdirSync(this.root, { recursive: true });
+      mkdirSync(this.root, { recursive: true, mode: 0o700 });
+      // mkdir's mode only reaches directories it creates — pin the
+      // whole chain under the home so an earlier run's wider modes
+      // cannot expose the backups
+      for (let dir = this.root; dir.startsWith(this.home + sep); dir = dirname(dir)) {
+        chmodSync(dir, 0o700);
+      }
+      chmodSync(this.root, 0o700); // a backupRoot outside home (test seam)
       this.used = true;
     }
     return join(this.root, `${++this.n}-${name}`);
@@ -542,9 +556,13 @@ class BackupSet {
 /** temp-file + rename: the original stays in place until the swap */
 function atomicWrite(file: string, text: string): void {
   mkdirSync(dirname(file), { recursive: true });
+  // keep the target's own permissions — a 0600 config must not come
+  // back 0644 after a temp-file swap
+  const mode = statSync(file, { throwIfNoEntry: false })?.mode;
   const tmp = join(dirname(file), `.${basename(file)}.te-tmp-${process.pid}-${tmpCounter++}`);
   try {
     writeFileSync(tmp, text);
+    if (mode !== undefined) chmodSync(tmp, mode & 0o777);
     renameSync(tmp, file);
   } catch (err) {
     try {
