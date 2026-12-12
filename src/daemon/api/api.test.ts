@@ -154,6 +154,24 @@ describe("REST API (DM-0005)", () => {
     expect(b.targets[0].kind).toBe("git");
   });
 
+  it("brief dependents carry titles for the gate sheet (TE-0721)", async () => {
+    const store = ctx.workspaces.get("ws")!.store;
+    const human = { kind: "human" as const, session: "human", machine: "test" };
+    const { ids } = await store.createItems(
+      [
+        { type: "task", title: "GO gate: rehearse the release" },
+        { type: "task", title: "Deploy the release to production", depends_on: ["#0"] },
+      ],
+      human,
+    );
+    const brief = (await (await api(`/api/items/${ids[0]}`)).json()) as {
+      dependents: Array<{ ref: string; status: string; title?: string }>;
+    };
+    expect(brief.dependents).toEqual([
+      { ref: ids[1], status: "draft", archived: false, title: "Deploy the release to production" },
+    ]);
+  });
+
   it("GET /api/items/:id/actions lists the kernel's answer with ui hints (TE-0278)", async () => {
     const res = await api("/api/items/WS-0001/actions");
     expect(res.status).toBe(200);

@@ -6570,6 +6570,7 @@ const ItemView = ({ id }) => {
     digestOutcome: parseDigest(sec("digest"))?.outcome ?? "",
     autoAcceptAt: b.autoAcceptAt,
     autoAcceptText: b.autoAcceptAt ? untilText(b.autoAcceptAt) : "",
+    dependents,
   });
   // TE-0303: the tell box needs a live holder — a claim whose session ended
   // reaches nobody; past messages stay visible even with no claim now
