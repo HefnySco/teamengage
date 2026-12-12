@@ -327,7 +327,7 @@ export const UI_STRINGS = {
   sheetCheckPassed: { en: "{scope} check {name} passed", ar: "فحص {scope} {name} نجح" },
   sheetCheckFailed: { en: "{scope} check {name} failed{detail}", ar: "فحص {scope} {name} فشل{detail}" },
   sheetCheckNoResult: { en: "{scope} check {name} has no result", ar: "فحص {scope} {name} بلا نتيجة" },
-  sheetScopeTask: { en: "task", ar: "المهمة" },
+  sheetScopeTask: { en: "task-level", ar: "على مستوى المهمة" },
   sheetScopeWorkspace: { en: "workspace", ar: "مساحة العمل" },
   sheetProof: { en: "proof", ar: "الدليل" },
   sheetProofLocal: { en: "{artifact} is readable on this machine", ar: "يمكن قراءة {artifact} على هذا الجهاز" },
