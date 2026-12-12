@@ -294,7 +294,9 @@ function sweepBackupDirs(agentDir: string, home: string): void {
   }
 }
 
-function installSources(agentDir: string, sources: SkillSource[], home: string, stampStr: string): void {
+/** link each source into agentDir, moving non-link leftovers aside to
+ *  the backup root — exported for the shared setup machinery (TE-0736) */
+export function installSources(agentDir: string, sources: SkillSource[], home: string, stampStr: string): void {
   for (const source of sources) {
     const path = join(agentDir, source.skill);
     const target = source.sourceDir;
@@ -326,12 +328,30 @@ function linkIntoSourceRoot(path: string, agentDir: string, sourceRoots: string[
   }
 }
 
-/** Remove only symlinks that point into one of the managed source roots. */
-function removeSourceLinks(agentDir: string, sourceRoots: string[]): void {
+/**
+ * Remove only symlinks that point into one of the managed source roots.
+ * `keepTargets` holds resolved link targets another selected
+ * integration still needs — those links survive (TE-0736).
+ */
+export function removeSourceLinks(agentDir: string, sourceRoots: string[], keepTargets?: ReadonlySet<string>): void {
   for (const name of readdirSync(agentDir)) {
     const path = join(agentDir, name);
     if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() !== true) continue;
     if (!linkIntoSourceRoot(path, agentDir, sourceRoots)) continue;
+    if (keepTargets !== undefined) {
+      const raw = resolve(agentDir, readlinkSync(path));
+      let real: string | undefined;
+      try {
+        real = realpathSync(raw);
+      } catch {
+        real = undefined;
+      }
+      // kept when the literal target or its real path is still needed
+      if (keepTargets.has(raw) || (real !== undefined && keepTargets.has(real))) {
+        process.stdout.write(`kept ${path} — still needed by another integration\n`);
+        continue;
+      }
+    }
     unlinkSync(path); // a symlink — unlink drops the link; rmSync throws EISDIR on dir targets (Node 24)
     process.stdout.write(`removed ${path}\n`);
   }

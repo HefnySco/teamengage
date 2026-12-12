@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSyn
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { projectAgentDirs, repoSkills, skillState, survey, skillsCmd } from "./skills.js";
+import { projectAgentDirs, removeSourceLinks, repoSkills, skillState, survey, skillsCmd } from "./skills.js";
 
 /** a fake repo skills/ + fake agent homes under one tmp root */
 let root: string;
@@ -118,6 +118,23 @@ describe("skillsCmd --install/--uninstall (tmp home)", () => {
     expect(lstatSync(join(agent, "te-foreign")).isSymbolicLink()).toBe(true); // untouched
     expect(lstatSync(join(agent, "te-own")).isDirectory()).toBe(true); // real dir untouched
     rmSync(mine, { recursive: true, force: true });
+  });
+
+  // TE-0736: a link another selected integration still needs survives —
+  // the shared keep set is matched on the resolved link target.
+  it("removeSourceLinks leaves links whose targets are in the keep set", async () => {
+    const agent = join(home, ".claude", "skills");
+    // the previous test uninstalled — relink first
+    expect(await skillsCmd(["--install", "--dir", agent], home, skillsDir)).toBe(0);
+    for (const s of ["te-alpha", "te-beta"]) {
+      expect(lstatSync(join(agent, s)).isSymbolicLink()).toBe(true);
+    }
+    const keep = new Set([join(skillsDir, "te-alpha")]);
+    removeSourceLinks(agent, [skillsDir], keep);
+    expect(lstatSync(join(agent, "te-alpha")).isSymbolicLink()).toBe(true); // kept
+    expect(existsSync(join(agent, "te-beta"))).toBe(false); // removed
+    // restore for later tests that expect a fully linked dir
+    expect(await skillsCmd(["--install", "--dir", agent], home, skillsDir)).toBe(0);
   });
 });
 
