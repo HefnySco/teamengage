@@ -154,6 +154,31 @@ describe("REST API (DM-0005)", () => {
     expect(b.targets[0].kind).toBe("git");
   });
 
+  it("brief carries this machine and evidence record provenance (TE-0722)", async () => {
+    const store = ctx.workspaces.get("ws")!.store;
+    const human = { kind: "human" as const, session: "human", machine: "test" };
+    const { ids } = await store.createItems([{ type: "task", title: "Evidence provenance fixture" }], human);
+    const evidence_file = join(plans, store.idx.get(ids[0])!.path);
+    writeFileSync(
+      evidence_file,
+      `${readFileSync(evidence_file, "utf8")}\n## Evidence\n` +
+        "- tests: results under var/results/harbor/index.html <!-- te:rec 2026-12-01T00:00:00Z reviewer@harbor#aa harbor commit:abc1234 -->\n" +
+        "- tests: an older note with no provenance\n",
+    );
+    await store.idx.upsertFile(evidence_file);
+    const brief = (await (await api(`/api/items/${ids[0]}`)).json()) as {
+      machine: string;
+      evidence_records: Array<{ machine: string; session: string; body: string }>;
+    };
+    expect(brief.machine).toBe("test");
+    expect(brief.evidence_records[0]).toMatchObject({
+      machine: "harbor",
+      session: "reviewer@harbor#aa",
+      body: "- tests: results under var/results/harbor/index.html",
+    });
+    expect(brief.evidence_records[1]).toMatchObject({ machine: "unknown", session: "unknown" });
+  });
+
   it("brief dependents carry titles for the gate sheet (TE-0721)", async () => {
     const store = ctx.workspaces.get("ws")!.store;
     const human = { kind: "human" as const, session: "human", machine: "test" };
@@ -2481,12 +2506,49 @@ describe("artifact file serving and lists", () => {
     const bare = await fetch(`${daemon.url}/api/artifacts/file?path=_root/ws-0001-a2.png`);
     expect(bare.status).toBe(401);
 
-    const list = (await (await api("/api/items/WS-0001/artifacts")).json()) as Array<{ path: string; item: string }>;
+    const list = (await (await api("/api/items/WS-0001/artifacts")).json()) as Array<{
+      path: string;
+      item: string;
+      local: boolean;
+      machine: string;
+      attached_at?: string;
+    }>;
     expect(list.map((a) => a.path)).toContain("_root/ws-0001-a2.png");
     expect(list.every((a) => a.item === "WS-0001")).toBe(true);
+    const local = list.find((a) => a.path === "_root/ws-0001-a2.png")!;
+    expect(local.local).toBe(true);
+    expect(local.machine).toBe("test");
+    expect(local.attached_at).toMatch(/^\d{4}-\d{2}-\d{2}T/);
     const all = (await (await api("/api/artifacts?domain=ui")).json()) as Array<{ path: string; domains: string[] }>;
     expect(all.length).toBeGreaterThan(0);
     expect(all.every((a) => a.domains.includes("ui"))).toBe(true);
+  });
+
+  it("marks another host from the attach record and unknown for an older artifact line", async () => {
+    const store = ctx.workspaces.get("ws")!.store;
+    const human = { kind: "human" as const, session: "human", machine: "test" };
+    const { ids } = await store.createItems([{ type: "task", title: "Artifact provenance fixture" }], human);
+    const artifact_file = join(plans, store.idx.get(ids[0])!.path);
+    writeFileSync(
+      artifact_file,
+      `${readFileSync(artifact_file, "utf8")}\n## Artifacts\n` +
+        "- harbor/rehearsal.html — harbor rehearsal report\n- harbor/old-report.html — old rehearsal report\n" +
+        "\n## Log\n- 2026-12-01T00:00:00Z reviewer@harbor#aa attached .artifacts/harbor/rehearsal.html — harbor rehearsal report\n",
+    );
+    await store.idx.upsertFile(artifact_file);
+    const list = (await (await api(`/api/items/${ids[0]}/artifacts`)).json()) as Array<{
+      path: string;
+      local: boolean;
+      machine: string;
+    }>;
+    expect(list.find((artifact) => artifact.path === "harbor/rehearsal.html")).toMatchObject({
+      local: false,
+      machine: "harbor",
+    });
+    expect(list.find((artifact) => artifact.path === "harbor/old-report.html")).toMatchObject({
+      local: false,
+      machine: "unknown",
+    });
   });
 });
 

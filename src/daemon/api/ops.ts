@@ -659,7 +659,16 @@ interface ChecksAndTouches {
 const checkFileCache = new Map<string, ChecksAndTouches>();
 
 /** One item's parsed `## Artifacts` — the shape artifactsOfItem returns. */
-type ItemArtifact = { item: string; path: string; caption: string; domains: string[]; sensitive: boolean };
+type ItemArtifact = {
+  item: string;
+  path: string;
+  caption: string;
+  domains: string[];
+  sensitive: boolean;
+  local: boolean;
+  machine?: string;
+  attached_at?: string;
+};
 /**
  * Overlay `## Artifacts` per task file, keyed on the absolute file path and
  * checked against its mtime, size and the item's domains — the gallery and
@@ -11002,6 +11011,37 @@ export class WorkspaceOps {
     return { id: it.meta.id, promotion: n, verdict, result, meta };
   }
 
+  private artifactFileExists(path: string): boolean {
+    const clean = path.replace(/\\/g, "/");
+    if (!clean || isAbsolute(clean) || clean.split("/").includes("..")) return false;
+    if (clean.startsWith(".artifacts/")) return existsSync(join(this.wsr.ws.root, clean));
+    return existsSync(join(this.wsr.ws.root, ".artifacts", clean)) || existsSync(join(this.wsr.ws.root, clean));
+  }
+
+  private artifactProvenance(it: IndexedItem, path: string): { machine?: string; at?: string } {
+    const log_text = it.sections.find((s) => s.heading === "Log")?.body ?? "";
+    const records = liveRecords("log", log_text, it.meta.id, this.index.packOf(it));
+    const artifact_path = path.replace(/^\.artifacts\//, "");
+    const needle = `attached .artifacts/${artifact_path}`;
+    for (let i = records.length - 1; i >= 0; i -= 1) {
+      const record = records[i];
+      if (record.body.includes(needle) || record.body.includes(`attached ${artifact_path}`)) {
+        return { machine: record.actor.machine, at: record.at };
+      }
+    }
+    return {};
+  }
+
+  private artifactWithLocation(it: IndexedItem, artifact: ItemArtifact): ItemArtifact {
+    const provenance = this.artifactProvenance(it, artifact.path);
+    return {
+      ...artifact,
+      local: this.artifactFileExists(artifact.path),
+      machine: provenance.machine ?? "unknown",
+      attached_at: provenance.at,
+    };
+  }
+
   /**
    * `## Artifacts` of one item, each tagged with its item id. Overlay reads
    * the task file (item files hold no body there); standard uses the parsed
@@ -11026,12 +11066,13 @@ export class WorkspaceOps {
       const list = parseArtifacts(sectionBody(found.text, "Artifacts"), it.meta.domains).map((a) => ({
         ...a,
         item: id,
+        local: false,
       }));
       // cache only a read of the recorded file itself (not a moved hit)
       if (st && !found.moved) artifactsFileCache.set(abs, { id, mtimeMs: st.mtimeMs, size: st.size, domains, list });
       return list;
     }
-    return it.artifacts.map((a) => ({ ...a, item: it.meta.id }));
+    return it.artifacts.map((a) => ({ ...a, item: it.meta.id, local: false }));
   }
 
   /** True when some item's `## Artifacts` declares this exact path. */
@@ -11050,7 +11091,7 @@ export class WorkspaceOps {
     const out = [];
     for (const iid of ids) {
       const item = this.index.get(iid);
-      if (item) out.push(...(await this.artifactsOfItem(item)));
+      if (item) out.push(...(await this.artifactsOfItem(item)).map((artifact) => this.artifactWithLocation(item, artifact)));
     }
     return out;
   }
@@ -11064,7 +11105,7 @@ export class WorkspaceOps {
       for (const a of await this.artifactsOfItem(it)) {
         if (filter.domain && !a.domains.includes(filter.domain)) continue;
         out.push({
-          ...a,
+          ...this.artifactWithLocation(it, a),
           status: it.meta.status,
           project: it.meta.project,
           updated: it.meta.updated,
