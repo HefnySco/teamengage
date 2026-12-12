@@ -107,11 +107,50 @@ Every step lands on a typed result: `detected`, `configured`,
 `user_action_required`, `verified` or `unsupported`. No user data enters
 the fixtures — homes are fresh tmp dirs and every marker is synthetic.
 
+## `te setup` — the common flow
+
+One command connects a client. Preview first; a preview never writes.
+An apply writes only after a tty `y` or an explicit `--yes` — a
+noninteractive run without `--yes` is refused and writes nothing.
+
+```bash
+te setup [--detect]            # who is here — installed, partial, absent
+te setup --agent <name>        # preview one client — writes nothing
+te setup --agent <name> --apply --yes     # merge the 'teamengage' entry
+te setup --agent <name> --check           # runnable server vs proof inside the client
+te setup --agent <name> --uninstall --yes # undo only what setup installed
+```
+
+- `--scope user|workspace` picks the registration scope (default: the
+  client's preferred scope). `--profile <p>` picks the MCP profile the
+  entry gets — `coder` by default; `human` and `full` are refused
+  because setup never installs human powers, dispatch levers or model
+  calls.
+- Clients with an adapter (the per-client tasks) go through their own
+  plan — skills, hooks and trust steps included. Clients without one
+  take the generic path below.
+- `--check` keeps two claims apart: the config entry plus a resolvable
+  server command means *runnable*; only the client's own `verify()` (or
+  a manual `overview` call) proves the connection *inside* the client.
+- A `--check` or apply that leaves steps for you reports
+  `user_action_required` with each pending step named.
+
 ## The generic path
 
-A client with no adapter is never silent: it gets the stdio block
-(`te mcp`, or `te mcp --profile <profile>`), the streamable-HTTP
-endpoint `http://127.0.0.1:4747/mcp`, manual verification instructions,
-and an honest `unsupported` status. Any client that can run `curl` can
-also skip MCP entirely and talk to `http://127.0.0.1:4747/agent`
-directly — see [AGENTS-SETUP.md](../AGENTS-SETUP.md).
+A client in the matrix with no adapter yet still gets a working setup:
+the 'teamengage' stdio entry (`te mcp --profile coder`) merged into its
+documented config file by the preserving editors — comments, other
+servers and user instructions survive, and the client's own
+registration command is shown as the alternative where one exists.
+
+A client with no adapter and no registry entry is never silent: `te
+setup --agent <name>` prints the command and arguments, the paste-ready
+`mcpServers` block (the same format `te mcp --print-config` emits), the
+streamable-HTTP endpoint `http://127.0.0.1:4747/mcp?profile=coder`,
+manual verification instructions, and an honest `unsupported` status.
+When `te` is not on PATH the entry falls back to `node
+<repo>/dist/cli/main.js mcp …` and the report names the remedy.
+
+Any client that can run `curl` can also skip MCP entirely and talk to
+`http://127.0.0.1:4747/agent` directly — see
+[AGENTS-SETUP.md](../AGENTS-SETUP.md).

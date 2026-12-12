@@ -82,6 +82,24 @@ describe("te help", () => {
     }
   });
 
+  it("the setup row names every flag setupCmd accepts (TE-0737)", () => {
+    const row = USAGE_ALL.split("\n").find((l) => /^\s+setup\s/.test(l));
+    expect(row, "USAGE_ALL has no setup row").toBeDefined();
+    for (const flag of [
+      "--detect",
+      "--agent",
+      "--scope",
+      "--profile",
+      "--apply",
+      "--uninstall",
+      "--check",
+      "--yes",
+      "--json",
+    ]) {
+      expect(row, `setup row misses '${flag}'`).toContain(flag);
+    }
+  });
+
   it("the agents-md row names the global install flag (TE-0572)", () => {
     const row = USAGE_ALL.split("\n").find((l) => /^\s+agents-md\s/.test(l));
     expect(row, "USAGE_ALL has no agents-md row").toBeDefined();

@@ -41,6 +41,7 @@ import { mandateCmd } from "./commands/mandate.js";
 import { scheduleCmd } from "./commands/schedule.js";
 import { demoCmd } from "./commands/demo.js";
 import { foldersCmd } from "./commands/folders.js";
+import { setupCmd } from "./commands/setup.js";
 
 // the schedule command word is the pack type's spelling — pack data,
 // so it rides an object key like every other pack-flavoured wire word
@@ -138,6 +139,7 @@ set up
   te import <folder> [--ws <name>] --apply
   te hooks --install              te skills --install
   te devin-scope --install        Write() grants so spawned devin agents can write the repos
+  te setup [--detect|--agent <n>]  connect an agent client to the local server (te setup --help)
   ~/.teamengage/machine.yaml      which agents te run starts (te run --help)
   te restart             restart the daemon (systemd unit, or kill + respawn); rebuilds a stale web/dist, --build forces it
   te demo --list         list the demos; te demo <name> [--reset] [--port n] starts one in a throwaway workspace
@@ -241,6 +243,10 @@ const USAGE_ALL = `te — every command
   domains [suggest [--apply] | untagged]   list domains / keyword suggestions / untagged items
   domain add|rename|rm …           manage the domain list (rename onto an existing one merges)
   tag <ID> name… [-name…]          add / remove domains on an item
+  setup [--detect] [--agent <name>] [--scope s] [--profile p] [--apply|--uninstall|--check] [--yes] [--json]
+             connect an agent client to the local server — preview first, --yes
+             consents when noninteractive; clients without an adapter get the
+             generic stdio path, unknown clients get manual steps (te setup --help)
   hooks [--install|--uninstall] [--settings <file>]
              Claude Code guard hooks (default ~/.claude/settings.json)
   devin-scope [--install|--uninstall|--check] [--ws <name>]
@@ -291,7 +297,7 @@ function envSwitchCmd(which: "test" | "live"): number {
 
 // commands that print their own help screen on --help — run is handled
 // separately in main() because it checks the flag in any position
-const HELP_OWNERS = new Set(["dispatch", "advise", "discover", "memory", "demo", SCHEDULE_CMD]);
+const HELP_OWNERS = new Set(["dispatch", "advise", "discover", "memory", "demo", "setup", SCHEDULE_CMD]);
 
 // `te … | head` closes stdout early — that's not an error, just stop quietly
 process.stdout.on("error", (e: NodeJS.ErrnoException) => {
@@ -506,6 +512,8 @@ async function main(argv: string[]): Promise<number> {
       return hooksCmd(rest);
     case "skills":
       return skillsCmd(rest, home);
+    case "setup":
+      return setupCmd(rest, home);
     case "devin-scope":
       return devinScopeCmd(rest, home);
     case "template":

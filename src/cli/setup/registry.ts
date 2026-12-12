@@ -73,6 +73,8 @@ export interface ClientProbes {
   extensions: ExtensionProbe[];
   /** where a setup for each scope lands — paths relative to home / the workspace root */
   targets: Record<ClientScope, string[]>;
+  /** the servers-map pointer when the client departs from the format default (OpenCode: mcp.servers) */
+  serversPointer?: string[];
   /** shown when hits span >1 install group */
   ambiguityNote?: string;
   /** shown when every client hit is shared with another product */
@@ -422,6 +424,8 @@ export const CLIENT_REGISTRY: readonly ClientRegistryEntry[] = [
         user: [".config/opencode/opencode.json"],
         workspace: ["opencode.json"],
       },
+      // OpenCode 2 nests servers under mcp.servers, not the mcpServers default
+      serversPointer: ["mcp", "servers"],
     },
   },
   {
@@ -501,6 +505,26 @@ function entryNames(entry: ClientRegistryEntry): string[] {
 
 export function registryEntry(id: ClientId): ClientRegistryEntry | undefined {
   return CLIENT_REGISTRY.find((e) => e.record.id === id);
+}
+
+/**
+ * The adapter for one client (TE-0737): an override — a test's mock, or
+ * an adapter for a client the registry does not know — wins over the
+ * entry's own `adapter` field, which the per-client tasks (TE-0738+)
+ * attach.
+ */
+export function adapterFor(
+  client: ClientId,
+  entry?: ClientRegistryEntry,
+  overrides?: ReadonlyMap<ClientId, ClientAdapter>,
+): ClientAdapter | undefined {
+  const direct = overrides?.get(client);
+  if (direct !== undefined) return direct;
+  const wanted = normalizeClientName(client);
+  for (const [id, adapter] of overrides ?? new Map<ClientId, ClientAdapter>()) {
+    if (id !== client && normalizeClientName(id) === wanted) return adapter;
+  }
+  return entry?.adapter;
 }
 
 /** the outcome of naming a client — never a thrown error */
