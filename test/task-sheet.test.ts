@@ -243,8 +243,8 @@ describe("unresolved objections and gaps stay visible", () => {
       verifyStale: true,
     });
     const limits = s.rows.filter((r) => r.k === "limit").map((r) => r.text);
-    expect(limits).toContain("task check parity has no result");
-    expect(limits).toContain("task check unit tests failed");
+    expect(limits).toContain("task-level check parity has no result");
+    expect(limits).toContain("task-level check unit tests failed");
     expect(limits).toContain("a check result is stale");
   });
 
@@ -377,7 +377,7 @@ GO — every acceptance item passes or is verified by direct evidence.`,
 });
 
 describe("evidence provenance on the sheet (TE-0722)", () => {
-  it("shows a passed task check and a failed workspace validation with separate scopes", () => {
+  it("shows a passed task-level check and a failed workspace validation with separate scopes", () => {
     const s = taskSheet({
       it: item({ status: "in_review", title: "Harbor ledger rehearsal" }, forHuman("- summary: the rehearsal record is ready")),
       submitted: true,
@@ -398,7 +398,7 @@ describe("evidence provenance on the sheet (TE-0722)", () => {
       machine: "workbench",
     });
     const texts = s.rows.map((row) => row.text);
-    expect(texts).toContain("task check skill links passed");
+    expect(texts).toContain("task-level check skill links passed");
     const workspace_failure = texts.find((text) => text.startsWith("workspace check workspace validation failed"));
     expect(workspace_failure).toContain("ERROR harbor ledger: duplicate task XJ-0101");
   });
@@ -418,7 +418,7 @@ describe("evidence provenance on the sheet (TE-0722)", () => {
     });
     const remote_proof = remote.rows.find((row) => row.k === "proof");
     expect(remote_proof.text).toBe("harbor rehearsal report is recorded on harbor; this machine cannot read it");
-    expect(remote.rows.some((row) => row.text.startsWith("task check unit tests failed"))).toBe(true);
+    expect(remote.rows.some((row) => row.text.startsWith("task-level check unit tests failed"))).toBe(true);
 
     const empty = taskSheet({
       it: item({ status: "in_review", title: "Harbor ledger rehearsal" }),
@@ -430,7 +430,7 @@ describe("evidence provenance on the sheet (TE-0722)", () => {
       machine: "workbench",
     });
     expect(empty.rows.some((row) => row.k === "proof" && row.text === "no recorded artifact")).toBe(true);
-    expect(empty.rows.some((row) => row.text.startsWith("task check unit tests failed"))).toBe(true);
+    expect(empty.rows.some((row) => row.text.startsWith("task-level check unit tests failed"))).toBe(true);
   });
 
   it("never treats a path on another host as verified proof", () => {
