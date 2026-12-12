@@ -223,6 +223,45 @@ te ui                                                 # the board
 Any `te` command starts the daemon. `npm run autorun` keeps it running
 across logins (a systemd user service).
 
+To try the free business example without a TeamEngage account or a model
+call, run `te demo strategy` and open the printed local link. It starts a
+separate demo workspace for the fictional Fableline Robotics company. Inspect
+its pack definition in [demos/strategy/packs/strategy/pack.yaml](demos/strategy/packs/strategy/pack.yaml).
+TeamEngage is free for personal and commercial use under the
+[MIT license](LICENSE). Optional agent CLIs can send work to their model
+providers, and those providers can charge their own fees.
+
+### Versioned archive check
+
+The source checkout remains the contributor install. CI also builds the npm
+archive and installs it in an empty directory with an isolated home on
+`ubuntu-latest` with Node.js 22. Run the same local smoke test with:
+
+```bash
+npm ci
+npm run build
+npm run package:smoke
+```
+
+The smoke output records the package version, archive name, SHA-256 checksum,
+exact install command it used, exact removal command and tested platform. The
+checksum belongs in that output because adding it to this README would change
+the next archive. For version 3.7.6 the install and removal commands have this
+shape:
+
+```bash
+mkdir -p /tmp/teamengage-install /tmp/teamengage-home
+npm install --prefix /tmp/teamengage-install --ignore-scripts --prefer-offline --no-audit --no-fund --no-save ./teamengage-3.7.6.tgz
+HOME=/tmp/teamengage-home TEAMENGAGE_HOME=/tmp/teamengage-home /tmp/teamengage-install/node_modules/.bin/te --version
+rm -rf /tmp/teamengage-install /tmp/teamengage-home
+```
+
+The smoke test does not publish the archive and does not change user settings.
+Its demos, daemon homes and workspaces stay inside the isolated temporary
+home. The npm cache stays outside that home so the smoke reuses the packages
+that `npm ci` already verified; `--prefer-offline` prefers those cached
+packages. Set `TEAMENGAGE_SMOKE_NPM_CACHE` to use another npm cache.
+
 **Second machine:** make the task folder a git repo with a private remote
 and push it. On the other machine, clone it and the code repos, run
 `te init --overlay --root <same folder>`, then `te sync`. See
