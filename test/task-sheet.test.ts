@@ -243,8 +243,8 @@ describe("unresolved objections and gaps stay visible", () => {
       verifyStale: true,
     });
     const limits = s.rows.filter((r) => r.k === "limit").map((r) => r.text);
-    expect(limits).toContain("check parity has no result");
-    expect(limits).toContain("check unit tests failed");
+    expect(limits).toContain("task check parity has no result");
+    expect(limits).toContain("task check unit tests failed");
     expect(limits).toContain("a check result is stale");
   });
 
@@ -373,6 +373,103 @@ GO — every acceptance item passes or is verified by direct evidence.`,
     });
     expect(s.rows[0]).toEqual({ k: "result", text: "the cover now closes flush" });
     expect(s.rows.some((r) => r.k === "scope" || r.k === "change" || r.k === "source")).toBe(false);
+  });
+});
+
+describe("evidence provenance on the sheet (TE-0722)", () => {
+  it("shows a passed task check and a failed workspace validation with separate scopes", () => {
+    const s = taskSheet({
+      it: item({ status: "in_review", title: "Harbor ledger rehearsal" }, forHuman("- summary: the rehearsal record is ready")),
+      submitted: true,
+      checks: [
+        { name: "skill links", run: "node scripts/check-skills" },
+        { name: "workspace validation", run: "te validate --ws harbor" },
+      ],
+      verify: [
+        { check: "skill links", passed: true },
+        {
+          check: "workspace validation",
+          passed: false,
+          output_tail: "checking the harbor ledger\nERROR harbor ledger: duplicate task XJ-0101\nworkspace validation failed",
+        },
+      ],
+      artifacts: [],
+      evidence_records: [],
+      machine: "workbench",
+    });
+    const texts = s.rows.map((row) => row.text);
+    expect(texts).toContain("task check skill links passed");
+    const workspace_failure = texts.find((text) => text.startsWith("workspace check workspace validation failed"));
+    expect(workspace_failure).toContain("ERROR harbor ledger: duplicate task XJ-0101");
+  });
+
+  it("keeps another host, no recorded artifact and a failed check visibly distinct", () => {
+    const remote = taskSheet({
+      it: item({ status: "in_review", title: "Harbor ledger rehearsal" }),
+      submitted: true,
+      checks: ["unit tests"],
+      verify: [{ check: "unit tests", passed: false, output_tail: "ERROR one unit test failed" }],
+      artifacts: [
+        { item: "XJ-0101", path: "harbor/rehearsal.html", caption: "harbor rehearsal report", local: false, machine: "harbor" },
+      ],
+      evidence_records: [],
+      machine: "workbench",
+      artifact_href: (path) => `/record/${path}`,
+    });
+    const remote_proof = remote.rows.find((row) => row.k === "proof");
+    expect(remote_proof.text).toBe("harbor rehearsal report is recorded on harbor; this machine cannot read it");
+    expect(remote.rows.some((row) => row.text.startsWith("task check unit tests failed"))).toBe(true);
+
+    const empty = taskSheet({
+      it: item({ status: "in_review", title: "Harbor ledger rehearsal" }),
+      submitted: true,
+      checks: ["unit tests"],
+      verify: [{ check: "unit tests", passed: false }],
+      artifacts: [],
+      evidence_records: [],
+      machine: "workbench",
+    });
+    expect(empty.rows.some((row) => row.k === "proof" && row.text === "no recorded artifact")).toBe(true);
+    expect(empty.rows.some((row) => row.text.startsWith("task check unit tests failed"))).toBe(true);
+  });
+
+  it("never treats a path on another host as verified proof", () => {
+    const s = taskSheet({
+      it: item({ status: "done", title: "Harbor ledger rehearsal" }, forHuman("- summary: the rehearsal finished")),
+      submitted: true,
+      artifacts: [],
+      evidence_records: [
+        {
+          machine: "harbor",
+          body: "- tests: the reviewer wrote the results in var/results/sl-0098/index.html",
+          fields: {},
+        },
+      ],
+      machine: "workbench",
+    });
+    const proof = s.rows.find((row) => row.k === "proof");
+    expect(proof.text).toContain("proof is recorded on harbor; this machine cannot read it");
+    expect(proof.text).toContain("A path in text is not verified proof");
+  });
+
+  it("links a local artifact record and marks an older record without a location unknown", () => {
+    const s = taskSheet({
+      it: item({ status: "done", title: "Harbor ledger rehearsal" }),
+      submitted: true,
+      artifacts: [
+        { item: "XJ-0101", path: "harbor/rehearsal.html", caption: "harbor rehearsal report", local: true, machine: "workbench" },
+        { item: "XJ-0101", path: "harbor/old-report.html", caption: "old rehearsal report", local: false },
+      ],
+      evidence_records: [],
+      machine: "workbench",
+      artifact_href: (path) => `/api/artifacts/file?path=${encodeURIComponent(path)}`,
+    });
+    const local = s.rows.find((row) => row.text === "harbor rehearsal report is readable on this machine");
+    expect(local.k).toBe("proof");
+    expect(local.href).toBe("/api/artifacts/file?path=harbor%2Frehearsal.html");
+    const old = s.rows.find((row) => row.text === "old rehearsal report has unknown proof location");
+    expect(old.k).toBe("proof");
+    expect(old.href).toBeUndefined();
   });
 });
 

@@ -33,6 +33,77 @@ const outsideScope = (sections) =>
   sectionBody(sections, "evidence").match(/^- outside scope:\s*.+$/gm)
     ?.map((l) => l.replace(/^- outside scope:\s*/, "")) ?? [];
 
+const checkName = (check) => (typeof check === "string" ? check : check?.name ?? "");
+
+const checkScopeLabel = (check) => {
+  const name = checkName(check);
+  const run = typeof check === "object" && check ? check.run ?? "" : "";
+  const workspace_check = /workspace validation|(?:^|\s)(?:te\s+)?validate(?:\s|$)/i.test(`${name} ${run}`);
+  return tk(workspace_check ? "sheetScopeWorkspace" : "sheetScopeTask");
+};
+
+const checkErrorDetail = (result) => {
+  const lines = String(result?.output_tail ?? "").split("\n").map((line) => line.trim()).filter(Boolean);
+  if (!lines.length) return "";
+  const line = lines.find((text) => /error|failed|failure|not ok|exception/i.test(text)) ?? lines.at(-1);
+  return ` — ${line.slice(0, 180)}`;
+};
+
+const proofPathAlone = (evidence_records, verify, artifacts) => {
+  if ((artifacts ?? []).length > 0 || (verify ?? []).some((result) => result.passed)) return false;
+  const structured_commit = (evidence_records ?? []).some((record) =>
+    (Array.isArray(record.fields?.commits) && record.fields.commits.length > 0) ||
+    /^-\s*commit\s/m.test(record.body ?? ""),
+  );
+  if (structured_commit) return false;
+  const evidence_text = (evidence_records ?? []).map((record) => record.body ?? "").join("\n");
+  return /(?:^|\s)(?:[A-Za-z0-9_.-]+\/)+[A-Za-z0-9_.*+@-]+/.test(evidence_text);
+};
+
+const proofRowsFor = ({ artifacts, evidence_records, machine, artifact_href, verify }) => {
+  const rows = [];
+  for (const artifact of artifacts ?? []) {
+    const artifact_name = artifact.caption?.trim() || artifact.path;
+    const artifact_machine = artifact.machine && artifact.machine !== "unknown" ? artifact.machine : "";
+    let text = fill(tk("sheetProofUnknownLocation"), { artifact: artifact_name });
+    if (artifact.local) text = fill(tk("sheetProofLocal"), { artifact: artifact_name });
+    else if (artifact_machine && machine && artifact_machine !== machine) {
+      text = fill(tk("sheetProofMissingHere"), { artifact: artifact_name, machine: artifact_machine });
+    } else if (artifact_machine && machine && artifact_machine === machine) {
+      text = fill(tk("sheetProofMissingLocal"), { artifact: artifact_name });
+    } else if (artifact_machine) {
+      text = fill(tk("sheetProofMissingHere"), { artifact: artifact_name, machine: artifact_machine });
+    }
+    rows.push({
+      k: tk("sheetProof"),
+      text,
+      href: artifact.local && typeof artifact_href === "function" ? artifact_href(artifact.path.replace(/^\.artifacts\//, "")) : undefined,
+    });
+  }
+  if ((artifacts ?? []).length > 0) return rows;
+  if (proofPathAlone(evidence_records, verify, artifacts)) {
+    const machines = [...new Set((evidence_records ?? [])
+      .map((record) => record.machine)
+      .filter((name) => name && name !== "unknown"))];
+    if (machines.length > 0 && machine && machines.every((name) => name !== machine)) {
+      rows.push({ k: tk("sheetProof"), text: fill(tk("sheetProofOtherHost"), { machine: machines.join(", ") }) });
+    } else if (machines.length === 0 && (evidence_records ?? []).length > 0) {
+      rows.push({ k: tk("sheetProof"), text: tk("sheetProofUnknownHost") });
+    } else {
+      rows.push({ k: tk("sheetProof"), text: tk("sheetProofPathOnly") });
+    }
+    return rows;
+  }
+  const structured_commit = (evidence_records ?? []).some((record) =>
+    (Array.isArray(record.fields?.commits) && record.fields.commits.length > 0) ||
+    /^-\s*commit\s/m.test(record.body ?? ""),
+  );
+  if (!(verify ?? []).some((result) => result.passed) && !structured_commit) {
+    rows.push({ k: tk("sheetProof"), text: tk("sheetProofNoArtifact") });
+  }
+  return rows;
+};
+
 // TE-0721 — a gate result is a record fact, never a keyword guess. Only a
 // line that starts with GO or NO-GO and then a colon or dash counts. Its
 // date and source come from the dated note header or the dated section
@@ -156,6 +227,10 @@ export const taskSheet = ({
   autoAcceptAt,
   autoAcceptText = "",
   dependents = [],
+  artifacts,
+  evidence_records,
+  machine = "",
+  artifact_href,
 }) => {
   const meta = it?.meta ?? {};
   const st = String(meta.status ?? "");
@@ -186,9 +261,31 @@ export const taskSheet = ({
     if (!f.state) limits.push(`${f.severity}: ${f.text}${f.where ? ` (${f.where})` : ""}`);
   }
   if (submitted || kind === "accept" || kind === "finished") {
-    const ran = new Set(verify.map((r) => r.check));
-    for (const name of checks) if (!ran.has(name)) limits.push(fill(tk("sheetCheckNoResult"), { name }));
-    for (const r of verify) if (!r.passed) limits.push(fill(tk("sheetCheckFailed"), { name: r.check }));
+    const latest_results = new Map();
+    for (const result of verify) latest_results.set(result.check, result);
+    const passed_checks = [];
+    let check_attention = false;
+    for (const check of checks) {
+      const name = checkName(check);
+      const scope = checkScopeLabel(check);
+      const result = latest_results.get(name);
+      if (!result) {
+        check_attention = true;
+        limits.push(fill(tk("sheetCheckNoResult"), { scope, name }));
+      } else if (!result.passed) {
+        check_attention = true;
+        limits.push(fill(tk("sheetCheckFailed"), { scope, name, detail: checkErrorDetail(result) }));
+      } else {
+        passed_checks.push(fill(tk("sheetCheckPassed"), { scope, name }));
+      }
+    }
+    for (const result of latest_results.values()) {
+      if (!result.passed && !checks.some((check) => checkName(check) === result.check)) {
+        check_attention = true;
+        limits.push(fill(tk("sheetCheckFailed"), { scope: tk("sheetScopeTask"), name: result.check, detail: checkErrorDetail(result) }));
+      }
+    }
+    if (check_attention) limits.unshift(...passed_checks);
     if (verifyStale) limits.push(tk("sheetCheckStale"));
     if (meta.unverified_reason) limits.push(meta.unverified_reason);
   }
@@ -281,6 +378,9 @@ export const taskSheet = ({
     body = plain;
     for (const l of limits) rows.push({ k: tk("sheetLimit"), text: l });
   }
+  if ((submitted || kind === "accept" || kind === "finished") && (artifacts !== undefined || evidence_records !== undefined)) {
+    rows.push(...proofRowsFor({ artifacts: artifacts ?? [], evidence_records: evidence_records ?? [], machine, artifact_href, verify }));
+  }
   if (gate?.valid) rows.unshift(...gateRows);
   else if (gate?.warning) rows.push({ k: tk("sheetLimit"), text: gate.warning });
   return { id: meta.id ?? "", kind, place, body, rows, lines, settle, slot, consumesQuestion: kind === "ask" };
@@ -299,7 +399,7 @@ export const TaskSheet = ({ sheet, children }) => html`
       ${sheet.body
         ? html`<div class="md-view hc-simple" dangerouslySetInnerHTML=${{ __html: markdownToHtml(sheet.body) }} />`
         : ""}
-      ${sheet.rows.map((r, i) => html`<div class="hc-line" key=${`r${i}`}><span class="hc-k">${r.k}</span> ${r.text}</div>`)}
+      ${sheet.rows.map((r, i) => html`<div class="hc-line" key=${`r${i}`}><span class="hc-k">${r.k}</span> ${r.href ? html`<a href=${r.href} target="_blank" rel="noreferrer">${r.text}</a>` : r.text}</div>`)}
       ${sheet.lines.map((l, i) => html`<div class="hc-line" key=${`l${i}`}>${l}</div>`)}
       ${children}
       ${sheet.settle ? html`<div class="hc-line text-secondary">${sheet.settle}</div>` : ""}

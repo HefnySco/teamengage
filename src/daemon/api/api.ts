@@ -15,6 +15,7 @@ import { registerOpsApiRoutes } from "./opsapi.js";
 import { TeError, NotFoundError, ForbiddenError, ValidationError, ConflictError } from "../../core/model/errors.js";
 import { MANDATE_POWERS, type MandateBudget, type MandateStop } from "../../core/mandate/mandate.js";
 import { readTeTag, toSourcePath, globToRegExp, sectionBody, stripFrontmatter, resolveSource } from "../../core/files/source.js";
+import { liveBody, liveRecords } from "../../core/files/records.js";
 import { allocateId, compareIds, parseItemRef, parseTargetRef } from "../../core/address/refs.js";
 import { featureQuality } from "../../core/index/feature.js";
 import { Index, type IndexedItem } from "../../core/index/index.js";
@@ -148,6 +149,19 @@ function opsFor(ctx: DaemonCtx, ws?: string): WorkspaceOps {
   // TE-0704: findings + mirror resolve `ws:ID` refs across the loaded set
   ops.workspaces = ctx.workspaces;
   return ops;
+}
+
+function evidenceRecordsOf(ops: WorkspaceOps, item: IndexedItem) {
+  const evidence_text = item.sections.find((section) => section.heading === "Evidence")?.body ?? "";
+  return liveRecords("evidence", evidence_text, item.meta.id, ops.index.packOf(item)).map((record) => ({
+    id: record.id,
+    at: record.at,
+    machine: record.actor.machine,
+    session: record.actor.session,
+    basis: record.basis,
+    body: liveBody(record),
+    fields: record.fields,
+  }));
 }
 
 /**
@@ -1636,6 +1650,8 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
           b.item,
           "brief",
         ),
+        machine: ops.wsr.store.machine,
+        evidence_records: evidenceRecordsOf(ops, item),
       };
     } catch (e) {
       return sendErr(reply, e);
