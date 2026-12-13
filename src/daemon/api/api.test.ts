@@ -1154,6 +1154,9 @@ describe("graph search", () => {
     const linked = await g("q=zebra%20top&linked=1");
     expect(linked.count).toBe(1);
     for (const id of ids) expect(linked.mermaid).toContain(node(id)); // dep + dependent come along
+    expect(linked.mermaid).toContain(`class ${node(ids[1])} searchHit`);
+    expect(linked.mermaid).not.toContain(`class ${node(ids[0])} searchHit`);
+    expect(linked.mermaid).not.toContain(`class ${node(ids[2])} searchHit`);
   });
 
   it("under=<epic> scopes the graph to the plan subtree — no ancestors or outside dependents", async () => {

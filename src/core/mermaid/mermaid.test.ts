@@ -108,6 +108,13 @@ describe("renderMermaid", () => {
     expect(out).not.toContain("GL_0001[");
   });
 
+  it("outlines highlighted search hits", () => {
+    const out = renderMermaid(idx, { roots: ["GL-0002"], highlight: ["GL-0002"] });
+    expect(out).toContain("class GL_0002 searchHit");
+    expect(out).toContain("classDef searchHit stroke:#d63384,stroke-width:3px");
+    expect(out).not.toContain("class GL_0001 searchHit");
+  });
+
   it("caps nodes and adds '+N more'", () => {
     const out = renderMermaid(idx, { maxNodes: 2 });
     expect(out).toContain('+9 more');
@@ -177,6 +184,7 @@ describe("renderMermaid", () => {
     for (const opts of [
       {},
       { roots: ["TE-0001"] },
+      { roots: ["TE-0001"], highlight: ["TE-0001"] },
       { filter: { status: "in_progress" } },
       { maxNodes: 2 },
     ] satisfies MermaidOpts[]) {

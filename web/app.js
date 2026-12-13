@@ -5600,6 +5600,9 @@ const Graph = ({ onOpen, id }) => {
     setApplied((a) => ({ ...a })); // refetch — the node redraws / drops off the filter
   };
   const filtering = f.q.trim() || f.status || f.domain;
+  const shownCount = Object.keys(kinds).length;
+  const linkedActive = Boolean(applied.linked && (applied.q.trim() || applied.status || applied.domain));
+  const linkedCount = count !== null && linkedActive ? Math.max(0, shownCount - Math.min(count, shownCount)) : 0;
   // drag anywhere pans the scrollable view; a press that moves <5px still counts as a click (opens the item)
   const viewRef = useRef(null);
   // a hover on a node shows its full kind text (TE-0276): the api's kinds map
@@ -5745,7 +5748,7 @@ const Graph = ({ onOpen, id }) => {
         <input type="checkbox" class="form-check-input mt-0" checked=${f.linked} disabled=${!filtering}
           onChange=${(e) => update({ linked: e.target.checked })} /> + linked
       </label>
-      ${count !== null && !focus && html`<span class="text-secondary small">${count} match${count === 1 ? "" : "es"}${count > (applied.max || Infinity) ? ` — showing ${applied.max || count}, narrow the search or raise the node limit` : ""}</span>`}
+      ${count !== null && !focus && html`<span class="text-secondary small" title="search matches plus the linked neighbours visible in this graph">${count} match${count === 1 ? "" : "es"}${linkedActive && count > 0 ? ` + ${linkedCount} linked` : ""}${count > (applied.max || Infinity) ? ` — showing ${applied.max || count}, narrow the search or raise the node limit` : ""}</span>`}
     </div>
     <div class="graph-wrap">
       <div class="graph-tools btn-group btn-group-sm">

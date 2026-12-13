@@ -2008,7 +2008,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
           count: hits.length,
           kinds,
           mermaid: hits.length
-            ? ops.graph({ roots: hits, depth: 1, maxNodes, kinds })
+            ? ops.graph({ roots: hits, depth: 1, maxNodes, kinds, highlight: hits })
             : 'flowchart LR\n  none["no matches"]',
         };
       }

@@ -14,6 +14,7 @@ export interface MermaidOpts {
   roots?: string[];
   /** Edge traversal depth from roots (default: unlimited). */
   depth?: number;
+  highlight?: string[];
   filter?: QueryFilter;
   /** Node cap (default 40); extras collapse into a '+N more' node. */
   maxNodes?: number;
@@ -171,6 +172,7 @@ function reviewMark(it: IndexedItem, opts: MermaidOpts): string {
 
 export function renderMermaid(index: Index, opts: MermaidOpts = {}): string {
   const max = opts.maxNodes ?? 40;
+  const highlight = new Set(opts.highlight ?? []);
   const all = [...collect(index, opts)];
   // a scoped walk visits nearest-first — keep that order so the cap folds the
   // periphery into '+N more', not whatever ids happen to sort last
@@ -227,6 +229,8 @@ export function renderMermaid(index: Index, opts: MermaidOpts = {}): string {
   }
   lines.push(...edges.sort());
   lines.push(...epicClasses);
-  lines.push(CLASS_DEFS);
+  const searchHitIds = shown.filter((id) => highlight.has(id)).map(nodeId).sort();
+  if (searchHitIds.length) lines.push(`  class ${searchHitIds.join(",")} searchHit`);
+  lines.push(CLASS_DEFS + (searchHitIds.length ? `\n  classDef searchHit stroke:#d63384,stroke-width:3px` : ""));
   return lines.join("\n") + "\n";
 }
