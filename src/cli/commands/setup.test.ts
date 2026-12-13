@@ -266,14 +266,15 @@ describe("te setup — the generic path", () => {
     const { home, ws } = tmpHome();
     const env: SetupEnv = { home, workspaceRoot: ws, teCommand: "/fixture/te" };
     let run = deps(env);
+    // roo-code has no adapter — the generic path drives it end to end
     // nothing configured yet → user_action_required, exit 1
-    expect(await setupCmd(["--agent", "windsurf", "--check"], undefined, run.d)).toBe(1);
+    expect(await setupCmd(["--agent", "roo-code", "--check"], undefined, run.d)).toBe(1);
     expect(run.lines.join("\n")).toContain("no 'teamengage' entry");
 
     run = deps(env);
-    await setupCmd(["--agent", "windsurf", "--apply", "--yes"], undefined, run.d);
+    await setupCmd(["--agent", "roo-code", "--apply", "--yes"], undefined, run.d);
     run = deps(env);
-    expect(await setupCmd(["--agent", "windsurf", "--check"], undefined, run.d)).toBe(0);
+    expect(await setupCmd(["--agent", "roo-code", "--check"], undefined, run.d)).toBe(0);
     const text = run.lines.join("\n");
     expect(text).toContain("the server is runnable");
     expect(text).toContain("unproven");
