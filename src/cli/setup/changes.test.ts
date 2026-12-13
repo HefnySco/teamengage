@@ -11,6 +11,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -404,7 +405,7 @@ describe("removal", () => {
     const p = plan([linkTo(link, srcA, "link a")]);
     applyPlan(env(), p);
     // the user repoints it
-    rmSync(link);
+    unlinkSync(link);
     symlinkSync(srcB, link, "dir");
 
     const report = removePlan(env(), p);
