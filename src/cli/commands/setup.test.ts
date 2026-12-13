@@ -12,6 +12,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { SETUP_HELP, setupCmd, type SetupDeps } from "./setup.js";
+import { applyPlan } from "../setup/changes.js";
+import { genericPlan } from "../setup/generic.js";
+import { registryEntry } from "../setup/registry.js";
 import { stdioServerSpec, type ClientAdapter, type SetupEnv } from "../setup/types.js";
 
 /** a fake home for every fixture — never the real one, never user data */
@@ -277,17 +280,13 @@ describe("te setup — the generic path", () => {
     expect(text).toContain("result: configured");
   });
 
-  it("routes the entry through the client's own servers pointer (opencode mcp.servers)", async () => {
+  it("routes the entry through the client's own servers pointer (opencode mcp.servers)", () => {
     const { home, ws } = tmpHome();
     const env: SetupEnv = { home, workspaceRoot: ws, teCommand: "/fixture/te" };
-    const run = deps(env);
-    expect(
-      await setupCmd(
-        ["--agent", "opencode", "--scope", "user", "--apply", "--yes"],
-        undefined,
-        run.d,
-      ),
-    ).toBe(1);
+    // opencode has a real adapter now — its entry keeps the only custom
+    // serversPointer, so the generic plan is driven here directly
+    const plan = genericPlan(env, registryEntry("opencode")!, "user", "coder");
+    applyPlan(env, plan, {});
     const cfg = JSON.parse(readFileSync(join(home, ".config/opencode/opencode.json"), "utf8")) as {
       mcp: { servers: Record<string, unknown> };
     };

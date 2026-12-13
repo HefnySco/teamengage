@@ -21,8 +21,10 @@
  */
 
 import { antigravityAdapter } from "./clients/antigravity.js";
+import { codexAdapter } from "./clients/codex.js";
 import { cursorAdapter } from "./clients/cursor.js";
 import { geminiCliAdapter } from "./clients/gemini-cli.js";
+import { opencodeAdapter } from "./clients/opencode.js";
 import { vscodeCopilotAdapter } from "./clients/vscode-copilot.js";
 import {
   CLIENT_SUPPORT,
@@ -449,6 +451,11 @@ export const CLIENT_REGISTRY: readonly ClientRegistryEntry[] = [
         workspace: [".codex/config.toml"],
       },
     },
+    // lazy: the adapter reads its entry back through registryEntry — an
+    // eager field would run while the adapter module is still initializing
+    get adapter() {
+      return codexAdapter();
+    },
   },
   {
     record: record("opencode"),
@@ -491,6 +498,11 @@ export const CLIENT_REGISTRY: readonly ClientRegistryEntry[] = [
       },
       // OpenCode 2 nests servers under mcp.servers, not the mcpServers default
       serversPointer: ["mcp", "servers"],
+    },
+    // lazy: the adapter reads its entry back through registryEntry — an
+    // eager field would run while the adapter module is still initializing
+    get adapter() {
+      return opencodeAdapter();
     },
   },
   {
