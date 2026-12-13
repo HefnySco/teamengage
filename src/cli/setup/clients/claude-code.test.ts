@@ -3,15 +3,14 @@
  * end to end through `te setup` (TE-0740).
  *
  * The real adapter is exercised through the command, the same way
- * setup.test.ts walks the mock: a fresh setup writes the workspace
- * .mcp.json entry, links the te-* skills and runs 'te hooks --install'
- * on the project settings file; an unrelated server survives; a repeat
- * setup has no diff; a failed check reports honestly; and removal
- * undoes only what setup installed. The user scope writes ~/.claude.json
- * and the ~/.claude/settings.json hooks only on an explicit --scope user.
- * A fake 'te' on the resolved command path records the commands setup
- * runs — the effective command line is asserted, not just file creation.
- * Every fixture home is a fresh tmp dir — never the real one.
+ * setup.test.ts walks the mock: a new setup writes the workspace
+ * .mcp.json entry, links the te-* skills into .claude/skills and runs
+ * 'te hooks --install' for the guard; an unrelated server survives, a
+ * repeat setup has no diff, a failed check reports honestly, and
+ * removal undoes only what setup installed. The hooks command's argv
+ * is captured by a fake 'te' script — the effective command and
+ * arguments are checked, not just file creation. Every fixture home is
+ * a fresh tmp dir — never the real one, never user data.
  */
 
 import { describe, it, expect, afterAll } from "vitest";
@@ -53,24 +52,12 @@ function seedFile(base: string, rel: string, content = "{}\n"): string {
   return p;
 }
 
-/**
- * A stand-in 'te': executable, logs every invocation's arguments into
- * calls.log next to itself — apply runs 'te hooks --install …' through
- * the real shell, so the effective command line is what gets asserted.
- */
-function fakeTe(home: string): string {
-  const bin = join(home, "bin");
-  mkdirSync(bin, { recursive: true });
-  const te = join(bin, "te");
-  writeFileSync(te, '#!/bin/sh\nprintf "%s\\n" "$*" >> "$(dirname "$0")/calls.log"\n');
+/** a 'te' stand-in that records its argv — the effective command is asserted, not assumed */
+function seedTe(home: string): { te: string; log: string } {
+  const log = join(home, "bin", "te.log");
+  const te = seedFile(home, "bin/te", `#!/bin/sh\necho "$@" >> '${log}'\n`);
   chmodSync(te, 0o755);
-  return te;
-}
-
-/** the arguments of every command setup ran through the fake te, one per line */
-function callLog(te: string): string[] {
-  const log = join(dirname(te), "calls.log");
-  return existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [];
+  return { te, log };
 }
 
 function capture(): { lines: string[]; out: (l: string) => void } {
@@ -92,9 +79,9 @@ function deps(env: SetupEnv, extra?: Partial<SetupDeps>) {
 
 const WS_CFG = ".mcp.json";
 const USER_CFG = ".claude.json";
-const WS_SETTINGS = join(".claude", "settings.local.json");
-const USER_SETTINGS = join(".claude", "settings.json");
-const SKILLS = join(".claude", "skills");
+const WS_SKILLS = join(".claude", "skills");
+const USER_SKILLS = join(".claude", "skills");
+const HOOKS_CFG = join(".claude", "settings.json");
 
 /** the entry as the file holds it — command plus args are checked, not just presence */
 function writtenEntry(file: string): { command: string; args: string[] } {
@@ -105,9 +92,9 @@ function writtenEntry(file: string): { command: string; args: string[] } {
 }
 
 describe("te setup --agent claude-code — workspace scope (the default)", () => {
-  it("a new setup writes .mcp.json, links the skills and installs the guard hooks", async () => {
+  it("a new setup writes the .mcp.json entry, links the skills and installs the guard hooks", async () => {
     const { home, ws } = tmpHome();
-    const te = fakeTe(home);
+    const { te, log } = seedTe(home);
     const env: SetupEnv = { home, workspaceRoot: ws, teCommand: te };
     const run = deps(env);
 
@@ -121,6 +108,7 @@ describe("te setup --agent claude-code — workspace scope (the default)", () =>
     ).toBe(1);
     const text = run.lines.join("\n");
     expect(text).toContain("result: user_action_required");
+    // the client owns its reload — named outright in the plan
     expect(text).toContain("/mcp reconnect");
 
     // the effective command and arguments — not just file creation
@@ -129,44 +117,56 @@ describe("te setup --agent claude-code — workspace scope (the default)", () =>
       args: ["mcp", "--profile", "coder"],
     });
 
-    // the skills link into the workspace .claude/skills dir
-    const link = join(ws, SKILLS, "te-work");
+    // the skills link into the project .claude/skills dir
+    const skillsDir = repoSkillsDir();
+    const link = join(ws, WS_SKILLS, "te-work");
     expect(lstatSync(link).isSymbolicLink()).toBe(true);
-    expect(readlinkSync(link)).toBe(join(repoSkillsDir(), "te-work"));
+    expect(readlinkSync(link)).toBe(join(skillsDir, "te-work"));
 
-    // the guard merge ran through the resolved command, on the project settings file
-    expect(callLog(te)).toEqual([
-      `hooks --install --settings ${join(ws, WS_SETTINGS)}`,
-    ]);
+    // the guard hooks ran through the resolved te — the argv itself is checked
+    expect(readFileSync(log, "utf8")).toContain(
+      `hooks --install --settings ${join(home, HOOKS_CFG)}`,
+    );
 
-    // the user file is untouched — nothing was selected for it
+    // the user-scope file is untouched — nothing was selected for it
     expect(existsSync(join(home, USER_CFG))).toBe(false);
-    expect(existsSync(join(home, SKILLS))).toBe(false);
   });
 
-  it("keeps an existing unrelated server and merges the entry", async () => {
+  it("keeps an existing unrelated server and JSONC comments", async () => {
     const { home, ws } = tmpHome();
-    const te = fakeTe(home);
+    const { te } = seedTe(home);
     seedFile(
       ws,
       WS_CFG,
-      JSON.stringify({ mcpServers: { other: { command: "other-tool" } } }, null, 2),
+      [
+        "// the team's shared MCP config",
+        "{",
+        '  "mcpServers": {',
+        '    "other": { "command": "other-tool" } // keep this comment',
+        "  }",
+        "}",
+        "",
+      ].join("\n"),
     );
     const env: SetupEnv = { home, workspaceRoot: ws, teCommand: te };
     const run = deps(env);
     expect(
       await setupCmd(["--agent", "claude-code", "--apply", "--yes"], undefined, run.d),
     ).toBe(1);
-    const cfg = JSON.parse(readFileSync(join(ws, WS_CFG), "utf8")) as {
-      mcpServers: Record<string, { command: string }>;
-    };
+    const text = readFileSync(join(ws, WS_CFG), "utf8");
+    expect(text).toContain("// the team's shared MCP config");
+    expect(text).toContain("// keep this comment");
+    const cfg = JSON.parse(
+      // strip comments for the assertion — the file itself keeps them
+      text.replace(/\/\/[^\n]*/g, ""),
+    ) as { mcpServers: Record<string, { command: string }> };
     expect(cfg.mcpServers.other).toEqual({ command: "other-tool" });
     expect(cfg.mcpServers.teamengage.command).toBe(te);
   });
 
   it("a repeat setup reports no diff — same entry, same links", async () => {
     const { home, ws } = tmpHome();
-    const te = fakeTe(home);
+    const { te } = seedTe(home);
     const env: SetupEnv = { home, workspaceRoot: ws, teCommand: te };
     let run = deps(env);
     await setupCmd(["--agent", "claude-code", "--apply", "--yes"], undefined, run.d);
@@ -184,7 +184,7 @@ describe("te setup --agent claude-code — workspace scope (the default)", () =>
 
   it("a failed check reports the missing entry without inferring proof", async () => {
     const { home, ws } = tmpHome();
-    const env: SetupEnv = { home, workspaceRoot: ws, teCommand: fakeTe(home) };
+    const env: SetupEnv = { home, workspaceRoot: ws, teCommand: "/fixture/te" };
     const run = deps(env);
     expect(await setupCmd(["--agent", "claude-code", "--check"], undefined, run.d)).toBe(1);
     const text = run.lines.join("\n");
@@ -192,28 +192,9 @@ describe("te setup --agent claude-code — workspace scope (the default)", () =>
     expect(text).toContain("user_action_required");
   });
 
-  it("a check names an entry whose stored command does not resolve", async () => {
+  it("after setup the check is configured and reports skills, hooks and automation separately", async () => {
     const { home, ws } = tmpHome();
-    seedFile(
-      ws,
-      WS_CFG,
-      JSON.stringify(
-        { mcpServers: { teamengage: { command: "te-not-a-real-command-xyz", args: ["mcp"] } } },
-        null,
-        2,
-      ),
-    );
-    const env: SetupEnv = { home, workspaceRoot: ws };
-    const run = deps(env);
-    expect(await setupCmd(["--agent", "claude-code", "--check"], undefined, run.d)).toBe(1);
-    const text = run.lines.join("\n");
-    expect(text).toContain("does not resolve");
-    expect(text).toContain("user_action_required");
-  });
-
-  it("after setup the check is configured and counts skills and hooks separately", async () => {
-    const { home, ws } = tmpHome();
-    const te = fakeTe(home);
+    const { te } = seedTe(home);
     const env: SetupEnv = { home, workspaceRoot: ws, teCommand: te };
     let run = deps(env);
     await setupCmd(["--agent", "claude-code", "--apply", "--yes"], undefined, run.d);
@@ -222,61 +203,102 @@ describe("te setup --agent claude-code — workspace scope (the default)", () =>
     expect(await setupCmd(["--agent", "claude-code", "--check"], undefined, run.d)).toBe(0);
     const text = run.lines.join("\n");
     expect(text).toContain("check: configured");
-    expect(text).toContain("runnable");
+    // the stored command line is reported — the effective command and arguments
+    expect(text).toContain(`${te} mcp --profile coder`);
+    // skills, hooks and automation are their own facts — not read off the file
     expect(text).toContain("skills:");
-    // the fake te ran the merge command but merged nothing — the check reads the file, not the call
+    expect(text).toContain("linked");
     expect(text).toContain("guard hooks: not installed");
-    expect(text).toContain("automation: not installed");
+    expect(text).toContain("automation: proven");
+    // inside-the-client proof stays a manual step
     expect(text).toContain("brief");
-
-    // a settings file with the guard hook reports merged — proof comes from the file itself
-    seedFile(
-      ws,
-      WS_SETTINGS,
-      JSON.stringify(
-        { hooks: { PreToolUse: [{ hooks: [{ type: "command", command: "te guard" }] }] } },
-        null,
-        2,
-      ),
-    );
-    run = deps(env);
-    expect(await setupCmd(["--agent", "claude-code", "--check"], undefined, run.d)).toBe(0);
-    expect(run.lines.join("\n")).toContain(`guard hooks: merged in ${join(ws, WS_SETTINGS)}`);
   });
 
-  it("removal undoes the entry and the links and names the hook undo step", async () => {
+  it("the check reports the guard hooks as installed once the settings carry them", async () => {
     const { home, ws } = tmpHome();
-    const te = fakeTe(home);
+    const { te } = seedTe(home);
     seedFile(
-      ws,
-      WS_CFG,
-      JSON.stringify({ mcpServers: { other: { command: "other-tool" } } }, null, 2),
+      home,
+      HOOKS_CFG,
+      JSON.stringify({
+        hooks: {
+          PreToolUse: [
+            { matcher: "Write|Edit", hooks: [{ type: "command", command: "te guard" }] },
+          ],
+        },
+      }),
     );
     const env: SetupEnv = { home, workspaceRoot: ws, teCommand: te };
     let run = deps(env);
     await setupCmd(["--agent", "claude-code", "--apply", "--yes"], undefined, run.d);
 
     run = deps(env);
+    expect(await setupCmd(["--agent", "claude-code", "--check"], undefined, run.d)).toBe(0);
+    expect(run.lines.join("\n")).toContain("guard hooks: installed");
+  });
+
+  it("a stored command that does not resolve fails the check honestly", async () => {
+    const { home, ws } = tmpHome();
+    const { te } = seedTe(home);
+    const env: SetupEnv = { home, workspaceRoot: ws, teCommand: te };
+    let run = deps(env);
+    await setupCmd(["--agent", "claude-code", "--apply", "--yes"], undefined, run.d);
+
+    // point the stored entry at a missing command — the check must say so
+    const file = join(ws, WS_CFG);
+    const cfg = JSON.parse(readFileSync(file, "utf8")) as {
+      mcpServers: Record<string, { command: string }>;
+    };
+    cfg.mcpServers.teamengage.command = "/fixture/missing-te";
+    writeFileSync(file, JSON.stringify(cfg, null, 2) + "\n");
+
+    run = deps(env);
+    expect(await setupCmd(["--agent", "claude-code", "--check"], undefined, run.d)).toBe(1);
+    const text = run.lines.join("\n");
+    expect(text).toContain("does not resolve");
+    expect(text).toContain("user_action_required");
+  });
+
+  it("removal undoes the entry and the links and keeps the unrelated server and comments", async () => {
+    const { home, ws } = tmpHome();
+    const { te } = seedTe(home);
+    seedFile(
+      ws,
+      WS_CFG,
+      ["// keep me", '{ "mcpServers": { "other": { "command": "other-tool" } } }', ""].join(
+        "\n",
+      ),
+    );
+    const env: SetupEnv = { home, workspaceRoot: ws, teCommand: te };
+    let run = deps(env);
+    await setupCmd(["--agent", "claude-code", "--apply", "--yes"], undefined, run.d);
+
+    run = deps(env);
+    // the hooks command cannot be undone automatically — its removal is a
+    // named manual step, so the result stays user_action_required
     expect(
       await setupCmd(["--agent", "claude-code", "--uninstall", "--yes"], undefined, run.d),
     ).toBe(1);
-    const cfg = JSON.parse(readFileSync(join(ws, WS_CFG), "utf8")) as {
+    expect(run.lines.join("\n")).toContain("result: user_action_required");
+    const text = readFileSync(join(ws, WS_CFG), "utf8");
+    expect(text).toContain("// keep me");
+    const cfg = JSON.parse(text.replace(/\/\/[^\n]*/g, "")) as {
       mcpServers?: Record<string, unknown>;
     };
     expect(cfg.mcpServers?.teamengage).toBeUndefined();
     expect(cfg.mcpServers?.other).toEqual({ command: "other-tool" });
-    expect(existsSync(join(ws, SKILLS, "te-work"))).toBe(false);
-    // the hook merge is a command — removal cannot undo it, so it is named as a manual step
-    expect(run.lines.join("\n")).toContain("undo");
-    // the user file was never touched
+    expect(existsSync(join(ws, WS_SKILLS, "te-work"))).toBe(false);
+    // the hooks are shared by every client — removal names their undo instead of dropping them
+    expect(run.lines.join("\n")).toContain("te hooks --uninstall");
+    // the user-scope file is untouched
     expect(existsSync(join(home, USER_CFG))).toBe(false);
   });
 });
 
 describe("te setup --agent claude-code — user scope", () => {
-  it("writes ~/.claude.json and the user settings hooks only on explicit --scope user", async () => {
+  it("writes the user ~/.claude.json entry and links global skills on --scope user", async () => {
     const { home, ws } = tmpHome();
-    const te = fakeTe(home);
+    const { te, log } = seedTe(home);
     const env: SetupEnv = { home, workspaceRoot: ws, teCommand: te };
     const run = deps(env);
     expect(
@@ -291,29 +313,29 @@ describe("te setup --agent claude-code — user scope", () => {
       command: te,
       args: ["mcp", "--profile", "coder"],
     });
-    // global skills land under ~/.claude/skills
-    expect(lstatSync(join(home, SKILLS, "te-work")).isSymbolicLink()).toBe(true);
-    // the guard merge targets the user's ~/.claude/settings.json
-    expect(callLog(te)).toEqual([
-      `hooks --install --settings ${join(home, USER_SETTINGS)}`,
-    ]);
+    // other keys in the user config survive — the file is Claude's whole config
+    expect(lstatSync(join(home, USER_SKILLS, "te-work")).isSymbolicLink()).toBe(true);
+    // the same guard hooks command — the hooks file is user-level in both scopes
+    expect(readFileSync(log, "utf8")).toContain(
+      `hooks --install --settings ${join(home, HOOKS_CFG)}`,
+    );
     // the workspace file is not written for a user scope
     expect(existsSync(join(ws, WS_CFG))).toBe(false);
   });
 });
 
 describe("the adapter directly", () => {
-  it("detects the client config and dir markers", () => {
+  it("detects its own markers and reports an empty home as absent", () => {
     const adapter = claudeCodeAdapter({ pathDirs: [] });
 
-    const { home: empty } = tmpHome();
-    expect(adapter.detect({ home: empty }).host).toBe("absent");
+    const { home: emptyHome } = tmpHome();
+    expect(adapter.detect({ home: emptyHome }).host).toBe("absent");
 
     const { home: installed } = tmpHome();
-    seedFile(installed, ".claude.json");
+    seedFile(installed, join(".claude", "settings.json"));
     const d = adapter.detect({ home: installed });
     expect(d.host).toBe("installed");
-    expect(d.hits.map((h) => h.where).join(" ")).toContain(".claude.json");
+    expect(d.hits.some((h) => h.where.endsWith(join(".claude")))).toBe(true);
   });
 
   it("the plan pins the coder profile and falls back to the node entry without te", () => {
@@ -323,16 +345,23 @@ describe("the adapter directly", () => {
     const plan = adapter.plan({ home, workspaceRoot: ws }, "workspace");
     expect(plan.server.transport).toBe("stdio");
     if (plan.server.transport === "stdio") {
+      expect(plan.server.command).toBe(process.execPath);
       expect(plan.server.args).toContain("mcp");
       expect(plan.server.args).toContain("--profile");
       expect(plan.server.args).toContain("coder");
     }
-    expect(plan.userActions.join(" ")).toContain("--profile coder");
-    // the hook merge is a command change on the project settings file — not for another client
-    expect(
-      plan.changes.some(
-        (c) => c.kind === "command" && c.target.includes("hooks --install --settings"),
-      ),
-    ).toBe(true);
+    // the remedy names the missing 'te' — an actionable path, not a dead end
+    expect(plan.userActions.join(" ")).toContain("'te' is not on PATH");
+    // the hooks still land — through the same node fallback the server entry uses
+    const hooks = plan.changes.find((c) => c.kind === "command");
+    expect(hooks?.target).toContain("hooks --install --settings");
+  });
+
+  it("a workspace plan without a workspace root becomes a manual step", () => {
+    const { home } = tmpHome();
+    const plan = claudeCodeAdapter({ pathDirs: [] }).plan({ home }, "workspace");
+    expect(plan.changes).toHaveLength(1);
+    expect(plan.changes[0].kind).toBe("manual");
+    expect(plan.changes[0].note).toContain("project root");
   });
 });

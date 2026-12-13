@@ -171,6 +171,15 @@ claim:
   configure. Antigravity's own headless/remote runs are not covered —
   nothing here proves them.
 
+## Verification status
+
+- **Automated (2026-12-13):** [test/agent-setup.test.ts](../../test/agent-setup.test.ts)
+  covers the entry merge, the skill links, a repeat setup, removal, the
+  stdio handshake and a sample brief — green.
+- **Real client:** unverified — no dated task read inside the editor
+  exists yet. The record and the human-test steps are in
+  [verification.md](verification.md).
+
 ## Remove the integration
 
 `te setup --agent antigravity --uninstall` removes the `teamengage`

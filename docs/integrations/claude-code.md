@@ -1,9 +1,10 @@
 # Claude Code — install TeamEngage from one prompt
 
 One prompt takes you from no TeamEngage installation to a local board and a
-read-only check. Every step works today — no automatic setup command is
-needed. Checked against <https://code.claude.com/docs/en/mcp> on
-2026-12-13.
+read-only check. Every step works today. Checked against
+<https://code.claude.com/docs/en/mcp> on 2026-12-13. Claude Code is one of
+the two clients with a proven TeamEngage level — sessions claim, read and
+submit tasks on the production workspaces daily.
 
 ## The prompt
 
@@ -23,57 +24,81 @@ to start — the install guide it fetches is the only input.
 
 ## Automatic setup — `te setup`
 
-After the install step of the prompt, one command connects this client.
-Run it inside the project folder (the workspace root):
+Once the tool is installed, the adapter registers the server for you:
 
 ```bash
 te setup --agent claude-code            # preview — writes nothing
-te setup --agent claude-code --apply    # asks, then merges the entry, links the skills, merges the guard hooks
-te setup --agent claude-code --check    # what is configured vs. what is proven inside the client
+te setup --agent claude-code --apply    # asks on a tty; add --yes in a script
+te setup --agent claude-code --check    # what is proven
 te setup --agent claude-code --uninstall
 ```
 
-The default scope is the workspace: the entry lands in `.mcp.json`, the
-`te-*` skills link into `.claude/skills/`, and the guard hooks merge into
-`.claude/settings.local.json` — all project-local; the settings file is the
-gitignored personal one, so team settings are not rewritten. Add
-`--scope user` only when you want every project on this host connected: the
-entry then lands in `~/.claude.json`, the skills link into
-`~/.claude/skills/`, and the hooks merge into `~/.claude/settings.json` —
-the same file `te hooks --install` writes when run without `--settings`.
+The default scope is the **workspace**: the `teamengage` entry merges into
+the `mcpServers` object in `.mcp.json` at the project root — the project
+file travels with the repo and can be committed — and the `te-*` skills link
+into `.claude/skills/`. For every project on this host instead, run with
+`--scope user`: the entry lands in the top-level `mcpServers` key of
+`~/.claude.json` (Claude's whole config — every other key survives) and the
+skills in `~/.claude/skills/`. The merge is surgical — comments and other
+servers survive, and the previous content is kept under
+`~/.teamengage/setup-backups`. Check which scope the preview names before
+you apply.
 
-The written entry is `"command": "te", "args": ["mcp", "--profile",
-"coder"]` — the `coder` profile. Check the preview line `server: stdio
-"te mcp --profile coder"` and the scope line before you confirm. For a
-look-only profile, edit the entry afterwards or use `claude mcp add` with
-the profile you want.
+Setup also merges the **guard hooks** into `~/.claude/settings.json` by
+running `te hooks --install` — the same command the install guide names.
+The hooks enforce the workspace rules (no hand edits to `.teamengage/`, no
+`te:` line changes, no `git push` from the task folder) and are shared by
+every client and workspace on the host. The hooks file is user-level in
+both scopes on purpose: the project settings file is committed, where a
+machine-local hook command does not belong. Uninstall does not drop them —
+it names `te hooks --uninstall` as your step, because other clients may
+still rely on the guard.
 
-The hook merge runs the standalone `te hooks --install --settings <file>`
-through the resolved server command — the guard stays compatible with
-`te hooks` run by hand, and it is installed for Claude Code only. No other
-client's setup emits it. The hooks deny hand edits to `.teamengage/`,
-changes to `te:` lines, moves into `done/` and `git push` from the task
-folder; `TE_GUARD=off` disables them for one session.
+The stored entry is `{"command": "te", "args": ["mcp", "--profile",
+"coder"]}` — the `coder` profile is the agent tool set (brief → log/ask →
+submit). For a look-only connection, edit `args` to `["mcp", "--profile",
+"core"]` after setup, or use the manual route below. Claude Code's own docs
+also carry a third vendor scope, `local` — a private per-project block
+inside `~/.claude.json`; the project file already covers that load-set and
+is shared, so setup does not write it.
 
-## Register the MCP server (manual route)
+Steps only you can do, because the client owns them:
 
-The manual route stays — use it when `te setup` cannot run, or when the
-client must approve its own change. Claude Code reads two files. Prefer
-the workspace file — it keeps the connection inside the project:
+1. **Reload:** start a new session, or run `/mcp` and reconnect the server.
+   Skills and hooks are picked up at session start too — a session that is
+   already open sees none of them.
+2. **Tool approval:** Claude Code asks before MCP tool calls on first use.
+   Setup never answers it for you.
 
-| Scope | File |
-|---|---|
-| This workspace only | `<workspace-root>/.mcp.json` |
-| Every project on this host | `~/.claude.json` |
+`--check` reports each scope independently: the stored command line and
+whether it resolves, how many skills are linked, and whether the guard
+hooks are present in `~/.claude/settings.json` — the server is runnable
+once the client reloads. Proof _inside_ the client stays the manual
+read-only check below; a file on disk never means a working connection.
 
-The client's own registration command writes the same entry:
+### What `te setup` proves — and what it does not
 
-```bash
-claude mcp add --scope project teamengage -- te mcp --profile coder
-claude mcp add --scope user teamengage -- te mcp --profile coder
-```
+- **MCP connection:** the entry is present and its stored command resolves;
+  inside-the-client proof is the `brief` call below (`/mcp` shows the
+  connection state).
+- **Skills:** the `te-*` skills are linked into `.claude/skills` or
+  `~/.claude/skills` — reported as a count, separately from the connection.
+- **Guard hooks:** the user settings file is checked for the `te guard`
+  hook commands — reported separately.
+- **Automation:** proven — `claude -p` coders, reviewers, advisors and
+  pruners run noninteractively under `te run` and dispatch on the
+  production workspaces. `te run` and dispatch stay in
+  `~/.teamengage/machine.yaml`, untouched by setup.
 
-Or add one entry to the file by hand:
+## Register the MCP server by hand (the manual route)
+
+Claude Code reads a `mcpServers` map from two files. Prefer the project
+file — it keeps the connection inside the project:
+
+| Scope                      | File                                |
+| -------------------------- | ----------------------------------- |
+| This workspace only        | `.mcp.json` at the project root     |
+| Every project on this host | `~/.claude.json` (`mcpServers` key) |
 
 ```json
 {
@@ -86,31 +111,28 @@ Or add one entry to the file by hand:
 }
 ```
 
-`te mcp --print-config coder` prints the same block. The `coder` profile is
-the tool set a working agent needs (brief → log/ask → submit). For a
-look-only connection use `"args": ["mcp", "--profile", "core"]` — it adds the
-`overview`, `query` and `search` reads and drops `submit`.
+The guided alternative — and the client-owned step — is its own command:
 
-If the client does not find `te` on its PATH, call the build directly:
-
-```json
-{
-    "command": "node",
-    "args": ["<clone>/dist/cli/main.js", "mcp", "--profile", "coder"]
-}
+```bash
+claude mcp add --scope project teamengage -- te mcp --profile coder   # project file
+claude mcp add --scope user    teamengage -- te mcp --profile coder   # user file
 ```
 
-## Restart and check
+`te mcp --print-config coder` prints the same server entry. The `coder`
+profile is the tool set a working agent needs (brief → log/ask → submit).
+For a look-only connection use `"args": ["mcp", "--profile", "core"]` — it
+drops `submit`.
 
-Activation needs a fresh session: start a new Claude Code session, or run
-`/mcp` and reconnect the server — a session that is already open does not
-pick up the new entry.
+If Claude Code does not find `te` on its PATH, call the build directly:
+`"command": "node"`, `"args": ["<clone>/dist/cli/main.js", "mcp",
+"--profile", "coder"]`.
 
-`te setup --agent claude-code --check` reports three things separately:
-the config entry and a resolvable server command (the server is
-*runnable*), the `te-*` skill links and the guard-hook merge as their own
-claims, and proof *inside* the client — which stays manual. A written file
-is never claimed as a working connection.
+## Activation and reload
+
+Start a new session, or run `/mcp` and reconnect `teamengage`. Skills under
+`.claude/skills/` or `~/.claude/skills/` and the guard hooks in
+`~/.claude/settings.json` are discovered at the same start — a running
+session needs a fresh one to see all three.
 
 ## The read-only check
 
@@ -127,18 +149,19 @@ identified and no agent run has started.
 
 ## Where the commands run
 
-Every command runs on the machine where the agent runs — the same host that
-must run `te` and the daemon.
+Every command runs on the machine where the Claude Code session runs — the
+same host that must run `te` and the daemon.
 
 - A local project: your desktop. `te` and the daemon live there.
-- Claude Code over SSH or inside a devcontainer: the agent runs on the
-  remote host or inside the container. Install TeamEngage and write
-  `.mcp.json` there — the file on your laptop does not reach it. Repeat the
-  steps on each host that needs one.
+- Claude Code on a remote host (SSH, containers): the session runs on the
+  remote. Install TeamEngage there and put the server in the remote's
+  `.mcp.json` — your laptop's files are not forwarded. A remote install is
+  not an install on your desktop; repeat `te setup` on each host that needs
+  one.
 - The daemon listens on `127.0.0.1` of its own host only — a remote setup
   needs no port forward and no remote URL.
 
-## When the agent cannot do a step
+## When the agent cannot do a step (recovery)
 
 - **Cannot open a URL:** save `AGENTS.md` yourself —
   `curl -LO https://github.com/HefnySco/teamengage/raw/master/AGENTS.md` or a
@@ -147,42 +170,24 @@ must run `te` and the daemon.
 - **Cannot run a command:** run the command it prints in your own terminal
   on the same host and paste the output back. The whole install is a few
   shell commands — none of them needs the agent.
-- **Cannot edit the settings:** add the JSON block to `.mcp.json` or
-  `~/.claude.json` yourself. The restart check is the same.
+- **Cannot edit the settings:** paste the JSON block into `.mcp.json` or
+  `~/.claude.json` yourself. The reload check is the same.
+- **A setup went wrong:** every apply keeps the previous content under
+  `~/.teamengage/setup-backups` — restore the file from there, or run
+  `te setup --agent claude-code --uninstall` and start again.
 - **No MCP at all:** the daemon's agent API is plain HTTP on
   `127.0.0.1:4747`. An agent that can run `curl` works with no registration —
   `curl -s http://127.0.0.1:4747/agent` prints the protocol. MCP registration
   is convenience, not a requirement.
 
-## Skills and automation
-
-These are reported separately from the MCP connection — each is its own
-claim:
-
-- **Skills.** `te setup --apply` links the repo's `te-*` skills into
-  `.claude/skills/` (workspace) or `~/.claude/skills/` (user) — the
-  documented Claude Code skill locations, the same dirs `te skills
-  --install` manages. The links appear in the preview before anything is
-  written, and `--check` counts them.
-- **Guard hooks.** The merge into `settings.local.json` /
-  `settings.json` is Claude Code's own protection — it denies the
-  protocol violations a mistaken agent could make, even when the agent
-  ignores the instructions. `--check` reads the settings file itself and
-  reports `merged` or `not installed`.
-- **Automation.** Setup installs no automation. `te run`, dispatch and
-  `claude -p` noninteractive runs (reviewer / advisor / pruner) stay in
-  `~/.teamengage/machine.yaml` for the human to configure.
-
 ## Remove the integration
 
-`te setup --agent claude-code --uninstall` removes the `teamengage`
-entry and the `te-*` skill links in the selected scope — and only what
-setup installed. The hook merge was a command setup ran, not a file it
-wrote: removal names it as a manual step — undo it with `te hooks
---uninstall --settings <file>` on the same settings file. By hand: delete
-the `teamengage` entry from `.mcp.json` or `~/.claude.json`, or run
-`claude mcp remove teamengage`, and start a new session. Other servers
-and settings stay.
+Run `te setup --agent claude-code --uninstall`, or delete the `teamengage`
+entry from `.mcp.json` / `~/.claude.json` and the `te-*` links from
+`.claude/skills/` / `~/.claude/skills/` by hand, then start a new session.
+Other servers and settings stay. The guard hooks are shared — drop them
+with `te hooks --uninstall` only when no client on the host still uses
+them.
 
 To remove the tool itself, run `npm unlink` inside the clone and delete the
 clone. The task folder and its `.teamengage/` plan data are separate —

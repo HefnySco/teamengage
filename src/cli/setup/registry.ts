@@ -22,7 +22,11 @@
 
 import { antigravityAdapter } from "./clients/antigravity.js";
 import { claudeCodeAdapter } from "./clients/claude-code.js";
+import { codexAdapter } from "./clients/codex.js";
+import { cursorAdapter } from "./clients/cursor.js";
 import { devinAdapter } from "./clients/devin.js";
+import { geminiCliAdapter } from "./clients/gemini-cli.js";
+import { opencodeAdapter } from "./clients/opencode.js";
 import { vscodeCopilotAdapter } from "./clients/vscode-copilot.js";
 import { windsurfAdapter } from "./clients/windsurf.js";
 import {
@@ -317,6 +321,8 @@ export const CLIENT_REGISTRY: readonly ClientRegistryEntry[] = [
         workspace: [".devin/mcp_config.json"],
       },
     },
+    // lazy: the adapter reads its entry back through registryEntry — an
+    // eager field would run while the adapter module is still initializing
     get adapter() {
       return devinAdapter();
     },
@@ -371,6 +377,8 @@ export const CLIENT_REGISTRY: readonly ClientRegistryEntry[] = [
       sharedNote:
         "the Devin Desktop config is shared with the Devin CLI — Windsurf itself is unproven",
     },
+    // lazy: the adapter reads its entry back through registryEntry — an
+    // eager field would run while the adapter module is still initializing
     get adapter() {
       return windsurfAdapter();
     },
@@ -397,6 +405,11 @@ export const CLIENT_REGISTRY: readonly ClientRegistryEntry[] = [
         user: [".cursor/mcp.json"],
         workspace: [".cursor/mcp.json"],
       },
+    },
+    // lazy: the adapter reads its entry back through registryEntry — an
+    // eager field would run while the adapter module is still initializing
+    get adapter() {
+      return cursorAdapter();
     },
   },
   {
@@ -427,6 +440,11 @@ export const CLIENT_REGISTRY: readonly ClientRegistryEntry[] = [
         workspace: [".gemini/settings.json"],
       },
     },
+    // lazy: the adapter reads its entry back through registryEntry — an
+    // eager field would run while the adapter module is still initializing
+    get adapter() {
+      return geminiCliAdapter();
+    },
   },
   {
     record: record("codex"),
@@ -450,6 +468,11 @@ export const CLIENT_REGISTRY: readonly ClientRegistryEntry[] = [
         user: [".codex/config.toml"],
         workspace: [".codex/config.toml"],
       },
+    },
+    // lazy: the adapter reads its entry back through registryEntry — an
+    // eager field would run while the adapter module is still initializing
+    get adapter() {
+      return codexAdapter();
     },
   },
   {
@@ -493,6 +516,11 @@ export const CLIENT_REGISTRY: readonly ClientRegistryEntry[] = [
       },
       // OpenCode 2 nests servers under mcp.servers, not the mcpServers default
       serversPointer: ["mcp", "servers"],
+    },
+    // lazy: the adapter reads its entry back through registryEntry — an
+    // eager field would run while the adapter module is still initializing
+    get adapter() {
+      return opencodeAdapter();
     },
   },
   {

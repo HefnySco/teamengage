@@ -2,37 +2,41 @@
  * src/cli/setup/clients/claude-code.ts — the Claude Code adapter for
  * `te setup` (TE-0740).
  *
- * Claude Code registers stdio servers under a top-level `mcpServers`
- * map in two files: the project `.mcp.json` (workspace scope, the
- * default — a project-local connection that travels with the repo) and
- * the user `~/.claude.json` (every project on the host). The preserving
- * JSON editor merges the 'teamengage' entry, so other servers and
- * project settings survive.
+ * Claude Code reads a portable `mcpServers` map from two files: the
+ * project `.mcp.json` at the workspace root (the default scope — a
+ * project-local connection that travels with the repo) and the
+ * top-level `mcpServers` key of `~/.claude.json` (the user scope).
+ * Entries are merged by the shared preserving editor, so other servers
+ * and every other key of the user config survive (checked 2026-12-13,
+ * https://code.claude.com/docs/en/mcp). A third vendor scope — `local`,
+ * a per-project block inside `~/.claude.json` — stays a manual route;
+ * the project file covers the same load-set and is shared.
  *
- * What this adapter adds over the generic path — the three pieces that
- * make Claude Code a first-class TeamEngage client, each reused from
- * its standalone command so `te hooks`, `te skills` and the guard keep
- * working on their own:
- *   - the te-* skills link into the documented skills dirs
- *     (project .claude/skills, user ~/.claude/skills), so removal
- *     undoes them like any other change;
- *   - the guard hooks merge through `te hooks --install --settings
- *     <file>` — the project-local .claude/settings.local.json for a
- *     workspace setup, ~/.claude/settings.json for a user setup. The
- *     hooks are Claude Code's own: this adapter installs them for
- *     Claude Code only, never for another client.
- *   - verify() reports the MCP entry, the skill links and the hook
- *     merge as separate claims — a file on disk means the server is
- *     runnable; proof inside the client stays the manual 'brief' call.
+ * The plan reuses the existing helpers instead of re-doing them: the
+ * te-* skills link into the scope's `.claude/skills` dir, and the guard
+ * hooks land through `te hooks --install` as a command change — never
+ * a hand-rolled settings merge. The hooks file is the user-level
+ * `~/.claude/settings.json` in both scopes: the guard covers every
+ * TeamEngage workspace on the host, and the project settings file is
+ * committed, where a machine-local hook command does not belong.
  *
- * The client keeps its own reload step (a new session, or /mcp
- * reconnect) and its own registration command ('claude mcp add …') as
- * the documented manual alternative — setup never runs it.
+ * The client owns the steps a file edit cannot do: the reload (a new
+ * session, or `/mcp` reconnect) and its own registration command —
+ * `claude mcp add --scope project|user` stays the manual alternative.
+ * Removal of the hooks is a named manual step: they are shared by
+ * every client and workspace, so uninstall names `te hooks
+ * --uninstall` instead of dropping them silently.
  */
 
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { configEdit, linkTo, manualStep, runCommand, SETUP_SERVER_NAME } from "../changes.js";
+import {
+  configEdit,
+  linkTo,
+  manualStep,
+  runCommand,
+  SETUP_SERVER_NAME,
+} from "../changes.js";
 import { repoSkills, repoSkillsDir, skillState } from "../../commands/skills.js";
 import { detectClient } from "../detect.js";
 import { defaultServersPointer, editorForFormat, formatForFile } from "../formats/index.js";
@@ -54,58 +58,35 @@ import {
 /** the matrix row — from CLIENT_SUPPORT so module init never touches the registry (import cycle) */
 const RECORD: ClientRecord = CLIENT_SUPPORT.find((r) => r.id === "claude-code")!;
 
-/** the config file each scope lands in, relative to its root */
-const MCP_FILE: Record<ClientScope, string> = {
-  workspace: ".mcp.json",
-  user: ".claude.json",
-};
-
 /** the skills dir each scope links into, relative to its root */
-const SKILLS_DIR: Record<ClientScope, string> = {
-  workspace: join(".claude", "skills"),
-  user: join(".claude", "skills"),
-};
+const SKILLS_DIR = join(".claude", "skills");
 
-/**
- * The settings file the guard hooks merge into. A workspace setup uses
- * the gitignored project file `.claude/settings.local.json`; a user
- * setup uses `~/.claude/settings.json` — the same file `te hooks
- * --install` writes when run without --settings.
- */
-const SETTINGS_FILE: Record<ClientScope, string> = {
-  workspace: join(".claude", "settings.local.json"),
-  user: join(".claude", "settings.json"),
-};
-
-/** the client's own registration command, per scope — the documented manual route */
-function claudeAdd(scope: ClientScope): string {
-  const s = scope === "workspace" ? "project" : "user";
-  return `claude mcp add --scope ${s} ${SETUP_SERVER_NAME} -- te mcp --profile ${DEFAULT_SETUP_PROFILE}`;
-}
+/** the hooks file — the user-level settings in both scopes; the guard covers every workspace */
+const HOOKS_SETTINGS = join(".claude", "settings.json");
 
 function scopeRoot(env: SetupEnv, scope: ClientScope): string | undefined {
   return scope === "workspace" ? env.workspaceRoot : env.home;
 }
 
-/** quote a shell word only when it needs it — command changes run under `shell: true` */
-const shq = (s: string) => (/[^\w\-./:=]/.test(s) ? JSON.stringify(s) : s);
+/** the config file each scope lands in — the project .mcp.json, or the user's ~/.claude.json */
+function targetFile(env: SetupEnv, scope: ClientScope): string | undefined {
+  const root = scopeRoot(env, scope);
+  if (root === undefined) return undefined;
+  return scope === "workspace" ? join(root, ".mcp.json") : join(root, ".claude.json");
+}
 
-/**
- * A standalone `te` subcommand on the resolved server command — `te …`
- * when te resolves, `node <repo>/dist/cli/main.js …` on the fallback
- * path. The entry and the helper steps share the resolved command, so
- * a server the client can run can also install the guards.
- */
-function toolCommand(spec: ServerSpec, args: string[]): string {
-  if (spec.transport !== "stdio") return "";
-  const argv = spec.args ?? [];
-  const cut = argv.indexOf("mcp");
-  const prefix = cut === -1 ? argv : argv.slice(0, cut);
-  return [spec.command, ...prefix, ...args].map(shq).join(" ");
+/** shell-quote one token so the command survives the system shell */
+const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+
+/** the `te` invocation the resolved server spec implies — [] when the spec is not stdio */
+function teArgv(server: ServerSpec): string[] {
+  if (server.transport !== "stdio") return [];
+  const i = (server.args ?? []).indexOf("mcp");
+  return [server.command, ...(server.args ?? []).slice(0, i === -1 ? 0 : i)];
 }
 
 /** the te-* skill links for a scope — a manual step when the repo's skills/ cannot be resolved */
-function skillChanges(root: string, scope: ClientScope): SetupChange[] {
+function skillChanges(root: string): SetupChange[] {
   let skillsDir: string;
   let names: string[];
   try {
@@ -114,27 +95,70 @@ function skillChanges(root: string, scope: ClientScope): SetupChange[] {
   } catch {
     return [
       manualStep(
-        `link the te-* skills into ${join(root, SKILLS_DIR[scope])}`,
+        `link the te-* skills into ${join(root, SKILLS_DIR)}`,
         "the repo's skills dir could not be resolved — run 'te skills --install --dir <dir>'",
       ),
     ];
   }
   return names.map((skill) =>
-    linkTo(join(root, SKILLS_DIR[scope], skill), join(skillsDir, skill), `link the ${skill} skill`),
+    linkTo(join(root, SKILLS_DIR, skill), join(skillsDir, skill), `link the ${skill} skill`),
   );
 }
 
 /**
- * The plan for one scope. The workspace `.mcp.json` is the default — a
- * project-local connection plus project-local skills and guard hooks
- * (.claude/settings.local.json, kept out of git). The client's own
- * 'claude mcp add' stays the manual alternative; the reload is the
- * user's step.
+ * The guard hooks change — `te hooks --install` merges them into the
+ * user-level settings file (the same file the standalone command
+ * writes). Only emitted when a `te` invocation resolves; without one
+ * the install stays a manual step.
+ */
+function hooksChanges(env: SetupEnv, server: ServerSpec): SetupChange[] {
+  const settings = join(env.home, HOOKS_SETTINGS);
+  const te = teArgv(server);
+  if (te.length === 0) {
+    return [
+      manualStep(
+        "run 'te hooks --install' to merge the TeamEngage guard hooks into ~/.claude/settings.json",
+        "the guard needs the same 'te' command the server entry uses — put 'te' on PATH first",
+      ),
+    ];
+  }
+  return [
+    runCommand(
+      `${te.map(shq).join(" ")} hooks --install --settings ${shq(settings)}`,
+      `merge the TeamEngage guard hooks into ${settings} — the same as 'te hooks --install'`,
+    ),
+    manualStep(
+      "to drop the guard hooks run 'te hooks --uninstall'",
+      "the hooks are shared by every workspace — remove them only when no client uses them",
+    ),
+  ];
+}
+
+/** the reload, registration and manual steps the client owns — the file edit cannot do them */
+function userActions(scope: ClientScope, remedy?: string): string[] {
+  const actions = [
+    `${RECORD.reload} — skills and hooks are picked up at session start too, so a session that is already open needs a fresh one`,
+    scope === "workspace"
+      ? `manual route kept: 'claude mcp add --scope project ${SETUP_SERVER_NAME} -- te mcp --profile ${DEFAULT_SETUP_PROFILE}' — the client owns its own registration`
+      : `manual route kept: 'claude mcp add --scope user ${SETUP_SERVER_NAME} -- te mcp --profile ${DEFAULT_SETUP_PROFILE}' — the client owns its own registration`,
+    "a third vendor scope ('local') keeps the entry private to you in this project inside ~/.claude.json — the project file already covers it",
+  ];
+  if (remedy !== undefined) actions.push(remedy);
+  return actions;
+}
+
+/**
+ * The plan for one scope. Workspace scope writes only project files
+ * (`.mcp.json` + `.claude/skills/`); user scope writes `~/.claude.json`
+ * and `~/.claude/skills/`. Both scopes add the guard hooks command —
+ * the hooks live in the user-level settings either way. The stored
+ * entry is `{command, args}`: `type` is optional for a stdio server
+ * (the docs' own .mcp.json examples omit it, checked 2026-12-13).
  */
 function plan(env: SetupEnv, scope: ClientScope, pathDirs?: string[]): SetupPlan {
   const server = genericServer(env, DEFAULT_SETUP_PROFILE, pathDirs);
-  const root = scopeRoot(env, scope);
-  if (scope === "workspace" && root === undefined) {
+  const file = targetFile(env, scope);
+  if (file === undefined) {
     return {
       client: RECORD.id,
       scope,
@@ -148,27 +172,22 @@ function plan(env: SetupEnv, scope: ClientScope, pathDirs?: string[]): SetupPlan
       userActions: [],
     };
   }
-  const mcpFile = join(root!, MCP_FILE[scope]);
-  const settingsFile = join(root!, SETTINGS_FILE[scope]);
   const changes: SetupChange[] = [
     configEdit(
-      mcpFile,
-      defaultServersPointer(formatForFile(mcpFile)),
-      `register '${SETUP_SERVER_NAME}' (stdio te mcp)`,
+      file,
+      defaultServersPointer(formatForFile(file)),
+      `register '${SETUP_SERVER_NAME}' (stdio te mcp) — other servers and settings stay untouched`,
     ),
-    ...skillChanges(root!, scope),
-    runCommand(
-      toolCommand(server.spec, ["hooks", "--install", "--settings", settingsFile]),
-      `merge the TeamEngage guard hooks into ${settingsFile} (PreToolUse, SessionStart, mail)`,
-    ),
+    ...skillChanges(scopeRoot(env, scope)!),
+    ...hooksChanges(env, server.spec),
   ];
-  const userActions = [
-    RECORD.reload,
-    `the entry pins '--profile ${DEFAULT_SETUP_PROFILE}' — for another agent profile edit the entry or run 'claude mcp add' with it`,
-    `alternative: use the client's own '${claudeAdd(scope)}' instead of the file edit`,
-  ];
-  if (server.remedy !== undefined) userActions.push(server.remedy);
-  return { client: RECORD.id, scope, server: server.spec, changes, userActions };
+  return {
+    client: RECORD.id,
+    scope,
+    server: server.spec,
+    changes,
+    userActions: userActions(scope, server.remedy),
+  };
 }
 
 /** the stored 'teamengage' entry's effective command line, from the file itself */
@@ -199,7 +218,7 @@ function commandResolves(command: string, pathDirs?: string[]): boolean {
 }
 
 /** how many repo skills are linked under one skills dir — "n/m linked" */
-function skillsState(root: string, scope: ClientScope): { linked: number; total: number } {
+function skillsState(root: string): { linked: number; total: number } {
   let names: string[] = [];
   let skillsDir: string | undefined;
   try {
@@ -209,48 +228,52 @@ function skillsState(root: string, scope: ClientScope): { linked: number; total:
     return { linked: 0, total: 0 };
   }
   const linked = names.filter(
-    (skill) =>
-      skillState(join(root, SKILLS_DIR[scope], skill), join(skillsDir!, skill)) === "linked",
+    (skill) => skillState(join(root, SKILLS_DIR, skill), join(skillsDir!, skill)) === "linked",
   ).length;
   return { linked, total: names.length };
 }
 
-/** the guard hook entries `te hooks --install` merges — a `… guard` command under hooks.* */
-function hooksInstalled(file: string): boolean {
+/** whether the user settings file carries the TeamEngage guard hooks */
+function hooksInstalled(env: SetupEnv): boolean {
+  const file = join(env.home, HOOKS_SETTINGS);
+  if (!existsSync(file)) return false;
   try {
     const settings = JSON.parse(readFileSync(file, "utf8")) as {
       hooks?: Record<string, { hooks?: { command?: string }[] }[]>;
     };
-    for (const entries of Object.values(settings.hooks ?? {})) {
-      for (const entry of entries) {
-        for (const h of entry.hooks ?? []) {
-          if (/(^te|main\.js"?)\s+guard$/.test((h.command ?? "").trim())) return true;
-        }
-      }
-    }
+    return Object.values(settings.hooks ?? {})
+      .flat()
+      .some((entry) =>
+        (entry.hooks ?? []).some((h) => /(^te|main\.js"?)\s+guard$/.test(h.command ?? "")),
+      );
   } catch {
-    /* absent or unreadable — not installed */
+    return false;
   }
-  return false;
 }
 
 /**
- * The honest check: the 'teamengage' entry is present in a documented
- * file and its stored command resolves — the server is runnable once
- * the client reloads. Skill links and the guard-hook merge are counted
- * and named as their own claims; what happens inside the client is
- * never inferred — a new session and a manual 'brief' call stay the
- * user's proof.
+ * What a check can prove — each scope reported independently: the
+ * 'teamengage' entry is present in a documented file and its stored
+ * command resolves, the skill links are counted, and the guard hooks
+ * are checked in the user settings. Automation is the matrix's own
+ * fact — 'claude -p' coders run under te run and dispatch — reported
+ * separately, never inferred from the file.
  */
 function verify(env: SetupEnv, pathDirs?: string[]): SetupOutcome {
-  const files: { file: string; scope: ClientScope }[] = [
+  const files: { file: string; scope: ClientScope; root: string }[] = [
     ...(env.workspaceRoot !== undefined
-      ? [{ file: join(env.workspaceRoot, MCP_FILE.workspace), scope: "workspace" as const }]
+      ? [
+          {
+            file: join(env.workspaceRoot, ".mcp.json"),
+            scope: "workspace" as const,
+            root: env.workspaceRoot,
+          },
+        ]
       : []),
-    { file: join(env.home, MCP_FILE.user), scope: "user" as const },
+    { file: join(env.home, ".claude.json"), scope: "user" as const, root: env.home },
   ];
 
-  for (const { file, scope } of files) {
+  for (const { file, scope, root } of files) {
     const entry = effectiveEntry(file);
     if (entry === undefined) continue;
     const commandLine = [entry.command, ...entry.args].join(" ");
@@ -258,27 +281,23 @@ function verify(env: SetupEnv, pathDirs?: string[]): SetupOutcome {
       return {
         result: "user_action_required",
         note: `${file}: the '${SETUP_SERVER_NAME}' entry runs '${commandLine}' but the command does not resolve — put 'te' on PATH or fix the entry by hand`,
-        userActions: [`fix the server command in ${file}, then 'te setup --agent claude-code --check'`],
+        userActions: [
+          `fix the server command in ${file}, then 'te setup --agent claude-code --check'`,
+        ],
       };
     }
-    const root = scope === "workspace" ? env.workspaceRoot! : env.home;
-    const skills = skillsState(root, scope);
-    const settingsFile = join(root, SETTINGS_FILE[scope]);
-    const hooks = hooksInstalled(settingsFile);
+    const skills = skillsState(root);
+    const skillLine =
+      skills.total > 0 ? `; skills: ${skills.linked}/${skills.total} linked (${scope})` : "";
+    const hookLine = hooksInstalled(env)
+      ? "; guard hooks: installed"
+      : "; guard hooks: not installed — 'te hooks --install' adds them";
     return {
       result: "configured",
-      note:
-        `${file}: '${SETUP_SERVER_NAME}' runs '${commandLine}' — the server is runnable once the client reloads` +
-        `; skills: ${skills.linked}/${skills.total} linked in ${join(root, SKILLS_DIR[scope])}` +
-        `; guard hooks: ${hooks ? `merged in ${settingsFile}` : "not installed"}` +
-        `; automation: not installed by setup`,
+      note: `${file}: '${SETUP_SERVER_NAME}' runs '${commandLine}' — the server is runnable${skillLine}${hookLine}; automation: proven ('claude -p' coders and reviewers run under te run and dispatch)`,
       userActions: [
-        RECORD.reload,
-        hooks
-          ? "the guard hooks deny hand edits to .teamengage/ and git push — TE_GUARD=off disables them for one session"
-          : `merge the guard hooks: 'te hooks --install --settings ${settingsFile}'`,
-        `proof inside the client: ask it to call 'brief' on a known task id — the answer names the task and workspace`,
-        `automation: te run and dispatch stay in ~/.teamengage/machine.yaml for the human`,
+        ...userActions(scope),
+        "proof inside the client: ask Claude Code to call 'brief' on a known task id — the answer names the task and workspace; '/mcp' shows the connection state",
       ],
     };
   }

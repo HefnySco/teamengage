@@ -1,10 +1,11 @@
-# Devin CLI — install TeamEngage from one prompt
+# Devin — install TeamEngage from one prompt
 
 One prompt takes you from no TeamEngage installation to a local board and a
-read-only check. Every step works today — no automatic setup command is
-needed. Checked against
-<https://docs.devin.ai/cli/extensibility/mcp/configuration> on 2026-12-13
-(Devin Local ≥ 3.6, CLI ≥ v3000.3).
+read-only check. Every step works today. Checked against
+<https://docs.devin.ai/cli/extensibility/mcp> on 2026-12-13 (the dedicated
+`mcp_config` files since v3000.3 / Local 3.6). Devin is one of the two
+clients with a proven TeamEngage level — sessions claim, read and submit
+tasks on the production workspaces daily.
 
 ## The prompt
 
@@ -24,62 +25,82 @@ to start — the install guide it fetches is the only input.
 
 ## Automatic setup — `te setup`
 
-After the install step of the prompt, one command connects this client.
-Run it inside the project folder (the workspace root):
+Once the tool is installed, the adapter registers the server for you:
 
 ```bash
 te setup --agent devin            # preview — writes nothing
-te setup --agent devin --apply    # asks, then merges the entry, links the skills, grants the write scope
-te setup --agent devin --check    # what is configured vs. what is proven inside the client
+te setup --agent devin --apply    # asks on a tty; add --yes in a script
+te setup --agent devin --check    # what is proven
 te setup --agent devin --uninstall
 ```
 
-The default scope is the workspace: the entry lands in
-`.devin/mcp_config.json` — a file meant for version control, shared with
-the team — and the `te-*` skills link into `.devin/skills/`. For a
-personal, gitignored entry use `.devin/mcp_config.local.json` by hand
-instead. Add `--scope user` only when you want every project on this host
-connected: the entry then lands in `$XDG_CONFIG_HOME/devin/mcp_config.json`
-(default `~/.config/devin/mcp_config.json`) and the skills link into
-`~/.config/devin/skills/` — detection reports the XDG file wherever it
-actually resolves.
+The default scope is the **workspace**: the `teamengage` entry merges into
+the `mcpServers` object in `.devin/mcp_config.json` at the project root —
+the shared project file that travels with the repo — and the `te-*` skills
+link into `.devin/skills/`. Devin also reads a gitignored sibling,
+`.devin/mcp_config.local.json` (the personal override `devin mcp add`
+writes by default): setup never writes it, but `--check` honors an entry
+there first. For every project on this host instead, run with
+`--scope user`: the entry lands in `~/.config/devin/mcp_config.json` and the
+skills in `~/.config/devin/skills/`. The merge is surgical — comments and
+other servers survive, and the previous content is kept under
+`~/.teamengage/setup-backups`. Check which scope the preview names before
+you apply.
 
-The written entry is `"command": "te", "args": ["mcp", "--profile",
-"coder"]` — the `coder` profile. Check the preview line `server: stdio
-"te mcp --profile coder"` and the scope line before you confirm. For a
-look-only profile, edit the entry afterwards or use `devin mcp add` with
-the profile you want.
+At workspace scope, setup also grants the **write/exec scope** a working
+claim needs: it runs `te devin-scope --install --ws <workspace>`, which
+merges the `Write()`/`Exec()` allow rules (and the git-push, sudo and rm-rf
+denies) into `.devin/config.local.json` — the gitignored, machine-local
+permissions file. The grant runs only when the workspace root is a
+registered TeamEngage workspace on this host; anything else keeps it a
+named manual step. It is Devin's own approval layer — setup never grants
+it for another client, and uninstall names `te devin-scope --uninstall
+--ws <workspace>` as your step instead of dropping permissions silently.
 
-When the folder is a registered TeamEngage workspace, apply also runs
-`te devin-scope --install --ws <name>` through the resolved server command —
-the Devin write scope (`Write()`/`Exec()` allows plus `git push` / `sudo` /
-`rm -rf` denies) merges into the workspace's `.devin/config.local.json`, a
-machine-local file kept out of git. The scope is Devin's own: no other
-client's setup emits it, and the standalone `te devin-scope` command stays
-compatible — re-run it after `repos:` or `resources:` change. An
-unregistered folder gets the scope as a manual step instead: run `te init`
-first, then `te devin-scope --install` from the task folder.
+The stored entry is `{"command": "te", "args": ["mcp", "--profile",
+"coder"]}` — the `coder` profile is the agent tool set (brief → log/ask →
+submit). For a look-only connection, edit `args` to `["mcp", "--profile",
+"core"]` after setup, or use the manual route below.
 
-## Register the MCP server (manual route)
+Steps only you can do, because the client owns them:
 
-The manual route stays — use it when `te setup` cannot run, or when the
-client must approve its own change. Devin reads three files. Prefer the
-project file — it travels with the repo:
+1. **Reload:** start a new session — servers, skills and the scope grant
+   all take effect in a fresh session; a running session keeps its old
+   scope.
+2. **Tool approval:** MCP tool prompts are Devin's own approval step.
+   `permissions` rules such as `mcp__teamengage__*` pre-approve them —
+   setup grants none.
 
-| Scope | File |
-|---|---|
-| This workspace, shared with the team | `<workspace-root>/.devin/mcp_config.json` |
-| This workspace, personal (gitignored) | `<workspace-root>/.devin/mcp_config.local.json` |
-| Every project on this host | `$XDG_CONFIG_HOME/devin/mcp_config.json` (default `~/.config/devin/mcp_config.json`) |
+`--check` reports each scope independently: the stored command line and
+whether it resolves, how many skills are linked, and whether
+`.devin/config.local.json` is present — the server is runnable once the
+client reloads. Proof _inside_ the client stays the manual read-only check
+below; a file on disk never means a working connection.
 
-The client's own registration command writes the same entry:
+### What `te setup` proves — and what it does not
 
-```bash
-devin mcp add -s project teamengage -- te mcp --profile coder
-devin mcp add -s user teamengage -- te mcp --profile coder
-```
+- **MCP connection:** the entry is present and its stored command resolves;
+  inside-the-client proof is the `brief` call below (`devin mcp list`
+  shows the connection state).
+- **Skills:** the `te-*` skills are linked into `.devin/skills` or
+  `~/.config/devin/skills` — reported as a count, separately from the
+  connection.
+- **Scope grant:** the presence of `.devin/config.local.json` is named;
+  `te devin-scope --check` audits the actual rules.
+- **Automation:** proven — `devin -p` coders run noninteractively under
+  `te run` and dispatch on the production workspaces. `te run` and
+  dispatch stay in `~/.teamengage/machine.yaml`, untouched by setup.
 
-Or add one entry to the file by hand:
+## Register the MCP server by hand (the manual route)
+
+Devin reads a `mcpServers` map from a layered set of files. Prefer the
+shared project file — it keeps the connection inside the project:
+
+| Scope                             | File                                   |
+| --------------------------------- | -------------------------------------- |
+| This workspace only               | `.devin/mcp_config.json`               |
+| This workspace, only for you      | `.devin/mcp_config.local.json` (gitignored) |
+| Every project on this host        | `~/.config/devin/mcp_config.json`      |
 
 ```json
 {
@@ -92,31 +113,28 @@ Or add one entry to the file by hand:
 }
 ```
 
-`te mcp --print-config coder` prints the same block. The `coder` profile is
-the tool set a working agent needs (brief → log/ask → submit). For a
-look-only connection use `"args": ["mcp", "--profile", "core"]` — it adds the
-`overview`, `query` and `search` reads and drops `submit`.
+The guided alternative — and the client-owned step — is its own command:
 
-If the client does not find `te` on its PATH, call the build directly:
-
-```json
-{
-    "command": "node",
-    "args": ["<clone>/dist/cli/main.js", "mcp", "--profile", "coder"]
-}
+```bash
+devin mcp add -s project teamengage -- te mcp --profile coder   # writes the .local override by default
+devin mcp add -s user    teamengage -- te mcp --profile coder   # user file
 ```
 
-## Restart and check
+`te mcp --print-config coder` prints the same server entry. The `coder`
+profile is the tool set a working agent needs (brief → log/ask → submit).
+For a look-only connection use `"args": ["mcp", "--profile", "core"]` — it
+drops `submit`.
 
-Activation needs a fresh session: a new Devin session picks up the config —
-a running session keeps the servers it started with. The write scope works
-the same way: `te devin-scope --install` applies to new sessions only.
+If Devin does not find `te` on its PATH, call the build directly:
+`"command": "node"`, `"args": ["<clone>/dist/cli/main.js", "mcp",
+"--profile", "coder"]`.
 
-`te setup --agent devin --check` reports four things separately: the config
-entry and a resolvable server command (the server is *runnable*), the `te-*`
-skill links, the write-scope file as its own claim, and proof *inside* the
-client — which stays manual. A written file is never claimed as a working
-connection.
+## Activation and reload
+
+Start a new session. A new project-scope entry applies per project; the
+user file applies to every project you open. Skills under `.devin/skills/`
+or `~/.config/devin/skills/` and the `.devin/config.local.json` scope rules
+take effect at the same start.
 
 ## The read-only check
 
@@ -133,19 +151,19 @@ identified and no agent run has started.
 
 ## Where the commands run
 
-Every command runs on the machine where the agent runs — the same host that
-must run `te` and the daemon.
+Every command runs on the machine where the Devin session runs — the same
+host that must run `te` and the daemon.
 
 - A local project: your desktop. `te` and the daemon live there.
-- A Devin session on a remote workspace: the agent runs on the remote host.
-  Install TeamEngage and write `.devin/mcp_config.json` there — the file on
-  your laptop does not reach it. Repeat the steps on each host that needs
-  one. The write scope lives in that workspace's `.devin/config.local.json`
-  — the workspace must be registered on that host.
+- Devin on a remote host (SSH, containers): the session runs on the remote.
+  Install TeamEngage there and put the server in the remote's
+  `.devin/mcp_config.json` — your laptop's files are not forwarded. A remote
+  install is not an install on your desktop; repeat `te setup` on each host
+  that needs one.
 - The daemon listens on `127.0.0.1` of its own host only — a remote setup
   needs no port forward and no remote URL.
 
-## When the agent cannot do a step
+## When the agent cannot do a step (recovery)
 
 - **Cannot open a URL:** save `AGENTS.md` yourself —
   `curl -LO https://github.com/HefnySco/teamengage/raw/master/AGENTS.md` or a
@@ -154,40 +172,25 @@ must run `te` and the daemon.
 - **Cannot run a command:** run the command it prints in your own terminal
   on the same host and paste the output back. The whole install is a few
   shell commands — none of them needs the agent.
-- **Cannot edit the settings:** add the JSON block to
-  `.devin/mcp_config.json` yourself. The restart check is the same.
+- **Cannot edit the settings:** paste the JSON block into
+  `.devin/mcp_config.json` or `~/.config/devin/mcp_config.json` yourself.
+  The reload check is the same.
+- **A setup went wrong:** every apply keeps the previous content under
+  `~/.teamengage/setup-backups` — restore the file from there, or run
+  `te setup --agent devin --uninstall` and start again.
 - **No MCP at all:** the daemon's agent API is plain HTTP on
   `127.0.0.1:4747`. An agent that can run `curl` works with no registration —
   `curl -s http://127.0.0.1:4747/agent` prints the protocol. MCP registration
   is convenience, not a requirement.
 
-## Skills and automation
-
-These are reported separately from the MCP connection — each is its own
-claim:
-
-- **Skills.** `te setup --apply` links the repo's `te-*` skills into
-  `.devin/skills/` (workspace) or `~/.config/devin/skills/` (user) — the
-  documented Devin skill locations, the same dirs `te skills --install`
-  manages. The links appear in the preview before anything is written, and
-  `--check` counts them.
-- **Write scope.** The `.devin/config.local.json` rules are Devin's own
-  permission layer — they grant what a claim can hand out and deny the
-  destructive paths, and they apply to new sessions only. `--check` reads
-  the file itself and reports `installed` or `not installed`.
-- **Automation.** Setup installs no automation. `te run`, dispatch and
-  `devin -p` noninteractive runs (the `coder` block) stay in
-  `~/.teamengage/machine.yaml` for the human to configure.
-
 ## Remove the integration
 
-`te setup --agent devin --uninstall` removes the `teamengage` entry and
-the `te-*` skill links in the selected scope — and only what setup
-installed. The scope install was a command setup ran, not a file it wrote:
-removal names it as a manual step — undo it with `te devin-scope
---uninstall --ws <name>`. By hand: delete the `teamengage` entry from the
-`.devin/mcp_config*.json` file it landed in, or run `devin mcp remove
-teamengage`, and start a new session. Other servers and settings stay.
+Run `te setup --agent devin --uninstall`, or delete the `teamengage` entry
+from `.devin/mcp_config.json` / `~/.config/devin/mcp_config.json` and the
+`te-*` links from `.devin/skills/` / `~/.config/devin/skills/` by hand, then
+start a new session. Other servers and settings stay. The scope grant is a
+permissions file — drop it with `te devin-scope --uninstall --ws
+<workspace>` only when no Devin agent works that workspace.
 
 To remove the tool itself, run `npm unlink` inside the clone and delete the
 clone. The task folder and its `.teamengage/` plan data are separate —

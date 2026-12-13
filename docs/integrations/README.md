@@ -89,8 +89,11 @@ today. They graduate to named clients when an adapter lands.
 ## The isolated setup test
 
 Every client adapter passes the same reproducible test — in
-`types.test.ts` against a fixture home today, and in the TE-0743 run
-against real clients in disposable profiles. The steps
+`types.test.ts` against a fixture home, and in
+[test/agent-setup.test.ts](../../test/agent-setup.test.ts) end to end:
+the real adapters' apply/repeat/remove over seeded configs, plus the
+stdio handshake and a sample `brief` read over the same
+`te mcp --profile coder` entry a client launches. The steps
 (`ISOLATED_SETUP_TEST_STEPS`):
 
 1. Detect in an empty home → host `absent`, no hits.
@@ -106,6 +109,10 @@ against real clients in disposable profiles. The steps
 Every step lands on a typed result: `detected`, `configured`,
 `user_action_required`, `verified` or `unsupported`. No user data enters
 the fixtures — homes are fresh tmp dirs and every marker is synthetic.
+
+The dated real-client runs — and the per-client reads that stay
+unverified — are recorded in [verification.md](verification.md). A green
+isolated test never counts as a client result.
 
 ## `te setup` — the common flow
 

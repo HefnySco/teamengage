@@ -3,22 +3,18 @@
  *
  * A mock adapter (unregistered id "mock-ide") proves selection, preview,
  * repeat setup, check and removal through the command; the generic path
- * covers a registry client with no adapter (cursor) and an unknown name
+ * covers a registry client with no adapter (windsurf) and an unknown name
  * (emacs). Every fixture home is a fresh tmp dir — never the real one.
  */
 
 import { describe, it, expect, afterAll, vi } from "vitest";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { SETUP_HELP, setupCmd, type SetupDeps } from "./setup.js";
+import { applyPlan } from "../setup/changes.js";
+import { genericPlan } from "../setup/generic.js";
+import { registryEntry } from "../setup/registry.js";
 import { stdioServerSpec, type ClientAdapter, type SetupEnv } from "../setup/types.js";
 
 /** a fake home for every fixture — never the real one, never user data */
@@ -73,9 +69,7 @@ function mockAdapter(): ClientAdapter {
     },
     plan(env, scope) {
       const file =
-        scope === "workspace"
-          ? join(env.workspaceRoot!, ".mock-ide", "settings.json")
-          : cfg(env);
+        scope === "workspace" ? join(env.workspaceRoot!, ".mock-ide", "settings.json") : cfg(env);
       return {
         client: "mock-ide",
         scope,
@@ -245,16 +239,20 @@ describe("te setup — the generic path", () => {
     const { home, ws } = tmpHome();
     seedFile(
       home,
-      ".cursor/mcp.json",
+      ".config/devin/mcp_config.json",
       JSON.stringify({ mcpServers: { other: { command: "other-tool" } } }, null, 2),
     );
     const env: SetupEnv = { home, workspaceRoot: ws, teCommand: "/fixture/te" };
     const run = deps(env);
     // user scope — the home file keeps its other server
     expect(
-      await setupCmd(["--agent", "cursor", "--scope", "user", "--apply", "--yes"], undefined, run.d),
+      await setupCmd(
+        ["--agent", "windsurf", "--scope", "user", "--apply", "--yes"],
+        undefined,
+        run.d,
+      ),
     ).toBe(1);
-    const cfg = JSON.parse(readFileSync(join(home, ".cursor", "mcp.json"), "utf8")) as {
+    const cfg = JSON.parse(readFileSync(join(home, ".config/devin/mcp_config.json"), "utf8")) as {
       mcpServers: Record<string, { command: string; args?: string[] }>;
     };
     expect(cfg.mcpServers.other).toEqual({ command: "other-tool" });
@@ -268,27 +266,28 @@ describe("te setup — the generic path", () => {
     const { home, ws } = tmpHome();
     const env: SetupEnv = { home, workspaceRoot: ws, teCommand: "/fixture/te" };
     let run = deps(env);
+    // roo-code has no adapter — the generic path drives it end to end
     // nothing configured yet → user_action_required, exit 1
-    expect(await setupCmd(["--agent", "cursor", "--check"], undefined, run.d)).toBe(1);
+    expect(await setupCmd(["--agent", "roo-code", "--check"], undefined, run.d)).toBe(1);
     expect(run.lines.join("\n")).toContain("no 'teamengage' entry");
 
     run = deps(env);
-    await setupCmd(["--agent", "cursor", "--apply", "--yes"], undefined, run.d);
+    await setupCmd(["--agent", "roo-code", "--apply", "--yes"], undefined, run.d);
     run = deps(env);
-    expect(await setupCmd(["--agent", "cursor", "--check"], undefined, run.d)).toBe(0);
+    expect(await setupCmd(["--agent", "roo-code", "--check"], undefined, run.d)).toBe(0);
     const text = run.lines.join("\n");
     expect(text).toContain("the server is runnable");
     expect(text).toContain("unproven");
     expect(text).toContain("result: configured");
   });
 
-  it("routes the entry through the client's own servers pointer (opencode mcp.servers)", async () => {
+  it("routes the entry through the client's own servers pointer (opencode mcp.servers)", () => {
     const { home, ws } = tmpHome();
     const env: SetupEnv = { home, workspaceRoot: ws, teCommand: "/fixture/te" };
-    const run = deps(env);
-    expect(
-      await setupCmd(["--agent", "opencode", "--scope", "user", "--apply", "--yes"], undefined, run.d),
-    ).toBe(1);
+    // opencode has a real adapter now — its entry keeps the only custom
+    // serversPointer, so the generic plan is driven here directly
+    const plan = genericPlan(env, registryEntry("opencode")!, "user", "coder");
+    applyPlan(env, plan, {});
     const cfg = JSON.parse(readFileSync(join(home, ".config/opencode/opencode.json"), "utf8")) as {
       mcp: { servers: Record<string, unknown> };
     };
@@ -340,9 +339,9 @@ describe("te setup — guards and defaults", () => {
     const run = deps(env);
     await setupCmd(["--agent", "mock-ide", "--apply", "--yes"], undefined, run.d);
     expect(run.lines.join("\n")).toContain("result: user_action_required");
-    const cfg = JSON.parse(
-      readFileSync(join(home, ".mock-ide", "settings.json"), "utf8"),
-    ) as { mcpServers: { teamengage: { args: string[] } } };
+    const cfg = JSON.parse(readFileSync(join(home, ".mock-ide", "settings.json"), "utf8")) as {
+      mcpServers: { teamengage: { args: string[] } };
+    };
     expect(cfg.mcpServers.teamengage.args).toEqual(["mcp", "--profile", "coder"]);
     expect(cfg.mcpServers.teamengage.args).not.toContain("--human");
   });

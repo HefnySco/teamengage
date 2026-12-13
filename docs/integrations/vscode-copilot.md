@@ -171,6 +171,15 @@ host that must run `te` and the daemon.
   `curl -s http://127.0.0.1:4747/agent` prints the protocol. MCP registration
   is convenience, not a requirement.
 
+## Verification status
+
+- **Automated (2026-12-13):** [test/agent-setup.test.ts](../../test/agent-setup.test.ts)
+  covers the entry merge, a repeat setup, removal, the stdio handshake
+  and a sample brief — green.
+- **Real client:** unverified — no dated task read inside the editor
+  exists yet. The record and the human-test steps are in
+  [verification.md](verification.md).
+
 ## Remove the integration
 
 Run `te setup --agent vscode-copilot --uninstall`, or delete the
