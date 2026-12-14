@@ -100,6 +100,7 @@ export function itemChangeSignature(it: IndexedItem): string {
     it.blocked,
     it.paused,
     it.paused_by ?? null,
+    it.paused_status ?? null,
     it.ready,
     it.turn,
     it.blocks,

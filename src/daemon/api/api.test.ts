@@ -665,6 +665,66 @@ describe("hold / unhold / to draft", () => {
     );
   });
 
+  it("a draft or held plan pauses its subtree — claim refused naming the plan, its status and the human step (TE-0754)", async () => {
+    const { WorkspaceOps } = await import("./ops.js");
+    const wsr = ctx.workspaces.get("ws")!;
+    const store = wsr.store;
+    const ops = new WorkspaceOps(wsr, ctx.sessions);
+    const human = { kind: "human" as const, session: "human", machine: "test" };
+    const { ids } = await store.createItems(
+      [
+        { type: "epic", title: "plan gating its parts" }, // 0
+        { type: "task", title: "plan part", parent: "#0" }, // 1
+        { type: "epic", title: "sub plan", parent: "#0" }, // 2
+        { type: "task", title: "deep part", parent: "#2" }, // 3
+      ],
+      human,
+    );
+    const [plan, part, sub, deep] = ids;
+    const agent = ctx.sessions.hello("pause-agent");
+
+    // ready parts under draft plans — approve_plan has no pause gate, so
+    // the parts reach ready while the plans still gate them
+    await ops.approve(part);
+    await ops.approve(deep);
+    expect(store.idx.get(part)!.ready).toBe(false);
+    expect(store.idx.get(part)!.paused_by).toBe(plan);
+    expect(store.idx.get(part)!.paused_status).toBe("draft");
+    // two levels down the nearest draft ancestor is the sub-plan
+    expect(store.idx.get(deep)!.paused_by).toBe(sub);
+
+    // claim refuses with the plan id, its status and the human step
+    await expect(ops.claim(part, agent)).rejects.toThrow(
+      new RegExp(`plan ${plan} is draft — the human must approve the plan first`),
+    );
+    await expect(ops.claim(deep, agent)).rejects.toThrow(
+      new RegExp(`plan ${sub} is draft — the human must approve the plan first`),
+    );
+
+    // approving the plan releases the subtree — the cascade lands the
+    // draft sub-plan ready; the parts were already approved by hand
+    await ops.approve(plan);
+    expect(store.idx.get(part)!.paused).toBe(false);
+    expect(store.idx.get(deep)!.paused).toBe(false);
+    await ops.claim(part, agent);
+    expect(store.idx.get(part)!.meta.status).toBe("in_progress");
+    await ops.release(part, agent, "test done");
+
+    // a held plan pauses the same way — the refusal names the unhold step
+    await ops.hold(plan, "rethink the plan");
+    expect(store.idx.get(deep)!.paused_by).toBe(plan);
+    expect(store.idx.get(deep)!.paused_status).toBe("hold");
+    await expect(ops.claim(deep, agent)).rejects.toThrow(
+      new RegExp(`plan ${plan} is hold — the human must unhold the plan first`),
+    );
+    await ops.unhold(plan);
+    expect(store.idx.get(deep)!.paused).toBe(false);
+    await ops.claim(deep, agent);
+    expect(store.idx.get(deep)!.meta.status).toBe("in_progress");
+    await ops.release(deep, agent, "test done");
+    ctx.sessions.disconnect(agent.id);
+  });
+
   it("a done item goes back to draft and reopens the lifecycle", async () => {
     const store = ctx.workspaces.get("ws")!.store;
     const human = { kind: "human" as const, session: "human", machine: "test" };
@@ -1665,6 +1725,46 @@ describe("autonomy: solo", () => {
     } finally {
       wsr.ws.config.autonomy = "strict";
       wsr.ws.config.auto_accept_rules = [];
+    }
+  });
+
+  it("solo never auto-approves a child of a draft plan — approving the plan releases it", async () => {
+    const { WorkspaceOps } = await import("./ops.js");
+    const wsr = ctx.workspaces.get("ws")!;
+    const store = wsr.store;
+    const ops = new WorkspaceOps(wsr, ctx.sessions);
+    const human = { kind: "human" as const, session: "human", machine: "test" };
+    const { ids } = await store.createItems(
+      [
+        { type: "task", title: "known work" }, // 0
+        { type: "epic", title: "still a draft plan" }, // 1
+      ],
+      human,
+    );
+    const [base, plan] = ids;
+    await ops.approve(base);
+    const agent = ctx.sessions.hello("solo-child-agent");
+    wsr.ws.config.autonomy = "solo";
+    try {
+      // shaped like a follow-up (dep known) but parented under a draft plan —
+      // plan approval gates the whole subtree, so it stays draft
+      const p = await ops.propose(
+        [
+          { title: "child of draft plan", depends_on: [base], parent: plan, domains: ["teamengage"] },
+          { title: "free follow-up", depends_on: [base], domains: ["teamengage"] },
+        ],
+        agent,
+      );
+      const [child, free] = p.ids;
+      expect(store.idx.get(child)!.meta.status).toBe("draft");
+      expect(store.idx.get(free)!.meta.status).toBe("ready");
+      expect(p.ready).toEqual([free]);
+
+      // approving the plan releases the child — the approve cascade reaches it
+      await ops.approve(plan);
+      expect(store.idx.get(child)!.meta.status).toBe("ready");
+    } finally {
+      wsr.ws.config.autonomy = "strict";
     }
   });
 });
@@ -3310,8 +3410,10 @@ describe("feature item and feature page (GL-0331)", () => {
     const s = ctx.sessions.hello("coder-x");
     await expect(ops.claim(feat, s)).rejects.toThrow(/features are deliveries/);
 
-    // finish one part → in_progress; the plan's progress lands on the view
-    await ops.approve(p1);
+    // finish one part → in_progress; the plan's progress lands on the view.
+    // TE-0754: the plan gates its subtree — approve it first; the cascade
+    // releases both draft parts
+    await ops.approve(plan);
     await ops.claim(p1, s);
     await ops.submit(p1, s, { walkthrough: "did it", what: "task done", how: "ran the steps" });
     await ops.accept(p1, human);

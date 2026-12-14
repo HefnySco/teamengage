@@ -61,6 +61,7 @@ import { searchDocs, type SearchDoc } from "../../core/index/search.js";
 import { parseDuration } from "../../core/model/workspace.js";
 import { loadMachineConfig, resolveRepoDir, resolveRepoDirs, resolveWorkspace, resolveWorkspaceByName } from "../../core/config/config.js";
 import { parseTouches } from "../../core/index/overlap.js";
+import { planPauseReason } from "../../core/index/pause.js";
 import { evidenceCommits } from "../../core/index/history.js";
 import { claimBranch, newestItemBranch, worktreePath, type MergeRepoSpec } from "../effects/effects.js";
 import { git, GitError, isDirty, isRepo } from "../../resources/git/git.js";
@@ -1283,6 +1284,18 @@ async function itemRows(ops: WorkspaceOps, items: IndexedItem[]) {
     blocked: i.blocked,
     paused: i.paused,
     paused_by: i.paused_by,
+    paused_status: i.paused_status,
+    // TE-0754: the board card's pause tooltip — the same words the claim
+    // refusal and the dispatch admission report
+    ...(i.paused_by
+      ? {
+          paused_reason: planPauseReason(
+            ops.index.packOf(ops.index.get(i.paused_by) ?? i) ?? PACK,
+            i.paused_by,
+            i.paused_status,
+          ),
+        }
+      : {}),
     ready: i.ready,
     turn: i.turn,
     auto_accept_at: ops.autoAcceptAt(i),

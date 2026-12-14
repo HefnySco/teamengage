@@ -46,7 +46,12 @@ describe("Index", () => {
     writeItem("TE-0001", { type: "epic", status: "draft" }, "## Children\n- GL-0002\n");
     const idx = await Index.load(plans);
     expect(idx.get("GL-0002")!.blocked).toBe(false);
-    expect(idx.get("GL-0002")!.ready).toBe(true);
+    // TE-0754: the draft epic pauses its subtree — the dep is satisfied
+    // but the task is not claimable until the plan is approved
+    expect(idx.get("GL-0002")!.paused).toBe(true);
+    expect(idx.get("GL-0002")!.paused_by).toBe("TE-0001");
+    expect(idx.get("GL-0002")!.paused_status).toBe("draft");
+    expect(idx.get("GL-0002")!.ready).toBe(false);
     expect(idx.get("GL-0003")!.blocked).toBe(true);
     expect(idx.get("GL-0003")!.ready).toBe(false);
     expect(idx.get("GL-0004")!.ready).toBe(false); // in_progress, not ready
@@ -102,16 +107,26 @@ describe("Index", () => {
     expect(idx.get("HLD-0003")!.ready).toBe(true);
   });
 
-  it("a plan's own state never gates its subtree — a ready part is claimable whatever the plan shows", async () => {
-    writeItem("UNR-0001", { type: "epic" }); // draft-status root plan
+  it("a draft plan pauses its subtree — a ready part is claimable only after the plan is approved", async () => {
+    writeItem("UNR-0001", { type: "epic", status: "draft" }); // draft-status root plan
     writeItem("UNR-0002", { type: "epic", parent: "UNR-0001" }); // sub-plan
     writeItem("UNR-0003", { parent: "UNR-0002" }); // nested task
-    writeItem("UNR-0006", { type: "epic", status: "dropped" }); // a dropped plan's leftovers are exempt too
+    writeItem("UNR-0006", { type: "epic", status: "dropped" }); // a dropped plan's leftovers are exempt
     writeItem("UNR-0007", { parent: "UNR-0006" });
-    const idx = await Index.load(plans);
-    // the task's own status alone controls claim — the plan gate is gone
+    let idx = await Index.load(plans);
+    // the draft plan two levels up pauses the nested task
+    expect(idx.get("UNR-0003")!.paused).toBe(true);
+    expect(idx.get("UNR-0003")!.paused_by).toBe("UNR-0001");
+    expect(idx.get("UNR-0003")!.paused_status).toBe("draft");
+    expect(idx.get("UNR-0003")!.ready).toBe(false);
+    expect(idx.get("UNR-0002")!.paused).toBe(true);
+    expect(idx.get("UNR-0007")!.ready).toBe(true); // dropped ancestor does not pause
+
+    // approving the plan releases the subtree with no other change
+    writeItem("UNR-0001", { type: "epic", status: "ready" });
+    idx = await Index.load(plans);
+    expect(idx.get("UNR-0003")!.paused).toBe(false);
     expect(idx.get("UNR-0003")!.ready).toBe(true);
-    expect(idx.get("UNR-0007")!.ready).toBe(true);
   });
 
   it("a new draft child on an in_progress plan does not make its ready siblings unclaimable", async () => {

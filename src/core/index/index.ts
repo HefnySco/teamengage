@@ -47,6 +47,7 @@ import {
   type PackRelation,
   type DerivedStatusCondition,
 } from "../pack/index.js";
+import { pausesSubtree } from "./pause.js";
 import { parseNamedList, pathOverlap } from "./overlap.js";
 import { parseItemRef, compareIds } from "../address/refs.js";
 import { isStale, type Claim } from "../model/claim.js";
@@ -587,10 +588,12 @@ export interface IndexedItem {
   claim?: Claim;
   /** derived: a blocking-edge target (this workspace) not satisfied */
   blocked: boolean;
-  /** derived: an ancestor on the pausing edge is held — parts keep their status but are never claimable */
+  /** derived: an ancestor on the pausing edge is held or still a draft plan — parts keep their status but are never claimable */
   paused: boolean;
-  /** the nearest held ancestor's id, when paused */
+  /** the nearest pausing ancestor's id, when paused */
   paused_by?: string;
+  /** the pausing ancestor's stored status — draft (unapproved plan) or a pauses-flagged status (hold) */
+  paused_status?: Status;
   /** derived: reverse of the blocking edge */
   blocks: string[];
   /** derived: items naming this node on a child edge */
@@ -1486,11 +1489,13 @@ export class Index {
         }
         return status !== undefined && !depSatisfied(status, this.reviewUnblocks, unblocksOn);
       });
-      // held-node cascade: an ancestor carrying the pauses flag pauses the
-      // whole subtree — parts keep their status but are never ready for an
-      // agent to claim
+      // held-node cascade: an ancestor carrying the pauses flag — or a
+      // plan still on the draft phase (TE-0754: an unapproved plan's
+      // children are never claimable either) — pauses the whole subtree;
+      // parts keep their status but are never ready for an agent to claim
       it.paused = false;
       it.paused_by = undefined;
+      it.paused_status = undefined;
       for (let p = metaRef(it.meta, PAUSE_EDGE.field), seen = new Set([it.meta.id]); p;) {
         try {
           const ref = parseItemRef(p);
@@ -1498,9 +1503,10 @@ export class Index {
           seen.add(ref.id);
           const anc = this.items.get(ref.id);
           if (!anc) break;
-          if (flagOf(PACK, anc.meta.status) === "pauses") {
+          if (pausesSubtree(this.packOf(anc) ?? PACK, anc.meta.status)) {
             it.paused = true;
             it.paused_by = anc.meta.id;
+            it.paused_status = anc.meta.status;
             break;
           }
           p = metaRef(anc.meta, PAUSE_EDGE.field);

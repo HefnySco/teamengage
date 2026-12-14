@@ -38,6 +38,7 @@ import { KERNEL_PHASES } from "../pack/schema.js";
 import { relationRefs } from "../model/refs.js";
 import { parseDuration } from "../model/workspace.js";
 import { mayTakeClaim } from "../claims/takeover.js";
+import { planPauseReason } from "../index/pause.js";
 import type { Actor } from "../model/actor.js";
 
 /**
@@ -238,8 +239,10 @@ export interface TransitionCtx {
   claim?: Claim | null;
   /** Whether all depends_on items are done (needed for claim). */
   depsDone?: boolean;
-  /** Id of an ancestor plan on hold — a held plan pauses its subtree, claim refused. */
+  /** Id of an ancestor plan on hold or still a draft — a paused plan pauses its subtree, claim refused. */
   planHold?: string;
+  /** The pausing ancestor's stored status — draft or a pauses-flagged status; names it in the refusal (TE-0754). */
+  planHoldStatus?: string;
   /** Issues verdicts this item already took since the last human action (review cap). */
   priorBounces?: number;
   /** workspace escalate_after / max_attempts (defaults 2 / 5) */
@@ -1076,7 +1079,7 @@ function apply(
       if (actor.kind === "daemon") throw new ForbiddenError("daemon cannot claim");
       if (ctx.planHold) {
         throw new InvalidTransitionError(
-          `cannot claim: plan ${ctx.planHold} is on hold — everything under it is paused`,
+          `cannot claim: ${planPauseReason(pack, ctx.planHold, ctx.planHoldStatus)}`,
           from,
           "claim",
         );

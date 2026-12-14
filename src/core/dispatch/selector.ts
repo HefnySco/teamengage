@@ -3,6 +3,7 @@ import { ValidationError } from "../model/errors.js";
 import { PACK, tierRank, type Tier } from "../model/item.js";
 import { KERNEL_PHASES } from "../pack/schema.js";
 import { phaseStatus, deliveryType } from "../pack/load.js";
+import { planPauseReason } from "../index/pause.js";
 import { normalizeAgentName, sessionIdMatches } from "../model/session.js";
 import type { Actor, Capability } from "../model/actor.js";
 import type { RunConfig } from "../model/workspace.js";
@@ -51,6 +52,11 @@ export interface RunItem {
   /** TE-0344 touch_overlap: hold — set by the daemon when the item's
    *  Touches overlap a claimed in-flight item's; names the holding item */
   touch_held_by?: { id: string; paths: string[] };
+  /** TE-0754: a plan ancestor on draft or hold pauses the subtree — the
+   *  plan's id and stored status; a work pick refuses with the same
+   *  reason the claim gate reports */
+  paused_by?: string;
+  paused_status?: string;
   /** structured findings the latest issues review carries (TE-0208 fix check) */
   findings?: number;
   claim?: {
@@ -305,6 +311,9 @@ export function admit(item: RunItem, actor: Actor, mode: Mode, ctx: AdmissionCon
     case "work": {
       if (item.status !== READY_STATUS) failed.push(`status ${item.status}, expected ready`);
       else if (item.claim) failed.push(`claimed by ${item.claim.holder}`);
+      // TE-0754: a paused subtree never picks — the reason names the plan,
+      // its status and the human step, same words as the claim refusal
+      else if (item.paused_by) failed.push(planPauseReason(PACK, item.paused_by, item.paused_status));
       // TE-0344 touch_overlap: hold — the reason names the item holding the paths
       else if (item.touch_held_by)
         failed.push(
@@ -839,6 +848,13 @@ export function listDispatchCandidates(
   for (const id of ready) {
     if (st.tried.has(id)) continue;
     const entry = itemsById.get(id.toUpperCase()) ?? { id, status: READY_STATUS, title: id };
+    pushCandidate(entry, "work");
+  }
+  // TE-0754: a ready-status item a draft/held plan pauses stays out of
+  // `ready`, but the board still names it — admission refuses with the
+  // plan reason so dry-run and dispatch status show why it never picks
+  for (const entry of items) {
+    if (entry.status !== READY_STATUS || !entry.paused_by || seenIds.has(entry.id)) continue;
     pushCandidate(entry, "work");
   }
   return candidates;

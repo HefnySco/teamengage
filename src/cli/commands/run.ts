@@ -249,6 +249,8 @@ async function readOnlyBoard(ws: LoadedWorkspace): Promise<BoardSnapshot> {
       claim: it.claim ? { ...it.claim, dead: true } : it.claim,
       blocked: it.blocked,
       paused: it.paused,
+      paused_by: it.paused_by,
+      paused_status: it.paused_status,
       ready: it.ready,
       turn: it.turn,
       ...(held.has(it.meta.id) ? { touch_held_by: held.get(it.meta.id) } : {}),

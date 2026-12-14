@@ -49,6 +49,7 @@ import { scopeAppNames } from "../../core/ops/apps.js";
 import { kebab } from "../../core/ops/machine.js";
 import { parseDuration } from "../../core/model/workspace.js";
 import { PACK } from "../../core/model/item.js";
+import { planPauseReason } from "../../core/index/pause.js";
 import {
   actionLabel,
   statusSpec,
@@ -478,6 +479,21 @@ export async function briefReply(
   const compressedDone =
     it.meta.status === DONE_STATUS && digestOfItem(it, ops.index.packOf(it)) !== undefined;
   if (!compressedDone) push("pack", packBriefLines(ops, b, session), { heading: "" });
+  // TE-0754: a paused item names the plan holding it — the same words the
+  // claim refusal and the dispatch admission report
+  if (it.paused && it.paused_by) {
+    push(
+      "paused",
+      [
+        `paused: ${planPauseReason(
+          ops.index.packOf(ops.index.get(it.paused_by) ?? it) ?? PACK,
+          it.paused_by,
+          it.paused_status,
+        )}`,
+      ],
+      { heading: "" },
+    );
+  }
   const digestRaw = sec(DIGEST_SECTION);
   if (digestRaw) {
     const digestText = recordView(DIGEST_STREAM, digestRaw, it.meta.id, ops.index.packOf(it)).trim();

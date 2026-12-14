@@ -351,6 +351,52 @@ describe("admit — admission checks before a pick (TE-0208)", () => {
     expect(admitAny(cleared, "work", ctx).ok).toBe(true);
   });
 
+  it("a paused plan's ready item is refused with the plan reason and still listed as a candidate (TE-0754)", () => {
+    const ctx = makeAdmission();
+    const paused = makeItem("WS-0001", "ready", {
+      paused_by: "WS-0009",
+      paused_status: "draft",
+    });
+    const a = admitAny(paused, "work", ctx);
+    expect(a.ok).toBe(false);
+    expect(a.reasons.join(" ")).toContain(
+      "plan WS-0009 is draft — the human must approve the plan first",
+    );
+    const held = makeItem("WS-0002", "ready", {
+      paused_by: "WS-0008",
+      paused_status: "hold",
+    });
+    expect(admitAny(held, "work", ctx).reasons.join(" ")).toContain(
+      "plan WS-0008 is hold — the human must unhold the plan first",
+    );
+    // pickNext never picks it; the candidates list still names it so
+    // dry-run and dispatch status show why it waits
+    const pick = pickNext(
+      makeConfig(),
+      makeState(),
+      [paused],
+      ["WS-0001"],
+      "box",
+      Infinity,
+      "devin",
+      undefined,
+      ctx,
+    );
+    expect(pick).toBeUndefined();
+    const candidates = listDispatchCandidates(
+      makeConfig(),
+      makeState(),
+      [paused],
+      [],
+      "box",
+      undefined,
+      undefined,
+      ctx,
+    );
+    expect(candidates.map((c) => c.id)).toContain("WS-0001");
+    expect(candidates[0].admission?.ok).toBe(false);
+  });
+
   it("a claim swept for a dead session holds the pick for dispatch_retry_after (TE-0423)", () => {
     const ready = makeItem("WS-0001", "ready");
     const actor = makeActor();

@@ -112,6 +112,32 @@ describe("every non-arrow is rejected", () => {
   });
 });
 
+describe("a paused plan's claim refusal (TE-0754)", () => {
+  const claimAction = { type: "claim", claim: claimOf() } as const;
+
+  it("a draft plan names the plan, its status and the approve step", () => {
+    expect(() =>
+      transition(
+        item("ready"),
+        claimAction,
+        agent,
+        ctx({ depsDone: true, planHold: "TE-0747", planHoldStatus: "draft" }),
+      ),
+    ).toThrow(/cannot claim: plan TE-0747 is draft — the human must approve the plan first/);
+  });
+
+  it("a held plan names the plan, its status and the unhold step", () => {
+    expect(() =>
+      transition(
+        item("ready"),
+        claimAction,
+        agent,
+        ctx({ depsDone: true, planHold: "TE-0747", planHoldStatus: "hold" }),
+      ),
+    ).toThrow(/cannot claim: plan TE-0747 is hold — the human must unhold the plan first/);
+  });
+});
+
 describe("ideas are sources, never work", () => {
   const idea = (status: Status) => ItemMeta.parse({ id: "GL-0044", type: "idea", title: "i", status });
   const ideaClaim = { ...claimOf(), item: "GL-0044" };

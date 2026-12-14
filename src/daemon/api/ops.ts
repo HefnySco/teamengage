@@ -3595,6 +3595,7 @@ export class WorkspaceOps {
         depsDone: this.depsDone(it),
         holderAway: this.holderAway(it),
         planHold: it.paused_by,
+        planHoldStatus: it.paused_status,
         priorBounces: undefined, // caps only pick the path, never the refusal
         escalation: {
           after: this.wsr.ws.config.escalate_after,
@@ -5444,6 +5445,8 @@ export class WorkspaceOps {
       dispatch_push: meta.dispatch_push,
       drop_request: meta.drop_request,
       waits_on: storedWaitsOn(meta as unknown as Record<string, unknown>),
+      paused_by: it.paused_by,
+      paused_status: it.paused_status,
       findings: meta.findings?.length,
       claim: it.claim ? { ...it.claim, dead: this.claimDead(it.claim) } : null,
       ai_review: meta.ai_review,
@@ -5752,6 +5755,7 @@ export class WorkspaceOps {
         },
         holderAway: () => this.holderAway(this.item(id)),
         planHold: () => this.index.get(id)?.paused_by,
+        planHoldStatus: () => this.index.get(id)?.paused_status,
       },
     );
     // worktrees/snapshots come after the committed claim; failure → release
@@ -7665,6 +7669,10 @@ export class WorkspaceOps {
           (it.meta.depends_on.length > 0 && it.meta.depends_on.every(knownRef)) ||
           (isBug && foundBy.length > 0 && foundBy.every(knownRef));
         if (!followUp) continue;
+        // TE-0754: plan approval gates the whole subtree — a child whose
+        // ancestor plan is still a draft (or held) stays draft even when
+        // every dep is already known; approving the plan releases it later
+        if (it.paused) continue;
         await this.store.perform(id, it.meta.version, this.daemonActor(), { type: "approve_plan" });
         await this.store.annotate(id, {
           heading: "Log",
@@ -7780,6 +7788,7 @@ export class WorkspaceOps {
           depsDone: this.depsDone(it),
           holderAway: this.holderAway(it),
           planHold: it.paused_by,
+          planHoldStatus: it.paused_status,
           escalation: {
             after: this.wsr.ws.config.escalate_after,
             max: this.wsr.ws.config.max_attempts,
@@ -7812,6 +7821,7 @@ export class WorkspaceOps {
           depsDone: this.depsDone(it),
           holderAway: () => this.holderAway(this.item(due.id)),
           planHold: () => this.index.get(due.id)?.paused_by,
+          planHoldStatus: () => this.index.get(due.id)?.paused_status,
         });
         done.push(due.id);
       } catch {

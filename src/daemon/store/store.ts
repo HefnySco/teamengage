@@ -523,8 +523,10 @@ export class PlansStore {
       priorBounces?: () => number | Promise<number>;
       /** Whether the claim's holder can't act from this daemon — evaluated inside the queue. */
       holderAway?: () => boolean;
-      /** Id of an ancestor plan on hold — evaluated inside the queue like holderAway. */
+      /** Id of an ancestor plan on hold or still a draft — evaluated inside the queue like holderAway. */
       planHold?: () => string | undefined;
+      /** The pausing ancestor's stored status — names draft vs hold in the refusal (TE-0754). */
+      planHoldStatus?: () => string | undefined;
     } = {},
   ): Promise<PerformResult> {
     return this.enqueue(async () => {
@@ -563,6 +565,7 @@ export class PlansStore {
           priorBounces: ctx.priorBounces ? await ctx.priorBounces() : undefined,
           holderAway: ctx.holderAway ? ctx.holderAway() : undefined,
           planHold: ctx.planHold ? ctx.planHold() : undefined,
+          planHoldStatus: ctx.planHoldStatus ? ctx.planHoldStatus() : undefined,
           escalation: { after: this.ws.config.escalate_after, max: this.ws.config.max_attempts },
           reviewModels: this.ws.config.review_models,
           // TE-0397 / K-f: the phase-entry `writes` scope — the item's own

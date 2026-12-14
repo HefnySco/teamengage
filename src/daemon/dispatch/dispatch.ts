@@ -1539,6 +1539,8 @@ export class Dispatcher {
         drop_request: indexed.meta.drop_request,
         findings: indexed.meta.findings?.length,
         touch_held_by: touchHeld.get(indexed.meta.id),
+        paused_by: indexed.paused_by,
+        paused_status: indexed.paused_status,
         claim: indexed.claim ? { ...indexed.claim, dead } : null,
         ai_review: indexed.meta.ai_review,
         submitted_model: indexed.meta.submitted_model,
