@@ -122,6 +122,12 @@ export type Action =
         extra_touches?: string[];
         /** Why the outside-scope files belong in this change. */
         extra_touches_reason?: string;
+        /**
+         * GF3: graphify blast-radius payload — files the diff reaches that
+         * Touches/extra_touches do not name. Lands as a ## Log line; a hint
+         * for the reviewer, never a gate.
+         */
+        impact_warning?: string;
       };
       /** TE-0358: the session's protocol meter snapshot — lands on the event's data */
       protocol?: SessionProtocolUsage;
@@ -1337,6 +1343,13 @@ function apply(
         last.data = { ...(last.data ?? {}), model: actor.model };
       } else delete out.meta.submitted_model;
       out.log.push(`- ${stamp} ${who} submitted for review${action.note ? `: ${action.note}` : ""}`);
+      // GF3: the graphify blast-radius hint rides the submit into ## Log —
+      // the reviewer and the human see it beside the submission itself
+      if (action.evidence?.impact_warning?.trim()) {
+        out.log.push(
+          `- ${stamp} ${who} graphify impact: ${action.evidence.impact_warning.trim()}`,
+        );
+      }
       if (action.evidence) {
         const lines: string[] = [];
         for (const c of action.evidence.commits ?? []) lines.push(`- commit ${c}`);

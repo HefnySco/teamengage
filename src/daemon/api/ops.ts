@@ -300,6 +300,13 @@ import { whyLines, type WhyView } from "../../core/index/why.js";
 import type { Record as KernelRecord } from "../../core/model/record.js";
 import { readRepoContext, writeRepoContext } from "../../core/files/repo-context.js";
 import { git, isRepo, revParse, commitFiles as gitCommitFiles } from "../../resources/git/git.js";
+import { findGraphify, graphifyLookup, hasGraph } from "../effects/graphify.js";
+import {
+  changedFileSymbols,
+  expandTouchSeeds,
+  impactedOutsideScope,
+  normGraphPath,
+} from "../../core/graphify/impact.js";
 import {
   conflictingDecisionIds,
   defaultWebDir,
@@ -3765,6 +3772,122 @@ export class WorkspaceOps {
     return resolveRepoDir(this.wsr.ws, name, this.repoDirs, this.home);
   }
 
+  /**
+   * GF3: `graphify affected` seeds → the repo-relative files the graph says
+   * a change reaches. [] when the repo has no graph or graphify is absent —
+   * callers treat the answer as a hint, never a gate. `findGraphify` is
+   * checked once by the caller so a missing binary costs one PATH scan.
+   */
+  private async graphifyImpacted(repoName: string, seeds: string[]): Promise<string[]> {
+    const uniq = [...new Set(seeds.filter(Boolean))].slice(0, 40);
+    if (!uniq.length) return [];
+    const dir = this.repoDir(repoName);
+    if (!dir || !hasGraph(dir)) return [];
+    const files = new Set<string>();
+    for (const seed of uniq) {
+      const r = await graphifyLookup(dir, ["affected", seed], { timeoutMs: 20_000 });
+      if (!r.available) break; // binary vanished mid-run — keep what we have
+      for (const row of r.rows) {
+        const f = normGraphPath(row.file, dir);
+        if (f) files.add(f);
+      }
+    }
+    return [...files];
+  }
+
+  /**
+   * GF3 propose hint: for each draft's Touches in a graphed repo, the files
+   * `graphify affected` reaches that the Touches do not name — one line per
+   * item, at most 10 files. Runs after ids are final so lines name them.
+   */
+  private async graphifyProposeHints(
+    drafts: Array<{ touches?: string[] }>,
+    ids: string[],
+  ): Promise<string[]> {
+    if (!(await findGraphify())) return [];
+    const lines: string[] = [];
+    for (const [i, id] of ids.entries()) {
+      const d = drafts[i];
+      if (!d?.touches?.length) continue;
+      const byRepo = new Map<string, Touch[]>();
+      for (const t of parseTouches(`touches: ${d.touches.join("; ")}`)) {
+        if (!t.repo) continue;
+        byRepo.set(t.repo, [...(byRepo.get(t.repo) ?? []), t]);
+      }
+      const hits: string[] = [];
+      for (const [repo, touches] of byRepo) {
+        const dir = this.repoDir(repo);
+        if (!dir || !hasGraph(dir)) continue;
+        const seeds: string[] = [];
+        for (const t of touches) {
+          seeds.push(...(await expandTouchSeeds(dir, t.path, 25)));
+        }
+        const impacted = await this.graphifyImpacted(repo, seeds);
+        hits.push(...impactedOutsideScope(impacted, repo, touches, dir));
+        if (hits.length >= 10) break;
+      }
+      if (hits.length) {
+        const uniq = [...new Set(hits)].sort().slice(0, 10);
+        lines.push(
+          `${id}: graphify affected reaches files outside Touches — ${uniq.join(", ")}` +
+            (uniq.length >= 10 ? " (+more)" : ""),
+        );
+      }
+    }
+    return lines;
+  }
+
+  /**
+   * GF3 submit check: `graphify affected` on the symbols the submitted
+   * commits' diffs change, filtered to files outside Touches and
+   * extra_touches. Returns the one warning line's payload (the file list),
+   * or undefined — no graph, no commits, or nothing outside scope.
+   */
+  private async graphifySubmitImpact(
+    it: IndexedItem,
+    commits: string[] | undefined,
+    extraTouches: string[],
+  ): Promise<string | undefined> {
+    if (!commits?.length || !(await findGraphify())) return undefined;
+    const byRepo = new Map<string, string[]>();
+    for (const c of commits) {
+      const m = /^(.*)@([0-9a-fA-F]{7,40})\b/.exec(c.trim());
+      if (!m) continue;
+      const repo = m[1];
+      const sha = m[2].toLowerCase();
+      byRepo.set(repo, [...(byRepo.get(repo) ?? []), sha]);
+    }
+    if (!byRepo.size) return undefined;
+    const allowed = [
+      ...(await this.touchesOf(it)),
+      ...parseTouches(`touches: ${extraTouches.join("; ")}`),
+    ];
+    const hits: string[] = [];
+    for (const [repo, shas] of byRepo) {
+      const dir = this.repoDir(repo);
+      if (!dir || !(await isRepo(dir)) || !hasGraph(dir)) continue;
+      const seeds: string[] = [];
+      for (const sha of [...new Set(shas)]) {
+        const patch = await git(dir, ["diff-tree", "-p", "-r", "--root", sha], {
+          timeoutMs: 20_000,
+        }).catch(() => "");
+        for (const [file, symbols] of changedFileSymbols(patch)) {
+          if (symbols.length) {
+            for (const s of symbols.slice(0, 8)) seeds.push(`${file}::${s}`);
+          } else {
+            seeds.push(file);
+          }
+        }
+      }
+      const impacted = await this.graphifyImpacted(repo, seeds);
+      hits.push(...impactedOutsideScope(impacted, repo, allowed, dir));
+    }
+    const uniq = [...new Set(hits)].sort().slice(0, 10);
+    if (!uniq.length) return undefined;
+    return `files outside Touches may be affected — ${uniq.join(", ")}` +
+      (uniq.length >= 10 ? " (+more)" : "");
+  }
+
   /** A repo named in Touches as a merge-scan target, when its checkout exists here. */
   private async mergeRepoSpec(name: string): Promise<MergeRepoSpec | undefined> {
     const repo = this.repoDir(name);
@@ -6516,11 +6639,16 @@ export class WorkspaceOps {
         `submit ${id} {walkthrough}`,
       );
     }
+    // GF3: graphify blast-radius on the submitted diff — one warning line in
+    // the reply and one ## Log line via evidence.impact_warning. A hint for
+    // the reviewer; it never refuses the submit.
+    const impactPayload = await this.graphifySubmitImpact(it, commits, extra_touches);
     const warnings = [
       wordLimitWarn("summary", summary),
       wordLimitWarn("what", evidence?.what),
       wordLimitWarn("how", evidence?.how),
       ...(commits?.length ? [] : ["no commits listed — name the commit(s) the work made"]),
+      ...(impactPayload ? [`graphify impact: ${impactPayload}`] : []),
     ].filter((w): w is string => !!w);
     // TE-0178: tests auto-fill from the stored te verify results
     const tests =
@@ -6557,9 +6685,12 @@ export class WorkspaceOps {
       how: undefined,
       notes: notesFolded ? undefined : evidence?.notes,
     };
-    const ev = diffs.length
-      ? { ...base, notes: [base.notes, diffs.join("\n")].filter(Boolean).join("\n") }
-      : base;
+    const ev = {
+      ...(diffs.length
+        ? { ...base, notes: [base.notes, diffs.join("\n")].filter(Boolean).join("\n") }
+        : base),
+      ...(impactPayload ? { impact_warning: impactPayload } : {}),
+    };
     // TE-0358: the session's protocol meter flushes onto the submit event —
     // counts taken for a write that fails go back onto the meter
     const usage = this.sessions.takeProtocolUsage(session.id);
@@ -7577,7 +7708,10 @@ export class WorkspaceOps {
       }
       if (!warn && !push.pushed && push.reason) warn = `items kept local — ${push.reason}`;
     }
-    return { ...r, ids, ready, ...(warn ? { warn } : {}) };
+    // GF3: a graphify blast-radius hint per item — files the touched code
+    // reaches that its Touches do not name. A hint only; it never refuses.
+    const impact = await this.graphifyProposeHints(enriched, ids);
+    return { ...r, ids, ready, impact, ...(warn ? { warn } : {}) };
   }
 
   /**

@@ -1347,12 +1347,13 @@ export function registerWriteTools(
         if (isToolResult(s)) return s;
         const o = ops();
         if (isToolResult(o)) return o;
-        const { ids, files, ready } = await o.propose(items, s);
+        const { ids, files, ready, impact } = await o.propose(items, s);
         return okText(
           (files.length
             ? ids.map((id, i) => `proposed ${id} → ${files[i]}`).join("\n")
             : `proposed ${ids.join(", ")}`) +
-            (ready.length ? `\n${READY_STATUS} (autonomy: solo): ${ready.join(", ")}` : ""),
+            (ready.length ? `\n${READY_STATUS} (autonomy: solo): ${ready.join(", ")}` : "") +
+            (impact?.length ? `\n${impact.join("\n")}` : ""),
         );
       } catch (e) {
         return errFrom(e);
