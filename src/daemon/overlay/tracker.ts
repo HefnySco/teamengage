@@ -1,8 +1,9 @@
 import { watch, type FSWatcher } from "chokidar";
+import { realpathSync } from "node:fs";
 import { basename } from "node:path";
 import { scanTaskTree, overlayReport, type OverlayFinding } from "../../core/files/source.js";
 import { WATCHER_READY } from "../pack.js";
-import type { WatchPathError } from "../watch/watch.js";
+import { symlinkResolvesIntoWatchedRoot, type WatchPathError } from "../watch/watch.js";
 import type { PlansStore } from "../store/store.js";
 
 /**
@@ -38,6 +39,7 @@ export class OverlayTracker {
   async start(): Promise<void> {
     const root = this.store.ws.root;
     await this.rescan();
+    const rootReal = realpathSync(root);
     this.watcher = watch(root, {
       ignoreInitial: true,
       awaitWriteFinish: { stabilityThreshold: 200, pollInterval: 50 },
@@ -45,7 +47,9 @@ export class OverlayTracker {
       // irrelevant but directories must pass so chokidar descends into them
       ignored: (p, stats) =>
         p !== root &&
-        (basename(p).startsWith(".") || (stats?.isFile() === true && !p.toLowerCase().endsWith(".md"))),
+        (basename(p).startsWith(".") ||
+          (stats?.isFile() === true && !p.toLowerCase().endsWith(".md")) ||
+          symlinkResolvesIntoWatchedRoot(p, rootReal)),
     });
     const kick = () => this.schedule();
     for (const ev of ["add", "change", "unlink", "unlinkDir"] as const) this.watcher.on(ev, kick);

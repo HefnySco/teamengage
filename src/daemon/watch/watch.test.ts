@@ -1,11 +1,11 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, symlinkSync } from "node:fs";
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, symlinkSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { PlansStore } from "../store/store.js";
 import { resolveWorkspace } from "../../core/config/config.js";
-import { PlansWatcher, type WatchEvent } from "./watch.js";
+import { PlansWatcher, symlinkResolvesIntoWatchedRoot, type WatchEvent } from "./watch.js";
 
 /**
  * DM-0002: the watcher must accept human edits as real writes, suppress the
@@ -256,6 +256,39 @@ describe("file watcher (DM-0002)", () => {
     } finally {
       process.stderr.write = orig;
       rmSync(loop, { force: true });
+    }
+  });
+});
+
+describe("symlinkResolvesIntoWatchedRoot (TE-0755)", () => {
+  it("flags links that resolve inside the watched root, passes everything else", async () => {
+    const { realpathSync } = await import("node:fs");
+    const rootReal = realpathSync(plans);
+    const inside = join(plans, "items");
+    const dirLink = join(plans, "dir-link");
+    const fileLink = join(inside, "file-link.md");
+    const loop = join(plans, "loop-guard");
+    const outside = join(home, "outside-target");
+    mkdirSync(outside, { recursive: true });
+    symlinkSync(inside, dirLink, "dir");
+    symlinkSync(join(inside, "WS", "WS-0001.md"), fileLink);
+    symlinkSync("loop-guard", loop);
+    symlinkSync(outside, join(plans, "out-link"), "dir");
+    try {
+      expect(symlinkResolvesIntoWatchedRoot(dirLink, rootReal)).toBe(true);
+      expect(symlinkResolvesIntoWatchedRoot(fileLink, rootReal)).toBe(true);
+      // an unresolvable loop is left for chokidar to stat and report
+      expect(symlinkResolvesIntoWatchedRoot(loop, rootReal)).toBe(false);
+      // a link out of the tree is still followed
+      expect(symlinkResolvesIntoWatchedRoot(join(plans, "out-link"), rootReal)).toBe(false);
+      // a plain path is never a symlink
+      expect(symlinkResolvesIntoWatchedRoot(inside, rootReal)).toBe(false);
+    } finally {
+      unlinkSync(dirLink);
+      unlinkSync(fileLink);
+      unlinkSync(loop);
+      unlinkSync(join(plans, "out-link"));
+      rmSync(outside, { recursive: true, force: true });
     }
   });
 });

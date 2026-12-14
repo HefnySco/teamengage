@@ -1,4 +1,5 @@
 import { watch, type FSWatcher } from "chokidar";
+import { lstatSync, realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename, relative, sep } from "node:path";
 import { createHash } from "node:crypto";
@@ -42,6 +43,27 @@ export interface PlansWatcherOpts {
 
 const DELETED = "#deleted"; // sentinel — never a valid sha256 hex
 
+/**
+ * TE-0755: true when `p` is a symlink whose target resolves inside the
+ * already-watched `rootReal` — following it would watch the same tree
+ * twice (or recurse without bound). An unresolvable link (ELOOP) returns
+ * false so chokidar stats it and reports the error instead. lstat is
+ * used because chokidar's `ignored` stats follow symlinks.
+ */
+export function symlinkResolvesIntoWatchedRoot(p: string, rootReal: string): boolean {
+  try {
+    if (!lstatSync(p).isSymbolicLink()) return false;
+  } catch {
+    return false;
+  }
+  try {
+    const target = realpathSync(p);
+    return target === rootReal || target.startsWith(rootReal + sep);
+  } catch {
+    return false;
+  }
+}
+
 export class PlansWatcher {
   private watcher!: FSWatcher;
   private ownWrites = new Map<string, string>(); // path → content hash | DELETED
@@ -72,6 +94,7 @@ export class PlansWatcher {
     const plans = this.store.ws.plansDir;
     // the store tells us about its own writes so we never re-detect them
     this.store.onFileWrite = (p, c) => this.markOwnWrite(p, c);
+    const plansReal = realpathSync(plans);
     this.watcher = watch(plans, {
       ignoreInitial: true,
       awaitWriteFinish: { stabilityThreshold: 200, pollInterval: 50 },
@@ -79,7 +102,8 @@ export class PlansWatcher {
         /(^|\/)\.git(\/|$)/.test(p) ||
         p.includes("/events/") ||
         p.includes("/worktrees/") ||
-        basename(p).endsWith(".tmp"),
+        basename(p).endsWith(".tmp") ||
+        symlinkResolvesIntoWatchedRoot(p, plansReal),
       depth: 3,
     });
     const onChange = (path: string) => this.debounce(path);
