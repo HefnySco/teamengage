@@ -601,6 +601,10 @@ export async function scanTaskTree(root: string, ignore: string[] = []): Promise
   const tagged = new Map<string, string[]>();
   const titles = new Map<string, string>();
   const untracked: string[] = [];
+  // TE-0757: collect the candidate paths during the walk, then read them
+  // all at once — awaited one file at a time this scan was a ~12 s start-up
+  // step on a 4k-file task tree. Results still process in walk order.
+  const files: string[] = [];
   const walk = async (d: string): Promise<void> => {
     for (const e of await readdir(d, { withFileTypes: true })) {
       if (e.name.startsWith(".")) continue;
@@ -625,17 +629,22 @@ export async function scanTaskTree(root: string, ignore: string[] = []): Promise
         // repos/<repo>.context.md — per-repo context cards (GL-0355),
         // tool-managed, not task files
         if (/^repos\//i.test(rel)) continue;
-        const text = await readFile(p, "utf8");
-        const tag = readTeTag(text);
-        if (tag) {
-          tagged.set(tag, [...(tagged.get(tag) ?? []), rel]);
-          const t = taskFileTitle(text);
-          if (t !== undefined) titles.set(rel, t);
-        } else if (!ig.some((r) => r.test(rel))) untracked.push(rel);
+        files.push(p);
       }
     }
   };
   if (existsSync(root)) await walk(root);
+  const texts = await Promise.all(files.map((f) => readFile(f, "utf8")));
+  for (let i = 0; i < files.length; i++) {
+    const rel = toSourcePath(root, files[i]);
+    const text = texts[i];
+    const tag = readTeTag(text);
+    if (tag) {
+      tagged.set(tag, [...(tagged.get(tag) ?? []), rel]);
+      const t = taskFileTitle(text);
+      if (t !== undefined) titles.set(rel, t);
+    } else if (!ig.some((r) => r.test(rel))) untracked.push(rel);
+  }
   untracked.sort();
   return { tagged, untracked, titles };
 }
