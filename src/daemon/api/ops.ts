@@ -71,6 +71,7 @@ interface FolderSelector {
   unfiled?: boolean;
 }
 import { parseTouches, touchesOverlap, type Touch } from "../../core/index/overlap.js";
+import { buildCodeMap, type CodeMap } from "../../core/graphify/codemap.js";
 import {
   evidenceCommits,
   fileMatches,
@@ -2211,6 +2212,28 @@ export class WorkspaceOps {
     return { repo: repo.trim(), section: section.trim() };
   }
 
+  /**
+   * GF4: the code map per touched repo that has a graphify graph — the
+   * main symbols in the touched files, their callers outside Touches and
+   * the test files that call them. Empty when no touched repo has a
+   * graph, so the brief stays byte-identical (TE-0751).
+   */
+  private async codeMapsOf(touches: Touch[]): Promise<CodeMap[] | undefined> {
+    const byRepo = new Map<string, string[]>();
+    for (const t of touches) {
+      const repo = t.repo || basename(this.wsr.ws.root);
+      (byRepo.get(repo) ?? byRepo.set(repo, []).get(repo)!).push(t.path);
+    }
+    const out: CodeMap[] = [];
+    for (const [repo, paths] of byRepo) {
+      const dir = this.repoDir(repo);
+      if (!dir) continue;
+      const map = await buildCodeMap(repo, dir, paths);
+      if (map) out.push(map);
+    }
+    return out.length ? out : undefined;
+  }
+
   /** Context cards for the repos named in an item's Touches. For `brief`. */
   private async repoContextsOf(it: IndexedItem): Promise<{ repo: string; text: string }[]> {
     const repos = new Set(
@@ -3513,6 +3536,7 @@ export class WorkspaceOps {
       referenced_by,
       question: it.meta.question,
       repo_context: await this.repoContextsOf(it),
+      code_map: await this.codeMapsOf(myTouches),
       plan_goal,
       plan,
       submission,

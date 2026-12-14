@@ -30,6 +30,7 @@ import { historyLine } from "../../core/index/history.js";
 import { agentGuideSections, generalRulesTopic, loadGeneralRules } from "../../agent/http.js";
 import { readDaemonInfo } from "../../daemon/server/server.js";
 import { relationContextLines, contextEnvFor } from "../../core/pack/context.js";
+import { codeMapLines } from "../../core/graphify/codemap.js";
 import { resultWhyLines } from "../../core/verify/results.js";
 import { liveRecords, recordView, streamOfSection } from "../../core/files/records.js";
 import { DIGEST_SECTION, DIGEST_STREAM } from "../../core/model/record.js";
@@ -1021,6 +1022,16 @@ export async function briefReply(
       `context ${c.repo}:`,
       ...c.text.trim().split("\n").map((l) => `  ${l}`),
     ]),
+  });
+  // GF4 / TE-0751: the code map — symbols in the touched files, their
+  // callers outside Touches and the test files that call them, per repo
+  // with a graphify graph. Absent entirely when no touched repo has one,
+  // so a graph-less brief stays byte-identical. more=codemap prints all.
+  const codemaps = b.code_map ?? [];
+  blocks.push({
+    name: "codemap",
+    count: codemaps.reduce((n, m) => n + m.symbols.length + m.callers.length + m.tests.length, 0),
+    lines: codemaps.flatMap((m) => codeMapLines(m, it.meta.id, more === "codemap")),
   });
   // blocks join the section list too — a changed one re-prints under its
   // `## ` heading, folded like a record block so a huge block stays small
