@@ -3,7 +3,11 @@ import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { runningDaemon as probeRunningDaemon } from "../daemon/server/server.js";
+import {
+  readDaemonInfo,
+  runningDaemon as probeRunningDaemon,
+  type DaemonInfo,
+} from "../daemon/server/server.js";
 
 /**
  * Daemon client for the CLI: auto-starts `teamengaged` when needed (same
@@ -37,9 +41,42 @@ function systemdUnitForHome(home?: string): string | null {
   return home !== undefined && resolve(home) === resolve(testHome) ? unit : null;
 }
 
+/** Does a local process exist? (signal 0 probes without sending anything) */
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    // EPERM: it exists but belongs to someone else — still alive
+    return (e as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
 /** seams over systemd and the direct spawn so tests can pin the choice */
 export const ensureDaemonDeps = {
   runningDaemon: probeRunningDaemon,
+  /** daemon.json contents without the /health probe — a pid that is still loading */
+  daemonInfo: readDaemonInfo,
+  pidAlive,
+  /** systemd ActiveState ("active", "activating", "failed", …), null when unreadable */
+  unitState: async (unit: string): Promise<string | null> => {
+    try {
+      const { stdout } = await execFileAsync("systemctl", [
+        "--user",
+        "show",
+        "-p",
+        "ActiveState",
+        "--value",
+        unit,
+      ]);
+      return stdout.trim() || null;
+    } catch {
+      return null;
+    }
+  },
+  note: (line: string): void => {
+    process.stderr.write(`${line}\n`);
+  },
   sleep: (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms)),
   unitInstalled: async (unit: string): Promise<boolean> => {
     try {
@@ -59,37 +96,131 @@ export const ensureDaemonDeps = {
   startUnit: async (unit: string): Promise<void> => {
     await execFileAsync("systemctl", ["--user", "start", unit]);
   },
-  spawnDaemon: (): void => {
+  spawnDaemon: (): number | undefined => {
     const child = spawn(process.execPath, [daemonEntry], {
       detached: true,
       stdio: "ignore",
       windowsHide: true,
     });
     child.unref();
+    return child.pid;
   },
 };
 
-export async function ensureDaemon(home?: string): Promise<{ port: number; token: string }> {
-  for (let i = 0; i < 60; i++) {
-    const info = await ensureDaemonDeps.runningDaemon(home);
+/** Printed once when the daemon is alive but still loading (TE-0756). */
+export const DAEMON_LOADING_LINE = "daemon is loading workspaces — waiting";
+
+/** How long ensureDaemon and the MCP shim wait for the daemon to listen. */
+function daemonWaitMs(): number {
+  const raw = Number(process.env.TE_DAEMON_WAIT_MS);
+  return Number.isFinite(raw) && raw > 0 ? raw : 120_000;
+}
+
+export interface DaemonWait {
+  /** health-checked probe — the live daemon, or null while it is not listening yet */
+  probe: () => Promise<DaemonInfo | null>;
+  /** runs once on the first miss; starts the daemon process or unit */
+  start: () => Promise<void>;
+  /** true while a daemon process is believed alive but not yet listening */
+  alive: () => Promise<boolean>;
+  /** the human's next step, appended to the failure — evaluated at fail time */
+  hint?: string | (() => string);
+  note?: (line: string) => void;
+  sleep?: (ms: number) => Promise<void>;
+  waitMs?: number;
+  pollMs?: number;
+  noticeMs?: number;
+  /** how long "not alive" must persist before we give up — covers start races */
+  deadMs?: number;
+}
+
+/**
+ * TE-0756: a daemon that is alive but still loading workspaces (a systemd
+ * restart can take a minute) is not "did not start". Wait up to waitMs,
+ * print DAEMON_LOADING_LINE once after noticeMs, and fail only when no
+ * daemon process is running or the limit ends.
+ */
+export async function waitForDaemon(w: DaemonWait): Promise<DaemonInfo> {
+  const pollMs = w.pollMs ?? 500;
+  const waitMs = w.waitMs ?? daemonWaitMs();
+  const noticeMs = w.noticeMs ?? 5_000;
+  const deadMs = w.deadMs ?? 4_000;
+  const sleep = w.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const note = w.note ?? ((line: string) => process.stderr.write(`${line}\n`));
+  const hint = () => {
+    const h = typeof w.hint === "function" ? w.hint() : w.hint;
+    return h ? ` — ${h}` : "";
+  };
+  const fail = () => new Error(`daemon did not start${hint()}`);
+
+  let started = false;
+  let noticed = false;
+  let waited = 0;
+  let deadFor = 0;
+  for (;;) {
+    const info = await w.probe();
     if (info) return info;
-    if (i === 0) {
-      const unit = systemdUnitForHome(home);
+    if (!started) {
+      await w.start();
+      started = true;
+    } else if (await w.alive()) {
+      deadFor = 0;
+    } else {
+      deadFor += pollMs;
+      if (deadFor >= deadMs) throw fail();
+    }
+    waited += pollMs;
+    if (!noticed && waited >= noticeMs) {
+      noticed = true;
+      note(DAEMON_LOADING_LINE);
+    }
+    if (waited >= waitMs) throw fail();
+    await sleep(pollMs);
+  }
+}
+
+export async function ensureDaemon(home?: string): Promise<{ port: number; token: string }> {
+  const unit = systemdUnitForHome(home);
+  let startedViaUnit = false;
+  let spawnedPid: number | undefined;
+  return waitForDaemon({
+    probe: () => ensureDaemonDeps.runningDaemon(home),
+    start: async () => {
       if (unit && (await ensureDaemonDeps.unitInstalled(unit))) {
+        startedViaUnit = true;
         try {
           await ensureDaemonDeps.startUnit(unit);
         } catch (e) {
           throw new Error(
-            `daemon did not start: systemctl --user start ${unit} failed: ${(e as Error).message}`,
+            `daemon did not start: systemctl --user start ${unit} failed: ${(e as Error).message} — next: journalctl --user -u ${unit}`,
           );
         }
-      } else {
-        ensureDaemonDeps.spawnDaemon();
+        return;
       }
-    }
-    await ensureDaemonDeps.sleep(500);
-  }
-  throw new Error("daemon did not start");
+      spawnedPid = ensureDaemonDeps.spawnDaemon();
+    },
+    alive: async () => {
+      const info = ensureDaemonDeps.daemonInfo(home);
+      if (info && ensureDaemonDeps.pidAlive(info.pid)) return true;
+      if (spawnedPid !== undefined && ensureDaemonDeps.pidAlive(spawnedPid)) return true;
+      if (startedViaUnit && unit) {
+        const state = await ensureDaemonDeps.unitState(unit);
+        if (state === "active" || state === "activating" || state === "reloading") return true;
+        if (state === "failed" || state === "inactive") return false;
+        return true;
+      }
+      if (spawnedPid !== undefined) return false;
+      // a stale daemon.json with a dead pid means nothing is running; no
+      // daemon.json at all means the spawn has not written one yet — wait
+      return info ? false : true;
+    },
+    hint: () =>
+      startedViaUnit && unit
+        ? `next: journalctl --user -u ${unit}`
+        : "next: run `te daemon` in the foreground to see why it exits",
+    note: (line) => ensureDaemonDeps.note(line),
+    sleep: (ms) => ensureDaemonDeps.sleep(ms),
+  });
 }
 
 export interface ApiError {

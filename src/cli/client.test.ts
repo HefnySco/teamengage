@@ -37,6 +37,7 @@ describe("ensureDaemon systemd start (TE-0498)", () => {
     };
     ensureDaemonDeps.spawnDaemon = () => {
       directSpawns++;
+      return undefined;
     };
 
     await expect(ensureDaemon()).resolves.toBe(daemonInfo);
@@ -73,6 +74,7 @@ describe("ensureDaemon systemd start (TE-0498)", () => {
     };
     ensureDaemonDeps.spawnDaemon = () => {
       directSpawns++;
+      return undefined;
     };
 
     await expect(ensureDaemon()).resolves.toBe(daemonInfo);
@@ -92,6 +94,7 @@ describe("ensureDaemon systemd start (TE-0498)", () => {
     };
     ensureDaemonDeps.spawnDaemon = () => {
       directSpawns++;
+      return undefined;
     };
 
     await expect(ensureDaemon("/tmp/teamengage-custom-home")).resolves.toBe(daemonInfo);
@@ -109,9 +112,87 @@ describe("ensureDaemon systemd start (TE-0498)", () => {
     let directSpawns = 0;
     ensureDaemonDeps.spawnDaemon = () => {
       directSpawns++;
+      return undefined;
     };
 
-    await expect(ensureDaemon()).rejects.toThrow(/systemctl --user start teamengaged failed/);
+    await expect(ensureDaemon()).rejects.toThrow(
+      /daemon did not start: systemctl --user start teamengaged failed: unit start failed — next: journalctl --user -u teamengaged/,
+    );
     expect(directSpawns).toBe(0);
+  });
+});
+
+describe("ensureDaemon loading wait (TE-0756)", () => {
+  const realWaitEnv = process.env.TE_DAEMON_WAIT_MS;
+
+  afterEach(() => {
+    if (realWaitEnv === undefined) delete process.env.TE_DAEMON_WAIT_MS;
+    else process.env.TE_DAEMON_WAIT_MS = realWaitEnv;
+  });
+
+  function stubWait(notes: string[]) {
+    ensureDaemonDeps.sleep = async () => {};
+    ensureDaemonDeps.note = (line) => {
+      notes.push(line);
+    };
+    ensureDaemonDeps.daemonInfo = () => null;
+    ensureDaemonDeps.pidAlive = () => true;
+  }
+
+  it("a daemon that listens after 45 s returns its port and prints the wait line once", async () => {
+    delete process.env.TE_ENV;
+    const notes: string[] = [];
+    stubWait(notes);
+    let calls = 0;
+    ensureDaemonDeps.runningDaemon = async () => (++calls > 90 ? daemonInfo : null);
+    ensureDaemonDeps.unitInstalled = async () => false;
+    ensureDaemonDeps.unitState = async () => null;
+    let spawns = 0;
+    ensureDaemonDeps.spawnDaemon = () => {
+      spawns++;
+      return 4321;
+    };
+
+    await expect(ensureDaemon()).resolves.toBe(daemonInfo);
+    expect(spawns).toBe(1);
+    expect(notes).toEqual(["daemon is loading workspaces — waiting"]);
+  });
+
+  it("says 'daemon did not start' with the journalctl hint when the process is not running", async () => {
+    delete process.env.TE_ENV;
+    const notes: string[] = [];
+    stubWait(notes);
+    ensureDaemonDeps.pidAlive = () => false;
+    let probes = 0;
+    ensureDaemonDeps.runningDaemon = async () => {
+      probes++;
+      return null;
+    };
+    ensureDaemonDeps.unitInstalled = async () => true;
+    ensureDaemonDeps.startUnit = async () => {};
+    ensureDaemonDeps.unitState = async () => "failed";
+
+    await expect(ensureDaemon()).rejects.toThrow(
+      /daemon did not start — next: journalctl --user -u teamengaged/,
+    );
+    // dead after ~4 s of dead readings — not the full wait limit
+    expect(probes).toBeLessThan(20);
+    expect(notes).toEqual([]);
+  });
+
+  it("waits the full TE_DAEMON_WAIT_MS limit while the unit stays alive, then fails with the hint", async () => {
+    delete process.env.TE_ENV;
+    process.env.TE_DAEMON_WAIT_MS = "6000";
+    const notes: string[] = [];
+    stubWait(notes);
+    ensureDaemonDeps.runningDaemon = async () => null;
+    ensureDaemonDeps.unitInstalled = async () => true;
+    ensureDaemonDeps.startUnit = async () => {};
+    ensureDaemonDeps.unitState = async () => "activating";
+
+    await expect(ensureDaemon()).rejects.toThrow(
+      /daemon did not start — next: journalctl --user -u teamengaged/,
+    );
+    expect(notes).toEqual(["daemon is loading workspaces — waiting"]);
   });
 });

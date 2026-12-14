@@ -418,6 +418,7 @@ describe("first-task readiness", () => {
     ensureDaemonDeps.runningDaemon = async () => undefined;
     ensureDaemonDeps.spawnDaemon = () => {
       spawns++;
+      return undefined;
     };
     try {
       const out = await captureStdout(() => runCmd(["--dry-run", "--filter", "WS-0001"], tempHome));
@@ -458,6 +459,7 @@ describe("first-task readiness", () => {
     ensureDaemonDeps.runningDaemon = async () => undefined;
     ensureDaemonDeps.spawnDaemon = () => {
       spawns++;
+      return undefined;
     };
     try {
       const out = await captureStdout(() => runCmd(["--dry-run"], tempHome));
@@ -523,6 +525,7 @@ describe("first-task readiness", () => {
     ensureDaemonDeps.runningDaemon = async () => undefined;
     ensureDaemonDeps.spawnDaemon = () => {
       spawns++;
+      return undefined;
     };
     try {
       const out = await captureStdout(() => runCmd(["--dry-run"], tempHome));

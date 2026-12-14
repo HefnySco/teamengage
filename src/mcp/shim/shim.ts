@@ -9,7 +9,8 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import type { JSONRPCRequest, Notification } from "@modelcontextprotocol/sdk/types.js";
-import { runningDaemon } from "../../daemon/server/server.js";
+import { readDaemonInfo, runningDaemon } from "../../daemon/server/server.js";
+import { waitForDaemon } from "../../cli/client.js";
 import { CLIENT_PID_HEADER } from "../format.js";
 import { SERVER_INFO } from "../server-info.js";
 import { MCP_PROFILE_NAMES, isMcpProfile, type McpProfile } from "../server/mcp.js";
@@ -25,24 +26,66 @@ const here = dirname(fileURLToPath(import.meta.url));
 // dist/mcp/shim/shim.js → dist/daemon/main.js
 const daemonEntry = join(here, "..", "..", "daemon", "main.js");
 
-async function ensureDaemon(home?: string): Promise<{ port: number; token: string }> {
-  for (let i = 0; i < 60; i++) {
-    const info = await runningDaemon(home);
-    if (info) return info;
-    if (i === 0) {
-      // only needed when we must start the daemon ourselves
-      if (!existsSync(daemonEntry)) throw new Error(`daemon entry not found at ${daemonEntry}`);
-      const child = spawn(process.execPath, [daemonEntry], {
-        detached: true,
-        stdio: "ignore",
-        env: { ...process.env },
-        windowsHide: true,
-      });
-      child.unref();
-    }
-    await new Promise((r) => setTimeout(r, 500));
+/** Does a local process exist? (signal 0 probes without sending anything) */
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    // EPERM: it exists but belongs to someone else — still alive
+    return (e as NodeJS.ErrnoException).code === "EPERM";
   }
-  throw new Error("daemon did not start");
+}
+
+/** seams so tests can pin the wait without a real daemon (TE-0756) */
+export const shimEnsureDeps = {
+  runningDaemon,
+  daemonInfo: readDaemonInfo,
+  pidAlive,
+  /** starts the daemon detached; returns its pid when known */
+  startDaemon: (): number | undefined => {
+    // only needed when we must start the daemon ourselves
+    if (!existsSync(daemonEntry)) throw new Error(`daemon entry not found at ${daemonEntry}`);
+    const child = spawn(process.execPath, [daemonEntry], {
+      detached: true,
+      stdio: "ignore",
+      env: { ...process.env },
+      windowsHide: true,
+    });
+    child.unref();
+    return child.pid;
+  },
+  note: (line: string): void => {
+    process.stderr.write(`${line}\n`);
+  },
+  sleep: (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms)),
+};
+
+/**
+ * Same wait rule as the CLI's ensureDaemon (TE-0756): a daemon that is
+ * alive but still loading workspaces gets the long limit and one
+ * "loading" line, and "daemon did not start" only when no process is
+ * running or the limit ends.
+ */
+export async function ensureDaemon(home?: string): Promise<{ port: number; token: string }> {
+  let spawnedPid: number | undefined;
+  return waitForDaemon({
+    probe: () => shimEnsureDeps.runningDaemon(home),
+    start: async () => {
+      spawnedPid = shimEnsureDeps.startDaemon();
+    },
+    alive: async () => {
+      const info = shimEnsureDeps.daemonInfo(home);
+      if (info && shimEnsureDeps.pidAlive(info.pid)) return true;
+      if (spawnedPid !== undefined) return shimEnsureDeps.pidAlive(spawnedPid);
+      // a stale daemon.json with a dead pid means nothing is running; no
+      // daemon.json at all means the spawn has not written one yet — wait
+      return info ? false : true;
+    },
+    hint: "next: journalctl --user -u teamengaged",
+    note: (line) => shimEnsureDeps.note(line),
+    sleep: (ms) => shimEnsureDeps.sleep(ms),
+  });
 }
 
 class Shim {
@@ -221,7 +264,10 @@ function printConfigOf(args: string[]): McpProfile | undefined {
   return p;
 }
 
-export async function runShim(home?: string, args: string[] = process.argv.slice(2)): Promise<void> {
+export async function runShim(
+  home?: string,
+  args: string[] = process.argv.slice(2),
+): Promise<void> {
   const print = printConfigOf(args);
   if (print) {
     // --print-config answers on stdout and exits — no daemon needed
@@ -237,10 +283,10 @@ export async function runShim(home?: string, args: string[] = process.argv.slice
 
   // the shim answers initialize itself — pass the daemon's instructions on so
   // stdio clients (Devin, Claude Code via `te mcp`) put the rules in the prompt
-  const server = new Server(
-    SERVER_INFO,
-    { capabilities: { tools: {}, ...(shim.clientCaps() ?? {}) }, instructions: shim.instructions() },
-  );
+  const server = new Server(SERVER_INFO, {
+    capabilities: { tools: {}, ...(shim.clientCaps() ?? {}) },
+    instructions: shim.instructions(),
+  });
   server.fallbackRequestHandler = async (req) => (await shim.forward(req)) as never;
   server.fallbackNotificationHandler = (n) => shim.forwardNotification(n);
   await server.connect(new StdioServerTransport());
