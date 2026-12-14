@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import { Index } from "../../core/index/index.js";
 import { resolveWorkspace } from "../../core/config/config.js";
 import { parseItemRef } from "../../core/address/refs.js";
@@ -14,12 +15,20 @@ export class LinkedWorkspaces implements Links {
   private indexes = new Map<string, Index>();
   private missingLinks: string[] = [];
 
-  static async load(ws: LoadedWorkspace, home?: string): Promise<LinkedWorkspaces> {
+  static async load(
+    ws: LoadedWorkspace,
+    home?: string,
+    /** TE-0757: indexes of workspaces this daemon already loaded, keyed by
+     *  realpath(plansDir) — a link that names a registered workspace reuses
+     *  its live index instead of paying a second full scan at start */
+    known?: ReadonlyMap<string, Index>,
+  ): Promise<LinkedWorkspaces> {
     const lw = new LinkedWorkspaces();
     for (const [name, root] of Object.entries(ws.config.links)) {
       try {
         const linked = resolveWorkspace(root, { home });
-        lw.indexes.set(name, await Index.load(linked.plansDir));
+        const shared = known?.get(realpathSync(linked.plansDir));
+        lw.indexes.set(name, shared ?? (await Index.load(linked.plansDir)));
       } catch {
         lw.missingLinks.push(name);
       }

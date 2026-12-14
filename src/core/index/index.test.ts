@@ -655,3 +655,38 @@ describe("500-item fixture", () => {
     rmSync(big, { recursive: true, force: true });
   });
 });
+
+describe("TE-0757 load steps and the resolve-string lift", () => {
+  it("records one timing entry per load section", async () => {
+    const idx = await Index.load(plans);
+    const steps = idx.loadSteps.map((s) => s.step);
+    for (const name of [
+      "packs",
+      "items_read",
+      "items_parse",
+      "items_lift",
+      "items",
+      "claims",
+      "decisions",
+      "folders",
+      "documents",
+      "collections",
+      "derive",
+    ]) {
+      expect(steps).toContain(name);
+    }
+    for (const s of idx.loadSteps) expect(s.ms).toBeGreaterThanOrEqual(0);
+  });
+
+  it("still lifts an absent resolve-field from the item's source file", async () => {
+    // the task file lives outside .teamengage; the item file carries only
+    // the `source:` pointer — the lift must read the named line there
+    writeFileSync(
+      join(dir, "lift-src.md"),
+      "# Lift source\n\nte: LT-0001\n\n**Touches:** src/a.ts; src/b.ts\n",
+    );
+    writeItem("LT-0001", { source: "lift-src.md" });
+    const idx = await Index.load(plans);
+    expect(idx.get("LT-0001")!.meta.touches).toEqual(["src/a.ts", "src/b.ts"]);
+  });
+});

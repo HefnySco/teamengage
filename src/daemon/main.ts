@@ -1,6 +1,15 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { existsSync, writeFileSync, mkdirSync, readFileSync, readlinkSync, unlinkSync } from "node:fs";
+import { writeHeapSnapshot } from "node:v8";
+import {
+  existsSync,
+  writeFileSync,
+  mkdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  unlinkSync,
+} from "node:fs";
 import { hostname, homedir } from "node:os";
 import { basename, join } from "node:path";
 import {
@@ -22,6 +31,8 @@ import { OverlayTracker } from "./overlay/tracker.js";
 import { startDaemon, runningDaemon, portHolderPid } from "./server/server.js";
 import type { DaemonInfo } from "./server/server.js";
 import type { DaemonCtx, WorkspaceRuntime } from "./server/context.js";
+import type { LoadedWorkspace } from "../core/config/config.js";
+import type { Index } from "../core/index/index.js";
 import { Dispatcher } from "./dispatch/dispatch.js";
 import { SessionRegistry } from "./sessions/sessions.js";
 import { EventBus, registerEventRoutes } from "./api/events.js";
@@ -211,8 +222,33 @@ function autoPushSoon(ctx: DaemonCtx, workspace: string): void {
  * workspace's store, and serves the agent/human interfaces on 127.0.0.1.
  */
 async function main(): Promise<number | undefined> {
+  // TE-0757: every start step logs one timing line — the journal shows
+  // which workspace and which step the start-up seconds go to
+  const startMs = performance.now();
+  const timed = async <T>(name: string, fn: () => T | Promise<T>): Promise<T> => {
+    const stepStart = performance.now();
+    try {
+      return await fn();
+    } finally {
+      process.stdout.write(
+        `teamengaged: timing ${name}: ${Math.round(performance.now() - stepStart)}ms\n`,
+      );
+    }
+  };
   const home = process.env.TEAMENGAGE_HOME;
   const teDir = teHome(home);
+  // TE-0757: `kill -USR2 <pid>` writes a V8 heap snapshot next to the other
+  // daemon state — the memory-growth investigation takes one after hours
+  // of normal work without an inspector port or a restart
+  process.on("SIGUSR2", () => {
+    try {
+      const file = join(teDir, `heap-${Date.now()}.heapsnapshot`);
+      writeHeapSnapshot(file);
+      process.stdout.write(`teamengaged: heap snapshot written to ${file}\n`);
+    } catch (e) {
+      process.stderr.write(`teamengaged: heap snapshot failed: ${(e as Error).message}\n`);
+    }
+  });
   // the port this daemon tries to bind — dispatchers seed prompts with it
   // until the bound port arrives via setBaseUrl
   const preferredPort = Number(process.env.TE_PORT) || DEFAULT_PORT;
@@ -296,7 +332,7 @@ async function main(): Promise<number | undefined> {
   // a missing or invalid pack is fatal.
   let pack: Pack;
   try {
-    pack = loadPack();
+    pack = await timed("pack", () => loadPack());
   } catch (e) {
     process.stderr.write(`teamengaged: ${(e as Error).message}\n`);
     return 1;
@@ -336,30 +372,72 @@ async function main(): Promise<number | undefined> {
       ctx.loadErrors!.set(n, `two superglobal workspaces registered (${names}) — keep one`);
     }
   }
-  for (const [name, entry] of loadEntries) {
-    try {
-      const ws = resolveWorkspace(entry.root, { home });
-      const store = new PlansStore(ws, machine, SYSTEM_CLOCK);
-      await store.init();
-      // TE-0324 / K-d: the workspace's pack registry is loaded and validated
-      // inside Index.load — surface what the workspace actually runs on
-      process.stdout.write(`teamengaged: workspace '${name}' packs: ${store.idx.packNames.join(", ")}\n`);
-      store.onEvent = (ev, meta, delta) => {
-        // LC1: every event carries the workspace version and the item ids
-        // the write changed — the web store delta-fetches on these
-        ctx.bus.publish(ev, {
-          ws: name,
-          version: delta?.version ?? store.changes.current,
-          ids: delta?.ids ?? (ev.item ? [ev.item] : []),
+  // TE-0757: two phases — every workspace's index loads before any link
+  // resolves, so a `links:` entry that names a workspace this daemon also
+  // serves reuses its live index instead of paying a second full scan.
+  const pending: { name: string; ws: LoadedWorkspace; store: PlansStore }[] = [];
+  const knownIndexes = new Map<string, Index>();
+  // the scans are independent — run them together so start-up waits on the
+  // largest workspace, not the sum of all of them
+  const loaded = await Promise.all(
+    loadEntries.map(async ([name, entry]) => {
+      try {
+        const ws = await timed(`${name}.resolve`, () => resolveWorkspace(entry.root, { home }));
+        const store = new PlansStore(ws, machine, SYSTEM_CLOCK);
+        await timed(`${name}.index`, async () => {
+          await store.init();
+          // TE-0757: the index load's own sections — items scan, decisions,
+          // document files, machine merge, derive — one line each
+          for (const s of store.idx.loadSteps) {
+            process.stdout.write(`teamengaged: timing ${name}.index.${s.step}: ${s.ms}ms\n`);
+          }
+          if (store.migrateMs !== undefined) {
+            process.stdout.write(`teamengaged: timing ${name}.migrate: ${store.migrateMs}ms\n`);
+          }
         });
-        // GL-0327: decision events alert the human through notify: rules
-        const kind = notifyKind(ev, meta, ws.config.max_attempts);
-        if (kind)
-          fireNotify(ws, kind, { event: ev }).catch((err: Error) =>
-            ctx.bus.notify("notify", { workspace: name, message: `notify failed: ${err.message}` }),
-          );
-      };
-      const links = await LinkedWorkspaces.load(ws, home);
+        // TE-0324 / K-d: the workspace's pack registry is loaded and validated
+        // inside Index.load — surface what the workspace actually runs on
+        process.stdout.write(`teamengaged: workspace '${name}' packs: ${store.idx.packNames.join(", ")}\n`);
+        store.onEvent = (ev, meta, delta) => {
+          // LC1: every event carries the workspace version and the item ids
+          // the write changed — the web store delta-fetches on these
+          ctx.bus.publish(ev, {
+            ws: name,
+            version: delta?.version ?? store.changes.current,
+            ids: delta?.ids ?? (ev.item ? [ev.item] : []),
+          });
+          // GL-0327: decision events alert the human through notify: rules
+          const kind = notifyKind(ev, meta, ws.config.max_attempts);
+          if (kind)
+            fireNotify(ws, kind, { event: ev }).catch((err: Error) =>
+              ctx.bus.notify("notify", { workspace: name, message: `notify failed: ${err.message}` }),
+            );
+        };
+        return { name, ws, store };
+      } catch (e) {
+        const msg = (e as Error).message;
+        process.stderr.write(`teamengaged: skipping workspace '${name}': ${msg}\n`);
+        ctx.loadErrors!.set(name, msg);
+        return undefined;
+      }
+    }),
+  );
+  for (const entry of loaded) {
+    if (entry === undefined) continue;
+    pending.push(entry);
+    // project indexes only — a linked load always scans every pack type,
+    // so the superglobal's scope-limited index is never shared
+    if (!entry.ws.superGlobal) {
+      try {
+        knownIndexes.set(realpathSync(entry.ws.plansDir), entry.store.idx);
+      } catch {
+        /* an unreadable plans dir keeps the standalone linked scan */
+      }
+    }
+  }
+  for (const { name, ws, store } of pending) {
+    try {
+      const links = await timed(`${name}.links`, () => LinkedWorkspaces.load(ws, home, knownIndexes));
       const watcher = new PlansWatcher(store, {
         staleAfterMs: parseDuration(ws.config.stale_after),
         onEvent: (e) => {
@@ -380,16 +458,16 @@ async function main(): Promise<number | undefined> {
           }
         },
       });
-      await watcher.start();
+      await timed(`${name}.watcher`, () => watcher.start());
       let overlay: OverlayTracker | undefined;
       if (ws.config.mode === "overlay") {
         overlay = new OverlayTracker(store, {
           onEvent: (e) => ctx.bus.notify("watch", { workspace: name, kind: e.kind, item: e.items?.join(","), message: e.message }),
         });
-        await overlay.start();
+        await timed(`${name}.overlay`, () => overlay!.start());
       }
       const wsr: WorkspaceRuntime = { ws, store, watcher, overlay, links };
-      const isSuper = entry.superglobal === true;
+      const isSuper = ws.superGlobal === true;
       if (isSuper) {
         ctx.superGlobal = wsr;
         ctx.superGlobalName = name;
@@ -654,6 +732,7 @@ async function main(): Promise<number | undefined> {
   process.stdout.write(
     `teamengaged ${machine} listening at ${handle.url} (${ctx.workspaces.size} workspace(s)${ctx.superGlobal ? " + superglobal" : ""})\n` +
       `agents: ${handle.url}/agent\n` +
+      `teamengaged: timing total: ${Math.round(performance.now() - startMs)}ms\n` +
       (handle.portFallback ? `note: port ${preferredPort} was busy — using a random port\n` : ""),
   );
   return undefined; // keep process alive via server

@@ -750,6 +750,9 @@ export class Index {
   /** false until the first derive seeds the signature baseline (a load is
    *  not a change) */
   private sigsSeeded = false;
+  /** TE-0757: per-section millisecond timings of the last static load() —
+   *  the daemon prints one log line per step per workspace at start */
+  loadSteps: { step: string; ms: number }[] = [];
 
   /** see workspace.yaml review_unblocks; set by the store from the config */
   reviewUnblocks = true;
@@ -797,6 +800,15 @@ export class Index {
     /** TE-0669: `superglobal` limits pack document types to that scope. */
     workspaceScope: WorkspaceNodeScope = "project",
   ): Promise<Index> {
+    // TE-0757: one mark per load section — the daemon start log names the
+    // step that costs the time instead of guessing at the whole load
+    const steps: { step: string; ms: number }[] = [];
+    let lapStart = performance.now();
+    const mark = (step: string) => {
+      const now = performance.now();
+      steps.push({ step, ms: Math.round(now - lapStart) });
+      lapStart = now;
+    };
     // TE-0324 / K-d: no explicit binding → the workspace's own pack list
     // (workspace.yaml `packs:`) builds and validates the registry once;
     // the default single-pack list keeps the module PACK path untouched —
@@ -809,7 +821,12 @@ export class Index {
         packs = reg.packs;
       }
     }
+    mark("packs");
     const idx = new Index(plansDir, depStatus, pack, packs, clock, changes, workspaceScope);
+    // TE-0757: taskFolderOf reads+parses workspace.yaml — ~10ms of sync
+    // I/O. Resolve it once here; the per-item lift and the document pass
+    // below share it instead of re-reading the file for every item.
+    const taskFolder = taskFolderOf(plansDir);
     const itemsDir = join(plansDir, "items");
     if (existsSync(itemsDir)) {
       const files: string[] = [];
@@ -819,13 +836,38 @@ export class Index {
       // so it cannot depend on which read finishes first
       files.sort();
       const texts = await Promise.all(files.map((file) => readFile(file, "utf8")));
+      mark("items_read");
+      const docs: { doc: ReturnType<typeof parseItemFile>; file: string; text: string }[] = [];
       for (let i = 0; i < files.length; i++) {
-        const file = files[i];
-        const text = texts[i];
         try {
-          const doc = parseItemFile(text, file);
-          // TE-0396 / K-f: fill an absent resolve-field from its body line
-          await idx.liftResolveStrings(doc.meta, idx.primaryPack(), text);
+          docs.push({ doc: parseItemFile(texts[i], files[i]), file: files[i], text: texts[i] });
+        } catch (e) {
+          idx.invalidFiles.set(files[i], (e as Error).message);
+        }
+      }
+      mark("items_parse");
+      // TE-0757: the resolve-string lift reads each item's source task
+      // file — awaited one item at a time it was the dominant load cost on
+      // large banks. The lifts touch only their own meta, so they run in
+      // parallel like the item reads above; assembly below stays in file
+      // order. (A small worker cap starves the fs — unbounded, as the
+      // reads are, is what the workload wants.)
+      const liftFailed = new Set<string>();
+      await Promise.all(
+        docs.map(async (d) => {
+          try {
+            // TE-0396 / K-f: fill an absent resolve-field from its body line
+            await idx.liftResolveStrings(d.doc.meta, idx.primaryPack(), d.text, taskFolder);
+          } catch (e) {
+            liftFailed.add(d.file);
+            idx.invalidFiles.set(d.file, (e as Error).message);
+          }
+        }),
+      );
+      mark("items_lift");
+      for (const { doc, file } of docs) {
+        if (liftFailed.has(file)) continue;
+        try {
           const existing = idx.items.get(doc.meta.id);
           if (
             existing &&
@@ -859,6 +901,7 @@ export class Index {
         }
       }
     }
+    mark("items");
     const claimsDir = join(plansDir, "claims");
     if (existsSync(claimsDir)) {
       for await (const file of walk(claimsDir, ".yaml")) {
@@ -870,6 +913,7 @@ export class Index {
         }
       }
     }
+    mark("claims");
     const decDir = join(plansDir, "decisions");
     if (existsSync(decDir)) {
       for await (const file of walk(decDir, ".md")) {
@@ -881,6 +925,7 @@ export class Index {
         }
       }
     }
+    mark("decisions");
     // TE-0526: virtual folders — one YAML node per file. A malformed node
     // is an invalidFiles finding, never a load refusal.
     const foldersDir = join(plansDir, "folders");
@@ -895,6 +940,7 @@ export class Index {
         }
       }
     }
+    mark("folders");
     // TE-0325 / K-e: a pack type's `files:` glob names document files in
     // the task folder — each parses into a node of the type (frontmatter
     // = fields, body = sections). A file that fails to parse is an
@@ -907,14 +953,16 @@ export class Index {
         .filter((t) => t.files !== undefined && idx.typeInScope(t))
         .map((t) => ({ packName, pack: p, type: t })),
     );
+    let mergeMs = 0;
     if (docTypes.length) {
-      const taskFolder = taskFolderOf(plansDir);
       for (const { packName, pack: p, type: ty } of docTypes) {
         // TE-0670 / GLOBAL-WORKSPACE 3f: a scope:superglobal type in a
         // machine_merge project indexes the merged base+overlay node set —
         // a base-only machine is a node although no overlay file exists
+        const mergeStart = performance.now();
         const merged =
           idx.workspaceScope === "project" ? mergedScopeDocuments(taskFolder, p, ty) : undefined;
+        mergeMs += performance.now() - mergeStart;
         if (merged) {
           for (const d of merged) idx.indexMergedDoc(d, packName, p, ty);
           continue;
@@ -930,6 +978,10 @@ export class Index {
         }
       }
     }
+    mark("documents");
+    // TE-0757: the machine_merge scan runs inside documents — report it as
+    // its own step so a slow merge is visible in the start log
+    if (mergeMs > 0) steps.push({ step: "machine_merge", ms: Math.round(mergeMs) });
     // TE-0474 / K9-1: a pack type's workspace-collection declaration reads
     // entries of one workspace.yaml mapping as nodes. The file itself keeps
     // its configuration shape; the collection is indexed, never rewritten.
@@ -941,7 +993,10 @@ export class Index {
     if (collectionTypes.length) {
       await idx.indexWorkspaceCollections(collectionTypes);
     }
+    mark("collections");
     idx.derive();
+    mark("derive");
+    idx.loadSteps = steps;
     return idx;
   }
 
@@ -1154,14 +1209,26 @@ export class Index {
    * a source-file item, the item file itself otherwise — and fills the
    * field only when frontmatter did not.
    */
-  private async liftResolveStrings(meta: ItemMeta, pack: Pack, ownText: string): Promise<void> {
+  private async liftResolveStrings(
+    meta: ItemMeta,
+    pack: Pack,
+    ownText: string,
+    taskFolder: string,
+  ): Promise<void> {
+    // TE-0757: several resolve relations can need the same source file —
+    // resolve it once per item, not once per relation
+    let sourceText: string | undefined;
+    let sourceTried = false;
     for (const rel of (pack.relations ?? []).filter((r) => r.resolve !== undefined)) {
       if ((meta as unknown as Record<string, unknown>)[rel.field] !== undefined) continue;
       let text = ownText;
       if (meta.source) {
-        const found = await resolveSource(taskFolderOf(this.plansDir), meta.id, meta.source);
-        if (!found) continue;
-        text = found.text;
+        if (!sourceTried) {
+          sourceTried = true;
+          sourceText = (await resolveSource(taskFolder, meta.id, meta.source))?.text;
+        }
+        if (sourceText === undefined) continue;
+        text = sourceText;
       }
       const entries = parseNamedList(text, rel.field);
       if (entries.length) (meta as unknown as Record<string, unknown>)[rel.field] = entries;
@@ -1347,7 +1414,7 @@ export class Index {
       if (!this.duplicates.includes(id)) this.duplicates.push(id);
     }
     // TE-0396 / K-f: fill an absent resolve-field from its body line
-    await this.liftResolveStrings(doc.meta, this.primaryPack(), text);
+    await this.liftResolveStrings(doc.meta, this.primaryPack(), text, taskFolderOf(this.plansDir));
     const flag = lifecycleFlag(doc.meta);
     this.items.set(id, {
       meta: doc.meta,

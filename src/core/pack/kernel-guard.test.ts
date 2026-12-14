@@ -87,6 +87,8 @@ const ALLOW: Record<string, Set<string>> = {
   "src/cli/commands/restart.ts": new Set(["active"]),
   // client.ts reads systemd's ActiveState values — unit wire text, never a pack reference
   "src/cli/client.ts": new Set(["active", "failed"]),
+  // shim.ts reads the same systemd ActiveState values for its wait hint — unit wire text
+  "src/mcp/shim/shim.ts": new Set(["active", "failed"]),
   "web/app.js": new Set(["active", "proposed", "ready"]),
 
   // ops-pack surfaces and runtime stay flagged for K9: these are ops wire states, types and relations

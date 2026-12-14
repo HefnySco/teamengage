@@ -196,11 +196,18 @@ export class PlansStore {
     // TE-0299: a direct init (daemon start, tests) awaits the sweep so the
     // index it hands back is settled; init inside the write queue cannot
     // await its own performs, so it fires and forgets there
+    const migrateStart = performance.now();
     const migrated = this.promoteSourceDrafts().catch((err: Error) =>
       process.stderr.write(`teamengaged: lifecycle migration failed: ${err.message}\n`),
     );
     if (!this.inQueue) await migrated;
+    // TE-0757: the start log reports the migration sweep as its own step
+    this.migrateMs = Math.round(performance.now() - migrateStart);
   }
+
+  /** TE-0757: ms the lifecycle migration sweep took at init — the daemon
+   *  prints it as a start step next to the index load sections */
+  migrateMs?: number;
 
   /**
    * TE-0299 — the one-time lifecycle migration: a stored node whose type
