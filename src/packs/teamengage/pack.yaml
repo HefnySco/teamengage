@@ -158,6 +158,20 @@ types:
     fields: [id, title, status, state, applies, version, domains, created, updated, remind_at, remind_note]
     required: [id, title, state, applies]
     note: "a general rule for every agent — an agent proposes it, only the human activates it"
+  # TE-0753: a workspace skill — one document per skill under
+  # <task folder>/skills/<name>/SKILL.md (TE-0746). Read-only: te never
+  # writes a SKILL.md, the node is a source — never claimed, never in
+  # the drafts inbox. No transition row fires on it, so its status stays
+  # the draft default. The node id is the frontmatter `name`, kebab-cased.
+  - id: skill
+    display: {kind: doc, label: skill}
+    claimable: false
+    source: true
+    files: 'skills/*/SKILL.md'
+    document: {id: name, id_case: kebab}
+    fields: [id, type, title, status, name, description, allowed-tools, triggers, argument-hint, model, remind_at, remind_note]
+    required: [id, name, description]
+    note: "a workspace skill — a SKILL.md document agents load; read-only, never claimed"
   # TE-0460: a recurring-work node — never claimed. The daemon sweep spawns
   # one fresh item from `template` each time `fire` arms and writes the
   # spawn time into `last_spawn_at` (the exactly-once witness). Hold pauses
@@ -516,6 +530,16 @@ node_fields:
   # kernel core field (TE-0646) — the date drives the remind_due attention
   # flag; te dismiss clears it and te snooze moves the date.
   remind_note: {kind: string, optional: true}
+  # TE-0753: the workspace skill's own words — the frontmatter keys a
+  # SKILL.md carries (TE-0746). `name` is also the document id source;
+  # the rest are the spec's optional keys agents read. Items never store
+  # them — the skill document node does.
+  name:            {kind: string, optional: true}
+  description:     {kind: string, optional: true}
+  allowed-tools:   {kind: array, items: string, optional: true}
+  triggers:        {kind: array, items: string, optional: true}
+  argument-hint:   {kind: string, optional: true}
+  model:           {kind: string, optional: true}
 
 
 # SE-0073 record streams — the append-only facts a node carries. The
@@ -619,6 +643,13 @@ views:
     types: [discussion]
     columns: [project, domains]
     note: "saved chats kept as sources — the detail page stays bespoke (transcript reader)"
+  # TE-0753: the workspace skills — the SKILL.md documents under
+  # <task folder>/skills/ (TE-0746), read-only nodes of the skill type
+  - id: skills
+    kind: list
+    types: [skill]
+    columns: [name, description]
+    note: "workspace skills — the SKILL.md documents under <task folder>/skills/"
 
 # The glossary (TE-0367): the tool words the UI and `te` show, each with
 # one STE sentence. Pack data — no word list lives in daemon or web code;
@@ -648,6 +679,7 @@ glossary:
   - {word: discussion,   text: "A discussion is a saved chat kept as a source for later planning.", see_also: idea}
   - {word: resource,     text: "A resource is shared capacity — using it in work consumes a slot.", see_also: claim}
   - {word: rule,         text: "A rule is a general instruction for agents — the IDE global rule files are generated from the active ones."}
+  - {word: skill,        text: "A skill is a workspace SKILL.md document agents load — the board lists it read-only.", see_also: rule}
   - {word: schedule,     text: "A schedule spawns a fresh item each time its cadence fires — hold pauses it.", see_also: hold}
   # model tiers
   - {word: tier,         text: "A tier is the minimum agent level an item needs — light, standard or heavy.", see_also: light}

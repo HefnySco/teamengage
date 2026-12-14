@@ -138,6 +138,7 @@ Each type adds:
 | idea, discussion | — (base set only) | `id`, `type`, `title`, `status`, `version`, `created` |
 | feature | — (base set only) | `id`, `type`, `title`, `status`, `version`, `created` |
 | resource | `parent`, `capacity` | `id`, `type`, `title`, `status`, `version`, `created` |
+| skill | `name`, `description`, `allowed-tools`, `triggers`, `argument-hint`, `model` — SKILL.md frontmatter keys, not task-file keys | `id`, `name`, `description` |
 
 The work-order fields (`depends_on`, `parent`, `targets`, `ai_review`,
 `attempts`…) sit only on the types that may be claimed — an idea or a

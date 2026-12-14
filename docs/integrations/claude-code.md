@@ -101,6 +101,8 @@ read-only check below; a file on disk never means a working connection.
   A workspace's own `<task folder>/skills/` skills and its pack skills
   install with `te skills --install --ws <workspace>` (project dirs) or
   `--home` (the home dirs, for agents working outside the task folder).
+  The board lists each workspace skill as a read-only node on the Skills
+  view — `te` never writes a SKILL.md.
 - **Guard hooks:** the user settings file is checked for the `te guard`
   hook commands — reported separately.
 - **Automation:** proven — `claude -p` coders, reviewers, advisors and

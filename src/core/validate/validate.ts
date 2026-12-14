@@ -1151,6 +1151,9 @@ export function validationNodesOf(index: Index) {
 export function simpleFindings(it: IndexedItem, ctx: ScanCtx): Finding[] {
   const findings: Finding[] = [];
   const f = (x: Finding) => findings.push(x);
+  // TE-0753: a document node is a source — never worked, so the simple
+  // layer has nothing to lead with (D-0071)
+  if (it.stored_fields !== undefined) return findings;
   const DRAFT_PHASE = PRE_WORK_PHASES[0];
   const taskRoot = ctx.taskRoot;
   const phase = phaseOf(PACK, it.meta.status);

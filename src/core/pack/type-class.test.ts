@@ -158,6 +158,7 @@ describe("derived classes match the old flags (TE-0537 / SV1)", () => {
       resource: "entity",
       rule: "entity",
       schedule: "entity",
+      skill: "record",
     },
     ops: {
       playbook: "entity",
