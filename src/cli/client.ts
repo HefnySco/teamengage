@@ -1,8 +1,10 @@
 import { execFile, spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
+import { teHome } from "../core/config/config.js";
 import {
   readDaemonInfo,
   runningDaemon as probeRunningDaemon,
@@ -32,7 +34,7 @@ function daemonUnitName(home?: string): string {
  * TEAMENGAGE_HOME must keep the direct spawn — starting teamengaged.service
  * for it would silently serve the default home instead.
  */
-function systemdUnitForHome(home?: string): string | null {
+export function systemdUnitForHome(home?: string): string | null {
   const unit = daemonUnitName(home);
   if (unit === "teamengaged") {
     return home === undefined || resolve(home) === resolve(homedir()) ? unit : null;
@@ -52,28 +54,48 @@ function pidAlive(pid: number): boolean {
   }
 }
 
+/**
+ * The pid a starting daemon holds in <te home>/daemon.lock, or null. The
+ * daemon takes the lock before it loads workspaces and writes daemon.json
+ * only once it listens — a live lock pid means a loader exists even when
+ * daemon.json is missing or stale (TE-0756).
+ */
+export function daemonLockPid(home?: string): number | null {
+  try {
+    const pid = Number(readFileSync(join(teHome(home), "daemon.lock"), "utf8"));
+    return Number.isInteger(pid) && pid > 0 ? pid : null;
+  } catch {
+    return null;
+  }
+}
+
+/** systemd ActiveState ("active", "activating", "failed", …), null when unreadable */
+export async function unitActiveState(unit: string): Promise<string | null> {
+  try {
+    const { stdout } = await execFileAsync("systemctl", [
+      "--user",
+      "show",
+      "-p",
+      "ActiveState",
+      "--value",
+      unit,
+    ]);
+    return stdout.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
 /** seams over systemd and the direct spawn so tests can pin the choice */
 export const ensureDaemonDeps = {
   runningDaemon: probeRunningDaemon,
   /** daemon.json contents without the /health probe — a pid that is still loading */
   daemonInfo: readDaemonInfo,
   pidAlive,
+  /** daemon.lock contents — the pid of a daemon still starting up */
+  lockPid: daemonLockPid,
   /** systemd ActiveState ("active", "activating", "failed", …), null when unreadable */
-  unitState: async (unit: string): Promise<string | null> => {
-    try {
-      const { stdout } = await execFileAsync("systemctl", [
-        "--user",
-        "show",
-        "-p",
-        "ActiveState",
-        "--value",
-        unit,
-      ]);
-      return stdout.trim() || null;
-    } catch {
-      return null;
-    }
-  },
+  unitState: unitActiveState,
   note: (line: string): void => {
     process.stderr.write(`${line}\n`);
   },
@@ -124,7 +146,7 @@ export interface DaemonWait {
   /** true while a daemon process is believed alive but not yet listening */
   alive: () => Promise<boolean>;
   /** the human's next step, appended to the failure — evaluated at fail time */
-  hint?: string | (() => string);
+  hint?: string | (() => string | Promise<string>);
   note?: (line: string) => void;
   sleep?: (ms: number) => Promise<void>;
   waitMs?: number;
@@ -147,11 +169,11 @@ export async function waitForDaemon(w: DaemonWait): Promise<DaemonInfo> {
   const deadMs = w.deadMs ?? 4_000;
   const sleep = w.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const note = w.note ?? ((line: string) => process.stderr.write(`${line}\n`));
-  const hint = () => {
-    const h = typeof w.hint === "function" ? w.hint() : w.hint;
+  const hint = async () => {
+    const h = typeof w.hint === "function" ? await w.hint() : w.hint;
     return h ? ` — ${h}` : "";
   };
-  const fail = () => new Error(`daemon did not start${hint()}`);
+  const fail = async () => new Error(`daemon did not start${await hint()}`);
 
   let started = false;
   let noticed = false;
@@ -167,14 +189,14 @@ export async function waitForDaemon(w: DaemonWait): Promise<DaemonInfo> {
       deadFor = 0;
     } else {
       deadFor += pollMs;
-      if (deadFor >= deadMs) throw fail();
+      if (deadFor >= deadMs) throw await fail();
     }
     waited += pollMs;
     if (!noticed && waited >= noticeMs) {
       noticed = true;
       note(DAEMON_LOADING_LINE);
     }
-    if (waited >= waitMs) throw fail();
+    if (waited >= waitMs) throw await fail();
     await sleep(pollMs);
   }
 }
@@ -203,6 +225,11 @@ export async function ensureDaemon(home?: string): Promise<{ port: number; token
       const info = ensureDaemonDeps.daemonInfo(home);
       if (info && ensureDaemonDeps.pidAlive(info.pid)) return true;
       if (spawnedPid !== undefined && ensureDaemonDeps.pidAlive(spawnedPid)) return true;
+      // a live daemon.lock holder is a daemon still loading — it takes the
+      // lock before loading workspaces and writes daemon.json only once it
+      // listens. Covers a respawn that exits on another start's lock.
+      const lockPid = ensureDaemonDeps.lockPid(home);
+      if (lockPid !== null && ensureDaemonDeps.pidAlive(lockPid)) return true;
       if (startedViaUnit && unit) {
         const state = await ensureDaemonDeps.unitState(unit);
         if (state === "active" || state === "activating" || state === "reloading") return true;

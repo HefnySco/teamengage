@@ -31,6 +31,8 @@ function stubWait(notes: string[]) {
     notes.push(line);
   };
   shimEnsureDeps.daemonInfo = () => null;
+  shimEnsureDeps.lockPid = () => null;
+  shimEnsureDeps.unitState = async () => "failed";
 }
 
 describe("shim ensureDaemon loading wait (TE-0756)", () => {
@@ -41,6 +43,21 @@ describe("shim ensureDaemon loading wait (TE-0756)", () => {
     shimEnsureDeps.runningDaemon = async () => (++calls > 90 ? daemonInfo : null);
     shimEnsureDeps.startDaemon = () => 4321;
     shimEnsureDeps.pidAlive = () => true;
+
+    await expect(ensureDaemon()).resolves.toBe(daemonInfo);
+    expect(notes).toEqual([DAEMON_LOADING_LINE]);
+  });
+
+  it("waits on a live daemon.lock holder when the respawn exits on the lock", async () => {
+    const notes: string[] = [];
+    stubWait(notes);
+    // the shim's spawn dies on another start's lock; the lock holder loads on
+    const LOCK_PID = 7777;
+    shimEnsureDeps.pidAlive = (pid) => pid === LOCK_PID;
+    shimEnsureDeps.lockPid = () => LOCK_PID;
+    let calls = 0;
+    shimEnsureDeps.runningDaemon = async () => (++calls > 10 ? daemonInfo : null);
+    shimEnsureDeps.startDaemon = () => 9999; // dead on arrival
 
     await expect(ensureDaemon()).resolves.toBe(daemonInfo);
     expect(notes).toEqual([DAEMON_LOADING_LINE]);
@@ -77,5 +94,19 @@ describe("shim ensureDaemon loading wait (TE-0756)", () => {
       /daemon did not start — next: journalctl --user -u teamengaged/,
     );
     expect(notes).toEqual([DAEMON_LOADING_LINE]);
+  });
+
+  it("points at a foreground 'te daemon' when no systemd unit is involved", async () => {
+    process.env.TE_DAEMON_WAIT_MS = "6000";
+    const notes: string[] = [];
+    stubWait(notes);
+    shimEnsureDeps.unitState = async () => "inactive";
+    shimEnsureDeps.runningDaemon = async () => null;
+    shimEnsureDeps.startDaemon = () => 4321;
+    shimEnsureDeps.pidAlive = () => true;
+
+    await expect(ensureDaemon()).rejects.toThrow(
+      /daemon did not start — next: run `te daemon` in the foreground to see why it exits/,
+    );
   });
 });

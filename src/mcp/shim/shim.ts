@@ -10,7 +10,12 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import type { JSONRPCRequest, Notification } from "@modelcontextprotocol/sdk/types.js";
 import { readDaemonInfo, runningDaemon } from "../../daemon/server/server.js";
-import { waitForDaemon } from "../../cli/client.js";
+import {
+  daemonLockPid,
+  systemdUnitForHome,
+  unitActiveState,
+  waitForDaemon,
+} from "../../cli/client.js";
 import { CLIENT_PID_HEADER } from "../format.js";
 import { SERVER_INFO } from "../server-info.js";
 import { MCP_PROFILE_NAMES, isMcpProfile, type McpProfile } from "../server/mcp.js";
@@ -42,6 +47,10 @@ export const shimEnsureDeps = {
   runningDaemon,
   daemonInfo: readDaemonInfo,
   pidAlive,
+  /** daemon.lock contents — the pid of a daemon still starting up */
+  lockPid: daemonLockPid,
+  /** systemd ActiveState for the unit that may own this home's daemon */
+  unitState: unitActiveState,
   /** starts the daemon detached; returns its pid when known */
   startDaemon: (): number | undefined => {
     // only needed when we must start the daemon ourselves
@@ -77,12 +86,30 @@ export async function ensureDaemon(home?: string): Promise<{ port: number; token
     alive: async () => {
       const info = shimEnsureDeps.daemonInfo(home);
       if (info && shimEnsureDeps.pidAlive(info.pid)) return true;
-      if (spawnedPid !== undefined) return shimEnsureDeps.pidAlive(spawnedPid);
+      if (spawnedPid !== undefined && shimEnsureDeps.pidAlive(spawnedPid)) return true;
+      // a live daemon.lock holder is a daemon still loading — it takes the
+      // lock before loading workspaces and writes daemon.json only once it
+      // listens. Covers a respawn that exits on another start's lock, e.g.
+      // a systemd restart in progress.
+      const lockPid = shimEnsureDeps.lockPid(home);
+      if (lockPid !== null && shimEnsureDeps.pidAlive(lockPid)) return true;
+      if (spawnedPid !== undefined) return false;
       // a stale daemon.json with a dead pid means nothing is running; no
       // daemon.json at all means the spawn has not written one yet — wait
       return info ? false : true;
     },
-    hint: "next: journalctl --user -u teamengaged",
+    // the shim only ever spawns directly, but the loader may be the systemd
+    // unit — point at the journal only when systemd is actually involved
+    hint: async () => {
+      const unit = systemdUnitForHome(home);
+      if (unit) {
+        const state = await shimEnsureDeps.unitState(unit);
+        if (state === "active" || state === "activating" || state === "reloading" || state === "failed") {
+          return `next: journalctl --user -u ${unit}`;
+        }
+      }
+      return "next: run `te daemon` in the foreground to see why it exits";
+    },
     note: (line) => shimEnsureDeps.note(line),
     sleep: (ms) => shimEnsureDeps.sleep(ms),
   });

@@ -137,6 +137,7 @@ describe("ensureDaemon loading wait (TE-0756)", () => {
     };
     ensureDaemonDeps.daemonInfo = () => null;
     ensureDaemonDeps.pidAlive = () => true;
+    ensureDaemonDeps.lockPid = () => null;
   }
 
   it("a daemon that listens after 45 s returns its port and prints the wait line once", async () => {
@@ -155,6 +156,23 @@ describe("ensureDaemon loading wait (TE-0756)", () => {
 
     await expect(ensureDaemon()).resolves.toBe(daemonInfo);
     expect(spawns).toBe(1);
+    expect(notes).toEqual(["daemon is loading workspaces — waiting"]);
+  });
+
+  it("waits on a live daemon.lock holder when the respawn exits on the lock", async () => {
+    delete process.env.TE_ENV;
+    const notes: string[] = [];
+    stubWait(notes);
+    // our respawn dies on the other start's lock; the lock holder is alive
+    const LOCK_PID = 7777;
+    ensureDaemonDeps.pidAlive = (pid) => pid === LOCK_PID;
+    ensureDaemonDeps.lockPid = () => LOCK_PID;
+    let calls = 0;
+    ensureDaemonDeps.runningDaemon = async () => (++calls > 10 ? daemonInfo : null);
+    ensureDaemonDeps.unitInstalled = async () => false;
+    ensureDaemonDeps.spawnDaemon = () => 9999; // dead on arrival
+
+    await expect(ensureDaemon()).resolves.toBe(daemonInfo);
     expect(notes).toEqual(["daemon is loading workspaces — waiting"]);
   });
 
