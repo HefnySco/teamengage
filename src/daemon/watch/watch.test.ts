@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -222,5 +222,40 @@ describe("file watcher (DM-0002)", () => {
     expect(
       execFileSync("git", ["status", "--porcelain"], { cwd: plans, encoding: "utf8" }).trim(),
     ).toBe("");
+  });
+
+  it("a symlink loop is survived: one warning line, the rest still watched (TE-0755)", async () => {
+    // the 2026-12-14 crash: a self-referential symlink made chokidar emit
+    // 'error' (ELOOP) with no listener — Node killed the daemon
+    const loop = join(plans, "loop-self");
+    const lines: string[] = [];
+    const orig = process.stderr.write.bind(process.stderr);
+    process.stderr.write = ((chunk: unknown, ...rest: unknown[]) => {
+      lines.push(String(chunk));
+      return orig(chunk as never, ...(rest as never[]));
+    }) as typeof process.stderr.write;
+    try {
+      symlinkSync("loop-self", loop);
+      await waitFor(() => events.some((e) => e.kind === "watch_error"));
+      // more fs activity must not repeat the warning for the same path
+      writeFileSync(join(plans, "items", "WS", "WS-0008.md"), item("WS-0008"));
+      await waitFor(() => store.idx.items.has("WS-0008"));
+      await new Promise((r) => setTimeout(r, 400));
+      expect(watcher.errors()).toHaveLength(1);
+      expect(watcher.errors()[0]!.path).toBe(loop);
+      expect(watcher.errors()[0]!.code).toBe("ELOOP");
+      expect(
+        lines.filter((l) => l.includes("loop-self") && l.includes("ELOOP")),
+      ).toHaveLength(1);
+      // a normal edit after the error is still picked up
+      const p = join(plans, "items", "WS", "WS-0008.md");
+      events = [];
+      writeFileSync(p, item("WS-0008", "in_progress"));
+      await waitFor(() => events.some((e) => e.kind === "human_edit" && e.item === "WS-0008"));
+      expect(store.idx.items.get("WS-0008")!.meta.status).toBe("in_progress");
+    } finally {
+      process.stderr.write = orig;
+      rmSync(loop, { force: true });
+    }
   });
 });

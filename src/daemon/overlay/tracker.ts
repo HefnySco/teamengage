@@ -2,6 +2,7 @@ import { watch, type FSWatcher } from "chokidar";
 import { basename } from "node:path";
 import { scanTaskTree, overlayReport, type OverlayFinding } from "../../core/files/source.js";
 import { WATCHER_READY } from "../pack.js";
+import type { WatchPathError } from "../watch/watch.js";
 import type { PlansStore } from "../store/store.js";
 
 /**
@@ -14,7 +15,7 @@ import type { PlansStore } from "../store/store.js";
  */
 
 export interface OverlayEvent {
-  kind: "sources_moved" | "overlay_findings";
+  kind: "sources_moved" | "overlay_findings" | "watch_error";
   items?: string[];
   message: string;
 }
@@ -25,6 +26,9 @@ export class OverlayTracker {
   private running: Promise<void> = Promise.resolve();
   private current: OverlayFinding[] = [];
   private closed = false;
+  // chokidar 'error' paths already reported — one log line and one inbox
+  // finding per path, so a symlink loop cannot flood the journal
+  private watchErrors = new Map<string, WatchPathError>();
 
   constructor(
     private store: PlansStore,
@@ -45,7 +49,33 @@ export class OverlayTracker {
     });
     const kick = () => this.schedule();
     for (const ev of ["add", "change", "unlink", "unlinkDir"] as const) this.watcher.on(ev, kick);
+    // TE-0755: without an 'error' listener a chokidar error (ELOOP from a
+    // symlink loop, EACCES, …) is unhandled and kills the daemon. Record
+    // the path once, keep watching the rest of the task folder.
+    this.watcher.on("error", (err) => this.onWatchError(err));
     await new Promise<void>((res) => this.watcher!.on(WATCHER_READY, () => res()));
+  }
+
+  /** Watcher errors survived so far — one entry per bad path. */
+  errors(): WatchPathError[] {
+    return [...this.watchErrors.values()];
+  }
+
+  private onWatchError(err: unknown): void {
+    if (this.closed) return;
+    const e = err as NodeJS.ErrnoException;
+    const path = typeof e?.path === "string" && e.path ? e.path : "(unknown path)";
+    if (this.watchErrors.has(path)) return;
+    const entry: WatchPathError = {
+      path,
+      ...(typeof e?.code === "string" ? { code: e.code } : {}),
+      message: e?.message ?? String(err),
+    };
+    this.watchErrors.set(path, entry);
+    process.stderr.write(
+      `teamengaged: watch error ${path}: ${entry.code ?? "?"} ${entry.message}\n`,
+    );
+    this.opts.onEvent?.({ kind: "watch_error", message: entry.message });
   }
 
   /** Overlay findings from the last scan (inbox / `te validate`). */

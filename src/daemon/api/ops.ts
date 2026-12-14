@@ -4863,6 +4863,7 @@ export class WorkspaceOps {
       this.claimsSignature(),
       eventsSignature(join(this.wsr.ws.plansDir, "events")),
       JSON.stringify(this.wsr.overlay?.findings() ?? null),
+      JSON.stringify(this.watchPathErrors()),
       `${idx.reviewUnblocks}:${idx.maxAttempts}:${idx.staleAfterMs}`,
     ].join("|");
     const changes = idx.changes;
@@ -4945,6 +4946,7 @@ export class WorkspaceOps {
       this.claimsSignature(),
       eventsSignature(join(this.wsr.ws.plansDir, "events")),
       JSON.stringify(this.wsr.overlay?.findings() ?? null),
+      JSON.stringify(this.watchPathErrors()),
       this.findingsFileSignature(),
       Math.floor(this.clock.now() / 60_000),
     ].join("|");
@@ -4956,6 +4958,30 @@ export class WorkspaceOps {
       .map((c) => `${c.item}:${c.holder}:${c.machine}:${c.last_seen}:${c.conflicted ? 1 : 0}`)
       .sort()
       .join(";");
+  }
+
+  /**
+   * TE-0755: paths the plans watcher and the overlay tracker could not
+   * read (ELOOP symlink loops, EACCES, …) — one entry per path, kept for
+   * the watcher's lifetime so the finding clears only on daemon restart.
+   */
+  private watchPathErrors(): { path: string; code?: string; message: string }[] {
+    return [
+      ...(this.wsr.watcher?.errors() ?? []),
+      ...(this.wsr.overlay?.errors() ?? []),
+    ];
+  }
+
+  /** The inbox line for each survived watcher error — names the bad path. */
+  private watchErrorFindings(): Finding[] {
+    return this.watchPathErrors().map((e) => ({
+      severity: "warning",
+      kind: "watcher_error",
+      path: e.path,
+      owner: "human",
+      fix: "remove or fix the path so the watcher can read it",
+      message: `watcher cannot read ${e.path}${e.code ? ` (${e.code})` : ""}: ${e.message}`,
+    }));
   }
 
   /**
@@ -5039,6 +5065,7 @@ export class WorkspaceOps {
       ...this.deadClaimFindings(),
       ...this.opsDocFindings(st, fileSig),
       ...(this.wsr.overlay?.findings() ?? []),
+      ...this.watchErrorFindings(),
       ...this.emitItemSection(st, "check"),
       ...this.probeFindingsCached(st, fileSig),
       ...this.emitItemSection(st, "spawn"),

@@ -156,7 +156,10 @@ export type FindingKind =
   | "folder_tree"
   // TE-0656 / D-0044: a container's stored status sits on a different
   // phase than its derived display status
-  | "status_mismatch";
+  | "status_mismatch"
+  // TE-0755: a chokidar watcher hit a path it cannot read (ELOOP symlink
+  // loop, EACCES, …) — the daemon kept running and skipped that path
+  | "watcher_error";
 
 export interface Finding {
   severity: Severity;

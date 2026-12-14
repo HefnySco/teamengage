@@ -20,10 +20,17 @@ import type { PlansStore } from "../store/store.js";
  */
 
 export interface WatchEvent {
-  kind: "human_edit" | "resynced" | "invalid" | "removed" | "claim_change";
+  kind: "human_edit" | "resynced" | "invalid" | "removed" | "claim_change" | "watch_error";
   path: string;
   item?: string;
   message?: string;
+}
+
+/** One chokidar 'error' the watcher survived — surfaced once per path. */
+export interface WatchPathError {
+  path: string;
+  code?: string;
+  message: string;
 }
 
 export interface PlansWatcherOpts {
@@ -41,6 +48,9 @@ export class PlansWatcher {
   private pending = new Map<string, NodeJS.Timeout>();
   private closed = false;
   private repoRoot: string | null | undefined;
+  // chokidar 'error' paths already reported — one log line and one inbox
+  // finding per path, so a symlink loop cannot flood the journal
+  private watchErrors = new Map<string, WatchPathError>();
 
   constructor(
     private store: PlansStore,
@@ -75,6 +85,10 @@ export class PlansWatcher {
     const onChange = (path: string) => this.debounce(path);
     this.watcher.on("add", onChange);
     this.watcher.on("change", onChange);
+    // TE-0755: without an 'error' listener Node treats chokidar's error
+    // event (ELOOP from a symlink loop, EACCES, …) as unhandled and the
+    // whole daemon exits. Record the path once, keep watching the rest.
+    this.watcher.on("error", (err) => this.onWatchError(err));
     this.watcher.on("unlink", (path) => {
       // only a delete mark suppresses unlink — and a content-hash mark is
       // kept, not consumed: an atomic rename can surface as unlink+add for
@@ -259,6 +273,28 @@ export class PlansWatcher {
       staleAfterMs: this.opts.staleAfterMs,
       roots: resourceRoots(this.store.ws),
     });
+  }
+
+  /** Watcher errors survived so far — one entry per bad path. */
+  errors(): WatchPathError[] {
+    return [...this.watchErrors.values()];
+  }
+
+  private onWatchError(err: unknown): void {
+    if (this.closed) return;
+    const e = err as NodeJS.ErrnoException;
+    const path = typeof e?.path === "string" && e.path ? e.path : "(unknown path)";
+    if (this.watchErrors.has(path)) return;
+    const entry: WatchPathError = {
+      path,
+      ...(typeof e?.code === "string" ? { code: e.code } : {}),
+      message: e?.message ?? String(err),
+    };
+    this.watchErrors.set(path, entry);
+    process.stderr.write(
+      `teamengaged: watch error ${path}: ${entry.code ?? "?"} ${entry.message}\n`,
+    );
+    this.emit({ kind: "watch_error", path, message: entry.message });
   }
 
   private emit(e: WatchEvent): void {
