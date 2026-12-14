@@ -44,6 +44,7 @@ import {
   type SetupProfile,
 } from "../setup/generic.js";
 import { adapterFor, resolveClient, type ClientRegistryEntry } from "../setup/registry.js";
+import { graphifyCheckLine, graphifyStep } from "./setup/graphify.js";
 import type {
   ClientAdapter,
   ClientDetection,
@@ -64,6 +65,7 @@ export const SETUP_HELP = `te setup — connect one agent client to the local Te
       --apply                         write the changes — asks on a tty, needs --yes otherwise
       --uninstall                     remove what the setup installed — same consent
       --check                         what is configured: a runnable server vs proof inside the client
+      --no-graphify                   skip the graphify install step (default: install it)
       --yes                           the explicit consent a noninteractive apply needs
       --json                          a machine-readable report
 
@@ -182,6 +184,7 @@ export async function setupCmd(
   const apply = flag(args, "--apply");
   const uninstall = flag(args, "--uninstall");
   const check = flag(args, "--check");
+  const noGraphify = flag(args, "--no-graphify");
   const yes = flag(args, "--yes");
   const agentName = opt(args, "--agent");
   const scopeArg = opt(args, "--scope");
@@ -278,6 +281,10 @@ export async function setupCmd(
 
   // --check: a runnable server, or proof inside the client — never both conflated
   if (check) {
+    // the graphify line reports on its own, separate from the MCP connection
+    const graphifyLines = noGraphify
+      ? []
+      : [graphifyCheckLine(env, t.client!, scope, { pathDirs: deps.pathDirs })];
     if (t.adapter?.verify !== undefined) {
       const o = t.adapter.verify(env);
       emit(
@@ -285,6 +292,7 @@ export async function setupCmd(
           `client: ${t.display} (${t.client})`,
           `check: ${o.result} — ${o.note}`,
           ...(o.userActions ?? []).map((a) => `you must: ${a}`),
+          ...graphifyLines,
         ],
         { client: t.client, scope, result: o },
       );
@@ -293,7 +301,12 @@ export async function setupCmd(
     if (t.entry !== undefined) {
       const c = genericCheck(env, t.entry, scope, deps.pathDirs);
       emit(
-        [`client: ${t.display} (${t.client})`, ...c.lines, `result: ${c.outcome.result} — ${c.outcome.note}`],
+        [
+          `client: ${t.display} (${t.client})`,
+          ...c.lines,
+          `result: ${c.outcome.result} — ${c.outcome.note}`,
+          ...graphifyLines,
+        ],
         { client: t.client, scope, result: c.outcome, configured: c.configured },
       );
       return c.outcome.result === "configured" ? 0 : 1;
@@ -307,9 +320,18 @@ export async function setupCmd(
 
   // preview — always computed and shown before anything writes
   const mode = uninstall ? "remove" : "apply";
+  // the graphify step rides the same plan: its commands apply with the
+  // client's changes, its informational lines print after the preview
+  const graphify = noGraphify
+    ? { changes: [], lines: [] as string[] }
+    : graphifyStep(env, t.client!, scope, { pathDirs: deps.pathDirs, mode });
+  const fullPlan: SetupPlan =
+    graphify.changes.length === 0
+      ? plan
+      : { ...plan, changes: [...plan.changes, ...graphify.changes] };
   const detection = detectOne(t, env, detectOpts);
-  const preview = previewPlan(env, plan, { mode });
-  const lines = previewLines(t, plan, detection, preview);
+  const preview = previewPlan(env, fullPlan, { mode });
+  const lines = [...previewLines(t, fullPlan, detection, preview), ...graphify.lines];
 
   if (!apply && !uninstall) {
     emit(lines, { client: t.client, scope, preview });
@@ -333,7 +355,7 @@ export async function setupCmd(
   }
 
   const report =
-    mode === "remove" ? removePlan(env, plan, {}) : applyPlan(env, plan, {});
+    mode === "remove" ? removePlan(env, fullPlan, {}) : applyPlan(env, fullPlan, {});
   const reportLines = report.outcomes.map((o) => `${o.state}: ${o.note}`);
   if (report.backupDir !== undefined) reportLines.push(`backup: ${report.backupDir}`);
   reportLines.push(`result: ${report.result}`);

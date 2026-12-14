@@ -54,6 +54,20 @@ machine-local hook command does not belong. Uninstall does not drop them —
 it names `te hooks --uninstall` as your step, because other clients may
 still rely on the guard.
 
+Setup also installs **graphify** — the code-graph tool te uses for impact
+hints and code maps — beside the MCP entry. When `graphify` is not on PATH
+the apply runs `uv tool install graphifyy` (or `pipx install graphifyy`;
+never sudo or a system pip — with neither it prints the command for you
+and continues), then `graphify install --platform claude` — workspace
+scope adds `--project`. That command writes the skill into `.claude/
+skills/` (or `~/.claude/skills/`) and a short `# graphify` block into
+`CLAUDE.md` / `AGENTS.md` — expected, and the preview names the file.
+`--no-graphify` skips the step, `--check` reports the version and skill
+state on its own line, and `--uninstall` names `graphify uninstall` as
+your step instead of running it — the command removes every platform at
+once. graphify stays optional: with no binary or no
+`graphify-out/graph.json`, te works exactly as before.
+
 The stored entry is `{"command": "te", "args": ["mcp", "--profile",
 "coder"]}` — the `coder` profile is the agent tool set (brief → log/ask →
 submit). For a look-only connection, edit `args` to `["mcp", "--profile",
@@ -71,8 +85,9 @@ Steps only you can do, because the client owns them:
    Setup never answers it for you.
 
 `--check` reports each scope independently: the stored command line and
-whether it resolves, how many skills are linked, and whether the guard
-hooks are present in `~/.claude/settings.json` — the server is runnable
+whether it resolves, how many skills are linked, whether the guard
+hooks are present in `~/.claude/settings.json`, and one graphify line
+with the version and skill state — the server is runnable
 once the client reloads. Proof _inside_ the client stays the manual
 read-only check below; a file on disk never means a working connection.
 

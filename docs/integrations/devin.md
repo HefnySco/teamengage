@@ -62,6 +62,16 @@ The stored entry is `{"command": "te", "args": ["mcp", "--profile",
 submit). For a look-only connection, edit `args` to `["mcp", "--profile",
 "core"]` after setup, or use the manual route below.
 
+Setup also plans the **graphify** step — the code-graph tool te uses for
+impact hints. When `graphify` is not on PATH the apply installs it with
+`uv tool install graphifyy` (or `pipx install graphifyy`; never sudo or a
+system pip — with neither it prints the command for you and continues),
+then runs `graphify install --platform devin` — workspace scope adds
+`--project`. `--no-graphify` skips the step, `--check` reports the
+version and skill state on its own line, and `--uninstall` names
+`graphify uninstall` as your step instead of running it — the command
+removes every platform at once. graphify stays optional.
+
 Steps only you can do, because the client owns them:
 
 1. **Reload:** start a new session — servers, skills and the scope grant

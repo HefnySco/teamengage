@@ -59,6 +59,11 @@ The stored entry is `{"command": "te", "args": ["mcp", "--profile",
 submit). For a look-only connection, edit `args` to `["mcp", "--profile",
 "core"]` after setup, or use the manual route below.
 
+Setup also plans the **graphify** step — the code-graph tool te uses for
+impact hints — but graphify has no windsurf platform, so the step reports
+`unsupported` and writes nothing for it. `--no-graphify` silences the
+line; `--check` reports the same unsupported state on its own line.
+
 Steps only you can do, because the client owns them:
 
 1. **Reload:** press the refresh button in the Cascade MCP panel — or open

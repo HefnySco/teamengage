@@ -8,14 +8,28 @@
  */
 
 import { describe, it, expect, afterAll, vi } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { SETUP_HELP, setupCmd, type SetupDeps } from "./setup.js";
-import { applyPlan } from "../setup/changes.js";
+import { applyPlan, configEdit } from "../setup/changes.js";
 import { genericPlan } from "../setup/generic.js";
 import { registryEntry } from "../setup/registry.js";
-import { stdioServerSpec, type ClientAdapter, type SetupEnv } from "../setup/types.js";
+import {
+  CLIENT_SUPPORT,
+  stdioServerSpec,
+  type ClientAdapter,
+  type ClientScope,
+  type SetupEnv,
+} from "../setup/types.js";
 
 /** a fake home for every fixture — never the real one, never user data */
 const homes: string[] = [];
@@ -373,5 +387,189 @@ describe("te setup — guards and defaults", () => {
 
   it("keeps fixtures out of the real home", () => {
     for (const home of homes) expect(home.startsWith(tmpdir())).toBe(true);
+  });
+});
+
+/** an executable fake in a fresh bin dir — body is the script after the shebang */
+function fakeBin(dir: string, name: string, body: string): string {
+  mkdirSync(dir, { recursive: true });
+  const p = join(dir, name);
+  writeFileSync(p, `#!/bin/sh\n${body}\n`);
+  chmodSync(p, 0o755);
+  return dir;
+}
+
+/** run fn with dir prepended to the real PATH — command changes spawn through the shell */
+async function withPath<T>(dir: string, fn: () => Promise<T>): Promise<T> {
+  const old = process.env.PATH;
+  process.env.PATH = `${dir}${old ? `:${old}` : ""}`;
+  try {
+    return await fn();
+  } finally {
+    process.env.PATH = old;
+  }
+}
+
+/**
+ * A claude-code adapter stub with no user actions — apply can reach
+ * 'configured' (exit 0), which the real adapter never does (its reload
+ * and hooks steps always pend). The graphify step keys off the client
+ * id, so the stub keeps the real record.
+ */
+function claudeStub(): ClientAdapter {
+  const rec = CLIENT_SUPPORT.find((r) => r.id === "claude-code")!;
+  return {
+    record: rec,
+    detect: () => ({ client: "claude-code", host: "installed", hits: [] }),
+    plan: (env: SetupEnv, scope: ClientScope) => ({
+      client: "claude-code",
+      scope,
+      server: stdioServerSpec(env.teCommand, "coder"),
+      changes: [
+        configEdit(join(env.home, ".claude.json"), undefined, "register 'teamengage'"),
+      ],
+      userActions: [],
+    }),
+    verify: () => ({ result: "configured" as const, note: "stub verify" }),
+  };
+}
+
+describe("te setup — the graphify step", () => {
+  it("previews the package install and 'graphify install --platform claude'; workspace adds --project", async () => {
+    const { home, ws } = tmpHome();
+    const bindir = join(home, "bin");
+    fakeBin(bindir, "uv", `echo "uv $@" >> ${join(home, "calls.log")}`);
+    const env: SetupEnv = { home, workspaceRoot: ws, teCommand: "/fixture/te" };
+
+    // user scope — the install command and the platform command, no --project
+    let run = deps(env, { pathDirs: [bindir] });
+    expect(
+      await setupCmd(["--agent", "claude-code", "--scope", "user"], undefined, run.d),
+    ).toBe(0);
+    let text = run.lines.join("\n");
+    expect(text).toContain("tool install graphifyy");
+    expect(text).toContain("install --platform claude");
+    expect(text).not.toContain("--project");
+    // the '# graphify' block file is named — expected, not a surprise
+    expect(text).toContain(".claude/CLAUDE.md");
+
+    // workspace scope — --project and the run happens inside the root
+    run = deps(env, { pathDirs: [bindir] });
+    expect(
+      await setupCmd(["--agent", "claude-code", "--scope", "workspace"], undefined, run.d),
+    ).toBe(0);
+    text = run.lines.join("\n");
+    expect(text).toContain("--project");
+    expect(text).toContain(ws);
+  });
+
+  it("apply runs 'uv tool install graphifyy', then 'graphify install --platform claude'", async () => {
+    const { home, ws } = tmpHome();
+    const bindir = join(home, "bin");
+    const log = join(home, "calls.log");
+    // the fake uv logs its call and drops a fake graphify into the same bin dir
+    fakeBin(
+      bindir,
+      "uv",
+      [
+        `echo "uv $@" >> ${log}`,
+        `printf '#!/bin/sh\\necho "graphify $@" >> ${log}\\necho "0.9.130"\\n' > ${bindir}/graphify`,
+        `chmod +x ${bindir}/graphify`,
+      ].join("\n"),
+    );
+    const env: SetupEnv = { home, workspaceRoot: ws, teCommand: "/fixture/te" };
+    const run = deps(env, { pathDirs: [bindir] });
+    await withPath(bindir, () =>
+      setupCmd(["--agent", "claude-code", "--scope", "user", "--apply", "--yes"], undefined, run.d),
+    );
+    const calls = readFileSync(log, "utf8");
+    expect(calls).toContain("uv tool install graphifyy");
+    expect(calls).toContain("graphify install --platform claude");
+    expect(calls.indexOf("uv tool install")).toBeLessThan(calls.indexOf("graphify install"));
+  });
+
+  it("no uv and no pipx: prints the install command for the human, writes the rest, exits 0", async () => {
+    const { home, ws } = tmpHome();
+    const env: SetupEnv = { home, workspaceRoot: ws, teCommand: "/fixture/te" };
+    // pathDirs [] — no graphify, no uv, no pipx anywhere setup looks
+    const run = deps(env, { pathDirs: [], adapters: new Map([["claude-code", claudeStub()]]) });
+    expect(
+      await setupCmd(["--agent", "claude-code", "--scope", "user", "--apply", "--yes"], undefined, run.d),
+    ).toBe(0);
+    const text = run.lines.join("\n");
+    expect(text).toContain("uv tool install graphifyy");
+    expect(text).toContain("pipx install graphifyy");
+    expect(text).toContain("result: configured");
+    // the MCP entry still landed — graphify absence never blocks the client setup
+    expect(readFileSync(join(home, ".claude.json"), "utf8")).toContain("teamengage");
+  });
+
+  it("--no-graphify leaves graphify out of the preview and the apply", async () => {
+    const { home, ws } = tmpHome();
+    const bindir = join(home, "bin");
+    const log = join(home, "calls.log");
+    fakeBin(bindir, "uv", `echo "uv $@" >> ${log}`);
+    const env: SetupEnv = { home, workspaceRoot: ws, teCommand: "/fixture/te" };
+    const adapters = new Map([["claude-code", claudeStub()]]);
+
+    let run = deps(env, { pathDirs: [bindir], adapters });
+    expect(
+      await setupCmd(
+        ["--agent", "claude-code", "--scope", "user", "--no-graphify"],
+        undefined,
+        run.d,
+      ),
+    ).toBe(0);
+    expect(run.lines.join("\n")).not.toContain("graphify");
+
+    run = deps(env, { pathDirs: [bindir], adapters });
+    expect(
+      await setupCmd(
+        ["--agent", "claude-code", "--scope", "user", "--no-graphify", "--apply", "--yes"],
+        undefined,
+        run.d,
+      ),
+    ).toBe(0);
+    expect(existsSync(log)).toBe(false);
+  });
+
+  it("--check prints one graphify line with the version and the skill state", async () => {
+    const { home, ws } = tmpHome();
+    const bindir = join(home, "bin");
+    fakeBin(bindir, "graphify", `if [ "$1" = "--version" ]; then echo "graphify 0.9.130"; fi`);
+    seedFile(home, ".claude/skills/graphify/SKILL.md", "skill\n");
+    const env: SetupEnv = { home, workspaceRoot: ws, teCommand: "/fixture/te" };
+    const run = deps(env, { pathDirs: [bindir] });
+    await setupCmd(["--agent", "claude-code", "--scope", "user", "--check"], undefined, run.d);
+    const text = run.lines.join("\n");
+    const graphifyLines = text.split("\n").filter((l) => l.startsWith("graphify:"));
+    expect(graphifyLines).toHaveLength(1);
+    expect(graphifyLines[0]).toContain("0.9.130");
+    expect(graphifyLines[0]).toContain("skill: installed");
+  });
+
+  it("--uninstall names 'graphify uninstall' as the human's step and never runs it", async () => {
+    const { home, ws } = tmpHome();
+    const bindir = join(home, "bin");
+    const log = join(home, "calls.log");
+    fakeBin(bindir, "graphify", `echo "graphify $@" >> ${log}`);
+    const env: SetupEnv = { home, workspaceRoot: ws, teCommand: "/fixture/te" };
+    const run = deps(env, { pathDirs: [bindir], adapters: new Map([["claude-code", claudeStub()]]) });
+    await setupCmd(
+      ["--agent", "claude-code", "--scope", "user", "--uninstall", "--yes"],
+      undefined,
+      run.d,
+    );
+    expect(run.lines.join("\n")).toContain("graphify uninstall");
+    // graphify uninstall removes every platform at once — te never runs it
+    expect(existsSync(log) ? readFileSync(log, "utf8") : "no log").toBe("no log");
+  });
+
+  it("a client with no graphify platform reports unsupported and writes nothing extra", async () => {
+    const { home, ws } = tmpHome();
+    const env: SetupEnv = { home, workspaceRoot: ws, teCommand: "/fixture/te" };
+    const run = deps(env, { pathDirs: [] });
+    expect(await setupCmd(["--agent", "windsurf", "--scope", "user"], undefined, run.d)).toBe(0);
+    expect(run.lines.join("\n")).toContain("graphify: unsupported for 'windsurf'");
   });
 });

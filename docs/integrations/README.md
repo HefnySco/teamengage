@@ -141,6 +141,16 @@ te setup --agent <name> --uninstall --yes # undo only what setup installed
   a manual `overview` call) proves the connection *inside* the client.
 - A `--check` or apply that leaves steps for you reports
   `user_action_required` with each pending step named.
+- Every setup also plans the **graphify** step: the code-graph tool te
+  uses for impact hints. When `graphify` is not on PATH the apply runs
+  `uv tool install graphifyy` (or `pipx install graphifyy`; never sudo
+  or a system pip — with neither it prints the command for you and
+  continues), then `graphify install --platform <p>` for the client —
+  workspace scope adds `--project`. `--no-graphify` skips the step,
+  `--check` reports the version and skill state on its own line, and
+  `--uninstall` names `graphify uninstall` as your step instead of
+  running it (it removes every platform at once). Clients with no
+  graphify platform report `unsupported`; graphify itself stays optional.
 
 ## The generic path
 

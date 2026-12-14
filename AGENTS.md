@@ -86,6 +86,11 @@ te ui
 Keep the board link private. Follow §6 for the selected agents and their
 permissions. Finish with a dry run, not a live agent run.
 
+`te setup --agent <name>` connects each selected client in one step — it
+also installs graphify (the code-graph tool te uses for impact hints) for
+clients that have a graphify platform, unless `--no-graphify` is passed.
+See §6.
+
 ---
 
 ## 0. Ask the human first (full setup / second machine)
@@ -322,6 +327,20 @@ on and silently teaches agents an outdated protocol — that is how a reviewer
 recorded `issues` where `ok` + `needs_human` was the documented verdict.
 `te skills --check` catches it; `--install` fixes it without deleting
 anything.
+
+### graphify code graphs (recommended)
+
+`te setup --agent <name>` also installs
+[graphify](https://github.com/Graphify-Labs/graphify) — the code-graph tool
+te uses for impact hints and code maps — when it is not on PATH already:
+`uv tool install graphifyy` (or `pipx install graphifyy`; never sudo or a
+system pip), then `graphify install --platform <p>` for the client.
+Workspace scope adds `--project`. `--no-graphify` skips the whole step,
+`--check` reports the version and skill state on its own line, and
+`--uninstall` never runs `graphify uninstall` — that command removes
+every platform at once, so the human runs it by hand. graphify stays
+optional: with no `graphify` binary or no `graphify-out/graph.json`, te
+behaves exactly as before.
 
 ### The team: `te run` (recommended)
 

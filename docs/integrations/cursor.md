@@ -48,6 +48,19 @@ submit). For a look-only connection, edit `args` to `["mcp", "--profile",
 for an explicit type, add `"type": "stdio"` to the entry — the docs' field
 table lists it as required while the same page's examples omit it.
 
+Setup also plans the **graphify** step — the code-graph tool te uses for
+impact hints. graphify's cursor install is project-scoped only: it writes
+`.cursor/rules/graphify.mdc` inside the project it runs in. When
+`graphify` is not on PATH the apply installs it with `uv tool install
+graphifyy` (or `pipx install graphifyy`; never sudo or a system pip — with
+neither it prints the command for you and continues), then runs
+`graphify install --platform cursor` inside the workspace — a user-scope
+setup reports the project-only note instead. `--no-graphify` skips the
+step, `--check` reports the version and skill state on its own line, and
+`--uninstall` names `graphify uninstall --project` as your step instead
+of running it — the command removes every platform at once. graphify
+stays optional.
+
 Steps only you can do, because the client owns them:
 
 1. **Reload:** restart Cursor, or let it reload the file. Skills and servers
