@@ -48,7 +48,7 @@ const Cell = ({ row, col, onOpen }) => {
   if (col === "status") return html`<${StatusBadge} status=${row.derived_status ?? row.status} />`;
   if (col === "type") return html`<${TypeChip} type=${row.type} />`;
   if (col === "id")
-    return html`<a href=${"#/item/" + row.id} class="te-view-link" onClick=${(e) => { e.preventDefault(); e.stopPropagation(); onOpen(row.id); }}>${row.id}</a>`;
+    return html`<a href=${"#/item/" + row.id} class="id text-nowrap te-view-link" onClick=${(e) => { e.preventDefault(); e.stopPropagation(); onOpen(row.id); }}>${row.id}</a>`;
   return html`<${ValueCell} value=${cellOf(row, col)} col=${col} onOpen=${onOpen} />`;
 };
 
@@ -129,7 +129,7 @@ export const ListView = ({ data, spec, onOpen, reload, searchCtx, searchKey }) =
     </div>
     ${!rows.length && html`<p class="text-secondary">${tk("viewEmpty")}</p>`}
     ${rows.length > 0 && !shown.length && html`<p class="text-secondary">${tk("noRowsMatch")}</p>`}
-    ${shown.length > 0 && html`<div class="table-responsive"><table class="table table-sm align-middle">
+    ${shown.length > 0 && html`<div class="table-responsive te-view-list"><table class="table table-sm align-middle te-view-list-table">
       <thead><tr>
         ${heads.map((h) => html`<th key=${h} class="text-nowrap">
           <a href="#" class="te-view-sort" onClick=${(e) => { e.preventDefault(); toggleSort(h); }}>${h}${arrow(h)}</a>
@@ -140,8 +140,8 @@ export const ListView = ({ data, spec, onOpen, reload, searchCtx, searchKey }) =
         <${Windowed} items=${shown} estimate=${34} first=${40} overscan=${10}
           pad=${(h, key) => tablePad(h, key, heads.length + 1)}>
           ${(r, i, rowRef) => html`<tr key=${r.id} ref=${rowRef} class="te-view-row" onClick=${() => onOpen(r.id)}>
-            ${heads.map((h) => html`<td key=${h} class="small">${h === "title"
-              ? html`<div>${r.title}</div><${RowBadges} row=${r} />`
+            ${heads.map((h) => html`<td key=${h}>${h === "title"
+              ? html`<div class="fw-semibold">${r.title}</div><${RowBadges} row=${r} />`
               : html`<${Cell} row=${r} col=${h} onOpen=${onOpen} />`}</td>`)}
             <td class="text-nowrap"><${ViewRowActions} row=${r} reload=${reload} /></td>
           </tr>`}

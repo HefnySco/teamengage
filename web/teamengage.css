@@ -941,6 +941,21 @@ details.sec > .sec-bd {
 .dense {
   font-size: 0.8rem;
 }
+.te-view-list {
+  font-size: 0.85rem;
+}
+.te-view-list-table thead th {
+  color: var(--bs-secondary-color);
+  font-size: 0.8rem;
+  font-weight: 400;
+}
+.te-view-list-table .te-view-sort {
+  color: inherit;
+  text-decoration: none;
+}
+.te-view-list-table .te-view-sort:hover {
+  text-decoration: underline;
+}
 /* TE-0370 — the inbox's top line: three linked counts, one per place that
    holds work for the human */
 .inbox-line a {
