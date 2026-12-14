@@ -155,6 +155,24 @@ describe("scanTaskTree", () => {
     }
   });
 
+  it("TE-0746: skips the top-level skills/ dir — workspace skills are never task files", async () => {
+    const root = mkdtempSync(join(tmpdir(), "te-scan-"));
+    try {
+      mkdirSync(join(root, "skills", "house-style"), { recursive: true });
+      mkdirSync(join(root, "proj", "skills", "nested"), { recursive: true });
+      writeFileSync(join(root, "skills", "house-style", "SKILL.md"), "---\nname: house-style\n---\n# x\n");
+      writeFileSync(join(root, "skills", "house-style", "NOTES.md"), "# notes\n");
+      writeFileSync(join(root, "proj", "skills", "nested", "SKILL.md"), "---\nname: nested\n---\n# y\n");
+      writeFileSync(join(root, "proj", "TASK-1.md"), "# task\n");
+      const s = await scanTaskTree(root);
+      // the workspace skills dir is skipped entirely; a nested skills/ dir
+      // is not the workspace skills dir and still scans
+      expect(s.untracked).toEqual(["proj/TASK-1.md", "proj/skills/nested/SKILL.md"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("globToRegExp: * stays in one segment, **/ spans zero or more", () => {
     expect(globToRegExp("*.md").test("a.md")).toBe(true);
     expect(globToRegExp("*.md").test("g/a.md")).toBe(false);

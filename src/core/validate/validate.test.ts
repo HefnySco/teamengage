@@ -624,4 +624,35 @@ describe("validate", () => {
 
     rmSync(d, { recursive: true, force: true });
   });
+
+  it("TE-0746: a skills/ folder with no SKILL.md or no name+description frontmatter is a workspace_skill finding", async () => {
+    const d = mkdtempSync(join(tmpdir(), "te-wskills-"));
+    const p = join(d, ".teamengage");
+    mkdirSync(join(p, "items", "GL"), { recursive: true });
+    writeFileSync(
+      join(p, "items", "GL", "GL-0001.md"),
+      "---\nid: GL-0001\ntype: task\ntitle: x\nstatus: ready\nversion: 1\n---\n",
+    );
+    // taskRoot resolves to d — the skills dir sits beside .teamengage
+    mkdirSync(join(d, "skills", "no-skillmd"), { recursive: true });
+    mkdirSync(join(d, "skills", "no-frontmatter"), { recursive: true });
+    mkdirSync(join(d, "skills", "half-frontmatter"), { recursive: true });
+    mkdirSync(join(d, "skills", "good"), { recursive: true });
+    writeFileSync(join(d, "skills", "no-frontmatter", "SKILL.md"), "# just a heading\n");
+    writeFileSync(join(d, "skills", "half-frontmatter", "SKILL.md"), "---\nname: half\n---\n# x\n");
+    writeFileSync(
+      join(d, "skills", "good", "SKILL.md"),
+      "---\nname: good\ndescription: a good skill\n---\n# x\n",
+    );
+    const idx = await Index.load(p);
+    const found = validate(idx, { webDir: null }).filter((f) => f.kind === "workspace_skill");
+    expect(found).toHaveLength(3);
+    expect(found.every((f) => f.severity === "warning")).toBe(true);
+    const byDir = (name: string) => found.find((f) => f.path?.includes(name));
+    expect(byDir("no-skillmd")?.message).toContain("no SKILL.md");
+    expect(byDir("no-frontmatter")?.message).toContain("name and description");
+    expect(byDir("half-frontmatter")?.message).toContain("description");
+    expect(byDir("good")).toBeUndefined();
+    rmSync(d, { recursive: true, force: true });
+  });
 });

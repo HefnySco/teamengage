@@ -605,8 +605,11 @@ export async function scanTaskTree(root: string, ignore: string[] = []): Promise
     for (const e of await readdir(d, { withFileTypes: true })) {
       if (e.name.startsWith(".")) continue;
       const p = join(d, e.name);
-      if (e.isDirectory()) await walk(p);
-      else if (e.name.toLowerCase().endsWith(".md")) {
+      if (e.isDirectory()) {
+        // TE-0746: <task folder>/skills/ holds workspace skills — never task files
+        if (d === root && e.name === "skills") continue;
+        await walk(p);
+      } else if (e.name.toLowerCase().endsWith(".md")) {
         // machines/*.machine.md (+ *.machine.trans.md), envs/*.env.md and
         // the playbook note files ops/*.notes.md (GL-0297) are ops
         // documents (DESIGN §14.6), not task files — never tagged, never

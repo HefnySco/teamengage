@@ -822,6 +822,53 @@ describe("skills over MCP (SEP-2640)", () => {
       ),
     ).rejects.toThrow();
   });
+
+  it("TE-0746: serves the bound workspace's own skills/ skills to that session only", async () => {
+    const wsRoot = join(home, "ws");
+    const skillDir = join(wsRoot, "skills", "house-style");
+    mkdirSync(skillDir, { recursive: true });
+    writeFileSync(
+      join(skillDir, "SKILL.md"),
+      "---\nname: house-style\ndescription: house style rules\n---\n\nWrite like the house.\n",
+    );
+    const cleanupDemo = await addStrategyDemo();
+    const bound = await connectFull("ws-skills");
+    const other = await connectFull("other-ws-skills");
+    try {
+      await bound.callTool({ name: "hello", arguments: { agent: "ws-skills", workspace: "ws" } });
+      await other.callTool({
+        name: "hello",
+        arguments: { agent: "other-ws-skills", workspace: "demo_strategy" },
+      });
+
+      const boundUris = (await bound.listResources()).resources.map((r) => r.uri);
+      expect(boundUris).toContain("skill://house-style/SKILL.md");
+      const otherUris = (await other.listResources()).resources.map((r) => r.uri);
+      expect(otherUris).not.toContain("skill://house-style/SKILL.md");
+
+      const listed = await bound.request(
+        { method: "skills/list", params: {} } as never,
+        z.object({ skills: z.array(z.object({ uri: z.string() }).passthrough()) }).passthrough(),
+      );
+      expect(listed.skills.map((s) => s.uri)).toContain("skill://house-style/SKILL.md");
+
+      const got = await bound.request(
+        { method: "skills/get", params: { uri: "skill://house-style/SKILL.md" } } as never,
+        z.object({ skill: z.object({ uri: z.string() }).passthrough() }).passthrough(),
+      );
+      expect(got.skill.uri).toBe("skill://house-style/SKILL.md");
+
+      const read = await bound.readResource({ uri: "skill://house-style/SKILL.md" });
+      const content = read.contents[0];
+      expect("text" in content && content.text).toContain("name: house-style");
+      await expect(other.readResource({ uri: "skill://house-style/SKILL.md" })).rejects.toThrow();
+    } finally {
+      await bound.close().catch(() => {});
+      await other.close().catch(() => {});
+      cleanupDemo();
+      rmSync(join(wsRoot, "skills"), { recursive: true, force: true });
+    }
+  });
 });
 
 describe("MCP tool profiles (TE-0315)", () => {

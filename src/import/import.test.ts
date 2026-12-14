@@ -66,6 +66,21 @@ afterAll(() => {
 });
 
 describe("import planning (IM-0001)", () => {
+  it("TE-0746: scanFolder skips the top-level skills/ dir — workspace skills are never imported as tasks", async () => {
+    const f = mkdtempSync(join(tmpdir(), "te-import-skills-"));
+    try {
+      mkdirSync(join(f, "skills", "house-style"), { recursive: true });
+      mkdirSync(join(f, "todo"), { recursive: true });
+      writeFileSync(join(f, "skills", "house-style", "SKILL.md"), "---\nname: house-style\n---\n# x\n");
+      writeFileSync(join(f, "skills", "house-style", "NOTES.md"), "# notes\n");
+      writeFileSync(join(f, "todo", "TASK-01 real.md"), "# Real task\n");
+      const files = await scanFolder(f);
+      expect(files.map((x) => x.path)).toEqual(["todo/TASK-01 real.md"]);
+    } finally {
+      rmSync(f, { recursive: true, force: true });
+    }
+  });
+
   it("maps folders→status, prefixes→type, deps, simple companions", async () => {
     const files = await scanFolder(src);
     const plan = planImport(files, { prefix: "WS", existingIds: [] });

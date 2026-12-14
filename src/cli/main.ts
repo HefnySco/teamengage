@@ -253,10 +253,12 @@ const USAGE_ALL = `te — every command
              Write() grants in <tasks>/.devin/config.local.json — without them a
              spawned 'devin -p' agent cannot write outside the task folder and
              its scope request is rejected unanswered (print mode)
-  skills [--install|--uninstall|--check] [--dir <path>] [--src <dir>] [--ws <name>]
+  skills [--install|--uninstall|--check] [--dir <path>] [--src <dir>] [--ws <name>] [--home]
              link skills/te-* into the agent skill dirs (link, never copy —
              copies go stale and teach agents an outdated protocol); --ws links
-             a workspace's pack skills into its project-level skill dirs
+             a workspace's pack and <task folder>/skills skills into its
+             project-level skill dirs; --home retargets them into the home
+             agent dirs instead
   guard      hook handler (reads hook JSON on stdin; TE_GUARD=off disables)
   daemon     run the daemon in the foreground
   restart    restart the daemon (systemd unit if installed, else kill + respawn)

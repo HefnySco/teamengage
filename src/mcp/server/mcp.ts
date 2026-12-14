@@ -14,7 +14,7 @@ import type { Message } from "../../daemon/store/mail.js";
 import { errText, okText, CLIENT_PID_HEADER, type ToolResult } from "../format.js";
 import { ProtocolMeter } from "../../core/metrics/protocol.js";
 import { idPrefix, isItemId } from "../../core/address/refs.js";
-import { repoSkillsDir, workspacePackSkillSources } from "../../cli/commands/skills.js";
+import { repoSkillsDir, workspacePackSkillSources, workspaceSkillSources } from "../../cli/commands/skills.js";
 import { SERVER_INFO } from "../server-info.js";
 import { READY_STATUS, REVIEW_ACTION } from "../pack.js";
 import { registerHumanTools } from "../tools/human.js";
@@ -412,6 +412,29 @@ function loadBoundPackSkills(binding: AgentBinding): SkillEntry[] {
   }
 }
 
+/**
+ * The workspace's own skills under `<task folder>/skills/` (TE-0746) —
+ * served to a session bound to that workspace only, beside its pack
+ * skills. A name collision with a kernel or pack skill is refused at the
+ * source; a failure here fails closed the same way the pack loader does.
+ */
+function loadBoundWorkspaceSkills(binding: AgentBinding): SkillEntry[] {
+  if (!binding.wsr) return [];
+  try {
+    return workspaceSkillSources(binding.wsr.ws)
+      .map((source) => scanSkillDir(source.sourceDir, source.skill))
+      .filter((skill): skill is SkillEntry => skill !== undefined)
+      .sort((a, b) => a.name.localeCompare(b.name));
+  } catch {
+    return [];
+  }
+}
+
+/** Every workspace-scoped skill the bound session may see: pack + workspace. */
+function loadBoundSkills(binding: AgentBinding): SkillEntry[] {
+  return [...loadBoundPackSkills(binding), ...loadBoundWorkspaceSkills(binding)];
+}
+
 const skillManifest = (s: SkillEntry) => ({
   uri: s.uri,
   frontmatter: s.frontmatter,
@@ -434,8 +457,9 @@ const SkillsGetRequestSchema = z.object({
  * every file under skills/<name>/ as a skill:// resource, and answer
  * skills/list|get — the two methods a server declaring the extension must
  * implement. TE-0521: the bound workspace's pack skills join the same
- * surface through one dynamic resource template; another workspace's pack
- * skills are neither listed nor readable on the connection.
+ * surface through one dynamic resource template; TE-0746 adds the
+ * workspace's own `<task folder>/skills/` skills beside them. Another
+ * workspace's skills are neither listed nor readable on the connection.
  */
 function registerSkills(server: McpServer, binding: AgentBinding): void {
   server.server.registerCapabilities({
@@ -444,7 +468,7 @@ function registerSkills(server: McpServer, binding: AgentBinding): void {
   });
   const kernelSkills = loadSkills();
   const visibleSkills = () =>
-    [...kernelSkills, ...loadBoundPackSkills(binding)].sort((a, b) => a.name.localeCompare(b.name));
+    [...kernelSkills, ...loadBoundSkills(binding)].sort((a, b) => a.name.localeCompare(b.name));
   const resourceBody = (uri: URL, f: SkillFile) => {
     const mime = mimeOf(f.rel);
     const buf = readFileSync(f.path);
@@ -475,15 +499,15 @@ function registerSkills(server: McpServer, binding: AgentBinding): void {
     }
   }
   server.registerResource(
-    "workspace-pack-skills",
+    "workspace-skills",
     new ResourceTemplate("skill://{name}/{+rel}", {
       list: async () => ({
-        resources: loadBoundPackSkills(binding).flatMap((s) => s.files.map((f) => resourceEntry(s, f))),
+        resources: loadBoundSkills(binding).flatMap((s) => s.files.map((f) => resourceEntry(s, f))),
       }),
     }),
-    { title: "workspace pack skills" },
+    { title: "workspace pack and skills" },
     async (uri) => {
-      const file = loadBoundPackSkills(binding)
+      const file = loadBoundSkills(binding)
         .flatMap((s) => s.files)
         .find((f) => f.uri === uri.toString());
       if (!file) throw new McpError(ErrorCode.InvalidParams, `Resource ${uri} not found`);

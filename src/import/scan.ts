@@ -19,6 +19,8 @@ export async function scanFolder(dir: string): Promise<ImportSource[]> {
       const p = join(d, e.name);
       if (e.isDirectory()) {
         if (e.name.startsWith(".")) continue;
+        // TE-0746: <task folder>/skills/ holds workspace skills — never task files
+        if (d === dir && e.name === "skills") continue;
         await walk(p);
       } else if (e.name.toLowerCase().endsWith(".md")) {
         // DISC-NN-<slug>.transcript.md is a discussion's sidecar, not an item

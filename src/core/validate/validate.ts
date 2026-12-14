@@ -7,6 +7,7 @@ import { depSatisfied, type Index, type IndexedItem } from "../index/index.js";
 import { readdirSync, readFileSync, existsSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import YAML from "yaml";
 import { CONTEXT_MAX_LINES } from "../files/repo-context.js";
 import { recordOfDecision, stripTrailer } from "../files/records.js";
 import {
@@ -146,6 +147,9 @@ export type FindingKind =
   // an item's record title differs from its task file's `# ` title
   | "title_mismatch"
   | "agents_md"
+  // TE-0746: a <task folder>/skills/<name>/ folder that cannot install or
+  // serve — no SKILL.md, or no name+description frontmatter
+  | "workspace_skill"
   // virtual folders (TE-0526): report-only filing/tree findings — never a load refusal
   | "bad_filing"
   | "missing_folder"
@@ -1364,11 +1368,61 @@ function lessonMemoryFindings(index: Index, opts: ValidateOpts): Finding[] {
   return out;
 }
 
+/** The frontmatter map of a SKILL.md — {} when absent or unparseable. */
+function skillFrontmatter(text: string): Record<string, unknown> {
+  const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
+  if (!m) return {};
+  try {
+    const doc = YAML.parse(m[1]) as unknown;
+    return doc !== null && typeof doc === "object" && !Array.isArray(doc)
+      ? (doc as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * TE-0746: a `<task folder>/skills/<name>/` workspace skill folder — its
+ * SKILL.md must exist and carry the name+description frontmatter agents
+ * load. Report-only: a bad folder is skipped by install and MCP serving.
+ */
+function workspaceSkillFindings(taskRoot: string, f: (x: Finding) => void): void {
+  const wsSkillsDir = join(taskRoot, "skills");
+  if (!existsSync(wsSkillsDir)) return;
+  for (const e of readdirSync(wsSkillsDir, { withFileTypes: true })) {
+    if (!e.isDirectory()) continue;
+    const skillDir = join(wsSkillsDir, e.name);
+    const skillFile = join(skillDir, "SKILL.md");
+    if (!existsSync(skillFile)) {
+      f({
+        severity: "warning",
+        kind: "workspace_skill",
+        path: skillDir,
+        message: `workspace skill '${e.name}' has no SKILL.md`,
+      });
+      continue;
+    }
+    const fm = skillFrontmatter(readFileSync(skillFile, "utf8"));
+    const missing = ["name", "description"].filter(
+      (k) => typeof fm[k] !== "string" || fm[k] === "",
+    );
+    if (missing.length) {
+      f({
+        severity: "warning",
+        kind: "workspace_skill",
+        path: skillFile,
+        message: `workspace skill '${e.name}' SKILL.md frontmatter misses ${missing.join(" and ")}`,
+      });
+    }
+  }
+}
+
 /**
  * The workspace-level trailer findings — context cards, review_models,
- * the web bundle stamp, .gitattributes, AGENTS.md drift, lesson hygiene
- * and decision conflicts. None of them is per-item, so the daemon
- * recomputes them on every pass.
+ * the web bundle stamp, .gitattributes, AGENTS.md drift, workspace
+ * skills, lesson hygiene and decision conflicts. None of them is
+ * per-item, so the daemon recomputes them on every pass.
  */
 export function workspaceFindings(index: Index, opts: ValidateOpts, ctx: ScanCtx): Finding[] {
   const findings: Finding[] = [];
@@ -1503,6 +1557,11 @@ export function workspaceFindings(index: Index, opts: ValidateOpts, ctx: ScanCtx
       });
     }
   }
+
+  // TE-0746: <task folder>/skills/<name>/SKILL.md — a workspace skill
+  // folder needs its SKILL.md and the name+description frontmatter an
+  // agent loads; a bad folder simply never installs or serves
+  workspaceSkillFindings(taskRoot, f);
 
   // TE-0583 + TE-0605: a lesson selector naming an unknown kind, role or
   // axis — or a repos glob no workspace repo matches — the finding names

@@ -204,6 +204,112 @@ describe("pack skills scoped to one workspace", () => {
   });
 });
 
+// TE-0746: a workspace keeps its own skills in <task folder>/skills/ —
+// installed and drift-checked like pack skills, refusable on name clashes.
+describe("workspace skills", () => {
+  function writeWorkspaceSkills(): { home: string; wsRoot: string; skillDir: string } {
+    const base = mkdtempSync(join(root, "ws-skills-"));
+    const wsHome = join(base, "home");
+    const wsRoot = join(base, "ws");
+    const packDir = join(wsRoot, "packs", "strategy");
+    const packSkillDir = join(packDir, "skills", "strategy-ingest");
+    const skillDir = join(wsRoot, "skills", "house-style");
+    mkdirSync(packSkillDir, { recursive: true });
+    mkdirSync(skillDir, { recursive: true });
+    mkdirSync(join(wsHome, ".claude", "skills"), { recursive: true });
+    mkdirSync(join(wsHome, ".teamengage"), { recursive: true });
+    const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+    writeFileSync(
+      join(packDir, "pack.yaml"),
+      readFileSync(join(repoRoot, "demos", "strategy", "packs", "strategy", "pack.yaml"), "utf8"),
+    );
+    writeFileSync(
+      join(packSkillDir, "SKILL.md"),
+      "---\nname: strategy-ingest\ndescription: ingest strategy documents\n---\n\nUse this only in the strategy workspace.\n",
+    );
+    writeFileSync(
+      join(skillDir, "SKILL.md"),
+      "---\nname: house-style\ndescription: house style rules\n---\n\nWrite like the house.\n",
+    );
+    writeFileSync(join(wsRoot, "workspace.yaml"), "name: strategy_ws\nprefix: SW\npacks: [strategy]\n");
+    writeFileSync(
+      join(wsHome, ".teamengage", "workspaces.yaml"),
+      `workspaces:\n  strategy_ws:\n    root: ${wsRoot}\n`,
+    );
+    return { home: wsHome, wsRoot, skillDir };
+  }
+
+  it("--install --ws links workspace skills into the project dirs, pointing into the plans repo", async () => {
+    const ws = writeWorkspaceSkills();
+    expect(await skillsCmd(["--install", "--ws", "strategy_ws"], ws.home, skillsDir)).toBe(0);
+
+    for (const agentDir of projectAgentDirs(ws.wsRoot)) {
+      const link = join(agentDir, "house-style");
+      expect(lstatSync(link).isSymbolicLink(), link).toBe(true);
+      expect(realpathSync(link)).toBe(realpathSync(ws.skillDir));
+      // the pack skill still installs beside it
+      expect(lstatSync(join(agentDir, "strategy-ingest")).isSymbolicLink()).toBe(true);
+    }
+    // project dirs only — never the home dirs
+    expect(existsSync(join(ws.home, ".claude", "skills", "house-style"))).toBe(false);
+  });
+
+  it("--install --ws --home links pack and workspace skills into the home dirs and leaves kernel links alone", async () => {
+    const ws = writeWorkspaceSkills();
+    // kernel links first, the way a plain --install leaves them
+    expect(await skillsCmd(["--install"], ws.home, skillsDir)).toBe(0);
+    const kernelLink = join(ws.home, ".claude", "skills", "te-alpha");
+    expect(realpathSync(kernelLink)).toBe(realpathSync(join(skillsDir, "te-alpha")));
+
+    expect(await skillsCmd(["--install", "--ws", "strategy_ws", "--home"], ws.home, skillsDir)).toBe(0);
+
+    const homeSkills = join(ws.home, ".claude", "skills");
+    for (const name of ["house-style", "strategy-ingest"]) {
+      const link = join(homeSkills, name);
+      expect(lstatSync(link).isSymbolicLink(), link).toBe(true);
+    }
+    expect(realpathSync(join(homeSkills, "house-style"))).toBe(realpathSync(ws.skillDir));
+    // kernel te-* links untouched — still the same links to the repo skills
+    expect(lstatSync(kernelLink).isSymbolicLink()).toBe(true);
+    expect(realpathSync(kernelLink)).toBe(realpathSync(join(skillsDir, "te-alpha")));
+    // and nothing landed in the project dirs
+    expect(existsSync(join(ws.wsRoot, ".claude", "skills", "house-style"))).toBe(false);
+  });
+
+  it("--check --ws reports a copied workspace skill as drift", async () => {
+    const ws = writeWorkspaceSkills();
+    expect(await skillsCmd(["--install", "--ws", "strategy_ws"], ws.home, skillsDir)).toBe(0);
+    expect(await skillsCmd(["--check", "--ws", "strategy_ws"], ws.home, skillsDir)).toBe(0);
+
+    const link = join(ws.wsRoot, ".claude", "skills", "house-style");
+    unlinkSync(link);
+    mkdirSync(link, { recursive: true });
+    writeFileSync(join(link, "SKILL.md"), readFileSync(join(ws.skillDir, "SKILL.md"), "utf8"));
+
+    expect(skillState(link, ws.skillDir)).toBe("copy");
+    expect(await skillsCmd(["--check", "--ws", "strategy_ws"], ws.home, skillsDir)).toBe(1);
+  });
+
+  it("refuses a workspace skill named like a kernel skill or a pack skill, naming both sources", async () => {
+    const ws = writeWorkspaceSkills();
+    mkdirSync(join(ws.wsRoot, "skills", "te-alpha"), { recursive: true });
+    writeFileSync(join(ws.wsRoot, "skills", "te-alpha", "SKILL.md"), "---\nname: te-alpha\ndescription: x\n---\n");
+    await expect(skillsCmd(["--install", "--ws", "strategy_ws"], ws.home, skillsDir)).rejects.toThrow(
+      /collides with the kernel skill 'te-alpha'/,
+    );
+
+    rmSync(join(ws.wsRoot, "skills", "te-alpha"), { recursive: true, force: true });
+    mkdirSync(join(ws.wsRoot, "skills", "strategy-ingest"), { recursive: true });
+    writeFileSync(
+      join(ws.wsRoot, "skills", "strategy-ingest", "SKILL.md"),
+      "---\nname: strategy-ingest\ndescription: x\n---\n",
+    );
+    await expect(skillsCmd(["--install", "--ws", "strategy_ws"], ws.home, skillsDir)).rejects.toThrow(
+      /collides with the pack skill 'strategy-ingest' \(pack 'strategy'\)/,
+    );
+  });
+});
+
 function readFileSyncSafe(p: string): string {
   return readFileSync(p, "utf8");
 }

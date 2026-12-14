@@ -83,6 +83,9 @@ read-only check below; a file on disk never means a working connection.
   connection state).
 - **Skills:** the `te-*` skills are linked into `.claude/skills` or
   `~/.claude/skills` — reported as a count, separately from the connection.
+  A workspace's own `<task folder>/skills/` skills and its pack skills
+  install with `te skills --install --ws <workspace>` (project dirs) or
+  `--home` (the home dirs, for agents working outside the task folder).
 - **Guard hooks:** the user settings file is checked for the `te guard`
   hook commands — reported separately.
 - **Automation:** proven — `claude -p` coders, reviewers, advisors and
@@ -132,7 +135,11 @@ If Claude Code does not find `te` on its PATH, call the build directly:
 Start a new session, or run `/mcp` and reconnect `teamengage`. Skills under
 `.claude/skills/` or `~/.claude/skills/` and the guard hooks in
 `~/.claude/settings.json` are discovered at the same start — a running
-session needs a fresh one to see all three.
+session needs a fresh one to see all three. A workspace's own skills in
+`<task folder>/skills/` reach Claude Code the same way: `te skills
+--install --ws <workspace>` links them into the project's `.claude/skills/`,
+`--home` into `~/.claude/skills/` — links only, never copies — and the te
+MCP server also serves them to sessions bound to that workspace.
 
 ## The read-only check
 

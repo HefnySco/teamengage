@@ -265,10 +265,28 @@ Install by linking them into the agent's skills folder — never copy
 ```bash
 te skills --install    # detects ~/.claude, ~/.config/devin, ~/.codeium/windsurf
 te skills --install --ws <workspace>
-                       # also link that workspace's pack skills into
+                       # also link that workspace's pack skills and its
+                       # <task folder>/skills/<name>/ skills into
                        # <workspace>/.claude/skills, .devin/skills and .windsurf/skills
+te skills --install --ws <workspace> --home
+                       # link the same pack + workspace skills into the home
+                       # agent dirs instead (~/.claude/skills,
+                       # ~/.config/devin/skills, ~/.codeium/windsurf/skills) —
+                       # for agents that work in code repos outside the task
+                       # folder; kernel te-* links stay untouched
 te skills --check      # exit 1 on drift (copy, stale copy, missing, broken link)
 ```
+
+A workspace can keep its own skills in `<task folder>/skills/<name>/SKILL.md`
+— the same `SKILL.md` format. They travel to other machines with the plans
+repo through `te sync`. A workspace skill whose folder name (or declared
+`name:`) a kernel `te-*` skill or one of the workspace's pack skills already
+uses is refused, and the message names both sources. The te MCP server
+serves them as `skill://` resources and through `skills/list`/`skills/get`
+to sessions bound to that workspace, beside its pack skills. `te import`
+and the untracked-file scan never treat files under `skills/` as task
+files, and `te validate` reports a skill folder with no `SKILL.md` or no
+`name`/`description` frontmatter.
 
 `--install` never deletes: a real dir it replaces lands under
 `~/.teamengage/skill-backups/<ide>/<name>-<date>`, and it sweeps any old
