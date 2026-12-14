@@ -40,8 +40,8 @@ T=$(echo "$R" | sed -n 's/^token //p'); H="X-TE-Session: $T"
 ```
 
 A reviewer does **not** claim — the reply carries the brief, the
-evidence and the latest review. If `te` is not found or the daemon is
-not running, tell the user and stop.
+evidence and the latest review. `te` missing or the daemon down → tell
+the user and stop.
 
 - The human usually names the task. "Review what's waiting" →
   `curl -s "$B/query?status=in_review" -H "$H"`, pick one.
@@ -50,10 +50,9 @@ not running, tell the user and stop.
 - Always declare `model` — a review from the submitter's model is
   refused.
 - The `pack:` line states the pack, the type, the status → phase and
-  the actions this session can call. Do not infer the pack or the type
-  from a word such as "task" or "project". Call only the `actions:`
-  ids — never a status name. Each id gets its own brief; do not reuse a
-  status or field name from another item.
+  the actions this session can call — never infer them from a word such
+  as "task" or "project"; send the id and read the brief. Call only the
+  `actions:` ids — never a status name; each id gets its own brief.
 
 ## 2. Read the record
 
@@ -66,7 +65,9 @@ read-only context.
 ## 3. Read the actual diff — this is the review
 
 In each target worktree from brief: `git -C <repo> show <sha>` per
-Evidence commit, `git log --oneline -8` for context.
+Evidence commit, `git log --oneline -8` for context. A repo with
+`graphify-out/graph.json` → run `affected` on the changed symbols to
+find callers outside Touches (MORE.md).
 
 **Make the requirement list.** Each `## Acceptance` bullet is one
 requirement; also mark the requirements the title and summary *imply*
@@ -113,13 +114,13 @@ curl -s -X POST $B/review/GL-0019 -H "$H" \
   `options` 2–3 labels ≤4 words each — the human's decision card:
   `{"problem":"a test file sits outside the declared files","options":["accept — it ships","wait — nothing ships","revert — suite fails"],"recommendation":"accept — the other task edits different files"}`
 - `lesson` — required on `issues`: `{"text": "…", "domain": "…"}`
-  answers "What cost you time, or what surprised you?" — `"none"` is a
-  legal answer; a real one waits for the human as a pending lesson.
+  answers "What cost you time, or what surprised you?" — `"none"` is
+  legal; a real one waits as a pending lesson.
 - Team-work rule → `POST /agent/remember` `{text, kind?, domain?, scope?}`.
-- `ok` — verified, ready for the human. Under `autonomy: solo` an `ok`
-  **auto-accepts** after `auto_accept_after` — give it only when you
-  traced every acceptance item (and every implied requirement) to code
-  and proof; when in doubt, `issues`.
+- `ok` — verified, ready for the human. Under `autonomy: solo` it
+  **auto-accepts** after `auto_accept_after` — give it only when every
+  acceptance item (and implied requirement) traces to code and proof;
+  in doubt, `issues`.
 - `ok` + `needs_human: true` — "ok, but your call": a risky area, a step
   you could not fully verify, a judgement the human should make. Never
   auto-accepted.

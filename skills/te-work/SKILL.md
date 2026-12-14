@@ -42,15 +42,16 @@ T=$(echo "$R" | sed -n 's/^token //p'); H="X-TE-Session: $T"
 
 Read the repo's own AGENTS.md for every repo the task touches.
 
-The `pack:` line of the brief states the pack, the type, the status →
-phase and the actions this session can call. Do not infer the pack or
-the type from a word such as "task" or "project" — send the id and read
-the brief. Call only the `actions:` ids — never a status name. Each id
-gets its own brief; do not reuse a status or field name from another
-item.
+The `pack:` line states the pack, the type, the status → phase and the
+actions this session can call — never infer them from a word such as
+"task" or "project"; send the id and read the brief. Call only the
+`actions:` ids — never a status name; each id gets its own brief.
 
 ## 2. Work — inside `**Touches:**` only
 
+- A repo with `graphify-out/graph.json` → ask the code map first
+  (`affected`, `callers`, `tests`, `importers`, `outline`) before a raw
+  file search — detail in MORE.md.
 - Commit as the repo's own rules say (naming, build, commit style).
   Before each commit check `git diff --name-only` against Touches — one
   or two files outside it that the commit genuinely needs → declare at
@@ -67,11 +68,10 @@ item.
   curl -s -X POST $B/log/GL-0019 -H "$H" -d '{"note":"restart detection in; unit test green"}'
   ```
 
-- A finding the task file should keep → `note`; an option you weighed
-  and dropped → `think <id> {option, verdict, reason}` (lands in
-  `## Thoughts`); a mockup → `attach`;
-  messages from the human → `mail`/`ack`. All in MORE.md.
-- Follow the brief's rules: block — a served rule is a limit; a wrong rule → `ask`.
+- A finding to keep → `note`; a weighed-and-dropped option →
+  `think <id> {option, verdict, reason}` (`## Thoughts`); a mockup →
+  `attach`; human messages → `mail`/`ack` — all in MORE.md.
+- Follow the brief's rules: block — a served rule is a limit; wrong → `ask`.
 - Team-work rules → `POST /agent/remember` `{text, kind?, domain?, scope?}` — human approves.
 
 ## 3. Unsure? Ask — don't guess
@@ -87,8 +87,8 @@ in_progress; a peer answers first (MORE.md).
 
 Go through `## Acceptance` one item at a time and actually run each
 check. A `## Checks` section → run `te verify <id>` first; submit is
-refused while a check is missing, failed or stale at the repo HEAD —
-`unverified_reason` only when a check genuinely cannot run here.
+refused while a check is missing, failed or stale at HEAD —
+`unverified_reason` only when a check cannot run here.
 
 ```bash
 curl -s -X POST $B/submit/GL-0019 -H "$H" -d '{
@@ -117,15 +117,15 @@ curl -s -X POST $B/submit/GL-0019 -H "$H" -d '{
   needs a patch path (`git format-patch`/`git bundle`) in `notes`.
 - Needed retries (an `issues` verdict or a handoff)? Submit must answer
   the harvest question first: `lesson {"text": "…", "domain": "…"}` —
-  what cost you time, or what surprised you. `"none"` is a legal
-  answer; a real one waits for the human as a pending lesson (MORE.md).
+  what cost you time, or what surprised you. `"none"` is legal; a real
+  one waits for the human as a pending lesson (MORE.md).
 
 Then tell the human it is in review. An acceptance item you could not
 verify → say so in `notes` (and why); never claim it passed.
 
 ## 5. Stuck? Stop and hand off — don't spiral
 
-Same error twice after a "fix", many calls since real progress, a third
+Same error twice after a "fix", many calls without progress, a third
 new approach → STOP: hand the task to a fresh session:
 
 ```bash
@@ -138,7 +138,7 @@ curl -s -X POST $B/handoff/GL-0019 -H "$H" -d '{
 
 The claim is released (branch kept) and the item goes back to `ready`;
 your note lands in `## Handoff`. After a handoff **end this task** —
-don't claim it again in the same session. Can't finish but not stuck →
+don't reclaim it this session. Can't finish but not stuck →
 `release` (MORE.md).
 
 ## Never
@@ -149,8 +149,7 @@ don't claim it again in the same session. Can't finish but not stuck →
 - `git reset --hard`/`HEAD^` or any command that drops or rewrites
   commits — `git revert` / file-level `git restore`, or `ask`;
 - edit files under `Tasks/.teamengage/` or a task's `te:` line;
-- start without a claim, or keep working after `ask` until it is
-  answered;
+- start without a claim, or keep working after `ask` until answered;
 - create task files by hand — new work found along the way → `propose`
   (te-plan) and mention it in `log`;
 - infer scope, priority or state from a folder name — folders are

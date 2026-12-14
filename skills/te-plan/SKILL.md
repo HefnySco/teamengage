@@ -12,11 +12,10 @@ ASD-STE100), `rules layers` (short human lines vs deep agent fields),
 ideas/discussions, vetting drafts, and rescope/edit live in `MORE.md`
 beside this file.
 
-You write tasks that **other agents** will claim and execute, and the
-human approves and accepts. A good task can be picked up cold: it says
-what to change, where, in what order, and how to prove it is done. The
-file format is fixed — `te template`; `propose` renders the files, you
-never write them by hand.
+You write tasks **other agents** claim and execute; the human approves
+and accepts. A good task can be picked up cold — what to change, where,
+in what order, how to prove it is done. The format is fixed — `te
+template`; `propose` renders the files, never by hand.
 
 ## 0. Connect
 
@@ -28,10 +27,10 @@ H="X-TE-Session: $T"
 
 `plans behind` in the hello output → stop and ask the human to pull.
 
-Read each related item's brief for its `pack:` line — it states the
-pack, the type, the status → phase and the actions. Do not infer a pack
-or a type from a word such as "task" or "project". Status and field
-names differ between packs; do not reuse them across items.
+Read each related item's `pack:` line — it states the pack, the type,
+the status → phase and the actions; never infer them from a word such
+as "task" or "project". Status and field names differ between packs —
+do not reuse them across items.
 
 ## 1. Understand before you split
 
@@ -41,6 +40,9 @@ names differ between packs; do not reuse them across items.
 - Read the project folder's README / PHASE / MEGAPLAN files. Read the
   code you will point at — acceptance and `touches` must name real
   files, commands, test names.
+- A repo with `graphify-out/graph.json` → graphify lookups
+  (`affected`, `callers`, `tests`, `importers`, `outline`) write narrow,
+  real `touches` (MORE.md).
 - Unclear goal or a real design choice → `ask` the human (on a related
   item) or ask in chat **before** proposing. Don't encode a guess.
 
@@ -48,9 +50,9 @@ names differ between packs; do not reuse them across items.
 
 - **Epic or not?** `type:"epic"` when the goal has more than ~5 tasks,
   spans several repos, or has separately-approved phases.
-- **Size a task** so one agent finishes it in one sitting: one coherent
-  change (usually one repo), independently verifiable, reviewable (split
-  a >~500-line diff).
+- **Size a task** to one agent's sitting: one coherent change
+  (usually one repo), independently verifiable, reviewable (split a
+  >~500-line diff).
 - **Split by deliverable, not by activity.** Tests are part of the
   acceptance of the task that needs them, not their own task. A genuine
   unknown is a `spike` task whose acceptance is a written answer.
@@ -62,10 +64,9 @@ names differ between packs; do not reuse them across items.
   not dependencies — use `parent` for grouping, the summary for mention.
 - Prefer wide plans — a long chain is a smell. No cycles. Cross-project
   edges are fine — `depends_on` stays inside this workspace, though.
-- Work in another workspace needs a mirror the human makes with
-  `te mirror` — ask the human for one; never put a `ws:ID` in
-  `depends_on` and never guess an id. `relates`/`found_by` may name a
-  `ws:ID` (reference only, never ordering).
+- Another workspace needs a human-made `te mirror` — ask the human;
+  never put a `ws:ID` in `depends_on` or guess an id. `relates`/
+  `found_by` may name a `ws:ID` (reference only, never ordering).
 - `parent` = the epic id. Inside one propose call, earlier items are
   `#0`, `#1`, … (0-based) — prerequisites come first.
 
@@ -116,9 +117,9 @@ Fields: `domains` (≥1, or inferred; a fix always gets `#bug`),
 `title` (imperative, keep the project's numbering style), `summary`
 (what+why with the facts an agent needs), `simple` (STE plain-English),
 `sections`, `folder` — a folder id when the human names one (`te
-folders list <set>` prints the ids; `query`/`search` take `folder=`,
-`set=` and `unfiled` to narrow by filing; an epic files under
-`plan_folders`). Write every field in STE.
+folders list <set>` prints ids; `query`/`search` take `folder=`,
+`set=`, `unfiled`; an epic files under `plan_folders`). Write every
+field in STE.
 
 `simple` fills the approval card — say what approval buys:
 
@@ -139,5 +140,5 @@ you suggest; they approve, reorder or drop. Under `autonomy: solo` a
 task whose `depends_on` names an existing task lands `ready` — say
 which. Do not claim your own drafts, edit `te:` lines, or move files;
 later edits stay additive (`## Acceptance`, `## Notes`) with `log`, or
-rewrite a draft with `edit` (MORE.md). To execute tasks see te-work; to
-plan from saved ideas/discussions see MORE.md.
+rewrite a draft with `edit` (MORE.md). Execute with te-work; plan
+from ideas/discussions via MORE.md.

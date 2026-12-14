@@ -136,6 +136,14 @@ curl -s -X POST $B/repo_context -H "$H" -d '{"repo":"de_mavlink","section":"Buil
 
 Keep the card under 80 lines — `te validate` reports a bigger one.
 
+## Code map (graphify)
+
+When a touched repo has `graphify-out/graph.json`, ask the graph before
+a raw file search: `graphify affected <symbol>` shows what a change
+reaches; `callers`, `tests`, `importers`, `outline` give file:line
+facts. Never `save-result` or `reflect` — te lessons are the only
+lessons record.
+
 ## Folders
 
 A folder (`f-…` id) is a filing label the human arranges — it carries

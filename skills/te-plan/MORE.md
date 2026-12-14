@@ -108,3 +108,11 @@ sections (## Notes/Review/Evidence/Handoff/Log/History) are refused.
 A stale, duplicated or superseded task is not yours to delete —
 `POST $B/flag_drop/GL-0061 -d '{"reason":"superseded by GL-0070"}'`.
 The human drops or keeps it.
+
+## Code map (graphify)
+
+When a repo a task will touch has `graphify-out/graph.json`, the
+graphify lookups — `affected`, `callers`, `tests`, `importers`,
+`outline` — name the files a change really reaches, so `touches`
+stays narrow and real. Never `save-result` or `reflect` — te lessons
+are the only lessons record.

@@ -110,6 +110,13 @@ fresh branch from the base, or `git restore --source=<sha> -- <path>` to
 put single files back. History repair is the human's call — name the
 commits and let them decide.
 
+## Code map (graphify)
+
+When a target repo has `graphify-out/graph.json`, `graphify affected`
+on the changed symbols finds callers outside Touches; `callers`,
+`tests`, `importers`, `outline` give file:line facts. Never
+`save-result` or `reflect` — te lessons are the only lessons record.
+
 ## Folders
 
 A folder (`f-…` id) is a filing label the human arranges — it carries
