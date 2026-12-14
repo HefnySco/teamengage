@@ -480,6 +480,8 @@ interface CodeReport {
   remote?: string;
   done: string[];
   problems: string[];
+  /** GF2 graphify refresh lines — informational, never counted as trouble */
+  graphify?: string[];
   mirrors?: MirrorReport[];
 }
 
@@ -602,6 +604,7 @@ export async function syncCmd(args: string[], home?: string): Promise<number> {
       for (const p of c.problems) w(`  ! ${p}`);
       trouble += c.problems.length;
     }
+    for (const g of c.graphify ?? []) w(`  ${g}`);
     for (const m of mirrors) mirrorLine(m);
   }
   if (skipped.length) w(`skipped: ${skipped.map((c) => `${c.resource} (${c.skipped})`).join(", ")}`);

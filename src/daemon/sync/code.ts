@@ -8,6 +8,7 @@ import { repoForResource, worktreePath } from "../effects/effects.js";
 import type { WorkspaceRuntime } from "../server/context.js";
 import { isTerminal } from "../pack.js";
 import { mirrorNotMounted, repoMirrors } from "./mirror.js";
+import { findGraphify, graphifyUpdate, hasGraph } from "../effects/graphify.js";
 
 /**
  * Code sync between the human's machines (home ↔ work). The plans repo
@@ -33,6 +34,11 @@ export interface CodeSyncReport {
   skipped?: string;
   /** mirror remotes (workspace `mirror_remotes`) this repo has — synced after the primary */
   mirrors?: MirrorSyncReport[];
+  /**
+   * graphify graph refresh lines (GF2) — informational only: a failed update
+   * lands here, never in `problems`, so it cannot change the sync exit code.
+   */
+  graphify?: string[];
 }
 
 /** One mirror remote's share of a code sync. */
@@ -332,6 +338,24 @@ export async function syncCode(wsr: WorkspaceRuntime, opts: CodeSyncOpts = {}): 
         const m: MirrorSyncReport = { remote: name, done: [], problems: [] };
         mrep.push(m);
         await syncRemote(name, m);
+      }
+    }
+
+    // GF2: refresh the repo's graphify graph after the pull. Only a repo that
+    // already has graphify-out/graph.json qualifies — te never builds a first
+    // graph (it can run an LLM), and with no graphify on PATH nothing is
+    // reported at all.
+    if (dry) {
+      if ((await findGraphify()) && hasGraph(repo)) {
+        rep.graphify = [...(rep.graphify ?? []), "[dry run] graphify update"];
+      }
+    } else {
+      const g = await graphifyUpdate(repo);
+      if (g.ran) {
+        rep.graphify = [
+          ...(rep.graphify ?? []),
+          g.ok ? "graphify updated" : `graphify update failed: ${g.error ?? "unknown error"}`,
+        ];
       }
     }
   }

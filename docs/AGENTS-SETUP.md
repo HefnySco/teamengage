@@ -231,6 +231,17 @@ own `machines/<id>.machine.md` entry.
 The MCP server talks only to the local daemon (`127.0.0.1`). Each machine runs
 its own daemon; workspaces converge through the plans repo's git remote.
 
+## Code graphs (graphify, optional)
+
+When `graphify` is on PATH and a synced code repo already has
+`graphify-out/graph.json`, `te sync` runs `graphify update <repo>` after the
+pull and reports one line per repo in the sync output. A repo with no graph
+is skipped — te never builds a first graph (a first build can run an LLM) —
+and a failed update is one report line that does not change the sync exit
+code. With no `graphify` on PATH the sync output is unchanged. Agents query
+the graphs through the same `graphify` CLI (`def`, `callers`, `tests`,
+`affected`, …) — see the graphify skill for the command set.
+
 ## Writing tasks (overlay workspaces)
 
 Agents create tasks with `propose`; in a task-folder workspace it writes
