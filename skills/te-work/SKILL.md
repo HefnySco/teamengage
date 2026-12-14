@@ -11,7 +11,7 @@ human reads is ASD-STE100), `rules layers` (short human lines vs deep
 agent fields), `rules rules` (claims, scope, reviews, takeovers). The
 rare paths — a refused or stale claim, mail, attach, simple, release,
 withdraw, lessons, repo_context — live in `MORE.md` beside this file;
-open it when you hit one.
+open it on demand.
 
 Everything is plain HTTP — no MCP needed:
 
@@ -31,8 +31,8 @@ T=$(echo "$R" | sed -n 's/^token //p'); H="X-TE-Session: $T"
 - `te run`: `H="X-TE-Session: $TE_SESSION"`; send `{"item":"$TE_ITEM"}`.
 - `ERROR CLAIM_REFUSED` → do not work the item (who may hold it,
   takeovers: MORE.md).
-- A resume or takeover puts `## Handoff` / `## Review` first — read
-  them first; earlier attempts ruled things out there.
+- A resume or takeover puts `## Handoff` / `## Review` first —
+  earlier attempts ruled things out there.
 - `plans behind … — STOP` → ask the human to pull the plans repo.
 - A dependency not `done` blocks — unless it is `in_review`: build on its
   submitted work, read its evidence, say so in `log`. A `draft` or
@@ -45,7 +45,8 @@ Read the repo's own AGENTS.md for every repo the task touches.
 The `pack:` line states the pack, the type, the status → phase and the
 actions this session can call — never infer them from a word such as
 "task" or "project"; send the id and read the brief. Call only the
-`actions:` ids — never a status name; each id gets its own brief.
+`actions:` ids — never a status name; each id gets its own brief; do
+not reuse a status or field name from another item.
 
 ## 2. Work — inside `**Touches:**` only
 
@@ -85,7 +86,7 @@ in_progress; a peer answers first (MORE.md).
 
 ## 4. Prove it, then submit
 
-Go through `## Acceptance` one item at a time and actually run each
+Go through `## Acceptance` item by item and actually run each
 check. A `## Checks` section → run `te verify <id>` first; submit is
 refused while a check is missing, failed or stale at HEAD —
 `unverified_reason` only when a check cannot run here.
@@ -100,8 +101,8 @@ curl -s -X POST $B/submit/GL-0019 -H "$H" -d '{
 ```
 
 - `summary` is **required** — one short line for the human, the
-  done card: the result and any limit, plain words, no file or
-  function names, no commit ids — `the mission counter survives a
+  done card: the result and any limit, plain words, no file/function
+  names, no commit ids — `the mission counter survives a
   reboot; the history page still shows the old count`.
 - `tests` auto-fills from `te verify` results when left out.
 - `walkthrough` — the longer STE explanation (what changed, how it
@@ -118,7 +119,7 @@ curl -s -X POST $B/submit/GL-0019 -H "$H" -d '{
 - Needed retries (an `issues` verdict or a handoff)? Submit must answer
   the harvest question first: `lesson {"text": "…", "domain": "…"}` —
   what cost you time, or what surprised you. `"none"` is legal; a real
-  one waits for the human as a pending lesson (MORE.md).
+  one waits as a pending lesson (MORE.md).
 
 Then tell the human it is in review. An acceptance item you could not
 verify → say so in `notes` (and why); never claim it passed.
@@ -138,7 +139,7 @@ curl -s -X POST $B/handoff/GL-0019 -H "$H" -d '{
 
 The claim is released (branch kept) and the item goes back to `ready`;
 your note lands in `## Handoff`. After a handoff **end this task** —
-don't reclaim it this session. Can't finish but not stuck →
+don't reclaim it here. Can't finish but not stuck →
 `release` (MORE.md).
 
 ## Never
