@@ -85,6 +85,8 @@ const ALLOW: Record<string, Set<string>> = {
   // and shows pack-spelling display labels ("ready") — UI wire text, never a
   // pack reference; restart.ts reads systemd's active unit state
   "src/cli/commands/restart.ts": new Set(["active"]),
+  // client.ts reads systemd's ActiveState values — unit wire text, never a pack reference
+  "src/cli/client.ts": new Set(["active", "failed"]),
   "web/app.js": new Set(["active", "proposed", "ready"]),
 
   // ops-pack surfaces and runtime stay flagged for K9: these are ops wire states, types and relations
