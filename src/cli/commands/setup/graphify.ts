@@ -148,9 +148,7 @@ export function graphifyStep(
     return {
       changes: [
         manualStep(
-          scope === "workspace"
-            ? `run 'graphify uninstall --project' inside ${env.workspaceRoot} — it removes every project-scoped graphify install there`
-            : "run 'graphify uninstall' — it removes graphify from every platform at once",
+          "run 'graphify uninstall' — it removes graphify from every platform at once",
           "graphify uninstall is global — the human decides when to run it, te never does",
         ),
       ],

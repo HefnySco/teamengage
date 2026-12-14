@@ -57,7 +57,7 @@ neither it prints the command for you and continues), then runs
 `graphify install --platform cursor` inside the workspace — a user-scope
 setup reports the project-only note instead. `--no-graphify` skips the
 step, `--check` reports the version and skill state on its own line, and
-`--uninstall` names `graphify uninstall --project` as your step instead
+`--uninstall` names `graphify uninstall` as your step instead
 of running it — the command removes every platform at once. graphify
 stays optional.
 
