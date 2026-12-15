@@ -1038,6 +1038,31 @@ export function memoryTextKey(text: string): string {
 }
 
 /**
+ * The word set a lesson text normalizes to (TE-0774): memoryTextKey's
+ * compare key — selector, retired mark and trailer off, lowercased,
+ * whitespace collapsed — split on non-alphanumerics. Callers pass the
+ * bare lesson text (lessonTextOf / a proposal body), so punctuation
+ * never reaches the set.
+ */
+export function lessonWordSet(text: string): Set<string> {
+  return new Set(memoryTextKey(text).split(/[^a-z0-9]+/).filter(Boolean));
+}
+
+/**
+ * Word-set (Jaccard) similarity of two lesson texts (TE-0774):
+ * |A∩B| / |A∪B| over their normalized word sets, 0..1. Two texts that
+ * normalize to no words read as equal — the exact-match path owns them.
+ */
+export function lessonSimilarity(a: string, b: string): number {
+  const wa = lessonWordSet(a);
+  const wb = lessonWordSet(b);
+  if (wa.size === 0 || wb.size === 0) return wa.size === wb.size ? 1 : 0;
+  let shared = 0;
+  for (const w of wa) if (wb.has(w)) shared += 1;
+  return shared / (wa.size + wb.size - shared);
+}
+
+/**
  * A repeated lesson's sighting record (TE-0430): the accepted line is the
  * first sighting — every later candidate that duplicates it merges into
  * the line instead of queuing (TE-0186) and counts one more here. At
@@ -1050,6 +1075,8 @@ export interface LessonSighting {
   repeats: number;
   /** item refs the repeats were learned on — the guideline's derived_from sources */
   sources: string[];
+  /** sessions whose repeats merged in (TE-0774) — absent on older records */
+  sessions?: string[];
   at: string;
   /** the guideline slug the promote flow wrote — the lesson never suggests twice */
   promoted?: string;
@@ -1114,6 +1141,7 @@ export async function noteLessonSighting(
   text: string,
   source: string | undefined,
   at: string,
+  session?: string,
 ): Promise<LessonSighting> {
   const map = await readLessonSightings(plansDir);
   const key = sightingKey(domain, text);
@@ -1123,6 +1151,8 @@ export async function noteLessonSighting(
   cur.at = at;
   const src = source?.trim().toUpperCase();
   if (src && !cur.sources.includes(src)) cur.sources.push(src);
+  const sess = session?.trim();
+  if (sess && !(cur.sessions ??= []).includes(sess)) cur.sessions.push(sess);
   map.set(key, cur);
   await writeLessonSightings(plansDir, map);
   return cur;
@@ -1170,6 +1200,12 @@ export interface PendingLesson {
   scope?: LessonScope;
   /** the `#domain:n` record a remember proposal updates on approve */
   supersedes?: string;
+  /** TE-0774: near-duplicate proposals folded into this one — the repeat count */
+  repeats?: number;
+  /** sessions whose near-duplicate merged in */
+  sessions?: string[];
+  /** item refs the merged near-duplicates were learned on (the proposal's own stays in `source`) */
+  sources?: string[];
 }
 
 const PENDING_FILE = ".pending.json";
@@ -1265,4 +1301,31 @@ export async function touchPendingLesson(plansDir: string, n: number, at: string
   if (!p) return;
   p.at = at;
   await writeAllPending(plansDir, all);
+}
+
+/**
+ * TE-0774: a near-duplicate proposal folds into an open candidate — the
+ * repeat count rises, the proposing session and the source item join the
+ * record, and `at` refreshes like an exact repeat does. Returns the
+ * updated candidate, or undefined when `n` is not open.
+ */
+export async function mergePendingLessonRepeat(
+  plansDir: string,
+  n: number,
+  by: { session?: string; source?: string },
+  at: string,
+): Promise<PendingLesson | undefined> {
+  const all = await readAllPending(plansDir);
+  const p = all.find((x) => x.n === n && x.state === "open");
+  if (!p) return undefined;
+  p.repeats = (p.repeats ?? 0) + 1;
+  p.at = at;
+  const sess = by.session?.trim();
+  if (sess && !(p.sessions ??= []).includes(sess)) p.sessions.push(sess);
+  const src = by.source?.trim().toUpperCase();
+  if (src && src !== p.source?.toUpperCase() && !(p.sources ??= []).includes(src)) {
+    p.sources.push(src);
+  }
+  await writeAllPending(plansDir, all);
+  return p;
 }

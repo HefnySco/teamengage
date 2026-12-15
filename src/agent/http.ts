@@ -482,8 +482,12 @@ async function rememberCall(
       ...(a.scope !== undefined ? { scope: a.scope as never } : {}),
       ...(a.supersedes !== undefined ? { supersedes: a.supersedes } : {}),
     });
+    // TE-0774: a near-duplicate merges into the matched record — the
+    // reply names it instead of queueing a new candidate
     return okText(
-      `remembered ${r.kind} candidate #${r.pending} for #${r.domain} — it waits for the human's approval`,
+      "merged" in r
+        ? `remember: near-duplicate of ${r.merged} — merged, no new candidate waits`
+        : `remembered ${r.kind} candidate #${r.pending} for #${r.domain} — it waits for the human's approval`,
     );
   } catch (e) {
     return errFrom(e);

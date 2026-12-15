@@ -371,6 +371,15 @@ export const WorkspaceConfig = z
      */
     lesson_promote_after: z.number().int().min(1).default(3),
     /**
+     * TE-0774: word-set similarity (0..1) at or above which a new lesson
+     * proposal merges into the matching record instead of queueing — a
+     * live lesson takes a sighting (TE-0430's repeat counter), an open
+     * pending proposal takes the repeat, its session and its source.
+     * Compared inside the proposal's own domain and the domain-free
+     * `_team` file. Absent = 0.6.
+     */
+    lesson_merge_similarity: z.number().min(0).max(1).default(0.6),
+    /**
      * TE-0587 / MM5: a preference or fact whose confirm date is older than
      * this is still delivered — marked (unconfirmed) — and gets one inbox
      * finding: the human confirms it (the confirm date moves, as a

@@ -12,12 +12,17 @@ import {
   lessonRecords,
   lessonScopeSuffix,
   lessonSelectorSuffix,
+  lessonSimilarity,
+  lessonWordSet,
   liveLessonEntries,
   liveLessonLine,
+  mergePendingLessonRepeat,
   parseLessonMemory,
   parseLessonScope,
   parseLessonSelector,
+  pendingLessons,
   readLessons,
+  recordPendingLesson,
   removeLesson,
   stripLessonSelector,
 } from "./lessons.js";
@@ -310,5 +315,65 @@ describe("the unified scope selector (TE-0605 / RL1)", () => {
     expect(after.id).toBe(before.id);
     expect(after.id).toMatch(/^lesson:1$/);
     expect(liveLessonLine(after)).toContain("the corrected lesson");
+  });
+});
+
+describe("near-duplicate similarity and pending merge (TE-0774)", () => {
+  it("lessonWordSet normalizes case and punctuation; a selector suffix never reaches it", () => {
+    expect(lessonWordSet("Always run TE verify --ws!")).toEqual(
+      new Set(["always", "run", "te", "verify", "ws"]),
+    );
+    expect(lessonWordSet("note text (for kind:fact; apps:[a])")).toEqual(
+      new Set(["note", "text"]),
+    );
+  });
+
+  it("lessonSimilarity is Jaccard over the word sets", () => {
+    expect(lessonSimilarity("same words here", "same words here")).toBe(1);
+    expect(lessonSimilarity("alpha beta", "gamma delta")).toBe(0);
+    // 7 shared of 10 union
+    expect(
+      lessonSimilarity(
+        "always run npm run parity before you submit the work",
+        "always run npm run parity before submitting the work",
+      ),
+    ).toBeCloseTo(0.7);
+    // ~0.56 — under the 0.6 default
+    expect(
+      lessonSimilarity(
+        "review the diff before you approve the change",
+        "review the diff carefully before approving the change",
+      ),
+    ).toBeCloseTo(5 / 9);
+  });
+
+  it("mergePendingLessonRepeat raises the count and keeps session and source", async () => {
+    const n = await recordPendingLesson(dir, {
+      domain: "merge-unit",
+      text: "a pending proposal",
+      by: "first@x#1",
+      at: "2026-12-15T00:00:00Z",
+      source: "LM-1",
+    });
+    const p = await mergePendingLessonRepeat(
+      dir,
+      n,
+      { session: "second@x#2", source: "LM-2" },
+      "2026-12-15T01:00:00Z",
+    );
+    expect(p?.repeats).toBe(1);
+    expect(p?.sessions).toEqual(["second@x#2"]);
+    expect(p?.sources).toEqual(["LM-2"]);
+    expect(p?.at).toBe("2026-12-15T01:00:00Z");
+    // the proposal's own source is not duplicated into sources
+    const again = await mergePendingLessonRepeat(
+      dir,
+      n,
+      { session: "third@x#3", source: "lm-1" },
+      "2026-12-15T02:00:00Z",
+    );
+    expect(again?.repeats).toBe(2);
+    expect(again?.sources).toEqual(["LM-2"]);
+    expect((await pendingLessons(dir)).find((x) => x.n === n)?.repeats).toBe(2);
   });
 });

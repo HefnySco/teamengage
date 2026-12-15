@@ -239,11 +239,13 @@ import {
   lessonRetiredOf,
   lessonSelectorInput,
   lessonSelectorSuffix,
+  lessonSimilarity,
   lessonTextOf,
   liveLessonEntries,
   liveLessonLine,
   liveLessons,
   memoryTextKey,
+  mergePendingLessonRepeat,
   noteLessonSighting,
   parseLessonSelector,
   parseRuleRef,
@@ -1701,6 +1703,46 @@ export class WorkspaceOps {
   }
 
   /**
+   * TE-0774: the best near-duplicate of `body` across `domains` — a live
+   * lesson record or an open pending proposal whose word-set similarity
+   * (lesson_merge_similarity, default 0.6) reaches the threshold. A live
+   * record wins over a pending one: an accepted lesson's repeat is a
+   * sighting on the TE-0430 counter, a pending one's a folded proposal.
+   */
+  private async lessonMergeMatch(
+    plansDir: string,
+    domains: string[],
+    body: string,
+  ): Promise<
+    | { live: { domain: string; n: number; rec: KernelRecord }; pending?: undefined }
+    | { pending: PendingLesson; live?: undefined }
+    | undefined
+  > {
+    const threshold = this.wsr.ws.config.lesson_merge_similarity;
+    let live:
+      | { domain: string; n: number; rec: KernelRecord; score: number }
+      | undefined;
+    for (const dom of domains) {
+      for (const { n, rec } of await liveLessonEntries(plansDir, dom)) {
+        const score = lessonSimilarity(body, lessonTextOf(liveBody(rec)));
+        if (score >= threshold && (live === undefined || score > live.score)) {
+          live = { domain: dom, n, rec, score };
+        }
+      }
+    }
+    if (live) return { live: { domain: live.domain, n: live.n, rec: live.rec } };
+    let pending: { p: PendingLesson; score: number } | undefined;
+    for (const p of await pendingLessons(plansDir)) {
+      if (!domains.includes(normalizeDomain(p.domain))) continue;
+      const score = lessonSimilarity(body, p.text);
+      if (score >= threshold && (pending === undefined || score > pending.score)) {
+        pending = { p, score };
+      }
+    }
+    return pending ? { pending: pending.p } : undefined;
+  }
+
+  /**
    * An agent shares a hard-won lesson (TE-0182): it goes to the inbox as a
    * pending candidate — lessons/<domain>.md changes only when the human
    * accepts. A repeat of an existing line (same normalized text) merges
@@ -1757,6 +1799,33 @@ export class WorkspaceOps {
       await touchPendingLesson(plansDir, dup.n, now);
       await logLesson();
       return { domain: d, pending: dup.n };
+    }
+    // TE-0774: a near-duplicate merges instead of queueing — the same
+    // domain plus the domain-free _team file. A live lesson takes the
+    // date refresh and a sighting; an open proposal takes the repeat,
+    // its session and its source.
+    const mergeDomains =
+      d === TEAM_LESSON_DOMAIN ? [TEAM_LESSON_DOMAIN] : [d, TEAM_LESSON_DOMAIN];
+    const near = await this.lessonMergeMatch(plansDir, mergeDomains, body);
+    if (near?.live) {
+      const { domain: ld, n: ln, rec } = near.live;
+      await updateLesson(plansDir, ld, ln, session.id, now, {
+        machine: session.machine,
+        ...(src ? { basis: { kind: "item", ref: src } } : {}),
+      });
+      const sighting = await noteLessonSighting(plansDir, ld, rec.body, src, now, session.id);
+      await logLesson({ sightings: sighting.repeats + 1, merged: ln, similar: true });
+      return { domain: ld, merged: ln };
+    }
+    if (near?.pending) {
+      const p = await mergePendingLessonRepeat(
+        plansDir,
+        near.pending.n,
+        { session: session.id, source: src },
+        now,
+      );
+      await logLesson({ merged_pending: near.pending.n, repeats: p?.repeats ?? 0 });
+      return { domain: near.pending.domain, pending: near.pending.n };
     }
     const n = await recordPendingLesson(plansDir, {
       domain: d,
@@ -1956,6 +2025,55 @@ export class WorkspaceOps {
     for (const p of await pendingLessons(plansDir)) {
       if (memoryTextKey(p.text) === key) {
         throw new ConflictError(`remember: duplicate of pending lesson #${p.n}`);
+      }
+    }
+    // TE-0774: a near-duplicate merges instead of queueing — inside the
+    // proposal's domain and the domain-free _team file only, and never
+    // for a supersedes proposal (it names its target on purpose). A live
+    // record takes a sighting; an open proposal takes the repeat and the
+    // proposing session.
+    if (supersedes === undefined) {
+      const now0 = this.clock.iso();
+      const mergeDomains =
+        d === TEAM_LESSON_DOMAIN ? [TEAM_LESSON_DOMAIN] : [d, TEAM_LESSON_DOMAIN];
+      const near = await this.lessonMergeMatch(plansDir, mergeDomains, body);
+      if (near?.live) {
+        const merged = `#${near.live.domain}:${near.live.n}`;
+        const sighting = await noteLessonSighting(
+          plansDir,
+          near.live.domain,
+          near.live.rec.body,
+          undefined,
+          now0,
+          session.id,
+        );
+        await this.store.logEvent({
+          ts: now0,
+          actor: session.id,
+          session: session.id,
+          action: "remember",
+          note: `near-duplicate of ${merged}`,
+          data: { merged, domain: d, kind, sightings: sighting.repeats + 1 },
+        });
+        return { merged, domain: near.live.domain, kind };
+      }
+      if (near?.pending) {
+        const merged = `pending #${near.pending.n}`;
+        const p = await mergePendingLessonRepeat(
+          plansDir,
+          near.pending.n,
+          { session: session.id },
+          now0,
+        );
+        await this.store.logEvent({
+          ts: now0,
+          actor: session.id,
+          session: session.id,
+          action: "remember",
+          note: `near-duplicate of ${merged}`,
+          data: { merged, domain: d, kind, repeats: p?.repeats ?? 0 },
+        });
+        return { merged, pending: near.pending.n, domain: near.pending.domain, kind };
       }
     }
     const now = this.clock.iso();
