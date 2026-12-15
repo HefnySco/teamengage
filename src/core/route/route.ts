@@ -228,7 +228,6 @@ export function routeChat(
             const h = appHit(app.id);
             h.score += FOLDER_APP;
             why(h, `folder ${basename(hit.path)}`);
-            bump(FOLDER_APP);
           }
         }
       }
@@ -248,7 +247,6 @@ export function routeChat(
             const h = appHit(app.id);
             h.score += APP_NAME;
             why(h, `${m.kind} ${m.name}`);
-            bump(APP_NAME);
             break; // one name match per App is enough
           }
         }
