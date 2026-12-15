@@ -8633,18 +8633,44 @@ export class WorkspaceOps {
       // TE-0194: an open dependency holds the accept — the next sweep retries
       if (this.acceptBlockedDeps(this.item(id)).length) continue;
       const hit = this.autoAcceptRule(this.item(id));
-      const r = await this.accept(id, "daemon");
-      if (!r.bounced?.length) {
-        await this.store.annotate(id, {
-          heading: "Log",
-          lines: [
-            `- auto-accepted after ok review (autonomy: solo${hit ? `, auto — auto_accept_rules #${hit.index + 1}` : ""})`,
-          ],
-        });
-        done.push(id);
+      try {
+        const r = await this.accept(id, "daemon");
+        if (!r.bounced?.length) {
+          await this.store.annotate(id, {
+            heading: "Log",
+            lines: [
+              `- auto-accepted after ok review (autonomy: solo${hit ? `, auto — auto_accept_rules #${hit.index + 1}` : ""})`,
+            ],
+          });
+          done.push(id);
+        }
+      } catch (e) {
+        // TE-0806: one refused accept must not stall the sweep — the item
+        // stays in_review and the failure is reported once per submission
+        await this.autoAcceptFailed(id, (e as Error).message).catch(() => {});
       }
     }
     return done;
+  }
+
+  /**
+   * TE-0806: an auto-accept that refuses leaves the item in_review — say so
+   * once on its Log, keyed to the review that armed the sweep, so later
+   * sweeps do not repeat the line. A resubmit with a new ok review arms a
+   * new key and reports again.
+   */
+  private async autoAcceptFailed(id: string, message: string) {
+    const it = this.item(id);
+    if (it.meta.status !== REVIEW_STATUS) return;
+    const key = `auto-accept failed (review ${it.meta.ai_review?.reviewed_at ?? "?"})`;
+    const log = it.sections.find((s) => s.heading.toLowerCase() === "log")?.body ?? "";
+    if (log.includes(key)) return;
+    await this.store.annotate(id, {
+      heading: "Log",
+      lines: [
+        `- ${this.clock.iso()} ${key}: ${message} — the item stays in review; accept or reject it by hand`,
+      ],
+    });
   }
 
   // ---- trust rules (TE-0369) ---------------------------------------------
@@ -9358,6 +9384,92 @@ export class WorkspaceOps {
     return out;
   }
 
+  /**
+   * TE-0805: the commits a swept claim left unsubmitted, per repo the
+   * item's Touches name. A commit belongs to the item when its subject
+   * starts with the id, when it sits on one of the item's te/<ID>
+   * branches outside the base, or when a verify record names its sha —
+   * commit time alone never counts (the checkout is shared). Evidence
+   * commits are already submitted; uncommitted changes are never
+   * reported; a git failure just skips that repo.
+   */
+  private async strandedCommits(
+    it: IndexedItem,
+  ): Promise<Array<{ repo: string; sha: string }>> {
+    const id = it.meta.id;
+    const submitted = new Map<string, string[]>();
+    for (const c of evidenceCommits(it)) {
+      submitted.set(c.repo, [...(submitted.get(c.repo) ?? []), ...c.shas]);
+    }
+    const isSubmitted = (repo: string, sha: string) =>
+      (submitted.get(repo) ?? []).some((s) => sha.startsWith(s) || s.startsWith(sha));
+    const found = new Map<string, { repo: string; sha: string }>();
+    const add = (repo: string, sha: string) => {
+      const full = sha.trim().toLowerCase();
+      if (!/^[0-9a-f]{7,40}$/.test(full) || isSubmitted(repo, full)) return;
+      found.set(`${repo}@${full}`, { repo, sha: full.slice(0, 10) });
+    };
+    const repos = [
+      ...new Set(
+        (await this.touchesOf(it))
+          .map((t) => t.repo)
+          .filter((r): r is string => Boolean(r)),
+      ),
+    ];
+    const verifyShas = [
+      ...new Set(this.verifyOf(it).map((r) => r.commit).filter((c) => c !== "")),
+    ];
+    const idRe = new RegExp(
+      `^${id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![0-9A-Za-z])`,
+    );
+    for (const name of repos) {
+      const dir = this.repoDir(name);
+      if (!dir || !(await isRepo(dir).catch(() => false))) continue;
+      try {
+        // subject starts with the item id — searched across every ref
+        const log = await git(
+          dir,
+          ["log", "--all", "--fixed-strings", `--grep=${id}`, "--format=%H%x1f%s"],
+          { timeoutMs: 20_000 },
+        ).catch(() => "");
+        for (const line of log.split("\n")) {
+          const [sha, subject = ""] = line.split("\x1f");
+          if (sha && idRe.test(subject.trim())) add(name, sha);
+        }
+        // on the item's te/<ID> branch and not on the base branch
+        const base = this.waitBaseRef(name, dir);
+        if (base) {
+          const branches = (this.gitProbe(dir, [
+            "for-each-ref",
+            "--sort=-committerdate",
+            "--format=%(refname:short)",
+            "refs/heads/te/",
+          ]) ?? "")
+            .split("\n")
+            .map((b) => b.trim())
+            .filter((b) => b === `te/${id}` || b.startsWith(`te/${id}-`));
+          for (const branch of branches) {
+            const revs = await git(dir, ["rev-list", branch, "--not", base], {
+              timeoutMs: 20_000,
+            }).catch(() => "");
+            for (const sha of revs.split("\n")) add(name, sha);
+          }
+        }
+        // a sha a verify record of the item names
+        for (const sha of verifyShas) {
+          const resolves = await revParse(dir, `${sha}^{commit}`).then(
+            () => true,
+            () => false,
+          );
+          if (resolves) add(name, sha);
+        }
+      } catch {
+        // one repo's git failure never stalls the sweep
+      }
+    }
+    return [...found.values()];
+  }
+
   async autoRelease(
     now = this.clock.now(),
     heldIds?: ReadonlySet<string>,
@@ -9406,6 +9518,23 @@ export class WorkspaceOps {
           action: "claim_swept",
           note: `${live ? "idle" : "dead"} holder ${holder}${causeText}, last touch ${ageMin}m ago`,
         });
+        // TE-0805: name the commits the swept claim left unsubmitted —
+        // the next claimant reads them in the Log instead of digging
+        try {
+          const stranded = await this.strandedCommits(it);
+          if (stranded.length) {
+            await this.store.annotate(id, {
+              heading: "Log",
+              lines: stranded.map(
+                (s) =>
+                  `- ${this.clock.iso()} daemon stranded commit ${s.repo}@${s.sha} — submit pending`,
+              ),
+              actor: this.daemonActor(),
+            });
+          }
+        } catch {
+          // naming stranded commits never stalls the sweep
+        }
         done.push({
           id,
           holder,
@@ -10350,8 +10479,14 @@ export class WorkspaceOps {
     if (m.scanned.length && !merged.length && !m.alreadyMerged.length) {
       const landed = await this.evidenceMergedInBase(it, m.scanned);
       if (!landed) {
+        // TE-0806: a submission whose Evidence lists no commits has no work
+        // to merge — name the human's way out (te done / reject) instead of
+        // only the missing branch. With commits listed the message stays.
+        const hint = evidenceCommits(it).length
+          ? `te/${id} branch is missing or unmerged`
+          : `this submission has no commits — if no code change was intended, run te done ${id}; if a commit is missing, reject it`;
         throw new InvalidTransitionError(
-          `cannot accept — no merged work found; te/${id} branch is missing or unmerged`,
+          `cannot accept — no merged work found; ${hint}`,
           it.meta.status,
           "accept",
         );
