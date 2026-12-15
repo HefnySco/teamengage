@@ -874,3 +874,109 @@ export function memoryListLines(memories: SessionMemory[]): string[] {
   const sorted = sortSessionMemories(memories);
   return sorted.length ? ["memory:", ...sorted.map(memoryLine)] : [];
 }
+
+/* --- the brief knowledge budget (TE-0788) --------------------------------- */
+
+/** The workspace config slices the knowledge budget reads. */
+export interface KnowledgeBudgetConfig {
+  brief_knowledge_budget?: number;
+  brief_knowledge_budget_by_tier?: Partial<
+    Record<"light" | "standard" | "heavy", number>
+  >;
+}
+
+/** The flat default when workspace.yaml sets nothing. */
+export const KNOWLEDGE_BUDGET_DEFAULT = 4000;
+
+/**
+ * The character budget a session's tier gets: the per-tier override wins
+ * over the flat `brief_knowledge_budget`; no tier or no override reads
+ * the flat setting, and no setting at all reads the 4000 default.
+ */
+export function knowledgeBudgetChars(
+  config: KnowledgeBudgetConfig,
+  tier?: string,
+): number {
+  const flat = config.brief_knowledge_budget ?? KNOWLEDGE_BUDGET_DEFAULT;
+  if (tier === undefined) return flat;
+  const over =
+    config.brief_knowledge_budget_by_tier?.[
+      tier as "light" | "standard" | "heavy"
+    ];
+  return over ?? flat;
+}
+
+/** The char cost of one printed line — its length plus the newline it rides. */
+export const knowledgeLineChars = (line: string): number => line.length + 1;
+
+/**
+ * One ranked knowledge candidate — every line it prints, title line
+ * first. `tier` is the CONTEXT_TIER value it ranked at (scope-matched
+ * lessons sit above every rank signal at -1); `date` is the newest-first
+ * tiebreak inside a tier.
+ */
+export interface KnowledgeCandidate {
+  /** stable key — unique across the knowledge kinds */
+  key: string;
+  tier: number;
+  date: string;
+  lines: string[];
+}
+
+export interface KnowledgeFillEntry<C extends KnowledgeCandidate> {
+  candidate: C;
+  /** "full" — every line printed; "title" — only the title line fit */
+  mode: "full" | "title";
+  /** how many of the candidate's lines fit — 1 up to lines.length */
+  shown: number;
+}
+
+export interface KnowledgeFill<C extends KnowledgeCandidate> {
+  /** the printed candidates, in fill order */
+  entries: KnowledgeFillEntry<C>[];
+  /** characters spent — fixedChars plus the shown candidates' lines */
+  used: number;
+  /** candidates not fully printed — title-cut or hidden entirely */
+  left: number;
+}
+
+/**
+ * Fill the knowledge budget: `fixedChars` — the rules block and the
+ * item's own decisions — is spent first and never cut. Each candidate,
+ * in the caller's rank order, prints its title line while it fits, then
+ * its body lines while they fit; what does not fit waits for
+ * `more=knowledge`.
+ */
+export function fillKnowledgeBudget<C extends KnowledgeCandidate>(
+  budget: number,
+  fixedChars: number,
+  candidates: C[],
+): KnowledgeFill<C> {
+  let used = fixedChars;
+  const entries: KnowledgeFillEntry<C>[] = [];
+  let left = 0;
+  for (const c of candidates) {
+    if (!c.lines.length) continue;
+    const titleCost = knowledgeLineChars(c.lines[0]);
+    if (used + titleCost > budget) {
+      left += 1;
+      continue;
+    }
+    let cost = titleCost;
+    let body = 1;
+    for (let i = 1; i < c.lines.length; i++) {
+      const lineCost = knowledgeLineChars(c.lines[i]);
+      if (used + cost + lineCost > budget) break;
+      cost += lineCost;
+      body += 1;
+    }
+    used += cost;
+    entries.push({
+      candidate: c,
+      mode: body === c.lines.length ? "full" : "title",
+      shown: body,
+    });
+    if (body < c.lines.length) left += 1;
+  }
+  return { entries, used, left };
+}

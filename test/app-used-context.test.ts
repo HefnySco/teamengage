@@ -22,9 +22,9 @@ import type { WorkspaceRuntime } from "../src/daemon/server/context.js";
  * tier just below 'same app'. The item's Apps are its resolved Touches
  * Apps; the used Apps are the Apps those Apps name on the apps pack's
  * `uses` edges, followed knowledge_uses_hops deep (default 1, 0 off).
- * The reason line prints 'used app <id> (used by <via>)', and used-App
- * candidates share a flat cap of five lines across the ranked knowledge
- * until the budget task (TE-0788) lands.
+ * The reason line prints 'used app <id> (used by <via>)'. TE-0788
+ * replaced the flat five-line cap: every ranked candidate reaches the
+ * brief data and the renderer fills one character budget by rank.
  *
  * Fixture: three workspaces over the same plans — default hops, hops 0
  * and hops 2. Apps: app-mavlink uses app-common (by node id), app-common
@@ -100,8 +100,9 @@ async function setup(name: string, yamlExtra = ""): Promise<Fixture> {
     "source: tasks/WS-0003.md\ndomains: [deep]\n",
     "## Summary\nx\n\n**Touches:** droneengage_deep: src/**\n",
   );
-  // WS-0010..WS-0016 — seven more done items on the used App: with
-  // WS-0002 and the lesson they overflow the five-line used-App cap
+  // WS-0010..WS-0016 — seven more done items on the used App: they
+  // overflowed the old five-line used-App cap; TE-0788's budget decides
+  // what the reply prints, so the brief data carries them all
   for (let n = 10; n <= 16; n++) {
     const id = `WS-00${n}`;
     item(
@@ -242,14 +243,14 @@ describe("the brief brings used-App knowledge one hop (TE-0784)", () => {
     expect(sim?.reason).toBe("used app app-deep (used by app-common)");
   });
 
-  it("used-App lines never exceed their five-line share", async () => {
+  it("used-App candidates all reach the brief data — the budget, not a flat cap, cuts the reply (TE-0788)", async () => {
     const b = await def.ops.brief("WS-0001");
     const used = usedAppReasons(b);
-    // the scoped lesson takes one slot; the done items share the rest
-    expect(used).toHaveLength(5);
+    // the scoped lesson plus the eight done items on the used App
+    expect(used).toHaveLength(9);
     const lessonHits = b.context_lessons.filter((l) => l.reason.startsWith("used app"));
     const doneHits = b.similar.filter((s) => s.reason.startsWith("used app"));
     expect(lessonHits).toHaveLength(1);
-    expect(doneHits).toHaveLength(4);
+    expect(doneHits).toHaveLength(8);
   });
 });

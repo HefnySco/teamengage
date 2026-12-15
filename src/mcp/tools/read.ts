@@ -39,9 +39,13 @@ import {
   claimRulesOf,
   digestOfItem,
   digestOutcomeOfItem,
+  fillKnowledgeBudget,
+  knowledgeBudgetChars,
+  knowledgeLineChars,
   lessonScopeReason,
   rulesBlockLines,
   rulesSetHash,
+  type KnowledgeCandidate,
   type ServedRule,
 } from "../../core/index/context.js";
 import type { Touch } from "../../core/index/overlap.js";
@@ -441,7 +445,7 @@ export async function briefReply(
   b: BriefResult,
   more?: string,
   session?: Session,
-  opts?: { full?: boolean },
+  opts?: { full?: boolean; page?: number },
 ): Promise<{
   sections: BriefSection[];
   lines: string[];
@@ -827,7 +831,7 @@ export async function briefReply(
   // TE-0429: the entries carry their `#domain:n` ref — the shown counter
   // keys on it the same way the ranked context lessons do
   const scopedLessons = await (async (): Promise<
-    { ref: string; line: string; reason: string }[]
+    { ref: string; line: string; reason: string; date: string }[]
   > => {
     const entries = await scopedLessonEntries(ops.wsr.ws.plansDir);
     if (!entries.length) return [];
@@ -884,44 +888,114 @@ export async function briefReply(
         (x): x is { ref: string; line: string; reason: string; date: string } => x !== undefined,
       )
       .sort((a, b) => b.date.localeCompare(a.date) || a.line.localeCompare(b.line))
-      .map(({ ref, line, reason }) => ({ ref, line, reason }));
+      .map(({ ref, line, reason, date }) => ({ ref, line, reason, date }));
   })();
   const scopedLines = new Set(scopedLessons.map((l) => l.line));
-  const lessonEntries = [
-    ...scopedLessons,
-    ...(b.context_lessons ?? []).filter((l) => !scopedLines.has(l.line)),
-  ];
-  const lessonLines = lessonEntries.length
-    ? [
-        "lessons (ranked for this item — each line names why):",
-        ...lessonEntries.map((l) => `  - ${l.line} (${l.reason})`),
-      ]
-    : [];
-  blocks.push({
-    name: "lessons",
-    count: lessonEntries.length,
-    lines:
-      more === "lessons"
-        ? lessonLines
-        : shareLines(lessonLines, BRIEF_BLOCK_LINES.lessons, "lessons", it.meta.id),
-  });
   const oneLine = (s: string, n = 120) =>
     s.replace(/\s+/g, " ").trim().slice(0, n);
   // TE-0406: a decision the record marks as opposing another carries
   // the conflict mark — the agent sees the pair, not just one side
   const conflictMark = (c?: string[]) =>
     c?.length ? ` (conflicts with ${c.join(", ")})` : "";
+  // TE-0788: one character budget over the knowledge blocks — the rules
+  // block and the item's own decisions are spent first and never cut;
+  // the ranked candidates (scope-matched lessons, context decisions,
+  // context lessons, the similar top 3) fill what is left by rank —
+  // tier, then newest first. What does not fit waits for more=knowledge.
+  const knowledgeBudget = knowledgeBudgetChars(ops.wsr.ws.config, session?.tier);
+  const lessonEntries = [
+    // a lesson whose whole scope hits the item is the strongest binding
+    // there is — it ranks ahead of every rankContext tier
+    ...scopedLessons.map((l) => ({ ...l, tier: -1 })),
+    ...(b.context_lessons ?? [])
+      .filter((l) => !scopedLines.has(l.line))
+      .map((l) => ({ ...l, tier: l.tier })),
+  ];
+  const knowledgeCandidates: KnowledgeCandidate[] = lessonEntries.map((l) => ({
+    key: `lesson:${l.ref}`,
+    tier: l.tier,
+    date: l.date,
+    lines: [`  - ${l.line} (${l.reason})`],
+  }));
+  const ownDecisionLines = b.decisions.map(
+    (d) =>
+      `decision ${d.meta.id} [${d.relation}]: ${d.meta.title}${d.provenance ?? ""}${conflictMark(d.conflicts)}`,
+  );
+  // the ranked decisions of other items come with their question —
+  // an answer with no question is noise (TE-0405)
+  const contextDecisionEntries = (b.context_decisions ?? []).map((d) => ({
+    ...d,
+    lines: [
+      `decision ${d.id} [${d.reason}]: ${d.title}${d.provenance ?? ""}${d.question ? ` — re: ${oneLine(d.question)}` : ""}${conflictMark(d.conflicts)}`,
+    ],
+  }));
+  for (const d of contextDecisionEntries) {
+    knowledgeCandidates.push({
+      key: `decision:${d.id}`,
+      tier: d.tier,
+      date: d.date,
+      lines: d.lines,
+    });
+  }
+  // the plain domain list drops out of the default brief — it stays
+  // behind more=domain_decisions as one marker line
+  const domain_decisions = b.domain_decisions ?? [];
+  // the similar block's upper limit stays the top 3 — the budget can
+  // only cut inside them; the rest waits behind more=similar
+  const similarEntries = (b.similar ?? []).slice(0, 3).map((s) => ({
+    ...s,
+    lines: [
+      `  ${historyLine(digestHistoryRow(s, ops))} (${s.reason})`,
+      ...(s.rejected ?? []).map((r) => `    rejected: ${r}`),
+    ],
+  }));
+  for (const s of similarEntries) {
+    knowledgeCandidates.push({
+      key: `similar:${s.id}`,
+      tier: s.tier,
+      date: s.date,
+      lines: s.lines,
+    });
+  }
+  const rankedKnowledge = [...knowledgeCandidates].sort(
+    (a, b) =>
+      a.tier - b.tier || b.date.localeCompare(a.date) || a.key.localeCompare(b.key),
+  );
+  const fixedChars = [
+    ...(rulesLines ?? []),
+    ...ownDecisionLines,
+    ...(domain_decisions.length && more !== "domain_decisions"
+      ? [`  (${domain_decisions.length} domain_decisions — brief ${it.meta.id} more=domain_decisions)`]
+      : []),
+  ].reduce((n, l) => n + knowledgeLineChars(l), 0);
+  const fill = fillKnowledgeBudget(knowledgeBudget, fixedChars, rankedKnowledge);
+  const fillEntry = new Map(fill.entries.map((e) => [e.candidate.key, e]));
+  const lessonLines = (entries: typeof lessonEntries) =>
+    entries.length
+      ? [
+          "lessons (ranked for this item — each line names why):",
+          ...entries.map((l) => `  - ${l.line} (${l.reason})`),
+        ]
+      : [];
+  const shownLessons =
+    more === "lessons"
+      ? lessonEntries
+      : lessonEntries.filter((l) => fillEntry.has(`lesson:${l.ref}`));
+  blocks.push({
+    name: "lessons",
+    count: lessonEntries.length,
+    lines:
+      more === "lessons"
+        ? lessonLines(lessonEntries)
+        : shareLines(lessonLines(shownLessons), BRIEF_BLOCK_LINES.lessons, "lessons", it.meta.id),
+  });
+  const shownContextDecisions =
+    more === "decisions"
+      ? contextDecisionEntries
+      : contextDecisionEntries.filter((d) => fillEntry.has(`decision:${d.id}`));
   const decisionLines = [
-    ...b.decisions.map(
-      (d) =>
-        `decision ${d.meta.id} [${d.relation}]: ${d.meta.title}${d.provenance ?? ""}${conflictMark(d.conflicts)}`,
-    ),
-    // the ranked decisions of other items come with their question —
-    // an answer with no question is noise (TE-0405)
-    ...(b.context_decisions ?? []).map(
-      (d) =>
-        `decision ${d.id} [${d.reason}]: ${d.title}${d.provenance ?? ""}${d.question ? ` — re: ${oneLine(d.question)}` : ""}${conflictMark(d.conflicts)}`,
-    ),
+    ...ownDecisionLines,
+    ...shownContextDecisions.map((d) => d.lines[0]),
   ];
   blocks.push({
     name: "decisions",
@@ -931,9 +1005,6 @@ export async function briefReply(
         ? decisionLines
         : shareLines(decisionLines, BRIEF_BLOCK_LINES.decisions, "decisions", it.meta.id),
   });
-  // the plain domain list drops out of the default brief — it stays
-  // behind more=domain_decisions as one marker line
-  const domain_decisions = b.domain_decisions ?? [];
   blocks.push({
     name: "domain_decisions",
     count: domain_decisions.length,
@@ -950,16 +1021,20 @@ export async function briefReply(
   });
   // the top 3 similar done items — outcome, open problems and the
   // rejected options each one kept; the flat per-path list folds behind
-  // more=history
+  // more=history. TE-0788: the budget may cut a candidate's body lines —
+  // a "title"-mode entry prints its item line only.
   const similar = b.similar ?? [];
-  const similarTop = similar.slice(0, 3);
-  const similarLines = similarTop.length
+  const shownSimilar =
+    more === "similar"
+      ? similarEntries
+      : similarEntries.filter((s) => fillEntry.has(`similar:${s.id}`));
+  const similarLines = shownSimilar.length
     ? [
-        `similar done items (top ${similarTop.length}${similar.length > 3 ? ` of ${similar.length}` : ""} — each line names why it ranks):`,
-        ...similarTop.flatMap((s) => [
-          `  ${historyLine(digestHistoryRow(s, ops))} (${s.reason})`,
-          ...(s.rejected ?? []).map((r) => `    rejected: ${r}`),
-        ]),
+        `similar done items (top ${shownSimilar.length}${similar.length > shownSimilar.length ? ` of ${similar.length}` : ""} — each line names why it ranks):`,
+        ...shownSimilar.flatMap((s) => {
+          const shown = fillEntry.get(`similar:${s.id}`)?.shown ?? s.lines.length;
+          return s.lines.slice(0, shown);
+        }),
       ]
     : [];
   const similarFull = similar.length
@@ -976,6 +1051,26 @@ export async function briefReply(
         ? similarFull
         : shareLines(similarLines, BRIEF_BLOCK_LINES.similar, "similar", it.meta.id),
   });
+  // TE-0788: what the budget left — one line with the count and the
+  // more=knowledge call; the call prints every candidate in fill order,
+  // paged like the TE-0316 sections
+  const knowledgeFlat = rankedKnowledge.flatMap((c) => c.lines);
+  let knowledgeLines: string[] = [];
+  if (more === "knowledge" && knowledgeFlat.length) {
+    const pages = Math.max(1, Math.ceil(knowledgeFlat.length / TRANSCRIPT_PAGE_LINES));
+    const p = Math.min(Math.max(1, opts?.page ?? 1), pages);
+    const from = (p - 1) * TRANSCRIPT_PAGE_LINES;
+    const to = Math.min(p * TRANSCRIPT_PAGE_LINES, knowledgeFlat.length);
+    knowledgeLines = [
+      `knowledge — page ${p}/${pages} (lines ${from + 1}–${to} of ${knowledgeFlat.length}; ${fill.used}/${knowledgeBudget} chars used)`,
+      ...knowledgeFlat.slice(from, to),
+    ];
+  } else if (fill.left > 0) {
+    knowledgeLines = [
+      `  (${fill.left} knowledge left — brief ${it.meta.id} more=knowledge page=N)`,
+    ];
+  }
+  blocks.push({ name: "knowledge", count: fill.left, lines: knowledgeLines });
   // TE-0403: the rejected options a think recorded — newest first, so the
   // next agent and the reviewers see why each was dropped
   const thoughtStream = streamOfSection(THOUGHT_HEADING, ops.index.packOf(it));
@@ -1049,6 +1144,13 @@ export async function briefReply(
     count: codemaps.reduce((n, m) => n + m.symbols.length + m.callers.length + m.tests.length, 0),
     lines: codemaps.flatMap((m) => codeMapLines(m, it.meta.id, more === "codemap")),
   });
+  // TE-0788: the header shows the budget use — 'knowledge 3800/4000'.
+  // A brief with no knowledge at all prints no line: 0/4000 says nothing.
+  const packSection = headSecs.find((s) => s.name === "pack");
+  if (packSection && (fill.used > 0 || fill.left > 0)) {
+    packSection.lines = [...packSection.lines, `knowledge ${fill.used}/${knowledgeBudget}`];
+    packSection.digest = sectionDigest(packSection.lines);
+  }
   // blocks join the section list too — a changed one re-prints under its
   // `## ` heading, folded like a record block so a huge block stays small
   const blockSecs: BriefSection[] = blocks
@@ -1231,8 +1333,10 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
         const it = b.item;
         // TE-0316: `more=<slug> page=N` pages one folded section — the task
         // file's `## ` sections first (notes, summary, …), then the managed
-        // record's (log, evidence, review, handoff, walkthrough, …)
-        if (more) {
+        // record's (log, evidence, review, handoff, walkthrough, …).
+        // TE-0788: 'knowledge' is a block name, not a section — it pages
+        // the budget's leftover candidates instead
+        if (more && sectionSlug(more) !== "knowledge") {
           const pages: Record<string, string[]> = {};
           if (b.source && !("missing" in b.source)) {
             for (const s of splitBodySections(b.source.text).sections) {
@@ -1256,7 +1360,7 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
           }
         }
         const { sections, lines, lessons } = await briefReply(
-          ops, ctx, b, more, binding.session, { full: full === true },
+          ops, ctx, b, more, binding.session, { full: full === true, page },
         );
         const sessionId = binding.session?.id;
         // TE-0429: count the lessons the reply actually printed — once

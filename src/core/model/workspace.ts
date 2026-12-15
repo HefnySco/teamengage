@@ -358,6 +358,26 @@ export const WorkspaceConfig = z
      */
     knowledge_uses_hops: z.number().int().min(0).default(1),
     /**
+     * brief (TE-0788): one character budget over the brief's knowledge
+     * blocks — the rules block (never cut), the item's own decisions and
+     * the ranked candidates (scoped and domain lessons, context
+     * decisions, similar done items) share it, filled by rank. The
+     * per-block line caps stay as upper limits on top.
+     */
+    brief_knowledge_budget: z.number().int().min(0).default(4000),
+    /**
+     * brief (TE-0788): optional per-tier overrides of
+     * brief_knowledge_budget — a session that declared `light` gets the
+     * light budget when set, else the flat one.
+     */
+    brief_knowledge_budget_by_tier: z
+      .object({
+        light: z.number().int().min(0).optional(),
+        standard: z.number().int().min(0).optional(),
+        heavy: z.number().int().min(0).optional(),
+      })
+      .optional(),
+    /**
      * lessons: cap on the `- ` bullet lines in each lessons/<domain>.md
      * (TE-0182). An accepted lesson that would cross the cap stays pending
      * and the inbox asks the human which line to drop instead.

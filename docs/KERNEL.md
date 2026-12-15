@@ -1049,6 +1049,24 @@ pattern; `docs/APP-PACK-FIT.md` carries the same rows:
    writer-side now — a declared `required:` on record fields when a
    second stream needs it.*
 
+## The brief's knowledge budget (TE-0788)
+
+The brief's knowledge blocks — the rules that apply, decisions, lessons
+and the similar done items — share one character budget instead of a
+cap per block. `workspace.yaml` sets it with
+`brief_knowledge_budget` (chars, default 4000) and the optional
+`brief_knowledge_budget_by_tier` map (`light`/`standard`/`heavy`) that
+overrides the flat value per session tier. The fill order is fixed:
+the rules that apply and the item's own decisions are spent first and
+never cut; the ranked candidates — scope-matched lessons, context
+decisions, context lessons, the similar top 3 — then fill what is left
+by rank (tier, then newest first), each candidate showing its title
+line first and its body only while budget lasts. When budget ends the
+reply prints one line with the count left and the `more=knowledge`
+call, which pages every candidate in fill order; the header's pack
+section shows the use as `knowledge <used>/<budget>`. The per-block
+line caps stay as upper limits.
+
 ## Design rules
 
 - **The fit-pack rule** — a change to the pack schema or to a kernel

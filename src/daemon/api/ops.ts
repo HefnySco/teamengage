@@ -302,7 +302,6 @@ import {
   scopeTargetOfIdentity,
   CONTEXT_TIER,
   type ContextCandidate,
-  type ContextReason,
   type MemoryIdentity,
   type MemoryMatchConfig,
   type ClaimServedRule,
@@ -3900,33 +3899,25 @@ export class WorkspaceOps {
         provenance: decisionProvenance(d),
       });
     }
-    // TE-0784: until the knowledge budget lands (TE-0788), 'used app'
-    // candidates share a flat cap of five lines across the ranked
-    // knowledge — decisions, lessons and similar done items together;
-    // the budget task replaces the flat five with a third of the budget
-    let used_app_lines = 0;
-    const USED_APP_LINE_CAP = 5;
-    const withinUsedAppCap = <R extends { reason: ContextReason }>(rows: R[]): R[] =>
-      rows.filter((r) => {
-        if (r.reason !== "used app") return true;
-        used_app_lines += 1;
-        return used_app_lines <= USED_APP_LINE_CAP;
-      });
+    // TE-0788: the knowledge budget replaced the flat five-line 'used
+    // app' cap — every ranked candidate reaches the brief data with its
+    // rank tier and date, and the renderer fills one character budget
+    // across the kinds by rank
     // a decision whose only link is the domain stays out — it waits
     // behind more=domain_decisions
-    const context_decisions = withinUsedAppCap(
-      rankContext(ctx_item, decision_candidates).filter(
-        (r) => r.tier < CONTEXT_TIER["same domain"],
-      ),
-    ).map((r) => ({
-      id: r.candidate.id,
-      title: r.candidate.title_live,
-      item: r.candidate.item!,
-      question: r.candidate.question,
-      provenance: r.candidate.provenance,
-      reason: contextReasonText(r),
-      conflicts: conflicts.get(r.candidate.id),
-    }));
+    const context_decisions = rankContext(ctx_item, decision_candidates)
+      .filter((r) => r.tier < CONTEXT_TIER["same domain"])
+      .map((r) => ({
+        id: r.candidate.id,
+        title: r.candidate.title_live,
+        item: r.candidate.item!,
+        question: r.candidate.question,
+        provenance: r.candidate.provenance,
+        reason: contextReasonText(r),
+        conflicts: conflicts.get(r.candidate.id),
+        tier: r.tier,
+        date: r.candidate.date ?? "",
+      }));
     // the folded domain list holds only what the ranked block did not
     // already show — a decision printed once does not count twice
     const context_shown = new Set(context_decisions.map((d) => d.id));
@@ -4002,13 +3993,15 @@ export class WorkspaceOps {
       line: `[#${e.domain}] ${e.line}`,
     }));
     // a lesson that ranks on age alone is noise for this item
-    const context_lessons = withinUsedAppCap(
-      rankContext(ctx_item, lesson_candidates).filter((r) => r.reason !== "recent"),
-    ).map((r) => ({
-      ref: lessonShownRef(r.candidate.id),
-      line: r.candidate.line,
-      reason: contextReasonText(r),
-    }));
+    const context_lessons = rankContext(ctx_item, lesson_candidates)
+      .filter((r) => r.reason !== "recent")
+      .map((r) => ({
+        ref: lessonShownRef(r.candidate.id),
+        line: r.candidate.line,
+        reason: contextReasonText(r),
+        tier: r.tier,
+        date: r.candidate.date ?? "",
+      }));
     const done_items = [...this.index.items.values()].filter(
       (d) => d.meta.id !== it.meta.id && d.meta.status === DONE_STATUS,
     );
@@ -4031,12 +4024,13 @@ export class WorkspaceOps {
     );
     // a done item that ranks on age alone is not similar — it stays out
     const similar = await Promise.all(
-      withinUsedAppCap(ranked_done.filter((r) => r.reason !== "recent")).map(
+      ranked_done.filter((r) => r.reason !== "recent").map(
         async (r, i) => {
           const d = this.index.get(r.candidate.item!)!;
           return {
             ...historyRow(d),
             reason: contextReasonText(r),
+            tier: r.tier,
             // only the shown top 3 pay the rejected-options file reads
             ...(i < 3 ? { rejected: (await this.rejectedOptionsOf(d)).slice(0, 3) } : {}),
           };
