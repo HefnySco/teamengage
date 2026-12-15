@@ -120,6 +120,8 @@ export type FindingKind =
   | "required_field"
   | "date_value"
   | "unresolved_ref"
+  // TE-0762: a cross-cutting Touches mark with no reason
+  | "cross_cutting"
   | "context_file"
   | "review_models"
   | "agent_models"
@@ -585,6 +587,28 @@ export function resolveFindings(index: Index): Finding[] {
           });
         }
       }
+    }
+  }
+  return out;
+}
+
+/**
+ * TE-0762: the cross-cutting mark on the Touches line always carries a
+ * reason — 'cross-cutting — <reason>'. A bare mark (no separator text)
+ * is a finding; the K-b resolver already skips the mark, so this is the
+ * only place a malformed one surfaces.
+ */
+export function crossCuttingFindings(index: Index): Finding[] {
+  const out: Finding[] = [];
+  for (const it of index.items.values()) {
+    if (it.cross_cutting !== undefined && it.cross_cutting.reason === undefined) {
+      out.push({
+        severity: "error",
+        kind: "cross_cutting",
+        item: it.meta.id,
+        path: it.path,
+        message: `${it.meta.id} cross-cutting mark has no reason — write '**Touches:** cross-cutting — <reason>'`,
+      });
     }
   }
   return out;
@@ -1709,6 +1733,7 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
   findings.push(...typeFieldFindings(index));
   findings.push(...dateFieldFindings(index));
   findings.push(...resolveFindings(index));
+  findings.push(...crossCuttingFindings(index));
   findings.push(...validationRuleFindings(index.loadedPacks(), validationNodesOf(index)));
   findings.push(...twinItemFindings(index));
   findings.push(...derivedStatusFindings(index));

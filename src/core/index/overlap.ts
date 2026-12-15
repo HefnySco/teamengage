@@ -1,3 +1,5 @@
+import { crossCuttingMark } from "../model/item.js";
+
 /**
  * Touches-path overlap between items (GL-0326). Target locks stop two
  * claims on the same resource; they don't see that two ready or
@@ -20,6 +22,8 @@ export function parseTouches(text: string): Touch[] {
     .split(";")
     .map((s) => s.trim())
     .filter(Boolean)
+    // TE-0762: the cross-cutting mark is no repo:path — it never overlaps
+    .filter((e) => crossCuttingMark(e) === undefined)
     .map((e) => {
       const i = e.indexOf(":");
       return i < 0

@@ -438,6 +438,13 @@ const ITEM_META_OBJECT = z
     fc: z.record(z.string(), z.unknown()).optional(),
     companion: z.string().optional(),
     modules: z.array(z.record(z.string(), z.unknown())).optional(),
+    /**
+     * TE-0762: the derived cross-cutting mark — declared so the name sits
+     * in the pack's field map (the cross-cutting view's column); the index
+     * derives it off the Touches 'cross-cutting — <reason>' entry and
+     * items never store it.
+     */
+    cross_cutting: z.object({ reason: z.string().optional() }).optional(),
     /** TE-0646: a reminder the human pins on any node — a core field
      *  (was the Forge pack's `node_fields` entry); the date drives the
      *  remind_due attention flag */
@@ -618,4 +625,30 @@ export interface Artifact {
 /** turn derivation per DESIGN §5 — the pack's `turn:` table. */
 export function turnOf(status: Status): Turn {
   return PACK.turn.human.includes(status) ? "human" : "agent";
+}
+
+/**
+ * TE-0762: the cross-cutting mark a `**Touches:**` entry may carry — the
+ * human's way to say an item belongs to no single App on purpose
+ * ('**Touches:** cross-cutting — <reason>'). Accepts 'cross-cutting —
+ * <reason>', 'cross-cutting: <reason>' and 'cross-cutting - <reason>',
+ * any case; `reason` stays undefined when the mark carries none —
+ * validate reports that as a finding. The mark is not a repo:path
+ * entry: the K-b resolver never sees it as a key candidate.
+ */
+export interface CrossCuttingMark {
+  /** the stored Touches entry, verbatim */
+  entry: string;
+  /** the text after the separator — absent on a bare 'cross-cutting' */
+  reason?: string;
+}
+
+const CROSS_CUTTING_RE = /^cross-cutting\b\s*(?:[—:–-]\s*)?(.*)$/i;
+
+/** The cross-cutting mark one stored Touches entry carries, or undefined. */
+export function crossCuttingMark(entry: string): CrossCuttingMark | undefined {
+  const m = CROSS_CUTTING_RE.exec(entry.trim());
+  if (!m) return undefined;
+  const reason = m[1]?.trim();
+  return { entry, ...(reason ? { reason } : {}) };
 }

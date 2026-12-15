@@ -504,6 +504,10 @@ fields:
   fc:               {kind: object, optional: true}
   companion:        {kind: ref, optional: true}
   modules:          {kind: array, items: object, optional: true}
+  # TE-0762: the derived cross-cutting mark — the index reads it off the
+  # Touches 'cross-cutting — <reason>' entry; items never store it. The
+  # field map entry lets the cross-cutting view name it as a column
+  cross_cutting:    {kind: object, optional: true}
 fields_passthrough: true
 
 # TE-0419 pack-owned node fields — TE-0431: the general rule's own words.
@@ -650,6 +654,15 @@ views:
     types: [skill]
     columns: [name, description]
     note: "workspace skills — the SKILL.md documents under <task folder>/skills/"
+  # TE-0762: every open item carrying the human's cross-cutting mark on
+  # its Touches line ('cross-cutting — <reason>') — work that belongs to
+  # no single App on purpose, with the reason the human gave
+  - id: cross-cutting
+    kind: list
+    types: [epic, task, bug, wish, spike, review]
+    columns: [project, domains, status, cross_cutting]
+    filter: {cross_cutting: true, status: [draft, ready, hold, in_progress, waiting, in_review]}
+    note: "open items marked cross-cutting on Touches — no single App, on purpose"
 
 # The glossary (TE-0367): the tool words the UI and `te` show, each with
 # one STE sentence. Pack data — no word list lives in daemon or web code;

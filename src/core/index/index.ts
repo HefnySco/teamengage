@@ -8,6 +8,7 @@ import { mergedScopeDocuments, type MergedMachineDoc } from "../ops/machine.js";
 import { globToRegExp, resolveSource } from "../files/source.js";
 import { parseClaimFile } from "../claims/claims.js";
 import {
+  crossCuttingMark,
   DecisionMeta,
   PACK,
   parseDuration,
@@ -100,6 +101,7 @@ function resolveRelationEdges(
       continue;
     }
     if (typeof raw !== "string") continue;
+    if (crossCuttingMark(raw) !== undefined) continue; // TE-0762: the mark is no key candidate
     let s = raw.trim();
     let path: string | undefined;
     const before = rs?.extract?.before;
@@ -113,6 +115,19 @@ function resolveRelationEdges(
     if (s) out.push({ edge, key: s, ...(path !== undefined ? { path } : {}) });
   }
   return out;
+}
+
+/**
+ * TE-0762: the cross-cutting mark on a Touches entry is not a key
+ * candidate — the resolve pass reads the field with mark entries dropped,
+ * so the mark never produces a ResolvedRef and never a 'no match' finding.
+ */
+function resolveMetaSansMarks(meta: ItemMeta, field: string): ItemMeta {
+  const v = (meta as unknown as Record<string, unknown>)[field];
+  if (!Array.isArray(v)) return meta;
+  const kept = v.filter((e) => !(typeof e === "string" && crossCuttingMark(e) !== undefined));
+  if (kept.length === v.length) return meta;
+  return { ...meta, [field]: kept } as ItemMeta;
 }
 
 // the unflagged status id on each kernel phase — how a state is named
@@ -642,6 +657,11 @@ export interface IndexedItem {
   /** derived (TE-0327 / K-b): per `resolve` relation id, each stored
    *  string's resolution — set only on items carrying candidates */
   resolved?: Record<string, ResolvedRef[]>;
+  /** derived (TE-0762): the cross-cutting mark a Touches entry carries —
+   *  the human's "no single App on purpose" with its reason. `reason` is
+   *  absent on a bare mark; validate reports that. Computed at index
+   *  time only — the stored Touches string is never rewritten */
+  cross_cutting?: { reason?: string };
   /** derived (TE-0539 / SV3): per `inherits_down` relation id, the
    *  effective refs and their origin — own stored strings, or the
    *  inherited set (admitted tree ancestors plus the nearest ancestor's
@@ -1810,7 +1830,7 @@ export class Index {
         const p = this.packOf(it);
         if (!p) continue;
         for (const rel of (p.relations ?? []).filter((r) => r.resolve !== undefined)) {
-          const entries = resolveEntries(it.meta, rel);
+          const entries = resolveEntries(resolveMetaSansMarks(it.meta, rel.field), rel);
           if (!entries.length) continue;
           const out: ResolvedRef[] = [];
           for (const e of entries) {
@@ -1823,6 +1843,21 @@ export class Index {
             out.push({ key: e.key, nodes, ...(e.path !== undefined ? { path: e.path } : {}) });
           }
           (it.resolved ??= {})[rel.id] = out;
+        }
+      }
+    }
+    // cross-cutting marks (TE-0762): a Touches entry 'cross-cutting —
+    // <reason>' is the human's "this item belongs to no single App on
+    // purpose". Derived here so validate, the view and the brief read one
+    // place; the stored Touches string is never rewritten, and the mark
+    // never reaches the K-b resolver above.
+    for (const it of this.items.values()) {
+      it.cross_cutting = undefined;
+      for (const t of it.meta.touches ?? []) {
+        const mark = crossCuttingMark(t);
+        if (mark) {
+          it.cross_cutting = mark.reason !== undefined ? { reason: mark.reason } : {};
+          break;
         }
       }
     }

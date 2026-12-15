@@ -277,6 +277,11 @@ export function viewItemMatches(
       case "claimed":
         if (boolOf(expected) !== Boolean(it.claim)) return false;
         break;
+      // TE-0762: the derived cross-cutting mark — `cross_cutting: true`
+      // keeps only items carrying 'cross-cutting — <reason>' on Touches
+      case "cross_cutting":
+        if (boolOf(expected) !== (it.cross_cutting !== undefined)) return false;
+        break;
       case "starred":
         if (boolOf(expected) !== Boolean(it.meta.star_color)) return false;
         break;
@@ -533,6 +538,12 @@ function rowOf(
       if (reverse !== undefined) {
         const refs = it.linked_from?.[reverse.id]?.refs ?? [];
         values[col] = reverse.count ? refs.length : refs.map((r) => r.id);
+        continue;
+      }
+      // TE-0762: the cross-cutting mark's reason — a derived value items
+      // never store, so it wins over the declared field of the same name
+      if (col === "cross_cutting") {
+        values[col] = it.cross_cutting?.reason ?? null;
         continue;
       }
       // derived row keys are presentation aliases, but a stored pack field

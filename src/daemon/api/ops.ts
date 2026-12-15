@@ -193,6 +193,7 @@ import type { Claim } from "../../core/model/claim.js";
 import type { ItemMetrics } from "../../core/metrics/metrics.js";
 import type { SessionProtocolUsage } from "../../core/metrics/protocol.js";
 import {
+  crossCuttingMark,
   StarColor,
   tierRank,
   TIERS,
@@ -11415,6 +11416,24 @@ export class WorkspaceOps {
   }
 
   /**
+   * TE-0762: only a human sets the cross-cutting mark on an item that is
+   * not a draft — an agent's rescope/edit adding it there is refused. On
+   * a draft the agent may write it; the human confirms it by approving.
+   */
+  private assertCrossCuttingMark(
+    actor: Session | "human",
+    it: IndexedItem,
+    touches: string[] | undefined,
+  ): void {
+    if (actor === "human" || touches === undefined) return;
+    if (!touches.some((t) => crossCuttingMark(t) !== undefined)) return;
+    if (it.meta.status === DRAFT_STATUS) return;
+    throw new ForbiddenError(
+      `cross-cutting mark on ${it.meta.id} (${it.meta.status}) — only the human sets it on a non-draft; ask ${it.meta.id} or have the human move it to draft`,
+    );
+  }
+
+  /**
    * Change a draft's scope (Touches line, extra acceptance). Only drafts: a
    * human moving an item back to draft is the go-ahead to rescope it. Agents
    * need a tier above light (the dispatcher doesn't plan); it stays a draft —
@@ -11425,7 +11444,8 @@ export class WorkspaceOps {
     actor: Session | "human",
     change: { touches?: string[]; addAcceptance?: string[]; reason: string },
   ) {
-    this.item(id);
+    const it = this.item(id);
+    this.assertCrossCuttingMark(actor, it, change.touches);
     if (actor !== "human" && actor.tier === "light") {
       throw new ForbiddenError(
         "rescope needs a standard- or heavy-tier session (planner), not light",
@@ -11475,6 +11495,7 @@ export class WorkspaceOps {
     },
   ) {
     const existing = this.item(id);
+    this.assertCrossCuttingMark(actor, existing, change.touches);
     if (actor !== "human" && actor.tier === "light") {
       throw new ForbiddenError(
         "edit needs a standard- or heavy-tier session (planner), not light",
