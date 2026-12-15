@@ -172,9 +172,11 @@ const recordLessonAnswer = async (
   scope?: LessonScope,
 ): Promise<string> => {
   const r = await o.lesson(s, domain, appendLessonScope(text.trim(), scope), id);
+  // TE-0786: the reply names the Apps the lesson bound by default
+  const bound = r.apps?.length ? ` (apps: ${r.apps.join(", ")})` : "";
   return r.merged
-    ? `lesson for #${r.domain} already there — refreshed line ${r.merged}`
-    : `lesson #${r.pending} for #${r.domain} waits in the inbox for the human`;
+    ? `lesson for #${r.domain} already there — refreshed line ${r.merged}${bound}`
+    : `lesson #${r.pending} for #${r.domain} waits in the inbox for the human${bound}`;
 };
 
 /**
@@ -1481,10 +1483,12 @@ export function registerWriteTools(
         const o = ops();
         if (isToolResult(o)) return o;
         const r = await o.lesson(s, domain, appendLessonScope(text, lessonScopeOf(o, { apps, machines })), source);
+        // TE-0786: the reply names the Apps the lesson bound by default
+        const bound = r.apps?.length ? ` (apps: ${r.apps.join(", ")})` : "";
         return okText(
           r.merged
-            ? `lesson for #${r.domain} already there — refreshed line ${r.merged}`
-            : `lesson #${r.pending} for #${r.domain} waits in the inbox for the human`,
+            ? `lesson for #${r.domain} already there — refreshed line ${r.merged}${bound}`
+            : `lesson #${r.pending} for #${r.domain} waits in the inbox for the human${bound}`,
         );
       } catch (e) {
         return errFrom(e);
@@ -1550,6 +1554,10 @@ export function registerWriteTools(
         const r = await o.capture(s, args);
         return okText(
           `captured ${r.id} → ${r.file}\ntranscript → ${r.transcript}` +
+            // TE-0786: the reply names the Apps the discussion bound by default
+            ((r as { apps?: string[] }).apps?.length
+              ? `\napps: ${(r as { apps: string[] }).apps.join(", ")}`
+              : "") +
             (r.raw_store ? `\nraw export → ${r.raw_store} (this machine only)` : "") +
             (r.redacted ? `\nredacted ${r.redacted} secret-looking string(s)` : "") +
             (r.secret_hits?.length ? `\nsecret hits kept (!sensitive): ${r.secret_hits.join(", ")}` : "") +

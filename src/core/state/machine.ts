@@ -67,7 +67,13 @@ export type Action =
   | { type: "release"; note?: string }
   | { type: "log"; note: string }
   | { type: "ask"; question: Question; to?: "peer" }
-  | { type: "answer"; decisionId: string; decisionTitle: string }
+  | {
+      type: "answer";
+      decisionId: string;
+      decisionTitle: string;
+      /** TE-0786: the Apps the answer's decision is about — stored on the D-record */
+      apps?: string[];
+    }
   /** GL-0345: an ask_human option click — records a decision, status untouched. */
   | {
       type: "record_decision";
@@ -1290,6 +1296,7 @@ function apply(
         title: action.decisionTitle,
         // keep what was asked: the item's question is cleared on answer
         ...(meta.question ? { question: meta.question } : {}),
+        ...(action.apps?.length ? { apps: action.apps } : {}),
       });
       return out;
     }

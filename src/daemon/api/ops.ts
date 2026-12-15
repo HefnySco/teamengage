@@ -1810,7 +1810,12 @@ export class WorkspaceOps {
    * into it and updates its date instead; it needs no gate. Unknown
    * domains are refused — a lesson under a typo teaches nobody.
    */
-  async lesson(session: Session, domain: string, text: string, source?: string) {
+  async lesson(
+    session: Session,
+    domain: string,
+    text: string,
+    source?: string,
+  ): Promise<{ domain: string; merged?: number; pending?: number; apps?: string[] }> {
     const d = normalizeDomain(domain);
     if (!d || !text.trim()) throw new TeError("USAGE", "lesson needs a domain and a text");
     const src = source?.trim().toUpperCase();
@@ -1824,6 +1829,17 @@ export class WorkspaceOps {
     }
     const plansDir = this.wsr.ws.plansDir;
     const now = this.clock.iso();
+    // TE-0786: a lesson learned on an item binds to the item's resolved
+    // Apps when its selector declares no apps axis — an explicit apps
+    // list, even an empty one, wins and binds to no App.
+    let boundApps: string[] | undefined;
+    if (src && parseLessonSelector(text)?.scope.apps === undefined) {
+      const apps = this.resolvedAppIds(this.index.get(src));
+      if (apps.length) {
+        boundApps = apps;
+        text = appendLessonSelector(text, { scope: { apps } });
+      }
+    }
     const body = text.trim().replace(/\s*\n\s*/g, " ");
     // TE-0198: every lesson call logs an event — the metrics count how many
     // hard-task submits the session followed with a lesson
@@ -1895,8 +1911,8 @@ export class WorkspaceOps {
       at: now,
       ...(src ? { source: src } : {}),
     });
-    await logLesson();
-    return { domain: d, pending: n };
+    await logLesson(boundApps?.length ? { apps: boundApps } : undefined);
+    return { domain: d, pending: n, ...(boundApps?.length ? { apps: boundApps } : {}) };
   }
 
   /** Pending lesson candidates, newest first — the inbox lists them. */
@@ -2056,10 +2072,21 @@ export class WorkspaceOps {
         `remember: unknown domain '${d}' — define it first (domains page or a domains: tag on an item)`,
       );
     }
+    // TE-0786: no apps axis → the session's claimed item(s) bind their
+    // resolved Apps; an explicit apps list, even an empty one, wins.
+    let boundApps: string[] | undefined;
+    let scope = a.scope;
+    if (scope?.apps === undefined) {
+      const apps = this.sessionClaimAppIds(session);
+      if (apps.length) {
+        boundApps = apps;
+        scope = { ...(scope ?? {}), apps };
+      }
+    }
     const selector = lessonSelectorInput({
       kind: kind === "lesson" ? undefined : kind,
       see: a.see,
-      scope: a.scope,
+      scope,
     });
     let supersedes: string | undefined;
     if (a.supersedes !== undefined) {
@@ -2156,9 +2183,15 @@ export class WorkspaceOps {
       session: session.id,
       action: "remember",
       note: `#${d} ${kind} candidate #${n}`,
-      data: { n, domain: d, kind, ...(supersedes !== undefined ? { supersedes } : {}) },
+      data: {
+        n,
+        domain: d,
+        kind,
+        ...(supersedes !== undefined ? { supersedes } : {}),
+        ...(boundApps?.length ? { apps: boundApps } : {}),
+      },
     });
-    return { pending: n, domain: d, kind };
+    return { pending: n, domain: d, kind, ...(boundApps?.length ? { apps: boundApps } : {}) };
   }
 
   /** The `#domain:n` (or `domain:n`) record a ref names — retired included. */
@@ -4307,16 +4340,16 @@ export class WorkspaceOps {
           this.index.items.get(id) ??
           this.index.duplicateNodes.find((d) => d.meta.id === id);
         const pack = node ? this.index.packOf(node) : undefined;
-        // the node's own pack's `uses` relation whose `to` admits an
-        // apps-pack app — the teamengage pack's resource `uses` never
-        // qualifies because its `to` names ops resources
+        // the node's own pack's App-edge relation — the field its type
+        // declares whose `to` names the apps pack; pack data picks it,
+        // so no relation or type literal lives here
+        const type_fields = new Set(
+          pack && node ? (typeSpec(pack, node.meta.type)?.fields ?? []) : [],
+        );
         const rel = pack?.relations?.find(
           (r) =>
-            r.field === "uses" &&
-            (r.to ?? []).some((t) => {
-              const q = parseToType(t);
-              return (q.pack ?? pack.name) === APPS_PACK && q.type === "app";
-            }),
+            type_fields.has(r.field) &&
+            (r.to ?? []).some((t) => (parseToType(t).pack ?? pack.name) === APPS_PACK),
         );
         if (!node || !pack || !rel) continue;
         for (const edge of relationEdgeEntries(node.meta, rel)) {
@@ -4359,7 +4392,7 @@ export class WorkspaceOps {
       this.index.duplicateNodes.find((d) => d.meta.id === id);
     if (direct && admits(direct)) return direct;
     for (const node of this.index.items.values()) {
-      if ((node.pack ?? this.index.pack) !== APPS_PACK || node.meta.type !== "app") continue;
+      if ((node.pack ?? this.index.pack) !== APPS_PACK) continue;
       const pack = this.index.packOf(node);
       if (!pack) continue;
       if (!keyValues(pack, node.meta).some((k) => k.toLowerCase() === key)) continue;
@@ -4399,6 +4432,28 @@ export class WorkspaceOps {
     const ids = new Set<string>();
     for (const r of res.results) for (const m of r.matches) ids.add(m.id);
     return [...ids];
+  }
+
+  /**
+   * TE-0786: the Apps an item resolves to — the default binding new
+   * knowledge takes when the caller declares none. The stored strings
+   * are the App nodes' own ids, which are K-b keys like every other
+   * `apps` value. A cross-cutting item (TE-0762) and an item whose
+   * Touches resolve no App bind to nothing.
+   */
+  private resolvedAppIds(it: IndexedItem | undefined): string[] {
+    if (!it || it.cross_cutting !== undefined) return [];
+    return it.resolved_apps ?? [];
+  }
+
+  /** TE-0786: the union of the Apps a session's live claims resolve to — remember's default binding. */
+  private sessionClaimAppIds(session: Session): string[] {
+    const ids = new Set<string>();
+    for (const c of this.index.claims.values()) {
+      if (c.holder !== session.id || c.conflicted) continue;
+      for (const a of this.resolvedAppIds(this.index.get(c.item))) ids.add(a);
+    }
+    return [...ids].sort(compareIds);
   }
 
   /**
@@ -10595,12 +10650,15 @@ export class WorkspaceOps {
     const waitOption = typeof meta.wait_option === "string" && meta.wait_option.trim() ? meta.wait_option.trim() : undefined;
     const keepWait = waitsOn.length > 0 && answerKeepsWait(decisionTitle, waitsOn, waitOption);
     const decisionId = await this.nextDecisionId();
+    // TE-0786: the D-record binds the item's resolved Apps by default
+    const apps = this.resolvedAppIds(before);
     const r = await this.humanPerform(
       id,
       {
         type: "answer",
         decisionId,
         decisionTitle,
+        ...(apps.length ? { apps } : {}),
       },
       {},
       decidedBy,
@@ -10615,19 +10673,23 @@ export class WorkspaceOps {
       });
     }
     await this.mandateUsed(m, id, "answer", cost);
-    return r;
+    return { ...r, ...(apps.length ? { apps } : {}) };
   }
 
   /** GL-0345: an option-button pick on a review's ask_human card — a decision
    *  record for the human, the item's status never moves. */
   async recordDecision(id: string, decisionTitle: string, question?: Question) {
     const decisionId = await this.nextDecisionId();
-    return this.humanPerform(id, {
+    // TE-0786: the D-record binds the item's resolved Apps by default
+    const apps = this.resolvedAppIds(this.item(id));
+    const r = await this.humanPerform(id, {
       type: "record_decision",
       decisionId,
       decisionTitle,
       question,
+      ...(apps.length ? { apps } : {}),
     });
+    return { ...r, ...(apps.length ? { apps } : {}) };
   }
 
   /** The item's newest decision by id, or undefined when it has none. */
@@ -11356,6 +11418,28 @@ export class WorkspaceOps {
     if (a.participants?.length && !sections["Participants"]) {
       sections["Participants"] = a.participants.map((p) => `- ${p}`).join("\n");
     }
+    // TE-0786: no apps given → the discussion binds the union of the
+    // resolved Apps of the items it relates to; an explicit list, even
+    // an empty one, wins.
+    let apps = a.apps;
+    let boundApps: string[] | undefined;
+    if (apps === undefined && a.relates?.length) {
+      const appIds = new Set<string>();
+      for (const ref of a.relates) {
+        let parsed;
+        try {
+          parsed = parseItemRef(ref);
+        } catch {
+          continue;
+        }
+        if (parsed.workspace) continue;
+        for (const app of this.resolvedAppIds(this.index.get(parsed.id))) appIds.add(app);
+      }
+      if (appIds.size) {
+        apps = [...appIds].sort(compareIds);
+        boundApps = apps;
+      }
+    }
     const { ids, files } = await this.propose(
       [
         {
@@ -11366,7 +11450,7 @@ export class WorkspaceOps {
           sections,
           relates: a.relates,
           domains: a.domains,
-          apps: a.apps,
+          apps,
           folder: a.folder,
         },
       ],
@@ -11407,6 +11491,7 @@ export class WorkspaceOps {
       file: files[0],
       transcript: path,
       format: conv.format,
+      ...(boundApps?.length ? { apps: boundApps } : {}),
       ...(raw_store ? { raw_store } : {}),
       ...(redacted ? { redacted: hits.length } : {}),
       ...(hits.length ? { secret_hits: hits.map((h) => `line ${h.line} (${h.kind})`) } : {}),
@@ -12201,13 +12286,14 @@ export class WorkspaceOps {
       throw new ValidationError("promote to lesson needs a domain — pass domain or tag the discussion");
     }
     // TE-0768: a promoted decision keeps the Apps it is about — the
-    // caller's names win, else the discussion's own stored `apps`; the
-    // same K-b write rules refuse an unknown or ambiguous name here,
-    // not at settle time
+    // caller's names win, else the discussion's own stored `apps`, else
+    // (TE-0786) the discussion's resolved Apps; the same K-b write rules
+    // refuse an unknown or ambiguous name here, not at settle time
     const storedApps = (it.meta as unknown as Record<string, unknown>).apps;
     const appsCheck = this.appsFieldCheck(
       this.index.packOf(it) ?? PACK,
-      a.apps ?? (Array.isArray(storedApps) ? storedApps : undefined),
+      a.apps ??
+        (Array.isArray(storedApps) ? storedApps : this.resolvedAppIds(it)),
       { title: it.meta.title, domains: it.meta.domains },
       `promote ${it.meta.id}`,
     );
