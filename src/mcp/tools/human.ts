@@ -264,7 +264,9 @@ export function registerHumanTools(server: McpServer, binding: AgentBinding, ctx
         if (isErr(w)) return w;
         const ops = new WorkspaceOps(w, ctx.sessions, w.links, ctx.home);
         const r = await ops.answer(itemId, text.trim());
-        return okText(`${itemId} answered → ${r.meta.status}`);
+        // TE-0786: the reply names the Apps the answer's decision bound by default
+        const bound = r.apps?.length ? ` (apps: ${r.apps.join(", ")})` : "";
+        return okText(`${itemId} answered → ${r.meta.status}${bound}`);
       } catch (e) {
         return errFrom(e);
       }

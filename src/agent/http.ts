@@ -484,10 +484,12 @@ async function rememberCall(
     });
     // TE-0774: a near-duplicate merges into the matched record — the
     // reply names it instead of queueing a new candidate
+    // TE-0786: the reply names the Apps the proposal bound by default
+    const bound = "apps" in r && r.apps?.length ? ` (apps: ${r.apps.join(", ")})` : "";
     return okText(
       "merged" in r
         ? `remember: near-duplicate of ${r.merged} — merged, no new candidate waits`
-        : `remembered ${r.kind} candidate #${r.pending} for #${r.domain} — it waits for the human's approval`,
+        : `remembered ${r.kind} candidate #${r.pending} for #${r.domain} — it waits for the human's approval${bound}`,
     );
   } catch (e) {
     return errFrom(e);
