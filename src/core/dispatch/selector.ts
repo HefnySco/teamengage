@@ -7,6 +7,7 @@ import { planPauseReason } from "../index/pause.js";
 import { normalizeAgentName, sessionIdMatches } from "../model/session.js";
 import type { Actor, Capability } from "../model/actor.js";
 import type { RunConfig } from "../model/workspace.js";
+import type { AutonomyLevel } from "../policy/policy.js";
 import type { Clock } from "../clock/clock.js";
 
 /**
@@ -46,6 +47,10 @@ export interface RunItem {
    *  one of the item's resolved Apps — the group: target matches it */
   app_groups?: string[];
   tier?: Tier;
+  /** TE-0798: the item's effective autonomy — `human_only` refuses every
+   *  dispatch pick (the daemon never moves the item); unset reads as the
+   *  workspace default, which dispatch treats as allowed */
+  autonomy?: AutonomyLevel;
   /** failed attempts so far — drives the max_attempts admission check (TE-0208) */
   attempts?: number;
   /** persisted dispatch breaker — set after two failed runs (TE-0208) */
@@ -281,6 +286,12 @@ export function admit(item: RunItem, actor: Actor, mode: Mode, ctx: AdmissionCon
   }
   if (dispatchGates && item.dispatch_blocked) {
     failed.push(`dispatch_blocked: ${item.dispatch_blocked.reason}`);
+  }
+  // TE-0798: human_only bars every daemon move — no dispatch pick of any
+  // mode; the claim gate (dispatchGates off) and the human's own actions
+  // never read this
+  if (dispatchGates && item.autonomy === "human_only") {
+    failed.push("policy autonomy human_only — the daemon does not dispatch this item");
   }
   // TE-0423: a claim the sweep freed for a dead dispatch session holds the
   // item's next pick for dispatch_retry_after — churn protection

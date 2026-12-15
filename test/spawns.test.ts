@@ -63,7 +63,7 @@ async function fixtureWorkspace(opts: { frontmatter?: Record<string, unknown>; b
   mkdirSync(join(plans, "claims"), { recursive: true });
   writeFileSync(
     join(plans, "workspace.yaml"),
-    "name: ws\nprefix: WS\npacks: [timepack]\nresources: {}\n",
+    "name: ws\nprefix: WS\nautonomy: solo\npacks: [timepack]\nresources: {}\n",
   );
   const raw = rawPack();
   (raw as { name: string }).name = "timepack";

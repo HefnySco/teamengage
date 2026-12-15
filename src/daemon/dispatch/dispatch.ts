@@ -1533,6 +1533,7 @@ export class Dispatcher {
         parent: indexed.meta.parent,
         domains: indexed.meta.domains,
         tier: indexed.meta.tier,
+        autonomy: ops.dispatchAutonomy(indexed),
         attempts: indexed.meta.attempts,
         dispatch_blocked: indexed.meta.dispatch_blocked,
         dispatch_push: indexed.meta.dispatch_push,

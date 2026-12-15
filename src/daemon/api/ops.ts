@@ -198,6 +198,12 @@ import {
   type MandatePower,
   type MandateStop,
 } from "../../core/mandate/mandate.js";
+import {
+  AUTONOMY_LEVELS,
+  effectivePolicy,
+  type AutonomyLevel,
+  type EffectivePolicy,
+} from "../../core/policy/policy.js";
 import type { Claim } from "../../core/model/claim.js";
 import type { ItemMetrics } from "../../core/metrics/metrics.js";
 import type { SessionProtocolUsage } from "../../core/metrics/protocol.js";
@@ -1277,6 +1283,15 @@ function stewardDecisionRow(e: Event): StewardDecisionRow {
     ...(e.session ? { run: e.session } : {}),
   };
 }
+
+/**
+ * TE-0798: policy refusals already written to the event log, keyed by
+ * plans dir + item + move + policy source + caller state. The daemon
+ * sweeps re-evaluate the same blocked item every tick; the cache keeps one
+ * event per distinct refusal without touching the item file (a Log
+ * annotation would bump the version and stale live advice).
+ */
+const POLICY_REFUSALS_LOGGED = new Set<string>();
 
 export class WorkspaceOps {
   /** the process clock — sweeps, gates and record stamps read it (TE-0310); defaults to the store's */
@@ -3037,6 +3052,18 @@ export class WorkspaceOps {
     const inScope = m.state === "active" ? this.mandateInScope(m, id) : false;
     const refusal = mandateRefusal(m, power, inScope, id);
     if (refusal) throw new ForbiddenError(refusal);
+    // TE-0798: human_only bars every mandate power on the item — the human's
+    // own unmandated actions never reach this check
+    const it = this.index.get(id);
+    if (it) {
+      const policy = this.dispatchItemPolicy(it);
+      if (policy.autonomy.value === "human_only") {
+        await this.policyRefusal(it, `mandate ${m.id} ${power}`, policy, { state: `${m.id}:${power}` });
+        throw new ForbiddenError(
+          `mandate ${m.id} cannot ${power} ${id} — policy ${this.policySourceText(policy)} sets autonomy human_only`,
+        );
+      }
+    }
     const breach = mandateBudgetBreach(m, this.clock.now());
     if (breach !== null) {
       this.mandates.budgetEnd(m.id, breach);
@@ -7933,13 +7960,14 @@ export class WorkspaceOps {
       const q = it.meta.question;
       if (!q || q.to !== "peer" || it.meta.status !== PROGRESS_STATUS) continue;
       if (now.getTime() - new Date(q.asked_at).getTime() < after) continue;
-      await this.store.perform(
-        it.meta.id,
-        this.item(it.meta.id).meta.version,
-        { kind: "daemon", session: "daemon", machine: this.wsr.store.machine },
-        { type: "peer_timeout" },
-      );
-      moved.push(it.meta.id);
+      try {
+        await this.daemonPerform(it.meta.id, this.item(it.meta.id).meta.version, {
+          type: "peer_timeout",
+        });
+        moved.push(it.meta.id);
+      } catch {
+        // one failing item must not stall the sweep
+      }
     }
     // TE-0775: pending lesson proposals past lesson_pending_expire_days
     // expire on the same sweep — they leave the inbox, keep their reason
@@ -8481,27 +8509,47 @@ export class WorkspaceOps {
       verdict,
       note,
     });
-    // a feature is a delivery record — the human approves it (DESIGN §15)
-    if (verdict === "ok" && this.wsr.ws.config.autonomy === "solo" && it.meta.type !== FEATURE_TYPE) {
+    // a feature is a delivery record — the human approves it (DESIGN §15);
+    // TE-0798: the effective autonomy gates the daemon approve an `ok` vet
+    if (verdict === "ok" && it.meta.type !== FEATURE_TYPE) {
+      // TE-0798: check the policy before syncAppDomains writes — a blocked
+      // item must not gain its Apps' domains just to be refused
+      let policy = this.dispatchItemPolicy(it);
+      if (this.policyRank(policy.autonomy.value) < this.policyRank("auto_approve")) {
+        await this.policyRefusal(it, "approve_plan", policy, {
+          need: "auto_approve",
+          state: `v${it.meta.version}`,
+        });
+        return { ...r, approved: false };
+      }
       // TE-0767: union the resolved Apps' domains before the status
       // moves; re-read the version setDomains may have bumped.
       await this.syncAppDomains(id);
       const cur = this.item(id);
+      policy = this.dispatchItemPolicy(cur);
       // TE-0764: a draft with no App stays a draft — the human's approve
       // is the gate that refuses it, auto-approve does not bypass it
       if (this.appLinkCheck(cur).holds) {
-        await this.store.perform(
-          id,
-          cur.meta.version,
-          this.daemonActor(),
-          { type: "approve_plan" },
-          this.appLinkCtx(id),
-        );
-        await this.store.annotate(id, {
-          heading: "Log",
-          lines: ["- auto-approved after vet ok (autonomy: solo)"],
+        if (this.policyRank(policy.autonomy.value) >= this.policyRank("auto_approve")) {
+          await this.store.perform(
+            id,
+            cur.meta.version,
+            this.daemonActor(),
+            { type: "approve_plan" },
+            this.appLinkCtx(id),
+          );
+          await this.store.annotate(id, {
+            heading: "Log",
+            lines: [
+              `- auto-approved after vet ok (autonomy: ${policy.autonomy.value} — ${this.policySourceText(policy)})`,
+            ],
+          });
+          return { ...r, approved: true };
+        }
+        await this.policyRefusal(cur, "approve_plan", policy, {
+          need: "auto_approve",
+          state: `v${cur.meta.version}`,
         });
-        return { ...r, approved: true };
       }
       return { ...r, approved: false };
     }
@@ -9282,11 +9330,13 @@ export class WorkspaceOps {
       enriched.map((d) => ({ ...d, type: d.type ?? DEFAULT_TYPE })),
       this.actorFor(actor),
     );
-    // autonomy: solo — an agent's follow-up/fix of known work needs no
-    // approve: it lands ready. Epics, free-standing items and features
-    // (delivery records — the human approves them, DESIGN §15) stay drafts.
+    // TE-0798: the effective autonomy decides — auto_approve/auto_accept
+    // lands an agent's follow-up/fix of known work ready; approve_each and
+    // human_only leave it a draft and the refusal names the policy source.
+    // Epics, free-standing items and features stay drafts, and a human's
+    // own proposal is never auto-approved.
     let ready: string[] = [];
-    if (this.wsr.ws.config.autonomy === "solo" && actor !== "human") {
+    if (actor !== "human") {
       const knownRef = (ref: string) => {
         try {
           const dep = this.index.items.get(parseItemRef(ref).id);
@@ -9320,6 +9370,14 @@ export class WorkspaceOps {
         // TE-0764: a follow-up with no App stays a draft — the human's
         // approve is the gate that refuses it, auto-approve does not bypass
         if (!this.appLinkCheck(it).holds) continue;
+        const policy = this.dispatchItemPolicy(it);
+        if (this.policyRank(policy.autonomy.value) < this.policyRank("auto_approve")) {
+          await this.policyRefusal(it, "approve_plan", policy, {
+            need: "auto_approve",
+            state: `v${it.meta.version}`,
+          });
+          continue;
+        }
         await this.store.perform(
           id,
           it.meta.version,
@@ -9329,7 +9387,9 @@ export class WorkspaceOps {
         );
         await this.store.annotate(id, {
           heading: "Log",
-          lines: ["- auto-approved: follow-up task (autonomy: solo)"],
+          lines: [
+            `- auto-approved: follow-up task (autonomy: ${policy.autonomy.value} — ${this.policySourceText(policy)})`,
+          ],
         });
         ready.push(id);
       }
@@ -9427,6 +9487,127 @@ export class WorkspaceOps {
     return { kind: "daemon", session: "daemon", machine: this.wsr.store.machine };
   }
 
+  // ---- delegation policy (TE-0798) ---------------------------------------
+
+
+  /**
+   * node id → the names an `app_policies` key may use (id +
+   * aliases) — the same lookup the TE-0797 fold reads. Self-contained so
+   * the autonomy gate never waits on a sibling task's helper.
+   */
+  private dispatchPolicyNames(nodeId: string): string[] {
+    const node =
+      this.index.items.get(nodeId) ?? this.index.duplicateNodes.find((d) => d.meta.id === nodeId);
+    if (!node) return [nodeId];
+    const m = node.meta as unknown as Record<string, unknown>;
+    const aliases = Array.isArray(m.aliases)
+      ? m.aliases.filter((a): a is string => typeof a === "string")
+      : [];
+    return [nodeId, ...aliases];
+  }
+
+  /** The item's effective delegation policy for the autonomy gate —
+   *  the TE-0797 fold over its resolved Apps, groups and domains. */
+  private dispatchItemPolicy(it: IndexedItem): EffectivePolicy {
+    return effectivePolicy(
+      {
+        apps: it.resolved_apps ?? [],
+        domains: it.meta.domains,
+        cross_cutting: it.cross_cutting !== undefined,
+      },
+      this.wsr.ws.config,
+      (id) => this.dispatchPolicyNames(id),
+    );
+  }
+
+  /** TE-0798: the item's effective autonomy — the dispatch board's
+   *  human_only gate reads it here. */
+  dispatchAutonomy(it: IndexedItem): AutonomyLevel {
+    return this.dispatchItemPolicy(it).autonomy.value;
+  }
+
+  private policyRank(level: AutonomyLevel): number {
+    return AUTONOMY_LEVELS.indexOf(level);
+  }
+
+  /** May the daemon move this item at `need` autonomy or freer? */
+  private policyAtLeast(it: IndexedItem, need: AutonomyLevel): boolean {
+    return this.policyRank(this.dispatchItemPolicy(it).autonomy.value) >= this.policyRank(need);
+  }
+
+  private policySourceText(policy: EffectivePolicy): string {
+    return policy.autonomy.sources.map((s) => `${s.kind} ${s.name}`).join(", ");
+  }
+
+  private policyRefusalMessage(policy: EffectivePolicy, move: string, need?: AutonomyLevel): string {
+    const source = this.policySourceText(policy);
+    return need === undefined
+      ? `policy ${source} sets autonomy ${policy.autonomy.value} — the daemon cannot ${move}`
+      : `policy ${source} sets autonomy ${policy.autonomy.value} — daemon ${move} needs ${need}`;
+  }
+
+  /**
+   * One `policy_refusal` event per distinct refusal. A workspace-default
+   * approve_each is the strict mode itself, not a per-item policy — it does
+   * not log. App, group and domain sources do; human_only always does.
+   */
+  private async policyRefusal(
+    it: IndexedItem,
+    move: string,
+    policy: EffectivePolicy,
+    opts: { need?: AutonomyLevel; state?: string } = {},
+  ): Promise<void> {
+    if (
+      policy.autonomy.value !== "human_only" &&
+      !policy.autonomy.sources.some((s) => s.kind !== "workspace")
+    )
+      return;
+    const source = this.policySourceText(policy);
+    const key = [
+      this.wsr.ws.plansDir,
+      it.meta.id,
+      move,
+      opts.need ?? "",
+      policy.autonomy.value,
+      source,
+      opts.state ?? "",
+    ].join("\u0000");
+    if (POLICY_REFUSALS_LOGGED.has(key)) return;
+    POLICY_REFUSALS_LOGGED.add(key);
+    const ev = await this.store.logEvent({
+      ts: this.clock.iso(),
+      actor: "daemon",
+      item: it.meta.id,
+      action: "policy_refusal",
+      note: `daemon ${move} refused — autonomy ${policy.autonomy.value}${opts.need ? ` (needs ${opts.need})` : ""}; source ${source}`,
+      data: {
+        item: it.meta.id,
+        move,
+        need: opts.need,
+        autonomy: policy.autonomy.value,
+        sources: policy.autonomy.sources,
+        apps: it.resolved_apps ?? [],
+      },
+    });
+    this.store.onEvent?.(ev);
+  }
+
+  /** `store.perform` for daemon moves — human_only refuses every one. */
+  private async daemonPerform(
+    id: string,
+    version: number,
+    action: Action,
+    ctx: Parameters<WorkspaceRuntime["store"]["perform"]>[4] = {},
+  ): Promise<PerformResult> {
+    const it = this.item(id);
+    const policy = this.dispatchItemPolicy(it);
+    if (policy.autonomy.value === "human_only") {
+      await this.policyRefusal(it, action.type, policy);
+      throw new ForbiddenError(this.policyRefusalMessage(policy, action.type));
+    }
+    return this.store.perform(id, version, this.daemonActor(), action, ctx);
+  }
+
   /**
    * TE-0456: the pack-declared automatic transitions due on this sweep.
    * The probe reads the same context a performed call reads — the item's
@@ -9478,7 +9659,7 @@ export class WorkspaceOps {
     for (const due of this.autoTransitionsDue(now)) {
       try {
         const it = this.item(due.id);
-        await this.store.perform(due.id, it.meta.version, this.daemonActor(), due.action, {
+        await this.daemonPerform(due.id, it.meta.version, due.action, {
           depsDone: this.depsDone(it),
           holderAway: () => this.holderAway(this.item(due.id)),
           planHold: () => this.index.get(due.id)?.paused_by,
@@ -9580,15 +9761,23 @@ export class WorkspaceOps {
         if (maturity === READY_STATUS) {
           const created = this.item(newId);
           // TE-0764: a spawned item with no App stays a draft — approval
-          // is the human's gate and auto-approve does not bypass it
+          // is the human's gate and auto-approve does not bypass it;
+          // TE-0798: the effective autonomy gates the daemon approve too
           if (this.appLinkCheck(created).holds) {
-            await this.store.perform(
-              newId,
-              created.meta.version,
-              this.daemonActor(),
-              { type: "approve_plan" },
-              this.appLinkCtx(newId),
-            );
+            const policy = this.dispatchItemPolicy(created);
+            if (this.policyRank(policy.autonomy.value) >= this.policyRank("auto_approve")) {
+              await this.daemonPerform(
+                newId,
+                created.meta.version,
+                { type: "approve_plan" },
+                this.appLinkCtx(newId),
+              );
+            } else {
+              await this.policyRefusal(created, "approve_plan", policy, {
+                need: "auto_approve",
+                state: `v${created.meta.version}`,
+              });
+            }
           }
         }
         spawned.push(newId);
@@ -9746,7 +9935,8 @@ export class WorkspaceOps {
    * The auto_accept_rules entry this item matches, or undefined when no rule
    * matches (auto_accept_after is the delay then). First match wins; every
    * condition a rule lists must match — `domains` means the item carries
-   * every listed domain.
+   * every listed domain, `apps` that every listed App is among the item's
+   * resolved Apps.
    */
   autoAcceptRule(it: IndexedItem): { rule: AutoAcceptRule; index: number } | undefined {
     const rules = this.wsr.ws.config.auto_accept_rules ?? [];
@@ -9756,6 +9946,8 @@ export class WorkspaceOps {
       if (rule.tier !== undefined && rule.tier !== m.tier) continue;
       if (rule.project !== undefined && rule.project !== m.project) continue;
       if (rule.domains?.length && !rule.domains.every((d) => m.domains.includes(d))) continue;
+      if (rule.apps?.length && !rule.apps.every((a) => (it.resolved_apps ?? []).includes(a)))
+        continue;
       return { rule, index };
     }
     return undefined;
@@ -9766,7 +9958,7 @@ export class WorkspaceOps {
     const m = it.meta;
     const rv = m.ai_review;
     if (
-      this.wsr.ws.config.autonomy !== "solo" ||
+      !this.policyAtLeast(it, "auto_accept") ||
       m.status !== REVIEW_STATUS ||
       rv?.verdict !== "ok" ||
       rv.needs_human ||
@@ -9790,17 +9982,23 @@ export class WorkspaceOps {
       hit.rule.tier ? `tier: ${hit.rule.tier}` : undefined,
       hit.rule.project ? `project: ${hit.rule.project}` : undefined,
       hit.rule.domains?.length ? `domains: ${hit.rule.domains.join(", ")}` : undefined,
+      hit.rule.apps?.length ? `apps: ${hit.rule.apps.join(", ")}` : undefined,
     ].filter(Boolean);
     return `rule #${hit.index + 1}${conds.length ? ` {${conds.join(", ")}}` : ""} → ${hit.rule.after}`;
   }
 
-  /** When the daemon will auto-accept this item (ISO), or undefined if it won't. */
-  autoAcceptAt(it: IndexedItem): string | undefined {
+  /**
+   * When the daemon will auto-accept this item (ISO), or undefined if it
+   * won't. TE-0798: `opts.policy === false` skips the effective-autonomy
+   * check — the sweep's refusal scan uses it to name the items a policy
+   * holds back.
+   */
+  autoAcceptAt(it: IndexedItem, opts: { policy?: boolean } = {}): string | undefined {
     const cfg = this.wsr.ws.config;
     const m = it.meta;
     const rv = m.ai_review;
     if (
-      cfg.autonomy !== "solo" ||
+      (opts.policy !== false && !this.policyAtLeast(it, "auto_accept")) ||
       m.status !== REVIEW_STATUS ||
       rv?.verdict !== "ok" ||
       rv.needs_human ||
@@ -9840,17 +10038,31 @@ export class WorkspaceOps {
 
   async autoAccept(now = this.clock.now()) {
     const done: string[] = [];
+    // TE-0798: an item that would be due but for its effective autonomy is
+    // a refused daemon move — one policy_refusal event names the source
+    for (const it of this.index.items.values()) {
+      const at = this.autoAcceptAt(it, { policy: false });
+      if (at === undefined || Date.parse(at) > now) continue;
+      const policy = this.dispatchItemPolicy(it);
+      if (this.policyRank(policy.autonomy.value) < this.policyRank("auto_accept")) {
+        await this.policyRefusal(it, "accept", policy, {
+          need: "auto_accept",
+          state: `v${it.meta.version}`,
+        });
+      }
+    }
     for (const id of this.autoAcceptDue(now)) {
       // TE-0194: an open dependency holds the accept — the next sweep retries
       if (this.acceptBlockedDeps(this.item(id)).length) continue;
       const hit = this.autoAcceptRule(this.item(id));
+      const policy = this.dispatchItemPolicy(this.item(id));
       try {
         const r = await this.accept(id, "daemon");
         if (!r.bounced?.length) {
           await this.store.annotate(id, {
             heading: "Log",
             lines: [
-              `- auto-accepted after ok review (autonomy: solo${hit ? `, auto — auto_accept_rules #${hit.index + 1}` : ""})`,
+              `- auto-accepted after ok review (autonomy: ${policy.autonomy.value} — ${this.policySourceText(policy)}${hit ? `, auto — auto_accept_rules #${hit.index + 1}` : ""})`,
             ],
           });
           done.push(id);
@@ -10285,6 +10497,8 @@ export class WorkspaceOps {
       if (rule.tier !== undefined && rule.tier !== m.tier) continue;
       if (rule.project !== undefined && rule.project !== m.project) continue;
       if (rule.domains?.length && !rule.domains.every((d) => m.domains.includes(d))) continue;
+      if (rule.apps?.length && !rule.apps.every((a) => (it.resolved_apps ?? []).includes(a)))
+        continue;
       return { rule, index };
     }
     return undefined;
@@ -10294,10 +10508,17 @@ export class WorkspaceOps {
    * When the daemon will auto-approve this draft (ISO), or undefined —
    * a matching rule AND a current approve advice at risk low must both
    * stand; the advice's write time plus the rule's delay is the moment.
+   * TE-0798: `opts.policy === false` skips the effective-autonomy check —
+   * the sweep's refusal scan uses it to name the items a policy holds back.
    */
-  autoApproveAt(it: IndexedItem, rec: AdviceRecord | undefined): string | undefined {
+  autoApproveAt(
+    it: IndexedItem,
+    rec: AdviceRecord | undefined,
+    opts: { policy?: boolean } = {},
+  ): string | undefined {
     const m = it.meta;
     if (
+      (opts.policy !== false && !this.policyAtLeast(it, "auto_approve")) ||
       m.status !== DRAFT_STATUS ||
       m.archived ||
       m.unblocks_on === UNBLOCK_DONE ||
@@ -10334,9 +10555,22 @@ export class WorkspaceOps {
   }
 
   async autoApprove(now = this.clock.now()): Promise<string[]> {
+    const advice = await this.adviceCurrent();
     const done: string[] = [];
-    for (const id of await this.autoApproveDue(now)) {
-      const it = this.item(id);
+    for (const it of this.index.items.values()) {
+      // TE-0798: the effective autonomy gates the move — below auto_approve
+      // the item is a refused daemon move and the event names the source
+      const at = this.autoApproveAt(it, advice.get(it.meta.id), { policy: false });
+      if (at === undefined || Date.parse(at) > now) continue;
+      const policy = this.dispatchItemPolicy(it);
+      if (this.policyRank(policy.autonomy.value) < this.policyRank("auto_approve")) {
+        await this.policyRefusal(it, "approve_plan", policy, {
+          need: "auto_approve",
+          state: `v${it.meta.version}`,
+        });
+        continue;
+      }
+      const id = it.meta.id;
       const hit = this.autoApproveRule(it);
       try {
         // TE-0767: union the resolved Apps' domains before the status
@@ -10346,16 +10580,26 @@ export class WorkspaceOps {
         // TE-0764: a draft with no App stays a draft — approval is the
         // human's gate and auto-approve does not bypass it
         if (!this.appLinkCheck(cur).holds) continue;
-        await this.store.perform(
+        // the domain union can tighten the policy — re-check on the fresh item
+        const curPolicy = this.dispatchItemPolicy(cur);
+        if (this.policyRank(curPolicy.autonomy.value) < this.policyRank("auto_approve")) {
+          await this.policyRefusal(cur, "approve_plan", curPolicy, {
+            need: "auto_approve",
+            state: `v${cur.meta.version}`,
+          });
+          continue;
+        }
+        await this.daemonPerform(
           id,
           cur.meta.version,
-          this.daemonActor(),
           { type: "approve_plan" },
           this.appLinkCtx(id),
         );
         await this.store.annotate(id, {
           heading: "Log",
-          lines: [`- auto-approved after low-risk approve advice (auto — auto_approve_rules #${(hit?.index ?? 0) + 1})`],
+          lines: [
+            `- auto-approved after low-risk approve advice (autonomy: ${policy.autonomy.value} — ${this.policySourceText(policy)}, auto — auto_approve_rules #${(hit?.index ?? 0) + 1})`,
+          ],
         });
         done.push(id);
       } catch {
@@ -10392,7 +10636,7 @@ export class WorkspaceOps {
     for (const id of this.autoArchiveDue(now)) {
       try {
         const it = this.item(id);
-        await this.store.perform(id, it.meta.version, this.daemonActor(), {
+        await this.daemonPerform(id, it.meta.version, {
           type: "archive",
           reason: "auto_archive_after",
         });
@@ -10429,7 +10673,7 @@ export class WorkspaceOps {
     for (const id of this.autoCompletePlansDue()) {
       try {
         const it = this.item(id);
-        await this.store.perform(id, it.meta.version, this.daemonActor(), {
+        await this.daemonPerform(id, it.meta.version, {
           type: "plan_auto_done",
         });
         done.push(id);
@@ -10441,7 +10685,7 @@ export class WorkspaceOps {
             const c = this.index.get(cid);
             if (!c || c.meta.archived || c.meta.star_color || c.claim) continue;
             try {
-              await this.store.perform(cid, c.meta.version, this.daemonActor(), {
+              await this.daemonPerform(cid, c.meta.version, {
                 type: "archive",
                 reason: "plan finished",
               });
@@ -10486,7 +10730,7 @@ export class WorkspaceOps {
         try {
           const it = this.item(id);
           if (isTerminal(it.meta.status)) break;
-          await this.store.perform(id, it.meta.version, this.daemonActor(), {
+          await this.daemonPerform(id, it.meta.version, {
             type: "source_auto_done",
           });
           done.push(id);
@@ -10726,7 +10970,7 @@ export class WorkspaceOps {
         } else {
           // perform alone — unlike ops.release there is no cleanup_work: the
           // worktree and the branch stay for whoever claims the item next
-          await this.store.perform(id, it.meta.version, this.daemonActor(), {
+          await this.daemonPerform(id, it.meta.version, {
             type: "release",
             note: `claim swept — ${live ? "idle" : "dead"} holder ${holder}${causeText}, last touch ${ageMin}m ago`,
           });
@@ -10790,7 +11034,7 @@ export class WorkspaceOps {
       try {
         const it = this.item(id);
         const claim = it.claim;
-        await this.store.perform(id, it.meta.version, this.daemonActor(), {
+        await this.daemonPerform(id, it.meta.version, {
           type: "drop_orphan_claim",
         });
         // the work stays: branches kept, only the lock and its worktree go
@@ -11730,7 +11974,7 @@ export class WorkspaceOps {
     // is the daemon's, not the human's call
     const r =
       by === "daemon"
-        ? await this.store.perform(id, it.meta.version, this.daemonActor(), { type: "accept" })
+        ? await this.daemonPerform(id, it.meta.version, { type: "accept" })
         : await this.humanPerform(id, { type: "accept" });
     for (const g of merged) {
       await this.store.annotate(id, {

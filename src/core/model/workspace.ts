@@ -83,13 +83,16 @@ export type ProjectConfig = z.infer<typeof ProjectConfig>;
 
 /**
  * One entry of `auto_accept_rules`: every listed condition must match
- * (`domains` = the item carries each listed domain). `after` is a duration
- * string or `never` — never keeps the item for the human.
+ * (`domains` = the item carries each listed domain, `apps` = each listed
+ * App is among the item's resolved Apps). `after` is a duration string or
+ * `never` — never keeps the item for the human.
  */
 export const AutoAcceptRule = z.object({
   tier: Tier.optional(),
   project: z.string().optional(),
   domains: z.array(z.string()).optional(),
+  /** every listed App must be among the item's resolved Apps */
+  apps: z.array(z.string()).optional(),
   after: z.string(),
   /** the item must carry the verified badge (a passed te verify result per check) to auto-accept */
   require_verified: z.boolean().optional(),

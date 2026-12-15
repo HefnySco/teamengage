@@ -123,7 +123,7 @@ beforeAll(async () => {
   mkdirSync(join(plans, "items", "WS"), { recursive: true });
   writeFileSync(
     join(plans, "workspace.yaml"),
-    "name: ws\nprefix: WS\nauto_accept_after: 1ms\ntrust_suggest_after: 2\n" +
+    "name: ws\nprefix: WS\nautonomy: solo\nauto_accept_after: 1ms\ntrust_suggest_after: 2\n" +
       "resources:\n  self: { kind: git, path: ., worktree: false }\n",
   );
   // accept-type runs: 0001+0002 reach the bar, 0003+0004 the doubled run,
