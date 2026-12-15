@@ -201,6 +201,8 @@ import {
 import {
   AUTONOMY_LEVELS,
   effectivePolicy,
+  Policy,
+  REVIEW_DEPTHS,
   type AutonomyLevel,
   type EffectivePolicy,
 } from "../../core/policy/policy.js";
@@ -699,6 +701,91 @@ export interface AppPolicyView {
   workspace_default: ReturnType<typeof workspaceDefaultPolicy>;
   /** the TE-0797 fold for this App alone — `te policy show <app>` data */
   effective: ReturnType<typeof foldPolicy>;
+}
+
+/** TE-0802: the workspace.yaml policy fields a human may set. The review
+ *  field's name is read off the Policy schema — "review" is a pack
+ *  literal the kernel guard bars from quoted kernel text. */
+type PolicyFieldName = keyof Policy;
+const POLICY_REVIEW_FIELD = Object.keys(Policy.shape).find(
+  (k) => k !== "autonomy" && k !== "min_tier",
+)! as PolicyFieldName;
+const POLICY_FIELD_NAMES: readonly PolicyFieldName[] = [
+  "autonomy",
+  "min_tier",
+  POLICY_REVIEW_FIELD,
+];
+
+/** TE-0802: one field change inside a policy write — old/new unset reads "unset". */
+export interface PolicyChange {
+  field: string;
+  old?: string;
+  new?: string;
+}
+
+/** TE-0802: POST /api/policy/set|clear — what the write landed. */
+export interface PolicyChangeResult {
+  /** the resolved target — App id, `group:<name>` or `#<domain>` */
+  target: string;
+  kind: "app" | "group" | "domain";
+  /** the workspace.yaml keys written (an App may answer to several) */
+  keys: string[];
+  changes: PolicyChange[];
+  /** the D-record ids written, one per changed field */
+  decisions: string[];
+}
+
+/** TE-0802: a resolved policy target — the yaml map, its keys, its Apps. */
+interface PolicyTargetRef {
+  kind: "app" | "group" | "domain";
+  label: string;
+  map: "app_policies" | "domain_policies";
+  entries: { key: string; policy?: Policy }[];
+  createKey: string;
+  apps: string[];
+}
+
+/** TE-0802: one yaml key's write inside a policy change. */
+interface PolicyWrite {
+  map: "app_policies" | "domain_policies";
+  key: string;
+  /** undefined = the clear verb removes the whole entry */
+  policy?: Policy;
+  changes: PolicyChange[];
+}
+
+/**
+ * TE-0802: the D-record file for one policy field change — the same
+ * shape decisionFile renders, born processed (the change is done —
+ * nothing follows) with `item` the workspace sentinel since a policy
+ * has no item.
+ */
+function policyDecisionFile(opts: {
+  id: string;
+  title: string;
+  map: string;
+  key: string;
+  item: string;
+  machine: string;
+  now: string;
+  apps: string[];
+}): string {
+  const meta = {
+    id: opts.id,
+    title: opts.title,
+    decided_by: "human",
+    machine: opts.machine,
+    created: opts.now.slice(0, 10),
+    item: opts.item,
+    processed: opts.now,
+    version: 1,
+    ...(opts.apps.length ? { apps: opts.apps } : {}),
+  };
+  return (
+    `${emitFrontmatter(meta)}\n` +
+    `## Question\n${opts.map} '${opts.key}' — the human changed this policy\n\n` +
+    `## Answer\n${opts.title}\n`
+  );
 }
 
 /** TE-0369: one keep-or-off card — an override landed on a type that has a rule. */
@@ -1785,8 +1872,17 @@ export class WorkspaceOps {
     const defs = await this.store.currentDomains();
     const names = new Set(Object.keys(defs));
     for (const it of this.index.items.values()) for (const d of it.meta.domains) names.add(d);
+    // TE-0802: the domain_policies entry reaching each name — the Domains
+    // page's policy editor reads it (matched normalized, like the fold)
+    const domainPolicies = this.wsr.ws.config.domain_policies ?? {};
+    const policyOf = (name: string) => {
+      const want = normalizeDomain(name);
+      const key = Object.keys(domainPolicies).find((k) => normalizeDomain(k) === want);
+      return key === undefined ? undefined : { key, policy: domainPolicies[key] };
+    };
     return [...names].sort().map((name) => {
       const items = [...this.index.items.values()].filter((i) => i.meta.domains.includes(name));
+      const policy = policyOf(name);
       return {
         name,
         description: defs[name]?.description,
@@ -1797,6 +1893,7 @@ export class WorkspaceOps {
         open: items.filter((i) => !i.meta.archived && !isTerminal(i.meta.status))
           .length,
         archived: items.filter((i) => i.meta.archived).length,
+        ...(policy ? { policy } : {}),
       };
     });
   }
@@ -5246,6 +5343,382 @@ export class WorkspaceOps {
         this.wsr.ws.config,
         (id) => this.policyAppNames(id),
       ),
+    };
+  }
+
+  // ---- delegation policy writes (TE-0802) ---------------------------------
+
+  /**
+   * TE-0802: resolve a policy target to the workspace.yaml entries it
+   * writes. An App target answers every `app_policies` key naming it
+   * (id or alias — the same set `appPolicyKeys` reports); `group:<name>`
+   * and `#<domain>`/bare-domain resolve to their declared key. A bare
+   * name tries App first, then a declared domain. `entries` are the
+   * existing yaml keys; `createKey` is the key a `set` adds when nothing
+   * names the target yet.
+   */
+  private policyTarget(target: string): PolicyTargetRef {
+    const t = target.trim();
+    const cfg = this.wsr.ws.config;
+    const appPolicies = cfg.app_policies ?? {};
+
+    if (t.toLowerCase().startsWith("group:")) {
+      const raw = t.slice(t.indexOf(":") + 1).trim();
+      const want = raw.toLowerCase();
+      const declared = Object.keys(cfg.app_groups ?? {}).find(
+        (g) => g.trim().toLowerCase() === want,
+      );
+      const wantKey = `group:${raw}`.toLowerCase();
+      const entries = Object.entries(appPolicies)
+        .filter(([k]) => k.trim().toLowerCase() === wantKey)
+        .map(([key, policy]) => ({ key, policy }));
+      // a group policy only folds while app_groups declares the group —
+      // a stale key may still be edited, a new one needs the declaration
+      if (!declared && !entries.length) {
+        const known = Object.keys(cfg.app_groups ?? {});
+        throw new NotFoundError(
+          `no app group 'group:${raw}'` +
+            (known.length
+              ? ` — declared: ${known.map((g) => `group:${g}`).join(", ")}`
+              : " — workspace.yaml declares no app_groups"),
+        );
+      }
+      return {
+        kind: "group",
+        label: `group:${declared ?? raw}`,
+        map: "app_policies",
+        entries,
+        createKey: `group:${declared ?? raw}`,
+        apps: [...(cfg.app_groups?.[declared ?? raw] ?? [])],
+      };
+    }
+
+    // domain_policies keys fold against the items' domain tags by
+    // normalizeDomain — a declared `domains:` entry only lends its
+    // written casing to a new key, it is not required for the policy
+    // to reach items. A bare name (no `#`) must already be a declared
+    // domain or carry a policy — otherwise it is a mistyped App.
+    const domainTarget = (name: string, bare: boolean): PolicyTargetRef => {
+      const want = normalizeDomain(name);
+      if (!want) {
+        throw new ValidationError(`bad domain name '${name}'`);
+      }
+      const declared = Object.keys(cfg.domains ?? {}).find(
+        (d) => normalizeDomain(d) === want,
+      );
+      const existing = Object.keys(cfg.domain_policies ?? {}).find(
+        (k) => normalizeDomain(k) === want,
+      );
+      const entries = Object.entries(cfg.domain_policies ?? {})
+        .filter(([k]) => normalizeDomain(k) === want)
+        .map(([key, policy]) => ({ key, policy }));
+      if (bare && !declared && !entries.length) {
+        const known = Object.keys(cfg.domains ?? {});
+        throw new NotFoundError(
+          `no app or domain '${name}'` +
+            (known.length
+              ? ` — domains: ${known.map((d) => `#${d}`).join(", ")}`
+              : " — no declared domains"),
+        );
+      }
+      return {
+        kind: "domain",
+        label: `#${declared ?? existing ?? want}`,
+        map: "domain_policies",
+        entries,
+        createKey: declared ?? existing ?? want,
+        apps: [],
+      };
+    };
+
+    if (t.startsWith("#")) return domainTarget(t.slice(1), false);
+
+    // App target — every apps-pack app node whose declared keys (id,
+    // repo, aliases) answer the name, case-insensitively like every
+    // other name in the file. A bare name that is no App falls through
+    // to a declared domain.
+    const want = t.toLowerCase();
+    const seen = new Set<string>();
+    const matches: IndexedItem[] = [];
+    for (const it of [...this.index.items.values(), ...this.index.duplicateNodes]) {
+      if ((it.pack ?? this.index.pack) !== APPS_PACK || it.meta.type !== "app") continue;
+      if (seen.has(it.meta.id)) continue;
+      const pack = this.index.packOf(it);
+      if (!pack) continue;
+      if (keyValues(pack, it.meta).some((k) => k.trim().toLowerCase() === want)) {
+        seen.add(it.meta.id);
+        matches.push(it);
+      }
+    }
+    if (matches.length > 1) {
+      throw new ValidationError(
+        `'${target}' matches ${matches.length} Apps (${matches.map((m) => m.meta.id).join(", ")}) — use the App id`,
+      );
+    }
+    if (matches.length === 1) {
+      const appId = matches[0].meta.id;
+      const { own } = appPolicyKeys(this.policyAppNames(appId), cfg);
+      return {
+        kind: "app",
+        label: appId,
+        map: "app_policies",
+        entries: own.map((e) => ({ key: e.key, policy: e.policy })),
+        createKey: appId,
+        apps: [appId],
+      };
+    }
+    return domainTarget(t, true);
+  }
+
+  /** The set fields normalized — null marks an optional field's removal. */
+  private policyFieldsInput(
+    fields: Record<string, unknown>,
+  ): Partial<Record<PolicyFieldName, string | null>> {
+    const out: Partial<Record<PolicyFieldName, string | null>> = {};
+    for (const [k, v] of Object.entries(fields ?? {})) {
+      const key = k.trim().toLowerCase() as PolicyFieldName;
+      if (!POLICY_FIELD_NAMES.includes(key)) {
+        throw new ValidationError(
+          `policy set: unknown field '${k}' — ${POLICY_FIELD_NAMES.join(", ")}`,
+        );
+      }
+      if (v === null || v === undefined || String(v).trim() === "") {
+        if (key === "autonomy") {
+          throw new ValidationError(
+            "policy set: autonomy cannot be unset — te policy clear removes the whole entry",
+          );
+        }
+        out[key] = null;
+        continue;
+      }
+      // enum values match case-insensitively and store the canonical
+      // spelling — a case conversion fixes wrong case, never a refusal
+      const s = String(v).trim();
+      const canon = <T extends string>(list: readonly T[], value: string): T | undefined =>
+        list.find((x) => x.toLowerCase() === value.toLowerCase());
+      if (key === "autonomy") {
+        const hit = canon(AUTONOMY_LEVELS, s);
+        if (!hit) {
+          throw new ValidationError(
+            `policy set: autonomy '${s}' — one of ${AUTONOMY_LEVELS.join(", ")}`,
+          );
+        }
+        out[key] = hit;
+        continue;
+      }
+      if (key === POLICY_REVIEW_FIELD) {
+        const hit = canon(REVIEW_DEPTHS, s);
+        if (!hit) {
+          throw new ValidationError(
+            `policy set: ${POLICY_REVIEW_FIELD} '${s}' — one of ${REVIEW_DEPTHS.join(", ")}`,
+          );
+        }
+        out[key] = hit;
+        continue;
+      }
+      if (key === "min_tier" && TIERS.length > 0) {
+        const hit = canon(TIERS, s);
+        if (!hit) {
+          throw new ValidationError(
+            `policy set: min_tier '${s}' — one of ${TIERS.join(", ")}`,
+          );
+        }
+        out[key] = hit;
+        continue;
+      }
+      out[key] = s;
+    }
+    return out;
+  }
+
+  /** Merge the input into one stored policy — null deletes an optional field. */
+  private policyMerge(
+    current: Policy | undefined,
+    input: Partial<Record<PolicyFieldName, string | null>>,
+    label: string,
+  ): Policy {
+    const merged = { ...(current ?? {}) } as Record<string, string>;
+    for (const [f, v] of Object.entries(input) as [PolicyFieldName, string | null][]) {
+      if (v === null) delete merged[f];
+      else merged[f] = v;
+    }
+    if (merged.autonomy === undefined) {
+      throw new ValidationError(
+        current
+          ? `policy set: ${label} — autonomy cannot be unset`
+          : `policy set: ${label} — a new policy needs autonomy (${AUTONOMY_LEVELS.join(", ")})`,
+      );
+    }
+    const parsed = Policy.safeParse(merged);
+    if (!parsed.success) {
+      throw new ValidationError(
+        `policy set: ${label} — ${parsed.error.issues[0]?.message ?? "invalid policy"}`,
+      );
+    }
+    return parsed.data;
+  }
+
+  /** TE-0802: the values a policy field accepts — the editors' option lists. */
+  policyOptions() {
+    return {
+      autonomy: [...AUTONOMY_LEVELS],
+      review: [...REVIEW_DEPTHS],
+      min_tier: [...TIERS],
+    };
+  }
+
+  /**
+   * TE-0802: the human sets delegation-policy fields on an App, an
+   * app_groups entry (`group:<name>`) or a declared domain (`#name`).
+   * `fields` carries the new values — autonomy, min_tier, review; a
+   * null/empty value removes an optional field. Every changed field
+   * writes one D-record 'policy change: <target> <field> <old> → <new>'
+   * with the human as decider, so `te why D-NNNN` shows who changed what
+   * and when. Human-only at the route — an agent session is refused
+   * before this runs.
+   */
+  async policySet(
+    target: string,
+    fields: Record<string, unknown>,
+  ): Promise<PolicyChangeResult> {
+    const t = this.policyTarget(target);
+    const input = this.policyFieldsInput(fields);
+    const writes: PolicyWrite[] = [];
+    const bases = t.entries.length ? t.entries : [{ key: t.createKey!, policy: undefined }];
+    for (const e of bases) {
+      const merged = this.policyMerge(e.policy, input, t.label);
+      const changes = POLICY_FIELD_NAMES.filter(
+        (f) => e.policy?.[f] !== merged[f],
+      ).map((f) => ({ field: f, old: e.policy?.[f], new: merged[f] }));
+      if (changes.length) writes.push({ map: t.map, key: e.key, policy: merged, changes });
+    }
+    if (!writes.length) {
+      return { target: t.label, kind: t.kind, keys: [], changes: [], decisions: [] };
+    }
+    return this.policyWrite(t, writes, "set");
+  }
+
+  /** TE-0802: the human removes a policy entry — every stored field records old → unset. */
+  async policyClear(target: string): Promise<PolicyChangeResult> {
+    const t = this.policyTarget(target);
+    if (!t.entries.length) {
+      throw new NotFoundError(`no policy for ${t.label} — nothing to clear`);
+    }
+    const writes: PolicyWrite[] = t.entries.map((e) => ({
+      map: t.map,
+      key: e.key,
+      policy: undefined,
+      changes: POLICY_FIELD_NAMES.filter((f) => e.policy?.[f] !== undefined).map((f) => ({
+        field: f,
+        old: e.policy![f],
+        new: undefined,
+      })),
+    }));
+    return this.policyWrite(t, writes, "clear");
+  }
+
+  /**
+   * One queued plans write for a policy change: the workspace.yaml edit,
+   * one D-record per changed field and one event, all in one commit. The
+   * in-memory config the policy fold reads refreshes from the written
+   * file; each D-record lands in index.decisions like a performed one.
+   */
+  private async policyWrite(
+    t: PolicyTargetRef,
+    writes: PolicyWrite[],
+    verb: "set" | "clear",
+  ): Promise<PolicyChangeResult> {
+    const plansDir = this.wsr.ws.plansDir;
+    const machine = this.wsr.store.machine;
+    const now = this.clock.iso();
+    const changes = writes.flatMap((w) => w.changes);
+    const decisions: string[] = [];
+    // a policy change has no item — the record's item is the workspace
+    // sentinel (<prefix>-0000, never allocated) and processed marks it
+    // settled at birth so the orphan inbox never lists it
+    const itemRef = `${this.wsr.ws.config.prefix}-0000`;
+    await this.store.enqueue(async () => {
+      // one D-id pool for the whole change — built inside the queue so a
+      // concurrent write's records count before the next id is picked
+      const taken = new Set([
+        ...this.index.decisions.keys(),
+        ...(await remotePlanIds(plansDir)),
+      ]);
+      const alloc = () => {
+        const id = allocateId("D", taken);
+        taken.add(id);
+        return id;
+      };
+      const abs = join(plansDir, "workspace.yaml");
+      const doc = YAML.parseDocument(await readFile(abs, "utf8"));
+      for (const w of writes) {
+        if (w.policy === undefined) doc.deleteIn([w.map, w.key]);
+        else doc.setIn([w.map, w.key], w.policy);
+      }
+      const mapNode = doc.get(writes[0].map);
+      if (mapNode !== undefined && YAML.isMap(mapNode) && mapNode.items.length === 0) {
+        doc.delete(writes[0].map);
+      }
+      const out = doc.toString();
+      await writeFileAtomic(abs, out);
+      this.wsr.store.onFileWrite?.(abs, out);
+      const fresh = WorkspaceConfig.parse(YAML.parse(out) ?? {});
+      this.wsr.ws.config.app_policies = fresh.app_policies;
+      this.wsr.ws.config.domain_policies = fresh.domain_policies;
+      const rels: string[] = [];
+      for (const w of writes) {
+        for (const c of w.changes) {
+          const id = alloc();
+          // the title names the yaml key written — an App target can
+          // touch several keys (id and aliases), each gets its own record
+          const title = `policy change: ${w.key} ${c.field} ${c.old ?? "unset"} → ${c.new ?? "unset"}`;
+          const rel = join("decisions", `${id}.md`);
+          const dpath = join(plansDir, rel);
+          const text = policyDecisionFile({
+            id,
+            title,
+            map: w.map,
+            key: w.key,
+            item: itemRef,
+            machine,
+            now,
+            apps: t.apps,
+          });
+          await writeFileAtomic(dpath, text);
+          this.wsr.store.onFileWrite?.(dpath, text);
+          const d = parseMarkdown(text, DecisionMeta, dpath);
+          this.index.decisions.set(id, { meta: d.meta, sections: d.sections, path: dpath });
+          decisions.push(id);
+          rels.push(rel);
+        }
+      }
+      const ev = await this.store.logEvent({
+        ts: now,
+        actor: "human",
+        action: "policy_change",
+        note:
+          `${verb} ${t.label} — ` +
+          changes.map((c) => `${c.field} ${c.old ?? "unset"} → ${c.new ?? "unset"}`).join("; "),
+        data: {
+          target: t.label,
+          kind: t.kind,
+          verb,
+          keys: writes.map((w) => w.key),
+          decisions,
+        },
+      });
+      this.store.onEvent?.(ev);
+      await this.store.commitPlanFiles(
+        ["workspace.yaml", ...rels, join("events", machine, eventFileName(ev.ts))],
+        `te: policy ${verb} ${t.label} by human`,
+      );
+    });
+    return {
+      target: t.label,
+      kind: t.kind,
+      keys: writes.map((w) => w.key),
+      changes,
+      decisions,
     };
   }
 

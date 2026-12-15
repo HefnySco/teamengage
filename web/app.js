@@ -5388,6 +5388,7 @@ const Domains = () => {
   const [lessons, setLessons] = useState(null);
   const [records, setRecords] = useState(null);
   const [openLessons, setOpenLessons] = useState(null);
+  const [openPolicy, setOpenPolicy] = useState(null);
   const [q, setQ] = useState("");
   const loadLessons = async () => {
     try {
@@ -5518,7 +5519,21 @@ const Domains = () => {
               title="cross-cutting — the domain spans every App, not one; click to toggle"
               onClick=${() => call(`/api/domains/${encodeURIComponent(r.name)}/flag`, { cross_cutting: !r.cross_cutting })}>x-cut</button>
             <button class="btn btn-sm btn-outline-secondary py-0" onClick=${() => rename(r)}>rename / merge</button>
+            <button class="btn btn-sm py-0 ${r.policy ? "btn-info" : "btn-outline-secondary"}"
+              title=${r.policy ? `delegation policy: ${[r.policy.policy.autonomy, r.policy.policy.min_tier, r.policy.policy.review].filter(Boolean).join(" · ")} — click to edit` : "set a delegation policy for this domain"}
+              onClick=${() => setOpenPolicy(openPolicy === r.name ? null : r.name)}>${r.policy ? "policy ✓" : "policy"}</button>
             <button class="btn btn-sm btn-outline-danger py-0" onClick=${() => del(r)}>delete</button>
+          </td>
+        </tr>`,
+        openPolicy === r.name && html`<tr key=${r.name + "-policy"}>
+          <td colspan="7" class="small">
+            <span class="text-secondary">delegation policy for</span> <b>#${r.name}</b>
+            ${r.policy && html`<span class="text-secondary"> — ${r.policy.key}: ${[r.policy.policy.autonomy, r.policy.policy.min_tier, r.policy.policy.review].filter(Boolean).join(" · ")}</span>`}
+            <div class="mt-1"><${PolicyEditor}
+              key=${JSON.stringify(r.policy?.policy ?? null)}
+              target=${`#${r.name}`}
+              current=${r.policy?.policy}
+              onDone=${() => refreshDomains()} /></div>
           </td>
         </tr>`,
         openLessons === r.name && html`<tr key=${r.name + "-lessons"}>
@@ -8870,9 +8885,86 @@ const OpsAppKnowledge = ({ id }) => {
 
 // TE-0801 — the App's delegation policy: the app_policies entries naming
 // it, the group policies that reach it, the workspace default and the
-// effective fold. Read-only — TE-0802 adds the human's set/clear.
+// effective fold. TE-0802 adds the human's set/clear editor below.
+// TE-0802: the human's delegation-policy editor — POST /api/policy/set
+// merges the shown fields into workspace.yaml (a blank optional field
+// removes it), /api/policy/clear drops the whole entry; both routes are
+// human-only and every changed field lands a D-record the human can
+// read with `te why D-NNNN`.
+const PolicyEditor = ({ target, current, onDone }) => {
+  const { data: opts } = useApi("/api/policy/options");
+  const tierListId = useId();
+  const [autonomy, setAutonomy] = useState(current?.autonomy ?? "");
+  const [minTier, setMinTier] = useState(current?.min_tier ?? "");
+  const [review, setReview] = useState(current?.review ?? "");
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    if (!autonomy) {
+      toast("pick an autonomy level first");
+      return;
+    }
+    setBusy(true);
+    try {
+      const r = await post("/api/policy/set", {
+        target,
+        fields: { autonomy, min_tier: minTier, review },
+      });
+      toast(`policy set — ${r.decisions?.length ?? 0} record(s) written`, "success");
+      onDone?.();
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const clear = async () => {
+    if (
+      !(await confirmDialog(
+        `clear the policy for ${target}?`,
+        "every stored field is removed — one D-record per field",
+        { ok: "clear", danger: true },
+      ))
+    )
+      return;
+    setBusy(true);
+    try {
+      const r = await post("/api/policy/clear", { target });
+      toast(`policy cleared — ${r.decisions?.length ?? 0} record(s) written`, "success");
+      onDone?.();
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return html`
+    <div class="d-flex align-items-center gap-1 flex-wrap small">
+      <select class="form-select form-select-sm w-auto" value=${autonomy}
+        title="autonomy — how free the agent is on matching items"
+        onChange=${(e) => setAutonomy(e.target.value)}>
+        <option value="">autonomy…</option>
+        ${(opts?.autonomy ?? []).map((a) => html`<option key=${a} value=${a}>${a}</option>`)}
+      </select>
+      <input class="form-control form-control-sm" style=${{ width: "7rem" }}
+        placeholder="min tier" list=${tierListId} value=${minTier}
+        title="min tier — the lowest tier that may claim; blank removes it"
+        onInput=${(e) => setMinTier(e.target.value)} />
+      <datalist id=${tierListId}>
+        ${(opts?.min_tier ?? []).map((t) => html`<option key=${t} value=${t} />`)}
+      </datalist>
+      <select class="form-select form-select-sm w-auto" value=${review}
+        title="review depth — blank removes it"
+        onChange=${(e) => setReview(e.target.value)}>
+        <option value="">review (unset)…</option>
+        ${(opts?.review ?? []).map((r) => html`<option key=${r} value=${r}>${r}</option>`)}
+      </select>
+      <button class="btn btn-sm btn-primary py-0" disabled=${busy || !autonomy} onClick=${save}>set</button>
+      <button class="btn btn-sm btn-outline-danger py-0" disabled=${busy} onClick=${clear}>clear</button>
+    </div>`;
+};
+
 const OpsAppPolicy = ({ id }) => {
-  const { data: p, err } = useApi(`/api/apps/${encodeURIComponent(id)}/policy`);
+  const { data: p, err, reload } = useApi(`/api/apps/${encodeURIComponent(id)}/policy`);
   const polText = (x) =>
     [
       x.autonomy !== undefined ? `autonomy ${x.autonomy}` : null,
@@ -8900,6 +8992,15 @@ const OpsAppPolicy = ({ id }) => {
     <div class="ops-envgrp env-other">default</div>
     <div class="ops-app-row"><span class="ops-app-name">workspace</span><span class="small">autonomy ${p.workspace_default.autonomy}</span></div>
     <div class="ops-app-row"><span class="ops-app-name">effective</span><span class="small">${effectiveText}</span></div>
+    ${p.app?.id && html`
+      <div class="ops-envgrp env-other">edit — writes workspace.yaml, records each change</div>
+      <${PolicyEditor}
+        key=${JSON.stringify(p.own.map((e) => e.policy))}
+        target=${p.app.id}
+        current=${p.own[0]?.policy}
+        onDone=${reload} />
+      ${p.own.length > 1 && html`<p class="text-secondary small mt-1">set/clear writes every app_policies key naming this app (${p.own.map((e) => e.key).join(", ")})</p>`}
+    `}
   `;
 };
 

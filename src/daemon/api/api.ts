@@ -146,6 +146,13 @@ const SessionFocusPost = z.object({
   clear: z.boolean().optional(),
 });
 
+/** TE-0802: POST /api/policy/set|clear — the human edits a delegation policy. */
+const PolicySetPost = z.object({
+  target: z.string().min(1),
+  fields: z.record(z.unknown()),
+});
+const PolicyClearPost = z.object({ target: z.string().min(1) });
+
 function wsrFor(ctx: DaemonCtx, ws?: string): WorkspaceRuntime {
   let wsr: WorkspaceRuntime | undefined;
   if (ws) wsr = ctx.workspaces.get(ws);
@@ -4693,6 +4700,37 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
   route("GET", "/api/apps/:id/policy", (ops, req) =>
     ops.appPolicy(String((req.params as { id: string }).id)),
   );
+  // TE-0802: the values a policy field accepts — the set/clear editors'
+  // option lists (App page and Domains page share them)
+  route("GET", "/api/policy/options", async (ops) => ops.policyOptions());
+  // TE-0802: the human sets or clears a delegation policy — an App id or
+  // alias, `group:<name>`, `#<domain>` or a bare domain name. Human-only:
+  // an agent session is refused, and every changed field lands a
+  // D-record naming the human as decider.
+  app.post("/api/policy/set", async (req, reply) => {
+    try {
+      if (req.headers["x-te-session"]) {
+        throw new ForbiddenError("policy changes are human-only");
+      }
+      const b = PolicySetPost.parse(req.body ?? {});
+      const ops = opsFor(ctx, wsOf(req.query));
+      return await deltaReply(ops, () => ops.policySet(b.target, b.fields));
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+  app.post("/api/policy/clear", async (req, reply) => {
+    try {
+      if (req.headers["x-te-session"]) {
+        throw new ForbiddenError("policy changes are human-only");
+      }
+      const b = PolicyClearPost.parse(req.body ?? {});
+      const ops = opsFor(ctx, wsOf(req.query));
+      return await deltaReply(ops, () => ops.policyClear(b.target));
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
   // TE-0430: the human's answer to a lesson promote card — approved writes
   // guidelines/<slug>.guideline.md in state proposed, rejected dismisses
   // the suggestion for good. Human-only: the daemon suggests, it never

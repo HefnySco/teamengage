@@ -106,6 +106,24 @@ describe("effectivePolicy — the strictest value per field", () => {
     const solo = effectivePolicy({}, { autonomy: "solo" });
     expect(solo.autonomy.value).toBe("auto_accept");
   });
+
+  it("TE-0802: one App's policy change leaves the other Apps' fold untouched", () => {
+    // the fold reads only the policies naming the item's Apps — mutating
+    // app A's entry (what policy set writes) cannot reach app B's item
+    const before = effectivePolicy({ apps: ["droneengage_studio"] }, ws, names);
+    const changed: PolicyWorkspace = {
+      ...ws,
+      app_policies: {
+        ...ws.app_policies,
+        droneengage_mavlink: { autonomy: "human_only", review: "deep" },
+      },
+    };
+    const after = effectivePolicy({ apps: ["droneengage_studio"] }, changed, names);
+    expect(after).toEqual(before);
+    // and the changed App's own fold did move — the write is real
+    const moved = effectivePolicy({ apps: ["droneengage_mavlink"] }, changed, names);
+    expect(moved.autonomy.value).toBe("human_only");
+  });
 });
 
 /* ---- fixture workspace: overlay mode, packs [teamengage, apps] ---- */

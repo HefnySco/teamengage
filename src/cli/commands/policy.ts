@@ -1,5 +1,6 @@
 import { resolve, sep } from "node:path";
 import { printUsage } from "../usage.js";
+import { daemonApi } from "../client.js";
 import {
   expandTilde,
   loadRegistry,
@@ -27,7 +28,14 @@ import {
  */
 
 const USAGE = `usage: te policy show <item|app> [--ws <name>] [--json]
-  print the effective policy and what set each field
+       te policy set <target> [--ws <name>] [--json] <field>=<value>...
+       te policy clear <target> [--ws <name>] [--json]
+  show prints the effective policy and what set each field
+  set/clear change an App's (id, alias or repo), a group:<name>'s or a
+    #domain's delegation policy in workspace.yaml — through the daemon,
+    so every changed field records a D-record. Human-only.
+  fields: autonomy=<level>, min_tier=<tier>, review=<quick|deep>;
+    an empty value (<field>=) removes an optional field
   --ws <name>   the workspace (default: the cwd's, or the only one)
   --json        print the raw result
 `;
@@ -36,6 +44,10 @@ const flag = (args: string[], n: string) => args.includes(n);
 const opt = (args: string[], n: string) => {
   const i = args.indexOf(n);
   return i === -1 ? undefined : args[i + 1];
+};
+const wsQuery = (args: string[]) => {
+  const w = opt(args, "--ws");
+  return w ? `?ws=${encodeURIComponent(w)}` : "";
 };
 
 function workspaceFor(args: string[], home?: string): LoadedWorkspace {
@@ -130,12 +142,88 @@ function sourceText(policy: EffectivePolicy): Record<string, string> {
   };
 }
 
+/** TE-0802: the daemon's answer to a policy set/clear. */
+interface PolicyChangeResult {
+  target: string;
+  kind: string;
+  keys: string[];
+  changes: { field: string; old?: string; new?: string }[];
+  decisions: string[];
+}
+
+/**
+ * TE-0802: `te policy set|clear` — the human's policy edit through the
+ * daemon (human-only route; an agent's TE_SESSION is refused). set takes
+ * `<field>=<value>` pairs; an empty value removes an optional field.
+ */
+async function policyWriteCmd(
+  verb: "set" | "clear",
+  rest: string[],
+  home?: string,
+): Promise<number> {
+  const positional: string[] = [];
+  for (let i = 0; i < rest.length; i++) {
+    if (rest[i] === "--ws") i++;
+    else if (!rest[i].startsWith("-")) positional.push(rest[i]);
+  }
+  const target = positional[0];
+  if (!target || (verb === "set" && positional.length < 2)) {
+    printUsage(USAGE);
+    return 4;
+  }
+  const fields: Record<string, string> = {};
+  if (verb === "set") {
+    for (const spec of positional.slice(1)) {
+      const eq = spec.indexOf("=");
+      if (eq < 1) {
+        process.stderr.write(
+          `te policy set: '${spec}' is not <field>=<value> — fields: autonomy, min_tier, review\n`,
+        );
+        return 4;
+      }
+      fields[spec.slice(0, eq).trim()] = spec.slice(eq + 1);
+    }
+    if (!Object.keys(fields).length) {
+      printUsage(USAGE);
+      return 4;
+    }
+  }
+  let r: PolicyChangeResult;
+  try {
+    r = (await daemonApi(
+      "POST",
+      `/api/policy/${verb}${wsQuery(rest)}`,
+      verb === "set" ? { target, fields } : { target },
+      home,
+    )) as PolicyChangeResult;
+  } catch (e) {
+    process.stderr.write(`te policy ${verb}: ${(e as Error).message}\n`);
+    return 1;
+  }
+  if (flag(rest, "--json")) {
+    process.stdout.write(JSON.stringify(r, null, 2) + "\n");
+    return 0;
+  }
+  process.stdout.write(`policy ${verb}: ${r.target} (${r.kind})\n`);
+  for (const c of r.changes) {
+    process.stdout.write(`  ${c.field}: ${c.old ?? "(unset)"} → ${c.new ?? "(unset)"}\n`);
+  }
+  if (r.keys.length > 1) process.stdout.write(`  keys: ${r.keys.join(", ")}\n`);
+  if (r.decisions.length) {
+    process.stdout.write(
+      `  recorded ${r.decisions.join(", ")} — te why ${r.decisions[0]}\n`,
+    );
+  }
+  return 0;
+}
+
 export async function policyCmd(args: string[], home?: string): Promise<number> {
   const [cmd, ...rest] = args;
   if (cmd === "--help" || cmd === "-h" || !cmd) {
     printUsage(USAGE);
     return cmd ? 0 : 4;
   }
+  if (cmd === "set" || cmd === "clear") return policyWriteCmd(cmd, rest, home);
   if (cmd !== "show") {
     printUsage(USAGE);
     return 4;
