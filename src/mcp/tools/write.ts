@@ -1169,7 +1169,10 @@ export function registerWriteTools(
         const o = ops(id);
         if (isToolResult(o)) return o;
         const r = await o.rescope(id, s, { touches, addAcceptance: add_acceptance, reason });
-        return okText(`rescoped ${id} → ${r.path} (still ${DRAFT_STATUS} — the human approves)`);
+        return okText(
+          `rescoped ${id} → ${r.path} (still ${DRAFT_STATUS} — the human approves)` +
+            (r.warnings?.length ? `\n${r.warnings.join("\n")}` : ""),
+        );
       } catch (e) {
         return errFrom(e);
       }
@@ -1264,7 +1267,10 @@ export function registerWriteTools(
             );
           }
           const r = await o.rescope(id, s, { touches, addAcceptance: add_acceptance, reason });
-          return okText(`rescoped ${id} → ${r.path} (still ${DRAFT_STATUS} — the human approves)`);
+          return okText(
+            `rescoped ${id} → ${r.path} (still ${DRAFT_STATUS} — the human approves)` +
+              (r.warnings?.length ? `\n${r.warnings.join("\n")}` : ""),
+          );
         }
         const r = await o.editDraft(id, s, {
           reason,
@@ -1283,7 +1289,10 @@ export function registerWriteTools(
           sections,
           checks,
         });
-        return okText(`edited ${id}${r.path ? ` → ${r.path}` : ""} (still ${DRAFT_STATUS} — the human approves)`);
+        return okText(
+          `edited ${id}${r.path ? ` → ${r.path}` : ""} (still ${DRAFT_STATUS} — the human approves)` +
+            (r.warnings?.length ? `\n${r.warnings.join("\n")}` : ""),
+        );
       } catch (e) {
         return errFrom(e);
       }
@@ -1347,13 +1356,14 @@ export function registerWriteTools(
         if (isToolResult(s)) return s;
         const o = ops();
         if (isToolResult(o)) return o;
-        const { ids, files, ready, impact } = await o.propose(items, s);
+        const { ids, files, ready, impact, warnings } = await o.propose(items, s);
         return okText(
           (files.length
             ? ids.map((id, i) => `proposed ${id} → ${files[i]}`).join("\n")
             : `proposed ${ids.join(", ")}`) +
             (ready.length ? `\n${READY_STATUS} (autonomy: solo): ${ready.join(", ")}` : "") +
-            (impact?.length ? `\n${impact.join("\n")}` : ""),
+            (impact?.length ? `\n${impact.join("\n")}` : "") +
+            (warnings?.length ? `\n${warnings.join("\n")}` : ""),
         );
       } catch (e) {
         return errFrom(e);

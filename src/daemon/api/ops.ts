@@ -775,6 +775,37 @@ const titleKey = (title: string): string =>
     .replace(/^\s*bug\s*:/, "")
     .replace(/[\s\p{P}\p{S}]+/gu, "");
 
+/** One App node as rankApps reads it — id plus the keys/labels a Touches prefix or a title can name. */
+interface RankableApp {
+  id: string;
+  repo?: string;
+  aliases?: string[];
+  domains?: string[];
+}
+
+/**
+ * TE-0766: the nearest Apps to an item — the rankDomains scoring run over
+ * each App's id, repo, aliases and domains against the item's title,
+ * summary and domains (the same ranking the approval refusal names).
+ * Best first; every App comes back — a weak best is still the suggestion
+ * a refusal or warning prints.
+ */
+function rankApps(
+  apps: RankableApp[],
+  input: { strong: string; lead: string; body: string },
+  opts: { max?: number } = {},
+): string[] {
+  const defs: Record<string, DomainDef> = {};
+  for (const a of apps) {
+    defs[a.id] = {
+      keywords: [a.repo, ...(a.aliases ?? []), ...(a.domains ?? [])].filter(
+        (k): k is string => typeof k === "string" && k.length > 0,
+      ),
+    };
+  }
+  return rankDomains(input, defs, { min: 0, max: opts.max ?? 3 });
+}
+
 /** One `rule_checks:` entry's run spec (TE-0608 / RL4). */
 type RuleCheckSpec = WorkspaceConfig["rule_checks"][string];
 
@@ -3766,6 +3797,92 @@ export class WorkspaceOps {
       text = await readFile(join(this.wsr.ws.plansDir, it.path), "utf8").catch(() => "");
     }
     return parseTouches(text);
+  }
+
+  /**
+   * TE-0766 / TE-0759: the Touches→App write-time rules. Every stored
+   * `repo: path` prefix resolves through the K-b resolver — an unknown
+   * or ambiguous prefix refuses and names the nearest App; a case-only
+   * miss is rewritten to the App key's own case; empty or TBD Touches
+   * with no cross-cutting mark only warns (the draft may still say TBD —
+   * approval is the gate that refuses it). Containers and sources are
+   * exempt from the warning: a plan's Apps derive from its children, and
+   * a source document never faces approval. Dormant when the item's pack
+   * has no live resolve relation on the touches field — no apps pack.
+   */
+  private touchesAppCheck(
+    pack: Pack,
+    type: string,
+    touches: string[] | undefined,
+    hint: { title?: string; summary?: string; domains?: string[] },
+    what: string,
+  ): { touches?: string[]; warning?: string } {
+    const values = touches ?? [];
+    const res = this.index.resolveFieldKeys(pack, TOUCHES_FIELD, values);
+    if (res.dormant) return { touches };
+    const nearest = () => {
+      const apps = res.nodes.map((n) => {
+        const m = n.meta as unknown as Record<string, unknown>;
+        return {
+          id: n.meta.id,
+          repo: typeof m.repo === "string" ? m.repo : undefined,
+          aliases: Array.isArray(m.aliases)
+            ? m.aliases.filter((a): a is string => typeof a === "string")
+            : undefined,
+          domains: n.meta.domains,
+        };
+      });
+      return rankApps(
+        apps,
+        {
+          strong: `${hint.title ?? ""}\n${(hint.domains ?? []).join(" ")}`,
+          lead: hint.summary ?? "",
+          body: "",
+        },
+        { max: 1 },
+      )[0];
+    };
+    const nearText = () => {
+      const n = nearest();
+      return n ? ` — nearest App: ${n}` : "";
+    };
+    let marked = false;
+    let resolved = false;
+    const out = values.map((raw, i) => {
+      // the cross-cutting mark is not a key candidate (TE-0762 parses it)
+      if (crossCuttingMark(raw) !== undefined) {
+        marked = true;
+        return raw;
+      }
+      const r = res.results[i];
+      if (r.candidate === undefined) return raw;
+      if (r.matches.length === 0) {
+        throw new ValidationError(
+          `${what}: touches prefix '${r.candidate}' matches no App${nearText()} — ` +
+            `fix the prefix, or the App record's keys/aliases`,
+        );
+      }
+      if (r.matches.length > 1) {
+        throw new ValidationError(
+          `${what}: touches prefix '${r.candidate}' matches ${r.matches.length} Apps ` +
+            `(${r.matches.map((m) => m.id).join(", ")})${nearText()} — the prefix is ambiguous`,
+        );
+      }
+      resolved = true;
+      const m = r.matches[0];
+      // case is converted, never refused — store the App key's own case
+      return m.key === r.candidate ? raw : `${m.key}${r.tail}`;
+    });
+    if (!resolved && !marked && !isContainerType(type) && !isSourceType(type)) {
+      return {
+        touches: touches === undefined ? undefined : out,
+        warning:
+          `${what}: no App — Touches is empty or TBD; approval will refuse it` +
+          nearText() +
+          ` — name a Touches prefix, or mark 'cross-cutting — <reason>'`,
+      };
+    }
+    return { touches: touches === undefined ? undefined : out };
   }
 
   /** Repo name → local checkout dir, built once — the shared resolver (git resources, `repos:` globs, the root). */
@@ -7456,6 +7573,7 @@ export class WorkspaceOps {
     // An item that still has none is refused — an untagged task is
     // invisible to domain filters and suggestions.
     const defs = await this.store.currentDomains();
+    const appWarnings: string[] = [];
     const enriched = drafts.map((d, i) => {
       let domains = normalizeDomains(d.domains ?? []);
       // TE-0180: a discussion infers too — a saved chat with no #tag is
@@ -7480,6 +7598,19 @@ export class WorkspaceOps {
           `propose item ${i} '${d.title}': no domain given and none inferred — a task needs at least one domain`,
         ).withNext('propose — pass domains: ["<domain>"]');
       }
+      // TE-0766: Touches prefixes resolve against the Apps at write time —
+      // an unknown or ambiguous prefix refuses naming the nearest App, a
+      // case-only miss stores the App key's own case, and empty/TBD
+      // Touches without a cross-cutting mark only warns (approval is the
+      // gate that refuses it). Dormant without the apps pack.
+      const appCheck = this.touchesAppCheck(
+        this.packForType(d.type ?? DEFAULT_TYPE),
+        d.type ?? DEFAULT_TYPE,
+        d.touches,
+        { title: d.title, summary: d.summary, domains },
+        `propose item ${i} '${d.title}'`,
+      );
+      if (appCheck.warning) appWarnings[i] = appCheck.warning;
       // a follow-up stays in the project of the work it was found in — a
       // fix of a teamengage item is teamengage work, not default-project
       // work. Only one unambiguous project inherits; mixed or unknown
@@ -7518,7 +7649,7 @@ export class WorkspaceOps {
         this.wsr.ws.config.mode === "overlay" &&
         !(isSourceType(d.type ?? DEFAULT_TYPE) || (d.type ?? DEFAULT_TYPE) === FEATURE_TYPE)
       ) {
-        const touches = parseTouches(`touches: ${(d.touches ?? []).join("; ")}`);
+        const touches = parseTouches(`touches: ${(appCheck.touches ?? d.touches ?? []).join("; ")}`);
         for (const fault of checkFaults(d.checks ?? [], touches)) {
           throw new ValidationError(`propose item ${i} '${d.title}': ${fault}`);
         }
@@ -7567,7 +7698,7 @@ export class WorkspaceOps {
         }
         sections = normalized;
       }
-      return { ...d, project, domains, sections };
+      return { ...d, project, domains, sections, touches: appCheck.touches };
     });
     void this.actorFor(actor);
     // DE-0299/TE-0653: id and file-number allocation reads the plans
@@ -7748,7 +7879,12 @@ export class WorkspaceOps {
     // GF3: a graphify blast-radius hint per item — files the touched code
     // reaches that its Touches do not name. A hint only; it never refuses.
     const impact = await this.graphifyProposeHints(enriched, ids);
-    return { ...r, ids, ready, impact, ...(warn ? { warn } : {}) };
+    // TE-0766: one warning line per draft whose Touches names no App —
+    // the draft lands anyway; approval is the gate that refuses it
+    const warnings = appWarnings
+      .map((w, i) => (w ? `${ids[i]}: ${w}` : undefined))
+      .filter((w): w is string => w !== undefined);
+    return { ...r, ids, ready, impact, ...(warnings.length ? { warnings } : {}), ...(warn ? { warn } : {}) };
   }
 
   /**
@@ -11443,7 +11579,7 @@ export class WorkspaceOps {
     id: string,
     actor: Session | "human",
     change: { touches?: string[]; addAcceptance?: string[]; reason: string },
-  ) {
+  ): Promise<{ path: string; warnings?: string[] }> {
     const it = this.item(id);
     this.assertCrossCuttingMark(actor, it, change.touches);
     if (actor !== "human" && actor.tier === "light") {
@@ -11456,8 +11592,25 @@ export class WorkspaceOps {
         `edit ${id} {reason, touches|add_acceptance}`,
       );
     }
+    // TE-0766: the same Touches→App rules propose enforces — an unknown or
+    // ambiguous prefix refuses naming the nearest App, a case-only miss
+    // stores the App key's own case, empty/TBD Touches only warns
+    let touches = change.touches;
+    let warning: string | undefined;
+    if (change.touches !== undefined) {
+      const chk = this.touchesAppCheck(
+        this.index.packOf(it) ?? PACK,
+        it.meta.type,
+        change.touches,
+        { title: it.meta.title, domains: it.meta.domains },
+        `rescope ${id}`,
+      );
+      touches = chk.touches;
+      warning = chk.warning;
+    }
     try {
-      return await this.store.rescope(id, change, this.actorFor(actor));
+      const r = await this.store.rescope(id, { ...change, touches }, this.actorFor(actor));
+      return warning ? { ...r, warnings: [warning] } : r;
     } catch (e) {
       // store.rescope refuses a non-draft — the human moves it back to draft
       if (e instanceof TeError && !e.next) e.withNext(`ask ${id} {question}`);
@@ -11493,7 +11646,7 @@ export class WorkspaceOps {
       /** replaces the `## Checks` section (GL-0348); [] or null clears it */
       checks?: Check[] | null;
     },
-  ) {
+  ): Promise<{ path?: string; warnings?: string[] }> {
     const existing = this.item(id);
     this.assertCrossCuttingMark(actor, existing, change.touches);
     if (actor !== "human" && actor.tier === "light") {
@@ -11537,6 +11690,22 @@ export class WorkspaceOps {
       `edit ${id}`,
     );
     for (const t of change.targets ?? []) parseTargetRef(t); // throws on a bad ref
+    // TE-0766: the same Touches→App rules propose enforces — an unknown or
+    // ambiguous prefix refuses naming the nearest App, a case-only miss
+    // stores the App key's own case, empty/TBD Touches only warns
+    let touchesNorm = change.touches;
+    let warning: string | undefined;
+    if (change.touches !== undefined) {
+      const chk = this.touchesAppCheck(
+        this.index.packOf(existing) ?? PACK,
+        existing.meta.type,
+        change.touches,
+        { title: existing.meta.title, domains: existing.meta.domains },
+        `edit ${id}`,
+      );
+      touchesNorm = chk.touches;
+      warning = chk.warning;
+    }
     // TE-0342: a checks or touches change is checked against the item's
     // resulting checks+touches — the same rules propose enforces, so a
     // fault never lands only to be reported by validate later
@@ -11550,13 +11719,14 @@ export class WorkspaceOps {
       const touches =
         change.touches === undefined
           ? await this.touchesOf(existing)
-          : parseTouches(`touches: ${change.touches.join("; ")}`);
+          : parseTouches(`touches: ${(touchesNorm ?? []).join("; ")}`);
       for (const fault of checkFaults(checks, touches)) {
         throw new ValidationError(`edit ${id}: ${fault}`);
       }
     }
     try {
-      return await this.store.editDraft(id, change, this.actorFor(actor));
+      const r = await this.store.editDraft(id, { ...change, touches: touchesNorm }, this.actorFor(actor));
+      return warning ? { ...r, warnings: [warning] } : r;
     } catch (e) {
       // store.editDraft refuses a non-draft — the human moves it back to draft
       if (e instanceof TeError && !e.next) e.withNext(`ask ${id} {question}`);

@@ -536,6 +536,22 @@ export interface ResolvedRef {
 }
 
 /**
+ * One stored string's ad-hoc resolution (TE-0766): `candidate` is the
+ * key after the relation's member/extract transform — undefined when the
+ * string yields none (no delimiter, or a member a bare string cannot
+ * carry); `tail` is the raw substring from the extract delimiter on
+ * ("" without one) so the caller can rebuild the string with the matched
+ * key's own case; `matches` the admitted nodes, deduped by id, each
+ * carrying the stored key spelling that hit.
+ */
+export interface AdhocKeyResolution {
+  raw: string;
+  candidate?: string;
+  tail: string;
+  matches: { id: string; key: string }[];
+}
+
+/**
  * The origin stamp on an effective edge value (TE-0539 / SV3): `own` —
  * the node's stored refs; `inherited` — `from` names the ancestor id
  * that supplied the value: the nearest ancestor carrying the field, or
@@ -2222,6 +2238,95 @@ export class Index {
     if (this.packs === undefined) return PACK;
     const name = it.pack ?? this.pack;
     return name === undefined ? PACK : this.packs.get(name);
+  }
+
+  /**
+   * TE-0766: resolve a key-resolved field's stored strings for an item
+   * that does not exist yet or is being rescoped — the same member /
+   * extract transform, case-insensitive key match and `to` admission the
+   * derive pass applies, run on demand at propose/edit/rescope time.
+   *
+   * `dormant` is true when the pack declares no `resolve` relation on
+   * `field`, or every such relation's `to` names only packs this index
+   * does not load — the apps pack absent keeps the whole check off.
+   * `nodes` is every node the live relations admit (the set a refusal
+   * ranks its nearest suggestion from); `results` answers per input
+   * string, in order.
+   */
+  resolveFieldKeys(
+    pack: Pack,
+    field: string,
+    values: string[],
+  ): { dormant: boolean; nodes: IndexedItem[]; results: AdhocKeyResolution[] } {
+    const relations = (pack.relations ?? []).filter(
+      (r) => r.field === field && r.resolve !== undefined,
+    );
+    const loadedNames = new Set(this.loadedPacks().map((p) => p.name));
+    const live = relations.filter((rel) => {
+      const to = rel.to ?? [];
+      if (!to.length) return true; // an empty `to` admits any node
+      return to.some((entry) => loadedNames.has(parseToType(entry).pack ?? pack.name));
+    });
+    if (!live.length) return { dormant: true, nodes: [], results: [] };
+    const admits = (rel: PackRelation, it: IndexedItem) =>
+      targetAllowed(rel, pack.name, { pack: it.pack ?? this.pack, type: it.meta.type });
+    const nodes: IndexedItem[] = [];
+    for (const it of [...this.items.values(), ...this.duplicateNodes]) {
+      if (live.some((rel) => admits(rel, it))) nodes.push(it);
+    }
+    // lowercased key → the (node, stored-key spelling) pairs producing it
+    const keyMap = new Map<string, { item: IndexedItem; key: string }[]>();
+    for (const it of nodes) {
+      const np = this.packOf(it);
+      if (!np) continue;
+      for (const key of keyValues(np, it.meta)) {
+        const l = key.toLowerCase();
+        const list = keyMap.get(l) ?? [];
+        if (!list.some((e) => e.item === it && e.key === key)) list.push({ item: it, key });
+        keyMap.set(l, list);
+      }
+    }
+    const results = values.map((raw): AdhocKeyResolution => {
+      // the cross-cutting mark is no key candidate (TE-0762) — even one
+      // carrying ':' never yields a candidate.
+      if (crossCuttingMark(raw) !== undefined) {
+        return { raw, tail: "", matches: [] };
+      }
+      const matches = new Map<string, { id: string; key: string }>();
+      let candidate: string | undefined;
+      let tail = "";
+      for (const rel of live) {
+        const rs = typeof rel.resolve === "object" ? rel.resolve : undefined;
+        if (rs?.member !== undefined) continue; // a bare string carries no member
+        let s = raw.trim();
+        let t = "";
+        const before = rs?.extract?.before;
+        if (before !== undefined) {
+          const i = s.indexOf(before);
+          if (i < 0) continue;
+          const key = s.slice(0, i).trim();
+          if (!key) continue;
+          t = s.slice(i);
+          s = key;
+        } else if (!s) continue;
+        if (candidate === undefined) {
+          candidate = s;
+          tail = t;
+        }
+        for (const e of keyMap.get(s.toLowerCase()) ?? []) {
+          if (!admits(rel, e.item)) continue;
+          if (!matches.has(e.item.meta.id))
+            matches.set(e.item.meta.id, { id: e.item.meta.id, key: e.key });
+        }
+      }
+      return {
+        raw,
+        candidate,
+        tail,
+        matches: [...matches.values()].sort((a, b) => compareIds(a.id, b.id)),
+      };
+    });
+    return { dormant: false, nodes, results };
   }
 
   /**

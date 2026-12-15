@@ -223,6 +223,14 @@ export const AUTHORING_RULES = `Writing plans and tasks (overlay mode — the ta
   or they are inferred from the title/touches/summary — a proposal where
   nothing applies is refused. A fix (type bug, or fix/bug/defect/
   regression words in title or summary) always gets #bug.
+- Touches prefixes name an App: propose, edit and rescope resolve each
+  'repo: path' prefix against the workspace's Apps — an unknown or
+  ambiguous prefix is refused with the nearest App named, and a prefix
+  that matches only by case is stored in the App key's own case. Empty or
+  TBD Touches bring a warning, not a refusal — approval is the gate that
+  refuses them — unless the entry is the human's
+  'cross-cutting — <reason>' mark. A workspace with no apps pack skips
+  the rule.
 - Never edit or remove the "te:" frontmatter line; never move files into
   done/ — status lives in TeamEngage, the human moves files.
 - Notes worth keeping in a task: note <id> {text} (appends to its "## Notes").
