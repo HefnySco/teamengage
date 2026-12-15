@@ -2,6 +2,7 @@ import { z } from "zod";
 import { Prefix } from "./refs.js";
 import { Tier, TIERS } from "./item.js";
 import { Capability } from "./actor.js";
+import { Policy } from "../policy/policy.js";
 
 /**
  * Resource kinds (DESIGN §4, §6.3). A `git` resource is either a local checkout
@@ -341,6 +342,18 @@ export const WorkspaceConfig = z
           .nullable()
           .transform((v) => v ?? {}),
       )).default({}),
+    /**
+     * TE-0797: per-App delegation policies — a key is an App id or alias,
+     * or `group:<name>` for an `app_groups` entry. `effectivePolicy`
+     * (core/policy) takes the strictest value per field over an item's
+     * resolved Apps, their groups and its domain policies; the workspace
+     * `autonomy` is the default when no policy reaches the item.
+     */
+    app_policies: z.record(z.string(), Policy).default({}),
+    /** TE-0797: group name → the App ids/aliases it bundles for `group:<name>` policy keys */
+    app_groups: z.record(z.string(), z.array(z.string())).default({}),
+    /** TE-0797: cross-cutting domain name → Policy — applies to any item carrying the domain */
+    domain_policies: z.record(z.string(), Policy).default({}),
     /** overlay mode: globs (relative to the root) of `.md` files that are not tasks */
     ignore: z.array(z.string()).default([]),
     /** Duration string like `24h`, `30m`, `7d`. */

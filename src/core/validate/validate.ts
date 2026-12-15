@@ -129,6 +129,9 @@ export type FindingKind =
   // item's Apps nor a cross_cutting domain — the union rule only adds,
   // so hand-added drift is report-only here
   | "app_domain"
+  // TE-0797: a workspace.yaml policy key that names no App, alias,
+  // group or domain — dead config
+  | "policy_key"
   | "context_file"
   | "review_models"
   | "agent_models"
@@ -708,6 +711,74 @@ export function appSkillFindings(index: Index): Finding[] {
           ? `${it.meta.id} skill '${raw.trim()}' matches no workspace skill`
           : `${it.meta.id} skill must name a workspace skill (skills/<name>/SKILL.md)`,
     });
+  }
+  return out;
+}
+
+/**
+ * TE-0797: a policy key that names nothing is dead config — an
+ * app_policies key must be an App id, an App alias or `group:<name>`
+ * for a declared app_groups entry; an app_groups member must be an App
+ * id or alias; a domain_policies key must be a declared domain. App
+ * names come from the apps-pack nodes' id and aliases; dormant when
+ * workspace.yaml cannot be read.
+ */
+export function policyFindings(index: Index): Finding[] {
+  let config: ReturnType<typeof loadWorkspaceConfig>;
+  try {
+    config = loadWorkspaceConfig(index.plansDir);
+  } catch {
+    return [];
+  }
+  const appPolicies = config.app_policies ?? {};
+  const appGroups = config.app_groups ?? {};
+  const domainPolicies = config.domain_policies ?? {};
+  if (!Object.keys(appPolicies).length && !Object.keys(appGroups).length && !Object.keys(domainPolicies).length) {
+    return [];
+  }
+
+  const appNames = new Set<string>();
+  for (const it of [...index.items.values(), ...index.duplicateNodes]) {
+    if ((it.pack ?? index.pack) !== APPS_PACK || it.meta.type !== "app") continue;
+    const m = it.meta as unknown as Record<string, unknown>;
+    const names = [it.meta.id, ...(Array.isArray(m.aliases) ? m.aliases : [])];
+    for (const n of names) {
+      if (typeof n === "string" && n.trim()) appNames.add(n.trim().toLowerCase());
+    }
+  }
+  const groupNames = new Set(Object.keys(appGroups).map((g) => g.trim().toLowerCase()));
+  const domainNames = new Set(Object.keys(config.domains ?? {}).map((d) => normalizeDomain(d)));
+
+  const out: Finding[] = [];
+  const bad = (key: string, what: string, message: string) =>
+    out.push({
+      severity: "error",
+      kind: "policy_key",
+      path: join(index.plansDir, "workspace.yaml"),
+      message: `workspace.yaml ${what} '${key}' ${message}`,
+    });
+
+  for (const key of Object.keys(appPolicies)) {
+    const k = key.trim().toLowerCase();
+    if (k.startsWith("group:")) {
+      if (!groupNames.has(k.slice("group:".length))) {
+        bad(key, "app_policies", `names group '${key.slice(key.indexOf(":") + 1)}' — no app_groups entry declares it`);
+      }
+    } else if (!appNames.has(k)) {
+      bad(key, "app_policies", "is not an App id, alias or group:<name>");
+    }
+  }
+  for (const [group, members] of Object.entries(appGroups)) {
+    for (const member of members) {
+      if (!appNames.has(member.trim().toLowerCase())) {
+        bad(member, `app_groups '${group}'`, "is not an App id or alias");
+      }
+    }
+  }
+  for (const key of Object.keys(domainPolicies)) {
+    if (!domainNames.has(normalizeDomain(key))) {
+      bad(key, "domain_policies", "is not a declared domain");
+    }
   }
   return out;
 }
@@ -1896,6 +1967,7 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
   findings.push(...crossCuttingFindings(index));
   findings.push(...appDomainFindings(index));
   findings.push(...appSkillFindings(index));
+  findings.push(...policyFindings(index));
   findings.push(...validationRuleFindings(index.loadedPacks(), validationNodesOf(index)));
   findings.push(...twinItemFindings(index));
   findings.push(...derivedStatusFindings(index));
