@@ -10,7 +10,6 @@ import { WorkspaceOps } from "../src/daemon/api/ops.js";
 import { FakeClock } from "../src/core/clock/clock.js";
 import type { WorkspaceRuntime } from "../src/daemon/server/context.js";
 import { contextEnvFor, relationContextLines } from "../src/core/pack/context.js";
-import { validate } from "../src/core/validate/validate.js";
 
 /**
  * TE-0785: an App names the persona skill an agent loads — the optional
@@ -164,8 +163,10 @@ describe("the App page shows the skill (TE-0785)", () => {
 });
 
 describe("te validate flags an unknown skill name (TE-0785)", () => {
-  it("flags app-bad's no-such-skill and nothing else", () => {
-    const findings = validate(ops.index).filter(
+  it("flags app-bad's no-such-skill and nothing else", async () => {
+    // ops.findings() is the assembleFindings path GET /api/findings reads —
+    // validate() alone never reaches the live feed
+    const findings = (await ops.findings()).filter(
       (f) => f.kind === "unresolved_ref" && f.message.includes("skill"),
     );
     expect(findings).toHaveLength(1);
