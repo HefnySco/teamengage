@@ -108,9 +108,17 @@ import {
   unknownViewError,
   type Pack,
   type FieldSpec,
+  type PackRelation,
   type ViewAnswer,
 } from "../../core/pack/index.js";
-import { edgeRef, keyValues, metaRefs, shapeAllowed } from "../../core/model/refs.js";
+import {
+  edgeRef,
+  keyValues,
+  metaRefs,
+  relationEdgeEntries,
+  shapeAllowed,
+  targetAllowed,
+} from "../../core/model/refs.js";
 import {
   DEFAULT_ITEM_LAYOUT,
   KERNEL_PHASES,
@@ -165,7 +173,7 @@ import {
   type Actor,
   type AppLinkVerdict,
 } from "../../core/state/machine.js";
-import { layoutDefaultWidget, parseToType, typeSpec } from "../../core/pack/load.js";
+import { APPS_PACK, layoutDefaultWidget, parseToType, typeSpec } from "../../core/pack/load.js";
 import { mayTakeClaim } from "../../core/claims/takeover.js";
 import {
   actorOfSession,
@@ -294,6 +302,7 @@ import {
   scopeTargetOfIdentity,
   CONTEXT_TIER,
   type ContextCandidate,
+  type ContextReason,
   type MemoryIdentity,
   type MemoryMatchConfig,
   type ClaimServedRule,
@@ -889,8 +898,12 @@ const decisionAppNames = (d: { meta: DecisionMeta }): string[] => {
  * TE-0783: the reason a ranked context line prints — a 'same app' match
  * names the App node id it landed on.
  */
-const contextReasonText = (r: { reason: string; app?: string }): string =>
-  r.app !== undefined ? `same app ${r.app}` : r.reason;
+const contextReasonText = (r: { reason: string; app?: string; via?: string }): string =>
+  r.reason === "used app" && r.app !== undefined
+    ? `used app ${r.app} (used by ${r.via ?? "?"})`
+    : r.app !== undefined
+      ? `same app ${r.app}`
+      : r.reason;
 
 /**
  * The question a decision answered, one line (TE-0405): the frontmatter
@@ -3417,6 +3430,12 @@ export class WorkspaceOps {
       // TE-0783: the item's resolved Apps — a leaf's own Touches Apps, a
       // container's derived set (TE-0763); empty without the apps pack
       apps: it.resolved_apps ?? [],
+      // TE-0784: the Apps those Apps `use` — knowledge_uses_hops deep
+      // (default 1, 0 off); empty without the apps pack
+      used_apps: this.usedAppsOf(
+        it.resolved_apps ?? [],
+        this.wsr.ws.config.knowledge_uses_hops,
+      ),
     };
     // every item's Touches once — the overlap checks and the context
     // ranking share the map instead of re-reading each file per use
@@ -3658,19 +3677,33 @@ export class WorkspaceOps {
         provenance: decisionProvenance(d),
       });
     }
+    // TE-0784: until the knowledge budget lands (TE-0788), 'used app'
+    // candidates share a flat cap of five lines across the ranked
+    // knowledge — decisions, lessons and similar done items together;
+    // the budget task replaces the flat five with a third of the budget
+    let used_app_lines = 0;
+    const USED_APP_LINE_CAP = 5;
+    const withinUsedAppCap = <R extends { reason: ContextReason }>(rows: R[]): R[] =>
+      rows.filter((r) => {
+        if (r.reason !== "used app") return true;
+        used_app_lines += 1;
+        return used_app_lines <= USED_APP_LINE_CAP;
+      });
     // a decision whose only link is the domain stays out — it waits
     // behind more=domain_decisions
-    const context_decisions = rankContext(ctx_item, decision_candidates)
-      .filter((r) => r.tier < CONTEXT_TIER["same domain"])
-      .map((r) => ({
-        id: r.candidate.id,
-        title: r.candidate.title_live,
-        item: r.candidate.item!,
-        question: r.candidate.question,
-        provenance: r.candidate.provenance,
-        reason: contextReasonText(r),
-        conflicts: conflicts.get(r.candidate.id),
-      }));
+    const context_decisions = withinUsedAppCap(
+      rankContext(ctx_item, decision_candidates).filter(
+        (r) => r.tier < CONTEXT_TIER["same domain"],
+      ),
+    ).map((r) => ({
+      id: r.candidate.id,
+      title: r.candidate.title_live,
+      item: r.candidate.item!,
+      question: r.candidate.question,
+      provenance: r.candidate.provenance,
+      reason: contextReasonText(r),
+      conflicts: conflicts.get(r.candidate.id),
+    }));
     // the folded domain list holds only what the ranked block did not
     // already show — a decision printed once does not count twice
     const context_shown = new Set(context_decisions.map((d) => d.id));
@@ -3746,13 +3779,13 @@ export class WorkspaceOps {
       line: `[#${e.domain}] ${e.line}`,
     }));
     // a lesson that ranks on age alone is noise for this item
-    const context_lessons = rankContext(ctx_item, lesson_candidates)
-      .filter((r) => r.reason !== "recent")
-      .map((r) => ({
-        ref: lessonShownRef(r.candidate.id),
-        line: r.candidate.line,
-        reason: contextReasonText(r),
-      }));
+    const context_lessons = withinUsedAppCap(
+      rankContext(ctx_item, lesson_candidates).filter((r) => r.reason !== "recent"),
+    ).map((r) => ({
+      ref: lessonShownRef(r.candidate.id),
+      line: r.candidate.line,
+      reason: contextReasonText(r),
+    }));
     const done_items = [...this.index.items.values()].filter(
       (d) => d.meta.id !== it.meta.id && d.meta.status === DONE_STATUS,
     );
@@ -3775,9 +3808,8 @@ export class WorkspaceOps {
     );
     // a done item that ranks on age alone is not similar — it stays out
     const similar = await Promise.all(
-      ranked_done
-        .filter((r) => r.reason !== "recent")
-        .map(async (r, i) => {
+      withinUsedAppCap(ranked_done.filter((r) => r.reason !== "recent")).map(
+        async (r, i) => {
           const d = this.index.get(r.candidate.item!)!;
           return {
             ...historyRow(d),
@@ -3785,7 +3817,8 @@ export class WorkspaceOps {
             // only the shown top 3 pay the rejected-options file reads
             ...(i < 3 ? { rejected: (await this.rejectedOptionsOf(d)).slice(0, 3) } : {}),
           };
-        }),
+        },
+      ),
     );
     // TE-0311 / K3: the stored results decorated with derived freshness —
     // the item page marks a stale result stale and shows its age
@@ -4251,6 +4284,88 @@ export class WorkspaceOps {
       });
     }
     return out;
+  }
+
+  /**
+   * TE-0784: the Apps the item's Apps reach through the apps pack's
+   * `uses` edges — a breadth-first walk `knowledge_uses_hops` deep
+   * (default 1; 0 turns the signal off). Each entry names the used App
+   * node id and the App whose `uses` edge reached it — the 'used app'
+   * reason prints both. An entry that resolves to no node, or to a node
+   * the relation's `to` does not admit, contributes nothing; dormant
+   * without the apps pack.
+   */
+  private usedAppsOf(appIds: string[], hops: number): { id: string; via: string }[] {
+    if (hops <= 0 || appIds.length === 0) return [];
+    const out = new Map<string, string>();
+    const visited = new Set(appIds);
+    let frontier = [...new Set(appIds)];
+    for (let depth = 0; depth < hops && frontier.length > 0; depth++) {
+      const next: string[] = [];
+      for (const id of frontier) {
+        const node =
+          this.index.items.get(id) ??
+          this.index.duplicateNodes.find((d) => d.meta.id === id);
+        const pack = node ? this.index.packOf(node) : undefined;
+        // the node's own pack's `uses` relation whose `to` admits an
+        // apps-pack app — the teamengage pack's resource `uses` never
+        // qualifies because its `to` names ops resources
+        const rel = pack?.relations?.find(
+          (r) =>
+            r.field === "uses" &&
+            (r.to ?? []).some((t) => {
+              const q = parseToType(t);
+              return (q.pack ?? pack.name) === APPS_PACK && q.type === "app";
+            }),
+        );
+        if (!node || !pack || !rel) continue;
+        for (const edge of relationEdgeEntries(node.meta, rel)) {
+          const target = this.appNodeForUsesRef(edgeRef(edge), rel, pack.name);
+          if (!target || visited.has(target.meta.id)) continue;
+          visited.add(target.meta.id);
+          out.set(target.meta.id, id);
+          next.push(target.meta.id);
+        }
+      }
+      frontier = next;
+    }
+    return [...out.entries()]
+      .map(([id, via]) => ({ id, via }))
+      .sort((a, b) => compareIds(a.id, b.id) || compareIds(a.via, b.via));
+  }
+
+  /**
+   * TE-0784: one `uses` entry → the App node it names — the node id
+   * first, then the App type's declared keys (repo, aliases) like every
+   * other App name resolves. Only a node the relation's `to` admits
+   * answers; anything else is no edge.
+   */
+  private appNodeForUsesRef(
+    ref: string,
+    rel: PackRelation,
+    ownerPack: string,
+  ): IndexedItem | undefined {
+    if (typeof ref !== "string") return undefined;
+    const id = ref.includes(":") ? ref.slice(ref.indexOf(":") + 1) : ref;
+    const key = id.trim().toLowerCase();
+    if (!key) return undefined;
+    const admits = (node: IndexedItem) =>
+      targetAllowed(rel, ownerPack, {
+        pack: node.pack ?? this.index.pack,
+        type: node.meta.type,
+      });
+    const direct =
+      this.index.items.get(id) ??
+      this.index.duplicateNodes.find((d) => d.meta.id === id);
+    if (direct && admits(direct)) return direct;
+    for (const node of this.index.items.values()) {
+      if ((node.pack ?? this.index.pack) !== APPS_PACK || node.meta.type !== "app") continue;
+      const pack = this.index.packOf(node);
+      if (!pack) continue;
+      if (!keyValues(pack, node.meta).some((k) => k.toLowerCase() === key)) continue;
+      if (admits(node)) return node;
+    }
+    return undefined;
   }
 
   /**
