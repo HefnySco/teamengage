@@ -50,9 +50,23 @@ types:
     keys: [id, repo, aliases]            # the strings that resolve to this node (K-b)
     statuses: [active]
     initial: active
-    fields: [id, title, status, kind, repo, build, run, cwd, args, aliases, domains, uses, version]
+    fields: [id, title, status, kind, repo, build, run, cwd, args, aliases, domains, uses, version, skill]
     required: [id, title, kind]
     note: "a module, server, tool, script or common lib — where the code is and how to build/run it"
+    # TE-0785: the persona section shows the workspace skill an agent
+    # loads for this App — the kernel section blocks keep their places
+    layout:
+      sections:
+        - id: persona
+          label: persona
+          hint: the workspace skill an agent loads for this App
+          open: true
+          hide_empty: true
+          fields: [skill]
+        - dependencies
+        - notes
+        - thoughts
+        - history
   - id: guideline
     claimable: false
     files: 'guidelines/*.guideline.md'
@@ -106,6 +120,10 @@ fields:
   domains:         {kind: array, items: string, optional: true}
   uses:            {kind: array, items: ref, optional: true}
   version:         {kind: int, optional: true}
+  # TE-0785: the name of a workspace skill (a skills/<name>/SKILL.md
+  # node, TE-0753) — the persona an agent loads before it works the App.
+  # Matched case-insensitively; te validate flags a name no skill answers
+  skill:           {kind: string, optional: true}
   applies_to:      {kind: array, items: ref, optional: true}
   derived_from:    {kind: array, items: ref, optional: true}
   decision:        {kind: string, optional: true}

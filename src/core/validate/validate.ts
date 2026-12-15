@@ -44,6 +44,7 @@ import {
   type FolderNode,
 } from "../index/folders.js";
 import { folderRefsInText } from "../files/folder-refs.js";
+import { workspaceSkillNames } from "../index/context.js";
 
 /** Plan-graph health check (DESIGN CR-0009). Feeds the human inbox + `te validate`. */
 
@@ -672,6 +673,40 @@ export function appDomainFindings(index: Index): Finding[] {
         `${it.meta.id} ${stray.map((d) => `'${d}'`).join(", ")} ` +
         `${stray.length === 1 ? "is" : "are"} not a domain of its Apps` +
         `${it.resolved_apps?.length ? "" : " (no App resolved)"} and not cross_cutting`,
+    });
+  }
+  return out;
+}
+
+/**
+ * TE-0785: an App's `skill` field names a workspace skill — a
+ * skills/<name>/SKILL.md node (TE-0753). The match is
+ * case-insensitive and prints the skill's own case, so only a name no
+ * skill node answers warns; the stored string is never rewritten.
+ * Dormant without the apps pack or when the workspace declares no
+ * skill node at all.
+ */
+export function appSkillFindings(index: Index): Finding[] {
+  if (!index.loadedPacks().some((p) => p.name === APPS_PACK)) return [];
+  const skills = workspaceSkillNames(index.loadedPacks(), index.items.values());
+  if (!skills.size) return [];
+  const out: Finding[] = [];
+  for (const it of index.items.values()) {
+    if ((it.pack ?? index.pack) !== APPS_PACK) continue;
+    const raw = (it.meta as unknown as Record<string, unknown>).skill;
+    if (raw === undefined || raw === null) continue;
+    const key = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+    if (key !== "" && skills.has(key)) continue;
+    out.push({
+      severity: "warning",
+      kind: "unresolved_ref",
+      item: it.meta.id,
+      path: it.path,
+      fix: "name a workspace skill (skills/<name>/SKILL.md) or drop the field",
+      message:
+        typeof raw === "string" && raw.trim()
+          ? `${it.meta.id} skill '${raw.trim()}' matches no workspace skill`
+          : `${it.meta.id} skill must name a workspace skill (skills/<name>/SKILL.md)`,
     });
   }
   return out;
@@ -1860,6 +1895,7 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
   findings.push(...decisionAppsFindings(index));
   findings.push(...crossCuttingFindings(index));
   findings.push(...appDomainFindings(index));
+  findings.push(...appSkillFindings(index));
   findings.push(...validationRuleFindings(index.loadedPacks(), validationNodesOf(index)));
   findings.push(...twinItemFindings(index));
   findings.push(...derivedStatusFindings(index));

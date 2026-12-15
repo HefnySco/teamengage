@@ -123,6 +123,19 @@ describe("apps-from-repos", () => {
     expect(doc.meta.kind).toBe("module"); // untouched fields still generated
   });
 
+  it("keeps a hand-set skill field on a rerun (TE-0785)", () => {
+    run();
+    const file = join(root, "apps", "droneengage_mod_a.app.md");
+    const first = readFileSync(file, "utf8");
+    expect(first).not.toContain("skill:");
+    writeFileSync(file, first.replace(/^kind: module$/m, "$&\nskill: de-cpp-engineer"));
+    run();
+    expect(appDoc("droneengage_mod_a").meta.skill).toBe("de-cpp-engineer");
+    // and a second rerun still keeps it — the field is not generated
+    run();
+    expect(appDoc("droneengage_mod_a").meta.skill).toBe("de-cpp-engineer");
+  });
+
   it("merges set fields: human additions kept, human removals honoured", () => {
     run();
     const file = join(root, "apps", "droneengage_mod_a.app.md");

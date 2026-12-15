@@ -2,7 +2,7 @@ import { parseItemRef } from "../address/refs.js";
 import type { Clock } from "../clock/clock.js";
 import { resolveRepoDirs, type LoadedWorkspace } from "../config/config.js";
 import type { IndexedItem } from "../index/index.js";
-import { shortMachineMatrix, type MachineMatrixFact } from "../index/context.js";
+import { shortMachineMatrix, workspaceSkillNames, type MachineMatrixFact } from "../index/context.js";
 import type { DecisionMeta } from "../model/decision.js";
 import type { ItemMeta } from "../model/item.js";
 import { keyValues, targetAllowed } from "../model/refs.js";
@@ -576,6 +576,45 @@ export function relationContextLines(
     }
   }
   lines.push(...boundSourceLines(env, items, it));
+  lines.push(...appSkillLines(env, items, it));
+  return lines;
+}
+
+/**
+ * TE-0785: the persona skill each resolved App names — one line per App,
+ * `skill: <name> — load it before you start`, so brief, claim and start
+ * tell the agent which workspace skill to load before it starts. The
+ * App's `skill` field stores the skill node's name; the lookup is
+ * case-insensitive and prints the skill's own case — a wrong-case value
+ * converts, never refuses. An App carrying no `skill` prints nothing;
+ * one naming a skill no node answers prints its stored value while
+ * `te validate` flags it.
+ */
+function appSkillLines(
+  env: ContextEnv,
+  items: Map<string, IndexedItem>,
+  it: IndexedItem,
+): string[] {
+  const appIds = it.resolved_apps;
+  if (!appIds?.length) return [];
+  const skills = workspaceSkillNames([...env.packs.values()], items.values());
+  if (!skills.size) return [];
+  const lines: string[] = [];
+  const seen = new Set<string>();
+  for (const appId of appIds) {
+    const app = items.get(appId);
+    const raw =
+      app === undefined
+        ? undefined
+        : (app.meta as unknown as Record<string, unknown>).skill;
+    if (typeof raw !== "string" || !raw.trim()) continue;
+    const name = skills.get(raw.trim().toLowerCase()) ?? raw.trim();
+    const line = `skill: ${name} — load it before you start`;
+    if (!seen.has(line)) {
+      seen.add(line);
+      lines.push(line);
+    }
+  }
   return lines;
 }
 

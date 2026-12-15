@@ -548,6 +548,37 @@ export function shortMachineMatrix(
   return `matrix=${tokens.join(" ")}`;
 }
 
+/**
+ * TE-0785: the workspace's skill node names — a lowercase lookup key
+ * (the node id and the declared `name`, both ways an App's `skill`
+ * field may spell it) mapped to the skill's own-case name. Skill nodes
+ * are the document types whose files glob lives under `skills/`
+ * (TE-0746/TE-0753); a workspace declaring none yields an empty map.
+ */
+export function workspaceSkillNames(
+  packs: readonly Pack[],
+  items: Iterable<{ meta: { id: string; type: string } }>,
+): Map<string, string> {
+  const types = new Set(
+    packs
+      .flatMap((p) => p.types)
+      .filter(
+        (t) =>
+          t.files !== undefined && t.files.startsWith("skills/") && t.files.endsWith("SKILL.md"),
+      )
+      .map((t) => t.id),
+  );
+  const out = new Map<string, string>();
+  if (!types.size) return out;
+  for (const it of items) {
+    if (!types.has(it.meta.type)) continue;
+    const declared = (it.meta as unknown as Record<string, unknown>).name;
+    const name = typeof declared === "string" && declared ? declared : it.meta.id;
+    for (const key of [it.meta.id, name]) out.set(key.toLowerCase(), name);
+  }
+  return out;
+}
+
 /* --- team memory delivery (TE-0584 / MM2) --------------------------------- */
 
 /**
