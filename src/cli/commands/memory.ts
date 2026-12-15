@@ -6,11 +6,14 @@ import { resolveWorkspace } from "../../core/config/config.js";
 import { liveBody } from "../../core/files/records.js";
 import {
   TEAM_LESSON_DOMAIN,
+  allPendingLessons,
   lessonEntries,
   lessonTextOf,
   memoryTextKey,
   pendingLessons,
   recordPendingLesson,
+  revivePendingLesson,
+  type LessonScope,
   type PendingLesson,
 } from "../../core/files/lessons.js";
 import { memoryReviewAfterMsOf, planMemoryImport, type MemoryProposal } from "../../import/memory.js";
@@ -45,13 +48,15 @@ const wsQ = (args: string[]) => {
 
 const MEMORY_HELP = `te memory — the records every agent remembers: lessons, preferences, facts, rules
 
-  te memory list [--kind k] [--json]   pending proposals, then stored records
+  te memory list [--kind k] [--all] [--json]   pending proposals, then stored records;
+                                       --all adds expired and settled proposals
   te memory show <id|n>                one record or proposal — version, scope, diff
   te memory approve <n> [--drop <line>] [--reason <text>]
                                        accept pending proposal n (a supersedes
                                        proposal becomes the record's next version)
   te memory drop <n> [--reason <text>] reject pending proposal n
   te memory edit <n> <text…>           rewrite a pending proposal's text
+  te memory revive <#domain:n|n>       bring an expired proposal back to pending
   te memory retire <id> <reason…>      stop delivering a record — it stays
                                        readable, marked retired
   te memory confirm <#domain:n>        re-confirm a preference/fact past
@@ -77,6 +82,10 @@ interface PendingView {
   see?: string;
   supersedes?: string;
   update?: { id: string; version: number; from: string; to: string };
+  /** TE-0775: settled states — open proposals never carry it */
+  state?: string;
+  expired_at?: string;
+  expire_reason?: string;
 }
 
 interface RecordView {
@@ -98,20 +107,28 @@ interface ShowView {
   pending?: PendingView;
 }
 
-const scopeText = (scope?: Record<string, string[]>): string => {
+const scopeText = (scope?: LessonScope | Record<string, string[]>): string => {
   if (!scope) return "";
   const parts = Object.entries(scope)
-    .filter(([, ids]) => ids?.length)
+    .filter((e): e is [string, string[]] => Array.isArray(e[1]) && e[1].length > 0)
     .map(([axis, ids]) => `${axis}:${ids.join(",")}`);
   return parts.length ? ` (${parts.join(" ")})` : "";
 };
 
-function printPending(p: PendingView): string {
-  const bits = [`pending #${p.domain}:${p.n}`, p.kind, `by ${p.by}`];
-  if (p.supersedes) bits.push(`→ ${p.update ? `${p.update.id} v${p.update.version}` : p.supersedes}`);
+function printPending(p: PendingView | PendingLesson): string {
+  const update = "update" in p ? p.update : undefined;
+  const bits = [`pending #${p.domain}:${p.n}`, p.kind ?? "lesson", `by ${p.by}`];
+  if (p.supersedes) bits.push(`→ ${update ? `${update.id} v${update.version}` : p.supersedes}`);
   if (p.see) bits.push(`see:${p.see}`);
   if (p.review_by) bits.push(`review_by ${p.review_by}`);
   if (p.source) bits.push(`from ${p.source}`);
+  if (p.state === "expired") {
+    bits.push(
+      `expired${p.expired_at ? ` ${p.expired_at}` : ""}${p.expire_reason ? ` — ${p.expire_reason}` : ""}`,
+    );
+  } else if (p.state && p.state !== "open") {
+    bits.push(p.state);
+  }
   return `${bits.join(" ")} ${p.text}${scopeText(p.scope)}`;
 }
 
@@ -134,6 +151,7 @@ export async function memoryCmd(args: string[], home?: string): Promise<number> 
     switch (sub) {
       case "list": {
         const kind = opt(rest, "--kind");
+        const all = flag(rest, "--all");
         const q = [
           kind ? `kind=${encodeURIComponent(kind)}` : "",
           opt(rest, "--ws") ? `ws=${encodeURIComponent(opt(rest, "--ws")!)}` : "",
@@ -144,19 +162,42 @@ export async function memoryCmd(args: string[], home?: string): Promise<number> 
           pending: PendingView[];
           records: RecordView[];
         };
+        // TE-0775: --all adds the proposals the open list hides — expired
+        // ones with their reason, and the approved/rejected settled ones
+        let settled: PendingLesson[] = [];
+        if (all) {
+          const { plansDir } = await memoryWorkspace(rest, home);
+          settled = (await allPendingLessons(plansDir)).filter((p) => p.state !== "open");
+        }
         if (json) {
-          process.stdout.write(`${JSON.stringify(r, null, 2)}\n`);
+          process.stdout.write(
+            `${JSON.stringify(all ? { ...r, settled } : r, null, 2)}\n`,
+          );
           return 0;
         }
         if (r.pending.length) {
           process.stdout.write("pending proposals:\n");
           for (const p of r.pending) process.stdout.write(`  ${printPending(p)}\n`);
         }
+        const expired = settled.filter((p) => p.state === "expired");
+        const done = settled.filter((p) => p.state !== "expired");
+        if (expired.length) {
+          process.stdout.write(`${r.pending.length ? "\n" : ""}expired proposals:\n`);
+          for (const p of expired) process.stdout.write(`  ${printPending(p)}\n`);
+        }
+        if (done.length) {
+          process.stdout.write(`${r.pending.length || expired.length ? "\n" : ""}settled proposals:\n`);
+          for (const p of done) process.stdout.write(`  ${printPending(p)}\n`);
+        }
         if (r.records.length) {
-          process.stdout.write(`${r.pending.length ? "\n" : ""}records:\n`);
+          process.stdout.write(
+            `${r.pending.length || expired.length || done.length ? "\n" : ""}records:\n`,
+          );
           for (const rec of r.records) process.stdout.write(`  ${printRecord(rec)}\n`);
         }
-        if (!r.pending.length && !r.records.length) process.stdout.write("no memory records\n");
+        if (!r.pending.length && !r.records.length && !settled.length) {
+          process.stdout.write("no memory records\n");
+        }
         return 0;
       }
       case "show": {
@@ -230,6 +271,16 @@ export async function memoryCmd(args: string[], home?: string): Promise<number> 
         process.stdout.write(`pending #${n} text updated\n`);
         return 0;
       }
+      case "revive": {
+        const [code, text] = await runMemoryRevive(
+          rest,
+          (m, p, b) => daemonApi(m, p, b, home),
+          process.env,
+          home,
+        );
+        (code ? process.stderr : process.stdout).write(text);
+        return code;
+      }
       case "retire": {
         const id = pos[0];
         const reason = pos.slice(1).join(" ");
@@ -271,6 +322,35 @@ export async function memoryCmd(args: string[], home?: string): Promise<number> 
     const err = e as Error & { code?: string };
     process.stderr.write(`te memory ${sub}: ${err.message}\n`);
     return 1;
+  }
+}
+
+/**
+ * Core of `te memory revive` (TE-0775). `api` and `env` are injected so a
+ * test runs it without a daemon. An agent session never revives — te run
+ * and the agent protocol set TE_SESSION, the same guard backfill uses.
+ */
+export async function runMemoryRevive(
+  args: string[],
+  api: (m: string, p: string, b?: unknown) => Promise<unknown>,
+  env: Record<string, string | undefined>,
+  home?: string,
+): Promise<[number, string]> {
+  const ref = positional(args)[0];
+  if (!ref) return [2, "usage: te memory revive <#domain:n|n> [--ws <name>]\n"];
+  if (env.TE_SESSION) {
+    return [1, "FORBIDDEN: memory revive is for the human — an agent session may not run it\n"];
+  }
+  const wsc = (await api(
+    "GET",
+    `/api/workspace${opt(args, "--ws") ? `?ws=${encodeURIComponent(opt(args, "--ws")!)}` : ""}`,
+  )) as { root: string };
+  const ws = resolveWorkspace(wsc.root, { home });
+  try {
+    const p = await revivePendingLesson(ws.plansDir, ref, new Date().toISOString());
+    return [0, `pending #${p.domain}:${p.n} revived — back to pending\n`];
+  } catch (e) {
+    return [1, `te memory revive: ${(e as Error).message}\n`];
   }
 }
 

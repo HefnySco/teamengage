@@ -371,6 +371,14 @@ export const WorkspaceConfig = z
      */
     lesson_promote_after: z.number().int().min(1).default(3),
     /**
+     * TE-0775: a pending lesson proposal nobody repeats for this many days
+     * is marked expired by the daemon sweep — it leaves the pending list
+     * and the inbox but stays in the store (te memory list --all), and the
+     * human can revive it (te memory revive). A repeat refreshes the
+     * proposal's date and resets the clock.
+     */
+    lesson_pending_expire_days: z.number().int().min(1).default(21),
+    /**
      * TE-0774: word-set similarity (0..1) at or above which a new lesson
      * proposal merges into the matching record instead of queueing — a
      * live lesson takes a sighting (TE-0430's repeat counter), an open

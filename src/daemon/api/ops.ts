@@ -391,6 +391,7 @@ import { messagePriority, type MailVia, type Message } from "../store/mail.js";
 import type { PerformResult } from "../store/store.js";
 import { writeFileAtomic } from "../store/atomic.js";
 import { eventFileName, eventsSignature } from "../../core/events/log.js";
+import { sweepPendingLessons } from "./sweep-lessons.js";
 
 /**
  * Workspace operations shared by MCP tools (compact text) and the human REST
@@ -6893,6 +6894,10 @@ export class WorkspaceOps {
       );
       moved.push(it.meta.id);
     }
+    // TE-0775: pending lesson proposals past lesson_pending_expire_days
+    // expire on the same sweep — they leave the inbox, keep their reason
+    // and time in the store, and revive through te memory revive
+    await sweepPendingLessons(this.wsr, this.clock);
     return moved;
   }
 

@@ -1189,8 +1189,10 @@ export interface PendingLesson {
   /** the item the lesson was learned on — the inbox row links to it */
   source?: string;
   /** open = waits on the human's OK (the stored spelling was renamed in
-   *  TE-0390 — a pack status shares the old one) */
-  state: "open" | "approved" | "rejected";
+   *  TE-0390 — a pack status shares the old one); expired = the sweep
+   *  retired it for want of a repeat (TE-0775) — it stays in the store,
+   *  revivable through te memory revive */
+  state: "open" | "approved" | "rejected" | "expired";
   /** TE-0607 / RL3: the record kind a remember proposal carries — lesson,
    *  preference, fact or rule; absent on lesson-tool candidates */
   kind?: string;
@@ -1206,6 +1208,12 @@ export interface PendingLesson {
   sessions?: string[];
   /** item refs the merged near-duplicates were learned on (the proposal's own stays in `source`) */
   sources?: string[];
+  /** TE-0775: when the sweep expired the proposal — set with expire_reason */
+  expired_at?: string;
+  /** TE-0775: why the sweep expired it — shown by te memory list --all */
+  expire_reason?: string;
+  /** TE-0588 / MM6: the review date an imported project memory carries */
+  review_by?: string;
 }
 
 const PENDING_FILE = ".pending.json";
@@ -1217,7 +1225,10 @@ async function readAllPending(plansDir: string): Promise<PendingLesson[]> {
     // legacy spelling upgrade: anything unsettled reads as open
     return (list as PendingLesson[]).map((p) => ({
       ...p,
-      state: p.state === "approved" || p.state === "rejected" ? p.state : "open",
+      state:
+        p.state === "approved" || p.state === "rejected" || p.state === "expired"
+          ? p.state
+          : "open",
     }));
   } catch {
     return [];
@@ -1326,6 +1337,65 @@ export async function mergePendingLessonRepeat(
   if (src && src !== p.source?.toUpperCase() && !(p.sources ??= []).includes(src)) {
     p.sources.push(src);
   }
+  await writeAllPending(plansDir, all);
+  return p;
+}
+
+/** Every recorded candidate in file order — open, settled and expired (TE-0775 `memory list --all`). */
+export async function allPendingLessons(plansDir: string): Promise<PendingLesson[]> {
+  return readAllPending(plansDir);
+}
+
+/**
+ * TE-0775: the sweep marks an open candidate expired — it keeps its
+ * stored entry with the reason and the time, leaves every open-only
+ * view, and revives through revivePendingLesson. Returns it, or null
+ * when `n` is missing or not open.
+ */
+export async function expirePendingLesson(
+  plansDir: string,
+  n: number,
+  reason: string,
+  at: string,
+): Promise<PendingLesson | null> {
+  const all = await readAllPending(plansDir);
+  const p = all.find((x) => x.n === n);
+  if (!p || p.state !== "open") return null;
+  p.state = "expired";
+  p.expired_at = at;
+  p.expire_reason = reason;
+  await writeAllPending(plansDir, all);
+  return p;
+}
+
+/**
+ * TE-0775: the human revives an expired candidate — it reads open again
+ * and its expiry clock restarts (`at` moves to `at`'s argument). `ref`
+ * is the bare candidate number or `#domain:n` / `domain:n`. Throws
+ * NotFoundError when nothing matches, ValidationError when the match
+ * is not expired.
+ */
+export async function revivePendingLesson(
+  plansDir: string,
+  ref: string,
+  at: string,
+): Promise<PendingLesson> {
+  const all = await readAllPending(plansDir);
+  const r = ref.trim();
+  const m = /^(?:#?([A-Za-z0-9_-]+)\s*[:#]\s*)?(\d+)$/.exec(r);
+  const n = m ? Number(m[2]) : NaN;
+  const domain = m?.[1] !== undefined ? normalizeDomain(m[1]) : undefined;
+  const p = Number.isInteger(n)
+    ? all.find((x) => x.n === n && (domain === undefined || normalizeDomain(x.domain) === domain))
+    : undefined;
+  if (!p) throw new NotFoundError(`no pending lesson '${ref}'`);
+  if (p.state !== "expired") {
+    throw new ValidationError(`pending lesson #${p.n} is ${p.state} — only an expired one revives`);
+  }
+  p.state = "open";
+  p.at = at;
+  delete p.expired_at;
+  delete p.expire_reason;
   await writeAllPending(plansDir, all);
   return p;
 }
