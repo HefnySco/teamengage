@@ -678,6 +678,67 @@ export function appDomainFindings(index: Index): Finding[] {
 }
 
 /**
+ * TE-0768: a decision record's stored `apps` names resolve against the
+ * App keys through the same K-b lookup an item's field takes — but a
+ * decision is a record, not an item, so resolveFindings never sees it.
+ * A value no App answers warns; several is an error, the same
+ * ambiguity rule unresolved_ref carries. Dormant when no loaded pack
+ * declares a resolve relation on `apps` (the apps pack absent), and a
+ * superseded record is history, not a live claim.
+ */
+export function decisionAppsFindings(index: Index): Finding[] {
+  const declaring = index
+    .loadedPacks()
+    .filter((p) =>
+      (p.relations ?? []).some((r) => r.field === "apps" && r.resolve !== undefined),
+    );
+  if (!declaring.length || !index.decisions.size) return [];
+  const out: Finding[] = [];
+  for (const [id, doc] of index.decisions) {
+    if (recordOfDecision(doc).fields.superseded) continue;
+    const raw = (doc.meta as unknown as Record<string, unknown>).apps;
+    if (!Array.isArray(raw)) continue;
+    const values = raw.filter((v): v is string => typeof v === "string");
+    if (!values.length) continue;
+    // merge the matches every declaring pack's `apps` relation admits —
+    // a value is unresolved only when none of them answers it
+    const matches = values.map(() => new Map<string, string>());
+    let dormant = true;
+    for (const p of declaring) {
+      const res = index.resolveFieldKeys(p, "apps", values);
+      if (res.dormant) continue;
+      dormant = false;
+      res.results.forEach((r, i) => {
+        for (const m of r.matches) if (!matches[i].has(m.id)) matches[i].set(m.id, m.key);
+      });
+    }
+    if (dormant) continue;
+    const item = itemOfDecision(doc.meta.item);
+    values.forEach((v, i) => {
+      const ms = [...matches[i].keys()];
+      if (!ms.length) {
+        out.push({
+          severity: "warning",
+          kind: "unresolved_ref",
+          item,
+          path: doc.path,
+          message: `${id} 'apps' string '${v}' resolves to no App`,
+        });
+      } else if (ms.length > 1) {
+        out.push({
+          severity: "error",
+          kind: "unresolved_ref",
+          item,
+          path: doc.path,
+          message: `${id} 'apps' string '${v}' resolves to ${ms.length} Apps (${ms.join(", ")})`,
+        });
+      }
+    });
+  }
+  return out;
+}
+
+/**
  * TE-0348: the title key the twin check compares — the same normalization
  * the propose duplicate guard applies (ops.ts titleKey, TE-0341): case,
  * spaces and punctuation ignored, a leading "TASK-NN —" or "Bug:" prefix
@@ -1796,6 +1857,7 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
   findings.push(...typeFieldFindings(index));
   findings.push(...dateFieldFindings(index));
   findings.push(...resolveFindings(index));
+  findings.push(...decisionAppsFindings(index));
   findings.push(...crossCuttingFindings(index));
   findings.push(...appDomainFindings(index));
   findings.push(...validationRuleFindings(index.loadedPacks(), validationNodesOf(index)));

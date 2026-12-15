@@ -3,7 +3,9 @@ import type { Clock } from "../clock/clock.js";
 import { resolveRepoDirs, type LoadedWorkspace } from "../config/config.js";
 import type { IndexedItem } from "../index/index.js";
 import { shortMachineMatrix, type MachineMatrixFact } from "../index/context.js";
+import type { DecisionMeta } from "../model/decision.js";
 import type { ItemMeta } from "../model/item.js";
+import { keyValues, targetAllowed } from "../model/refs.js";
 import {
   freshness,
   ObservedStore,
@@ -11,7 +13,14 @@ import {
   type Freshness,
   type ObservedValue,
 } from "../observed/observed.js";
-import { appLinkTypes, APPS_PACK, edgeObservedSpec, loadWorkspacePacks, type Pack } from "./load.js";
+import {
+  appLinkTypes,
+  APPS_PACK,
+  edgeObservedSpec,
+  loadWorkspacePacks,
+  typeSpec,
+  type Pack,
+} from "./load.js";
 import type { ContextSurface, PackRelation } from "./schema.js";
 
 /**
@@ -58,6 +67,10 @@ export interface ContextEnv {
   /** repo name → machine-local checkout dir (resolveRepoDirs) — a field
    *  declared `repo_dir` renders the dir beside the name (TE-0414) */
   repoDirs?: Map<string, string>;
+  /** TE-0768: the workspace's decision records — the bound-sources
+   *  listing reads their stored `apps` strings; absent in hand-built
+   *  envs (tests, standalone indexes) where only items resolve */
+  decisions?: ReadonlyMap<string, { meta: DecisionMeta }>;
 }
 
 /**
@@ -67,7 +80,10 @@ export interface ContextEnv {
 export function contextEnvFor(
   rt: {
     ws: LoadedWorkspace | Pick<LoadedWorkspace, "plansDir" | "name">;
-    store: { machine: string };
+    store: {
+      machine: string;
+      idx?: { decisions?: ReadonlyMap<string, { meta: DecisionMeta }> };
+    };
   },
   home?: string,
   clock?: Clock,
@@ -89,6 +105,7 @@ export function contextEnvFor(
     machine: rt.store.machine,
     clock,
     repoDirs,
+    decisions: rt.store.idx?.decisions,
   };
 }
 
@@ -557,6 +574,106 @@ export function relationContextLines(
         stack.push(...c.children, ...(c.feature_plans ?? []));
       }
     }
+  }
+  lines.push(...boundSourceLines(env, items, it));
+  return lines;
+}
+
+/**
+ * TE-0768: the sources bound to the item's resolved Apps — the ideas,
+ * discussions and decisions naming them through an App-link relation
+ * (`apps` here; any pack's key-resolved App edge counts). One line each
+ * — `apps <app> <id> "<title>"` — newest first, at most five per App.
+ * Decisions carry no resolved map: their stored `apps` strings resolve
+ * ad hoc against the same App keys. Dormant without the apps pack —
+ * resolved_apps is empty everywhere then.
+ */
+function boundSourceLines(
+  env: ContextEnv,
+  items: Map<string, IndexedItem>,
+  it: IndexedItem,
+): string[] {
+  const appIds = it.resolved_apps;
+  if (!appIds?.length) return [];
+  const wanted = new Set(appIds);
+  // every App-link relation in the loaded packs — a source's resolved
+  // edges on one name the Apps it is bound to; grouped by pack because
+  // `resolved` keys on the relation id of the item's own pack
+  const linksByPack = new Map<string, PackRelation[]>();
+  for (const p of env.packs.values()) {
+    const rels = (p.relations ?? []).filter((r) => appLinkTypes(r, p.name) !== undefined);
+    if (rels.length) linksByPack.set(p.name, rels);
+  }
+  if (!linksByPack.size) return [];
+  const packOfNode = (s: { pack?: string }) => env.packs.get(s.pack ?? env.primary);
+  // sources: source-type items whose resolved edges land on a wanted App
+  const hits = new Map<string, { id: string; title: string; created: string }[]>();
+  const add = (appId: string, src: { id: string; title: string; created: string }) => {
+    const list = hits.get(appId) ?? [];
+    if (!list.some((s) => s.id === src.id)) list.push(src);
+    hits.set(appId, list);
+  };
+  for (const s of items.values()) {
+    if (s.meta.id === it.meta.id) continue;
+    const sp = packOfNode(s);
+    if (!sp || typeSpec(sp, s.meta.type)?.source !== true) continue;
+    for (const rel of linksByPack.get(sp.name) ?? []) {
+      const nodes = new Set((s.resolved?.[rel.id] ?? []).flatMap((r) => r.nodes));
+      for (const appId of appIds) {
+        if (nodes.has(appId)) {
+          add(appId, {
+            id: s.meta.id,
+            title: s.meta.title,
+            created: s.meta.created ?? "",
+          });
+        }
+      }
+    }
+  }
+  // decisions: their stored `apps` strings resolve against the App keys
+  // the link relations admit — the same K-b lookup the item pass ran
+  if (env.decisions?.size) {
+    const keyMap = new Map<string, Set<string>>();
+    for (const s of items.values()) {
+      if ((s.pack ?? env.primary) !== APPS_PACK) continue;
+      const np = packOfNode(s);
+      if (!np) continue;
+      const admitted = [...linksByPack.entries()].some(([lp, rels]) =>
+        rels.some((rel) => targetAllowed(rel, lp, { pack: APPS_PACK, type: s.meta.type })),
+      );
+      if (!admitted) continue;
+      for (const key of keyValues(np, s.meta)) {
+        const l = key.toLowerCase();
+        const set = keyMap.get(l) ?? new Set<string>();
+        set.add(s.meta.id);
+        keyMap.set(l, set);
+      }
+    }
+    if (keyMap.size) {
+      for (const d of env.decisions.values()) {
+        const raw = (d.meta as unknown as Record<string, unknown>).apps;
+        if (!Array.isArray(raw)) continue;
+        for (const v of raw) {
+          if (typeof v !== "string") continue;
+          for (const appId of keyMap.get(v.trim().toLowerCase()) ?? []) {
+            if (wanted.has(appId)) {
+              add(appId, {
+                id: d.meta.id,
+                title: d.meta.title,
+                created: d.meta.created ?? "",
+              });
+            }
+          }
+        }
+      }
+    }
+  }
+  const lines: string[] = [];
+  for (const appId of appIds) {
+    const list = (hits.get(appId) ?? [])
+      .sort((a, b) => b.created.localeCompare(a.created) || b.id.localeCompare(a.id))
+      .slice(0, 5);
+    for (const s of list) lines.push(`apps ${appId} ${s.id} ${fmt(s.title)}`);
   }
   return lines;
 }

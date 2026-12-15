@@ -69,7 +69,14 @@ export type Action =
   | { type: "ask"; question: Question; to?: "peer" }
   | { type: "answer"; decisionId: string; decisionTitle: string }
   /** GL-0345: an ask_human option click — records a decision, status untouched. */
-  | { type: "record_decision"; decisionId: string; decisionTitle: string; question?: Question }
+  | {
+      type: "record_decision";
+      decisionId: string;
+      decisionTitle: string;
+      question?: Question;
+      /** TE-0768: the Apps the decision is about — stored on the D-record */
+      apps?: string[];
+    }
   /** A peer session answers a `to: "peer"` question — item stays with its holder (GL-0324). */
   | { type: "answer_peer"; answer: string }
   /** Daemon sweep: a peer question unanswered past peer_answer_after becomes the human's (GL-0324). */
@@ -277,7 +284,7 @@ export type Effect =
   | { type: "setup_work" } // worktrees / snapshots for the claim's targets
   | { type: "cleanup_work"; keepBranches?: boolean }
   | { type: "merge_required" }
-  | { type: "create_decision"; decisionId: string; title: string; question?: Question }
+  | { type: "create_decision"; decisionId: string; title: string; question?: Question; apps?: string[] }
   | { type: "update_decision"; decisionId: string; title: string }
   | { type: "decision_processed"; decisionId: string };
 
@@ -1261,6 +1268,7 @@ function apply(
         decisionId: action.decisionId,
         title: action.decisionTitle,
         ...(action.question ? { question: action.question } : {}),
+        ...(action.apps?.length ? { apps: action.apps } : {}),
       });
       return out;
     }

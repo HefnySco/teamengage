@@ -3781,6 +3781,8 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
           transcript_text: b.transcript_text === undefined ? undefined : String(b.transcript_text),
           transcript_path: b.transcript_path === undefined ? undefined : String(b.transcript_path),
           domains: list("domains"),
+          // TE-0768: the Apps the saved chat is about — App names or keys
+          apps: list("apps"),
           folder: b.folder === undefined ? undefined : String(b.folder),
           redact: b.redact === true,
           sensitive: b.sensitive === true,

@@ -117,7 +117,7 @@ types:
     statuses: [ready, done, dropped]
     initial: ready
     note: "ideas are sources — plan from them"
-    fields: [id, type, title, status, project, domains, relates, found_by, supersedes, priority, version, created, updated, legacy_id, imported_from, source, simple_source, unblocks_on, archived, archived_at, finished_at, tier, dispatch_blocked, dispatch_push, authored_tier, drop_request, star_color, starred, starred_at, remind_at, remind_note]
+    fields: [id, type, title, status, project, domains, relates, found_by, supersedes, priority, version, created, updated, legacy_id, imported_from, source, simple_source, unblocks_on, archived, archived_at, finished_at, tier, dispatch_blocked, dispatch_push, authored_tier, drop_request, star_color, starred, starred_at, remind_at, remind_note, apps]
     required: [id, type, title, status, version, created]
   - id: feature
     display: {kind: feature, color: success}
@@ -135,7 +135,7 @@ types:
     statuses: [ready, done, dropped]
     initial: ready
     note: "discussions are never claimed — a saved chat is a source; plan from it"
-    fields: [id, type, title, status, project, domains, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, unblocks_on, archived, archived_at, finished_at, tier, dispatch_blocked, dispatch_push, authored_tier, drop_request, star_color, starred, starred_at, remind_at, remind_note]
+    fields: [id, type, title, status, project, domains, relates, found_by, priority, version, created, updated, legacy_id, imported_from, source, simple_source, unblocks_on, archived, archived_at, finished_at, tier, dispatch_blocked, dispatch_push, authored_tier, drop_request, star_color, starred, starred_at, remind_at, remind_note, apps]
     required: [id, type, title, status, version, created]
   - id: resource
     display: {kind: task}
@@ -298,6 +298,22 @@ relations:
       version: {kind: int, pin: version}
     writes: {at: in_progress, from_inherits: apps:applies_to}
     context: {show: [title, version], on: [brief, claim]}
+  # TE-0768: an idea, discussion or decision names the Apps it is about —
+  # the stored strings resolve against the App type's keys as-is (K-b),
+  # no path part. The context prints the App's repo, build and version on
+  # the source's own brief and claim; a task's brief and claim list the
+  # sources bound to its resolved Apps — one line each, newest first, at
+  # most five per App. The decision record kind declares the same field.
+  # Dormant like `touches` when the workspace names no `apps` pack. The
+  # id stays off the bare word `apps` — that spelling is the apps pack's
+  # own name and kernel-guard would read every quoted "apps" as this
+  # relation's literal.
+  - id: app_names
+    field: apps
+    to: [apps:app]
+    effect: none
+    resolve: keys
+    context: {show: [repo, build, version], on: [brief, claim]}
 
 # Declared field conditions (TE-0309 / K2) — `when` names the pack owns;
 # a rule of this kind is one line here, not a kernel change. Each clause
@@ -544,6 +560,12 @@ node_fields:
   triggers:        {kind: array, items: string, optional: true}
   argument-hint:   {kind: string, optional: true}
   model:           {kind: string, optional: true}
+  # TE-0768: the `apps` relation's stored strings — the Apps an idea or
+  # discussion is about, resolved against the App type's keys (K-b).
+  # Written through `fields:` at propose/capture like the other
+  # pack-owned names; a task file's `**Apps:**` line lifts the same way
+  # `**Touches:**` does. The decision record kind carries the field too.
+  apps:            {kind: array, items: string, optional: true}
 
 
 # SE-0073 record streams — the append-only facts a node carries. The
@@ -559,7 +581,7 @@ records:
   - {id: handoff,  storage: {kind: section, section: Handoff}, fields: [problem, tried, state, next], note: "a holder's stuck report in ## Handoff"}
   - {id: evidence, storage: {kind: section, section: Evidence}, fields: [check, passed, commits], note: "the submission's proof lines in ## Evidence"}
   - {id: verify,   correctable: false, storage: {kind: file, path: "verify/{node}.yaml"}, fields: [check, passed, commit], note: "te verify results — verify/<ID>.yaml"}
-  - {id: decision, storage: {kind: file, path: "decisions/{id}.md"}, fields: [title, question, processed, conflicts_with], note: "the human's answers — decisions/*.md"}
+  - {id: decision, storage: {kind: file, path: "decisions/{id}.md"}, fields: [title, question, processed, conflicts_with, apps], note: "the human's answers — decisions/*.md"}
   - {id: lesson,   storage: {kind: file, path: "lessons/{domain}.md"}, fields: [domain, source], note: "shared per-domain lessons — lessons/<domain>.md"}
   - {id: thought,  storage: {kind: section, section: Thoughts}, fields: [verdict, option, reason], note: "the options an agent weighed on the item — rejected ones keep their reason"}
   # TE-0285 (T1): a message the human sends an item's holder — M-NN, the

@@ -1346,6 +1346,8 @@ export function registerWriteTools(
             sections: z.record(z.string(), z.string()).optional(),
             /** minimum model tier to claim it — the pack's tier values */
             tier: enumOf(values.tiers).optional(),
+            /** TE-0768: the Apps an idea or discussion is about — App names or keys */
+            apps: z.array(z.string()).optional(),
           }),
         ),
       },
@@ -1532,6 +1534,8 @@ export function registerWriteTools(
         domains: z.array(z.string()).optional(),
         /** folder id the new discussion is filed in, in the create write itself (TE-0527) */
         folder: z.string().optional(),
+        /** TE-0768: the Apps the saved chat is about — App names or keys */
+        apps: z.array(z.string()).optional(),
         redact: z.boolean().optional(),
         sensitive: z.boolean().optional(),
         keep_raw: z.boolean().optional(),
@@ -1569,6 +1573,8 @@ export function registerWriteTools(
         line: z.string(),
         to: z.enum(["lesson", "decision"]),
         domain: z.string().optional(),
+        /** TE-0768: the Apps the decision is about — absent inherits the discussion's */
+        apps: z.array(z.string()).optional(),
       },
     },
     async (args) => {

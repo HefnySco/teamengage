@@ -602,7 +602,17 @@ export class PlansStore {
           case "create_decision":
             writes.push({
               rel: join("decisions", `${e.decisionId}.md`),
-              content: decisionFile(e.decisionId, e.title, id, actor, now, undefined, e.question),
+              content: decisionFile(
+                e.decisionId,
+                e.title,
+                id,
+                actor,
+                now,
+                undefined,
+                e.question,
+                undefined,
+                e.apps,
+              ),
             });
             break;
           case "update_decision": {
@@ -3254,11 +3264,16 @@ function decisionFile(
   prev?: DecisionMeta,
   q?: Question,
   processed?: string,
+  apps?: string[],
 ): string {
   // a changed answer keeps its id, creation date and question; version +1
   const question = q?.text ?? (prev?.question as string | undefined);
   const options = q?.options ?? (prev?.options as string[] | undefined);
   const done = processed ?? (prev?.processed as string | undefined);
+  // TE-0768: the Apps the decision is about — the create effect's list
+  // wins, else the previous record's survives the rewrite
+  const keptApps =
+    apps ?? (Array.isArray(prev?.apps) ? (prev.apps as string[]) : undefined);
   // a decision is a frontmatter record (TE-0387 / K4): actor, machine and
   // basis (its item) store in the meta keys, never a trailer. Its stream
   // is file-per-key (`decisions/{id}.md`): a write re-renders the whole
@@ -3286,6 +3301,9 @@ function decisionFile(
     // TE-0406: the conflict mark survives a rewrite — only a supersede
     // (a ## Corrections record, not this codec) clears the pair
     ...(prev?.conflicts_with?.length ? { conflicts_with: prev.conflicts_with } : {}),
+    // TE-0768: the Apps the decision is about — written at create, kept
+    // on every rewrite like the conflict mark
+    ...(keptApps?.length ? { apps: keptApps } : {}),
   };
   const asked = question
     ? question + (options?.length ? "\n\nOptions:\n" + options.map((o, i) => `${i + 1}. ${o}`).join("\n") : "")

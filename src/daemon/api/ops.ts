@@ -321,6 +321,7 @@ import {
   typeFieldFindings,
   dateFieldFindings,
   resolveFindings,
+  decisionAppsFindings,
   appDomainFindings,
   twinItemFindings,
   simpleFindings,
@@ -3887,6 +3888,82 @@ export class WorkspaceOps {
   }
 
   /**
+   * TE-0768: the `apps` field's write-time rules — the same K-b lookup
+   * touchesAppCheck runs, on the bare App names an idea, discussion or
+   * decision stores (the relation resolves `keys`, no path part). An
+   * unknown or ambiguous name refuses naming the nearest App; a
+   * case-only miss stores the App key's own case; repeats collapse.
+   * Dormant when the pack declares no live resolve relation on `apps` —
+   * no apps pack.
+   */
+  private appsFieldCheck(
+    pack: Pack,
+    values: unknown,
+    hint: { title?: string; summary?: string; domains?: string[] },
+    what: string,
+  ): { apps?: string[] } {
+    if (values === undefined) return {};
+    if (!Array.isArray(values) || values.some((v) => typeof v !== "string")) {
+      throw new ValidationError(`${what}: apps must be a list of App names`);
+    }
+    const raw = values as string[];
+    const res = this.index.resolveFieldKeys(pack, "apps", raw);
+    if (res.dormant) return { apps: raw };
+    const nearest = () => {
+      const apps = res.nodes.map((n) => {
+        const m = n.meta as unknown as Record<string, unknown>;
+        return {
+          id: n.meta.id,
+          repo: typeof m.repo === "string" ? m.repo : undefined,
+          aliases: Array.isArray(m.aliases)
+            ? m.aliases.filter((a): a is string => typeof a === "string")
+            : undefined,
+          domains: n.meta.domains,
+        };
+      });
+      return rankApps(
+        apps,
+        {
+          strong: `${hint.title ?? ""}\n${(hint.domains ?? []).join(" ")}`,
+          lead: hint.summary ?? "",
+          body: "",
+        },
+        { max: 1 },
+      )[0];
+    };
+    const nearText = () => {
+      const n = nearest();
+      return n ? ` — nearest App: ${n}` : "";
+    };
+    const out: string[] = [];
+    for (const [i, entry] of raw.entries()) {
+      const s = entry.trim();
+      if (!s) continue;
+      const r = res.results[i];
+      if (r.candidate === undefined) {
+        // only the cross-cutting mark reaches here — it is Touches
+        // vocabulary, never an App name
+        throw new ValidationError(`${what}: apps '${entry}' is not an App name`);
+      }
+      if (r.matches.length === 0) {
+        throw new ValidationError(
+          `${what}: apps '${r.candidate}' matches no App${nearText()} — ` +
+            `fix the name, or the App record's keys/aliases`,
+        );
+      }
+      if (r.matches.length > 1) {
+        throw new ValidationError(
+          `${what}: apps '${r.candidate}' matches ${r.matches.length} Apps ` +
+            `(${r.matches.map((m) => m.id).join(", ")})${nearText()} — the name is ambiguous`,
+        );
+      }
+      // case is converted, never refused — store the App key's own case
+      out.push(r.matches[0].key);
+    }
+    return { apps: [...new Set(out)] };
+  }
+
+  /**
    * TE-0767: the domain names a set of App node ids carries — the union
    * an item stores so it inherits its Apps' topics. An unknown id or an
    * App with no domains contributes nothing; dormant without the apps
@@ -5232,6 +5309,7 @@ export class WorkspaceOps {
       ...this.emitItemSection(st, "type"),
       ...this.emitItemSection(st, "date"),
       ...resolveFindings(idx),
+      ...decisionAppsFindings(idx),
       ...appDomainFindings(idx),
       ...validationRuleFindings(idx.loadedPacks(), validationNodesOf(idx)),
       ...twinItemFindings(idx),
@@ -7610,6 +7688,10 @@ export class WorkspaceOps {
       summary?: string;
       acceptance?: string[];
       touches?: string[];
+      /** TE-0768: the Apps an idea or discussion is about — App names or
+       *  keys, resolved like Touches prefixes; also writable through
+       *  `fields: {apps: [...]}` */
+      apps?: string[];
       checks?: Check[];
       /** body text of the node's ## sections, keyed by heading — the
        *  discuss kind's fixed set and the type's pack-declared ones (TE-0422) */
@@ -7680,6 +7762,19 @@ export class WorkspaceOps {
         `propose item ${i} '${d.title}'`,
       );
       if (appCheck.warning) appWarnings[i] = appCheck.warning;
+      // TE-0768: `apps` names the Apps an idea or discussion is about —
+      // the same K-b write rules as Touches on the bare names the field
+      // stores; it lands through `fields:` like every pack-owned name
+      const appsCheck = this.appsFieldCheck(
+        this.packForType(d.type ?? DEFAULT_TYPE),
+        d.apps ?? d.fields?.apps,
+        { title: d.title, summary: d.summary, domains },
+        `propose item ${i} '${d.title}'`,
+      );
+      const fields =
+        appsCheck.apps === undefined
+          ? d.fields
+          : { ...(d.fields ?? {}), apps: appsCheck.apps };
       // a follow-up stays in the project of the work it was found in — a
       // fix of a teamengage item is teamengage work, not default-project
       // work. Only one unambiguous project inherits; mixed or unknown
@@ -7767,7 +7862,9 @@ export class WorkspaceOps {
         }
         sections = normalized;
       }
-      return { ...d, project, domains, sections, touches: appCheck.touches };
+      // `apps` never rides the draft — it lands through `fields:`
+      const { apps: _apps, ...rest } = d;
+      return { ...rest, project, domains, sections, touches: appCheck.touches, fields };
     });
     void this.actorFor(actor);
     // DE-0299/TE-0653: id and file-number allocation reads the plans
@@ -10405,6 +10502,8 @@ export class WorkspaceOps {
       transcript_text?: string;
       transcript_path?: string;
       domains?: string[];
+      /** TE-0768: the Apps the saved chat is about — App names or keys */
+      apps?: string[];
       /** TE-0527: folder id the new discussion is filed in, in the create write itself */
       folder?: string;
       redact?: boolean;
@@ -10464,6 +10563,7 @@ export class WorkspaceOps {
           sections,
           relates: a.relates,
           domains: a.domains,
+          apps: a.apps,
           folder: a.folder,
         },
       ],
@@ -11236,7 +11336,16 @@ export class WorkspaceOps {
    */
   async promote(
     actor: Session | "human",
-    a: { id: string; section: string; line: string; to: string; domain?: string },
+    a: {
+      id: string;
+      section: string;
+      line: string;
+      to: string;
+      domain?: string;
+      /** TE-0768: the Apps the decision is about — App names or keys;
+       *  absent inherits the discussion's own `apps` */
+      apps?: string[];
+    },
   ) {
     const it = this.item(a.id.toUpperCase());
     if (it.meta.type !== DISCUSSION_TYPE) {
@@ -11288,6 +11397,17 @@ export class WorkspaceOps {
     if (to === "lesson" && !domain) {
       throw new ValidationError("promote to lesson needs a domain — pass domain or tag the discussion");
     }
+    // TE-0768: a promoted decision keeps the Apps it is about — the
+    // caller's names win, else the discussion's own stored `apps`; the
+    // same K-b write rules refuse an unknown or ambiguous name here,
+    // not at settle time
+    const storedApps = (it.meta as unknown as Record<string, unknown>).apps;
+    const appsCheck = this.appsFieldCheck(
+      this.index.packOf(it) ?? PACK,
+      a.apps ?? (Array.isArray(storedApps) ? storedApps : undefined),
+      { title: it.meta.title, domains: it.meta.domains },
+      `promote ${it.meta.id}`,
+    );
     const who = actor === "human" ? "human" : actor.id;
     const now = this.clock.iso();
     const promos = (it.meta.promotions as Array<Record<string, unknown>> | undefined) ?? [];
@@ -11298,6 +11418,7 @@ export class WorkspaceOps {
       line,
       to,
       ...(domain ? { domain } : {}),
+      ...(appsCheck.apps?.length ? { apps: appsCheck.apps } : {}),
       by: who,
       at: now,
       state: PROMO_PENDING,
@@ -11400,10 +11521,15 @@ export class WorkspaceOps {
     }
     if (decisionId) {
       try {
+        // TE-0768: the promo's validated `apps` ride onto the D-record
+        const promoApps = Array.isArray(promo.apps)
+          ? promo.apps.filter((x): x is string => typeof x === "string")
+          : undefined;
         await this.humanPerform(it.meta.id, {
           type: "record_decision",
           decisionId,
           decisionTitle: line.length > 80 ? `${line.slice(0, 80)}…` : line,
+          ...(promoApps?.length ? { apps: promoApps } : {}),
         });
       } catch (err) {
         // put the candidate back to pending so the human can try again
