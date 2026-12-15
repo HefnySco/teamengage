@@ -1545,6 +1545,7 @@ export class Dispatcher {
         ai_review: indexed.meta.ai_review,
         submitted_model: indexed.meta.submitted_model,
         question: indexed.meta.question,
+        ...ops.appSelectorScope(indexed),
         waits_on: Array.isArray((indexed.meta as unknown as Record<string, unknown>).waits_on)
           ? ((indexed.meta as unknown as Record<string, unknown>).waits_on as unknown[]).filter(
               (x): x is string => typeof x === "string",
@@ -3482,6 +3483,7 @@ export class Dispatcher {
         title: meta.title,
         parent: meta.parent,
         domains: meta.domains,
+        ...ops.appSelectorScope(x),
       });
     }
     const scoped = active.map((m) => {

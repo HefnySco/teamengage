@@ -228,6 +228,7 @@ function mandateScopePreview(
       title: meta.title,
       parent: meta.parent,
       domains: meta.domains,
+      ...ops.appSelectorScope(x),
     });
   }
   const selected: IndexedItem[] = [];
@@ -298,6 +299,7 @@ function mandateScopePreview(
         type: meta.type,
         parent: meta.parent,
         domains: meta.domains,
+        ...ops.appSelectorScope(x),
         ...(meta.dispatch_push ? { dispatch_push: meta.dispatch_push } : {}),
       });
     }

@@ -2885,6 +2885,53 @@ export class WorkspaceOps {
   }
 
   /**
+   * TE-0800: the names the app:/group: dispatch-selector targets match —
+   * every resolved App's declared keys (node id, repo, aliases;
+   * lowercased — the case rule converts, never refuses), plus the
+   * workspace `app_groups` (TE-0797) whose member list names one of
+   * those Apps. The stripped RunItems the mandate scope match, the
+   * mandate preview and the dispatcher's board build all carry it.
+   */
+  appSelectorScope(it: IndexedItem): { apps?: string[]; app_groups?: string[] } {
+    const ids = it.resolved_apps ?? [];
+    if (!ids.length) return {};
+    const names = new Set<string>();
+    for (const id of ids) {
+      const node =
+        this.index.items.get(id) ??
+        this.index.duplicateNodes.find((d) => d.meta.id === id);
+      const pack = node ? this.index.packOf(node) : undefined;
+      if (node && pack) {
+        for (const k of keyValues(pack, node.meta)) names.add(k.toLowerCase());
+      } else {
+        names.add(id.toLowerCase());
+      }
+    }
+    // app_groups lands with TE-0797's workspace.yaml field — until the
+    // config declares it the read answers undefined and group: matches
+    // nothing, the same dormant answer the apps pack absent gives
+    const groups = (
+      this.wsr.ws.config as typeof this.wsr.ws.config & {
+        app_groups?: Record<string, string[]>;
+      }
+    ).app_groups;
+    const members = new Set(ids.map((id) => id.toLowerCase()));
+    const app_groups = groups
+      ? [
+          ...new Set(
+            Object.keys(groups)
+              .filter((g) => (groups[g] ?? []).some((m) => members.has(m.toLowerCase())))
+              .map((g) => g.toLowerCase()),
+          ),
+        ].sort()
+      : [];
+    return {
+      apps: [...names].sort(),
+      ...(app_groups.length ? { app_groups } : {}),
+    };
+  }
+
+  /**
    * The item as the mandate scope match sees it: id, status, title, parent
    * and domains only. `type` stays off so a bare-id or domain clause can
    * name any node (a plan: clause still scopes a plan's tasks through the
@@ -2899,6 +2946,7 @@ export class WorkspaceOps {
       title: meta.title,
       parent: meta.parent,
       domains: meta.domains,
+      ...this.appSelectorScope(it),
     };
   }
 
@@ -6274,6 +6322,7 @@ export class WorkspaceOps {
     const taskRoot = taskFolderOf(plansDir);
     return [
       directorySignature(plansDir, join(plansDir, "lessons")),
+      directorySignature(plansDir, join(plansDir, "mandates")),
       directorySignature(plansDir, join(plansDir, "packs")),
       directorySignature(taskRoot, join(taskRoot, "packs")),
       directorySignature(root, join(root, "machines")),
@@ -6341,6 +6390,7 @@ export class WorkspaceOps {
       ...claimOverlapFindings(idx, opts.roots),
       ...workspaceFindings(idx, opts, ctx),
       ...this.deadClaimFindings(),
+      ...this.selectorScopeFindings(),
       ...this.opsDocFindings(st, fileSig),
       ...(this.wsr.overlay?.findings() ?? []),
       ...this.watchErrorFindings(),
@@ -6523,6 +6573,66 @@ export class WorkspaceOps {
         item: c.item,
         message: `claim by ${c.holder} — its session ended; another agent can take it over (claim), or release it`,
       }));
+  }
+
+  /**
+   * TE-0800: an app:/group: entry in a mandate scope or the dispatch
+   * filter that names no App (or no declared app_group) — the clause
+   * would match nothing, so te validate says so here instead of the
+   * selector silently selecting zero items. `unresolved_ref`, the same
+   * kind a decision record's apps string carries when no App answers.
+   */
+  private selectorScopeFindings(): Finding[] {
+    const out: Finding[] = [];
+    const appNames = new Set<string>();
+    for (const it of this.index.items.values()) {
+      const p = this.index.packOf(it);
+      if (p?.name !== APPS_PACK) continue;
+      for (const k of keyValues(p, it.meta)) appNames.add(k.toLowerCase());
+    }
+    const groups = (
+      this.wsr.ws.config as typeof this.wsr.ws.config & {
+        app_groups?: Record<string, string[]>;
+      }
+    ).app_groups;
+    const groupNames = new Set(Object.keys(groups ?? {}).map((g) => g.toLowerCase()));
+    const check = (scope: string, where: string, path: string) => {
+      let filter: ReturnType<typeof parseDispatchFilter>;
+      try {
+        filter = parseDispatchFilter(scope);
+      } catch {
+        return;
+      }
+      for (const clause of filter.clauses) {
+        const t = clause.target;
+        if (t.kind === "app" && !appNames.has(t.name)) {
+          out.push({
+            severity: "warning",
+            kind: "unresolved_ref",
+            path,
+            fix: "name an App id or alias, or drop the app: entry",
+            message: `${where} app:${t.name} names no App`,
+          });
+        }
+        if (t.kind === "group" && !groupNames.has(t.name)) {
+          out.push({
+            severity: "warning",
+            kind: "unresolved_ref",
+            path,
+            fix: "name a declared app_groups entry, or drop the group: entry",
+            message: `${where} group:${t.name} names no app_group`,
+          });
+        }
+      }
+    };
+    const dispatchFilter = this.wsr.ws.config.dispatch?.filter;
+    if (dispatchFilter?.trim()) {
+      check(dispatchFilter, "dispatch filter", "workspace.yaml");
+    }
+    for (const m of this.mandates.list()) {
+      check(m.scope, `mandate ${m.id} scope`, join(this.mandates.dir, `${m.id}.json`));
+    }
+    return out;
   }
 
   /** The ops document findings — machines/envs/playbooks/targets/trans —

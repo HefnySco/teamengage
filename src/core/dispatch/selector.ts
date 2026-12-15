@@ -38,6 +38,13 @@ export interface RunItem {
   type?: string;
   parent?: string;
   domains?: string[];
+  /** TE-0800: every lowercased key (node id, repo, alias) the item's
+   *  resolved Apps answer to — the app: target matches against it;
+   *  unset without the apps pack */
+  apps?: string[];
+  /** TE-0800: the lowercased names of the workspace app_groups that list
+   *  one of the item's resolved Apps — the group: target matches it */
+  app_groups?: string[];
   tier?: Tier;
   /** failed attempts so far — drives the max_attempts admission check (TE-0208) */
   attempts?: number;
@@ -96,7 +103,9 @@ export type DispatchStatusFilter = string;
 export type DispatchTarget =
   | { kind: "id"; rawPattern: string; regex: RegExp }
   | { kind: "plan"; rawPattern: string; regex: RegExp }
-  | { kind: "domain"; domain: string };
+  | { kind: "domain"; domain: string }
+  | { kind: "app"; name: string }
+  | { kind: "group"; name: string };
 
 export interface DispatchClause {
   target: DispatchTarget;
@@ -593,6 +602,18 @@ function parseClause(token: string): DispatchClause {
       ...neg,
     };
   }
+  // TE-0800: app:<name> / group:<name> — the name is an App key or an
+  // app_groups entry, case converted, never refused for case; matching
+  // reads the names the caller resolved onto the item
+  if (lower.startsWith("app:") || lower.startsWith("group:")) {
+    const isApp = lower.startsWith("app:");
+    const [name, statusSuffix] = splitTargetAndStatus(body.slice(isApp ? 4 : 6), token);
+    const { status, allowedModes } = parseStatusSuffix(statusSuffix);
+    const target: DispatchTarget = isApp
+      ? { kind: "app", name: name.toLowerCase() }
+      : { kind: "group", name: name.toLowerCase() };
+    return { target, status, allowedModes, ...neg };
+  }
   if (body.startsWith("#")) {
     const [rawDomain, statusSuffix] = splitTargetAndStatus(body.slice(1), token);
     const domain = normalizeDomain(rawDomain);
@@ -670,6 +691,14 @@ function clauseMatchesTarget(
   }
   if (target.kind === "plan") {
     return itemInPlanSubtree(item, target.regex, itemsById);
+  }
+  // TE-0800: app:/group: match on the resolved-App names — a container
+  // answers through its derived Apps, so no NON_TASK_TYPES exclusion
+  if (target.kind === "app") {
+    return (item.apps ?? []).includes(target.name);
+  }
+  if (target.kind === "group") {
+    return (item.app_groups ?? []).includes(target.name);
   }
   if (item.type && NON_TASK_TYPES.has(item.type)) return false;
   const itemDomains = (item.domains ?? []).map((domain) => normalizeDomain(domain));
