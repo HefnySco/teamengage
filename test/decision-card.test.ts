@@ -284,7 +284,7 @@ describe("the next human decision (TE-0720)", () => {
     const app = readFileSync(join(here, "../web/app.js"), "utf8");
     expect(app).toContain("cardFacts(shownCard, width)");
     expect(app).toContain("acceptEffectText(card.acceptance)");
-    const questionBlock = app.slice(app.indexOf('key: "questions"'), app.indexOf('key: "peer_questions"'));
+    const questionBlock = app.slice(app.indexOf("view.questions.map"), app.indexOf("view.reviews.map"));
     expect(questionBlock).not.toContain("markdownToHtml(x.question?.text");
   });
 });

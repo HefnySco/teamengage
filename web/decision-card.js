@@ -230,6 +230,68 @@ const reviewRisk = (r) => (r.verdict === "issues" ? "high" : r.needs_human ? "me
  */
 const reviewAction = (r) => (r.verdict === "ok" ? "accept" : "send_back");
 
+// ---- advised-action groups (TE-0781) -------------------------------------
+// The inbox groups its decision cards by the action the card recommends —
+// the same name the card's own button fires as POST /api/items/:id/<action>
+// (approve_plan reads "approve", unflag_drop reads "keep"). A card with no
+// action lands in the trailing no-advice group, which never gets a bulk
+// apply.
+
+/** The action order the inbox reads — `te advise`'s group order minus lessons. */
+export const CARD_GROUP_ORDER = ["accept", "approve_plan", "drop", "answer", "unflag_drop"];
+
+/** The human word for an advised action — approve_plan → "approve", unflag_drop → "keep". */
+export const cardGroupLabel = (action) =>
+  (
+    {
+      approve_plan: "approve",
+      unflag_drop: "keep",
+      send_back: "send back",
+      change_answer: "answer",
+    }[action] ?? String(action ?? "").replaceAll("_", " ")
+  );
+
+/**
+ * The inbox's action groups over decision cards: one group per advised
+ * action — CARD_GROUP_ORDER first, unknown actions after it by name — then
+ * a trailing {action: null, label: "no advice"} group for the cards that
+ * carry none. Cards keep their input order inside a group.
+ */
+export const cardGroups = (cards) => {
+  const byAction = new Map();
+  const plain = [];
+  for (const c of cards ?? []) {
+    if (c?.action) {
+      const list = byAction.get(c.action) ?? [];
+      list.push(c);
+      byAction.set(c.action, list);
+    } else {
+      plain.push(c);
+    }
+  }
+  const rank = (a) => {
+    const i = CARD_GROUP_ORDER.indexOf(a);
+    return i === -1 ? CARD_GROUP_ORDER.length : i;
+  };
+  const groups = [...byAction.entries()]
+    .sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b))
+    .map(([action, list]) => ({ action, label: cardGroupLabel(action), cards: list }));
+  if (plain.length) groups.push({ action: null, label: "no advice", cards: plain });
+  return groups;
+};
+
+/**
+ * The POST /api/items/:id/<action> body a card's action carries — the same
+ * rule the card's own button uses: answer posts the advised option as the
+ * answer text, every other action posts the card's reason when it has one.
+ */
+export const cardApplyBody = (card) =>
+  card?.action === "answer"
+    ? { text: card.option ?? "" }
+    : card?.reason
+      ? { reason: card.reason }
+      : undefined;
+
 // ---- trust cards (TE-0369) ------------------------------------------------
 // The daemon's trust_suggestions / trust_rule_checks rendered like decision
 // cards — DOM-free so vitest can exercise the text. `advice` is the type

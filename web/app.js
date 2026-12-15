@@ -11,7 +11,7 @@ import { taskSheet, TaskSheet, ReviewActions } from "./task-sheet.js";
 import * as pack from "./pack.js";
 import { firstView, readNavPref, readViewPref, taskWorkspacePack, writeNavPref, writeViewPref } from "./nav-prefs.js";
 import { adviceGroups, adviceRecHit, batchBody, batchRecs, defaultChecked, lastRunAt, rowApply, rowLabel, staleRun } from "./advice.js";
-import { cardFacts, sameFact, trustSuggestionCard, trustRuleCheckCard, NO_ADVICE } from "./decision-card.js";
+import { cardApplyBody, cardFacts, cardGroups, sameFact, trustSuggestionCard, trustRuleCheckCard, NO_ADVICE } from "./decision-card.js";
 import { PackViewBody } from "./kit/pack-view.js";
 import { Windowed } from "./views/window.js";
 import { FocusView } from "./views/focus.js";
@@ -1148,15 +1148,7 @@ const CardRow = ({ card, item, status, detail, acts, onOpen, act }) => {
   const width = typeof window === "undefined" ? Infinity : window.innerWidth;
   const facts = cardFacts(shownCard, width).map((f) => ({ ...f, text: localizedFactText(f.key, f.text) }));
   const title = facts.map((f) => `${tk(CARD_FACT_LABEL[f.key])}: ${f.text}`).join("\n");
-  const fire = () => {
-    const body =
-      card.action === "answer"
-        ? { text: card.option ?? "" }
-        : card.reason
-          ? { reason: card.reason }
-          : undefined;
-    act(card.id, card.action, body);
-  };
+  const fire = () => act(card.id, card.action, cardApplyBody(card));
   return html`
     <div class="triage-li">
       <span class="id-cell d-flex align-items-center gap-1">
@@ -1181,6 +1173,11 @@ const CardRow = ({ card, item, status, detail, acts, onOpen, act }) => {
         </div>`}
     </div>`;
 };
+
+// TE-0781 — a group-apply target must carry the group's action; an answer
+// row without the advised option text cannot be bulk-answered
+const bulkableEntry = (entry, action) =>
+  entry.card?.action === action && (action !== "answer" || (entry.card.option ?? "").trim() !== "");
 
 // TE-0214 — ops floor for the team page (replaces the TE-0188 top-down
 // office): a developers room and a reviewers room, a centre column with the
@@ -3794,6 +3791,11 @@ const Inbox = ({ onOpen }) => {
       saveSearch("te.inbox.fold", JSON.stringify(n));
       return n;
     });
+  // TE-0781 — the advised-action group apply: which group's checklist is
+  // open, the untick overrides (default every item ticked), the last result
+  const [bulkKey, setBulkKey] = useState(null);
+  const [bulkTick, setBulkTick] = useState({});
+  const [bulkResult, setBulkResult] = useState(null);
   if (!data) return html`<p class="text-secondary">loading…</p>`;
   const byId = Object.fromEntries((all ?? []).map((i) => [i.id, i]));
   const title = (id) => byId[id]?.title ?? "";
@@ -3978,6 +3980,31 @@ const Inbox = ({ onOpen }) => {
     await post("/api/trust/decision", { kind, advice }).catch((e) => toast(e.message));
     reload();
   };
+  // TE-0781 — the group apply: one human action per ticked item, the same
+  // call the card's own button fires; a refusal (a gate, a stale state, a
+  // merge conflict) is collected and named, never thrown away
+  const applyBulk = async (g) => {
+    const targets = g.bulk.entries.filter((e) => bulkableEntry(e, g.bulk.action) && (bulkTick[e.id] ?? true));
+    if (!targets.length) return;
+    const done = [];
+    const refused = [];
+    for (const e of targets) {
+      try {
+        const r = await post(`/api/items/${e.id}/${g.bulk.action}`, cardApplyBody(e.card));
+        if (r?.bounced?.length) refused.push({ id: e.id, reason: `merge conflict — bounced: ${r.bounced[0]}` });
+        else done.push(e.id);
+      } catch (err) {
+        refused.push({ id: e.id, reason: err?.message ?? String(err) });
+      }
+    }
+    setBulkKey(null);
+    setBulkResult({ label: g.label, done, refused });
+    toast(
+      refused.length ? `${g.label}: ${done.length} applied, ${refused.length} refused` : `${g.label}: ${done.length} applied`,
+      refused.length ? "danger" : "success",
+    );
+    await Promise.all([reload(), reloadAll()]);
+  };
   const empty = !total;
   // the suggestion pool and the @agent/#domain/is:flag dropdown come from the
   // kit's SmartSearch — same search language as the board
@@ -4005,6 +4032,136 @@ const Inbox = ({ onOpen }) => {
       html` <span class="text-secondary">· ${r.what ?? r.title ?? ""}${r.why ? ` — ${r.why}` : ""}</span>`,
       "",
     );
+  // TE-0781 — the four decide kinds become entries first: the card's advised
+  // action decides which group the row lands in (grouped below); a row with
+  // no card — an older daemon — or a card with no advised action lands in
+  // "no advice". The row itself renders exactly as it did in its kind group.
+  const decideEntries = [
+    ...view.questions.map((x) => {
+      const card = cardOf("question", x.id);
+      const questionRest = (x.question?.text ?? "").split("\n").slice(1).join("\n").trim();
+      return {
+        id: x.id,
+        card,
+        node: card
+          ? html`<${CardRow} key=${x.id} card=${card} item=${byId[x.id]} onOpen=${onOpen} act=${act}
+              status=${html`<${InboxStatus} s=${S.waiting} />`}
+              detail=${html`
+                ${byId[x.id]?.title && !cardFactShown(card, byId[x.id].title) && html`<div class="small text-secondary mb-1">${byId[x.id].title}</div>`}
+                ${questionRest && html`<div class="my-2 md-view" dangerouslySetInnerHTML=${{ __html: markdownToHtml(questionRest) }} />`}
+                <${AnswerBox} id=${x.id} opts=${x.question?.options} onAnswer=${(text) => act(x.id, "answer", { text })} />`}
+            />`
+          : html`<${QuestionRow} key=${x.id} q=${x} item=${byId[x.id]} onOpen=${onOpen}
+              onAnswer=${(text) => act(x.id, "answer", { text })} />`,
+      };
+    }),
+    ...view.reviews.map((id) => {
+      const card = cardOf(T.review, id);
+      const acceptEffect = acceptEffectText(card?.acceptance);
+      const acceptLabel = t(card?.accept_label ?? "accept");
+      const acts = html`<button class="btn btn-sm py-0 btn-primary" onClick=${async () => {
+          if (await confirmDialog(tt`accept ${id}?`, acceptEffect ?? t("the claim's worktrees merge into the task repo(s) and the item becomes done — the merges cannot be undone from here."), { ok: acceptLabel })) act(id, "accept");
+        }}>${acceptLabel}</button>
+        <button class="btn btn-sm py-0 text-danger" onClick=${() => askThen(id, "reject", "reject reason")}>reject</button>
+        <button class="btn btn-sm py-0 text-danger" title="reject & release — frees the claim → ready for another agent (the branch is kept)" onClick=${() => askThen(id, "reject", "reject reason", { release: true })}>reject+release</button>`;
+      if (!card)
+        return {
+          id,
+          card,
+          node: itemRow(
+            id,
+            html`<span class="d-inline-flex align-items-center gap-2"><${InboxStatus} s=${S.in_review} />${aiMark(id)}</span>`,
+            claimNote(id),
+            acts,
+          ),
+        };
+      const r = byId[id]?.ai_review;
+      const factShown = (text) => cardFactShown(card, text);
+      const mentionsFact = (text) =>
+        [card.recommendation, card.objection, card.effect].some(
+          (fact) => fact && text && fact.replace(/\s+/g, " ").toLowerCase().includes(String(text).toLowerCase()),
+        );
+      const verdict = r?.verdict && !mentionsFact(r.verdict) ? r.verdict : undefined;
+      const summary = r?.summary && !factShown(r.summary) ? r.summary : undefined;
+      const note = r?.note && !factShown(r.note) && !sameFact(summary, r.note) ? r.note : undefined;
+      return {
+        id,
+        card,
+        node: html`<${CardRow} key=${id} card=${card} item=${byId[id]} onOpen=${onOpen} act=${act}
+          status=${html`<span class="d-inline-flex align-items-center gap-2"><${InboxStatus} s=${S.in_review} />${aiMark(id)}</span>`}
+          detail=${html`
+            ${!cardFactShown(card, title(id)) && html`<div class="small text-secondary mb-1">${title(id) || "—"}${claimNote(id)}</div>`}
+            ${r && html`<div class="small">AI review${verdict ? html`: <b>${verdict}</b>` : ""} — <b class=${whoCls(r.reviewed_by)}>${r.reviewed_by}</b>${r.needs_human ? " — needs your call" : ""}${summary ? html` · ${summary}` : ""}${note ? html` · ${note}` : ""}</div>`}`}
+          acts=${acts}
+        />`,
+      };
+    }),
+    ...view.drop_flags.map((x) => {
+      const acts = html`<button class="btn btn-sm py-0 text-danger" title="drop it — the flag's reason is used" onClick=${async () => {
+          if (await confirmDialog(tt`drop ${x.id}?`, tt`flagged by ${x.by}${x.reason ? `: ${x.reason}` : ""} — dependents treat a dropped task as done and the flag's claim (if any) is released.`, { ok: t("drop"), danger: true })) act(x.id, "drop", { reason: x.reason });
+        }}>drop</button>
+        <button class="btn btn-sm py-0 text-secondary" title="keep it — dismiss the flag" onClick=${() => act(x.id, "unflag")}>keep</button>`;
+      const flagLine = html`flagged by <b class=${whoCls(x.by)}>${x.by}</b> ${ago(x.at)} ago${x.reason ? ` — ${x.reason}` : ""}${claimNote(x.id)}`;
+      const card = cardOf("drop_flag", x.id);
+      return {
+        id: x.id,
+        card,
+        node: card
+          ? html`<${CardRow} key=${x.id} card=${card} item=${byId[x.id]} onOpen=${onOpen} act=${act}
+            status=${html`<${InboxStatus} s=${x.status} />`}
+            detail=${html`
+              ${title(x.id) && !cardFactShown(card, title(x.id)) && html`<div class="small text-secondary mb-1">${title(x.id)}</div>`}
+              <div class="small text-secondary">${flagLine}</div>`}
+            acts=${acts}
+          />`
+          : itemRow(
+              x.id,
+              html`<${InboxStatus} s=${x.status} />`,
+              html` <span class="text-secondary">· ${flagLine}</span>`,
+              acts,
+            ),
+      };
+    }),
+    ...view.drafts.map((id) => {
+      const acts = html`<button class="btn btn-sm py-0 btn-primary" onClick=${() => act(id, "approve")}>approve</button>
+        <button class="btn btn-sm py-0 text-secondary" onClick=${() => act(id, "complete", { note: "already done" })}>done</button>
+        <button class="btn btn-sm py-0 text-danger" onClick=${() => askThen(id, "drop", "drop reason")}>drop</button>`;
+      const card = cardOf(S.draft, id);
+      return {
+        id,
+        card,
+        node: card
+          ? html`<${CardRow} key=${id} card=${card} item=${byId[id]} onOpen=${onOpen} act=${act}
+            status=${html`<${InboxStatus} s=${S.draft} />`}
+            detail=${html`${!cardFactShown(card, title(id)) && html`<div class="small text-secondary mb-1">${title(id) || "—"}${claimNote(id)}</div>`}`}
+            acts=${acts}
+          />`
+          : itemRow(id, html`<${InboxStatus} s=${S.draft} />`, claimNote(id), acts),
+      };
+    }),
+  ];
+  // the card's advised action names the group; cardless rows join "no advice"
+  const decideEntryById = new Map(decideEntries.map((e) => [e.id, e]));
+  const decideGroups = cardGroups(decideEntries.map((e) => e.card).filter(Boolean))
+    .map((g) => ({
+      key: g.action === null ? "cards-none" : `cards-${g.action}`,
+      label: g.label,
+      action: g.action,
+      entries: [
+        ...g.cards.map((c) => decideEntryById.get(c.id)).filter(Boolean),
+        ...(g.action === null ? decideEntries.filter((e) => !e.card) : []),
+      ],
+    }))
+    .filter((g) => g.entries.length);
+  // an older daemon sends no cards at all — the plain rows still need a group
+  if (decideEntries.some((e) => !e.card) && !decideGroups.some((g) => g.action === null)) {
+    decideGroups.push({
+      key: "cards-none",
+      label: "no advice",
+      action: null,
+      entries: decideEntries.filter((e) => !e.card),
+    });
+  }
   const groups = [
     {
       key: "attention",
@@ -4030,24 +4187,14 @@ const Inbox = ({ onOpen }) => {
         );
       }),
     },
-    {
-      key: "questions",
-      label: "Questions",
-      rows: view.questions.map((x) => {
-        const card = cardOf("question", x.id);
-        if (!card)
-          return html`<${QuestionRow} key=${x.id} q=${x} item=${byId[x.id]} onOpen=${onOpen}
-            onAnswer=${(text) => act(x.id, "answer", { text })} />`;
-        const questionRest = (x.question?.text ?? "").split("\n").slice(1).join("\n").trim();
-        return html`<${CardRow} key=${x.id} card=${card} item=${byId[x.id]} onOpen=${onOpen} act=${act}
-          status=${html`<${InboxStatus} s=${S.waiting} />`}
-          detail=${html`
-            ${byId[x.id]?.title && !cardFactShown(card, byId[x.id].title) && html`<div class="small text-secondary mb-1">${byId[x.id].title}</div>`}
-            ${questionRest && html`<div class="my-2 md-view" dangerouslySetInnerHTML=${{ __html: markdownToHtml(questionRest) }} />`}
-            <${AnswerBox} id=${x.id} opts=${x.question?.options} onAnswer=${(text) => act(x.id, "answer", { text })} />`}
-        />`;
-      }),
-    },
+    // TE-0781 — the decision cards grouped by their advised action; each
+    // advised group offers one bulk apply, "no advice" never does
+    ...decideGroups.map((g) => ({
+      key: g.key,
+      label: g.label,
+      rows: g.entries.map((e) => e.node),
+      bulk: g.action === null ? null : { action: g.action, entries: g.entries },
+    })),
     {
       key: "peer_questions",
       label: t("Peer questions"),
@@ -4106,69 +4253,6 @@ const Inbox = ({ onOpen }) => {
             }}>release</button></span>
           </div>`,
       ),
-    },
-    {
-      key: "reviews",
-      label: "Review",
-      rows: view.reviews.map((id) => {
-        const card = cardOf(T.review, id);
-        const acceptEffect = acceptEffectText(card?.acceptance);
-        const acceptLabel = t(card?.accept_label ?? "accept");
-        const acts = html`<button class="btn btn-sm py-0 btn-primary" onClick=${async () => {
-            if (await confirmDialog(tt`accept ${id}?`, acceptEffect ?? t("the claim's worktrees merge into the task repo(s) and the item becomes done — the merges cannot be undone from here."), { ok: acceptLabel })) act(id, "accept");
-          }}>${acceptLabel}</button>
-          <button class="btn btn-sm py-0 text-danger" onClick=${() => askThen(id, "reject", "reject reason")}>reject</button>
-          <button class="btn btn-sm py-0 text-danger" title="reject & release — frees the claim → ready for another agent (the branch is kept)" onClick=${() => askThen(id, "reject", "reject reason", { release: true })}>reject+release</button>`;
-        if (!card)
-          return itemRow(
-            id,
-            html`<span class="d-inline-flex align-items-center gap-2"><${InboxStatus} s=${S.in_review} />${aiMark(id)}</span>`,
-            claimNote(id),
-            acts,
-          );
-        const r = byId[id]?.ai_review;
-        const factShown = (text) => cardFactShown(card, text);
-        const mentionsFact = (text) =>
-          [card.recommendation, card.objection, card.effect].some(
-            (fact) => fact && text && fact.replace(/\s+/g, " ").toLowerCase().includes(String(text).toLowerCase()),
-          );
-        const verdict = r?.verdict && !mentionsFact(r.verdict) ? r.verdict : undefined;
-        const summary = r?.summary && !factShown(r.summary) ? r.summary : undefined;
-        const note = r?.note && !factShown(r.note) && !sameFact(summary, r.note) ? r.note : undefined;
-        return html`<${CardRow} key=${id} card=${card} item=${byId[id]} onOpen=${onOpen} act=${act}
-          status=${html`<span class="d-inline-flex align-items-center gap-2"><${InboxStatus} s=${S.in_review} />${aiMark(id)}</span>`}
-          detail=${html`
-            ${!cardFactShown(card, title(id)) && html`<div class="small text-secondary mb-1">${title(id) || "—"}${claimNote(id)}</div>`}
-            ${r && html`<div class="small">AI review${verdict ? html`: <b>${verdict}</b>` : ""} — <b class=${whoCls(r.reviewed_by)}>${r.reviewed_by}</b>${r.needs_human ? " — needs your call" : ""}${summary ? html` · ${summary}` : ""}${note ? html` · ${note}` : ""}</div>`}`}
-          acts=${acts}
-        />`;
-      }),
-    },
-    {
-      key: "drop_flags",
-      label: t("Drop flags"),
-      rows: view.drop_flags.map((x) => {
-        const acts = html`<button class="btn btn-sm py-0 text-danger" title="drop it — the flag's reason is used" onClick=${async () => {
-            if (await confirmDialog(tt`drop ${x.id}?`, tt`flagged by ${x.by}${x.reason ? `: ${x.reason}` : ""} — dependents treat a dropped task as done and the flag's claim (if any) is released.`, { ok: t("drop"), danger: true })) act(x.id, "drop", { reason: x.reason });
-          }}>drop</button>
-          <button class="btn btn-sm py-0 text-secondary" title="keep it — dismiss the flag" onClick=${() => act(x.id, "unflag")}>keep</button>`;
-        const flagLine = html`flagged by <b class=${whoCls(x.by)}>${x.by}</b> ${ago(x.at)} ago${x.reason ? ` — ${x.reason}` : ""}${claimNote(x.id)}`;
-        const card = cardOf("drop_flag", x.id);
-        if (!card)
-          return itemRow(
-            x.id,
-            html`<${InboxStatus} s=${x.status} />`,
-            html` <span class="text-secondary">· ${flagLine}</span>`,
-            acts,
-          );
-        return html`<${CardRow} key=${x.id} card=${card} item=${byId[x.id]} onOpen=${onOpen} act=${act}
-          status=${html`<${InboxStatus} s=${x.status} />`}
-          detail=${html`
-            ${title(x.id) && !cardFactShown(card, title(x.id)) && html`<div class="small text-secondary mb-1">${title(x.id)}</div>`}
-            <div class="small text-secondary">${flagLine}</div>`}
-          acts=${acts}
-        />`;
-      }),
     },
     {
       key: "promotions",
@@ -4336,23 +4420,6 @@ const Inbox = ({ onOpen }) => {
         html`<${FindingsFeed} key="findings-feed" counts=${data.finding_counts} query=${q} byId=${byId} onOpen=${onOpen} idCell=${idCell} effSort=${effSort} onCount=${setFindingsShown} onAct=${reload} />`,
       ],
     },
-    {
-      key: "drafts",
-      label: t("Drafts"),
-      rows: view.drafts.map((id) => {
-        const acts = html`<button class="btn btn-sm py-0 btn-primary" onClick=${() => act(id, "approve")}>approve</button>
-          <button class="btn btn-sm py-0 text-secondary" onClick=${() => act(id, "complete", { note: "already done" })}>done</button>
-          <button class="btn btn-sm py-0 text-danger" onClick=${() => askThen(id, "drop", "drop reason")}>drop</button>`;
-        const card = cardOf(S.draft, id);
-        if (!card)
-          return itemRow(id, html`<${InboxStatus} s=${S.draft} />`, claimNote(id), acts);
-        return html`<${CardRow} key=${id} card=${card} item=${byId[id]} onOpen=${onOpen} act=${act}
-          status=${html`<${InboxStatus} s=${S.draft} />`}
-          detail=${html`${!cardFactShown(card, title(id)) && html`<div class="small text-secondary mb-1">${title(id) || "—"}${claimNote(id)}</div>`}`}
-          acts=${acts}
-        />`;
-      }),
-    },
     // DE-0164 — the digest lists live inside the table as sections; each row
     // shows the item's what line and why it is in the list (the plan, or the
     // reason like "stale claim")
@@ -4420,6 +4487,13 @@ const Inbox = ({ onOpen }) => {
     <div class="inbox-line small text-secondary mb-2">
       <a href="#/inbox" title="every decision that waits on you">${countWord(decisionsN, "decision", "decisions")} ${decisionsN === 1 || lang() === "ar" ? t("waits") : t("wait")}</a><span class="inbox-sep">·</span><a href="#/advice" title="the advisor's recommendations, one group per action">${countWord(adviceGroupsN, "advice group", "advice groups")} ${t("ready", "جاهزة")}</a><span class="inbox-sep">·</span><a href="#/plans" title="plans with work in flight">${countWord(plansN, "plan", "plans")} ${t("in progress")}</a>
     </div>
+    ${bulkResult && html`
+      <div class="adv-skipped" role="status">
+        <b>${bulkResult.label}</b> — applied ${bulkResult.done.length}
+        ${bulkResult.refused.length > 0 &&
+          html` · refused: ${bulkResult.refused.map((r) => `${r.id} (${r.reason})`).join(" · ")}`}
+        <button type="button" class="btn-close ms-2" title="dismiss" onClick=${() => setBulkResult(null)}></button>
+      </div>`}
     ${effKind === "updated"
       ? html`
           <div class="triage">
@@ -4448,7 +4522,32 @@ const Inbox = ({ onOpen }) => {
               <div class="triage-group fold" role="button" title="fold the section" onClick=${() => toggleFold(g.key)}>
                 <span class="fold-arrow">${fold[g.key] ? "▸" : "▾"}</span>${t(g.label)} <span class="n">${g.n}</span>
               </div>
-              ${!fold[g.key] && g.rows}
+              ${!fold[g.key] && html`
+                ${g.bulk && html`
+                  <div class="d-flex align-items-center gap-2 small py-1 px-2">
+                    <button class="btn btn-sm py-0 btn-outline-primary" onClick=${() => setBulkKey(bulkKey === g.key ? null : g.key)}>${bulkKey === g.key ? t("close") : tf("review & act on {n}", { n: g.n })}</button>
+                    <span class="text-secondary">one '${g.bulk.action}' per item — untick to skip</span>
+                  </div>
+                  ${bulkKey === g.key && html`
+                    <div class="px-2 pb-2 small">
+                      ${g.bulk.entries.map((e) => {
+                        const ok = bulkableEntry(e, g.bulk.action);
+                        return html`
+                          <div class="d-flex align-items-center gap-2 py-1" key=${e.id}>
+                            <input type="checkbox" checked=${ok && (bulkTick[e.id] ?? true)} disabled=${!ok}
+                              title=${ok ? "tick to include in the group action" : "no advised answer — answer on the item page"}
+                              onChange=${(ev) => setBulkTick((s) => ({ ...s, [e.id]: ev.target.checked }))} />
+                            <a class="item id" onClick=${() => onOpen(e.id)}>${e.id}</a>
+                            <span class="text-secondary text-truncate" title=${e.card?.plain ?? ""}>${e.card?.plain ?? ""}</span>
+                            ${!ok && html`<span class="text-secondary">— no advised answer</span>`}
+                          </div>`;
+                      })}
+                      <div class="d-flex gap-2 mt-1">
+                        <button class="btn btn-sm btn-primary" disabled=${!g.bulk.entries.some((e) => bulkableEntry(e, g.bulk.action) && (bulkTick[e.id] ?? true))} onClick=${() => applyBulk(g)}>apply</button>
+                        <button class="btn btn-sm btn-outline-secondary" onClick=${() => setBulkKey(null)}>${t("cancel")}</button>
+                      </div>
+                    </div>`}`}
+                ${g.rows}`}
             </div>`,
         )}
       </div>`}
