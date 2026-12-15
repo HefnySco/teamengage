@@ -192,6 +192,7 @@ describe("MCP tools (MC-0001/2/3)", () => {
         "repo_context",
         "review",
         "rm",
+        "route",
         "rules",
         "search",
         "simple",
@@ -989,7 +990,7 @@ describe("lean default profile (TE-0353)", () => {
       for (const p of ["coder", "reviewer", "planner", "ops", "human", "full"]) {
         expect(t).toContain(`profile ${p}`);
       }
-      expect(t).toContain("profile core (11) (this connection)");
+      expect(t).toContain("profile core (12) (this connection)");
       expect(t).toContain('"args": ["mcp", "--profile", "<name>"]');
       // TE-0352: the hidden alias names are discoverable here, off the list
       expect(t).toContain("aliases (one version");
@@ -998,7 +999,7 @@ describe("lean default profile (TE-0353)", () => {
       const again = text((await c.callTool({ name: "tools", arguments: {} })) as never);
       expect(again).toBe("profiles unchanged — tools full:true resends all");
       const full = text((await c.callTool({ name: "tools", arguments: { full: true } })) as never);
-      expect(full).toContain("profile core (11) (this connection)");
+      expect(full).toContain("profile core (12) (this connection)");
     } finally {
       await c.close();
     }

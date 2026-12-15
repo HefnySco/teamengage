@@ -25,6 +25,7 @@ import { PACK } from "../core/model/item.js";
 import { errFrom, errText, okText, type ToolResult } from "../mcp/format.js";
 import { writeResultRecord, type ResultWriteHost } from "../core/verify/results.js";
 import { appDiff, appMatrix } from "../daemon/api/opsapi.js";
+import { routeChat } from "../core/route/route.js";
 import { memoryListLines, rulesListLines, type MemoryIdentity } from "../core/index/context.js";
 
 /**
@@ -333,6 +334,12 @@ const RememberPost = z.object({
   scope: z.unknown().optional(),
   supersedes: z.string().optional(),
   ws: z.string().optional(),
+});
+
+/** TE-0791: POST /agent/route — a chat text or cwd to a workspace and its Apps. */
+const RoutePost = z.object({
+  text: z.string().optional(),
+  cwd: z.string().optional(),
 });
 
 /** TE-0698: GET/POST /agent/focus_digest/<id> — input for the slicer, then its digest back. */
@@ -1058,6 +1065,33 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: DaemonCtx): void 
           s?.binding,
           "memory",
           meterIn(req),
+        );
+      }
+    });
+
+    /**
+     * TE-0791: POST /agent/route — no session needed. Scores every
+     * registered workspace on the cwd and the text and answers the JSON
+     * route result: {workspace, apps, alternatives, confident}.
+     */
+    scope.post("/agent/route", async (req, reply) => {
+      const parsed = RoutePost.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        return send(reply, 400, `ERROR USAGE: route needs {"text"?, "cwd"?}`);
+      }
+      try {
+        const result = routeChat(
+          [...ctx.workspaces.entries()].map(([name, wsr]) => ({ name, ws: wsr.ws })),
+          { text: parsed.data.text, cwd: parsed.data.cwd },
+          { home: ctx.home },
+        );
+        return send(reply, 200, JSON.stringify(result, null, 2));
+      } catch (e) {
+        const r = errFrom(e);
+        return send(
+          reply,
+          statusOf(r),
+          r.content.map((c) => c.text).join("\n"),
         );
       }
     });

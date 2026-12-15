@@ -18,6 +18,7 @@ import { repoSkillsDir, workspacePackSkillSources, workspaceSkillSources } from 
 import { SERVER_INFO } from "../server-info.js";
 import { READY_STATUS, REVIEW_ACTION } from "../pack.js";
 import { registerHumanTools } from "../tools/human.js";
+import { routeChat } from "../../core/route/route.js";
 
 /**
  * Sent at initialize — MCP clients put it in the agent's system prompt.
@@ -206,6 +207,7 @@ export const TOOL_PROFILES = {
     "ask",
     "mail",
     "tools",
+    "route",
   ],
 } as const;
 
@@ -621,6 +623,29 @@ export function createMcpServer(
       }
       binding.toolsListed = true;
       return okText(profilesText(binding.profile));
+    },
+  );
+  // TE-0791: `route` scores every registered workspace on a chat text or
+  // a cwd and answers {workspace, apps, alternatives, confident} — the
+  // same data POST /agent/route gives, read-only, no session needed.
+  server.registerTool(
+    "route",
+    {
+      description:
+        "Route a chat text or folder to its workspace and Apps — read-only.",
+      inputSchema: { text: z.string().optional(), cwd: z.string().optional() },
+    },
+    ({ text, cwd }: { text?: string; cwd?: string }) => {
+      try {
+        const result = routeChat(
+          [...deps.ctx.workspaces.entries()].map(([name, wsr]) => ({ name, ws: wsr.ws })),
+          { text, cwd },
+          { home: deps.ctx.home },
+        );
+        return okText(JSON.stringify(result, null, 2));
+      } catch (e) {
+        return errText("ERROR", (e as Error).message);
+      }
     },
   );
   registerSkills(server, binding);
