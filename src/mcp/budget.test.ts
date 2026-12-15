@@ -65,7 +65,7 @@ const BUDGET = {
   write_release: 26, // measured 24
   write_review: 21, // measured 20
   write_bounce: 164, // measured 156
-  write_propose: 50, // measured 47
+  write_propose: 221, // measured 210 — TE-0766: a no-Touches draft's warning line joins the reply
   write_edit: 84, // measured 80
 } as const;
 
