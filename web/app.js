@@ -1483,11 +1483,25 @@ const DocTray = ({ loc, docs, cap = 0, act, onAct, onLog, onStop, onQueue, onMor
   </div>`;
 };
 
+// TE-0795: "ws/app1,app2" → {workspace, apps} — the seat's set-focus prompt
+// and `te focus` parse the same shape
+const parseFocusTarget = (text) => {
+  const t = (text ?? "").trim();
+  const i = t.indexOf("/");
+  if (i === -1) return { workspace: t, apps: [] };
+  return {
+    workspace: t.slice(0, i).trim(),
+    apps: t.slice(i + 1).split(",").map((a) => a.trim()).filter(Boolean),
+  };
+};
+
 // one workstation: hologram on a projector disc over a desk card with the
 // agent name, machine, model tag, its task tray and a status line.
 // Holder messages live in the run-log dialog the card's log peek opens —
 // the seat itself carries no separate tell control.
-const Seat = ({ e, docs, questionIds, tiers, verdict, onLog, onStop }) => {
+// TE-0795: the seat also shows the session's pinned focus and lets the
+// human set, lock, unlock or clear it (onFocus posts to the human API).
+const Seat = ({ e, docs, questionIds, tiers, verdict, onLog, onStop, onFocus }) => {
   const { s, gone } = e;
   // planner and ops sessions sit in the developers room but wear their own
   // accent (of-role-* on the seat swaps --ac); kind resolves role → label →
@@ -1515,6 +1529,23 @@ const Seat = ({ e, docs, questionIds, tiers, verdict, onLog, onStop }) => {
       : quiet
         ? `quiet ${ago(s.last_seen)}`
         : `at desk · ${ago(s.last_seen)}`;
+  // TE-0795 — the human's focus controls on a live seat: set asks for
+  // "workspace[/app,app]", lock/unlock and clear post straight away
+  const focusSet = async () => {
+    const text = await promptDialog(`focus for ${s.agent} — workspace[/app,app]:`, { label: "focus" });
+    if (text === null) return;
+    const t = parseFocusTarget(text);
+    if (!t.workspace) {
+      toast("a focus needs a workspace");
+      return;
+    }
+    await onFocus(s, { workspace: t.workspace, apps: t.apps });
+  };
+  const focusLock = () => onFocus(s, { locked: !s.focus?.locked });
+  const focusClear = async () => {
+    if (!(await confirmDialog(`clear ${s.agent}'s focus?`, "the session's search, query, next and propose stop defaulting to an area", { ok: "clear" }))) return;
+    await onFocus(s, { clear: true });
+  };
   return html`<div
     class=${"of-seat of-role-" + kind + (mood ? " of-mood-" + mood : "") + (e.fading ? " of-vanish" : gone ? " of-gone" : quiet ? " of-quiet" : "")}
     title=${`${s.agent}@${s.machine}${s.role ? " · " + s.role : ""}${s.tier ? " · " + s.tier : ""}${s.model ? " · " + s.model : ""}${s.label ? " · " + s.label : ""}`}
@@ -1536,6 +1567,16 @@ const Seat = ({ e, docs, questionIds, tiers, verdict, onLog, onStop }) => {
       <div class="of-meta">
         <i class="of-st"></i><span class="of-mtx">${s.role || kind} · ${meta}</span>
       </div>
+      ${(s.focus || (!gone && onFocus)) && html`<div class="of-meta of-focusrow">
+        ${s.focus
+          ? html`<span class="of-focus" title=${`focus set by ${s.focus.set_by ?? "?"}${s.focus.set_at ? ` at ${s.focus.set_at}` : ""}`}>focus: ${s.focus.workspace}${s.focus.apps?.length ? ` / ${s.focus.apps.join(", ")}` : ""}${s.focus.locked ? " · locked" : ""}</span>`
+          : html`<span class="of-focus text-secondary">no focus pinned</span>`}
+        ${!gone && onFocus && html`<span class="of-focusbtns">
+          <button type="button" class="btn btn-sm btn-outline-secondary py-0" title="set this session's focus — workspace[/app,app]" onClick=${focusSet}>set</button>
+          ${s.focus && html`<button type="button" class="btn btn-sm btn-outline-secondary py-0" title=${s.focus.locked ? "let the agent change its focus again" : "lock the focus — the agent cannot change it"} onClick=${focusLock}>${s.focus.locked ? "unlock" : "lock"}</button>`}
+          ${s.focus && html`<button type="button" class="btn btn-sm btn-outline-secondary py-0" title="remove the focus" onClick=${focusClear}>clear</button>`}
+        </span>`}
+      </div>`}
     </div>
   </div>`;
 };
@@ -1564,7 +1605,7 @@ const FloorLog = ({ lines }) => html`<div class="of-log">
 
 // one room of the floor: header with live/left counts over the desk grid and
 // the floor log pinned to the bottom
-const FloorRoom = ({ room, entries, seats, questionIds, tiers, logs, verdicts, onLog, onStop }) => {
+const FloorRoom = ({ room, entries, seats, questionIds, tiers, logs, verdicts, onLog, onStop, onFocus }) => {
   const live = entries.filter((e) => !e.gone).length;
   // per-role counts of who is at desk — shown only once a planner or an ops
   // session sits in, so a plain coder room keeps the short count (TE-0233)
@@ -1602,6 +1643,7 @@ const FloorRoom = ({ room, entries, seats, questionIds, tiers, logs, verdicts, o
             verdict=${verdicts?.get(e.s.id)}
             onLog=${onLog}
             onStop=${onStop}
+            onFocus=${onFocus}
           />`,
       )}
     </div>
@@ -2644,7 +2686,7 @@ const RunLogModal = ({ id, session, onClose, onTold, chat = true }) => {
     </div>`;
 };
 
-const OpsFloor = ({ sessions, dispatch, inbox, tiers, items, deskRows, onOpenDesk, onDispatch, onDone, onStop, onQueue }) => {
+const OpsFloor = ({ sessions, dispatch, inbox, tiers, items, deskRows, onOpenDesk, onDispatch, onDone, onStop, onQueue, onFocus }) => {
   const known = useRef(new Map()); // session id → {s, gone, fading, keep} — empty chairs (client memory)
   const rootRef = useRef(null);
   const spots = useRef(new Map()); // doc id → {x, y, loc} from the previous render
@@ -2812,6 +2854,7 @@ const OpsFloor = ({ sessions, dispatch, inbox, tiers, items, deskRows, onOpenDes
           logs=${roomLines("dev")}
           onLog=${setLogId}
           onStop=${onStop}
+          onFocus=${onFocus}
         />
         <div class="of-center">
           ${dsp &&
@@ -2833,6 +2876,7 @@ const OpsFloor = ({ sessions, dispatch, inbox, tiers, items, deskRows, onOpenDes
           verdicts=${verdicts}
           onLog=${setLogId}
           onStop=${onStop}
+          onFocus=${onFocus}
         />
       </div>
       <div class="of-ticker">
@@ -3029,6 +3073,7 @@ const SessionRow = ({ s, onTold }) => {
       <span class="id text-secondary" title=${s.id}>${s.agent}@${s.machine}${s.label ? ` · ${s.label}` : ""}</span>
       <span class="t">
         ${s.role ? html`<span class="triage-tag">${s.role}</span> ` : ""}${s.tier ? html`<span class="triage-tag">${s.tier}</span> ` : ""}${s.model ? html`<span class="triage-tag">${s.model}</span> ` : ""}
+        ${s.focus ? html`<span class="triage-tag" title=${`focus set by ${s.focus.set_by ?? "?"}`}>focus: ${s.focus.workspace}${s.focus.apps?.length ? ` / ${s.focus.apps.join(", ")}` : ""}${s.focus.locked ? " · locked" : ""}</span> ` : ""}
         ${s.mail ? html`<span class="badge text-bg-info" title="unacked mail for this session">✉ ${s.mail}</span> ` : ""}
         ${items.map((id) => html`<a class="item id" href=${"#/item/" + id} target="_blank" rel="noopener">${id}</a> `)}
         <span class="text-secondary">${items.length ? "" : "idle — "}seen ${ago(s.last_seen)} ago</span>
@@ -3581,6 +3626,13 @@ const Team = () => {
           onDone=${reloadFloor}
           onStop=${stopItem}
           onQueue=${queueAct}
+          onFocus=${async (s, body) => {
+            const r = await post(`/api/sessions/${encodeURIComponent(s.id)}/focus`, body).catch((e) => {
+              toast(e.message);
+              return null;
+            });
+            if (r) reloadFloor();
+          }}
         />`}
     ${dispatch
       ? html`

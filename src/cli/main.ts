@@ -53,6 +53,7 @@ import { adviseCmd } from "./commands/advise.js";
 import { memoryCmd } from "./commands/memory.js";
 import { machinesCmd, envCmd, ENV_COMMAND } from "./commands/machines.js";
 import { routeCmd } from "./commands/route.js";
+import { focusCmd } from "./commands/focus.js";
 import { policyCmd } from "./commands/policy.js";
 import { superglobalCmd } from "./commands/superglobal.js";
 import { HOLD_ACTION, DRAFT_STATUS, DONE_STATUS, FEATURE_TYPE } from "./pack.js";
@@ -163,6 +164,8 @@ const USAGE_ALL = `te — every command
   apps matrix <app> | apps diff <app> <machine-a> <machine-b> [--ws w] [--json]
                    install facts for one app on every machine, or the differing facts on two
   route [--cwd <path>] [--json] <text…>   which workspace and Apps a chat text or folder is about
+  focus <session> [<ws>[/<app>,...]] [--lock|--unlock|--clear] [--json]
+                   set, lock or clear a live session's focus (te focus --help)
   policy show <item|app> [--ws w] [--json]   the effective delegation policy and its sources
   ideas [--state draft|ready|done|dropped] [--json]  table: id, title, state, done, total
   folders list|mkdir|rename|mv|rm …   folder trees and filing (TE-0527)
@@ -395,6 +398,8 @@ async function main(argv: string[]): Promise<number> {
       return appsCmd(rest, home);
     case "route":
       return routeCmd(rest, home);
+    case "focus":
+      return focusCmd(rest, home);
     case "policy":
       return policyCmd(rest, home);
     case "verify":

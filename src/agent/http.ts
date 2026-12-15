@@ -345,9 +345,11 @@ const RoutePost = z.object({
 
 /** TE-0793: POST /agent/focus — pin the session's workspace+Apps focus. */
 const FocusPost = z.object({
-  workspace: z.string().min(1),
+  // TE-0795: workspace optional so {clear:true} can remove an unlocked focus
+  workspace: z.string().min(1).optional(),
   apps: z.array(z.string()).optional(),
   locked: z.boolean().optional(),
+  clear: z.boolean().optional(),
 });
 
 /** TE-0698: GET/POST /agent/focus_digest/<id> — input for the slicer, then its digest back. */
@@ -1377,7 +1379,7 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: DaemonCtx): void 
           return send(
             reply,
             400,
-            `ERROR USAGE: focus — ${why} (args: workspace, apps?, locked?)`,
+            `ERROR USAGE: focus — ${why} (args: workspace, apps?, locked?, clear?)`,
             s.binding,
             tool,
             meterIn(req),

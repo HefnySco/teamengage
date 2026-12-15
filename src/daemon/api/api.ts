@@ -26,6 +26,8 @@ import { ItemType, PACK, turnOf } from "../../core/model/item.js";
 import { emitFrontmatter } from "../../core/files/markdown.js";
 import { documentGlobDir } from "../../core/files/documents.js";
 import type { Actor } from "../../core/model/actor.js";
+import type { Session } from "../../core/model/session.js";
+import { eventFileName } from "../../core/events/log.js";
 import { transition, type Action } from "../../core/state/machine.js";
 import { relationContextLines, contextEnvFor } from "../../core/pack/context.js";
 import {
@@ -136,6 +138,14 @@ const FolderRenamePost = z.object({ id: z.string().min(1), name: z.string().min(
 const FolderMovePost = z.object({ ids: z.array(z.string().min(1)).min(1), to: z.string().min(1) });
 const FolderRmPost = z.object({ id: z.string().min(1) });
 
+/** TE-0795: POST /api/sessions/:id/focus — the human sets, locks, unlocks or clears a live session's focus. */
+const SessionFocusPost = z.object({
+  workspace: z.string().min(1).optional(),
+  apps: z.array(z.string()).optional(),
+  locked: z.boolean().optional(),
+  clear: z.boolean().optional(),
+});
+
 function wsrFor(ctx: DaemonCtx, ws?: string): WorkspaceRuntime {
   let wsr: WorkspaceRuntime | undefined;
   if (ws) wsr = ctx.workspaces.get(ws);
@@ -150,6 +160,33 @@ function opsFor(ctx: DaemonCtx, ws?: string): WorkspaceOps {
   // TE-0704: findings + mirror resolve `ws:ID` refs across the loaded set
   ops.workspaces = ctx.workspaces;
   return ops;
+}
+
+/** TE-0795: the registered workspace a name resolves to — exact, then case-insensitive. */
+function workspaceNamed(ctx: DaemonCtx, name: string): WorkspaceRuntime | undefined {
+  const exact = ctx.workspaces.get(name);
+  if (exact) return exact;
+  const lower = name.toLowerCase();
+  for (const [key, wsr] of ctx.workspaces) {
+    if (key.toLowerCase() === lower) return wsr;
+  }
+  return undefined;
+}
+
+/**
+ * TE-0795: the workspace runtime a session-focus event logs to — the focus
+ * target first, then where the session sits, then any loaded workspace.
+ */
+function focusEventWsr(
+  ctx: DaemonCtx,
+  session: Session,
+  workspaceName?: string,
+): WorkspaceRuntime | undefined {
+  return (
+    (workspaceName ? workspaceNamed(ctx, workspaceName) : undefined) ??
+    (session.workspace ? workspaceNamed(ctx, session.workspace) : undefined) ??
+    ctx.workspaces.values().next().value
+  );
 }
 
 function evidenceRecordsOf(ops: WorkspaceOps, item: IndexedItem) {
@@ -2160,6 +2197,8 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         label: s.label,
         connected_at: s.connected_at,
         last_seen: s.last_seen,
+        // TE-0795: the pinned workspace+Apps focus — the Team page draws it
+        focus: s.focus ?? null,
         holding: holding.get(s.id) ?? [],
         mail: mail.get(s.id)?.length ?? 0,
         mail_items: (mail.get(s.id) ?? []).map((m) => ({
@@ -2195,6 +2234,81 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
           ),
         ),
       }));
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
+
+  /**
+   * TE-0795: the human pins, locks, unlocks or clears a live session's
+   * focus — `te focus` and the Team page's seat control land here. Agents
+   * change their own focus through /agent/focus, which refuses a locked
+   * one; this route is human-only. Every change logs one session_focus
+   * event naming the actor.
+   */
+  app.post("/api/sessions/:id/focus", async (req, reply) => {
+    try {
+      if (req.headers["x-te-session"]) {
+        throw new ForbiddenError(
+          "session focus is human-only — an agent changes its own unlocked focus through /agent/focus",
+        );
+      }
+      const { id } = req.params as { id: string };
+      const b = SessionFocusPost.parse(req.body ?? {});
+      const session = ctx.sessions.get(id);
+      if (!session) throw new NotFoundError(`no live session '${id}'`);
+      const before = session.focus;
+      if (b.clear) {
+        delete session.focus;
+      } else if (b.workspace !== undefined) {
+        const wsr = workspaceNamed(ctx, b.workspace);
+        if (!wsr) throw new NotFoundError(`workspace '${b.workspace}' not registered`);
+        const apps = (b.apps ?? []).map((a) => String(a).trim()).filter(Boolean);
+        // an explicit --lock/--unlock wins; without one the existing lock
+        // survives a re-set so a locked focus is never dropped by accident
+        const keepLocked = b.locked ?? before?.locked;
+        ctx.sessions.setFocus(
+          session.id,
+          { workspace: wsr.ws.name, apps, locked: keepLocked === true ? true : undefined },
+          "human",
+        );
+      } else if (b.locked !== undefined) {
+        if (!before) throw new ValidationError("session has no focus to lock — set one first");
+        ctx.sessions.setFocus(
+          session.id,
+          { workspace: before.workspace, apps: before.apps, locked: b.locked },
+          "human",
+        );
+      } else {
+        throw new ValidationError("focus needs {workspace}, {locked} or {clear}");
+      }
+      const after = session.focus;
+      const evWsr = focusEventWsr(ctx, session, after?.workspace ?? before?.workspace);
+      if (evWsr) {
+        const what = after
+          ? `focus → ${after.workspace}${after.apps.length ? ` / ${after.apps.join(", ")}` : ""}${after.locked ? " (locked)" : ""}`
+          : "focus cleared";
+        const ev = await evWsr.store.logEvent({
+          ts: evWsr.store.clock.iso(),
+          actor: "human",
+          session: session.id,
+          action: "session_focus",
+          note: `${session.id} ${what}`,
+          data: {
+            session: session.id,
+            workspace: after?.workspace ?? null,
+            apps: after?.apps ?? [],
+            locked: after?.locked === true,
+            cleared: after === undefined,
+          },
+        });
+        evWsr.store.onEvent?.(ev);
+        await evWsr.store.commitPlanFiles(
+          [join("events", evWsr.store.machine, eventFileName(ev.ts))],
+          `te: session focus ${session.id} by human`,
+        );
+      }
+      return { id: session.id, focus: after ?? null };
     } catch (e) {
       return sendErr(reply, e);
     }

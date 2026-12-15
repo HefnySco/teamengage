@@ -19,6 +19,7 @@ import { SERVER_INFO } from "../server-info.js";
 import { READY_STATUS, REVIEW_ACTION } from "../pack.js";
 import { registerHumanTools } from "../tools/human.js";
 import { routeChat } from "../../core/route/route.js";
+import { eventFileName } from "../../core/events/log.js";
 
 /**
  * Sent at initialize — MCP clients put it in the agent's system prompt.
@@ -655,16 +656,18 @@ export function createMcpServer(
   );
   // TE-0793: `focus` pins the session's workspace+Apps — search, query,
   // next and propose default to it until scope=all widens one call. A
-  // locked focus refuses agent changes (the human unlocks it, TE-0795).
+  // locked focus refuses agent changes (the human unlocks it, TE-0795);
+  // TE-0795 adds clear — an unlocked focus can be removed again.
   server.registerTool(
     "focus",
     {
       description:
-        "Pin this session's focus — workspace and Apps; locked refuses later agent changes.",
+        "Pin this session's focus — workspace and Apps; locked refuses later agent changes; clear removes an unlocked focus.",
       inputSchema: {
-        workspace: z.string(),
+        workspace: z.string().optional(),
         apps: z.array(z.string()).optional(),
         locked: z.boolean().optional(),
+        clear: z.boolean().optional(),
       },
     },
     (args: SessionFocusInput) => applySessionFocus(binding, deps.ctx, args),
@@ -788,16 +791,60 @@ function workspaceByName(ctx: DaemonCtx, name: string): WorkspaceRuntime | undef
 
 /** TE-0793: the {workspace, apps, locked} payload hello/start/focus share. */
 export interface SessionFocusInput {
-  workspace: string;
+  workspace?: string;
   apps?: string[];
   locked?: boolean;
+  /** TE-0795: clear removes the pinned focus — unlocked sessions only */
+  clear?: boolean;
+}
+
+/**
+ * TE-0795: one session_focus event per agent-driven change, logged on the
+ * workspace the focus names (or the one the session sits in). Fire and
+ * forget — a logging failure never breaks the focus call.
+ */
+function logAgentFocusEvent(
+  ctx: DaemonCtx,
+  session: Session,
+  note: string,
+  data: Record<string, unknown>,
+): void {
+  try {
+    const name = session.focus?.workspace ?? session.workspace;
+    let wsr: WorkspaceRuntime | undefined;
+    if (name) {
+      wsr = workspaceByName(ctx, name);
+    }
+    wsr ??= ctx.workspaces.values().next().value;
+    if (!wsr) return;
+    void wsr.store
+      .logEvent({
+        ts: wsr.store.clock.iso(),
+        actor: session.id,
+        session: session.id,
+        action: "session_focus",
+        note,
+        data,
+      })
+      .then(async (ev) => {
+        wsr.store.onEvent?.(ev);
+        await wsr.store.commitPlanFiles(
+          [join("events", wsr.store.machine, eventFileName(ev.ts))],
+          `te: session focus ${session.id} by ${session.id}`,
+        );
+      })
+      .catch(() => {});
+  } catch {
+    /* event logging never breaks the call */
+  }
 }
 
 /**
  * TE-0793: pin or change the session's focus — shared by the MCP `focus`
  * tool, POST /agent/focus and the hello/start {focus} argument. A locked
  * focus refuses every agent change (the human unlocks it, TE-0795); the
- * workspace must be registered. On success the reply names the stored focus.
+ * workspace must be registered. `clear` removes an unlocked focus. On
+ * success the reply names the stored focus.
  */
 export function applySessionFocus(
   binding: AgentBinding,
@@ -812,8 +859,19 @@ export function applySessionFocus(
       `focus is locked (${session.focus.workspace}${session.focus.apps.length ? ` / ${session.focus.apps.join(", ")}` : ""}) — ask the human to change it`,
     );
   }
-  const name = focus.workspace.trim();
-  if (!name) return errText("USAGE", "focus needs {workspace}");
+  if (focus.clear) {
+    const had = session.focus;
+    if (!had) return okText("no focus to clear");
+    delete session.focus;
+    logAgentFocusEvent(ctx, session, `${session.id} focus cleared (was ${had.workspace})`, {
+      session: session.id,
+      cleared: true,
+      was: { workspace: had.workspace, apps: had.apps, locked: had.locked === true },
+    });
+    return okText("focus cleared");
+  }
+  const name = (focus.workspace ?? "").trim();
+  if (!name) return errText("USAGE", "focus needs {workspace} or {clear: true}");
   const wsr = workspaceByName(ctx, name);
   if (!wsr) return errText("NOT_FOUND", `workspace '${name}' not registered`);
   const apps = (focus.apps ?? []).map((a) => String(a).trim()).filter(Boolean);
@@ -821,6 +879,17 @@ export function applySessionFocus(
     session.id,
     { workspace: wsr.ws.name, apps, locked: focus.locked },
     session.id,
+  );
+  logAgentFocusEvent(
+    ctx,
+    session,
+    `${session.id} focus → ${wsr.ws.name}${apps.length ? ` / ${apps.join(", ")}` : ""}${focus.locked ? " (locked)" : ""}`,
+    {
+      session: session.id,
+      workspace: wsr.ws.name,
+      apps,
+      locked: focus.locked === true,
+    },
   );
   return okText(
     `focus ${wsr.ws.name}${apps.length ? ` / ${apps.join(", ")}` : ""}${focus.locked ? " — locked" : ""}`,
