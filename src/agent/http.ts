@@ -876,8 +876,8 @@ ${rows.join("\n")}
   rule     <id>                               one rule's text and its see: file (≤120 lines); a retired
                                               rule prints with its (retired: reason) mark
   focus    workspace, apps?, locked?          pin this session's workspace+Apps focus — search,
-                                              query, next and propose default to it; a locked
-                                              focus refuses agent changes
+                                              query, next and propose default to it; work outside
+                                              it warns 'outside focus …', a locked focus refuses
 
 ${s.ops}
 

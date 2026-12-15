@@ -4804,6 +4804,31 @@ export class WorkspaceOps {
   }
 
   /**
+   * TE-0794: the 'outside focus' gate for writes — propose into another
+   * workspace, propose/rescope Touches on an App outside the focus Apps,
+   * claim of an item whose Apps are all outside it. `reasons` names what
+   * leaves the focus; each call site phrases its own. Unlocked → the
+   * warning line 'outside focus <apps>: <reason>' the reply carries and
+   * the call still runs; locked → `refuse` throws with the same line and
+   * the next step 'ask the human to change the focus'. No focus, or no
+   * reasons, answers undefined.
+   */
+  private focusOutside(
+    session: Session | undefined,
+    reasons: string[],
+    refuse: (line: string) => TeError,
+  ): string | undefined {
+    const focus = session?.focus;
+    if (!focus || reasons.length === 0) return undefined;
+    const label = focus.apps.length ? focus.apps.join(", ") : focus.workspace;
+    const line = `outside focus ${label}: ${reasons.join("; ")}`;
+    if (focus.locked) {
+      throw refuse(line).withNext("ask the human to change the focus");
+    }
+    return line;
+  }
+
+  /**
    * TE-0789: what an App teaches an agent — the persona skill it names,
    * the rules and lessons its `apps` scope binds, the guidelines whose
    * applies_to names it, the decisions/ideas/discussions bound through
@@ -7219,6 +7244,20 @@ export class WorkspaceOps {
     this.assertAdmission(it, session);
     claim.targets = it.meta.targets;
     claim.paths = await plannedPaths(this.wsr.ws, id, it.meta.targets);
+    // TE-0794: an item whose Apps are all outside the session focus warns
+    // — a locked focus refuses. A no-App or cross-cutting item, and a
+    // focus with no Apps, never trigger it.
+    const focusApps = this.focusAppIdSet(session);
+    const itemApps = this.resolvedAppIds(it);
+    const allOutside =
+      focusApps !== undefined &&
+      itemApps.length > 0 &&
+      itemApps.every((a) => !focusApps.has(a.toLowerCase()));
+    const focusWarn = this.focusOutside(
+      session,
+      allOutside ? [`item ${id} Apps ${itemApps.join(", ")}`] : [],
+      (line) => new ClaimRefusedError(line),
+    );
     // TE-0606 / RL2: the claim records the rules the brief serves this
     // session — id, version, text and see: — so the review brief can mark
     // what changed since the claim. The claim file is the claim event's
@@ -7283,6 +7322,7 @@ export class WorkspaceOps {
         warn = `claim kept local — ${push.reason}`;
       }
     }
+    if (focusWarn) warn = warn === undefined ? focusWarn : `${warn}; ${focusWarn}`;
     // TE-0793: a claim pins the session's focus to the item's resolved
     // Apps when it has none — a session spawned for a claim starts inside
     // its area. An existing focus (agent-set or locked) is never touched.
@@ -8957,6 +8997,24 @@ export class WorkspaceOps {
     // invisible to domain filters and suggestions.
     const defs = await this.store.currentDomains();
     const appWarnings: string[] = [];
+    // TE-0794: work outside the session focus warns — a locked focus
+    // refuses. `actor` is a Session only for agent calls; human/daemon
+    // writes carry no focus.
+    const focusSession = typeof actor === "object" ? actor : undefined;
+    const focusApps = this.focusAppIdSet(focusSession);
+    const focusWarns: string[] = [];
+    const focusRefuse = (line: string) => new ForbiddenError(line);
+    if (
+      focusSession?.focus &&
+      this.wsr.ws.name.toLowerCase() !== focusSession.focus.workspace.toLowerCase()
+    ) {
+      const w = this.focusOutside(
+        focusSession,
+        [`propose lands in workspace '${this.wsr.ws.name}'`],
+        focusRefuse,
+      );
+      if (w) focusWarns.push(w);
+    }
     const enriched = drafts.map((d, i) => {
       let domains = normalizeDomains(d.domains ?? []);
       // TE-0180: a discussion infers too — a saved chat with no #tag is
@@ -9002,6 +9060,22 @@ export class WorkspaceOps {
         `propose item ${i} '${d.title}'`,
       );
       if (appCheck.warning) appWarnings[i] = appCheck.warning;
+      // TE-0794: a Touches App outside the focus Apps warns — locked refuses
+      if (focusApps) {
+        const draftApps = this.touchesAppIds(
+          this.packForType(d.type ?? DEFAULT_TYPE),
+          appCheck.touches ?? d.touches,
+        );
+        const outside = draftApps.filter((a) => !focusApps.has(a.toLowerCase()));
+        if (outside.length) {
+          const w = this.focusOutside(
+            focusSession,
+            [`item '${d.title}' touches Apps ${outside.join(", ")}`],
+            focusRefuse,
+          );
+          if (w) focusWarns.push(w);
+        }
+      }
       // TE-0768: `apps` names the Apps an idea or discussion is about —
       // the same K-b write rules as Touches on the bare names the field
       // stores; it lands through `fields:` like every pack-owned name
@@ -9300,9 +9374,12 @@ export class WorkspaceOps {
     const impact = await this.graphifyProposeHints(enriched, ids);
     // TE-0766: one warning line per draft whose Touches names no App —
     // the draft lands anyway; approval is the gate that refuses it
-    const warnings = appWarnings
-      .map((w, i) => (w ? `${ids[i]}: ${w}` : undefined))
-      .filter((w): w is string => w !== undefined);
+    const warnings = [
+      ...appWarnings
+        .map((w, i) => (w ? `${ids[i]}: ${w}` : undefined))
+        .filter((w): w is string => w !== undefined),
+      ...focusWarns,
+    ];
     return { ...r, ids, ready, impact, ...(warnings.length ? { warnings } : {}), ...(warn ? { warn } : {}) };
   }
 
@@ -13378,6 +13455,7 @@ export class WorkspaceOps {
     // stores the App key's own case, empty/TBD Touches only warns
     let touches = change.touches;
     let warning: string | undefined;
+    let focusWarn: string | undefined;
     if (change.touches !== undefined) {
       const chk = this.touchesAppCheck(
         this.index.packOf(it) ?? PACK,
@@ -13388,6 +13466,19 @@ export class WorkspaceOps {
       );
       touches = chk.touches;
       warning = chk.warning;
+      // TE-0794: a Touches App outside the session focus warns — locked refuses
+      const focusApps = this.focusAppIdSet(actor === "human" ? undefined : actor);
+      const draftApps = this.touchesAppIds(this.index.packOf(it) ?? PACK, touches);
+      const outside = focusApps
+        ? draftApps.filter((a) => !focusApps.has(a.toLowerCase()))
+        : [];
+      focusWarn = this.focusOutside(
+        actor === "human" ? undefined : actor,
+        outside.length
+          ? [`rescope ${id} touches Apps ${outside.join(", ")}`]
+          : [],
+        (line) => new ForbiddenError(line),
+      );
     }
     let r: { path: string };
     try {
@@ -13401,7 +13492,8 @@ export class WorkspaceOps {
     // their domains into the stored set after the write, while the
     // index's resolved_apps is fresh. Add only, never remove.
     await this.syncAppDomains(id);
-    return warning ? { ...r, warnings: [warning] } : r;
+    const warnings = [warning, focusWarn].filter((w): w is string => w !== undefined);
+    return warnings.length ? { ...r, warnings } : r;
   }
 
   /**
