@@ -44,10 +44,11 @@ describe("mandate desk (TE-0636)", () => {
     expect(deskTab).toContain("<${DelegateCard}");
     expect(deskTab).toContain("<${StewardCard}");
     expect(deskTab).toContain('filter=${dispatch?.filter ?? ""}');
-    // Team hands the tab the inbox's steward decisions — the same source
-    // the floor's rows read
+    // Team hands the tab the steward decision log — TE-0778 moved it off
+    // the inbox onto its own endpoint
     const team = app.slice(app.indexOf("const Team = ()"));
-    expect(team).toContain("steward=${fInbox?.steward_decisions ?? []}");
+    expect(team).toContain("steward=${stewardData?.decisions ?? []}");
+    expect(team).toContain('useApi("/api/steward/decisions?limit=100")');
     expect(team).toContain("mandates=${mandatesData?.mandates ?? []}");
     // the floor keeps a compact desk card that opens the tab
     const floor = app.slice(app.indexOf("const OpsFloor"), app.indexOf("// ---- dispatch filter editor"));

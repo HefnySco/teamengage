@@ -2297,9 +2297,17 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
           : {}),
         // TE-0593: proposed mandates and budget-stop notices
         mandates,
-        // TE-0594: the steward's recorded decisions, newest first —
-        // powered acts and advice/escalate recommendations alike
-        steward_decisions: await ops.stewardDecisions(),
+        // TE-0778: the steward's decision log moved to
+        // GET /api/steward/decisions — the inbox keeps only the escalations
+        // still waiting on the human (their items sit in the sections above)
+        steward_escalations: await ops.stewardEscalations(
+          new Set([
+            ...[...drafts, ...questions, ...reviews, ...dropFlags, ...dispatchBlocks].map(
+              (i) => i.meta.id,
+            ),
+            ...attention.map((a) => a.id),
+          ]),
+        ),
         // TE-0707: one entry per down role — the human sees why its agents
         // cannot start; the entry clears when the role recovers or resets
         dispatch_downs: ctx.dispatchers?.get(ops.wsr.ws.name)?.roleDownsList() ?? [],
@@ -2472,6 +2480,23 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
   app.post("/api/mandates/:id/resume", mandateRoute("resume", (ops, id) => ops.mandateResume(id)));
   app.post("/api/mandates/:id/end", mandateRoute("end", (ops, id, reason) => ops.mandateEnd(id, reason)));
   app.post("/api/mandates/:id/ack", mandateRoute("ack", (ops, id) => ops.mandateAck(id)));
+
+  /**
+   * TE-0778: the steward's decision log — every steward_decision event,
+   * newest first. The My desk tab reads it here now that the inbox keeps
+   * only unanswered escalations. `limit` caps the rows (default 20).
+   */
+  app.get("/api/steward/decisions", async (req, reply) => {
+    try {
+      const ops = opsFor(ctx, wsOf(req.query));
+      const raw = (req.query as { limit?: unknown }).limit;
+      const parsed = typeof raw === "string" ? Number.parseInt(raw, 10) : NaN;
+      const limit = Number.isInteger(parsed) && parsed > 0 ? Math.min(parsed, 500) : 20;
+      return { decisions: await ops.stewardDecisions(limit) };
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
 
   // ---- steward (TE-0594 / DC5): the decision-point agent's one call -----
   // The run id must name a live steward run the dispatcher spawned for this

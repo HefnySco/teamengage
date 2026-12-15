@@ -3511,6 +3511,9 @@ const Team = () => {
     location.hash = "#/team" + (s ? `?${s}` : "");
   };
   const { data: mandatesData, reload: reloadMandates } = useApi("/api/mandates");
+  // TE-0778: the steward decision log left the inbox — the desk reads it
+  // from its own endpoint (the inbox keeps only unanswered escalations)
+  const { data: stewardData } = useApi("/api/steward/decisions?limit=100");
   const liveMandates = (mandatesData?.mandates ?? []).filter((m) => m.state === "active" || m.state === "paused");
   const { you } = derive(fSessions, fDispatch, fInbox);
   const deskQueue = deskSort(deskRows(you, items, fInbox?.cards), "impact");
@@ -3566,7 +3569,7 @@ const Team = () => {
           inbox=${fInbox}
           dispatch=${fDispatch}
           mandates=${mandatesData?.mandates ?? []}
-          steward=${fInbox?.steward_decisions ?? []}
+          steward=${stewardData?.decisions ?? []}
           onDone=${deskDone}
         />`
       : html`<${OpsFloor}
@@ -3843,7 +3846,7 @@ const Inbox = ({ onOpen }) => {
     promotions: (x) => byId[x.id] ?? { id: x.id },
     mandates: (x) => ({ id: x.id, title: x.request }),
     dispatch_downs: (x) => ({ id: `dispatch-${x.role}`, title: `Cannot start ${x.role} agents` }),
-    steward_decisions: (x) =>
+    steward_escalations: (x) =>
       x.item ? (byId[x.item] ?? { id: x.item }) : { id: `steward-${x.at}`, title: x.title ?? "" },
     pending_lessons: (x) => ({ id: `#${x.domain}`, title: x.text }),
     lesson_promotions: (x) => ({ id: x.ref, title: x.text }),
@@ -3862,7 +3865,7 @@ const Inbox = ({ onOpen }) => {
   const digestStuck = digest?.stuck ?? [];
   const digestWaits = digest?.waits ?? [];
   const digestTotal = digestFinished.length + digestStuck.length + digestWaits.length;
-  const stewardTotal = data.steward_decisions?.length ?? 0;
+  const stewardTotal = data.steward_escalations?.length ?? 0;
   const view = {
     questions: sortRows("questions", data.questions.filter((x) => hit(x.id, x.question?.text))),
     peer_questions: sortRows("peer_questions", (data.peer_questions ?? []).filter((x) => hit(x.id, x.question?.text, x.question?.asked_by))),
@@ -3878,10 +3881,11 @@ const Inbox = ({ onOpen }) => {
       "dispatch_downs",
       (data.dispatch_downs ?? []).filter((x) => hit(x.role, x.cause)),
     ),
-    // TE-0594: the steward's recorded decisions — a log, not a to-do list
-    steward_decisions: sortRows(
-      "steward_decisions",
-      (data.steward_decisions ?? []).filter((x) => hit(x.item, x.title, x.mandate, x.decision, x.event, x.recommendation, x.model)),
+    // TE-0778: only the steward escalations still waiting on the human —
+    // the full decision log lives on the My desk tab now
+    steward_escalations: sortRows(
+      "steward_escalations",
+      (data.steward_escalations ?? []).filter((x) => hit(x.item, x.title, x.mandate, x.decision, x.event, x.recommendation, x.model)),
     ),
     decisions: sortRows("decisions", (data.decisions ?? []).filter((x) => hit(x.item, x.id, x.title))),
     claims: sortRows("claims", data.claims.filter((c) => hit(c.item, c.holder, c.machine))),
@@ -4304,13 +4308,13 @@ const Inbox = ({ onOpen }) => {
           </div>`,
       ),
     },
-    // TE-0594 / DC5 — steward decisions: the record of what the steward
-    // did under each mandate. Read-only — the act already happened; the
-    // row names the item, the decision, the mandate and the recommendation.
+    // TE-0778 — steward escalations: the asks still waiting on the human.
+    // The row names the item, the mandate and the recommendation; the full
+    // decision log moved to the Team page's My desk tab.
     {
-      key: "steward_decisions",
-      label: t("Steward decisions"),
-      rows: view.steward_decisions.map((x) =>
+      key: "steward_escalations",
+      label: t("Steward escalations"),
+      rows: view.steward_escalations.map((x) =>
         html`
           <div class="triage-li" key=${"steward-" + x.at + "-" + (x.item ?? "")}>
             <span class="id-cell d-flex align-items-center gap-1">${x.item ? html`<a class="item id" onClick=${() => onOpen(x.item)}>${x.item}</a>` : html`<span class="item id">—</span>`}</span>

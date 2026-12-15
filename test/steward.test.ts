@@ -160,9 +160,12 @@ async function proposeMandate(body: Record<string, unknown>): Promise<string> {
 }
 
 const stewardDecisions = async () =>
-  ((await (await api("/api/inbox?ws=ws")).json()) as {
-    steward_decisions?: Array<Record<string, unknown>>;
-  }).steward_decisions ?? [];
+  ((await (await api("/api/steward/decisions?ws=ws")).json()) as {
+    decisions?: Array<Record<string, unknown>>;
+  }).decisions ?? [];
+
+const inboxPayload = async () =>
+  (await (await api("/api/inbox?ws=ws")).json()) as Record<string, unknown>;
 
 const decide = (body: Record<string, unknown>) =>
   api("/api/steward/decision?ws=ws", {
@@ -314,6 +317,8 @@ describe("steward seat sessions (TE-0677)", () => {
   }, 30_000);
 
   it("strict autonomy refuses accept; an escalate decision lands in the inbox with its recommendation", async () => {
+    // TE-0778: the inbox keeps only unanswered escalations — the full log
+    // moved to /api/steward/decisions
     writeMachineRunSteward(fakeSteward());
     const wsr = await makeWs(`dispatch:\n  enabled: true\n  filter: "*"\n`, [
       {
@@ -358,6 +363,33 @@ describe("steward seat sessions (TE-0677)", () => {
       decision: "escalate",
     });
     expect(String(decisions[0].recommendation)).toContain("strict autonomy");
+
+    // TE-0778: the inbox carries no decision log — only this unanswered
+    // escalation, while WS-0001 still waits on the human
+    const inbox = await inboxPayload();
+    expect(inbox.steward_decisions).toBeUndefined();
+    const escalations = (inbox.steward_escalations ?? []) as Array<Record<string, unknown>>;
+    expect(escalations).toHaveLength(1);
+    expect(escalations[0]).toMatchObject({ item: "WS-0001", decision: "escalate" });
+    expect(String(escalations[0].recommendation)).toContain("strict autonomy");
+
+    // the human accepts — the item leaves the waiting set and the
+    // escalation clears itself; the log keeps the record
+    const humanAccept = await api("/api/items/WS-0001/accept?ws=ws", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    });
+    expect(humanAccept.status).toBe(200);
+    const inboxAfter = await inboxPayload();
+    expect(inboxAfter.steward_escalations ?? []).toHaveLength(0);
+    expect((await stewardDecisions()).some((d) => d.decision === "escalate")).toBe(true);
+
+    // the endpoint honors its limit param
+    const limited = (await (await api("/api/steward/decisions?ws=ws&limit=1")).json()) as {
+      decisions?: unknown[];
+    };
+    expect(limited.decisions).toHaveLength(1);
   }, 30_000);
 
   it("a steward on the coder's model is advice-only — accept is refused, advice is recorded", async () => {

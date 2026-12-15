@@ -352,6 +352,7 @@ import { loadUnits, unitFindings } from "../../core/ops/unit.js";
 import { transFindings } from "../../core/ops/trans.js";
 import { probeHistory, probeStats } from "../../core/ops/probe.js";
 import type { AskHuman, Question } from "../../core/model/item.js";
+import type { Event } from "../../core/model/event.js";
 import { DecisionMeta, type DecisionDoc } from "../../core/model/decision.js";
 import { renumber as doRenumber } from "../../core/address/renumber.js";
 import {
@@ -1150,6 +1151,34 @@ function memoryReviewAfterMsOf(raw: unknown): number {
   } catch {
     return 60 * 86_400_000;
   }
+}
+
+/** One steward_decision event as the desk and the inbox read it (TE-0778). */
+export interface StewardDecisionRow {
+  at: string;
+  item?: string;
+  mandate?: string;
+  event?: string;
+  decision?: string;
+  recommendation?: string;
+  model?: string;
+  run?: string;
+}
+
+/** The inbox/desk row for one steward_decision event — shared by the log and the escalation list. */
+function stewardDecisionRow(e: Event): StewardDecisionRow {
+  const d = (e.data ?? {}) as Record<string, unknown>;
+  const str = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+  return {
+    at: e.ts,
+    ...(e.item ? { item: e.item } : {}),
+    ...(str(d.mandate) ? { mandate: str(d.mandate) } : {}),
+    ...(str(d.event) ? { event: str(d.event) } : {}),
+    ...(str(d.decision) ? { decision: str(d.decision) } : {}),
+    ...(str(d.recommendation) ? { recommendation: str(d.recommendation) } : {}),
+    ...(str(d.model) ? { model: str(d.model) } : {}),
+    ...(e.session ? { run: e.session } : {}),
+  };
 }
 
 export class WorkspaceOps {
@@ -2750,42 +2779,54 @@ export class WorkspaceOps {
   }
 
   /**
-   * TE-0594: the inbox's steward decisions — the newest `steward_decision`
-   * events, newest first. The event log is the record: a decision is a
-   * fact that happened, not state to keep elsewhere.
+   * TE-0594: the steward's recorded decisions — the newest
+   * `steward_decision` events, newest first. The event log is the record:
+   * a decision is a fact that happened, not state to keep elsewhere.
+   * TE-0778: this is the desk's log now (GET /api/steward/decisions); the
+   * inbox keeps only stewardEscalations — what still asks the human.
    */
-  async stewardDecisions(limit = 20): Promise<
-    Array<{
-      at: string;
-      item?: string;
-      mandate?: string;
-      event?: string;
-      decision?: string;
-      recommendation?: string;
-      model?: string;
-      run?: string;
-    }>
-  > {
+  async stewardDecisions(limit = 20): Promise<StewardDecisionRow[]> {
     const { readAllEventsCached } = await import("../../core/events/log.js");
     const { events } = await readAllEventsCached(join(this.wsr.ws.plansDir, "events"));
     return events
       .filter((e) => e.action === "steward_decision")
       .sort((a, b) => (a.ts < b.ts ? 1 : -1))
       .slice(0, limit)
-      .map((e) => {
-        const d = (e.data ?? {}) as Record<string, unknown>;
-        const str = (v: unknown) => (typeof v === "string" && v ? v : undefined);
-        return {
-          at: e.ts,
-          ...(e.item ? { item: e.item } : {}),
-          ...(str(d.mandate) ? { mandate: str(d.mandate) } : {}),
-          ...(str(d.event) ? { event: str(d.event) } : {}),
-          ...(str(d.decision) ? { decision: str(d.decision) } : {}),
-          ...(str(d.recommendation) ? { recommendation: str(d.recommendation) } : {}),
-          ...(str(d.model) ? { model: str(d.model) } : {}),
-          ...(e.session ? { run: e.session } : {}),
-        };
-      });
+      .map(stewardDecisionRow);
+  }
+
+  /**
+   * TE-0778: the steward escalations still waiting on the human. An
+   * 'escalate' decision asks the human to act on its item, so it stays
+   * listed while the item sits in `waiting` — the ids the inbox's
+   * human sections hold — and no newer escalate on the same item
+   * replaced it. Once the human acts the item leaves the waiting set
+   * and the row clears itself; nothing is marked or stored.
+   */
+  async stewardEscalations(
+    waiting: ReadonlySet<string>,
+    limit = 50,
+  ): Promise<StewardDecisionRow[]> {
+    const { readAllEventsCached } = await import("../../core/events/log.js");
+    const { events } = await readAllEventsCached(join(this.wsr.ws.plansDir, "events"));
+    const seen = new Set<string>();
+    const out: StewardDecisionRow[] = [];
+    for (const e of events
+      .filter(
+        (e) =>
+          e.action === "steward_decision" &&
+          e.item !== undefined &&
+          waiting.has(e.item.toUpperCase()) &&
+          (e.data as Record<string, unknown> | undefined)?.decision === "escalate",
+      )
+      .sort((a, b) => (a.ts < b.ts ? 1 : -1))) {
+      const key = e.item!.toUpperCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(stewardDecisionRow(e));
+      if (out.length >= limit) break;
+    }
+    return out;
   }
 
   /**

@@ -542,12 +542,13 @@ export function deskSort(rows, mode) {
  * TE-0691 — the newest steward run a mandate's dispatch events show. The
  * run is 'live' while its steward_start has no steward_exit for the same
  * run id; otherwise it is 'exited' with the exit stamp, the exit code and
- * the run's steward-decision count (each inbox decision carries the run
- * id it was posted under). Undefined while no start is on record. (The
+ * the run's steward-decision count (each decision carries the run
+ * id it was posted under — TE-0778: /api/steward/decisions). Undefined
+ * while no start is on record. (The
  * state spellings avoid the pack status words the kernel guard scans.)
  * @param {Array<{kind:string,at:string,data?:object}>|undefined} dispatchEvents dispatch.status().events
  * @param {string} mandateId the card's mandate id
- * @param {Array<{run?:string}>|undefined} decisions inbox steward_decisions
+ * @param {Array<{run?:string}>|undefined} decisions /api/steward/decisions rows
  * @returns {{run:string,state:'live'|'exited',started_at:string,ended_at?:string,code?:number|null,decisions:number,log?:string}|undefined}
  */
 export function stewardRun(dispatchEvents, mandateId, decisions) {
