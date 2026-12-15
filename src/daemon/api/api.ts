@@ -1029,6 +1029,17 @@ export const inboxSections = (ops: WorkspaceOps) => {
   };
 };
 
+/**
+ * TE-0780: the inbox counts only findings that need a decision — warning
+ * and error severity. Info notes stay listed on /api/findings (the
+ * findings feed shows every severity); both inbox routes share this one
+ * list so the badge can never drift from the count (TE-0551).
+ */
+const inboxFindingList = async (ctx: DaemonCtx, ops: WorkspaceOps): Promise<Finding[]> =>
+  [...(ctx.machineFindings ?? []), ...(await ops.findings())].filter(
+    (f) => f.severity === "warning" || f.severity === "error",
+  );
+
 const execFileAsync = promisify(execFile);
 
 /**
@@ -2235,7 +2246,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       // TE-0551: the findings payload was ~90% of this reply on large
       // workspaces — the inbox carries counts by kind and severity, the
       // full list stays on /api/findings behind paging
-      const findingList = [...(ctx.machineFindings ?? []), ...(await ops.findings())];
+      const findingList = await inboxFindingList(ctx, ops);
       const findingsByKind: Record<string, number> = {};
       const findingsBySeverity: Record<string, number> = {};
       for (const f of findingList) {
@@ -2326,7 +2337,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
     try {
       const ops = opsFor(ctx, wsOf(req.query));
       const s = inboxSections(ops);
-      const findings = [...(ctx.machineFindings ?? []), ...(await ops.findings())];
+      const findings = await inboxFindingList(ctx, ops);
       return {
         drafts: s.drafts.length,
         questions: s.questions.length,
