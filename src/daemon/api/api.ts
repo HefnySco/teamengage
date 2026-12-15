@@ -2440,6 +2440,20 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
               (i) => i.meta.id,
             ),
             ...attention.map((a) => a.id),
+            // TE-0809: the steward's 'stuck' wait-kind is an in-progress
+            // item whose agent went silent — it sits in no inbox section,
+            // so the dispatcher's stuck children join the waiting set or
+            // the escalation is filtered out and never reaches the human
+            ...(ctx.dispatchers
+              ?.get(ops.wsr.ws.name)
+              ?.stuckItemIds()
+              .map((id) => id.toUpperCase())
+              .filter((id) => {
+                const it = ops.index.get(id);
+                return (
+                  it !== undefined && !it.meta.archived && !isTerminal(it.meta.status)
+                );
+              }) ?? []),
           ]),
         ),
         // TE-0707: one entry per down role — the human sees why its agents

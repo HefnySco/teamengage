@@ -2825,6 +2825,21 @@ export class Dispatcher {
   }
 
   /**
+   * TE-0809: the item ids the steward sweep would mark 'stuck' right now —
+   * a live child with no life activity past the report's stuck threshold.
+   * The inbox's steward_escalations reads this so an escalate on a stuck
+   * item is not filtered out of the waiting set.
+   */
+  stuckItemIds(): string[] {
+    const now = this.clock.now();
+    const ids: string[] = [];
+    for (const entry of this.children.values()) {
+      if (now - this.lifeActivityAt(entry, now) > REPORT_STUCK_AFTER_MS) ids.push(entry.id);
+    }
+    return ids;
+  }
+
+  /**
    * TE-0423: did this dispatcher mint the session id? mintedIds persists,
    * so the answer still holds after a restart emptied the session
    * registry — that is what the dead-session sweep needs.

@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { Dispatcher } from "../src/daemon/dispatch/dispatch.js";
+import { FakeClock, type Clock } from "../src/core/clock/clock.js";
 import { resolveWorkspace, type LoadedWorkspace } from "../src/core/config/config.js";
 import { PlansStore } from "../src/daemon/store/store.js";
 import { SessionRegistry } from "../src/daemon/sessions/sessions.js";
@@ -48,7 +49,11 @@ let api: (path: string, init?: RequestInit) => Promise<Response>;
 const events: Array<{ kind: string; data: Record<string, unknown> }> = [];
 const activeDispatchers: Dispatcher[] = [];
 
-async function makeWs(config: string, seedItems: SeedItem[]): Promise<WorkspaceRuntime> {
+async function makeWs(
+  config: string,
+  seedItems: SeedItem[],
+  clock?: Clock,
+): Promise<WorkspaceRuntime> {
   const root = join(home, `ws-${Math.random().toString(36).slice(2, 7)}`);
   const plans = join(root, ".teamengage");
   mkdirSync(join(plans, "items", "WS"), { recursive: true });
@@ -95,7 +100,7 @@ async function makeWs(config: string, seedItems: SeedItem[]): Promise<WorkspaceR
   execFileSync("git", ["add", "-A"], { cwd: plans });
   execFileSync("git", ["commit", "-m", "init"], { cwd: plans });
   const ws: LoadedWorkspace = resolveWorkspace(root, { home });
-  const store = new PlansStore(ws, "test");
+  const store = new PlansStore(ws, "test", clock);
   await store.init();
   return { ws, store };
 }
@@ -390,6 +395,66 @@ describe("steward seat sessions (TE-0677)", () => {
       decisions?: unknown[];
     };
     expect(limited.decisions).toHaveLength(1);
+  }, 30_000);
+
+  it("TE-0809: an escalate on a stuck item reaches the inbox and clears when the child is gone", async () => {
+    const clock = new FakeClock(Date.now());
+    writeMachineRunSteward(fakeSteward());
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  agents:\n    - { role: coder, command: "sleep 300" }\n`,
+      [{ id: "WS-0001", status: "ready" }],
+      clock,
+    );
+    ctx.workspaces.set("ws", wsr);
+    const d = dispatcher(wsr);
+    ctx.dispatchers?.set("ws", d);
+    await proposeMandate({
+      request: "watch the stuck run",
+      scope: "WS-0001",
+      powers: ["accept"],
+    });
+
+    d.tick();
+    await untilEvent("dispatch_start", 1);
+    // the child is silent but under the stuck threshold — no wait kind yet
+    d.tick();
+    await sleep(300);
+    expect(events.filter((e) => e.kind === "steward_start")).toHaveLength(0);
+
+    // one heartbeat first — it baselines the child's /proc counters; a
+    // never-seen pid counts as life, so without it the post-advance
+    // heartbeat would read the first sighting as activity
+    clock.advance(61_000);
+    d.tick();
+    // past the threshold the child's silence is the 'stuck' wait kind —
+    // the seat wakes and its escalate must reach the inbox even though
+    // the in-progress item sits in no human section
+    clock.advance(21 * 60_000);
+    d.tick();
+    await untilEvent("steward_start", 1);
+    const runId = String(events.find((e) => e.kind === "steward_start")!.data.run);
+
+    const escalate = await decide({
+      run: runId,
+      mandate: "M-0001",
+      item: "WS-0001",
+      event: "stuck",
+      action: "escalate",
+      recommendation: "the agent has been silent for 20 minutes — restart or reassign it",
+    });
+    expect(escalate.status).toBe(200);
+
+    const inbox = await inboxPayload();
+    const escalations = (inbox.steward_escalations ?? []) as Array<Record<string, unknown>>;
+    expect(escalations).toHaveLength(1);
+    expect(escalations[0]).toMatchObject({ item: "WS-0001", decision: "escalate" });
+    expect(String(escalations[0].recommendation)).toContain("silent for 20 minutes");
+
+    // the child is gone — the item leaves the stuck state and the
+    // escalation clears itself
+    d.stopAll();
+    const inboxAfter = await inboxPayload();
+    expect(inboxAfter.steward_escalations ?? []).toHaveLength(0);
   }, 30_000);
 
   it("a steward on the coder's model is advice-only — accept is refused, advice is recorded", async () => {
