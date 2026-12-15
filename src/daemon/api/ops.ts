@@ -300,6 +300,7 @@ import {
   rankContext,
   scopeMatches,
   scopeTargetOfIdentity,
+  workspaceSkillNames,
   CONTEXT_TIER,
   type ContextCandidate,
   type MemoryIdentity,
@@ -350,6 +351,8 @@ import {
 import { validationRuleFindings } from "../../core/validate/rules.js";
 import { directorySignature } from "../../core/ops/doccache.js";
 import { knownAppNames, loadApps, scopeAppNames } from "../../core/ops/apps.js";
+import { resolveAppDoc } from "../../core/ops/facts.js";
+import { resultNode } from "../../core/verify/results.js";
 import { loadPlaybooks, playbookFindings } from "../../core/ops/playbook.js";
 import {
   loadMachines,
@@ -621,6 +624,52 @@ export interface PendingLessonView extends PendingLesson {
 export type MemoryShowView =
   | { record: MemoryRecordView; pending?: undefined }
   | { pending: PendingLesson | PendingLessonView; record?: undefined };
+
+/** TE-0789: one knowledge entry on the App page — text, its ref, its marks. */
+export interface AppKnowledgeEntry {
+  /** the record's own id — `#domain:n`, a D-id, an item id, a guideline id */
+  ref: string;
+  /** the live text or title */
+  title: string;
+  /** ISO date the record was confirmed or created */
+  at?: string;
+  /** the item page the entry links to, when its source is a node */
+  item?: string;
+  /** the stored status of a node-sourced entry (guideline, idea, discussion) */
+  status?: string;
+  /** the lesson-file kind — lesson, rule, preference, fact */
+  kind?: string;
+  /** stale (lessons_stale_after) · conflict (conflicts_with) · unused (lesson_unused_after) · unconfirmed (memory_review_after) */
+  marks?: string[];
+  /** extra context — the decision ids a conflict mark names */
+  note?: string;
+}
+
+/** TE-0789: the persona skill an App names — own case, with its node id. */
+export interface AppKnowledgeSkill {
+  name: string;
+  item?: string;
+}
+
+/** TE-0789: GET /api/apps/<id>/knowledge — what an App teaches an agent. */
+export interface AppKnowledgeView {
+  app: {
+    id: string;
+    title?: string;
+    repo?: string;
+    aliases?: string[];
+    file?: string;
+  };
+  /** the persona skill the App names (TE-0785), own case, with its node id */
+  skill?: AppKnowledgeSkill;
+  rules: AppKnowledgeEntry[];
+  lessons: AppKnowledgeEntry[];
+  guidelines: AppKnowledgeEntry[];
+  decisions: AppKnowledgeEntry[];
+  ideas: AppKnowledgeEntry[];
+  discussions: AppKnowledgeEntry[];
+  memory: AppKnowledgeEntry[];
+}
 
 /** TE-0369: one keep-or-off card — an override landed on a type that has a rule. */
 export interface TrustRuleCheck {
@@ -4638,6 +4687,255 @@ export class WorkspaceOps {
       for (const a of this.resolvedAppIds(this.index.get(c.item))) ids.add(a);
     }
     return [...ids].sort(compareIds);
+  }
+
+  /**
+   * TE-0789: what an App teaches an agent — the persona skill it names,
+   * the rules and lessons its `apps` scope binds, the guidelines whose
+   * applies_to names it, the decisions/ideas/discussions bound through
+   * the App-link relations (TE-0768), and the lesson-file memories
+   * scoped to it. Read-only: stale (lessons_stale_after), conflict
+   * (conflicts_with) and unused (lesson_unused_after — no lessons_used
+   * hit) marks ride the entries. Dormant without the apps pack — the
+   * binding lookups answer empty and only the document fields show.
+   */
+  async appKnowledge(appRef: string): Promise<AppKnowledgeView> {
+    const root = this.wsr.ws.root;
+    const docs = loadApps(root);
+    const doc = resolveAppDoc(docs, appRef);
+    let node = resultNode(this.index, appRef);
+    if (!node && doc) {
+      node =
+        this.index.get(doc.id) ??
+        this.index.duplicateNodes.find((d) => d.meta.id === doc.id);
+    }
+    if (!node && !doc) throw new NotFoundError(`no app '${appRef}' under apps/`);
+    const appId = node?.meta.id ?? doc!.id;
+    const appMeta = node?.meta as unknown as Record<string, unknown> | undefined;
+    const appPack = node ? this.index.packOf(node) : undefined;
+
+    // TE-0785: the persona skill — `skill` names a workspace skill node;
+    // the lookup is case-insensitive and prints the skill's own case
+    const skillRaw = typeof appMeta?.skill === "string" ? appMeta.skill.trim() : "";
+    let skill: AppKnowledgeSkill | undefined;
+    if (skillRaw) {
+      const names = workspaceSkillNames(this.index.loadedPacks(), this.index.items.values());
+      let skillItem: string | undefined;
+      for (const it of this.index.items.values()) {
+        const p = this.index.packOf(it);
+        const files = p === undefined ? undefined : typeSpec(p, it.meta.type)?.files;
+        if (files === undefined || !files.startsWith("skills/") || !files.endsWith("SKILL.md")) {
+          continue;
+        }
+        const declared = (it.meta as unknown as Record<string, unknown>).name;
+        const own = [it.meta.id, typeof declared === "string" ? declared : ""];
+        if (own.some((s) => s.toLowerCase() === skillRaw.toLowerCase())) {
+          skillItem = it.meta.id;
+          break;
+        }
+      }
+      skill = {
+        name: names.get(skillRaw.toLowerCase()) ?? skillRaw,
+        ...(skillItem !== undefined ? { item: skillItem } : {}),
+      };
+    }
+
+    // the names a guideline's applies_to `to` may carry — the App's node
+    // id plus every declared key (repo, aliases), like every other App ref
+    const appKeys = new Set<string>([appId.toLowerCase()]);
+    if (doc) {
+      for (const k of [doc.id, doc.repo, ...(doc.aliases ?? [])]) {
+        if (typeof k === "string" && k) appKeys.add(k.toLowerCase());
+      }
+    }
+    if (node && appPack) {
+      for (const k of keyValues(appPack, node.meta)) appKeys.add(k.toLowerCase());
+    }
+    const guidelines: AppKnowledgeEntry[] = [];
+    for (const it of this.index.items.values()) {
+      const p = this.index.packOf(it);
+      if (p?.name !== APPS_PACK) continue;
+      if (!typeSpec(p, it.meta.type)?.files?.endsWith(".guideline.md")) continue;
+      if (p.terminal.has(String(it.meta.status))) continue;
+      const raw = (it.meta as unknown as Record<string, unknown>).applies_to;
+      const entries = Array.isArray(raw) ? raw : raw === undefined ? [] : [raw];
+      const hit = entries.some((e) => appKeys.has(edgeRef(e).trim().toLowerCase()));
+      if (!hit) continue;
+      guidelines.push({
+        ref: it.meta.id,
+        title: it.meta.title,
+        at: it.meta.created,
+        item: it.meta.id,
+        status: String(it.meta.status),
+      });
+    }
+
+    // decisions bound through their own `apps:` strings or their owner
+    // item's resolved Apps — the same union the brief's 'same app' rank reads
+    const decision_names = new Set<string>();
+    for (const d of this.index.decisions.values()) {
+      for (const v of decisionAppNames(d)) decision_names.add(v);
+    }
+    const decision_ids = this.appIdsForNames([...decision_names]);
+    const conflicts = conflictingDecisionIds(this.index);
+    const decisions: AppKnowledgeEntry[] = [];
+    for (const d of this.index.decisions.values()) {
+      // a superseded decision is not live — its correction carries the value
+      if (recordOfDecision(d).fields.superseded === true) continue;
+      const named = decisionAppNames(d).some((v) =>
+        (decision_ids.get(v.trim().toLowerCase()) ?? []).includes(appId),
+      );
+      let owner: string | undefined;
+      let owner_apps: string[] = [];
+      try {
+        owner = parseItemRef(d.meta.item).id;
+        owner_apps = this.index.get(owner)?.resolved_apps ?? [];
+      } catch {
+        /* not a parseable item ref — the record's own apps still count */
+      }
+      if (!named && !owner_apps.includes(appId)) continue;
+      const against = conflicts.get(d.meta.id);
+      decisions.push({
+        ref: d.meta.id,
+        title: liveDecisionTitle(d),
+        at: d.meta.created,
+        ...(owner !== undefined ? { item: owner } : {}),
+        ...(against !== undefined
+          ? { marks: ["conflict"], note: `conflicts with ${against.join(", ")}` }
+          : {}),
+      });
+    }
+
+    // ideas and discussions bound through the App-link relations —
+    // resolved_apps is the index's own answer for every source type
+    const ideas: AppKnowledgeEntry[] = [];
+    const discussions: AppKnowledgeEntry[] = [];
+    for (const it of this.index.items.values()) {
+      if (!it.resolved_apps?.includes(appId)) continue;
+      const entry: AppKnowledgeEntry = {
+        ref: it.meta.id,
+        title: it.meta.title,
+        at: it.meta.created,
+        item: it.meta.id,
+        status: String(it.meta.status),
+      };
+      if (it.meta.type === IDEA_TYPE) ideas.push(entry);
+      else if (it.meta.type === DISCUSSION_TYPE) discussions.push(entry);
+    }
+
+    // the lesson-file records — rules, lessons and memories whose apps
+    // scope names the App; one K-b pass resolves every stored name
+    const records: {
+      domain: string;
+      n: number;
+      rec: KernelRecord;
+      kind: string;
+      scope_apps: string[];
+    }[] = [];
+    const record_names = new Set<string>();
+    for (const f of await readdir(join(this.wsr.ws.plansDir, "lessons")).catch(
+      () => [] as string[],
+    )) {
+      if (!f.endsWith(".md")) continue;
+      const domain = f.slice(0, -3);
+      for (const { n, rec } of await liveLessonEntries(this.wsr.ws.plansDir, domain)) {
+        const scope =
+          (rec.fields.scope as LessonScope | undefined) ?? parseLessonScope(liveBody(rec));
+        const scope_apps = (scope?.apps ?? []).filter(
+          (s): s is string => typeof s === "string",
+        );
+        for (const s of scope_apps) record_names.add(s);
+        records.push({
+          domain,
+          n,
+          rec,
+          kind: String(rec.fields.kind ?? "lesson"),
+          scope_apps,
+        });
+      }
+    }
+    const record_ids = this.appIdsForNames([...record_names]);
+    const stale_after = this.lessonsStaleAfterMs();
+    const unused_after = this.lessonUnusedAfterMs();
+    const review_after = this.memoryReviewAfterMs();
+    const now = this.clock.now();
+    const shown = new Map<string, number>();
+    if (unused_after > 0) {
+      for (const [key, obs] of this.lessonShownStore().list()) {
+        const at = Date.parse(obs.observed_at);
+        if (Number.isFinite(at)) shown.set(lessonShownRef(key), at);
+      }
+    }
+    const rules: AppKnowledgeEntry[] = [];
+    const lessons: AppKnowledgeEntry[] = [];
+    const memory: AppKnowledgeEntry[] = [];
+    for (const r of records) {
+      const bound = r.scope_apps.some((s) =>
+        (record_ids.get(s.trim().toLowerCase()) ?? []).includes(appId),
+      );
+      if (!bound) continue;
+      const ref = `#${r.domain}:${r.n}`;
+      const at = Date.parse(r.rec.at);
+      const marks: string[] = [];
+      if (
+        r.kind !== "preference" &&
+        r.kind !== "fact" &&
+        stale_after !== undefined &&
+        Number.isFinite(at) &&
+        now - at > stale_after
+      ) {
+        marks.push("stale");
+      }
+      if (
+        (r.kind === "preference" || r.kind === "fact") &&
+        review_after > 0 &&
+        Number.isFinite(at) &&
+        now - at > review_after
+      ) {
+        marks.push("unconfirmed");
+      }
+      const last_shown = shown.get(ref);
+      const unused_base = last_shown ?? (Number.isFinite(at) ? at : undefined);
+      if (unused_after > 0 && unused_base !== undefined && now - unused_base > unused_after) {
+        marks.push("unused");
+      }
+      const entry: AppKnowledgeEntry = {
+        ref,
+        title: lessonTextOf(liveBody(r.rec)),
+        at: r.rec.at,
+        kind: r.kind,
+        ...(marks.length ? { marks } : {}),
+      };
+      if (r.kind === RULE_KIND) rules.push(entry);
+      else if (r.kind === "preference" || r.kind === "fact") memory.push(entry);
+      else lessons.push(entry);
+    }
+
+    const byDate = (a: AppKnowledgeEntry, b: AppKnowledgeEntry) =>
+      (b.at ?? "").localeCompare(a.at ?? "") || a.ref.localeCompare(b.ref);
+    for (const list of [rules, lessons, guidelines, decisions, ideas, discussions, memory]) {
+      list.sort(byDate);
+    }
+    const aliases = appMeta?.aliases ?? doc?.aliases;
+    return {
+      app: {
+        id: appId,
+        title: node?.meta.title ?? doc?.title,
+        repo: (typeof appMeta?.repo === "string" && appMeta.repo) || doc?.repo,
+        aliases: Array.isArray(aliases)
+          ? aliases.filter((a): a is string => typeof a === "string")
+          : undefined,
+        file: doc?.file,
+      },
+      ...(skill !== undefined ? { skill } : {}),
+      rules,
+      lessons,
+      guidelines,
+      decisions,
+      ideas,
+      discussions,
+      memory,
+    };
   }
 
   /**

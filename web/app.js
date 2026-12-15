@@ -8758,6 +8758,53 @@ const OpsAppDiff = ({ app, a, b }) => {
   `;
 };
 
+// TE-0789 — what the App teaches an agent: the persona skill, the bound
+// rules/lessons/guidelines/decisions/ideas/discussions and the scoped
+// memory records, with stale/conflict/unused marks. Read-only — the
+// endpoint writes nothing.
+const OpsAppKnowledge = ({ id }) => {
+  const { data: k, err } = useApi(`/api/apps/${encodeURIComponent(id)}/knowledge`);
+  const markBadge = (m) =>
+    html`<span key=${m} class=${`badge ${m === "conflict" ? "text-bg-danger" : m === "unused" ? "text-bg-secondary" : "text-bg-warning"}`}>${m}</span>`;
+  const entry = (e) => html`
+    <li key=${e.ref} class="d-flex align-items-baseline gap-2 flex-wrap">
+      ${e.item
+        ? html`<a class="item id" href=${"#/item/" + encodeURIComponent(e.item)}>${e.ref}</a>`
+        : html`<a class="item id" href="#/domains" title="the record lives under its domain on the Domains page">${e.ref}</a>`}
+      <span class="small">${e.title ?? ""}</span>
+      ${e.status ? html`<span class="badge text-bg-secondary">${e.status}</span>` : ""}
+      ${e.kind && e.kind !== "lesson" ? html`<span class="badge text-bg-secondary">${e.kind}</span>` : ""}
+      ${(e.marks ?? []).map(markBadge)}
+      ${e.at ? html`<span class="text-secondary small text-nowrap">${String(e.at).slice(0, 10)}</span>` : ""}
+      ${e.note ? html`<span class="text-secondary small">— ${e.note}</span>` : ""}
+    </li>`;
+  const group = (title, list) =>
+    list?.length
+      ? html`<div class="ops-envgrp env-other" key=${title}>${title} · ${list.length}</div>
+          <ul class="list-unstyled small mb-2 ps-2">${list.map(entry)}</ul>`
+      : null;
+  if (err) return html`<div class="ops-envgrp env-other">knowledge</div><p class="text-secondary small mb-2">no knowledge view — ${String(err)}</p>`;
+  if (!k) return html`<div class="ops-envgrp env-other">knowledge</div><p class="text-secondary small mb-2">loading…</p>`;
+  const groups = [
+    group("rules", k.rules),
+    group("lessons", k.lessons),
+    group("guidelines", k.guidelines),
+    group("decisions", k.decisions),
+    group("ideas", k.ideas),
+    group("discussions", k.discussions),
+    group("memory", k.memory),
+  ].filter(Boolean);
+  return html`
+    <div class="ops-envgrp env-other">knowledge</div>
+    ${k.skill
+      ? html`<div class="ops-app-row"><span class="ops-app-name">skill</span><span class="small">${k.skill.name}</span>${k.skill.item ? html` <a class="small" href=${"#/item/" + encodeURIComponent(k.skill.item)}>${k.skill.item}</a>` : ""}</div>`
+      : ""}
+    ${groups.length
+      ? groups
+      : html`<p class="text-secondary small mb-2">nothing bound to this app yet — lessons, rules, decisions and memories bind through its name, repo or aliases</p>`}
+  `;
+};
+
 const OpsApp = ({ name }) => {
   const { data: apps, err, reload } = useApi("/api/ops/apps");
   if (err) return html`<p class="text-danger">${String(err)}</p>`;
@@ -8824,6 +8871,7 @@ const OpsApp = ({ name }) => {
             <span class=${`badge ${pack.statusBadge(j.status)}`}>${j.status}</span>
           </a>`)}
       </div>` : html`<p class="text-secondary small">no job deployed this app yet</p>`}
+      <${OpsAppKnowledge} id=${lessonId} />
       <div class="ops-envgrp env-other">lessons</div>
       <${ScopedLessons} kind="apps" id=${lessonId} />
     </div>

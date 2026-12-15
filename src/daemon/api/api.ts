@@ -4566,6 +4566,12 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       return sendErr(reply, e);
     }
   });
+  // TE-0789: what an App teaches an agent — the persona skill, the bound
+  // rules/lessons/guidelines/decisions/ideas/discussions and the scoped
+  // memory records, with stale/conflict/unused marks. Read-only.
+  route("GET", "/api/apps/:id/knowledge", (ops, req) =>
+    ops.appKnowledge(String((req.params as { id: string }).id)),
+  );
   // TE-0430: the human's answer to a lesson promote card — approved writes
   // guidelines/<slug>.guideline.md in state proposed, rejected dismisses
   // the suggestion for good. Human-only: the daemon suggests, it never
