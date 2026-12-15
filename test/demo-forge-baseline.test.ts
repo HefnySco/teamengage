@@ -14,6 +14,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import YAML from "yaml";
+import { FakeClock } from "../src/core/clock/clock.js";
 import { PlansStore } from "../src/daemon/store/store.js";
 import { resolveWorkspace } from "../src/core/config/config.js";
 import { startDaemon, type DaemonHandle } from "../src/daemon/server/server.js";
@@ -34,6 +35,13 @@ import { registerAgentRoutes, SESSION_HEADER } from "../src/agent/http.js";
 
 const BASELINE_DIR = fileURLToPath(new URL("./fixtures/demo-forge-baseline/", import.meta.url));
 const CAPTURE_DIR = process.env.TE_DEMO_BASELINE_OUT;
+/**
+ * TE-0804: the instant the baseline was forged (the ec9c94a refresh).
+ * Date-driven flags derive off the Clock at read time — without a pin,
+ * `closing_soon` becomes `cycle_overdue` on an item's ends_on day and
+ * the byte comparison rots with the calendar.
+ */
+const BASELINE_NOW = "2026-12-15T12:00:00.000Z";
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const DEMOS = ["tasks", "strategy"];
 
@@ -87,7 +95,7 @@ async function serve(demo: string) {
     git(dir, ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "--allow-empty", "-m", "init"]);
   }
   const ws = resolveWorkspace(root, { home });
-  const store = new PlansStore(ws, "test");
+  const store = new PlansStore(ws, "test", new FakeClock(BASELINE_NOW));
   await store.init();
   const ctx: DaemonCtx = {
     home,
