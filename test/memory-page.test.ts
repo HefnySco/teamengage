@@ -15,6 +15,7 @@ import { registerApiRoutes } from "../src/daemon/api/api.js";
 import { registerAgentRoutes, SESSION_HEADER } from "../src/agent/http.js";
 import { pendingLessons, readLessons } from "../src/core/files/lessons.js";
 import { UI_STRINGS } from "../web/i18n.js";
+import { liveSelection } from "../web/memory.js";
 
 /**
  * TE-0776: pending lesson proposals leave the inbox — one card counts them
@@ -217,5 +218,27 @@ describe("the web sources (TE-0776)", () => {
     expect(app).toContain('post("/api/batch"');
     // the nav label has a UI string
     expect(UI_STRINGS.memory?.en).toBe("memory");
+  });
+
+  it("a refetch keeps checks on rows that still exist and drops settled ones (TE-0810)", () => {
+    // the page wires the pure helper into its data effect — no blanket wipe
+    const memStart = app.indexOf("const Memory = ");
+    const mem = app.slice(memStart, app.indexOf("const routes = ", memStart));
+    expect(mem).toContain("liveSelection(s, data.pending)");
+    expect(mem).not.toContain("useEffect(() => setSel({})");
+
+    const pending = [{ n: 1 }, { n: 2 }, { n: 3 }];
+    // checks on 1 and 2 survive a refetch where all three rows remain
+    const sel = { 1: true, 2: true };
+    expect(liveSelection(sel, pending)).toEqual(sel);
+    // proposal 2 settled — its check drops, 1 keeps its own
+    expect(liveSelection(sel, [{ n: 1 }, { n: 3 }])).toEqual({ 1: true });
+    // every checked proposal settled — the selection empties
+    expect(liveSelection(sel, [])).toEqual({});
+    // a refetch that changes nothing returns the same object (no re-render)
+    expect(liveSelection(sel, pending)).toBe(sel);
+    // a first load or an empty store never throws
+    expect(liveSelection(undefined, pending)).toEqual({});
+    expect(liveSelection(sel, undefined)).toEqual({});
   });
 });

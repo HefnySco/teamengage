@@ -11,6 +11,7 @@ import { taskSheet, TaskSheet, ReviewActions } from "./task-sheet.js";
 import * as pack from "./pack.js";
 import { firstView, readNavPref, readViewPref, taskWorkspacePack, writeNavPref, writeViewPref } from "./nav-prefs.js";
 import { adviceGroups, adviceRecHit, batchBody, batchRecs, defaultChecked, lastRunAt, rowApply, rowLabel, staleRun } from "./advice.js";
+import { liveSelection } from "./memory.js";
 import { cardApplyBody, cardFacts, cardGroups, sameFact, trustSuggestionCard, trustRuleCheckCard, NO_ADVICE } from "./decision-card.js";
 import { PackViewBody } from "./kit/pack-view.js";
 import { Windowed } from "./views/window.js";
@@ -9650,8 +9651,12 @@ const Memory = ({ onOpen }) => {
   const { data, reload } = useApi("/api/memory", []);
   const [q, setQ] = useState("");
   const [sel, setSel] = useState({});
-  // a reload drops settled proposals — clear checks whose row left
-  useEffect(() => setSel({}), [data]);
+  // a reload drops settled proposals — keep checks on rows that still
+  // exist, drop only the checks whose proposal left the pending list
+  useEffect(() => {
+    if (!data) return;
+    setSel((s) => liveSelection(s, data.pending));
+  }, [data]);
   if (!data) return html`<p class="text-secondary">loading…</p>`;
   const pending = [...(data.pending ?? [])].sort(
     (a, b) => (b.repeats ?? 0) - (a.repeats ?? 0) || String(b.at ?? "").localeCompare(String(a.at ?? "")),
