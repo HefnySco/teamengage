@@ -40,9 +40,9 @@ import { BRIEF_BUDGET } from "./format.js";
 const BUDGET = {
   // TE-0352: 31 visible tools (9 names kept as hidden one-version aliases) —
   // measured 2026-11-29: 16,069 chars (TE-0356's repeat-read words included)
-  tools_list: 22596, // TE-0593: mandate_propose joins the write tools — measured 21,520
-  tools_list_core: 5376, // TE-0719: overview joins core — measured 5,120
-  tool_descriptions: 6000, // descriptions total, chars — measured 5,893 (TE-0406's conflict description)
+  tools_list: 23704, // TE-0793: focus joins every profile — measured 22,575 on 2026-12-15
+  tools_list_core: 6214, // TE-0793: focus joins core — measured 5,918 on 2026-12-15 (TE-0719: overview joins core — measured 5,120)
+  tool_descriptions: 6378, // TE-0793: the focus description — measured 6,074 on 2026-12-15 (TE-0406's conflict description)
   instructions: 1086, // MCP_INSTRUCTIONS, chars — measured 1,034
   hello: 826, // TE-0351: fixture hello reply for role coder, chars — measured 787 at clean HEAD; TE-0346's in-flight held-count line drops it to ~511
   brief: 2370, // fixture brief of FA-0003 (in_review task), chars — measured 2,257 (TE-0405: ranked context blocks in, domain/history folds out)

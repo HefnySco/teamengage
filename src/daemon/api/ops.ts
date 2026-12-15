@@ -1666,8 +1666,11 @@ export class WorkspaceOps {
    * light-authored drafts to vet, a coder (or no role) gets ready items as
    * usual (GL-0323).
    */
-  next(limit = 3, domain?: string, session?: Session): IndexedItem[] {
+  next(limit = 3, domain?: string, session?: Session, scope?: string): IndexedItem[] {
     const d = domain ? normalizeDomain(domain) : undefined;
+    // TE-0793: the session focus narrows the pool to its Apps — scope=all
+    // widens this one call
+    const focusApps = this.focusAppIdSet(session, scope);
     if (session?.role === "reviewer") {
       // DE-0161: the reviewer must be a different model — hide submissions
       // the same model produced (model id, or agent name as the fallback)
@@ -1691,6 +1694,7 @@ export class WorkspaceOps {
           return allowed.length === 0 || allowed.includes(session.model);
         })
         .filter((i) => !d || i.meta.domains.includes(d))
+        .filter((i) => this.focusMatch(i, focusApps))
         .slice(0, limit);
     }
     if (session?.role === "planner") {
@@ -1709,6 +1713,7 @@ export class WorkspaceOps {
             (i.meta.status === DRAFT_STATUS && i.meta.authored_tier === "light" && !i.meta.vetted_by),
         )
         .filter((i) => !d || i.meta.domains.includes(d))
+        .filter((i) => this.focusMatch(i, focusApps))
         .slice(0, limit);
     }
     const tier = session?.tier;
@@ -1727,6 +1732,7 @@ export class WorkspaceOps {
       )
       .filter((i) => !held.has(i.meta.id))
       .filter((i) => !tier || !i.meta.tier || tierRank(i.meta.tier) <= tierRank(tier))
+      .filter((i) => this.focusMatch(i, focusApps))
       .map((i, n) => ({ i, n, k: tier && i.meta.tier === tier ? 0 : 1 }))
       .sort((a, b) => a.k - b.k || a.n - b.n)
       .map((x) => x.i)
@@ -4737,6 +4743,66 @@ export class WorkspaceOps {
     return [...ids].sort(compareIds);
   }
 
+  /* --- Session focus (TE-0793) ------------------------------------------ */
+
+  /**
+   * The canonical App ids a session focus names in THIS workspace — each
+   * entry resolves through the App documents' id, repo and aliases
+   * (compare is case-insensitive); an unknown name keeps its own text.
+   * Undefined when nothing filters: no session, no focus Apps, or
+   * scope=all widened the call.
+   */
+  private focusAppIdSet(session: Session | undefined, scope?: string): Set<string> | undefined {
+    if (scope?.trim().toLowerCase() === "all") return undefined;
+    const raw = session?.focus?.apps;
+    if (!raw?.length) return undefined;
+    let docs: ReturnType<typeof loadApps> = [];
+    try {
+      docs = loadApps(this.wsr.ws.root);
+    } catch {
+      /* no apps pack — the names compare literally */
+    }
+    const ids = new Set<string>();
+    for (const name of raw) {
+      const n = name.trim().toLowerCase();
+      if (!n) continue;
+      const doc = docs.find(
+        (a) =>
+          a.error === undefined &&
+          (a.id.toLowerCase() === n ||
+            a.repo?.toLowerCase() === n ||
+            (a.aliases ?? []).some((al) => al.toLowerCase() === n)),
+      );
+      ids.add((doc?.id ?? name.trim()).toLowerCase());
+    }
+    return ids.size ? ids : undefined;
+  }
+
+  /**
+   * Does the session focus keep `it` in view? `apps` undefined (no focus
+   * Apps or scope=all), an item with no resolved App and a cross-cutting
+   * item (TE-0762) all pass; otherwise one of the item's resolved Apps
+   * must be in the focus set.
+   */
+  private focusMatch(it: IndexedItem, apps: Set<string> | undefined): boolean {
+    if (!apps) return true;
+    if (it.cross_cutting !== undefined) return true;
+    if (!it.resolved_apps?.length) return true;
+    return it.resolved_apps.some((a) => apps.has(a.toLowerCase()));
+  }
+
+  /**
+   * The reply line a focused search/query/next ends with — '' when no App
+   * filter applied (no focus Apps, or scope=all widened the call). Names
+   * the apps as the session pinned them.
+   */
+  focusNote(session: Session | undefined, scope?: string): string {
+    if (scope?.trim().toLowerCase() === "all") return "";
+    const apps = session?.focus?.apps?.map((a) => a.trim()).filter(Boolean);
+    if (!apps?.length) return "";
+    return `filtered to focus ${apps.join(", ")} — scope=all to widen`;
+  }
+
   /**
    * TE-0789: what an App teaches an agent — the persona skill it names,
    * the rules and lessons its `apps` scope binds, the guidelines whose
@@ -5538,14 +5604,19 @@ export class WorkspaceOps {
     domain?: string;
     limit?: number;
     in?: string;
+    /** TE-0793: the asking session — its focus filters the item corpus; scope=all widens */
+    session?: Session;
+    scope?: string;
   } & FolderFilter): Promise<SearchHit[]> {
     const docs: SearchDoc[] = [];
     const folders = this.folderSelector(q);
+    const focusApps = this.focusAppIdSet(q.session, q.scope);
     if (q.in === "transcript") {
       // TE-0158: `in: transcript` searches only the raw transcripts —
       // a word that lives only there is found here, not in the default corpus
       for (const it of this.index.items.values()) {
         if (!this.folderMatches(it, folders)) continue;
+        if (!this.focusMatch(it, focusApps)) continue;
         const file = this.transcriptFileOf(it);
         if (!file) continue;
         docs.push({
@@ -5561,6 +5632,7 @@ export class WorkspaceOps {
     }
     for (const it of this.index.items.values()) {
       if (!this.folderMatches(it, folders)) continue;
+      if (!this.focusMatch(it, focusApps)) continue;
       // discussions enter the corpus at any status — the distilled layer is
       // what makes a saved chat findable again (TE-0158)
       if (it.meta.type === DISCUSSION_TYPE) {
@@ -6097,10 +6169,19 @@ export class WorkspaceOps {
     };
   }
 
-  query(filter: Parameters<Index["query"]>[0] & { parent?: string } & FolderFilter): IndexedItem[] {
+  query(
+    filter: Parameters<Index["query"]>[0] & { parent?: string } & FolderFilter,
+    session?: Session,
+    scope?: string,
+  ): IndexedItem[] {
     const { folder, sub, set, unfiled, ...indexFilter } = filter;
     const selector = this.folderSelector({ folder, sub, set, unfiled });
-    const items = this.index.query(indexFilter).filter((it) => this.folderMatches(it, selector));
+    // TE-0793: the session focus narrows the result — scope=all widens it
+    const focusApps = this.focusAppIdSet(session, scope);
+    const items = this.index
+      .query(indexFilter)
+      .filter((it) => this.folderMatches(it, selector))
+      .filter((it) => this.focusMatch(it, focusApps));
     if (filter.parent === undefined) return items;
     // TE-0357: `parent` keeps only the item's children — the index's derived
     // child edges, so a bare id and a ws:ID ref mean the same thing
@@ -7201,6 +7282,16 @@ export class WorkspaceOps {
         claim.unsynced = true;
         warn = `claim kept local — ${push.reason}`;
       }
+    }
+    // TE-0793: a claim pins the session's focus to the item's resolved
+    // Apps when it has none — a session spawned for a claim starts inside
+    // its area. An existing focus (agent-set or locked) is never touched.
+    if (!session.focus) {
+      this.sessions.setFocus(
+        session.id,
+        { workspace: this.wsr.ws.name, apps: it.resolved_apps ?? [] },
+        session.id,
+      );
     }
     return { claim, version: r.meta.version, resumed, overlap, warn };
   }
@@ -8950,6 +9041,10 @@ export class WorkspaceOps {
         const only = srcProjects.size === 1 ? [...srcProjects][0] : "";
         if (only) project = only;
       }
+      // TE-0793: still no project → the workspace this call resolved to
+      // supplies the default. A session focus routes the call to its
+      // workspace (pickWorkspace), so the item lands in the focus
+      // workspace's default project unless the caller named another.
       // TE-0342: the same four ## Checks rules findings() reports — a bad
       // check is refused before the item exists, not after. Overlay mode
       // only: the task file's **Touches:** line is what the check repos are

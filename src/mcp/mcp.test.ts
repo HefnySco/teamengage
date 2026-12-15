@@ -157,8 +157,8 @@ describe("MCP tools (MC-0001/2/3)", () => {
   it("lists all tools — merged twins only, the old names are hidden aliases (TE-0352)", async () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
-    // TE-0352: the alias names stay callable but leave the list — 39 tools
-    // (TE-0403 added `think`, TE-0406 `conflict`, TE-0407 `why`, TE-0435 `digest`, TE-0527 the folder writes)
+    // TE-0352: the alias names stay callable but leave the list — 40 tools
+    // (TE-0403 added `think`, TE-0406 `conflict`, TE-0407 `why`, TE-0435 `digest`, TE-0527 the folder writes, TE-0793 `focus`)
     expect(names).toEqual(
       [
         "actions",
@@ -172,6 +172,7 @@ describe("MCP tools (MC-0001/2/3)", () => {
         "dispatch_block",
         "edit",
         "flag_drop",
+        "focus",
         "graph",
         "handoff",
         "harvest",
@@ -990,7 +991,7 @@ describe("lean default profile (TE-0353)", () => {
       for (const p of ["coder", "reviewer", "planner", "ops", "human", "full"]) {
         expect(t).toContain(`profile ${p}`);
       }
-      expect(t).toContain("profile core (12) (this connection)");
+      expect(t).toContain("profile core (13) (this connection)");
       expect(t).toContain('"args": ["mcp", "--profile", "<name>"]');
       // TE-0352: the hidden alias names are discoverable here, off the list
       expect(t).toContain("aliases (one version");
@@ -999,7 +1000,7 @@ describe("lean default profile (TE-0353)", () => {
       const again = text((await c.callTool({ name: "tools", arguments: {} })) as never);
       expect(again).toBe("profiles unchanged — tools full:true resends all");
       const full = text((await c.callTool({ name: "tools", arguments: { full: true } })) as never);
-      expect(full).toContain("profile core (12) (this connection)");
+      expect(full).toContain("profile core (13) (this connection)");
     } finally {
       await c.close();
     }

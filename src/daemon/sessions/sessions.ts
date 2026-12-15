@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { normalizeAgentName, sessionIdMatches, type Session } from "../../core/model/session.js";
+import { normalizeAgentName, sessionIdMatches, type Session, type SessionFocus } from "../../core/model/session.js";
 import { actorLiveness, type Liveness } from "../../core/model/actor.js";
 import type { Claim } from "../../core/model/claim.js";
 import { SYSTEM_CLOCK, type Clock } from "../../core/clock/clock.js";
@@ -82,6 +82,8 @@ export class SessionRegistry {
       model?: string;
       label?: string;
       workspace?: string;
+      /** TE-0793: a focus pinned at hello/start — set_by is the new session id */
+      focus?: { workspace: string; apps?: string[]; locked?: boolean };
     } = {},
   ): Session {
     const now = this.clock.iso();
@@ -99,9 +101,41 @@ export class SessionRegistry {
       ...(opts.label ? { label: opts.label } : {}),
       ...(opts.workspace ? { workspace: opts.workspace } : {}),
     };
+    if (opts.focus) {
+      session.focus = {
+        workspace: opts.focus.workspace,
+        apps: opts.focus.apps ?? [],
+        ...(opts.focus.locked ? { locked: true } : {}),
+        set_by: session.id,
+        set_at: now,
+      };
+    }
     this.sessions.set(session.id, session);
     this.onChange?.("start", session);
     return session;
+  }
+
+  /**
+   * TE-0793: pin or change a live session's focus. The caller decides the
+   * refusal rules (a locked focus, an unregistered workspace) — this only
+   * writes the record. `setBy` names who pinned it (a session id, 'human').
+   */
+  setFocus(
+    id: string,
+    focus: { workspace: string; apps?: string[]; locked?: boolean },
+    setBy: string,
+  ): Session | undefined {
+    const s = this.sessions.get(id);
+    if (!s) return undefined;
+    const next: SessionFocus = {
+      workspace: focus.workspace,
+      apps: focus.apps ?? [],
+      ...(focus.locked ? { locked: true } : {}),
+      set_by: setBy,
+      set_at: this.clock.iso(),
+    };
+    s.focus = next;
+    return s;
   }
 
   get(id: string): Session | undefined {

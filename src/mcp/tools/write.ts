@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { DaemonCtx } from "../../daemon/server/context.js";
 import type { AgentBinding } from "../server/mcp.js";
+import { applySessionFocus } from "../server/mcp.js";
 import { LESSON_QUESTION, type WorkspaceOps } from "../../daemon/api/ops.js";
 import { okText, errText, errFrom, foldRecordBlock, type ToolResult } from "../format.js";
 import {
@@ -392,11 +393,27 @@ export function registerWriteTools(
         adopt: z.boolean().optional(),
         item: z.string().optional(),
         pick: z.boolean().optional(),
+        /** TE-0793: pin the session's workspace+Apps focus at start */
+        focus: z
+          .object({
+            workspace: z.string(),
+            apps: z.array(z.string()).optional(),
+            locked: z.boolean().optional(),
+          })
+          .optional(),
       },
     },
-    async ({ agent, workspace, tier, role, model, label, dispatch, adopt, item, pick }) => {
+    async ({ agent, workspace, tier, role, model, label, dispatch, adopt, item, pick, focus }) => {
       try {
-        const o = opsFor(binding, ctx, workspace, item);
+        // TE-0793: a first-call focus names the workspace too — the route
+        // resolves before the session (and its focus) exists; on a repeat
+        // call the bound workspace wins and focus applies per call
+        const o = opsFor(
+          binding,
+          ctx,
+          workspace ?? (binding.session ? undefined : focus?.workspace),
+          item,
+        );
         if (isToolResult(o)) return o;
         if (item && pick) return errText("USAGE", "start needs item or pick, not both");
         let adopted: string[] = [];
@@ -411,6 +428,13 @@ export function registerWriteTools(
         }
         const s = binding.session;
         const lines = [sessionLine(s, binding)];
+        // TE-0793: a focus pinned at start applies before the claim — a
+        // locked focus refuses here, before any claim is attempted
+        if (focus) {
+          const fr = applySessionFocus(binding, ctx, focus);
+          if (fr.isError) return fr;
+          lines.push(fr.content.map((c) => c.text).join("\n"));
+        }
         // TE-0584 / MM2: the approved memories whose audience reaches this
         // session — the same block hello carries, right under the session line
         lines.push(...(await o.memoryBlock(s)));
@@ -1358,7 +1382,9 @@ export function registerWriteTools(
       try {
         const s = session();
         if (isToolResult(s)) return s;
-        const o = ops();
+        // TE-0793: propose is focus-defaulted — a pinned focus names the
+        // workspace, so the item lands in the focus workspace's default project
+        const o = opsFor(binding, ctx, undefined, undefined, true);
         if (isToolResult(o)) return o;
         const { ids, files, ready, impact, warnings } = await o.propose(items, s);
         return okText(

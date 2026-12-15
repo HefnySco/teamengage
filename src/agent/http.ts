@@ -12,6 +12,7 @@ import {
   TOOL_ALIASES,
   withAliasNote,
   pickWorkspace,
+  applySessionFocus,
   type AgentBinding,
 } from "../mcp/server/mcp.js";
 import { registerReadTools } from "../mcp/tools/read.js";
@@ -340,6 +341,13 @@ const RememberPost = z.object({
 const RoutePost = z.object({
   text: z.string().optional(),
   cwd: z.string().optional(),
+});
+
+/** TE-0793: POST /agent/focus — pin the session's workspace+Apps focus. */
+const FocusPost = z.object({
+  workspace: z.string().min(1),
+  apps: z.array(z.string()).optional(),
+  locked: z.boolean().optional(),
 });
 
 /** TE-0698: GET/POST /agent/focus_digest/<id> — input for the slicer, then its digest back. */
@@ -867,6 +875,9 @@ ${rows.join("\n")}
   rules    item?                             the live rules matching an item+session — the brief block's overflow list
   rule     <id>                               one rule's text and its see: file (≤120 lines); a retired
                                               rule prints with its (retired: reason) mark
+  focus    workspace, apps?, locked?          pin this session's workspace+Apps focus — search,
+                                              query, next and propose default to it; a locked
+                                              focus refuses agent changes
 
 ${s.ops}
 
@@ -1346,6 +1357,33 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: DaemonCtx): void 
           );
         }
         const r = await rememberCall(s.binding, ctx, parsed.data);
+        return send(
+          reply,
+          statusOf(r),
+          r.content.map((c) => c.text).join("\n"),
+          s.binding,
+          tool,
+          meterIn(req),
+        );
+      }
+      if (tool === "focus") {
+        // TE-0793: pin the session's workspace+Apps focus — HTTP + MCP
+        // tool; a locked focus refuses every agent change.
+        const parsed = FocusPost.safeParse(mergeArgs(req, id));
+        if (!parsed.success) {
+          const why = parsed.error.issues
+            .map((i) => `${i.path.join(".") || "body"}: ${i.message}`)
+            .join("; ");
+          return send(
+            reply,
+            400,
+            `ERROR USAGE: focus — ${why} (args: workspace, apps?, locked?)`,
+            s.binding,
+            tool,
+            meterIn(req),
+          );
+        }
+        const r = applySessionFocus(s.binding, ctx, parsed.data);
         return send(
           reply,
           statusOf(r),

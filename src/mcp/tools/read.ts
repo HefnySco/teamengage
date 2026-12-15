@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { DaemonCtx } from "../../daemon/server/context.js";
 import type { AgentBinding } from "../server/mcp.js";
-import { pickWorkspace } from "../server/mcp.js";
+import { pickWorkspace, applySessionFocus } from "../server/mcp.js";
 import { WorkspaceOps, TRANSCRIPT_PAGE_LINES } from "../../daemon/api/ops.js";
 import type { IndexedItem } from "../../core/index/index.js";
 import type { Session } from "../../core/model/session.js";
@@ -169,8 +169,14 @@ export function queryCountLines(label: string, values: string[]): string[] {
   return [`${label}\tcount`, ...rows.map(([k, n]) => `${k}\t${n}`)];
 }
 
-export function opsFor(binding: AgentBinding, ctx: DaemonCtx, workspace?: string, item?: string) {
-  const wsr = pickWorkspace(binding, ctx, workspace, item);
+export function opsFor(
+  binding: AgentBinding,
+  ctx: DaemonCtx,
+  workspace?: string,
+  item?: string,
+  preferFocus = false,
+) {
+  const wsr = pickWorkspace(binding, ctx, workspace, item, preferFocus);
   if ("content" in wsr) return wsr; // ToolResult error
   return new WorkspaceOps(wsr, ctx.sessions, wsr.links, ctx.home);
 }
@@ -1202,11 +1208,27 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
         label: z.string().optional(),
         dispatch: z.boolean().optional(),
         adopt: z.boolean().optional(),
+        /** TE-0793: pin the session's workspace+Apps focus at hello */
+        focus: z
+          .object({
+            workspace: z.string(),
+            apps: z.array(z.string()).optional(),
+            locked: z.boolean().optional(),
+          })
+          .optional(),
       },
     },
-    async ({ agent, workspace, tier, role, model, label, dispatch, adopt }) => {
+    async ({ agent, workspace, tier, role, model, label, dispatch, adopt, focus }) => {
       try {
-        const ops = opsFor(binding, ctx, workspace, label);
+        // TE-0793: a first-call focus names the workspace too — the route
+        // resolves before the session (and its focus) exists; on a repeat
+        // hello the bound workspace wins and focus applies per call
+        const ops = opsFor(
+          binding,
+          ctx,
+          workspace ?? (binding.session ? undefined : focus?.workspace),
+          label,
+        );
         if ("content" in ops) return ops;
         // a repeat hello on this connection replaces the old session —
         // retire it and carry its claims over: same connection, same agent
@@ -1221,6 +1243,13 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
         // and what changed — workspace, held-on, rule and pointer lines come once
         const firstHello = replaced === undefined;
         const lines = [sessionLine(session, binding)];
+        // TE-0793: a focus pinned at hello applies before the reply — the
+        // session is new (or replaced), so it is never locked here
+        if (focus) {
+          const fr = applySessionFocus(binding, ctx, focus);
+          if (fr.isError) return fr;
+          lines.push(fr.content.map((c) => c.text).join("\n"));
+        }
         if (firstHello) {
           const counts = { ready: ops.index.readyItems().length, items: ops.index.items.size };
           lines.push(`workspace ${ws.name} items:${counts.items} ready:${counts.ready}`);
@@ -1268,13 +1297,19 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
       description:
         `Alias for start {pick:true} (one version): ${READY_STATUS}, unclaimed items whose targets are ` +
         "free, best first. domain: only items tagged with it.",
-      inputSchema: { limit: z.number().int().min(1).max(20).optional(), domain: z.string().optional() },
+      inputSchema: {
+        limit: z.number().int().min(1).max(20).optional(),
+        domain: z.string().optional(),
+        /** TE-0793: 'all' widens one call past the session focus */
+        scope: z.string().optional(),
+      },
     },
-    ({ limit, domain }) => {
+    ({ limit, domain, scope }) => {
       try {
-        const ops = opsFor(binding, ctx);
+        // TE-0793: next is focus-defaulted — a pinned focus names the workspace
+        const ops = opsFor(binding, ctx, undefined, undefined, true);
         if ("content" in ops) return ops;
-        const items = ops.next(limit ?? 3, domain, binding.session);
+        const items = ops.next(limit ?? 3, domain, binding.session, scope);
         const peers = ops.peerQuestionsFor(binding.session);
         const lines = items.map(itemLine);
         if (peers.length) {
@@ -1283,7 +1318,11 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
             lines.push(`  ${p.meta.id} "${p.meta.title}" — ${p.meta.question!.text}`);
           }
         }
-        if (!lines.length) return okText(`nothing ${READY_STATUS}`);
+        const note = ops.focusNote(binding.session, scope);
+        if (!lines.length) {
+          return okText([`nothing ${READY_STATUS}`, note].filter(Boolean).join("\n"));
+        }
+        if (note) lines.push(note);
         return okText(lines.join("\n"));
       } catch (e) {
         return errFrom(e);
@@ -1453,40 +1492,52 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
         page: z.number().int().min(1).optional(),
         count: z.boolean().optional(),
         fields: z.string().optional(),
+        /** TE-0793: 'all' widens one call past the session focus */
+        scope: z.string().optional(),
       },
     },
     (args) => {
       try {
-        const ops = opsFor(binding, ctx);
+        // TE-0793: query is focus-defaulted — a pinned focus names the workspace
+        const ops = opsFor(binding, ctx, undefined, undefined, true);
         if ("content" in ops) return ops;
         const fields = queryFields(args.fields, ops.index.loadedPacks());
         if (isToolResult(fields)) return fields;
-        const items = ops.query({
-          status: args.status as never,
-          type: args.type,
-          idea_state: args.state as never,
-          project: args.project,
-          domain: args.domain,
-          resource: args.resource,
-          text: args.text,
-          q: args.q,
-          claimed: args.claimed,
-          starred: args.starred,
-          parent: args.parent,
-          folder: args.folder,
-          sub: args.sub,
-          set: args.set,
-          unfiled: args.unfiled,
-        });
+        const items = ops.query(
+          {
+            status: args.status as never,
+            type: args.type,
+            idea_state: args.state as never,
+            project: args.project,
+            domain: args.domain,
+            resource: args.resource,
+            text: args.text,
+            q: args.q,
+            claimed: args.claimed,
+            starred: args.starred,
+            parent: args.parent,
+            folder: args.folder,
+            sub: args.sub,
+            set: args.set,
+            unfiled: args.unfiled,
+          },
+          binding.session,
+          args.scope,
+        );
+        // TE-0793: the focus filter note closes every reply shape
+        const note = ops.focusNote(binding.session, args.scope);
         // TE-0357: count mode — counts by status (and by type when no type
         // filter), no rows
         if (args.count) {
           const lines = queryCountLines("status", items.map((i) => i.meta.status));
           if (args.type === undefined)
             lines.push(...queryCountLines("type", items.map((i) => i.meta.type)));
+          if (note) lines.push(note);
           return okText(lines.join("\n"));
         }
-        if (!items.length) return okText("no matches");
+        if (!items.length) {
+          return okText(["no matches", note].filter(Boolean).join("\n"));
+        }
         const page = args.page ?? 1;
         const from = (page - 1) * QUERY_PAGE;
         const slice = items.slice(from, from + QUERY_PAGE);
@@ -1502,6 +1553,7 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
             `rows ${a}-${b} of ${items.length}${b < items.length ? ` — page=${page + 1} for more` : ""}`,
           );
         }
+        if (note) lines.push(note);
         return okText(lines.join("\n"));
       } catch (e) {
         return errFrom(e);
@@ -1553,17 +1605,34 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
         sub: z.boolean().optional(),
         set: z.string().optional(),
         unfiled: z.boolean().optional(),
+        /** TE-0793: 'all' widens one call past the session focus */
+        scope: z.string().optional(),
       },
     },
-    async ({ text, domain, limit, in: scope, folder, sub, set, unfiled }) => {
+    async ({ text, domain, limit, in: transcript, folder, sub, set, unfiled, scope }) => {
       try {
-        const ops = opsFor(binding, ctx);
+        // TE-0793: search is focus-defaulted — a pinned focus names the workspace
+        const ops = opsFor(binding, ctx, undefined, undefined, true);
         if ("content" in ops) return ops;
-        const hits = await ops.search({ text, domain, limit, in: scope, folder, sub, set, unfiled });
-        if (!hits.length) return okText(`no hits for "${text}"`);
-        return okText(
-          hits.map((h) => `${h.kind} ${h.id} "${h.title}" — ${h.snippet}`).join("\n"),
-        );
+        const hits = await ops.search({
+          text,
+          domain,
+          limit,
+          in: transcript,
+          folder,
+          sub,
+          set,
+          unfiled,
+          session: binding.session,
+          scope,
+        });
+        const note = ops.focusNote(binding.session, scope);
+        if (!hits.length) {
+          return okText([`no hits for "${text}"`, note].filter(Boolean).join("\n"));
+        }
+        const lines = hits.map((h) => `${h.kind} ${h.id} "${h.title}" — ${h.snippet}`);
+        if (note) lines.push(note);
+        return okText(lines.join("\n"));
       } catch (e) {
         return errFrom(e);
       }

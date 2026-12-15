@@ -2,6 +2,24 @@ import { z } from "zod";
 import { Tier } from "./item.js";
 import { Capability } from "./actor.js";
 
+/**
+ * TE-0793: the session's pinned focus — the workspace and Apps it works
+ * in. `apps` holds App names as the caller gave them (id, repo or alias);
+ * the filters resolve them at read time. `locked` is the human's hard
+ * fence (TE-0795): an agent cannot change a locked focus.
+ */
+export const SessionFocus = z
+  .object({
+    workspace: z.string().min(1),
+    apps: z.array(z.string()).default([]),
+    locked: z.boolean().optional(),
+    /** who pinned it — a session id, or 'human'/'claim' */
+    set_by: z.string().optional(),
+    set_at: z.string().optional(),
+  })
+  .passthrough();
+export type SessionFocus = z.infer<typeof SessionFocus>;
+
 /** A registered agent instance: `claude-code@laptop#a1f3` (DESIGN §3). */
 export const Session = z
   .object({
@@ -22,6 +40,8 @@ export const Session = z
     label: z.string().optional(),
     /** the workspace this session hello'd into — /api/sessions scopes the team page by it (TE-0503) */
     workspace: z.string().optional(),
+    /** TE-0793: the pinned workspace+Apps focus — search/query/next/propose default to it */
+    focus: SessionFocus.optional(),
   })
   .passthrough();
 export type Session = z.infer<typeof Session>;

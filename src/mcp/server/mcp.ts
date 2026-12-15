@@ -98,6 +98,7 @@ export const TOOL_PROFILES = {
     "propose",
     "flag_drop",
     "mandate_propose",
+    "focus",
   ],
   reviewer: [
     "start",
@@ -113,6 +114,7 @@ export const TOOL_PROFILES = {
     "ask",
     "mail",
     "why",
+    "focus",
   ],
   planner: [
     "brief",
@@ -146,6 +148,7 @@ export const TOOL_PROFILES = {
     "repo_context",
     "why",
     "mandate_propose",
+    "focus",
   ],
   ops: [
     "start",
@@ -165,6 +168,7 @@ export const TOOL_PROFILES = {
     "dispatch_block",
     "why",
     "mandate_propose",
+    "focus",
   ],
   /**
    * TE-0592: the human seat — a chat agent with no shell reaches the
@@ -208,6 +212,7 @@ export const TOOL_PROFILES = {
     "mail",
     "tools",
     "route",
+    "focus",
   ],
 } as const;
 
@@ -648,6 +653,22 @@ export function createMcpServer(
       }
     },
   );
+  // TE-0793: `focus` pins the session's workspace+Apps — search, query,
+  // next and propose default to it until scope=all widens one call. A
+  // locked focus refuses agent changes (the human unlocks it, TE-0795).
+  server.registerTool(
+    "focus",
+    {
+      description:
+        "Pin this session's focus — workspace and Apps; locked refuses later agent changes.",
+      inputSchema: {
+        workspace: z.string(),
+        apps: z.array(z.string()).optional(),
+        locked: z.boolean().optional(),
+      },
+    },
+    (args: SessionFocusInput) => applySessionFocus(binding, deps.ctx, args),
+  );
   registerSkills(server, binding);
   return { server, binding, hiddenTools };
 }
@@ -681,6 +702,7 @@ function pickWorkspace(
   ctx: DaemonCtx,
   name?: string,
   item?: string,
+  preferFocus = false,
 ): WorkspaceRuntime | ToolResult {
   const route = itemWorkspaceRoute(ctx, item);
   if (route?.superglobal) return errText("NOT_FOUND", "superglobal objects are not work items");
@@ -723,6 +745,14 @@ function pickWorkspace(
       `item id prefix '${route.prefix}' is ambiguous — workspaces ${names} share it`,
     );
   }
+  // TE-0793: the focus-defaulted calls (search, query, next, propose)
+  // resolve a session's pinned focus workspace for THIS call when they
+  // name none — per call only; binding.wsr keeps the hello binding so an
+  // explicit workspace arg still answers to it
+  if (preferFocus && binding.session?.focus) {
+    const fwsr = workspaceByName(ctx, binding.session.focus.workspace);
+    if (fwsr) return fwsr;
+  }
   if (bound) {
     if (route?.owners.length === 1 && bound !== route.owners[0][1]) {
       const owner = route.owners[0][0];
@@ -734,8 +764,67 @@ function pickWorkspace(
     return bound;
   }
   if (route?.owners.length === 1) return (binding.wsr = route.owners[0][1]);
+  // TE-0793: a pinned session focus names its workspace — a call that
+  // names no workspace works there instead of refusing 'workspace required'
+  const focusWs = binding.session?.focus?.workspace;
+  if (focusWs) {
+    const wsr = workspaceByName(ctx, focusWs);
+    if (wsr) return (binding.wsr = wsr);
+  }
   if (ctx.workspaces.size === 1) return (binding.wsr = ctx.workspaces.values().next().value!);
   return errText("USAGE", `workspace required (have: ${[...ctx.workspaces.keys()].join(", ")})`);
+}
+
+/** The registered workspace a name resolves to — exact, then case-insensitive. */
+function workspaceByName(ctx: DaemonCtx, name: string): WorkspaceRuntime | undefined {
+  const exact = ctx.workspaces.get(name);
+  if (exact) return exact;
+  const lower = name.toLowerCase();
+  for (const [key, wsr] of ctx.workspaces) {
+    if (key.toLowerCase() === lower) return wsr;
+  }
+  return undefined;
+}
+
+/** TE-0793: the {workspace, apps, locked} payload hello/start/focus share. */
+export interface SessionFocusInput {
+  workspace: string;
+  apps?: string[];
+  locked?: boolean;
+}
+
+/**
+ * TE-0793: pin or change the session's focus — shared by the MCP `focus`
+ * tool, POST /agent/focus and the hello/start {focus} argument. A locked
+ * focus refuses every agent change (the human unlocks it, TE-0795); the
+ * workspace must be registered. On success the reply names the stored focus.
+ */
+export function applySessionFocus(
+  binding: AgentBinding,
+  ctx: DaemonCtx,
+  focus: SessionFocusInput,
+): ToolResult {
+  const session = binding.session;
+  if (!session) return errText("NO_SESSION", "call hello first");
+  if (session.focus?.locked) {
+    return errText(
+      "FORBIDDEN",
+      `focus is locked (${session.focus.workspace}${session.focus.apps.length ? ` / ${session.focus.apps.join(", ")}` : ""}) — ask the human to change it`,
+    );
+  }
+  const name = focus.workspace.trim();
+  if (!name) return errText("USAGE", "focus needs {workspace}");
+  const wsr = workspaceByName(ctx, name);
+  if (!wsr) return errText("NOT_FOUND", `workspace '${name}' not registered`);
+  const apps = (focus.apps ?? []).map((a) => String(a).trim()).filter(Boolean);
+  ctx.sessions.setFocus(
+    session.id,
+    { workspace: wsr.ws.name, apps, locked: focus.locked },
+    session.id,
+  );
+  return okText(
+    `focus ${wsr.ws.name}${apps.length ? ` / ${apps.join(", ")}` : ""}${focus.locked ? " — locked" : ""}`,
+  );
 }
 
 export { pickWorkspace };

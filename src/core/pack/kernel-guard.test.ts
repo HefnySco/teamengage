@@ -62,7 +62,11 @@ const ALLOW: Record<string, Set<string>> = {
   "src/core/ops/apps.ts": new Set(["apps"]), // workspacePack(root, "apps") loads the shipped apps pack by name
   "src/core/ops/unit.ts": new Set(["apps"]), // same — the apps pack load for unit views
   "src/core/ops/version.ts": new Set(["apps"]), // Machine.apps overlay field in the version-report signature
-  "src/core/validate/validate.ts": new Set(["apps"]), // the apps relation field name the validator resolves
+  "src/core/validate/validate.ts": new Set(["apps", "app"]), // the apps relation field name the validator resolves; "app" is the apps pack's node-type spelling its App scan matches
+  // TE-0797: the policy surfaces resolve App nodes by the apps pack's `app`
+  // type spelling — the same kernel-names-the-pack seam as the "apps" entries
+  "src/core/policy/policy.ts": new Set(["app"]), // policy source kind for an App-keyed policy
+  "src/cli/commands/policy.ts": new Set(["app"]), // `te policy show <app>` matches App nodes by type
   "src/daemon/api/api.ts": new Set(["apps"]), // the 'apps' list key on the machines wire record
   "src/core/pack/view.ts": new Set(["resource"]), // the resource query key — kernel query vocabulary, not a pack ref
   "src/core/state/machine.ts": new Set(["review", "hold", "unit"]), // compile-time action ids; runtime ids derive from pack transitions — "unit" is the Cadence["unit"] time-unit key (s/m/h/d), not the ops unit type
