@@ -17,9 +17,12 @@ const html = localizedHtml(htm.bind(h));
  */
 
 let emitChange = () => {};
-let dialog = null; // { kind: "confirm" | "prompt", title, body, label, value, placeholder, ok, danger, resolve }
+let dialog = null; // { kind: "confirm" | "prompt" | "approve_fix", title, body, label, value, placeholder, ok, danger, resolve }
 let toasts = [];   // { seq, text, kind }
 let toastSeq = 0;
+
+/** The cross-cutting choice's value inside an approve_fix dialog — never a real App name. */
+const APPROVE_FIX_CROSS = "__cross_cutting__";
 
 /** confirm dialog — resolves true on the ok button, false on cancel/dismiss. */
 export const confirmDialog = (title, body, opts = {}) =>
@@ -43,6 +46,42 @@ export const promptDialog = (title, opts = {}) =>
     };
     emitChange();
   });
+
+/**
+ * TE-0765 — the approve-step App fix: a refused approve (the item names no
+ * App) opens this instead of a dead button. `apps` is [{id, name, title,
+ * keys}] — `name` is the Touches-resolvable spelling (repo, else id) the
+ * POST sends as `app`; `nearest` (the refusal's suggestion, an App node id)
+ * preselects its row. Resolves {app: name} or {cross_cutting: reason}, or
+ * null on cancel — an empty cross-cutting reason keeps the dialog open.
+ */
+export const approveAppDialog = (title, opts = {}) =>
+  new Promise((resolve) => {
+    const apps = opts.apps ?? [];
+    const nearest = String(opts.nearest ?? "").toLowerCase();
+    const pre = apps.find((x) =>
+      (x.keys ?? [x.name, x.id]).some((k) => String(k).toLowerCase() === nearest),
+    );
+    dialog = {
+      kind: "approve_fix",
+      title,
+      apps,
+      sel: pre?.name ?? apps[0]?.name ?? APPROVE_FIX_CROSS,
+      reason: "",
+      ok: "approve",
+      resolve,
+    };
+    emitChange();
+  });
+
+/** What an approve_fix dialog's ok button resolves to — undefined while invalid. */
+const approveFixResult = (d) => {
+  if (d.sel === APPROVE_FIX_CROSS) {
+    const reason = (d.reason ?? "").trim();
+    return reason ? { cross_cutting: reason } : undefined;
+  }
+  return d.sel ? { app: d.sel } : undefined;
+};
 
 /** non-blocking notice — "danger" (default) for errors, "success" for confirmations. */
 export const toast = (text, kind = "danger", opts = {}) => {
@@ -68,7 +107,7 @@ export const DialogHost = () => {
   // autofocus once when a dialog opens — a ref callback with fresh identity
   // re-runs on every render (e.g. a toast expiring) and would steal focus
   useEffect(() => {
-    (dialog?.kind === "confirm" ? okRef : inputRef).current?.focus();
+    (dialog?.kind === "prompt" ? inputRef : okRef).current?.focus();
   }, [dialog]);
   const close = (v) => {
     const d = dialog;
@@ -77,6 +116,11 @@ export const DialogHost = () => {
     d?.resolve(v);
   };
   const cancelWith = dialog?.kind === "confirm" ? false : null;
+  const okValue = () => {
+    if (dialog?.kind === "approve_fix") return approveFixResult(dialog);
+    if (dialog?.kind === "confirm") return true;
+    return inputRef.current?.value.trim() ?? "";
+  };
   return html`
     ${dialog && html`
       <div class="modal-backdrop show"></div>
@@ -96,12 +140,32 @@ export const DialogHost = () => {
                 <input class="form-control form-control-sm" defaultValue=${dialog.value} placeholder=${dialog.placeholder}
                   ref=${inputRef}
                   onKeyDown=${(e) => { if (e.key === "Enter") close(inputRef.current?.value.trim() ?? ""); }} />`}
+              ${dialog.kind === "approve_fix" && html`
+                <div class="mb-2 text-secondary">the item names no App — pick one, or mark it cross-cutting</div>
+                <div class="d-flex flex-column gap-1">
+                  ${dialog.apps.map((x) => html`
+                    <label key=${x.name} class="d-flex align-items-center gap-2 mb-0">
+                      <input type="radio" name="approve-fix-app" checked=${dialog.sel === x.name}
+                        onChange=${() => { dialog.sel = x.name; emitChange(); }} />
+                      <span>${x.title || x.name} <span class="text-secondary">(${x.name})</span></span>
+                    </label>`)}
+                  <label class="d-flex align-items-center gap-2 mb-0">
+                    <input type="radio" name="approve-fix-app" checked=${dialog.sel === APPROVE_FIX_CROSS}
+                      onChange=${() => { dialog.sel = APPROVE_FIX_CROSS; emitChange(); }} />
+                    <span>cross-cutting — spans every App</span>
+                  </label>
+                </div>
+                ${dialog.sel === APPROVE_FIX_CROSS && html`
+                  <input class="form-control form-control-sm mt-2" placeholder="reason — for example: release notes for all modules"
+                    value=${dialog.reason} ref=${inputRef}
+                    onInput=${(e) => { dialog.reason = e.target.value; }}
+                    onKeyDown=${(e) => { if (e.key === "Enter") { const v = approveFixResult(dialog); if (v !== undefined) close(v); } }} />`}`}
             </div>
             <div class="modal-footer py-1">
               <button class="btn btn-sm btn-outline-secondary" onClick=${() => close(cancelWith)}>cancel</button>
               <button class="btn btn-sm ${dialog.danger ? "btn-danger" : "btn-primary"}"
                 ref=${okRef}
-                onClick=${() => close(dialog.kind === "confirm" ? true : (inputRef.current?.value.trim() ?? ""))}>${dialog.ok}</button>
+                onClick=${() => { const v = okValue(); if (v !== undefined) close(v); }}>${dialog.ok}</button>
             </div>
           </div>
         </div>

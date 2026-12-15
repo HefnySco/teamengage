@@ -3,10 +3,10 @@
 // confirm dialog, the optional prompt for its body field, the POST to
 // /api/items/<id>/<action>, then the caller's reload. Kept in the kit so
 // pack screens' rows fire exactly what the item page fires.
-import { confirmDialog, promptDialog, toast } from "../dialogs.js";
+import { approveAppDialog, confirmDialog, promptDialog, toast } from "../dialogs.js";
 import { pickLang } from "../i18n.js";
 import { itemStore } from "../store.js";
-import { post } from "./net.js";
+import { api, post } from "./net.js";
 
 /** {id}/{holder} templating — the substitution the item bar always applied. */
 export const actionTemplate = (s, id, claim) =>
@@ -37,6 +37,16 @@ export const fireItemAction = async ({ id, a, h, claim, send, after }) => {
     if (v === null) return;
     body[p.field ?? "reason"] = v;
   }
+  // TE-0765: an app-link-refused approve opens the fix dialog first — the
+  // pick posts as `app`, the cross-cutting choice as `cross_cutting`
+  if (a.appFix) {
+    const fix = await approveAppDialog(`${a.action} ${id}?`, {
+      nearest: a.appFix.nearest,
+      apps: await appChoices(),
+    });
+    if (fix === null) return;
+    Object.assign(body, fix);
+  }
   const payload = Object.keys(body).length ? body : undefined;
   if (send) {
     await send(a.action, payload);
@@ -53,3 +63,24 @@ export const fireItemAction = async ({ id, a, h, claim, send, after }) => {
 
 /** The label a hinted control shows — the pack's localized label, else the action id. */
 export const actionLabel = (a, h) => pickLang(h.label) || a.action;
+
+/**
+ * TE-0765 — the App choices the approve-fix dialog offers: every `app` node
+ * the index lists, valued by the spelling a Touches prefix resolves (repo,
+ * else id). `keys` carries every name the App answers to so the refusal's
+ * nearest suggestion preselects its row. A failed fetch offers none — the
+ * dialog still works through the cross-cutting choice.
+ */
+const appChoices = async () => {
+  try {
+    const rows = await api("/api/items?type=app");
+    return (Array.isArray(rows) ? rows : []).map((r) => ({
+      id: r.id,
+      name: r.repo || r.id,
+      title: r.title || r.id,
+      keys: [r.id, r.repo, ...(r.aliases ?? [])].filter(Boolean),
+    }));
+  } catch {
+    return [];
+  }
+};

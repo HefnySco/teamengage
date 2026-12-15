@@ -355,8 +355,12 @@ transitions:
   # variant, the node types it shows on, and the confirm/prompt the click
   # opens. `body` posts extra fields (reject & release). The kernel
   # ignores ui; the loader validates its type names.
+  # TE-0765: `refused` + `statuses: [draft]` keep the hint on a refused
+  # draft only — the app_linked refusal draws enabled through the fix
+  # dialog (item-actions.js marks it appFix); any other refusal stays
+  # disabled with the kernel's reason, and non-drafts draw nothing
   - {action: approve_plan,      from: [draft],   to: ready,   by: human_or_daemon, when: [app_linked], types: [epic, task, bug, wish, spike, review, feature], ui:
-      {label: "approve — promote the draft to ready", icon: check, group: triage, variant: primary}}
+      {label: "approve — promote the draft to ready", icon: check, group: triage, variant: primary, statuses: [draft], refused: true}}
   - {action: approve_plan,      from: [draft],   to: ready,   by: human_or_daemon, types: [resource], ui:
       {label: "approve — promote the draft to ready", icon: check, group: triage, variant: primary}}
   # a live claim is never taken over — takeover needs the issues verdict

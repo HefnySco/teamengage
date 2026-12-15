@@ -42,6 +42,16 @@ const withoutMandate = (args: string[]) => {
   }
   return out;
 };
+/** args minus the `--app <ids>` / `--cross-cutting <reason>` pairs — same
+ *  shape as withoutMandate; the values ride the body, not the positionals. */
+const withoutApproveFix = (args: string[]) => {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--app" || args[i] === "--cross-cutting") i++;
+    else out.push(args[i]);
+  }
+  return out;
+};
 
 async function act(
   action: string,
@@ -81,12 +91,19 @@ async function each(
   return 0;
 }
 
-/** `te approve A B C [--as <person>]` — one call per id; stops at the first
- *  refusal. `--as` names the approving person on a unit_approver row. */
+/** `te approve A B C [--as <person>] [--app <id>[,<id>]] [--cross-cutting <reason>]`
+ *  — one call per id; stops at the first refusal. `--as` names the approving
+ *  person on a unit_approver row. TE-0765: --app writes '<key>: **' Touches
+ *  entries and --cross-cutting writes the mark — the human's one-step fix
+ *  for an approval the App link refuses (quote a multi-word reason). */
 export const approveCmd = (args: string[], home?: string) => {
   const as = opt(args, "--as");
-  return each("approve", withoutMandate(args), home, {
+  const app = opt(args, "--app");
+  const crossCutting = opt(args, "--cross-cutting");
+  return each("approve", withoutApproveFix(withoutMandate(args)), home, {
     ...(as ? { as } : {}),
+    ...(app ? { app: app.split(",").map((s) => s.trim()).filter(Boolean) } : {}),
+    ...(crossCutting ? { cross_cutting: crossCutting } : {}),
     ...mandateBody(args),
   });
 };

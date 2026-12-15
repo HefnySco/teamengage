@@ -198,6 +198,46 @@ describe("availableActions drives the whole bar (TE-0278)", () => {
   });
 });
 
+describe("the app-link approve fix (TE-0765)", () => {
+  const appLinkRefused = {
+    now: NOW,
+    claim: null,
+    depsDone: true,
+    appLink: { holds: false, reason: "Touches is TBD", nearest: "app-mavlink" },
+  };
+
+  it("a refused draft approve draws enabled with appFix naming the nearest App", () => {
+    const list = availableActions(meta("draft"), HUMAN, appLinkRefused);
+    const approve = list.find((a) => a.action === "approve_plan")!;
+    expect(approve.ok).toBe(false);
+    expect(approve.reason).toContain("has no App");
+    const ctl = actionControls(list).find(({ a }) => a.action === "approve_plan")!;
+    expect(ctl.a.ok).toBe(true);
+    expect(ctl.a.appFix).toEqual({ nearest: "app-mavlink" });
+    // the row subset admits it too — the fix dialog, not a dead button
+    expect(rowUiControls(list).some(({ a }) => a.appFix)).toBe(true);
+  });
+
+  it("the refused hint stays draft-scoped — a ready item draws no approve", () => {
+    const list = availableActions(meta("ready"), HUMAN, appLinkRefused);
+    expect(actionControls(list).some(({ a }) => a.action === "approve_plan")).toBe(false);
+  });
+
+  it("a refusal that is not the App link stays disabled", () => {
+    const actions = [
+      {
+        action: "approve_plan",
+        ok: false,
+        reason: "cannot approve_plan from ready",
+        ui: [{ group: "triage", label: "approve", statuses: ["draft"], refused: true }],
+      },
+    ];
+    const [c] = actionControls(actions);
+    expect(c.a.ok).toBe(false);
+    expect(c.a.appFix).toBeUndefined();
+  });
+});
+
 describe("rowUiControls — the list-row subset (TE-0659)", () => {
   it("keeps only admitted actions, in the pack's group order", () => {
     const actions = [

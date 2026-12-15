@@ -9864,19 +9864,133 @@ export class WorkspaceOps {
   }
 
   /**
+   * TE-0765: the human's one-step approval fix — `te approve --app` /
+   * `--cross-cutting` (and the web approve dialog's body fields) write the
+   * item's Touches line, then the normal approve runs. Only an empty or
+   * TBD Touches takes the write: an item that already names entries is
+   * refused and pointed at the Touches line. `--app` names Apps by any of
+   * their keys (id, repo, alias — case converts to the stored key's own
+   * case); an unknown name refuses with the nearest App. Both options
+   * together, or a cross-cutting mark with no reason, refuse. The write
+   * lands through store.setTouchesAtApproval, which logs
+   * 'human set Touches at approval: …' on the item.
+   */
+  private async approveAppFix(
+    id: string,
+    fix: { app?: unknown; crossCutting?: unknown },
+  ): Promise<void> {
+    const it = this.item(id);
+    if (fix.app !== undefined && typeof fix.app !== "string" && !Array.isArray(fix.app)) {
+      throw new ValidationError("approve: --app takes an App id or a list of them");
+    }
+    const names = (
+      Array.isArray(fix.app)
+        ? fix.app
+        : typeof fix.app === "string"
+          ? fix.app.split(",")
+          : []
+    )
+      .map((s) => String(s).trim())
+      .filter(Boolean);
+    const reason =
+      typeof fix.crossCutting === "string" ? fix.crossCutting.trim() : "";
+    if (fix.crossCutting !== undefined && typeof fix.crossCutting !== "string") {
+      throw new ValidationError("approve: --cross-cutting takes a reason string");
+    }
+    if (names.length && fix.crossCutting !== undefined) {
+      throw new ValidationError("approve: give --app or --cross-cutting, not both");
+    }
+    if (!names.length && fix.crossCutting === undefined) {
+      throw new ValidationError("approve: --app <id> or --cross-cutting <reason> is required");
+    }
+    if (fix.crossCutting !== undefined && !reason) {
+      throw new ValidationError("approve: --cross-cutting needs a reason");
+    }
+    const current = it.meta.touches ?? [];
+    if (current.length) {
+      throw new ValidationError(
+        `approve: ${id} already names Touches (${current.join("; ")}) — ` +
+          `edit the **Touches:** line instead of --app/--cross-cutting`,
+      );
+    }
+    let entries: string[];
+    if (names.length) {
+      const pack = this.index.packOf(it) ?? PACK;
+      const res = this.index.resolveFieldKeys(pack, "apps", names);
+      if (res.dormant) {
+        throw new ValidationError(
+          `approve: ${id} — this item has no App link (the apps pack is absent), --app cannot resolve`,
+        );
+      }
+      const nearest = () => {
+        const apps = res.nodes.map((n) => {
+          const m = n.meta as unknown as Record<string, unknown>;
+          return {
+            id: n.meta.id,
+            repo: typeof m.repo === "string" ? m.repo : undefined,
+            aliases: Array.isArray(m.aliases)
+              ? m.aliases.filter((a): a is string => typeof a === "string")
+              : undefined,
+            domains: n.meta.domains,
+          };
+        });
+        return rankApps(
+          apps,
+          {
+            strong: `${it.meta.title}\n${it.meta.domains.join(" ")}`,
+            lead: typeof it.meta.summary === "string" ? it.meta.summary : "",
+            body: "",
+          },
+          { max: 1 },
+        )[0];
+      };
+      const nearText = () => {
+        const n = nearest();
+        return n ? ` — nearest App: ${n}` : "";
+      };
+      const out: string[] = [];
+      for (const [i, name] of names.entries()) {
+        const r = res.results[i];
+        if (r.candidate === undefined || r.matches.length === 0) {
+          throw new ValidationError(
+            `approve: no App '${name}'${nearText()} — check the id, or the App record's keys/aliases`,
+          );
+        }
+        if (r.matches.length > 1) {
+          throw new ValidationError(
+            `approve: '${name}' matches ${r.matches.length} Apps ` +
+              `(${r.matches.map((m) => m.id).join(", ")})${nearText()} — the name is ambiguous`,
+          );
+        }
+        // the stored key's own case — 'DroneEngage_Mavlink' lands as the
+        // App's spelling, and '<key>: **' resolves back through K-b
+        out.push(`${r.matches[0].key}: **`);
+      }
+      entries = [...new Set(out)];
+    } else {
+      entries = [`cross-cutting — ${reason}`];
+    }
+    await this.store.setTouchesAtApproval(id, entries, this.actorFor("human"));
+  }
+
+  /**
    * Human approve. On an epic the same click also approves every draft
    * child — the plan carries no gate of its own, each part's draft status
    * is the only lock (one approve_plan event per child, the human actor).
    * A child that refuses is skipped, it never blocks the epic's approval.
+   * `fix` is the human's approve-step Touches repair (TE-0765) — the API
+   * layer admits it only without an agent session.
    */
   async approve(
     id: string,
     as?: string,
     mandate?: string,
     cost?: number,
+    fix?: { app?: unknown; crossCutting?: unknown },
   ): Promise<PerformResult & { skipped_children?: { id: string; reason: string }[] }> {
     const it = this.item(id);
     const m = await this.mandateCheck(mandate, id, "approve");
+    if (fix) await this.approveAppFix(id, fix);
     // TE-0767: union the resolved Apps' domains in before the status
     // moves — a refusal here leaves the item a draft, and humanPerform
     // re-reads the version setDomains may have bumped.

@@ -4068,6 +4068,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       id: string,
       body: Record<string, unknown>,
       mandate?: string,
+      req?: FastifyRequest,
     ) => Promise<unknown>,
   ) => {
     // TE-0647: a pack-derived name the primary pack does not declare
@@ -4087,7 +4088,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         if (mandate !== undefined && !MANDATE_ACT_ACTIONS.has(path)) {
           throw new ForbiddenError(`mandate ${mandate} grants no power for '${path}'`);
         }
-        return await deltaReply(ops, () => fn(ops, id.toUpperCase(), body, mandate));
+        return await deltaReply(ops, () => fn(ops, id.toUpperCase(), body, mandate, req));
       } catch (e) {
         return sendErr(reply, e);
       }
@@ -4095,9 +4096,26 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
   };
 
   // TE-0541 / SV5: `as` names the approving person on a unit_approver row
-  act("approve", (ops, id, b, m) =>
-    ops.approve(id, b.as ? String(b.as) : undefined, m, mandateCostOf(b)),
-  );
+  // TE-0765: `app`/`cross_cutting` are the human's approve-step Touches
+  // fix — an agent session is refused like the other human levers
+  act("approve", (ops, id, b, m, req) => {
+    const fix =
+      b.app !== undefined || b.cross_cutting !== undefined
+        ? { app: b.app, crossCutting: b.cross_cutting }
+        : undefined;
+    if (fix && req?.headers["x-te-session"]) {
+      throw new ForbiddenError(
+        "approve --app/--cross-cutting is human-only — the human sets Touches at approval",
+      );
+    }
+    return ops.approve(
+      id,
+      b.as ? String(b.as) : undefined,
+      m,
+      mandateCostOf(b),
+      fix,
+    );
+  });
   act("answer", (ops, id, b, m) =>
     ops.answer(id, String(b.text ?? b.title ?? "answered"), m, mandateCostOf(b)),
   );
@@ -4714,7 +4732,20 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
   act("rollback", (ops, id, b) => ops.rollback(id, b.force === true));
   // TE-0278: the actions list names pack actions — these aliases take the
   // kernel name verbatim where the long-standing route says it differently
-  act("approve_plan", (ops, id, b) => ops.approve(id, b.as ? String(b.as) : undefined));
+  // TE-0765: the web bar fires the kernel name — app/cross_cutting ride the
+  // same human-only approve-step fix as /approve
+  act("approve_plan", (ops, id, b, _m, req) => {
+    const fix =
+      b.app !== undefined || b.cross_cutting !== undefined
+        ? { app: b.app, crossCutting: b.cross_cutting }
+        : undefined;
+    if (fix && req?.headers["x-te-session"]) {
+      throw new ForbiddenError(
+        "approve --app/--cross-cutting is human-only — the human sets Touches at approval",
+      );
+    }
+    return ops.approve(id, b.as ? String(b.as) : undefined, undefined, undefined, fix);
+  });
   act("to_draft", (ops, id, b) => ops.toDraft(id, b.reason ? String(b.reason) : undefined));
   act("unflag_drop", (ops, id) => ops.unflagDrop(id));
 

@@ -2592,6 +2592,54 @@ ${renderRecordLine(MOVE_STREAM, {
   }
 
   /**
+   * TE-0765: the human's approve-step Touches write — `te approve --app` /
+   * `--cross-cutting` repair a refused approval in one step. Drafts only;
+   * ops checks the item is a draft and that Touches is empty or TBD
+   * before calling. Overlay mode rewrites the task file's `**Touches:**`
+   * line; standard mode the item file's own line. The item log records
+   * 'human set Touches at approval: …'.
+   */
+  setTouchesAtApproval(
+    id: string,
+    touches: string[],
+    actor: Actor,
+  ): Promise<{ path?: string }> {
+    return this.enqueue(async () => {
+      await this.assertReady();
+      await this.plansRepoHealthy();
+      const it = this.index.get(id);
+      if (!it) throw new NotFoundError(`item ${id} not found`);
+      const now = this.clock.iso();
+      const who = actor.kind === "human" ? "human" : actor.session;
+      const absItem = join(this.ws.plansDir, it.path);
+      const doc = parseItemFile(await readFile(absItem, "utf8"), absItem);
+      if (doc.meta.status !== DRAFT_STATUS) {
+        throw new InvalidTransitionError(`approve fix: ${id} is ${doc.meta.status} — only drafts can change Touches`, doc.meta.status, "approve");
+      }
+      const meta = { ...doc.meta, version: doc.meta.version + 1, updated: now } as ItemMeta;
+      const log = `- ${now} ${who} set Touches at approval: ${touches.join("; ")}`;
+      let path: string | undefined;
+      let itemText = doc.raw.text;
+      if (this.ws.config.mode === "overlay" && doc.meta.source) {
+        const found = await resolveSource(this.ws.root, id, doc.meta.source);
+        if (!found) throw new NotFoundError(`${id}: task file ${doc.meta.source} not found`);
+        const out = setTouches(found.text, touches);
+        const abs = join(this.ws.root, found.path);
+        await writeFileAtomic(abs, out);
+        this.onFileWrite?.(abs, out);
+        path = found.path;
+      } else {
+        itemText = setTouches(doc.raw.text, touches);
+      }
+      await this.writeItemDoc(absItem, itemText, meta, [log]);
+      await this.commitPaths([it.path], `te: ${id} touches at approval by ${who}`);
+      if (path) await this.stageTaskFiles([path]);
+      await this.index.upsertFile(absItem);
+      return { path };
+    });
+  }
+
+  /**
    * Rewrite a draft: any of title, summary, acceptance (replaces the
    * checklist), touches, depends_on, parent, targets, tier, domains and
    * `## <heading>` sections (protected ones refused). The draft gate and
