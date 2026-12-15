@@ -339,6 +339,11 @@ export const UI_STRINGS = {
   sheetProofUnknownHost: { en: "proof location is unknown. A path in text is not verified proof.", ar: "موقع الدليل غير معروف. المسار في النص ليس برهاناً متحققاً منه." },
   sheetProofPathOnly: { en: "a path in text is not verified proof", ar: "المسار في النص ليس برهاناً متحققاً منه" },
   sheetCheckStale: { en: "a check result is stale", ar: "نتيجة فحص قديمة" },
+  sheetNoCommits: { en: "no commits", ar: "لا التزامات" },
+  sheetNoCommitsHint: {
+    en: "This submission has no commits. If no code change was intended, run te done {id}. If a commit is missing, reject it.",
+    ar: "هذا التسليم بلا التزامات. إن لم يُقصد تغيير شيفرة، شغّل te done {id}. إن كان التزام مفقودًا، ارفضه.",
+  },
   sheetNothingToDecide: { en: "Nothing to decide.", ar: "لا شيء لتقرره." },
   claimSessionEnded: { en: "the holder's session ended — another agent can claim-take it over, or release it", ar: "انتهت جلسة الحامل — يمكن لوكيل آخر أخذ المطالبة أو تحريرها" },
   autoAcceptText: { en: "autonomy: solo — the daemon accepts (local merge, no push) unless you accept, reject or stop it", ar: "استقلالية: منفرد — يقبل الخادم (دمج محلي بلا دفع) إلا إذا قبلت أو رفضت أو أوقفته" },

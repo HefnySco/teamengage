@@ -33,6 +33,12 @@ const outsideScope = (sections) =>
   sectionBody(sections, "evidence").match(/^- outside scope:\s*.+$/gm)
     ?.map((l) => l.replace(/^- outside scope:\s*/, "")) ?? [];
 
+// TE-0806: the same predicate the daemon's evidenceCommits applies — a
+// `- commit repo@sha` line; anything else means the submission lists no
+// commits and accept can only refuse or close it by hand
+const commitsListed = (sections) =>
+  /^- commit\s+\S+@[0-9a-f]{7,40}\b/m.test(sectionBody(sections, "evidence"));
+
 const checkName = (check) => (typeof check === "string" ? check : check?.name ?? "");
 
 const checkScopeLabel = (check) => {
@@ -356,6 +362,10 @@ export const taskSheet = ({
       (review ? (review.verdict === "ok" ? tk("accept") : tk("sheetSendBack")) : "");
     if (recommended) rows.push({ k: tk("sheetRecommended"), text: recommended });
     for (const l of outsideScope(sections)) rows.push({ k: tk("outsideScope"), text: l });
+    // TE-0806: a submission with no commits cannot merge work — the accept
+    // refusal names te done / reject, so the sheet shows the same hint
+    if (!commitsListed(sections))
+      rows.push({ k: tk("sheetNoCommits"), text: fill(tk("sheetNoCommitsHint"), { id: meta.id ?? "" }) });
     for (const l of limits) rows.push({ k: tk("sheetLimit"), text: l });
     slot = "accept";
   } else if (kind === "finished") {

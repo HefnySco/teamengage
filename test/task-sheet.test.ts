@@ -176,10 +176,13 @@ describe("the in-review sheet", () => {
     expect(s.kind).toBe("accept");
     expect(s.place).toBe("in review, waits on your call");
     expect(s.body).toBe("the cover now closes flush");
-    expect(s.rows.map((r) => r.k)).toEqual(["problem", "recommended", "outside scope"]);
+    expect(s.rows.map((r) => r.k)).toEqual(["problem", "recommended", "outside scope", "no commits"]);
     expect(s.rows[0].text).toBe("the latch guide has no test");
     expect(s.rows[1].text).toBe("send it back for the test");
     expect(s.rows[2].text).toBe("web/i18n.js needed one extra string");
+    // TE-0806: the no-commit hint names te done and reject, each with its condition
+    expect(s.rows[3].text).toContain("te done XJ-0101");
+    expect(s.rows[3].text).toContain("reject");
     expect(s.slot).toBe("accept");
   });
 
@@ -192,8 +195,19 @@ describe("the in-review sheet", () => {
       }),
       submitted: true,
     });
-    expect(s.rows.map((r) => r.k)).toEqual(["recommended"]);
+    expect(s.rows.map((r) => r.k)).toEqual(["recommended", "no commits"]);
     expect(s.rows[0].text).toBe("accept");
+  });
+
+  it("a submission whose Evidence lists a commit gets no no-commits hint", () => {
+    const s = taskSheet({
+      it: item(
+        { status: "in_review", title: "Latch guide", ai_review: { verdict: "ok" } },
+        [{ heading: "Evidence", body: "- commit teamengage@abc1234 — the change" }],
+      ),
+      submitted: true,
+    });
+    expect(s.rows.map((r) => r.k)).toEqual(["recommended"]);
   });
 
   it("a review that left the human a bare verdict still recommends a direction", () => {

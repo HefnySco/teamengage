@@ -6355,10 +6355,14 @@ const HumanCard = ({ it, simpleText, onAccept, onSendBack, onFollowUp, onHold })
   const ah = it.meta.ai_review?.ask_human;
   // TE-0183: paths the submit declared outside Touches — one line each so
   // the human can judge them at acceptance
-  const outside = it.sections
-    ?.find((s) => s.heading.toLowerCase() === "evidence")
-    ?.body.match(/^- outside scope:\s*.+$/gm) ?? [];
+  const evidenceBody =
+    it.sections?.find((s) => s.heading.toLowerCase() === "evidence")?.body ?? "";
+  const outside = evidenceBody.match(/^- outside scope:\s*.+$/gm) ?? [];
   const reviewing = pack.phaseIs(it.meta.status, PH.in_review);
+  // TE-0806: no `- commit repo@sha` line — the same hint the accept refusal
+  // and the simple sheet give for a submission with no commits
+  const noCommits =
+    reviewing && !/^- commit\s+\S+@[0-9a-f]{7,40}\b/m.test(evidenceBody);
   return html`<div class="card hcard mt-2 mb-2"><div class="card-body py-2 px-3">
     ${simpleText
       ? html`<div class="md-view hc-simple" dangerouslySetInnerHTML=${{ __html: markdownToHtml(simpleText) }} />`
@@ -6367,6 +6371,7 @@ const HumanCard = ({ it, simpleText, onAccept, onSendBack, onFollowUp, onHold })
     ${what && html`<div class="hc-line"><span class="hc-k">what</span> ${what}</div>`}
     ${how && html`<div class="hc-line"><span class="hc-k">how</span> ${how}</div>`}
     ${outside.map((l) => html`<div class="hc-line"><span class="hc-k">outside scope</span> ${l.replace(/^- outside scope:\s*/, "")}</div>`)}
+    ${noCommits && html`<div class="hc-line"><span class="hc-k">${tk("sheetNoCommits")}</span> ${tfk("sheetNoCommitsHint", { id: it.meta.id })}</div>`}
     ${ah && html`
       ${ah.problem && html`<div class="hc-line"><span class="hc-k">problem</span> ${ah.problem}</div>`}
       ${ah.recommendation && html`<div class="hc-line"><span class="hc-k">recommendation</span> ${ah.recommendation}</div>`}`}
