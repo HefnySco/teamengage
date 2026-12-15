@@ -3848,7 +3848,7 @@ const Inbox = ({ onOpen }) => {
     dispatch_downs: (x) => ({ id: `dispatch-${x.role}`, title: `Cannot start ${x.role} agents` }),
     steward_escalations: (x) =>
       x.item ? (byId[x.item] ?? { id: x.item }) : { id: `steward-${x.at}`, title: x.title ?? "" },
-    pending_lessons: (x) => ({ id: `#${x.domain}`, title: x.text }),
+    pending_lessons: (x) => ({ id: "memory", title: `${x.count ?? 0} lessons wait` }),
     lesson_promotions: (x) => ({ id: x.ref, title: x.text }),
     decisions: (x) => byId[x.item] ?? { id: x.item },
     claims: (c) => byId[c.item] ?? { id: c.item },
@@ -3866,6 +3866,20 @@ const Inbox = ({ onOpen }) => {
   const digestWaits = digest?.waits ?? [];
   const digestTotal = digestFinished.length + digestStuck.length + digestWaits.length;
   const stewardTotal = data.steward_escalations?.length ?? 0;
+  // TE-0776: pending lesson proposals collapse into one inbox card — the
+  // Memory page does the per-proposal triage; the card counts as one row
+  // and still answers the inbox search on the proposals' own text
+  const pendingLessonHit = (data.pending_lessons ?? []).some((x) =>
+    hit(x.domain, x.text, x.by, x.source, ...(x.sources ?? [])),
+  );
+  const lessonsCard = pendingLessonHit
+    ? [
+        {
+          count: (data.pending_lessons ?? []).length,
+          repeated: (data.pending_lessons ?? []).filter((x) => (x.repeats ?? 0) > 0).length,
+        },
+      ]
+    : [];
   const view = {
     questions: sortRows("questions", data.questions.filter((x) => hit(x.id, x.question?.text))),
     peer_questions: sortRows("peer_questions", (data.peer_questions ?? []).filter((x) => hit(x.id, x.question?.text, x.question?.asked_by))),
@@ -3892,7 +3906,7 @@ const Inbox = ({ onOpen }) => {
     digest_finished: sortRows("digest_finished", digestFinished.filter((x) => hit(x.id, x.title, x.what, x.why))),
     digest_stuck: sortRows("digest_stuck", digestStuck.filter((x) => hit(x.id, x.title, x.what, x.why))),
     digest_waits: sortRows("digest_waits", digestWaits.filter((x) => hit(x.id, x.title, x.what, x.why))),
-    pending_lessons: sortRows("pending_lessons", (data.pending_lessons ?? []).filter((x) => hit(x.domain, x.text, x.by, x.source))),
+    pending_lessons: lessonsCard,
     // TE-0430: a repeated lesson's promote suggestion — the ref, text and sources are searchable
     lesson_promotions: sortRows("lesson_promotions", (data.lesson_promotions ?? []).filter((x) => hit(x.ref, x.text, x.domain, ...(x.sources ?? [])))),
     // TE-0369: trust cards — the suggestion's plain text and rule text are searchable
@@ -3904,7 +3918,7 @@ const Inbox = ({ onOpen }) => {
       ].filter((x) => hit(x.advice?.action ?? "", x.text, x.rule_text)),
     ),
   };
-  const total = data.questions.length + data.drafts.length + data.reviews.length + (data.attention?.length ?? 0) + (data.drop_flags?.length ?? 0) + data.claims.length + (data.finding_counts?.total ?? 0) + (data.peer_questions?.length ?? 0) + (data.promotions?.length ?? 0) + (data.pending_lessons?.length ?? 0) + (data.lesson_promotions?.length ?? 0) + (data.decisions?.length ?? 0) + (data.trust_suggestions?.length ?? 0) + (data.trust_rule_checks?.length ?? 0) + (data.mandates?.length ?? 0) + (data.dispatch_downs?.length ?? 0);
+  const total = data.questions.length + data.drafts.length + data.reviews.length + (data.attention?.length ?? 0) + (data.drop_flags?.length ?? 0) + data.claims.length + (data.finding_counts?.total ?? 0) + (data.peer_questions?.length ?? 0) + (data.promotions?.length ?? 0) + (data.pending_lessons?.length ? 1 : 0) + (data.lesson_promotions?.length ?? 0) + (data.decisions?.length ?? 0) + (data.trust_suggestions?.length ?? 0) + (data.trust_rule_checks?.length ?? 0) + (data.mandates?.length ?? 0) + (data.dispatch_downs?.length ?? 0);
   // TE-0370: the top line's three counts — decisions that wait (the inbox's
   // decision cards; the plain lists on an older daemon), advice groups
   // ready, and top-level plans with work in flight
@@ -4178,49 +4192,17 @@ const Inbox = ({ onOpen }) => {
             }}>reject</button>`,
         ),
       ).concat(
-        (view.pending_lessons ?? []).map((x) => {
-          // TE-0607 / RL3: a remember proposal carries kind, scope, see and —
-          // for a supersedes — the target record's next version and diff
-          const scope = x.scope
-            ? Object.entries(x.scope).filter(([, ids]) => ids?.length).map(([a, ids]) => `${a}:${ids.join(",")}`).join(" ")
-            : "";
-          const kindLine = `${x.kind ?? "lesson"}${scope ? ` (${scope})` : ""}${x.see ? ` see:${x.see}` : ""}`;
-          const verLine = x.update ? `→ ${x.update.id} v${x.update.version}` : "v1";
-          return html`<div class="triage-li" key=${"lesson-" + x.n}>
-            <span class="id-cell d-flex align-items-center gap-1">${x.source ? html`<a class="item id" onClick=${() => onOpen(x.source)}>${x.source}</a>` : html`<span class="item id text-secondary">#${x.domain}</span>`}</span>
+        // TE-0776: one card for every pending proposal — the Memory page
+        // sorts them by repeats and settles them in batches
+        (view.pending_lessons ?? []).map((x) => html`
+          <div class="triage-li" key="lessons-card">
+            <span class="id-cell d-flex align-items-center gap-1"><span class="item id text-secondary">lessons</span></span>
             <${InboxStatus} s=${S.ready} />
-            <span class="t" title=${x.text}>${x.text.length > 120 ? `${x.text.slice(0, 120)}…` : x.text}
-              <span class="text-secondary"> · ${kindLine} ${verLine} — offered by <b class=${whoCls(x.by)}>${x.by}</b> ${ago(x.at)} ago</span>
-              ${x.update && html`<span class="d-block small text-secondary">was: ${x.update.from}</span>`}</span>
-            <${DomainTags} ds=${[x.domain]} />
+            <span class="t"><a href="#/memory" title="open the Memory page — pending proposals sorted by repeats, then date">${x.count} lesson${x.count === 1 ? "" : "s"} wait${x.repeated ? ` — ${x.repeated} repeated` : ""}</a>
+              <span class="text-secondary"> · agent proposals — approve, drop or merge them on the Memory page</span></span>
             <span class="ages"></span>
-            <span class="acts">
-              <button class="btn btn-sm py-0 btn-primary" title="write it into lessons/${x.domain}.md${x.update ? ` — becomes ${x.update.id} v${x.update.version}` : ""}" onClick=${async () => {
-                if (!(await confirmDialog(tt`accept lesson #${x.n} for #${x.domain}?`, x.update ? tt`"${x.text}" → ${x.update.id} becomes v${x.update.version}` : tt`"${x.text}" → a new line in lessons/${x.domain}.md`, { ok: t("accept") }))) return;
-                const dropRaw = await promptDialog(t("is the file full (over the cap)?"), { label: t("line number the new lesson replaces — empty = just append") });
-                if (dropRaw === null) return;
-                const drop = dropRaw.trim() === "" ? undefined : Number(dropRaw);
-                if (drop !== undefined && (!Number.isInteger(drop) || drop < 1)) { toast(t("drop must be a line number (1 or more)")); return; }
-                await post(`/api/lessons/pending/${x.n}`, { verdict: "approved", ...(drop !== undefined ? { drop } : {}) }).catch((e) => toast(e.message));
-                reload();
-              }}>accept</button>
-              <button class="btn btn-sm py-0" title="edit the proposal's text before deciding" onClick=${async () => {
-                const v = await promptDialog(tt`edit lesson #${x.n}`, { label: t("new text"), value: x.text });
-                if (v === null || !v.trim() || v === x.text) return;
-                await post(`/api/memory/edit`, { n: x.n, text: v }).catch((e) => toast(e.message));
-                reload();
-              }}>edit</button>
-              <button class="btn btn-sm py-0 text-danger" title="reject — nothing is written" onClick=${async () => {
-                const reason = await promptDialog(tt`reject lesson #${x.n}?`, { label: t("reason (optional)") });
-                if (reason === null) return;
-                if (await confirmDialog(tt`reject lesson #${x.n}?`, tt`"${x.text}" — nothing is written to lessons/${x.domain}.md.`, { ok: t("reject"), danger: true })) {
-                  await post(`/api/lessons/pending/${x.n}`, { verdict: "rejected", ...(reason.trim() ? { reason: reason.trim() } : {}) }).catch((e) => toast(e.message));
-                  reload();
-                }
-              }}>reject</button>
-            </span>
-          </div>`;
-        }),
+            <span class="acts"><a class="btn btn-sm py-0 btn-primary" href="#/memory" title="triage the pending proposals">memory</a></span>
+          </div>`),
       ).concat(
         // TE-0430: a lesson repeated enough to suggest a guideline — the OK
         // writes guidelines/<slug>.guideline.md in state proposed
@@ -9312,11 +9294,98 @@ const Advice = ({ onOpen }) => {
   `;
 };
 
+// ---- Memory (TE-0776) -------------------------------------------------------
+// Pending lesson/remember proposals — the inbox holds one card for them;
+// the triage lives here. Rows sort by repeat count, then date; the human
+// checks several and approves, drops or merges them in one confirm through
+// the TE-0427 batch ops (human-only — an agent session is refused there).
+const Memory = ({ onOpen }) => {
+  const { data, reload } = useApi("/api/memory", []);
+  const [q, setQ] = useState("");
+  const [sel, setSel] = useState({});
+  // a reload drops settled proposals — clear checks whose row left
+  useEffect(() => setSel({}), [data]);
+  if (!data) return html`<p class="text-secondary">loading…</p>`;
+  const pending = [...(data.pending ?? [])].sort(
+    (a, b) => (b.repeats ?? 0) - (a.repeats ?? 0) || String(b.at ?? "").localeCompare(String(a.at ?? "")),
+  );
+  const shown = pending.filter((x) =>
+    matchQuery(
+      `#${x.domain} ${x.n} ${x.kind ?? "lesson"} ${x.text} ${x.by} ${x.source ?? ""} ${(x.sources ?? []).join(" ")} ${x.see ?? ""}`,
+      q,
+    ),
+  );
+  const chosen = shown.filter((x) => sel[x.n]);
+  const ids = chosen.map((x) => `lesson:${x.n}`);
+  const toggleAll = () =>
+    setSel((s) => (shown.length && shown.every((x) => s[x.n]) ? {} : Object.fromEntries(shown.map((x) => [x.n, true]))));
+  const apply = async (op, label, danger = false, option) => {
+    if (!ids.length) return;
+    if (!(await confirmDialog(tt`${label} ${ids.length} proposal(s)?`, tt`each settles on its own — a failure skips only that row.`, { ok: t(label), danger }))) return;
+    const body = op === "lesson_merge"
+      ? { op, pairs: chosen.map((x) => ({ id: `lesson:${x.n}`, option })) }
+      : { op, ids };
+    const r = await post("/api/batch", body).catch((e) => (toast(e.message), null));
+    if (!r) return;
+    if (r.done?.length) toast(`${label} applied to ${r.done.length} proposal(s)`, "success");
+    if (r.skipped?.length) toast(`skipped: ${r.skipped.map((s) => `${s.id} (${s.reason})`).join(" · ")}`, "danger");
+    await reload();
+  };
+  const merge = async () => {
+    if (!ids.length) return;
+    const target = await promptDialog(tt`merge ${ids.length} proposal(s) into which lesson line?`, {
+      label: t("#<domain>:<line> — or <line> for the proposal's own domain"),
+    });
+    if (target === null || !target.trim()) return;
+    await apply("lesson_merge", "merge", false, target.trim());
+  };
+  const scopeLine = (x) =>
+    x.scope
+      ? ` (${Object.entries(x.scope).filter(([, ids]) => ids?.length).map(([a, ids]) => `${a}:${ids.join(",")}`).join(" ")})`
+      : "";
+  const sourceLine = (x) => {
+    const all = [x.source, ...(x.sources ?? [])].filter(Boolean);
+    if (!all.length) return "";
+    return html` · on ${all.map((s, i) => html`${i ? ", " : ""}<a class="item id" onClick=${() => onOpen(s)}>${s}</a>`)}`;
+  };
+  return html`
+    <div class="d-flex align-items-center gap-2 mb-2 flex-wrap">
+      <h2 class="h4 mb-0 me-2">Memory</h2>
+      <${PageToolbar} refresh=${reload} query=${q} onQuery=${setQ} placeholder="filter proposals…" />
+      <button class="btn btn-sm btn-primary" disabled=${!ids.length} title="write the checked proposals into lessons/<domain>.md"
+        onClick=${() => apply("lesson_accept", "approve")}>approve ${ids.length || ""}</button>
+      <button class="btn btn-sm btn-outline-danger" disabled=${!ids.length} title="reject the checked proposals — nothing is written"
+        onClick=${() => apply("lesson_drop", "drop", true)}>drop ${ids.length || ""}</button>
+      <button class="btn btn-sm btn-outline-secondary" disabled=${!ids.length} title="fold the checked proposals into one existing lesson line"
+        onClick=${merge}>merge ${ids.length || ""}…</button>
+      <span class="text-secondary small ms-auto">${pending.length} pending · ${(data.records ?? []).length} stored</span>
+    </div>
+    ${shown.length === 0 && html`<p class="text-secondary">${pending.length ? `no proposal matches “${q}”` : "no pending proposals — agents offer them with remember; the inbox card links here"}</p>`}
+    ${shown.map((x) => html`
+      <label class="adv-li" key=${x.n}>
+        <input type="checkbox" checked=${!!sel[x.n]} title="select for a batch settle" onChange=${() => setSel((s) => ({ ...s, [x.n]: !s[x.n] }))} />
+        <span class="item id text-secondary" title=${`pending proposal #${x.n} for #${x.domain}`}>#${x.domain}</span>
+        <span class="adv-plain" title=${x.text}>${x.text}
+          ${x.update && html`<span class="d-block small text-secondary">→ ${x.update.id} becomes v${x.update.version} — was: ${x.update.from}</span>`}</span>
+        <span class="text-secondary small text-nowrap">
+          ${x.kind ?? "lesson"}${scopeLine(x)}${x.see ? ` see:${x.see}` : ""} · <b class=${whoCls(x.by)}>${x.by}</b> · ${ago(x.at)} ago${(x.repeats ?? 0) > 0 ? ` · repeated ×${x.repeats}` : ""}
+        </span>
+        <span class="text-secondary small">${sourceLine(x)}</span>
+      </label>`)}
+    <div class="d-flex align-items-center gap-2 mt-2">
+      <button class="btn btn-sm btn-outline-secondary py-0" disabled=${!shown.length} onClick=${toggleAll}>
+        ${shown.length && shown.every((x) => sel[x.n]) ? "clear" : "select all"}
+      </button>
+      <span class="text-secondary small">stored records and their lifecycle live on the <a href="#/domains">Domains</a> page</span>
+    </div>
+  `;
+};
+
 // TE-0544 / SV8 — plans and ideas left the map: a bare route name a pack
 // declares as a view renders the generic screen (see App below). `discussions`
 // stays — its <id> sub-route is the transcript detail page the generic
 // list does not cover.
-const routes = { inbox: Inbox, board: Board, team: Team, discussions: Discussions, graph: Graph, diagrams: Diagrams, activity: Activity, metrics: Metrics, sync: Sync, ops: Ops, domains: Domains, artifacts: Artifacts, glossary: Glossary, advice: Advice, archive: Archive };
+const routes = { inbox: Inbox, board: Board, team: Team, discussions: Discussions, graph: Graph, diagrams: Diagrams, activity: Activity, metrics: Metrics, sync: Sync, ops: Ops, domains: Domains, artifacts: Artifacts, glossary: Glossary, advice: Advice, memory: Memory, archive: Archive };
 
 // TE-0630 — the focus screen exists only where the workspace pack
 // declares `now:` rules; everywhere else #/focus falls through to inbox

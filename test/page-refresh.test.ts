@@ -24,7 +24,7 @@ const block = (src: string, name: string) => {
   return end < 0 ? rest : rest.slice(0, end + 1);
 };
 
-// the 15 routes of the routes table → the component (and source) that owns the toolbar
+// the routes of the routes table → the component (and source) that owns the toolbar
 // TE-0544: plans and ideas left the map — a bare route name a pack declares
 // as a view renders the generic screen in web/views/
 const ROUTES: Array<[string, string, string]> = [
@@ -40,6 +40,7 @@ const ROUTES: Array<[string, string, string]> = [
   ["artifacts", "Artifacts", app],
   ["glossary", "Glossary", app],
   ["advice", "Advice", app],
+  ["memory", "Memory", app],
   ["archive", "Archive", app],
 ];
 
@@ -48,7 +49,7 @@ const ROUTES: Array<[string, string, string]> = [
 const TOOLBAR = /<\$\{(?:PageToolbar|SmartSearch)\}/;
 
 describe("page refresh (TE-0450): every page mounts the toolbar refresh", () => {
-  it("the routes table still lists the 15 routes the toolbar covers", () => {
+  it("the routes table still lists the routes the toolbar covers", () => {
     const routes = block(app, "routes");
     for (const [name] of ROUTES) {
       expect(routes, `route ${name}`).toMatch(new RegExp(`\\b${name}:`));

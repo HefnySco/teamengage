@@ -2339,7 +2339,9 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         dispatch_blocks: s.dispatchBlocks.length,
         promotions: s.promotions.length,
         mandates: s.mandates.length,
-        pending_lessons: (await ops.pendingLessons()).length,
+        // TE-0776: pending proposals are one inbox card — the Memory page
+        // does the per-proposal triage, so the count is 0 or 1
+        pending_lessons: (await ops.pendingLessons()).length ? 1 : 0,
         trust_suggestions: (await ops.trustSuggestions()).length,
         trust_rule_checks: (await ops.trustRuleChecks()).length,
         lesson_promotions: (await ops.lessonPromotions()).length,

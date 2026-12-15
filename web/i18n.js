@@ -131,6 +131,7 @@ export const UI_STRINGS = {
   diagrams: { en: "diagrams", ar: "الرسوم" },
   glossary: { en: "glossary", ar: "المسرد" },
   advice: { en: "advice", ar: "النصيحة" },
+  memory: { en: "memory", ar: "الذاكرة" },
   discussions: { en: "discussions", ar: "النقاشات" },
   inboxZero: { en: "inbox zero — nothing needs you", ar: "الوارد صفر — لا شيء يحتاجك" },
   nothingInboxMatches: { en: "nothing in the inbox matches", ar: "لا شيء في الوارد يطابق" },

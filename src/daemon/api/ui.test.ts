@@ -593,7 +593,7 @@ describe("web view wiring (TE-0266)", () => {
     // TE-0544: plans and ideas left the map — a bare route name a pack
     // declares as a view renders the generic screen in web/views/
     expect(entries.map(([r]) => r).sort()).toEqual(
-      ["inbox", "board", "team", "discussions", "graph", "diagrams", "activity", "metrics", "sync", "ops", "domains", "artifacts", "glossary", "advice", "archive"].sort(),
+      ["inbox", "board", "team", "discussions", "graph", "diagrams", "activity", "metrics", "sync", "ops", "domains", "artifacts", "glossary", "advice", "memory", "archive"].sort(),
     );
     for (const [r, comp] of entries) {
       expect(webSrc, `#/${r} → ${comp} is not defined`).toMatch(new RegExp(`\\b${comp}\\s*=`));

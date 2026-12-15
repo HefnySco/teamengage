@@ -41,8 +41,8 @@ const toolbarBlock = (route: string, comp: string) => {
 };
 
 describe("page search (TE-0451): every page mounts the toolbar search", () => {
-  it("the routes table still lists 15 routes", () => {
-    expect(ROUTES.length).toBe(15);
+  it("the routes table still lists 16 routes", () => {
+    expect(ROUTES.length).toBe(16);
   });
 
   it.each(ROUTES)("#/%s renders the toolbar search", (route, comp) => {
@@ -74,6 +74,7 @@ describe("page search (TE-0451): every page mounts the toolbar search", () => {
     "OpsPlaybooks",
     "OpsMachines",
     "OpsEnvDiagram",
+    "Memory",
   ])("%s filters its rows through matchQuery", (comp) => {
     expect(block(app, comp)).toContain("matchQuery(");
   });
@@ -99,6 +100,7 @@ describe("page search (TE-0451): every page mounts the toolbar search", () => {
     ["app", app, "OpsList"],
     ["app", app, "OpsPlaybooks"],
     ["app", app, "OpsEnvDiagram"],
+    ["app", app, "Memory"],
   ] as const)("%s says what found nothing, with the query", (_file, src, comp) => {
     expect(block(src, comp), comp).toMatch(/matches “/);
   });
