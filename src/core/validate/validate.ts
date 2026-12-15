@@ -29,7 +29,9 @@ import {
   typeSpec,
   type Pack,
 } from "../pack/index.js";
-import { teHome, loadMachineConfig } from "../config/config.js";
+import { teHome, loadMachineConfig, loadWorkspaceConfig } from "../config/config.js";
+import { normalizeDomain } from "../domains/domains.js";
+import { APPS_PACK } from "../pack/load.js";
 import { agentModel } from "../metrics/metrics.js";
 import { agentName as commandAgentName, commandModel } from "../dispatch/selector.js";
 import { agentsMdStatus, agentsMdText } from "../files/template.js";
@@ -122,6 +124,10 @@ export type FindingKind =
   | "unresolved_ref"
   // TE-0762: a cross-cutting Touches mark with no reason
   | "cross_cutting"
+  // TE-0767: a stored domain that is neither a domain of one of the
+  // item's Apps nor a cross_cutting domain — the union rule only adds,
+  // so hand-added drift is report-only here
+  | "app_domain"
   | "context_file"
   | "review_models"
   | "agent_models"
@@ -610,6 +616,63 @@ export function crossCuttingFindings(index: Index): Finding[] {
         message: `${it.meta.id} cross-cutting mark has no reason — write '**Touches:** cross-cutting — <reason>'`,
       });
     }
+  }
+  return out;
+}
+
+/**
+ * TE-0767: an item takes its domains from its Apps — the write rules
+ * union every resolved App's domains into the stored set, and a domain
+ * added by hand must be cross_cutting. A stored domain that is neither
+ * warns here: report-only, the union rule never removes. App documents
+ * own the vocabulary and source documents pick their own domains, so
+ * both are skipped. Dormant without the apps pack (no pack declares it,
+ * so resolved_apps stays empty everywhere) and when workspace.yaml
+ * cannot be read — the cross_cutting flags live there, and guessing
+ * them would warn on every hand domain.
+ */
+export function appDomainFindings(index: Index): Finding[] {
+  if (!index.loadedPacks().some((p) => p.name === APPS_PACK)) return [];
+  let defs: Record<string, { cross_cutting?: boolean } | null>;
+  try {
+    defs = loadWorkspaceConfig(index.plansDir).domains;
+  } catch {
+    return [];
+  }
+  const crossCutting = new Set(
+    Object.entries(defs)
+      .filter(([, d]) => d?.cross_cutting === true)
+      .map(([n]) => normalizeDomain(n)),
+  );
+  const out: Finding[] = [];
+  for (const it of index.items.values()) {
+    const pack = index.packOf(it);
+    if (!pack || (it.pack ?? index.pack) === APPS_PACK) continue;
+    if (typeSpec(pack, it.meta.type)?.source === true) continue;
+    const appDomains = new Set<string>();
+    for (const aid of it.resolved_apps ?? []) {
+      const node =
+        index.items.get(aid) ?? index.duplicateNodes.find((d) => d.meta.id === aid);
+      for (const d of node?.meta.domains ?? []) {
+        const n = normalizeDomain(d);
+        if (n) appDomains.add(n);
+      }
+    }
+    const stray = (it.meta.domains ?? []).filter(
+      (d) => !appDomains.has(d) && !crossCutting.has(d),
+    );
+    if (!stray.length) continue;
+    out.push({
+      severity: "warning",
+      kind: "app_domain",
+      item: it.meta.id,
+      path: it.path,
+      fix: "drop the domain, or flag it cross_cutting in workspace.yaml when it spans every App",
+      message:
+        `${it.meta.id} ${stray.map((d) => `'${d}'`).join(", ")} ` +
+        `${stray.length === 1 ? "is" : "are"} not a domain of its Apps` +
+        `${it.resolved_apps?.length ? "" : " (no App resolved)"} and not cross_cutting`,
+    });
   }
   return out;
 }
@@ -1734,6 +1797,7 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
   findings.push(...dateFieldFindings(index));
   findings.push(...resolveFindings(index));
   findings.push(...crossCuttingFindings(index));
+  findings.push(...appDomainFindings(index));
   findings.push(...validationRuleFindings(index.loadedPacks(), validationNodesOf(index)));
   findings.push(...twinItemFindings(index));
   findings.push(...derivedStatusFindings(index));

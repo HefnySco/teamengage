@@ -321,6 +321,7 @@ import {
   typeFieldFindings,
   dateFieldFindings,
   resolveFindings,
+  appDomainFindings,
   twinItemFindings,
   simpleFindings,
   claimOverlapFindings,
@@ -3885,6 +3886,60 @@ export class WorkspaceOps {
     return { touches: touches === undefined ? undefined : out };
   }
 
+  /**
+   * TE-0767: the domain names a set of App node ids carries — the union
+   * an item stores so it inherits its Apps' topics. An unknown id or an
+   * App with no domains contributes nothing; dormant without the apps
+   * pack because resolved_apps and the touches matches are empty then.
+   */
+  private appDomainNames(ids: Iterable<string>): string[] {
+    const out: string[] = [];
+    for (const id of ids) {
+      const node =
+        this.index.items.get(id) ?? this.index.duplicateNodes.find((d) => d.meta.id === id);
+      for (const d of node?.meta.domains ?? []) {
+        const n = normalizeDomain(d);
+        if (n && !out.includes(n)) out.push(n);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * TE-0767: the App node ids a Touches list resolves to through the K-b
+   * resolver — the same matches touchesAppCheck judges, collected instead
+   * of refused (an ambiguous prefix already threw there). Dormant
+   * without the apps pack; the cross-cutting mark resolves to nothing.
+   */
+  private touchesAppIds(pack: Pack, touches: string[] | undefined): string[] {
+    const res = this.index.resolveFieldKeys(pack, TOUCHES_FIELD, touches ?? []);
+    if (res.dormant) return [];
+    const ids = new Set<string>();
+    for (const r of res.results) for (const m of r.matches) ids.add(m.id);
+    return [...ids];
+  }
+
+  /**
+   * TE-0767: union the resolved Apps' domains into the item's stored
+   * domains — add only, never remove. Runs before writes that can change
+   * the resolved set (approve and the auto-approve paths) so a refusal
+   * leaves the item untouched; the index's resolved_apps is current for
+   * the stored Touches. A no-op when nothing new resolves.
+   */
+  private async syncAppDomains(id: string): Promise<void> {
+    const it = this.index.get(id);
+    if (!it?.resolved_apps?.length) return;
+    const missing = this.appDomainNames(it.resolved_apps).filter(
+      (d) => !it.meta.domains.includes(d),
+    );
+    if (!missing.length) return;
+    await this.store.setDomains(
+      id,
+      normalizeDomains([...it.meta.domains, ...missing]),
+      this.daemonActor(),
+    );
+  }
+
   /** Repo name → local checkout dir, built once — the shared resolver (git resources, `repos:` globs, the root). */
   private repoDirs?: Map<string, string>;
   private repoDir(name: string): string | undefined {
@@ -5127,6 +5182,7 @@ export class WorkspaceOps {
       directorySignature(root, join(root, "repos")),
       directorySignature(teDir, join(teDir, "ops-probes")),
       directorySignature(teDir, join(teDir, "observed", this.wsr.ws.name)),
+      fileStamp(join(plansDir, "workspace.yaml")),
       fileStamp(join(taskRoot, "AGENTS.md")),
       fileStamp(join(taskRoot, ".gitattributes")),
       fileStamp(join(teDir, "daemon.json")),
@@ -5176,6 +5232,7 @@ export class WorkspaceOps {
       ...this.emitItemSection(st, "type"),
       ...this.emitItemSection(st, "date"),
       ...resolveFindings(idx),
+      ...appDomainFindings(idx),
       ...validationRuleFindings(idx.loadedPacks(), validationNodesOf(idx)),
       ...twinItemFindings(idx),
       ...this.emitItemSection(st, "simple"),
@@ -7079,7 +7136,11 @@ export class WorkspaceOps {
     });
     // a feature is a delivery record — the human approves it (DESIGN §15)
     if (verdict === "ok" && this.wsr.ws.config.autonomy === "solo" && it.meta.type !== FEATURE_TYPE) {
-      await this.store.perform(id, r.meta.version, this.daemonActor(), { type: "approve_plan" });
+      // TE-0767: union the resolved Apps' domains before the status
+      // moves; re-read the version setDomains may have bumped.
+      await this.syncAppDomains(id);
+      const cur = this.item(id);
+      await this.store.perform(id, cur.meta.version, this.daemonActor(), { type: "approve_plan" });
       await this.store.annotate(id, {
         heading: "Log",
         lines: ["- auto-approved after vet ok (autonomy: solo)"],
@@ -7593,6 +7654,14 @@ export class WorkspaceOps {
       }
       const isFix = isProblemType(d.type) || FIX_WORDS.test(`${d.title}\n${d.summary ?? ""}`);
       if (isFix && !domains.some(isProblemType)) domains = [...domains, PROBLEM_TYPE];
+      // TE-0767: the item inherits its Apps' domains — a union with what
+      // was given or inferred, never a removal. Runs before the
+      // non-empty rule so an App's domains satisfy it; dormant without
+      // the apps pack (touchesAppIds answers []).
+      const appDomains = this.appDomainNames(
+        this.touchesAppIds(this.packForType(d.type ?? DEFAULT_TYPE), d.touches),
+      );
+      if (appDomains.length) domains = normalizeDomains([...domains, ...appDomains]);
       if (!domains.length && !isSourceType(d.type)) {
         throw new ValidationError(
           `propose item ${i} '${d.title}': no domain given and none inferred — a task needs at least one domain`,
@@ -8807,7 +8876,11 @@ export class WorkspaceOps {
       const it = this.item(id);
       const hit = this.autoApproveRule(it);
       try {
-        await this.store.perform(id, it.meta.version, this.daemonActor(), { type: "approve_plan" });
+        // TE-0767: union the resolved Apps' domains before the status
+        // moves; re-read the version setDomains may have bumped.
+        await this.syncAppDomains(id);
+        const cur = this.item(id);
+        await this.store.perform(id, cur.meta.version, this.daemonActor(), { type: "approve_plan" });
         await this.store.annotate(id, {
           heading: "Log",
           lines: [`- auto-approved after low-risk approve advice (auto — auto_approve_rules #${(hit?.index ?? 0) + 1})`],
@@ -9569,6 +9642,10 @@ export class WorkspaceOps {
   ): Promise<PerformResult & { skipped_children?: { id: string; reason: string }[] }> {
     const it = this.item(id);
     const m = await this.mandateCheck(mandate, id, "approve");
+    // TE-0767: union the resolved Apps' domains in before the status
+    // moves — a refusal here leaves the item a draft, and humanPerform
+    // re-reads the version setDomains may have bumped.
+    await this.syncAppDomains(id);
     const r = await this.humanPerform(id, {
       type: "approve_plan",
       ...(as ? { as } : {}),
@@ -9584,6 +9661,7 @@ export class WorkspaceOps {
       if (!c || c.meta.status !== DRAFT_STATUS) continue;
       try {
         const cm = await this.mandateCheck(mandate, cid, "approve");
+        await this.syncAppDomains(cid);
         await this.humanPerform(cid, {
           type: "approve_plan",
           ...(as ? { as } : {}),
@@ -11608,14 +11686,19 @@ export class WorkspaceOps {
       touches = chk.touches;
       warning = chk.warning;
     }
+    let r: { path: string };
     try {
-      const r = await this.store.rescope(id, { ...change, touches }, this.actorFor(actor));
-      return warning ? { ...r, warnings: [warning] } : r;
+      r = await this.store.rescope(id, { ...change, touches }, this.actorFor(actor));
     } catch (e) {
       // store.rescope refuses a non-draft — the human moves it back to draft
       if (e instanceof TeError && !e.next) e.withNext(`ask ${id} {question}`);
       throw e;
     }
+    // TE-0767: the rescope may have changed the resolved Apps — union
+    // their domains into the stored set after the write, while the
+    // index's resolved_apps is fresh. Add only, never remove.
+    await this.syncAppDomains(id);
+    return warning ? { ...r, warnings: [warning] } : r;
   }
 
   /**
@@ -11724,14 +11807,19 @@ export class WorkspaceOps {
         throw new ValidationError(`edit ${id}: ${fault}`);
       }
     }
+    let r: { path?: string };
     try {
-      const r = await this.store.editDraft(id, { ...change, touches: touchesNorm }, this.actorFor(actor));
-      return warning ? { ...r, warnings: [warning] } : r;
+      r = await this.store.editDraft(id, { ...change, touches: touchesNorm }, this.actorFor(actor));
     } catch (e) {
       // store.editDraft refuses a non-draft — the human moves it back to draft
       if (e instanceof TeError && !e.next) e.withNext(`ask ${id} {question}`);
       throw e;
     }
+    // TE-0767: the edit may have changed the resolved Apps — union their
+    // domains into the stored set after the write, while the index's
+    // resolved_apps reflects the new Touches. Add only, never remove.
+    await this.syncAppDomains(id);
+    return warning ? { ...r, warnings: [warning] } : r;
   }
 
   /** Human: replace an item's depends_on (any status). Refs + cycles checked here. */
