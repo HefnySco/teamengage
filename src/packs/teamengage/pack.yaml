@@ -796,7 +796,6 @@ glossary:
   - {word: artifacts,   text: "The artifacts page lists files attached to items."}
   - {word: glossary,    text: "The glossary page explains each tool word that the UI shows."}
   - {word: advice,      text: "The advice page lists the agent's recommendations — apply a group with one click."}
-  - {word: memory,      text: "The memory page triages pending agent proposals — approve, drop or merge them in batches."}
 
 # TE-0394 / K6 (gap 2): the action bar's clusters in bar order — every
 # transition's ui.group names one; the list owns the ordering the web
