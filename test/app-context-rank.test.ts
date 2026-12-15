@@ -243,7 +243,9 @@ describe("the brief ranks same-App knowledge first (TE-0783)", () => {
       plans,
       "mavlink",
       "seed@test#0",
-      "the mavlink telemetry frame drops under load (for apps:[de_mavlink])",
+      // the machines axis misses the item, so the lesson is no scoped
+      // pick — the apps axis alone feeds the 'same app' rank
+      "the mavlink telemetry frame drops under load (for apps:[de_mavlink]; machines:[ghost])",
       new Date().toISOString(),
       { machine: "test" },
     );

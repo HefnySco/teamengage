@@ -3685,6 +3685,10 @@ export class WorkspaceOps {
     // TE-0406: a lesson with no confirm inside lessons_stale_after drops
     // out of brief — the finding names it for a human to fix
     const lessonsStaleAfterMs = this.lessonsStaleAfterMs();
+    // TE-0783: the item scope the scoped-lesson pick matches against —
+    // a lesson whose whole scope hits it is that pick's delivery, so the
+    // 'same app' signal below reads only the lessons it does not cover
+    const lesson_item_scope = this.ruleScopeTargetBase(it, myTouches);
     // TE-0783: scan the lesson files once — the apps scope axis strings
     // collect for the K-b pass below, then each candidate carries the
     // App node ids they resolve to
@@ -3712,9 +3716,11 @@ export class WorkspaceOps {
           continue;
         }
         const line = liveLessonLine(rec);
-        const scope_apps = (parseLessonScope(liveBody(rec))?.apps ?? []).filter(
-          (s): s is string => typeof s === "string",
-        );
+        const scope = parseLessonScope(liveBody(rec));
+        const scope_apps =
+          scope !== undefined && scopeMatches(scope, lesson_item_scope)
+            ? []
+            : (scope?.apps ?? []).filter((s): s is string => typeof s === "string");
         for (const s of scope_apps) lesson_app_names.add(s);
         lesson_scanned.push({
           id: `${domain}#${n}`,
