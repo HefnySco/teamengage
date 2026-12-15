@@ -2,7 +2,9 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { readFileSync } from "node:fs";
 import { readTeTag, globToRegExp, SIMPLE_SUFFIX } from "../files/source.js";
 import { PACK } from "../model/index.js";
-import { teHome } from "../config/config.js";
+import { teHome, type LoadedWorkspace } from "../config/config.js";
+import { loadApps } from "../ops/apps.js";
+import { routeChat, type RouteResult, type RouteWorkspace } from "../route/route.js";
 
 /**
  * Agent guard (Claude Code PreToolUse / SessionStart hooks, `te guard`).
@@ -274,6 +276,17 @@ export function recordedDaemonPort(home?: string): number | undefined {
   }
 }
 
+/** The /agent API line every SessionStart context carries. */
+function agentApiLine(port: number): string {
+  const agentApi = port
+    ? `http://127.0.0.1:${port}/agent`
+    : "the /agent API of this machine's teamengaged (the port lives in <home>/.teamengage/daemon.json)";
+  return `Use the TeamEngage tools: ${agentApi} (curl) or the "teamengage" MCP server —`;
+}
+
+const daemonPort = (home?: string) =>
+  recordedDaemonPort(home ?? process.env.TEAMENGAGE_HOME) ?? (Number(process.env.TE_PORT) || 0);
+
 /**
  * SessionStart context: when the session's directory is inside a
  * workspace, or contains one (drone_engage/ holds Tasks/), the rules are
@@ -284,19 +297,167 @@ export function sessionContext(cwd: string, wss: GuardWorkspace[], rules: string
   const hits = wss.filter((w) => within(abs, w.root) || within(w.root, abs));
   if (!hits.length) return null;
   const where = hits.map((w) => `${w.name} (${w.root}${w.overlay ? ", task folder" : ""})`).join(", ");
-  const port = recordedDaemonPort(process.env.TEAMENGAGE_HOME) ?? (Number(process.env.TE_PORT) || 0);
-  const agentApi = port
-    ? `http://127.0.0.1:${port}/agent`
-    : "the /agent API of this machine's teamengaged (the port lives in <home>/.teamengage/daemon.json)";
   return [
     `TeamEngage coordinates work here: ${where}.`,
     `Before picking up, creating or editing any task, read the workspace's AGENTS.md and follow it.`,
-    `Use the TeamEngage tools: ${agentApi} (curl) or the "teamengage" MCP server —`,
+    agentApiLine(daemonPort()),
     `hello → next → brief → claim → log/ask → submit. Never mark work done, never git push.`,
     `A guard hook enforces the file rules below and will refuse violating edits.`,
     "",
     rules.trim(),
   ].join("\n");
+}
+
+// ---- routed focus (TE-0792) ----------------------------------------------
+
+/**
+ * The one-line focus a routed chat gets:
+ * `focus: <workspace> / <App>[, skill <name>]` — the App part drops when
+ * the route names no App, the skill part when the App record carries none
+ * (TE-0785). Null when the route is not confident.
+ */
+export function focusLine(result: RouteResult, skill?: string): string | null {
+  if (result.workspace === null || !result.confident) return null;
+  const app = result.apps[0];
+  let line = `focus: ${result.workspace}`;
+  if (app) {
+    line += ` / ${app.id}`;
+    if (skill) line += `, skill ${skill}`;
+  }
+  return line;
+}
+
+/** The persona skill an App record names (TE-0785), or undefined. */
+function appSkillName(ws: LoadedWorkspace, appId: string): string | undefined {
+  try {
+    const raw = loadApps(ws.root).find((a) => a.id === appId)?.skill;
+    return typeof raw === "string" && raw.trim() ? raw.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const workspaceWhere = (t: RouteWorkspace): string => {
+  const root = resolve(t.ws.root);
+  return `${t.name} (${root}${t.ws.config.mode === "overlay" ? ", task folder" : ""})`;
+};
+
+/**
+ * SessionStart context through the router (TE-0792): a confident route
+ * prints the `focus:` line and the protocol text for that workspace
+ * only; anything less prints the candidates and tells the agent to ask
+ * the human which one before it starts. No candidates at all → null.
+ */
+export function sessionRouteContext(opts: {
+  cwd: string;
+  targets: RouteWorkspace[];
+  rules: string;
+  home?: string;
+}): string | null {
+  const home = opts.home ?? process.env.TEAMENGAGE_HOME;
+  const abs = resolve(opts.cwd);
+  const port = daemonPort(home);
+  const rulesText = opts.rules.trim();
+
+  const result = routeChat(opts.targets, { cwd: abs }, { home });
+  const target =
+    result.workspace === null
+      ? undefined
+      : opts.targets.find((t) => t.name === result.workspace);
+  const app = result.confident ? result.apps[0] : undefined;
+  const focus = focusLine(result, target && app ? appSkillName(target.ws, app.id) : undefined);
+  if (focus && target) {
+    return [
+      focus,
+      `TeamEngage coordinates work here: ${workspaceWhere(target)}.`,
+      `Before picking up, creating or editing any task, read the workspace's AGENTS.md and follow it.`,
+      agentApiLine(port),
+      `hello → next → brief → claim → log/ask → submit. Never mark work done, never git push.`,
+      `A guard hook enforces the file rules below and will refuse violating edits.`,
+      "",
+      rulesText,
+    ].join("\n");
+  }
+
+  // not confident — scored candidates first, the cwd-overlap set as fallback
+  const byName = new Map(opts.targets.map((t) => [t.name, t]));
+  const names: string[] = [];
+  const push = (name: string) => {
+    if (!names.includes(name)) names.push(name);
+  };
+  if (result.workspace !== null) push(result.workspace);
+  for (const a of result.alternatives) push(a.workspace);
+  if (!names.length) {
+    for (const t of opts.targets) {
+      const root = resolve(t.ws.root);
+      if (within(abs, root) || within(root, abs)) push(t.name);
+    }
+  }
+  const candidates = names
+    .map((n) => byName.get(n))
+    .filter((t): t is RouteWorkspace => t !== undefined);
+  if (!candidates.length) return null;
+  // one possible workspace is no choice at all — the plain context stands
+  if (candidates.length === 1) {
+    return [
+      `TeamEngage coordinates work here: ${workspaceWhere(candidates[0])}.`,
+      `Before picking up, creating or editing any task, read the workspace's AGENTS.md and follow it.`,
+      agentApiLine(port),
+      `hello → next → brief → claim → log/ask → submit. Never mark work done, never git push.`,
+      `A guard hook enforces the file rules below and will refuse violating edits.`,
+      "",
+      rulesText,
+    ].join("\n");
+  }
+  return [
+    "TeamEngage: this chat could belong to more than one workspace —",
+    "candidates:",
+    ...candidates.map((t) => `  ${workspaceWhere(t)}`),
+    "ask the human which one before you start.",
+    agentApiLine(port),
+    `hello → next → brief → claim → log/ask → submit. Never mark work done, never git push.`,
+    `A guard hook enforces the file rules below and will refuse violating edits.`,
+    "",
+    rulesText,
+  ].join("\n");
+}
+
+/** What the hook remembers about one session's prompt routing. */
+export interface PromptRouteMemory {
+  /** UserPromptSubmit events seen this session */
+  prompts: number;
+  /** `workspace:app` keys already announced — a repeat prints nothing new */
+  announced: string[];
+}
+
+/**
+ * UserPromptSubmit routing (TE-0792): score the prompt text (with the
+ * cwd) and return the `focus:` line when it confidently names an App the
+ * session has not heard yet — the first prompt counts like any other.
+ * `memory` is mutated: the caller persists it per session.
+ */
+export function promptRouteFocus(opts: {
+  text: string;
+  cwd: string;
+  targets: RouteWorkspace[];
+  home?: string;
+  memory: PromptRouteMemory;
+}): string | null {
+  const home = opts.home ?? process.env.TEAMENGAGE_HOME;
+  const result = routeChat(
+    opts.targets,
+    { text: opts.text, cwd: resolve(opts.cwd) },
+    { home },
+  );
+  opts.memory.prompts += 1;
+  if (result.workspace === null || !result.confident || !result.apps.length) return null;
+  const app = result.apps[0];
+  const key = `${result.workspace}:${app.id}`;
+  if (opts.memory.announced.includes(key)) return null;
+  opts.memory.announced.push(key);
+  const target = opts.targets.find((t) => t.name === result.workspace);
+  const skill = target ? appSkillName(target.ws, app.id) : undefined;
+  return focusLine(result, skill);
 }
 
 // ---- human mail delivery (TE-0287 / T3) -----------------------------------

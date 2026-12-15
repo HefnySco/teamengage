@@ -8,13 +8,18 @@ import {
   resolveWorkspace,
   expandTilde,
   superglobalEntries,
+  teHome,
 } from "../../core/config/config.js";
 import {
   guardToolUse,
   hookMailBlock,
-  sessionContext,
+  hookSessionToken,
+  promptRouteFocus,
+  sessionRouteContext,
   type GuardWorkspace,
+  type PromptRouteMemory,
 } from "../../core/guard/guard.js";
+import type { RouteWorkspace } from "../../core/route/route.js";
 import { AUTHORING_RULES } from "../../core/files/template.js";
 
 /**
@@ -50,6 +55,80 @@ export function guardWorkspaces(home?: string): GuardWorkspace[] {
   return out;
 }
 
+/** Every registered workspace as a route target (TE-0792). */
+function routeTargets(home?: string): RouteWorkspace[] {
+  const out: RouteWorkspace[] = [];
+  const registry = loadRegistry(home);
+  for (const [name, entry] of Object.entries(registry.workspaces)) {
+    try {
+      out.push({
+        name,
+        ws: resolveWorkspace(expandTilde(entry.root, home), { home }),
+      });
+    } catch {
+      /* a broken workspace does not route — never block on it */
+    }
+  }
+  return out;
+}
+
+// ---- per-session prompt routing marker (TE-0792) ---------------------------
+
+const ROUTE_MARKER = "guard-route.json";
+
+function routeMarkerPath(home?: string): string {
+  return join(teHome(home), ROUTE_MARKER);
+}
+
+function readRouteMarker(home?: string): Record<string, PromptRouteMemory> {
+  try {
+    return JSON.parse(readFileSync(routeMarkerPath(home), "utf8")) as Record<
+      string,
+      PromptRouteMemory
+    >;
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * The UserPromptSubmit focus line, once per session per App. The marker
+ * key is the TE session token when one exists (the dispatcher and
+ * `te run` set it), else the hook's own session_id. Any failure → null.
+ */
+function promptFocus(
+  home: string | undefined,
+  input: { cwd?: string; prompt?: string; session_id?: string },
+): string | null {
+  try {
+    const key =
+      hookSessionToken() ??
+      (typeof input.session_id === "string" && input.session_id ? input.session_id : undefined);
+    const text = typeof input.prompt === "string" ? input.prompt : "";
+    if (!key || !text.trim()) return null;
+    const targets = routeTargets(home);
+    if (!targets.length) return null;
+    const marker = readRouteMarker(home);
+    const memory = marker[key] ?? { prompts: 0, announced: [] };
+    const line = promptRouteFocus({
+      text,
+      cwd: input.cwd ?? process.cwd(),
+      targets,
+      home,
+      memory,
+    });
+    marker[key] = memory;
+    try {
+      writeFileSync(routeMarkerPath(home), JSON.stringify(marker));
+    } catch {
+      /* the marker is an optimisation — losing it only re-prints a line */
+    }
+    return line;
+  } catch {
+    return null;
+  }
+}
+
 async function readStdin(): Promise<string> {
   const chunks: Buffer[] = [];
   for await (const c of process.stdin) chunks.push(c as Buffer);
@@ -64,26 +143,43 @@ export async function guardCmd(_args: string[], home?: string): Promise<number> 
       tool_name?: string;
       tool_input?: Record<string, unknown>;
       cwd?: string;
+      prompt?: string;
+      session_id?: string;
     };
     // TE-0287 (T3): after each tool call, and on each interactive prompt,
     // hand the session its queued mail — no session, no daemon or any error
     // prints nothing. Runs before the workspace check: mail follows the
-    // session, not the cwd.
+    // session, not the cwd. TE-0792: a prompt can also earn the routed
+    // `focus:` line — the two blocks share one additionalContext.
     if (input.hook_event_name === "PostToolUse" || input.hook_event_name === "UserPromptSubmit") {
+      const blocks: string[] = [];
       const mail = await hookMailBlock({ home });
-      if (mail) {
+      if (mail) blocks.push(mail);
+      if (input.hook_event_name === "UserPromptSubmit") {
+        const focus = promptFocus(home, input);
+        if (focus) blocks.push(focus);
+      }
+      if (blocks.length) {
         process.stdout.write(
           JSON.stringify({
-            hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext: mail },
+            hookSpecificOutput: {
+              hookEventName: input.hook_event_name,
+              additionalContext: blocks.join("\n"),
+            },
           }),
         );
       }
       return 0;
     }
-    const wss = guardWorkspaces(home);
-    if (!wss.length) return 0;
     if (input.hook_event_name === "SessionStart") {
-      const ctx = sessionContext(input.cwd ?? process.cwd(), wss, AUTHORING_RULES);
+      // TE-0792: route the cwd — a confident answer gets one focus line and
+      // that workspace's protocol text; anything less lists the candidates.
+      const ctx = sessionRouteContext({
+        cwd: input.cwd ?? process.cwd(),
+        targets: routeTargets(home),
+        rules: AUTHORING_RULES,
+        home,
+      });
       if (ctx) {
         process.stdout.write(
           JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: ctx } }),
@@ -91,6 +187,8 @@ export async function guardCmd(_args: string[], home?: string): Promise<number> 
       }
       return 0;
     }
+    const wss = guardWorkspaces(home);
+    if (!wss.length) return 0;
     if (!input.tool_name) return 0;
     const reason = guardToolUse(
       { tool_name: input.tool_name, tool_input: input.tool_input ?? {}, cwd: input.cwd },

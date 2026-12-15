@@ -27,6 +27,8 @@ export interface LoadedApp {
   cwd?: string;
   args?: string[];
   aliases?: string[];
+  /** persona skill the App names (TE-0785) */
+  skill?: string;
   /** set when the file does not parse — the App resolves nothing */
   error?: string;
 }
@@ -73,6 +75,7 @@ function scanApps(
         aliases: Array.isArray(meta.aliases)
           ? meta.aliases.filter((a): a is string => typeof a === "string")
           : undefined,
+        skill: meta.skill as string | undefined,
       });
     } catch (e) {
       out.push({ file: rel, id: scanned.fileId, error: (e as Error).message.split("\n")[0] });
