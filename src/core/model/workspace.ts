@@ -335,6 +335,7 @@ export const WorkspaceConfig = z
             description: z.string().optional(),
             color: z.string().optional(),
             keywords: z.array(z.string()).optional(),
+            cross_cutting: z.boolean().optional(),
           })
           .passthrough()
           .nullable()

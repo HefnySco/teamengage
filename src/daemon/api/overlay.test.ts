@@ -1459,6 +1459,45 @@ describe("domains", () => {
     expect(yaml()).not.toMatch(/missions:/);
   });
 
+  it("cross_cutting flag: set, case-folded, agent-refused, cleared; a merge keeps it", async () => {
+    await json("/api/domains", { name: "security" });
+    // the name is case-folded, never refused for case (TE-0761)
+    const f = await json("/api/domains/SECURITY/flag", { cross_cutting: true });
+    expect(f.status).toBe(200);
+    expect(yaml()).toMatch(/cross_cutting: true/);
+    let defs = await store().currentDomains();
+    expect(defs.security?.cross_cutting).toBe(true);
+    const list = (await json("/api/domains")).body as Array<{ name: string; cross_cutting?: boolean }>;
+    expect(list.find((d) => d.name === "security")?.cross_cutting).toBe(true);
+
+    // an agent session cannot move the flag — it is the human's lever
+    const refused = await api("/api/domains/security/flag", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-te-session": "agent-sess" },
+      body: JSON.stringify({ cross_cutting: false }),
+    });
+    expect(refused.status).toBe(403);
+
+    // merge keeps cross_cutting when either side had it — target flagged
+    await json("/api/domains", { name: "vuln" });
+    await json("/api/domains/vuln/flag", { cross_cutting: true });
+    await json("/api/domains", { name: "perf" });
+    await json("/api/domains/perf/flag", { cross_cutting: true });
+    await json("/api/domains", { name: "speed" });
+    expect((await json("/api/domains/security/rename", { to: "vuln" })).body).toMatchObject({ merged: true });
+    expect((await json("/api/domains/perf/rename", { to: "speed" })).body).toMatchObject({ merged: true });
+    defs = await store().currentDomains();
+    expect(defs.vuln?.cross_cutting).toBe(true);
+    expect(defs.speed?.cross_cutting).toBe(true);
+    expect(yaml()).not.toMatch(/\bsecurity:|\bperf:/);
+
+    // --no-cross-cutting removes the key, not just sets false
+    await json("/api/domains/speed/flag", { cross_cutting: false });
+    defs = await store().currentDomains();
+    expect(defs.speed?.cross_cutting).toBeUndefined();
+    expect(yaml()).not.toMatch(/speed:[^\n]*cross_cutting/);
+  });
+
   it("suggestions come from keywords; apply only adds", async () => {
     await json("/api/domains", { name: "gate", keywords: ["wait gate"] });
     const s = (await json("/api/domains/suggest")).body as Array<{ id: string; add: string[] }>;

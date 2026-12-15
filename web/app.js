@@ -5363,7 +5363,8 @@ const Domains = () => {
       <thead><tr><th>domain</th><th>description</th><th>keywords (for suggestions)</th><th class="text-end">items</th><th class="text-end">open</th><th class="text-end">lessons</th><th></th></tr></thead>
       <tbody>
         ${rowsShown.map((r) => [html`<tr key=${r.name}>
-          <td><a href=${`#/board`} onClick=${() => saveSearch("te.board.domain", r.name)}><${DomainChip} d=${r.name} /></a></td>
+          <td><a href=${`#/board`} onClick=${() => saveSearch("te.board.domain", r.name)}><${DomainChip} d=${r.name} /></a>
+            ${r.cross_cutting && html`<span class="badge text-bg-info ms-1" title="cross-cutting — this domain spans every App, not one">x-cut</span>`}</td>
           <td class="small"><span class="editable" onClick=${() => edit(r, "description", "Description")}>${r.description || html`<span class="text-secondary">add…</span>`}</span></td>
           <td class="small"><span class="editable" onClick=${() => edit(r, "keywords", "Keywords (comma separated)")}>${(r.keywords ?? []).join(", ") || html`<span class="text-secondary">add…</span>`}</span></td>
           <td class="text-end">${r.count}${r.archived ? html`<span class="text-secondary small"> +${r.archived} archived</span>` : ""}</td>
@@ -5376,6 +5377,9 @@ const Domains = () => {
               title="pick a colour for #${r.name}${r.color ? "" : " (automatic — inherited from the name)"}"
               onChange=${(e) => call("/api/domains", { name: r.name, color: e.target.value })} />
             ${r.color && html`<button class="btn btn-sm btn-link py-0 px-1 text-secondary" title="reset to the automatic colour" onClick=${() => call("/api/domains", { name: r.name, color: "" })}>×</button>`}
+            <button class="btn btn-sm py-0 ${r.cross_cutting ? "btn-info" : "btn-outline-secondary"}"
+              title="cross-cutting — the domain spans every App, not one; click to toggle"
+              onClick=${() => call(`/api/domains/${encodeURIComponent(r.name)}/flag`, { cross_cutting: !r.cross_cutting })}>x-cut</button>
             <button class="btn btn-sm btn-outline-secondary py-0" onClick=${() => rename(r)}>rename / merge</button>
             <button class="btn btn-sm btn-outline-danger py-0" onClick=${() => del(r)}>delete</button>
           </td>
@@ -6992,6 +6996,9 @@ const ItemView = ({ id }) => {
         ? html`<span class="plan-chip ${PLAN_CHIP[it.plan_state] ?? "ps-draft"}" title=${`plan ${it.plan_state} — derived from its parts`}>${(it.plan_state ?? "").replace("_", " ")}</span>`
         : html`<${Badge} s=${st} />`}
       ${pack.typeFlag(it.meta.type, "container") && html`<${PlanBadge} i=${it} /><${ItemPlanProblems} it=${it} onOpen=${(pid) => nav(`item/${pid}`)} />`}
+      ${(pack.typeFlag(it.meta.type, "container") || pack.kindIs(it.meta.type, T.feature)) && (it.resolved_apps ?? []).length > 0 && html`<span class="d-inline-flex align-items-center gap-1 flex-wrap" title="apps this plan resolves to — its own Touches plus every part's">
+        ${(it.resolved_apps ?? []).map((a) => html`<a key=${a} class="badge text-bg-secondary border" href=${"#/item/" + encodeURIComponent(a)} onClick=${(e) => { e.preventDefault(); nav(`item/${a}`); }}>${a}</a>`)}
+      </span>`}
       <${PackHeaderChips} entries=${lay.header} itemId=${it.meta.id} fields=${b.editable_fields} onChanged=${reload} renderBlock=${renderChromeBlock} />
       <a class="small text-nowrap" onClick=${toggleWhy} title="who set this value, when, and on what basis">why</a>
       ${pack.kindIs(it.meta.type, T.idea) && html`<span class="badge badge-idea" title=${pack.typeOf(T.idea)?.note}>${pack.typeLabel(it.meta.type)}</span>`}

@@ -4337,6 +4337,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       description?: string;
       color?: string;
       keywords?: unknown;
+      cross_cutting?: boolean;
     };
     if (!b.name) throw new TeError("USAGE", "domain needs {name}");
     const keywords = Array.isArray(b.keywords)
@@ -4344,7 +4345,32 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       : typeof b.keywords === "string"
         ? b.keywords.split(",")
         : undefined;
-    return ops.defineDomain(b.name, { description: b.description, color: b.color, keywords });
+    return ops.defineDomain(b.name, {
+      description: b.description,
+      color: b.color,
+      keywords,
+      cross_cutting: b.cross_cutting,
+    });
+  });
+  // TE-0761: the cross_cutting flag is the human's call — `te domain flag`
+  // posts here; an agent session is refused like the other human levers.
+  app.post("/api/domains/:name/flag", async (req, reply) => {
+    try {
+      if (req.headers["x-te-session"]) {
+        throw new ForbiddenError("the cross_cutting flag is human-only — te domain flag is a human command");
+      }
+      const b = (req.body ?? {}) as { cross_cutting?: unknown };
+      if (typeof b.cross_cutting !== "boolean") {
+        throw new TeError("USAGE", "domain flag needs {cross_cutting: true|false}");
+      }
+      const name = String((req.params as { name: string }).name);
+      const ops = opsFor(ctx, wsOf(req.query));
+      return await deltaReply(ops, () =>
+        ops.defineDomain(name, { cross_cutting: b.cross_cutting as boolean }),
+      );
+    } catch (e) {
+      return sendErr(reply, e);
+    }
   });
   route("POST", "/api/domains/:name/rename", (ops, req) => {
     const to = String(((req.body ?? {}) as { to?: string }).to ?? "");

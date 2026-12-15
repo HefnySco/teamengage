@@ -1973,7 +1973,7 @@ ${renderRecordLine(MOVE_STREAM, {
         if (!doc.hasIn(["domains", n])) doc.setIn(["domains", n], doc.createNode({}));
         for (const [k, v] of Object.entries(patch)) {
           if (v === undefined) continue;
-          if (v === "" || (Array.isArray(v) && !v.length)) doc.deleteIn(["domains", n, k]);
+          if (v === false || v === "" || (Array.isArray(v) && !v.length)) doc.deleteIn(["domains", n, k]);
           else doc.setIn(["domains", n, k], doc.createNode(v));
         }
       });
@@ -2014,6 +2014,9 @@ ${renderRecordLine(MOVE_STREAM, {
         if (merged) {
           const kw = normalizeKeywords([...(known[b]?.keywords ?? []), ...(defA.keywords ?? []), a]);
           doc.setIn(["domains", b, "keywords"], doc.createNode(kw));
+          // TE-0761: a merge keeps cross_cutting when either side had it
+          if (known[b]?.cross_cutting || defA.cross_cutting) doc.setIn(["domains", b, "cross_cutting"], doc.createNode(true));
+          else doc.deleteIn(["domains", b, "cross_cutting"]);
         } else {
           doc.setIn(["domains", b], doc.createNode({ ...defA, keywords: normalizeKeywords([...(defA.keywords ?? []), a]) }));
         }

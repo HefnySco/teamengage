@@ -7,6 +7,7 @@ import { daemonApi } from "../client.js";
  *   te domains untagged [--json]              open items without any domain
  *   te domain add <name> [description…] [--color c] [--keywords a,b]
  *   te domain rename <old> <new>              (merge when <new> exists)
+ *   te domain flag <name> --cross-cutting | --no-cross-cutting
  *   te domain rm <name>
  *   te tag <ID> name… [-name…]                add (name) / remove (-name)
  */
@@ -19,7 +20,7 @@ const positional = (args: string[]) => {
   const out: string[] = [];
   for (let i = 0; i < args.length; i++) {
     if (args[i].startsWith("--")) {
-      if (!["--json", "--apply"].includes(args[i])) i++;
+      if (!["--json", "--apply", "--cross-cutting", "--no-cross-cutting"].includes(args[i])) i++;
     } else out.push(args[i]);
   }
   return out;
@@ -33,6 +34,7 @@ interface DomainRow {
   name: string;
   description?: string;
   keywords: string[];
+  cross_cutting?: boolean;
   count: number;
   open: number;
   archived: number;
@@ -100,6 +102,7 @@ export async function domainsCmd(args: string[], home?: string): Promise<number>
   for (const r of rows) {
     process.stdout.write(
       `${r.name.padEnd(18)} ${String(r.count).padStart(4)} items  ${String(r.open).padStart(4)} open` +
+        `${r.cross_cutting ? "  x-cut" : ""}` +
         `${r.description ? `  ${r.description}` : ""}\n`,
     );
   }
@@ -113,6 +116,7 @@ export async function domainCmd(args: string[], home?: string): Promise<number> 
     process.stderr.write(
       "usage: te domain add <name> [description] [--color c] [--keywords a,b]\n" +
         "       te domain rename <old> <new>   (merges when <new> exists)\n" +
+        "       te domain flag <name> --cross-cutting | --no-cross-cutting\n" +
         "       te domain rm <name>\n",
     );
     return 2;
@@ -140,6 +144,22 @@ export async function domainCmd(args: string[], home?: string): Promise<number> 
       home,
     )) as { items: string[]; merged: boolean };
     process.stdout.write(`${pos[0]} ${r.merged ? "merged into" : "renamed to"} ${pos[1]} on ${r.items.length} item(s)\n`);
+    return 0;
+  }
+  if (sub === "flag" && pos[0]) {
+    const on = rest.includes("--cross-cutting");
+    const off = rest.includes("--no-cross-cutting");
+    if (on === off) {
+      process.stderr.write("usage: te domain flag <name> --cross-cutting | --no-cross-cutting\n");
+      return 2;
+    }
+    const r = (await daemonApi(
+      "POST",
+      `/api/domains/${encodeURIComponent(pos[0])}/flag${wsQ(rest)}`,
+      { cross_cutting: on },
+      home,
+    )) as { name: string };
+    process.stdout.write(`domain ${r.name} ${on ? "marked" : "unmarked"} cross-cutting\n`);
     return 0;
   }
   if ((sub === "rm" || sub === "delete") && pos[0]) {

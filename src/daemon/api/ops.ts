@@ -1582,6 +1582,7 @@ export class WorkspaceOps {
         name,
         description: defs[name]?.description,
         keywords: defs[name]?.keywords ?? [],
+        cross_cutting: defs[name]?.cross_cutting === true,
         color: domainColor(name, defs[name]),
         count: items.filter((i) => !i.meta.archived).length,
         open: items.filter((i) => !i.meta.archived && !isTerminal(i.meta.status))

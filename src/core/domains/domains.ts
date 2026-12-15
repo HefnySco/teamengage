@@ -11,6 +11,8 @@ export interface DomainDef {
   color?: string;
   /** words/paths that suggest this domain (first tagging, te domains suggest) */
   keywords?: string[];
+  /** TE-0761: spans every App (bug, security, …) — not tied to one project */
+  cross_cutting?: boolean;
 }
 
 /** `Web Client` → `web-client`; lowercase, [a-z0-9-_], no leading/trailing dashes. */

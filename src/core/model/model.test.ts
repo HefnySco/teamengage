@@ -247,6 +247,21 @@ describe("WorkspaceConfig / ResourceConfig", () => {
     expect(ws.sync).toBe("manual");
   });
 
+  it("domains without cross_cutting load unchanged; the flag round-trips", () => {
+    const ws = WorkspaceConfig.parse({
+      name: "x",
+      prefix: "X",
+      domains: {
+        security: { description: "sec", keywords: ["sec"] },
+        plain: {},
+        flagged: { cross_cutting: true },
+      },
+    });
+    expect(ws.domains.security).toEqual({ description: "sec", keywords: ["sec"] });
+    expect(ws.domains.plain).toEqual({});
+    expect(ws.domains.flagged.cross_cutting).toBe(true);
+  });
+
   it("rejects lowercase prefix", () => {
     expect(() => WorkspaceConfig.parse({ name: "x", prefix: "de" })).toThrow();
   });
