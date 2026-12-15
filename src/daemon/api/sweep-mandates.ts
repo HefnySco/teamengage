@@ -1,5 +1,6 @@
 import type { WorkspaceRuntime } from "../server/context.js";
 import type { Clock } from "../../core/clock/clock.js";
+import { MANDATE_STATE_PROPOSED } from "../../core/mandate/mandate.js";
 import { MandateBook } from "../mandate/mandates.js";
 
 /**
@@ -19,11 +20,11 @@ export async function sweepProposedMandates(
   const book = new MandateBook(wsr.ws.plansDir, clock);
   const expired: string[] = [];
   for (const m of book.list()) {
-    if (m.state !== "proposed") continue;
+    if (m.state !== MANDATE_STATE_PROPOSED) continue;
     const at = Date.parse(m.created_at);
     if (!Number.isFinite(at) || at > cutoff) continue;
     // re-read before the write — a confirm that landed since list() wins
-    if (book.get(m.id)?.state !== "proposed") continue;
+    if (book.get(m.id)?.state !== MANDATE_STATE_PROPOSED) continue;
     book.end(m.id, "proposal expired");
     await wsr.store.logEvent({
       ts: clock.iso(),

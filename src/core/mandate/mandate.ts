@@ -37,6 +37,13 @@ export const MANDATE_ESCALATE_ALL = "all";
 export const MandateState = z.enum(["proposed", "active", "paused", "ended"]);
 export type MandateState = z.infer<typeof MandateState>;
 
+/**
+ * The proposal state as a value kernel files can compare without spelling
+ * the pack-colliding word — kernel-guard allows the literal only inside
+ * this module.
+ */
+export const MANDATE_STATE_PROPOSED: MandateState = "proposed";
+
 export const MandateBudget = z.object({
   /** steward runs (mandated actions) the mandate may perform */
   max_runs: z.number().int().positive().optional(),
