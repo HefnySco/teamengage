@@ -142,7 +142,40 @@ const SPECS: Record<string, Spec> = {
   propose: { args: () => ({ type: "propose" }), variants: BASE },
   approve_plan: {
     args: () => ({ type: "approve_plan" }),
-    variants: [...BASE, V({ name: "idea", type: "idea" }), V({ name: "discussion", type: "discussion" })],
+    variants: [
+      // TE-0764: the gated row carries `when: [app_linked]` — the ctx
+      // callback is the ops layer's verdict; absent it the kernel reads
+      // the gate as held, so the plain variant names the condition
+      V({
+        name: "plain",
+        conditions: ["app_linked"],
+        ctx: (c) => {
+          c.appLink = { holds: true };
+        },
+      }),
+      V({
+        name: "no app",
+        ctx: (c) => {
+          c.appLink = { holds: false };
+        },
+      }),
+      V({
+        name: "idea",
+        type: "idea",
+        conditions: ["app_linked"],
+        ctx: (c) => {
+          c.appLink = { holds: true };
+        },
+      }),
+      V({
+        name: "discussion",
+        type: "discussion",
+        conditions: ["app_linked"],
+        ctx: (c) => {
+          c.appLink = { holds: true };
+        },
+      }),
+    ],
   },
   claim: {
     args: (a) => ({ type: "claim", claim: claimOf(a.session) }),

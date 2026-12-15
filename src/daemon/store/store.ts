@@ -75,7 +75,7 @@ import {
   taskFileName,
 } from "../../core/files/template.js";
 import { claimToYaml } from "../../core/claims/claims.js";
-import { transition, type Action, type Actor, type Effect } from "../../core/state/machine.js";
+import { transition, type Action, type Actor, type AppLinkVerdict, type Effect } from "../../core/state/machine.js";
 import { initialStatusOf, loadPack, typeSpec } from "../../core/pack/load.js";
 import { PACK } from "../../core/model/item.js";
 import {
@@ -534,6 +534,8 @@ export class PlansStore {
       planHold?: () => string | undefined;
       /** The pausing ancestor's stored status — names draft vs hold in the refusal (TE-0754). */
       planHoldStatus?: () => string | undefined;
+      /** TE-0764: the app_linked verdict approve_plan reads — evaluated inside the queue like holderAway. */
+      appLink?: () => AppLinkVerdict | Promise<AppLinkVerdict>;
     } = {},
   ): Promise<PerformResult> {
     return this.enqueue(async () => {
@@ -573,6 +575,7 @@ export class PlansStore {
           holderAway: ctx.holderAway ? ctx.holderAway() : undefined,
           planHold: ctx.planHold ? ctx.planHold() : undefined,
           planHoldStatus: ctx.planHoldStatus ? ctx.planHoldStatus() : undefined,
+          appLink: ctx.appLink ? await ctx.appLink() : undefined,
           escalation: { after: this.ws.config.escalate_after, max: this.ws.config.max_attempts },
           reviewModels: this.ws.config.review_models,
           // TE-0397 / K-f: the phase-entry `writes` scope — the item's own

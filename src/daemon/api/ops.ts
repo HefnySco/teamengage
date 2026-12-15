@@ -163,6 +163,7 @@ import {
   spawnSkipDates,
   type Action,
   type Actor,
+  type AppLinkVerdict,
 } from "../../core/state/machine.js";
 import { layoutDefaultWidget, parseToType, typeSpec } from "../../core/pack/load.js";
 import { mayTakeClaim } from "../../core/claims/takeover.js";
@@ -3644,9 +3645,26 @@ export class WorkspaceOps {
           inherited: it.inherited ?? [],
           nodes: this.index.items,
         },
+        // TE-0764: the app_linked verdict — the approve probe refuses a
+        // no-App draft the same way the real call would
+        appLink: this.appLinkCheck(it),
       },
       this.index.packOf(it),
     );
+  }
+
+  /**
+   * TE-0764: the perform ctx field approve_plan's app_linked reads — the
+   * verdict is computed inside the store's write queue off the live
+   * index, so a rescope between the call and the write still counts.
+   */
+  private appLinkCtx(id: string) {
+    return {
+      appLink: () => {
+        const cur = this.index.get(id);
+        return cur ? this.appLinkCheck(cur) : { holds: true };
+      },
+    };
   }
 
   /**
@@ -4015,6 +4033,87 @@ export class WorkspaceOps {
       normalizeDomains([...it.meta.domains, ...missing]),
       this.daemonActor(),
     );
+  }
+
+  /**
+   * TE-0764: the app_linked verdict approve_plan's when-condition reads —
+   * the ops layer's half of the kernel check. Holds (dormant) when the
+   * item's pack has no live App-link relation — no apps pack loaded — or
+   * the item carries the cross-cutting mark. A container, and a feature
+   * whose Apps derive from its delivery plans, holds when its derived
+   * resolved_apps is not empty. A leaf holds when every Touches entry
+   * that is not TBD resolves to exactly one App and at least one does;
+   * a refusal carries the reason and the nearest App for the message.
+   */
+  appLinkCheck(it: IndexedItem): AppLinkVerdict {
+    const pack = this.index.packOf(it) ?? PACK;
+    const res = this.index.resolveFieldKeys(pack, TOUCHES_FIELD, it.meta.touches ?? []);
+    if (res.dormant || it.cross_cutting !== undefined) return { holds: true };
+    const nearest = () => {
+      const apps = res.nodes.map((n) => {
+        const m = n.meta as unknown as Record<string, unknown>;
+        return {
+          id: n.meta.id,
+          repo: typeof m.repo === "string" ? m.repo : undefined,
+          aliases: Array.isArray(m.aliases)
+            ? m.aliases.filter((a): a is string => typeof a === "string")
+            : undefined,
+          domains: n.meta.domains,
+        };
+      });
+      return rankApps(
+        apps,
+        {
+          strong: `${it.meta.title}\n${it.meta.domains.join(" ")}`,
+          lead: typeof it.meta.summary === "string" ? it.meta.summary : "",
+          body: "",
+        },
+        { max: 1 },
+      )[0];
+    };
+    if (isContainerType(it.meta.type) || it.meta.type === FEATURE_TYPE) {
+      return it.resolved_apps?.length
+        ? { holds: true }
+        : { holds: false, reason: "no child resolves an App", nearest: nearest() };
+    }
+    const values = it.meta.touches ?? [];
+    let resolved = false;
+    for (const [i, raw] of values.entries()) {
+      // the cross-cutting mark and the TBD placeholder are no key
+      // candidates — every other entry must resolve to exactly one App
+      if (!raw.trim() || raw.trim().toUpperCase() === "TBD" || crossCuttingMark(raw) !== undefined) {
+        continue;
+      }
+      const r = res.results[i];
+      if (r.candidate === undefined) {
+        return {
+          holds: false,
+          reason: `Touches entry '${raw}' names no App`,
+          nearest: nearest(),
+        };
+      }
+      if (r.matches.length === 0) {
+        return {
+          holds: false,
+          reason: `Touches prefix '${r.candidate}' matches no App`,
+          nearest: nearest(),
+        };
+      }
+      if (r.matches.length > 1) {
+        return {
+          holds: false,
+          reason: `Touches prefix '${r.candidate}' matches ${r.matches.length} Apps`,
+          nearest: nearest(),
+        };
+      }
+      resolved = true;
+    }
+    if (resolved) return { holds: true };
+    return {
+      holds: false,
+      reason: values.length ? "Touches is TBD" : "Touches is TBD or empty",
+      nearest: nearest(),
+    };
   }
 
   /** Repo name → local checkout dir, built once — the shared resolver (git resources, `repos:` globs, the root). */
@@ -7218,12 +7317,23 @@ export class WorkspaceOps {
       // moves; re-read the version setDomains may have bumped.
       await this.syncAppDomains(id);
       const cur = this.item(id);
-      await this.store.perform(id, cur.meta.version, this.daemonActor(), { type: "approve_plan" });
-      await this.store.annotate(id, {
-        heading: "Log",
-        lines: ["- auto-approved after vet ok (autonomy: solo)"],
-      });
-      return { ...r, approved: true };
+      // TE-0764: a draft with no App stays a draft — the human's approve
+      // is the gate that refuses it, auto-approve does not bypass it
+      if (this.appLinkCheck(cur).holds) {
+        await this.store.perform(
+          id,
+          cur.meta.version,
+          this.daemonActor(),
+          { type: "approve_plan" },
+          this.appLinkCtx(id),
+        );
+        await this.store.annotate(id, {
+          heading: "Log",
+          lines: ["- auto-approved after vet ok (autonomy: solo)"],
+        });
+        return { ...r, approved: true };
+      }
+      return { ...r, approved: false };
     }
     return { ...r, approved: false };
   }
@@ -7999,7 +8109,16 @@ export class WorkspaceOps {
         // ancestor plan is still a draft (or held) stays draft even when
         // every dep is already known; approving the plan releases it later
         if (it.paused) continue;
-        await this.store.perform(id, it.meta.version, this.daemonActor(), { type: "approve_plan" });
+        // TE-0764: a follow-up with no App stays a draft — the human's
+        // approve is the gate that refuses it, auto-approve does not bypass
+        if (!this.appLinkCheck(it).holds) continue;
+        await this.store.perform(
+          id,
+          it.meta.version,
+          this.daemonActor(),
+          { type: "approve_plan" },
+          this.appLinkCtx(id),
+        );
         await this.store.annotate(id, {
           heading: "Log",
           lines: ["- auto-approved: follow-up task (autonomy: solo)"],
@@ -8249,7 +8368,17 @@ export class WorkspaceOps {
         );
         if (maturity === READY_STATUS) {
           const created = this.item(newId);
-          await this.store.perform(newId, created.meta.version, this.daemonActor(), { type: "approve_plan" });
+          // TE-0764: a spawned item with no App stays a draft — approval
+          // is the human's gate and auto-approve does not bypass it
+          if (this.appLinkCheck(created).holds) {
+            await this.store.perform(
+              newId,
+              created.meta.version,
+              this.daemonActor(),
+              { type: "approve_plan" },
+              this.appLinkCtx(newId),
+            );
+          }
         }
         spawned.push(newId);
       } catch {
@@ -8977,7 +9106,16 @@ export class WorkspaceOps {
         // moves; re-read the version setDomains may have bumped.
         await this.syncAppDomains(id);
         const cur = this.item(id);
-        await this.store.perform(id, cur.meta.version, this.daemonActor(), { type: "approve_plan" });
+        // TE-0764: a draft with no App stays a draft — approval is the
+        // human's gate and auto-approve does not bypass it
+        if (!this.appLinkCheck(cur).holds) continue;
+        await this.store.perform(
+          id,
+          cur.meta.version,
+          this.daemonActor(),
+          { type: "approve_plan" },
+          this.appLinkCtx(id),
+        );
         await this.store.annotate(id, {
           heading: "Log",
           lines: [`- auto-approved after low-risk approve advice (auto — auto_approve_rules #${(hit?.index ?? 0) + 1})`],
@@ -9743,15 +9881,20 @@ export class WorkspaceOps {
     // moves — a refusal here leaves the item a draft, and humanPerform
     // re-reads the version setDomains may have bumped.
     await this.syncAppDomains(id);
-    const r = await this.humanPerform(id, {
-      type: "approve_plan",
-      ...(as ? { as } : {}),
-    });
+    const r = await this.humanPerform(
+      id,
+      {
+        type: "approve_plan",
+        ...(as ? { as } : {}),
+      },
+      this.appLinkCtx(id),
+    );
     await this.mandateUsed(m, id, "approve", cost);
     if (!isContainerType(it.meta.type)) return r;
     // TE-0555: the cascade skips a draft child that refuses — `as` may not
-    // be one of its unit's approvers — and the reply names each skip with
-    // the refusal, so a partial approval is never silent
+    // be one of its unit's approvers, and TE-0764 a child with no App —
+    // and the reply names each skip with the refusal, so a partial
+    // approval is never silent
     const skipped: { id: string; reason: string }[] = [];
     for (const cid of it.children) {
       const c = this.index.get(cid);
@@ -9759,10 +9902,14 @@ export class WorkspaceOps {
       try {
         const cm = await this.mandateCheck(mandate, cid, "approve");
         await this.syncAppDomains(cid);
-        await this.humanPerform(cid, {
-          type: "approve_plan",
-          ...(as ? { as } : {}),
-        });
+        await this.humanPerform(
+          cid,
+          {
+            type: "approve_plan",
+            ...(as ? { as } : {}),
+          },
+          this.appLinkCtx(cid),
+        );
         await this.mandateNote(cm, cid, "approve");
       } catch (e) {
         skipped.push({ id: cid, reason: e instanceof Error ? e.message : String(e) });

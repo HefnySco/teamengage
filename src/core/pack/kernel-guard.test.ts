@@ -55,7 +55,15 @@ const ALLOW: Record<string, Set<string>> = {
   "src/core/model/item.ts": new Set(["done", "skipped"]), // kernel ReviewFinding state spellings
   "src/core/model/record.ts": new Set(["harvest"]), // kernel harvest stream id shares the brainstorm type spelling
   "src/core/model/workspace.ts": new Set(["hold"]), // touch-overlap mode declared by the kernel schema
-  "src/core/pack/load.ts": new Set(["machine", "resource"]), // writer-machine field in the kernel record schema; the resource query key names kernel query vocabulary, not a pack ref
+  "src/core/pack/load.ts": new Set(["machine", "resource", "apps"]), // writer-machine field in the kernel record schema; the resource query key names kernel query vocabulary, not a pack ref; APPS_PACK is the shipped apps pack's own name
+  // the apps pack's name and its machine-overlay `apps` field — wire and
+  // stored-field spellings the kernel must name to load, resolve and draw it
+  "src/core/index/context.ts": new Set(["apps"]), // context axis id for the item's resolved Apps
+  "src/core/ops/apps.ts": new Set(["apps"]), // workspacePack(root, "apps") loads the shipped apps pack by name
+  "src/core/ops/unit.ts": new Set(["apps"]), // same — the apps pack load for unit views
+  "src/core/ops/version.ts": new Set(["apps"]), // Machine.apps overlay field in the version-report signature
+  "src/core/validate/validate.ts": new Set(["apps"]), // the apps relation field name the validator resolves
+  "src/daemon/api/api.ts": new Set(["apps"]), // the 'apps' list key on the machines wire record
   "src/core/pack/view.ts": new Set(["resource"]), // the resource query key — kernel query vocabulary, not a pack ref
   "src/core/state/machine.ts": new Set(["review", "hold", "unit"]), // compile-time action ids; runtime ids derive from pack transitions — "unit" is the Cadence["unit"] time-unit key (s/m/h/d), not the ops unit type
   "src/core/verify/results.ts": new Set(["machine"]), // machine field in the verify record schema
@@ -66,20 +74,20 @@ const ALLOW: Record<string, Set<string>> = {
   // TE-0606 / RL2: the lesson-record kind `rule` and the /agent/rules wire
   // topic share the teamengage pack's `.rule.md` type spelling — kernel
   // lesson vocabulary and a route name, not the pack's document type
-  "src/core/files/lessons.ts": new Set(["rule"]),
-  "src/agent/http.ts": new Set(["rule"]),
+  "src/core/files/lessons.ts": new Set(["rule", "apps"]), // "apps" is the ScopedLessons kind wire value
+  "src/agent/http.ts": new Set(["rule", "apps"]), // "apps" is the agent tool name
 
   // TE-0593 / DC4: the mandate record's own lifecycle (proposed/active) and
   // the 'hold' power name collide with pack status spellings — mandate
   // vocabulary is kernel-owned, stored in mandates/*.json, pack-free
   "src/core/mandate/mandate.ts": new Set(["proposed", "active", "hold"]),
   "src/daemon/mandate/mandates.ts": new Set(["proposed", "active"]),
-  "src/daemon/api/ops.ts": new Set(["active", "hold"]),
+  "src/daemon/api/ops.ts": new Set(["active", "hold", "apps"]), // "apps" is the K-b resolve field name for the apps pack's Apps relation
 
   // pre-existing pack-coupled CLI nouns outside this daemon-scoped change — documented debt, not new hidden forms
   "src/cli/commands/prune.ts": new Set(["task", "bug", "spike"]), // legacy fixed prune set outside this daemon-scoped change
   "src/cli/commands/schedule.ts": new Set(["schedule"]), // pre-existing type spelling outside this daemon-scoped change
-  "src/cli/main.ts": new Set(["schedule"]), // user-facing command spelling shares the type id
+  "src/cli/main.ts": new Set(["schedule", "apps"]), // user-facing command spellings share the type ids
 
   // TE-0690 — the team page reads mandate lifecycle states (active/proposed)
   // and shows pack-spelling display labels ("ready") — UI wire text, never a
@@ -89,17 +97,17 @@ const ALLOW: Record<string, Set<string>> = {
   "src/cli/client.ts": new Set(["active", "failed"]),
   // shim.ts reads the same systemd ActiveState values for its wait hint — unit wire text
   "src/mcp/shim/shim.ts": new Set(["active", "failed"]),
-  "web/app.js": new Set(["active", "proposed", "ready"]),
+  "web/app.js": new Set(["active", "proposed", "ready", "apps"]), // "apps" is the ops apps route and pack-id wire spelling
 
   // ops-pack surfaces and runtime stay flagged for K9: these are ops wire states, types and relations
   "src/agent/ops-tools.ts": new Set(["passed"]),
   "src/cli/commands/apps.ts": new Set(["machine"]),
   "src/cli/commands/machines.ts": new Set(["job", "env"]),
-  "src/cli/commands/superglobal.ts": new Set(["job"]), // trans heading '### ts · job <id> · actor' — the on-disk format, same as trans.ts
+  "src/cli/commands/superglobal.ts": new Set(["job", "apps"]), // trans heading '### ts · job <id> · actor' — the on-disk format, same as trans.ts; OVERLAY_FIELDS names the machine overlay keys
   "src/cli/commands/ops.ts": new Set(["waiting", "failed", "succeeded", "stopped", "installed_on"]),
-  "src/core/ops/deployed.ts": new Set(["succeeded"]),
+  "src/core/ops/deployed.ts": new Set(["succeeded", "apps"]), // Machine.apps overlay field in the deployed-record signature
   "src/core/ops/job.ts": new Set(["job", "step", "draft", "pending", "running", "waiting", "failed", "passed", "succeeded", "stopped", "skipped", "aborted", "has_steps", "instance_of"]),
-  "src/core/ops/machine.ts": new Set(["env"]), // the .machine.local env: pin key — a raw yaml field, not the env document type
+  "src/core/ops/machine.ts": new Set(["env", "apps"]), // the .machine.local env: pin key — a raw yaml field, not the env document type; OVERLAY_FIELDS names the machine overlay keys
   "src/core/ops/notes.ts": new Set(["playbook", "machine", "pending", "task"]),
   "src/core/ops/probe.ts": new Set(["machine", "env"]),
   "src/core/ops/runner.ts": new Set(["waiting", "failed", "succeeded", "stopped", "aborted"]),

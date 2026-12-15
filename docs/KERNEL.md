@@ -824,6 +824,23 @@ because a rule binds to the App it guards, not to a plan:
   `Touches: TBD`, so its brief and claim print each derived App's K-c
   context lines (deduped, resolved Apps only), and the plan's page
   shows the Apps.
+- Approval enforces the link (TE-0764): the teamengage pack's
+  `approve_plan` rows for epic, task, bug, wish, spike, review and
+  feature carry `when: [app_linked]` — a kernel condition the ops
+  layer answers off the index (`TransitionCtx.appLink`, computed inside
+  the store's write queue). It holds when the workspace loads no apps
+  pack (dormant — approval behaves as before), when the item carries
+  the cross-cutting mark, when every Touches entry that is not TBD
+  resolves to exactly one App and at least one does, or when the item
+  is a container whose derived `resolved_apps` is not empty. A refusal
+  names the item, the reason (no Touches, TBD only, an unknown or
+  ambiguous prefix, no App in the children) and the nearest App — the
+  App nodes ranked by id, repo, aliases and domains against the item's
+  title, summary and domains — and the next step (`--app <id>` or the
+  cross-cutting mark). A resource is exempt, an epic's cascade approve
+  skips a failing child into `skipped_children`, and an item already
+  ready is never re-checked — the condition sits on the draft → ready
+  row alone.
 
 ### The fit-pack proof (TE-0280 method)
 

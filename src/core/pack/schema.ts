@@ -75,6 +75,7 @@ export const CONDITIONS = [
   "verdict_ok",
   "verdict_issues",
   "not_same_star_color",
+  "app_linked",
 ] as const;
 export type Condition = (typeof CONDITIONS)[number];
 

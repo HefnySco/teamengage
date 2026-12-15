@@ -347,11 +347,17 @@ conditions:
 # it applies to (`types`, absent = all).
 transitions:
   - {action: propose,           from: [draft],                by: any}
+  # TE-0764: approval refuses an item with no App — app_linked is a kernel
+  # condition the ops layer answers off the index (Touches prefixes, a
+  # container's derived Apps, the cross-cutting mark, the dormant no-apps
+  # workspace). A resource is shared reference data, not work — exempt.
   # ui: the web action bar draws a hinted row — label, icon, bar group,
   # variant, the node types it shows on, and the confirm/prompt the click
   # opens. `body` posts extra fields (reject & release). The kernel
   # ignores ui; the loader validates its type names.
-  - {action: approve_plan,      from: [draft],   to: ready,   by: human_or_daemon, types: [epic, task, bug, wish, spike, review, feature, resource], ui:
+  - {action: approve_plan,      from: [draft],   to: ready,   by: human_or_daemon, when: [app_linked], types: [epic, task, bug, wish, spike, review, feature], ui:
+      {label: "approve — promote the draft to ready", icon: check, group: triage, variant: primary}}
+  - {action: approve_plan,      from: [draft],   to: ready,   by: human_or_daemon, types: [resource], ui:
       {label: "approve — promote the draft to ready", icon: check, group: triage, variant: primary}}
   # a live claim is never taken over — takeover needs the issues verdict
   # on this machine, or a holder that can't act here
@@ -728,7 +734,7 @@ glossary:
   - {word: accept,          text: "Accept merges the submitted work and marks the item done.", see_also: in_review}
   - {word: answer,          text: "The human's answer to a waiting question sends the item back to work.", see_also: waiting}
   - {word: answer_peer,     text: "A peer answer replies to another agent's question — the human is not needed.", see_also: peer}
-  - {word: approve_plan,    text: "Approve moves a draft to ready so agents can claim it.", see_also: draft}
+  - {word: approve_plan,    text: "Approve moves a draft to ready — refused while the item names no App, unless marked cross-cutting.", see_also: draft}
   - {word: archive,         text: "Archive hides a finished item from the lists — its status stays.", see_also: done}
   - {word: change_answer,   text: "The human can change an answer already given on an item.", see_also: answer}
   - {word: claim,           text: "A claim gives one agent exclusive work on the item for now.", see_also: in_progress}

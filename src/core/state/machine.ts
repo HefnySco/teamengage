@@ -276,6 +276,23 @@ export interface TransitionCtx {
     inherited: InheritedProjection[];
     nodes: Map<string, IndexedItem>;
   };
+  /**
+   * TE-0764: the ops layer's `app_linked` verdict for approve_plan —
+   * `holds` is the condition's answer; on a refusal `reason` names why
+   * (no Touches, TBD only, an unknown or ambiguous prefix, no App in the
+   * children) and `nearest` the App the refusal suggests. Absent, the
+   * condition holds — a caller that never ran the check stays dormant.
+   */
+  appLink?: AppLinkVerdict;
+}
+
+/** TE-0764: the app_linked answer the ops layer computes off the index. */
+export interface AppLinkVerdict {
+  holds: boolean;
+  /** why the link fails — the refusal names it */
+  reason?: string;
+  /** the nearest App id, ranked against the item's title/summary/domains */
+  nearest?: string;
 }
 
 export type Effect =
@@ -395,6 +412,10 @@ const HOLDS: Record<
   verdict_issues: (_m, action) => action.type === REVIEW_ACTION && action.verdict === "issues",
   not_same_star_color: (meta, action) =>
     action.type === "star" && meta.star_color !== (action.color ?? "yellow"),
+  // TE-0764: the ops layer resolves the item's App link (Touches prefixes
+  // or a container's derived Apps) and hands the verdict in ctx.appLink —
+  // absent stays dormant, like deps_done
+  app_linked: (_m, _a, _x, ctx) => ctx.appLink?.holds !== false,
 };
 
 /**
@@ -464,7 +485,12 @@ const refuseNoRow = (pack: Pack, action: Action, meta: ItemMeta, rows: PackTrans
         ].join(" or ")}`
       : `cannot ${action.type}: ${meta.id} is a ${meta.type}, not ${typeNoun(
           pack,
-          rows.find((r) => r.types?.length) ?? rows[0],
+          // TE-0764: an action can span several rows (approve_plan's gated
+          // row plus the resource row) — the noun names every admitted type
+          {
+            ...rows[0],
+            types: [...new Set(rows.flatMap((r) => r.types ?? []))],
+          },
         )}`,
     from,
     action.type,
@@ -1031,6 +1057,18 @@ function apply(
       const e = pathRule(pack, action, meta, actor, ctx)!;
       gate(e.by, action.type, actor, ctx, meta, undefined, { entry: e, as: action.as });
       if (!fromAllowed(pack, e, from)) fail(from, action.type);
+      // TE-0764: the pack row's app_linked when — the ops layer's verdict
+      // names the reason and the nearest App for the refusal
+      if (needs(e, "app_linked") && !holds(pack, "app_linked", meta, action, actor, ctx)) {
+        const v = ctx.appLink;
+        throw new InvalidTransitionError(
+          `cannot approve_plan: ${meta.id} has no App — ${v?.reason ?? "no App link"}` +
+            `${v?.nearest ? `; nearest App: ${v.nearest}` : ""}` +
+            `; approve with --app <id> or mark it cross-cutting`,
+          from,
+          action.type,
+        );
+      }
       set(soleTarget(e));
       // TE-0541 / SV5: a unit_approver row records which listed person the
       // human picked — the event's data carries approved_by, the log names it
