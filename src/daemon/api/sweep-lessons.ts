@@ -1,6 +1,7 @@
 import type { WorkspaceRuntime } from "../server/context.js";
 import type { Clock } from "../../core/clock/clock.js";
 import { expirePendingLesson, pendingLessons } from "../../core/files/lessons.js";
+import { sweepProposedMandates } from "./sweep-mandates.js";
 
 /**
  * TE-0775: a pending lesson proposal waits for the human's OK — one
@@ -34,5 +35,8 @@ export async function sweepPendingLessons(
     });
     expired.push({ n: p.n, domain: p.domain });
   }
+  // TE-0779: proposed mandates past mandate_proposal_expire_days end on the
+  // same sweep — this is the daemon's one periodic inbox-expiry entry
+  await sweepProposedMandates(wsr, clock);
   return expired;
 }

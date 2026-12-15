@@ -388,6 +388,13 @@ export const WorkspaceConfig = z
      */
     lesson_merge_similarity: z.number().min(0).max(1).default(0.6),
     /**
+     * TE-0779: a proposed mandate the human has not confirmed for this many
+     * days is ended by the daemon sweep — ended_reason 'proposal expired',
+     * one mandate_expire event, and it leaves the inbox. Active, paused and
+     * ended mandates are never touched.
+     */
+    mandate_proposal_expire_days: z.number().int().min(1).default(7),
+    /**
      * TE-0587 / MM5: a preference or fact whose confirm date is older than
      * this is still delivered — marked (unconfirmed) — and gets one inbox
      * finding: the human confirms it (the confirm date moves, as a
