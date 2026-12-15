@@ -428,6 +428,29 @@ export function deliveryType(pack: Pack): string {
   return parseToType(rel?.to?.[0] ?? "").type;
 }
 
+/** The App layer's pack name (TE-0763) — the one pack other packs' link
+ *  relations resolve to (`to: [apps:app]`). Pack data names it; kernel
+ *  code may too, like ops/apps.ts does. */
+export const APPS_PACK = "apps";
+
+/**
+ * TE-0763: the apps-pack type names an App-link relation admits — a
+ * relation declaring `resolve` (K-b) and `context` (K-c) whose `to`
+ * names a type of the apps pack. `owner` is the pack the relation lives
+ * in — a bare `to` type resolves there. Undefined when the relation is
+ * not an App link: `touches`/`grounded_in` answer {app}, a `to` of
+ * persons or references answers nothing.
+ */
+export function appLinkTypes(rel: PackRelation, owner: string): Set<string> | undefined {
+  if (rel.resolve === undefined || rel.context === undefined) return undefined;
+  const types = new Set<string>();
+  for (const entry of rel.to ?? []) {
+    const q = parseToType(entry);
+    if ((q.pack ?? owner) === APPS_PACK) types.add(q.type);
+  }
+  return types.size ? types : undefined;
+}
+
 function fail(path: string, msg: string): never {
   throw new PackError(`pack ${path}: ${msg}`);
 }

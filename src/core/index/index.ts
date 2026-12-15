@@ -48,6 +48,7 @@ import {
   type PackRelation,
   type DerivedStatusCondition,
 } from "../pack/index.js";
+import { appLinkTypes, APPS_PACK } from "../pack/load.js";
 import { pausesSubtree } from "./pause.js";
 import { parseNamedList, pathOverlap } from "./overlap.js";
 import { parseItemRef, compareIds } from "../address/refs.js";
@@ -673,6 +674,13 @@ export interface IndexedItem {
   /** derived (TE-0327 / K-b): per `resolve` relation id, each stored
    *  string's resolution — set only on items carrying candidates */
   resolved?: Record<string, ResolvedRef[]>;
+  /** derived (TE-0763): the Apps this item resolves to — its own
+   *  App-link resolutions (a `resolve`+`context` relation whose `to`
+   *  names an apps-pack type), plus every descendant's recursively
+   *  (children, and the plans a delivery edge names). Computed at index
+   *  time only — never stored, no item file changes; set only when the
+   *  set is non-empty */
+  resolved_apps?: string[];
   /** derived (TE-0762): the cross-cutting mark a Touches entry carries —
    *  the human's "no single App on purpose" with its reason. `reason` is
    *  absent on a bare mark; validate reports that. Computed at index
@@ -1876,6 +1884,51 @@ export class Index {
           break;
         }
       }
+    }
+    // derived Apps (TE-0763): a container's Apps come from its children —
+    // the Apps its own App-link entries resolve to (K-b), plus every
+    // descendant's recursively. An App link is a relation declaring
+    // `resolve` and `context` whose `to` names a type of the apps pack —
+    // `touches` here, `grounded_in` in the brainstorm pack; a `to` of
+    // persons or references never feeds the set. Descendants are the
+    // child edges plus the plans a delivery edge names
+    // (`feature_plans`), so a feature inherits its plans' Apps.
+    // Derived at index time only — nothing is stored and no item file
+    // changes; the field stays unset on an empty set.
+    const appsMemo = new Map<string, string[]>();
+    const appsVisiting = new Set<string>();
+    const appNode = (id: string): IndexedItem | undefined =>
+      this.items.get(id) ?? this.duplicateNodes.find((d) => d.meta.id === id);
+    const resolvedAppsOf = (it: IndexedItem): string[] => {
+      const hit = appsMemo.get(it.meta.id);
+      if (hit) return hit;
+      if (appsVisiting.has(it.meta.id)) return []; // a child-edge cycle contributes nothing
+      appsVisiting.add(it.meta.id);
+      const set = new Set<string>();
+      const p = this.packOf(it);
+      const owner = p?.name ?? "";
+      for (const rel of p?.relations ?? []) {
+        const types = appLinkTypes(rel, owner);
+        if (types === undefined) continue;
+        for (const r of it.resolved?.[rel.id] ?? []) {
+          for (const n of r.nodes) {
+            const node = appNode(n);
+            if (node && types.has(node.meta.type) && (node.pack ?? this.pack) === APPS_PACK) set.add(n);
+          }
+        }
+      }
+      for (const cid of [...it.children, ...(it.feature_plans ?? [])]) {
+        const c = this.items.get(cid);
+        if (c) for (const a of resolvedAppsOf(c)) set.add(a);
+      }
+      appsVisiting.delete(it.meta.id);
+      const out = [...set].sort(compareIds);
+      appsMemo.set(it.meta.id, out);
+      return out;
+    };
+    for (const it of this.items.values()) {
+      const apps = resolvedAppsOf(it);
+      it.resolved_apps = apps.length ? apps : undefined;
     }
     // declared reverse facets (TE-0560 / OR1): every relation carrying
     // `reverse` writes its back-references onto the target node, grouped by

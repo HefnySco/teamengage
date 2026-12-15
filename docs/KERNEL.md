@@ -812,6 +812,18 @@ because a rule binds to the App it guards, not to a plan:
   plan-to-guideline edge is `waives` — `{reason, approved_by}` behind a
   human write gate. The relation declares `exempts: apps:applies_to`;
   an exempted task shows the check "waived" with the edge's reason.
+- A container's Apps are derived the same way (TE-0763): `resolved_apps`
+  on an item is the union of the Apps its own App-link entries resolve
+  to and every descendant's — children recursively, plus the plans a
+  delivery edge names (`feature_plans`), so a feature inherits its
+  plans' Apps. An App link is a relation declaring `resolve` (K-b) and
+  `context` (K-c) whose `to` names a type of the apps pack — `touches`
+  here, `grounded_in` in the brainstorm pack; a `to` of persons or
+  references never feeds the set. The index computes it at read time;
+  nothing is stored and no item file changes. An epic usually stores
+  `Touches: TBD`, so its brief and claim print each derived App's K-c
+  context lines (deduped, resolved Apps only), and the plan's page
+  shows the Apps.
 
 ### The fit-pack proof (TE-0280 method)
 

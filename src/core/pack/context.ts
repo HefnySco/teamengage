@@ -11,7 +11,7 @@ import {
   type Freshness,
   type ObservedValue,
 } from "../observed/observed.js";
-import { edgeObservedSpec, loadWorkspacePacks, type Pack } from "./load.js";
+import { appLinkTypes, APPS_PACK, edgeObservedSpec, loadWorkspacePacks, type Pack } from "./load.js";
 import type { ContextSurface, PackRelation } from "./schema.js";
 
 /**
@@ -513,12 +513,48 @@ export function relationContextLines(
   for (const rel of pack.relations ?? []) {
     const ctx = rel.context;
     if (!ctx || !ctx.on.includes(surface)) continue;
+    const renderTargets = (edge: ContextEdge, t: ContextEdge["targets"][number]) => {
+      const parts = ctx.show
+        .map((s) => renderShow(env, pack, rel, items, storeFor, edge, t, s))
+        .filter((x): x is string => x !== undefined);
+      lines.push(`${rel.id} ${t.id}${parts.length ? " " + parts.join(" ") : ""}`);
+    };
+    // the item's own edges print verbatim — duplicates included, as
+    // before; their ids seed the descendant dedupe below
+    const ownIds = new Set<string>();
     for (const edge of contextEdges(it, rel, items)) {
       for (const t of edge.targets) {
-        const parts = ctx.show
-          .map((s) => renderShow(env, pack, rel, items, storeFor, edge, t, s))
-          .filter((x): x is string => x !== undefined);
-        lines.push(`${rel.id} ${t.id}${parts.length ? " " + parts.join(" ") : ""}`);
+        ownIds.add(t.id);
+        renderTargets(edge, t);
+      }
+    }
+    // TE-0763: on an App-link relation a container also prints each
+    // derived App's line — the same key-resolved links its subtree
+    // stores, deduped against the lines above and against each other.
+    // Only resolved apps-pack nodes print (an unresolved descendant
+    // prefix is the child's own finding, not a derived App); the walk
+    // covers child edges and the plans a delivery edge names,
+    // recursively.
+    const appTypes = appLinkTypes(rel, pack.name);
+    if (appTypes !== undefined) {
+      const seen = new Set(ownIds);
+      const visited = new Set([it.meta.id]);
+      const stack = [...it.children, ...(it.feature_plans ?? [])];
+      while (stack.length) {
+        const cid = stack.pop()!;
+        if (visited.has(cid)) continue;
+        visited.add(cid);
+        const c = items.get(cid);
+        if (!c) continue;
+        for (const edge of contextEdges(c, rel, items)) {
+          for (const t of edge.targets) {
+            if (t.node === undefined || seen.has(t.id)) continue;
+            if (!appTypes.has(t.node.meta.type) || (t.node.pack ?? env.primary) !== APPS_PACK) continue;
+            seen.add(t.id);
+            renderTargets(edge, t);
+          }
+        }
+        stack.push(...c.children, ...(c.feature_plans ?? []));
       }
     }
   }
