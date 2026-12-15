@@ -247,6 +247,7 @@ import {
   memoryTextKey,
   mergePendingLessonRepeat,
   noteLessonSighting,
+  parseLessonScope,
   parseLessonSelector,
   parseRuleRef,
   pendingLesson,
@@ -873,6 +874,23 @@ const decisionProvenance = (d: DecisionDoc): string => {
   const parts = provenanceParts(recordOfDecision(d), false);
   return parts.length ? ` (${parts.join(", ")})` : "";
 };
+
+/**
+ * TE-0783: the stored `apps:` strings on a decision record (TE-0768) —
+ * App names or keys, never node ids; [] when the field is absent or not
+ * a list of strings.
+ */
+const decisionAppNames = (d: { meta: DecisionMeta }): string[] => {
+  const raw = (d.meta as unknown as Record<string, unknown>).apps;
+  return Array.isArray(raw) ? raw.filter((v): v is string => typeof v === "string") : [];
+};
+
+/**
+ * TE-0783: the reason a ranked context line prints — a 'same app' match
+ * names the App node id it landed on.
+ */
+const contextReasonText = (r: { reason: string; app?: string }): string =>
+  r.app !== undefined ? `same app ${r.app}` : r.reason;
 
 /**
  * The question a decision answered, one line (TE-0405): the frontmatter
@@ -3396,6 +3414,9 @@ export class WorkspaceOps {
       depends_on: [...dep_ids],
       parent: parent_id,
       ancestors,
+      // TE-0783: the item's resolved Apps — a leaf's own Touches Apps, a
+      // container's derived set (TE-0763); empty without the apps pack
+      apps: it.resolved_apps ?? [],
     };
     // every item's Touches once — the overlap checks and the context
     // ranking share the map instead of re-reading each file per use
@@ -3594,6 +3615,16 @@ export class WorkspaceOps {
     // (a dep-less link stronger than the bare domain), the lessons that
     // rank for the item's domains and paths, and the most similar done
     // items. Each entry carries its reason — the brief line shows it.
+    // TE-0783: the 'same app' signal — collect every stored App name the
+    // decision candidates carry so one K-b pass resolves them all to
+    // node ids (dormant without the apps pack)
+    const decision_app_names = new Set<string>();
+    for (const d of this.index.decisions.values()) {
+      if (listed.has(d.meta.id) || reviewCardPicks.has(d.meta.id)) continue;
+      if (idOfRef(d.meta.item) === undefined) continue;
+      for (const v of decisionAppNames(d)) decision_app_names.add(v);
+    }
+    const decision_app_ids = this.appIdsForNames([...decision_app_names]);
     const decision_candidates: (ContextCandidate & {
       title_live: string;
       question: string;
@@ -3611,6 +3642,16 @@ export class WorkspaceOps {
         domains: owner?.meta.domains ?? [],
         touches: touchById.get(owner_id) ?? [],
         parent: owner ? parentIdOf(owner) : undefined,
+        // the owning item's resolved Apps plus the record's own `apps:`
+        // strings resolved to node ids (TE-0768)
+        apps: [
+          ...new Set([
+            ...(owner?.resolved_apps ?? []),
+            ...decisionAppNames(d).flatMap(
+              (v) => decision_app_ids.get(v.trim().toLowerCase()) ?? [],
+            ),
+          ]),
+        ],
         date: d.meta.created ?? "",
         title_live: liveDecisionTitle(d),
         question: decisionQuestion(d),
@@ -3627,7 +3668,7 @@ export class WorkspaceOps {
         item: r.candidate.item!,
         question: r.candidate.question,
         provenance: r.candidate.provenance,
-        reason: r.reason,
+        reason: contextReasonText(r),
         conflicts: conflicts.get(r.candidate.id),
       }));
     // the folded domain list holds only what the ranked block did not
@@ -3644,7 +3685,17 @@ export class WorkspaceOps {
     // TE-0406: a lesson with no confirm inside lessons_stale_after drops
     // out of brief — the finding names it for a human to fix
     const lessonsStaleAfterMs = this.lessonsStaleAfterMs();
-    const lesson_candidates: (ContextCandidate & { line: string })[] = [];
+    // TE-0783: scan the lesson files once — the apps scope axis strings
+    // collect for the K-b pass below, then each candidate carries the
+    // App node ids they resolve to
+    const lesson_scanned: {
+      id: string;
+      domain: string;
+      line: string;
+      date: string;
+      scope_apps: string[];
+    }[] = [];
+    const lesson_app_names = new Set<string>();
     for (const f of await readdir(join(this.wsr.ws.plansDir, "lessons")).catch(() => [] as string[])) {
       if (!f.endsWith(".md")) continue;
       const domain = f.slice(0, -3);
@@ -3661,20 +3712,41 @@ export class WorkspaceOps {
           continue;
         }
         const line = liveLessonLine(rec);
-        lesson_candidates.push({
+        const scope_apps = (parseLessonScope(liveBody(rec))?.apps ?? []).filter(
+          (s): s is string => typeof s === "string",
+        );
+        for (const s of scope_apps) lesson_app_names.add(s);
+        lesson_scanned.push({
           id: `${domain}#${n}`,
-          title: line,
-          domains: [domain],
+          domain,
+          line,
           date: /^(\d{4}-\d{2}-\d{2})\s/.exec(line)?.[1] ?? "",
-          text: line,
-          line: `[#${domain}] ${line}`,
+          scope_apps,
         });
       }
     }
+    const lesson_app_ids = this.appIdsForNames([...lesson_app_names]);
+    const lesson_candidates: (ContextCandidate & { line: string })[] = lesson_scanned.map((e) => ({
+      id: e.id,
+      title: e.line,
+      domains: [e.domain],
+      date: e.date,
+      text: e.line,
+      apps: [
+        ...new Set(
+          e.scope_apps.flatMap((s) => lesson_app_ids.get(s.trim().toLowerCase()) ?? []),
+        ),
+      ],
+      line: `[#${e.domain}] ${e.line}`,
+    }));
     // a lesson that ranks on age alone is noise for this item
     const context_lessons = rankContext(ctx_item, lesson_candidates)
       .filter((r) => r.reason !== "recent")
-      .map((r) => ({ ref: lessonShownRef(r.candidate.id), line: r.candidate.line, reason: r.reason }));
+      .map((r) => ({
+        ref: lessonShownRef(r.candidate.id),
+        line: r.candidate.line,
+        reason: contextReasonText(r),
+      }));
     const done_items = [...this.index.items.values()].filter(
       (d) => d.meta.id !== it.meta.id && d.meta.status === DONE_STATUS,
     );
@@ -3688,6 +3760,9 @@ export class WorkspaceOps {
           domains: d.meta.domains,
           touches: touchById.get(d.meta.id) ?? [],
           parent: parentIdOf(d),
+          // TE-0783: the done item's resolved Apps — its Touches Apps and,
+          // on a source type, its own `apps` field (TE-0768)
+          apps: d.resolved_apps ?? [],
           date: historyRow(d).date,
         }),
       ),
@@ -3700,7 +3775,7 @@ export class WorkspaceOps {
           const d = this.index.get(r.candidate.item!)!;
           return {
             ...historyRow(d),
-            reason: r.reason,
+            reason: contextReasonText(r),
             // only the shown top 3 pay the rejected-options file reads
             ...(i < 3 ? { rejected: (await this.rejectedOptionsOf(d)).slice(0, 3) } : {}),
           };
@@ -4139,6 +4214,37 @@ export class WorkspaceOps {
       out.push(r.matches[0].key);
     }
     return { apps: [...new Set(out)] };
+  }
+
+  /**
+   * TE-0783: stored App names → App node ids for the 'same app' rank
+   * signal — a decision record's `apps:` strings and a lesson scope's
+   * apps axis carry names and aliases, never node ids. The same K-b
+   * `apps` relations the write path resolves through (TE-0768), run once
+   * over the whole collected set; the map keys are the trimmed,
+   * lowercased input strings. Dormant without the apps pack — every
+   * lookup answers no ids and the ranking is unchanged.
+   */
+  private appIdsForNames(values: string[]): Map<string, string[]> {
+    const out = new Map<string, string[]>();
+    const uniq = [...new Set(values.map((v) => v.trim()).filter(Boolean))];
+    if (!uniq.length) return out;
+    const declaring = this.index
+      .loadedPacks()
+      .filter((p) =>
+        (p.relations ?? []).some((r) => r.field === "apps" && r.resolve !== undefined),
+      );
+    for (const p of declaring) {
+      const res = this.index.resolveFieldKeys(p, "apps", uniq);
+      if (res.dormant) continue;
+      res.results.forEach((r, i) => {
+        const key = uniq[i]!.toLowerCase();
+        const ids = out.get(key) ?? [];
+        for (const m of r.matches) if (!ids.includes(m.id)) ids.push(m.id);
+        out.set(key, ids);
+      });
+    }
+    return out;
   }
 
   /**

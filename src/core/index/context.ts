@@ -58,6 +58,7 @@ export function digestOutcomeOfItem(
 export type ContextReason =
   | "dependency"
   | "same plan"
+  | "same app"
   | "same path"
   | "same domain"
   | "title words"
@@ -67,10 +68,11 @@ export type ContextReason =
 export const CONTEXT_TIER: Record<ContextReason, number> = {
   dependency: 0,
   "same plan": 1,
-  "same path": 2,
-  "same domain": 3,
-  "title words": 4,
-  recent: 5,
+  "same app": 2,
+  "same path": 3,
+  "same domain": 4,
+  "title words": 5,
+  recent: 6,
 };
 
 /** The item the context is assembled for — ids already parsed to bare form. */
@@ -85,6 +87,9 @@ export interface ContextItem {
   parent?: string;
   /** the parent chain's bare ids, nearest first */
   ancestors: string[];
+  /** TE-0783: the App node ids the item's Touches resolve to (a
+   *  container's derived set) — empty or absent without the apps pack */
+  apps?: string[];
 }
 
 /** One record the ranker can place — a decision, a done item, a lesson line. */
@@ -104,6 +109,10 @@ export interface ContextCandidate {
   date?: string;
   /** extra free text the path-word probe also reads (a lesson line's body) */
   text?: string;
+  /** TE-0783: the App node ids the candidate binds to — its owning
+   *  item's resolved Apps, its own `apps` field, or a lesson scope's
+   *  apps axis, all resolved to ids before ranking */
+  apps?: string[];
 }
 
 export interface RankedCandidate<C extends ContextCandidate> {
@@ -112,6 +121,9 @@ export interface RankedCandidate<C extends ContextCandidate> {
   reason: ContextReason;
   /** CONTEXT_TIER[reason] — the primary sort key */
   tier: number;
+  /** TE-0783: the App node id a 'same app' match names — the brief's
+   *  reason line prints 'same app <id>' */
+  app?: string;
 }
 
 /** Words too common to relate two records — the title-word signal skips
@@ -356,6 +368,7 @@ export function rankContext<C extends ContextCandidate>(
     [item.parent, ...item.ancestors].filter((x): x is string => Boolean(x)),
   );
   const item_domains = new Set(item.domains);
+  const item_apps = new Set(item.apps ?? []);
   const item_words = contextWords(item.title);
   const path_words = touchPathWords(item.touches);
   // whole-word match — 'ops' must not hit inside 'drops'
@@ -370,7 +383,16 @@ export function rankContext<C extends ContextCandidate>(
     pathWordRe.test(`${c.title ?? ""}\n${c.text ?? ""}`.toLowerCase());
   const out = candidates.map((candidate) => {
     const owner = candidate.item;
+    // TE-0783: the App both sides resolve to — ids only, the caller
+    // already ran alias resolution; the smallest id keeps the pick stable
+    const app_hit =
+      item_apps.size === 0 || !candidate.apps?.length
+        ? undefined
+        : candidate.apps
+            .filter((a) => item_apps.has(a))
+            .sort()[0];
     let reason: ContextReason;
+    let app: string | undefined;
     if (owner !== undefined && dep_ids.has(owner)) reason = "dependency";
     else if (
       owner !== undefined &&
@@ -380,14 +402,17 @@ export function rankContext<C extends ContextCandidate>(
           candidate.parent === item.parent))
     )
       reason = "same plan";
-    else if (touchesOverlap(item.touches, candidate.touches ?? []).length > 0 || pathWordHit(candidate))
+    else if (app_hit !== undefined) {
+      reason = "same app";
+      app = app_hit;
+    } else if (touchesOverlap(item.touches, candidate.touches ?? []).length > 0 || pathWordHit(candidate))
       reason = "same path";
     else if ((candidate.domains ?? []).some((d) => item_domains.has(d)))
       reason = "same domain";
     else if (sharedWords(item_words, contextWords(candidate.title ?? "")) >= 2)
       reason = "title words";
     else reason = "recent";
-    return { candidate, reason, tier: CONTEXT_TIER[reason] };
+    return { candidate, reason, tier: CONTEXT_TIER[reason], app };
   });
   out.sort(
     (a, b) =>
