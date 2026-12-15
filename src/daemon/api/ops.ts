@@ -10292,7 +10292,9 @@ export class WorkspaceOps {
    *  - a later item names the decision's item in relates/found_by/
    *    depends_on/parent — the follow-up exists;
    *  - the pick asked for inside work and the item's ## Log shows a later
-   *    action (claim, submit, review, accept, …).
+   *    action (claim, submit, review, accept, …);
+   *  - the decision's item reached a terminal status or is archived —
+   *    nothing left to act on (TE-0777).
    * A pick asking for outside work ("create follow-up task", "separate bug
    * task", "propose …") settles only through the first two — an accept or a
    * resubmit on the item itself does not execute it.
@@ -10336,6 +10338,11 @@ export class WorkspaceOps {
       const refAt = referencing.get(itemId);
       if (refAt !== undefined && (!d.meta.created || refAt >= d.meta.created)) continue;
       const it = this.index.get(itemId);
+      // TE-0777: a closed or archived item settles its decisions — the
+      // inbox only holds what still needs the human
+      if (it && (it.meta.archived || (this.index.packOf(it) ?? PACK).terminal.has(it.meta.status))) {
+        continue;
+      }
       if (it && !EXTERNAL_PICK.test(d.meta.title)) {
         const log = it.sections.find((s) => s.heading.toLowerCase() === "log");
         const lines = log?.body.split("\n") ?? [];

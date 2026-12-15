@@ -4181,7 +4181,7 @@ describe("unprocessed decisions in the inbox (TE-0164)", () => {
     expect(inbox2.decisions.some((x) => x.id === d!.id)).toBe(false);
   });
 
-  it("accepting the item does not settle the decision — it lists until processed", async () => {
+  it("accepting the item settles the decision — a closed item lists nothing (TE-0777)", async () => {
     const { WorkspaceOps } = await import("./ops.js");
     const wsr = ctx.workspaces.get("ws")!;
     const ops = new WorkspaceOps(wsr, ctx.sessions);
@@ -4199,17 +4199,43 @@ describe("unprocessed decisions in the inbox (TE-0164)", () => {
     const d = before.decisions.find((x) => x.item === id);
     expect(d).toBeTruthy();
     await api(`/api/items/${id}/accept`, { method: "POST" });
-    // item done — the unprocessed decision still lists
+    // item done — the decision settles by derivation; no file is written
     const after = (await (await api("/api/inbox")).json()) as {
       decisions: Array<{ id: string; item: string }>;
     };
-    expect(after.decisions.some((x) => x.id === d!.id)).toBe(true);
-    // only the human's mark clears it
-    await api(`/api/decisions/${d!.id}/process`, { method: "POST" });
-    const cleared = (await (await api("/api/inbox")).json()) as {
-      decisions: Array<{ id: string }>;
+    expect(after.decisions.some((x) => x.id === d!.id)).toBe(false);
+    const own = (await (await api(`/api/items/${id}`)).json()) as {
+      decisions: Array<{ meta: { id: string; processed?: unknown } }>;
     };
-    expect(cleared.decisions.some((x) => x.id === d!.id)).toBe(false);
+    const kept = own.decisions.find((x) => x.meta.id === d!.id);
+    expect(kept).toBeTruthy();
+    expect(kept!.meta.processed).toBeFalsy();
+  });
+
+  it("decisions on dropped and archived items settle; an open item's still lists (TE-0777)", async () => {
+    const { WorkspaceOps } = await import("./ops.js");
+    const wsr = ctx.workspaces.get("ws")!;
+    const ops = new WorkspaceOps(wsr, ctx.sessions);
+    const human = { kind: "human" as const, session: "human", machine: "test" };
+    const { ids } = await wsr.store.createItems(
+      [
+        { type: "task", title: "Drop me" },
+        { type: "task", title: "Archive me" },
+        { type: "task", title: "Open me" },
+      ],
+      human,
+    );
+    const [dropId, archId, openId] = ids;
+    for (const id of ids) await ops.approve(id);
+    for (const id of ids) await ops.recordDecision(id, "widen Touches, fix now");
+    await ops.drop(dropId, "not needed");
+    await ops.archive(archId, "superseded");
+    const inbox = (await (await api("/api/inbox")).json()) as {
+      decisions: Array<{ id: string; item: string }>;
+    };
+    expect(inbox.decisions.some((x) => x.item === dropId)).toBe(false);
+    expect(inbox.decisions.some((x) => x.item === archId)).toBe(false);
+    expect(inbox.decisions.some((x) => x.item === openId)).toBe(true);
   });
 
   it("orphans: an outside-work pick clears when an item references it; a work pick clears on later action", async () => {
