@@ -82,7 +82,12 @@ const ALLOW: Record<string, Set<string>> = {
   // vocabulary is kernel-owned, stored in mandates/*.json, pack-free
   "src/core/mandate/mandate.ts": new Set(["proposed", "active", "hold"]),
   "src/daemon/mandate/mandates.ts": new Set(["proposed", "active"]),
-  "src/daemon/api/ops.ts": new Set(["active", "hold", "apps"]), // "apps" is the K-b resolve field name for the apps pack's Apps relation
+  "src/daemon/api/ops.ts": new Set(["active", "hold", "apps", "app"]), // "apps" is the K-b resolve field name for the apps pack's Apps relation; "app" is the app: selector clause kind
+
+  // TE-0800: the app:/group: selector clause kinds — "app" shares the apps
+  // pack's node-type spelling; the grammar token is selector vocabulary,
+  // not a pack reference
+  "src/core/dispatch/selector.ts": new Set(["app"]),
 
   // pre-existing pack-coupled CLI nouns outside this daemon-scoped change — documented debt, not new hidden forms
   "src/cli/commands/prune.ts": new Set(["task", "bug", "spike"]), // legacy fixed prune set outside this daemon-scoped change
