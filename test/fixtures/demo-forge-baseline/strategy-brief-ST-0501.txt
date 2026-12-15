@@ -1,6 +1,7 @@
 ST-0501 achieved "October deployment reliability check-in / متابعة موثوقية النشر في أكتوبر" v1
 pack: strategy;type: strategy:checkin (check-in);status: achieved → done;actions: none
 fields: id:string,type:enum,title:string,status:enum,project:string,domains:array,priority:int,version:int,created:date,+41
+policy: workspace — you may submit; approve and accept are human-only
 domains: #strategy-demo
 plan goal: On-time deployment measure / مقياس عمليات النشر في وقتها
 summary: 

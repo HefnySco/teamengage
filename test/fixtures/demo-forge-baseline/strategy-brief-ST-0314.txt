@@ -2,6 +2,7 @@ ST-0314 drafted "Gulf city pilots count / عدد المشاريع التجريب
 pack: strategy;type: strategy:kpi (KPI);status: drafted → draft;actions: propose,flag_drop
 fields: id:string,type:enum,title:string,status:enum,project:string,domains:array,priority:int,version:int,created:date,+43
 paused: plan ST-0304 is drafted — the human must approve the plan first
+policy: workspace — you may submit; approve and accept are human-only
 progress: 0/0 — weighted share of done leaves
 domains: #strategy-demo
 plan goal: Gulf city pilots / المشاريع التجريبية في مدن الخليج

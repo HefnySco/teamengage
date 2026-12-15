@@ -1,6 +1,7 @@
 ST-0404 achieved "Publish the deployment incident review habit / انشر عادة مراجعة حوادث النشر" v1
 pack: strategy;type: strategy:initiative;status: achieved → done;actions: none
 fields: id:string,type:enum,title:string,status:enum,project:string,domains:array,priority:int,version:int,created:date,+43
+policy: workspace — you may submit; approve and accept are human-only
 domains: #strategy-demo
 plan goal: On-time deployments / عمليات النشر في وقتها
 summary: 

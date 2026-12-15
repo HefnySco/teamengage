@@ -1,6 +1,7 @@
 ST-9007 active "Omar Farsi — Gulf branch head / عمر فارس — رئيس فرع الخليج" v1
 pack: strategy;type: strategy:person;status: active → ready;actions: flag_drop
 fields: id:string,type:enum,title:string,status:enum,project:string,domains:array,priority:int,version:int,created:date,+36
+policy: workspace — you may submit; approve and accept are human-only
 domains: #strategy-demo
 summary: 
 Direct reports:

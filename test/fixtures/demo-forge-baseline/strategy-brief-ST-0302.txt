@@ -1,6 +1,7 @@
 ST-0302 active "On-time deployments / عمليات النشر في وقتها" v1
 pack: strategy;type: strategy:goal;status: active → ready;actions: flag_drop
 fields: id:string,type:enum,title:string,status:enum,project:string,domains:array,priority:int,version:int,created:date,+35
+policy: workspace — you may submit; approve and accept are human-only
 progress: 2/3 — weighted share of done leaves
 domains: #strategy-demo
 plan goal: Make every deployment predictable / اجعل كل عملية نشر متوقعة

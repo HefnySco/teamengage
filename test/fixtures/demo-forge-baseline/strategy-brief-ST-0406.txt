@@ -1,6 +1,7 @@
 ST-0406 open "Certify the Gulf deployment crew / اعتمد طاقم نشر الخليج" v1
 pack: strategy;type: strategy:initiative;status: open → ready;actions: claim=start,flag_drop
 fields: id:string,type:enum,title:string,status:enum,project:string,domains:array,priority:int,version:int,created:date,+43
+policy: workspace — you may submit; approve and accept are human-only
 domains: #strategy-demo
 plan goal: Gulf deployment reliability / موثوقية نشر الخليج
 summary: 

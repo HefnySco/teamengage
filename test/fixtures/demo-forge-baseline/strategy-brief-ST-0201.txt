@@ -1,6 +1,7 @@
 ST-0201 active "Make every deployment predictable / اجعل كل عملية نشر متوقعة" v1
 pack: strategy;type: strategy:strategic_goal (strategic goal);status: active → ready;actions: flag_drop
 fields: id:string,type:enum,title:string,status:enum,project:string,domains:array,priority:int,version:int,created:date,+34
+policy: workspace — you may submit; approve and accept are human-only
 progress: 2/4 — weighted share of done leaves
 domains: #strategy-demo
 plan goal: Make delivery boringly reliable / اجعل التسليم موثوقًا بلا مفاجآت
