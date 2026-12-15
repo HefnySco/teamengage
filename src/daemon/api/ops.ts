@@ -592,6 +592,23 @@ export interface MemoryRecordView {
   diff?: { from: string; to: string };
 }
 
+/**
+ * TE-0787: one bind-apps proposal — a live lesson-file record or a live
+ * decision that carries no apps binding while its source item resolves
+ * Apps. `ref` is `#domain:n` for a lesson-file record, the D-id for a
+ * decision; `apps` are the App node ids the binding stores.
+ */
+export interface BindAppsProposal {
+  ref: string;
+  /** the record kind — lesson|rule|preference|fact, or decision */
+  kind: string;
+  apps: string[];
+  /** the item the record was learned on (a lesson's basis, a decision's item) */
+  item: string;
+  /** the record's visible text — the human reviews before --apply */
+  text: string;
+}
+
 /** TE-0607 / RL3: a pending candidate with its display fields resolved. */
 export interface PendingLessonView extends PendingLesson {
   kind: string;
@@ -2385,6 +2402,178 @@ export class WorkspaceOps {
       data: { id: ref },
     });
     return { id: ref };
+  }
+
+  /**
+   * TE-0787: the bind-apps scan — every live lesson-file record (lesson,
+   * rule, preference, fact) and every live decision that carries no apps
+   * binding becomes a proposal when its source item resolves Apps: a
+   * lesson's `item:` basis, a decision's `item:` frontmatter. `unbound`
+   * counts the records with no apps axis and no proposal — no source
+   * item, a cross-workspace ref, or an item that resolves no App.
+   * Read-only: the human reviews the list, then --apply writes it.
+   */
+  async bindAppsProposals(): Promise<{ proposals: BindAppsProposal[]; unbound: number }> {
+    const proposals: BindAppsProposal[] = [];
+    let unbound = 0;
+    const propose = (ref: string, kind: string, itemRef: string | undefined, text: string) => {
+      let item: string | undefined;
+      if (itemRef !== undefined) {
+        try {
+          const p = parseItemRef(itemRef);
+          if (p.workspace === undefined) item = p.id;
+        } catch {
+          /* not an item ref — no proposal */
+        }
+      }
+      const apps = item !== undefined ? this.resolvedAppIds(this.index.get(item)) : [];
+      if (apps.length === 0) {
+        unbound += 1;
+        return;
+      }
+      proposals.push({ ref, kind, apps, item: item!, text });
+    };
+    const plansDir = this.wsr.ws.plansDir;
+    for (const f of await readdir(join(plansDir, "lessons")).catch(() => [] as string[])) {
+      if (!f.endsWith(".md")) continue;
+      const domain = f.slice(0, -3);
+      for (const { n, rec } of await liveLessonEntries(plansDir, domain)) {
+        const scope = parseLessonScope(liveBody(rec));
+        if (scope?.apps?.length) continue;
+        const kind = String(rec.fields.kind ?? "lesson");
+        propose(
+          `#${domain}:${n}`,
+          kind,
+          rec.basis?.kind === "item" ? rec.basis.ref : undefined,
+          lessonTextOf(liveBody(rec)),
+        );
+      }
+    }
+    for (const d of this.index.decisions.values()) {
+      const apps = d.meta.apps;
+      if (Array.isArray(apps) && apps.length) continue;
+      // a superseded decision is not live — its correction carries the value
+      if (recordOfDecision(d).fields.superseded === true) continue;
+      propose(d.meta.id, "decision", d.meta.item, d.meta.title);
+    }
+    return { proposals, unbound };
+  }
+
+  /**
+   * TE-0787: write the human-confirmed bindings. Each entry names a
+   * `#domain:n` lesson-file record or a D-id plus the App ids to bind —
+   * a lesson-file record gains the apps axis on its selector suffix, a
+   * decision gains `apps:` on its frontmatter. The record's visible text
+   * never changes: the lesson selector is metadata, the decision body is
+   * byte-identical. One bad entry fails alone; the rest still apply.
+   */
+  async bindAppsApply(
+    entries: { ref?: unknown; kind?: unknown; apps?: unknown }[],
+  ): Promise<{ bound: { ref: string; apps: string[] }[]; failed: { ref: string; error: string }[] }> {
+    if (!Array.isArray(entries)) throw new ValidationError("bind-apps needs {entries: [...]}");
+    const jobs: { ref: string; kind: string; apps: string[]; decision: boolean }[] = [];
+    const failed: { ref: string; error: string }[] = [];
+    for (const e of entries) {
+      const ref = typeof e?.ref === "string" ? e.ref.trim() : "";
+      const kind = typeof e?.kind === "string" ? e.kind.trim() : "";
+      const apps = [
+        ...new Set(
+          (Array.isArray(e?.apps) ? e.apps : [])
+            .map((a) => String(a).trim())
+            .filter(Boolean),
+        ),
+      ];
+      if (!ref || !apps.length) {
+        failed.push({ ref: ref || "?", error: "needs a ref and a non-empty apps list" });
+        continue;
+      }
+      const decision = kind === "decision" || (kind === "" && this.index.decisions.has(ref));
+      if (!decision && !parseRuleRef(ref)) {
+        failed.push({ ref, error: `'${ref}' is not a #domain:n record or a decision id` });
+        continue;
+      }
+      jobs.push({ ref, kind, apps, decision });
+    }
+    if (!jobs.length) return { bound: [], failed };
+    return this.store.enqueue(async () => {
+      const bound: { ref: string; apps: string[] }[] = [];
+      const touched = new Set<string>();
+      for (const j of jobs) {
+        try {
+          if (j.decision) {
+            await this.bindDecisionApps(j.ref, j.apps);
+            touched.add(join("decisions", `${j.ref}.md`));
+          } else {
+            const parts = parseRuleRef(j.ref)!;
+            const domain = normalizeDomain(parts.domain);
+            await this.bindLessonApps(domain, parts.n, j.apps);
+            touched.add(join("lessons", `${domain}.md`));
+          }
+          bound.push({ ref: j.ref, apps: j.apps });
+        } catch (err) {
+          failed.push({ ref: j.ref, error: (err as Error).message });
+        }
+      }
+      if (bound.length) {
+        const ev = await this.store.logEvent({
+          ts: this.clock.iso(),
+          actor: "human",
+          action: "memory_bind_apps",
+          note: `${bound.length} record(s) bound to Apps`,
+          data: { bound: bound.length, failed: failed.length },
+        });
+        this.store.onEvent?.(ev);
+        await this.store.commitPlanFiles(
+          [...touched, join("events", this.wsr.store.machine, eventFileName(ev.ts))],
+          `te: memory bind-apps — ${bound.length} record(s)`,
+        );
+      }
+      return { bound, failed };
+    });
+  }
+
+  /**
+   * TE-0787: the apps axis onto one stored lesson-file line — the
+   * ` (for …)` selector gains `apps:[…]`, every other axis and the
+   * record's prose keep their bytes. The line keeps its `- <at>
+   * <session> — ` prefix and its te:rec trailer.
+   */
+  private async bindLessonApps(domain: string, n: number, apps: string[]): Promise<void> {
+    const rel = join("lessons", `${domain}.md`);
+    const abs = join(this.wsr.ws.plansDir, rel);
+    const text = await readFile(abs, "utf8");
+    const lines = text.split("\n");
+    let seen = 0;
+    const idx = lines.findIndex((l) => l.startsWith("- ") && ++seen === n);
+    if (idx < 0) throw new NotFoundError(`no lesson record #${domain}:${n}`);
+    if (lessonRetiredOf(lines[idx]) !== undefined) {
+      throw new InvalidTransitionError(`record #${domain}:${n} is retired`);
+    }
+    const m = /(\s*<!--\s*te:rec\s+.*?-->\s*)$/.exec(lines[idx]);
+    const core = (m ? lines[idx].slice(0, m.index) : lines[idx]).trimEnd();
+    const next = appendLessonSelector(core, { scope: { apps } });
+    lines[idx] = m ? `${next} ${m[1].trim()}` : next;
+    await writeFileAtomic(abs, lines.join("\n"));
+  }
+
+  /**
+   * TE-0787: `apps:` onto one decision's frontmatter — the meta gains
+   * the ids (union with any already stored), the body re-serializes
+   * byte-identical, and the index entry refreshes in place.
+   */
+  private async bindDecisionApps(id: string, apps: string[]): Promise<void> {
+    const d = this.index.decisions.get(id);
+    if (!d) throw new NotFoundError(`no decision ${id}`);
+    const doc = parseMarkdown(await readFile(d.path, "utf8"), DecisionMeta, d.path);
+    const cur = Array.isArray(doc.meta.apps) ? (doc.meta.apps as unknown[]).map(String) : [];
+    (doc.meta as Record<string, unknown>).apps = [...new Set([...cur, ...apps])];
+    const text = serializeMarkdown(doc);
+    await writeFileAtomic(d.path, text);
+    this.index.decisions.set(id, {
+      meta: doc.meta,
+      sections: doc.sections,
+      path: d.path,
+    });
   }
 
   /**

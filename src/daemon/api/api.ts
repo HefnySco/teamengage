@@ -4548,6 +4548,24 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       return sendErr(reply, e);
     }
   });
+  // TE-0787: the bind-apps backfill — GET lists the proposals (a lesson's
+  // item basis, a decision's item, resolved to Apps), POST writes the
+  // human-confirmed subset. Human-only on write like every memory settle.
+  route("GET", "/api/memory/bind-apps", (ops) => ops.bindAppsProposals());
+  app.post("/api/memory/bind-apps", async (req, reply) => {
+    try {
+      if (req.headers["x-te-session"]) {
+        throw new ForbiddenError("binding Apps to memory records is human-only");
+      }
+      const b = (req.body ?? {}) as { entries?: unknown };
+      const ops = opsFor(ctx, wsOf(req.query));
+      return await deltaReply(ops, () =>
+        ops.bindAppsApply(b.entries as { ref?: unknown; kind?: unknown; apps?: unknown }[]),
+      );
+    } catch (e) {
+      return sendErr(reply, e);
+    }
+  });
   // TE-0430: the human's answer to a lesson promote card — approved writes
   // guidelines/<slug>.guideline.md in state proposed, rejected dismisses
   // the suggestion for good. Human-only: the daemon suggests, it never

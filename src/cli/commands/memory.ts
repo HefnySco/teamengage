@@ -1,4 +1,4 @@
-import { readdir } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { daemonApi } from "../client.js";
 import { printUsage } from "../usage.js";
@@ -64,6 +64,11 @@ const MEMORY_HELP = `te memory — the records every agent remembers: lessons, p
   te memory import <dir> [--apply]     read Claude Code memory files —
                                        dry run prints the proposals,
                                        --apply queues them for the human
+  te memory bind-apps [--apply --all|--from <file>] [--ws w]
+                                       propose Apps for live records with
+                                       no apps binding — dry run prints
+                                       the list, --apply writes the
+                                       confirmed bindings (human only)
   --ws <name>        pick a workspace
   --json             machine-readable output
 `;
@@ -299,6 +304,15 @@ export async function memoryCmd(args: string[], home?: string): Promise<number> 
       }
       case "import":
         return await memoryImport(rest, home);
+      case "bind-apps": {
+        const [code, text] = await runMemoryBindApps(
+          rest,
+          (m, p, b) => daemonApi(m, p, b, home),
+          process.env,
+        );
+        (code ? process.stderr : process.stdout).write(text);
+        return code;
+      }
       case "confirm": {
         const id = pos[0];
         if (!id) {
@@ -453,4 +467,115 @@ async function memoryImport(args: string[], home?: string): Promise<number> {
     process.stdout.write(`  skip ${s.file} — ${s.reason}\n`);
   }
   return 0;
+}
+
+/* --- bind-apps (TE-0787) -------------------------------------------------- */
+
+interface BindAppsProposalView {
+  ref: string;
+  kind: string;
+  apps: string[];
+  item: string;
+  text: string;
+}
+
+interface BindAppsPlan {
+  proposals: BindAppsProposalView[];
+  unbound: number;
+}
+
+interface BindAppsEntry {
+  ref: string;
+  kind: string;
+  apps: string[];
+}
+
+/** One proposal line — the same shape `--from` parses back. */
+const bindAppsLine = (p: BindAppsProposalView): string =>
+  `bind ${p.ref} ${p.kind} apps:[${p.apps.join(",")}] item:${p.item} — ${preview(
+    p.text.replace(/\s*\n\s*/g, " "),
+  )}`;
+
+/**
+ * The `--from` file's grammar: `bind <ref> <kind> apps:[a,b] item:<id> —
+ * <text>` per line; `#` comments and blank lines are ignored. The human
+ * deletes lines they do not want and may edit the apps list.
+ */
+function parseBindAppsFile(text: string): { entries: BindAppsEntry[]; skipped: string[] } {
+  const entries: BindAppsEntry[] = [];
+  const skipped: string[] = [];
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    const m = /^bind\s+(\S+)\s+(\S+)\s+apps:\[([^\]]*)\]/.exec(line);
+    const apps = m?.[3]
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (!m || !apps?.length) {
+      skipped.push(line);
+      continue;
+    }
+    entries.push({ ref: m[1], kind: m[2], apps });
+  }
+  return { entries, skipped };
+}
+
+/**
+ * Core of `te memory bind-apps` (TE-0787). `api` and `env` are injected so
+ * a test runs it without a daemon. Human only — an agent session
+ * (TE_SESSION) is refused before any daemon call, dry run included.
+ */
+export async function runMemoryBindApps(
+  args: string[],
+  api: (m: string, p: string, b?: unknown) => Promise<unknown>,
+  env: Record<string, string | undefined>,
+): Promise<[number, string]> {
+  if (env.TE_SESSION) {
+    return [1, "FORBIDDEN: memory bind-apps is for the human — an agent session may not run it\n"];
+  }
+  const apply = flag(args, "--apply");
+  const all = flag(args, "--all");
+  const from = opt(args, "--from");
+  if (apply && !all && !from) {
+    return [
+      2,
+      "usage: te memory bind-apps --apply --all | --apply --from <file> [--ws <name>]\n",
+    ];
+  }
+  const q = wsQ(args);
+  const plan = (await api("GET", `/api/memory/bind-apps${q}`)) as BindAppsPlan;
+  if (!apply) {
+    const out = [`bind-apps dry run — ${plan.proposals.length} proposal(s), nothing written:`];
+    for (const p of plan.proposals) out.push(`  ${bindAppsLine(p)}`);
+    out.push(`${plan.unbound} record(s) with no proposal`);
+    out.push(
+      "apply the reviewed list:  te memory bind-apps --apply --all   or   --apply --from <file>",
+    );
+    return [0, `${out.join("\n")}\n`];
+  }
+  let entries: BindAppsEntry[];
+  let skipped: string[] = [];
+  if (all) {
+    entries = plan.proposals.map((p) => ({ ref: p.ref, kind: p.kind, apps: p.apps }));
+  } else if (from) {
+    const parsed = parseBindAppsFile(await readFile(from, "utf8"));
+    entries = parsed.entries;
+    skipped = parsed.skipped;
+  } else {
+    entries = [];
+  }
+  if (!entries.length) {
+    return [1, "bind-apps: no bindings to apply\n"];
+  }
+  const r = (await api("POST", `/api/memory/bind-apps${q}`, { entries })) as {
+    bound?: { ref: string; apps: string[] }[];
+    failed?: { ref: string; error: string }[];
+  };
+  const out: string[] = [];
+  for (const b of r.bound ?? []) out.push(`  bound ${b.ref} apps:[${b.apps.join(",")}]`);
+  for (const f of r.failed ?? []) out.push(`  failed ${f.ref} — ${f.error}`);
+  for (const s of skipped) out.push(`  skipped unparseable line: ${s}`);
+  out.push(`${r.bound?.length ?? 0} bound, ${r.failed?.length ?? 0} failed`);
+  return [(r.failed?.length ?? 0) ? 1 : 0, `${out.join("\n")}\n`];
 }
