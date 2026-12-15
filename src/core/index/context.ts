@@ -6,6 +6,13 @@ import { globToRegExp } from "../files/source.js";
 import type { LessonAudience, LessonScope } from "../files/lessons.js";
 import { agentKind, agentModel } from "../metrics/metrics.js";
 import type { Pack } from "../pack/index.js";
+import {
+  defaultAutonomy,
+  type AutonomyLevel,
+  type EffectivePolicy,
+  type Policy,
+  type PolicyWorkspace,
+} from "../policy/policy.js";
 import { readResultRecordsSync, resultStreamOf } from "../verify/results.js";
 
 /**
@@ -979,4 +986,95 @@ export function fillKnowledgeBudget<C extends KnowledgeCandidate>(
     if (body < c.lines.length) left += 1;
   }
   return { entries, used, left };
+}
+
+// ---- delegation policy display (TE-0801) -----------------------------------
+//
+// The one-line policy brief, claim and start print, and the per-App
+// policy listing the App page shows. Pure formatting and matching over
+// the TE-0797 PolicyWorkspace/EffectivePolicy shapes — the daemon hands
+// in the item's fold and the guideline check names it collected.
+
+/** What the agent may do alone at each autonomy level — the policy line's first clause. */
+export function policyAutonomyText(level: AutonomyLevel): string {
+  switch (level) {
+    case "human_only":
+      return "you may claim and submit; approve, accept and dispatch are human-only";
+    case "approve_each":
+      return "you may submit; approve and accept are human-only";
+    case "auto_approve":
+      return "you may submit; the daemon may approve — accept is human-only";
+    case "auto_accept":
+      return "you may submit; the daemon may approve and accept";
+  }
+}
+
+/**
+ * The one policy line every agent surface prints, e.g.
+ * `policy: droneengage_mavlink — you may submit; approve and accept are
+ * human-only; min tier standard; deep review; check parity (GD-0001)`.
+ * `checks` names the guideline checks (K-f) landing on the item — each
+ * already carries its source id.
+ */
+export function policyBriefLine(opts: {
+  label: string;
+  policy: EffectivePolicy;
+  checks?: readonly string[];
+}): string {
+  const parts = [policyAutonomyText(opts.policy.autonomy.value)];
+  if (opts.policy.min_tier) parts.push(`min tier ${opts.policy.min_tier.value}`);
+  if (opts.policy.review) parts.push(`${opts.policy.review.value} review`);
+  for (const c of opts.checks ?? []) parts.push(`check ${c}`);
+  return `policy: ${opts.label} — ${parts.join("; ")}`;
+}
+
+export interface AppPolicyEntry {
+  /** the workspace.yaml key as written — an App id/alias or `group:<name>` */
+  key: string;
+  policy: Policy;
+}
+
+export interface AppPolicyGroups {
+  own: AppPolicyEntry[];
+  groups: (AppPolicyEntry & { group: string })[];
+}
+
+const policyKeyLower = (s: string) => s.trim().toLowerCase();
+
+/**
+ * Which `app_policies` entries reach one App — `own` the keys naming the
+ * App (id or alias, case-insensitive like every name in the file),
+ * `groups` the `group:<name>` policies whose group lists it. The same
+ * matching effectivePolicy folds; the App page lists them instead of
+ * collapsing to the strictest.
+ */
+export function appPolicyKeys(
+  appNames: readonly string[],
+  ws: PolicyWorkspace,
+): AppPolicyGroups {
+  const mine = new Set(appNames.map(policyKeyLower).filter(Boolean));
+  const hit = (key: string) => mine.has(policyKeyLower(key));
+  const groupsByLower = new Map<string, { name: string; members: readonly string[] }>();
+  for (const [name, members] of Object.entries(ws.app_groups ?? {})) {
+    groupsByLower.set(policyKeyLower(name), { name, members });
+  }
+  const own: AppPolicyEntry[] = [];
+  const groups: AppPolicyGroups["groups"] = [];
+  for (const [key, policy] of Object.entries(ws.app_policies ?? {})) {
+    const lk = policyKeyLower(key);
+    if (lk.startsWith("group:")) {
+      const group = groupsByLower.get(lk.slice("group:".length));
+      if (group && group.members.some((m) => hit(m))) {
+        groups.push({ key, group: group.name, policy });
+      }
+      continue;
+    }
+    if (hit(key)) own.push({ key, policy });
+  }
+  return { own, groups };
+}
+
+/** The workspace default policy — what an unreached item gets. */
+export function workspaceDefaultPolicy(ws: PolicyWorkspace): { autonomy: AutonomyLevel } {
+  return { autonomy: defaultAutonomy(ws.autonomy) };
 }

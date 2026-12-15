@@ -54,8 +54,8 @@ const BUDGET = {
   // DE-0337: claim and start carry the fixture's worktree paths, which embed
   // the TMPDIR-dependent home — the probe folds home to a fixed token before
   // measuring, so the budgets do not move with the machine's TMPDIR length
-  write_start: 1175, // TE-0350: session + claim + the inlined brief in one reply — measured 1,117 with home folded (TE-0405: the inlined brief carries the ranked context blocks; TE-0788: its `knowledge <used>/<budget>` header line)
-  write_claim: 230, // measured 226 with home folded (alias note + worktree paths + the K-c `touches <app>` context line TE-0396's Touches lift activates)
+  write_start: 1247, // TE-0350: session + claim + the inlined brief in one reply — measured 1,187 with home folded (TE-0801: the inlined brief's `policy:` line; TE-0405: the inlined brief carries the ranked context blocks; TE-0788: its `knowledge <used>/<budget>` header line)
+  write_claim: 311, // measured 296 with home folded (TE-0801: the claim trailer's `policy:` line; alias note + worktree paths + the K-c `touches <app>` context line TE-0396's Touches lift activates)
   write_log: 15, // measured 14
   write_note: 53, // measured 50
   write_submit: 18, // measured 17

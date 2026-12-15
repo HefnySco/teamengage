@@ -7091,6 +7091,17 @@ const ItemView = ({ id }) => {
   pushFixed(containerChainNode);
   pushFixed(foundByNode);
   pushFixed(relatesNode);
+  // TE-0801: the effective delegation policy — each field's value and
+  // the App, group, domain or workspace default that set it
+  const polField = (label, f) =>
+    f ? `${label} ${f.value} (${f.sources.map((s) => `${s.kind} ${s.name}`).join(", ")})` : null;
+  const policyNode = b.policy
+    ? html`<div class="small mb-2">
+        <span class="text-secondary" title="the strictest delegation policy over the item's Apps, their groups and its domain policies">policy</span>
+        ${[polField("autonomy", b.policy.autonomy), polField("min_tier", b.policy.min_tier), polField("review", b.policy.review)].filter(Boolean).join(" · ")}
+      </div>`
+    : null;
+  pushFixed(policyNode);
   pushFixed(linkedGroupsNode);
   pushFixed(ideaProgressNode);
   const claimAnchor = anchorOk("claim") ? claimNode : null;
@@ -8857,6 +8868,41 @@ const OpsAppKnowledge = ({ id }) => {
   `;
 };
 
+// TE-0801 — the App's delegation policy: the app_policies entries naming
+// it, the group policies that reach it, the workspace default and the
+// effective fold. Read-only — TE-0802 adds the human's set/clear.
+const OpsAppPolicy = ({ id }) => {
+  const { data: p, err } = useApi(`/api/apps/${encodeURIComponent(id)}/policy`);
+  const polText = (x) =>
+    [
+      x.autonomy !== undefined ? `autonomy ${x.autonomy}` : null,
+      x.min_tier !== undefined ? `min_tier ${x.min_tier}` : null,
+      x.review !== undefined ? `review ${x.review}` : null,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  const effectiveText = polText({
+    autonomy: p?.effective?.autonomy?.value,
+    min_tier: p?.effective?.min_tier?.value,
+    review: p?.effective?.review?.value,
+  });
+  if (err) return html`<div class="ops-envgrp env-other">policy</div><p class="text-secondary small mb-2">no policy view — ${String(err)}</p>`;
+  if (!p) return html`<div class="ops-envgrp env-other">policy</div><p class="text-secondary small mb-2">loading…</p>`;
+  return html`
+    <div class="ops-envgrp env-other">policy</div>
+    ${p.own.length
+      ? p.own.map((e) => html`<div class="ops-app-row" key=${e.key}><span class="ops-app-name">${e.key}</span><span class="small">${polText({ autonomy: e.policy.autonomy, min_tier: e.policy.min_tier, review: e.policy.review })}</span></div>`)
+      : html`<p class="text-secondary small">no app_policies entry names this app</p>`}
+    ${p.groups.length
+      ? html`<div class="ops-envgrp env-other">group policies</div>
+          ${p.groups.map((g) => html`<div class="ops-app-row" key=${g.key}><span class="ops-app-name">${g.key}</span><span class="small">group ${g.group} — ${polText({ autonomy: g.policy.autonomy, min_tier: g.policy.min_tier, review: g.policy.review })}</span></div>`)}`
+      : ""}
+    <div class="ops-envgrp env-other">default</div>
+    <div class="ops-app-row"><span class="ops-app-name">workspace</span><span class="small">autonomy ${p.workspace_default.autonomy}</span></div>
+    <div class="ops-app-row"><span class="ops-app-name">effective</span><span class="small">${effectiveText}</span></div>
+  `;
+};
+
 const OpsApp = ({ name }) => {
   const { data: apps, err, reload } = useApi("/api/ops/apps");
   if (err) return html`<p class="text-danger">${String(err)}</p>`;
@@ -8923,6 +8969,7 @@ const OpsApp = ({ name }) => {
             <span class=${`badge ${pack.statusBadge(j.status)}`}>${j.status}</span>
           </a>`)}
       </div>` : html`<p class="text-secondary small">no job deployed this app yet</p>`}
+      <${OpsAppPolicy} id=${lessonId} />
       <${OpsAppKnowledge} id=${lessonId} />
       <div class="ops-envgrp env-other">lessons</div>
       <${ScopedLessons} kind="apps" id=${lessonId} />

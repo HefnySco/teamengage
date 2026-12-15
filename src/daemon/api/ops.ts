@@ -301,13 +301,17 @@ import {
   stripTrailer,
 } from "../../core/files/records.js";
 import {
+  appPolicyKeys,
   memoryBlockLines,
   memoryIdentityOf,
+  policyBriefLine,
   rankContext,
   scopeMatches,
   scopeTargetOfIdentity,
+  workspaceDefaultPolicy,
   workspaceSkillNames,
   CONTEXT_TIER,
+  type AppPolicyGroups,
   type ContextCandidate,
   type MemoryIdentity,
   type MemoryMatchConfig,
@@ -316,6 +320,7 @@ import {
   type ServedRule,
   type SessionMemory,
 } from "../../core/index/context.js";
+import { effectivePolicy as foldPolicy } from "../../core/policy/policy.js";
 import { whyLines, type WhyView } from "../../core/index/why.js";
 import type { Record as KernelRecord } from "../../core/model/record.js";
 import { readRepoContext, writeRepoContext } from "../../core/files/repo-context.js";
@@ -675,6 +680,25 @@ export interface AppKnowledgeView {
   ideas: AppKnowledgeEntry[];
   discussions: AppKnowledgeEntry[];
   memory: AppKnowledgeEntry[];
+}
+
+/** TE-0801: GET /api/apps/<id>/policy — an App's delegation policy view. */
+export interface AppPolicyView {
+  app: {
+    id: string;
+    title?: string;
+    repo?: string;
+    aliases?: string[];
+    file?: string;
+  };
+  /** the `app_policies` keys naming this App (id or alias) */
+  own: AppPolicyGroups["own"];
+  /** the `group:<name>` policies whose group lists this App */
+  groups: AppPolicyGroups["groups"];
+  /** the workspace default an unreached item gets */
+  workspace_default: ReturnType<typeof workspaceDefaultPolicy>;
+  /** the TE-0797 fold for this App alone — `te policy show <app>` data */
+  effective: ReturnType<typeof foldPolicy>;
 }
 
 /** TE-0369: one keep-or-off card — an override landed on a type that has a rule. */
@@ -4186,6 +4210,10 @@ export class WorkspaceOps {
           }),
       )
       .map((x) => ({ ref: x.meta.id, status: x.meta.status }));
+    // TE-0801: the checks and the policy fold are computed once — the
+    // policy line names the guideline checks (K-f) among them
+    const checksView = await this.checksOf(it);
+    const policyFold = this.itemPolicy(it);
     return {
       item: it.claim ? { ...it, claim: { ...it.claim, dead: this.claimDead(it.claim) } } : it,
       deps,
@@ -4212,7 +4240,7 @@ export class WorkspaceOps {
       history: histAll,
       history_total: histAll.length,
       source,
-      checks: (await this.checksOf(it)).checks,
+      checks: checksView.checks,
       checks_waived: this.waivedChecksOf(it),
       // TE-0397 / K-f: the inherited review_questions a review must
       // answer — the reviewer reads them here, keys `answers` by source
@@ -4223,6 +4251,14 @@ export class WorkspaceOps {
       ops_jobs: this.opsJobsForItem(it),
       reviewUnblocks: this.wsr.ws.config.review_unblocks,
       autonomy: this.wsr.ws.config.autonomy,
+      // TE-0801: the effective delegation policy — the fold with each
+      // field's sources, and its one-line agent form
+      policy: policyFold,
+      policy_line: policyBriefLine({
+        label: it.resolved_apps?.length ? it.resolved_apps.join(",") : "workspace",
+        policy: policyFold,
+        checks: this.guidelineCheckNames(checksView.checks),
+      }),
       autoAcceptAt: this.autoAcceptAt(it),
       autoAcceptRule: this.autoAcceptRuleLabel(it),
       overlap: await this.touchOverlaps(id),
@@ -5101,6 +5137,115 @@ export class WorkspaceOps {
       ideas,
       discussions,
       memory,
+    };
+  }
+
+  // ---- delegation policy display (TE-0801) --------------------------------
+
+  /** node id → [id, ...aliases] — every name an `app_policies` key may use. */
+  private policyAppNames(nodeId: string): string[] {
+    const node =
+      this.index.items.get(nodeId) ??
+      this.index.duplicateNodes.find((d) => d.meta.id === nodeId);
+    if (!node) return [nodeId];
+    const m = node.meta as unknown as Record<string, unknown>;
+    const aliases = Array.isArray(m.aliases)
+      ? m.aliases.filter((a): a is string => typeof a === "string")
+      : [];
+    return [nodeId, ...aliases];
+  }
+
+  /** The item's effective delegation policy — the TE-0797 fold over its resolved Apps, their groups and its domain policies. */
+  itemPolicy(it: IndexedItem): ReturnType<typeof foldPolicy> {
+    return foldPolicy(
+      {
+        apps: it.resolved_apps ?? [],
+        domains: it.meta.domains,
+        cross_cutting: it.cross_cutting !== undefined,
+      },
+      this.wsr.ws.config,
+      (id) => this.policyAppNames(id),
+    );
+  }
+
+  /**
+   * The guideline checks (K-f) landing on the item — each inherited
+   * check whose projecting source node is an apps-pack guideline. The
+   * policy line names them so the agent sees the App's extra gate.
+   */
+  private guidelineCheckNames(checks: BriefCheck[]): string[] {
+    const out: string[] = [];
+    for (const c of checks) {
+      if (!c.inherited_from) continue;
+      const src =
+        this.index.get(c.inherited_from) ??
+        this.index.duplicateNodes.find((d) => d.meta.id === c.inherited_from);
+      if (!src) continue;
+      const p = this.index.packOf(src);
+      if (p?.name !== APPS_PACK) continue;
+      if (!typeSpec(p, src.meta.type)?.files?.endsWith(".guideline.md")) continue;
+      out.push(c.name);
+    }
+    return out;
+  }
+
+  /**
+   * TE-0801: the one policy line brief, claim and start print —
+   * `policy: <apps|workspace> — <what you may do>; min tier …; deep
+   * review; check <guideline check>`. `checks` lets a caller that already
+   * loaded the item's checks hand them over instead of a second read.
+   */
+  async policyLineOf(it: IndexedItem, checks?: BriefCheck[]): Promise<string> {
+    const fold = this.itemPolicy(it);
+    const list = checks ?? (await this.checksOf(it)).checks;
+    return policyBriefLine({
+      label: it.resolved_apps?.length ? it.resolved_apps.join(",") : "workspace",
+      policy: fold,
+      checks: this.guidelineCheckNames(list),
+    });
+  }
+
+  /**
+   * TE-0801: an App's delegation policy for the App page — the
+   * `app_policies` entries naming it, the `group:<name>` policies whose
+   * group lists it, the workspace default, and the effective fold
+   * (`te policy show <app>` data). Same ref resolution as appKnowledge.
+   */
+  async appPolicy(appRef: string): Promise<AppPolicyView> {
+    const docs = loadApps(this.wsr.ws.root);
+    const doc = resolveAppDoc(docs, appRef);
+    let node = resultNode(this.index, appRef);
+    if (!node && doc) {
+      node =
+        this.index.get(doc.id) ??
+        this.index.duplicateNodes.find((d) => d.meta.id === doc.id);
+    }
+    if (!node && !doc) throw new NotFoundError(`no app '${appRef}' under apps/`);
+    const appId = node?.meta.id ?? doc!.id;
+    const names = node
+      ? this.policyAppNames(appId)
+      : [appId, ...(doc?.aliases ?? []).filter((a): a is string => typeof a === "string")];
+    const { own, groups } = appPolicyKeys(names, this.wsr.ws.config);
+    const appMeta = node?.meta as unknown as Record<string, unknown> | undefined;
+    const aliases = Array.isArray(appMeta?.aliases)
+      ? appMeta.aliases.filter((a): a is string => typeof a === "string")
+      : doc?.aliases;
+    return {
+      app: {
+        id: appId,
+        title: node?.meta.title ?? doc?.title,
+        repo: (typeof appMeta?.repo === "string" && appMeta.repo) || doc?.repo,
+        aliases,
+        file: doc?.file,
+      },
+      own,
+      groups,
+      workspace_default: workspaceDefaultPolicy(this.wsr.ws.config),
+      effective: foldPolicy(
+        { apps: [appId], domains: node?.meta.domains, cross_cutting: false },
+        this.wsr.ws.config,
+        (id) => this.policyAppNames(id),
+      ),
     };
   }
 

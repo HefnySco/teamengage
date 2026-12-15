@@ -4688,6 +4688,11 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
   route("GET", "/api/apps/:id/knowledge", (ops, req) =>
     ops.appKnowledge(String((req.params as { id: string }).id)),
   );
+  // TE-0801: the App's delegation policy — its own app_policies entries,
+  // the group policies that reach it and the workspace default
+  route("GET", "/api/apps/:id/policy", (ops, req) =>
+    ops.appPolicy(String((req.params as { id: string }).id)),
+  );
   // TE-0430: the human's answer to a lesson promote card — approved writes
   // guidelines/<slug>.guideline.md in state proposed, rejected dismisses
   // the suggestion for good. Human-only: the daemon suggests, it never

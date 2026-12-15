@@ -534,6 +534,9 @@ export async function briefReply(
       lessons: [],
     };
   }
+  // TE-0801: the effective delegation policy — the agent sees its
+  // freedom before it starts; ops.brief computed the line and its checks
+  if (b.policy_line) push("policy", [b.policy_line], { heading: "" });
   if (it.meta.ai_review) {
     const r = it.meta.ai_review;
     const detail = r.summary

@@ -304,16 +304,23 @@ function surfaceAction(o: WorkspaceOps, id: string, action: string): string {
  * shared by the claim tool and start. `briefTrailer` adds the `brief <id>`
  * pointer the bare claim reply ends with (start inlines the brief instead).
  */
-function claimReplyLines(
+async function claimReplyLines(
   o: WorkspaceOps,
   ctx: DaemonCtx,
   r: ClaimOutcome,
   id: string,
   briefTrailer = true,
-): string[] {
+): Promise<string[]> {
   const claimVerb = surfaceAction(o, id, "claim");
   const claimLead = claimVerb === "claim" ? "claimed" : claimVerb;
   const lines = [`${claimLead} ${id} v${r.version} holder=${r.claim.holder}`];
+  // TE-0801: the effective policy — a bare claim ends at the brief
+  // pointer, so the line prints here; start's inlined brief carries it
+  if (briefTrailer) {
+    const node = o.index.get(r.claim.item);
+    const policyLine = node ? await o.policyLineOf(node) : undefined;
+    if (policyLine) lines.push(policyLine);
+  }
   // TE-0317: the paths the agent must work in (resource → worktree,
   // ssh or folder path) and the pointer to the item's brief
   const paths = Object.entries(r.claim.paths ?? {});
@@ -369,7 +376,7 @@ export function registerWriteTools(
         const o = ops(id);
         if (isToolResult(o)) return o;
         const r = await o.claim(id, s);
-        return okText(claimReplyLines(o, ctx, r, id).join("\n"));
+        return okText((await claimReplyLines(o, ctx, r, id)).join("\n"));
       } catch (e) {
         return errFrom(e);
       }
@@ -459,14 +466,14 @@ export function registerWriteTools(
           try {
             if (held) {
               lines.push(
-                ...claimReplyLines(
+                ...(await claimReplyLines(
                   o, ctx,
                   { claim: before!.claim!, version: before!.meta.version, resumed: [], overlap: [] },
                   id, false,
-                ),
+                )),
               );
             } else {
-              lines.push(...claimReplyLines(o, ctx, await o.claim(id, s), id, false));
+              lines.push(...(await claimReplyLines(o, ctx, await o.claim(id, s), id, false)));
             }
           } catch (e) {
             // a refused claim still answers with the session line — no brief

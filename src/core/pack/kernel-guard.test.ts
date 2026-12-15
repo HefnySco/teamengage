@@ -106,7 +106,8 @@ const ALLOW: Record<string, Set<string>> = {
   "src/cli/client.ts": new Set(["active", "failed"]),
   // shim.ts reads the same systemd ActiveState values for its wait hint — unit wire text
   "src/mcp/shim/shim.ts": new Set(["active", "failed"]),
-  "web/app.js": new Set(["active", "proposed", "ready", "apps"]), // "apps" is the ops apps route and pack-id wire spelling
+  // TE-0801: "review" is the delegation policy's field spelling on the wire
+  "web/app.js": new Set(["active", "proposed", "ready", "apps", "review"]), // "apps" is the ops apps route and pack-id wire spelling; "review" the policy field name
 
   // ops-pack surfaces and runtime stay flagged for K9: these are ops wire states, types and relations
   "src/agent/ops-tools.ts": new Set(["passed"]),
