@@ -9367,6 +9367,13 @@ export class WorkspaceOps {
         ) {
           continue;
         }
+      } else if (it?.meta.status === READY_STATUS) {
+        // TE-0808: a claim can outlive its item's return to ready — from
+        // ready the agent API refuses log, release, claim and handoff, so
+        // the claim wedges the item and only the sweep can free it. A live
+        // holder keeps it; a dead one releases back to ready like any
+        // other dead claim
+        if (live) continue;
       } else if (it?.meta.status !== PROGRESS_STATUS && it?.meta.status !== AWAIT_STATUS) {
         continue;
       }
@@ -9494,14 +9501,16 @@ export class WorkspaceOps {
           : 0;
         const early = due.cause === "pid gone" || due.cause === "last_seen stale";
         const causeText = early ? ` (${due.cause})` : "";
-        if (it.meta.status === REVIEW_STATUS) {
+        if (it.meta.status === REVIEW_STATUS || it.meta.status === READY_STATUS) {
           // TE-0346: no pack row covers releasing a claim on an in-review
           // item — the sweep drops the claim file directly and never runs
           // cleanup_work: the item's paths may be the standing
-          // submission's own worktree
+          // submission's own worktree. TE-0808: a ready item is already
+          // where release would send it, so its dead claim drops the same
+          // way — no status change, the worktree and branch stay
           await this.store.dropClaim(
             id,
-            `te: ${id} claim swept — dead non-submitter holder ${holder}${causeText}, last touch ${ageMin}m ago`,
+            `te: ${id} claim swept — ${it.meta.status === REVIEW_STATUS ? "dead non-submitter" : "dead"} holder ${holder}${causeText}, last touch ${ageMin}m ago`,
           );
         } else {
           // perform alone — unlike ops.release there is no cleanup_work: the

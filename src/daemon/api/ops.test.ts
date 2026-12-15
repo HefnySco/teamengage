@@ -922,3 +922,76 @@ describe("auto-sweep claims nobody handles (TE-0207)", () => {
     expect(ops.autoReleaseDue()).not.toContain(id);
   });
 });
+
+describe("a claim on a ready item (TE-0808)", () => {
+  const human = { kind: "human" as const, session: "human", machine: "test" };
+  const claimFile = (id: string) => join(plans, "claims", `${id}.yaml`);
+
+  // the wedge state: the item is ready but a claim file still locks it —
+  // the agent API refuses every call on it, so only the sweep can free it
+  async function readyWithClaim(title: string, holder: string) {
+    const { ids } = await wsr.store.createItems([{ type: "task", title }], human);
+    const id = ids[0];
+    await ops.approve(id);
+    const yaml = [
+      `item: ${id}`,
+      `holder: ${holder}`,
+      "actor: agent",
+      "machine: test",
+      "targets: []",
+      `claimed_at: '${clock.iso()}'`,
+      `last_seen: '${clock.iso()}'`,
+      "",
+    ].join("\n");
+    writeFileSync(claimFile(id), yaml);
+    wsr.store.index.setClaim(parseClaimFile(yaml));
+    return id;
+  }
+
+  beforeEach(() => {
+    clock.set("2026-12-01T00:00:00Z");
+    wsr.ws.config.auto_release_after = "2h";
+  });
+  afterEach(() => {
+    clock.resume();
+    wsr.ws.config.dead_session_release_after = "5m";
+  });
+
+  it("a dead holder's claim on a ready item sweeps early — the item stays ready", async () => {
+    const dead = sessions.hello("ready-dead");
+    const id = await readyWithClaim("wedged ready work", dead.id);
+    sessions.disconnect(dead.id);
+
+    clock.set("2026-12-01T00:05:01Z"); // past dead_session_release_after (5m)
+    expect(ops.autoReleaseDue(clock.now(), undefined, () => false)).toContain(id);
+
+    const swept = await ops.autoRelease(clock.now(), undefined, () => false);
+    const hit = swept.find((s) => s.id === id);
+    expect(hit).toBeTruthy();
+    expect(hit!.why).toBe("dead");
+    expect(wsr.store.idx.get(id)!.meta.status).toBe("ready");
+    expect(wsr.store.idx.claims.get(id)).toBeUndefined();
+    expect(existsSync(claimFile(id))).toBe(false);
+
+    const { readAllEvents } = await import("../../core/events/log.js");
+    const r = await readAllEvents(join(plans, "events"));
+    const ev = r.events.find((e) => e.item === id && e.action === "claim_swept");
+    expect(ev?.actor).toBe("daemon");
+    expect(ev?.note).toContain(dead.id);
+  });
+
+  it("a live holder's claim on a ready item is kept", async () => {
+    const live = sessions.hello("ready-live");
+    const id = await readyWithClaim("live ready claim", live.id);
+
+    clock.set("2026-12-01T03:00:00Z"); // past auto_release_after — the claim is stale
+    sessions.touch(live.id); // the holder itself is still live
+    expect(sessions.isLive(live.id)).toBe(true);
+    expect(ops.autoReleaseDue()).not.toContain(id);
+
+    const swept = await ops.autoRelease();
+    expect(swept.find((s) => s.id === id)).toBeUndefined();
+    expect(wsr.store.idx.claims.get(id)).toBeTruthy();
+    expect(existsSync(claimFile(id))).toBe(true);
+  });
+});
