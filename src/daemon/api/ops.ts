@@ -205,6 +205,7 @@ import {
   REVIEW_DEPTHS,
   type AutonomyLevel,
   type EffectivePolicy,
+  type ReviewDepth,
 } from "../../core/policy/policy.js";
 import type { Claim } from "../../core/model/claim.js";
 import type { ItemMetrics } from "../../core/metrics/metrics.js";
@@ -3070,6 +3071,67 @@ export class WorkspaceOps {
     return {
       apps: [...names].sort(),
       ...(app_groups.length ? { app_groups } : {}),
+    };
+  }
+
+  /**
+   * TE-0799: node id → the names an `app_policies` key may use (id +
+   * aliases) — the same lookup the TE-0797 fold reads. Self-contained so
+   * the tier/review gate never waits on a sibling task's helper.
+   */
+  private dispatchPolicyNames(nodeId: string): string[] {
+    const node =
+      this.index.items.get(nodeId) ?? this.index.duplicateNodes.find((d) => d.meta.id === nodeId);
+    if (!node) return [nodeId];
+    const m = node.meta as unknown as Record<string, unknown>;
+    const aliases = Array.isArray(m.aliases)
+      ? m.aliases.filter((a): a is string => typeof a === "string")
+      : [];
+    return [nodeId, ...aliases];
+  }
+
+  /** The item's effective delegation policy for the tier/review gate —
+   *  the TE-0797 fold over its resolved Apps, groups and domains. */
+  private dispatchItemPolicy(it: IndexedItem): EffectivePolicy {
+    return effectivePolicy(
+      {
+        apps: it.resolved_apps ?? [],
+        domains: it.meta.domains,
+        cross_cutting: it.cross_cutting !== undefined,
+      },
+      this.wsr.ws.config,
+      (id) => this.dispatchPolicyNames(id),
+    );
+  }
+
+  /** TE-0799: the tier claim and dispatch treat the item as — the stored
+   *  tier, or the effective min_tier when a policy sets a stricter one. */
+  private policyTier(tier: Tier | undefined, policy: EffectivePolicy): Tier | undefined {
+    const min = policy.min_tier?.value;
+    if (min === undefined) return tier;
+    if (tier === undefined || tierRank(min) > tierRank(tier)) return min;
+    return tier;
+  }
+
+  /**
+   * TE-0799: what the dispatcher reads off an item — the effective tier
+   * (a stored tier below min_tier counts as min_tier), the effective
+   * review depth (deep makes the review pick use the deep model) and,
+   * TE-0798, the effective autonomy (human_only keeps dispatch off).
+   */
+  dispatchPolicy(it: IndexedItem): {
+    tier?: Tier;
+    min_tier?: Tier;
+    review_depth?: ReviewDepth;
+    autonomy: AutonomyLevel;
+  } {
+    const p = this.dispatchItemPolicy(it);
+    const tier = this.policyTier(it.meta.tier, p);
+    return {
+      ...(tier !== undefined ? { tier } : {}),
+      ...(p.min_tier ? { min_tier: p.min_tier.value } : {}),
+      ...(p.review ? { review_depth: p.review.value } : {}),
+      autonomy: p.autonomy.value,
     };
   }
 
@@ -7596,8 +7658,9 @@ export class WorkspaceOps {
   /** TE-0386 / K4: the item as admit() sees it — the same projection the
    *  dispatcher builds, minus touch_held_by (touchHoldGuard owns that
    *  refusal text here). */
-  private claimRunItem(it: IndexedItem): RunItem {
+  private claimRunItem(it: IndexedItem, policy?: EffectivePolicy): RunItem {
     const meta = it.meta;
+    const p = policy ?? this.dispatchItemPolicy(it);
     return {
       id: meta.id,
       status: meta.status,
@@ -7605,7 +7668,11 @@ export class WorkspaceOps {
       type: meta.type,
       parent: meta.parent,
       domains: meta.domains,
-      tier: meta.tier,
+      // TE-0799: the effective tier — a stored tier below the policy's
+      // min_tier counts as min_tier here too; min_tier rides along so an
+      // untiered session hits the floor's own refusal
+      tier: this.policyTier(meta.tier, p),
+      ...(p.min_tier ? { min_tier: p.min_tier.value } : {}),
       attempts: meta.attempts,
       dispatch_blocked: meta.dispatch_blocked,
       dispatch_push: meta.dispatch_push,
@@ -7826,8 +7893,27 @@ export class WorkspaceOps {
   private assertAdmission(it: IndexedItem, session: Session): void {
     const mode = this.claimMode(it);
     if (!mode) return;
+    // TE-0799: an effective min_tier binds the claim itself — a declared
+    // tier below it refuses naming the policy's source and the tier; a
+    // session with no declared tier refuses with a declare-a-tier hint.
+    // Untiered sessions stay unlimited only while no policy sets min_tier.
+    const policy = this.dispatchItemPolicy(it);
+    const minTier = policy.min_tier;
+    if (minTier) {
+      const source = minTier.sources.map((s) => `${s.kind} ${s.name}`).join(", ");
+      if (session.tier === undefined) {
+        throw new ClaimRefusedError(
+          `policy ${source} sets min_tier ${minTier.value} — this session declares no tier; declare one to claim`,
+        ).withNext(`query {status:"${READY_STATUS}"}`);
+      }
+      if (tierRank(session.tier) < tierRank(minTier.value)) {
+        throw new ClaimRefusedError(
+          `policy ${source} sets min_tier ${minTier.value} — declared tier ${session.tier} is below it`,
+        ).withNext(`query {status:"${READY_STATUS}"}`);
+      }
+    }
     const { actor, ctx } = this.claimAdmissionView(it, session);
-    const a = admit(this.claimRunItem(it), actor, mode, ctx);
+    const a = admit(this.claimRunItem(it, policy), actor, mode, ctx);
     if (!a.ok) {
       throw new ClaimRefusedError(a.reasons.join("; ")).withNext(`query {status:"${READY_STATUS}"}`);
     }
@@ -10106,43 +10192,6 @@ export class WorkspaceOps {
   }
 
   // ---- delegation policy (TE-0798) ---------------------------------------
-
-
-  /**
-   * node id → the names an `app_policies` key may use (id +
-   * aliases) — the same lookup the TE-0797 fold reads. Self-contained so
-   * the autonomy gate never waits on a sibling task's helper.
-   */
-  private dispatchPolicyNames(nodeId: string): string[] {
-    const node =
-      this.index.items.get(nodeId) ?? this.index.duplicateNodes.find((d) => d.meta.id === nodeId);
-    if (!node) return [nodeId];
-    const m = node.meta as unknown as Record<string, unknown>;
-    const aliases = Array.isArray(m.aliases)
-      ? m.aliases.filter((a): a is string => typeof a === "string")
-      : [];
-    return [nodeId, ...aliases];
-  }
-
-  /** The item's effective delegation policy for the autonomy gate —
-   *  the TE-0797 fold over its resolved Apps, groups and domains. */
-  private dispatchItemPolicy(it: IndexedItem): EffectivePolicy {
-    return effectivePolicy(
-      {
-        apps: it.resolved_apps ?? [],
-        domains: it.meta.domains,
-        cross_cutting: it.cross_cutting !== undefined,
-      },
-      this.wsr.ws.config,
-      (id) => this.dispatchPolicyNames(id),
-    );
-  }
-
-  /** TE-0798: the item's effective autonomy — the dispatch board's
-   *  human_only gate reads it here. */
-  dispatchAutonomy(it: IndexedItem): AutonomyLevel {
-    return this.dispatchItemPolicy(it).autonomy.value;
-  }
 
   private policyRank(level: AutonomyLevel): number {
     return AUTONOMY_LEVELS.indexOf(level);

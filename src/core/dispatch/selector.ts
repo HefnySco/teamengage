@@ -7,7 +7,7 @@ import { planPauseReason } from "../index/pause.js";
 import { normalizeAgentName, sessionIdMatches } from "../model/session.js";
 import type { Actor, Capability } from "../model/actor.js";
 import type { RunConfig } from "../model/workspace.js";
-import type { AutonomyLevel } from "../policy/policy.js";
+import type { AutonomyLevel, ReviewDepth } from "../policy/policy.js";
 import type { Clock } from "../clock/clock.js";
 
 /**
@@ -47,6 +47,14 @@ export interface RunItem {
    *  one of the item's resolved Apps — the group: target matches it */
   app_groups?: string[];
   tier?: Tier;
+  /** TE-0799: the effective policy's min_tier floor — set only when a
+   *  delegation policy raises it; the folded `tier` check skips actors
+   *  with no declared tier, so the floor gets its own refusal for them */
+  min_tier?: Tier;
+  /** TE-0799: the item's effective review depth — a policy's `deep` makes
+   *  the review pick require the deep review model whatever the tier;
+   *  `quick` (or unset) keeps today's deep_from_tier rule */
+  review_depth?: ReviewDepth;
   /** TE-0798: the item's effective autonomy — `human_only` refuses every
    *  dispatch pick (the daemon never moves the item); unset reads as the
    *  workspace default, which dispatch treats as allowed */
@@ -233,7 +241,9 @@ export function reviewerModelAllowed(
   if (item.submitted_model !== undefined && model === item.submitted_model) return false;
   if (!reviewModels) return true;
   if (!model) return false;
-  if (tierRank(item.tier) >= tierRank(reviewModels.deep_from_tier)) {
+  // TE-0799: an effective review:deep policy forces the deep model at any
+  // tier; otherwise the item's (effective) tier keeps the deep_from_tier rule
+  if (item.review_depth === "deep" || tierRank(item.tier) >= tierRank(reviewModels.deep_from_tier)) {
     return model === reviewModels.deep;
   }
   const pool = [reviewModels.quick, reviewModels.deep].filter(Boolean);
@@ -273,6 +283,13 @@ export function admit(item: RunItem, actor: Actor, mode: Mode, ctx: AdmissionCon
     tierRank(actor.tier) < tierRank(item.tier)
   ) {
     failed.push(`needs a ${item.tier}-tier agent (you are ${actor.tier})`);
+  }
+  // TE-0799: an effective min_tier binds an untiered actor too — the
+  // folded tier check above skips actors with no declared tier, so the
+  // policy floor refuses them here (the claim gate refuses earlier and
+  // names the policy source)
+  if (item.min_tier !== undefined && actor.tier === undefined) {
+    failed.push(`policy min_tier ${item.min_tier} — this agent declares no tier`);
   }
   // the dispatcher's own breakers are dispatch-only — a manual claim
   // skips them (the human's retry path after the dispatcher gives up or

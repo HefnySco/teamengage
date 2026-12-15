@@ -1525,6 +1525,9 @@ export class Dispatcher {
       ) {
         this.fixes.delete(indexed.meta.id);
       }
+      // TE-0799: the effective delegation policy — min_tier folds into the
+      // tier, review:deep rides to the review pick's model rule
+      const policy = ops.dispatchPolicy(indexed);
       items.push({
         id: indexed.meta.id,
         status: indexed.meta.status,
@@ -1532,8 +1535,10 @@ export class Dispatcher {
         type: indexed.meta.type,
         parent: indexed.meta.parent,
         domains: indexed.meta.domains,
-        tier: indexed.meta.tier,
-        autonomy: ops.dispatchAutonomy(indexed),
+        tier: policy.tier,
+        min_tier: policy.min_tier,
+        review_depth: policy.review_depth,
+        autonomy: policy.autonomy,
         attempts: indexed.meta.attempts,
         dispatch_blocked: indexed.meta.dispatch_blocked,
         dispatch_push: indexed.meta.dispatch_push,
