@@ -25,7 +25,7 @@ import type { PlansStore } from "../store/store.js";
  */
 
 export interface OverlayEvent {
-  kind: "sources_moved" | "overlay_findings" | "watch_error";
+  kind: "sources_moved" | "overlay_findings" | "watch_error" | "documents";
   items?: string[];
   message: string;
 }
@@ -36,6 +36,9 @@ export class OverlayTracker {
   private running: Promise<void> = Promise.resolve();
   private current: OverlayFinding[] = [];
   private closed = false;
+  // TE-0816: pack document files (App, skill, …) that changed since the
+  // last flush — re-indexed through the store queue, bytes never rewritten
+  private docDirty = new Set<string>();
   // chokidar 'error' paths already reported — one log line and one inbox
   // finding per path, so a symlink loop cannot flood the journal
   private watchErrors = new Map<string, WatchPathError>();
@@ -53,15 +56,23 @@ export class OverlayTracker {
       ignoreInitial: true,
       awaitWriteFinish: { stabilityThreshold: 200, pollInterval: 50 },
       // dot-dirs (plans dir, .git) are never task files; non-.md files are
-      // irrelevant but directories must pass so chokidar descends into them
+      // irrelevant but directories must pass so chokidar descends into
+      // them — TE-0816: a pack `files:` glob can name other extensions
+      // (yaml playbooks), so a non-.md file a document type claims stays
+      // watched too
       ignored: (p, stats) =>
         p !== root &&
         (basename(p).startsWith(".") ||
           isForeignTaskDir(root, dirname(p), basename(p)) ||
-          (stats?.isFile() === true && !p.toLowerCase().endsWith(".md")) ||
+          (stats?.isFile() === true &&
+            !p.toLowerCase().endsWith(".md") &&
+            this.store.idx.docTypeForPath(p) === undefined) ||
           symlinkResolvesIntoWatchedRoot(p, rootReal)),
     });
-    const kick = () => this.schedule();
+    const kick = (p: string) => {
+      if (this.store.idx.docTypeForPath(p) !== undefined) this.docDirty.add(p);
+      this.schedule();
+    };
     for (const ev of ["add", "change", "unlink", "unlinkDir"] as const) this.watcher.on(ev, kick);
     // TE-0755: without an 'error' listener a chokidar error (ELOOP from a
     // symlink loop, EACCES, …) is unhandled and kills the daemon. Record
@@ -96,7 +107,37 @@ export class OverlayTracker {
     this.timer = setTimeout(() => {
       this.timer = undefined;
       void this.rescan().catch(() => {});
+      void this.flushDocuments();
     }, this.opts.debounceMs ?? 500);
+  }
+
+  /**
+   * TE-0816: re-index the document files that changed since the last
+   * flush — upsertFile on a live path, removeFile on a gone one, all
+   * inside the store's write queue. A path that fails stays an
+   * invalidFiles finding out of indexDocFile, never a watcher crash.
+   */
+  private async flushDocuments(): Promise<void> {
+    if (!this.docDirty.size) return;
+    const paths = [...this.docDirty];
+    this.docDirty.clear();
+    const reloaded: string[] = [];
+    for (const p of paths) {
+      try {
+        await this.store.reloadDocument(p);
+        reloaded.push(p);
+      } catch (e) {
+        process.stderr.write(
+          `teamengaged: document reload ${p}: ${(e as Error).message}\n`,
+        );
+      }
+    }
+    if (reloaded.length) {
+      this.opts.onEvent?.({
+        kind: "documents",
+        message: `documents reloaded: ${reloaded.length} file(s)`,
+      });
+    }
   }
 
   /** Scan the tree, apply moves, refresh findings. Calls never overlap. */

@@ -804,6 +804,9 @@ export class Index {
    *  the config so `is:stuck` reads the same numbers the web predicate does */
   maxAttempts?: number;
   staleAfterMs?: number;
+  /** the task folder `files:` globs resolve against — read once, it cannot
+   *  move while the index lives (TE-0816: the watchers ask per event) */
+  private _taskFolder?: string;
 
   constructor(
     readonly plansDir: string,
@@ -1044,6 +1047,11 @@ export class Index {
     return idx;
   }
 
+  /** The task folder document globs resolve against (cached — it reads workspace.yaml). */
+  private taskFolder(): string {
+    return (this._taskFolder ??= taskFolderOf(this.plansDir));
+  }
+
   /** The pack object of this index's primary pack name. */
   private primaryPack(): Pack {
     return this.packs === undefined ? PACK : (this.packs.get(this.pack ?? "") ?? PACK);
@@ -1154,6 +1162,14 @@ export class Index {
       const storedFields = doc.storedFields;
       const flag = lifecycleFlag(meta as ItemMeta, p);
       const id = meta.id as string;
+      // TE-0816: a re-parse can land on a new id — the node this file used
+      // to feed must go, or the old id keeps answering with stale data
+      for (const [oldId, old] of [...this.items.entries()]) {
+        if (old.path === rel && oldId !== id) {
+          this.items.delete(oldId);
+          this.dirtyRemoved.add(oldId);
+        }
+      }
       const existing = this.items.get(id);
       if (existing && existing.path !== rel) this.recordNodeCollision(existing, meta, p);
       this.items.set(id, {
@@ -1180,6 +1196,9 @@ export class Index {
       if (flag) this.invalidFiles.set(file, flag);
     } catch (e) {
       this.invalidFiles.set(file, (e as Error).message);
+      // keep the previous node, marked invalid — the item-file path's rule
+      const old = [...this.items.values()].find((i) => i.path === rel);
+      if (old) old.invalid = (e as Error).message;
     }
   }
 
@@ -1196,7 +1215,7 @@ export class Index {
     p: Pack,
     ty: Pack["types"][number],
   ): void {
-    const abs = join(taskFolderOf(this.plansDir), d.path);
+    const abs = join(this.taskFolder(), d.path);
     const rel = relative(this.plansDir, abs);
     this.invalidFiles.delete(abs);
     const meta = { ...d.fields } as Record<string, unknown>;
@@ -1292,7 +1311,7 @@ export class Index {
     type: Pack["types"][number];
   }): boolean {
     if (this.workspaceScope !== "project") return false;
-    const docs = mergedScopeDocuments(taskFolderOf(this.plansDir), dt.pack, dt.type);
+    const docs = mergedScopeDocuments(this.taskFolder(), dt.pack, dt.type);
     if (docs === undefined) return false;
     const ids = new Set(docs.map((d) => d.id));
     for (const [id, it] of [...this.items.entries()]) {
@@ -1323,13 +1342,13 @@ export class Index {
     }
     const docs =
       this.workspaceScope === "project"
-        ? mergedScopeDocuments(taskFolderOf(this.plansDir), dt.pack, dt.type)
+        ? mergedScopeDocuments(this.taskFolder(), dt.pack, dt.type)
         : undefined;
     if (docs) {
       for (const d of docs) this.indexMergedDoc(d, dt.packName, dt.pack, dt.type);
       return;
     }
-    const taskFolder = taskFolderOf(this.plansDir);
+    const taskFolder = this.taskFolder();
     const root = documentGlobDir(taskFolder, dt.type.files!);
     if (!existsSync(root)) return;
     const re = globToRegExp(dt.type.files!);
@@ -1356,6 +1375,20 @@ export class Index {
       }
     }
     return found;
+  }
+
+  /**
+   * TE-0816: the pack document type an absolute (or plans-relative) path
+   * belongs to — the watchers' reload check. A path no `files:` glob
+   * claims (item files, claims, decisions, plain markdown) answers
+   * undefined; a path outside the task folder can never match.
+   */
+  docTypeForPath(
+    path: string,
+  ): { packName: string | undefined; pack: Pack; type: Pack["types"][number] } | undefined {
+    const abs = isAbsolute(path) ? path : join(this.plansDir, path);
+    const tfRel = relative(this.taskFolder(), abs).split(sep).join("/");
+    return this.docTypeForRel(tfRel);
   }
 
   /** Incremental update of one folder node file (TE-0526). */
@@ -1395,8 +1428,7 @@ export class Index {
     // file — re-parse it through the doc codec on the node's own pack,
     // else the write reads as an invalid item and the node's live
     // sections stay stale
-    const tfRel = relative(taskFolderOf(this.plansDir), abs).split(sep).join("/");
-    const docType = this.docTypeForRel(tfRel);
+    const docType = this.docTypeForPath(abs);
     if (docType) {
       // TE-0670: a scope:superglobal doc in a machine_merge project is an
       // overlay — the node is the base+overlay merge, so re-merge the set
@@ -1458,7 +1490,7 @@ export class Index {
       if (!this.duplicates.includes(id)) this.duplicates.push(id);
     }
     // TE-0396 / K-f: fill an absent resolve-field from its body line
-    await this.liftResolveStrings(doc.meta, this.primaryPack(), text, taskFolderOf(this.plansDir));
+    await this.liftResolveStrings(doc.meta, this.primaryPack(), text, this.taskFolder());
     const flag = lifecycleFlag(doc.meta);
     this.items.set(id, {
       meta: doc.meta,
@@ -1497,8 +1529,7 @@ export class Index {
     const abs = isAbsolute(path) ? path : join(this.plansDir, path);
     // TE-0670: a merged-scope document's delete re-runs the merge — the
     // base-only node appears when the last overlay goes away
-    const tfRel = relative(taskFolderOf(this.plansDir), abs).split(sep).join("/");
-    const dt = this.docTypeForRel(tfRel);
+    const dt = this.docTypeForPath(abs);
     if (dt && this.reindexMergedDocs(dt)) {
       this.derive();
       return;

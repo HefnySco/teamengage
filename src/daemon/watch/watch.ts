@@ -21,7 +21,7 @@ import type { PlansStore } from "../store/store.js";
  */
 
 export interface WatchEvent {
-  kind: "human_edit" | "resynced" | "invalid" | "removed" | "claim_change" | "watch_error";
+  kind: "human_edit" | "resynced" | "invalid" | "removed" | "claim_change" | "watch_error" | "documents";
   path: string;
   item?: string;
   message?: string;
@@ -160,6 +160,13 @@ export class PlansWatcher {
           this.emit({ kind: "removed", path });
         }).catch(() => {});
       }
+      // TE-0816: a pack document file inside the plans dir (a standard-mode
+      // task folder, an ops job record) loses its node the same way
+      if (this.isDocFile(path)) {
+        this.store.reloadDocument(path)
+          .then(() => this.emit({ kind: "documents", path, message: "document removed" }))
+          .catch(() => {});
+      }
       if (this.isClaimFile(path)) {
         this.store.enqueue(async () => {
           const item = basename(path, ".yaml");
@@ -195,9 +202,20 @@ export class PlansWatcher {
     return p.endsWith(".md") && p.includes("/decisions/");
   }
 
+  /** TE-0816: a path a loaded pack's `files:` glob claims — re-indexed on change, never rewritten. */
+  private isDocFile(p: string) {
+    return this.store.idx.docTypeForPath(p) !== undefined;
+  }
+
   private debounce(path: string): void {
     if (this.closed) return;
-    if (!this.isItemFile(path) && !this.isClaimFile(path) && !this.isDecisionFile(path)) return;
+    if (
+      !this.isItemFile(path) &&
+      !this.isClaimFile(path) &&
+      !this.isDecisionFile(path) &&
+      !this.isDocFile(path)
+    )
+      return;
     const t = this.pending.get(path);
     if (t) clearTimeout(t);
     this.pending.set(
@@ -233,6 +251,19 @@ export class PlansWatcher {
           if (!own) this.emit({ kind: "invalid", path, message: (e as Error).message });
         }
       });
+      return;
+    }
+    // TE-0816: a pack document file — re-read or drop inside the write
+    // queue. The bytes are never rewritten (no version bump, no human
+    // edit), so a daemon write that already re-indexed itself and a human
+    // edit are both taken as-is; a stale own-write mark is dropped because
+    // doc reloads are idempotent — a duplicate event costs one re-parse.
+    if (this.isDocFile(path)) {
+      this.ownWrites.delete(path);
+      this.store
+        .reloadDocument(path)
+        .then(() => this.emit({ kind: "documents", path, message: "document reloaded" }))
+        .catch(() => {});
       return;
     }
     const text = await readFile(path, "utf8").catch(() => null);

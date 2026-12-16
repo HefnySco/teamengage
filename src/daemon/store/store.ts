@@ -450,6 +450,20 @@ export class PlansStore {
     for (const p of pending) this.onEvent?.(p.ev, p.meta, delta);
   }
 
+  /**
+   * TE-0816: a pack document file (App, skill, rule, machine, playbook, …)
+   * changed or went away on disk — re-read it, or drop its node, inside
+   * the write queue. The file's own bytes are never rewritten here: a
+   * human edit is taken as-is, and a daemon write already re-indexed
+   * itself, so neither produces a false human edit.
+   */
+  reloadDocument(path: string): Promise<void> {
+    return this.enqueue(async () => {
+      if (existsSync(path)) await this.index.upsertFile(path);
+      else this.index.removeFile(path);
+    });
+  }
+
   private async assertReady(): Promise<void> {
     if (!this.ready) await this.init();
   }
