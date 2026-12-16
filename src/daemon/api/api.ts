@@ -2683,6 +2683,10 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       }
       const ops = opsFor(ctx, q);
       const it = ops.item(itemId);
+      // TE-0819: hand the powered ops the stored id — body.item was
+      // uppercased above, and the store writes through the exact key
+      // (a lowercase skill id would 404 inside perform/annotate)
+      const storedId = it.meta.id;
       if (!ops.mandates.get(mandateId)) throw new NotFoundError(`no mandate '${mandateId}'`);
       const event =
         typeof body.event === "string" && body.event.trim() ? body.event.trim() : "seat";
@@ -2759,17 +2763,17 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         const result = await deltaReply(ops, () => {
           switch (action) {
             case "approve":
-              return ops.approve(itemId, undefined, mandateId, cost);
+              return ops.approve(storedId, undefined, mandateId, cost);
             case "answer":
               // decidedBy names the run so the decision file records who
               // really answered — 'human' no longer claims a steward's pick
-              return ops.answer(itemId, text ?? "", mandateId, cost, runId);
+              return ops.answer(storedId, text ?? "", mandateId, cost, runId);
             case "accept":
-              return ops.accept(itemId, "human", body.force === true, mandateId, cost);
+              return ops.accept(storedId, "human", body.force === true, mandateId, cost);
             case "reject":
-              return ops.reject(itemId, text, body.release === true, mandateId, cost);
+              return ops.reject(storedId, text, body.release === true, mandateId, cost);
             case STEWARD_HOLD:
-              return ops.hold(itemId, text, mandateId, cost);
+              return ops.hold(storedId, text, mandateId, cost);
             default:
               throw new ValidationError(`unknown steward action '${action}'`);
           }
@@ -2789,7 +2793,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         // touched the item without a powered action, which counts toward
         // stop.no_progress
         const { recorded } = await ops.stewardAdvice({
-          item: itemId,
+          item: storedId,
           mandate: mandateId,
           run: runId,
           event,

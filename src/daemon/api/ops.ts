@@ -3158,7 +3158,9 @@ export class WorkspaceOps {
 
   /** Does the mandate's scope selector cover this item? */
   private mandateInScope(m: Mandate, itemId: string): boolean {
-    const it = this.index.get(itemId);
+    // TE-0819: callers hand the uppercased id — document nodes keep their
+    // own case, so the lookup folds like ops.item does
+    const it = this.index.getInsensitive(itemId);
     if (!it) return false;
     const itemsById = new Map<string, RunItem>();
     for (const x of this.index.items.values()) {
@@ -3239,7 +3241,7 @@ export class WorkspaceOps {
     if (refusal) throw new ForbiddenError(refusal);
     // TE-0798: human_only bars every mandate power on the item — the human's
     // own unmandated actions never reach this check
-    const it = this.index.get(id);
+    const it = this.index.getInsensitive(id);
     if (it) {
       const policy = this.dispatchItemPolicy(it);
       if (policy.autonomy.value === "human_only") {
@@ -3286,7 +3288,10 @@ export class WorkspaceOps {
       // landed under it; the use count is moot on an ended mandate
       if (!(e instanceof ConflictError)) throw e;
     }
-    await this.store.annotate(id, {
+    // TE-0819: the log line lands through the stored id — an uppercased
+    // guess can name a different node when a task and a document share
+    // an id under case folding
+    await this.store.annotate(itemId, {
       heading: "Log",
       lines: [`- ${this.clock.iso()} human ${power} under ${m.id}`],
     });
@@ -3305,7 +3310,7 @@ export class WorkspaceOps {
    *  one mandated action (an epic approve's draft children). */
   async mandateNote(m: Mandate | undefined, itemId: string, power: MandatePower): Promise<void> {
     if (!m) return;
-    await this.store.annotate(itemId.toUpperCase(), {
+    await this.store.annotate(itemId, {
       heading: "Log",
       lines: [`- ${this.clock.iso()} human ${power} under ${m.id}`],
     });
@@ -3413,6 +3418,9 @@ export class WorkspaceOps {
     model?: string | null;
   }): Promise<{ recorded: boolean }> {
     const item = decision.item.trim().toUpperCase();
+    // TE-0819: the annotate write needs the stored id — the uppercase form
+    // is only for the dedup and event fields, which always carry it
+    const stored = decision.item.trim();
     const recommendation = decision.recommendation.trim();
     const recent = await this.stewardDecisions(200);
     const last = recent.find(
@@ -3422,7 +3430,7 @@ export class WorkspaceOps {
         d.recommendation !== undefined,
     );
     if (last?.recommendation === recommendation) return { recorded: false };
-    await this.store.annotate(item, {
+    await this.store.annotate(stored, {
       heading: "Log",
       lines: [
         `- ${this.clock.iso()} steward ${decision.kind} under ${decision.mandate}: ${recommendation}`,

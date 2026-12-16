@@ -504,15 +504,22 @@ export class PlansStore {
     sectionWrites: Array<{ heading: string; text: string }> = [],
     recCtx: RecordCtx = {},
   ): Promise<string> {
-    const it = this.index.get(meta.id);
     // TE-0452: a pack document node's open frontmatter never parses through
-    // the item schema — the doc codec keeps every stored key
-    const doc = it !== undefined && this.isDocNode(it) ? parseDocFile(text, path) : parseItemFile(text, path);
+    // the item schema — the doc codec keeps every stored key. TE-0819: a
+    // document's stored frontmatter carries no id (the node id is derived),
+    // so the doc check falls back to the path's `files:` glob
+    const it = typeof meta.id === "string" ? this.index.get(meta.id) : undefined;
+    const docType = it === undefined ? this.index.docTypeForPath(path) : undefined;
+    const isDoc = it !== undefined ? this.isDocNode(it) : docType !== undefined;
+    const doc = isDoc ? parseDocFile(text, path) : parseItemFile(text, path);
     doc.meta = meta;
     // TE-0452: record streams resolve on the node's own pack — a node of a
     // second pack carries the streams its pack declares, the bound pack
     // stays the fallback
-    const ctx = { ...recCtx, pack: recCtx.pack ?? (it === undefined ? undefined : this.index.packOf(it)) };
+    const ctx = {
+      ...recCtx,
+      pack: recCtx.pack ?? (it !== undefined ? this.index.packOf(it) : docType?.pack),
+    };
     for (const l of logLines) appendLog(doc, l, ctx);
     for (const s of sectionWrites) {
       const stream = streamOfSection(s.heading, ctx.pack);
@@ -1524,8 +1531,12 @@ ${renderRecordLine(MOVE_STREAM, {
   ): Promise<ItemMeta> {
     return this.enqueue(async () => {
       await this.assertReady();
-      const it = this.index.get(id);
+      // TE-0819: callers may hand an uppercased id — document nodes keep
+      // their own case, so resolve like the index's other reads do and
+      // keep the stored id for the record and the commit
+      const it = this.index.getInsensitive(id);
       if (!it) throw new NotFoundError(`item ${id} not found`);
+      const storedId = it.meta.id;
       const absPath = join(this.ws.plansDir, it.path);
       const isDoc = this.isDocNode(it);
       const doc = isDoc
@@ -1550,13 +1561,13 @@ ${renderRecordLine(MOVE_STREAM, {
         opts.log ?? [],
         [{ heading: opts.heading, text: opts.lines.join("\n") + "\n" }],
         {
-          node: id,
+          node: storedId,
           at: meta.updated,
           actor: { session: a?.session ?? "daemon", machine: a?.machine ?? this.machine },
           ...(opts.basis ? { basis: opts.basis } : {}),
         },
       );
-      await this.commitPaths([it.path], `te: ${id} annotated`);
+      await this.commitPaths([it.path], `te: ${storedId} annotated`);
       await this.index.upsertFile(absPath);
       return meta;
     });
