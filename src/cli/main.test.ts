@@ -349,5 +349,7 @@ d3("te guard mail delivery end-to-end (dist) (TE-0287)", () => {
     expect3(hung).toEqual({ code: 0, out: "" });
     await new Promise<void>((res) => hang.close(() => res()));
     rmSync(hangHome, { recursive: true, force: true });
-  }, 30_000);
+    // ~23 s of real daemon round-trips idle — past 30 s on a loaded
+    // parity worker (TE-0817)
+  }, 90_000);
 });
