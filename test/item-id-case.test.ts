@@ -200,3 +200,54 @@ describe("TE-0813 — item ids resolve without regard to case", () => {
     expect(b.item.meta.type).toBe("task");
   });
 });
+
+describe("TE-0814 — item action routes resolve the id without regard to case", () => {
+  // the human-seat actions need no session token; the bearer token only
+  // opens the API — a session header would flip some routes to agent rules
+  const post = (id: string, action: string, body: unknown = {}) =>
+    httpCall("POST", `/api/items/${id}/${action}?ws=ws`, {
+      bearer: true,
+      body,
+    });
+
+  it("star, domains and relate on a kebab-case skill do not give NOT_FOUND, lower or upper", async () => {
+    for (const id of ["de-cpp-engineer", "DE-CPP-ENGINEER"]) {
+      for (const [action, body] of [
+        ["star", {}],
+        ["domains", { domains: ["teamengage"] }],
+        ["relate", { relates: [] }],
+      ] as const) {
+        const r = await post(id, action, body);
+        expect(r.status, `${action} ${id}: ${r.text}`).not.toBe(404);
+      }
+    }
+  });
+
+  it("star, domains and relate on a lowercase App do not give NOT_FOUND, lower or upper", async () => {
+    for (const id of ["app-cool", "APP-COOL"]) {
+      for (const [action, body] of [
+        ["star", {}],
+        ["domains", { domains: ["teamengage"] }],
+        ["relate", { relates: [] }],
+      ] as const) {
+        const r = await post(id, action, body);
+        expect(r.status, `${action} ${id}: ${r.text}`).not.toBe(404);
+      }
+    }
+  });
+
+  it("star with a lowercase task id stars the stored uppercase task", async () => {
+    const r = await post("ws-0002", "star", {});
+    expect(r.status, r.text).toBe(200);
+    const got = await httpCall("GET", "/api/items/WS-0002?ws=ws", { bearer: true });
+    expect(got.status).toBe(200);
+    const meta = JSON.parse(got.text).item.meta;
+    expect(meta.id).toBe("WS-0002");
+    expect(meta.star_color ?? meta.starred).toBeTruthy();
+  });
+
+  it("an unknown id still gives 404 on an action route", async () => {
+    const r = await post("no-such-node", "star", {});
+    expect(r.status).toBe(404);
+  });
+});

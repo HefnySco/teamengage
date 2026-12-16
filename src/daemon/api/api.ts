@@ -3063,8 +3063,11 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         const d = dispatcherFor(ws);
         const ops = opsFor(ctx, ws);
         return await deltaReply(ops, async () => {
-          if (lever === "push") await d.pushItem(id.toUpperCase());
-          else await d.unpushItem(id.toUpperCase());
+          // TE-0814: same stored-id resolution as the act() wrapper —
+          // the dispatcher's lookup is case-sensitive
+          const storedId = ops.item(id).meta.id;
+          if (lever === "push") await d.pushItem(storedId);
+          else await d.unpushItem(storedId);
           if (d.isEnabled()) d.tick();
           return d.status();
         });
@@ -4263,7 +4266,12 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         if (mandate !== undefined && !MANDATE_ACT_ACTIONS.has(path)) {
           throw new ForbiddenError(`mandate ${mandate} grants no power for '${path}'`);
         }
-        return await deltaReply(ops, () => fn(ops, id.toUpperCase(), body, mandate, req));
+        // TE-0814: resolve the typed id once — exact key first, then a
+        // case-insensitive match — and hand fn the stored id, because the
+        // store writes through the stored key (a lowercase task id still
+        // lands on its uppercase item)
+        const storedId = ops.item(id).meta.id;
+        return await deltaReply(ops, () => fn(ops, storedId, body, mandate, req));
       } catch (e) {
         return sendErr(reply, e);
       }
