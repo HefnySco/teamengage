@@ -595,6 +595,16 @@ export interface TaskTreeScan {
   titles?: Map<string, string>;
 }
 
+/**
+ * TE-0812: folders that never hold task files — dependency trees, and the
+ * code checkouts agents park in <task folder>/worktrees/. The scan and the
+ * overlay watcher both skip them, so a worktree cannot eat the user's
+ * inotify watches or list its README files as untracked tasks.
+ */
+export function isForeignTaskDir(root: string, parent: string, name: string): boolean {
+  return name === "node_modules" || (name === "worktrees" && parent === root);
+}
+
 /** Every `.md` under the root (dot-dirs skipped), split into tagged / untagged. */
 export async function scanTaskTree(root: string, ignore: string[] = []): Promise<TaskTreeScan> {
   const ig = ignore.map(globToRegExp);
@@ -612,6 +622,7 @@ export async function scanTaskTree(root: string, ignore: string[] = []): Promise
       if (e.isDirectory()) {
         // TE-0746: <task folder>/skills/ holds workspace skills — never task files
         if (d === root && e.name === "skills") continue;
+        if (isForeignTaskDir(root, d, e.name)) continue;
         await walk(p);
       } else if (e.name.toLowerCase().endsWith(".md")) {
         // machines/*.machine.md (+ *.machine.trans.md), envs/*.env.md and

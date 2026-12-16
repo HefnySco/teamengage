@@ -34,6 +34,38 @@ export interface WatchPathError {
   message: string;
 }
 
+/** The `path` of the one entry a full watch limit gets (TE-0812). */
+export const WATCH_LIMIT_PATH = "(file-watch limit)";
+
+/**
+ * Record a chokidar error in `seen`; returns the new entry, or undefined
+ * when it was reported before. One entry per path (TE-0755) — but a full
+ * watch limit (ENOSPC, EMFILE) fails every later path the same way, so it
+ * gets one entry in all and names the limit to raise (TE-0812).
+ */
+export function recordWatchError(
+  seen: Map<string, WatchPathError>,
+  err: unknown,
+): WatchPathError | undefined {
+  const e = err as NodeJS.ErrnoException;
+  const limit = e?.code === "ENOSPC" || e?.code === "EMFILE";
+  const path = limit
+    ? WATCH_LIMIT_PATH
+    : typeof e?.path === "string" && e.path
+      ? e.path
+      : "(unknown path)";
+  if (seen.has(path)) return undefined;
+  const entry: WatchPathError = {
+    path,
+    ...(typeof e?.code === "string" ? { code: e.code } : {}),
+    message: limit
+      ? "no free file watches — some file changes are not seen; raise fs.inotify.max_user_watches (or max_user_instances), then restart the daemon"
+      : (e?.message ?? String(err)),
+  };
+  seen.set(path, entry);
+  return entry;
+}
+
 export interface PlansWatcherOpts {
   debounceMs?: number;
   onEvent?: (e: WatchEvent) => void;
@@ -306,19 +338,12 @@ export class PlansWatcher {
 
   private onWatchError(err: unknown): void {
     if (this.closed) return;
-    const e = err as NodeJS.ErrnoException;
-    const path = typeof e?.path === "string" && e.path ? e.path : "(unknown path)";
-    if (this.watchErrors.has(path)) return;
-    const entry: WatchPathError = {
-      path,
-      ...(typeof e?.code === "string" ? { code: e.code } : {}),
-      message: e?.message ?? String(err),
-    };
-    this.watchErrors.set(path, entry);
+    const entry = recordWatchError(this.watchErrors, err);
+    if (!entry) return;
     process.stderr.write(
-      `teamengaged: watch error ${path}: ${entry.code ?? "?"} ${entry.message}\n`,
+      `teamengaged: watch error ${entry.path}: ${entry.code ?? "?"} ${entry.message}\n`,
     );
-    this.emit({ kind: "watch_error", path, message: entry.message });
+    this.emit({ kind: "watch_error", path: entry.path, message: entry.message });
   }
 
   private emit(e: WatchEvent): void {

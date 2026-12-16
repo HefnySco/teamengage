@@ -418,6 +418,7 @@ import type { Index } from "../../core/index/index.js";
 import { messagePriority, type MailVia, type Message } from "../store/mail.js";
 import type { PerformResult } from "../store/store.js";
 import { writeFileAtomic } from "../store/atomic.js";
+import { WATCH_LIMIT_PATH } from "../watch/watch.js";
 import { eventFileName, eventsSignature } from "../../core/events/log.js";
 import { sweepPendingLessons } from "./sweep-lessons.js";
 
@@ -7109,12 +7110,17 @@ export class WorkspaceOps {
 
   /** The inbox line for each survived watcher error — names the bad path. */
   private watchErrorFindings(): Finding[] {
-    return this.watchPathErrors().map((e) => ({
+    // both watchers hit a full watch limit together — one finding (TE-0812)
+    const byPath = new Map(this.watchPathErrors().map((e) => [e.path, e]));
+    return [...byPath.values()].map((e) => ({
       severity: "warning",
       kind: "watcher_error",
       path: e.path,
       owner: "human",
-      fix: "remove or fix the path so the watcher can read it",
+      fix:
+        e.path === WATCH_LIMIT_PATH
+          ? "raise fs.inotify.max_user_watches with sysctl, then restart the daemon"
+          : "remove or fix the path so the watcher can read it",
       message: `watcher cannot read ${e.path}${e.code ? ` (${e.code})` : ""}: ${e.message}`,
     }));
   }

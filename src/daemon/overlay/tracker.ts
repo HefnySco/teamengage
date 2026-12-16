@@ -1,9 +1,18 @@
 import { watch, type FSWatcher } from "chokidar";
 import { realpathSync } from "node:fs";
-import { basename } from "node:path";
-import { scanTaskTree, overlayReport, type OverlayFinding } from "../../core/files/source.js";
+import { basename, dirname } from "node:path";
+import {
+  isForeignTaskDir,
+  scanTaskTree,
+  overlayReport,
+  type OverlayFinding,
+} from "../../core/files/source.js";
 import { WATCHER_READY } from "../pack.js";
-import { symlinkResolvesIntoWatchedRoot, type WatchPathError } from "../watch/watch.js";
+import {
+  recordWatchError,
+  symlinkResolvesIntoWatchedRoot,
+  type WatchPathError,
+} from "../watch/watch.js";
 import type { PlansStore } from "../store/store.js";
 
 /**
@@ -48,6 +57,7 @@ export class OverlayTracker {
       ignored: (p, stats) =>
         p !== root &&
         (basename(p).startsWith(".") ||
+          isForeignTaskDir(root, dirname(p), basename(p)) ||
           (stats?.isFile() === true && !p.toLowerCase().endsWith(".md")) ||
           symlinkResolvesIntoWatchedRoot(p, rootReal)),
     });
@@ -67,17 +77,10 @@ export class OverlayTracker {
 
   private onWatchError(err: unknown): void {
     if (this.closed) return;
-    const e = err as NodeJS.ErrnoException;
-    const path = typeof e?.path === "string" && e.path ? e.path : "(unknown path)";
-    if (this.watchErrors.has(path)) return;
-    const entry: WatchPathError = {
-      path,
-      ...(typeof e?.code === "string" ? { code: e.code } : {}),
-      message: e?.message ?? String(err),
-    };
-    this.watchErrors.set(path, entry);
+    const entry = recordWatchError(this.watchErrors, err);
+    if (!entry) return;
     process.stderr.write(
-      `teamengaged: watch error ${path}: ${entry.code ?? "?"} ${entry.message}\n`,
+      `teamengaged: watch error ${entry.path}: ${entry.code ?? "?"} ${entry.message}\n`,
     );
     this.opts.onEvent?.({ kind: "watch_error", message: entry.message });
   }
