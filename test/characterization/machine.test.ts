@@ -896,7 +896,8 @@ describe("coverage: every machine case is in the tables", () => {
 
   // replays the full matrix for every action — real CPU work that doubles
   // under a parallel parity run, so it gets a timeout sized to that
-  it("every action is exercised as allowed somewhere and refused somewhere", { timeout: 120_000 }, async () => {
+  // (TE-0817: the skill lifecycle rows grew the probe set past 120 s)
+  it("every action is exercised as allowed somewhere and refused somewhere", { timeout: 300_000 }, async () => {
     // the two matrices plus the variant rows must show each action both
     // ways; an action that can never succeed (or never fail) points at a
     // table gap or a machine change

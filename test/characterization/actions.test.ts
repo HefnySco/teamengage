@@ -30,9 +30,15 @@ const ctxForKind = (kind: ActorKind, claimed: boolean) =>
       : {}),
   });
 
+// the round-trip is a synchronous CPU burst — yield between cells so a
+// loaded worker's RPC channel stays alive, and give it the timeout the
+// machine matrix's coverage replay already carries (TE-0817: the skill
+// lifecycle rows grew the probe set past the default 60 s)
+const tick = () => new Promise((r) => setImmediate(r));
+
 describe("availableActions answers what the call does", () => {
   for (const claimed of [false, true]) {
-    it(`round-trips every entry — ${claimed ? "claimed" : "unclaimed"} item`, () => {
+    it(`round-trips every entry — ${claimed ? "claimed" : "unclaimed"} item`, { timeout: 120_000 }, async () => {
       for (const type of ITEM_TYPES) {
         for (const status of STATUSES) {
           for (const kind of ACTOR_KINDS) {
@@ -51,6 +57,7 @@ describe("availableActions answers what the call does", () => {
                 );
               }
             }
+            await tick();
           }
         }
       }
