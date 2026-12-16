@@ -7,6 +7,7 @@ import {
   readFileSync,
   chmodSync,
   existsSync,
+  renameSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -150,11 +151,16 @@ function fakeAgent(): string {
   const dir = join(home, "bin");
   mkdirSync(dir, { recursive: true });
   const script = join(dir, "fake-coder");
+  // a still-sleeping agent from an earlier test holds the script open —
+  // writing it in place answers ETXTBSY, so stage the bytes and rename
+  // over it (rename swaps the directory entry; the sleeper keeps its inode)
+  const staged = `${script}.${process.pid}.tmp`;
   writeFileSync(
-    script,
+    staged,
     '#!/bin/sh\necho "fake-coder alive on $TE_ITEM"\nexec sleep 120\n',
   );
-  chmodSync(script, 0o755);
+  chmodSync(staged, 0o755);
+  renameSync(staged, script);
   return script;
 }
 

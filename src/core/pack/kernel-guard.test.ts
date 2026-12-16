@@ -507,7 +507,9 @@ const unrelated = () => { const body = { scopednoise: 0 }; return body; };
     expect([...OPS_PENDING.keys()]).toEqual([]);
   });
 
-  it("finds no pack type/status/relation literal in kernel sources", () => {
+  // the walk reads every kernel source — ~20 s idle, past the 60 s default
+  // on a parity worker sharing the box (TE-0817)
+  it("finds no pack type/status/relation literal in kernel sources", { timeout: 120_000 }, () => {
     const hits: string[] = [];
     for (const file of files) {
       const rel = relName(file);
