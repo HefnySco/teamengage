@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -90,6 +90,9 @@ beforeAll(async () => {
   // a draft carrying a hand domain that is neither App nor cross_cutting
   draftWithTouches("WS-0003", "droneengage_studio: src/**", ["teamengage"]);
 
+  // the same stray domain on a finished item — nobody acts on it (TE-0811)
+  item("WS-0004", "done", "task", "domains: [teamengage]\n");
+
   execFileSync("git", ["init", "-b", "main"], { cwd: plans });
   execFileSync("git", ["config", "user.email", "t@t"], { cwd: plans });
   execFileSync("git", ["config", "user.name", "t"], { cwd: plans });
@@ -167,6 +170,25 @@ describe("te validate — the hand-domain finding (TE-0767)", () => {
   });
 });
 
+describe("the finding stays actionable (TE-0811)", () => {
+  it("skips an item on a terminal status", () => {
+    expect(store.idx.items.get("WS-0004")?.meta.domains).toContain("teamengage");
+    expect(appDomainFindings().map((f) => f.item)).not.toContain("WS-0004");
+  });
+
+  it("is dormant while no domain is flagged cross_cutting", () => {
+    const file = join(plans, "workspace.yaml");
+    const before = readFileSync(file, "utf8");
+    expect(appDomainFindings().length).toBeGreaterThan(0);
+    try {
+      writeFileSync(file, before.replace(/cross_cutting: true/g, "cross_cutting: false"));
+      expect(appDomainFindings()).toHaveLength(0);
+    } finally {
+      writeFileSync(file, before);
+    }
+  });
+});
+
 describe("dormant without the apps pack (TE-0767)", () => {
   it("propose stores only the given domains and validate stays silent", async () => {
     const h = mkdtempSync(join(tmpdir(), "te-app-domains-noapps-"));
@@ -198,9 +220,7 @@ describe("dormant without the apps pack (TE-0767)", () => {
         "human",
       );
       expect(ops2.index.get(r.ids[0])!.meta.domains).toEqual(["test"]);
-      expect(
-        validate(store2.idx).filter((f) => f.kind === "app_domain"),
-      ).toHaveLength(0);
+      expect(validate(store2.idx).filter((f) => f.kind === "app_domain")).toHaveLength(0);
     } finally {
       rmSync(h, { recursive: true, force: true });
     }

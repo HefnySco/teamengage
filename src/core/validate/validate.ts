@@ -633,7 +633,9 @@ export function crossCuttingFindings(index: Index): Finding[] {
  * both are skipped. Dormant without the apps pack (no pack declares it,
  * so resolved_apps stays empty everywhere) and when workspace.yaml
  * cannot be read — the cross_cutting flags live there, and guessing
- * them would warn on every hand domain.
+ * them would warn on every hand domain. TE-0811: also dormant while no
+ * domain is flagged cross_cutting (the workspace has not adopted the rule),
+ * and silent on finished or archived items — nobody acts on those.
  */
 export function appDomainFindings(index: Index): Finding[] {
   if (!index.loadedPacks().some((p) => p.name === APPS_PACK)) return [];
@@ -648,10 +650,12 @@ export function appDomainFindings(index: Index): Finding[] {
       .filter(([, d]) => d?.cross_cutting === true)
       .map(([n]) => normalizeDomain(n)),
   );
+  if (!crossCutting.size) return [];
   const out: Finding[] = [];
   for (const it of index.items.values()) {
     const pack = index.packOf(it);
     if (!pack || (it.pack ?? index.pack) === APPS_PACK) continue;
+    if (pack.terminal.has(it.meta.status) || it.meta.archived) continue;
     if (typeSpec(pack, it.meta.type)?.source === true) continue;
     const appDomains = new Set<string>();
     for (const aid of it.resolved_apps ?? []) {
