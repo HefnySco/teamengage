@@ -57,6 +57,11 @@ export function documentNodeFromText(
   type: Pack["types"][number],
 ): DocumentNodeData {
   const doc = parsePackDocFile(text, file, type.document?.form ?? "markdown");
+  // TE-0817: the status line's value is case-insensitive — convert it,
+  // never refuse it (a SKILL.md may say `status: Done`)
+  if (typeof doc.meta.status === "string") {
+    doc.meta.status = doc.meta.status.trim().toLowerCase();
+  }
   const source = { ...doc.meta } as Record<string, unknown>;
   const meta = { ...doc.meta } as Record<string, unknown>;
   const storedFields = new Set(Object.keys(meta));

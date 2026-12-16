@@ -143,6 +143,18 @@ export function typeSpec(pack: Pack, id: string) {
 }
 
 /**
+ * TE-0817: the node's type declares `standing` — its lifecycle states are
+ * standing states (in use, out of use), never completed work. Lifecycle
+ * sweeps never auto-archive it and finished-work rollups skip its nodes.
+ */
+export function standingNode(
+  pack: Pack | undefined,
+  it: { meta: { type: string } },
+): boolean {
+  return pack !== undefined && typeSpec(pack, it.meta.type)?.standing === true;
+}
+
+/**
  * TE-0537 / SV1: the class a type runs as when the pack declares none —
  * read off the flags every pack already carries: a container rolls its
  * state up from its parts, a claimable type runs the work machine, a
@@ -1396,6 +1408,23 @@ export function validatePack(raw: unknown, path: string): Pack {
   // every declared status names a pack status, `initial` is one of them,
   // and no transition row the type can fire lands it outside the set
   for (const ty of pack.types) {
+    // TE-0817: a per-status display override or the standing flag only make
+    // sense on a type that declares the lifecycle they hang off
+    if (ty.status_display !== undefined) {
+      if (ty.statuses === undefined) {
+        fail(path, `type '${ty.id}' declares status_display without statuses — declare the set first`);
+      }
+      for (const s of Object.keys(ty.status_display)) {
+        if (!statusSet.has(s)) {
+          fail(path, `type '${ty.id}' status_display names undeclared status '${s}'`);
+        } else if (ty.statuses !== undefined && !ty.statuses.includes(s)) {
+          fail(path, `type '${ty.id}' status_display '${s}' is outside its declared statuses`);
+        }
+      }
+    }
+    if (ty.standing === true && ty.statuses === undefined) {
+      fail(path, `type '${ty.id}' declares standing without statuses — there is no terminal state to stand`);
+    }
     if (ty.statuses === undefined) {
       if (ty.initial !== undefined) {
         fail(path, `type '${ty.id}' declares initial without statuses — declare the set first`);
@@ -1822,6 +1851,17 @@ export function validatePack(raw: unknown, path: string): Pack {
         } else if (!typeFieldAdmits(ty, field)) {
           fail(path, `type '${ty.id}' document path reads '${field}' outside its declared field set`);
         }
+      }
+    }
+    // TE-0817: status_line makes the frontmatter `status:` line the type's
+    // whole persisted lifecycle — markdown form only, and the type must
+    // declare the statuses the line can carry
+    if (ty.document?.status_line === true) {
+      if (ty.document.form === "yaml") {
+        fail(path, `type '${ty.id}' status_line is markdown-form only`);
+      }
+      if (ty.statuses === undefined) {
+        fail(path, `type '${ty.id}' status_line needs declared statuses — the line carries the lifecycle`);
       }
     }
     if (

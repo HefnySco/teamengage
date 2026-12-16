@@ -18,11 +18,11 @@ import { glossText } from "./glossary.js";
 
 // the titled status mark app.js has always used — StatusBadge below is the
 // quiet variant the generic rows carry; this one keeps the glossary tooltip
-export const Badge = ({ s }) =>
-  html`<span class="badge ${pack.statusBadge(s)}" title=${glossText(s)}>${pack.statusLabel(s)}</span>`;
+export const Badge = ({ s, type }) =>
+  html`<span class="badge ${pack.statusBadge(s, type)}" title=${glossText(s)}>${pack.statusLabel(s, type)}</span>`;
 
-export const StatusBadge = ({ status }) =>
-  html`<span class=${`badge ${pack.statusBadge(status)}`}>${pack.statusLabel(status)}</span>`;
+export const StatusBadge = ({ status, type }) =>
+  html`<span class=${`badge ${pack.statusBadge(status, type)}`}>${pack.statusLabel(status, type)}</span>`;
 
 export const TypeChip = ({ type }) =>
   html`<span class=${`badge border ${pack.typeTint(type)}`}>${pack.typeLabel(type)}</span>`;
@@ -57,16 +57,16 @@ export const RowBadges = ({ row, progress }) => {
   </span>`;
 };
 
-export const StatusChips = ({ statuses, selected, onToggle }) =>
+export const StatusChips = ({ statuses, selected, onToggle, type }) =>
   html`<span class="d-inline-flex gap-1 flex-wrap">
     ${(statuses ?? []).map((s) =>
       html`<button key=${s} type="button"
         class=${`btn btn-sm ${selected?.has(s) ? "btn-primary" : "btn-outline-secondary"}`}
-        title=${pack.statusLabel(s)}
+        title=${pack.statusLabel(s, type)}
         onClick=${(e) => {
           e.stopPropagation();
           onToggle(s);
-        }}>${pack.statusLabel(s)}</button>`)}
+        }}>${pack.statusLabel(s, type)}</button>`)}
   </span>`;
 
 /* ---- row actions ------------------------------------------------------------ */

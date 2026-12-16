@@ -3,7 +3,7 @@ import type { IndexedItem } from "../index/index.js";
 import { isStale } from "../model/claim.js";
 import { PACK } from "../model/item.js";
 import { KERNEL_PHASES } from "../pack/schema.js";
-import { typeSpec, flagOf, phaseStatus, expandTo } from "../pack/load.js";
+import { typeSpec, flagOf, phaseStatus, expandTo, standingNode, type Pack } from "../pack/load.js";
 
 /**
  * Daily digest for the human (GL-0320). Reads only the event log and the
@@ -69,9 +69,19 @@ export function digestSince(events: Event[], fallback: string): string {
 export function buildDigest(
   events: Event[],
   items: Map<string, IndexedItem>,
-  opts: { since?: string; staleAfterMs: number; maxAttempts: number; now?: number },
+  opts: {
+    since?: string;
+    staleAfterMs: number;
+    maxAttempts: number;
+    now?: number;
+    /** TE-0817: resolves an item's own pack — a `standing` type's nodes
+     *  are never finished work, so every list below skips them */
+    packOf?: (it: IndexedItem) => Pack | undefined;
+  },
 ): Digest {
   const now = opts.now ?? Date.now();
+  const standing = (it: IndexedItem | undefined): boolean =>
+    it !== undefined && standingNode(opts.packOf?.(it), it);
   const since = opts.since ?? digestSince(events, new Date(now - 24 * 3600_000).toISOString());
   const fhLine = (id: string, key: "what" | "how"): string | undefined => {
     const body = items
@@ -109,6 +119,7 @@ export function buildDigest(
   }
   const plans = new Map<string, DigestLine[]>();
   for (const [id, plan] of [...done.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    if (standing(items.get(id))) continue;
     if (!plans.has(plan)) plans.set(plan, []);
     plans.get(plan)!.push(line(id));
   }
@@ -122,6 +133,7 @@ export function buildDigest(
   for (const it of items.values()) {
     const m = it.meta;
     if (m.archived) continue;
+    if (standing(it)) continue;
     if (!OPEN.has(m.status)) continue;
     const why: string[] = [];
     if (flagOf(PACK, m.status) === "pauses") why.push("on hold");

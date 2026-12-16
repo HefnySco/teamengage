@@ -89,10 +89,17 @@ describe("workspace skills as board nodes (TE-0753)", () => {
     expect(de.values?.description).toBe("Connect to the DroneEngage Pi hosts over SSH.");
   });
 
-  it("skill nodes cannot be claimed and no transition moves their status", () => {
+  it("skill nodes cannot be claimed and only the human lifecycle moves them (TE-0817)", () => {
     const spec = typeSpec(PACK, "skill");
     expect(spec?.claimable).toBe(false);
     expect(spec?.source).toBe(true);
+    // the lifecycle: draft → done (activate), draft|done → hold, hold|done → draft
+    expect(spec?.statuses).toEqual(["draft", "hold", "done"]);
+    expect(spec?.initial).toBe("draft");
+    expect(spec?.standing).toBe(true);
+    expect(spec?.document?.status_line).toBe(true);
+    // done prints as active for the skill type only
+    expect(spec?.status_display?.done?.label).toEqual({ en: "active", ar: "نشط" });
 
     // the indexed document node carries the real meta — the skill type
     // is pack-declared, so ItemMeta.parse admits it like any other type
@@ -113,14 +120,26 @@ describe("workspace skills as board nodes (TE-0753)", () => {
       transition(m, { type: "claim", claim } as Action, AGENT, ctx, PACK),
     ).toThrow();
     expect(() => transition(m, { type: "drop", reason: "x" } as Action, HUMAN, ctx, PACK)).toThrow();
-    expect(() => transition(m, { type: "complete" } as Action, HUMAN, ctx, PACK)).toThrow();
+    // an agent can never move a skill — every lifecycle row is by: human
+    expect(() => transition(m, { type: "complete" } as Action, AGENT, ctx, PACK)).toThrow();
+    // the human lifecycle: draft → done → hold → draft
+    const done = transition(m, { type: "complete" } as Action, HUMAN, ctx, PACK);
+    expect(done.meta.status).toBe("done");
+    const held = transition(done.meta as typeof m, { type: "hold", reason: "x" } as Action, HUMAN, ctx, PACK);
+    expect(held.meta.status).toBe("hold");
+    const back = transition(held.meta as typeof m, { type: "to_draft" } as Action, HUMAN, ctx, PACK);
+    expect(back.meta.status).toBe("draft");
+    // no row moves a skill to ready — unhold stays scoped to work types
+    expect(() =>
+      transition(held.meta as typeof m, { type: "unhold" } as Action, { kind: "daemon", session: "daemon", machine: "desktop" } as Actor, ctx, PACK),
+    ).toThrow();
 
-    // structurally: no transition row a skill admits lands it off draft
+    // structurally: every row a skill admits lands inside its declared set
     for (const e of PACK.transitions) {
       if (e.types !== undefined && !e.types.includes("skill")) continue;
       if (!expandFrom(e.from, PACK.statusIds, PACK.terminal).has("draft" as Status)) continue;
       for (const to of expandTo(e) ?? []) {
-        expect(to, `${e.action} moves a skill to '${to}'`).toBe("draft");
+        expect(["draft", "hold", "done"], `${e.action} moves a skill to '${to}'`).toContain(to);
       }
     }
   });

@@ -38,7 +38,8 @@ const SKILL_DIR = () => join(root, "skills", "demo-skill");
 const SKILL = () => join(SKILL_DIR(), "SKILL.md");
 
 function skillDoc(name: string, description: string): string {
-  return `---\nname: ${name}\ndescription: ${description}\n---\n# ${name}\n\nBody text.\n`;
+  // TE-0817: only a done skill is active — the brief prints its line
+  return `---\nname: ${name}\ndescription: ${description}\nstatus: done\n---\n# ${name}\n\nBody text.\n`;
 }
 
 const APP_DOC =

@@ -47,9 +47,9 @@ const filterTree = (nodes, keep) =>
 const RowStatus = ({ node }) => {
   const st = node.derived_status ?? node.status;
   if (node.plan_state && node.derived_status === undefined) return "";
-  const label = String(pack.statusLabel(st)).toLowerCase();
+  const label = String(pack.statusLabel(st, node.type)).toLowerCase();
   const phaseShown = node.phase && node.phase !== st && String(node.phase).toLowerCase() !== label;
-  return html`<${StatusBadge} status=${st} />
+  return html`<${StatusBadge} status=${st} type=${node.type} />
     ${phaseShown ? html`<span class="badge text-bg-light border small" title="phase">${node.phase}</span>` : ""}`;
 };
 

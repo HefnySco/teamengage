@@ -158,20 +158,28 @@ types:
     fields: [id, title, status, state, applies, version, domains, created, updated, remind_at, remind_note]
     required: [id, title, state, applies]
     note: "a general rule for every agent — an agent proposes it, only the human activates it"
-  # TE-0753: a workspace skill — one document per skill under
-  # <task folder>/skills/<name>/SKILL.md (TE-0746). Read-only: te never
-  # writes a SKILL.md, the node is a source — never claimed, never in
-  # the drafts inbox. No transition row fires on it, so its status stays
-  # the draft default. The node id is the frontmatter `name`, kebab-cased.
+  # TE-0753/TE-0817: a workspace skill — one document per skill under
+  # <task folder>/skills/<name>/SKILL.md (TE-0746). A source — never
+  # claimed, never in the drafts inbox — with a human-only lifecycle:
+  # draft (never applied) → done (active, the surfaces print it as such)
+  # or hold (out of use). The node id is the frontmatter `name`,
+  # kebab-cased. status_line: the file's whole persisted lifecycle is
+  # its frontmatter `status:` line — te writes that one line and no
+  # other byte of the document.
   - id: skill
     display: {kind: doc, label: skill}
     claimable: false
     source: true
+    standing: true
+    statuses: [draft, hold, done]
+    initial: draft
+    status_display:
+      done: {label: {en: active, ar: نشط}}
     files: 'skills/*/SKILL.md'
-    document: {id: name, id_case: kebab}
+    document: {id: name, id_case: kebab, status_line: true}
     fields: [id, type, title, status, name, description, allowed-tools, triggers, argument-hint, model, remind_at, remind_note]
     required: [id, name, description]
-    note: "a workspace skill — a SKILL.md document agents load; read-only, never claimed"
+    note: "a workspace skill — a SKILL.md document agents load; draft/hold/done (active), human-only"
   # TE-0460: a recurring-work node — never claimed. The daemon sweep spawns
   # one fresh item from `template` each time `fire` arms and writes the
   # spawn time into `last_spawn_at` (the exactly-once witness). Hold pauses
@@ -415,14 +423,27 @@ transitions:
   - {action: hold,              from: [draft, ready, in_review], to: hold, by: human, types: [epic, task, bug, wish, spike, review, feature, resource, schedule], ui:
       {types: {not: [discussion]}, statuses: [draft, ready], label: "hold — park it with an optional reason", icon: pause, group: triage, variant: outline-secondary, prompt: "hold reason (optional)"}}
   # TE-0458: a delayed hold releases itself once ready_at passes. A plain
-  # human hold carries no ready_at, so its due flag never arms.
-  - {action: unhold,            from: [hold],    to: ready,   by: daemon, when: [due], auto: true}
-  - {action: unhold,            from: [hold],    to: ready,   by: human, ui:
+  # human hold carries no ready_at, so its due flag never arms. TE-0817:
+  # every type but the skill — its draft/hold/done lifecycle has no ready
+  # status, so the row would land it outside its declared set
+  - {action: unhold,            from: [hold],    to: ready,   by: daemon, when: [due], auto: true, types: [epic, task, bug, wish, spike, review, idea, feature, discussion, resource, rule, schedule]}
+  - {action: unhold,            from: [hold],    to: ready,   by: human, types: [epic, task, bug, wish, spike, review, idea, feature, discussion, resource, rule, schedule], ui:
       {types: {not: [discussion]}, label: "resume — take it off hold", icon: play, group: triage, variant: primary}}
   # the done status draws the "reopen" lever — a separate label and icon
   - {action: to_draft,          from: [ready, hold, done], to: draft, by: human, types: [epic, task, bug, wish, spike, review, feature, resource], ui:
       [{types: {not: [discussion]}, statuses: [ready, hold], label: "to draft — pull it back for edits", icon: pencil, group: triage, variant: outline-secondary, prompt: "why back to draft? (optional)"},
        {types: {not: [discussion]}, statuses: [done], label: "reopen — back to draft", icon: undo, group: triage, variant: outline-secondary, prompt: "reopen — why back to draft? (optional)"}]}
+  # TE-0817: a skill's whole lifecycle is human-only — activate lands the
+  # done status (surfaces print it as active), hold parks it from draft
+  # or done, to_draft returns it. The document persists only its
+  # frontmatter status line; the kernel refuses every other field move.
+  - {action: complete,          from: [draft, hold], to: done,  by: human, types: [skill], ui:
+      {label: "activate — put the skill in use", icon: checksquare, group: life, variant: outline-success, prompt: {title: "activate the skill", label: "note (optional)", field: "note"}}}
+  - {action: hold,              from: [draft, done], to: hold,  by: human, types: [skill], ui:
+      {label: "hold — take the skill out of use", icon: pause, group: triage, variant: outline-secondary, prompt: "hold reason (optional)"}}
+  - {action: to_draft,          from: [hold, done], to: draft, by: human, types: [skill], ui:
+      [{statuses: [hold], label: "to draft — the skill was never applied", icon: pencil, group: triage, variant: outline-secondary, prompt: "why back to draft? (optional)"},
+       {statuses: [done], label: "to draft — take the skill out of use", icon: undo, group: triage, variant: outline-secondary, prompt: "why back to draft? (optional)"}]}
   - {action: archive,           from: any,                    by: human_or_daemon, when: [unclaimed, not_archived], ui:
       {archived: false, refused: true, label: "archive — file away out of the lists", icon: archive, group: file, variant: outline-secondary, prompt: "archive note (optional)"}}
   - {action: unarchive,         from: any,                    by: human, when: [archived], ui:
@@ -679,12 +700,14 @@ views:
     types: [discussion]
     columns: [project, domains]
     note: "saved chats kept as sources — the detail page stays bespoke (transcript reader)"
-  # TE-0753: the workspace skills — the SKILL.md documents under
-  # <task folder>/skills/ (TE-0746), read-only nodes of the skill type
+  # TE-0753/TE-0817: the workspace skills — the SKILL.md documents under
+  # <task folder>/skills/ (TE-0746). done is a standing state (active),
+  # not finished work — the screen lists it by default.
   - id: skills
     kind: list
     types: [skill]
     columns: [name, description]
+    show_finished: true
     note: "workspace skills — the SKILL.md documents under <task folder>/skills/"
   # TE-0762: every open item carrying the human's cross-cutting mark on
   # its Touches line ('cross-cutting — <reason>') — work that belongs to

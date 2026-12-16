@@ -556,32 +556,53 @@ export function shortMachineMatrix(
 }
 
 /**
+ * TE-0785/TE-0817: one workspace skill node as the App-facing lookup
+ * sees it — `name` is the skill's own-case name (the node id or the
+ * declared `name` field), `status` its stored lifecycle state and
+ * `active` whether that state is the type's terminal one (a done skill
+ * is in use; draft and hold are not).
+ */
+export interface WorkspaceSkillRef {
+  name: string;
+  status: string;
+  active: boolean;
+}
+
+/**
  * TE-0785: the workspace's skill node names — a lowercase lookup key
  * (the node id and the declared `name`, both ways an App's `skill`
- * field may spell it) mapped to the skill's own-case name. Skill nodes
- * are the document types whose files glob lives under `skills/`
- * (TE-0746/TE-0753); a workspace declaring none yields an empty map.
+ * field may spell it) mapped to the skill's own-case name and state.
+ * Skill nodes are the document types whose files glob lives under
+ * `skills/` (TE-0746/TE-0753); a workspace declaring none yields an
+ * empty map. TE-0817: every lifecycle state resolves — callers decide
+ * which states count (the brief prints only an active skill's line).
  */
 export function workspaceSkillNames(
   packs: readonly Pack[],
-  items: Iterable<{ meta: { id: string; type: string } }>,
-): Map<string, string> {
-  const types = new Set(
-    packs
-      .flatMap((p) => p.types)
-      .filter(
-        (t) =>
-          t.files !== undefined && t.files.startsWith("skills/") && t.files.endsWith("SKILL.md"),
-      )
-      .map((t) => t.id),
-  );
-  const out = new Map<string, string>();
-  if (!types.size) return out;
+  items: Iterable<{ meta: { id: string; type: string; status?: string }; pack?: string }>,
+): Map<string, WorkspaceSkillRef> {
+  const skillPacks = new Map<string, Pack>();
+  for (const p of packs) {
+    for (const t of p.types) {
+      if (t.files !== undefined && t.files.startsWith("skills/") && t.files.endsWith("SKILL.md")) {
+        skillPacks.set(t.id, p);
+      }
+    }
+  }
+  const out = new Map<string, WorkspaceSkillRef>();
+  if (!skillPacks.size) return out;
   for (const it of items) {
-    if (!types.has(it.meta.type)) continue;
+    const p = skillPacks.get(it.meta.type);
+    if (p === undefined) continue;
+    const status = it.meta.status ?? "";
+    const ref: WorkspaceSkillRef = {
+      name: "",
+      status,
+      active: status !== "" && p.terminal.has(status),
+    };
     const declared = (it.meta as unknown as Record<string, unknown>).name;
-    const name = typeof declared === "string" && declared ? declared : it.meta.id;
-    for (const key of [it.meta.id, name]) out.set(key.toLowerCase(), name);
+    ref.name = typeof declared === "string" && declared ? declared : it.meta.id;
+    for (const key of [it.meta.id, ref.name]) out.set(key.toLowerCase(), ref);
   }
   return out;
 }

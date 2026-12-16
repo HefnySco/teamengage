@@ -22,6 +22,7 @@ import {
   parseDocFile,
   parseMarkdown,
   serializeMarkdown,
+  setFrontmatterScalar,
   appendLog,
   appendToSection,
   emitFrontmatter,
@@ -511,6 +512,20 @@ export class PlansStore {
     const it = typeof meta.id === "string" ? this.index.get(meta.id) : undefined;
     const docType = it === undefined ? this.index.docTypeForPath(path) : undefined;
     const isDoc = it !== undefined ? this.isDocNode(it) : docType !== undefined;
+    // TE-0817: a status_line document's file persists only its status
+    // line — every other write path (annotate, setters, section writes)
+    // would rewrite bytes the type promises to keep, so it refuses here;
+    // the lifecycle transition in perform() is the one allowed writer
+    const statusLineType =
+      (it !== undefined
+        ? typeSpec(this.index.packOf(it) ?? PACK, it.meta.type)
+        : docType?.type
+      )?.document?.status_line === true;
+    if (statusLineType) {
+      throw new ForbiddenError(
+        `${path} persists only its status line — a lifecycle transition is the only writer`,
+      );
+    }
     const doc = isDoc ? parseDocFile(text, path) : parseItemFile(text, path);
     doc.meta = meta;
     // TE-0452: record streams resolve on the node's own pack — a node of a
@@ -581,9 +596,29 @@ export class PlansStore {
       const isDoc = this.isDocNode(it);
       const rawText = await readFile(absPath, "utf8");
       const doc = isDoc ? parseDocFile(rawText, absPath) : parseItemFile(rawText, absPath);
+      if (isDoc) {
+        // TE-0817: the file's status line is case-insensitive and may be
+        // absent — the index already resolved the type's initial status,
+        // so an absent line reads as that, never as "no status"
+        const m = doc.meta as Record<string, unknown>;
+        if (typeof m.status === "string") m.status = m.status.trim().toLowerCase();
+        if (!m.status) m.status = it.meta.status;
+        if (typeSpec(this.index.packOf(it) ?? PACK, it.meta.type)?.document?.status_line === true) {
+          // the doc codec stores no kernel fields — the transition's
+          // type scoping and status_line guard need them on the meta
+          m.type = it.meta.type;
+          m.id = it.meta.id;
+        }
+      }
       const claim = this.index.claims.get(id) ?? null;
       const now = this.clock.iso();
       const pack = this.index.packOf(it) ?? loadPack();
+      // TE-0817: a status_line document persists only its frontmatter
+      // status line — the transition still runs (its refusals and events
+      // are the lifecycle), but the file write below touches that one
+      // line and nothing else
+      const statusLineDoc =
+        isDoc && typeSpec(pack, it.meta.type)?.document?.status_line === true;
       const tr = transition(
         doc.meta as ItemMeta,
         action,
@@ -611,7 +646,9 @@ export class PlansStore {
         pack,
       );
 
-      const newMeta = { ...tr.meta, version: expectedVersion + 1 };
+      // a status_line document has no version field to bump — NaN would
+      // land in the meta the caller reads back
+      const newMeta = statusLineDoc ? tr.meta : { ...tr.meta, version: expectedVersion + 1 };
       const writes: Array<{ rel: string; content: string }> = [];
       const deletes: string[] = [];
       const external: Effect[] = [];
@@ -677,11 +714,29 @@ export class PlansStore {
       }
 
       const relItem = relative(this.ws.plansDir, absPath);
-      await this.writeItemDoc(absPath, doc.raw.text, newMeta, tr.log, tr.sectionWrites, {
-        node: id,
-        at: now,
-        actor: { session: actor.session, machine: actor.machine },
-      });
+      if (statusLineDoc) {
+        // TE-0817: only the status line may move — every other byte of
+        // the document (comments, folded values, body, log sections)
+        // stays exactly as written. An unchanged status writes nothing.
+        if (tr.meta.status !== doc.meta.status) {
+          const out = setFrontmatterScalar(rawText, "status", String(tr.meta.status));
+          if (out === undefined) {
+            throw new InvalidTransitionError(
+              `${id} has no frontmatter status line to write`,
+              it.meta.status,
+              action.type,
+            );
+          }
+          await writeFileAtomic(absPath, out);
+          this.onFileWrite?.(absPath, out);
+        }
+      } else {
+        await this.writeItemDoc(absPath, doc.raw.text, newMeta, tr.log, tr.sectionWrites, {
+          node: id,
+          at: now,
+          actor: { session: actor.session, machine: actor.machine },
+        });
+      }
       for (const w of writes) {
         const p = join(this.ws.plansDir, w.rel);
         await writeFileAtomic(p, w.content);

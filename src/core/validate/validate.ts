@@ -690,8 +690,10 @@ export function appDomainFindings(index: Index): Finding[] {
  * skills/<name>/SKILL.md node (TE-0753). The match is
  * case-insensitive and prints the skill's own case, so only a name no
  * skill node answers warns; the stored string is never rewritten.
- * Dormant without the apps pack or when the workspace declares no
- * skill node at all.
+ * TE-0817: a skill that exists but is not done warns too — one warning
+ * per App (the field lives on the App document, never per task) naming
+ * the App, the skill and its state. Dormant without the apps pack or
+ * when the workspace declares no skill node at all.
  */
 export function appSkillFindings(index: Index): Finding[] {
   if (!index.loadedPacks().some((p) => p.name === APPS_PACK)) return [];
@@ -703,17 +705,23 @@ export function appSkillFindings(index: Index): Finding[] {
     const raw = (it.meta as unknown as Record<string, unknown>).skill;
     if (raw === undefined || raw === null) continue;
     const key = typeof raw === "string" ? raw.trim().toLowerCase() : "";
-    if (key !== "" && skills.has(key)) continue;
+    const ref = key === "" ? undefined : skills.get(key);
+    if (ref !== undefined && ref.active) continue;
     out.push({
       severity: "warning",
-      kind: "unresolved_ref",
+      kind: ref === undefined ? "unresolved_ref" : "workspace_skill",
       item: it.meta.id,
       path: it.path,
-      fix: "name a workspace skill (skills/<name>/SKILL.md) or drop the field",
+      fix:
+        ref === undefined
+          ? "name a workspace skill (skills/<name>/SKILL.md) or drop the field"
+          : "activate the skill (complete it) or drop the field",
       message:
-        typeof raw === "string" && raw.trim()
-          ? `${it.meta.id} skill '${raw.trim()}' matches no workspace skill`
-          : `${it.meta.id} skill must name a workspace skill (skills/<name>/SKILL.md)`,
+        ref !== undefined
+          ? `${it.meta.id} skill '${ref.name}' is ${ref.status} — only a done skill loads`
+          : typeof raw === "string" && raw.trim()
+            ? `${it.meta.id} skill '${raw.trim()}' matches no workspace skill`
+            : `${it.meta.id} skill must name a workspace skill (skills/<name>/SKILL.md)`,
     });
   }
   return out;

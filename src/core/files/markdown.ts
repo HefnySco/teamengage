@@ -280,6 +280,48 @@ export function emitFrontmatter(meta: object): string {
   return `---\n${doc.toString({ flowCollectionPadding: false })}---\n`;
 }
 
+/**
+ * TE-0817: set one top-level scalar frontmatter key in place — the write
+ * path for document types whose whole persisted lifecycle is a single
+ * `status:` line. Only the matching key line changes (or is appended at
+ * the end of the frontmatter); every other byte — comments, lists,
+ * folded values, key order, the body — stays exactly as written. A
+ * replaced key's indented continuation lines go with it (they belonged
+ * to the old value). Answers undefined when the text has no frontmatter
+ * block the key could live in — the caller refuses rather than rewrite.
+ */
+export function setFrontmatterScalar(
+  text: string,
+  key: string,
+  value: string,
+): string | undefined {
+  const open = /^---\r?\n/.exec(text);
+  if (!open) return undefined;
+  const rest = text.slice(open[0].length);
+  const close = /^---[ \t]*\r?\n/m.exec(rest) ?? /^---[ \t]*$/m.exec(rest);
+  if (!close) return undefined;
+  const fm = rest.slice(0, close.index);
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const lines = fm.split(/\r?\n/);
+  const keyRe = new RegExp(`^${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[ \t]*:`);
+  const at = lines.findIndex((l) => keyRe.test(l));
+  const entry = `${key}: ${value}`;
+  if (at === -1) {
+    // append inside the frontmatter — after a trailing comment or blank
+    // line is fine, the key still parses at top level
+    while (lines.length && lines[lines.length - 1].trim() === "") lines.pop();
+    lines.push(entry, "");
+  } else {
+    // the old value's indented continuation lines belong to it — drop
+    // them so a block scalar or nested map cannot orphan under the new
+    // scalar; a col-0 comment stays (it was never the value's)
+    let end = at + 1;
+    while (end < lines.length && /^[ \t]/.test(lines[end])) end++;
+    lines.splice(at, end - at, entry);
+  }
+  return text.slice(0, open[0].length) + lines.join(eol) + rest.slice(close.index);
+}
+
 function joinBody(preamble: string, sections: Section[]): string {
   return preamble + sections.map((s) => `## ${s.heading}\n${s.body}`).join("");
 }

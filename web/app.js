@@ -7163,7 +7163,7 @@ const ItemView = ({ id }) => {
       <${PageToolbar} refresh=${() => Promise.all([reload(), reloadArts(), reloadDispatch()])} />
       ${pack.typeFlag(it.meta.type, "container")
         ? html`<span class="plan-chip ${PLAN_CHIP[it.plan_state] ?? "ps-draft"}" title=${`plan ${it.plan_state} — derived from its parts`}>${(it.plan_state ?? "").replace("_", " ")}</span>`
-        : html`<${Badge} s=${st} />`}
+        : html`<${Badge} s=${st} type=${it.meta.type} />`}
       ${pack.typeFlag(it.meta.type, "container") && html`<${PlanBadge} i=${it} /><${ItemPlanProblems} it=${it} onOpen=${(pid) => nav(`item/${pid}`)} />`}
       ${(pack.typeFlag(it.meta.type, "container") || pack.kindIs(it.meta.type, T.feature)) && (it.resolved_apps ?? []).length > 0 && html`<span class="d-inline-flex align-items-center gap-1 flex-wrap" title="apps this plan resolves to — its own Touches plus every part's">
         ${(it.resolved_apps ?? []).map((a) => html`<a key=${a} class="badge text-bg-secondary border" href=${"#/item/" + encodeURIComponent(a)} onClick=${(e) => { e.preventDefault(); nav(`item/${a}`); }}>${a}</a>`)}

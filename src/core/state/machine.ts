@@ -1023,6 +1023,26 @@ export function transition(
     out.effects.push({ type: "cleanup_work", keepBranches: true });
     out.log.push(`- ${ctx.now} removed the claim — the item is ${out.meta.status}`);
   }
+  // TE-0817: a status_line document's file holds exactly one writable
+  // field — the frontmatter status line (status itself, the bookkeeping
+  // `updated`/`finished_at` ride the index, never the file). A call whose
+  // meta diff reaches past those is refused here: probes hide it from
+  // the action bar and perform rejects it before a byte is written.
+  if (typeSpec(pack, meta.type)?.document?.status_line === true) {
+    const writable = new Set(["status", "updated", "finished_at", "question"]);
+    const before = meta as unknown as Record<string, unknown>;
+    const after = out.meta as unknown as Record<string, unknown>;
+    const touched = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(
+      (k) => !writable.has(k) && JSON.stringify(before[k]) !== JSON.stringify(after[k]),
+    );
+    if (touched.length) {
+      throw new InvalidTransitionError(
+        `cannot ${action.type}: ${meta.type} persists only its status line`,
+        meta.status,
+        action.type,
+      );
+    }
+  }
   return out;
 }
 

@@ -59,10 +59,18 @@ export const statusOf = (s) => findSpec("statuses", s);
 export const typeOf = (t) => findSpec("types", t);
 export const relationOf = (r) => findSpec("relations", r);
 
-// statuses — the surface text, class, icon and phase/flag tests
-export const statusLabel = (s) => statusOf(s)?.display?.label ?? s ?? "";
-export const statusBadge = (s) => COLOR_BADGE[statusOf(s)?.display?.color] ?? "text-bg-secondary";
-export const statusIcon = (s) => statusOf(s)?.display?.icon ?? "·";
+// statuses — the surface text, class, icon and phase/flag tests.
+// TE-0817: a type's `status_display` overrides the pack-wide status
+// display for that type's own nodes — callers pass the row's type and
+// the merge happens here so no surface knows which type relabels what.
+const statusDisplayOf = (s, type) => {
+  const base = statusOf(s)?.display;
+  const over = type === undefined ? undefined : typeOf(type)?.status_display?.[s];
+  return over === undefined ? base : { ...base, ...over };
+};
+export const statusLabel = (s, type) => statusDisplayOf(s, type)?.label ?? s ?? "";
+export const statusBadge = (s, type) => COLOR_BADGE[statusDisplayOf(s, type)?.color] ?? "text-bg-secondary";
+export const statusIcon = (s, type) => statusDisplayOf(s, type)?.icon ?? "·";
 export const phaseOf = (s) => statusOf(s)?.phase;
 // a phase test that answers false before the pack lands — an empty id map
 // would otherwise let `phaseOf(x) === PH.done` pass on two undefineds

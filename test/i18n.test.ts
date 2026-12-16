@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 // web/i18n.js is a plain ES module (no types) — vitest imports it as-is
 import { localizePackData, pickLang, setLang, t } from "../web/i18n.js";
+import { setPackData, statusLabel, statusBadge } from "../web/pack.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -74,6 +75,45 @@ describe("web i18n helpers (TE-0506)", () => {
     // the kit — the item bar and the row buttons resolve it there
     const fire = readFileSync(join(here, "../web/kit/item-fire.js"), "utf8");
     expect(fire).toContain("pickLang(h.label)");
+  });
+
+  it("TE-0817: a type's status_display localizes and overrides only its own type", () => {
+    const apiPayload = {
+      primary: "teamengage",
+      packs: {
+        teamengage: {
+          statuses: [
+            { id: "done", display: { label: { en: "done", ar: "منجز" }, color: "success" } },
+          ],
+          types: [
+            { id: "task", display: { label: "task" } },
+            {
+              id: "skill",
+              display: { label: "skill" },
+              status_display: {
+                done: { label: { en: "active", ar: "نشط" }, color: "primary", icon: "check" },
+              },
+            },
+          ],
+        },
+      },
+    };
+    // the API payload keeps both languages; the active one renders
+    setPackData(localizePackData(apiPayload, "en"));
+    expect(statusLabel("done", "skill")).toBe("active");
+    expect(statusLabel("done", "task")).toBe("done");
+    expect(statusLabel("done")).toBe("done");
+    expect(statusBadge("done", "skill")).toBe("text-bg-primary");
+    expect(statusBadge("done", "task")).toBe("text-bg-success");
+    setPackData(localizePackData(apiPayload, "ar"));
+    expect(statusLabel("done", "skill")).toBe("نشط");
+    expect(statusLabel("done", "task")).toBe("منجز");
+    // the payload itself is untouched — localization is a render copy
+    expect(apiPayload.packs.teamengage.types[1].status_display.done.label).toEqual({
+      en: "active",
+      ar: "نشط",
+    });
+    setPackData({ primary: "", packs: {} });
   });
 
   it("the control markup is the common navbar control and Arabic owns lang+dir", () => {

@@ -711,9 +711,23 @@ describe("the teamengage pack matches the hard-coded tables", () => {
     const schedule = typeSpec(pack, "schedule");
     expect(schedule?.statuses, "schedule statuses").toEqual(["ready", "hold", "done", "dropped"]);
     expect(schedule?.initial, "schedule initial").toBe("ready");
+    // TE-0817: a skill's lifecycle is draft/hold/done — done is the
+    // standing active state, persisted as the SKILL.md status line
+    const skill = typeSpec(pack, "skill");
+    expect(skill?.statuses, "skill statuses").toEqual(["draft", "hold", "done"]);
+    expect(skill?.initial, "skill initial").toBe("draft");
+    expect(skill?.standing, "skill standing").toBe(true);
+    expect(skill?.document?.status_line, "skill status_line").toBe(true);
     // a type without a declaration holds the full lifecycle and keeps the field default
     for (const t of pack.types) {
-      if (t.id === "idea" || t.id === "discussion" || t.id === "rule" || t.id === "schedule") continue;
+      if (
+        t.id === "idea" ||
+        t.id === "discussion" ||
+        t.id === "rule" ||
+        t.id === "schedule" ||
+        t.id === "skill"
+      )
+        continue;
       expect(t.statuses, `${t.id} declares no lifecycle`).toBeUndefined();
       expect(t.initial).toBeUndefined();
     }

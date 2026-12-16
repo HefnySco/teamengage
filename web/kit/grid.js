@@ -108,7 +108,7 @@ const ChipCell = ({ row, col }) => html`<span class="te-grid-chip">${full(row[co
 // its status — one chip either way.
 const StateCell = ({ row }) => {
   if (row?.derived_status) // a declared column emits null on rows without one
-    return html`<${StatusBadge} status=${row.derived_status} />`;
+    return html`<${StatusBadge} status=${row.derived_status} type=${row.type} />`;
   if (row?.plan_state)
     return html`<span
       class=${`plan-chip ${planChipClass(row.plan_state)}`}
@@ -116,7 +116,7 @@ const StateCell = ({ row }) => {
       >${planChipText(row.plan_state)}</span
     >`;
   if (row?.status === undefined) return null;
-  return html`<${StatusBadge} status=${row.status} />`;
+  return html`<${StatusBadge} status=${row.status} type=${row.type} />`;
 };
 
 // progress: a bar plus done/total; a dropped row gets the grey bar

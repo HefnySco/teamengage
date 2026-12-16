@@ -45,7 +45,7 @@ const sortRows = (rows, sort) => {
 };
 
 const Cell = ({ row, col, onOpen }) => {
-  if (col === "status") return html`<${StatusBadge} status=${row.derived_status ?? row.status} />`;
+  if (col === "status") return html`<${StatusBadge} status=${row.derived_status ?? row.status} type=${row.type} />`;
   if (col === "type") return html`<${TypeChip} type=${row.type} />`;
   if (col === "id")
     return html`<a href=${"#/item/" + row.id} class="id text-nowrap te-view-link" onClick=${(e) => { e.preventDefault(); e.stopPropagation(); onOpen(row.id); }}>${row.id}</a>`;
@@ -60,7 +60,9 @@ export const ListView = ({ data, spec, onOpen, reload, searchCtx, searchKey }) =
   const [q, setQ] = useState(() => loadSearch(searchKey ?? ""));
   const [sort, setSort] = useState(null); // {key, dir}
   const [statusSel, setStatusSel] = useState(() => new Set());
-  const [showDone, setShowDone] = useState(false);
+  // TE-0817: a view may declare show_finished — its finished state is a
+  // standing the human watches, so the rows list by default
+  const [showDone, setShowDone] = useState(() => spec?.show_finished === true);
   const rows = data?.rows ?? [];
   // TE-0544 / SV8 — the folder sidebar filters this view when its page
   // name is the view id (or its #/v/<id> route)
@@ -119,7 +121,8 @@ export const ListView = ({ data, spec, onOpen, reload, searchCtx, searchKey }) =
       <${SmartSearch} refresh=${reload} query=${q} onQuery=${setQ} storageKey=${searchKey}
         pool=${folderRows} placeholder=${tk("filterRows")}
         onEnter=${() => queryHits.length === 1 && onOpen(queryHits[0].id)}>
-        <${StatusChips} statuses=${statuses} selected=${statusSel} onToggle=${toggleStatus} />
+        <${StatusChips} statuses=${statuses} selected=${statusSel} onToggle=${toggleStatus}
+          type=${spec?.types?.length === 1 ? String(spec.types[0]).split(":").pop() : undefined} />
         <button type="button" class="btn btn-sm btn-outline-secondary" title="show finished rows"
           onClick=${() => setShowDone((v) => !v)}>${showDone ? "–" : "+"} ${t("finished")}</button>
       </${SmartSearch}>

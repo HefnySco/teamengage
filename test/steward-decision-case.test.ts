@@ -21,11 +21,12 @@ import { registerApiRoutes } from "../src/daemon/api/api.js";
  * The lookups now fold case like ops.item, the route hands the ops the
  * stored id, and annotate keeps the stored id for its record and commit.
  *
- * Fixture: one workspace, two skills — `draft-skill` (draft) and
- * `review-skill` (in_review). approve/hold have no transition row for the
- * skill type until TE-0817 lands the skill lifecycle, so the powered-ok
- * proof rides `reject`, which admits every type from in_review; approve
- * is asserted to pass the mandate gate and stop at the transition layer.
+ * Fixture: one workspace, a `draft-skill` (draft) and a `review-rule`
+ * rule document. TE-0817 gave the skill type its lifecycle — draft/hold/
+ * done, human-only, persisting only its frontmatter status line — so the
+ * powered-ok proof rides `hold` (draft → hold), approve still stops at
+ * the transition layer (skills have no approve row), and advice lands on
+ * the rule: a status_line document refuses every write but its status.
  */
 
 let home: string;
@@ -43,6 +44,14 @@ function skill(root: string, name: string, status: string) {
   );
 }
 
+function rule(root: string, name: string) {
+  mkdirSync(join(root, "rules"), { recursive: true });
+  writeFileSync(
+    join(root, "rules", `${name}.rule.md`),
+    `---\nid: ${name}\ntitle: ${name}\nstatus: draft\nstate: active\napplies: [all]\nversion: 1\n---\n# ${name}\n\nBody.\n`,
+  );
+}
+
 async function makeWs(): Promise<WorkspaceRuntime> {
   const root = join(home, `ws-${Math.random().toString(36).slice(2, 7)}`);
   const plans = join(root, ".teamengage");
@@ -52,7 +61,7 @@ async function makeWs(): Promise<WorkspaceRuntime> {
     "name: ws\nprefix: WS\npacks: [teamengage]\nresources:\n  self: { kind: git, path: . }\n",
   );
   skill(root, "draft-skill", "draft");
-  skill(root, "review-skill", "in_review");
+  rule(root, "review-rule");
   // the task folder root is the plans repo — document nodes live outside
   // .teamengage, so ../-relative paths must stay inside it
   execFileSync("git", ["init", "-b", "main"], { cwd: root });
@@ -106,7 +115,7 @@ async function setup(): Promise<{ wsr: WorkspaceRuntime; runId: string }> {
   expect(confirm.status).toBe(200);
   // the dispatcher stores scope ids uppercased — the seat run sees them so
   const runId = "steward-M-0001-seat-1";
-  seatRun(d, runId, mandate.id, ["DRAFT-SKILL", "REVIEW-SKILL"]);
+  seatRun(d, runId, mandate.id, ["DRAFT-SKILL", "REVIEW-RULE"]);
   return { wsr, runId };
 }
 
@@ -157,15 +166,15 @@ describe("TE-0819 — steward decisions on lowercase-id items", () => {
     const res = await decide({
       run: runId,
       mandate: "M-0001",
-      item: "review-skill",
-      action: "reject",
-      text: "not yet",
+      item: "draft-skill",
+      action: "hold",
+      text: "park it",
     });
     expect(res.status, await res.clone().text()).toBe(200);
     const body = (await res.json()) as { ok: boolean; decision: { mandate: string; item: string; action: string } };
     expect(body.ok).toBe(true);
     expect(body.decision.mandate).toBe("M-0001");
-    expect(body.decision.action).toBe("reject");
+    expect(body.decision.action).toBe("hold");
 
     // the decision log names the mandate and the item
     const decisions = await api("/api/steward/decisions?ws=ws", { headers: { authorization: `Bearer ${daemon.token}` } });
@@ -173,14 +182,15 @@ describe("TE-0819 — steward decisions on lowercase-id items", () => {
     const { decisions: rows } = (await decisions.json()) as {
       decisions: Array<{ mandate?: string; item?: string; decision?: string }>;
     };
-    expect(rows.some((r) => r.mandate === "M-0001" && r.item === "REVIEW-SKILL" && r.decision === "reject")).toBe(true);
+    expect(rows.some((r) => r.mandate === "M-0001" && r.item === "DRAFT-SKILL" && r.decision === "hold")).toBe(true);
 
-    // the 'under M-0001' log line landed on the skill document itself
-    const skillFile = readFileSync(join(wsr.ws.root, "skills", "review-skill", "SKILL.md"), "utf8");
-    expect(skillFile).toContain("human reject under M-0001");
-    // the write kept the document's own frontmatter — no item-schema keys
-    expect(skillFile).toContain("name: review-skill");
+    // TE-0817: the skill file took the hold — and only its status line;
+    // no log line and no item-schema keys landed in the document
+    const skillFile = readFileSync(join(wsr.ws.root, "skills", "draft-skill", "SKILL.md"), "utf8");
+    expect(skillFile).toContain("status: hold");
+    expect(skillFile).toContain("name: draft-skill");
     expect(skillFile).not.toContain("type: skill");
+    expect(skillFile).not.toContain("under M-0001");
   });
 
   it("a steward approve passes the mandate gate — the skill lifecycle refusal is TE-0817's, not FORBIDDEN", async () => {
@@ -193,7 +203,7 @@ describe("TE-0819 — steward decisions on lowercase-id items", () => {
     });
     // before TE-0819 this answered 403 FORBIDDEN "mandate ... scope does
     // not cover"; now the mandate check passes and the pack's own
-    // transition table refuses — skills have no approve row until TE-0817
+    // transition table refuses — a skill has no approve row
     expect(res.status).toBe(400);
     const body = (await res.json()) as { error?: string; message?: string };
     expect(body.error).not.toBe("FORBIDDEN");
@@ -205,7 +215,7 @@ describe("TE-0819 — steward decisions on lowercase-id items", () => {
     const res = await decide({
       run: runId,
       mandate: "M-0001",
-      item: "review-skill",
+      item: "review-rule",
       action: "advice",
       recommendation: "looks fine",
     });
@@ -213,14 +223,17 @@ describe("TE-0819 — steward decisions on lowercase-id items", () => {
     const body = (await res.json()) as { recorded: boolean };
     expect(body.recorded).toBe(true);
 
-    const skillFile = readFileSync(join(wsr.ws.root, "skills", "review-skill", "SKILL.md"), "utf8");
-    expect(skillFile).toContain("steward advice under M-0001: looks fine");
+    const ruleFile = readFileSync(join(wsr.ws.root, "rules", "review-rule.rule.md"), "utf8");
+    expect(ruleFile).toContain("steward advice under M-0001: looks fine");
+    // the write kept the document's own frontmatter — no item-schema keys
+    expect(ruleFile).toContain("id: review-rule");
+    expect(ruleFile).not.toContain("type: rule");
 
     // the same recommendation on the same item lands once
     const again = await decide({
       run: runId,
       mandate: "M-0001",
-      item: "REVIEW-SKILL",
+      item: "REVIEW-RULE",
       action: "advice",
       recommendation: "looks fine",
     });

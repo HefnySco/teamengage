@@ -50,8 +50,8 @@ function appDoc(id: string, repo: string, skillLine = "") {
   );
 }
 
-function skillDoc(name: string, description: string): string {
-  return `---\nname: ${name}\ndescription: ${description}\n---\n# ${name}\n\nBody text.\n`;
+function skillDoc(name: string, description: string, status = "done"): string {
+  return `---\nname: ${name}\ndescription: ${description}\nstatus: ${status}\n---\n# ${name}\n\nBody text.\n`;
 }
 
 const LINES = (surface: "brief" | "claim", id: string) => {
@@ -70,9 +70,12 @@ beforeAll(async () => {
     "name: ws\nprefix: WS\nmode: overlay\ncommit: false\npacks: [teamengage, apps]\n",
   );
 
-  // the persona skills — workspace SKILL.md documents (TE-0746/TE-0753)
+  // the persona skills — workspace SKILL.md documents (TE-0746/TE-0753);
+  // TE-0817: only a done skill is active — the two in-use skills carry
+  // status: done, the third stays a draft
   doc("skills/de-cpp-engineer/SKILL.md", skillDoc("de-cpp-engineer", "The DroneEngage C++ module engineer."));
   doc("skills/de-simulator-expert/SKILL.md", skillDoc("de-simulator-expert", "The DroneEngage studio expert."));
+  doc("skills/de-draft-skill/SKILL.md", skillDoc("de-draft-skill", "A skill still in draft.", "draft"));
 
   // Apps: one with a skill, one with a wrong-case skill (converts, never
   // refuses), one naming no skill node (validate flags it), one plain
@@ -81,6 +84,7 @@ beforeAll(async () => {
   doc("apps/bad.app.md", appDoc("app-bad", "droneengage_bad", "skill: no-such-skill\n"));
   doc("apps/plain.app.md", appDoc("app-plain", "droneengage_plain"));
   doc("apps/second.app.md", appDoc("app-second", "droneengage_second", "skill: de-simulator-expert\n"));
+  doc("apps/draft.app.md", appDoc("app-draft", "droneengage_draft", "skill: de-draft-skill\n"));
 
   // tasks — one App each, one on two Apps, one on the skill-less App
   item("WS-0001", "ready", "task", "", "## Summary\nx\n\n**Touches:** droneengage_cool: src/**\n");
@@ -94,6 +98,8 @@ beforeAll(async () => {
   item("WS-0003", "ready", "task", "", "## Summary\nx\n\n**Touches:** droneengage_plain: src/**\n");
   item("WS-0004", "ready", "task", "", "## Summary\nx\n\n**Touches:** droneengage_case: src/**\n");
   item("WS-0005", "ready", "task", "", "## Summary\nx\n\n**Touches:** droneengage_bad: src/**\n");
+  item("WS-0006", "ready", "task", "", "## Summary\nx\n\n**Touches:** droneengage_draft: src/**\n");
+  item("WS-0007", "ready", "task", "", "## Summary\nx\n\n**Touches:** droneengage_draft: src/**\n");
 
   execFileSync("git", ["init", "-b", "main"], { cwd: plans });
   execFileSync("git", ["config", "user.email", "t@t"], { cwd: plans });
@@ -138,6 +144,13 @@ describe("the skill line on brief and claim (TE-0785)", () => {
       "skill: de-cpp-engineer — load it before you start",
     );
   });
+
+  it("TE-0817: a draft skill prints no skill line — on brief or claim", () => {
+    for (const surface of ["brief", "claim"] as const) {
+      expect(LINES(surface, "WS-0006").some((l) => l.startsWith("skill: "))).toBe(false);
+      expect(LINES(surface, "WS-0007").some((l) => l.startsWith("skill: "))).toBe(false);
+    }
+  });
 });
 
 describe("the App page shows the skill (TE-0785)", () => {
@@ -172,5 +185,17 @@ describe("te validate flags an unknown skill name (TE-0785)", () => {
     expect(findings).toHaveLength(1);
     expect(findings[0]!.item).toBe("app-bad");
     expect(findings[0]!.message).toContain("no-such-skill");
+  });
+});
+
+describe("te validate flags a skill that is not done (TE-0817)", () => {
+  it("one warning names the App, the skill and its state — not one per task", async () => {
+    const findings = (await ops.findings()).filter((f) => f.kind === "workspace_skill");
+    expect(findings).toHaveLength(1);
+    expect(findings[0]!.item).toBe("app-draft");
+    expect(findings[0]!.message).toContain("de-draft-skill");
+    expect(findings[0]!.message).toContain("draft");
+    // the warning lives on the App — the two tasks naming it add none
+    expect(findings.filter((f) => f.item === "WS-0006" || f.item === "WS-0007")).toEqual([]);
   });
 });

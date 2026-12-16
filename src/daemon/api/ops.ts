@@ -173,7 +173,7 @@ import {
   type Actor,
   type AppLinkVerdict,
 } from "../../core/state/machine.js";
-import { APPS_PACK, layoutDefaultWidget, parseToType, typeSpec } from "../../core/pack/load.js";
+import { APPS_PACK, layoutDefaultWidget, parseToType, standingNode, typeSpec } from "../../core/pack/load.js";
 import { mayTakeClaim } from "../../core/claims/takeover.js";
 import {
   actorOfSession,
@@ -664,6 +664,8 @@ export interface AppKnowledgeEntry {
 /** TE-0789: the persona skill an App names — own case, with its node id. */
 export interface AppKnowledgeSkill {
   name: string;
+  /** TE-0817: the skill node's lifecycle state, when the node resolves */
+  status?: string;
   item?: string;
 }
 
@@ -3290,11 +3292,14 @@ export class WorkspaceOps {
     }
     // TE-0819: the log line lands through the stored id — an uppercased
     // guess can name a different node when a task and a document share
-    // an id under case folding
-    await this.store.annotate(itemId, {
-      heading: "Log",
-      lines: [`- ${this.clock.iso()} human ${power} under ${m.id}`],
-    });
+    // an id under case folding. TE-0817: a status_line document takes no
+    // file annotate — recordUse and the decision event carry the use.
+    if (!this.statusLineItem(itemId)) {
+      await this.store.annotate(itemId, {
+        heading: "Log",
+        lines: [`- ${this.clock.iso()} human ${power} under ${m.id}`],
+      });
+    }
     if (ended !== null) {
       await this.store.logEvent({
         ts: this.clock.iso(),
@@ -3306,10 +3311,24 @@ export class WorkspaceOps {
     }
   }
 
+  /**
+   * TE-0817: a status_line document's file takes no annotate — the
+   * mandated use still lands in the mandate record and the decision
+   * event; there is no file line to write the 'under M-NNNN' note on.
+   */
+  private statusLineItem(itemId: string): boolean {
+    const it = this.index.getInsensitive(itemId);
+    if (!it) return false;
+    return (
+      typeSpec(this.index.packOf(it) ?? PACK, it.meta.type)?.document?.status_line === true
+    );
+  }
+
   /** The 'under M-NNNN' log line without a use count — cascade children of
    *  one mandated action (an epic approve's draft children). */
   async mandateNote(m: Mandate | undefined, itemId: string, power: MandatePower): Promise<void> {
     if (!m) return;
+    if (this.statusLineItem(itemId)) return;
     await this.store.annotate(itemId, {
       heading: "Log",
       lines: [`- ${this.clock.iso()} human ${power} under ${m.id}`],
@@ -5106,8 +5125,10 @@ export class WorkspaceOps {
           break;
         }
       }
+      const ref = names.get(skillRaw.toLowerCase());
       skill = {
-        name: names.get(skillRaw.toLowerCase()) ?? skillRaw,
+        name: ref?.name ?? skillRaw,
+        ...(ref !== undefined ? { status: ref.status } : {}),
         ...(skillItem !== undefined ? { item: skillItem } : {}),
       };
     }
@@ -9380,7 +9401,11 @@ export class WorkspaceOps {
     const { deriveDoneBriefChars } = await import("../../core/metrics/brief.js");
     const planIds = plan ? new Set([plan, ...this.index.descendants(plan)]) : undefined;
     const doneItems = [...this.index.items.values()].filter(
-      (item) => item.meta.status === DONE_STATUS && (!planIds || planIds.has(item.meta.id)),
+      (item) =>
+        item.meta.status === DONE_STATUS &&
+        (!planIds || planIds.has(item.meta.id)) &&
+        // TE-0817: a standing type's terminal state is not finished work
+        !standingNode(this.index.packOf(item) ?? PACK, item),
     );
     const doneRows: { item: IndexedItem; sourceText?: string; pack?: Pack }[] = await Promise.all(
       doneItems.map(async (item) => {
@@ -9694,6 +9719,9 @@ export class WorkspaceOps {
       staleAfterMs: parseDuration(this.wsr.ws.config.stale_after),
       maxAttempts: this.wsr.ws.config.max_attempts,
       now: this.clock.now(),
+      // TE-0817: a standing type's nodes are never finished work — the
+      // digest's finished/stuck/waits lists skip them
+      packOf: (it) => this.index.packOf(it),
     });
     return { ...d, warnings: r.warnings };
   }
@@ -11307,6 +11335,9 @@ export class WorkspaceOps {
       .filter((it) => {
         const m = it.meta;
         if (m.archived || m.star_color || it.claim) return false;
+        // TE-0817: a standing type's terminal state is in/out of use —
+        // never finished work the sweep may file away
+        if (standingNode(this.index.packOf(it) ?? PACK, it)) return false;
         if (!isTerminal(m.status)) return false;
         const since = Date.parse(m.finished_at ?? m.updated ?? "");
         return !Number.isNaN(since) && since + ms <= now;

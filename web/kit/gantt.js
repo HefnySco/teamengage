@@ -148,7 +148,7 @@ const LabelCell = ({ r, folds, onOpen }) => {
       : html`<span class="te-gantt-dot text-secondary px-1">·</span>`}
     <a href=${"#/item/" + b.id} class="te-view-link" onClick=${(e) => { e.preventDefault(); e.stopPropagation(); onOpen?.(b.id); }}>${b.id}</a>
     <span class="te-gantt-title" title=${b.title}>${b.title}</span>
-    <${StatusBadge} status=${b.status} />
+    <${StatusBadge} status=${b.status} type=${b.type} />
   </div>`;
 };
 
@@ -346,7 +346,7 @@ export const GanttChart = ({ bars, bands, links, unscheduled, onOpen, foldKey = 
       ${unscheduled.map((r) => html`<div key=${r.id} class="te-gantt-unsched-row" data-id=${r.id} onClick=${() => onOpen?.(r.id)}>
         <a href=${"#/item/" + r.id} class="te-view-link" onClick=${(e) => { e.preventDefault(); e.stopPropagation(); onOpen?.(r.id); }}>${r.id}</a>
         <span class="te-gantt-title" title=${r.title}>${r.title}</span>
-        <${StatusBadge} status=${r.status} />
+        <${StatusBadge} status=${r.status} type=${r.type} />
       </div>`)}
     </div>`}
   </div>`;

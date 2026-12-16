@@ -586,9 +586,10 @@ export function relationContextLines(
  * tell the agent which workspace skill to load before it starts. The
  * App's `skill` field stores the skill node's name; the lookup is
  * case-insensitive and prints the skill's own case — a wrong-case value
- * converts, never refuses. An App carrying no `skill` prints nothing;
- * one naming a skill no node answers prints its stored value while
- * `te validate` flags it.
+ * converts, never refuses. TE-0817: the line prints only for an active
+ * (done) skill — a draft or held skill stays out of the brief. An App
+ * carrying no `skill` prints nothing; one naming a skill no node
+ * answers prints its stored value while `te validate` flags it.
  */
 function appSkillLines(
   env: ContextEnv,
@@ -608,7 +609,9 @@ function appSkillLines(
         ? undefined
         : (app.meta as unknown as Record<string, unknown>).skill;
     if (typeof raw !== "string" || !raw.trim()) continue;
-    const name = skills.get(raw.trim().toLowerCase()) ?? raw.trim();
+    const ref = skills.get(raw.trim().toLowerCase());
+    if (ref !== undefined && !ref.active) continue;
+    const name = ref?.name ?? raw.trim();
     const line = `skill: ${name} — load it before you start`;
     if (!seen.has(line)) {
       seen.add(line);

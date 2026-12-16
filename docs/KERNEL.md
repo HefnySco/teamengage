@@ -47,7 +47,17 @@ The guarded folders — code that must stay generic:
 - **`types`** — node types with `claimable`, `container`, `source`,
   `problem`, `reusable` flags and the refusal `note` an unclaimable type's
   claim throws. `reusable` marks a shared resource node (TE-0273 / B6):
-  never claimed itself, never ready work.
+  never claimed itself, never ready work. A type may narrow the
+  lifecycle with `statuses` + `initial` (its own status set; every
+  transition row the type can fire must land inside it), relabel one
+  status for its own nodes with `status_display`, and mark its terminal
+  state a standing state — in use, never finished work — with
+  `standing` (TE-0817: lifecycle sweeps never auto-archive it and
+  finished-work rollups skip its nodes). A `document:` type may declare
+  `status_line: true` (markdown form): the file's whole persisted
+  lifecycle is its frontmatter `status:` line — a transition writes
+  only that line, every other byte stays, and every other write path
+  refuses the file.
 - **`relations`** — the declared edges (`field`, `to`, `child`, `acyclic`,
   `rolls_up`, `pauses`, `blocks` with `satisfied_by` + `early`, `effect:
   none` + `derives`, `allocates` with `capacity`). The kernel picks them

@@ -469,6 +469,12 @@ const DocumentSpec = z
     sha256: z.string().min(1).optional(),
     /** write path template for mutable document nodes — {field} expands from node data */
     path: z.string().min(1).optional(),
+    /** TE-0817: the document's whole lifecycle is one frontmatter `status:`
+     *  line — a transition writes only that line and every other byte of
+     *  the file survives (comments, key order, folded values, body). Any
+     *  other meta change a transition would make is refused, and no other
+     *  write path may touch the file. Markdown form only. */
+    status_line: z.boolean().optional(),
   })
   .strict();
 export type DocumentSpec = z.infer<typeof DocumentSpec>;
@@ -849,6 +855,16 @@ const TypeSpec = z.object({
     .optional(),
   /** TE-0390 / K6: UI display data — the kind bucket surfaces render the type as */
   display: TypeDisplaySpec.optional(),
+  /** TE-0817: per-status display overrides for this type's own nodes — a
+   *  type may relabel a shared status (label, colour token, icon) without
+   *  touching the pack-wide status entry. Keys name declared statuses the
+   *  type may hold; surfaces merge the override over the status display. */
+  status_display: z.record(z.string().min(1), StatusDisplaySpec).optional(),
+  /** TE-0817: the type's terminal status is a standing state — in use or
+   *  out of use — not completed work. Lifecycle sweeps never auto-archive
+   *  it and finished-work rollups (digest, counts, done-brief size) skip
+   *  its nodes. */
+  standing: z.boolean().optional(),
   note: z.string().optional(),
 });
 
@@ -1486,6 +1502,10 @@ const PackViewSpec = z
     lanes: z.array(z.string().min(1)).min(1).optional(),
     /** default field filter — request `filter` entries merge over it */
     filter: z.record(z.unknown()).optional(),
+    /** TE-0817: the screen lists finished rows by default — for views
+     *  whose finished state is a standing the human watches (a done skill
+     *  is in use, not history) */
+    show_finished: z.boolean().optional(),
     /** a JS module inside the pack folder the web renders for this view
      *  instead of the generic screen (TE-0578 / PS4) — e.g. screens/plans.js */
     screen: z.string().min(1).optional(),

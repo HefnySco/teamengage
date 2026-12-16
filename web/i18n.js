@@ -1160,7 +1160,20 @@ export const localizePackData = (data, lang = activeLang) => {
                 tagline: pack.meta.tagline === undefined ? undefined : pickLang(pack.meta.tagline, lang),
               },
         statuses: (pack.statuses ?? []).map((s) => ({ ...s, display: localizeLabel(s.display, lang) })),
-        types: (pack.types ?? []).map((type) => ({ ...type, display: localizeLabel(type.display, lang) })),
+        types: (pack.types ?? []).map((type) => ({
+          ...type,
+          display: localizeLabel(type.display, lang),
+          // TE-0817: a type's per-status label override localizes the same way
+          status_display:
+            type.status_display === undefined
+              ? undefined
+              : Object.fromEntries(
+                  Object.entries(type.status_display).map(([s, spec]) => [
+                    s,
+                    localizeLabel(spec, lang),
+                  ]),
+                ),
+        })),
         fields: localizeFields(pack.fields, lang),
         node_fields: pack.node_fields === undefined ? undefined : localizeFields(pack.node_fields, lang),
         transitions: (pack.transitions ?? []).map((transition) => ({
