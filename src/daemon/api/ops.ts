@@ -977,6 +977,19 @@ const titleKey = (title: string): string =>
     .replace(/^\s*bug\s*:/, "")
     .replace(/[\s\p{P}\p{S}]+/gu, "");
 
+/**
+ * TE-0813: a document node may carry `name` but no `title` (a skill's
+ * SKILL.md frontmatter) — readers that need display words fall back
+ * title → name → id instead of crashing on the missing string.
+ */
+function metaTitleText(meta: ItemMeta): string {
+  const raw = meta as unknown as Record<string, unknown>;
+  const t = raw.title;
+  if (typeof t === "string" && t.trim()) return t;
+  const n = raw.name;
+  return typeof n === "string" && n.trim() ? n : String(meta.id);
+}
+
 /** One App node as rankApps reads it — id plus the keys/labels a Touches prefix or a title can name. */
 interface RankableApp {
   id: string;
@@ -3015,7 +3028,7 @@ export class WorkspaceOps {
   }
 
   item(id: string): IndexedItem {
-    const it = this.index.get(id);
+    const it = this.index.getInsensitive(id);
     if (!it) throw new NotFoundError(`item ${id} not found`).withNext(`query {status:"${READY_STATUS}"}`);
     return it;
   }
@@ -3891,6 +3904,7 @@ export class WorkspaceOps {
 
   async brief(id: string) {
     const it = this.item(id);
+    const itemId = it.meta.id;
     const source = await this.source(it);
     const sectionBody = (dep: IndexedItem, name: string) =>
       dep.sections.find((s) => s.heading.toLowerCase() === name.toLowerCase())?.body ?? "";
@@ -3957,7 +3971,7 @@ export class WorkspaceOps {
     }
     const ctx_item = {
       id: it.meta.id,
-      title: it.meta.title,
+      title: metaTitleText(it.meta),
       domains: it.meta.domains,
       touches: myTouches,
       depends_on: [...dep_ids],
@@ -3981,7 +3995,7 @@ export class WorkspaceOps {
     }
     // decisions of the item, its parent chain and its dependencies apply
     // directly — the ranked rest lands in context_decisions (TE-0405)
-    const decision_ids = new Set([id, ...dep_ids, ...ancestors]);
+    const decision_ids = new Set([itemId, ...dep_ids, ...ancestors]);
     // TE-0406: live decisions the record data marks as opposing — each
     // brief decision line that names one carries the conflict mark
     const conflicts = conflictingDecisionIds(this.index);
@@ -4117,7 +4131,7 @@ export class WorkspaceOps {
     const submission =
       it.meta.status === REVIEW_STATUS || (it.meta.attempts ?? 0) > 0
         ? {
-            evidence: recordView("evidence", sectionBody(it, "Evidence").trim(), id, this.index.packOf(it)),
+            evidence: recordView("evidence", sectionBody(it, "Evidence").trim(), itemId, this.index.packOf(it)),
             for_human: sectionBody(it, "For the human").trim(),
             walkthrough: sectionBody(it, "Walkthrough").trim(),
             latest_review:
@@ -4126,7 +4140,7 @@ export class WorkspaceOps {
                 : recordView(
                     REVIEW_RECORD,
                     reviewLines.slice(lastReview).join("\n"),
-                    id,
+                    itemId,
                     this.index.packOf(it),
                   ),
           }
@@ -4193,7 +4207,7 @@ export class WorkspaceOps {
       decision_candidates.push({
         id: d.meta.id,
         item: owner_id,
-        title: owner?.meta.title ?? liveDecisionTitle(d),
+        title: owner ? metaTitleText(owner.meta) : liveDecisionTitle(d),
         domains: owner?.meta.domains ?? [],
         touches: touchById.get(owner_id) ?? [],
         parent: owner ? parentIdOf(owner) : undefined,
@@ -4325,7 +4339,7 @@ export class WorkspaceOps {
         (d): ContextCandidate => ({
           id: d.meta.id,
           item: d.meta.id,
-          title: d.meta.title,
+          title: metaTitleText(d.meta),
           domains: d.meta.domains,
           touches: touchById.get(d.meta.id) ?? [],
           parent: parentIdOf(d),
@@ -4359,11 +4373,11 @@ export class WorkspaceOps {
     const referenced_by = [...this.index.items.values()]
       .filter(
         (x) =>
-          x.meta.id !== id &&
+          x.meta.id !== itemId &&
           x.meta.relates.some((r) => {
             try {
               const p = parseItemRef(r);
-              return (p.workspace === undefined || p.workspace === wsName) && p.id === id;
+              return (p.workspace === undefined || p.workspace === wsName) && p.id === itemId;
             } catch {
               return false;
             }
@@ -4421,13 +4435,13 @@ export class WorkspaceOps {
       }),
       autoAcceptAt: this.autoAcceptAt(it),
       autoAcceptRule: this.autoAcceptRuleLabel(it),
-      overlap: await this.touchOverlaps(id),
+      overlap: await this.touchOverlaps(itemId),
       // TE-0285: the item's message record — the Tell box lists them
-      messages: await this.store.mailStore.list(id),
+      messages: await this.store.mailStore.list(itemId),
       ...(it.meta.type === FEATURE_TYPE ? { feature: await this.featureView(it) } : {}),
       // TE-0278: the human's action buttons on this item — the web bar draws
       // them; the answer comes from the kernel, not from page code
-      actions: this.actions(id, "human"),
+      actions: this.actions(itemId, "human"),
     };
   }
 
@@ -6179,7 +6193,7 @@ export class WorkspaceOps {
         decision = [recordOfDecision(d)];
       }
     } else {
-      it = this.item(ref.toUpperCase());
+      it = this.item(ref);
       decision = [...this.index.decisions.values()]
         .filter((d) => {
           try {
@@ -6207,7 +6221,7 @@ export class WorkspaceOps {
       verifyOf,
       itemById,
     };
-    return { lines: whyLines(view, ref.startsWith("#") ? ref : ref.toUpperCase(), what) };
+    return { lines: whyLines(view, ref.startsWith("#") ? ref : (it?.meta.id ?? ref), what) };
   }
 
   /** mtime-cached source text per file — deep search re-reads only what changed (GL-0354). */
@@ -6286,7 +6300,7 @@ export class WorkspaceOps {
    * transcript in pages of ~200 lines. Pages clamp to [1, pages].
    */
   discussionTranscript(id: string, page = 1) {
-    const it = this.item(id.toUpperCase());
+    const it = this.item(id);
     const file = this.transcriptFileOf(it);
     if (!file) {
       // TE-0697: a transcript-bearing document node (a conversation) pages
@@ -6726,7 +6740,7 @@ export class WorkspaceOps {
     },
     actor: Session | "human",
   ): Promise<VerifyResult> {
-    const it = this.item(id.toUpperCase());
+    const it = this.item(id);
     const { checks } = await this.checksOf(it);
     if (!checks.some((c) => c.name === args.check)) {
       throw new InvalidError(`check '${args.check}' is not one of the item's checks`);
@@ -8304,7 +8318,7 @@ export class WorkspaceOps {
     const holder = it.claim && it.claim.actor === "agent" ? it.claim.holder : undefined;
     return this.store.tellMessage(
       {
-        item: id,
+        item: it.meta.id,
         ...(holder ? { session: holder } : {}),
         text: t,
         priority: messagePriority(t, opts.priority),
@@ -8328,8 +8342,8 @@ export class WorkspaceOps {
 
   /** The item's message list — every machine's stream folded (item page). */
   async messagesOf(id: string): Promise<Message[]> {
-    this.item(id); // 404 for an unknown item
-    return this.store.mailStore.list(id);
+    const it = this.item(id);
+    return this.store.mailStore.list(it.meta.id);
   }
 
   /** unacked messages per holder session — the ops floor badge + row list. */
@@ -8377,7 +8391,7 @@ export class WorkspaceOps {
    * the write. A stale record is skipped, never rewritten (SC-08).
    */
   async adviceFor(id: string): Promise<AdviceRecord | undefined> {
-    const it = this.item(id.toUpperCase());
+    const it = this.item(id);
     const rec = (await this.adviceLatest()).get(it.meta.id);
     if (!rec || rec.status !== it.meta.status || rec.version !== it.meta.version) return undefined;
     return rec;
@@ -8488,7 +8502,7 @@ export class WorkspaceOps {
     // TE-0427: `lesson:<n>` advises on a pending lesson candidate, not an item
     const lessonN = parseLessonRef(id);
     if (lessonN !== undefined) return this.adviseLesson(session, lessonN, a);
-    const it = this.item(id.toUpperCase());
+    const it = this.item(id);
     const warnings = [
       wordLimitWarn("advise.plain", a.plain, true),
       wordLimitWarn("advise.reason", a.reason, true),
@@ -13569,7 +13583,7 @@ export class WorkspaceOps {
     model: { kind: "teaboy"; endpoint: string } | { kind: "claude"; command: string };
     digested: boolean;
   } {
-    const it = this.item(id.toUpperCase());
+    const it = this.item(id);
     const found = this.conversationTypeOf();
     if (found === undefined || it.meta.type !== found.type.id) {
       throw new ValidationError(`focus_digest: ${id} is a ${it.meta.type}, not a conversation`);
@@ -13638,7 +13652,7 @@ export class WorkspaceOps {
     timeline?: { id: string; person: string }[];
     asks?: { id: string; title: string; for?: string; about_person?: string }[];
   }> {
-    const it = this.item(id.toUpperCase());
+    const it = this.item(id);
     const found = this.conversationTypeOf();
     if (found === undefined || it.meta.type !== found.type.id) {
       throw new ValidationError(`focus_digest: ${id} is a ${it.meta.type}, not a conversation`);
@@ -13917,7 +13931,7 @@ export class WorkspaceOps {
       apps?: string[];
     },
   ) {
-    const it = this.item(a.id.toUpperCase());
+    const it = this.item(a.id);
     if (it.meta.type !== DISCUSSION_TYPE) {
       throw new ValidationError(`promote: ${a.id} is a ${it.meta.type}, not a discussion`);
     }
@@ -14019,7 +14033,7 @@ export class WorkspaceOps {
    * Reject only marks the candidate.
    */
   async settlePromotion(id: string, n: number, verdict: "approved" | "rejected") {
-    const it = this.item(id.toUpperCase());
+    const it = this.item(id);
     const promos = (it.meta.promotions as Array<Record<string, unknown>> | undefined) ?? [];
     const promo = promos.find((p) => p.n === n);
     if (!promo) throw new NotFoundError(`${id}: no promotion #${n}`);
@@ -14195,7 +14209,8 @@ export class WorkspaceOps {
   /** Artifacts of an item; for an epic, of its descendants too (each with its item id). */
   async itemArtifacts(id: string) {
     const it = this.item(id);
-    const ids = new Set(isContainerType(it.meta.type) ? [id, ...this.index.descendants(id)] : [id]);
+    const itemId = it.meta.id;
+    const ids = new Set(isContainerType(it.meta.type) ? [itemId, ...this.index.descendants(itemId)] : [itemId]);
     const out = [];
     for (const iid of ids) {
       const item = this.index.get(iid);

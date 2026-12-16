@@ -163,10 +163,11 @@ export class RecommendDesk {
 
   /** GET /api/items/:id/recommend — the live run and the fresh answer advice. */
   async status(wsr: WorkspaceRuntime, ops: WorkspaceOps, itemId: string): Promise<RecommendStatus> {
-    ops.item(itemId); // 404s an unknown id before anything else answers
-    const key = keyOf(wsr.ws.name, itemId);
+    const it = ops.item(itemId); // 404s an unknown id before anything else answers
+    const storedId = it.meta.id;
+    const key = keyOf(wsr.ws.name, storedId);
     const run = this.liveRun(key);
-    const advice = await freshAnswerAdvice(ops, itemId, this.clock);
+    const advice = await freshAnswerAdvice(ops, storedId, this.clock);
     return { run: run?.run ?? null, advice: advice ?? null };
   }
 
@@ -180,8 +181,9 @@ export class RecommendDesk {
     if (!question || question.to === "peer") {
       throw new ValidationError(`${itemId} has no open question for the human`);
     }
-    const key = keyOf(wsr.ws.name, itemId);
-    const advice = await freshAnswerAdvice(ops, itemId, this.clock);
+    const storedId = it.meta.id;
+    const key = keyOf(wsr.ws.name, storedId);
+    const advice = await freshAnswerAdvice(ops, storedId, this.clock);
     if (advice) return { run: null, advice };
     const existing = this.liveRun(key);
     if (existing) return { run: existing.run, advice: null };
@@ -195,10 +197,10 @@ export class RecommendDesk {
       );
     }
 
-    const runId = `recommend-${itemId}-${++this.seq}`;
+    const runId = `recommend-${storedId}-${++this.seq}`;
     this.starting.set(key, runId);
     try {
-      const run = await this.spawn(wsr, itemId, question, command, runId, nice, niceUnavailable);
+      const run = await this.spawn(wsr, storedId, question, command, runId, nice, niceUnavailable);
       this.runs.set(key, run);
       return { run: runId, advice: null };
     } finally {

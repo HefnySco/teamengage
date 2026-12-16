@@ -2200,6 +2200,21 @@ export class Index {
     return this.items.get(id);
   }
 
+  /**
+   * TE-0813: a user-typed id resolves without regard to case — the exact
+   * key wins, then the first id that differs only by case. Task ids are
+   * uppercase; document nodes (skills, Apps, guidelines) keep their own.
+   */
+  getInsensitive(id: string): IndexedItem | undefined {
+    const exact = this.items.get(id);
+    if (exact) return exact;
+    const lower = id.toLowerCase();
+    for (const it of this.items.values()) {
+      if (it.meta.id.toLowerCase() === lower) return it;
+    }
+    return undefined;
+  }
+
   /** The item's armed attention flags, derived off the Clock at this read. */
   attentionFlags(it: IndexedItem): DateAttention[] {
     return deriveAttentionFlags(this.packOf(it) ?? this.primaryPack(), it.meta, this.clock.now());
