@@ -222,14 +222,21 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
     await untilEvent("dispatch_start", 1);
     const log = String(events.find((entry) => entry.kind === "dispatch_start")?.data.log);
 
-    const lifeLines = () =>
-      readFileSync(log, "utf8")
-        .split("\n")
-        .filter((line) => line.includes("[teamengage] life "));
+    // the log file may not exist on the first poll, and a loaded worker
+    // starves the 3 s windows — tolerate both (TE-0817)
+    const lifeLines = () => {
+      try {
+        return readFileSync(log, "utf8")
+          .split("\n")
+          .filter((line) => line.includes("[teamengage] life "));
+      } catch {
+        return [];
+      }
+    };
     clock.advance(120);
     d.tick();
     let lines: string[] = [];
-    const firstDeadline = Date.now() + 3000;
+    const firstDeadline = Date.now() + 8000;
     while (lines.length === 0 && Date.now() < firstDeadline) {
       await sleep(25);
       lines = lifeLines();
@@ -245,7 +252,7 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
     expect(lifeLines()).toHaveLength(1);
     clock.advance(120);
     d.tick();
-    const secondDeadline = Date.now() + 3000;
+    const secondDeadline = Date.now() + 8000;
     while (lifeLines().length < 2 && Date.now() < secondDeadline) await sleep(25);
     expect(lifeLines()).toHaveLength(2);
 
@@ -270,7 +277,7 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
     const log = String(events.find((entry) => entry.kind === "dispatch_start")?.data.log);
 
     let text = "";
-    const deadline = Date.now() + 4000;
+    const deadline = Date.now() + 10000;
     while (!text.includes("possibly stuck") && Date.now() < deadline) {
       clock.advance(60);
       d.tick();

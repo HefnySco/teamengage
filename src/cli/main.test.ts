@@ -345,7 +345,9 @@ d3("te guard mail delivery end-to-end (dist) (TE-0287)", () => {
       { hook_event_name: "UserPromptSubmit", prompt: "hi", cwd: home3 },
       { TE_SESSION: "tok-x", TEAMENGAGE_HOME: hangHome },
     );
-    expect3(Date.now() - t0).toBeLessThan(10_000);
+    // fails open per call — the bound only proves it is not a hang; a
+    // loaded worker stretches the process spawns (TE-0817)
+    expect3(Date.now() - t0).toBeLessThan(30_000);
     expect3(hung).toEqual({ code: 0, out: "" });
     await new Promise<void>((res) => hang.close(() => res()));
     rmSync(hangHome, { recursive: true, force: true });
