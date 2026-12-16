@@ -52,7 +52,7 @@ import type { Touch } from "../../core/index/overlap.js";
 import { scopeAppNames } from "../../core/ops/apps.js";
 import { kebab } from "../../core/ops/machine.js";
 import { parseDuration } from "../../core/model/workspace.js";
-import { PACK } from "../../core/model/item.js";
+import { PACK, metaTitleText } from "../../core/model/item.js";
 import { planPauseReason } from "../../core/index/pause.js";
 import {
   actionLabel,
@@ -126,7 +126,7 @@ const QUERY_FIELD_VALUE: Record<QueryField, (it: IndexedItem) => string> = {
   id: (it) => it.meta.id,
   status: (it) => it.meta.status,
   type: (it) => it.meta.type,
-  title: (it) => it.meta.title,
+  title: (it) => metaTitleText(it.meta),
   [PARENT_FIELD]: (it) => it.meta.parent ?? "",
   domains: (it) => it.meta.domains.map((d) => `#${d}`).join(" "),
   tier: (it) => it.meta.tier ?? "",
@@ -480,7 +480,7 @@ export async function briefReply(
   push(
     "header",
     [
-      `${it.meta.id} ${it.meta.status}${it.meta.archived ? " [archived]" : ""} "${it.meta.title}" v${it.meta.version}`,
+      `${it.meta.id} ${it.meta.status}${it.meta.archived ? " [archived]" : ""} "${metaTitleText(it.meta)}" v${it.meta.version}`,
     ],
     { heading: "" },
   );
@@ -614,7 +614,7 @@ export async function briefReply(
     const clines = ["children:"];
     for (const cid of [...it.children].sort()) {
       const c = ops.index.items.get(cid);
-      clines.push(`  ${cid} ${c?.meta.status ?? "?"} "${c?.meta.title ?? cid}"`);
+      clines.push(`  ${cid} ${c?.meta.status ?? "?"} "${c ? metaTitleText(c.meta) : cid}"`);
     }
     push("children", clines);
   }
@@ -1432,7 +1432,7 @@ export function registerReadTools(server: McpServer, binding: AgentBinding, ctx:
           return note(`${it.meta.id} unchanged since v${it.meta.version} — brief full:true resends all`);
         }
         const out = [
-          `${it.meta.id} ${it.meta.status} "${it.meta.title}" v${it.meta.version} — changed since your last brief (brief full:true for all)`,
+          `${it.meta.id} ${it.meta.status} "${metaTitleText(it.meta)}" v${it.meta.version} — changed since your last brief (brief full:true for all)`,
         ];
         for (const s of changed) {
           if (s.heading) out.push(s.heading);

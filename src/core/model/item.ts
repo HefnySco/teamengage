@@ -597,6 +597,20 @@ export const ItemMeta =
   });
 export type ItemMeta = z.infer<typeof ItemMeta>;
 
+/**
+ * TE-0815: the display words for an item's title. A document node (a
+ * skill's SKILL.md, an App file) carries `name` but no `title`, so every
+ * printed title line falls back title → name → id instead of showing
+ * "undefined". The parameter is structural — API rows and CLI listings
+ * hand over meta-shaped objects that are not a full ItemMeta.
+ */
+export function metaTitleText(meta: { id: unknown; title?: unknown; name?: unknown }): string {
+  const t = meta.title;
+  if (typeof t === "string" && t.trim()) return t;
+  const n = meta.name;
+  return typeof n === "string" && n.trim() ? n : String(meta.id);
+}
+
 /** A parsed item: frontmatter meta + markdown body sections (see core/files). */
 export interface Section {
   heading: string;

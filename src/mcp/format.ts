@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { TeError } from "../core/model/errors.js";
+import { metaTitleText } from "../core/model/item.js";
 import { READY_STATUS } from "./pack.js";
 
 /**
@@ -70,7 +71,7 @@ export function itemLine(it: {
   }
   const suffix = flags.length ? `  ${flags.join(" ")}` : "";
   const tags = it.meta.domains?.length ? `  ${it.meta.domains.map((d) => `#${d}`).join(" ")}` : "";
-  return `${it.meta.id} ${it.meta.status} "${it.meta.title}"${tags}${suffix}`;
+  return `${it.meta.id} ${it.meta.status} "${metaTitleText(it.meta)}"${tags}${suffix}`;
 }
 
 /** Header the `te mcp` shim sends so the daemon can probe client liveness. */

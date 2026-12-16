@@ -1,5 +1,6 @@
 import type { IndexedItem } from "../index/index.js";
 import type { Pack } from "../pack/load.js";
+import { metaTitleText } from "../model/item.js";
 import { digestOfItem } from "../index/context.js";
 import { digestCanonical } from "../files/records.js";
 
@@ -66,7 +67,7 @@ export function doneBriefCharRow(
   sourceText?: string,
   pack?: Pack,
 ): DoneBriefCharRow {
-  const header = `${item.meta.id} ${item.meta.status} "${item.meta.title}" v${item.meta.version}\n`;
+  const header = `${item.meta.id} ${item.meta.status} "${metaTitleText(item.meta)}" v${item.meta.version}\n`;
   const digestLine = digestLineOf(item, pack);
   const recordChars = item.sections
     .filter((s) => s.heading.toLowerCase() !== "digest")
@@ -75,7 +76,7 @@ export function doneBriefCharRow(
   if (!digestLine) {
     return {
       id: item.meta.id,
-      title: item.meta.title,
+      title: metaTitleText(item.meta),
       digest: false,
       before_chars: before,
       after_chars: before,
@@ -89,7 +90,7 @@ export function doneBriefCharRow(
   const after = header.length + chars(`digest:\n${digestLine}`) + chars(acceptance) + 80;
   return {
     id: item.meta.id,
-    title: item.meta.title,
+    title: metaTitleText(item.meta),
     digest: true,
     before_chars: before,
     after_chars: after,

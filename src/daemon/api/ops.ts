@@ -224,6 +224,7 @@ import {
   type VerifyResult,
   type Status,
   type SubmitCost,
+  metaTitleText,
 } from "../../core/model/item.js";
 import {
   ClaimRefusedError,
@@ -976,19 +977,6 @@ const titleKey = (title: string): string =>
     .replace(/^\s*task-\d+[\s\-—–:]*/, "")
     .replace(/^\s*bug\s*:/, "")
     .replace(/[\s\p{P}\p{S}]+/gu, "");
-
-/**
- * TE-0813: a document node may carry `name` but no `title` (a skill's
- * SKILL.md frontmatter) — readers that need display words fall back
- * title → name → id instead of crashing on the missing string.
- */
-function metaTitleText(meta: ItemMeta): string {
-  const raw = meta as unknown as Record<string, unknown>;
-  const t = raw.title;
-  if (typeof t === "string" && t.trim()) return t;
-  const n = raw.name;
-  return typeof n === "string" && n.trim() ? n : String(meta.id);
-}
 
 /** One App node as rankApps reads it — id plus the keys/labels a Touches prefix or a title can name. */
 interface RankableApp {
@@ -6369,7 +6357,7 @@ export class WorkspaceOps {
         docs.push({
           kind: "transcript",
           id: it.meta.id,
-          title: it.meta.title,
+          title: metaTitleText(it.meta),
           domains: it.meta.domains,
           date: it.meta.updated ?? "",
           text: readFileSync(file, "utf8"),
@@ -6386,7 +6374,7 @@ export class WorkspaceOps {
         docs.push({
           kind: DISCUSSION_TYPE as SearchDoc["kind"],
           id: it.meta.id,
-          title: it.meta.title,
+          title: metaTitleText(it.meta),
           domains: it.meta.domains,
           date: historyRow(this.itemWithArchive(it)).date,
           text: this.searchTextOf(it),
@@ -6397,7 +6385,7 @@ export class WorkspaceOps {
       docs.push({
         kind: "item",
         id: it.meta.id,
-        title: it.meta.title,
+        title: metaTitleText(it.meta),
         domains: it.meta.domains,
         date: historyRow(this.itemWithArchive(it)).date,
         text: this.searchTextOf(it),

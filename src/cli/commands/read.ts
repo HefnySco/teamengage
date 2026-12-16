@@ -2,6 +2,7 @@ import { daemonApi } from "../client.js";
 import { historyLine, type HistoryRow } from "../../core/index/history.js";
 import { heldDetailLines } from "../../daemon/sync/sync.js";
 import { READY_STATUS, DONE_STATUS, PARENT_FIELD } from "../pack.js";
+import { metaTitleText } from "../../core/model/item.js";
 
 /** Read commands (CL-0001): ls, show, graph, validate, status, inbox. */
 
@@ -22,7 +23,10 @@ interface ItemRow {
   /** TE-0656 / D-0044: the pack-declared display status where the type
    *  declares one — ls prints and counts it in place of the stored status */
   derived_status?: string;
-  title: string;
+  title?: string;
+  /** TE-0815: document nodes carry `name` instead of `title` — the row
+   *  falls back title → name → id through metaTitleText */
+  name?: string;
   type?: string;
   parent?: string;
   domains?: string[];
@@ -55,7 +59,7 @@ const fieldValue = (i: ItemRow, f: string): string => {
     case "id": return i.id;
     case "status": return i.derived_status ?? i.status;
     case "type": return i.type ?? "";
-    case "title": return i.title;
+    case "title": return metaTitleText(i);
     case PARENT_FIELD: return i.parent ?? "";
     case "domains": return (i.domains ?? []).map((d) => `#${d}`).join(" ");
     case "tier": return i.tier ?? "";
@@ -68,7 +72,7 @@ const row = (i: ItemRow) => {
   const flags = [i.claim ? `held:${i.claim.holder}` : "", i.blocked ? "blocked" : i.ready ? READY_STATUS : ""]
     .filter(Boolean)
     .join(" ");
-  return `${i.id} ${i.derived_status ?? i.status} "${i.title}"${flags ? `  ${flags}` : ""}`;
+  return `${i.id} ${i.derived_status ?? i.status} "${metaTitleText(i)}"${flags ? `  ${flags}` : ""}`;
 };
 
 interface IdeaRow {
@@ -226,7 +230,7 @@ export async function showCmd(args: string[], home?: string): Promise<number> {
     return 0;
   }
   const m = b.item.meta;
-  process.stdout.write(`${m.id} ${m.status} "${m.title}" v${m.version}\n`);
+  process.stdout.write(`${m.id} ${m.status} "${metaTitleText(m as { id: string })}" v${m.version}\n`);
   if (b.source) {
     const note = b.source.missing ? " (MISSING)" : b.source.moved ? " (moved)" : "";
     process.stdout.write(`source: ${b.source.path}${note}\n`);
