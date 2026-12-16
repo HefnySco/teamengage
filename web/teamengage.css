@@ -628,7 +628,7 @@ a.item {
 }
 /* TE-0663: pack-declared layout on the item page — header chips, the
    strip band and the foldable sections. Tones ride the Bootstrap
-   text-bg-*/text-*-emphasis classes so light, dark and RTL all follow. */
+   text-bg-* and text-*-emphasis classes so light, dark and RTL all follow. */
 .pk-strip {
   margin-top: 0.35rem;
 }
