@@ -62,6 +62,7 @@ import {
   READY_STATUS,
   REVIEW_STATUS,
   STOPPED_TEXT,
+  isSourceType,
   isTerminal,
 } from "../pack.js";
 import { itemOfWorkBranch, repoForResource, worktreePath } from "../effects/effects.js";
@@ -3541,7 +3542,10 @@ export class Dispatcher {
           detail: `${rv.verdict}${rv.summary ? ` — ${rv.summary}` : ""}`,
         });
       }
-      if (item.status === DRAFT_STATUS) {
+      // TE-0820: a source node (skill, idea, …) sits at draft forever — no
+      // transition row fires on it, so it has no approval to wait for; the
+      // drafts inbox hides it for the same reason
+      if (item.status === DRAFT_STATUS && !isSourceType(meta.type)) {
         candidates.push({ itemId: item.id, kind: "approval", detail: "draft waits for the human's approve" });
       }
       if (item.dispatch_blocked) {
@@ -3728,7 +3732,8 @@ export class Dispatcher {
     if (onBoard && meta && !isTerminal(meta.status)) {
       if (meta.question && meta.question.to !== "peer") kinds.add("question");
       if (meta.status === REVIEW_STATUS && meta.ai_review) kinds.add("verdict");
-      if (meta.status === DRAFT_STATUS) kinds.add("approval");
+      // TE-0820: same source-node skip as stewardSweep's approval candidate
+      if (meta.status === DRAFT_STATUS && !isSourceType(meta.type)) kinds.add("approval");
       if (meta.dispatch_blocked) kinds.add("blocked");
     }
     if (onBoard) {

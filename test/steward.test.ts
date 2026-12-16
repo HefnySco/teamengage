@@ -571,4 +571,29 @@ describe("steward seat sessions (TE-0677)", () => {
     });
     expect(advice.status).toBe(200);
   }, 30_000);
+
+  it("TE-0820: a draft source node never lists as an approval wait — a real task draft still does", async () => {
+    // the steward exits at once; the waiting list on steward_start is the answer
+    writeMachineRunSteward(fakeSteward(undefined, { quick: true }));
+    const wsr = await makeWs(`dispatch:\n  enabled: true\n  filter: "*"\n`, [
+      // a skill document — source: true, claimable: false, draft forever by design
+      { id: "WS-0001", type: "skill", status: "draft" },
+      { id: "WS-0002", status: "draft" },
+    ]);
+    ctx.workspaces.set("ws", wsr);
+    const d = dispatcher(wsr);
+    ctx.dispatchers?.set("ws", d);
+    await proposeMandate({
+      request: "approve the drafts",
+      scope: "*",
+      powers: ["approve"],
+    });
+
+    d.tick();
+    await untilEvent("steward_start", 1);
+    await untilEvent("steward_exit", 1);
+    const start = events.find((e) => e.kind === "steward_start")!.data;
+    // the source node has no approval transition — only the task draft waits
+    expect(start.items).toEqual(["WS-0002"]);
+  }, 30_000);
 });
