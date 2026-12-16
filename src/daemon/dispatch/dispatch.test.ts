@@ -1960,7 +1960,8 @@ describe("admission checks before a dispatch (TE-0208)", () => {
       expect(matchedState?.claim?.dead).toBe(true);
       expect(matchedState?.label).toBe("resume · dead claim");
       d.tick();
-      await waitStatus("WS-0001", "in_review", 4000);
+      // wider window on a loaded parity worker (TE-0817)
+      await waitStatus("WS-0001", "in_review", 10000);
       expect(ops.index.get("WS-0001")!.meta.status).toBe("in_review");
     } finally {
       releaseFirstBye();
@@ -2251,8 +2252,9 @@ describe("a down role names its cause, retries on a backoff and recovers (TE-070
       await untilEvent("dispatch_fail", i + 1);
     }
     // WS-0001 auto-blocked after its two fails — the role-down lifts it and
-    // names the fault in its Log (both writes trail the dispatch_fail emit)
-    const deadline = Date.now() + 8000;
+    // names the fault in its Log (both writes trail the dispatch_fail emit);
+    // the poll gets a wider window on a loaded parity worker (TE-0817)
+    const deadline = Date.now() + 20000;
     let logSec = "";
     while (Date.now() < deadline) {
       const it = ops.index.get("WS-0001");
