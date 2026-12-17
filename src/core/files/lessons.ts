@@ -289,8 +289,11 @@ export async function updateLesson(
       ? (kept as { kind: RecordBasisKind; ref?: string })
       : undefined;
   const body = stripTrailer(lines[idx].slice(MARK.length));
-  // keep the lesson text after the last " — " (the date + session prefix)
-  const lessonText = body.includes(" — ") ? body.slice(body.lastIndexOf(" — ") + 3) : body;
+  // keep the whole lesson text — the provenance prefix strips at its own
+  // first dash, never at a dash the lesson body itself holds; a retired
+  // mark the line carried rides back on
+  const retired = lessonRetiredOf(body);
+  const lessonText = lessonBodyRest(body) + (retired !== undefined ? ` (retired: ${retired})` : "");
   lines[idx] = appendRecordFile("lesson", "", {
     stream: "lesson",
     at: now,
@@ -318,7 +321,7 @@ export function lessonKey(line: string): string {
       ),
     ),
   );
-  const text = body.includes(" — ") ? body.slice(body.lastIndexOf(" — ") + 3) : body;
+  const text = lessonBodyRest(body);
   return text.trim().toLowerCase().replace(/\s+/g, " ");
 }
 

@@ -12,6 +12,7 @@ import {
   lessonRecords,
   lessonScopeSuffix,
   lessonSelectorSuffix,
+  lessonKey,
   lessonSimilarity,
   lessonTextOf,
   lessonWordSet,
@@ -27,6 +28,7 @@ import {
   recordPendingLesson,
   removeLesson,
   stripLessonSelector,
+  updateLesson,
 } from "./lessons.js";
 import { correctionBody } from "./records.js";
 
@@ -392,5 +394,20 @@ describe("lesson text with internal em-dashes (TEO-0002)", () => {
   it("duplicate and similarity keys compare the full text", () => {
     expect(memoryTextKey(lessonTextOf(stored))).toBe(memoryTextKey(full));
     expect(lessonSimilarity(full, lessonTextOf(stored))).toBe(1);
+  });
+
+  it("lessonKey compares the full text — same tail clause is not a duplicate", () => {
+    expect(lessonKey(stored)).toBe(lessonKey(full));
+    const other =
+      "- 2026-12-17 agent@test#1 — a different rule — keep the reason";
+    expect(lessonKey(other)).not.toBe(lessonKey(stored));
+  });
+
+  it("updateLesson rewrites the line with the full text", async () => {
+    await appendLesson(dir, "emdash-merge", "agent@test#1", full, "2026-12-17T00:00:00Z");
+    await updateLesson(dir, "emdash-merge", 1, "agent@test#2", "2026-12-17T01:00:00Z");
+    const lines = await readLessons(dir, "emdash-merge");
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain(full);
   });
 });

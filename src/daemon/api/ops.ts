@@ -3637,11 +3637,10 @@ export class WorkspaceOps {
       for (const { n, rec } of await liveLessonEntries(this.wsr.ws.plansDir, domain)) {
         const at = Date.parse(rec.at);
         if (!Number.isFinite(at)) continue;
-        const body = liveBody(rec).replace(/^-\s+/, "");
         lessons.push({
           ref: `#${domain}:${n}`,
           at,
-          text: (body.includes(" — ") ? body.slice(body.lastIndexOf(" — ") + 3) : body).slice(0, 120),
+          text: lessonBodyRest(liveBody(rec)).slice(0, 120),
           path: join("lessons", f),
           kind: String(rec.fields.kind ?? "lesson"),
         });
