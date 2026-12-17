@@ -260,6 +260,34 @@ describe("file watcher (DM-0002)", () => {
   });
 });
 
+describe("TE-0824 document watch roots (standard mode)", () => {
+  it("an App file change outside the plans dir emits a documents event", async () => {
+    const h = mkdtempSync(join(tmpdir(), "te-watch-docs-"));
+    const r = join(h, "ws");
+    const plans = join(r, ".teamengage");
+    mkdirSync(join(plans, "items", "WD"), { recursive: true });
+    writeFileSync(
+      join(plans, "workspace.yaml"),
+      "name: wsd\nprefix: WD\nplans: .teamengage\npacks: [teamengage, apps]\n",
+    );
+    mkdirSync(join(r, "apps"), { recursive: true });
+    const appFile = join(r, "apps", "de_comm.app.md");
+    writeFileSync(appFile, "---\nid: de_comm\ntitle: Comm\nkind: module\nstatus: active\n---\n");
+    const st = new PlansStore(resolveWorkspace(r, { home: h }), "test");
+    await st.init();
+    const evts: WatchEvent[] = [];
+    const w = new PlansWatcher(st, { debounceMs: 30, onEvent: (e) => evts.push(e) });
+    await w.start();
+    try {
+      writeFileSync(appFile, "---\nid: de_comm\ntitle: Comm v2\nkind: module\nstatus: active\n---\n");
+      await waitFor(() => evts.some((e) => e.kind === "documents" && e.path === appFile));
+    } finally {
+      await w.close();
+      rmSync(h, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("symlinkResolvesIntoWatchedRoot (TE-0755)", () => {
   it("flags links that resolve inside the watched root, passes everything else", async () => {
     const { realpathSync } = await import("node:fs");

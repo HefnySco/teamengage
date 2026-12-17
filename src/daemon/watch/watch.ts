@@ -1,7 +1,7 @@
 import { watch, type FSWatcher } from "chokidar";
-import { lstatSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { basename, relative, sep } from "node:path";
+import { basename, dirname, relative, sep } from "node:path";
 import { createHash } from "node:crypto";
 import { git, showFile } from "../../resources/git/git.js";
 import { appendLog, parseItemFile, serializeMarkdown } from "../../core/files/markdown.js";
@@ -9,6 +9,8 @@ import { ConflictMarkersError, TeError } from "../../core/model/errors.js";
 import { validate, type Finding } from "../../core/validate/validate.js";
 import { writeFileAtomic } from "../store/atomic.js";
 import { resourceRoots } from "../../core/config/config.js";
+import { documentGlobDir } from "../../core/files/documents.js";
+import { taskFolderOf } from "../../core/pack/load.js";
 import { WATCHER_READY } from "../pack.js";
 import type { PlansStore } from "../store/store.js";
 
@@ -127,16 +129,37 @@ export class PlansWatcher {
     // the store tells us about its own writes so we never re-detect them
     this.store.onFileWrite = (p, c) => this.markOwnWrite(p, c);
     const plansReal = realpathSync(plans);
-    this.watcher = watch(plans, {
+    // TE-0824: in standard mode a pack type's `files:` glob resolves
+    // against the task folder — outside the plans dir — so document
+    // changes (an App edit regenerates the workspace opener skill) need
+    // their own watch roots. Overlay mode is covered by OverlayTracker's
+    // whole-root watch; dirs inside the plans dir are already watched.
+    const watchRoots = [plans];
+    let depth = 3;
+    if (this.store.ws.config.mode !== "overlay") {
+      const taskFolder = taskFolderOf(plans);
+      const extra = new Set<string>();
+      for (const pack of this.store.idx.loadedPacks()) {
+        for (const type of pack.types) {
+          if (type.files === undefined) continue;
+          depth = Math.max(depth, type.files.split("/").length);
+          const dir = documentGlobDir(taskFolder, type.files);
+          if (dir !== plans && !dir.startsWith(plans + sep) && existsSync(dir)) extra.add(dir);
+        }
+      }
+      watchRoots.push(...extra);
+    }
+    this.watcher = watch(watchRoots, {
       ignoreInitial: true,
       awaitWriteFinish: { stabilityThreshold: 200, pollInterval: 50 },
       ignored: (p) =>
         /(^|\/)\.git(\/|$)/.test(p) ||
+        /(^|\/)node_modules(\/|$)/.test(p) ||
         p.includes("/events/") ||
         p.includes("/worktrees/") ||
         basename(p).endsWith(".tmp") ||
         symlinkResolvesIntoWatchedRoot(p, plansReal),
-      depth: 3,
+      depth,
     });
     const onChange = (path: string) => this.debounce(path);
     this.watcher.on("add", onChange);
@@ -166,6 +189,12 @@ export class PlansWatcher {
         this.store.reloadDocument(path)
           .then(() => this.emit({ kind: "documents", path, message: "document removed" }))
           .catch(() => {});
+      }
+      // TE-0824: workspace.yaml decides the packs and the task folder the
+      // opener skill renders from — a change re-renders it (the daemon
+      // restart that a packs: edit needs anyway reloads everything)
+      if (this.isWorkspaceYaml(path)) {
+        this.emit({ kind: "documents", path, message: "workspace config removed" });
       }
       if (this.isClaimFile(path)) {
         this.store.enqueue(async () => {
@@ -207,13 +236,19 @@ export class PlansWatcher {
     return this.store.idx.docTypeForPath(p) !== undefined;
   }
 
+  /** TE-0824: the plans dir's own workspace.yaml — a config change, not an item/doc file. */
+  private isWorkspaceYaml(p: string) {
+    return basename(p) === "workspace.yaml" && dirname(p) === this.store.ws.plansDir;
+  }
+
   private debounce(path: string): void {
     if (this.closed) return;
     if (
       !this.isItemFile(path) &&
       !this.isClaimFile(path) &&
       !this.isDecisionFile(path) &&
-      !this.isDocFile(path)
+      !this.isDocFile(path) &&
+      !this.isWorkspaceYaml(path)
     )
       return;
     const t = this.pending.get(path);
@@ -228,6 +263,13 @@ export class PlansWatcher {
   }
 
   private async handle(path: string): Promise<void> {
+    // TE-0824: workspace.yaml — emit a documents event so the opener-skill
+    // sync re-renders; the file itself is never re-indexed or rewritten
+    if (this.isWorkspaceYaml(path)) {
+      this.ownWrites.delete(path);
+      this.emit({ kind: "documents", path, message: "workspace config changed" });
+      return;
+    }
     // claim files: read and classify INSIDE the write queue. A text read
     // outside it can predate a daemon write already queued ahead of this
     // job — applying the stale parse after that write would regress the

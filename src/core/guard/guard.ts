@@ -5,6 +5,7 @@ import { PACK } from "../model/index.js";
 import { teHome, type LoadedWorkspace } from "../config/config.js";
 import { loadApps } from "../ops/apps.js";
 import { routeChat, type RouteResult, type RouteWorkspace } from "../route/route.js";
+import { openerSkillFor } from "../skills/generated.js";
 
 /**
  * Agent guard (Claude Code PreToolUse / SessionStart hooks, `te guard`).
@@ -292,13 +293,15 @@ const daemonPort = (home?: string) =>
  * workspace, or contains one (drone_engage/ holds Tasks/), the rules are
  * injected so the agent starts with them.
  */
-export function sessionContext(cwd: string, wss: GuardWorkspace[], rules: string): string | null {
+export function sessionContext(cwd: string, wss: GuardWorkspace[], rules: string, home?: string): string | null {
   const abs = resolve(cwd);
   const hits = wss.filter((w) => within(abs, w.root) || within(w.root, abs));
   if (!hits.length) return null;
   const where = hits.map((w) => `${w.name} (${w.root}${w.overlay ? ", task folder" : ""})`).join(", ");
+  const openers = hits.map((w) => openerLine(w.name, home)).filter((l): l is string => l !== null);
   return [
     `TeamEngage coordinates work here: ${where}.`,
+    ...openers,
     `Before picking up, creating or editing any task, read the workspace's AGENTS.md and follow it.`,
     agentApiLine(daemonPort()),
     `hello → next → brief → claim → log/ask → submit. Never mark work done, never git push.`,
@@ -343,6 +346,17 @@ const workspaceWhere = (t: RouteWorkspace): string => {
 };
 
 /**
+ * TE-0824: the generated opener skill a workspace answers to — one line
+ * naming it and the load rule, or null when the workspace has none (or
+ * the human holds it).
+ */
+function openerLine(workspace: string, home?: string): string | null {
+  const opener = openerSkillFor(workspace, home);
+  if (opener === undefined || opener.held) return null;
+  return `Workspace ${workspace}: load the skill \`${opener.name}\` before other tool calls when a message names ${workspace} or asks for work in it — questions too.`;
+}
+
+/**
  * SessionStart context through the router (TE-0792): a confident route
  * prints the `focus:` line and the protocol text for that workspace
  * only; anything less prints the candidates and tells the agent to ask
@@ -367,9 +381,11 @@ export function sessionRouteContext(opts: {
   const app = result.confident ? result.apps[0] : undefined;
   const focus = focusLine(result, target && app ? appSkillName(target.ws, app.id) : undefined);
   if (focus && target) {
+    const opener = openerLine(target.name, home);
     return [
       focus,
       `TeamEngage coordinates work here: ${workspaceWhere(target)}.`,
+      ...(opener !== null ? [opener] : []),
       `Before picking up, creating or editing any task, read the workspace's AGENTS.md and follow it.`,
       agentApiLine(port),
       `hello → next → brief → claim → log/ask → submit. Never mark work done, never git push.`,
@@ -399,8 +415,10 @@ export function sessionRouteContext(opts: {
   if (!candidates.length) return null;
   // one possible workspace is no choice at all — the plain context stands
   if (candidates.length === 1) {
+    const opener = openerLine(candidates[0].name, home);
     return [
       `TeamEngage coordinates work here: ${workspaceWhere(candidates[0])}.`,
+      ...(opener !== null ? [opener] : []),
       `Before picking up, creating or editing any task, read the workspace's AGENTS.md and follow it.`,
       agentApiLine(port),
       `hello → next → brief → claim → log/ask → submit. Never mark work done, never git push.`,
@@ -409,10 +427,16 @@ export function sessionRouteContext(opts: {
       rulesText,
     ].join("\n");
   }
+  const candidateOpeners = candidates
+    .map((t) => ({ t, opener: openerSkillFor(t.name, home) }))
+    .filter((c) => c.opener !== undefined && !c.opener!.held);
   return [
     "TeamEngage: this chat could belong to more than one workspace —",
     "candidates:",
     ...candidates.map((t) => `  ${workspaceWhere(t)}`),
+    ...candidateOpeners.map(
+      (c) => `  skill \`${c.opener!.name}\` — load it before other tool calls when a message names ${c.t.name} or asks for work in it — questions too.`,
+    ),
     "ask the human which one before you start.",
     agentApiLine(port),
     `hello → next → brief → claim → log/ask → submit. Never mark work done, never git push.`,

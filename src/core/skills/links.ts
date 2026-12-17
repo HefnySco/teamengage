@@ -82,7 +82,7 @@ export interface SkillSource {
   skill: string;
   /** the skill folder itself (…/skills/<name>) */
   sourceDir: string;
-  kind: "kernel" | "pack" | "workspace";
+  kind: "kernel" | "pack" | "workspace" | "generated";
   pack?: string;
   workspace?: string;
   /** TE-0818: the workspace skill's lifecycle state is not the type's

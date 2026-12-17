@@ -11,6 +11,7 @@ import {
   isAdditive,
   type GuardWorkspace,
 } from "./guard.js";
+import { syncGeneratedOpener } from "../skills/generated.js";
 
 const ws: GuardWorkspace = {
   name: "de_tasks",
@@ -173,6 +174,20 @@ describe("session context", () => {
     expect(sessionContext("/r/Tasks/global", [ws], "RULES")).toMatch(/de_tasks \(\/r\/Tasks, task folder\)[\s\S]*RULES$/);
     expect(sessionContext("/r", [ws], "RULES")).toMatch(/TeamEngage coordinates work here/);
     expect(sessionContext("/elsewhere", [ws], "RULES")).toBeNull();
+  });
+
+  it("TE-0824 names the workspace's generated opener skill and the load rule", async () => {
+    const home = mkdtempSync(join(tmpdir(), "te-guard-home-"));
+    const root = mkdtempSync(join(tmpdir(), "te-guard-ws-"));
+    const plansDir = join(root, ".teamengage");
+    mkdirSync(plansDir, { recursive: true });
+    writeFileSync(join(plansDir, "workspace.yaml"), "name: ws\nprefix: WS\nplans: .teamengage\npacks: [teamengage]\n");
+    await syncGeneratedOpener({ home, name: "ws", root, plansDir });
+    const gws: GuardWorkspace = { name: "ws", root, plansDir, overlay: false, ignore: [] };
+    const text = sessionContext(root, [gws], "RULES", home);
+    expect(text).toContain("load the skill `te-ws`");
+    expect(text).toContain("before other tool calls");
+    expect(text).toContain("questions too");
   });
 });
 

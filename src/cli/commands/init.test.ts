@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -61,6 +61,19 @@ describe("te init", () => {
     const first = readFileSync(join(root, ".teamengage", "workspace.yaml"), "utf8");
     await initCmd(["--root", root, "--overlay", "--name", "other"], home);
     expect(readFileSync(join(root, ".teamengage", "workspace.yaml"), "utf8")).toBe(first);
+  });
+
+  it("TE-0824 generates the workspace opener skill and links it into installed agent dirs", async () => {
+    mkdirSync(join(home, ".claude"), { recursive: true });
+    expect(await initCmd(["--root", root, "--overlay", "--name", "tasks", "--prefix", "tk"], home)).toBe(0);
+    const skill = join(home, ".teamengage", "generated", "skills", "te-tasks", "SKILL.md");
+    expect(existsSync(skill)).toBe(true);
+    const text = readFileSync(skill, "utf8");
+    // a fresh workspace.yaml names no packs — the default has no apps pack
+    expect(text).toContain("does not load an apps pack");
+    expect(text).toContain("## 1. Connect and get the live App list");
+    const link = join(home, ".claude", "skills", "te-tasks");
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
   });
 
   it("refuses a prefix another registered workspace uses, and names that workspace", async () => {

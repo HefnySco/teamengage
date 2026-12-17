@@ -175,6 +175,17 @@ export async function initCmd(args: string[], home?: string): Promise<number> {
     : { root };
   writeFileSync(regPath, YAML.stringify(reg));
 
+  // TE-0824: the workspace's opener skill — a real SKILL.md under
+  // ~/.teamengage/generated/skills/ that lists its live Apps. A failure
+  // here never fails the init; the daemon's start sync is the backstop.
+  try {
+    const { syncGeneratedOpener } = await import("../../core/skills/generated.js");
+    const opener = await syncGeneratedOpener({ home, name, root, plansDir });
+    for (const note of opener.notes) process.stdout.write(`${note}\n`);
+  } catch (e) {
+    process.stderr.write(`te init: generated opener skill skipped: ${(e as Error).message}\n`);
+  }
+
   process.stdout.write(
     `workspace '${name}' initialized at ${plansDir} (prefix ${prefix})${superglobal ? " — superglobal" : ""}\n`,
   );

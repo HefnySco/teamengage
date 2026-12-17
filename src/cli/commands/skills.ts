@@ -30,6 +30,14 @@ import {
   type SkillSource,
   type SkillState,
 } from "../../core/skills/links.js";
+import {
+  generatedOpenerSources,
+  generatedSkillsRoot,
+  linkOpenerInto,
+  registeredOpenerTargets,
+  setOpenerHeld,
+  syncAllGeneratedOpeners,
+} from "../../core/skills/generated.js";
 
 export {
   installSources,
@@ -68,6 +76,12 @@ export {
  * `--home` retargets a `--ws` install (pack + workspace skills) into the
  * per-agent home dirs, where agents working in code repos outside the
  * task folder still find them; kernel te-* links stay untouched.
+ *
+ * TE-0824: each registered workspace also gets a generated opener skill
+ * (`~/.teamengage/generated/skills/te-<workspace>/`) — rendered by the
+ * daemon on start and on document changes, re-rendered by --install.
+ * `--hold <name>` / `--activate <name>` is the human-only switch: a held
+ * skill keeps its file but loses its agent links until re-activated.
  */
 
 /** project-level skill dirs the same agents read when their cwd is the workspace root */
@@ -270,7 +284,7 @@ export interface SkillRow {
   agentDir: string;
   skill: string;
   state: SkillState;
-  kind?: "kernel" | "pack" | "workspace";
+  kind?: "kernel" | "pack" | "workspace" | "generated";
   pack?: string;
   workspace?: string;
   /** TE-0746: the row's agent dir is a per-agent home dir (--home), not a
@@ -356,6 +370,7 @@ function rowLabel(row: SkillRow): string {
   const suffix = row.active === false ? " (not active)" : "";
   if (row.kind === "pack") return `${row.skill}[pack:${row.pack}]:${state}${suffix}`;
   if (row.kind === "workspace") return `${row.skill}[ws:${row.workspace}]:${state}${suffix}`;
+  if (row.kind === "generated") return `${row.skill}[gen:${row.workspace ?? "?"}]:${state}${suffix}`;
   return `${row.skill}:${state}${suffix}`;
 }
 
@@ -392,6 +407,21 @@ export async function skillsCmd(args: string[], home?: string, srcDir?: string):
   if (toHome && args.indexOf("--ws") === -1) {
     throw new Error("--home needs --ws <workspace> — it retargets that workspace's pack and workspace skills into the home agent dirs");
   }
+  // TE-0824: the human's hold switch for a generated workspace skill —
+  // agents have no call that writes the hold state
+  const holdIdx = args.indexOf("--hold");
+  const activateIdx = args.indexOf("--activate");
+  if (holdIdx !== -1 || activateIdx !== -1) {
+    const idx = holdIdx !== -1 ? holdIdx : activateIdx;
+    const skill = args[idx + 1];
+    if (skill === undefined || skill.startsWith("--")) {
+      process.stderr.write(`te skills: ${holdIdx !== -1 ? "--hold" : "--activate"} needs a generated skill name\n`);
+      return 1;
+    }
+    const res = await setOpenerHeld(hm, skill, holdIdx !== -1);
+    for (const note of res.notes) process.stdout.write(`${note}\n`);
+    return res.ok ? 0 : 1;
+  }
   const skillsDir = srcDir ?? srcArg ?? repoSkillsDir();
   const homeDirs = agentHomeSkillDirs(hm);
   const agentDirs = [...homeDirs, ...extra.filter((d) => !homeDirs.includes(d))];
@@ -403,6 +433,43 @@ export async function skillsCmd(args: string[], home?: string, srcDir?: string):
   const packPlans = packSkillPlans(args, hm, write, wsHomeDirs, skillsDir);
 
   if (install || uninstall) {
+    if (uninstall) {
+      // TE-0824: GC only — a generated folder whose workspace left the
+      // registry loses its folder and links; nothing is rendered or linked
+      const targets = registeredOpenerTargets(hm);
+      const synced = await syncAllGeneratedOpeners({
+        home: hm,
+        workspaces: [],
+        registeredNames: targets.registeredNames,
+      });
+      for (const note of synced.notes) process.stdout.write(`${note}\n`);
+    }
+    if (install) {
+      // TE-0824: render every registered workspace's opener skill and link
+      // it into the agent dirs — the daemon does the same on start and on
+      // document changes; this is the explicit catch-up. A held skill
+      // keeps its file but gets no link back.
+      const targets = registeredOpenerTargets(hm);
+      const synced = await syncAllGeneratedOpeners({
+        home: hm,
+        workspaces: targets.workspaces,
+        registeredNames: targets.registeredNames,
+      });
+      for (const note of synced.notes) process.stdout.write(`${note}\n`);
+      for (const agentDir of agentDirs) {
+        if (!installable(agentDir)) continue;
+        mkdirSync(agentDir, { recursive: true });
+        for (const s of generatedOpenerSources(hm)) {
+          if (s.active === false) {
+            const r = removeSkillLink(agentDir, s.skill, s.sourceDir);
+            if (r === "removed") process.stdout.write(`removed ${join(agentDir, s.skill)} — the skill is not active\n`);
+            else if (r === "occupied") process.stdout.write(`kept ${join(agentDir, s.skill)} — not a link to ${s.sourceDir}\n`);
+          } else {
+            for (const note of linkOpenerInto(agentDir, s.skill, s.sourceDir)) process.stdout.write(`${note}\n`);
+          }
+        }
+      }
+    }
     if (!toHome) {
       for (const agentDir of agentDirs) {
         if (install) {
@@ -412,9 +479,10 @@ export async function skillsCmd(args: string[], home?: string, srcDir?: string):
         }
         if (!existsSync(agentDir)) continue;
         if (uninstall) {
-          // remove only links pointing inside this repo's skills dir —
-          // covers skills since deleted from the repo; real dirs untouched
-          removeSourceLinks(agentDir, [skillsDir]);
+          // remove only links pointing inside this repo's skills dir or the
+          // generated opener dir — covers skills since deleted; real dirs
+          // and foreign links untouched
+          removeSourceLinks(agentDir, [skillsDir, generatedSkillsRoot(hm)]);
           continue;
         }
         installSources(agentDir, kernelSkillSources(skillsDir), hm, stampStr);
@@ -443,7 +511,10 @@ export async function skillsCmd(args: string[], home?: string, srcDir?: string):
 
   const visiblePackPlans = packPlans.filter((plan) => plan.sources.length > 0);
   const packRows = visiblePackPlans.flatMap((plan) => surveySources(plan.agentDirs, plan.sources, plan.home === true));
-  const rows = [...survey(agentDirs, skillsDir), ...packRows];
+  // TE-0824: the generated workspace opener skills — home-dir installs, so
+  // they follow the kernel drift rule (a missing agent dir is not drift)
+  const genRows = surveySources(agentDirs, generatedOpenerSources(hm), true);
+  const rows = [...survey(agentDirs, skillsDir), ...packRows, ...genRows];
   const projectDirs = new Set(visiblePackPlans.filter((plan) => plan.home !== true).flatMap((plan) => plan.agentDirs));
   const reportDirs = [...agentDirs, ...[...new Set(visiblePackPlans.flatMap((plan) => plan.agentDirs))].filter((d) => !agentDirs.includes(d))];
   process.stdout.write(report(rows, skillsDir, reportDirs, projectDirs));

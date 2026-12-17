@@ -48,6 +48,11 @@ import { reconcile, pushPlansAuto } from "./sync/sync.js";
 import { WorkspaceOps } from "./api/ops.js";
 import { fireNotify, notifyKind } from "./effects/notify.js";
 import { loadPack, type Pack } from "../core/pack/index.js";
+import {
+  syncAllGeneratedOpeners,
+  syncGeneratedOpener,
+  type OpenerWorkspaceTarget,
+} from "../core/skills/generated.js";
 
 
 /** Default agent-facing port — a stable URL for `GET /agent`. */
@@ -435,12 +440,35 @@ async function main(): Promise<number | undefined> {
       }
     }
   }
+  // TE-0824: document changes re-render the workspace's opener skill —
+  // debounced per workspace so a burst of App edits renders once
+  const openerTimers = new Map<string, NodeJS.Timeout>();
+  const scheduleOpenerSync = (name: string, ws: LoadedWorkspace) => {
+    const prev = openerTimers.get(name);
+    if (prev) clearTimeout(prev);
+    const timer = setTimeout(() => {
+      openerTimers.delete(name);
+      syncGeneratedOpener({ home: ctx.home, name, root: ws.root, plansDir: ws.plansDir })
+        .then((r) => {
+          for (const note of r.notes) ctx.bus.notify("skills", { workspace: name, message: note });
+        })
+        .catch((e) =>
+          ctx.bus.notify("skills", {
+            workspace: name,
+            message: `opener skill sync failed: ${(e as Error).message}`,
+          }),
+        );
+    }, 400);
+    timer.unref();
+    openerTimers.set(name, timer);
+  };
   for (const { name, ws, store } of pending) {
     try {
       const links = await timed(`${name}.links`, () => LinkedWorkspaces.load(ws, home, knownIndexes));
       const watcher = new PlansWatcher(store, {
         staleAfterMs: parseDuration(ws.config.stale_after),
         onEvent: (e) => {
+          if (e.kind === "documents") scheduleOpenerSync(name, ws);
           ctx.bus.notify("watch", { workspace: name, kind: e.kind, path: e.path, item: e.item, message: e.message });
           if (e.kind === "claim_change") {
             const wsr = ctx.workspaces.get(name);
@@ -462,7 +490,10 @@ async function main(): Promise<number | undefined> {
       let overlay: OverlayTracker | undefined;
       if (ws.config.mode === "overlay") {
         overlay = new OverlayTracker(store, {
-          onEvent: (e) => ctx.bus.notify("watch", { workspace: name, kind: e.kind, item: e.items?.join(","), message: e.message }),
+          onEvent: (e) => {
+            if (e.kind === "documents") scheduleOpenerSync(name, ws);
+            ctx.bus.notify("watch", { workspace: name, kind: e.kind, item: e.items?.join(","), message: e.message });
+          },
         });
         await timed(`${name}.overlay`, () => overlay!.start());
       }
@@ -505,6 +536,32 @@ async function main(): Promise<number | undefined> {
       process.stderr.write(`teamengaged: skipping workspace '${name}': ${msg}\n`);
       ctx.loadErrors!.set(name, msg);
     }
+  }
+
+  // TE-0824: render every registered workspace's opener skill once at
+  // start — workspaces that failed to load keep their existing folder
+  // (they are still in registeredNames, the GC keep set)
+  const openerTargets: OpenerWorkspaceTarget[] = [
+    ...[...ctx.workspaces.entries()].map(([n, wsr]) => ({
+      name: n,
+      root: wsr.ws.root,
+      plansDir: wsr.ws.plansDir,
+    })),
+    ...(ctx.superGlobal && ctx.superGlobalName
+      ? [{ name: ctx.superGlobalName, root: ctx.superGlobal.ws.root, plansDir: ctx.superGlobal.ws.plansDir }]
+      : []),
+  ];
+  try {
+    const synced = await timed("generated-openers", () =>
+      syncAllGeneratedOpeners({
+        home: ctx.home,
+        workspaces: openerTargets,
+        registeredNames: [...projectEntries(registry), ...superglobalEntries(registry)].map(([n]) => n),
+      }),
+    );
+    for (const note of synced.notes) process.stdout.write(`teamengaged: ${note}\n`);
+  } catch (e) {
+    process.stderr.write(`teamengaged: generated opener skills failed: ${(e as Error).message}\n`);
   }
 
   const prefixUses = [...ctx.workspaces.entries()].flatMap(([workspace, wsr]) =>
