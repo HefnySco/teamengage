@@ -44,7 +44,11 @@ interface Stub {
 }
 
 /** A minimal /agent stub: hello mints a token, opener-text stores through the real validator, bye closes. */
-async function startStubAgent(plansDir: string, nowIso?: () => string): Promise<Stub> {
+async function startStubAgent(
+  plansDir: string,
+  nowIso?: () => string,
+  helloDelayMs = 0,
+): Promise<Stub> {
   const submissions: unknown[] = [];
   const server = createServer((req, res) => {
     const chunks: Buffer[] = [];
@@ -52,8 +56,12 @@ async function startStubAgent(plansDir: string, nowIso?: () => string): Promise<
     req.on("end", () => {
       const body = Buffer.concat(chunks).toString("utf8");
       if (req.url === "/agent/hello" && req.method === "POST") {
-        res.writeHead(200, { "content-type": "text/plain" });
-        res.end("token stub-token\nsession stub-session\n");
+        const answer = () => {
+          res.writeHead(200, { "content-type": "text/plain" });
+          res.end("token stub-token\nsession stub-session\n");
+        };
+        if (helloDelayMs > 0) setTimeout(answer, helloDelayMs);
+        else answer();
         return;
       }
       if (req.url === "/agent/bye" && req.method === "POST") {
@@ -271,6 +279,60 @@ describe("OpenerAuthorRunner", () => {
       clock.advance(61_000);
       runner.tick();
       await waitFor(() => stub.submissions.length > afterFirst, 8000);
+      runner.stop();
+    } finally {
+      stub.server.close();
+    }
+  });
+
+  it("one manual request does not repeat on the fast ticks", async () => {
+    const { wsr, plansDir } = makeWsr();
+    const stub = await startStubAgent(plansDir, () => clockOf(wsr).iso());
+    try {
+      const countFile = join(base, `manual-count-${seq++}.txt`);
+      writeFileSync(countFile, "");
+      const counting = join(base, `manual-counting-${seq++}.sh`);
+      writeFileSync(counting, `#!/usr/bin/env bash\necho x >> ${countFile}\nexit 3\n`);
+      const home = makeHome(`bash ${counting}`, "1h");
+      const events: Array<{ kind: string; data: Record<string, unknown> }> = [];
+      const clock = clockOf(wsr);
+      const runner = makeRunner(home, wsr, stub.url, events, clock);
+      const first = runner.requestOpenerAuthor();
+      expect(first.accepted).toBe(true);
+      await waitFor(() => (loadOpenerAuthor(plansDir).failures ?? 0) === 1, 8000);
+      for (let i = 0; i < 9; i++) {
+        clock.advance(10_000);
+        runner.tick();
+        await sleep(20);
+      }
+      const runs = readFileSync(countFile, "utf8").split("\n").filter((l) => l === "x");
+      expect(runs).toHaveLength(1);
+      runner.stop();
+    } finally {
+      stub.server.close();
+    }
+  });
+
+  it("a second request during session setup is refused and ticks do not double-spawn", async () => {
+    const { wsr, plansDir } = makeWsr();
+    const stub = await startStubAgent(plansDir, () => clockOf(wsr).iso(), 150);
+    try {
+      const countFile = join(base, `busy-count-${seq++}.txt`);
+      writeFileSync(countFile, "");
+      const counting = join(base, `busy-counting-${seq++}.sh`);
+      writeFileSync(counting, `#!/usr/bin/env bash\necho x >> ${countFile}\nexit 3\n`);
+      const home = makeHome(`bash ${counting}`, "1h");
+      const events: Array<{ kind: string; data: Record<string, unknown> }> = [];
+      const runner = makeRunner(home, wsr, stub.url, events, clockOf(wsr));
+      const first = runner.requestOpenerAuthor();
+      expect(first.accepted).toBe(true);
+      const second = runner.requestOpenerAuthor();
+      expect(second.accepted).toBe(false);
+      expect(second.note).toContain("already in flight");
+      runner.tick();
+      await waitFor(() => (loadOpenerAuthor(plansDir).failures ?? 0) === 1, 8000);
+      const runs = readFileSync(countFile, "utf8").split("\n").filter((l) => l === "x");
+      expect(runs).toHaveLength(1);
       runner.stop();
     } finally {
       stub.server.close();

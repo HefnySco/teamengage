@@ -65,7 +65,7 @@ export class OpenerAuthorRunner {
   private token?: string;
   private running = false;
   private stopping = false;
-  private manualQueued = false;
+  private maybeRunActive = false;
   private lastScanAt = 0;
   private lastFileCheckAt = 0;
   private fileMtimeMs = -1;
@@ -80,20 +80,15 @@ export class OpenerAuthorRunner {
   tick(): void {
     this.watchAuthorFile();
     const now = this.deps.clock.now();
-    if (this.running || this.stopping) return;
-    if (now - this.lastScanAt < SCAN_EVERY_MS) {
-      if (this.manualQueued) void this.maybeRun(true);
-      return;
-    }
+    if (this.running || this.stopping || this.maybeRunActive) return;
+    if (now - this.lastScanAt < SCAN_EVERY_MS) return;
     this.lastScanAt = now;
-    const manual = this.manualQueued;
-    this.manualQueued = false;
-    void this.maybeRun(manual);
+    void this.maybeRun(false);
   }
 
   /** The human's `te skills --author` — starts a run now, bypassing the interval. */
   requestOpenerAuthor(): OpenerAuthorRunRequest {
-    if (this.running) {
+    if (this.running || this.maybeRunActive) {
       return { accepted: false, note: "an opener-skill author run is already in flight" };
     }
     if (!this.authorCommand()) {
@@ -104,7 +99,6 @@ export class OpenerAuthorRunner {
           'e.g. run.skill_author: claude -p "$TE_PROMPT" --model sonnet',
       };
     }
-    this.manualQueued = true;
     void this.maybeRun(true);
     return { accepted: true, note: `opener-skill author run started for '${this.deps.wsr.ws.name}'` };
   }
@@ -176,55 +170,60 @@ export class OpenerAuthorRunner {
   }
 
   private async maybeRun(manual: boolean): Promise<void> {
-    if (this.running || this.stopping) return;
-    const command = this.authorCommand();
-    if (!command) {
-      if (!this.noCommandNoted) {
-        this.noCommandNoted = true;
-        this.deps.notify("skills", {
-          workspace: this.deps.wsr.ws.name,
-          message:
-            "opener skill author: no run.skill_author in machine.yaml — the default text stays; " +
-            "set run.skill_author to an agent CLI to let it write the opener's purpose and triggers",
-        });
-      }
-      return;
-    }
-    let file: OpenerAuthorFile;
-    let apps: OpenerAppFact[];
-    let signature: string[];
+    if (this.running || this.stopping || this.maybeRunActive) return;
+    this.maybeRunActive = true;
     try {
-      file = loadOpenerAuthor(this.plansDir);
-      apps = openerAppFacts(this.plansDir) ?? [];
-      signature = openerAppSignature(apps);
-    } catch (e) {
-      if (!this.scanErrorNoted) {
-        this.scanErrorNoted = true;
-        this.deps.notify("skills", {
-          workspace: this.deps.wsr.ws.name,
-          message: `opener skill author scan failed: ${(e as Error).message}`,
-        });
+      const command = this.authorCommand();
+      if (!command) {
+        if (!this.noCommandNoted) {
+          this.noCommandNoted = true;
+          this.deps.notify("skills", {
+            workspace: this.deps.wsr.ws.name,
+            message:
+              "opener skill author: no run.skill_author in machine.yaml — the default text stays; " +
+              "set run.skill_author to an agent CLI to let it write the opener's purpose and triggers",
+          });
+        }
+        return;
       }
-      return;
-    }
-    this.scanErrorNoted = false;
-    const due =
-      manual ||
-      openerAutoDue(
-        file,
-        signature,
-        this.deps.clock.now(),
-        this.authorIntervalMs(),
-        OPENER_AUTHOR_MAX_FAILURES,
-      );
-    if (!due) return;
-    try {
-      await this.run(command, file, apps);
-    } catch (e) {
-      await this.recordRun(
-        { at: this.deps.clock.iso(), result: "error", detail: (e as Error).message.slice(0, 300) },
-        true,
-      );
+      let file: OpenerAuthorFile;
+      let apps: OpenerAppFact[];
+      let signature: string[];
+      try {
+        file = loadOpenerAuthor(this.plansDir);
+        apps = openerAppFacts(this.plansDir) ?? [];
+        signature = openerAppSignature(apps);
+      } catch (e) {
+        if (!this.scanErrorNoted) {
+          this.scanErrorNoted = true;
+          this.deps.notify("skills", {
+            workspace: this.deps.wsr.ws.name,
+            message: `opener skill author scan failed: ${(e as Error).message}`,
+          });
+        }
+        return;
+      }
+      this.scanErrorNoted = false;
+      const due =
+        manual ||
+        openerAutoDue(
+          file,
+          signature,
+          this.deps.clock.now(),
+          this.authorIntervalMs(),
+          OPENER_AUTHOR_MAX_FAILURES,
+        );
+      if (!due) return;
+      try {
+        await this.run(command, file, apps);
+      } catch (e) {
+        await this.recordRun(
+          { at: this.deps.clock.iso(), result: "error", detail: (e as Error).message.slice(0, 300) },
+          true,
+        );
+      }
+    } finally {
+      this.maybeRunActive = false;
     }
   }
 
