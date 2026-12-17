@@ -220,6 +220,14 @@ describe("the web sources (TE-0776)", () => {
     expect(UI_STRINGS.memory?.en).toBe("memory");
   });
 
+  it("each pending proposal row shows its #domain:n id before the proposal text (TE-0823)", () => {
+    const memStart = app.indexOf("const Memory = ");
+    const mem = app.slice(memStart, app.indexOf("const routes = ", memStart));
+    const rows = mem.slice(mem.indexOf("shown.map((x)"));
+    expect(rows).toContain('>#${x.domain}:${x.n}</span>');
+    expect(rows.indexOf(">#${x.domain}:${x.n}</span>")).toBeLessThan(rows.indexOf("${x.text}"));
+  });
+
   it("a refetch keeps checks on rows that still exist and drops settled ones (TE-0810)", () => {
     // the page wires the pure helper into its data effect — no blanket wipe
     const memStart = app.indexOf("const Memory = ");

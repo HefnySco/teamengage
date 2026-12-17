@@ -9716,7 +9716,7 @@ const Memory = ({ onOpen }) => {
     ${shown.map((x) => html`
       <label class="adv-li" key=${x.n}>
         <input type="checkbox" checked=${!!sel[x.n]} title="select for a batch settle" onChange=${() => setSel((s) => ({ ...s, [x.n]: !s[x.n] }))} />
-        <span class="item id text-secondary" title=${`pending proposal #${x.n} for #${x.domain}`}>#${x.domain}</span>
+        <span class="item id text-secondary" title=${`pending proposal #${x.n} for #${x.domain}`}>#${x.domain}:${x.n}</span>
         <span class="adv-plain" title=${x.text}>${x.text}
           ${x.update && html`<span class="d-block small text-secondary">→ ${x.update.id} becomes v${x.update.version} — was: ${x.update.from}</span>`}</span>
         <span class="text-secondary small text-nowrap">
