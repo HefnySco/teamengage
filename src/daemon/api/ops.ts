@@ -325,6 +325,7 @@ import {
   type SessionMemory,
 } from "../../core/index/context.js";
 import { effectivePolicy as foldPolicy } from "../../core/policy/policy.js";
+import { skillLinkTarget, syncWorkspaceSkillLinks } from "../../core/skills/links.js";
 import { whyLines, type WhyView } from "../../core/index/why.js";
 import type { Record as KernelRecord } from "../../core/model/record.js";
 import { readRepoContext, writeRepoContext } from "../../core/files/repo-context.js";
@@ -1748,7 +1749,34 @@ export class WorkspaceOps {
         : { kind: "human", session: as, machine: this.wsr.store.machine };
     const r = await this.store.perform(id, it.meta.version, actor, action, ctx);
     if (rec) await this.recordAdviceOutcome(it, rec, action.type);
+    // TE-0818: a workspace skill's lifecycle moves its agent-dir links —
+    // the transition already committed, so link outcomes ride the reply
+    // as notes and never refuse it
+    const linkNotes = this.workspaceSkillLinkNotes(it, r.meta.status);
+    if (linkNotes.length > 0) r.notes = linkNotes;
     return r;
+  }
+
+  /**
+   * TE-0818: the agent skill-folder links a workspace-skill node's status
+   * drives — a terminal status links the skill's folder into each agent
+   * home dir that exists, any other status removes only the link that
+   * points at that folder (a real dir or a foreign link keeps its place
+   * and is named). Runs only here, after a human action: daemon start
+   * and sync never touch links — a skill with no status yet reads as the
+   * type's initial state and stays unlinked until the human activates it.
+   */
+  private workspaceSkillLinkNotes(it: IndexedItem, status: string | undefined): string[] {
+    if (it.meta.status === status) return [];
+    const pack = this.index.packOf(it) ?? PACK;
+    const target = skillLinkTarget(pack, it.meta.type, join(this.wsr.ws.plansDir, it.path));
+    if (target === undefined) return [];
+    return syncWorkspaceSkillLinks({
+      home: this.home ?? homedir(),
+      name: target.name,
+      sourceDir: target.sourceDir,
+      active: pack.terminal.has(status ?? ""),
+    });
   }
 
   depsDone(it: IndexedItem): boolean {

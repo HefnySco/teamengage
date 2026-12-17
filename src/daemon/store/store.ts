@@ -132,6 +132,10 @@ export interface PerformResult {
   /** Effects the daemon executes outside the plans repo (merge, worktrees…). */
   external: Effect[];
   events: Event[];
+  /** TE-0818: side-effect notes the action's reply carries — e.g. the
+   *  agent skill-link sync a workspace skill's status change ran. The
+   *  transition already committed; these never refuse it. */
+  notes?: string[];
 }
 
 export class PlansStore {

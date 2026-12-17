@@ -22,3 +22,11 @@ every detected agent skills directory (`~/.claude/skills/`,
 `~/.config/devin/skills/`, `~/.codeium/windsurf/`). `te skills --check`
 reports a copied or stale skill. A pack can ship its own skills;
 `te skills --install --ws <name>` links those into that workspace only.
+
+A workspace's own skills (`<task folder>/skills/<name>/SKILL.md`) follow
+their lifecycle: when the human marks one done the daemon links it into
+each agent skills folder that exists, and hold or draft removes only the
+link that points at that folder — a real folder or a foreign link with
+the same name is kept and named in the action's reply. `te skills
+--install --ws` and `--check` apply the same rule: only done skills are
+linked, and a link whose skill is not done counts as drift.
