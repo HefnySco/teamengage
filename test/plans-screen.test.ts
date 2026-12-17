@@ -96,9 +96,9 @@ setPackData({
           columns: [
             { key: "problems", cell: "problems", width: 96 },
             { key: "domains", cell: "domains", width: 200, max: 2 },
-            { key: "plan_state", cell: "state", width: 92 },
+            { key: "derived_status", cell: "state", width: 112 },
             { key: "progress", cell: "progress", width: 150 },
-            { key: "tier", cell: "chip", width: 64, hide_below: 1100 },
+            { key: "tier", cell: "chip", width: 80, hide_below: 1100 },
           ],
           group_by: "project",
           extras: "found_here",
@@ -271,6 +271,7 @@ const cellsIn = (row: FakeElement) =>
   );
 const cellIndex = (row: FakeElement, cellClass: string) =>
   cellsIn(row).findIndex((el) => (el.getAttribute("class") ?? "").split(/\s+/).includes(cellClass));
+const styleOf = (el: FakeElement) => el.style as unknown as Record<string, string>;
 const click = async (el: FakeElement) => {
   el.fire("click");
   await tick();
@@ -377,11 +378,15 @@ describe("plans pack screen (TE-0579 / PS5)", () => {
       "Plan",
       "Problems",
       "Domains",
-      "Plan state",
+      "Derived status",
       "Progress",
       "Tier",
       "",
     ]);
+    // fixed tracks leave room for the longest tier and status text
+    const tracks = styleOf(head).gridTemplateColumns;
+    expect(tracks).toContain("112px");
+    expect(tracks).toContain("80px");
     // the varied tier still reaches its cell; empty cells stay empty
     expect(rowFor(host, "P-NEW").textContent).toContain("standard");
     expect(rowFor(host, "P-OLD").textContent).not.toContain("standard");

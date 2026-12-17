@@ -108,9 +108,9 @@ const rowHay = (n) =>
 const FALLBACK_COLUMNS = [
   { key: "problems", cell: "problems", width: 96 },
   { key: "domains", cell: "domains", width: 200, max: 2 },
-  { key: "derived_status", cell: "state", width: 92 },
+  { key: "derived_status", cell: "state", width: 112 },
   { key: "progress", cell: "progress", width: 150 },
-  { key: "tier", cell: "chip", width: 64, hide_below: 1100 },
+  { key: "tier", cell: "chip", width: 80, hide_below: 1100 },
 ];
 
 // a header label out of a column key — plan_state → "Plan state"

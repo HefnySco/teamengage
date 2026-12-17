@@ -42,9 +42,9 @@ const COLUMNS = [
   { key: "title", cell: "text", width: "rest" },
   { key: "problems", cell: "problems", width: 96 },
   { key: "domains", cell: "domains", width: 200, max: 2 },
-  { key: "plan_state", cell: "state", width: 92 },
+  { key: "derived_status", cell: "state", width: 112 },
   { key: "progress", cell: "progress", width: 150 },
-  { key: "tier", cell: "chip", width: 64, hide_below: 1100 },
+  { key: "tier", cell: "chip", width: 80, hide_below: 1100 },
   { key: "actions", cell: "actions", width: 32 },
 ];
 
@@ -167,7 +167,7 @@ describe("kit grid (TE-0619): GridRow and GridHeader line up every column", () =
     let row = all(host).find(byClass("te-grid-row"));
     expect(cellEls(must(row))).toHaveLength(COLUMNS.length - 1);
     expect(all(must(row)).some((el) => el.textContent === "heavy")).toBe(false);
-    expect(styleOf(must(row)).gridTemplateColumns).not.toContain("64px");
+    expect(styleOf(must(row)).gridTemplateColumns).not.toContain("80px");
 
     const headHost = new FakeElement("div", doc);
     render(

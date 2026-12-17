@@ -15,9 +15,9 @@ describe("pack view grid columns (TE-0620 / PG3)", () => {
     expect(view?.columns).toEqual([
       { key: "problems", cell: "problems", width: 96 },
       { key: "domains", cell: "domains", width: 200, max: 2 },
-      { key: "derived_status", cell: "state", width: 92 }, // TE-0656 / D-0044
+      { key: "derived_status", cell: "state", width: 112 }, // TE-0656 / D-0044
       { key: "progress", cell: "progress", width: 150 },
-      { key: "tier", cell: "chip", width: 64, hide_below: 1100 },
+      { key: "tier", cell: "chip", width: 80, hide_below: 1100 },
     ]);
     expect(view?.group_by).toBe("project");
     expect(view?.extras).toBe("found_here");
