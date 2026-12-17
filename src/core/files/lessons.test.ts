@@ -13,9 +13,11 @@ import {
   lessonScopeSuffix,
   lessonSelectorSuffix,
   lessonSimilarity,
+  lessonTextOf,
   lessonWordSet,
   liveLessonEntries,
   liveLessonLine,
+  memoryTextKey,
   mergePendingLessonRepeat,
   parseLessonMemory,
   parseLessonScope,
@@ -375,5 +377,20 @@ describe("near-duplicate similarity and pending merge (TE-0774)", () => {
     expect(again?.repeats).toBe(2);
     expect(again?.sources).toEqual(["LM-2"]);
     expect((await pendingLessons(dir)).find((x) => x.n === n)?.repeats).toBe(2);
+  });
+});
+
+describe("lesson text with internal em-dashes (TEO-0002)", () => {
+  const stored =
+    "- 2026-12-17 agent@test#1 — Before submit, run git show — declare it — keep the reason";
+  const full = "Before submit, run git show — declare it — keep the reason";
+
+  it("lessonTextOf strips only the date+session prefix", () => {
+    expect(lessonTextOf(stored)).toBe(full);
+  });
+
+  it("duplicate and similarity keys compare the full text", () => {
+    expect(memoryTextKey(lessonTextOf(stored))).toBe(memoryTextKey(full));
+    expect(lessonSimilarity(full, lessonTextOf(stored))).toBe(1);
   });
 });

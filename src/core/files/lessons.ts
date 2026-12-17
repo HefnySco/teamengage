@@ -1008,7 +1008,7 @@ export function lessonTextOf(line: string): string {
         .replace(/^[-*]\s*/, ""),
     ),
   );
-  return body.includes(" — ") ? body.slice(body.lastIndexOf(" — ") + 3).trim() : body;
+  return lessonBodyRest(body).trim();
 }
 
 /**

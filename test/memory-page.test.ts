@@ -13,7 +13,8 @@ import { SessionRegistry } from "../src/daemon/sessions/sessions.js";
 import { EventBus, registerEventRoutes } from "../src/daemon/api/events.js";
 import { registerApiRoutes } from "../src/daemon/api/api.js";
 import { registerAgentRoutes, SESSION_HEADER } from "../src/agent/http.js";
-import { pendingLessons, readLessons } from "../src/core/files/lessons.js";
+import { memoryCmd } from "../src/cli/commands/memory.js";
+import { appendLesson, pendingLessons, readLessons } from "../src/core/files/lessons.js";
 import { UI_STRINGS } from "../web/i18n.js";
 import { liveSelection } from "../web/memory.js";
 
@@ -54,6 +55,26 @@ async function hello(agent: string): Promise<string> {
   const token = /^token (\S+)/.exec(r.text)?.[1];
   expect(token).toBeDefined();
   return token!;
+}
+
+async function capture(fn: () => Promise<number>): Promise<{ code: number; text: string }> {
+  const lines: string[] = [];
+  const origWrite = process.stdout.write.bind(process.stdout);
+  const origErr = process.stderr.write.bind(process.stderr);
+  process.stdout.write = ((s: unknown) => {
+    lines.push(String(s));
+    return true;
+  }) as typeof process.stdout.write;
+  process.stderr.write = ((s: unknown) => {
+    lines.push(String(s));
+    return true;
+  }) as typeof process.stderr.write;
+  try {
+    return { code: await fn(), text: lines.join("\n") };
+  } finally {
+    process.stdout.write = origWrite;
+    process.stderr.write = origErr;
+  }
 }
 
 const ops = () => {
@@ -248,5 +269,41 @@ describe("the web sources (TE-0776)", () => {
     // a first load or an empty store never throws
     expect(liveSelection(undefined, pending)).toEqual({});
     expect(liveSelection(sel, undefined)).toEqual({});
+  });
+});
+
+describe("stored lesson text with internal em-dashes (TEO-0002)", () => {
+  const full = "Before submit, run git show — declare it — keep the reason";
+
+  beforeAll(async () => {
+    await appendLesson(plans, "test", "seed@test#1", full, "2026-12-17T00:00:00Z", {
+      machine: "test",
+    });
+  });
+
+  it("GET /api/memory and te memory list return the full text", async () => {
+    const mem = (await (await api("/api/memory")).json()) as {
+      records: Array<{ id: string; text: string }>;
+    };
+    expect(mem.records.some((r) => r.text === full)).toBe(true);
+
+    const { code, text } = await capture(() => memoryCmd(["list"], home));
+    expect(code).toBe(0);
+    expect(text).toContain(full);
+  });
+
+  it("remember's duplicate check and merge similarity read the full text", async () => {
+    const session = ctx.sessions.hello("mem-emdash");
+    await expect(ops().remember(session, { text: full, domain: "test" })).rejects.toThrow(
+      "duplicate of #test:2",
+    );
+    // only the after-last-dash fragment — under the old read this merged or
+    // duplicated; the full text is too different to merge, so it queues
+    const r = (await ops().remember(session, { text: "keep the reason", domain: "test" })) as {
+      pending?: number;
+      merged?: string;
+    };
+    expect(r.pending).toBeDefined();
+    expect(r.merged).toBeUndefined();
   });
 });
