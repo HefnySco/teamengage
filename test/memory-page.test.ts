@@ -249,6 +249,15 @@ describe("the web sources (TE-0776)", () => {
     expect(rows.indexOf(">#${x.domain}:${x.n}</span>")).toBeLessThan(rows.indexOf("${x.text}"));
   });
 
+  it("the id column fits its content, so a long #domain:n never runs over the text", () => {
+    const memStart = app.indexOf("const Memory = ");
+    const mem = app.slice(memStart, app.indexOf("const routes = ", memStart));
+    expect(mem).toContain('<div class="mem-list">${shown.map((x)');
+    const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "web", "teamengage.css"), "utf8");
+    expect(css).toMatch(/\.mem-list \{[^}]*grid-template-columns: 1rem max-content /);
+    expect(css).toMatch(/\.mem-list \.adv-li \{[^}]*grid-template-columns: subgrid/);
+  });
+
   it("a refetch keeps checks on rows that still exist and drops settled ones (TE-0810)", () => {
     // the page wires the pure helper into its data effect — no blanket wipe
     const memStart = app.indexOf("const Memory = ");

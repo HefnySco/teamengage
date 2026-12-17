@@ -2570,6 +2570,33 @@ details.sum-raw > summary:hover { color: var(--bs-body-color); }
 .adv-li input[type="checkbox"] {
   margin: 0;
 }
+/* Memory rows share one grid: the id column takes its longest #domain:n, so
+   an id never runs over the text, and the columns line up across the rows. */
+.mem-list {
+  display: grid;
+  grid-template-columns: 1rem max-content minmax(10rem, 1fr) auto fit-content(14rem);
+  column-gap: 0.6rem;
+}
+.mem-list .adv-li {
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+}
+.mem-list .id {
+  white-space: nowrap;
+}
+@media (max-width: 767.98px) {
+  .mem-list {
+    grid-template-columns: 1rem minmax(0, 1fr);
+  }
+  .mem-list .adv-li > :not(input) {
+    grid-column: 2;
+    min-width: 0;
+  }
+  .mem-list .adv-li > .text-nowrap {
+    white-space: normal !important;
+    overflow-wrap: anywhere;
+  }
+}
 .adv-opt {
   font-size: 0.75rem;
   white-space: nowrap;

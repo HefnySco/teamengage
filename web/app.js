@@ -9713,7 +9713,7 @@ const Memory = ({ onOpen }) => {
       <span class="text-secondary small ms-auto">${pending.length} pending · ${(data.records ?? []).length} stored</span>
     </div>
     ${shown.length === 0 && html`<p class="text-secondary">${pending.length ? `no proposal matches “${q}”` : "no pending proposals — agents offer them with remember; the inbox card links here"}</p>`}
-    ${shown.map((x) => html`
+    <div class="mem-list">${shown.map((x) => html`
       <label class="adv-li" key=${x.n}>
         <input type="checkbox" checked=${!!sel[x.n]} title="select for a batch settle" onChange=${() => setSel((s) => ({ ...s, [x.n]: !s[x.n] }))} />
         <span class="item id text-secondary" title=${`pending proposal #${x.n} for #${x.domain}`}>#${x.domain}:${x.n}</span>
@@ -9723,7 +9723,7 @@ const Memory = ({ onOpen }) => {
           ${x.kind ?? "lesson"}${scopeLine(x)}${x.see ? ` see:${x.see}` : ""} · <b class=${whoCls(x.by)}>${x.by}</b> · ${ago(x.at)} ago${(x.repeats ?? 0) > 0 ? ` · repeated ×${x.repeats}` : ""}
         </span>
         <span class="text-secondary small">${sourceLine(x)}</span>
-      </label>`)}
+      </label>`)}</div>
     <div class="d-flex align-items-center gap-2 mt-2">
       <button class="btn btn-sm btn-outline-secondary py-0" disabled=${!shown.length} onClick=${toggleAll}>
         ${shown.length && shown.every((x) => sel[x.n]) ? "clear" : "select all"}
