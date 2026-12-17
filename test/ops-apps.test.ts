@@ -20,17 +20,23 @@ const css = readFileSync(join(here, "../web/teamengage.css"), "utf8");
 type OpsAppsBody = {
   name: string;
   declared: boolean;
-  doc?: { file: string; id: string; title?: string };
+  doc?: { file: string; id: string; title?: string; error?: string };
   machines: { id: string; port?: number; env?: string; path?: string; paths?: Record<string, string>; state?: string }[];
   targets: { id: string; machine?: string; env?: string; service?: string; title?: string }[];
   edges: { from: string; to: string; kind: string }[];
   jobs: { id: string; target?: string; status: string; version?: string; started: { ts: string; by: string } }[];
 }[];
 
+type OpsAppsResponse = {
+  apps: OpsAppsBody;
+  doc_pack: { loaded: boolean; pack?: string; packs_line?: string };
+};
+
 describe("ops apps union API (TE-0465)", () => {
   let home: string;
   let daemon: DaemonHandle;
   let api: (path: string, init?: RequestInit) => Promise<Response>;
+  let apiWs: (ws: string) => Promise<OpsAppsResponse>;
 
   beforeAll(async () => {
     home = mkdtempSync(join(tmpdir(), "te-ops-apps-"));
@@ -84,18 +90,59 @@ describe("ops apps union API (TE-0465)", () => {
       ["commit", "-m", "init"],
     ]) execFileSync("git", a, { cwd: plans });
 
+    // TE-0826: a second workspace that loads the pack owning App files —
+    // file-only, alias, case-variant and unparseable app documents
+    const root2 = join(home, "ws2");
+    const plans2 = join(root2, ".teamengage");
+    mkdirSync(join(plans2, "items", "W2"), { recursive: true });
+    writeFileSync(
+      join(plans2, "workspace.yaml"),
+      `name: ws2\nprefix: W2\npacks: [teamengage, ops, apps]\ntargets:\n  web-prod: {machine: cloud, app: dw, env: prod, service: web, title: prod web}\n`,
+    );
+    mkdirSync(join(root2, "machines"), { recursive: true });
+    writeFileSync(
+      join(root2, "machines", "cloud.machine.md"),
+      doc({
+        id: "cloud",
+        host: "cloud.local",
+        apps: [{ name: "DW" }, { name: "Case_App" }],
+      }),
+    );
+    mkdirSync(join(root2, "apps"), { recursive: true });
+    writeFileSync(
+      join(root2, "apps", "de_web_server.app.md"),
+      "---\nid: de_web_server\ntitle: DE web server\naliases: [dw]\n---\n\nthe web app\n",
+    );
+    writeFileSync(join(root2, "apps", "case_app.app.md"), "---\nid: case_app\ntitle: Case app\n---\n\ncase\n");
+    writeFileSync(join(root2, "apps", "lint_rules.app.md"), "---\nid: lint_rules\ntitle: Lint rules\n---\n\nlint\n");
+    writeFileSync(join(root2, "apps", "broken.app.md"), "---\nid: [unclosed\n---\n\nbroken\n");
+    for (const a of [
+      ["init", "-b", "main"],
+      ["config", "user.email", "t@t"],
+      ["config", "user.name", "t"],
+      ["add", "-A"],
+      ["commit", "-m", "init"],
+    ]) execFileSync("git", a, { cwd: plans2 });
+
     const ws = resolveWorkspace(root, { home });
     const store = new PlansStore(ws, "test");
     await store.init();
+    const ws2 = resolveWorkspace(root2, { home });
+    const store2 = new PlansStore(ws2, "test");
+    await store2.init();
     const ctx: DaemonCtx = {
       home,
       machine: "test",
-      workspaces: new Map([["ws", { ws, store }]]),
+      workspaces: new Map([
+        ["ws", { ws, store }],
+        ["ws2", { ws: ws2, store: store2 }],
+      ]),
       sessions: new SessionRegistry("test"),
       bus: new EventBus(),
     };
     daemon = await startDaemon({ home, register: (app) => registerApiRoutes(app, ctx) });
     api = (path, init = {}) => fetch(`${daemon.url}${path}`, { ...init, headers: { authorization: `Bearer ${daemon.token}`, ...(init.headers ?? {}) } });
+    apiWs = async (ws) => (await (await api(`/api/ops/apps?ws=${ws}`)).json()) as OpsAppsResponse;
   }, 30_000);
 
   afterAll(async () => {
@@ -104,10 +151,13 @@ describe("ops apps union API (TE-0465)", () => {
   });
 
   it("lists each known app once with machines, targets, doc and last jobs", async () => {
-    const res = await api("/api/ops/apps");
+    const res = await api("/api/ops/apps?ws=ws");
     expect(res.status).toBe(200);
-    const apps = (await res.json()) as OpsAppsBody;
+    const { apps, doc_pack } = (await res.json()) as OpsAppsResponse;
     expect(apps.map((a) => a.name).sort()).toEqual(["de_tool", "de_web_server", "edge_app", "ghost_app"].sort());
+    // this workspace has no packs: line — the page must say the App pack is not loaded
+    expect(doc_pack.loaded).toBe(false);
+    expect(doc_pack.packs_line).toContain("apps");
 
     const web = apps.find((a) => a.name === "de_web_server")!;
     expect(web.declared).toBe(true);
@@ -125,7 +175,7 @@ describe("ops apps union API (TE-0465)", () => {
   });
 
   it("keeps apps named only by a target or edge, marked undeclared", async () => {
-    const apps = (await (await api("/api/ops/apps")).json()) as OpsAppsBody;
+    const { apps } = await apiWs("ws");
     const ghost = apps.find((a) => a.name === "ghost_app")!;
     expect(ghost.declared).toBe(false);
     expect(ghost.machines).toEqual([]);
@@ -133,6 +183,46 @@ describe("ops apps union API (TE-0465)", () => {
     const edge = apps.find((a) => a.name === "edge_app")!;
     expect(edge.declared).toBe(false);
     expect(edge.edges).toEqual([{ from: "cloud", to: "cloud/edge_app", kind: "talks_to" }]);
+  });
+
+  it("lists an App file no machine, target or edge names, with its doc (TE-0826)", async () => {
+    const { apps, doc_pack } = await apiWs("ws2");
+    expect(doc_pack.loaded).toBe(true);
+    const lint = apps.find((a) => a.name === "lint_rules")!;
+    expect(lint.declared).toBe(false);
+    expect(lint.machines).toEqual([]);
+    expect(lint.targets).toEqual([]);
+    expect(lint.edges).toEqual([]);
+    expect(lint.doc).toMatchObject({ file: "apps/lint_rules.app.md", id: "lint_rules", title: "Lint rules" });
+    expect(lint.doc?.error).toBeUndefined();
+  });
+
+  it("merges an App file with machine and target names that are aliases or case variants (TE-0826)", async () => {
+    const { apps } = await apiWs("ws2");
+    // machine entry "DW" and target app "dw" are aliases of de_web_server — one record, never two
+    const web = apps.filter((a) => a.name.toLowerCase() === "de_web_server" || a.name.toLowerCase() === "dw");
+    expect(web).toHaveLength(1);
+    expect(web[0].name).toBe("de_web_server");
+    expect(web[0].declared).toBe(true);
+    expect(web[0].machines.map((m) => m.id)).toEqual(["cloud"]);
+    expect(web[0].targets.map((t) => t.id)).toEqual(["web-prod"]);
+    expect(web[0].doc).toMatchObject({ file: "apps/de_web_server.app.md", id: "de_web_server" });
+    // machine entry "Case_App" differs from the file id only by case — still one record
+    const kase = apps.filter((a) => a.name.toLowerCase() === "case_app");
+    expect(kase).toHaveLength(1);
+    expect(kase[0].name).toBe("case_app");
+    expect(kase[0].machines.map((m) => m.id)).toEqual(["cloud"]);
+    expect(kase[0].doc).toMatchObject({ file: "apps/case_app.app.md" });
+  });
+
+  it("keeps an unparseable App file on the page with its error (TE-0826)", async () => {
+    const { apps } = await apiWs("ws2");
+    const broken = apps.find((a) => a.name === "broken")!;
+    expect(broken.doc?.file).toBe("apps/broken.app.md");
+    expect(typeof broken.doc?.error).toBe("string");
+    expect(broken.doc?.error?.length ?? 0).toBeGreaterThan(0);
+    // the other Apps still show
+    expect(apps.map((a) => a.name)).toEqual(expect.arrayContaining(["de_web_server", "case_app", "lint_rules"]));
   });
 });
 
@@ -155,10 +245,29 @@ describe("ops apps UI wiring (TE-0465)", () => {
     expect(block).toContain("ops-app-card");
   });
 
+  it("the apps list marks file-only apps, shows doc errors and the missing-pack notice (TE-0826)", () => {
+    const start = appJs.indexOf("const OpsApps = ");
+    const end = appJs.indexOf("const OpsApp = ", start);
+    const block = appJs.slice(start, end);
+    for (const marker of [
+      "data.apps",
+      "data.doc_pack",
+      "docPack.loaded === false",
+      "docPack.packs_line",
+      "restart the daemon",
+      "apps/&lt;name&gt;.app.md",
+      "not on a machine yet",
+      "a.targets.length || a.edges.length",
+      "doc?.error",
+    ]) {
+      expect(block, marker).toContain(marker);
+    }
+  });
+
   it("the detail page shows machines/targets/jobs/doc and app-scoped lessons", () => {
     const start = appJs.indexOf("const OpsApp = ");
     const block = appJs.slice(start);
-    for (const marker of ["ops-envgrp env-other\">machines", "ops-envgrp env-other\">targets", "ops-envgrp env-other\">last jobs", "ops-envgrp env-other\">lessons", "ScopedLessons} kind=\"apps\"", "#/item/${encodeURIComponent(a.doc.id)}", "undeclared"]) {
+    for (const marker of ["ops-envgrp env-other\">machines", "ops-envgrp env-other\">targets", "ops-envgrp env-other\">last jobs", "ops-envgrp env-other\">lessons", "ScopedLessons} kind=\"apps\"", "#/item/${encodeURIComponent(a.doc.id)}", "undeclared", "data.apps", "doc?.error"]) {
       expect(block, marker).toContain(marker);
     }
   });

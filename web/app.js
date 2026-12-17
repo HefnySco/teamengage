@@ -8593,29 +8593,40 @@ const OpsPlaybook = ({ name }) => {
 const OPS_APP_STATE_BADGE = { deployed: "text-bg-success", drift: "text-bg-warning", unknown: "text-bg-secondary", no_target: "text-bg-secondary", not_reachable: "text-bg-secondary" };
 
 const OpsApps = () => {
-  const { data: apps, err, reload } = useApi("/api/ops/apps");
+  const { data, err, reload } = useApi("/api/ops/apps");
   const [q, setQ] = useState("");
   if (err) return html`<p class="text-danger">${String(err)}</p>`;
-  if (!apps) return html`<p class="text-secondary">loading…</p>`;
+  if (!data) return html`<p class="text-secondary">loading…</p>`;
+  const apps = data.apps ?? [];
+  const docPack = data.doc_pack;
   const shown = apps.filter((a) => matchQuery(`${a.name} ${a.machines.map((m) => `${m.id} ${m.port ?? ""} ${m.env ?? ""}`).join(" ")} ${a.targets.map((t) => `${t.id} ${t.service ?? ""} ${t.env ?? ""}`).join(" ")} ${a.doc?.file ?? ""}`, q));
   return html`
     <${OpsTabs} view="apps" refresh=${reload} query=${q} onQuery=${setQ} placeholder="filter apps / machines / targets…" />
+    ${docPack && docPack.loaded === false && html`
+      <div class="alert alert-warning py-2 small mb-2">
+        this workspace does not load the pack that owns App files — agents cannot see them either, even when the files exist.
+        add <code>${docPack.packs_line}</code> to <code>workspace.yaml</code> and restart the daemon.
+      </div>`}
     ${!shown.length && (q
       ? html`<p class="text-secondary">no app matches “${q}”</p>`
-      : html`<p class="text-secondary">no apps — declare <code>apps:</code> on a machine file or name <code>app:</code> on a target</p>`)}
+      : docPack && docPack.loaded === false
+        ? html`<p class="text-secondary">no apps yet</p>`
+        : html`<p class="text-secondary">no apps — add an App file <code>apps/&lt;name&gt;.app.md</code>, declare <code>apps:</code> on a machine file or name <code>app:</code> on a target</p>`)}
     <div class="ops-apps">
       ${shown.map((a) => html`
         <a class="ops-app-card" key=${a.name} href=${`#/ops/apps/${encodeURIComponent(a.name)}`}>
           <div class="d-flex align-items-center gap-2 flex-wrap">
             <b class="id">${a.name}</b>
-            ${!a.declared && html`<span class="badge text-bg-warning" title="named by a target or an edge, but no machine's apps list declares it">undeclared</span>`}
+            ${!a.declared && (a.targets.length || a.edges.length) && html`<span class="badge text-bg-warning" title="named by a target or an edge, but no machine's apps list declares it">undeclared</span>`}
             ${a.doc && html`<span class="badge text-bg-secondary" title=${a.doc.file}>doc</span>`}
+            ${a.doc?.error && html`<span class="badge text-bg-danger" title=${a.doc.error}>app file error</span>`}
             <span class="ms-auto small text-secondary">${a.jobs.length ? html`last job ${ago(a.jobs[0].started.ts)} ago` : "no jobs"}</span>
           </div>
+          ${a.doc?.error && html`<div class="small text-danger mt-1">${a.doc.error}</div>`}
           <div class="ops-app-machines">
             ${a.machines.length
               ? a.machines.map((m) => html`<span class="ops-app-mchip" key=${m.id}><b>${m.id}</b>${m.port !== undefined ? ` :${m.port}` : ""}${m.env ? html` <i>${m.env}</i>` : ""}${m.state ? html` <span class=${`badge ${OPS_APP_STATE_BADGE[m.state] ?? "text-bg-secondary"}`}>${m.state}</span>` : ""}</span>`)
-              : html`<span class="text-secondary small">no machine declares it</span>`}
+              : html`<span class="text-secondary small">not on a machine yet</span>`}
           </div>
         </a>`)}
     </div>
@@ -9006,10 +9017,10 @@ const OpsAppPolicy = ({ id }) => {
 };
 
 const OpsApp = ({ name }) => {
-  const { data: apps, err, reload } = useApi("/api/ops/apps");
+  const { data, err, reload } = useApi("/api/ops/apps");
   if (err) return html`<p class="text-danger">${String(err)}</p>`;
-  if (!apps) return html`<p class="text-secondary">loading…</p>`;
-  const a = apps.find((x) => x.name.toLowerCase() === name.toLowerCase());
+  if (!data) return html`<p class="text-secondary">loading…</p>`;
+  const a = (data.apps ?? []).find((x) => x.name.toLowerCase() === name.toLowerCase());
   if (!a) return html`
     <div class="d-flex align-items-center gap-2 flex-wrap mb-2">
       <a href="#/ops/apps" class="text-decoration-none small">‹ apps</a>
@@ -9021,10 +9032,12 @@ const OpsApp = ({ name }) => {
     <div class="d-flex align-items-center gap-2 flex-wrap mb-2">
       <a href="#/ops/apps" class="text-decoration-none small">‹ apps</a>
       <h2 class="h4 mb-0 id">${a.name}</h2>
-      ${!a.declared && html`<span class="badge text-bg-warning" title="named by a target or an edge, but no machine's apps list declares it">undeclared</span>`}
+      ${!a.declared && (a.targets.length || a.edges.length) && html`<span class="badge text-bg-warning" title="named by a target or an edge, but no machine's apps list declares it">undeclared</span>`}
       ${a.doc && html`<a class="small" href=${`#/item/${encodeURIComponent(a.doc.id)}`} title="open the app document">${a.doc.file}</a>`}
+      ${a.doc?.error && html`<span class="badge text-bg-danger" title=${a.doc.error}>app file error</span>`}
       <${PageToolbar} refresh=${reload} />
     </div>
+    ${a.doc?.error && html`<p class="text-danger small">${a.doc.error}</p>`}
     <div class="ops-dense">
       <${OpsAppMatrix} name=${a.name} />
       <div class="ops-envgrp env-other">machines</div>

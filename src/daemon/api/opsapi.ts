@@ -50,7 +50,8 @@ import { checkRemoteTargetLock, commitPlans } from "../sync/sync.js";
 import { fireNotify, gateWait } from "../effects/notify.js";
 import { ForbiddenError, NotFoundError, ParseError, ValidationError } from "../../core/model/errors.js";
 import { ObservedStore, edgeObservedMaxAgeMs, freshness, observedAgeMs, observedMaxAgeMs, type Freshness, type ObservedValue } from "../../core/observed/observed.js";
-import { loadPack, resolveWorkspacePackPath } from "../../core/pack/index.js";
+import { loadPack, loadWorkspacePacks, resolveWorkspacePackPath, workspacePackNames } from "../../core/pack/index.js";
+import { APPS_PACK } from "../../core/pack/load.js";
 import { tierRank } from "../../core/model/item.js";
 import type { DaemonCtx } from "../server/context.js";
 import type { WorkspaceRuntime } from "../server/context.js";
@@ -261,22 +262,62 @@ export interface OpsAppMachine {
 export interface OpsApp {
   name: string;
   declared: boolean;
-  doc?: { file: string; id: string; title?: string };
+  doc?: { file: string; id: string; title?: string; error?: string };
   machines: OpsAppMachine[];
   targets: { id: string; machine?: string; env?: string; service?: string; title?: string }[];
   edges: { from: string; to: string; kind: string }[];
   jobs: { id: string; playbook: string; target?: string; machine: string; status: string; version?: string; started: { ts: string; by: string } }[];
 }
 
-export function opsApps(wsr: WorkspaceRuntime, ctx: DaemonCtx): OpsApp[] {
+/** Whether the workspace loads the pack that owns the App documents, and the packs: line that adds it. */
+export interface OpsAppsDocPack {
+  loaded: boolean;
+  /** the owning pack's name — the name a packs: line adds when not loaded */
+  pack?: string;
+  /** the packs: line workspace.yaml needs so App documents load — a restart is required */
+  packs_line?: string;
+}
+
+export interface OpsAppsResult {
+  apps: OpsApp[];
+  doc_pack: OpsAppsDocPack;
+}
+
+/**
+ * The pack that owns the App documents is the loaded pack whose type's
+ * `files:` glob ends `.app.md` — named by its file convention, never by
+ * its id (TE-0826). When no loaded pack claims it, the packs: line adds
+ * the shipped owner so the page can say exactly what to write.
+ */
+function appsDocPack(wsr: WorkspaceRuntime): OpsAppsDocPack {
+  let names: string[] = [];
+  try {
+    names = workspacePackNames(wsr.ws.plansDir);
+    const { packs } = loadWorkspacePacks(wsr.ws.plansDir);
+    for (const p of packs.values()) {
+      if (p.types.some((t) => t.files?.endsWith(".app.md"))) return { loaded: true, pack: p.name };
+    }
+  } catch {
+    /* an unreadable registry still answers the owner name below */
+  }
+  return { loaded: false, pack: APPS_PACK, packs_line: `packs: [${[...new Set([...names, APPS_PACK])].join(", ")}]` };
+}
+
+export function opsApps(wsr: WorkspaceRuntime, ctx: DaemonCtx): OpsAppsResult {
   const machines = loadMachines(wsr.ws.root).flatMap((l) => (l.machine ? [l.machine] : []));
   const { targets, jobs, probes, reach } = deployedInputs(wsr, ctx);
+  const docs = loadApps(wsr.ws.root);
   const byKey = new Map<string, OpsApp>();
+  // a written name lands on its App document's record when one resolves —
+  // id, repo or alias, case-insensitive — so an alias, a repo name and the
+  // id are one App, and every App file gets a record even when no machine,
+  // target or edge names it (TE-0826)
   const rec = (name: string): OpsApp => {
-    const key = name.trim().toLowerCase();
+    const doc = resolveAppDoc(docs, name);
+    const key = (doc?.id ?? name).trim().toLowerCase();
     let app = byKey.get(key);
     if (!app) {
-      app = { name, declared: false, machines: [], targets: [], edges: [], jobs: [] };
+      app = { name: doc?.id ?? name, declared: false, machines: [], targets: [], edges: [], jobs: [] };
       byKey.set(key, app);
     }
     return app;
@@ -310,14 +351,21 @@ export function opsApps(wsr: WorkspaceRuntime, ctx: DaemonCtx): OpsApp[] {
       if (app !== undefined) rec(app).edges.push({ from: m.id, to: e.to, kind: e.kind });
     }
   }
-  for (const doc of loadApps(wsr.ws.root)) {
-    const app = byKey.get(doc.id.trim().toLowerCase());
-    if (app) app.doc = { file: doc.file, id: doc.id, title: doc.title };
+  for (const doc of docs) {
+    const key = doc.id.trim().toLowerCase();
+    let app = byKey.get(key);
+    if (!app) {
+      app = { name: doc.id, declared: false, machines: [], targets: [], edges: [], jobs: [] };
+      byKey.set(key, app);
+    }
+    app.doc = { file: doc.file, id: doc.id, title: doc.title, error: doc.error };
   }
 
   const appOfTarget = new Map<string, OpsApp>();
   for (const [id, cfg] of Object.entries(targets)) {
-    const app = cfg.app ? byKey.get(cfg.app.trim().toLowerCase()) : undefined;
+    if (!cfg.app) continue;
+    const doc = resolveAppDoc(docs, cfg.app);
+    const app = byKey.get((doc?.id ?? cfg.app).trim().toLowerCase());
     if (app) appOfTarget.set(id, app);
   }
   for (const job of jobs) {
@@ -339,7 +387,8 @@ export function opsApps(wsr: WorkspaceRuntime, ctx: DaemonCtx): OpsApp[] {
     app.jobs.sort((a, b) => b.started.ts.localeCompare(a.started.ts) || b.id.localeCompare(a.id));
     app.jobs = app.jobs.slice(0, 8);
   }
-  return [...byKey.values()].sort((a, b) => a.name.localeCompare(b.name));
+  const apps = [...byKey.values()].sort((a, b) => a.name.localeCompare(b.name));
+  return { apps, doc_pack: appsDocPack(wsr) };
 }
 
 /** One observed fact as the matrix JSON carries it — value plus derived freshness. */
