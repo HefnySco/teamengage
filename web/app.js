@@ -37,7 +37,7 @@ import {
   SmartSearch, matchItem, loadSearch, saveSearch, countPanel,
   FilterEditor, pickFilterToken, splitFilter, composeFilter, canonicalFilter, FILTER_SEP,
   parseDurMs, STALE_MS,
-  ArchiveIcon, CheckIcon, PencilIcon, RobotIcon, FlagIcon,
+  ArchiveIcon, BrainIcon, CheckIcon, PencilIcon, RobotIcon, FlagIcon,
   uiActionIcon, actionLabel, fireItemAction,
   FieldCell, fieldDraftValue, fieldPatchValue,
   PackHeaderChips, PackStrip, PackSections,
@@ -1573,7 +1573,7 @@ const Seat = ({ e, docs, questionIds, tiers, verdict, onLog, onStop, onFocus }) 
           ? html`<span class="of-focus" title=${`focus set by ${s.focus.set_by ?? "?"}${s.focus.set_at ? ` at ${s.focus.set_at}` : ""}`}>focus: ${s.focus.workspace}${s.focus.apps?.length ? ` / ${s.focus.apps.join(", ")}` : ""}${s.focus.locked ? " · locked" : ""}</span>`
           : html`<span class="of-focus text-secondary">no focus pinned</span>`}
         ${!gone && onFocus && html`<span class="of-focusbtns">
-          <button type="button" class="btn btn-sm btn-outline-secondary py-0" title="set this session's focus — workspace[/app,app]" onClick=${focusSet}>set</button>
+          <button type="button" class="of-focusset" title="set this session's focus — workspace[/app,app]" onClick=${focusSet}><${BrainIcon} /></button>
           ${s.focus && html`<button type="button" class="btn btn-sm btn-outline-secondary py-0" title=${s.focus.locked ? "let the agent change its focus again" : "lock the focus — the agent cannot change it"} onClick=${focusLock}>${s.focus.locked ? "unlock" : "lock"}</button>`}
           ${s.focus && html`<button type="button" class="btn btn-sm btn-outline-secondary py-0" title="remove the focus" onClick=${focusClear}>clear</button>`}
         </span>`}

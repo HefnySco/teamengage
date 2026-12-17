@@ -1759,6 +1759,29 @@ a.met-num { cursor: pointer; text-decoration: underline dotted; text-underline-o
 .of-seat.of-quiet .of-meta .of-st { background: var(--te-st-in_progress); }
 .of-seat.of-gone .of-meta .of-st { background: var(--of-faint); }
 
+/* the seat's focus-set control: a bare brain glyph, no button chrome — the
+   other focus actions (lock/clear) stay small text buttons beside it */
+button.of-focusset {
+  border: 0;
+  background: none;
+  color: #3d8bff;
+  padding: 0 2px;
+  margin: 0;
+  line-height: 1;
+  cursor: pointer;
+  position: relative;
+  top: -2px;
+  display: inline-flex;
+  align-items: center;
+  transition: color 0.15s ease, filter 0.15s ease;
+}
+button.of-focusset:hover,
+button.of-focusset:focus-visible {
+  color: #6fb1ff;
+  filter: drop-shadow(0 0 5px rgba(61, 139, 255, 0.95));
+  outline: none;
+}
+
 /* trays hold task cards */
 .of-tray {
   display: flex;
