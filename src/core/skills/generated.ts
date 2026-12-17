@@ -28,6 +28,7 @@ import { scanDocumentFiles } from "../files/documents.js";
 import { initialStatusOf, loadWorkspacePacks, taskFolderOf, type Pack } from "../pack/load.js";
 import { loadMachines } from "../ops/machine.js";
 import { agentHomeSkillDirs, installable, skillState, type SkillSource } from "./links.js";
+import { effectiveOpenerText, loadOpenerAuthor, type OpenerEffectiveText } from "./author.js";
 
 /**
  * TE-0824: the generated workspace opener skill. Each registered workspace
@@ -74,6 +75,8 @@ export interface OpenerFacts {
   /** undefined = the workspace resolves no apps document type at all */
   apps?: OpenerAppFact[];
   machines: OpenerMachineFact[];
+  /** TE-0825: the authored language slots — a human pin wins over the agent's text */
+  text?: OpenerEffectiveText;
 }
 
 export interface OpenerSyncResult {
@@ -174,6 +177,11 @@ function collectApps(plansDir: string): OpenerAppFact[] | undefined {
   return out;
 }
 
+/** The active App facts of a plans dir — the skill-author run and its endpoint validate against this list. */
+export function openerAppFacts(plansDir: string): OpenerAppFact[] | undefined {
+  return collectApps(plansDir);
+}
+
 /** The machine facts, through the ops loader (it owns the .local merge and the superglobal merge). */
 function collectMachines(taskFolder: string, plansDir: string, home?: string): OpenerMachineFact[] {
   if (docTypeBySuffix(workspacePacks(plansDir), ".machine.md") === undefined) return [];
@@ -194,12 +202,15 @@ function collectMachines(taskFolder: string, plansDir: string, home?: string): O
 
 // ---- render ----------------------------------------------------------------
 
-const purposeFor = (f: OpenerFacts) => `Work in the ${f.workspace} workspace.`;
+const purposeFor = (f: OpenerFacts) => f.text?.purpose ?? `Work in the ${f.workspace} workspace.`;
+
+const triggersFor = (f: OpenerFacts) =>
+  f.text?.triggers ??
+  `Use for /${f.skill}, and when the user names ${f.workspace} or asks for work in it.`;
 
 const descriptionFor = (f: OpenerFacts) =>
   `${purposeFor(f)} Opens the TeamEngage workspace ${f.workspace}: finds the App the user means, ` +
-  `states the reading, and sets the focus. Use for /${f.skill}, and when the user names ` +
-  `${f.workspace} or asks for work in it.`;
+  `states the reading, and sets the focus. ${triggersFor(f)}`;
 
 function appLine(app: OpenerAppFact, compact: boolean): string {
   if (compact) return `- \`${app.id}\``;
@@ -284,6 +295,15 @@ that skill. The repository, paths, build and run commands are in
   a restart.
 - To execute a task use \`te-work\`. To write tasks use \`te-plan\`.
 - If the user changes to a different App, do steps 2 and 3 again.
+
+## 5. A wrong opening
+
+If the user says the App you chose is wrong, record it once, then do step 2
+again with the correction:
+
+\`\`\`bash
+curl -s -X POST http://127.0.0.1:4747/agent/opener-miss -H "X-TE-Session: <token>" -d '{"words":"<the words that opened it>","opened":"<the App you chose>","correct":"<the App the user meant>"}'
+\`\`\`
 `;
 }
 
@@ -296,6 +316,23 @@ function appsSection(f: OpenerFacts, compact: boolean): string {
   return sorted.map((a) => appLine(a, compact)).join("\n");
 }
 
+/** Authored hint lines, resolved to the App ids this render lists — a hint for a gone App drops out. */
+function hintLines(f: OpenerFacts): string[] {
+  const hints = f.text?.hints;
+  if (hints === undefined || f.apps === undefined) return [];
+  const lines: string[] = [];
+  for (const app of f.apps) {
+    const folded = new Map<string, string>();
+    folded.set(app.id.toLowerCase().replace(/[-_\s]+/g, ""), app.id);
+    for (const alias of app.aliases) folded.set(alias.toLowerCase().replace(/[-_\s]+/g, ""), app.id);
+    for (const [key, hint] of Object.entries(hints)) {
+      const id = folded.get(key.toLowerCase().replace(/[-_\s]+/g, ""));
+      if (id === app.id) lines.push(`- \`${app.id}\` — ${hint}`);
+    }
+  }
+  return lines;
+}
+
 function renderBody(f: OpenerFacts, compact: boolean): string {
   const machines =
     f.machines.length === 0
@@ -304,6 +341,11 @@ function renderBody(f: OpenerFacts, compact: boolean): string {
   const sizeNote = compact
     ? "\n_App details and the machine list are omitted: this generated skill reached its size limit._\n"
     : "";
+  const example = f.text?.example?.trim();
+  const hints = hintLines(f);
+  const extras =
+    (example ? `## Example\n\n${example}\n\n` : "") +
+    (hints.length ? `## Similar Apps\n\n${hints.join("\n")}\n\n` : "");
   return `# ${f.skill}: open the workspace \`${f.workspace}\`
 
 **Purpose:** ${purposeFor(f)}
@@ -313,7 +355,7 @@ function renderBody(f: OpenerFacts, compact: boolean): string {
 
 ${appsSection(f, compact)}
 ${sizeNote}
-${compact ? "" : `## Machines
+${extras}${compact ? "" : `## Machines
 
 ${machines}
 
@@ -528,6 +570,7 @@ export async function syncGeneratedOpener(opts: OpenerSyncOptions): Promise<Open
     taskFolder,
     apps: collectApps(opts.plansDir),
     machines: collectMachines(taskFolder, opts.plansDir, home),
+    text: effectiveOpenerText(loadOpenerAuthor(opts.plansDir)),
   };
   const text = renderOpenerSkill(facts);
 

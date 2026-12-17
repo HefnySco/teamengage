@@ -67,6 +67,7 @@ import {
 } from "../pack.js";
 import { itemOfWorkBranch, repoForResource, worktreePath } from "../effects/effects.js";
 import { git, isDirty, isRepo } from "../../resources/git/git.js";
+import { OpenerAuthorRunner } from "./opener-author.js";
 
 export interface RunningDispatch {
   id: string;
@@ -718,6 +719,8 @@ export class Dispatcher {
   private roleStreakItems = new Map<string, Set<string>>();
   /** TE-0707: roles whose one backoff probe run is in flight */
   private roleProbing = new Set<string>();
+  /** TE-0825: the opener-skill author — ticks with dispatch, stops with stopAll */
+  private readonly openerAuthor: OpenerAuthorRunner;
   /** TE-0707: retry cadence for a down role — [15, 30, 60] minutes in production */
   private readonly roleDownBackoffMs: number[];
 
@@ -818,6 +821,29 @@ export class Dispatcher {
       this.configWarnings.push(warning);
       this.emit("dispatch_config", { warning });
     }
+    // TE-0825: the opener-skill author shares this dispatcher's clock, bus
+    // channel and lifecycle — it ticks even while dispatch itself is off
+    this.openerAuthor = new OpenerAuthorRunner({
+      wsr: this.wsr,
+      home: this.home,
+      clock: this.clock,
+      // bus channel only — author notes are not dispatch events
+      notify: (kind, data) => this.onEvent?.(kind, data),
+      baseUrl: () =>
+        this.baseUrl ??
+        (() => {
+          const port =
+            this.preferredPort ??
+            readDaemonInfo(this.home)?.port ??
+            (Number(process.env.TE_PORT) || 0);
+          return port > 0 ? `http://127.0.0.1:${port}` : undefined;
+        })(),
+    });
+  }
+
+  /** TE-0825: the human's `te skills --author` — start an opener-author run now. */
+  requestOpenerAuthor(): { accepted: boolean; note: string } {
+    return this.openerAuthor.requestOpenerAuthor();
   }
 
   private stateFile(): string {
@@ -945,6 +971,8 @@ export class Dispatcher {
     }
     this.stewardRuns.clear();
     this.pendingClaim = undefined;
+    // TE-0825: an in-flight author run stops with the team — no ledger stamp
+    this.openerAuthor.stop();
     // TE-0484: drop the now_runs claim exemptions with the children they name
     this.persist();
   }
@@ -2240,6 +2268,12 @@ export class Dispatcher {
   }
 
   tick(): void {
+    // TE-0825: the opener author runs even while dispatch is disabled or paused
+    try {
+      this.openerAuthor.tick();
+    } catch {
+      /* an author fault never stalls the dispatch sweep */
+    }
     this.lifeSignSweep();
     // TE-0289: mail delivery runs even while disabled or paused — an urgent
     // message to a child that is still running is the human's hand

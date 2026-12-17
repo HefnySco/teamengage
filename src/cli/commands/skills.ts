@@ -38,6 +38,8 @@ import {
   setOpenerHeld,
   syncAllGeneratedOpeners,
 } from "../../core/skills/generated.js";
+import { loadOpenerAuthor } from "../../core/skills/author.js";
+import { ensureDaemon } from "../client.js";
 
 export {
   installSources,
@@ -82,6 +84,11 @@ export {
  * daemon on start and on document changes, re-rendered by --install.
  * `--hold <name>` / `--activate <name>` is the human-only switch: a held
  * skill keeps its file but loses its agent links until re-activated.
+ *
+ * TE-0825: `--author <workspace>` asks the daemon to start an opener-skill
+ * author run now (run.skill_author in machine.yaml); the report lists each
+ * generated skill's last run time and result from the workspace's
+ * opener-skill.yaml ledger.
  */
 
 /** project-level skill dirs the same agents read when their cwd is the workspace root */
@@ -389,6 +396,73 @@ function report(rows: SkillRow[], skillsDir: string, agentDirs: string[], creata
   return out.join("\n") + "\n";
 }
 
+/**
+ * TE-0825: `te skills --author <workspace>` — mint a session, ask the
+ * daemon's dispatcher to start an opener-author run, print the answer and
+ * the ledger's last run line. The daemon owns the spawn and the interval
+ * rules; this call only asks.
+ */
+async function authorRunCmd(wsName: string, home: string): Promise<number> {
+  const ws = resolveWorkspaceByName(wsName, { home });
+  const { port } = await ensureDaemon(home);
+  const base = `http://127.0.0.1:${port}`;
+  const hello = await fetch(`${base}/agent/hello`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ agent: "te-cli", label: "opener-author", adopt: false, workspace: ws.name }),
+  });
+  const helloText = await hello.text();
+  const token = /^token (\S+)/m.exec(helloText)?.[1];
+  if (!hello.ok || !token) {
+    process.stderr.write(`te skills --author: hello failed: ${helloText.split("\n")[0]}\n`);
+    return 1;
+  }
+  try {
+    const res = await fetch(`${base}/agent/opener-run`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-te-session": token },
+      body: JSON.stringify({ workspace: ws.name }),
+    });
+    process.stdout.write(await res.text());
+    if (!res.ok) return 1;
+  } finally {
+    await fetch(`${base}/agent/bye`, {
+      method: "POST",
+      headers: { "x-te-session": token },
+    }).catch(() => {});
+  }
+  const last = loadOpenerAuthor(ws.plansDir).last_run;
+  if (last) {
+    process.stdout.write(
+      `last run: ${last.at} — ${last.result}${last.detail ? ` (${last.detail})` : ""}\n`,
+    );
+  }
+  return 0;
+}
+
+/**
+ * TE-0825: one report line per generated skill — the last author run's
+ * time and result from the workspace's opener-skill.yaml ledger.
+ */
+function openerAuthorLines(home: string): string[] {
+  const out: string[] = [];
+  for (const s of generatedOpenerSources(home)) {
+    if (!s.workspace) continue;
+    try {
+      const ws = resolveWorkspaceByName(s.workspace, { home });
+      const last = loadOpenerAuthor(ws.plansDir).last_run;
+      out.push(
+        `  ${s.skill} (${s.workspace}): ${
+          last ? `last run ${last.at} — ${last.result}${last.detail ? ` (${last.detail})` : ""}` : "never run"
+        }`,
+      );
+    } catch {
+      /* an unresolvable workspace is reported by validate, not here */
+    }
+  }
+  return out;
+}
+
 export async function skillsCmd(args: string[], home?: string, srcDir?: string): Promise<number> {
   const hm = home ?? homedir();
   const extra: string[] = [];
@@ -421,6 +495,17 @@ export async function skillsCmd(args: string[], home?: string, srcDir?: string):
     const res = await setOpenerHeld(hm, skill, holdIdx !== -1);
     for (const note of res.notes) process.stdout.write(`${note}\n`);
     return res.ok ? 0 : 1;
+  }
+  // TE-0825: the human's manual opener-author run — the daemon owns the
+  // spawn; this call only asks and prints the ledger line
+  const authorIdx = args.indexOf("--author");
+  if (authorIdx !== -1) {
+    const wsName = args[authorIdx + 1];
+    if (wsName === undefined || wsName.startsWith("--")) {
+      process.stderr.write("te skills: --author needs a workspace name\n");
+      return 1;
+    }
+    return authorRunCmd(wsName, hm);
   }
   const skillsDir = srcDir ?? srcArg ?? repoSkillsDir();
   const homeDirs = agentHomeSkillDirs(hm);
@@ -518,6 +603,8 @@ export async function skillsCmd(args: string[], home?: string, srcDir?: string):
   const projectDirs = new Set(visiblePackPlans.filter((plan) => plan.home !== true).flatMap((plan) => plan.agentDirs));
   const reportDirs = [...agentDirs, ...[...new Set(visiblePackPlans.flatMap((plan) => plan.agentDirs))].filter((d) => !agentDirs.includes(d))];
   process.stdout.write(report(rows, skillsDir, reportDirs, projectDirs));
+  const authorLines = openerAuthorLines(hm);
+  if (authorLines.length) process.stdout.write(`opener skill authors:\n${authorLines.join("\n")}\n`);
   // drift only counts where the agent dir exists — a missing dir means
   // that agent isn't installed here, not that a skill is out of date. A
   // project-level pack/workspace dir is different: the workspace root is

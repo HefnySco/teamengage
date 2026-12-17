@@ -352,3 +352,56 @@ describe("repo skills daemon URL", () => {
     }
   });
 });
+
+describe("te skills --author (TE-0825)", () => {
+  function writeAuthorWorkspace(): { home: string; wsRoot: string } {
+    const base = mkdtempSync(join(root, "author-ws-"));
+    const wsHome = join(base, "home");
+    const wsRoot = join(base, "ws");
+    const genSkills = join(wsHome, ".teamengage", "generated", "skills", "te-ws1");
+    mkdirSync(genSkills, { recursive: true });
+    mkdirSync(join(wsHome, ".claude", "skills"), { recursive: true });
+    mkdirSync(wsRoot, { recursive: true });
+    writeFileSync(
+      join(wsHome, ".teamengage", "generated", "state.json"),
+      JSON.stringify({ entries: { "te-ws1": { workspace: "ws1" } } }),
+    );
+    writeFileSync(join(genSkills, "SKILL.md"), "# te-ws1\n");
+    writeFileSync(join(wsRoot, "workspace.yaml"), "name: ws1\nprefix: W1\n");
+    writeFileSync(
+      join(wsHome, ".teamengage", "workspaces.yaml"),
+      `workspaces:\n  ws1:\n    root: ${wsRoot}\n`,
+    );
+    writeFileSync(
+      join(wsRoot, "opener-skill.yaml"),
+      "last_run:\n  at: 2026-12-17T10:00:00.000Z\n  result: ok\n",
+    );
+    return { home: wsHome, wsRoot };
+  }
+
+  it("refuses a missing workspace name, and an unregistered one fails before the daemon starts", async () => {
+    expect(await skillsCmd(["--author"], home, skillsDir)).toBe(1);
+    expect(await skillsCmd(["--author", "--check"], home, skillsDir)).toBe(1);
+    await expect(
+      skillsCmd(["--author", "no-such-ws"], home, skillsDir),
+    ).rejects.toThrow(/not registered/);
+  });
+
+  it("the report lists each generated skill's last author run from the plans dir", async () => {
+    const ws = writeAuthorWorkspace();
+    const out: string[] = [];
+    const orig = process.stdout.write.bind(process.stdout);
+    process.stdout.write = ((chunk: unknown) => {
+      out.push(String(chunk));
+      return true;
+    }) as typeof process.stdout.write;
+    try {
+      expect(await skillsCmd([], ws.home, skillsDir)).toBe(0);
+    } finally {
+      process.stdout.write = orig;
+    }
+    const text = out.join("");
+    expect(text).toContain("opener skill authors:");
+    expect(text).toContain("te-ws1 (ws1): last run 2026-12-17T10:00:00.000Z — ok");
+  });
+});

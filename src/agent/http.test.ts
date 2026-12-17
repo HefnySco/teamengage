@@ -26,6 +26,7 @@ import {
   RULES_POINTER,
 } from "../mcp/tools/read.js";
 import { aliasNoteLine } from "../mcp/server/mcp.js";
+import { loadOpenerAuthor } from "../core/skills/author.js";
 
 /**
  * Plain-HTTP agent API: the protocol an AI with only curl and a URL can use.
@@ -1196,5 +1197,71 @@ describe("pending mail rides every agent reply (TE-0286)", () => {
       Array<{ item: string }>
     >;
     expect(grouped.hold?.map((r) => r.item)).toContain("WS-0007");
+  });
+});
+
+describe("opener-skill author endpoints (TE-0825)", () => {
+  it("opener-text stores a valid submission, refuses a bad one and keeps the old text", async () => {
+    const t = await hello("opener-author-test");
+    // sessionless → 401
+    expect(
+      (await call("POST", "/agent/opener-text", { body: { purpose: "p", triggers: "t" } })).status,
+    ).toBe(401);
+    // an App-shaped name that is not an App → refused, old text untouched
+    const bad = await call("POST", "/agent/opener-text", {
+      token: t,
+      body: { purpose: "uses ghost_app here", triggers: "Use for /te-ws." },
+    });
+    expect(bad.status).toBe(400);
+    expect(bad.text).toContain("ghost_app");
+    expect(bad.text).toContain("ERROR REFUSED");
+    // a clean submission lands in the plans dir and re-renders the skill
+    const ok = await call("POST", "/agent/opener-text", {
+      token: t,
+      body: {
+        purpose: "Product work for the ws workspace.",
+        triggers: "Use for /te-ws and when the user names ws.",
+        example: "fix the map",
+      },
+    });
+    expect(ok.status).toBe(200);
+    expect(ok.text).toContain("opener text stored");
+    const file = loadOpenerAuthor(plans);
+    expect(file.agent?.purpose).toBe("Product work for the ws workspace.");
+    expect(file.last_run?.result).toBe("ok");
+    // the generated skill picked the authored text up — <teHome>/generated/skills
+    const skill = readFileSync(
+      join(home, ".teamengage", "generated", "skills", "te-ws", "SKILL.md"),
+      "utf8",
+    );
+    expect(skill).toContain("Product work for the ws workspace.");
+    expect(skill).toContain("## Example");
+    expect(file.agent?.example).toBe("fix the map");
+  });
+
+  it("opener-miss records a wrong opening for the next run", async () => {
+    const t = await hello("opener-miss-test");
+    const bad = await call("POST", "/agent/opener-miss", { token: t, body: { words: "only words" } });
+    expect(bad.status).toBe(400);
+    const ok = await call("POST", "/agent/opener-miss", {
+      token: t,
+      body: { words: "the map thing", opened: "de_comm", correct: "de_cam" },
+    });
+    expect(ok.status).toBe(200);
+    const file = loadOpenerAuthor(plans);
+    expect(file.misses?.at(-1)).toMatchObject({
+      words: "the map thing",
+      opened: "de_comm",
+      correct: "de_cam",
+    });
+  });
+
+  it("opener-run answers with the run request and the last ledger line", async () => {
+    const t = await hello("opener-run-test");
+    const r = await call("POST", "/agent/opener-run", { token: t, body: {} });
+    expect(r.status).toBe(200);
+    // this ctx has no dispatchers — the endpoint reports that, not an error
+    expect(r.text).toContain("no dispatcher");
+    expect(r.text).toContain("last run:");
   });
 });

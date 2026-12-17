@@ -524,9 +524,11 @@ async function main(): Promise<number | undefined> {
             ctx.bus.notify(kind, {
               workspace: name,
               message:
-                kind === "dispatch_off"
-                  ? String(data.reason)
-                  : `${kind}: ${data.id ? `${data.id} ` : ""}${data.role ?? ""} ${data.command ?? data.error ?? ""}`.trim(),
+                kind === "skills" && typeof data.message === "string" && data.message
+                  ? data.message
+                  : kind === "dispatch_off"
+                    ? String(data.reason)
+                    : `${kind}: ${data.id ? `${data.id} ` : ""}${data.role ?? ""} ${data.command ?? data.error ?? ""}`.trim(),
             }),
           preferredPort,
         ),

@@ -28,6 +28,13 @@ import { writeResultRecord, type ResultWriteHost } from "../core/verify/results.
 import { appDiff, appMatrix } from "../daemon/api/opsapi.js";
 import { routeChat } from "../core/route/route.js";
 import { memoryListLines, rulesListLines, type MemoryIdentity } from "../core/index/context.js";
+import {
+  loadOpenerAuthor,
+  openerAppSignature,
+  recordOpenerMiss,
+  submitOpenerText,
+} from "../core/skills/author.js";
+import { openerAppFacts, openerSkillFor, syncGeneratedOpener } from "../core/skills/generated.js";
 
 /**
  * Plain-HTTP agent interface (DESIGN §7): any local AI that can run `curl`
@@ -1634,6 +1641,193 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: DaemonCtx): void 
           meterIn(req),
         );
       }
+    });
+
+    /**
+     * TE-0825: the opener-skill author's callbacks — HTTP only, like advise,
+     * so the MCP tools/list budget does not grow for them. opener-text stores
+     * the agent's purpose/triggers/example/hints after validation and
+     * re-renders the skill; opener-miss records a wrong opening for the next
+     * run; opener-run is the human's manual trigger (a session is still
+     * required — it is an agent-facing door, the CLI holds one too).
+     */
+    scope.post("/agent/opener-text", async (req, reply) => {
+      const token = req.headers[SESSION_HEADER];
+      const s = typeof token === "string" ? sessions.get(token) : undefined;
+      if (!s?.binding.session) {
+        return send(
+          reply,
+          401,
+          `ERROR NO_SESSION: POST /agent/hello first, then send ${SESSION_HEADER}`,
+        );
+      }
+      const b = (req.body ?? {}) as Record<string, unknown>;
+      const wsArg = typeof b.workspace === "string" && b.workspace.trim() ? b.workspace.trim() : undefined;
+      const wsr = pickWorkspace(s.binding, ctx, wsArg);
+      if ("content" in wsr) {
+        return send(
+          reply,
+          statusOf(wsr),
+          wsr.content.map((c) => c.text).join("\n"),
+          s.binding,
+          "opener-text",
+          meterIn(req),
+        );
+      }
+      try {
+        const apps = openerAppFacts(wsr.ws.plansDir) ?? [];
+        const skill = openerSkillFor(wsr.ws.name, ctx.home)?.name ?? `te-${wsr.ws.name}`;
+        const res = await submitOpenerText(wsr.ws.plansDir, b, {
+          apps,
+          allowed: [wsr.ws.name, skill],
+          signature: openerAppSignature(apps),
+          nowIso: wsr.store.clock.iso(),
+        });
+        if (!res.ok) {
+          return send(
+            reply,
+            400,
+            `ERROR REFUSED: ${res.errors.join("; ")}`,
+            s.binding,
+            "opener-text",
+            meterIn(req),
+          );
+        }
+        await syncGeneratedOpener({
+          home: ctx.home,
+          name: wsr.ws.name,
+          root: wsr.ws.root,
+          plansDir: wsr.ws.plansDir,
+        });
+        return send(
+          reply,
+          200,
+          `ok — opener text stored for '${wsr.ws.name}'; the generated skill re-rendered`,
+          s.binding,
+          "opener-text",
+          meterIn(req),
+        );
+      } catch (e) {
+        const r = errFrom(e);
+        return send(
+          reply,
+          statusOf(r),
+          r.content.map((c) => c.text).join("\n"),
+          s.binding,
+          "opener-text",
+          meterIn(req),
+        );
+      }
+    });
+
+    scope.post("/agent/opener-miss", async (req, reply) => {
+      const token = req.headers[SESSION_HEADER];
+      const s = typeof token === "string" ? sessions.get(token) : undefined;
+      if (!s?.binding.session) {
+        return send(
+          reply,
+          401,
+          `ERROR NO_SESSION: POST /agent/hello first, then send ${SESSION_HEADER}`,
+        );
+      }
+      const b = (req.body ?? {}) as Record<string, unknown>;
+      const wsArg = typeof b.workspace === "string" && b.workspace.trim() ? b.workspace.trim() : undefined;
+      const wsr = pickWorkspace(s.binding, ctx, wsArg);
+      if ("content" in wsr) {
+        return send(
+          reply,
+          statusOf(wsr),
+          wsr.content.map((c) => c.text).join("\n"),
+          s.binding,
+          "opener-miss",
+          meterIn(req),
+        );
+      }
+      const field = (k: string) => {
+        const v = b[k];
+        return typeof v === "string" && v.trim() ? v.trim().slice(0, 300) : undefined;
+      };
+      const words = field("words");
+      const opened = field("opened");
+      const correct = field("correct");
+      if (!words || !opened || !correct) {
+        return send(
+          reply,
+          400,
+          "ERROR USAGE: opener-miss needs {\"words\",\"opened\",\"correct\"} — the user's words, the App it opened, the correct App",
+          s.binding,
+          "opener-miss",
+          meterIn(req),
+        );
+      }
+      try {
+        await recordOpenerMiss(wsr.ws.plansDir, { words, opened, correct }, wsr.store.clock.iso());
+        return send(
+          reply,
+          200,
+          `ok — wrong opening recorded for '${wsr.ws.name}'; the next author run reads it`,
+          s.binding,
+          "opener-miss",
+          meterIn(req),
+        );
+      } catch (e) {
+        const r = errFrom(e);
+        return send(
+          reply,
+          statusOf(r),
+          r.content.map((c) => c.text).join("\n"),
+          s.binding,
+          "opener-miss",
+          meterIn(req),
+        );
+      }
+    });
+
+    scope.post("/agent/opener-run", async (req, reply) => {
+      const token = req.headers[SESSION_HEADER];
+      const s = typeof token === "string" ? sessions.get(token) : undefined;
+      if (!s?.binding.session) {
+        return send(
+          reply,
+          401,
+          `ERROR NO_SESSION: POST /agent/hello first, then send ${SESSION_HEADER}`,
+        );
+      }
+      const b = (req.body ?? {}) as Record<string, unknown>;
+      const wsArg = typeof b.workspace === "string" && b.workspace.trim() ? b.workspace.trim() : undefined;
+      const wsr = pickWorkspace(s.binding, ctx, wsArg);
+      if ("content" in wsr) {
+        return send(
+          reply,
+          statusOf(wsr),
+          wsr.content.map((c) => c.text).join("\n"),
+          s.binding,
+          "opener-run",
+          meterIn(req),
+        );
+      }
+      const dispatcher = ctx.dispatchers?.get(wsr.ws.name);
+      const last = loadOpenerAuthor(wsr.ws.plansDir).last_run;
+      const tail = last ? ` last run: ${last.at} ${last.result}${last.detail ? ` (${last.detail})` : ""}` : "";
+      if (!dispatcher) {
+        return send(
+          reply,
+          200,
+          `note — no dispatcher for '${wsr.ws.name}' on this machine; an opener-author run needs one${tail}`,
+          s.binding,
+          "opener-run",
+          meterIn(req),
+        );
+      }
+      const r = dispatcher.requestOpenerAuthor();
+      return send(
+        reply,
+        200,
+        `${r.accepted ? "ok" : "note"} — ${r.note}${tail}`,
+        s.binding,
+        "opener-run",
+        meterIn(req),
+      );
     });
 
     scope.get("/agent/:tool", call);

@@ -328,7 +328,11 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
     d.tick();
     d.tick();
     expect(events.filter((e) => e.kind === "dispatch_start")).toHaveLength(1);
-    expect(events[0].data).toMatchObject({ id: "WS-0001", mode: "work", role: "coder" });
+    expect(events.find((e) => e.kind === "dispatch_start")!.data).toMatchObject({
+      id: "WS-0001",
+      mode: "work",
+      role: "coder",
+    });
     expect(d.status().running.map((entry) => `${entry.id}:${entry.mode}`)).toEqual(["WS-0001:work"]);
     expect(d.status().online_issues).toBe(1);
     expect(d.status().events.filter((e) => e.kind === "dispatch_start")).toHaveLength(1);
@@ -428,7 +432,7 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
     await ops.release("WS-0002", manualHolder, "done manual check");
     d.tick();
     expect(events.filter((e) => e.kind === "dispatch_start")).toHaveLength(1);
-    expect(events[0].data.id).toBe("WS-0001");
+    expect(events.find((e) => e.kind === "dispatch_start")!.data.id).toBe("WS-0001");
   });
 
   it("live_sessions still counts only sessions inside the idle limit (TE-0165)", async () => {
@@ -508,13 +512,14 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
 
     d.tick();
     expect(d.isEnabled()).toBe(true);
-    expect(events).toHaveLength(0);
+    // TE-0825: the opener author's "no run.skill_author" bus note is not a dispatch event
+    expect(events.filter((e) => e.kind !== "skills")).toHaveLength(0);
 
     await ops.approve("SE-0105");
     d.tick();
     expect(d.isEnabled()).toBe(true);
     expect(events.filter((e) => e.kind === "dispatch_start")).toHaveLength(1);
-    expect(events[0].data.id).toBe("SE-0105");
+    expect(events.find((e) => e.kind === "dispatch_start")!.data.id).toBe("SE-0105");
   });
 
   it("ignores legacy 'te run' commands in dispatch.agents and falls back to machine.yaml run config", async () => {
@@ -1391,13 +1396,14 @@ describe("Dispatcher per-item launch and online_issues cap (TE-0203)", () => {
   it("with dispatch unset or disabled the daemon starts nothing", async () => {
     const wsrUnset = await makeWs("");
     dispatcher(wsrUnset).tick();
-    expect(events).toHaveLength(0);
+    // TE-0825: the opener author's "no run.skill_author" bus note is not a dispatch event
+    expect(events.filter((e) => e.kind !== "skills")).toHaveLength(0);
 
     const wsrDisabled = await makeWs(
       `dispatch:\n  enabled: false\n  max_issues: 2\n  agents:\n    - { role: coder, command: "sleep 30" }\n`,
     );
     dispatcher(wsrDisabled).tick();
-    expect(events).toHaveLength(0);
+    expect(events.filter((e) => e.kind !== "skills")).toHaveLength(0);
   });
 
   it("te dispatch on/set/status/off supports --max and --filter and prints issues, filter, matched, and running", async () => {
@@ -2787,7 +2793,7 @@ describe("forced correction levers (TE-0209)", () => {
     expect(ops.index.get("WS-0001")!.meta.dispatch_blocked).toBeUndefined();
     d.tick();
     await untilEvent("dispatch_start", 1);
-    expect(events[0].data).toMatchObject({ id: "WS-0001" });
+    expect(events.find((e) => e.kind === "dispatch_start")!.data).toMatchObject({ id: "WS-0001" });
   });
 
   it("reset lets dispatch retry an item it had marked tried", async () => {

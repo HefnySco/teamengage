@@ -265,7 +265,8 @@ const USAGE_ALL = `te — every command
              copies go stale and teach agents an outdated protocol); --ws links
              a workspace's pack and <task folder>/skills skills into its
              project-level skill dirs; --home retargets them into the home
-             agent dirs instead
+             agent dirs instead; --author <ws> asks the daemon for an
+             opener-skill author run now and prints its last run
   guard      hook handler (reads hook JSON on stdin; TE_GUARD=off disables)
   daemon     run the daemon in the foreground
   restart    restart the daemon (systemd unit if installed, else kill + respawn)

@@ -567,6 +567,16 @@ export const RunConfig = z.object({
    */
   steward: z.string().min(1).optional(),
   /**
+   * TE-0825: the daemon's opener-skill author runs this command when a
+   * workspace's generated opener needs its language slots written or its
+   * App set changed — the agent posts purpose/triggers/example/hints to
+   * /agent/opener-text. Unset: the default rendered text stays and a note
+   * tells the human how to set it.
+   */
+  skill_author: z.string().min(1).optional(),
+  /** TE-0825: minimum interval between automatic skill-author runs — e.g. `30m`, `2h`. */
+  skill_author_interval: z.string().min(1).optional(),
+  /**
    * TE-0289: restart a running coder with a queued message — the dispatcher
    * stops the child and runs this command with `{conversation}` replaced by
    * the recorded agent conversation id and the message as the prompt, e.g.

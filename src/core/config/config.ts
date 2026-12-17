@@ -64,6 +64,8 @@ export const MACHINE_RUN_TEMPLATE = `# te run: the agent CLIs this machine start
 #   reviewer: claude -p "$TE_PROMPT" --model sonnet --permission-mode acceptEdits --allowedTools Bash Read Edit Write Glob Grep
 #   advisor: claude -p "$TE_PROMPT" --model sonnet --permission-mode acceptEdits   # te advise --run: writes the daily advice (TE-0364)
 #   steward: claude -p "$TE_PROMPT" --model sonnet --permission-mode acceptEdits --allowedTools Bash Read Glob Grep   # dispatch wakes it at decision points under an active mandate (TE-0594)
+#   skill_author: claude -p "$TE_PROMPT" --model sonnet --permission-mode acceptEdits   # writes each workspace opener skill's purpose/triggers (TE-0825)
+#   skill_author_interval: 30m   # minimum gap between automatic author runs
 #   coder_resume_command: devin -r {conversation} -p --permission-mode dangerous --   # urgent mail: stop the agent, resume it with the message (TE-0289)
 #   reviewer_resume_command: claude -r {conversation} -p --permission-mode acceptEdits
 #   concurrency: 1
