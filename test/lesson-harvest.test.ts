@@ -85,6 +85,9 @@ beforeAll(async () => {
     ["0004", "domains: [harvest]\n"],
     ["0005", "domains: [harvest]\n"],
     ["0006", ""],
+    ["0007", "domains: [harvest]\n"],
+    ["0008", "domains: [harvest]\n"],
+    ["0009", "domains: [harvest]\n"],
   ] as const) {
     const id = `LH-${n}`;
     writeFileSync(
@@ -254,6 +257,99 @@ describe("the harvest question on review (TE-0404)", () => {
       x.text.includes("missing check hides"),
     );
     expect(p?.source).toBe("LH-0005");
+  });
+});
+
+describe("the 'none' answer guard (TE-0822)", () => {
+  it("a submit harvest answer 'none — explanation' is refused before the submit runs; exact 'None' still passes", async () => {
+    const holder = await hello("none-dash-holder");
+    const reviewer = await hello("none-dash-rev");
+    expect((await call("POST", "/agent/claim/LH-0007", { token: holder })).text).toMatch(/^claimed/);
+    expect(
+      (await call("POST", "/agent/submit/LH-0007", { token: holder, body: SUBMIT })).status,
+    ).toBe(200);
+    const rv = await call("POST", "/agent/review/LH-0007", {
+      token: reviewer,
+      body: { verdict: "issues", summary: "The change is broken.", ask_human: AH, lesson: NONE },
+    });
+    expect(rv.status).toBe(200);
+
+    const before = (await ops().pendingLessons()).length;
+    const refused = await call("POST", "/agent/submit/LH-0007", {
+      token: holder,
+      body: { ...SUBMIT, lesson: { text: "none — nothing surprised me" } },
+    });
+    expect(refused.status).toBeGreaterThanOrEqual(400);
+    expect(refused.text).toContain("exact 'none'");
+    expect(refused.text).toContain("remove the 'none' prefix");
+    // the submit never ran — the item is still with its holder
+    expect(ops().index.get("LH-0007")?.meta.status).toBe("in_progress");
+    expect((await ops().pendingLessons()).length).toBe(before);
+
+    // exact 'none' in another case is still the legal no-lesson answer
+    const ok = await call("POST", "/agent/submit/LH-0007", {
+      token: holder,
+      body: { ...SUBMIT, lesson: { text: "None" } },
+    });
+    expect(ok.status).toBe(200);
+    expect(ok.text).toMatch(/^in_review/);
+    expect((await ops().pendingLessons()).length).toBe(before);
+  });
+
+  it("a review harvest answer 'none: explanation' is refused before the review runs", async () => {
+    const holder = await hello("none-colon-holder");
+    const reviewer = await hello("none-colon-rev");
+    expect((await call("POST", "/agent/claim/LH-0008", { token: holder })).text).toMatch(/^claimed/);
+    expect(
+      (await call("POST", "/agent/submit/LH-0008", { token: holder, body: SUBMIT })).status,
+    ).toBe(200);
+
+    const before = (await ops().pendingLessons()).length;
+    const refused = await call("POST", "/agent/review/LH-0008", {
+      token: reviewer,
+      body: {
+        verdict: "issues",
+        summary: "The change is broken.",
+        ask_human: AH,
+        lesson: { text: "none: nothing to add" },
+      },
+    });
+    expect(refused.status).toBeGreaterThanOrEqual(400);
+    expect(refused.text).toContain("exact 'none'");
+    expect(refused.text).toContain("remove the 'none' prefix");
+    // the review never ran — the submission still waits in review
+    expect(ops().index.get("LH-0008")?.meta.status).toBe("in_review");
+    expect((await ops().pendingLessons()).length).toBe(before);
+  });
+
+  it("a real lesson that starts with 'none of the tests' still becomes a pending lesson", async () => {
+    const holder = await hello("none-real-holder");
+    const reviewer = await hello("none-real-rev");
+    expect((await call("POST", "/agent/claim/LH-0009", { token: holder })).text).toMatch(/^claimed/);
+    expect(
+      (await call("POST", "/agent/submit/LH-0009", { token: holder, body: SUBMIT })).status,
+    ).toBe(200);
+    expect(
+      (
+        await call("POST", "/agent/review/LH-0009", {
+          token: reviewer,
+          body: { verdict: "issues", summary: "The change is broken.", ask_human: AH, lesson: NONE },
+        })
+      ).status,
+    ).toBe(200);
+
+    const ok = await call("POST", "/agent/submit/LH-0009", {
+      token: holder,
+      body: {
+        ...SUBMIT,
+        lesson: { text: "none of the tests caught it — the fixture lied about the port" },
+      },
+    });
+    expect(ok.status).toBe(200);
+    expect(ok.text).toMatch(/^in_review/);
+    const p = (await ops().pendingLessons()).find((x) => x.text.includes("none of the tests"));
+    expect(p?.source).toBe("LH-0009");
+    expect(p?.domain).toBe("harvest");
   });
 });
 

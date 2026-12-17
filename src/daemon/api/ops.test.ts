@@ -620,6 +620,26 @@ describe("curated domain lessons (TE-0182)", () => {
     expect(third.pending).toBeGreaterThan(first.pending!);
   });
 
+  it("a 'none' answer never becomes a lesson; 'none of the tests' still queues (TE-0822)", async () => {
+    const s = sessions.hello("none-lesson");
+    for (const text of ["none", "None", "  NONE  "]) {
+      await expect(ops.lesson(s, "build", text)).rejects.toThrow(/not a lesson/);
+    }
+    const before = (await ops.pendingLessons()).length;
+    await expect(ops.lesson(s, "build", "none — nothing surprised me")).rejects.toThrow(
+      /remove the 'none' prefix/,
+    );
+    await expect(ops.lesson(s, "build", "none: nothing to add")).rejects.toThrow(
+      /remove the 'none' prefix/,
+    );
+    expect((await ops.pendingLessons()).length).toBe(before);
+    const r = await ops.lesson(s, "build", "none of the tests caught it — check the fixture first");
+    expect(r.pending).toBeTypeOf("number");
+    expect((await ops.pendingLessons()).find((p) => p.n === r.pending)?.text).toContain(
+      "none of the tests",
+    );
+  });
+
   it("a 26th lesson stays pending and needs the human's drop line", async () => {
     const s = sessions.hello("lessoner3");
     const file = join(plans, "lessons", "teamengage.md");

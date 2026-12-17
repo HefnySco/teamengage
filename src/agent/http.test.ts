@@ -683,6 +683,29 @@ describe("shared lessons per domain (GL-0322)", () => {
     expect(brief.text).toContain("run npm build before npm test");
   });
 
+  it("a 'none' lesson text is refused and records no candidate (TE-0822)", async () => {
+    const t = await hello("none-lesson");
+    const wsr = ctx.workspaces.get("ws")!;
+    const ops = new WorkspaceOps(wsr, ctx.sessions, wsr.links, ctx.home);
+    const before = (await ops.pendingLessons()).length;
+    for (const text of ["none", "None", "none — nothing surprised me", "none: nothing to add"]) {
+      const r = await call("POST", "/agent/lesson", {
+        token: t,
+        body: { domain: "test-domain", text },
+      });
+      expect(r.status).toBeGreaterThanOrEqual(400);
+    }
+    // a real lesson that starts with 'none of' still lands
+    const ok = await call("POST", "/agent/lesson", {
+      token: t,
+      body: { domain: "test-domain", text: "none of the tests caught it — check the fixture" },
+    });
+    expect(ok.status).toBe(200);
+    const after = await ops.pendingLessons();
+    expect(after.length).toBe(before + 1);
+    expect(after.find((p) => p.text.includes("none of the tests"))?.domain).toBe("test-domain");
+  });
+
   it("a lesson may name its source item — the inbox links to it; an unknown source is refused", async () => {
     const t = await hello("src-lesson");
     const ok = await call("POST", "/agent/lesson", {

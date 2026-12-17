@@ -1128,6 +1128,22 @@ export interface LessonAnswer {
 }
 
 /**
+ * TE-0822: classify a lesson text against the 'none' answer. Exact 'none'
+ * (any case, trimmed) answers the harvest question with nothing;
+ * 'none' followed by punctuation ('none — x', 'none: x') is a botched
+ * none-answer, never a lesson; anything else — 'none of the tests …'
+ * included — is a real lesson text.
+ */
+export function lessonNoneKind(text: string): "none" | "prefixed" | undefined {
+  const t = text.trim();
+  const m = /^none\b/i.exec(t);
+  if (!m) return undefined;
+  const rest = t.slice(m[0].length).trimStart();
+  if (!rest) return "none";
+  return /^[\p{L}\p{N}_]/u.test(rest) ? undefined : "prefixed";
+}
+
+/**
  * What proved a swept claim due (TE-0423): "pid gone" / "last_seen stale"
  * mark the early dead-holder release — a death, not a timeout;
  * "idle" / "dead" mark the auto_release_after paths as before.
@@ -1983,7 +1999,16 @@ export class WorkspaceOps {
     lesson: LessonAnswer | undefined,
   ): Promise<string | undefined> {
     const text = lesson?.text?.trim();
-    if (!text || text.toLowerCase() === "none") return undefined;
+    if (!text) return undefined;
+    // TE-0822: exact 'none' records nothing; 'none' before punctuation is a
+    // botched none-answer — refused here, before the submit/review runs
+    const noneKind = lessonNoneKind(text);
+    if (noneKind === "none") return undefined;
+    if (noneKind === "prefixed") {
+      throw new ValidationError(
+        `lesson: '${text}' is a 'none' answer with extra words — write exact 'none' when there is no lesson, or remove the 'none' prefix and write the real lesson`,
+      );
+    }
     const d = normalizeDomain(lesson?.domain ?? this.item(id).meta.domains[0] ?? "");
     if (!d) {
       throw new ValidationError(`lesson needs a domain — ${id} has none to default to`);
@@ -2059,6 +2084,18 @@ export class WorkspaceOps {
   ): Promise<{ domain: string; merged?: number; pending?: number; apps?: string[] }> {
     const d = normalizeDomain(domain);
     if (!d || !text.trim()) throw new TeError("USAGE", "lesson needs a domain and a text");
+    // TE-0822: a 'none' answer is not a lesson — exact 'none' and the
+    // 'none' before punctuation shape both refuse before anything records
+    const noneKind = lessonNoneKind(text);
+    if (noneKind === "none") {
+      throw new TeError("USAGE", "lesson: 'none' is not a lesson — write the real lesson text");
+    }
+    if (noneKind === "prefixed") {
+      throw new TeError(
+        "USAGE",
+        `lesson: '${text.trim()}' starts with 'none' — remove the 'none' prefix and write the real lesson text`,
+      );
+    }
     const src = source?.trim().toUpperCase();
     if (src && !this.index.items.get(src)) {
       throw new TeError("USAGE", `lesson: source '${src}' is not a known item`);
