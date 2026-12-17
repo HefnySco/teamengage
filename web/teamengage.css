@@ -1759,7 +1759,7 @@ a.met-num { cursor: pointer; text-decoration: underline dotted; text-underline-o
 .of-seat.of-quiet .of-meta .of-st { background: var(--te-st-in_progress); }
 .of-seat.of-gone .of-meta .of-st { background: var(--of-faint); }
 
-/* the seat's focus controls: bare glyphs in one row, no button chrome.
+/* the seat's focus controls: bare glyphs on their own row, no button chrome.
    The glyph carries the action; colour reinforces it — blue sets, yellow locks, red clears */
 .of-focusrow {
   gap: 4px;
@@ -1769,12 +1769,16 @@ a.met-num { cursor: pointer; text-decoration: underline dotted; text-underline-o
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.of-focusactions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 2px;
+}
 .of-focusbtns {
   display: inline-flex;
   align-items: center;
   gap: 2px;
   flex: none;
-  margin-left: auto;
 }
 button.of-focusbtn {
   border: 0;

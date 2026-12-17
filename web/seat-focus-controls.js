@@ -15,3 +15,12 @@ export const SeatFocusControls = ({ focus, onSet, onLock, onClear }) => {
     ${focus && html`<button type="button" class="of-focusbtn of-focusclear" title="remove the focus" aria-label="remove the focus" onClick=${onClear}><${XIcon} /></button>`}
   </span>`;
 };
+
+export const SeatFocusBlock = ({ focus, onSet, onLock, onClear }) => html`<div class="of-focusblock">
+  <div class="of-meta of-focusrow">
+    ${focus
+      ? html`<span class="of-focus" title=${`focus set by ${focus.set_by ?? "?"}${focus.set_at ? ` at ${focus.set_at}` : ""}`}>focus: ${focus.workspace}${focus.apps?.length ? ` / ${focus.apps.join(", ")}` : ""}${focus.locked ? " · locked" : ""}</span>`
+      : html`<span class="of-focus text-secondary">no focus pinned</span>`}
+  </div>
+  ${onSet && html`<div class="of-focusactions"><${SeatFocusControls} focus=${focus} onSet=${onSet} onLock=${onLock} onClear=${onClear} /></div>`}
+</div>`;

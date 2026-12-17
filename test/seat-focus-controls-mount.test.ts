@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { h, render } from "preact";
 import { FakeDocument, FakeElement, type FakeNode } from "./fake-dom.js";
-import { SeatFocusControls } from "../web/seat-focus-controls.js";
+import { SeatFocusBlock, SeatFocusControls } from "../web/seat-focus-controls.js";
 
 // Mount-level coverage for the floor seat's focus actions: the controls are
 // glyphs, carry the shared button class plus their semantic colour class, and
@@ -68,5 +68,44 @@ describe("SeatFocusControls mounted", () => {
     expect(handlers.onSet).toHaveBeenCalledTimes(1);
     expect(handlers.onLock).toHaveBeenCalledTimes(1);
     expect(handlers.onClear).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("SeatFocusBlock mounted", () => {
+  const byClass = (cls: string) => (el: FakeElement) =>
+    (el.getAttribute("class") ?? "").split(/\s+/).includes(cls);
+  const mountBlock = (
+    focus: { workspace: string; apps: string[]; locked?: boolean } | undefined,
+    withControls = true,
+  ) => {
+    const host = new FakeElement("div", doc);
+    const handlers = { onSet: vi.fn(), onLock: vi.fn(), onClear: vi.fn() };
+    render(
+      h(SeatFocusBlock as never, {
+        focus,
+        onSet: withControls ? handlers.onSet : undefined,
+        onLock: handlers.onLock,
+        onClear: handlers.onClear,
+      }) as never,
+      host as never,
+    );
+    return { host, handlers };
+  };
+
+  it("puts the focus text and the action glyphs on separate rows", () => {
+    const { host } = mountBlock({ workspace: "teamengage_os", apps: ["teamengage"] });
+    const textRow = all(host).find(byClass("of-focusrow"));
+    const actionRow = all(host).find(byClass("of-focusactions"));
+    expect(textRow).toBeDefined();
+    expect(actionRow).toBeDefined();
+    expect(textRow?.textContent).toContain("focus: teamengage_os / teamengage");
+    expect(all(textRow!).filter((el) => el.localName === "button")).toHaveLength(0);
+    expect(all(actionRow!).filter((el) => el.localName === "button")).toHaveLength(3);
+  });
+
+  it("keeps the focus text row when the seat cannot change the focus", () => {
+    const { host } = mountBlock({ workspace: "teamengage_os", apps: [] }, false);
+    expect(all(host).find(byClass("of-focusrow"))?.textContent).toContain("focus: teamengage_os");
+    expect(all(host).find(byClass("of-focusactions"))).toBeUndefined();
   });
 });

@@ -45,7 +45,7 @@ import {
   mergeTellThread,
 } from "./kit/index.js";
 import { glyph, matchQuery, RefreshIcon } from "./page-tools.js";
-import { SeatFocusControls } from "./seat-focus-controls.js";
+import { SeatFocusBlock } from "./seat-focus-controls.js";
 import { lang, localizePackData, onLang, t, tf, tfk, tk, tt } from "./i18n.js";
 import { render } from "preact";
 import { memo } from "preact/compat";
@@ -1569,12 +1569,12 @@ const Seat = ({ e, docs, questionIds, tiers, verdict, onLog, onStop, onFocus }) 
       <div class="of-meta">
         <i class="of-st"></i><span class="of-mtx">${s.role || kind} · ${meta}</span>
       </div>
-      ${(s.focus || (!gone && onFocus)) && html`<div class="of-meta of-focusrow">
-        ${s.focus
-          ? html`<span class="of-focus" title=${`focus set by ${s.focus.set_by ?? "?"}${s.focus.set_at ? ` at ${s.focus.set_at}` : ""}`}>focus: ${s.focus.workspace}${s.focus.apps?.length ? ` / ${s.focus.apps.join(", ")}` : ""}${s.focus.locked ? " · locked" : ""}</span>`
-          : html`<span class="of-focus text-secondary">no focus pinned</span>`}
-        ${!gone && onFocus && html`<${SeatFocusControls} focus=${s.focus} onSet=${focusSet} onLock=${focusLock} onClear=${focusClear} />`}
-      </div>`}
+      ${(s.focus || (!gone && onFocus)) && html`<${SeatFocusBlock}
+        focus=${s.focus}
+        onSet=${!gone && onFocus ? focusSet : undefined}
+        onLock=${focusLock}
+        onClear=${focusClear}
+      />`}
     </div>
   </div>`;
 };
