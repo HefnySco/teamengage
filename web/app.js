@@ -37,7 +37,7 @@ import {
   SmartSearch, matchItem, loadSearch, saveSearch, countPanel,
   FilterEditor, pickFilterToken, splitFilter, composeFilter, canonicalFilter, FILTER_SEP,
   parseDurMs, STALE_MS,
-  ArchiveIcon, BrainIcon, CheckIcon, PencilIcon, RobotIcon, FlagIcon,
+  ArchiveIcon, CheckIcon, PencilIcon, RobotIcon, FlagIcon,
   uiActionIcon, actionLabel, fireItemAction,
   FieldCell, fieldDraftValue, fieldPatchValue,
   PackHeaderChips, PackStrip, PackSections,
@@ -45,6 +45,7 @@ import {
   mergeTellThread,
 } from "./kit/index.js";
 import { glyph, matchQuery, RefreshIcon } from "./page-tools.js";
+import { SeatFocusControls } from "./seat-focus-controls.js";
 import { lang, localizePackData, onLang, t, tf, tfk, tk, tt } from "./i18n.js";
 import { render } from "preact";
 import { memo } from "preact/compat";
@@ -1572,11 +1573,7 @@ const Seat = ({ e, docs, questionIds, tiers, verdict, onLog, onStop, onFocus }) 
         ${s.focus
           ? html`<span class="of-focus" title=${`focus set by ${s.focus.set_by ?? "?"}${s.focus.set_at ? ` at ${s.focus.set_at}` : ""}`}>focus: ${s.focus.workspace}${s.focus.apps?.length ? ` / ${s.focus.apps.join(", ")}` : ""}${s.focus.locked ? " · locked" : ""}</span>`
           : html`<span class="of-focus text-secondary">no focus pinned</span>`}
-        ${!gone && onFocus && html`<span class="of-focusbtns">
-          <button type="button" class="of-focusset" title="set this session's focus — workspace[/app,app]" onClick=${focusSet}><${BrainIcon} /></button>
-          ${s.focus && html`<button type="button" class="btn btn-sm btn-outline-secondary py-0" title=${s.focus.locked ? "let the agent change its focus again" : "lock the focus — the agent cannot change it"} onClick=${focusLock}>${s.focus.locked ? "unlock" : "lock"}</button>`}
-          ${s.focus && html`<button type="button" class="btn btn-sm btn-outline-secondary py-0" title="remove the focus" onClick=${focusClear}>clear</button>`}
-        </span>`}
+        ${!gone && onFocus && html`<${SeatFocusControls} focus=${s.focus} onSet=${focusSet} onLock=${focusLock} onClear=${focusClear} />`}
       </div>`}
     </div>
   </div>`;
