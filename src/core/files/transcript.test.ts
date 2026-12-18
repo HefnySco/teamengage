@@ -221,4 +221,203 @@ describe("normalizeSpeakerLines", () => {
     expect(out).toContain("```\n**claude:** example inside code\n```");
     expect((out.match(/^## /gm) ?? []).length).toBe(1);
   });
+
+  it("TE-0828: plain name: speaker lines after a blank line become turn headers", () => {
+    const raw =
+      "human: the gate hangs\n\ndevin: it is a daemon restart\n\nuser: same thing\n\nassistant: ok\n\nagent: noted\n\nclaude: done";
+    const out = normalizeSpeakerLines(raw);
+    expect(out).toContain("## human\n\nthe gate hangs");
+    expect(out).toContain("## assistant (devin)\n\nit is a daemon restart");
+    expect(out).toContain("## human\n\nsame thing");
+    expect(out).toContain("## assistant\n\nok");
+    expect(out).toContain("## assistant (agent)\n\nnoted");
+    expect(out).toContain("## assistant (claude)\n\ndone");
+  });
+
+  it("TE-0828: plain speaker lines mid-paragraph or inside a fence stay unchanged", () => {
+    const raw = [
+      "intro line",
+      "human: mid-paragraph, stays prose",
+      "",
+      "```",
+      "devin: inside a fence",
+      "assistant: also inside",
+      "```",
+      "",
+      "## Session flow",
+      "",
+      "docs",
+    ].join("\n");
+    const out = normalizeSpeakerLines(raw);
+    expect(out).toContain("human: mid-paragraph, stays prose");
+    expect(out).toContain("devin: inside a fence");
+    expect(out).toContain("assistant: also inside");
+    expect(out).toContain("## Session flow");
+    expect((out.match(/^## /gm) ?? []).length).toBe(1);
+  });
+
+  it("TE-0828: legacy ## speaker headings fold to canonical turn heads", () => {
+    const raw = [
+      "## the human",
+      "",
+      "q1",
+      "",
+      "## claude",
+      "",
+      "a1",
+      "",
+      "## Devin",
+      "",
+      "a2",
+      "",
+      "## claude (claude-opus-5-5)",
+      "",
+      "a3",
+      "",
+      "## Turn 1 — assistant (devin, swe-2.1)",
+      "",
+      "a4",
+      "",
+      "## Turn 2 — the human",
+      "",
+      "q2",
+    ].join("\n");
+    const out = normalizeSpeakerLines(raw);
+    expect(out).toContain("## human\n\nq1");
+    expect(out).toContain("## assistant (claude)\n\na1");
+    expect(out).toContain("## assistant (devin)\n\na2");
+    expect(out).toContain("## assistant (claude-opus-5-5)\n\na3");
+    expect(out).toContain("## assistant (devin, swe-2.1)\n\na4");
+    expect(out).toContain("## human\n\nq2");
+    expect(out).not.toContain("## the human");
+    expect(out).not.toContain("## Turn");
+  });
+
+  it("TE-0828: unrelated ## headings and bare ## Turn N stay content", () => {
+    const raw = [
+      "## Session flow",
+      "",
+      "## Turn 1",
+      "",
+      "## Owner",
+      "",
+      "## Turn 3 — owner (answers)",
+      "",
+      "body",
+    ].join("\n");
+    const out = normalizeSpeakerLines(raw);
+    expect(out).toBe(raw);
+  });
+
+  it("TE-0829: level-3 ### speaker headings fold to canonical turn heads", () => {
+    const raw = [
+      "# Title",
+      "",
+      "## Transcript",
+      "",
+      "### Human",
+      "",
+      "q1",
+      "",
+      "### Devin",
+      "",
+      "a1",
+      "",
+      "### User",
+      "",
+      "q2",
+      "",
+      "### Assistant",
+      "",
+      "a2",
+      "",
+      "### the human",
+      "",
+      "q3",
+      "",
+      "### tool: Bash — {\"command\":\"ls\"}",
+      "",
+      "### tool result — 12 chars",
+      "",
+      "### system",
+      "",
+      "plumbing stays",
+      "",
+      "### Notes",
+      "",
+      "a section that is not a speaker stays content",
+      "",
+      "```",
+      "### Human",
+      "inside a fence is not a turn",
+      "```",
+    ].join("\n");
+    const out = normalizeSpeakerLines(raw);
+    expect(out).toContain("## human\n\nq1");
+    expect(out).toContain("## assistant (devin)\n\na1");
+    expect(out).toContain("## user\n\nq2");
+    expect(out).toContain("## assistant\n\na2");
+    expect(out).toContain("## human\n\nq3");
+    expect(out).toContain("### tool: Bash — {\"command\":\"ls\"}");
+    expect(out).toContain("### tool result — 12 chars");
+    expect(out).toContain("### system\n\nplumbing stays");
+    expect(out).toContain("### Notes\n\na section that is not a speaker stays content");
+    expect(out).toContain("```\n### Human\ninside a fence is not a turn\n```");
+    // five turn heads + the "## Transcript" content heading
+    expect((out.match(/^## /gm) ?? []).length).toBe(6);
+  });
+
+  it("TE-0829: plain speaker lines convert back-to-back with no blank line", () => {
+    const raw = [
+      "human: first question",
+      "a wrapped body line",
+      "human: second question",
+      "devin: second answer",
+      "claude: third answer",
+      "user: third question",
+    ].join("\n");
+    const out = normalizeSpeakerLines(raw);
+    expect(out).toBe(
+      [
+        "## human",
+        "",
+        "first question",
+        "a wrapped body line",
+        "## human",
+        "",
+        "second question",
+        "## assistant (devin)",
+        "",
+        "second answer",
+        "## assistant (claude)",
+        "",
+        "third answer",
+        "## human",
+        "",
+        "third question",
+      ].join("\n"),
+    );
+  });
+
+  it("TE-0829: a speaker-looking line before any turn stays prose", () => {
+    const raw = [
+      "intro line",
+      "human: mid-paragraph, stays prose",
+      "devin: also prose",
+      "",
+      "real content",
+    ].join("\n");
+    const out = normalizeSpeakerLines(raw);
+    expect(out).toBe(raw);
+  });
+
+  it("TE-0828: canonical ## user/## assistant and **name:** output stay unchanged", () => {
+    const raw =
+      "## user — 2026-01-01T00:00:00Z\n\nhi\n\n## assistant (devin)\n\nyo\n\n**human:** bold\n\n**claude:** reply";
+    const out = normalizeSpeakerLines(raw);
+    expect(out).toContain("## user — 2026-01-01T00:00:00Z\n\nhi");
+    expect(out).toContain("## assistant (devin)\n\nyo");
+    expect(out).toContain("## human\n\nbold");
+    expect(out).toContain("## assistant (claude)\n\nreply");
+  });
 });

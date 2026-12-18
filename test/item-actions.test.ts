@@ -123,6 +123,12 @@ describe("the dispatch lever comes from the actions list (TE-0277/TE-0278)", () 
     expect(leverOf(meta("ready"), claimOf())).toBe(null);
   });
 
+  it("a ready source draws no push lever", () => {
+    for (const type of ["idea", "discussion"] as const) {
+      expect(leverOf(meta("ready", { type })), type).toBe(null);
+    }
+  });
+
   it("other statuses draw no lever", () => {
     for (const st of ["draft", "in_progress", "waiting", "hold", "done", "dropped"] as const) {
       expect(leverOf(meta(st)), st).toBe(null);

@@ -985,6 +985,163 @@ describe("discussions", () => {
       expect(tWrong.status).toBe(400); // not a discussion
     });
 
+    it("TE-0828: a stored legacy transcript normalizes at read — turns cover every page", async () => {
+      const cap = await post("/api/discussions", {
+        title: "Legacy chat",
+        project: "global",
+        transcript_text: "## user\n\nseed\n\n## assistant\n\nok\n",
+      });
+      const id = String(cap.id);
+      const tp = (await (
+        await api(`/api/discussions/${id}/transcript`)
+      ).json()) as { path: string };
+      // a transcript saved before the speaker-line rule: plain `name:` lines,
+      // `## the human` / `## claude` headings and `## Turn N — role` heads,
+      // plus content headings and a fence that must stay untouched
+      const legacy = [
+        "## the human",
+        "",
+        "first question",
+        "",
+        "## claude",
+        "",
+        "first answer",
+        "",
+        "human: follow up",
+        "",
+        "devin: follow answer",
+        "",
+        "## Turn 1 — assistant (devin, swe-2.1)",
+        "",
+        "turn answer",
+        "",
+        "## Session flow",
+        "",
+        "a pasted section heading stays content",
+        "",
+        "```",
+        "## assistant",
+        "inside a fence is not a turn",
+        "```",
+        "",
+        ...Array.from({ length: 190 }, (_, i) => `filler line ${i + 1}`),
+        "",
+        "## the human",
+        "",
+        "late question",
+      ].join("\n");
+      writeFileSync(join(root, tp.path), legacy);
+
+      const page = async (n: number) =>
+        (await (await api(`/api/discussions/${id}/transcript?page=${n}`)).json()) as {
+          page: number;
+          pages: number;
+          total: number;
+          turns: Array<{ line: number; page: number; head: string }>;
+          text: string;
+        };
+      const j1 = await page(1);
+      const j2 = await page(2);
+      expect(j1.pages).toBe(2);
+      expect(j2.pages).toBe(2);
+      // every page carries the same whole-file turn index
+      expect(j1.turns).toEqual(j2.turns);
+      expect(j1.turns.map((t) => t.head)).toEqual([
+        "human",
+        "assistant (claude)",
+        "human",
+        "assistant (devin)",
+        "assistant (devin, swe-2.1)",
+        "human",
+      ]);
+      for (const t of j1.turns) expect(t.page).toBe(Math.floor(t.line / 200) + 1);
+      expect(j1.turns[j1.turns.length - 1].page).toBe(2);
+      // the pages show the normalized heads; content headings and fenced
+      // lines stay as they were
+      expect(j1.text).toContain("## human\n\nfirst question");
+      expect(j1.text).toContain("## assistant (claude)\n\nfirst answer");
+      expect(j1.text).toContain("## assistant (devin, swe-2.1)");
+      expect(j1.text).toContain("## Session flow");
+      expect(j1.text).not.toContain("## the human");
+      expect(j1.text).not.toContain("human: follow up");
+      expect(j2.text).toContain("## human\n\nlate question");
+    });
+
+    it("TE-0829: stored transcripts in the remaining legacy formats keep their turn chips", async () => {
+      const page = async (id: string, n: number) =>
+        (await (await api(`/api/discussions/${id}/transcript?page=${n}`)).json()) as {
+          page: number;
+          pages: number;
+          total: number;
+          turns: Array<{ line: number; page: number; head: string }>;
+          text: string;
+        };
+      const seed = async (title: string) => {
+        const cap = await post("/api/discussions", {
+          title,
+          project: "global",
+          transcript_text: "seed\n",
+        });
+        const tp = (await (
+          await api(`/api/discussions/${String(cap.id)}/transcript`)
+        ).json()) as { path: string };
+        return { id: String(cap.id), path: tp.path };
+      };
+
+      // camera/DISC-03 and global/DISC-04: level-3 `### Human`/`### Devin`
+      // speaker headings — padded past 200 lines so the turn index spans
+      // both pages
+      const h3 = ["# Chat", "", "## Transcript", ""];
+      for (let i = 1; i <= 60; i++) {
+        h3.push("### Human", "", `question ${i}`, "", "### Devin", "", `answer ${i}`, "");
+        if (i === 30) h3.push(...Array.from({ length: 60 }, (_, j) => `filler ${j}`), "");
+      }
+      const a = await seed("Level-3 chat");
+      const h3Text = h3.join("\n");
+      writeFileSync(join(root, a.path), h3Text);
+      const wantPages = Math.max(1, Math.ceil(h3Text.split("\n").length / 200));
+      expect(wantPages).toBeGreaterThan(1);
+      const ja1 = await page(a.id, 1);
+      const jaLast = await page(a.id, wantPages);
+      expect(ja1.pages).toBe(wantPages);
+      expect(jaLast.pages).toBe(wantPages);
+      expect(ja1.turns).toEqual(jaLast.turns);
+      expect(ja1.turns).toHaveLength(120);
+      expect(ja1.turns[0].head).toBe("human");
+      expect(ja1.turns[1].head).toBe("assistant (devin)");
+      for (const t of ja1.turns) expect(t.page).toBe(Math.floor(t.line / 200) + 1);
+      expect(ja1.turns.some((t) => t.page === 2)).toBe(true);
+      expect(ja1.text).toContain("## human\n\nquestion 1");
+      expect(ja1.text).toContain("## assistant (devin)\n\nanswer 1");
+      expect(ja1.text).not.toContain("### Human");
+      expect(ja1.text).toContain("## Transcript");
+
+      // andruav/DISC-08: plain `name:` speaker lines run together with no
+      // blank line between the turns
+      const b = await seed("Run-together chat");
+      writeFileSync(
+        join(root, b.path),
+        [
+          "human: now we want to make another human-ai test scenario",
+          "we will have two mobiles one with camera and the other will strobe",
+          "human: but first we will work on some UI on the web",
+          "human: add this is a discussion so we dont forget it",
+          "devin: noted — a discussion it is",
+        ].join("\n"),
+      );
+      const jb = await page(b.id, 1);
+      expect(jb.turns.map((t) => t.head)).toEqual([
+        "human",
+        "human",
+        "human",
+        "assistant (devin)",
+      ]);
+      expect(jb.text).toContain("## human\n\nnow we want to make another human-ai test scenario");
+      expect(jb.text).toContain("we will have two mobiles one with camera");
+      expect(jb.text).toContain("## assistant (devin)\n\nnoted — a discussion it is");
+      expect(jb.text).not.toContain("human: but first");
+    });
+
     it("promote moves a guideline to an approved lesson and a decision line to a D-record (TE-0160)", async () => {
       const hello = await fetch(`${daemon.url}/agent/hello`, {
         method: "POST",
