@@ -985,6 +985,88 @@ describe("discussions", () => {
       expect(tWrong.status).toBe(400); // not a discussion
     });
 
+    it("TE-0828: a stored legacy transcript normalizes at read — turns cover every page", async () => {
+      const cap = await post("/api/discussions", {
+        title: "Legacy chat",
+        project: "global",
+        transcript_text: "## user\n\nseed\n\n## assistant\n\nok\n",
+      });
+      const id = String(cap.id);
+      const tp = (await (
+        await api(`/api/discussions/${id}/transcript`)
+      ).json()) as { path: string };
+      // a transcript saved before the speaker-line rule: plain `name:` lines,
+      // `## the human` / `## claude` headings and `## Turn N — role` heads,
+      // plus content headings and a fence that must stay untouched
+      const legacy = [
+        "## the human",
+        "",
+        "first question",
+        "",
+        "## claude",
+        "",
+        "first answer",
+        "",
+        "human: follow up",
+        "",
+        "devin: follow answer",
+        "",
+        "## Turn 1 — assistant (devin, swe-2.1)",
+        "",
+        "turn answer",
+        "",
+        "## Session flow",
+        "",
+        "a pasted section heading stays content",
+        "",
+        "```",
+        "## assistant",
+        "inside a fence is not a turn",
+        "```",
+        "",
+        ...Array.from({ length: 190 }, (_, i) => `filler line ${i + 1}`),
+        "",
+        "## the human",
+        "",
+        "late question",
+      ].join("\n");
+      writeFileSync(join(root, tp.path), legacy);
+
+      const page = async (n: number) =>
+        (await (await api(`/api/discussions/${id}/transcript?page=${n}`)).json()) as {
+          page: number;
+          pages: number;
+          total: number;
+          turns: Array<{ line: number; page: number; head: string }>;
+          text: string;
+        };
+      const j1 = await page(1);
+      const j2 = await page(2);
+      expect(j1.pages).toBe(2);
+      expect(j2.pages).toBe(2);
+      // every page carries the same whole-file turn index
+      expect(j1.turns).toEqual(j2.turns);
+      expect(j1.turns.map((t) => t.head)).toEqual([
+        "human",
+        "assistant (claude)",
+        "human",
+        "assistant (devin)",
+        "assistant (devin, swe-2.1)",
+        "human",
+      ]);
+      for (const t of j1.turns) expect(t.page).toBe(Math.floor(t.line / 200) + 1);
+      expect(j1.turns[j1.turns.length - 1].page).toBe(2);
+      // the pages show the normalized heads; content headings and fenced
+      // lines stay as they were
+      expect(j1.text).toContain("## human\n\nfirst question");
+      expect(j1.text).toContain("## assistant (claude)\n\nfirst answer");
+      expect(j1.text).toContain("## assistant (devin, swe-2.1)");
+      expect(j1.text).toContain("## Session flow");
+      expect(j1.text).not.toContain("## the human");
+      expect(j1.text).not.toContain("human: follow up");
+      expect(j2.text).toContain("## human\n\nlate question");
+    });
+
     it("promote moves a guideline to an approved lesson and a decision line to a D-record (TE-0160)", async () => {
       const hello = await fetch(`${daemon.url}/agent/hello`, {
         method: "POST",

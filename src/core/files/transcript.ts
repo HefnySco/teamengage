@@ -6,8 +6,10 @@
  * name, first arguments, result size — so megabytes of tool output never
  * reach the plans git repo (TE-0181). Plain text and Markdown pass
  * through — except `## user` turns that carry <system-reminder> plumbing,
- * which refold the same way. Pasted `**name:**` speaker lines normalize to
- * `## human`/`## assistant` headers so every transcript shares one format.
+ * which refold the same way. Pasted `**name:**` speaker lines and the
+ * older plain `name:` / `## name` / `## Turn N — name` formats normalize
+ * to `## human`/`## assistant` headers so every transcript shares one
+ * format (TE-0828).
  */
 
 export interface TranscriptResult {
@@ -223,12 +225,35 @@ function jsonlToMarkdown(text: string): string {
  * Pasted chats often mark turns as `**name:** text` — normalize those into
  * the `## human`/`## assistant` headers the reader and the turns index
  * understand, so every stored transcript uses one turn format. Only a
- * `**name:**` at a line start, outside fences and after a blank line (or
- * the file start) counts — bold prose inside a turn is left alone.
+ * `**name:**` or plain `name:` at a line start, outside fences and after
+ * a blank line (or the file start) counts — bold prose inside a turn is
+ * left alone. Legacy `##` speaker headings (`## the human`, `## claude`,
+ * `## Turn 2 — the human`) fold to the same heads; unrelated `##`
+ * sections stay content.
  */
 const SPEAKER_HEAD = /^\*\*([A-Za-z][\w.-]{0,30}):\*\*\s*(.*)$/;
+// TE-0828: older chats mark turns as plain `human:`/`devin:` lines — the
+// same speaker names without the bold
+const SPEAKER_PLAIN = /^([A-Za-z][\w.-]{0,30}):[ \t]*(.*)$/;
 const HUMAN_NAME = /^(human|user)$/i;
 const ASSISTANT_NAME = /^(assistant|agent|ai|claude|devin|gemini|codex|gpt|copilot)$/i;
+// TE-0828: legacy `##` speaker headings — `## the human`, `## claude`,
+// `## Turn 2 — the human`. Only a heading that is nothing but a speaker
+// name (+ optional parenthetical) counts; `## Session flow` stays content.
+const TURN_LEGACY_RE = /^##\s+turn\s+\d+\s*[—–-]\s*(.+?)\s*$/i;
+const SPEAKER_ROLE_RE = /^(?:the\s+)?([A-Za-z][\w.-]{0,30})\b\s*(\([^()\n]*\))?\s*$/i;
+
+/** A legacy speaker label (`the human`, `claude (opus)`, …) → canonical `##` head, or null. */
+function legacyTurnHead(text: string): string | null {
+  const m = SPEAKER_ROLE_RE.exec(text.trim());
+  if (!m) return null;
+  const name = m[1].toLowerCase();
+  if (HUMAN_NAME.test(name)) return name === "user" ? "## user" : "## human";
+  if (!ASSISTANT_NAME.test(name)) return null;
+  const inner = m[2] ? m[2].slice(1, -1).trim() : "";
+  const label = inner || (name === "assistant" ? "" : name);
+  return label ? `## assistant (${label})` : "## assistant";
+}
 
 export function normalizeSpeakerLines(text: string): string {
   const out: string[] = [];
@@ -248,7 +273,18 @@ export function normalizeSpeakerLines(text: string): string {
       prevBlank = false;
       continue;
     }
-    const m = prevBlank ? SPEAKER_HEAD.exec(line) : null;
+    // legacy `##` speaker headings fold to the canonical turn heads;
+    // canonical heads (`## user`, `## assistant (devin)`, …) pass through
+    if (/^##\s/.test(line) && !TURN_HEAD_RE.test(line)) {
+      const tm = TURN_LEGACY_RE.exec(line);
+      const head = legacyTurnHead(tm ? tm[1] : line.replace(/^##\s+/, ""));
+      if (head) {
+        out.push(head);
+        prevBlank = false;
+        continue;
+      }
+    }
+    const m = prevBlank ? (SPEAKER_HEAD.exec(line) ?? SPEAKER_PLAIN.exec(line)) : null;
     if (!m || (!HUMAN_NAME.test(m[1]) && !ASSISTANT_NAME.test(m[1]))) {
       out.push(line);
       prevBlank = line.trim() === "";
