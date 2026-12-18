@@ -459,7 +459,7 @@ transitions:
   - {action: dispatch_push,     from: [in_review],            by: human_or_daemon, when: [unreviewed], ui:
       {types: {not: [discussion]}, name: dispatch_review, label: "dispatch review — queue it for a one-shot review pick; the spawned review session clears the flag", icon: robot, group: dispatch, variant: outline-secondary}}
   - {action: dispatch_push,     from: non_terminal,           by: human_or_daemon, ui:
-      {types: {not: [discussion]}, statuses: [ready], claimed: false, label: "push to dispatch — queue it for the dispatcher; a work pick admits it past the filter, a claim clears the flag", icon: robot, group: dispatch, variant: outline-secondary}}
+      {types: {not: [discussion, idea]}, statuses: [ready], claimed: false, label: "push to dispatch — queue it for the dispatcher; a work pick admits it past the filter, a claim clears the flag", icon: robot, group: dispatch, variant: outline-secondary}}
   - {action: dispatch_unpush,   from: any,                    by: human_or_daemon, when: [dispatch_pushed], ui:
       {types: {not: [discussion]}, label: "queued for dispatch — press to unpush", icon: robot, group: dispatch, variant: success}}
   - {action: dispatch_reset,    from: non_terminal,           by: human_or_daemon}
