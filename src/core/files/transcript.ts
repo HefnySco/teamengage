@@ -9,7 +9,9 @@
  * which refold the same way. Pasted `**name:**` speaker lines and the
  * older plain `name:` / `## name` / `## Turn N — name` formats normalize
  * to `## human`/`## assistant` headers so every transcript shares one
- * format (TE-0828).
+ * format (TE-0828). Level-3 `### name` speaker headings and speaker
+ * lines that run together without a blank line fold the same way
+ * (TE-0829).
  */
 
 export interface TranscriptResult {
@@ -259,6 +261,9 @@ export function normalizeSpeakerLines(text: string): string {
   const out: string[] = [];
   let fence: string | null = null;
   let prevBlank = true; // the file start counts
+  // TE-0829: once a turn head is seen the chat reads as a dialogue, so a
+  // speaker line converts even when no blank line separates the turns
+  let dialogue = false;
   for (const line of text.split("\n")) {
     const f = /^(```|~~~)/.exec(line.trim());
     if (f) {
@@ -273,6 +278,18 @@ export function normalizeSpeakerLines(text: string): string {
       prevBlank = false;
       continue;
     }
+    // TE-0829: level-3 speaker headings (`### Human`, `### Devin`) fold to
+    // the same canonical heads; `### tool:`/`### tool result`/`### system`
+    // and unrelated `###` sections stay content
+    if (/^###\s/.test(line) && !TOOL_HEAD_RE.test(line)) {
+      const head = legacyTurnHead(line.replace(/^###\s+/, ""));
+      if (head) {
+        out.push(head);
+        prevBlank = false;
+        dialogue = true;
+        continue;
+      }
+    }
     // legacy `##` speaker headings fold to the canonical turn heads;
     // canonical heads (`## user`, `## assistant (devin)`, …) pass through
     if (/^##\s/.test(line) && !TURN_HEAD_RE.test(line)) {
@@ -281,10 +298,11 @@ export function normalizeSpeakerLines(text: string): string {
       if (head) {
         out.push(head);
         prevBlank = false;
+        dialogue = true;
         continue;
       }
     }
-    const m = prevBlank ? (SPEAKER_HEAD.exec(line) ?? SPEAKER_PLAIN.exec(line)) : null;
+    const m = prevBlank || dialogue ? (SPEAKER_HEAD.exec(line) ?? SPEAKER_PLAIN.exec(line)) : null;
     if (!m || (!HUMAN_NAME.test(m[1]) && !ASSISTANT_NAME.test(m[1]))) {
       out.push(line);
       prevBlank = line.trim() === "";
@@ -294,6 +312,7 @@ export function normalizeSpeakerLines(text: string): string {
     out.push(HUMAN_NAME.test(name) ? "## human" : `## assistant${name === "assistant" ? "" : ` (${name})`}`, "");
     if (m[2].trim()) out.push(m[2]);
     prevBlank = false;
+    dialogue = true;
   }
   return out.join("\n");
 }

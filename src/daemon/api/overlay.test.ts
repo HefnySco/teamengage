@@ -1067,6 +1067,81 @@ describe("discussions", () => {
       expect(j2.text).toContain("## human\n\nlate question");
     });
 
+    it("TE-0829: stored transcripts in the remaining legacy formats keep their turn chips", async () => {
+      const page = async (id: string, n: number) =>
+        (await (await api(`/api/discussions/${id}/transcript?page=${n}`)).json()) as {
+          page: number;
+          pages: number;
+          total: number;
+          turns: Array<{ line: number; page: number; head: string }>;
+          text: string;
+        };
+      const seed = async (title: string) => {
+        const cap = await post("/api/discussions", {
+          title,
+          project: "global",
+          transcript_text: "seed\n",
+        });
+        const tp = (await (
+          await api(`/api/discussions/${String(cap.id)}/transcript`)
+        ).json()) as { path: string };
+        return { id: String(cap.id), path: tp.path };
+      };
+
+      // camera/DISC-03 and global/DISC-04: level-3 `### Human`/`### Devin`
+      // speaker headings — padded past 200 lines so the turn index spans
+      // both pages
+      const h3 = ["# Chat", "", "## Transcript", ""];
+      for (let i = 1; i <= 60; i++) {
+        h3.push("### Human", "", `question ${i}`, "", "### Devin", "", `answer ${i}`, "");
+        if (i === 30) h3.push(...Array.from({ length: 60 }, (_, j) => `filler ${j}`), "");
+      }
+      const a = await seed("Level-3 chat");
+      const h3Text = h3.join("\n");
+      writeFileSync(join(root, a.path), h3Text);
+      const wantPages = Math.max(1, Math.ceil(h3Text.split("\n").length / 200));
+      expect(wantPages).toBeGreaterThan(1);
+      const ja1 = await page(a.id, 1);
+      const jaLast = await page(a.id, wantPages);
+      expect(ja1.pages).toBe(wantPages);
+      expect(jaLast.pages).toBe(wantPages);
+      expect(ja1.turns).toEqual(jaLast.turns);
+      expect(ja1.turns).toHaveLength(120);
+      expect(ja1.turns[0].head).toBe("human");
+      expect(ja1.turns[1].head).toBe("assistant (devin)");
+      for (const t of ja1.turns) expect(t.page).toBe(Math.floor(t.line / 200) + 1);
+      expect(ja1.turns.some((t) => t.page === 2)).toBe(true);
+      expect(ja1.text).toContain("## human\n\nquestion 1");
+      expect(ja1.text).toContain("## assistant (devin)\n\nanswer 1");
+      expect(ja1.text).not.toContain("### Human");
+      expect(ja1.text).toContain("## Transcript");
+
+      // andruav/DISC-08: plain `name:` speaker lines run together with no
+      // blank line between the turns
+      const b = await seed("Run-together chat");
+      writeFileSync(
+        join(root, b.path),
+        [
+          "human: now we want to make another human-ai test scenario",
+          "we will have two mobiles one with camera and the other will strobe",
+          "human: but first we will work on some UI on the web",
+          "human: add this is a discussion so we dont forget it",
+          "devin: noted — a discussion it is",
+        ].join("\n"),
+      );
+      const jb = await page(b.id, 1);
+      expect(jb.turns.map((t) => t.head)).toEqual([
+        "human",
+        "human",
+        "human",
+        "assistant (devin)",
+      ]);
+      expect(jb.text).toContain("## human\n\nnow we want to make another human-ai test scenario");
+      expect(jb.text).toContain("we will have two mobiles one with camera");
+      expect(jb.text).toContain("## assistant (devin)\n\nnoted — a discussion it is");
+      expect(jb.text).not.toContain("human: but first");
+    });
+
     it("promote moves a guideline to an approved lesson and a decision line to a D-record (TE-0160)", async () => {
       const hello = await fetch(`${daemon.url}/agent/hello`, {
         method: "POST",
