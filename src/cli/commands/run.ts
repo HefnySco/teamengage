@@ -676,6 +676,7 @@ export async function runCmd(args: string[], home?: string): Promise<number> {
     item: string,
     adopt: boolean,
     role: "coder" | "reviewer",
+    model?: string,
   ): Promise<{ token: string; resume: string[]; sessionId?: string }> => {
     const res = await fetch(`${base}/agent/hello`, {
       method: "POST",
@@ -685,6 +686,7 @@ export async function runCmd(args: string[], home?: string): Promise<number> {
         role,
         label: item,
         adopt,
+        ...(model ? { model } : {}),
         ...(opt(args, "--ws") ? { workspace: opt(args, "--ws") } : {}),
       }),
     });
@@ -717,7 +719,13 @@ export async function runCmd(args: string[], home?: string): Promise<number> {
       if (p.mode === "work") st.started++;
       return;
     }
-    const s = await hello(p.mode === REVIEW_MODE ? `${name}-review` : name, p.id, p.mode === "resume", role);
+    const s = await hello(
+      p.mode === REVIEW_MODE ? `${name}-review` : name,
+      p.id,
+      p.mode === "resume",
+      role,
+      commandModel(cmd),
+    );
     if (p.mode === "resume" && !s.resume.includes(p.id)) {
       // its holder is still live (an interactive session of the same name?) — not ours to resume
       await bye(s.token);

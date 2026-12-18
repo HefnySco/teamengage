@@ -2818,6 +2818,7 @@ export class Dispatcher {
     role: "coder" | "reviewer",
     label: string,
     adopt: boolean,
+    model?: string,
   ): Promise<{ token: string; resume: string[]; sessionId?: string }> {
     const res = await fetch(`${baseUrl}/agent/hello`, {
       method: "POST",
@@ -2829,6 +2830,7 @@ export class Dispatcher {
         workspace: this.wsr.ws.name,
         dispatch: true,
         adopt,
+        ...(model ? { model } : {}),
       }),
     });
     const text = await res.text();
@@ -3091,7 +3093,7 @@ export class Dispatcher {
     const baseUrl = this.baseUrl;
     const baseAgent = agentName(cmdSpec.command);
     const sessionAgent = role === "reviewer" ? `${baseAgent}-review` : baseAgent;
-    void this.openRemoteSession(baseUrl, sessionAgent, role, pick.id, pick.mode === "resume")
+    void this.openRemoteSession(baseUrl, sessionAgent, role, pick.id, pick.mode === "resume", model)
       .then((opened) => {
         if (!this.children.has(pick.id)) {
           void this.closeRemoteSession(baseUrl, opened.token);

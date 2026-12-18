@@ -3434,6 +3434,71 @@ describe("a dispatch-minted session carries the spawned child's pid (TE-0218)", 
   });
 });
 
+describe("a dispatch-opened session carries the command model", () => {
+  const helloBodyFor = async (command: string): Promise<Record<string, unknown>> => {
+    const { createServer } = await import("node:http");
+    let body: Record<string, unknown> | undefined;
+    const server = createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (req.method === "POST" && url.pathname === "/agent/hello") {
+        const chunks: Buffer[] = [];
+        req.on("data", (chunk) => chunks.push(chunk as Buffer));
+        req.on("end", () => {
+          body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as Record<string, unknown>;
+          res.writeHead(200, { "content-type": "text/plain" });
+          res.end("token tok-dispatch\nsession s-dispatch\n");
+        });
+        return;
+      }
+      if (req.method === "POST" && url.pathname === "/agent/bye") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end("{}");
+        return;
+      }
+      res.writeHead(404, { "content-type": "application/json" });
+      res.end("{}");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    const wsr = await makeWs(
+      `dispatch:\n  enabled: true\n  filter: "*"\n  max_issues: 1\n  agents:\n    - { role: coder, command: "${command}" }\n`,
+    );
+    const d = dispatcher(wsr);
+    try {
+      d.setBaseUrl(`http://127.0.0.1:${port}`);
+      d.tick();
+      await untilEvent("dispatch_start", 1);
+      expect(body).toBeDefined();
+      return body!;
+    } finally {
+      d.stopAll();
+      server.close();
+    }
+  };
+
+  it("passes the command's --model in the hello body", async () => {
+    const body = await helloBodyFor("sleep 30 # --model dispatch-model");
+    expect(body).toMatchObject({
+      agent: "sleep",
+      role: "coder",
+      label: "WS-0001",
+      dispatch: true,
+      model: "dispatch-model",
+    });
+  });
+
+  it("leaves the model field out when the command declares none", async () => {
+    const body = await helloBodyFor("sleep 30");
+    expect(body).toMatchObject({
+      agent: "sleep",
+      role: "coder",
+      label: "WS-0001",
+      dispatch: true,
+    });
+    expect(body).not.toHaveProperty("model");
+  });
+});
+
 describe("te discover: reattach orphaned agent processes (TE-0219)", () => {
   // real spawned children carry a ZZ-xxxx marker unique to each test and
   // this run (zz stamps process.pid): a real /proc scan sees every marked

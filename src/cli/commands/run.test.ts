@@ -663,3 +663,98 @@ describe("runCmd spawn env", () => {
     }
   }, 30_000);
 });
+
+describe("runCmd hello model", () => {
+  const helloBodyFor = async (coderArgs: string): Promise<Record<string, unknown>> => {
+    const { createServer } = await import("node:http");
+    const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { ensureDaemonDeps } = await import("../client.js");
+
+    const tempHome = mkdtempSync(join(tmpdir(), "te-run-hello-model-"));
+    const wsRoot = join(tempHome, "wsroot");
+    mkdirSync(wsRoot, { recursive: true });
+    const agentScript = join(tempHome, "agent.sh");
+    writeFileSync(agentScript, "#!/usr/bin/env bash\nexit 0\n", { mode: 0o755 });
+    mkdirSync(join(tempHome, ".teamengage"), { recursive: true });
+    const command = `${agentScript}${coderArgs ? ` ${coderArgs}` : ""}`;
+    writeFileSync(join(tempHome, ".teamengage", "machine.yaml"), `name: test\nrun:\n  coder: "${command}"\n`);
+
+    const item = { id: "RUN-0001", status: "ready", title: "RUN-0001" };
+    let nextServed = false;
+    let body: Record<string, unknown> | undefined;
+    const server = createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      const json = (response: unknown, status = 200) => {
+        res.writeHead(status, { "content-type": "application/json" });
+        res.end(JSON.stringify(response));
+      };
+      if (req.method === "GET" && url.pathname === "/api/workspace") {
+        return json({ name: "ws", root: wsRoot, machine: "test", autonomy: "solo" });
+      }
+      if (req.method === "GET" && url.pathname === "/api/handoff") return json({ behind: 0 });
+      if (req.method === "GET" && url.pathname === "/api/items") return json([item]);
+      if (req.method === "GET" && url.pathname === "/api/next") {
+        const first = !nextServed;
+        nextServed = true;
+        return json(first ? [{ meta: { id: item.id } }] : []);
+      }
+      if (req.method === "GET" && url.pathname === "/api/sessions") return json([]);
+      if (req.method === "POST" && url.pathname === "/agent/hello") {
+        const chunks: Buffer[] = [];
+        req.on("data", (chunk) => chunks.push(chunk as Buffer));
+        req.on("end", () => {
+          body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as Record<string, unknown>;
+          res.writeHead(200, { "content-type": "text/plain" });
+          res.end("token tok-run\nsession s-run\n");
+        });
+        return;
+      }
+      if (req.method === "POST" && (url.pathname === "/agent/pid" || url.pathname === "/agent/bye")) {
+        return json({});
+      }
+      return json({ error: "not_found", message: url.pathname }, 404);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+
+    const oldRunning = ensureDaemonDeps.runningDaemon;
+    ensureDaemonDeps.runningDaemon = async () => ({
+      pid: process.pid,
+      port,
+      token: "tok-api",
+      started: new Date().toISOString(),
+    });
+    try {
+      const code = await runCmd([], tempHome);
+      expect(code).toBe(0);
+      expect(body).toBeDefined();
+      return body!;
+    } finally {
+      ensureDaemonDeps.runningDaemon = oldRunning;
+      server.close();
+      rmSync(tempHome, { recursive: true, force: true });
+    }
+  };
+
+  it("passes the coder command's --model in the hello body", async () => {
+    const body = await helloBodyFor("--model coder-model");
+    expect(body).toMatchObject({
+      agent: "agent",
+      role: "coder",
+      label: "RUN-0001",
+      model: "coder-model",
+    });
+  });
+
+  it("leaves the model field out when the coder command declares none", async () => {
+    const body = await helloBodyFor("");
+    expect(body).toMatchObject({
+      agent: "agent",
+      role: "coder",
+      label: "RUN-0001",
+    });
+    expect(body).not.toHaveProperty("model");
+  });
+});
