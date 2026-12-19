@@ -12654,11 +12654,16 @@ export class WorkspaceOps {
     const d = this.index.decisions.get(decisionId);
     if (!d) throw new NotFoundError(`no decision ${decisionId}`);
     if (d.meta.processed) return { ok: true };
-    const itemId = parseItemRef(d.meta.item).id;
+    const ref = parseItemRef(d.meta.item);
+    const itemId = ref.id;
     // TE-0831: the item can be gone — moved to another workspace or
-    // removed. The decision still settles: the processed flag lands on
-    // the D-file directly and no item transition runs.
-    if (!this.index.getInsensitive(itemId)) {
+    // removed (a ws:-qualified ref names another workspace's item). The
+    // decision still settles: the processed flag lands on the D-file
+    // directly and no item transition runs.
+    const here =
+      ref.workspace === undefined ||
+      ref.workspace.toLowerCase() === this.wsr.ws.name.toLowerCase();
+    if (!here || !this.index.getInsensitive(itemId)) {
       return this.processOrphanDecision(d);
     }
     return this.humanPerform(itemId, {
