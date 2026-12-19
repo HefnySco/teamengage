@@ -4282,6 +4282,34 @@ describe("unprocessed decisions in the inbox (TE-0164)", () => {
     expect(inbox2.decisions.some((x) => x.item === extId)).toBe(false);
     expect(inbox2.decisions.some((x) => x.item === workId)).toBe(false);
   });
+
+  it("a decision whose item is gone still processes — the flag lands on the D-record (TE-0831)", async () => {
+    const { WorkspaceOps } = await import("./ops.js");
+    const wsr = ctx.workspaces.get("ws")!;
+    const ops = new WorkspaceOps(wsr, ctx.sessions);
+    const human = { kind: "human" as const, session: "human", machine: "test" };
+    const { ids } = await wsr.store.createItems([{ type: "task", title: "Item that leaves" }], human);
+    const [id] = ids;
+    await ops.approve(id);
+    await ops.recordDecision(id, "create follow-up task");
+    const inbox1 = (await (await api("/api/inbox")).json()) as {
+      decisions: Array<{ id: string; item: string }>;
+    };
+    const d = inbox1.decisions.find((x) => x.item === id);
+    expect(d).toBeTruthy();
+
+    // the item leaves the workspace — the D-record stays behind
+    await ops.deleteItem(id, "moved to another workspace");
+
+    const ok = await api(`/api/decisions/${d!.id}/process`, { method: "POST" });
+    expect(ok.status).toBe(200);
+    const inbox2 = (await (await api("/api/inbox")).json()) as {
+      decisions: Array<{ id: string }>;
+    };
+    expect(inbox2.decisions.some((x) => x.id === d!.id)).toBe(false);
+    const file = readFileSync(join(wsr.ws.plansDir, "decisions", `${d!.id}.md`), "utf8");
+    expect(file).toMatch(/^processed: /m);
+  });
 });
 
 describe("POST /api/dispatch/discover — te discover (TE-0219)", () => {

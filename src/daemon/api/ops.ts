@@ -12655,9 +12655,52 @@ export class WorkspaceOps {
     if (!d) throw new NotFoundError(`no decision ${decisionId}`);
     if (d.meta.processed) return { ok: true };
     const itemId = parseItemRef(d.meta.item).id;
+    // TE-0831: the item can be gone — moved to another workspace or
+    // removed. The decision still settles: the processed flag lands on
+    // the D-file directly and no item transition runs.
+    if (!this.index.getInsensitive(itemId)) {
+      return this.processOrphanDecision(d);
+    }
     return this.humanPerform(itemId, {
       type: "process_decision",
       decisionId: d.meta.id,
+    });
+  }
+
+  /**
+   * TE-0831: process a decision whose item is not in this workspace —
+   * the same `processed:` flag the transition writes, minus the item
+   * log line and event (there is no item to carry them).
+   */
+  private async processOrphanDecision(d: { meta: DecisionMeta; path: string }) {
+    const now = this.clock.iso();
+    const machine = this.wsr.store.machine;
+    const did = d.meta.id;
+    return this.store.enqueue(async () => {
+      const doc = parseMarkdown(await readFile(d.path, "utf8"), DecisionMeta, d.path);
+      doc.meta.processed = now;
+      doc.meta.version += 1;
+      const text = serializeMarkdown(doc);
+      await writeFileAtomic(d.path, text);
+      this.wsr.store.onFileWrite?.(d.path, text);
+      this.index.decisions.set(did, {
+        meta: doc.meta,
+        sections: doc.sections,
+        path: d.path,
+      });
+      const ev = await this.store.logEvent({
+        ts: now,
+        actor: "human",
+        action: "process_decision",
+        note: `decision ${did} processed — item ${String(doc.meta.item)} not in this workspace`,
+        data: { decision: did },
+      });
+      this.store.onEvent?.(ev);
+      await this.store.commitPlanFiles(
+        [relative(this.wsr.ws.plansDir, d.path), join("events", machine, eventFileName(ev.ts))],
+        `te: process decision ${did} by human`,
+      );
+      return { ok: true };
     });
   }
 
