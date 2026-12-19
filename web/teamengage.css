@@ -1492,8 +1492,11 @@ a.met-num { cursor: pointer; text-decoration: underline dotted; text-underline-o
 .tier-chip.tier-light { color: var(--bs-success-text-emphasis); border-color: color-mix(in srgb, var(--bs-success) 50%, transparent); }
 .tier-chip.tier-standard { color: var(--bs-primary-text-emphasis); border-color: color-mix(in srgb, var(--bs-primary) 50%, transparent); }
 .tier-chip.tier-heavy { color: var(--bs-warning-text-emphasis); border-color: color-mix(in srgb, var(--bs-warning) 50%, transparent); }
-/* inside a mermaid label the chip sits directly after the item id */
-.tier-chip.graph-tier { margin-left: 0.22em; }
+/* inside a mermaid label the chip sits directly after the item id — node
+   fills are fixed status colours in both themes, so the chip is always
+   white-on-colour; the dark translucent backdrop keeps it readable on the
+   yellow in_progress fill */
+.tier-chip.graph-tier { margin-left: 0.22em; color: #fff; border-color: rgba(255, 255, 255, 0.85); background: rgba(0, 0, 0, 0.28); }
 
 /* TE-0214 — ops floor on the team page (te-0212 concept v9.1): a developers
    room and a reviewers room of hologram desks, a centre column with the
