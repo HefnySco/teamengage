@@ -25,9 +25,9 @@ beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), "te-mm-"));
   plans = join(dir, ".teamengage");
   item("TE-0001", { type: "epic", status: "draft" });
-  item("GL-0001", { parent: "TE-0001", status: "done" });
-  item("GL-0002", { depends_on: "[GL-0001]", parent: "TE-0001", title: '\'q "uote" [x] {y}\'' });
-  item("GL-0003", { depends_on: "[GL-0002]", status: "in_progress" });
+  item("GL-0001", { parent: "TE-0001", status: "done", tier: "light" });
+  item("GL-0002", { depends_on: "[GL-0001]", parent: "TE-0001", title: '\'q "uote" [x] {y}\'', tier: "standard" });
+  item("GL-0003", { depends_on: "[GL-0002]", status: "in_progress", tier: "heavy" });
   item("GL-0004", {
     status: "in_review",
     ai_review: '{verdict: "ok", reviewed_by: "bot@m#1", reviewed_at: "2026-01-01T00:00:00Z", needs_human: true}',
@@ -93,6 +93,18 @@ describe("renderMermaid", () => {
       "GL-0006": "bug",
       "GL-0010": "bug",
     });
+  });
+
+  it("fills the tiers out-param for tiered nodes only", () => {
+    const tiers: Record<string, string> = {};
+    renderMermaid(idx, { tiers });
+    expect(tiers).toMatchObject({
+      "GL-0001": "light",
+      "GL-0002": "standard",
+      "GL-0003": "heavy",
+    });
+    expect(tiers["GL-0004"]).toBeUndefined();
+    expect(tiers["TE-0001"]).toBeUndefined();
   });
 
   it("escapes quotes and brackets in labels", () => {

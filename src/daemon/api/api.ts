@@ -2052,8 +2052,10 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
             ? Math.min(Math.max(Number(q.max) || 80, 10), 20000)
             : 80;
       // kinds: id → kind of every shown node (TE-0276) — the web graph turns
-      // it into a per-node tooltip naming the type (the ItemKindIcon text)
+      // it into a per-node tooltip naming the type (the ItemKindIcon text);
+      // tiers is the same decoration channel for the board's L/S/H chip
       const kinds: Record<string, ItemKind> = {};
+      const tiers: Record<string, string> = {};
       // under=<id>: the plan's own subtree — a root-search would also pull in
       // the epic's ancestors and dependents, which is not the plan's graph
       if (q.under) {
@@ -2067,7 +2069,8 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         return {
           count: ops.query(filter).filter((i) => scope.has(i.meta.id)).length,
           kinds,
-          mermaid: ops.graph({ roots: [...scope], depth: 0, filter, maxNodes, kinds }),
+          tiers,
+          mermaid: ops.graph({ roots: [...scope], depth: 0, filter, maxNodes, kinds, tiers }),
         };
       }
       // linked=1: the matches plus everything one step away (deps, dependents,
@@ -2077,8 +2080,9 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
         return {
           count: hits.length,
           kinds,
+          tiers,
           mermaid: hits.length
-            ? ops.graph({ roots: hits, depth: 1, maxNodes, kinds, highlight: hits })
+            ? ops.graph({ roots: hits, depth: 1, maxNodes, kinds, tiers, highlight: hits })
             : 'flowchart LR\n  none["no matches"]',
         };
       }
@@ -2086,12 +2090,14 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       return {
         count,
         kinds,
+        tiers,
         mermaid: ops.graph({
           roots: q.root ? [q.root] : undefined,
           depth: q.depth ? Number(q.depth) : undefined,
           filter,
           maxNodes,
           kinds,
+          tiers,
         }),
       };
     } catch (e) {

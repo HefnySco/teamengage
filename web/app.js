@@ -5659,6 +5659,7 @@ const Graph = ({ onOpen, id }) => {
   const [zoom, setZoom] = useState(1);
   const [src, setSrc] = useState("");
   const [kinds, setKinds] = useState({}); // id → kind, for the node tooltips
+  const [tiers, setTiers] = useState({}); // id → light/standard/heavy, for the node chips
   const [count, setCount] = useState(null);
 
   // scope zoom: { id, depth } — the graph becomes the node's neighbourhood,
@@ -5729,6 +5730,7 @@ const Graph = ({ onOpen, id }) => {
       setSrc(r.mermaid);
       setCount(r.count ?? null);
       setKinds(r.kinds ?? {});
+      setTiers(r.tiers ?? {});
       const { default: mermaid } = await import("mermaid");
       mermaid.initialize({ startOnLoad: false, theme: document.documentElement.dataset.theme === "dark" ? "dark" : "default" });
       const { svg } = await mermaid.render("g" + Date.now(), r.mermaid);
@@ -5768,23 +5770,34 @@ const Graph = ({ onOpen, id }) => {
     if (!box) return;
     for (const g of box.querySelectorAll("g.node[id]")) {
       for (const t of [...g.children]) if (t.tagName === "title") t.remove();
+      // mermaid node ids look like g<ts>-flowchart-GL_0013-0 — same id
+      // pattern nodeAt uses to pick the item under the pointer
+      const m = g.id.match(/[A-Z]{2,}[-_]\d+/);
+      const itemId = m && m[0].replace(/_/g, "-");
+      const tier = itemId && tiers[itemId];
+      const tierLetter = tier && TIER_LETTER[tier];
       // every kind label opens with a text emoji because mermaid text cannot
       // carry the item-row glyphs — swap it for the same svg the rows show,
       // so the graph and the item pages draw one icon set
       for (const p of g.querySelectorAll(".nodeLabel p")) {
         if (!/^\s*(📄|📋|💡|💬|✨|🐞)/.test(p.textContent)) continue;
         p.innerHTML = p.innerHTML.replace(/^(\s*)(📄|📋|💡|💬|✨|🐞)/, (_m, ws, e) => ws + KIND_MARK_SVG[e]);
+        for (const old of p.querySelectorAll(".graph-tier")) old.remove();
+        if (itemId && tierLetter) {
+          const at = p.innerHTML.indexOf(itemId);
+          if (at !== -1) {
+            const chip = `<span class="tier-chip graph-tier tier-${tier}" title="tier ${tier} — the minimum agent level that may claim this item">${tierLetter}</span>`;
+            p.innerHTML = p.innerHTML.slice(0, at + itemId.length) + chip + p.innerHTML.slice(at + itemId.length);
+          }
+        }
       }
-      // mermaid node ids look like g<ts>-flowchart-GL_0013-0 — same id
-      // pattern nodeAt uses to pick the item under the pointer
-      const m = g.id.match(/[A-Z]{2,}[-_]\d+/);
-      const k = m && kinds[m[0].replace(/_/g, "-")];
+      const k = itemId && kinds[itemId];
       if (!k) continue;
       const t = document.createElementNS("http://www.w3.org/2000/svg", "title");
       t.textContent = pack.typeLabel(pack.typeForKind(k)) || k;
       g.prepend(t);
     }
-  }, [svg, kinds]);
+  }, [svg, kinds, tiers]);
   const pan = useRef(null);
   const panSuppressUntil = useRef(0);
   const panStart = (e) => {
@@ -7157,6 +7170,7 @@ const ItemView = ({ id }) => {
 
     <div class="sticky-top bg-body border-bottom py-1 d-flex align-items-center gap-2 flex-wrap" style=${{ top: "2.75rem", zIndex: 1010 }}>
       <${ItemKindIcon} i=${it} /><span class="id flex-shrink-0">${it.meta.id}</span>
+      <${TierChip} t=${it.meta.tier} />
       <${PageToolbar} refresh=${() => Promise.all([reload(), reloadArts(), reloadDispatch()])} />
       ${pack.typeFlag(it.meta.type, "container")
         ? html`<span class="plan-chip ${PLAN_CHIP[it.plan_state] ?? "ps-draft"}" title=${`plan ${it.plan_state} — derived from its parts`}>${(it.plan_state ?? "").replace("_", " ")}</span>`

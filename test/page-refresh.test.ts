@@ -76,7 +76,7 @@ describe("page refresh (TE-0450): every page mounts the toolbar refresh", () => 
   });
 
   it("the item page's refresh follows its id in the sticky bar", () => {
-    expect(block(app, "ItemView")).toMatch(/<span class="id flex-shrink-0">\$\{it\.meta\.id\}<\/span>\s*<\$\{PageToolbar\}/);
+    expect(block(app, "ItemView")).toMatch(/<span class="id flex-shrink-0">\$\{it\.meta\.id\}<\/span>\s*<\$\{TierChip\} t=\$\{it\.meta\.tier\} \/>\s*<\$\{PageToolbar\}/);
   });
 
   it("ops mounts PageToolbar in the tabs bar and the two detail headers", () => {

@@ -1249,9 +1249,9 @@ describe("graph search", () => {
     const human = { kind: "human" as const, session: "human", machine: "test" };
     const { ids } = await store.createItems(
       [
-        { type: "epic", title: "kind plan" },
-        { type: "task", title: "kind task", parent: "#0" },
-        { type: "idea", title: "kind idea" },
+        { type: "epic", title: "kind plan", tier: "light" },
+        { type: "task", title: "kind task", parent: "#0", tier: "standard" },
+        { type: "idea", title: "kind idea", tier: "heavy" },
         { type: "discussion", title: "kind chat" },
         { type: "feature", title: "kind feat" },
         { type: "bug", title: "kind bug" },
@@ -1259,12 +1259,16 @@ describe("graph search", () => {
       ],
       human,
     );
-    const r = (await (await api(`/api/graph?under=${ids[0]}`)).json()) as { kinds: Record<string, string> };
+    const r = (await (await api(`/api/graph?under=${ids[0]}`)).json()) as { kinds: Record<string, string>; tiers: Record<string, string> };
     expect(r.kinds[ids[0]]).toBe("plan");
     expect(r.kinds[ids[1]]).toBe("task");
+    expect(r.tiers[ids[0]]).toBe("light");
+    expect(r.tiers[ids[1]]).toBe("standard");
     // under= scopes to the plan subtree — the loose nodes need the wide graph
-    const all = (await (await api("/api/graph?max=all")).json()) as { kinds: Record<string, string> };
+    const all = (await (await api("/api/graph?max=all")).json()) as { kinds: Record<string, string>; tiers: Record<string, string> };
     expect(all.kinds[ids[2]]).toBe("idea");
+    expect(all.tiers[ids[2]]).toBe("heavy");
+    expect(all.tiers[ids[3]]).toBeUndefined();
     expect(all.kinds[ids[3]]).toBe("discuss");
     expect(all.kinds[ids[4]]).toBe("feature");
     expect(all.kinds[ids[5]]).toBe("bug"); // type bug

@@ -23,6 +23,9 @@ export interface MermaidOpts {
   /** out-param: filled with id → kind for every shown node — /api/graph
    * returns it as `kinds` so the web graph can title each node (TE-0276) */
   kinds?: Record<string, ItemKind>;
+  /** out-param: filled with id → tier for every tiered shown node — the web
+   * graph draws the board's one-letter chip without scraping the label text */
+  tiers?: Record<string, string>;
 }
 
 // the kind an item shows as — the pack's display.kind vocabulary
@@ -188,6 +191,7 @@ export function renderMermaid(index: Index, opts: MermaidOpts = {}): string {
     const cls = statusClass(it.meta.status);
     const kind = itemKind(it);
     if (opts.kinds) opts.kinds[id] = kind;
+    if (opts.tiers && it.meta.tier) opts.tiers[id] = it.meta.tier;
     if (typeSpec(PACK, it.meta.type)?.container === true) {
       // plans wear a badge: a stacked-documents shape (folder / book-cover
       // silhouette) + the board's plan-chip fraction — instantly distinct
