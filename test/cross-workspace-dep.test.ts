@@ -83,6 +83,22 @@ describe("depends_on stays inside the workspace (TE-0703)", () => {
     ).rejects.toThrow(/a dependency must be an item in this workspace \(depws\) — run te mirror other_ws:TE-0001 \(human\)/);
   });
 
+  it("propose refuses a qualified app reference — ws:app is not an item ref (TE-0860)", async () => {
+    await expect(
+      ops.propose(
+        [
+          {
+            type: "task",
+            title: "waits on a foreign app",
+            depends_on: ["betaflight:be-sitl"],
+            domains: ["test"],
+          },
+        ],
+        "human",
+      ),
+    ).rejects.toThrow(ValidationError);
+  });
+
   it("propose refuses a depends_on id this workspace does not hold", async () => {
     await expect(
       ops.propose(

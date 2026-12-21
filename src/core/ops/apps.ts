@@ -1,6 +1,7 @@
 import { scanDocumentFiles } from "../files/documents.js";
 import { ValidationError } from "../model/errors.js";
 import type { Pack } from "../pack/index.js";
+import { appLinksOf, type AppLink } from "../address/app-ref.js";
 import { cachedDocuments, documentTreeSignature } from "./doccache.js";
 import { workspacePack } from "./machine.js";
 import { PlaybookStep, type Playbook } from "./playbook.js";
@@ -30,6 +31,8 @@ export interface LoadedApp {
   aliases?: string[];
   /** persona skill the App names (TE-0785) */
   skill?: string;
+  /** declared App links (TE-0860) — local name → qualified `ws:app` target; a reference only, never a hook or path grant */
+  links?: AppLink[];
   /** set when the file does not parse — the App resolves nothing */
   error?: string;
 }
@@ -72,6 +75,7 @@ function scanApps(
     try {
       if (!scanned.node) throw new Error(scanned.error ?? "document does not parse");
       const meta = scanned.node.source;
+      const links = appLinksOf(scanned.node.meta);
       out.push({
         file: rel,
         id:
@@ -90,6 +94,7 @@ function scanApps(
           ? meta.aliases.filter((a): a is string => typeof a === "string")
           : undefined,
         skill: meta.skill as string | undefined,
+        links: links.length ? links : undefined,
       });
     } catch (e) {
       out.push({ file: rel, id: scanned.fileId, error: (e as Error).message.split("\n")[0] });

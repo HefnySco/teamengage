@@ -52,6 +52,7 @@ import { appLinkTypes, APPS_PACK } from "../pack/load.js";
 import { pausesSubtree } from "./pause.js";
 import { parseNamedList, pathOverlap } from "./overlap.js";
 import { parseItemRef, compareIds } from "../address/refs.js";
+import { APP_LINK_FIELD, appLinkTarget, formatAppRef, tryParseAppRef } from "../address/app-ref.js";
 import { isStale, type Claim } from "../model/claim.js";
 import { SYSTEM_CLOCK, type Clock } from "../clock/clock.js";
 import { attentionFlags as deriveAttentionFlags, dateFlags, type DateAttention } from "../clock/dates.js";
@@ -129,6 +130,16 @@ function resolveMetaSansMarks(meta: ItemMeta, field: string): ItemMeta {
   const kept = v.filter((e) => !(typeof e === "string" && crossCuttingMark(e) !== undefined));
   if (kept.length === v.length) return meta;
   return { ...meta, [field]: kept } as ItemMeta;
+}
+
+/**
+ * TE-0860: does this type admit the App-link field? A type with no
+ * `fields` list keeps every pack field — links included; a listed type
+ * admits it only when the pack names it.
+ */
+function typeAdmitsLinks(pack: Pack, type: string): boolean {
+  const fields = typeSpec(pack, type)?.fields;
+  return fields === undefined || fields.includes(APP_LINK_FIELD);
 }
 
 // the unflagged status id on each kernel phase — how a state is named
@@ -1911,14 +1922,33 @@ export class Index {
         for (const rel of (p.relations ?? []).filter((r) => r.resolve !== undefined)) {
           const entries = resolveEntries(resolveMetaSansMarks(it.meta, rel.field), rel);
           if (!entries.length) continue;
+          // TE-0860: an intra-pack resolve edge on a node whose type
+          // admits the link field may name a declared App link — the
+          // link's local name resolves to its qualified `ws:app`
+          // target, and an entry carrying the qualified ref resolves
+          // directly. A `pack:type` `to` (touches → apps:app) never
+          // resolves through links: the link grants no foreign repo,
+          // hook or dependency access, and a local App key always wins.
+          const linkResolve =
+            (rel.to ?? []).every((t) => (parseToType(t).pack ?? p.name) === p.name) &&
+            typeAdmitsLinks(p, it.meta.type);
           const out: ResolvedRef[] = [];
           for (const e of entries) {
-            const nodes = (keyMap.get(e.key.toLowerCase()) ?? [])
+            let nodes = (keyMap.get(e.key.toLowerCase()) ?? [])
               .filter((node) =>
                 targetAllowed(rel, p.name, { pack: node.pack ?? this.pack, type: node.meta.type }),
               )
               .map((node) => node.meta.id)
               .sort(compareIds);
+            if (!nodes.length && linkResolve) {
+              const qualified =
+                appLinkTarget(it.meta, e.key) ??
+                (() => {
+                  const ref = tryParseAppRef(e.key);
+                  return ref ? formatAppRef(ref) : undefined;
+                })();
+              if (qualified !== undefined) nodes = [qualified];
+            }
             out.push({ key: e.key, nodes, ...(e.path !== undefined ? { path: e.path } : {}) });
           }
           (it.resolved ??= {})[rel.id] = out;

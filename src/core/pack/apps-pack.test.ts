@@ -97,6 +97,17 @@ describe("the apps pack (TE-0329)", () => {
     const uses = (pack.relations ?? []).find((r) => r.id === "uses")!;
     expect(uses.to).toEqual(["app"]);
   });
+
+  it("declares the links field for App link declarations (TE-0860)", () => {
+    const raw = YAML.parse(packText);
+    expect(raw.fields.links).toMatchObject({
+      kind: "array",
+      items: "object",
+      optional: true,
+    });
+    const app = pack.types.find((t) => t.id === "app")!;
+    expect(app.fields).toContain("links");
+  });
 });
 
 /**

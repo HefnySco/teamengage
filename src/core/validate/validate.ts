@@ -1,7 +1,8 @@
 import { isStale } from "../model/claim.js";
 import { PACK, TIERS } from "../model/item.js";
-import { relationRefs, shapeAllowed } from "../model/refs.js";
+import { relationRefs, shapeAllowed, keyValues } from "../model/refs.js";
 import { parseItemRef, parseTargetRef } from "../address/refs.js";
+import { appLinkEntries, parseAppRef } from "../address/app-ref.js";
 import { targetsOverlap, type Roots } from "../claims/claims.js";
 import { depSatisfied, type Index, type IndexedItem } from "../index/index.js";
 import { readdirSync, readFileSync, existsSync, statSync } from "node:fs";
@@ -171,6 +172,10 @@ export type FindingKind =
   // TE-0849: a declared file_ref value that is missing, outside its root,
   // undecided or whose repo has no local checkout
   | "file_reference"
+  // TE-0860: an App link declaration that is not a {name, target} object,
+  // misses or blanks a member, names its target with a malformed
+  // <workspace>:<app> reference, or repeats a name case-insensitively
+  | "app_link"
   // TE-0656 / D-0044: a container's stored status sits on a different
   // phase than its derived display status
   | "status_mismatch"
@@ -732,6 +737,90 @@ export function appSkillFindings(index: Index): Finding[] {
             ? `${it.meta.id} skill '${raw.trim()}' matches no workspace skill`
             : `${it.meta.id} skill must name a workspace skill (skills/<name>/SKILL.md)`,
     });
+  }
+  return out;
+}
+
+/**
+ * TE-0860: an App link declaration's shape — every `links` entry is a
+ * `{name, target}` object whose target parses as a qualified
+ * `<workspace>:<app>` reference, and names are unique
+ * case-insensitively (link resolution is). This pass reports every
+ * shape fault — non-object entries, missing or blank members,
+ * malformed targets, case-folded duplicates — and a name a local App
+ * already answers (the local App always wins, so the link name is dead
+ * there).
+ */
+export function appLinkFindings(index: Index): Finding[] {
+  const appsPack = index.loadedPacks().find((p) => p.name === APPS_PACK);
+  const localKeys = new Set<string>();
+  if (appsPack) {
+    for (const n of [...index.items.values(), ...index.duplicateNodes]) {
+      if ((n.pack ?? index.pack) !== APPS_PACK) continue;
+      for (const k of keyValues(appsPack, n.meta)) localKeys.add(k.toLowerCase());
+    }
+  }
+  const out: Finding[] = [];
+  for (const it of index.items.values()) {
+    const entries = appLinkEntries(it.meta);
+    if (!entries.length) continue;
+    const seen = new Map<string, string>();
+    for (const e of entries) {
+      const bad = (message: string, fix: string) =>
+        out.push({
+          severity: "error",
+          kind: "app_link" as const,
+          item: it.meta.id,
+          path: it.path,
+          fix,
+          message: `${it.meta.id} ${message}`,
+        });
+      if (e === null || typeof e !== "object" || Array.isArray(e)) {
+        bad("links entry is not a {name, target} object", "declare each link as {name, target}");
+        continue;
+      }
+      const m = e as Record<string, unknown>;
+      const name = typeof m.name === "string" ? m.name.trim() : "";
+      const target = typeof m.target === "string" ? m.target.trim() : "";
+      if (!name) {
+        bad("links entry has no usable name — declare {name, target} objects", "give the link a local name");
+      }
+      if (!target) {
+        bad(
+          "links entry has no usable target — declare the qualified <workspace>:<app> reference",
+          "write the target as <workspace>:<app>",
+        );
+      }
+      if (!name || !target) continue;
+      const lk = name.toLowerCase();
+      const prev = seen.get(lk);
+      if (prev !== undefined) {
+        bad(
+          `links name '${name}' repeats '${prev}' — names match case-insensitively`,
+          "give each link a distinct local name",
+        );
+      } else {
+        seen.set(lk, name);
+      }
+      if (localKeys.has(lk)) {
+        out.push({
+          severity: "warning",
+          kind: "app_link",
+          item: it.meta.id,
+          path: it.path,
+          fix: "rename the link or drop it — the local App wins the name",
+          message: `${it.meta.id} link name '${name}' is also a local App name — uses edges resolve to the local App`,
+        });
+      }
+      try {
+        parseAppRef(target);
+      } catch {
+        bad(
+          `link '${name}' target '${target}' is not a qualified <workspace>:<app> reference`,
+          "write the target as <workspace>:<app>",
+        );
+      }
+    }
   }
   return out;
 }
@@ -2054,6 +2143,7 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
   findings.push(...crossCuttingFindings(index));
   findings.push(...appDomainFindings(index));
   findings.push(...appSkillFindings(index));
+  findings.push(...appLinkFindings(index));
   findings.push(...policyFindings(index));
   findings.push(...validationRuleFindings(index.loadedPacks(), validationNodesOf(index)));
   findings.push(...twinItemFindings(index));
