@@ -207,6 +207,26 @@ export function parseArtifacts(body: string | undefined, itemDomains: string[] =
   return out;
 }
 
+/**
+ * TE-0844: the `## Artifacts` entries of a pack document node — the
+ * item-file parse applied to a document's own sections (a yaml document
+ * has no sections, so it yields []). `domains` is the document's stored
+ * frontmatter list; a line without own #tags inherits it, normalized like
+ * every other domain read.
+ */
+export function documentArtifacts(
+  sections: Section[],
+  domains: unknown,
+): Artifact[] {
+  const stored = Array.isArray(domains)
+    ? normalizeDomains(domains.filter((d): d is string => typeof d === "string"))
+    : [];
+  return parseArtifacts(
+    sections.find((s) => s.heading.toLowerCase() === "artifacts")?.body,
+    stored,
+  );
+}
+
 export const parseItemFile = (text: string, path?: string): ParsedItemFile => {
   const doc = parseMarkdown(text, ItemMeta, path);
   return {

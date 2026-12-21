@@ -180,3 +180,235 @@ describe("document reload without a restart (TE-0816)", () => {
     expect(store.idx.get("app-demo")?.meta.title).toBe("demo app v2");
   });
 });
+
+/* ------------------------------------------------------------------ */
+/* TE-0844: artifacts on pack document nodes                            */
+/* ------------------------------------------------------------------ */
+
+const HUMAN = { kind: "human", session: "human", machine: "test" } as const;
+
+const shot = (name: string) => {
+  mkdirSync(join(root, "mockups"), { recursive: true });
+  const p = join(root, "mockups", name);
+  writeFileSync(p, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  return `mockups/${name}`;
+};
+
+describe("document node artifacts (TE-0844)", () => {
+  it("a document's ## Artifacts parses at index — inherited and own domains, sensitive", async () => {
+    writeFileSync(
+      APP(),
+      "---\nid: app-demo\ntitle: demo app\nstatus: active\nkind: module\n" +
+        "repo: droneengage_demo\ndomains: [Demo-Tags]\n---\n\n" +
+        "the demo app\n\n## Notes\n\nkeep me\n\n## Artifacts\n\n" +
+        "- _root/app-demo-old.png — earlier shot\n" +
+        "- _root/app-demo-tagged.png — tagged shot #other-domain !sensitive\n",
+    );
+    await store.idx.upsertFile(APP());
+    const node = store.idx.get("app-demo")!;
+    expect(node.artifacts.map((a) => a.path)).toEqual([
+      "_root/app-demo-old.png",
+      "_root/app-demo-tagged.png",
+    ]);
+    // a line without own #tags inherits the document's stored domains
+    expect(node.artifacts[0]!.domains).toEqual(["demo-tags"]);
+    expect(node.artifacts[1]!.domains).toEqual(["other-domain"]);
+    expect(node.artifacts[1]!.sensitive).toBe(true);
+    expect(node.artifacts[0]!.caption).toBe("earlier shot");
+  });
+
+  it("attach writes the line into the document file — mixed-case id, unrelated bytes intact", async () => {
+    shot("shot.png");
+    const r = await store.attachArtifact(
+      "APP-DEMO",
+      { path: "mockups/shot.png", caption: "home tab" },
+      HUMAN,
+    );
+    expect(r).toMatchObject({ path: "_root/app-demo-shot.png", copied: true, already: false });
+    const after = readFileSync(APP(), "utf8");
+    expect(after).toContain("- _root/app-demo-shot.png — home tab");
+    // frontmatter, other sections and the seeded lines survive untouched
+    expect(after).toContain("domains: [Demo-Tags]");
+    expect(after).toContain("## Notes\n\nkeep me");
+    expect(after).toContain("- _root/app-demo-old.png — earlier shot");
+    const node = store.idx.get("app-demo")!;
+    expect(node.artifacts.map((a) => a.path)).toContain("_root/app-demo-shot.png");
+    expect(node.artifacts).toHaveLength(3);
+  });
+
+  it("a repeated attach adds no second entry; own tags and !sensitive land on the line", async () => {
+    shot("other.png");
+    const again = await store.attachArtifact(
+      "app-demo",
+      { path: "mockups/shot.png", caption: "home tab" },
+      HUMAN,
+    );
+    expect(again.already).toBe(true);
+    const r = await store.attachArtifact(
+      "app-demo",
+      { path: "mockups/other.png", caption: "second", domains: ["extra-tag"], sensitive: true },
+      HUMAN,
+    );
+    expect(r.path).toBe("_root/app-demo-other.png");
+    const after = readFileSync(APP(), "utf8");
+    expect(after.match(/app-demo-shot\.png/g)).toHaveLength(1);
+    expect(after).toContain("- _root/app-demo-other.png — second #extra-tag !sensitive");
+    expect(store.idx.get("app-demo")!.artifacts).toHaveLength(4);
+  });
+
+  it("detach removes the reference line, not the file", async () => {
+    const artifactFile = join(root, ".artifacts", "_root", "app-demo-shot.png");
+    expect(existsSync(artifactFile)).toBe(true);
+    const r = await store.detachArtifact("APP-DEMO", "_root/app-demo-shot.png", HUMAN);
+    expect(r.path).toBe("_root/app-demo-shot.png");
+    const after = readFileSync(APP(), "utf8");
+    expect(after).not.toContain("app-demo-shot.png");
+    expect(after).toContain("- _root/app-demo-old.png — earlier shot");
+    expect(existsSync(artifactFile)).toBe(true); // the file on disk stays
+    expect(store.idx.get("app-demo")!.artifacts.map((a) => a.path)).not.toContain(
+      "_root/app-demo-shot.png",
+    );
+    expect(store.idx.get("app-demo")!.artifacts).toHaveLength(3);
+  });
+
+  it("an item attachment still works unchanged", async () => {
+    const r = await store.attachArtifact(
+      "WS-0001",
+      { path: "mockups/shot.png", caption: "task shot" },
+      HUMAN,
+    );
+    expect(r.path).toBe("_root/ws-0001-shot.png");
+    const node = store.idx.get("WS-0001")!;
+    expect(node.artifacts.map((a) => a.path)).toContain("_root/ws-0001-shot.png");
+    await store.detachArtifact("WS-0001", "_root/ws-0001-shot.png", HUMAN);
+    expect(store.idx.get("WS-0001")!.artifacts.map((a) => a.path)).not.toContain(
+      "_root/ws-0001-shot.png",
+    );
+  });
+
+  it("a status_line document refuses the write before any copy", async () => {
+    const dest = join(root, ".artifacts", "_root", "demo-skill-shot.png");
+    await expect(
+      store.attachArtifact("demo-skill", { path: "mockups/shot.png", caption: "x" }, HUMAN),
+    ).rejects.toThrow(/status line/);
+    expect(existsSync(dest)).toBe(false);
+    await expect(
+      store.detachArtifact("demo-skill", "_root/demo-skill-shot.png", HUMAN),
+    ).rejects.toThrow(/status line/);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* TE-0844: artifacts on a machine_merge machine — local vs shared      */
+/* ------------------------------------------------------------------ */
+
+describe("merged machine artifacts (TE-0844)", () => {
+  let mHome: string;
+  let sgRoot: string;
+  let projRoot: string;
+  let mStore: PlansStore;
+  let savedHome: string | undefined;
+
+  const fm = (fields: Record<string, unknown>) =>
+    `---\n${Object.entries(fields)
+      .map(([k, v]) => `${k}: ${JSON.stringify(v)}`)
+      .join("\n")}\n---\n`;
+
+  beforeAll(async () => {
+    mHome = mkdtempSync(join(tmpdir(), "te-doc-merge-"));
+    sgRoot = join(mHome, "superglobal");
+    projRoot = join(mHome, "proj");
+    mkdirSync(join(sgRoot, "machines"), { recursive: true });
+    writeFileSync(
+      join(sgRoot, "workspace.yaml"),
+      "name: superglobal\nprefix: SGL\nplans: .\nsync: manual\npacks: [ops]\n",
+    );
+    writeFileSync(
+      join(sgRoot, "machines", "rpi5.machine.md"),
+      fm({ id: "rpi5", title: "Pi 5", host: "rpi5.local" }) + "base notes\n",
+    );
+    writeFileSync(
+      join(sgRoot, "machines", "cloud.machine.md"),
+      fm({ id: "cloud", host: "cloud.local" }) + "cloud notes\n",
+    );
+    const plansDir = join(projRoot, ".teamengage");
+    mkdirSync(join(projRoot, "machines"), { recursive: true });
+    mkdirSync(join(projRoot, "ops"), { recursive: true });
+    mkdirSync(plansDir, { recursive: true });
+    writeFileSync(
+      join(plansDir, "workspace.yaml"),
+      "name: proj\nprefix: PJ\nmachine_merge: true\npacks: [ops]\nsync: manual\ncommit: false\n",
+    );
+    writeFileSync(
+      join(projRoot, "machines", "rpi5.machine.md"),
+      fm({ id: "rpi5", apps: [{ name: "de_tasks", port: 4747 }] }) +
+        "overlay notes\n\n## Artifacts\n\n- shots/overlay.png — overlay shot\n",
+    );
+    writeFileSync(
+      join(projRoot, "ops", "deploy.playbook.yaml"),
+      "name: deploy\nsteps:\n  - { id: build, kind: cmd, run: make }\n",
+    );
+    mkdirSync(join(mHome, ".teamengage"), { recursive: true });
+    writeFileSync(
+      join(mHome, ".teamengage", "workspaces.yaml"),
+      `workspaces:\n  superglobal:\n    root: ${sgRoot}\n    superglobal: true\n  proj:\n    root: ${projRoot}\n`,
+    );
+    savedHome = process.env.TEAMENGAGE_HOME;
+    process.env.TEAMENGAGE_HOME = mHome;
+    const ws = resolveWorkspace(projRoot, { home: mHome });
+    mStore = new PlansStore(ws, "test");
+    await mStore.init();
+  });
+
+  afterAll(() => {
+    if (savedHome === undefined) delete process.env.TEAMENGAGE_HOME;
+    else process.env.TEAMENGAGE_HOME = savedHome;
+    rmSync(mHome, { recursive: true, force: true });
+  });
+
+  it("the merged node shows the overlay's ## Artifacts; a base-only machine shows none", () => {
+    expect(mStore.idx.get("rpi5")!.artifacts.map((a) => a.path)).toEqual(["shots/overlay.png"]);
+    expect(mStore.idx.get("cloud")!.artifacts).toEqual([]);
+  });
+
+  it("attach on the merged machine writes the overlay file only", async () => {
+    mkdirSync(join(projRoot, "mockups"), { recursive: true });
+    writeFileSync(join(projRoot, "mockups", "m.png"), Buffer.from([1, 2, 3]));
+    const r = await mStore.attachArtifact(
+      "rpi5",
+      { path: "mockups/m.png", caption: "deploy shot" },
+      HUMAN,
+    );
+    expect(r.path).toBe("_root/rpi5-m.png");
+    const overlay = readFileSync(join(projRoot, "machines", "rpi5.machine.md"), "utf8");
+    expect(overlay).toContain("- shots/overlay.png — overlay shot");
+    expect(overlay).toContain("- _root/rpi5-m.png — deploy shot");
+    // the shared superglobal base never gains the line
+    expect(readFileSync(join(sgRoot, "machines", "rpi5.machine.md"), "utf8")).not.toContain(
+      "rpi5-m.png",
+    );
+    expect(mStore.idx.get("rpi5")!.artifacts.map((a) => a.path)).toContain("_root/rpi5-m.png");
+  });
+
+  it("a base-only machine refuses attach — shared document, no local file, no partial copy", async () => {
+    await expect(
+      mStore.attachArtifact("cloud", { path: "mockups/m.png", caption: "x" }, HUMAN),
+    ).rejects.toThrow(/superglobal/);
+    expect(existsSync(join(projRoot, ".artifacts", "_root", "cloud-m.png"))).toBe(false);
+  });
+
+  it("detach removes the overlay line only", async () => {
+    await mStore.detachArtifact("rpi5", "_root/rpi5-m.png", HUMAN);
+    const overlay = readFileSync(join(projRoot, "machines", "rpi5.machine.md"), "utf8");
+    expect(overlay).not.toContain("rpi5-m.png");
+    expect(overlay).toContain("shots/overlay.png");
+    expect(mStore.idx.get("rpi5")!.artifacts.map((a) => a.path)).toEqual(["shots/overlay.png"]);
+  });
+
+  it("a whole-file YAML document refuses attach and detach", async () => {
+    await expect(
+      mStore.attachArtifact("deploy", { path: "mockups/m.png", caption: "x" }, HUMAN),
+    ).rejects.toThrow(/YAML/);
+    await expect(mStore.detachArtifact("deploy", "x", HUMAN)).rejects.toThrow(/YAML/);
+  });
+});

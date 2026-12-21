@@ -1,8 +1,8 @@
 import { readdir, readFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join, relative, isAbsolute, sep } from "node:path";
 import YAML from "yaml";
-import { parseItemFile, parseMarkdown } from "../files/markdown.js";
+import { documentArtifacts, parseItemFile, parseMarkdown } from "../files/markdown.js";
 import { documentGlobDir, documentKebab, documentNodeFromText } from "../files/documents.js";
 import { mergedScopeDocuments, type MergedMachineDoc } from "../ops/machine.js";
 import { globToRegExp, resolveSource } from "../files/source.js";
@@ -1176,7 +1176,7 @@ export class Index {
         meta: meta as ItemMeta,
         pack: packName,
         sections: doc.sections,
-        artifacts: [],
+        artifacts: documentArtifacts(doc.sections, doc.meta.domains),
         checks: [],
         preamble: doc.preamble,
         path: rel,
@@ -1244,7 +1244,7 @@ export class Index {
       meta: meta as ItemMeta,
       pack: packName,
       sections: d.sections,
-      artifacts: [],
+      artifacts: this.mergedDocArtifacts(d, p, ty, meta.domains),
       checks: [],
       preamble: d.preamble,
       path: rel,
@@ -1262,6 +1262,30 @@ export class Index {
     });
     this.dirtyChanged.add(id);
     if (flag) this.invalidFiles.set(abs, flag);
+  }
+
+  /**
+   * TE-0844: a merged machine node's artifacts are the writable
+   * document's own — its overlay file's `## Artifacts` when the project
+   * has one (`d.path` then names that file), nothing when only the shared
+   * superglobal base exists. The merged section list cannot answer this:
+   * it concatenates base and overlay, and the base's section is not the
+   * node's write target.
+   */
+  private mergedDocArtifacts(
+    d: MergedMachineDoc,
+    p: Pack,
+    ty: Pack["types"][number],
+    domains: unknown,
+  ): Artifact[] {
+    const abs = join(this.taskFolder(), d.path);
+    if (!existsSync(abs)) return [];
+    try {
+      const node = documentNodeFromText(readFileSync(abs, "utf8"), abs, p, ty);
+      return documentArtifacts(node.sections, domains);
+    } catch {
+      return []; // an unparseable overlay already carries a merge finding
+    }
   }
 
   /**

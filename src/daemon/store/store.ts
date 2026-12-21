@@ -495,6 +495,36 @@ export class PlansStore {
   }
 
   /**
+   * TE-0844: the writable document file behind a pack document node —
+   * where its `## Artifacts` section lives — or undefined for item nodes
+   * (their section lives in the item file). Refuses the nodes that have
+   * no markdown document to hold the section: collection nodes
+   * (workspace.yaml), whole-file YAML documents and status_line documents
+   * (the file persists only its status line), plus a merged machine whose
+   * only copy is the shared superglobal base.
+   */
+  private documentArtifactFile(it: IndexedItem, verb: string): string | undefined {
+    if (it.stored_fields === undefined) return undefined;
+    const ty = typeSpec(this.index.packOf(it) ?? PACK, it.meta.type);
+    if (ty?.files === undefined) {
+      throw new ValidationError(`${verb}: ${it.meta.id} is a collection node — it has no document file`);
+    }
+    if (ty.document?.form === "yaml") {
+      throw new ValidationError(`${verb}: ${it.meta.id} is a whole-file YAML document — no ## Artifacts section`);
+    }
+    if (ty.document?.status_line === true) {
+      throw new ForbiddenError(`${verb}: ${it.meta.id} persists only its status line — artifacts are not writable there`);
+    }
+    const abs = join(this.ws.plansDir, it.path);
+    if (!existsSync(abs)) {
+      throw new ForbiddenError(
+        `${verb}: ${it.meta.id}'s document lives in the shared superglobal workspace — no local file to write`,
+      );
+    }
+    return abs;
+  }
+
+  /**
    * Write one item file atomically; bumps version and `updated`. `recCtx`
    * carries the write's provenance: every log line and every section write
    * whose heading is a declared record stream lands through the kernel
@@ -2324,8 +2354,14 @@ ${renderRecordLine(MOVE_STREAM, {
     return this.enqueue(async () => {
       await this.assertReady();
       await this.plansRepoHealthy();
-      const it = this.index.get(id);
+      const it = this.index.getInsensitive(id);
       if (!it) throw new NotFoundError(`item ${id} not found`);
+      // TE-0844/TE-0819: every write below uses the canonical stored id —
+      // a document node's id is derived, never the caller's spelling
+      const storedId = it.meta.id;
+      // TE-0844: a document node's ## Artifacts lives in its document file;
+      // refuse the unwritable kinds before any .artifacts copy happens
+      const docAbs = this.documentArtifactFile(it, "attach");
       const caption = (a.caption ?? "").trim();
       if (!caption) throw new ValidationError("attach needs {path, caption} — the caption is empty");
       const given = (a.path ?? "").replace(/\\/g, "/");
@@ -2361,7 +2397,7 @@ ${renderRecordLine(MOVE_STREAM, {
       } else {
         const project = it.meta.project ?? "_root";
         const safe = basename(absSrc).replace(/[^A-Za-z0-9._-]+/g, "-");
-        rel = `${project}/${id.toLowerCase()}-${safe}`;
+        rel = `${project}/${storedId.toLowerCase()}-${safe}`;
         const absDest = join(artifactsRoot, rel);
         if (existsSync(absDest)) {
           if (!(await readFile(absDest)).equals(await readFile(absSrc))) {
@@ -2377,21 +2413,46 @@ ${renderRecordLine(MOVE_STREAM, {
       const now = this.clock.iso();
       const who = actor.kind === "human" ? "human" : actor.session;
       const absItem = join(this.ws.plansDir, it.path);
-      const doc = parseItemFile(await readFile(absItem, "utf8"), absItem);
+      const itemDoc =
+        docAbs === undefined
+          ? parseItemFile(await readFile(absItem, "utf8"), absItem)
+          : undefined;
       // a #tag copy of the item's domains freezes a stale snapshot on the
       // line — write no own tags so the line inherits the live domains in
       // parseArtifacts (TE-0170); #tags are for artifact-specific domains
       const own = normalizeDomains(a.domains ?? []);
-      const itemDomains = normalizeDomains(doc.meta.domains);
+      const storedDomains = itemDoc?.meta.domains ?? it.meta.domains;
+      const itemDomains = normalizeDomains(
+        (Array.isArray(storedDomains) ? storedDomains : []).filter(
+          (d): d is string => typeof d === "string",
+        ),
+      );
       const inherits =
         own.length === itemDomains.length && own.every((d) => itemDomains.includes(d));
       const tags = (inherits ? [] : own).map((d) => `#${d}`).join(" ");
       const line = `- ${rel} — ${caption}${tags ? ` ${tags}` : ""}${a.sensitive ? " !sensitive" : ""}`;
+      if (docAbs !== undefined) {
+        // TE-0844: append the line to the document's own ## Artifacts —
+        // byte-preserving like every daemon section write, no frontmatter
+        // rewrite (a document node has no version/updated to bump)
+        const text = await readFile(docAbs, "utf8");
+        if (parseArtifacts(sectionBody(text, "Artifacts")).some((x) => x.path === rel)) {
+          return { path: rel, copied, already: true };
+        }
+        const out = appendSection(text, "Artifacts", line);
+        await writeFileAtomic(docAbs, out);
+        this.onFileWrite?.(docAbs, out);
+        await this.commitPaths([it.path], `te: ${storedId} attach ${rel} by ${who}`);
+        if (copied) await this.stageTaskFiles([`.artifacts/${rel}`]);
+        await this.index.upsertFile(docAbs);
+        return { path: rel, copied, already: false };
+      }
+      const doc = itemDoc!;
       const meta = { ...doc.meta, version: doc.meta.version + 1, updated: now } as ItemMeta;
       const log = [`- ${now} ${who} attached .artifacts/${rel} — ${caption}`];
       if (this.ws.config.mode === "overlay" && doc.meta.source) {
-        const found = await resolveSource(this.ws.root, id, doc.meta.source);
-        if (!found) throw new NotFoundError(`${id}: task file ${doc.meta.source} not found`);
+        const found = await resolveSource(this.ws.root, storedId, doc.meta.source);
+        if (!found) throw new NotFoundError(`${storedId}: task file ${doc.meta.source} not found`);
         const existing = parseArtifacts(sectionBody(found.text, "Artifacts"));
         if (existing.some((x) => x.path === rel)) return { path: rel, copied, already: true };
         const out = appendSection(found.text, "Artifacts", line);
@@ -2399,14 +2460,14 @@ ${renderRecordLine(MOVE_STREAM, {
         await writeFileAtomic(abs, out);
         this.onFileWrite?.(abs, out);
         await this.writeItemDoc(absItem, doc.raw.text, meta, log);
-        await this.commitPaths([it.path], `te: ${id} attach ${rel} by ${who}`);
+        await this.commitPaths([it.path], `te: ${storedId} attach ${rel} by ${who}`);
         await this.stageTaskFiles([found.path]);
       } else {
         if (doc.artifacts.some((x) => x.path === rel)) return { path: rel, copied, already: true };
         await this.writeItemDoc(absItem, doc.raw.text, meta, log, [
           { heading: "Artifacts", text: `${line}\n` },
         ]);
-        await this.commitPaths([it.path], `te: ${id} attach ${rel} by ${who}`);
+        await this.commitPaths([it.path], `te: ${storedId} attach ${rel} by ${who}`);
       }
       if (copied) await this.stageTaskFiles([`.artifacts/${rel}`]);
       await this.index.upsertFile(absItem);
@@ -2422,23 +2483,36 @@ ${renderRecordLine(MOVE_STREAM, {
     return this.enqueue(async () => {
       await this.assertReady();
       await this.plansRepoHealthy();
-      const it = this.index.get(id);
+      const it = this.index.getInsensitive(id);
       if (!it) throw new NotFoundError(`item ${id} not found`);
+      // TE-0844: a document node's ## Artifacts lives in its document file
+      const docAbs = this.documentArtifactFile(it, "detach");
+      const storedId = it.meta.id;
       const want = (path ?? "").trim();
       if (!want) throw new ValidationError("detach needs {path}");
       const isLine = (l: string) => /^-\s+(\S+)\s+[—–]/.exec(l.trim())?.[1] === want;
       const now = this.clock.iso();
       const who = actor.kind === "human" ? "human" : actor.session;
+      if (docAbs !== undefined) {
+        const text = await readFile(docAbs, "utf8");
+        const out = removeSectionLines(text, "Artifacts", isLine);
+        if (out === undefined) throw new NotFoundError(`${storedId}: no artifact '${want}' in ## Artifacts`);
+        await writeFileAtomic(docAbs, out);
+        this.onFileWrite?.(docAbs, out);
+        await this.commitPaths([it.path], `te: ${storedId} detach ${want} by ${who}`);
+        await this.index.upsertFile(docAbs);
+        return { path: want };
+      }
       const absItem = join(this.ws.plansDir, it.path);
       const doc = parseItemFile(await readFile(absItem, "utf8"), absItem);
       const meta = { ...doc.meta, version: doc.meta.version + 1, updated: now } as ItemMeta;
       const log = [`- ${now} ${who} detached .artifacts/${want}`];
-      const commit = `te: ${id} detach ${want} by ${who}`;
+      const commit = `te: ${storedId} detach ${want} by ${who}`;
       if (this.ws.config.mode === "overlay" && doc.meta.source) {
-        const found = await resolveSource(this.ws.root, id, doc.meta.source);
-        if (!found) throw new NotFoundError(`${id}: task file ${doc.meta.source} not found`);
+        const found = await resolveSource(this.ws.root, storedId, doc.meta.source);
+        if (!found) throw new NotFoundError(`${storedId}: task file ${doc.meta.source} not found`);
         const out = removeSectionLines(found.text, "Artifacts", isLine);
-        if (out === undefined) throw new NotFoundError(`${id}: no artifact '${want}' in ## Artifacts`);
+        if (out === undefined) throw new NotFoundError(`${storedId}: no artifact '${want}' in ## Artifacts`);
         const abs = join(this.ws.root, found.path);
         await writeFileAtomic(abs, out);
         this.onFileWrite?.(abs, out);
@@ -2447,7 +2521,7 @@ ${renderRecordLine(MOVE_STREAM, {
         await this.stageTaskFiles([found.path]);
       } else {
         const out = removeSectionLines(doc.raw.text, "Artifacts", isLine);
-        if (out === undefined) throw new NotFoundError(`${id}: no artifact '${want}' in ## Artifacts`);
+        if (out === undefined) throw new NotFoundError(`${storedId}: no artifact '${want}' in ## Artifacts`);
         await this.writeItemDoc(absItem, out, meta, log);
         await this.commitPaths([it.path], commit);
       }
