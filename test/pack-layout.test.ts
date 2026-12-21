@@ -116,6 +116,11 @@ function sampleLayout() {
         fields: ["for", { field: "role", widget: "chip" }, { field: "context", widget: "markdown", span: 2 }],
       },
       {
+        id: "roles",
+        hide_empty: true,
+        fields: [{ field: "design_profiles", widget: "tags", hide_empty: true }],
+      },
+      {
         id: "memory",
         fields: [{ field: "remembered", widget: "tags", hide_empty: true }],
       },
@@ -148,6 +153,9 @@ beforeAll(async () => {
     repeat: { kind: "string", optional: true },
     context: { kind: "string", optional: true },
     remembered: { kind: "array", items: "string", optional: true },
+    // TE-0846: the apps pack's design_profiles shape — an App's selected
+    // design roles, drawn as tags in the item layout
+    design_profiles: { kind: "array", items: "string", optional: true },
     estimate: { kind: "int", optional: true },
   };
   for (const t of packRaw.types) {
@@ -163,6 +171,7 @@ beforeAll(async () => {
         "repeat",
         "context",
         "remembered",
+        "design_profiles",
         "estimate",
       ];
       t.editable = ["start_on", "due", "priority", "repeat", "context", "estimate"];
@@ -200,11 +209,12 @@ beforeAll(async () => {
     role: "ba",
     context: "PC",
     remembered: ["a", "b"],
+    design_profiles: ["database", "web", "middleware"],
     estimate: 3,
   });
   item(plansDir, "WS-0002", "epic", "no layout");
   item(plansDir, "WS-0003", "task", "draft sparse");
-  item(plansDir, "WS-0004", "task", "due today", { due: "2026-12-08" });
+  item(plansDir, "WS-0004", "task", "due today", { due: "2026-12-08", design_profiles: ["web"] });
   item(plansDir, "WS-0005", "bug", "block layout");
 
   // WS-0003 sits on draft — write it after the helper's ready default
@@ -458,6 +468,17 @@ describe("GET /api/items/<id> layout (TE-0662)", () => {
     const role = plan?.fields.find((f) => f.name === "role");
     expect(role?.editable).toBe(false);
 
+    // TE-0846: the roles section draws every selected design profile
+    const roles = layout.sections.find(
+      (s): s is LayoutSectionView => typeof s !== "string" && s.id === "roles",
+    );
+    expect(roles?.fields).toHaveLength(1);
+    expect(roles?.fields[0]).toMatchObject({
+      name: "design_profiles",
+      widget: "tags",
+      value: ["database", "web", "middleware"],
+    });
+
     // rest lists the editable fields no layout entry places — estimate
     expect(layout.rest.map((f) => f.name)).toEqual(["estimate"]);
   });
@@ -473,6 +494,12 @@ describe("GET /api/items/<id> layout (TE-0662)", () => {
     expect(dueToday?.value).toBe("2026-12-08");
     expect(dueToday?.tone).toBe("warning");
     expect(dueToday?.tone_key).toBe("today");
+
+    // TE-0846: one selected role still shows — the section is not empty-only noise
+    const rolesToday = today.layout.sections.find(
+      (s): s is LayoutSectionView => typeof s !== "string" && s.id === "roles",
+    );
+    expect(rolesToday?.fields[0]?.value).toEqual(["web"]);
   });
 
   it("a section whose show_when misses the status is left out; hide_empty entries with no value are left out", async () => {

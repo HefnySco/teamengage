@@ -1,7 +1,17 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it, expect } from "vitest";
 import YAML from "yaml";
-import { loadPack, packCandidates, validatePack, validateRegistry, type Pack } from "./load.js";
+import {
+  loadPack,
+  packCandidates,
+  resolveWorkspacePackPath,
+  validatePack,
+  validateRegistry,
+  type Pack,
+} from "./load.js";
+import { documentNodeFromText } from "../files/documents.js";
 
 /**
  * TE-0329: the apps pack — the App type, its kinds and its edges declared
@@ -86,5 +96,139 @@ describe("the apps pack (TE-0329)", () => {
     // uses — App → App
     const uses = (pack.relations ?? []).find((r) => r.id === "uses")!;
     expect(uses.to).toEqual(["app"]);
+  });
+});
+
+/**
+ * TE-0846: optional App design profiles (the E1-01 contract) — the pack
+ * declares the profile ids as data, the `app` type admits the
+ * `design_profiles` selection field and its layout shows every selected
+ * role. `kind` stays the operational kind; profiles are architectural
+ * roles, never new types or a special mixed value.
+ */
+describe("design profiles (TE-0846)", () => {
+  const appType = () => pack.types.find((t) => t.id === "app")!;
+  const appDoc = (frontmatter: string) =>
+    `---\n${frontmatter}\n---\n\n## Purpose\nx\n`;
+
+  it("declares the profile ids as a pack list — lowercase, like the kind vocabulary", () => {
+    const raw = YAML.parse(packText);
+    const ids = (raw.profiles as { id: string }[]).map((p) => p.id);
+    for (const p of [
+      "database",
+      "web",
+      "mobile",
+      "api",
+      "middleware",
+      "binary",
+      "library",
+      "firmware",
+      "infrastructure",
+      "hardware",
+    ]) {
+      expect(ids, `profile ${p}`).toContain(p);
+    }
+    // the pack case policy — declared ids are lowercase, never refused on case
+    for (const id of ids) expect(id).toBe(id.toLowerCase());
+    // profiles are not App types — the type list is unchanged
+    expect(pack.types.map((t) => t.id).sort()).toEqual(["app", "guideline"]);
+  });
+
+  it("the app type admits design_profiles and its layout places it as tags", () => {
+    const raw = YAML.parse(packText);
+    expect(raw.fields.design_profiles).toMatchObject({
+      kind: "array",
+      items: "string",
+      optional: true,
+    });
+    const app = appType();
+    expect(app.fields).toContain("design_profiles");
+    const sec = (app.layout?.sections ?? []).find(
+      (s): s is Exclude<typeof s, string> => typeof s !== "string" && s.id === "profiles",
+    );
+    expect(sec).toBeDefined();
+    expect(sec!.hide_empty).toBe(true);
+    expect(sec!.fields).toEqual([{ field: "design_profiles", widget: "tags", hide_empty: true }]);
+  });
+
+  it("an App with no profile loads unchanged — kind, aliases, skill and uses do not move", () => {
+    const doc = documentNodeFromText(
+      appDoc(
+        "id: web\ntitle: Web app\nkind: module\naliases: [webapp]\nskill: te-webclient-engineer\nuses: [de_comm]",
+      ),
+      "apps/web.app.md",
+      pack,
+      appType(),
+    );
+    expect(doc.meta.design_profiles).toBeUndefined();
+    expect(doc.storedFields.has("design_profiles")).toBe(false);
+    expect(doc.meta.kind).toBe("module");
+    expect(doc.meta.aliases).toEqual(["webapp"]);
+    expect(doc.meta.skill).toBe("te-webclient-engineer");
+    expect(doc.meta.uses).toEqual(["de_comm"]);
+    expect(doc.meta.status).toBe("active");
+  });
+
+  it("one database role, one web role and several roles share the same operational kind", () => {
+    for (const [id, profiles] of [
+      ["db", ["database"]],
+      ["web", ["web"]],
+      ["mid", ["database", "web"]],
+    ] as const) {
+      const doc = documentNodeFromText(
+        appDoc(`id: ${id}\nkind: module\ndesign_profiles: [${profiles.join(", ")}]`),
+        `apps/${id}.app.md`,
+        pack,
+        appType(),
+      );
+      expect(doc.meta.kind).toBe("module");
+      expect(doc.meta.design_profiles).toEqual([...profiles]);
+      expect(doc.storedFields.has("design_profiles")).toBe(true);
+    }
+  });
+
+  it("profile names follow the pack case policy — case alone causes no error", () => {
+    const doc = documentNodeFromText(
+      appDoc("id: web\nkind: module\ndesign_profiles: [Web, DATABASE]"),
+      "apps/web.app.md",
+      pack,
+      appType(),
+    );
+    expect(doc.meta.design_profiles).toEqual(["Web", "DATABASE"]);
+  });
+
+  it("a workspace pack file extends the profile list with no code change", () => {
+    const wsRoot = mkdtempSync(join(tmpdir(), "te-apps-ext-"));
+    try {
+      const plansDir = join(wsRoot, ".teamengage");
+      mkdirSync(plansDir, { recursive: true });
+      const dir = join(wsRoot, "packs", "apps");
+      mkdirSync(dir, { recursive: true });
+      const hardware = '  - {id: hardware,       note: "physical components"}';
+      const extended = packText.replace(
+        hardware,
+        `${hardware}\n  - {id: robotics,       note: "robotics workcell"}`,
+      );
+      expect(extended).not.toBe(packText);
+      const p = join(dir, "pack.yaml");
+      writeFileSync(p, extended);
+      // the workspace's own pack wins over the shipped one (K-d)
+      expect(resolveWorkspacePackPath(plansDir, "apps")).toBe(p);
+      const ext = loadPack(p);
+      const ids = (YAML.parse(readFileSync(p, "utf8")).profiles as { id: string }[]).map(
+        (x) => x.id,
+      );
+      expect(ids).toContain("robotics");
+      // and a document may select it — the field is a plain string list
+      const doc = documentNodeFromText(
+        appDoc("id: arm\nkind: module\ndesign_profiles: [robotics]"),
+        "apps/arm.app.md",
+        ext,
+        ext.types.find((t) => t.id === "app")!,
+      );
+      expect(doc.meta.design_profiles).toEqual(["robotics"]);
+    } finally {
+      rmSync(wsRoot, { recursive: true, force: true });
+    }
   });
 });
