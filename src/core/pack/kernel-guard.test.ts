@@ -52,7 +52,10 @@ const ALLOW: Record<string, Set<string>> = {
   "src/core/index/search.ts": new Set(["discussion"]), // search-source wire kind
   "src/core/index/why.ts": new Set(["superseded", "passed"]), // verdict and result wire text
   "src/core/files/prune.ts": new Set(["passed"]), // verify verdict wire text
-  "src/core/model/item.ts": new Set(["done", "skipped"]), // kernel ReviewFinding state spellings
+  // TE-0845: "reference" is the artifact-link default purpose — a kernel
+  // wire spelling that only collides with the research pack's type id
+  "src/core/files/markdown.ts": new Set(["reference"]),
+  "src/core/model/item.ts": new Set(["done", "skipped", "reference"]), // kernel ReviewFinding state spellings; "reference" the artifact-link default purpose
   "src/core/model/record.ts": new Set(["harvest"]), // kernel harvest stream id shares the brainstorm type spelling
   "src/core/model/workspace.ts": new Set(["hold"]), // touch-overlap mode declared by the kernel schema
   "src/core/pack/load.ts": new Set(["machine", "resource", "apps"]), // writer-machine field in the kernel record schema; the resource query key names kernel query vocabulary, not a pack ref; APPS_PACK is the shipped apps pack's own name
@@ -87,6 +90,7 @@ const ALLOW: Record<string, Set<string>> = {
   "src/core/mandate/mandate.ts": new Set(["proposed", "active", "hold"]),
   "src/daemon/mandate/mandates.ts": new Set(["proposed", "active"]),
   "src/daemon/api/ops.ts": new Set(["active", "hold", "apps", "app"]), // "apps" is the K-b resolve field name for the apps pack's Apps relation; "app" is the app: selector clause kind
+  "src/daemon/store/store.ts": new Set(["reference"]), // TE-0845: the artifact-link purpose vocabulary — "reference" is the default purpose, a wire spelling colliding with the research pack's type id
 
   // TE-0800: the app:/group: selector clause kinds — "app" shares the apps
   // pack's node-type spelling; the grammar token is selector vocabulary,

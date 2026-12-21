@@ -768,7 +768,7 @@ export function registerWriteTools(
     "attach",
     {
       description:
-        "Attach a file to an item's ## Artifacts — copied under .artifacts/ with a captioned line; remove:true drops it. sensitive:true tags !sensitive. purpose/revision/source/viewers write per-link metadata under the line (purpose: reference|revision|approval|source — a label only, never an approval). A file already under .artifacts/ is only referenced, so one file can link to many items with different purposes. No claim. Refused: '..', outside, oversize.",
+        "Attach a file to an item's ## Artifacts — copied under .artifacts/ with a captioned line; remove:true drops it. sensitive:true tags !sensitive. purpose/revision/source/viewers add per-link metadata (purpose: reference|revision|approval|source — a label, never an approval). An .artifacts/ path is only referenced — one file can link to many items. No claim. Refused: '..', outside, oversize.",
       inputSchema: {
         id: z.string(),
         path: z.string(),
