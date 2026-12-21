@@ -25,7 +25,9 @@ Ticketing workspace, and no paid agent is needed.
 - `ws/apps/legacy-export.app.md` — a legacy App: no profiles, no design
   sections. It must keep working unchanged.
 - `ws/machines/pilot-rig.machine.md` — one machine whose `apps:` list
-  attaches all three Ticketing Apps (the shared machine attachment).
+  attaches all three Ticketing Apps. Its `## Artifacts` section links the
+  same English navigation image as the Web App with a distinct link
+  purpose, so one physical file serves both nodes.
 - `ws/notes/field-guide.note.md` — a document node of `notekeeper`, an
   unrelated workspace-local pack.
 - `ws/packs/notekeeper/pack.yaml` — the unrelated pack. It declares two
@@ -52,14 +54,54 @@ Ticketing workspace, and no paid agent is needed.
 - **Navigation images** — `_root/ticketing-nav-en.png` and
   `_root/ticketing-nav-ar.png`, linked `purpose: reference` on the Web
   App; the Arabic link prefers `spec-render`, which does not cover png —
-  the board falls back to the native image viewer.
+  the board falls back to the native image viewer. The English image is
+  also linked on `pilot-rig` with `purpose: source`; both links carry the
+  same revision and origin.
 - **Viewer coverage** — `field-guide` links `field-guide-api.yaml`
   (external `spec-render` viewer) and `mystery.blob` (no viewer covers
   the extension — a usable file reference).
 
+## Demonstrated answer
+
+The MCP walkthrough builds this answer from TeamEngage reads. Each answer
+links to its source:
+
+- **Architecture** — Web uses Middleware, and Middleware uses Database.
+  Web is not a direct consumer of Database. Sources:
+  `apps/ticketing-web.app.md#frontmatter`,
+  `apps/ticketing-middleware.app.md#frontmatter`, and the derived
+  `ticketing-database` Consumers read.
+- **Reference screens** — `_root/ticketing-nav-en.png` and
+  `_root/ticketing-nav-ar.png`. Sources:
+  `apps/ticketing-web.app.md#Artifacts` and
+  `machines/pilot-rig.machine.md#Artifacts`.
+- **Confirmed decisions** — Preact and Node.js implement Web; Node.js
+  implements Middleware; SQLite is required for Database tests. Sources:
+  `apps/ticketing-web.app.md#Design status`,
+  `apps/ticketing-web.app.md#Technology`,
+  `apps/ticketing-middleware.app.md#Design status`,
+  `apps/ticketing-middleware.app.md#Technology`, and
+  `apps/ticketing-database.app.md#Design status`.
+- **Contradictions** — the Web and Middleware technology questions are
+  stale because confirmed answers already exist. Sources:
+  `apps/ticketing-web.app.md#Open decisions`,
+  `apps/ticketing-web.app.md#Technology`,
+  `apps/ticketing-middleware.app.md#Open decisions`, and
+  `apps/ticketing-middleware.app.md#Technology`.
+- **Undefined** — the SQL schema, the production database engine and the
+  ticket types. No verification plan is proof. Sources:
+  `apps/ticketing-database.app.md#Data model`,
+  `apps/ticketing-database.app.md#Open decisions`,
+  `workspace:db/schema.sql — missing`, and the three
+  `#Verification` sections.
+
 ## Reproduce
 
+Run these steps from the TeamEngage repository root:
+
 ```bash
-cd /home/mhefny/code/mcp/teamengage
 npx vitest run test/engineering-pilot.test.ts test/engineering-pilot-web.test.ts
 ```
+
+Recorded result — 2026-12-21 on `mhefnyDT`: 2 test files passed, 12
+tests passed.

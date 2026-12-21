@@ -51,8 +51,12 @@ side. The Middleware technology is Node.js — see
 
 - _root/ticketing-nav-en.png — navigation mockup, English locale
   purpose: reference
+  revision: nav-en-2026-12-21
+  source: DISC-ticketing-nav
 - _root/ticketing-nav-ar.png — navigation mockup, Arabic locale
   purpose: reference
+  revision: nav-ar-2026-12-21
+  source: DISC-ticketing-nav
   viewers: spec-render
 
 ## Source

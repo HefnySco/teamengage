@@ -72,6 +72,10 @@ function pageAndViewerChecks() {
   const db = documentBodyText(item("ticketing-database"));
   expect(db).toContain("SQL schema: TBD");
   expect(db).toContain("PostgreSQL or MySQL");
+  const machine = documentBodyText(item("pilot-rig"));
+  expect(machine).toContain("_root/ticketing-nav-en.png");
+  expect(machine).toContain("purpose: source");
+  expect(machine).toContain("revision: nav-en-2026-12-21");
 
   // a legacy App keeps its preamble-only body; the unrelated pack's note
   // shows its own sections
@@ -94,6 +98,18 @@ function pageAndViewerChecks() {
   // lands on the native image viewer, never a launch
   expect(ar.viewers).toEqual(["spec-render"]);
   expect(artifactViewer(ar, "app")).toMatchObject({
+    kind: "native",
+    viewer: { id: "board-img" },
+  });
+  const machineShared = item("pilot-rig").artifacts.find((a) =>
+    a.path.endsWith("nav-en.png"),
+  )!;
+  expect(machineShared).toMatchObject({
+    purpose: "source",
+    revision: "nav-en-2026-12-21",
+    source: "DISC-ticketing-nav",
+  });
+  expect(artifactViewer(machineShared, "machine")).toMatchObject({
     kind: "native",
     viewer: { id: "board-img" },
   });

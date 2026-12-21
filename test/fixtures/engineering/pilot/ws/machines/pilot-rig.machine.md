@@ -14,3 +14,10 @@ apps:
 
 The shared pilot machine — one `apps:` attachment carries all three
 Ticketing Apps.
+
+## Artifacts
+
+- _root/ticketing-nav-en.png — shared navigation capture kept on the pilot rig
+  purpose: source
+  revision: nav-en-2026-12-21
+  source: DISC-ticketing-nav
