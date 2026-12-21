@@ -79,6 +79,8 @@ beforeAll(async () => {
     "-i",
     key,
     "-o",
+    "IdentitiesOnly=yes",
+    "-o",
     "StrictHostKeyChecking=no",
     "-o",
     "UserKnownHostsFile=/dev/null",
