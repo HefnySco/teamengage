@@ -1077,6 +1077,322 @@ call, which pages every candidate in fill order; the header's pack
 section shows the use as `knowledge <used>/<budget>`. The per-block
 line caps stay as upper limits.
 
+## The document model and pack responsibilities (TE-0840 — proposal)
+
+This is the E1-01 design contract. It records what the document surfaces
+expose today, the read contract the E1 tasks implement, and the choices
+still open. It changes no runtime path: `documentNodeFromText`,
+`indexDocFile`, `indexMergedDoc`, `WorkspaceOps.brief`, `searchTextOf`,
+`PlansStore` and the item page keep their current behavior until the
+dependent tasks land.
+
+### Confirmed today
+
+- `documentNodeFromText` parses a pack document through the type's
+  `document.form` (`markdown` or `yaml`), derives `id`, `type`, `status`
+  and `sha256` when declared, fills pack defaults, and returns `meta`,
+  `source`, `storedFields`, `preamble`, `sections` and `sha256`. It does
+  not parse `## Artifacts` or `## Checks`, and it does not rewrite the
+  file.
+- `parseMarkdown` requires leading frontmatter, rejects conflict markers,
+  splits the body on `## ` lines into `preamble` plus ordered
+  `{heading, body}` sections, and keeps every stored frontmatter key.
+  `serializeMarkdown` returns the original bytes when nothing changed and
+  emits canonical frontmatter only when `meta` changed; it preserves the
+  file's EOL style. `splitBodySections` in the MCP format layer is
+  fence-aware; the index parser is not — a `## ` line inside a fence can
+  become a stored section. The E1 read contract must use one fence-aware
+  section view.
+- `indexDocFile` stores an `IndexedItem` with `sections`, `preamble`,
+  `stored_fields` and `invalid`; it sets `artifacts: []` and `checks: []`.
+  A re-parse under a new id deletes the stale old-id node (TE-0816), and
+  a parse failure keeps the previous node marked `invalid` while
+  recording the file in `invalidFiles`.
+- `indexMergedDoc` builds the same node shape from `MergedMachineDoc`
+  for `scope: superglobal` types under `machine_merge: true`. It bypasses
+  `documentNodeFromText`: fields are the base+overlay+`.machine.local`
+  merge, `path` is the overlay file when present else the base path, and
+  `stored_fields` is the union of keys stored on any side. The index does
+  not keep per-field or per-section provenance today.
+- `WorkspaceOps.brief` reads `meta.depends_on`, dep `Log`/`Evidence`
+  sections by first heading match, `provides:` lines, Touches, resolved
+  Apps and relation context. `source()` returns overlay task-file text
+  only; a pack document node has no `b.source`, so `briefReply` prints an
+  empty `summary:` line and `more=<slug>` pages only `it.sections` by
+  first slug match.
+- `searchTextOf` searches title plus a filtered section set for non-
+  discussions (`summary|notes|thoughts|for the human|walkthrough|
+  evidence|review|simple`), strips archive/trailer lines, and adds the
+  overlay source file text with an mtime cache. `search()` admits
+  discussions at any status and other items only when terminal; document
+  nodes are mostly excluded because their `active` status is not
+  terminal. `SearchDoc`/`SearchHit` carry no section identity today.
+- `PlansStore.isDocNode` routes writes by the type's `files:` glob.
+  `writeItemDoc` parses doc nodes through `parseDocFile`, keeps open
+  frontmatter, refuses `document.status_line` files except the lifecycle
+  transition, and does not bump `version`/`updated` for a doc-node
+  annotate/meta patch. `attachArtifact`/`detachArtifact` still parse the
+  node file with `parseItemFile` and write `## Artifacts` through the
+  item path, so they do not yet support document nodes. `captureTranscript`
+  is discussion-only.
+- The item page uses the pack layout (`lay.blocks`, `lay.sections`,
+  `lay.body.tabs`, `lay.agent_fold`). `technicalText` uses `b.source.text`
+  for source items and falls back to `Summary` + `Acceptance` when
+  `b.source` is absent — the exact gap E1-02 closes. Default body tabs are
+  `simple`, `technical`, `walkthrough`, `evidence`; the artifact strip
+  reads `it.artifacts`, which is empty for document nodes today.
+- The ops pack is the non-App document example: `machine` is
+  `scope: superglobal`, `files: 'machines/*.machine.md'`,
+  `document: {id_case: kebab}`, `keys: [id, aliases]`, with record
+  streams (file `job_trans`, section `note`, local `probe` and
+  `reach_probe`) and observed probe state. `playbook` is a whole-file
+  YAML document (`document.form: yaml`, derived `sha256`) with no
+  markdown sections.
+  The apps pack declares `app` (`files: 'apps/*.app.md'`, `keys:
+  [id, repo, aliases]`, `kind` enum, `uses`, `skill`, layout) and
+  `guideline` (`files: 'guidelines/*.guideline.md'`). Neither declares
+  design profiles or section rules today.
+
+### Ownership
+
+Four owners stay separate:
+
+- **File** — the stored document or item file owns bytes, frontmatter
+  fields and body sections. The kernel reads and writes through codecs;
+  it never invents a second stored copy of user text.
+- **Kernel** — generic mechanics: parsing, indexing, identity derivation,
+  lifecycle transitions, record streams, artifact file policy, budgets
+  and the common read contract.
+- **Pack** — vocabulary and rules: types, `files`/`document`/
+  `workspace_collection`, fields, `keys`, statuses, relations, records,
+  views, layout, validation rules, profiles and viewer declarations.
+- **Skill** — semantic judgment: what a section means, whether statements
+  conflict, how to answer a design question. Skills read through the MCP
+  surface; they never own stored fields.
+
+| Model item | Owner | Reader | Writer | Test |
+|---|---|---|---|---|
+| node id (`meta.id`) | file frontmatter `id`, else `document.id`, else filename; `document.id_case` converts | index, brief, page, search, refs | human file edit or document create; never a daemon rewrite | `src/core/pack/doc-files.test.ts`, `src/core/pack/doc-forms.test.ts`, `test/item-id-case.test.ts`, `test/document-reload.test.ts` |
+| title / name | file frontmatter (`title`, or `name` for YAML docs) | `metaTitleText` on every surface | file edit; `documentNodeFromText` only reads | `test/doc-title-fallback.test.ts`, `src/core/pack/doc-files.test.ts` |
+| status / lifecycle | pack statuses + kernel transition engine; `document.status_line` limits the write to that line | all surfaces | `PlansStore.perform` transition / `setFrontmatterScalar`; never section writers | `src/core/files/markdown.test.ts`, `test/skill-lifecycle.test.ts`, `src/core/pack/pack.test.ts` |
+| stored vs derived fields | file stores `stored_fields`; kernel derives `type`, default `status`, `id`, `sha256`, empty relation lists | index, validate, surfaces | file edit for stored fields; index for derived | `src/core/pack/doc-files.test.ts`, `src/core/pack/doc-forms.test.ts`, `src/core/index/index.test.ts` |
+| pack fields (`meta.*`) | pack `fields`/`required`/`editable`/`validate`; stored in the document | index, layout, brief, query | file edit or the fields route for `editable` | `src/core/pack/doc-files.test.ts`, `src/core/pack/doc-forms.test.ts`, `test/pack-layout.test.ts` |
+| preamble + user sections | document body; kernel indexes order and text, pack/skill own meaning | page, brief, search | human/agent file edit through a document-aware path (E1 tasks); generic write must not rewrite user sections | `src/core/pack/doc-files.test.ts` (preamble/sections), `test/document-reload.test.ts` |
+| managed sections | kernel template/state machine or a pack record stream's `section` storage | record readers, brief, page, search filters | store append/transition/record writers only | `src/core/files/markdown.test.ts`, `src/daemon/api/api.test.ts` (attach/detach), `src/daemon/api/overlay.test.ts` |
+| artifact identity | file under `.artifacts/` or an allowed workspace path; path is location, bytes/hash are identity | artifact strip, artifact API, brief/search when linked | `attachArtifact` copy under `artifacts.max_mb` and type rules | `src/daemon/api/api.test.ts` (attach/detach/serve), `src/core/files/markdown.test.ts` (`parseArtifacts`) |
+| artifact link | the `## Artifacts` line on the owning node: caption, domains, purpose, revision, source, viewers | item/doc artifact reads, MCP artifact metadata | attach/detach/share-link writers; detach removes the link, not the file | `src/core/files/markdown.test.ts`, `src/daemon/api/api.test.ts`, `test/shared-artifact-links.test.ts` (TE-0845) |
+| design profiles / section rules | pack data (`profiles`, `sections`, `validate`); the document stores only selected profile ids | validate, layout, brief/search eligibility | pack author; document stores the selection field | `src/core/pack/apps-pack.test.ts`, `src/core/pack/pack.test.ts`, `src/core/validate/validate.test.ts` (TE-0846/TE-0847) |
+| file references (`schema.sql`, `openapi.yaml`) | pack-declared reference field or document link plus a declared root/repo | validate findings, brief locator, page link | pack/human edit; no copy into `.artifacts/` | `test/design-file-references.test.ts` (TE-0849) |
+| viewer preference | pack viewer declarations; link may name optional `viewers` | web viewer, MCP artifact metadata | pack author; link writer stores the preference only | `test/artifact-viewer.test.ts`, `src/core/pack/pack.test.ts` (TE-0851) |
+| merged-machine provenance | ops pack merge rules (`SUPERGLOBAL_FIELDS`, `OVERLAY_FIELDS`) + kernel index | machine surfaces, brief, search | side-specific files: superglobal `.machine.md`/`.machine.local`, project overlay `.machine.md`/`.machine.local` | `src/core/ops/machine-merge.test.ts`, `src/core/ops/machine.test.ts`, `src/core/ops/doc-cache.test.ts`, `src/cli/commands/superglobal.test.ts` |
+
+### The common read contract
+
+Surfaces read one normalized `DocumentView`; they do not each re-derive
+sections from raw text:
+
+- `node` — canonical `id` (after `id_case`), `type`, `pack`, `status`,
+  `title`, `aliases`, `path`, `archived`, `invalid`.
+- `source` — `kind` (`item`, `document`, `collection`, `merged`), the
+  file(s) that fed it, and `sha256` when the document form declares one.
+  For `merged`, the view also carries enough provenance for a writer to
+  route a change to the owning side (see unresolved choices).
+- `fields` — `meta` plus `stored_fields`, so readers can tell stored
+  data from kernel-derived plumbing.
+- `preamble` — body text before the first `## ` heading.
+- `sections` — every `## ` section in source order with `heading`,
+  `slug`, `occurrence`, `body`, stable `ref`, `managed` class
+  (`kernel`, `record`, `user`) and an optional digest. Repeated headings
+  keep every occurrence; a name lookup returns occurrence 1 for
+  compatibility, while detail refs address the exact occurrence.
+- `artifacts` — identity (`path`, content hash/size when readable,
+  sensitivity, domains) plus link (`caption`, `purpose`, `revision`,
+  `source`, `viewers`).
+- `checks`, `profiles`, `references`, `viewers` — present only when the
+  pack/type declares them; absent means legacy behavior, not an error.
+
+Rules:
+
+1. For legacy task items, `b.source.text` remains the authoritative body
+   and `it.sections` mirrors the parsed item file. For pack document
+   nodes, the indexed document sections are authoritative; there is no
+   second source file to prefer.
+2. `managed` is decided by node class plus pack/record declaration, not
+   by heading string alone. Work items and discussions keep the kernel
+   section set; a pack document's `## Notes` is user text unless a record
+   stream owns `Notes` for that type. A managed block name must never
+   hide user text.
+3. Every surface uses the same section order and the same stable refs.
+   The item page may show full sections; the MCP brief shows a bounded
+   section index and folds bodies behind `more=<slug> page=N`; search
+   returns a heading/ref plus a ≤30-word snippet.
+4. Bounded detail reuses the existing budgets: `TRANSCRIPT_PAGE_LINES`
+   for `more=`/`page=`, `briefBudget` for context blocks and the
+   TE-0788 `brief_knowledge_budget` for knowledge. Document sections do
+   not get a private budget.
+5. Unknown or undeclared sections are user data. They stay visible,
+   searchable and referable; packs add meaning through profiles and
+   validation, never by hiding them.
+
+### Sections, profiles and compatibility
+
+- Managed sections are the headings the kernel template, state machine or
+  a pack record stream writes or reads as records (`Summary`,
+  `Acceptance`, `Checks`, `Artifacts`, `Notes`, `Thoughts`, `Log`,
+  `Evidence`, `Review`, `Handoff`, `Walkthrough`, `For the human`, the
+  discussion layer, and any `records[].storage.section` target). A type's
+  `sections:` and profile rules cannot claim a kernel-owned or
+  record-owned heading (validatePack already refuses the collision).
+- User sections are every other `## ` heading in a document, in source
+  order, including headings no pack declares. Preamble is document text,
+  not a section.
+- Repeated headings are legal user data. The index keeps source order and
+  assigns `occurrence` per slug. Managed lookups keep first-match
+  semantics; a repeated managed heading is a validation finding unless
+  the owning stream declares append semantics. Detail refs carry the
+  occurrence so a second `Open decisions` is not lost behind the first.
+- Aliases are identity keys, not content. `keys: [id, repo, aliases]`
+  resolves stored strings to the canonical node; `id_case: kebab`
+  converts case. Aliases never name sections or profiles, and a duplicate
+  alias is a `te validate` finding, not a silent pick.
+- Profiles are optional and plural. A pack declares profile ids and
+  section rules; a document stores only the selected ids in a pack field
+  (for apps, the recommendation is `design_profiles`, an array — `kind`
+  stays the operational kind and one App can be database + web). No
+  profile field means no profile rules; one profile applies its rules;
+  several profiles union their rules. A heading required by two selected
+  profiles is reported once. Case is converted, never refused.
+- `types[].sections` stays the creation/template mechanism. Profile
+  rules are validation and display metadata for documents already on
+  disk; they do not create a new document type and they do not rewrite a
+  file to satisfy a rule.
+- Backward compatibility is structural: no read or index pass rewrites
+  bytes; absent profiles, absent `## Artifacts`, absent references and
+  absent viewers all mean legacy behavior; YAML and `workspace_collection`
+  nodes expose fields/records and no fake markdown sections.
+
+### Artifacts and file references
+
+Attachment identity and link purpose are different things:
+
+- **Identity** — the file: a workspace-relative path (usually under
+  `.artifacts/`; overlay transcripts may use a sidecar path), its bytes,
+  size and hash when readable, sensitivity and domains. One physical file
+  can be linked by many nodes.
+- **Link** — the `## Artifacts` entry on one node: caption, domains,
+  `purpose`, `revision`, `source` and optional `viewers`. Detach removes
+  that link only; the file stays, and other links to the same path keep
+  resolving.
+- `purpose` is why this node links the file: `reference` (default),
+  `revision`, `approval` or `source`. `approval` means the link is
+  offered as evidence for a decision — it never records approval.
+  Approval state stays in decision records, status and `approved_by`.
+- `revision` and `source` are separate from purpose. `revision` names the
+  content version (git sha, schema version, capture id); `source` names
+  where the content came from (a discussion, an upload, a repo path).
+  A new revision does not silently replace prior evidence: readers show
+  the stored revision/hash and treat a changed file at the same path as a
+  new content identity.
+- `file:`/reference fields point to authoritative files such as
+  `schema.sql` or `openapi.yaml` without copying them into `.artifacts/`.
+  They carry a declared root/repo locator; E1-10 distinguishes missing,
+  unavailable and undecided references. An artifact line is not the place
+  for an unchecked external path.
+- `viewers` is optional link metadata naming pack-declared viewer ids.
+  It never uploads content, launches a process or invokes an external
+  tool; resolution and fallback are pack data (E1-12). A pack without a
+  viewer declaration keeps the current native/file behavior.
+- Proposed line format keeps legacy lines valid: the list line stays
+  `- <path> — <caption> [#tags] [!sensitive]`; optional link metadata is a
+  small indented `key: value` block under that line (`purpose`,
+  `revision`, `source`, `viewers`). Legacy `parseArtifacts` ignores the
+  indented lines, so old readers keep a clean caption.
+
+### Examples
+
+1. **Document without `Summary`** — `apps/web.app.md`:
+
+   ```markdown
+   ---
+   id: web
+   title: Web app
+   kind: module
+   design_profiles: [web]
+   ---
+   ## Purpose
+   Customer-facing ticket UI.
+   ## Technology
+   Preact and Node.js.
+   ## Open decisions
+   - Which schema owns ticket state?
+   ```
+
+   Contract: node id `web`; sections `Purpose`, `Technology`,
+   `Open decisions` with refs `web#purpose`, `web#technology`,
+   `web#open-decisions`; the page technical tab renders them in source
+   order; the brief prints a bounded `document:` section index and folds
+   bodies behind `more=purpose`, `more=technology`, `more=open-decisions`;
+   search may return `web#open-decisions` with a ≤30-word snippet. No
+   empty `summary:` line is required.
+
+2. **Legacy task** — an overlay task file keeps `## Summary`,
+   `## Simple`, `## Acceptance`, `## Artifacts`, `## Log` and
+   `**Touches:**`. Contract: `b.source.text` stays authoritative;
+   managed sections keep their readers/writers; `more=notes` still pages
+   the first `Notes`; artifact lines parse exactly as today; the document
+   rules do not strip work sections or invent profile requirements.
+
+3. **Machine with local and shared data** — superglobal
+   `machines/rpi5.machine.md` stores `id`, `title`, `host`, `ssh`,
+   `tier`; its `.machine.local` may store `runner`, and the runner's
+   `.machine.local` may carry the raw `env:` pin `env.ts` reads without
+   merging. Project
+   `machines/rpi5.machine.md` stores only overlay fields (`apps`,
+   `folders`, `databases`, `rules`, `tier`, `roles`) and edges.
+   Contract: the
+   merged node shows host/ssh from the base, apps/folders/rules from the
+   overlay and runner from the superglobal local file; a write to a
+   superglobal field routes to the superglobal side, an overlay field to
+   the project overlay, and a local pin to the matching `.machine.local`.
+   User sections concatenate base-first; until provenance lands, a
+   section write must name the file it came from.
+
+4. **Non-App pack** — `ops/deploy.playbook.yaml` is a whole-file YAML
+   document (`document.form: yaml`, derived `sha256`, fields `name`,
+   `title`, `target`, `steps`). Contract: the document model is generic —
+   the node id comes from `document.id: name`, fields come from the YAML
+   mapping, and there are no markdown sections, profiles or artifact
+   lines to fake. Surfaces show fields and records; validation uses the
+   pack's `validate:` rules.
+
+### E1 surface map
+
+| Surface | Reads | Writes | Bounded detail | Proof |
+|---|---|---|---|---|
+| Item page (TE-0841) | `DocumentView.sections`, `preamble`, `artifacts`, pack layout | none — display only | full user sections in source order; managed blocks keep their places | `test/pack-layout-web.test.ts`, `test/task-sheet.test.ts`, `test/page-refresh.test.ts`, `test/document-reload.test.ts` |
+| MCP brief (TE-0842) | same view + deps/decisions/knowledge | none | section index + `more=<slug> page=N`; TE-0788 knowledge budget unchanged | `src/mcp/mcp.test.ts`, `src/mcp/budget.test.ts`, `test/app-knowledge.test.ts`, `test/rules-brief.test.ts`, `test/knowledge-budget.test.ts` |
+| Search (TE-0843) | eligible document sections | none | heading/ref + ≤30-word snippet; existing ranking preserved | `src/daemon/api/search.test.ts`, `test/page-search.test.ts`, `src/mcp/mcp.test.ts` |
+| Attach/detach docs (TE-0844) | document `## Artifacts`, writable document path | `## Artifacts` link lines and `.artifacts/` copies | preserves frontmatter, comments, EOL and unrelated sections | `src/daemon/api/overlay.test.ts`, `test/document-reload.test.ts`, `src/daemon/api/api.test.ts` |
+| Shared links (TE-0845) | artifact identity + per-node link metadata | link metadata on each `## Artifacts` entry | one file, many links; detach one link only | `test/shared-artifact-links.test.ts`, `src/core/files/markdown.test.ts`, `src/daemon/api/api.test.ts` |
+| Profiles (TE-0846/TE-0847) | pack profile declarations + document headings | none to the document — findings only | required/optional headings union across selected profiles | `src/core/pack/apps-pack.test.ts`, `src/core/pack/pack.test.ts`, `src/core/validate/validate.test.ts`, `test/pack-layout.test.ts` |
+| File references (TE-0849) | declared reference fields/links + declared root | none — locator only | missing vs unavailable vs undecided; no content exposure outside root | `test/design-file-references.test.ts` |
+| Viewers (TE-0851) | pack viewer declarations + artifact identity | none — selection/fallback only | native → external → MCP → file reference; no launch/upload | `test/artifact-viewer.test.ts`, `src/core/pack/pack.test.ts` |
+
+### Unresolved choices
+
+These are open, not confirmed behavior. Each has a recommendation and a
+compatibility test.
+
+| Choice | Recommendation | Compatibility test |
+|---|---|---|
+| Section ref wire spelling for repeated headings | Structured `(node, slug, occurrence)`; text form `node#slug` for occurrence 1 and `node#slug:occurrence` for later ones; `more=` accepts the same suffix | Legacy `more=notes` still pages the first `Notes`; a doc with two `Open decisions` answers `more=open-decisions` and `more=open-decisions:2`; a heading literally named `Open decisions: 2` still resolves by exact slug first |
+| Whether `## Artifacts`/`## Checks` are managed on document nodes | `## Artifacts` managed on markdown document nodes when the type is writable; `## Checks` stays work-only | YAML docs and `status_line`/read-only docs refuse attach; legacy item artifacts and checks unchanged |
+| Search eligibility for document nodes | Include unarchived pack document nodes (`files`/`workspace_collection`) at any lifecycle status — they are references, not work; keep ordinary items terminal-only and discussions as today | Active App found by a design phrase; open task stays out; archived doc stays out; existing done-item/decision/lesson ranking unchanged |
+| Apps profile field name/shape | `design_profiles` as an array of pack-declared profile ids; `kind` remains operational | App with no field loads unchanged; `kind`, `aliases`, `skill`, `uses` untouched; case variants convert without error |
+| Artifact link metadata encoding | Indented `key: value` block under the `- path — caption` line | Legacy `parseArtifacts` ignores the block and keeps caption/tags/sensitive; new parser reads legacy lines with default purpose `reference` |
+| Merged-document write routing/provenance | Keep merged reads; add per-source provenance before E1-04/E1-05 writes need it | `machine-merge.test.ts` unchanged; a write test proves superglobal field → base, overlay field → project, local pin → `.machine.local` |
+| Viewer declaration location | Pack declares available viewers/defaults per type or extension; link `viewers` is only a preference | Pack without declarations keeps current behavior; invalid declaration is a pack-load error; preview never launches a tool |
+
 ## Design rules
 
 - **The fit-pack rule** — a change to the pack schema or to a kernel
