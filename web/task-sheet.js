@@ -396,6 +396,37 @@ export const taskSheet = ({
   return { id: meta.id ?? "", kind, place, body, rows, lines, settle, slot, consumesQuestion: kind === "ask" };
 };
 
+// TE-0841 — the technical tab's text for a pack doc node: the indexed
+// preamble plus every `## ` section in source order. Sections the page
+// already draws elsewhere — the simple/walkthrough/evidence tabs and the
+// notes/thoughts/history folds — stay out so nothing shows twice; only the
+// first occurrence of each is skipped, a repeated heading is content the
+// page's first-match lookup never shows. Summary and Acceptance do not
+// count as design content: a doc holding only them keeps the caller's
+// fallback. Returns undefined for a plain item (no indexed preamble) and
+// for a doc with no body of its own.
+const DOC_PAGE_SECTIONS = new Set(["simple", "walkthrough", "evidence", "notes", "thoughts", "log"]);
+const DOC_FALLBACK_SECTIONS = new Set(["summary", "acceptance"]);
+
+export const documentBodyText = (it) => {
+  if (typeof it?.preamble !== "string") return undefined;
+  const preamble = it.preamble;
+  const sections = Array.isArray(it?.sections) ? it.sections : [];
+  const seen = new Set();
+  const shown = sections.filter((s) => {
+    const h = String(s?.heading ?? "").toLowerCase();
+    if (!DOC_PAGE_SECTIONS.has(h)) return true;
+    if (seen.has(h)) return true;
+    seen.add(h);
+    return false;
+  });
+  const hasDesign =
+    preamble.trim() !== "" ||
+    shown.some((s) => !DOC_FALLBACK_SECTIONS.has(String(s?.heading ?? "").toLowerCase()));
+  if (!hasDesign) return undefined;
+  return preamble + shown.map((s) => `## ${s.heading}\n${s.body}`).join("");
+};
+
 /**
  * The sheet card — the lead carries the id and the point in history, then
  * the plain statement, the labelled rows, the unlabelled lines, the

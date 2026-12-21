@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 // web/task-sheet.js is a plain ES module (no types) — vitest imports it as-is
-import { taskSheet } from "../web/task-sheet.js";
+import { taskSheet, documentBodyText } from "../web/task-sheet.js";
 import { setPackData } from "../web/pack.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -484,6 +484,95 @@ describe("evidence provenance on the sheet (TE-0722)", () => {
     const old = s.rows.find((row) => row.text === "old rehearsal report has unknown proof location");
     expect(old.k).toBe("proof");
     expect(old.href).toBeUndefined();
+  });
+});
+
+describe("documentBodyText — the item page's technical tab for document nodes (TE-0841)", () => {
+  // a pack document node carries the indexed preamble; an overlay task item
+  // never does, so the helper stays out of the source-file path
+  const doc = (preamble: string, sections: { heading: string; body: string }[]) => ({
+    meta: { id: "web", type: "app", status: "active" },
+    preamble,
+    sections,
+  });
+
+  it("a normal task item (no preamble) gets no document text — the source file path wins", () => {
+    expect(documentBodyText({ meta: { id: "XJ-0101" }, sections: [{ heading: "Purpose", body: "x" }] })).toBeUndefined();
+    expect(documentBodyText(undefined)).toBeUndefined();
+  });
+
+  it("a document from another pack shows Purpose, Technology and Open decisions in source order", () => {
+    const text = documentBodyText(
+      doc("\nIntro line.\n", [
+        { heading: "Purpose", body: "Customer-facing ticket UI.\n" },
+        { heading: "Technology", body: "Preact and Node.js — وواجهة عربية\n" },
+        { heading: "Open decisions", body: "- Which schema owns ticket state?\n" },
+      ]),
+    );
+    expect(text).toBeDefined();
+    const order = ["Intro line.", "## Purpose", "## Technology", "## Open decisions"].map((s) => text!.indexOf(s));
+    expect(order.every((i) => i >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(text).toContain("وواجهة عربية");
+  });
+
+  it("Notes, Thoughts, Log, Simple, Walkthrough and Evidence stay out — the page draws them elsewhere", () => {
+    const text = documentBodyText(
+      doc("", [
+        { heading: "Purpose", body: "the point\n" },
+        { heading: "Notes", body: "agent note\n" },
+        { heading: "Thoughts", body: "- weighed\n" },
+        { heading: "Log", body: "- did a thing\n" },
+        { heading: "Simple", body: "plain words\n" },
+        { heading: "Walkthrough", body: "what changed\n" },
+        { heading: "Evidence", body: "- commit x@y\n" },
+      ]),
+    );
+    expect(text).toContain("## Purpose");
+    for (const gone of ["agent note", "weighed", "did a thing", "plain words", "what changed", "commit x@y"]) {
+      expect(text).not.toContain(gone);
+    }
+  });
+
+  it("a repeated page-owned heading keeps its later occurrences — the first-match lookup never shows them", () => {
+    const text = documentBodyText(
+      doc("", [
+        { heading: "Notes", body: "first\n" },
+        { heading: "Purpose", body: "the point\n" },
+        { heading: "Notes", body: "second\n" },
+      ]),
+    );
+    expect(text).toContain("## Purpose");
+    expect(text).toContain("second");
+    expect(text).not.toContain("first");
+  });
+
+  it("a document with no design sections keeps the caller's fallback", () => {
+    expect(
+      documentBodyText(doc("", [
+        { heading: "Summary", body: "the summary\n" },
+        { heading: "Acceptance", body: "- done when\n" },
+      ])),
+    ).toBeUndefined();
+    expect(documentBodyText(doc("", [{ heading: "Notes", body: "only notes\n" }]))).toBeUndefined();
+    // a YAML-form document has no markdown body at all
+    expect(documentBodyText(doc("", []))).toBeUndefined();
+  });
+
+  it("a refreshed document renders its new sections — the text is derived, never cached", () => {
+    const before = documentBodyText(doc("", [{ heading: "Purpose", body: "old\n" }]));
+    const after = documentBodyText(doc("", [{ heading: "Purpose", body: "new\n" }]));
+    expect(before).toContain("old");
+    expect(after).toContain("new");
+    expect(after).not.toContain("old");
+  });
+
+  it("app.js wires the document text under the source-file path and keeps the simple tab", () => {
+    const src = readFileSync(join(here, "../web/app.js"), "utf8");
+    expect(src).toContain("documentBodyText(it)");
+    expect(src).toMatch(/b\.source\s*\?\s*b\.source\.text/);
+    expect(src).toContain('tab === "simple"');
+    expect(src).toContain('sec("Simple")');
   });
 });
 

@@ -7,7 +7,7 @@ import {
   teamTab, deskRows, deskSort, deskScope, delegatePowers, DESK_SORTS, DELEGATE_TRUSTS, stewardRun,
 } from "./ops-floor.js";
 import { actionControls } from "./item-actions.js";
-import { taskSheet, TaskSheet, ReviewActions } from "./task-sheet.js";
+import { taskSheet, TaskSheet, ReviewActions, documentBodyText } from "./task-sheet.js";
 import * as pack from "./pack.js";
 import { firstView, readNavPref, readViewPref, taskWorkspacePack, writeNavPref, writeViewPref } from "./nav-prefs.js";
 import { adviceGroups, adviceRecHit, batchBody, batchRecs, defaultChecked, lastRunAt, rowApply, rowLabel, staleRun } from "./advice.js";
@@ -6812,9 +6812,13 @@ const ItemView = ({ id }) => {
   const notesText = b.source ? notesSection(b.source.text ?? "") : sec("notes");
   const thoughtsText = b.source ? sectionBody(b.source.text ?? "", "thoughts") : sec("thoughts");
   const acceptanceText = sec("Acceptance");
+  // TE-0841: a pack doc node has no overlay source file — its indexed
+  // preamble and sections are the body; a doc with no design sections
+  // keeps the Summary+Acceptance fallback
   const technicalText = b.source
     ? b.source.text?.trim() || "(the task file is empty)"
-    : `${sec("Summary")}${acceptanceText ? `\n\n## Acceptance\n${acceptanceText}` : ""}`;
+    : documentBodyText(it) ??
+      `${sec("Summary")}${acceptanceText ? `\n\n## Acceptance\n${acceptanceText}` : ""}`;
   // the drop flag — the review block's top anchor
   const reviewFlagNode = it.meta.drop_request ? html`<div class="alert alert-warning py-2 px-2 small mb-2 d-flex align-items-center gap-2 flex-wrap">
       <span><b>flagged for drop</b> by <b class=${whoCls(it.meta.drop_request.by)}>${it.meta.drop_request.by}</b> · ${ago(it.meta.drop_request.at)} ago${it.meta.drop_request.reason ? html` — ${it.meta.drop_request.reason}` : ""}</span>
