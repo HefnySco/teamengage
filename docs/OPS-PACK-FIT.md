@@ -94,6 +94,103 @@ proof. State means the kernel construct, not the migration of the ops runtime.
 | ssh fields hold references, never secrets; `.machine.local` overrides merge per runner | `machine.ts` `SSH_KEYS`, `deepMerge` | field `ssh` declared `object` with a comment — a validate-time content rule, not a schema construct — noted, not a gap |
 | records: ops events, step output, machine trans ledger, probe stores, notes | `job.ts` `emit`, `trans.ts`, `probe.ts`, `opsapi.ts` `opsAddNote` | `records:` block (`event`, `step_output`, `job_trans`, `probe`, `reach_probe`, `note`) |
 
+## E4-01 — generations on the ops side (TE-0856)
+
+The ops half of the E4-01 study; the App-side model and the shared
+example are in `docs/APP-PACK-FIT.md` 'E4-01 — parallel
+generations'. Same synthetic `andruav` / `andruav-2026` pair: one
+generation in production, one in design. All names are synthetic;
+no machine, target or playbook changes.
+
+### The deployment example
+
+| Fact | gen `andruav` — production | gen `andruav-2026` — design |
+|---|---|---|
+| targets | `de_auth_node`, comm slots — live | none yet |
+| machines | the production fleet, `installed_on` sightings current | none — nothing deployed |
+| playbooks | deploy/rollback pinned to release builds | none — design phase |
+| builds | `builds/{app}.jsonl` lines on release commits | none |
+| results | `works` verdicts per (app, machine, artifact) | none |
+
+When `andruav-2026` reaches pilot it needs deployment slots — new
+targets (staging names) or existing machines under `role: test` /
+`env: shadow`. Which one is a human decision, not a schema fact.
+
+### Mapping a generation onto ops facts
+
+The ops pack already carries every deployment fact — target → App
+(`target_app`), machine → App install records (`installed_on` with
+stored `role`/`env` and observed `version`/`artifact_hash`/`config`),
+build and result streams, `version_match` on targets, per-target
+leases. What it cannot say today is *which generation* a deployment
+serves: `targets.app` resolves to the App, and the App serves two
+generations.
+
+Options:
+
+**A. Generation as a node; ops edges name it — recommended.** The
+generation node (App-side study, option A) is the single identity.
+A target gains an optional generation reference — instance field or
+relation — so `andruav-2026-staging` binds (target → App →
+generation). `installed_on` sightings stay per machine; the build
+record gains the generation binding (gap-generation-binding, named
+in the App-side study) so a deployed artifact attributes to exactly
+one generation.
+
+**B. One target node per generation, no generation concept —
+rejected.** `andruav-prod` vs `andruav-2026-staging` as separate
+targets works until a shared App (`auth_service`, `protocol`) must
+deploy to both — then the same App needs two targets anyway, the
+"which generation" question survives inside playbooks, and nothing
+links the two targets as one product line.
+
+**C. Encode generation in `env` (`prod | shadow | gen2026`) —
+rejected.** `env` is deployment intent on one machine (run beside
+production vs replace it), not product lineage; overloading it
+hides the generation inside an enum and breaks the stored
+vocabulary.
+
+### Reused observations
+
+- `installed_on` observed `version`/`artifact_hash` history already
+  answers "which build runs on which machine" — the generation
+  attribution comes free once the build record binds the
+  generation (commit → branch → generation, or an explicit field).
+- `version_match` on a target can pin per generation once the
+  target names it.
+- Target leases already serialize deployments per target;
+  generation-scoped targets keep `gen-andruav` and
+  `andruav-2026-staging` locks separate by construction — a
+  gen-2026 deploy cannot hold the production lock.
+- `rollback_of`/`rollback_job` stay per job; a generation-scoped
+  rollback walks only its own target's steps.
+
+### Compatibility and proof on the ops side
+
+- A deploy playbook for a shared App must name the generation(s) it
+  serves; a playbook pinned to `gen-andruav` release builds must not
+  deploy `andruav-2026` artifacts — the playbook's `instance_of`
+  sha256 pin plus the generation field on its steps enforce it.
+- `result` verdicts bind (App, machine, artifact_hash); with the
+  generation binding they answer "does this generation's build work
+  on this machine" — proof never crosses generations.
+- Compatibility checks are per (App, generation): changing shared
+  `protocol` wire v3→v4 obliges a check against every generation
+  that consumes v3, run as that generation's own verify, not as a
+  side effect of the v4 build.
+
+### Decisions for the human
+
+1. Whether ops targets carry an explicit generation reference or
+   derive it from the App's generation membership — explicit is
+   unambiguous when one App serves several generations; derived is
+   enough while each target names one.
+2. Whether pilot deployments reuse production machines under
+   `role: test`/`env: shadow` or get dedicated machines — an ops
+   policy question the schema does not decide.
+3. Whether `env` stays `prod | shadow` (recommended) or gains a
+   staging value — keep lineage out of deployment intent.
+
 ## Verdict
 
 Verdict: six of the eight original gaps are closed. The relation gaps

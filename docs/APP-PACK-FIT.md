@@ -146,6 +146,159 @@ One open kernel gap: `gap-record-pack-scope` (task TE-0452). The two
 deferred rows are design decisions in `docs/KERNEL.md`, not missing
 constructs.
 
+## E4-01 — parallel generations: the App side (TE-0856)
+
+Design study for the E4 epic, from the Andruav 2026 scenario in
+TE-0833 (DISC-24 §4): the product stays in production while a new
+generation — C++ components, a new UI — is designed beside it. All
+names below are synthetic; no product code, branch or machine is
+changed. The ops half of the same study is in `docs/OPS-PACK-FIT.md`.
+
+### The example
+
+One product, `andruav`, two generations at the same time:
+
+| App (kind) | gen `andruav` — production | gen `andruav-2026` — design | Disposition |
+|---|---|---|---|
+| `andruav_android_app` (module) | Java UI, release line, live on devices | C++ core, new UI, design only | replaced |
+| `comm_server` (server) | Java service, in production | C++ service, being designed | replaced |
+| `webclient` (tool) | existing UI | new UI, being designed | replaced |
+| `protocol` (common_lib) | wire v3 | wire v4 with a migration window | shared, revised |
+| `auth_service` (server) | unchanged contract | unchanged contract | shared |
+| `storage_server` (server) | unchanged | unchanged | unchanged |
+| `udp_proxy` (server) | unchanged | unchanged | unchanged |
+
+A generation spans Apps; an App serves zero, one or several
+generations. "Shared" and "unchanged" are per-(App, generation)
+facts, not properties of the App alone — `protocol` is shared but
+revised, `auth_service` is shared and unchanged.
+
+### The six concepts, kept apart
+
+| Concept | Meaning | Where it lives today |
+|---|---|---|
+| Generation | a product design line that spans Apps | nothing — the gap this study names |
+| Phase | the generation's lifecycle stage (concept, design, development, verification, pilot, production, maintenance, deprecated, retired) | nothing — App `status` is `active`/`superseded` only |
+| Release | a specific deliverable of a generation | nothing |
+| Branch | a git development line | not data — agent knowledge only |
+| Build | a compiled output | `builds/{node}.jsonl` record stream, keyed `artifact_hash` |
+| Deployment | a build installed on a machine | `installed_on` edge + observed `version`/`artifact_hash` |
+
+The App node's `status` stays `active`: the App document describes
+the component family (`apps/*.app.md`, keys `id`/`repo`/`aliases`),
+not one generation's state. Per-generation facts — technology, UI,
+phase, branch — attach to the generation; per-(App, generation)
+facts — which repo path, which branch, which build command — need a
+scoped place the App fields do not have.
+
+### Options for generation identity
+
+**A. A `generation` node type with an App↔generation relation —
+recommended.** The generation is a document node (pack data, like
+`app` itself): fields `phase`, `release_line`, `branch`, `repo`,
+`migration`, `compatible_with`; a relation `member_of` (or `serves`)
+App → generation carries instance fields `disposition`
+(`shared | replaced | unchanged`), `branch`, `repo`, `build`. This
+reuses K-b keys, document nodes and edge objects; nothing in `src/`
+names a generation literal, same rule as the App type.
+
+**B. Generation fields on the App — rejected.** One App serves two
+generations; a flat `generation`/`branch`/`phase` field can hold one
+value. Two-valued fields or per-generation sub-objects recreate the
+edge-object pattern badly and stay unqueryable.
+
+**C. One App node per (App, generation) — rejected.** Splits App
+identity: `uses`, `installed_on`, `touches` and the key fields would
+all fork or need re-pointing; "is this the same component?" becomes
+a join the model cannot answer. The transcript's own tree keeps the
+Apps under the generations, not duplicated per generation.
+
+**D. Encode the generation in branch/repo strings only — rejected.**
+An agent cannot resolve "which generation does `Dev-V2.0` mean?"
+from a string; the ambiguity the human named ("prevent an agent
+from choosing a production branch by mistake") survives.
+
+### Agent focus and ambiguous requests
+
+Session focus already pins workspace + Apps (TE-0793,
+`SessionFocus`). The generation extends that pin: a task or session
+names `generation: andruav-2026`, and Touches/brief resolution stays
+inside that generation's member Apps.
+
+- **Explicit generation** — the item, the focus or the App edge
+  names `andruav-2026`: the agent does not ask again (the
+  transcript's rule).
+- **Ambiguous request** — "add support for the new camera interface
+  to Andruav" with no generation: the agent reports the ambiguity or
+  asks. It never defaults to production silently; production is a
+  generation like any other, and a wrong-branch commit is the exact
+  failure the human named.
+- **"Dev-V2.0" as a selector** — a branch name selects
+  `andruav-2026` only with sufficient context: the generation is
+  named, or the (App, branch) pair is unambiguous in the workspace.
+  A bare branch string is weak evidence — branches are data on the
+  generation, not the generation itself.
+
+### A design with no repository
+
+`andruav-2026` in phase `design` has no repo, no branch, no builds
+and no deployments — and that is normal, not an error. The App
+fields already allow it: `repo`, `build`, `run` are optional, and
+`apps/*.app.md` documents carry the TE-0832 design sections
+(Purpose, Technology, Contracts, Design assets) instead of build
+facts. The `build`/`result` record streams simply have no lines for
+the generation's members yet. The model must not treat "no
+repository yet" as a missing App — the App exists as a design
+target before its code does.
+
+### Migration obligations, compatibility and proof
+
+- **Migration obligations** are per replaced App: `protocol` needs a
+  wire-version mapping and a dual-run window; each replaced server
+  needs a cut-over plan. They are fields/relations on the
+  generation (`migration`, `compatible_with`), reviewed per
+  generation, not global checklist items.
+- **Compatibility checks** bind (App, generation) pairs: a change to
+  shared `auth_service` or `protocol` must be checked against every
+  generation that consumes it — the contract version each generation
+  pins, not just "does it build".
+- **Proof is per generation.** `result` records bind
+  (App, machine, artifact_hash); the artifact's commit/branch
+  attributes it to a generation. A `works` verdict for a
+  `gen-andruav` build does not verify `andruav-2026` — evidence
+  never crosses generations automatically. The generation binding
+  (explicit field on the build line, or derived from branch) is a
+  kernel need this study names: **gap-generation-binding**.
+
+### Recommendations, rejected options, decisions for the human
+
+Recommendations:
+
+1. Model the generation as a node type with an App↔generation
+   relation carrying `disposition`, `branch`, `repo` — option A.
+2. Extend session/task focus with an optional generation so the
+   agent's target is pinned, and make ambiguity an explicit
+   report/ask, never an implicit production default.
+3. Keep phase on the generation, never on the App; keep release,
+   branch, build and deployment as the separate concepts the
+   transcript table names.
+4. Bind proof to the generation through the build record
+   (gap-generation-binding) before any release claims evidence.
+
+Rejected: options B, C, D above — each loses either identity,
+queryability or the parallel-generations property.
+
+Decisions for the human:
+
+1. Where the generation type lives — an extension of the `apps`
+   pack, or the new engineering pack TE-0833 recommends for
+   requirements, contracts and generations.
+2. Whether `branch` is stored data on the generation/member edge or
+   derived from the repo — storing it makes "Dev-V2.0" resolvable.
+3. Whether a task carries an explicit generation field or resolves
+   it through focus + Touches — explicit is unambiguous, derived is
+   less noisy for single-generation workspaces.
+
 ## Verdict
 
 Verdict: the App layer fits the pack form the same way the relation
