@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 import {
@@ -366,6 +366,134 @@ export function typeFieldSpec(
         : new Set(markdownItemType(t) ? [...t.fields, ...CORE_FIELD_NAMES] : t.fields),
     required: new Set(t?.required ?? []),
   };
+}
+
+/**
+ * TE-0849: the roots and lookup a file_ref resolution needs. `taskRoot`
+ * is the task-folder root (the `workspace` root); `repoDir` maps a repo
+ * name to its local checkout — absent or undefined means the repo is not
+ * on this machine, which reads as `unavailable`, never `missing`.
+ */
+export interface FileReferenceEnv {
+  taskRoot: string;
+  repoDir?: (name: string) => string | undefined;
+}
+
+/** What one stored reference value resolved to. */
+export type FileReferenceState =
+  | "ok"         // the file exists under the resolved root
+  | "missing"    // the root resolved, the file is absent
+  | "unavailable"// the named repo has no local checkout here
+  | "undecided"  // the value does not name a resolvable root
+  | "outside";   // the path escapes its declared root — content is never exposed
+
+export interface FileReferenceHit {
+  /** the pack field holding the value */
+  field: string;
+  /** the stored value, qualifier included */
+  value: string;
+  /** the path part, `@<root>` qualifier stripped */
+  path: string;
+  /** the root kind the path resolved against */
+  root?: "workspace" | "repo";
+  /** the repo name the root resolved through, when root is repo */
+  repo?: string;
+  /** the absolute directory the path joins under */
+  dir?: string;
+  /** the resolved absolute file path */
+  file?: string;
+  state: FileReferenceState;
+}
+
+/**
+ * `<path>@<root>` — the root qualifier is the text after the last `@`,
+ * and only when it carries no `/` (repo names may, path segments always
+ * do — `design/@2x/logo.png` stays a literal path). `workspace`, `repo`
+ * and any other name are qualifiers; anything else is part of the path.
+ */
+function splitFileRefValue(value: string): { path: string; qualifier?: string } {
+  const at = value.lastIndexOf("@");
+  if (at <= 0 || at === value.length - 1) return { path: value };
+  const qualifier = value.slice(at + 1);
+  if (qualifier.includes("/")) return { path: value };
+  return { path: value.slice(0, at), qualifier };
+}
+
+/** The directory a root qualifier names, or the state that stops resolution. */
+function fileRefRootDir(
+  qualifier: string | undefined,
+  spec: NonNullable<Pack["fields"][string]["file_ref"]>,
+  fields: Record<string, unknown>,
+  env: FileReferenceEnv,
+): { dir?: string; root?: "workspace" | "repo"; repo?: string; state?: FileReferenceState } {
+  const repoRoot = (): { dir?: string; root?: "workspace" | "repo"; repo?: string; state?: FileReferenceState } => {
+    const name = fields[spec.repo_field ?? "repo"];
+    if (typeof name !== "string" || !name.trim()) return { state: "undecided" };
+    const dir = env.repoDir?.(name.trim());
+    if (!dir || !existsSync(dir)) return { state: "unavailable", repo: name.trim() };
+    return { dir, root: "repo", repo: name.trim() };
+  };
+  if (qualifier === undefined) {
+    if (spec.root === "workspace") return { dir: env.taskRoot, root: "workspace" };
+    if (spec.root === "repo") return repoRoot();
+    return { state: "undecided" };
+  }
+  if (qualifier === "workspace") return { dir: env.taskRoot, root: "workspace" };
+  if (qualifier === "repo") return repoRoot();
+  const dir = env.repoDir?.(qualifier);
+  if (!dir || !existsSync(dir)) return { state: "unavailable", repo: qualifier };
+  return { dir, root: "repo", repo: qualifier };
+}
+
+/**
+ * Resolve every stored value of the pack's `file_ref` fields against their
+ * declared roots (TE-0849). The result is a locator plus a state — the
+ * file's content is never read here, and a path that escapes its root is
+ * reported `outside` so no surface can expose it.
+ */
+export function fileReferencesOf(
+  pack: Pack,
+  fields: Record<string, unknown>,
+  env: FileReferenceEnv,
+): FileReferenceHit[] {
+  const out: FileReferenceHit[] = [];
+  for (const [fname, spec] of Object.entries(pack.fields)) {
+    const fr = spec.file_ref;
+    if (fr === undefined) continue;
+    const raw = fields[fname];
+    const values = Array.isArray(raw) ? raw : [raw];
+    for (const v of values) {
+      if (typeof v !== "string" || !v.trim()) continue;
+      const value = v.trim();
+      const { path, qualifier } = splitFileRefValue(value);
+      const hit: FileReferenceHit = { field: fname, value, path, state: "undecided" };
+      if (!path) {
+        out.push(hit);
+        continue;
+      }
+      const root = fileRefRootDir(qualifier, fr, fields, env);
+      hit.root = root.root;
+      hit.repo = root.repo;
+      if (root.state !== undefined) {
+        hit.state = root.state;
+        out.push(hit);
+        continue;
+      }
+      const dir = root.dir!;
+      hit.dir = dir;
+      const file = resolve(dir, path);
+      hit.file = file;
+      if (file !== dir && !file.startsWith(dir + sep)) {
+        hit.state = "outside";
+      } else if (existsSync(file) && statSync(file).isFile()) {
+        hit.state = "ok";
+      } else {
+        hit.state = "missing";
+      }
+      out.push(hit);
+    }
+  }
+  return out;
 }
 
 /**
@@ -1286,6 +1414,31 @@ export function validatePack(raw: unknown, path: string): Pack {
         fail(path, `field '${fname}' drives flag '${flag}' — the name is already a when condition`);
       }
       dateFlags.add(flag);
+    }
+  }
+
+  // TE-0849: a file_ref field carries design-file references — string
+  // values only (a scalar or a string list), and its repo_field names a
+  // declared field so a repo-rooted reference can find its checkout
+  for (const [fname, spec] of Object.entries(pack.fields)) {
+    const fr = spec.file_ref;
+    if (fr === undefined) continue;
+    const stringCarrying =
+      spec.kind === "string" || (spec.kind === "array" && spec.items === "string");
+    if (!stringCarrying) {
+      fail(
+        path,
+        `field '${fname}' is ${spec.kind}${spec.items ? ` items: ${spec.items}` : ""} — file_ref needs a string field or a string list`,
+      );
+    }
+    const repoField = fr.repo_field ?? "repo";
+    if (fr.root === "repo" || repoField !== "repo") {
+      if (pack.fields[repoField] === undefined) {
+        fail(
+          path,
+          `field '${fname}' file_ref names repo_field '${repoField}' — not in the pack fields map`,
+        );
+      }
     }
   }
 

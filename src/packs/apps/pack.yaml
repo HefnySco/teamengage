@@ -69,7 +69,7 @@ types:
     keys: [id, repo, aliases]            # the strings that resolve to this node (K-b)
     statuses: [active]
     initial: active
-    fields: [id, title, status, kind, design_profiles, repo, build, run, cwd, args, aliases, domains, uses, version, skill]
+    fields: [id, title, status, kind, design_profiles, design_files, repo, build, run, cwd, args, aliases, domains, uses, version, skill]
     required: [id, title, kind]
     # TE-0847: `design_profiles` stores the selected ids; profile_sections
     # unions the `## ` headings the selection requires — common headings
@@ -177,6 +177,13 @@ fields:
   # document with none keeps the legacy shape; the value is a plain
   # string list, so case alone is never an error.
   design_profiles: {kind: array, items: string, optional: true}
+  # TE-0849: the App's authoritative design files — schema.sql,
+  # openapi.yaml — named by locator only, never copied into the doc.
+  # Bare paths resolve under the App's `repo` checkout; `@workspace` or
+  # `@<repo>` qualifies another root. te validate reports missing,
+  # unavailable and undecided references — an unchecked external path
+  # never passes as a verified one.
+  design_files:     {kind: array, items: string, optional: true, file_ref: {root: repo, repo_field: repo}}
   applies_to:      {kind: array, items: ref, optional: true}
   derived_from:    {kind: array, items: ref, optional: true}
   decision:        {kind: string, optional: true}

@@ -64,6 +64,8 @@ import {
   type Pack,
 } from "../../core/pack/index.js";
 import { parseDocFile } from "../../core/files/markdown.js";
+import { fileReferencesOf } from "../../core/pack/load.js";
+import { resolveRepoDir, resolveRepoDirs } from "../../core/config/config.js";
 import {
   DRAFT_STATUS,
   READY_STATUS,
@@ -439,6 +441,54 @@ function packBriefLines(ops: WorkspaceOps, b: BriefResult, session?: Session): s
 }
 
 /**
+ * TE-0849: the brief's source-locator block for declared `file_ref`
+ * fields — each stored value resolves to a root and a state. The block
+ * names the locator, never the file's content; an `outside` path and an
+ * `undecided` root report without exposing anything.
+ */
+function fileReferenceLines(
+  ops: WorkspaceOps,
+  ctx: DaemonCtx,
+  it: IndexedItem,
+): string[] {
+  const pack = ops.index.packOf(it) ?? PACK;
+  if (!Object.values(pack.fields).some((s) => s.file_ref !== undefined)) return [];
+  const repoDirs = resolveRepoDirs(ops.wsr.ws, ctx.home);
+  const hits = fileReferencesOf(pack, it.meta as unknown as Record<string, unknown>, {
+    taskRoot: taskFolderOf(ops.wsr.ws.plansDir),
+    repoDir: (name) => resolveRepoDir(ops.wsr.ws, name, repoDirs, ctx.home),
+  });
+  if (!hits.length) return [];
+  const lines = ["references (locators only — content is never inlined):"];
+  for (const h of hits) {
+    const at =
+      h.root === "repo"
+        ? `${h.repo ?? "repo"}:${h.path}`
+        : h.root === "workspace"
+          ? `workspace:${h.path}`
+          : h.value;
+    switch (h.state) {
+      case "ok":
+        lines.push(`  ${h.field}: ${at} — ok`);
+        break;
+      case "missing":
+        lines.push(`  ${h.field}: ${at} — missing`);
+        break;
+      case "unavailable":
+        lines.push(`  ${h.field}: ${at} — repo '${h.repo}' has no checkout on this machine`);
+        break;
+      case "outside":
+        lines.push(`  ${h.field}: ${h.value} — outside its declared root; not exposed`);
+        break;
+      case "undecided":
+        lines.push(`  ${h.field}: ${h.value} — undecided root; not verified`);
+        break;
+    }
+  }
+  return lines;
+}
+
+/**
  * The brief reply (TE-0350, sectioned for TE-0356): the item line, findings,
  * submission blocks, source and acceptance, then the context blocks folded
  * under BRIEF_BUDGET — shared by the brief tool and start's inlined brief.
@@ -776,6 +826,9 @@ export async function briefReply(
       push(`body:${s.slug}`, s.rendered, { heading: "", canonical: s.canonical });
     }
   }
+  // TE-0849: declared file_ref fields — the brief names each source
+  // locator and its state, never the file's content
+  push("references", fileReferenceLines(ops, ctx, it));
   const acc = isDocNode ? "" : sec("Acceptance");
   if (acc) push("acceptance", [`acceptance:\n${acc}`]);
   if (b.checks.length || b.checks_waived?.length) {

@@ -31,7 +31,7 @@ import {
 } from "../pack/index.js";
 import { teHome, loadMachineConfig, loadWorkspaceConfig } from "../config/config.js";
 import { normalizeDomain } from "../domains/domains.js";
-import { APPS_PACK } from "../pack/load.js";
+import { APPS_PACK, fileReferencesOf } from "../pack/load.js";
 import { agentModel } from "../metrics/metrics.js";
 import { agentName as commandAgentName, commandModel } from "../dispatch/selector.js";
 import { agentsMdStatus, agentsMdText } from "../files/template.js";
@@ -168,6 +168,9 @@ export type FindingKind =
   | "bad_filing"
   | "missing_folder"
   | "folder_tree"
+  // TE-0849: a declared file_ref value that is missing, outside its root,
+  // undecided or whose repo has no local checkout
+  | "file_reference"
   // TE-0656 / D-0044: a container's stored status sits on a different
   // phase than its derived display status
   | "status_mismatch"
@@ -255,6 +258,10 @@ export interface ValidateOpts {
    *  the declared links second). Absent skips the mirror_source_done
    *  finding. */
   mirrorSourceStatus?: (ref: string) => string | undefined;
+  /** TE-0849: repo name → local checkout dir for declared file_ref
+   *  references (resolveRepoDir bound by the caller). Absent, repo-rooted
+   *  references report `unavailable` — never a false `missing`. */
+  fileRepoDir?: (name: string) => string | undefined;
 }
 
 /** The text `te agents-md` prints for this machine's daemon — null while no
@@ -1000,6 +1007,8 @@ export interface ScanCtx {
   taskRoot: string;
   /** TE-0704: ValidateOpts.mirrorSourceStatus carried to itemLinkFindings */
   mirrorSourceStatus?: (ref: string) => string | undefined;
+  /** TE-0849: ValidateOpts.fileRepoDir carried to fileReferenceFindings */
+  fileRepoDir?: (name: string) => string | undefined;
 }
 
 /** Build the ScanCtx validate() and the daemon's incremental scan share. */
@@ -1010,6 +1019,7 @@ export function scanCtx(index: Index, opts: ValidateOpts = {}): ScanCtx {
     folderNodes: new Map([...index.folders.entries()].map(([id, f]) => [id, f.node])),
     taskRoot: taskFolderOf(index.plansDir),
     mirrorSourceStatus: opts.mirrorSourceStatus,
+    fileRepoDir: opts.fileRepoDir,
   };
 }
 
@@ -1965,6 +1975,68 @@ export function derivedStatusFindings(index: Index): Finding[] {
   return out;
 }
 
+/**
+ * TE-0849: declared `file_ref` fields — every stored value resolves to a
+ * locator plus a state. `missing` names the doc and the reference, so a
+ * restored file clears the finding; `unavailable` means the repo has no
+ * checkout here (never a false `missing`); `undecided` and `outside`
+ * report without exposing the file.
+ */
+export function fileReferenceFindings(index: Index, ctx: ScanCtx): Finding[] {
+  const findings: Finding[] = [];
+  const f = (x: Finding) => findings.push(x);
+  const env = { taskRoot: ctx.taskRoot, repoDir: ctx.fileRepoDir };
+  for (const it of index.items.values()) {
+    const pack = index.packOf(it);
+    if (!pack) continue;
+    const fields = it.meta as unknown as Record<string, unknown>;
+    for (const hit of fileReferencesOf(pack, fields, env)) {
+      const where = hit.root === "repo" ? `repo '${hit.repo}'` : hit.root === "workspace" ? "the workspace" : "no resolvable root";
+      switch (hit.state) {
+        case "missing":
+          f({
+            severity: "warning",
+            kind: "file_reference",
+            item: it.meta.id,
+            fix: `write '${hit.field}: ${hit.value}' pointing at a file that exists under ${where}`,
+            message: `${it.meta.id} '${hit.field}' references '${hit.path}' — file missing under ${where}`,
+          });
+          break;
+        case "unavailable":
+          f({
+            severity: "warning",
+            kind: "file_reference",
+            item: it.meta.id,
+            fix: `clone the repo on this machine, or change '${hit.field}' to a resolvable root`,
+            message: `${it.meta.id} '${hit.field}' references '${hit.path}' — repo '${hit.repo}' has no local checkout here (unavailable, not missing)`,
+          });
+          break;
+        case "outside":
+          f({
+            severity: "warning",
+            kind: "file_reference",
+            item: it.meta.id,
+            fix: `keep '${hit.field}' paths inside the declared root`,
+            message: `${it.meta.id} '${hit.field}' references '${hit.path}' — path escapes its declared root; content is never exposed`,
+          });
+          break;
+        case "undecided":
+          f({
+            severity: "warning",
+            kind: "file_reference",
+            item: it.meta.id,
+            fix: `add a root qualifier ('@workspace', '@repo', '@<repo>') or leave the field empty`,
+            message: `${it.meta.id} '${hit.field}' references '${hit.value}' — undecided root; not verified`,
+          });
+          break;
+        case "ok":
+          break;
+      }
+    }
+  }
+  return findings;
+}
+
 export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
   const ctx = scanCtx(index, opts);
   const findings: Finding[] = [];
@@ -1986,6 +2058,7 @@ export function validate(index: Index, opts: ValidateOpts = {}): Finding[] {
   findings.push(...validationRuleFindings(index.loadedPacks(), validationNodesOf(index)));
   findings.push(...twinItemFindings(index));
   findings.push(...derivedStatusFindings(index));
+  findings.push(...fileReferenceFindings(index, ctx));
   for (const it of index.items.values()) findings.push(...simpleFindings(it, ctx));
   findings.push(...claimOverlapFindings(index, opts.roots));
   findings.push(...workspaceFindings(index, opts, ctx));

@@ -361,6 +361,7 @@ import {
   appDomainFindings,
   appSkillFindings,
   twinItemFindings,
+  fileReferenceFindings,
   simpleFindings,
   claimOverlapFindings,
   workspaceFindings,
@@ -7395,6 +7396,7 @@ export class WorkspaceOps {
       ...appSkillFindings(idx),
       ...validationRuleFindings(idx.loadedPacks(), validationNodesOf(idx)),
       ...twinItemFindings(idx),
+      ...fileReferenceFindings(idx, ctx),
       ...this.emitItemSection(st, "simple"),
       ...claimOverlapFindings(idx, opts.roots),
       ...workspaceFindings(idx, opts, ctx),
@@ -7457,6 +7459,9 @@ export class WorkspaceOps {
           return undefined;
         }
       },
+      // TE-0849: a file_ref's repo name resolves through the same
+      // repo-dir map `te verify` Checks `repo:` names use
+      fileRepoDir: (name) => this.repoDir(name),
       ...(lessons ? { lessons } : {}),
       ...(lessonsStaleAfterMs !== undefined ? { lessonsStaleAfterMs } : {}),
       ...(memoryReviewAfterMs > 0 ? { memoryReviewAfterMs } : {}),

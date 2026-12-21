@@ -984,6 +984,20 @@ const FieldSpec = z.object({
   /** TE-0398 / G1: the flags this date drives — `date` fields, or an
    *  `array items: object` field whose members carry a `member` date */
   drives: DateDrivesSpec.optional(),
+  /** TE-0849: the field's string values are references to authoritative
+   *  design files (schema.sql, openapi.yaml) — locators, never uploads.
+   *  `root` is the default root a bare path resolves against (`workspace`
+   *  = the task-folder root, `repo` = the checkout the `repo_field` names,
+   *  default `repo`); absent, every value must qualify its root as
+   *  `<path>@<root>` where root is `workspace`, `repo` or a repo name.
+   *  String fields and string lists only — validatePack refuses the rest. */
+  file_ref: z
+    .object({
+      root: z.enum(["workspace", "repo"]).optional(),
+      repo_field: z.string().min(1).optional(),
+    })
+    .strict()
+    .optional(),
   note: z.string().optional(),
 });
 
