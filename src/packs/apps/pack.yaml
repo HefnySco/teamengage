@@ -80,6 +80,8 @@ relations:
   - id: uses                       # App → App (a module uses a common lib)
     field: uses
     to: [app]
+    resolve: keys                  # the App's id, repo or alias names the node
+    reverse: {id: consumers, label: "Consumers"}
     effect: none
   - id: applies_to                 # guideline → App; `paths` narrows scope
     field: applies_to

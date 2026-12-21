@@ -111,6 +111,7 @@ routes in `src/agent` + `src/daemon/api`, tools in `src/mcp/tools` +
 |---|---|
 | `GET /api/items` (incl. `has_simple` per item — TE-0366) | daemon/api/api.test.ts › "lists items with derived flags" |
 | `GET /api/items/:id` | daemon/api/api.test.ts › "brief resolves dep outcomes and target resources" |
+| App consumers — the apps pack `uses` relation resolves App keys and declares the `consumers` reverse facet, so an App's direct consumers show on the item payload, brief and `~consumers`/`#~consumers` query fields | test/app-consumers.test.ts › "lists only the direct consumer on the brief, the query fields and the item data" · "moves the consumer on the next derive when the uses link changes" |
 | `GET /api/items/:id/problems` | daemon/api/api.test.ts › "GET /api/items/:id/problems returns the chip's set — open first; non-epics get none" |
 | `GET /api/items/:id/followup-hints` | daemon/api/api.test.ts › "followup-hints: default title names the source; suggested domains merge its own with inferred (TE-0250)" |
 | `GET /api/items/:id/artifacts` · `GET /api/artifacts` · `GET /api/artifacts/file` | daemon/api/api.test.ts › "serves files under .artifacts, refuses escapes, lists per item and workspace" |
