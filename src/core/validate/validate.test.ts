@@ -655,4 +655,120 @@ describe("validate", () => {
     expect(byDir("good")).toBeUndefined();
     rmSync(d, { recursive: true, force: true });
   });
+
+  it("TE-0847: profile section rules — absent or blank required headings report on a non-App pack, an edit clears them, shared headings dedup", async () => {
+    const d = mkdtempSync(join(tmpdir(), "te-prof-"));
+    const p = join(d, ".teamengage");
+    mkdirSync(p, { recursive: true });
+    mkdirSync(join(d, "packs", "prof"), { recursive: true });
+    mkdirSync(join(d, "specs"), { recursive: true });
+    // a non-App pack: a `spec` document type whose `roles` field selects
+    // profiles; common + role-specific headings union at validate time
+    writeFileSync(
+      join(d, "packs", "prof", "pack.yaml"),
+      `name: prof
+version: 0.0.1
+phases: [ready, done]
+statuses:
+  - {id: ready, phase: ready}
+  - {id: done, phase: done, terminal: true}
+turn: {human: [ready], agent: [done]}
+actors: [agent, human]
+profiles:
+  - {id: web,    note: "browser UI"}
+  - {id: mobile, note: "mobile UI"}
+  - {id: api,    note: "service contract"}
+types:
+  - {id: task, claimable: true}
+  - id: spec
+    claimable: false
+    files: 'specs/*.spec.md'
+    statuses: [ready]
+    initial: ready
+    fields: [id, title, status, roles]
+    required: [id, title, status]
+    profile_field: roles
+    profile_sections:
+      common:
+        required: [Purpose, Design status]
+        optional: [Verification]
+      profiles:
+        web:    {required: [UI surfaces]}
+        mobile: {required: [UI surfaces, Client platform]}
+        api:    {required: [Endpoints]}
+transitions:
+  - {action: complete, from: [ready], to: done, by: human, types: [task]}
+fields:
+  id:     {kind: string}
+  type:   {kind: enum, values_ref: types}
+  title:  {kind: string}
+  status: {kind: enum, values_ref: statuses, default: ready}
+  roles:  {kind: array, items: string, optional: true}
+`,
+    );
+    writeFileSync(join(p, "workspace.yaml"), "name: ws\nprefix: WS\npacks: [prof]\n");
+    const spec = (id: string, fm: string, body: string) =>
+      writeFileSync(join(d, "specs", `${id}.spec.md`), `---\n${fm}\n---\n\n${body}`);
+    const base = (id: string, extra = "") =>
+      `id: ${id}\ntype: spec\ntitle: ${id}\nstatus: ready\n${extra}`;
+    // two profiles, three missing required headings (one shared none here)
+    spec("SP-0001", base("SP-0001", "roles: [web, api]\n"), "## Purpose\nwhy\n");
+    // web+mobile share 'UI surfaces' — one finding, not two; 'Client platform' adds one
+    spec(
+      "SP-0002",
+      base("SP-0002", "roles: [web, mobile]\n"),
+      "## Purpose\nx\n## Design status\ndraft\n",
+    );
+    // no profile selection — no section findings at all, body or not
+    spec("SP-0003", base("SP-0003"), "");
+    // case-insensitive heading match; a blank required section still reports;
+    // the optional 'Verification' heading stays absent without a finding
+    spec(
+      "SP-0004",
+      base("SP-0004", "roles: [api]\n"),
+      "## Purpose\nx\n## Design Status\ndraft\n## endpoints\n\n",
+    );
+    // field rules still run beside the section rules — a missing required
+    // meta field reports required_field while sections report missing_section
+    spec("SP-0005", "id: SP-0005\ntype: spec\nstatus: ready\nroles: [web]\n", "## Purpose\nx\n");
+    const miss = async () => {
+      const idx = await Index.load(p);
+      return {
+        idx,
+        findings: validate(idx, { webDir: null }).filter((f) => f.kind === "missing_section"),
+      };
+    };
+    let { findings } = await miss();
+    const byItem = (id: string) => findings.filter((f) => f.item === id);
+    const msgs = (id: string) => byItem(id).map((f) => f.message);
+    expect(msgs("SP-0001")).toHaveLength(3);
+    expect(msgs("SP-0001").join("\n")).toContain("Design status");
+    expect(msgs("SP-0001").join("\n")).toContain("Endpoints");
+    expect(msgs("SP-0001").join("\n")).toContain("UI surfaces");
+    expect(byItem("SP-0001")[0].severity).toBe("warning");
+    // the shared 'UI surfaces' heading reports once for the web+mobile pair
+    const sp2 = msgs("SP-0002");
+    expect(sp2.filter((m) => m.includes("UI surfaces"))).toHaveLength(1);
+    expect(sp2.join("\n")).toContain("Client platform");
+    expect(sp2).toHaveLength(2);
+    expect(byItem("SP-0003")).toHaveLength(0);
+    // '## Design Status' satisfied 'Design status'; '## endpoints' is blank
+    const sp4 = byItem("SP-0004");
+    expect(sp4).toHaveLength(1);
+    expect(sp4[0].message).toContain("Endpoints");
+    expect(sp4[0].message).toContain("empty");
+    // SP-0005: required_field fires on the missing title; sections still report
+    const kinds = validate(await Index.load(p), { webDir: null });
+    expect(kinds.some((f) => f.kind === "required_field" && f.item === "SP-0005")).toBe(true);
+    expect(kinds.filter((f) => f.kind === "missing_section" && f.item === "SP-0005")).toHaveLength(2);
+    // editing the document clears its findings — never a rewrite of the file
+    spec(
+      "SP-0001",
+      base("SP-0001", "roles: [web, api]\n"),
+      "## Purpose\nwhy\n## Design status\ndraft\n## UI surfaces\nscreens\n## Endpoints\napi\n",
+    );
+    ({ findings } = await miss());
+    expect(byItem("SP-0001")).toHaveLength(0);
+    rmSync(d, { recursive: true, force: true });
+  });
 });

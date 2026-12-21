@@ -43,13 +43,13 @@ turn:
 
 actors: [agent, human, daemon]
 
-# TE-0846: optional design profiles — the architectural roles an App may
-# carry beside its operational `kind` (the E1-01 contract, DISC-24). A
-# document selects ids in the `design_profiles` field; an App with none
-# keeps the legacy shape, and one App may carry several. TE-0847 lands
-# the schema slot and the per-profile section rules; until then the list
-# is pack data the field's values name — no product role literal enters
-# generic code.
+# TE-0846/TE-0847: optional design profiles — the architectural roles an
+# App may carry beside its operational `kind` (the E1-01 contract,
+# DISC-24). A document selects ids in the `design_profiles` field; an App
+# with none keeps the legacy shape, and one App may carry several. The
+# app type's profile_sections union the common and role-specific `## `
+# headings the selection requires — findings only, never a rewrite, and
+# no product role literal enters generic code.
 profiles:
   - {id: database,       note: "data structures and persistence"}
   - {id: web,            note: "browser interface"}
@@ -71,6 +71,26 @@ types:
     initial: active
     fields: [id, title, status, kind, design_profiles, repo, build, run, cwd, args, aliases, domains, uses, version, skill]
     required: [id, title, kind]
+    # TE-0847: `design_profiles` stores the selected ids; profile_sections
+    # unions the `## ` headings the selection requires — common headings
+    # for every selection, profile headings keyed by declared id. A
+    # missing or blank required heading is a finding, never a rewrite.
+    profile_field: design_profiles
+    profile_sections:
+      common:
+        required: [Purpose, Design status]
+        optional: [Technology, Responsibilities, Exclusions, Verification, Open decisions]
+      profiles:
+        database:       {required: [Data model], optional: [Storage, Migration]}
+        web:            {required: [UI surfaces], optional: [Frontend stack]}
+        mobile:         {required: [UI surfaces], optional: [Client platform]}
+        api:            {required: [Endpoints], optional: [Contracts]}
+        middleware:     {required: [Business rules], optional: [Side effects]}
+        binary:         {required: [CLI surface], optional: [Packaging]}
+        library:        {required: [Public API], optional: [Consumers]}
+        firmware:       {required: [Hardware interface], optional: [Boot sequence]}
+        infrastructure: {required: [Deployment], optional: [Environments]}
+        hardware:       {required: [Bill of materials], optional: [Wiring]}
     note: "a module, server, tool, script or common lib — where the code is and how to build/run it"
     # TE-0785: the persona section shows the workspace skill an agent
     # loads for this App — the kernel section blocks keep their places

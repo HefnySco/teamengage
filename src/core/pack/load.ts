@@ -19,6 +19,7 @@ import {
   type FieldConditionSpec,
   type LayoutEntrySpec,
   type PackFrom,
+  type ProfileSectionSpec,
   type PackRelation,
   type PackTransition,
   type TypeClass,
@@ -606,6 +607,15 @@ export function validatePack(raw: unknown, path: string): Pack {
   const typeIds = pack.types.map((t) => t.id);
   const typeSet = new Set(typeIds);
   if (typeSet.size !== typeIds.length) fail(path, "duplicate type ids");
+
+  // TE-0847: profile ids are the values a type's profile_field stores —
+  // case-insensitive duplicates would make one stored value name two rules
+  const profileIds = new Set<string>();
+  for (const p of pack.profiles ?? []) {
+    const key = p.id.toLowerCase();
+    if (profileIds.has(key)) fail(path, `duplicate profile id '${p.id}'`);
+    profileIds.add(key);
+  }
 
   // TE-0526: folder sets — descriptive fields only, every accepted type
   // resolves in this pack or in `pack:type` form for the registry pass,
@@ -1495,6 +1505,74 @@ export function validatePack(raw: unknown, path: string): Pack {
         if (!typeFieldAdmits(ty, fn)) {
           fail(path, `type '${ty.id}' requires '${fn}' — outside its declared field set`);
         }
+      }
+    }
+    // TE-0847: profile section rules — `profile_field` stores the selected
+    // profile ids and `profile_sections` names the headings they union.
+    // Every name must resolve to declared pack data, and no heading may
+    // claim a kernel-owned or record-owned section.
+    if (ty.profile_sections !== undefined && ty.profile_field === undefined) {
+      fail(path, `type '${ty.id}' profile_sections needs profile_field`);
+    }
+    if (ty.profile_field !== undefined) {
+      if (!(pack.profiles ?? []).length) {
+        fail(path, `type '${ty.id}' profile_field '${ty.profile_field}' needs declared profiles`);
+      }
+      const pf = pack.fields[ty.profile_field];
+      if (pf === undefined) {
+        fail(path, `type '${ty.id}' profile_field '${ty.profile_field}' is not in the pack fields map`);
+      } else if (!typeFieldAdmits(ty, ty.profile_field)) {
+        fail(path, `type '${ty.id}' profile_field '${ty.profile_field}' is outside its declared field set`);
+      } else if (pf.kind !== "array" || pf.items !== "string") {
+        fail(path, `type '${ty.id}' profile_field '${ty.profile_field}' is ${pf.kind} — must be an array of strings`);
+      }
+    }
+    if (ty.profile_sections !== undefined) {
+      const ps = ty.profile_sections;
+      if (ps.common === undefined && Object.keys(ps.profiles ?? {}).length === 0) {
+        fail(path, `type '${ty.id}' profile_sections declares no section rules`);
+      }
+      const checkProfileRules = (where: string, rules: ProfileSectionSpec | undefined) => {
+        if (rules === undefined) return;
+        const required = new Set<string>();
+        const optional = new Set<string>();
+        for (const h of rules.required ?? []) {
+          const key = h.toLowerCase();
+          if (required.has(key)) {
+            fail(path, `type '${ty.id}' profile section ${where} names '${h}' twice`);
+          }
+          required.add(key);
+          if (ownedHeads.has(key)) {
+            fail(path, `type '${ty.id}' profile section ${where} '${h}' collides with a kernel-owned heading`);
+          }
+        }
+        for (const h of rules.optional ?? []) {
+          const key = h.toLowerCase();
+          if (optional.has(key)) {
+            fail(path, `type '${ty.id}' profile section ${where} names '${h}' twice`);
+          }
+          optional.add(key);
+          if (required.has(key)) {
+            fail(path, `type '${ty.id}' profile section ${where} names '${h}' as both required and optional`);
+          }
+          if (ownedHeads.has(key)) {
+            fail(path, `type '${ty.id}' profile section ${where} '${h}' collides with a kernel-owned heading`);
+          }
+        }
+      };
+      checkProfileRules("common", ps.common);
+      const seenProfileRules = new Map<string, string>();
+      for (const [pid, rules] of Object.entries(ps.profiles ?? {})) {
+        const key = pid.toLowerCase();
+        if (!profileIds.has(key)) {
+          fail(path, `type '${ty.id}' profile_sections names undeclared profile '${pid}'`);
+        }
+        const prior = seenProfileRules.get(key);
+        if (prior !== undefined) {
+          fail(path, `type '${ty.id}' profile_sections names profile '${pid}' twice (also '${prior}')`);
+        }
+        seenProfileRules.set(key, pid);
+        checkProfileRules(`profile '${pid}'`, rules);
       }
     }
     // TE-0460: `spawns` names the flag that fires the spawn, the object

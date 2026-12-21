@@ -1397,6 +1397,119 @@ describe("validatePack", () => {
 });
 
 /**
+ * TE-0847: profile section rules — a type names the field its selected
+ * profile ids live in (`profile_field`) and the `## ` headings the
+ * selection unions (`profile_sections`). validatePack refuses a
+ * declaration that does not resolve to pack data or that claims a heading
+ * the kernel's template or a record stream already owns.
+ */
+describe("profile section rules (TE-0847)", () => {
+  const raw = (): Record<string, unknown> =>
+    YAML.parse(readFileSync(resolvePackPath(), "utf8")) as Record<string, unknown>;
+  const taskOf = (r: Record<string, unknown>) =>
+    (r.types as Array<Record<string, unknown>>).find((t) => t.id === "task")!;
+  /** the shipped pack plus a profiles list, a roles field and a rule set on task */
+  const withProfiles = (r: Record<string, unknown> = raw()) => {
+    r.profiles = [{ id: "web" }, { id: "api" }];
+    (r.fields as Record<string, Record<string, unknown>>).roles = {
+      kind: "array",
+      items: "string",
+      optional: true,
+    };
+    const task = taskOf(r);
+    (task.fields as string[]).push("roles");
+    task.profile_field = "roles";
+    task.profile_sections = {
+      common: { required: ["Purpose"], optional: ["Verification"] },
+      profiles: {
+        web: { required: ["UI surfaces"] },
+        api: { required: ["Endpoints"] },
+      },
+    };
+    return r;
+  };
+
+  it("accepts a declaration that resolves to pack data and keeps it on the loaded pack", () => {
+    const p = validatePack(withProfiles(), resolvePackPath());
+    const task = p.types.find((t) => t.id === "task")!;
+    expect(task.profile_field).toBe("roles");
+    expect(task.profile_sections?.common?.required).toEqual(["Purpose"]);
+    expect(task.profile_sections?.profiles?.web?.required).toEqual(["UI surfaces"]);
+    expect(p.profiles?.map((x) => x.id)).toEqual(["web", "api"]);
+  });
+
+  it("rejects profile_sections without profile_field, and profile_field with no declared profiles", () => {
+    const noField = withProfiles();
+    delete taskOf(noField).profile_field;
+    expect(() => validatePack(noField, resolvePackPath())).toThrow(
+      /type 'task' profile_sections needs profile_field/,
+    );
+    const noProfiles = withProfiles();
+    delete noProfiles.profiles;
+    expect(() => validatePack(noProfiles, resolvePackPath())).toThrow(
+      /type 'task' profile_field 'roles' needs declared profiles/,
+    );
+  });
+
+  it("rejects a profile_field that is no admitted array-of-strings field", () => {
+    const notInMap = withProfiles();
+    taskOf(notInMap).profile_field = "nowhere";
+    expect(() => validatePack(notInMap, resolvePackPath())).toThrow(
+      /profile_field 'nowhere' is not in the pack fields map/,
+    );
+    const outsideSet = withProfiles();
+    taskOf(outsideSet).fields = (taskOf(outsideSet).fields as string[]).filter((f) => f !== "roles");
+    expect(() => validatePack(outsideSet, resolvePackPath())).toThrow(
+      /profile_field 'roles' is outside its declared field set/,
+    );
+    const wrongKind = withProfiles();
+    (wrongKind.fields as Record<string, Record<string, unknown>>).roles = { kind: "string" };
+    expect(() => validatePack(wrongKind, resolvePackPath())).toThrow(
+      /profile_field 'roles' is string — must be an array of strings/,
+    );
+  });
+
+  it("rejects an empty rule set, an undeclared or duplicated profile key, and a duplicated profile id", () => {
+    const empty = withProfiles();
+    taskOf(empty).profile_sections = {};
+    expect(() => validatePack(empty, resolvePackPath())).toThrow(/declares no section rules/);
+    const undeclared = withProfiles();
+    taskOf(undeclared).profile_sections = {
+      profiles: { db: { required: ["Schema"] } },
+    };
+    expect(() => validatePack(undeclared, resolvePackPath())).toThrow(
+      /profile_sections names undeclared profile 'db'/,
+    );
+    const dupKey = withProfiles();
+    taskOf(dupKey).profile_sections = {
+      profiles: { web: { required: ["A"] }, Web: { required: ["B"] } },
+    };
+    expect(() => validatePack(dupKey, resolvePackPath())).toThrow(/names profile 'Web' twice/);
+    const dupId = withProfiles();
+    dupId.profiles = [{ id: "web" }, { id: "Web" }];
+    expect(() => validatePack(dupId, resolvePackPath())).toThrow(/duplicate profile id 'Web'/);
+  });
+
+  it("rejects duplicate, colliding and kernel-owned headings inside a rule set", () => {
+    const twice = withProfiles();
+    taskOf(twice).profile_sections = { common: { required: ["Purpose", "purpose"] } };
+    expect(() => validatePack(twice, resolvePackPath())).toThrow(/names 'purpose' twice/);
+    const both = withProfiles();
+    taskOf(both).profile_sections = {
+      common: { required: ["Purpose"], optional: ["purpose"] },
+    };
+    expect(() => validatePack(both, resolvePackPath())).toThrow(/both required and optional/);
+    const owned = withProfiles();
+    taskOf(owned).profile_sections = {
+      profiles: { web: { required: ["Summary"] } },
+    };
+    expect(() => validatePack(owned, resolvePackPath())).toThrow(
+      /collides with a kernel-owned heading/,
+    );
+  });
+});
+
+/**
  * Cross-pack relations (TE-0298 / C11): a `to` entry may carry
  * `pack:type` — bare types still resolve in the pack's own list,
  * `pack:type` resolves against the workspace's pack registry. The stored

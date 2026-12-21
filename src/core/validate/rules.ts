@@ -15,6 +15,8 @@ export interface ValidationNode {
   pack?: string;
   path: string;
   fields: Record<string, unknown>;
+  /** the document body's `## ` sections — profile rules read heading + body */
+  sections?: readonly { heading: string; body: string }[];
 }
 
 type Rule = NonNullable<Pack["types"][number]["validate"]>[number];
@@ -346,6 +348,52 @@ function listRules(rule: Rule, node: ValidationNode, book: NodeBook, out: Findin
   }
 }
 
+type ProfileRuleSet = { required?: string[]; optional?: string[] };
+
+/** The profile ids a node's profile field carries — strings only, trimmed. */
+function profileFieldValues(value: unknown): string[] {
+  const list = Array.isArray(value) ? value : [value];
+  return list
+    .filter((x): x is string => typeof x === "string" && x.trim() !== "")
+    .map((x) => x.trim());
+}
+
+/**
+ * TE-0847: the required headings the node's selected profiles union.
+ * Common rules apply to any non-empty selection; a profile's rules apply
+ * when its stored id matches a declared profile id case-insensitively.
+ * The map key is the lowercased heading so two profiles sharing one
+ * required heading still produce one check.
+ */
+function requiredProfileSections(
+  type: Pack["types"][number],
+  pack: Pack,
+  selected: string[],
+): Map<string, string> {
+  const out = new Map<string, string>();
+  const ps = type.profile_sections;
+  if (ps === undefined || selected.length === 0) return out;
+  const add = (rules: ProfileRuleSet | undefined) => {
+    for (const heading of rules?.required ?? []) {
+      const key = heading.toLowerCase();
+      if (!out.has(key)) out.set(key, heading);
+    }
+  };
+  add(ps.common);
+  const declared = new Map((pack.profiles ?? []).map((p) => [p.id.toLowerCase(), p.id]));
+  const rulesByProfile = new Map<string, ProfileRuleSet>();
+  for (const [key, rules] of Object.entries(ps.profiles ?? {})) {
+    const canonical = declared.get(key.toLowerCase()) ?? key;
+    rulesByProfile.set(canonical.toLowerCase(), rules);
+  }
+  for (const value of selected) {
+    const id = declared.get(value.toLowerCase());
+    if (id === undefined) continue;
+    add(rulesByProfile.get(id.toLowerCase()));
+  }
+  return out;
+}
+
 /**
  * Evaluate every type's declared validation rules over one node set.
  * `nodes` may be indexed kernel nodes or the same fields in a synchronous
@@ -358,11 +406,19 @@ export function validationRuleFindings(
   const all = [...nodes];
   const book = nodeBook(all);
   const out: Finding[] = [];
-  const specs = new Map<string, { pack: Pack; rules: Rule[] }>();
+  const specs = new Map<
+    string,
+    { pack: Pack; type: Pack["types"][number]; rules: Rule[] }
+  >();
   for (const pack of packs) {
     for (const type of pack.types) {
-      if (type.validate?.length)
-        specs.set(`${pack.name}:${type.id}`, { pack, rules: type.validate });
+      if (type.validate?.length || type.profile_sections !== undefined) {
+        specs.set(`${pack.name}:${type.id}`, {
+          pack,
+          type,
+          rules: type.validate ?? [],
+        });
+      }
     }
   }
   for (const node of all) {
@@ -460,6 +516,32 @@ export function validationRuleFindings(
           }
         }
       }
+    }
+  }
+
+  // TE-0847: profile section rules — required headings union across the
+  // selected profiles; absent or blank content is a finding, never a rewrite
+  for (const node of all) {
+    const spec = specs.get(`${node.pack ?? ""}:${node.type}`);
+    if (spec === undefined) continue;
+    const type = spec.type;
+    if (type.profile_field === undefined || type.profile_sections === undefined) continue;
+    const selected = profileFieldValues(node.fields[type.profile_field]);
+    if (selected.length === 0) continue;
+    for (const [key, heading] of requiredProfileSections(type, spec.pack, selected)) {
+      const occurrences = (node.sections ?? []).filter(
+        (s) => s.heading.trim().toLowerCase() === key,
+      );
+      if (occurrences.some((s) => s.body.trim() !== "")) continue;
+      out.push({
+        severity: "warning",
+        kind: "missing_section",
+        item: node.id,
+        path: node.path,
+        message: occurrences.length
+          ? `${node.id} section '${heading}' is empty`
+          : `${node.id} misses required section '${heading}'`,
+      });
     }
   }
   return out;

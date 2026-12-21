@@ -121,6 +121,8 @@ export type FindingKind =
   | "shape_break"
   | "type_field"
   | "required_field"
+  // TE-0847: a profile-required document heading is absent or blank
+  | "missing_section"
   | "date_value"
   | "unresolved_ref"
   // TE-0762: a cross-cutting Touches mark with no reason
@@ -1408,6 +1410,7 @@ export function validationNodesOf(index: Index) {
       ? "workspace.yaml"
       : it.path.replace(/^(?:\.\.\/)+/, ""),
     fields: it.meta as unknown as Record<string, unknown>,
+    sections: it.sections,
   }));
 }
 

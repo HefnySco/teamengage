@@ -739,6 +739,34 @@ export const DEFAULT_ITEM_LAYOUT = {
   agent_fold: ["deps", "body", "thoughts", "history"],
 };
 
+/**
+ * TE-0847: the document-section headings one profile rule set names.
+ * `required` headings must carry content; `optional` headings may appear
+ * but are never findings when absent or blank. Rules report only — they
+ * never rewrite the document.
+ */
+const ProfileSectionSpec = z
+  .object({
+    required: z.array(z.string().min(1)).min(1).optional(),
+    optional: z.array(z.string().min(1)).min(1).optional(),
+  })
+  .strict();
+export type ProfileSectionSpec = z.infer<typeof ProfileSectionSpec>;
+
+/**
+ * TE-0847: common headings apply to every selected profile; `profiles`
+ * keys name declared `profiles:` ids and add that profile's headings.
+ * Several selected profiles union their rules; a shared required heading
+ * is still one check.
+ */
+const ProfileSectionsSpec = z
+  .object({
+    common: ProfileSectionSpec.optional(),
+    profiles: z.record(z.string().min(1), ProfileSectionSpec).optional(),
+  })
+  .strict();
+export type ProfileSectionsSpec = z.infer<typeof ProfileSectionsSpec>;
+
 const TypeSpec = z.object({
   id: z.string().min(1),
   /** TE-0537 / SV1: the type's class — entity, container, work or record.
@@ -784,6 +812,14 @@ const TypeSpec = z.object({
    *  refuses a required name outside the declared set, and a required
    *  list with no field set at all */
   required: z.array(z.string().min(1)).min(1).optional(),
+  /** TE-0847: the pack field that stores the node's selected profile ids
+   *  — an array of strings naming entries of the pack's `profiles:` list.
+   *  Absent means the type has no profile rules. */
+  profile_field: z.string().min(1).optional(),
+  /** TE-0847: the document-section rules the selected profiles union —
+   *  `common` headings for every selection, `profiles` keyed by declared
+   *  profile id. Requires `profile_field`. */
+  profile_sections: ProfileSectionsSpec.optional(),
   /** TE-0658: the pack fields a human may set on an existing node — the
    *  fields route and the Fields panel read this list. validatePack
    *  refuses a name that is no declared field the type admits, and the
@@ -1517,6 +1553,20 @@ const PackViewSpec = z
   .strict();
 export type PackViewSpec = z.infer<typeof PackViewSpec>;
 
+/**
+ * TE-0846/TE-0847: one optional design profile a pack declares. The id is
+ * the value a document's profile field stores; `note` is pack data for
+ * surfaces. Section rules live on the type's `profile_sections`, keyed by
+ * these ids — profiles stay a vocabulary, not a second type list.
+ */
+const ProfileSpec = z
+  .object({
+    id: z.string().min(1),
+    note: z.string().optional(),
+  })
+  .strict();
+export type ProfileSpec = z.infer<typeof ProfileSpec>;
+
 export const PackSpec = z.object({
   name: z.string().min(1),
   version: z.string().min(1),
@@ -1542,6 +1592,9 @@ export const PackSpec = z.object({
    *  Actor's capabilities list validate against it (TE-0385 / K4) */
   capabilities: z.array(z.string().min(1)).optional(),
   types: z.array(TypeSpec).min(1),
+  /** TE-0846/TE-0847: the optional design profiles documents may select —
+   *  ids a type's `profile_field` stores and `profile_sections` keys name */
+  profiles: z.array(ProfileSpec).min(1).optional(),
   /** the declared relations between nodes (SE-0073 Relation primitive) */
   relations: z.array(RelationSpec).optional(),
   /** `when` names the pack owns (TE-0309 / K2) — field-only rules on the
