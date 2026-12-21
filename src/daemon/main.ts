@@ -32,12 +32,11 @@ import { startDaemon, runningDaemon, portHolderPid } from "./server/server.js";
 import type { DaemonInfo } from "./server/server.js";
 import type { DaemonCtx, WorkspaceRuntime } from "./server/context.js";
 import type { LoadedWorkspace } from "../core/config/config.js";
-import type { Index } from "../core/index/index.js";
 import { Dispatcher } from "./dispatch/dispatch.js";
 import { SessionRegistry } from "./sessions/sessions.js";
 import { EventBus, registerEventRoutes } from "./api/events.js";
 import { registerApiRoutes } from "./api/api.js";
-import { LinkedWorkspaces } from "./links/links.js";
+import { LinkedWorkspaces, type KnownWorkspaceIndex } from "./links/links.js";
 import { registerUiRoutes } from "./api/ui.js";
 import { registerMcpRoutes } from "../mcp/server/mcp.js";
 import { registerAgentRoutes } from "../agent/http.js";
@@ -381,7 +380,9 @@ async function main(): Promise<number | undefined> {
   // resolves, so a `links:` entry that names a workspace this daemon also
   // serves reuses its live index instead of paying a second full scan.
   const pending: { name: string; ws: LoadedWorkspace; store: PlansStore }[] = [];
-  const knownIndexes = new Map<string, Index>();
+  // TE-0859: the values feed both the `links:` reuse and the App directory —
+  // the name is the registry spelling, the getter the store's live Index
+  const knownIndexes = new Map<string, KnownWorkspaceIndex>();
   // the scans are independent — run them together so start-up waits on the
   // largest workspace, not the sum of all of them
   const loaded = await Promise.all(
@@ -434,7 +435,10 @@ async function main(): Promise<number | undefined> {
     // so the superglobal's scope-limited index is never shared
     if (!entry.ws.superGlobal) {
       try {
-        knownIndexes.set(realpathSync(entry.ws.plansDir), entry.store.idx);
+        knownIndexes.set(realpathSync(entry.ws.plansDir), {
+          name: entry.name,
+          index: () => entry.store.idx,
+        });
       } catch {
         /* an unreadable plans dir keeps the standalone linked scan */
       }

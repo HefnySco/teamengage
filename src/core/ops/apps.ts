@@ -1,5 +1,6 @@
 import { scanDocumentFiles } from "../files/documents.js";
 import { ValidationError } from "../model/errors.js";
+import type { Pack } from "../pack/index.js";
 import { cachedDocuments, documentTreeSignature } from "./doccache.js";
 import { workspacePack } from "./machine.js";
 import { PlaybookStep, type Playbook } from "./playbook.js";
@@ -38,6 +39,19 @@ const appDocumentType = (pack: ReturnType<typeof workspacePack>) => {
   if (!type) throw new Error("apps pack declares no app document type");
   return type;
 };
+
+/**
+ * TE-0859: every type id whose declared files are App documents — the
+ * `*.app.md` glob marks them, so callers match index nodes by this set
+ * instead of naming the pack's type literal.
+ */
+export function appDocumentTypeIds(pack: Pack): ReadonlySet<string> {
+  const out = new Set<string>();
+  for (const t of pack.types) {
+    if (t.files?.endsWith(".app.md")) out.add(t.id);
+  }
+  return out;
+}
 
 /** Load every `<root>/apps/*.app.md` through the kernel document seam. A missing dir means no Apps. */
 export function loadApps(root: string): LoadedApp[] {
