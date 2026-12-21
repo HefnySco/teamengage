@@ -173,17 +173,31 @@ export function parsePackDocFile(
 const ARTIFACT_LINE = /^-\s+(\S+)\s+[—–]\s+(.+?)\s*$/;
 
 /**
+ * TE-0845: the link-metadata keys an indented `key: value` line under an
+ * artifact entry may carry. Unknown indented lines are not metadata — the
+ * parser stops the block at the first line that does not match.
+ */
+const ARTIFACT_META_LINE = /^[ \t]+(purpose|revision|source|viewers)[ \t]*:[ \t]*(.*)$/i;
+const ARTIFACT_PURPOSES = new Set(["reference", "revision", "approval", "source"]);
+
+/**
  * Parse the `## Artifacts` list — one file per line:
  * `- <path under .artifacts/> — <caption> [#domain ...] [!sensitive]`.
  * Trailing #tags are the artifact's own domains; `!sensitive` marks private
  * content. A line with no #tag inherits `itemDomains` (the item's domains).
  * Lines that do not match the format are skipped.
+ *
+ * TE-0845: an indented `key: value` block under an entry carries the link
+ * metadata (`purpose`, `revision`, `source`, `viewers`) — per-link, so one
+ * file linked by many nodes keeps a different purpose on each. A legacy
+ * line has no block; its purpose reads as `reference` by convention.
  */
 export function parseArtifacts(body: string | undefined, itemDomains: string[] = []): Artifact[] {
   const out: Artifact[] = [];
   if (!body) return out;
-  for (const raw of body.split(/\r?\n/)) {
-    const m = ARTIFACT_LINE.exec(raw.trim());
+  const lines = body.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const m = ARTIFACT_LINE.exec(lines[i].trim());
     if (!m) continue;
     const tokens = m[2].split(/\s+/);
     const own: string[] = [];
@@ -197,12 +211,30 @@ export function parseArtifacts(body: string | undefined, itemDomains: string[] =
         break;
       }
     }
-    out.push({
+    const artifact: Artifact = {
       path: m[1],
       caption: tokens.join(" "),
       domains: own.length ? normalizeDomains(own) : [...itemDomains],
       sensitive,
-    });
+    };
+    // the indented metadata block under this entry — contiguous known-key
+    // `key: value` lines only; the first other line ends the block
+    let j = i + 1;
+    for (; j < lines.length; j++) {
+      const meta = ARTIFACT_META_LINE.exec(lines[j]);
+      if (!meta) break;
+      const key = meta[1].toLowerCase();
+      const value = meta[2].trim();
+      if (!value) continue;
+      if (key === "purpose") {
+        const purpose = value.toLowerCase();
+        if (ARTIFACT_PURPOSES.has(purpose)) artifact.purpose = purpose as Artifact["purpose"];
+      } else if (key === "revision") artifact.revision = value;
+      else if (key === "source") artifact.source = value;
+      else artifact.viewers = value.split(",").map((v) => v.trim()).filter(Boolean);
+    }
+    i = j - 1;
+    out.push(artifact);
   }
   return out;
 }

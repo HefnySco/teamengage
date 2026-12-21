@@ -4517,6 +4517,10 @@ export function registerApiRoutes(app: FastifyInstance, ctx: DaemonCtx): void {
       caption: String(b.caption ?? ""),
       domains: Array.isArray(b.domains) ? b.domains.map(String) : undefined,
       sensitive: b.sensitive === true,
+      purpose: b.purpose === undefined ? undefined : String(b.purpose),
+      revision: b.revision === undefined ? undefined : String(b.revision),
+      source: b.source === undefined ? undefined : String(b.source),
+      viewers: Array.isArray(b.viewers) ? b.viewers.map(String) : undefined,
     }),
   );
   act("detach", (ops, id, b) => ops.detach(id, "human", String(b.path ?? "")));

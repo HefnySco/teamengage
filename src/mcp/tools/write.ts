@@ -768,17 +768,21 @@ export function registerWriteTools(
     "attach",
     {
       description:
-        "Attach a file to an item's ## Artifacts — copied under .artifacts/ with a captioned line; remove:true drops it. sensitive:true tags !sensitive. No claim. Refused: '..', outside, oversize.",
+        "Attach a file to an item's ## Artifacts — copied under .artifacts/ with a captioned line; remove:true drops it. sensitive:true tags !sensitive. purpose/revision/source/viewers write per-link metadata under the line (purpose: reference|revision|approval|source — a label only, never an approval). A file already under .artifacts/ is only referenced, so one file can link to many items with different purposes. No claim. Refused: '..', outside, oversize.",
       inputSchema: {
         id: z.string(),
         path: z.string(),
         caption: z.string().optional(),
         domains: z.array(z.string()).optional(),
         sensitive: z.boolean().optional(),
+        purpose: z.string().optional(),
+        revision: z.string().optional(),
+        source: z.string().optional(),
+        viewers: z.array(z.string()).optional(),
         remove: z.boolean().optional(),
       },
     },
-    async ({ id, path, caption, domains, sensitive, remove }) => {
+    async ({ id, path, caption, domains, sensitive, purpose, revision, source, viewers, remove }) => {
       try {
         const s = session();
         if (isToolResult(s)) return s;
@@ -790,7 +794,7 @@ export function registerWriteTools(
           return okText(`detached .artifacts/${path} from ${id} (file kept)`);
         }
         if (!caption) return errText("USAGE", "attach needs a caption (or remove:true to detach)");
-        const r = await o.attach(id, s, { path, caption, domains, sensitive });
+        const r = await o.attach(id, s, { path, caption, domains, sensitive, purpose, revision, source, viewers });
         return okText(
           `attached .artifacts/${r.path} → ${id}${r.already ? " (already attached)" : ""}` +
             (r.warning ? `\nwarning: ${r.warning}` : ""),

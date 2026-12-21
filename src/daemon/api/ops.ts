@@ -231,6 +231,7 @@ import {
   type Status,
   type SubmitCost,
   metaTitleText,
+  type Artifact,
 } from "../../core/model/item.js";
 import {
   ClaimRefusedError,
@@ -880,12 +881,8 @@ interface ChecksAndTouches {
 const checkFileCache = new Map<string, ChecksAndTouches>();
 
 /** One item's parsed `## Artifacts` — the shape artifactsOfItem returns. */
-type ItemArtifact = {
+type ItemArtifact = Artifact & {
   item: string;
-  path: string;
-  caption: string;
-  domains: string[];
-  sensitive: boolean;
   local: boolean;
   machine?: string;
   attached_at?: string;
@@ -13258,7 +13255,16 @@ export class WorkspaceOps {
   async attach(
     id: string,
     actor: Session | "human",
-    a: { path: string; caption: string; domains?: string[]; sensitive?: boolean },
+    a: {
+      path: string;
+      caption: string;
+      domains?: string[];
+      sensitive?: boolean;
+      purpose?: string;
+      revision?: string;
+      source?: string;
+      viewers?: string[];
+    },
   ) {
     this.item(id);
     const r = await this.store.attachArtifact(id, a, this.actorFor(actor));

@@ -173,6 +173,62 @@ describe("artifacts", () => {
     ]);
     expect(parseItemFile(SAMPLE).artifacts).toEqual([]);
   });
+
+  it("TE-0845: an indented key: value block carries per-link metadata", () => {
+    const text = SAMPLE.replace(
+      "## Log\n",
+      `## Artifacts
+- _root/app-demo-shot.png — approval shot
+  purpose: Approval
+  revision: sha-1
+  source: DISC-0007
+  viewers: board, timeline
+- _root/nav.png — navigation reference
+  purpose: reference
+- legacy/line.png — legacy line !sensitive
+
+## Log\n`,
+    );
+    const doc = parseItemFile(text);
+    expect(doc.artifacts).toEqual([
+      {
+        path: "_root/app-demo-shot.png",
+        caption: "approval shot",
+        domains: [],
+        sensitive: false,
+        purpose: "approval",
+        revision: "sha-1",
+        source: "DISC-0007",
+        viewers: ["board", "timeline"],
+      },
+      {
+        path: "_root/nav.png",
+        caption: "navigation reference",
+        domains: [],
+        sensitive: false,
+        purpose: "reference",
+      },
+      // a legacy line parses exactly as before — no metadata keys at all
+      { path: "legacy/line.png", caption: "legacy line", domains: [], sensitive: true },
+    ]);
+  });
+
+  it("TE-0845: an unknown indented line ends the metadata block; a bad purpose is ignored", () => {
+    const text = SAMPLE.replace(
+      "## Log\n",
+      `## Artifacts
+- p/x.png — shot
+  purpose: bogus
+  note: not metadata
+  revision: r2
+
+## Log\n`,
+    );
+    const [a] = parseItemFile(text).artifacts;
+    expect(a!.purpose).toBeUndefined();
+    expect(a!.revision).toBeUndefined(); // 'note:' ended the block before revision
+    expect(a!.viewers).toBeUndefined();
+  });
 });
 
 describe("meta changes", () => {

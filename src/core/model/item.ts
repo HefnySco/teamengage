@@ -623,9 +623,22 @@ export interface ItemDoc {
 }
 
 /**
+ * TE-0845: why one node links an artifact — stored as link metadata on the
+ * `## Artifacts` entry, never inferred from the file, the attachment or the
+ * item's status. `approval` only marks the link as offered evidence for a
+ * decision; it records no approval.
+ */
+export type ArtifactPurpose = "reference" | "revision" | "approval" | "source";
+
+/**
  * One file attached to an item — a `## Artifacts` list line:
  * `- <path under .artifacts/> — <caption> [#domain ...] [!sensitive]`.
  * `domains` is the effective set: the line's own #tags, else the item's.
+ * TE-0845: an indented `key: value` block under the line carries the link
+ * metadata — `purpose`, `revision`, `source`, `viewers`. Every field is
+ * per-link: one file can be linked by many nodes with different purposes.
+ * A legacy line carries none of them; absent `purpose` reads as
+ * `reference`.
  */
 export interface Artifact {
   /** workspace-relative path under `.artifacts/` (e.g. `andruav/an0133-v2-sms.png`) */
@@ -634,6 +647,14 @@ export interface Artifact {
   domains: string[];
   /** `!sensitive` — the file may hold private data */
   sensitive: boolean;
+  /** why this node links the file — absent on legacy lines (= `reference`) */
+  purpose?: ArtifactPurpose;
+  /** the content version the link points at (git sha, schema version, capture id) */
+  revision?: string;
+  /** where the content came from (a discussion, an upload, a repo path) */
+  source?: string;
+  /** pack-declared viewer ids this link prefers */
+  viewers?: string[];
 }
 
 /** turn derivation per DESIGN §5 — the pack's `turn:` table. */

@@ -57,7 +57,6 @@ import {
   replaceSection,
   removeSection,
   sectionBody,
-  removeSectionLines,
   PROTECTED_SECTIONS,
 } from "../../core/files/source.js";
 import { normalizeDomain, normalizeDomains, type DomainDef } from "../../core/domains/domains.js";
@@ -67,6 +66,50 @@ const normalizeKeywords = (k: string[]) => [...new Set(k.map((w) => w.trim().toL
 
 /** File types `attach` allows under `.artifacts/` (documents and mockups only). */
 const ARTIFACT_TYPES = new Set(["png", "jpg", "webp", "gif", "svg", "pdf", "html", "md", "txt", "json", "csv"]);
+
+/** TE-0845: the purposes `attach` accepts for an artifact link. */
+const ARTIFACT_PURPOSES = new Set(["reference", "revision", "approval", "source"]);
+
+/** TE-0845: an indented `key: value` link-metadata line under an artifact entry. */
+const ARTIFACT_LINK_META = /^[ \t]+(?:purpose|revision|source|viewers)[ \t]*:/i;
+
+/**
+ * TE-0845: remove one `## Artifacts` entry — the `- <path> — <caption>`
+ * line plus the indented `key: value` metadata block under it (the file on
+ * disk and every other link stay). Same last-section/fence rules as
+ * removeSectionLines; undefined when no entry names `want`.
+ */
+function removeArtifactLink(text: string, want: string): string | undefined {
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const lines = text.split(/\r?\n/);
+  let inFence = false;
+  let at = -1;
+  const headings: number[] = [];
+  lines.forEach((l, i) => {
+    if (/^\s*(```|~~~)/.test(l)) inFence = !inFence;
+    if (inFence) return;
+    if (/^##\s/.test(l)) headings.push(i);
+    if (/^##\s+artifacts\s*$/i.test(l)) at = i;
+  });
+  if (at === -1) return undefined;
+  const next = headings.find((h) => h > at) ?? lines.length;
+  let end = next;
+  while (end - 1 > at && lines[end - 1].trim() === "") end--;
+  const isEntry = (l: string) => /^-\s+(\S+)\s+[—–]/.exec(l.trim())?.[1] === want;
+  const body = lines.slice(at + 1, end);
+  const idx = body.findIndex(isEntry);
+  if (idx === -1) return undefined;
+  // the entry line plus its contiguous indented key: value block
+  let drop = idx + 1;
+  while (drop < body.length && ARTIFACT_LINK_META.test(body[drop])) drop++;
+  const kept = [...body.slice(0, idx), ...body.slice(drop)];
+  const after = lines.slice(next);
+  return [
+    ...lines.slice(0, at + 1),
+    ...(kept.length ? ["", ...kept] : []),
+    ...(after.length ? ["", ...after] : [""]),
+  ].join(eol);
+}
 import {
   DISCUSSION_SECTIONS,
   filePrefix,
@@ -2348,7 +2391,16 @@ ${renderRecordLine(MOVE_STREAM, {
    */
   attachArtifact(
     id: string,
-    a: { path: string; caption: string; domains?: string[]; sensitive?: boolean },
+    a: {
+      path: string;
+      caption: string;
+      domains?: string[];
+      sensitive?: boolean;
+      purpose?: string;
+      revision?: string;
+      source?: string;
+      viewers?: string[];
+    },
     actor: Actor,
   ): Promise<{ path: string; copied: boolean; already: boolean }> {
     return this.enqueue(async () => {
@@ -2364,6 +2416,25 @@ ${renderRecordLine(MOVE_STREAM, {
       const docAbs = this.documentArtifactFile(it, "attach");
       const caption = (a.caption ?? "").trim();
       if (!caption) throw new ValidationError("attach needs {path, caption} — the caption is empty");
+      // TE-0845: link metadata — purpose names why THIS node links the file
+      // (reference is the default; approval is a label only, it records no
+      // approval). revision and source stay separate from purpose. Case is
+      // converted, never refused; a value that is not a purpose is refused.
+      const purpose = a.purpose === undefined ? undefined : String(a.purpose).trim().toLowerCase();
+      if (purpose !== undefined && !ARTIFACT_PURPOSES.has(purpose)) {
+        throw new ValidationError(
+          `attach: purpose must be one of ${[...ARTIFACT_PURPOSES].join(", ")} — got '${a.purpose}'`,
+        );
+      }
+      const oneLine = (v: string | undefined): string | undefined => {
+        const s = String(v ?? "").replace(/[\r\n]+/g, " ").trim();
+        return s || undefined;
+      };
+      const revision = oneLine(a.revision);
+      const source = oneLine(a.source);
+      const viewers = (a.viewers ?? [])
+        .map((v) => String(v).replace(/[\r\n]+/g, " ").trim())
+        .filter(Boolean);
       const given = (a.path ?? "").replace(/\\/g, "/");
       if (!given || given.split("/").includes("..")) {
         throw new ValidationError("attach: '..' is not allowed in the path");
@@ -2431,6 +2502,18 @@ ${renderRecordLine(MOVE_STREAM, {
         own.length === itemDomains.length && own.every((d) => itemDomains.includes(d));
       const tags = (inherits ? [] : own).map((d) => `#${d}`).join(" ");
       const line = `- ${rel} — ${caption}${tags ? ` ${tags}` : ""}${a.sensitive ? " !sensitive" : ""}`;
+      // TE-0845: the link metadata rides as an indented key: value block
+      // under the entry line — one file, many links, each with its own
+      // purpose/revision/source/viewers
+      const entry = [
+        line,
+        purpose ? `  purpose: ${purpose}` : "",
+        revision ? `  revision: ${revision}` : "",
+        source ? `  source: ${source}` : "",
+        viewers.length ? `  viewers: ${viewers.join(", ")}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
       if (docAbs !== undefined) {
         // TE-0844: append the line to the document's own ## Artifacts —
         // byte-preserving like every daemon section write, no frontmatter
@@ -2439,7 +2522,7 @@ ${renderRecordLine(MOVE_STREAM, {
         if (parseArtifacts(sectionBody(text, "Artifacts")).some((x) => x.path === rel)) {
           return { path: rel, copied, already: true };
         }
-        const out = appendSection(text, "Artifacts", line);
+        const out = appendSection(text, "Artifacts", entry);
         await writeFileAtomic(docAbs, out);
         this.onFileWrite?.(docAbs, out);
         await this.commitPaths([it.path], `te: ${storedId} attach ${rel} by ${who}`);
@@ -2455,7 +2538,7 @@ ${renderRecordLine(MOVE_STREAM, {
         if (!found) throw new NotFoundError(`${storedId}: task file ${doc.meta.source} not found`);
         const existing = parseArtifacts(sectionBody(found.text, "Artifacts"));
         if (existing.some((x) => x.path === rel)) return { path: rel, copied, already: true };
-        const out = appendSection(found.text, "Artifacts", line);
+        const out = appendSection(found.text, "Artifacts", entry);
         const abs = join(this.ws.root, found.path);
         await writeFileAtomic(abs, out);
         this.onFileWrite?.(abs, out);
@@ -2465,7 +2548,7 @@ ${renderRecordLine(MOVE_STREAM, {
       } else {
         if (doc.artifacts.some((x) => x.path === rel)) return { path: rel, copied, already: true };
         await this.writeItemDoc(absItem, doc.raw.text, meta, log, [
-          { heading: "Artifacts", text: `${line}\n` },
+          { heading: "Artifacts", text: `${entry}\n` },
         ]);
         await this.commitPaths([it.path], `te: ${storedId} attach ${rel} by ${who}`);
       }
@@ -2490,12 +2573,11 @@ ${renderRecordLine(MOVE_STREAM, {
       const storedId = it.meta.id;
       const want = (path ?? "").trim();
       if (!want) throw new ValidationError("detach needs {path}");
-      const isLine = (l: string) => /^-\s+(\S+)\s+[—–]/.exec(l.trim())?.[1] === want;
       const now = this.clock.iso();
       const who = actor.kind === "human" ? "human" : actor.session;
       if (docAbs !== undefined) {
         const text = await readFile(docAbs, "utf8");
-        const out = removeSectionLines(text, "Artifacts", isLine);
+        const out = removeArtifactLink(text, want);
         if (out === undefined) throw new NotFoundError(`${storedId}: no artifact '${want}' in ## Artifacts`);
         await writeFileAtomic(docAbs, out);
         this.onFileWrite?.(docAbs, out);
@@ -2511,7 +2593,7 @@ ${renderRecordLine(MOVE_STREAM, {
       if (this.ws.config.mode === "overlay" && doc.meta.source) {
         const found = await resolveSource(this.ws.root, storedId, doc.meta.source);
         if (!found) throw new NotFoundError(`${storedId}: task file ${doc.meta.source} not found`);
-        const out = removeSectionLines(found.text, "Artifacts", isLine);
+        const out = removeArtifactLink(found.text, want);
         if (out === undefined) throw new NotFoundError(`${storedId}: no artifact '${want}' in ## Artifacts`);
         const abs = join(this.ws.root, found.path);
         await writeFileAtomic(abs, out);
@@ -2520,7 +2602,7 @@ ${renderRecordLine(MOVE_STREAM, {
         await this.commitPaths([it.path], commit);
         await this.stageTaskFiles([found.path]);
       } else {
-        const out = removeSectionLines(doc.raw.text, "Artifacts", isLine);
+        const out = removeArtifactLink(doc.raw.text, want);
         if (out === undefined) throw new NotFoundError(`${storedId}: no artifact '${want}' in ## Artifacts`);
         await this.writeItemDoc(absItem, out, meta, log);
         await this.commitPaths([it.path], commit);
