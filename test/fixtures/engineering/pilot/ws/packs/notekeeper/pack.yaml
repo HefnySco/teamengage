@@ -1,0 +1,37 @@
+# Workspace-local pack for the engineering pilot — an unrelated pack
+# that must keep working without changes. It declares two artifact
+# viewers so the pilot can show viewer preference and fallback.
+name: notekeeper
+version: "0.1.0"
+
+phases: [draft, ready, closed]
+
+statuses:
+  - {id: draft,     phase: draft}
+  - {id: published, phase: ready}
+  - {id: retired,   phase: closed, terminal: true, closed_as: archived}
+
+turn:
+  human: [draft]
+  agent: [published, retired]
+
+actors: [agent, human, daemon]
+
+viewers:
+  - {id: spec-render, kind: external, tool: notekeeper-render, extensions: [yaml, yml]}
+  - {id: board-img,   kind: native,   extensions: [png, jpg, jpeg]}
+
+types:
+  - id: note
+    claimable: false
+    files: "notes/*.note.md"
+    keys: [id]
+    statuses: [draft, published, retired]
+    initial: draft
+    fields: [id, title, status]
+    required: [id, title]
+    note: "a reference note — a document node, never claimed"
+
+transitions:
+  - {action: publish, from: [draft],     to: published, by: human, types: [note]}
+  - {action: retire,  from: [published], to: retired,   by: human, types: [note]}

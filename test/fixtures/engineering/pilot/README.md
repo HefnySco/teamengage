@@ -1,0 +1,65 @@
+# Engineering pilot — synthetic Ticketing workspace (TE-0853 / E1-14)
+
+A self-contained, isolated workspace that demonstrates the complete
+Ticketing design workflow through TeamEngage alone. It answers the E1
+pilot question from the megaplan:
+
+> Open Ticketing. Explain the architecture. Show the reference screens.
+> List confirmed decisions. Identify contradictions. What remains
+> undefined?
+
+The pilot is data only — `test/engineering-pilot.test.ts` and
+`test/engineering-pilot-web.test.ts` copy `ws/` into a temp dir and run
+the real daemon, MCP read tools, agent routes, item-page data and pack
+viewer resolution against it. It never reads or modifies the real
+Ticketing workspace, and no paid agent is needed.
+
+## Layout
+
+- `ws/.teamengage/workspace.yaml` — overlay workspace, packs
+  `[teamengage, apps, ops, notekeeper]`.
+- `ws/apps/ticketing-{web,middleware,database}.app.md` — the three Apps.
+  All carry the same operational `kind: server` and a `design_profiles`
+  selection. Web uses Middleware; Middleware uses Database; Web never
+  touches Database directly.
+- `ws/apps/legacy-export.app.md` — a legacy App: no profiles, no design
+  sections. It must keep working unchanged.
+- `ws/machines/pilot-rig.machine.md` — one machine whose `apps:` list
+  attaches all three Ticketing Apps (the shared machine attachment).
+- `ws/notes/field-guide.note.md` — a document node of `notekeeper`, an
+  unrelated workspace-local pack.
+- `ws/packs/notekeeper/pack.yaml` — the unrelated pack. It declares two
+  artifact `viewers:` so the pilot can show viewer preference and
+  fallback.
+- `ws/.artifacts/_root/` — the local file fixtures the `## Artifacts`
+  sections link (`field-guide-api.yaml`, `mystery.blob`).
+- `ws/art-src/` — the two navigation images as base64 (`*.png.b64`); the
+  tests decode them into `.artifacts/_root/*.png` in the temp copy, so
+  the binary fixtures stay reviewable text.
+
+## What the fixtures encode
+
+- **Confirmed decisions** — Preact and Node.js for Web, Node.js for
+  Middleware, SQLite for tests on Database.
+- **Stale questions** — `## Open decisions` still asks "Which technology
+  implements the Web App?" and "Which technology implements the
+  Middleware?" though the confirmed decisions already answer them. The
+  consistency procedure reports them as stale; the decisions stay.
+- **Unresolved** — the SQL schema (`design_files: db/schema.sql@workspace`
+  resolves `missing`), the production engine (PostgreSQL or MySQL) and
+  the supported ticket types. `## Verification` sections are plans —
+  no test run is recorded anywhere.
+- **Navigation images** — `_root/ticketing-nav-en.png` and
+  `_root/ticketing-nav-ar.png`, linked `purpose: reference` on the Web
+  App; the Arabic link prefers `spec-render`, which does not cover png —
+  the board falls back to the native image viewer.
+- **Viewer coverage** — `field-guide` links `field-guide-api.yaml`
+  (external `spec-render` viewer) and `mystery.blob` (no viewer covers
+  the extension — a usable file reference).
+
+## Reproduce
+
+```bash
+cd /home/mhefny/code/mcp/teamengage
+npx vitest run test/engineering-pilot.test.ts test/engineering-pilot-web.test.ts
+```
